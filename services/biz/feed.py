@@ -53,6 +53,7 @@ logger = logging.getLogger(__name__)
 FEED_VERSION = 1
 RECENT_HOURS = 48
 ACTIVITY_LIMIT = 500
+FLAGGED_LIMIT = 1000
 MAX_LIMIT = 200
 VIEWS = ('needs', 'recent', 'favorites', 'done', 'all')
 SYSTEM_COLLECTIONS = ('feed_state', '__probe__')
@@ -139,6 +140,9 @@ def _card(*, stype, ref, kind, title, body, author, at, status='info', needs_you
 
 # ── adapter: records (this business's own activity log) ───────────────────────────────────────
 def records_source(store, now) -> dict:
+    """One card per record in the newest ACTIVITY_LIMIT activity rows, PLUS every record whose values an agent
+    flagged for a person's check, read from the records themselves (never from the window: a flagged record
+    must not drop out of needs-you because 500 newer edits happened elsewhere). A full window is `truncated`."""
     reg = store.registry
     marks = ','.join('?' * len(SYSTEM_COLLECTIONS))
     with store._read() as conn:
@@ -147,7 +151,25 @@ def records_source(store, now) -> dict:
             f'WHERE tenant = ? AND collection IS NOT NULL AND record_id IS NOT NULL '
             f'AND collection NOT IN ({marks}) ORDER BY id DESC LIMIT ?',
             (store.tenant, *SYSTEM_COLLECTIONS, ACTIVITY_LIMIT)).fetchall()
-        ids = sorted({a['record_id'] for a in acts})
+        truncated = len(acts) >= ACTIVITY_LIMIT
+        flagged_rows = conn.execute(
+            f"SELECT id, collection FROM records WHERE tenant = ? AND archived_at IS NULL "
+            f"AND collection NOT IN ({marks}) "
+            f"AND json_array_length(COALESCE(source, '{{}}'), '$.flags') > 0 ORDER BY updated_at DESC LIMIT ?",
+            (store.tenant, *SYSTEM_COLLECTIONS, FLAGGED_LIMIT + 1)).fetchall()
+        if len(flagged_rows) > FLAGGED_LIMIT:
+            truncated = True
+            flagged_rows = flagged_rows[:FLAGGED_LIMIT]
+        in_window = {a['record_id'] for a in acts}
+        missing = [r['id'] for r in flagged_rows if r['id'] not in in_window]
+        extra = []
+        for i in range(0, len(missing), 400):
+            chunk = missing[i:i + 400]
+            extra += conn.execute(
+                f'SELECT id, at, collection, record_id, type, by, channel FROM activity '
+                f'WHERE tenant = ? AND record_id IN ({",".join("?" * len(chunk))}) ORDER BY id DESC',
+                (store.tenant, *chunk)).fetchall()
+        ids = sorted(in_window | set(missing))
         recs = {}
         for i in range(0, len(ids), 400):
             chunk = ids[i:i + 400]
@@ -155,11 +177,14 @@ def records_source(store, now) -> dict:
                                   f'WHERE tenant = ? AND id IN ({",".join("?" * len(chunk))})',
                                   (store.tenant, *chunk)).fetchall():
                 recs[r['id']] = r
-    if not acts:
-        return _source('empty', 'Nothing has been recorded in this business yet')
+    if not acts and not missing:
+        return _source('empty', 'Nothing has been recorded in this business yet', truncated=False)
     by_record: dict = {}
-    for a in reversed(acts):                                # oldest first
+    for a in sorted(list(acts) + list(extra), key=lambda a: a['id']):     # oldest first
         by_record.setdefault((a['collection'], a['record_id']), []).append(a)
+    for rid in missing:                       # flagged, but no activity row at all: still a card
+        r = next(x for x in flagged_rows if x['id'] == rid)
+        by_record.setdefault((r['collection'], rid), [])
     cards = []
     for (coll, rid), rows in by_record.items():
         rec = recs.get(rid)
@@ -171,21 +196,27 @@ def records_source(store, now) -> dict:
         tf = spec.get('title_field')
         name = data.get(tf) if tf and tf not in secrets else None
         label = spec.get('label') or coll
-        first = rows[0]
-        verb = _TYPE_WORDS.get(first['type'], first['type'])
-        how = _CHANNEL_WORDS.get(first['channel'] or '', '')
+        first = rows[0] if rows else None
+        verb = _TYPE_WORDS.get(first['type'], first['type']) if first else 'waits for your check'
+        how = _CHANNEL_WORDS.get((first['channel'] if first else '') or '', '')
         title = f'{label} {verb}' + (f': {name}' if name else '')
-        body = f'{label} {verb} by {_who(first["by"])}' + (f' {how}' if how else '') + '.'
+        body = (f'{label} {verb} by {_who(first["by"])}' if first else f'{label} {verb}') + \
+            (f' {how}' if how else '') + '.'
         src = json.loads(rec['source']) if rec['source'] else {}
         flagged = [f for f in (src.get('flags') or []) if isinstance(f, str)]
         updates = [{'id': f'a{r["id"]}', 'at': r['at'], 'by': _who(r['by']),
                     'kind': 'update', 'text': f'{label} {_TYPE_WORDS.get(r["type"], r["type"])} by {_who(r["by"])}',
                     'full': True} for r in rows[1:]]
         cards.append(_card(stype='record', ref=f'{coll}/{rid}', kind='notice', title=title, body=body,
-                           author=_who(first['by']), at=first['at'], status='info', needs_you=bool(flagged),
+                           author=_who(first['by']) if first else 'your assistant', at=first['at'] if first else None,
+                           status='info', needs_you=bool(flagged),
                            flags=(['needs-check'] if flagged else []) + (['archived'] if rec['archived_at'] else []),
                            updates=updates))
-    return _source('live', f'{len(cards)} record{"s" if len(cards) != 1 else ""} with recent activity', cards)
+    reason = f'{len(cards)} record{"s" if len(cards) != 1 else ""} with recent activity'
+    if truncated:
+        reason += (f'; showing the newest {ACTIVITY_LIMIT} changes (older changes are not in the feed; '
+                   'every value waiting for your check still is)')
+    return _source('live', reason, cards, truncated=truncated)
 
 
 # ── adapter: course (platform read-through, this tenant only) ────────────────────────────────

@@ -65,6 +65,7 @@ class _Platform:
         self.calls, self.mode = [], 'ok'
         self.items = {t: {'status': 'awaiting_client', 'updated_at': _iso(NOW - timedelta(hours=2))}
                       for t in OWNER}
+        self.other = {t: {'status': 'awaiting_client', 'updated_at': _iso(NOW - timedelta(hours=2))} for t in OWNER}
         plat = self
 
         class H(BaseHTTPRequestHandler):
@@ -83,12 +84,14 @@ class _Platform:
                 if answer_for not in OWNER:
                     return self._send(403, {'error': 'Tenant mismatch'})
                 st = plat.items[answer_for]
-                self._send(200, {'tenant': answer_for, 'modules': [{'id': 'm1', 'items': [
+                named = None if plat.mode == 'nameless' else answer_for
+                self._send(200, {'tenant': named, 'modules': [{'id': 'm1', 'items': [
                     {'id': ITEM, 'client_title': f'Claim your Google profile ({answer_for} secret title)',
                      'why': 'So customers find you.', 'state': dict(st)},
                     {'id': 'm1.done.recent', 'client_title': 'Logo uploaded',
                      'state': {'status': 'done', 'updated_at': _iso(NOW - timedelta(hours=1))}},
                     {'id': 'm1.locked', 'client_title': 'Later step', 'state': {'status': 'locked'}},
+                    {'id': 'm1.other', 'client_title': 'Another step', 'state': dict(plat.other[answer_for])},
                 ]}]})
 
             def do_POST(self):
@@ -102,6 +105,10 @@ class _Platform:
                     return self._send(401, {'error': 'auth required'})
                 if asked not in OWNER:
                     return self._send(400, {'error': 'Invalid tenant'})
+                if body.get('item_id') == 'm1.other':
+                    plat.other[asked]['status'] = 'awaiting_verify'
+                    return self._send(200, {'ok': True, 'item_id': 'm1.other', 'status': 'awaiting_verify',
+                                            'changed': True})
                 st = plat.items[asked]
                 if body.get('item_id') != ITEM:
                     return self._send(404, {'error': 'unknown item'})
@@ -272,7 +279,7 @@ def test_feed_projects_own_records_course_and_pages(world):
     for name in ('social', 'promises', 'deliverables'):
         assert s[name]['status'] == 'not_connected' and s[name]['reason']
     needs = {c['id'] for c in _feed(a, 'needs')['cards']}
-    assert needs == {rc, course}
+    assert needs == {rc, course, cid('course', 'tenant-a/m1.other')}
 
 
 def test_actions_need_if_match_and_survive_a_restart(world, tmp_path, platform, clerk):
@@ -501,3 +508,70 @@ def test_n10_a_platform_answer_for_another_business_is_refused(world):
     assert not any(c['source']['type'] == 'course' for c in f['cards'])
     r = _act(a, cid('course', f'tenant-b/{ITEM}'), 'approve', if_match=0)
     assert r.status_code == 404 and plat.confirms() == []
+
+
+# ── added after the independent verification (2026-11-25): window, nameless answer, item, cap, canvas ──
+def test_needs_you_survives_a_full_activity_window(world):
+    """Verifier fixture: one flagged contact, then 500 newer edits on another record. The flagged contact must
+    stay in needs-you, and the records source must say its window was cut (truncated), never just "live"."""
+    a = world['a']
+    contact, job = _seed(a, 'WINDOW')
+    from services.biz.store import BizStore
+    with a.inside():
+        st = BizStore(a.db_dir, 'tenant-a')
+        try:
+            rec = st.get('job', job)
+            v = rec['version']
+            for i in range(500):
+                v = st.update('job', job, {'notes': f'edit {i}'}, expected_version=v, by='clerk:user_owner_a')['version']
+        finally:
+            st.close()
+    f = _feed(a, 'needs')
+    assert cid('record', f'contact/{contact}') in {c['id'] for c in f['cards']}
+    rs = f['sources']['records']
+    assert rs['truncated'] is True and 'newest' in rs['reason']
+
+
+def test_a_window_that_is_not_full_is_not_truncated(world):
+    a = world['a']
+    _seed(a, 'SMALL')
+    assert _feed(a)['sources']['records']['truncated'] is False
+
+
+def test_a_course_answer_that_names_no_business_is_refused(world):
+    a, plat = world['a'], world['platform']
+    plat.mode = 'nameless'
+    f = _feed(a)
+    assert f['sources']['course']['status'] == 'refused'
+    assert not any(c['source']['type'] == 'course' for c in f['cards'])
+
+
+def test_approve_confirms_the_cards_own_item_whatever_the_body_says(world):
+    a, plat = world['a'], world['platform']
+    card = cid('course', f'tenant-a/{ITEM}')
+    r = a.owner('POST', f'{B}/feed/{card}/actions', if_match=0,
+                json={'verb': 'approve', 'idem': 'item-from-body-1', 'item_id': 'm1.other'})
+    assert r.status_code == 200, r.get_json()
+    posts = plat.confirms()
+    assert len(posts) == 1 and posts[0][4]['item_id'] == ITEM
+    assert plat.other['tenant-a']['status'] == 'awaiting_client'
+
+
+def test_page_size_is_capped(world):
+    a = world['a']
+    m = json.loads(a.manifest.read_text())
+    for i in range(250):
+        m['pages'][f'p{i}'] = {'id': f'p{i}', 'filename': f'p{i}.html', 'display_name': f'Page {i}',
+                               'created': _iso(NOW)}
+    a.manifest.write_text(json.dumps(m))
+    r = a.owner('GET', f'{B}/feed?view=all&limit=100000')
+    assert r.status_code == 200
+    f = r.get_json()
+    assert len(f['cards']) == 200 and f['next_cursor'] == 200 and f['total'] > 200
+
+
+def test_an_unreadable_page_list_is_said_not_hidden(world):
+    a = world['a']
+    a.manifest.write_text('{not json')
+    s = _feed(a)['sources']['canvas']
+    assert s['status'] == 'unreachable' and s['cards'] == 0
