@@ -157,9 +157,16 @@ def records_source(store, now) -> dict:
             f"AND collection NOT IN ({marks}) "
             f"AND json_array_length(COALESCE(source, '{{}}'), '$.flags') > 0 ORDER BY updated_at DESC LIMIT ?",
             (store.tenant, *SYSTEM_COLLECTIONS, FLAGGED_LIMIT + 1)).fetchall()
-        if len(flagged_rows) > FLAGGED_LIMIT:
+        flagged_total = len(flagged_rows)
+        flagged_capped = flagged_total > FLAGGED_LIMIT
+        if flagged_capped:
             truncated = True
             flagged_rows = flagged_rows[:FLAGGED_LIMIT]
+            flagged_total = conn.execute(
+                f"SELECT COUNT(*) FROM records WHERE tenant = ? AND archived_at IS NULL "
+                f"AND collection NOT IN ({marks}) "
+                f"AND json_array_length(COALESCE(source, '{{}}'), '$.flags') > 0",
+                (store.tenant, *SYSTEM_COLLECTIONS)).fetchone()[0]
         in_window = {a['record_id'] for a in acts}
         missing = [r['id'] for r in flagged_rows if r['id'] not in in_window]
         extra = []
@@ -178,7 +185,8 @@ def records_source(store, now) -> dict:
                                   (store.tenant, *chunk)).fetchall():
                 recs[r['id']] = r
     if not acts and not missing:
-        return _source('empty', 'Nothing has been recorded in this business yet', truncated=False)
+        return _source('empty', 'Nothing has been recorded in this business yet', truncated=False,
+                       needs_total=0, needs_not_shown=0)
     by_record: dict = {}
     for a in sorted(list(acts) + list(extra), key=lambda a: a['id']):     # oldest first
         by_record.setdefault((a['collection'], a['record_id']), []).append(a)
@@ -209,14 +217,20 @@ def records_source(store, now) -> dict:
                     'full': True} for r in rows[1:]]
         cards.append(_card(stype='record', ref=f'{coll}/{rid}', kind='notice', title=title, body=body,
                            author=_who(first['by']) if first else 'your assistant', at=first['at'] if first else None,
-                           status='info', needs_you=bool(flagged),
+                           status='info', needs_you=bool(flagged) and not rec['archived_at'],
                            flags=(['needs-check'] if flagged else []) + (['archived'] if rec['archived_at'] else []),
                            updates=updates))
+    shown_needs = sum(1 for c in cards if c['needs_you'])
+    not_shown = max(0, flagged_total - shown_needs) if flagged_capped else 0
     reason = f'{len(cards)} record{"s" if len(cards) != 1 else ""} with recent activity'
-    if truncated:
+    if flagged_capped:
+        reason += (f'; {flagged_total} records have values waiting for your check and only the newest '
+                   f'{FLAGGED_LIMIT} are shown here ({not_shown} not shown)')
+    elif truncated:
         reason += (f'; showing the newest {ACTIVITY_LIMIT} changes (older changes are not in the feed; '
                    'every value waiting for your check still is)')
-    return _source('live', reason, cards, truncated=truncated)
+    return _source('live', reason, cards, truncated=truncated, needs_total=flagged_total,
+                   needs_not_shown=not_shown)
 
 
 # ── adapter: course (platform read-through, this tenant only) ────────────────────────────────
@@ -456,7 +470,9 @@ def view(store, *, view_name='needs', limit=50, cursor=None, sandbox=None, now=N
         'feed': FEED_VERSION, 'api': BIZ_API, 'tenant': store.tenant, 'sandbox': sandbox,
         'generated_at': _iso(p['now']), 'view': view_name, 'cards': [public_card(c) for c in page],
         'next_cursor': nxt, 'total': len(chosen),
-        'counts': {'needs': sum(1 for c in allc if c['needs_you'] and not c['mine']['archived_at']),
+        'counts': {'needs': sum(1 for c in allc if c['needs_you'] and not c['mine']['archived_at'])
+                   + sum(s.get('needs_not_shown', 0) for s in p['sources'].values()),
+                   'needs_not_shown': sum(s.get('needs_not_shown', 0) for s in p['sources'].values()),
                    'all': len(allc), 'done': sum(1 for c in allc if c['mine']['archived_at']),
                    'favorites': sum(1 for c in allc if c['mine']['favorite'])},
         'sources': p['sources'],

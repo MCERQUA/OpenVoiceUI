@@ -516,6 +516,11 @@ def test_needs_you_survives_a_full_activity_window(world):
     stay in needs-you, and the records source must say its window was cut (truncated), never just "live"."""
     a = world['a']
     contact, job = _seed(a, 'WINDOW')
+    more = []                       # several flagged records out of the window, not just one (verifier w1)
+    for i in range(3):
+        r = a.agent('POST', f'{B}/contact', json={'data': {'name': f'Flagged {i}'}, 'source': dict(SRC, flags=['name'])})
+        assert r.status_code == 201
+        more.append(r.get_json()['id'])
     from services.biz.store import BizStore
     with a.inside():
         st = BizStore(a.db_dir, 'tenant-a')
@@ -527,9 +532,12 @@ def test_needs_you_survives_a_full_activity_window(world):
         finally:
             st.close()
     f = _feed(a, 'needs')
-    assert cid('record', f'contact/{contact}') in {c['id'] for c in f['cards']}
+    needs = {c['id'] for c in f['cards']}
+    for rid in [contact] + more:
+        assert cid('record', f'contact/{rid}') in needs, rid
     rs = f['sources']['records']
     assert rs['truncated'] is True and 'newest' in rs['reason']
+    assert rs['needs_total'] == 4 and rs['needs_not_shown'] == 0
 
 
 def test_a_window_that_is_not_full_is_not_truncated(world):
@@ -575,3 +583,45 @@ def test_an_unreadable_page_list_is_said_not_hidden(world):
     a.manifest.write_text('{not json')
     s = _feed(a)['sources']['canvas']
     assert s['status'] == 'unreachable' and s['cards'] == 0
+
+
+def test_more_flagged_records_than_the_cap_says_so_with_the_real_total(world):
+    """Verifier w2: 1003 flagged records (> FLAGGED_LIMIT 1000). Truncated, a reason naming the real total, and a
+    needs count that includes the ones not shown; never "every value waiting for your check still is"."""
+    a = world['a']
+    from services.biz.store import BizStore
+    with a.inside():
+        st = BizStore(a.db_dir, 'tenant-a')
+        try:
+            for i in range(1003):
+                st.create('contact', {'name': f'Bulk {i}'}, by='agent:tenant-a', agent=True,
+                          source=dict(SRC, flags=['name']))
+        finally:
+            st.close()
+    r = a.owner('GET', f'{B}/feed?view=needs&limit=5')
+    assert r.status_code == 200
+    f = r.get_json()
+    rs = f['sources']['records']
+    assert rs['truncated'] is True and rs['needs_total'] == 1003
+    assert '1003' in rs['reason'] and 'still is' not in rs['reason']
+    shown, cursor = [], 0                    # every needs card, page by page
+    while cursor is not None:
+        page = a.owner('GET', f'{B}/feed?view=needs&limit=200&cursor={cursor}').get_json()
+        shown += page['cards']
+        cursor = page['next_cursor']
+    shown_records = sum(1 for c in shown if c['source']['type'] == 'record')
+    assert shown_records >= 1000 and rs['needs_not_shown'] == 1003 - shown_records > 0
+    assert f['counts']['needs'] == len(shown) + rs['needs_not_shown']
+    assert f['counts']['needs_not_shown'] == rs['needs_not_shown']
+
+
+def test_an_archived_flagged_record_never_needs_you_inside_or_outside_the_window(world):
+    """Verifier r2: an archived record with flags was needs-you inside the window and not outside it."""
+    a = world['a']
+    contact, job = _seed(a, 'ARCH')
+    rec = a.owner('GET', f'{B}/contact/{contact}').get_json()
+    assert a.owner('POST', f'{B}/contact/{contact}/archive', json={}).status_code == 200
+    card = cid('record', f'contact/{contact}')
+    assert card not in {c['id'] for c in _feed(a, 'needs')['cards']}
+    got = a.owner('GET', f'{B}/feed/{card}').get_json()
+    assert got['needs_you'] is False and 'archived' in got['flags'] and rec['source']['flags'] == ['phone']
