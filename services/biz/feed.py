@@ -228,7 +228,7 @@ def records_source(store, now) -> dict:
         reason += ')' if flagged_capped else '; every value waiting for your check still is)'
     if flagged_capped:
         reason += (f'; {flagged_total} records have values waiting for your check; that list was cut at '
-                   f'{FLAGGED_LIMIT}, so {not_shown} of them are not shown here')
+                   f'{FLAGGED_LIMIT}, so {not_shown} of them {"is" if not_shown == 1 else "are"} not shown here')
     return _source('live', reason, cards, truncated=truncated, needs_total=flagged_total,
                    needs_not_shown=not_shown)
 

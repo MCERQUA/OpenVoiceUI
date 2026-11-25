@@ -96,6 +96,14 @@ MUTANTS = [
      [T + 'test_more_flagged_records_than_the_cap_says_so_with_the_real_total']),
     ('archived-flagged-needs-you', [(FD, "needs_you=bool(flagged) and not rec['archived_at'],", "needs_you=bool(flagged),")],
      [T + 'test_an_archived_flagged_record_never_needs_you_inside_or_outside_the_window']),
+    # verifier round 3: archived records counted by the COUNT query (m4) or the flagged query (m10)
+    ('m4-count-includes-archived', [(FD, "                f\"SELECT COUNT(*) FROM records WHERE tenant = ? AND archived_at IS NULL \"",
+                                     "                f\"SELECT COUNT(*) FROM records WHERE tenant = ? \"")],
+     [T + 'test_archived_flagged_records_are_never_counted']),
+    ('m10-flagged-query-includes-archived', [(FD, "            f\"SELECT id, collection FROM records WHERE tenant = ? AND archived_at IS NULL \"",
+                                              "            f\"SELECT id, collection FROM records WHERE tenant = ? \"")],
+     [T + 'test_archived_flagged_records_are_never_counted',
+      T + 'test_an_archived_flagged_record_outside_the_window_is_not_counted']),
     # an unreachable source shown as "nothing" instead of saying so
     ('unreachable-looks-empty', [(FD, "        return _source('unreachable', 'The course service could not be reached from this server')",
                                   "        return _source('empty', 'This business has no course set up')")],

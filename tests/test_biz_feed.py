@@ -618,7 +618,7 @@ def test_more_flagged_records_than_the_cap_says_so_with_the_real_total(world, mo
     shown_records = sum(1 for c in shown if c['source']['type'] == 'record')
     assert shown_records >= 1000 and rs['needs_not_shown'] == 1003 - shown_records
     assert rs['needs_not_shown'] == (3 if window == 500 else 0)
-    assert f"so {rs['needs_not_shown']} of them are not shown" in rs['reason']
+    assert f"so {rs['needs_not_shown']} of them are not shown" in rs['reason']   # 3 and 0: plural
     assert f['counts']['needs'] == len(shown) + rs['needs_not_shown']
     assert f['counts']['needs_not_shown'] == rs['needs_not_shown']
 
@@ -633,3 +633,58 @@ def test_an_archived_flagged_record_never_needs_you_inside_or_outside_the_window
     assert card not in {c['id'] for c in _feed(a, 'needs')['cards']}
     got = a.owner('GET', f'{B}/feed/{card}').get_json()
     assert got['needs_you'] is False and 'archived' in got['flags'] and rec['source']['flags'] == ['phone']
+
+
+def _bulk_flagged(a, n, archive=0):
+    """n flagged contacts written straight to the store; the first `archive` of them archived. Returns ids."""
+    from services.biz.store import BizStore
+    ids = []
+    with a.inside():
+        st = BizStore(a.db_dir, 'tenant-a')
+        try:
+            for i in range(n):
+                ids.append(st.create('contact', {'name': f'Bulk {i}'}, by='agent:tenant-a', agent=True,
+                                     source=dict(SRC, flags=['name']))['id'])
+            for rid in ids[:archive]:
+                st.set_archived('contact', rid, True, by='clerk:user_owner_a')
+        finally:
+            st.close()
+    return ids
+
+
+@pytest.mark.parametrize('n, want_total, capped', [(1003, 1000, False), (1004, 1001, True)])
+def test_archived_flagged_records_are_never_counted(world, monkeypatch, n, want_total, capped):
+    """Verifier m4/m10: the needs total counts only records still in use. 3 of n flagged are archived.
+    1003 -> 1000 live flagged: at the cap, NOT over it: nothing cut. 1004 -> 1001: over the cap, and the
+    total from the COUNT query is 1001, not 1004. The window is widened so only the flagged list can cut."""
+    import services.biz.feed as feed_mod
+    monkeypatch.setattr(feed_mod, 'ACTIVITY_LIMIT', 10000)
+    a = world['a']
+    _bulk_flagged(a, n, archive=3)
+    r = a.owner('GET', f'{B}/feed?view=needs&limit=5')
+    assert r.status_code == 200
+    rs = r.get_json()['sources']['records']
+    assert rs['needs_total'] == want_total and rs['truncated'] is capped
+    assert (str(want_total) in rs['reason']) is capped and rs['needs_not_shown'] == 0
+
+
+def test_an_archived_flagged_record_outside_the_window_is_not_counted(world):
+    """Verifier m10: one flagged record, archived, then pushed out of the activity window by 500 newer edits.
+    The true count of values waiting for a check is 0, and nothing about it needs the owner."""
+    a = world['a']
+    (rid,) = _bulk_flagged(a, 1, archive=1)
+    r = a.owner('POST', f'{B}/job', json={'data': {'title': 'Busy job', 'status': 'scheduled'}})
+    job = r.get_json()['id']
+    from services.biz.store import BizStore
+    with a.inside():
+        st = BizStore(a.db_dir, 'tenant-a')
+        try:
+            v = st.get('job', job)['version']
+            for i in range(500):
+                v = st.update('job', job, {'notes': f'edit {i}'}, expected_version=v, by='clerk:user_owner_a')['version']
+        finally:
+            st.close()
+    f = _feed(a, 'needs')
+    rs = f['sources']['records']
+    assert rs['needs_total'] == 0 and rs['truncated'] is True
+    assert cid('record', f'contact/{rid}') not in {c['id'] for c in f['cards']}
