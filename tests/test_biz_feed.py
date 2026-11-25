@@ -585,9 +585,14 @@ def test_an_unreadable_page_list_is_said_not_hidden(world):
     assert s['status'] == 'unreachable' and s['cards'] == 0
 
 
-def test_more_flagged_records_than_the_cap_says_so_with_the_real_total(world):
+@pytest.mark.parametrize('window', [500, 5000])
+def test_more_flagged_records_than_the_cap_says_so_with_the_real_total(world, monkeypatch, window):
     """Verifier w2: 1003 flagged records (> FLAGGED_LIMIT 1000). Truncated, a reason naming the real total, and a
-    needs count that includes the ones not shown; never "every value waiting for your check still is"."""
+    needs count that includes the ones not shown; never "every value waiting for your check still is".
+    window=5000: the activity window is NOT full, so truncated must come from the flagged cap alone.
+    window=500: the window is full too, and 3 flagged records fall outside both lists: said, and counted."""
+    import services.biz.feed as feed_mod
+    monkeypatch.setattr(feed_mod, 'ACTIVITY_LIMIT', window)
     a = world['a']
     from services.biz.store import BizStore
     with a.inside():
@@ -604,13 +609,16 @@ def test_more_flagged_records_than_the_cap_says_so_with_the_real_total(world):
     rs = f['sources']['records']
     assert rs['truncated'] is True and rs['needs_total'] == 1003
     assert '1003' in rs['reason'] and 'still is' not in rs['reason']
+    assert (window == 5000) == ('changes' not in rs['reason'])
     shown, cursor = [], 0                    # every needs card, page by page
     while cursor is not None:
         page = a.owner('GET', f'{B}/feed?view=needs&limit=200&cursor={cursor}').get_json()
         shown += page['cards']
         cursor = page['next_cursor']
     shown_records = sum(1 for c in shown if c['source']['type'] == 'record')
-    assert shown_records >= 1000 and rs['needs_not_shown'] == 1003 - shown_records > 0
+    assert shown_records >= 1000 and rs['needs_not_shown'] == 1003 - shown_records
+    assert rs['needs_not_shown'] == (3 if window == 500 else 0)
+    assert f"so {rs['needs_not_shown']} of them are not shown" in rs['reason']
     assert f['counts']['needs'] == len(shown) + rs['needs_not_shown']
     assert f['counts']['needs_not_shown'] == rs['needs_not_shown']
 

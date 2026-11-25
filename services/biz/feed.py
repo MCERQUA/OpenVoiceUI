@@ -223,12 +223,12 @@ def records_source(store, now) -> dict:
     shown_needs = sum(1 for c in cards if c['needs_you'])
     not_shown = max(0, flagged_total - shown_needs) if flagged_capped else 0
     reason = f'{len(cards)} record{"s" if len(cards) != 1 else ""} with recent activity'
+    if len(acts) >= ACTIVITY_LIMIT:
+        reason += f'; showing the newest {ACTIVITY_LIMIT} changes (older changes are not in the feed'
+        reason += ')' if flagged_capped else '; every value waiting for your check still is)'
     if flagged_capped:
-        reason += (f'; {flagged_total} records have values waiting for your check and only the newest '
-                   f'{FLAGGED_LIMIT} are shown here ({not_shown} not shown)')
-    elif truncated:
-        reason += (f'; showing the newest {ACTIVITY_LIMIT} changes (older changes are not in the feed; '
-                   'every value waiting for your check still is)')
+        reason += (f'; {flagged_total} records have values waiting for your check; that list was cut at '
+                   f'{FLAGGED_LIMIT}, so {not_shown} of them are not shown here')
     return _source('live', reason, cards, truncated=truncated, needs_total=flagged_total,
                    needs_not_shown=not_shown)
 
