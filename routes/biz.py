@@ -21,6 +21,8 @@ Auth (in addition to app.py require_auth):
 
 GET    /api/biz/v1/health
 GET    /api/biz/v1/hub/summary             the JamBot Hub overview: per-section counts + verdicts (read-only)
+GET    /api/biz/v1/feed                    the client feed (routes/biz_feed.py): ?view=needs|recent|favorites|done|all
+GET    /api/biz/v1/feed/<card>             one card;  POST /api/biz/v1/feed/<card>/actions  If-Match; owner only
 GET    /api/biz/v1/schema                  merged registry (core + library adoptions + tenant overlay)
 GET    /api/biz/v1/schema/<collection>
 POST   /api/biz/v1/schema/custom           additive only; new fields filed as library candidates
@@ -1264,3 +1266,8 @@ def _register_pack_routes():
 
 
 PACK_ROUTES = _register_pack_routes()
+
+
+# ── the client feed (feed app phase 2): routes/biz_feed.py, on this blueprint so this gate runs first ──
+from routes.biz_feed import register as _register_feed  # noqa: E402  (needs PackContext, defined above)
+FEED_ROUTES = _register_feed(biz_bp, API, PackContext)
