@@ -401,6 +401,9 @@ def _guess_genre(text: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+_PRIVATE_READ_ACTIONS = frozenset({'list', 'list_jingles', 'status'})   # jingle_styles, credits: not tenant data
+
+
 @suno_bp.route('/api/suno', methods=['GET', 'POST'])
 def handle_suno():
     """
@@ -419,6 +422,16 @@ def handle_suno():
         body = {}
         action = request.args.get('action', 'list')
         _q = lambda k, default='': request.args.get(k, default)
+
+    # app.py lets GET list/list_jingles/status through its global check (_PUBLIC_READ_ACTIONS). They return this
+    # tenant's songs (titles, descriptions, lyrics) and job records, so they gate themselves with the /api/canvas/
+    # private-read gate (one policy): logged-out test-dev listed 257 songs, lyrics on 138 (2026-11-27). Callers: the
+    # signed-in app + sing-along page (same-origin cookie), admin (Bearer), the agent (X-Agent-Key).
+    if action in _PRIVATE_READ_ACTIONS:
+        from routes.canvas import _private_canvas_api_denied
+        denied = _private_canvas_api_denied('suno?action=' + action)
+        if denied:
+            return denied
 
     if not SUNO_API_KEY:
         return jsonify({'action': 'error', 'response': 'SUNO_API_KEY not configured — add it to .env'})

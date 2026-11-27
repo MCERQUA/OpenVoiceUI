@@ -214,7 +214,7 @@ _VOICE_INSTRUCTIONS = (
     "CREATING A NEW CANVAS PAGE: "
     "Step 1 — write the HTML file: write({path:'workspace/canvas-pages/pagename.html', content:'<!DOCTYPE html>...'}). "
     "Step 2 — open it in your spoken response: 'Here it is. [CANVAS:pagename]' "
-    "Step 3 — verify it opened: exec('curl -s http://localhost:5001/api/canvas/context') "
+    "Step 3 — verify it opened: exec('curl -s http://localhost:5001/api/canvas/context -H \"X-Agent-Key: $AGENT_API_KEY\"') "
     "returns {current_page, current_title}. If current_page matches → confirm to user. "
     "If still old page → say so and resend [CANVAS:pagename]. If null → say 'Opening canvas now.' and resend. "
 
