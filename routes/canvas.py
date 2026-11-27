@@ -1185,6 +1185,60 @@ def _platform_page_reserved(name) -> bool:
         return False
 
 
+def _page_view_gate(path: str, redirect_html: bool = True):
+    """THE is_public decision for one canvas page, as ``(denied_response_or_None, viewer_id_or_None)``.
+
+    Single source of truth for "may this caller see this page's HTML": /pages/<page>.html AND every route that
+    returns a page's content another way (its version history, 2026-11-27) call this, so the page and its
+    history are refused or allowed together. CANVAS_REQUIRE_AUTH off (self-hosted default) -> open. OS pages
+    -> open (loaded in the app's own iframe). A page whose manifest entry (keyed by stem) says is_public -> open.
+    Anything else -- including an id with no manifest entry -- needs a verified Clerk session.
+    """
+    if not CANVAS_REQUIRE_AUTH or path in _CANVAS_OS_PAGES:
+        return None, None
+    page_id = Path(path).stem
+    manifest = load_canvas_manifest()
+    page_meta = manifest.get('pages', {}).get(page_id, {})
+    if page_meta.get('is_public', False):
+        return None, None
+    from services.auth import get_token_from_request, verify_clerk_token
+    token = get_token_from_request()
+    has_cookie = bool(request.cookies.get('__session'))
+    has_header = bool(request.headers.get('Authorization', '').startswith('Bearer '))
+    logger.info('[canvas-auth] page=%s cookie=%s header=%s token=%s',
+                path, has_cookie, has_header, bool(token))
+    user_id = verify_clerk_token(token) if token else None
+    if not user_id:
+        logger.warning('[canvas-auth] DENIED page=%s (no valid token)', path)
+        if redirect_html and request.headers.get('Accept', '').startswith('text/html'):
+            return redirect('/?redirect=/pages/' + path), None
+        return ('Unauthorized', 401), None
+    return None, user_id
+
+
+def _agent_key_presented() -> bool:
+    """The tenant's own agent key (X-Agent-Key == AGENT_API_KEY), compared in constant time. app.py's gate accepts
+    it on every non-admin path; the canvas-pages skill tells the agent to list a page's versions with it."""
+    import hmac as _hmac
+    expected = os.getenv('AGENT_API_KEY', '').strip()
+    presented = request.headers.get('X-Agent-Key', '')
+    return bool(expected and presented
+                and _hmac.compare_digest(presented.encode('utf-8'), expected.encode('utf-8')))
+
+
+def _page_history_denied(page_id: str):
+    """401 when the caller may not see ``page_id``'s HTML via /pages/ (same _page_view_gate), else None.
+
+    Version history IS page content (every saved version's full HTML), so it follows the page's is_public. An API
+    caller gets a plain 401, never the sign-in redirect /pages/ gives a browser navigation.
+    """
+    if CANVAS_REQUIRE_AUTH and _agent_key_presented():
+        return None
+    stem = page_id[:-5] if page_id.endswith('.html') and len(page_id) > 5 else page_id
+    denied, _viewer = _page_view_gate(stem + '.html', redirect_html=False)
+    return denied
+
+
 @canvas_bp.route('/pages/<path:path>')
 def canvas_pages_proxy(path):
     """Serve files from Canvas pages directory.
@@ -1256,24 +1310,10 @@ def canvas_pages_proxy(path):
                     if denied:
                         return denied
         if CANVAS_REQUIRE_AUTH and _is_html and path not in _OS_PAGES:
-            page_id = Path(path).stem
-            manifest = load_canvas_manifest()
-            page_meta = manifest.get('pages', {}).get(page_id, {})
-            is_public = page_meta.get('is_public', False)
-            if not is_public:
-                from services.auth import get_token_from_request, verify_clerk_token
-                token = get_token_from_request()
-                has_cookie = bool(request.cookies.get('__session'))
-                has_header = bool(request.headers.get('Authorization', '').startswith('Bearer '))
-                logger.info('[canvas-auth] page=%s cookie=%s header=%s token=%s',
-                            path, has_cookie, has_header, bool(token))
-                user_id = verify_clerk_token(token) if token else None
-                if not user_id:
-                    logger.warning('[canvas-auth] DENIED page=%s (no valid token)', path)
-                    if request.headers.get('Accept', '').startswith('text/html'):
-                        return redirect('/?redirect=/pages/' + path)
-                    return 'Unauthorized', 401
-                _viewer_id = user_id
+            # The page's is_public decision lives in _page_view_gate, shared with its version history.
+            denied, _viewer_id = _page_view_gate(path)
+            if denied is not None:
+                return denied
 
         # P7-T3 security: prevent path traversal
         resolved = _safe_canvas_path(str(CANVAS_PAGES_DIR), path)
@@ -2444,7 +2484,11 @@ def get_page_versions(page_id):
     """List all saved versions of a canvas page.
     GET /api/canvas/versions/my-dashboard
     Returns: {"page_id": "my-dashboard", "versions": [...], "count": N}
+    Same access as /pages/<page_id>.html (_page_history_denied): a private page's history needs a session.
     """
+    denied = _page_history_denied(page_id)
+    if denied is not None:
+        return denied
     versions = list_versions(page_id)
     return jsonify({
         'page_id': page_id,
@@ -2458,7 +2502,11 @@ def preview_version(page_id, timestamp):
     """Preview a specific version's HTML content.
     GET /api/canvas/versions/my-dashboard/1709510400
     Returns the HTML content directly.
+    Same access as /pages/<page_id>.html (_page_history_denied): this IS the page's (older) HTML.
     """
+    denied = _page_history_denied(page_id)
+    if denied is not None:
+        return denied
     content = get_version_content(page_id, timestamp)
     if content is None:
         return jsonify({'error': 'Version not found'}), 404
