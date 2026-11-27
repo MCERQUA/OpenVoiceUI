@@ -1,0 +1,123 @@
+"""
+Canvas page version history follows its page's is_public (2026-11-27).
+
+GET /api/canvas/versions/<page> (listing) and GET /api/canvas/versions/<page>/<ts> (the old HTML) sat under the
+public-read /api/canvas/ prefix with no gate of their own, so with CANVAS_REQUIRE_AUTH on, a logged-out caller got
+the full HTML of every saved version of a PRIVATE page that /pages/<page>.html answers 401 for (measured on
+danielle and test-dev 2026-11-27). Both routes now take the same decision as /pages/ (one gate function,
+_page_view_gate): public page -> open, OS page -> open, any other page -> Clerk session (or the tenant's own agent
+key, which the app gate accepts on every non-admin path and the canvas-pages skill documents for this listing).
+"""
+import pytest
+
+TS = 1709510400
+
+
+@pytest.fixture()
+def canvas(tmp_path, monkeypatch):
+    import routes.canvas as canvas
+    import services.canvas_versioning as cv
+    vdir = tmp_path / ".versions"
+    vdir.mkdir()
+    for page in ("secret", "shown", "desktop", "shown.child"):
+        (tmp_path / f"{page}.html").write_bytes(f"<html>{page} now</html>".encode())
+        (vdir / f"{page}.{TS}.html").write_bytes(f"<html>{page} old</html>".encode())
+    monkeypatch.setattr(canvas, "CANVAS_PAGES_DIR", tmp_path)
+    monkeypatch.setattr(cv, "CANVAS_PAGES_DIR", tmp_path)
+    monkeypatch.setattr(canvas, "load_canvas_manifest", lambda: {"pages": {
+        "secret": {"is_public": False}, "shown": {"is_public": True}, "shown.child": {"is_public": False},
+    }})
+    monkeypatch.setattr(canvas, "CANVAS_REQUIRE_AUTH", True)
+    monkeypatch.delenv("AGENT_API_KEY", raising=False)
+    return canvas
+
+
+@pytest.fixture()
+def client(canvas):
+    from app import create_app
+    app, _ = create_app(config_override={"TESTING": True})
+    if "canvas" not in app.blueprints:
+        app.register_blueprint(canvas.canvas_bp)
+    return app.test_client()
+
+
+def _as(monkeypatch, user):
+    import services.auth as auth
+    monkeypatch.setattr(auth, "get_token_from_request", lambda: "tok" if user else None)
+    monkeypatch.setattr(auth, "verify_clerk_token", lambda t: user)
+
+
+def _urls(page):
+    return (f"/api/canvas/versions/{page}", f"/api/canvas/versions/{page}/{TS}")
+
+
+@pytest.mark.parametrize("page", ["secret", "secret.html", "never-registered", "%2A"])
+def test_anonymous_non_public_page_versions_denied(client, monkeypatch, page):
+    _as(monkeypatch, None)
+    for url in _urls(page):
+        r = client.get(url)
+        assert r.status_code == 401, url
+        assert b"secret old" not in r.data
+
+
+def test_anonymous_browser_navigation_also_401_not_html(client, monkeypatch):
+    _as(monkeypatch, None)
+    r = client.get(f"/api/canvas/versions/secret/{TS}", headers={"Accept": "text/html"})
+    assert r.status_code == 401 and b"secret old" not in r.data
+
+
+def test_pages_route_and_versions_route_agree(client, monkeypatch):
+    """The one decision: the page and its history are refused / allowed together."""
+    _as(monkeypatch, None)
+    assert client.get("/pages/secret.html").status_code == 401
+    assert client.get(f"/api/canvas/versions/secret/{TS}").status_code == 401
+    assert client.get("/pages/shown.html").status_code == 200
+    assert client.get(f"/api/canvas/versions/shown/{TS}").status_code == 200
+
+
+@pytest.mark.parametrize("page", ["shown", "desktop"])
+def test_anonymous_public_or_os_page_versions_allowed(client, monkeypatch, page):
+    _as(monkeypatch, None)
+    listing, body = _urls(page)
+    r = client.get(listing)
+    assert r.status_code == 200 and r.get_json()["count"] == 1
+    r = client.get(body)
+    assert r.status_code == 200 and r.data == f"<html>{page} old</html>".encode()
+
+
+def test_public_listing_does_not_include_a_dotted_private_page(client, monkeypatch):
+    """versions/shown used to glob 'shown.*.html', which also matched private 'shown.child.<ts>.html'."""
+    _as(monkeypatch, None)
+    names = [v["filename"] for v in client.get("/api/canvas/versions/shown").get_json()["versions"]]
+    assert names == [f"shown.{TS}.html"]
+
+
+def test_signed_in_user_gets_private_page_versions(client, monkeypatch):
+    _as(monkeypatch, "user_123")
+    listing, body = _urls("secret")
+    assert client.get(listing).get_json()["count"] == 1
+    r = client.get(body)
+    assert r.status_code == 200 and r.data == b"<html>secret old</html>"
+
+
+def test_tenant_agent_key_gets_private_page_versions(client, monkeypatch):
+    _as(monkeypatch, None)
+    monkeypatch.setenv("AGENT_API_KEY", "k-agent")
+    listing, body = _urls("secret")
+    assert client.get(listing, headers={"X-Agent-Key": "k-agent"}).status_code == 200
+    assert client.get(body, headers={"X-Agent-Key": "k-agent"}).status_code == 200
+    assert client.get(body, headers={"X-Agent-Key": "wrong"}).status_code == 401
+
+
+def test_auth_off_default_unchanged(client, canvas, monkeypatch):
+    monkeypatch.setattr(canvas, "CANVAS_REQUIRE_AUTH", False)
+    _as(monkeypatch, None)
+    assert client.get("/pages/secret.html").status_code == 200
+    for url in _urls("secret"):
+        assert client.get(url).status_code == 200, url
+
+
+def test_wildcard_page_id_is_not_a_glob(client, monkeypatch):
+    _as(monkeypatch, "user_123")
+    r = client.get("/api/canvas/versions/%2A")
+    assert r.status_code == 200 and r.get_json()["count"] == 0
