@@ -270,7 +270,10 @@ def test_instrumental_request_makes_no_call(client, env):
 
 
 def test_instrumental_lyrics_on_a_callback_from_another_worker_makes_no_call(client, env):
-    # No job in this worker's memory: the "[Instrumental]" lyrics are the only signal.
+    # No job in this worker's memory: the "[Instrumental]" lyrics are the only signal. The
+    # submitting worker's 'submitted' row in the durable task log is what lets the callback in
+    # (routes/suno.py acts only for tasks this tenant submitted, 2026-11-27).
+    suno._task_log('submitted', op='song', task_id='task-5')
     _callback(client, 'task-5', _clip('audio-5', title='Beat', lyrics='[Instrumental]'))
     assert env.fake.lyrics_calls == []
     assert _marker(env, 'audio-5')['state'] == 'instrumental'
