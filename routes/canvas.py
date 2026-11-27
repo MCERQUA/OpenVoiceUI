@@ -1662,7 +1662,14 @@ def update_canvas_route():
 
 @canvas_bp.route('/api/canvas/context', methods=['GET'])
 def get_canvas_route():
-    """Get current canvas context."""
+    """Get current canvas context.
+
+    PRIVATE: the open page's name/title, the ``page_content`` summary the UI posted, and recent page names. Gated
+    (2026-11-27, logged-out 200 on test-dev). Its callers are the tenant agent (skills send X-Agent-Key); the UI only
+    POSTs here."""
+    denied = _private_canvas_api_denied('canvas/context')
+    if denied:
+        return denied
     return jsonify(canvas_context)
 
 
