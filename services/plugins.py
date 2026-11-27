@@ -573,6 +573,92 @@ def get_container_status(plugin_id: str) -> Optional[dict]:
     return {"status": "unknown", "error": "Provisioning service not reachable"}
 
 
+# ── Plugin static files: face assets public, the rest owner-only (2026-11-27) ──
+#
+# app.py lists '/plugins/' as an all-method public prefix because index.html loads a face
+# plugin's script + CSS (the URLs /api/plugins/assets lists) BEFORE sign-in. This used to be a
+# Flask static blueprint over the WHOLE plugin dir, so a logged-out GET read plugin.json, the
+# plugin's Python source, its example character profiles and its lore transcripts (measured on
+# test-dev and bhb). Now only the face assets are public: the files a `faces[]` entry names
+# (script / css / preview) plus static-asset files inside the folders those files live in,
+# never the plugin root itself. Everything else answers the owner gate every other private
+# read uses (routes/canvas._private_canvas_api_denied: CANVAS_REQUIRE_AUTH off -> open; else
+# the tenant agent key or a verified Clerk session). Files are opened no-follow beneath the
+# plugin dir (services.safe_open.send_file_beneath).
+
+_FACE_ASSET_KEYS = ("script", "css", "preview")
+_FACE_FOLDER_EXTS = frozenset({
+    ".js", ".mjs", ".css", ".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif",
+    ".woff", ".woff2", ".ttf", ".otf",
+})
+
+
+def _norm_plugin_rel(rel) -> Optional[str]:
+    """'a/./b' -> 'a/b'; None for anything that could climb or is not a plain relative path."""
+    from services.safe_open import UnsafePath, split_rel
+    try:
+        return "/".join(split_rel(rel))
+    except (UnsafePath, OSError, TypeError):
+        return None
+
+
+def face_public_paths(faces) -> tuple:
+    """(exact public files, public folders) from a manifest's `faces` list.
+
+    A folder is public only when it is a SUBFOLDER: a face file declared at the plugin root
+    makes that one file public, never the root (which holds plugin.json, routes/, lore/)."""
+    files, folders = set(), set()
+    for face in faces if isinstance(faces, list) else []:
+        if not isinstance(face, dict):
+            continue
+        for key in _FACE_ASSET_KEYS:
+            rel = _norm_plugin_rel(face.get(key))
+            if not rel:
+                continue
+            files.add(rel)
+            if "/" in rel:
+                folders.add(rel.rsplit("/", 1)[0])
+    return frozenset(files), frozenset(folders)
+
+
+def is_public_face_asset(rel: str, files, folders) -> bool:
+    if rel in files:
+        return True
+    if "/" not in rel:
+        return False
+    folder = rel.rsplit("/", 1)[0]
+    return folder in folders and Path(rel).suffix.lower() in _FACE_FOLDER_EXTS
+
+
+def plugin_static_blueprint(plugin_id: str, plugin_dir, faces):
+    """Blueprint serving GET /plugins/<plugin_id>/<path> (replaces static_folder=<plugin dir>)."""
+    import mimetypes
+    from flask import Blueprint, abort
+
+    files, folders = face_public_paths(faces)
+    root = str(plugin_dir)
+    bp = Blueprint(f"plugin_static_{plugin_id}", plugin_id)
+
+    @bp.route(f"/plugins/{plugin_id}/<path:filename>", methods=["GET"])
+    def plugin_static(filename):
+        rel = _norm_plugin_rel(filename)
+        if rel is None:
+            abort(404)
+        if not is_public_face_asset(rel, files, folders):
+            from routes.canvas import _private_canvas_api_denied
+            denied = _private_canvas_api_denied(f"plugin file {plugin_id}/<non-face>")
+            if denied:
+                return denied
+        from services.safe_open import send_file_beneath
+        resp = send_file_beneath(root, rel, mimetype=mimetypes.guess_type(rel)[0] or "application/octet-stream")
+        if resp is None:
+            abort(404)
+        resp.headers["X-Content-Type-Options"] = "nosniff"
+        return resp
+
+    return bp
+
+
 # ── Plugin loading (Flask startup) ─────────────────────────────────────
 
 
@@ -640,15 +726,9 @@ def load_plugins(app):
             # ── Serve face scripts + CSS as static assets under /plugins/<id>/ ──
             faces = manifest.get("faces", [])
             if faces:
-                from flask import Blueprint
-                static_bp = Blueprint(
-                    f"plugin_static_{plugin_id}",
-                    plugin_id,
-                    static_folder=str(plugin_dir),
-                    static_url_path=f"/plugins/{plugin_id}"
-                )
-                app.register_blueprint(static_bp)
-                logger.info(f"[Plugin:{plugin_id}] Static assets at /plugins/{plugin_id}/")
+                app.register_blueprint(plugin_static_blueprint(plugin_id, plugin_dir, faces))
+                logger.info(f"[Plugin:{plugin_id}] Static assets at /plugins/{plugin_id}/ "
+                            f"(face assets public, rest of the plugin dir owner-only)")
 
             # ── Copy example profiles (only if they don't exist yet) ──
             profiles_dir = Path("/app/runtime/profiles")
