@@ -121,3 +121,63 @@ def test_wildcard_page_id_is_not_a_glob(client, monkeypatch):
     _as(monkeypatch, "user_123")
     r = client.get("/api/canvas/versions/%2A")
     assert r.status_code == 200 and r.get_json()["count"] == 0
+
+
+# ── /api/canvas/build-log/<project> (2026-11-27) ─────────────────────────────────────────────────────────────────
+# Returns the tenant agent's parsed z-code session lines (agent text, commands run, file paths). Under the same
+# public-read /api/canvas/ prefix with no gate of its own, and any project name falls back to ALL session files, so
+# test-dev answered a logged-out GET /api/canvas/build-log/x with 200 and 24,875 B. Its one UI caller
+# (default-pages/website-setup.html) uses authGet (Bearer + same-origin cookie). Now: auth off -> open (as /pages/),
+# else a verified Clerk session or the tenant's own agent key.
+
+BUILD_SECRET = "agent-session-marker-text"
+
+
+@pytest.fixture()
+def build_log(canvas, tmp_path, monkeypatch):
+    import json
+    ws = tmp_path / "ws"
+    sessions = ws / "Agent" / "scripts" / "logs" / "zcode-sessions"
+    sessions.mkdir(parents=True)
+    line = {"type": "assistant", "timestamp": "2026-11-27T16:00:00Z",
+            "message": {"content": [{"type": "text", "text": BUILD_SECRET}]}}
+    (sessions / "s1.jsonl").write_text(json.dumps(line) + "\n")
+    monkeypatch.setattr(canvas, "WORKSPACE_DIR", ws)
+    monkeypatch.setattr(canvas, "_ZCODE_SESSIONS_DIR", sessions)
+    return canvas
+
+
+@pytest.mark.parametrize("project", ["x", "my-site"])
+def test_anonymous_build_log_denied(client, build_log, monkeypatch, project):
+    _as(monkeypatch, None)
+    for accept in ("application/json", "text/html"):
+        r = client.get(f"/api/canvas/build-log/{project}", headers={"Accept": accept})
+        assert r.status_code == 401, (project, accept)
+        assert BUILD_SECRET.encode() not in r.data
+
+
+def test_signed_in_user_gets_build_log(client, build_log, monkeypatch):
+    _as(monkeypatch, "user_123")
+    r = client.get("/api/canvas/build-log/x")
+    assert r.status_code == 200 and r.get_json()["status"] == "ok"
+    assert any(BUILD_SECRET in ln for ln in r.get_json()["lines"])
+
+
+def test_tenant_agent_key_gets_build_log_wrong_key_does_not(client, build_log, monkeypatch):
+    _as(monkeypatch, None)
+    monkeypatch.setenv("AGENT_API_KEY", "k-agent")
+    assert client.get("/api/canvas/build-log/x", headers={"X-Agent-Key": "k-agent"}).status_code == 200
+    r = client.get("/api/canvas/build-log/x", headers={"X-Agent-Key": "wrong"})
+    assert r.status_code == 401 and BUILD_SECRET.encode() not in r.data
+
+
+def test_build_log_auth_off_default_unchanged(client, build_log, monkeypatch):
+    monkeypatch.setattr(build_log, "CANVAS_REQUIRE_AUTH", False)
+    _as(monkeypatch, None)
+    r = client.get("/api/canvas/build-log/x")
+    assert r.status_code == 200 and any(BUILD_SECRET in ln for ln in r.get_json()["lines"])
+
+
+def test_build_log_bad_project_name_still_400_for_signed_in(client, build_log, monkeypatch):
+    _as(monkeypatch, "user_123")
+    assert client.get("/api/canvas/build-log/Bad.Name").status_code == 400
