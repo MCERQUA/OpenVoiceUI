@@ -2170,17 +2170,39 @@ def _canvas_data_denied(filename):
         return None                                   # self-hosted default: open
     if Path(filename).name in _PUBLIC_DATA_FILES:
         return None                                   # explicit, audited exemption
+    return _clerk_session_denied('canvas-data-auth', filename)
+
+
+def _clerk_session_denied(tag, what):
+    """401 JSON Response unless the request carries a verified Clerk session, else None. Fails CLOSED.
+
+    The session check _canvas_data_denied has always made, factored out (2026-11-27) so a private
+    /api/canvas/ GET that is not a _data file reuses it instead of growing a second policy."""
     try:
         from services.auth import get_token_from_request, verify_clerk_token
         token = get_token_from_request()
         user_id = verify_clerk_token(token) if token else None
     except Exception as exc:                          # noqa: BLE001 -- fail closed
-        logger.warning('[canvas-data-auth] verify error on %s: %s', filename, exc)
+        logger.warning('[%s] verify error on %s: %s', tag, what, exc)
         user_id = None
     if user_id:
         return None
-    logger.warning('[canvas-data-auth] DENIED %s (no valid token)', filename)
+    logger.warning('[%s] DENIED %s (no valid token)', tag, what)
     return jsonify({'error': 'unauthorized'}), 401
+
+
+def _private_canvas_api_denied(what):
+    """Gate for an /api/canvas/ GET that returns tenant-private data and is not tied to one page.
+
+    app.py waves every /api/canvas/ GET past its global check (_PUBLIC_READ_PREFIXES), so such a route must gate
+    itself. Same acceptance as the page/history gates: CANVAS_REQUIRE_AUTH off -> open (as /pages/); else the
+    tenant's own agent key (_agent_key_presented) or a verified Clerk session (_clerk_session_denied).
+    """
+    if not CANVAS_REQUIRE_AUTH:
+        return None
+    if _agent_key_presented():
+        return None
+    return _clerk_session_denied('canvas-private-api', what)
 
 @canvas_bp.route('/api/canvas/data/<path:filename>', methods=['GET'])
 def canvas_data(filename):
@@ -2629,11 +2651,18 @@ def canvas_build_log(project):
     GET /api/canvas/build-log/<project>?lines=300&since=<iso-timestamp>
     Returns: {"lines": [...], "status": "ok", "sources": N, "updated_at": "..."}
     Returns: {"lines": [], "status": "no_log"} if no JSONL files found yet.
+
+    PRIVATE: the tenant agent's own session lines (its text, the commands it ran, file paths), and an unknown
+    project falls back to ALL session files. Gated (2026-11-27): test-dev served it logged-out, 200 / 24,875 B.
+    The UI caller (default-pages/website-setup.html) sends Bearer + cookie via authGet.
     """
     import re as _re
     import json as _json
     if not _re.match(r'^[a-z0-9][a-z0-9\-_]{0,80}$', project):
         return jsonify({'error': 'Invalid project name'}), 400
+    denied = _private_canvas_api_denied('build-log/' + project)   # name validated first: safe to log
+    if denied:
+        return denied
 
     try:
         n_lines = min(int(request.args.get('lines', 300)), 1000)
