@@ -235,7 +235,6 @@ def create_app(config_override: dict = None):
             '/api/vault/oauth/relay/',     # single-callback OAuth relay (GET only): forwards code+state to
                                            # an allow-listed tenant callback; reads no vault, exchanges nothing
             '/plugins/',      # Plugin static assets — face scripts, CSS, previews
-            '/api/theme',     # theme config — loaded before Clerk init
             '/faces/custom/', # custom face HTML — loaded in iframe by face-box
             '/registry/',     # Pinokio registry check-in — accessed by Pinokio, not logged-in user
             '/checkpoints/',  # Pinokio snapshot endpoint — called from /registry/checkin page JS
@@ -267,6 +266,10 @@ def create_app(config_override: dict = None):
             '/api/suno',      # GET read actions only (status/list/...) — see _PUBLIC_READ_ACTIONS;
                               # every generation action is gated on GET and POST (SEC-9)
             '/api/profiles',  # GET profile config — activate/save writes gated (SEC-10)
+            '/api/theme',     # GET theme colours — loaded before Clerk init. POST /api/theme and
+                              # /api/theme/reset were all-method public until 2026-11-27, so anyone
+                              # could restyle a tenant's UI; their callers (ThemeManager via the
+                              # signed-in SettingsPanel / ProfileSwitcher) carry the __session cookie.
             '/api/maps/config',  # GET Google-Maps JS API key — canvas iframe pages can't
                                  # authenticate (window.authFetch not injected there) and the
                                  # JS key is browser-exposed BY DESIGN (Google Maps JS loads it
