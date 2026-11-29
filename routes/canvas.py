@@ -1404,6 +1404,16 @@ def canvas_pages_proxy(path):
                                         path='/pages/', secure=True, httponly=True, samesite='Strict')
                     except Exception as exc:  # never fail a page serve over the grant
                         logger.warning('[canvas] could not mint asset grant: %s', exc)
+                    # Same, for the /uploads/ media the page embeds (SEC-062 owner-media grant, see
+                    # routes/static_files.py UPLOAD_ASSET_COOKIE): its own cookie, scoped to /uploads/.
+                    try:
+                        from routes.static_files import (UPLOAD_ASSET_COOKIE, mint_upload_asset_grant,
+                                                         upload_asset_grant_ttl_s)
+                        resp.set_cookie(UPLOAD_ASSET_COOKIE, mint_upload_asset_grant(),
+                                        max_age=upload_asset_grant_ttl_s(), path='/uploads/',
+                                        secure=True, httponly=True, samesite='Strict')
+                    except Exception as exc:  # never fail a page serve over the grant
+                        logger.warning('[canvas] could not mint upload asset grant: %s', exc)
                 resp.headers['Cache-Control'] = 'private, no-cache, no-store, must-revalidate, max-age=0'
                 resp.headers['Pragma'] = 'no-cache'
                 resp.headers['Expires'] = '0'
