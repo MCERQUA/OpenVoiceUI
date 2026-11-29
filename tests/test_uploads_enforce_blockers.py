@@ -122,7 +122,8 @@ def test_stale_session_is_recorded_as_expired_not_invalid(client, up, clerk):
     assert r.status_code == 200                      # shadow still serves
     rows = _rows(up)
     assert len(rows) == 1
-    assert rows[0]["grants"] == {"agent_key": "absent", "signature": "absent", "session": "expired"}
+    assert rows[0]["grants"] == {"agent_key": "absent", "signature": "absent", "upload_cookie": "absent",
+                                 "session": "expired"}
     assert rows[0]["reason"] == "session-expired"
     assert rows[0]["enforce_action"] == "login-redirect"
 
