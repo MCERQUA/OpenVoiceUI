@@ -624,6 +624,59 @@ def _upload_grant_ok(token: str) -> bool:
     return hmac.compare_digest(_chunk_sig('grant', exp, m.group(2), _chunk_tenant()), m.group(3))
 
 
+# ── Owner-media grant for /uploads/ (SEC-062 enforce prerequisite) ─────────────────────────────────────────────────
+# A media element (<img>, <video>, <audio>) sends cookies, never an Authorization header, and the only auth cookie a
+# canvas page has is __session: a ~60 s Clerk JWT that nothing on a canvas page refreshes (the shell's 50 s
+# _syncSessionCookie does not run on a top-level page and is throttled in a suspended iOS tab). So every lazy image
+# and every video Range request a page makes after its first minute presents an expired token. Measured 2026-11-22..29
+# (shadow logs joined with nginx): 1,488 owner-browser rows, reason session-expired, enforce_action 401, on allstate,
+# hrsf and sunroom; 1,204 of the 1,277 that matched came from /pages/bulk-image-uploader.html (mostly .mp4 ranges).
+# The /pages/ asset gate solved the same thing with ovu_canvas_assets, scoped to /pages/ so it never reaches here.
+# This is its sibling for /uploads/: minted by routes/canvas.py on the SAME verified-viewer page serve, same TTL, same
+# per-instance key and tenant binding, under its own purpose label so neither grant stands in for the other. It is a
+# viewer credential for single files only: never the /api/uploads listing, never an always-private area.
+UPLOAD_ASSET_COOKIE = 'ovu_upload_assets'
+_UPLOAD_ASSET_RE = re.compile(r'^u1\.([0-9]{1,12})\.([0-9a-f]{16})\.([0-9a-f]{64})$')
+
+
+def upload_asset_grant_ttl_s() -> int:
+    """Same lifetime as the /pages/ asset grant (OVU_CANVAS_ASSET_GRANT_TTL_H, default 12 h)."""
+    try:
+        return max(60, int(float(os.getenv('OVU_CANVAS_ASSET_GRANT_TTL_H', '12')) * 3600))
+    except ValueError:
+        return 12 * 3600
+
+
+def mint_upload_asset_grant() -> str:
+    """Grant to load single /uploads/ files, for a viewer a private-page serve has just verified."""
+    import secrets
+    import time
+    exp = int(time.time()) + upload_asset_grant_ttl_s()
+    nonce = secrets.token_hex(8)
+    return f'u1.{exp}.{nonce}.{_chunk_sig("upload-assets", exp, nonce, _chunk_tenant())}'
+
+
+def _upload_asset_cookie_state() -> str:
+    """'ok' | 'absent' | 'expired' | 'invalid'. Fails closed."""
+    import time
+    raw = request.cookies.get(UPLOAD_ASSET_COOKIE)
+    if not raw:
+        return 'absent'
+    try:
+        m = _UPLOAD_ASSET_RE.match(raw.strip())
+        if not m:
+            return 'invalid'
+        exp, now = int(m.group(1)), time.time()
+        if exp > now + upload_asset_grant_ttl_s() + 60:
+            return 'invalid'
+        if not hmac.compare_digest(_chunk_sig('upload-assets', exp, m.group(2), _chunk_tenant()), m.group(3)):
+            return 'invalid'
+        return 'ok' if exp > now else 'expired'
+    except Exception as exc:                            # noqa: BLE001 -- fail closed
+        logger.warning('[uploads-auth] upload asset grant check failed: %s', exc)
+        return 'invalid'
+
+
 def _clerk_configured() -> bool:
     return bool((os.getenv('CLERK_PUBLISHABLE_KEY') or os.getenv('VITE_CLERK_PUBLISHABLE_KEY', '')).strip())
 
@@ -1066,14 +1119,18 @@ def _upload_signature_state(filename):
     return upload_links.verify('/uploads/' + filename, request.args.get('exp'), request.args.get('sig'))
 
 
-def _upload_grants(filename, listing=False):
+def _upload_grants(filename, listing=False, private=False):
     """Evaluate grants cheapest-first, stopping at the first that holds. Returns
     (granted_by or None, {grant: state}) — states are only complete when nothing granted.
-    A listing (/api/uploads) has no signed-link grant: a signature opens one file, never the index."""
+    A listing (/api/uploads) has no signed-link grant: a signature opens one file, never the index.
+    The owner-media cookie (UPLOAD_ASSET_COOKIE) opens public-area single files only: never the
+    listing, never an always-private area."""
     states = {}
     checks = [('agent_key', _upload_agent_key_state)]
     if not listing:
         checks.append(('signature', lambda: _upload_signature_state(filename)))
+    if not listing and not private:
+        checks.append(('upload_cookie', _upload_asset_cookie_state))
     checks.append(('session', _upload_session_state))
     for name, check in checks:
         states[name] = check()
@@ -1084,7 +1141,7 @@ def _upload_grants(filename, listing=False):
 
 def _upload_deny_reason(states):
     """The most specific reason: the first PRESENTED credential that failed, else no credential."""
-    for name in ('signature', 'agent_key', 'session'):
+    for name in ('signature', 'agent_key', 'session', 'upload_cookie'):
         if states.get(name) not in (None, 'absent'):
             return f'{name}-{states[name]}'
     return 'no-credential'
@@ -1140,7 +1197,7 @@ def _upload_access_denied(filename, exists, listing=False, private=False):
     always = listing or private
     if not always and UPLOADS_AUTH_MODE not in ('shadow', 'enforce'):
         return None
-    granted_by, states = _upload_grants(filename, listing=listing)
+    granted_by, states = _upload_grants(filename, listing=listing, private=private)
     if granted_by:
         return None
     reason = _upload_deny_reason(states)

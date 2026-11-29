@@ -246,7 +246,8 @@ def test_shadow_records_which_grant_was_missing(client, enforce, monkeypatch):
     rows = _shadow_rows(enforce)
     assert [r["reason"] for r in rows] == [
         "signature-expired", "signature-invalid", "agent_key-invalid", "no-credential"]
-    assert rows[-1]["grants"] == {"agent_key": "absent", "signature": "absent", "session": "absent"}
+    assert rows[-1]["grants"] == {"agent_key": "absent", "signature": "absent", "upload_cookie": "absent",
+                                  "session": "absent"}
     assert rows[0]["grants"]["signature"] == "expired"
     # a granted request leaves no row
     assert client.get("/uploads/logo.png", headers={"X-Agent-Key": AGENT}).status_code == 200
