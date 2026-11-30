@@ -419,6 +419,14 @@ def base_css_for(style_id: str | None) -> bytes:
     fallback for unstyled markup and can never override page-authored CSS
     (the old hardcoded block silently beat page body{background} rules).
     Padding + scrollbar rules keep their historical !important behavior.
+
+    Headings are deliberately NOT coloured here. Zero specificity is not "never
+    wins": a :where(h2){color:...} rule still MATCHES the h2, and any matching
+    rule beats inheritance. With the legacy dark heading token (#ffffff) every
+    light page that coloured its body/cards but let headings inherit rendered
+    white titles on white cards (josh coi-approval, 2026-11-30: h1 1.08:1, h2
+    1:1). Headings now inherit the colour of the section they sit in, which is
+    the colour the page author chose for that section.
     """
     key = style_id or LEGACY_STYLE_ID
     cached = _base_css_cache.get(key)
@@ -451,7 +459,6 @@ def base_css_for(style_id: str | None) -> bytes:
         ':where(html,body){'
         f"color:{tokens['text']};"
         f"background:{tokens['bg']};}}"
-        f":where(h1,h2,h3,h4){{color:{tokens['heading']};}}"
         f":where(a){{color:{tokens['brand']};}}"
         '*,html,body{scrollbar-width:thin;'
         f"scrollbar-color:{tokens['scrollbar']} transparent;}}"
