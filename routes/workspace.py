@@ -366,6 +366,16 @@ def write_file():
     if content is None:
         return jsonify({'error': 'Missing content field'}), 400
 
+    # A canvas page saved through the file explorer gets the same browser-storage rule as
+    # POST /api/canvas/pages (services/canvas_storage_guard.py).
+    _parts = rel.strip('/').split('/')
+    if (_parts[0] == 'Canvas' and isinstance(content, str)
+            and _parts[-1].lower().endswith(('.html', '.htm'))):
+        from services.canvas_storage_guard import find_browser_storage, rejection_payload
+        _storage = find_browser_storage(content)
+        if _storage:
+            return jsonify(rejection_payload(_storage, _parts[-1])), 422
+
     try:
         target.write_text(content, create_dirs=True)   # no-follow walk, creates parents
         return jsonify({'ok': True, 'path': rel, 'size': len(content)})
