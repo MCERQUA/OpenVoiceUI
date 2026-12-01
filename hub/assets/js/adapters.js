@@ -238,6 +238,10 @@ function leadsList(raw, ctx = {}) {
   // PII (email, phone, address, fein, raw_data) is deliberately NOT carried into the view model.
   return {
     leads: needArray(K, raw, 'leads').map(l => ({
+      // id + outcome are not PII: the Booked / Junk / No answer buttons need the id to mark THIS lead, and the
+      // outcome the server holds (null = not marked yet). Anything else about the person stays out of the model.
+      id: Number.isInteger(l.id) ? l.id : null,
+      outcome: ['booked', 'junk', 'no_answer'].includes(l.outcome) ? l.outcome : null,
       name: l.name || '—', what: leadWhat(l), site: l.source_site || '—',
       when: when(need(K, l, 'created_at'), now), stage: cap(need(K, l, 'status'))
     }))
@@ -456,7 +460,7 @@ function teamRoster(raw) {
 }
 
 /* ---------- the hub summary (GET /api/biz/v1/hub/summary, OVU services/biz/hub.py) ---------- */
-const HUB_SECTIONS = ['customers', 'jobs', 'money', 'team', 'inventory', 'leads', 'seo', 'site'];
+const HUB_SECTIONS = ['customers', 'jobs', 'money', 'team', 'inventory', 'leads', 'seo', 'site', 'ads'];
 const VERDICTS = new Set(['ok', 'warn', 'bad', 'unknown']);
 const STATES = new Set(['live', 'empty', 'unreachable', 'not_built', 'sandbox']);   // HUB-SUMMARY-CONTRACT v1
 /** Validates the envelope and every section it promises; a section missing its verdict is a
@@ -478,7 +482,9 @@ function hubSummary(raw) {
     out[name] = {
       label: sct.label || cap(name), verdict, state,
       reason: sct.reason || (state === 'unknown' ? 'Not confirmed as measured' : ''), counts: (sct.counts && typeof sct.counts === 'object') ? sct.counts : {},
-      last_activity: sct.last_activity || null, domains: Array.isArray(sct.domains) ? sct.domains : []
+      last_activity: sct.last_activity || null, domains: Array.isArray(sct.domains) ? sct.domains : [],
+      // ads only: counts of this business's own ads work records ({unknown:true} = could not be counted); null = pack not on
+      work: sct.work && typeof sct.work === 'object' ? sct.work : null
     };
   }
   const overall = raw.overall && typeof raw.overall === 'object' ? raw.overall : {};
@@ -547,6 +553,142 @@ function inventoryProducts(raw) {
   };
 }
 
+
+/* ---------- advertising (2026-11-30) ----------
+   Measured numbers come from the platform ads store (/api/ads/v1/tables/*), money in MICROS (1,000,000 = one unit of
+   the account currency). A missing/null cost is UNKNOWN: a total that includes an unknown is unknown (null), never
+   a smaller number. `complete` is false when the store holds more rows than were read, so no page shows a partial
+   sum as the whole. Records (requests, updates, tests, go-live steps) are the business's own pack:ads records. */
+const micros = v => { const n = finiteNum(v); return n === null ? null : n / 1e6; };
+/** sum of a field over rows; null when there are no rows or ANY row's value is unknown. */
+const sumKnown = (rows, f) => {
+  if (!rows.length) return null;
+  let t = 0;
+  for (const r of rows) { const n = finiteNum(r[f]); if (n === null) return null; t += n; }
+  return t;
+};
+const strList = v => (Array.isArray(v) ? v.filter(x => typeof x === 'string' && x.trim()) : []);
+
+/** ads.config: raw = ads_config list (limit 1). No record -> exists:false and every field null/empty (the views then use
+    plain defaults and say the settings are not filled in). Nothing here is a client default. */
+function adsConfig(raw) {
+  const K = 'ads.config';
+  const rec = bizRecords(K, raw)[0];
+  if (!rec) return { exists: false, currency: null, locale: null, timezone: null, gauges: [], stop_lines: {}, platforms: [],
+    status_sets: {}, hub_title: null, platform_label: null, lead_outcomes: [], budget: {}, owner_view: {} };
+  const d = bizData(rec);
+  const obj = v => (v && typeof v === 'object' && !Array.isArray(v) ? v : {});
+  return {
+    exists: true, id: rec.id,
+    currency: typeof d.currency === 'string' && /^[A-Za-z]{3}$/.test(d.currency.trim()) ? d.currency.trim().toUpperCase() : null,
+    locale: typeof d.locale === 'string' && d.locale.trim() ? d.locale.trim() : null,
+    timezone: typeof d.timezone === 'string' && d.timezone.trim() ? d.timezone.trim() : null,
+    gauges: (Array.isArray(d.gauges) ? d.gauges : []).filter(g => g && typeof g === 'object' && typeof g.label === 'string')
+      .map(g => ({ key: String(g.key || g.label), label: g.label, feed: typeof g.feed === 'string' ? g.feed : null,
+        direction: g.direction === 'above' ? 'above' : 'below', stop_line: finiteNum(g.stop_line), max: finiteNum(g.max),
+        format: typeof g.format === 'string' ? g.format : null, action_text: typeof g.action_text === 'string' ? g.action_text : null })),
+    stop_lines: obj(d.stop_lines), platforms: strList(d.platforms).map(x => x.toLowerCase()), status_sets: obj(d.status_sets),
+    hub_title: typeof d.hub_title === 'string' && d.hub_title.trim() ? d.hub_title.trim() : null,
+    platform_label: typeof d.platform_label === 'string' && d.platform_label.trim() ? d.platform_label.trim() : null,
+    lead_outcomes: strList(d.lead_outcomes), budget: obj(d.budget), owner_view: obj(d.owner_view)
+  };
+}
+
+/** ads.board: GET /api/biz/v1/ads/board (counts only). Needs `lists`; every list keeps its own counts. */
+function adsBoard(raw) {
+  const K = 'ads.board';
+  const lists = need(K, raw, 'lists');
+  if (!lists || typeof lists !== 'object') throw new ShapeError(K, 'lists');
+  const out = {};
+  for (const [name, l] of Object.entries(lists)) {
+    out[name] = { total: finiteNum(l && l.total), open: finiteNum(l && l.open), done: finiteNum(l && l.done) };
+  }
+  return { config_exists: !!(raw.config && raw.config.exists), empty: !!raw.empty, lists: out };
+}
+
+/** ads.results: raw = [campaigns table, campaign_by_date table]. */
+function adsResults(raws) {
+  const K = 'ads.results';
+  if (!Array.isArray(raws) || raws.length < 2) throw new ShapeError(K, 'two tables');
+  const [cs, cd] = raws;
+  const camps = needArray(K, cs, 'rows'), days = needArray(K, cd, 'rows');
+  const total = need(K, cd, 'total');
+  const complete = Number.isInteger(total) && total === days.length;
+  const byId = new Map();
+  for (const d of days) { const k = String(d.campaign_id); (byId.get(k) || byId.set(k, []).get(k)).push(d); }
+  const campaigns = camps.map(c => {
+    const rows = byId.get(String(c.campaign_id)) || [];
+    return {
+      id: String(c.campaign_id), name: c.name || '—', status: c.status || null, channel: c.channel || null,
+      budget: micros(c.budget_micros), days: rows.length,
+      spend: micros(sumKnown(rows, 'cost_micros')), clicks: sumKnown(rows, 'clicks'),
+      impressions: sumKnown(rows, 'impressions'), conversions: sumKnown(rows, 'conversions')
+    };
+  });
+  const dates = new Map();
+  for (const d of days) { const k = String(d.date); (dates.get(k) || dates.set(k, []).get(k)).push(d); }
+  const daily = [...dates.keys()].sort().map(date => {
+    const rows = dates.get(date);
+    return { date, spend: micros(sumKnown(rows, 'cost_micros')), clicks: sumKnown(rows, 'clicks'), conversions: sumKnown(rows, 'conversions') };
+  });
+  return {
+    complete, window: cd.window && cd.window.from && cd.window.to ? { from: cd.window.from, to: cd.window.to } : null,
+    newest_as_of: cd.newest_as_of || null, campaigns, daily,
+    totals: { spend: micros(sumKnown(days, 'cost_micros')), clicks: sumKnown(days, 'clicks'),
+      impressions: sumKnown(days, 'impressions'), conversions: sumKnown(days, 'conversions'), rows: days.length }
+  };
+}
+
+/** ads.terms: raw = [search_terms table]. The remainder row Google folds hidden terms into is its own line. */
+function adsTerms(raws) {
+  const K = 'ads.terms';
+  const t = Array.isArray(raws) ? raws[0] : raws;
+  const rows = needArray(K, t, 'rows'), total = need(K, t, 'total');
+  const by = new Map(); const rem = [];
+  for (const r of rows) {
+    if (r.remainder === true) { rem.push(r); continue; }
+    const k = String(r.search_term);
+    (by.get(k) || by.set(k, []).get(k)).push(r);
+  }
+  const terms = [...by.entries()].map(([term, rs]) => ({
+    term, status: rs[rs.length - 1].status || null, spend: micros(sumKnown(rs, 'cost_micros')),
+    clicks: sumKnown(rs, 'clicks'), impressions: sumKnown(rs, 'impressions'), conversions: sumKnown(rs, 'conversions')
+  })).sort((a, b) => (b.spend ?? -1) - (a.spend ?? -1) || (b.clicks ?? -1) - (a.clicks ?? -1));
+  return {
+    complete: Number.isInteger(total) && total === rows.length, rows: rows.length, terms,
+    remainder: rem.length ? { spend: micros(sumKnown(rem, 'cost_micros')), clicks: sumKnown(rem, 'clicks'), impressions: sumKnown(rem, 'impressions') } : null
+  };
+}
+
+/** The ads store serves json columns (headlines, descriptions) as a JSON-ENCODED STRING (measured against the live store
+    2026-11-30), not an array. Parse it; anything unparseable is an empty list, never a guess. */
+const jsonList = v => {
+  if (Array.isArray(v)) return v;
+  if (typeof v === 'string') { try { const j = JSON.parse(v); return Array.isArray(j) ? j : []; } catch (_) { return []; } }
+  return [];
+};
+
+/** ads.adtext: raw = [ads table]; live (enabled) ads first. Only the text the ads store holds. */
+function adsAdText(raws) {
+  const K = 'ads.adtext';
+  const t = Array.isArray(raws) ? raws[0] : raws;
+  const ads = needArray(K, t, 'rows').map(a => ({
+    id: String(a.ad_id), status: a.status || null, headlines: jsonList(a.headlines),
+    descriptions: jsonList(a.descriptions), final_url: a.final_url || null
+  }));
+  ads.sort((a, b) => (b.status === 'ENABLED') - (a.status === 'ENABLED'));
+  return { ads };
+}
+
+/** ads.requests / updates / tests / golive: raw = a record list. The record's own fields are carried as they are:
+    open text stays text. `more` = the list had another page that was not read. */
+function adsRecords(key) {
+  return raw => ({
+    records: bizRecords(key, raw).map(r => ({ id: r.id, created_at: r.created_at || null, updated_at: r.updated_at || null, d: bizData(r) })),
+    more: !!(raw && raw.next_cursor)
+  });
+}
+
 /* ---------- registry ---------- */
 
 export const ADAPTERS = {
@@ -564,6 +706,15 @@ export const ADAPTERS = {
   'team.roster':        { fn: teamRoster,       provides: ['roster'], unbacked: ['threads','files'] },
   'hub.summary':        { fn: hubSummary,       provides: ['sections','order','overall'], unbacked: [] },
   'business.profile':   { fn: businessProfile,  provides: ['name','initials','phone','email','address','website','gbp_url','license_no','timezone','services','service_area','updated'], unbacked: [] },
+  'ads.config':         { fn: adsConfig,        provides: ['exists','currency','locale','timezone','gauges','stop_lines','platforms','status_sets','hub_title','platform_label','lead_outcomes','budget','owner_view'], unbacked: [] },
+  'ads.board':          { fn: adsBoard,         provides: ['config_exists','empty','lists'], unbacked: [] },
+  'ads.results':        { fn: adsResults,       provides: ['complete','window','newest_as_of','campaigns','daily','totals'], unbacked: [] },
+  'ads.terms':          { fn: adsTerms,         provides: ['complete','rows','terms','remainder'], unbacked: [] },
+  'ads.adtext':         { fn: adsAdText,        provides: ['ads'], unbacked: [] },
+  'ads.requests':       { fn: adsRecords('ads.requests'), provides: ['records','more'], unbacked: [] },
+  'ads.updates':        { fn: adsRecords('ads.updates'),  provides: ['records','more'], unbacked: [] },
+  'ads.tests':          { fn: adsRecords('ads.tests'),    provides: ['records','more'], unbacked: [] },
+  'ads.golive':         { fn: adsRecords('ads.golive'),   provides: ['records','more'], unbacked: [] },
   'inventory.products': { fn: inventoryProducts, provides: ['products'], unbacked: [] }
 };
 
