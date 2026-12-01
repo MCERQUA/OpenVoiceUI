@@ -155,6 +155,7 @@
  "canvas.dataforseo_proxy": "no-fs",
  "canvas.get_canvas_manifest": "fs-caller-path",
  "canvas.get_canvas_route": "no-fs",
+ "canvas.get_canvas_storage_findings": "fs-caller-path",
  "canvas.get_page_versions": "fs-caller-path",
  "canvas.handle_category": "fs-caller-path",
  "canvas.handle_page_metadata": "fs-caller-path",

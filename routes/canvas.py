@@ -46,6 +46,9 @@ from services.canvas_versioning import (
 
 from services.paths import APP_ROOT as _APP_ROOT, CANVAS_MANIFEST_PATH, CANVAS_PAGES_DIR, WORKSPACE_DIR, CODE_WORKSPACE_DIR
 from services.safe_open import Anchored  # noqa: E402
+# Module-level (not a local import in the route) so the CRT route classifier follows the calls and
+# sees the route's real file I/O (tests/test_biz_crt_matrix.py follows module globals only).
+import services.canvas_storage_findings as _storage_findings  # noqa: E402
 from services.safe_open import (
     UnsafePath, open_beneath as safe_open_beneath, open_dir_beneath as safe_open_dir_beneath,
     read_fd as safe_read_fd, split_rel as safe_split_rel, write_beneath as safe_write_beneath)
@@ -2475,13 +2478,13 @@ def get_canvas_storage_findings():
     GET /api/canvas/storage-findings            -> every open finding
     GET /api/canvas/storage-findings?page=x.html -> that page's open finding (or none)
     """
-    from services.canvas_storage_findings import LABEL, finding_for, open_findings
+    label = _storage_findings.LABEL
     page = (request.args.get('page') or '').strip()
     if page:
-        f = finding_for(page)
-        return jsonify({'label': LABEL, 'page': page, 'finding': f, 'count': 1 if f else 0})
-    items = open_findings()
-    return jsonify({'label': LABEL, 'findings': items, 'count': len(items)})
+        f = _storage_findings.finding_for(page)
+        return jsonify({'label': label, 'page': page, 'finding': f, 'count': 1 if f else 0})
+    items = _storage_findings.open_findings()
+    return jsonify({'label': label, 'findings': items, 'count': len(items)})
 
 
 @canvas_bp.route('/api/canvas/versions/<page_id>', methods=['GET'])
