@@ -2056,6 +2056,16 @@ def create_canvas_page():
                 'code': 'platform_page_reserved',
             }), 409
 
+        # Canvas pages keep state on the server, never in the browser (CLAUDE.md rule; ~108
+        # tenant pages were found violating it). Refuse the write - new page or update - and tell
+        # the agent exactly what to use instead. Pages already on disk are still served.
+        if isinstance(html_content, str):
+            from services.canvas_storage_guard import find_browser_storage, rejection_payload
+            _storage = find_browser_storage(html_content)
+            if _storage:
+                logger.warning('Canvas page %s rejected: %d browser-storage use(s)', filename, len(_storage))
+                return jsonify(rejection_payload(_storage, filename)), 422
+
         CANVAS_PAGES_DIR.mkdir(parents=True, exist_ok=True)
         filepath = CANVAS_PAGES_DIR / filename
 
