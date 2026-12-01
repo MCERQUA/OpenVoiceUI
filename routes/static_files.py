@@ -1353,8 +1353,24 @@ def serve_upload(filename):
         '.csv': 'text/csv; charset=utf-8',
         '.zip': 'application/zip',
     }
+    # Python's mimetypes table in the image has no entry for these safe-inline types, so they
+    # went out as application/octet-stream; with nosniff a browser then neither plays nor
+    # renders them (measured 2026-12-01 in jambot/openvoiceui:latest: guess_type -> None for
+    # .m4a, .ogg, .webp). Name their real mime explicitly.
+    _INLINE_MIME = {'.m4a': 'audio/mp4', '.ogg': 'audio/ogg', '.webp': 'image/webp'}
+    if _ext in _INLINE_MIME:
+        resp.headers['Content-Type'] = _INLINE_MIME[_ext]
     if _ext not in _SAFE_INLINE:
         resp.headers['Content-Type'] = _DOWNLOAD_MIME.get(_ext, 'text/plain; charset=utf-8')
+        resp.headers['Content-Disposition'] = (
+            'attachment; filename="%s"' % Path(filename).name.replace('"', ''))
+    elif request.args.get('download'):
+        # ?download=1 (2026-12-01, client link standard): the SAME save-to-disk contract
+        # /generated_music/ has had since June. A texted media link is an owner's deliverable;
+        # an attachment is what makes iOS Safari offer "View / Download" instead of only
+        # playing it. Mime, nosniff and the media CSP below are unchanged; only the
+        # disposition flips. Without the flag nothing changes (canvas <img>/<video> embeds).
+        # SEC-062 signed links: exp/sig cover the path, so the extra flag does not break them.
         resp.headers['Content-Disposition'] = (
             'attachment; filename="%s"' % Path(filename).name.replace('"', ''))
     resp.headers['X-Content-Type-Options'] = 'nosniff'
