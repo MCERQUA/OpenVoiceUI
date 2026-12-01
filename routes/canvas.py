@@ -2411,6 +2411,15 @@ def workspace_file_write():
     rel = _workspace_rel(raw)
     if rel is None:
         return jsonify({'error': 'invalid path'}), 400
+    # Same browser-storage rule as PUT /api/workspace/file (routes/workspace.py) and
+    # POST /api/canvas/pages: a Canvas/*.html page is refused before anything is written.
+    _parts = rel.strip('/').split('/')
+    if _parts[0] == 'Canvas' and _parts[-1].lower().endswith(('.html', '.htm')):
+        from services.canvas_storage_guard import find_browser_storage, rejection_payload
+        _storage = find_browser_storage(content)
+        if _storage:
+            logger.warning('Workspace page %s rejected: %d browser-storage use(s)', rel, len(_storage))
+            return jsonify(rejection_payload(_storage, _parts[-1])), 422
     try:
         safe_write_beneath(str(_workspace_root()), rel, encoded, mode=_WORKSPACE_FILE_MODE,
                            create_dirs=True, dir_mode=_WORKSPACE_DIR_MODE)
