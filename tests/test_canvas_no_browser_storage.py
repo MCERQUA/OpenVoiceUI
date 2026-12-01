@@ -1,7 +1,7 @@
 """Canvas pages keep state on the server, never in the browser.
 
 A page whose script calls localStorage/sessionStorage/indexedDB is refused at
-every API write path (POST /api/canvas/pages, PUT /api/workspace/file?path=Canvas/...)
+every API write path (POST /api/canvas/pages, PUT and POST /api/workspace/file, path Canvas/...)
 with a 422 that tells the agent what to do instead. Comments, visible text and
 strings that merely MENTION localStorage are fine; so is a page that uses
 /api/canvas/data, and reading Clerk's own session key.
@@ -176,6 +176,39 @@ def test_workspace_put_clean_canvas_page_is_accepted(workspace):
     r = client.put("/api/workspace/file?path=Canvas/todo.html", json={"content": SERVER_STATE})
     assert r.status_code == 200
     assert (canvas_dir / "todo.html").read_text() == SERVER_STATE
+
+
+# ---- POST /api/workspace/file (code-workspace editor, routes/canvas.py) ------
+
+@pytest.fixture
+def code_workspace(monkeypatch, tmp_path):
+    import routes.canvas as canvas
+    root = tmp_path / "code-workspace"
+    root.mkdir()
+    monkeypatch.setattr(canvas, "CODE_WORKSPACE_DIR", root)
+    return _client(canvas.canvas_bp), root
+
+
+def test_workspace_post_canvas_page_with_storage_is_rejected(code_workspace):
+    client, root = code_workspace
+    r = client.post("/api/workspace/file", json={"path": "Canvas/todo.html", "content": BAD})
+    assert r.status_code == 422
+    assert r.get_json()["error"] == "browser_storage_forbidden"
+    assert not (root / "Canvas" / "todo.html").exists()
+    assert not (root / "Canvas").exists()
+
+
+def test_workspace_post_clean_canvas_page_is_accepted(code_workspace):
+    client, root = code_workspace
+    r = client.post("/api/workspace/file", json={"path": "Canvas/todo.html", "content": SERVER_STATE})
+    assert r.status_code == 200
+    assert (root / "Canvas" / "todo.html").read_text() == SERVER_STATE
+
+
+def test_workspace_post_storage_outside_canvas_is_not_blocked(code_workspace):
+    client, root = code_workspace
+    r = client.post("/api/workspace/file", json={"path": "notes/todo.html", "content": BAD})
+    assert r.status_code == 200
 
 
 # ---- page linter (advisory: covers pages the agent writes straight to disk) --
