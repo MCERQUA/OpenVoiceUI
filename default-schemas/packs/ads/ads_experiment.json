@@ -1,0 +1,81 @@
+{
+  "collection": "ads_experiment",
+  "label": "Ads test",
+  "label_plural": "Test board",
+  "title_field": "name",
+  "description": "One row per test on the Test Board / Decision Queue. Results are measured from the ads store; typed numbers belong in results with a source.",
+  "required": [
+    "name"
+  ],
+  "fields": {
+    "name": {
+      "type": "string",
+      "label": "Test"
+    },
+    "lane": {
+      "type": "string",
+      "label": "Lane (exploit / explore / ...)"
+    },
+    "question": {
+      "type": "text",
+      "label": "Question it answers"
+    },
+    "variants": {
+      "type": "object",
+      "label": "Variants"
+    },
+    "metric": {
+      "type": "string",
+      "label": "Metric"
+    },
+    "start": {
+      "type": "string",
+      "label": "Starts (date or plain words)"
+    },
+    "status": {
+      "type": "enum",
+      "label": "Status",
+      "values": [
+        "queued",
+        "running",
+        "paused",
+        "decided",
+        "stopped"
+      ]
+    },
+    "decision": {
+      "type": "text",
+      "label": "Decision"
+    },
+    "owner_idea": {
+      "type": "text",
+      "label": "Owner's idea (his words)"
+    },
+    "results": {
+      "type": "list",
+      "items": "object",
+      "label": "Results",
+      "description": "{period, measured: {...}, source_ref}; never typed without a source."
+    },
+    "body": {
+      "type": "text",
+      "label": "Notes (open text)",
+      "description": "Free text the agent or a person writes: anything that does not fit a field. Never parsed for numbers."
+    },
+    "details": {
+      "type": "object",
+      "label": "More details",
+      "description": "Open structured extras (options, links, values, how-to steps). Shown as-is; never a measured number."
+    },
+    "source_ref": {
+      "type": "string",
+      "label": "Where this came from",
+      "description": "The message, file or mesh id this record was written from (provenance)."
+    },
+    "legacy_id": {
+      "type": "string",
+      "label": "Old id",
+      "description": "The id this had in the tenant's old workspace file (for example R34, E0), kept so a migration never loses the link."
+    }
+  }
+}

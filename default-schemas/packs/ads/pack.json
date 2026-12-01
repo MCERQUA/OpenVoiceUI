@@ -1,0 +1,78 @@
+{
+  "name": "ads",
+  "prefix": "ads",
+  "version": "1.0.0",
+  "label": "Advertising hub",
+  "description": "The human-authored half of a business's Ads Hub, as records instead of workspace files: per-business ads settings, the owner's requests (as tasks), updates and alerts, the test board, go-live steps and change requests. Measured ad numbers are NOT here: they live in the platform ads store (/api/ads/v1, filled only by the read-only collector) and reach the Hub through /api/biz/v1/hub/summary. Every record has an open text body the agent can write freely.",
+  "hooks": "ads",
+  "collections": [
+    "ads_config",
+    "ads_update",
+    "ads_experiment",
+    "ads_go_live_step",
+    "ads_build_request",
+    "ads_copy",
+    "ads_creative",
+    "ads_readiness_item"
+  ],
+  "extends": {
+    "task": {
+      "fields": {
+        "ads_request": {
+          "type": "boolean",
+          "label": "Owner request (Ads Hub)",
+          "description": "True = this task is something the owner asked for, shown on the Ads Hub Owner Requests page."
+        },
+        "ads_stands": {
+          "type": "text",
+          "label": "Where it stands",
+          "description": "One or two plain sentences: what is true right now."
+        },
+        "ads_quotes": {
+          "type": "list",
+          "items": "object",
+          "label": "The owner's own words",
+          "description": "Verbatim quotes: {ts, channel, text, src}. Never paraphrased, never invented."
+        },
+        "ads_owner_note": {
+          "type": "text",
+          "label": "Note for the owner"
+        },
+        "ads_owner_title": {
+          "type": "string",
+          "label": "Title the owner sees"
+        },
+        "ads_internal": {
+          "type": "boolean",
+          "label": "Internal only (not on the owner view)"
+        },
+        "ads_conflict": {
+          "type": "text",
+          "label": "Conflicts with"
+        },
+        "ads_last": {
+          "type": "datetime",
+          "label": "Last movement"
+        },
+        "ads_legacy_id": {
+          "type": "string",
+          "label": "Old id",
+          "description": "The id this had in the tenant's old workspace file (for example R34, E0), kept so a migration never loses the link."
+        },
+        "ads_details": {
+          "type": "object",
+          "label": "More details",
+          "description": "Open structured extras (options, links, values, how-to steps). Shown as-is; never a measured number."
+        }
+      },
+      "enum_add": {
+        "status": [
+          "waiting_on_admin",
+          "waiting_on_owner",
+          "in_progress",
+          "not_doing"
+        ]
+      }
+    }
+  }
+}
