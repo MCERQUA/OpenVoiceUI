@@ -9,11 +9,16 @@ anything happened there, and a verdict the tile can colour without doing arithme
 Two kinds of section:
   * local: read from this tenant's own business.db (the jail cell): customers, jobs, money,
     team, inventory. Counts are computed by the server over every record (never a page of rows).
-  * read-through: leads and SEO live in the platform service (:6350, the same one JamDash's
+  * read-through: leads, SEO and ads live in the platform service (:6350, the same one JamDash's
     fixture keys point at). The container calls it on its own bridge gateway; that service binds
     the caller to its tenant by source address and refuses any other tenant (403). We send the
     store's own tenant, never anything from the request. If it cannot be reached, the section is
     verdict unknown with a plain reason: never a guessed or cached-forever number.
+
+ads (added 2026-11-30): the platform ads store (/api/ads/v1, filled only by the host's read-only collector for the
+tenants in the host's ads registry). state empty = no ad account feeds this business (never zeros); the 30-day sums
+come from the collector's own last window and are left out (not guessed) when the store answers only part of it.
+When this business turned on pack:ads, `work` carries counts of its owner requests / updates / go-live steps.
 
 Nothing here returns a row: counts, sums of money, timestamps and verdicts only. The tenant
 is the store's (meta.tenant, verified against JAMBOT_TENANT when the store opened). A dev
@@ -32,11 +37,11 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 HUB_VERSION = 1
-SECTIONS = ('customers', 'jobs', 'money', 'team', 'inventory', 'leads', 'seo', 'site')
+SECTIONS = ('customers', 'jobs', 'money', 'team', 'inventory', 'leads', 'seo', 'site', 'ads')
 LABELS = {
     'customers': 'Customers', 'jobs': 'Jobs', 'money': 'Estimates, invoices and payments',
     'team': 'Team', 'inventory': 'Inventory', 'leads': 'Leads', 'seo': 'Get found (SEO)',
-    'site': 'Website',
+    'site': 'Website', 'ads': 'Advertising',
 }
 _RANK = {'unknown': 0, 'ok': 1, 'warn': 2, 'bad': 3}
 
@@ -45,6 +50,8 @@ JOB_DONE = ('completed', 'invoiced', 'paid')
 EST_OPEN = ('issued', 'sent')
 INV_UNPAID = ('sent', 'partial', 'overdue')
 SEO_STALE_DAYS = 45
+ADS_STALE_DAYS = 2            # the collector runs daily; older than this = warn
+ADS_READ_LIMIT = 5000         # /api/ads/v1 MAX_READ_LIMIT
 OVERDUE_BAD_DAYS = 30
 
 PLATFORM_PORT = 6350
@@ -245,6 +252,22 @@ def _inventory(conn, now):
                           '(low-stock is not computed yet)')
 
 
+def _ads_work(store):
+    """pack:ads counts (owner requests, updates, go-live steps) when this business turned the pack on; else None."""
+    try:
+        if not store.pack_enabled('ads'):
+            return None
+        from services.biz.packs import ads as _ads_pack
+        b = _ads_pack.board(store)
+    except Exception:          # never let the optional pack break the summary; say it could not be counted
+        return {'unknown': True}
+    L = b['lists']
+    return {'settings': b['config']['exists'], 'owner_requests_open': L['owner_requests']['open'],
+            'owner_requests': L['owner_requests']['total'], 'updates_open': L['ads_update']['open'],
+            'go_live_done': L['ads_go_live_step']['done'], 'go_live_steps': L['ads_go_live_step']['total'],
+            'tests': L['ads_experiment']['total']}
+
+
 LOCAL = (('customers', _customers), ('jobs', _jobs), ('money', _money), ('team', _team), ('inventory', _inventory))
 
 
@@ -376,24 +399,103 @@ def _seo_and_site(base, tenant, now):
     return seo, site
 
 
+def _num(v):
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) and v == v and v not in (float('inf'), float('-inf')) else None
+
+
+def _ads(base, tenant, now):
+    """The ads section from the platform ads store. Every number is the store's; none is guessed."""
+    try:
+        meta = _get(base, '/api/ads/v1/meta', tenant)
+    except Unreachable as e:
+        return _unknown('ads', f'Advertising unknown: {e.why}')
+    if not isinstance(meta, dict) or not isinstance(meta.get('tables'), list):
+        return _unknown('ads', 'Advertising unknown: the ads store answered without its tables')
+    if meta.get('tenant') != tenant:
+        # the store must answer for THIS business; anything else is refused, never shown (jail cell)
+        return _unknown('ads', 'Advertising unknown: the ads store answered for another business (refused)')
+    tables = {t.get('table'): t for t in meta['tables'] if isinstance(t, dict)}
+    rows_now = sum(int(t.get('rows_current') or 0) for t in tables.values() if isinstance(t.get('rows_current'), int))
+    run = meta.get('last_run') if isinstance(meta.get('last_run'), dict) else None
+    if not rows_now and not run:
+        return section('ads', verdict='unknown', state='empty', source='platform', counts={},
+                       reason='No ad account is connected to this business yet')
+    camp = tables.get('campaigns') or {}
+    counts = {'campaigns': camp.get('rows_current') if isinstance(camp.get('rows_current'), int) else None,
+              'last_run_status': run.get('status') if run else None,
+              'window_from': run.get('window_from') if run else None,
+              'window_to': run.get('window_to') if run else None}
+    last = _newest(*[t.get('newest_as_of') for t in tables.values()], (run or {}).get('finished_at'))
+    try:
+        cs = _get(base, f'/api/ads/v1/tables/campaigns?limit={ADS_READ_LIMIT}', tenant)
+        if cs.get('tenant') != tenant:
+            raise Unreachable('the ads store answered for another business (refused)')
+        crow = [r for r in (cs.get('rows') or []) if isinstance(r, dict)]
+        if isinstance(cs.get('total'), int) and cs['total'] == len(crow):
+            counts['campaigns_enabled'] = sum(1 for r in crow if r.get('status') == 'ENABLED')
+        wf, wt = counts['window_from'], counts['window_to']
+        if wf and wt:
+            d = _get(base, f'/api/ads/v1/tables/campaign_by_date?from={wf}&to={wt}&limit={ADS_READ_LIMIT}', tenant)
+            if d.get('tenant') != tenant:
+                raise Unreachable('the ads store answered for another business (refused)')
+            drow = [r for r in (d.get('rows') or []) if isinstance(r, dict)]
+            if isinstance(d.get('total'), int) and d['total'] == len(drow):      # the whole window, or no sums at all
+                def total(k):
+                    vals = [_num(r.get(k)) for r in drow]
+                    return None if any(v is None for v in vals) and vals else sum(v for v in vals if v is not None)
+                cost = total('cost_micros')
+                counts.update({'spend': round(cost / 1_000_000, 2) if cost is not None else None,
+                               'clicks': total('clicks'), 'impressions': total('impressions'),
+                               'conversions_google': (round(total('conversions'), 2)
+                                                      if total('conversions') is not None else None)})
+    except Unreachable as e:
+        return _unknown('ads', f'Advertising unknown: {e.why}')
+    except (AttributeError, TypeError, ValueError):
+        return _unknown('ads', 'Advertising unknown: the ads store answered something unexpected')
+    fin = _parse_ts((run or {}).get('finished_at') or (run or {}).get('started_at'))
+    age = (now - fin).days if fin else None
+    status = counts['last_run_status']
+    if status == 'failed':
+        v, why = 'bad', 'The last ads data pull failed'
+    elif status == 'running' and age is not None and age >= 1:
+        v, why = 'warn', 'The last ads data pull never finished'
+    elif age is None:
+        v, why = 'warn', 'Ad numbers are on file but when they were last read is not known'
+    elif age > ADS_STALE_DAYS:
+        v, why = 'warn', f'Ad numbers are {age} days old'
+    elif status == 'partial':
+        v, why = 'warn', 'The last ads data pull was only partly read'
+    else:
+        v = 'ok'
+        if counts.get('spend') is not None:
+            why = (f'{counts["spend"]:,.2f} spent (account currency), {counts["clicks"]} clicks in the last pull\'s window '
+                   f'({counts["window_from"]} to {counts["window_to"]}); conversions are Google-counted, not booked jobs')
+        else:
+            why = 'Ad account read today; spend for the window is not available'
+    return section('ads', verdict=v, state='live', source='platform', counts=counts, last_activity=last, reason=why)
+
+
 def read_through(tenant, now, *, sandbox=None):
     if sandbox:
         why = 'Not shown in a dev sandbox: sandbox data is fake and the real {} belong to the dev server'
         return {'leads': _unknown('leads', why.format('leads'), 'sandbox'),
                 'seo': _unknown('seo', why.format('SEO reports'), 'sandbox'),
-                'site': _unknown('site', why.format('site records'), 'sandbox')}
+                'site': _unknown('site', why.format('site records'), 'sandbox'),
+                'ads': _unknown('ads', why.format('ad numbers'), 'sandbox')}
     base = platform_base()
     if not base:
         why = 'the platform service is not connected to this server'
         return {'leads': _unknown('leads', f'Leads unknown: {why}'), 'seo': _unknown('seo', f'SEO unknown: {why}'),
-                'site': _unknown('site', f'Website unknown: {why}')}
+                'site': _unknown('site', f'Website unknown: {why}'),
+                'ads': _unknown('ads', f'Advertising unknown: {why}')}
 
     def run():
-        with ThreadPoolExecutor(max_workers=2) as ex:
+        with ThreadPoolExecutor(max_workers=3) as ex:
             f_leads = ex.submit(_leads, base, tenant, now)
             f_seo = ex.submit(_seo_and_site, base, tenant, now)
+            f_ads = ex.submit(_ads, base, tenant, now)
             seo, site = f_seo.result()
-            return {'leads': f_leads.result(), 'seo': seo, 'site': site}
+            return {'leads': f_leads.result(), 'seo': seo, 'site': site, 'ads': f_ads.result()}
 
     return _cached((base, tenant), run)
 
@@ -406,6 +508,9 @@ def summary(store, *, sandbox=None, now=None) -> dict:
         for name, fn in LOCAL:
             sections[name] = fn(conn, now)
     sections.update(read_through(store.tenant, now, sandbox=sandbox))
+    work = _ads_work(store)
+    if work is not None:
+        sections['ads'] = dict(sections['ads'], work=work)
     judged = [(n, s) for n, s in sections.items() if s['verdict'] != 'unknown']
     if judged:
         worst = max(judged, key=lambda ns: _RANK[ns[1]['verdict']])

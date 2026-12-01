@@ -720,7 +720,7 @@ FIELDS_READ = []
 
 # ═══════════════════ rules 1.6.0 (b): every route of the full app, classified by side effect ═══════════════════
 ROUTE_CLASSES_FILE = ROOT / 'tests' / 'crt_route_classes.json'
-BIZ_MODULES = ('routes.biz', 'services.biz.packs.risk_transfer')
+BIZ_MODULES = ('routes.biz', 'services.biz.packs.risk_transfer', 'services.biz.packs.ads')
 _BIZ_MARK = re.compile(r'\bget_store\(|\bBizStore\(|BIZ_DB_DIR|OVUI_DB_PATH|business\.db|staff-surface\.key|'
                        r'_surface_secret|\bservices\.biz\b|\broutes\.biz\b|biz_db_dir|biz_store')
 _EXEC_MARK = re.compile(r'\bpty\.|\bsubprocess\.|\bos\.system\(|\bos\.exec\w*\(|\bPopen\(|\bos\.spawn\w*\(|'

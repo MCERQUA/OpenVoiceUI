@@ -1,0 +1,55 @@
+{
+  "collection": "ads_readiness_item",
+  "label": "Readiness check",
+  "label_plural": "Readiness checks",
+  "title_field": "label",
+  "description": "A manual readiness item that no API can measure (was readiness-manual.json and the generator's MANUAL_ITEMS), answered by a person or the agent with a source.",
+  "required": [
+    "key",
+    "label"
+  ],
+  "fields": {
+    "key": {
+      "type": "string",
+      "label": "Key"
+    },
+    "label": {
+      "type": "string",
+      "label": "Check"
+    },
+    "group": {
+      "type": "string",
+      "label": "Group"
+    },
+    "state": {
+      "type": "enum",
+      "label": "State",
+      "values": [
+        "unknown",
+        "ok",
+        "warn",
+        "bad",
+        "not_needed"
+      ]
+    },
+    "checked_at": {
+      "type": "datetime",
+      "label": "Checked"
+    },
+    "body": {
+      "type": "text",
+      "label": "Notes (open text)",
+      "description": "Free text the agent or a person writes: anything that does not fit a field. Never parsed for numbers."
+    },
+    "details": {
+      "type": "object",
+      "label": "More details",
+      "description": "Open structured extras (options, links, values, how-to steps). Shown as-is; never a measured number."
+    },
+    "source_ref": {
+      "type": "string",
+      "label": "Where this came from",
+      "description": "The message, file or mesh id this record was written from (provenance)."
+    }
+  }
+}
