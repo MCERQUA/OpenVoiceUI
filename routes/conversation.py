@@ -2562,6 +2562,19 @@ def _conversation_inner():
     if user_message not in ('__session_start__',):
         _suno_prefix = _suno_failure_prefix() + _suno_prefix
 
+    # CANVAS-STORAGE advisory ([probation]): a canvas page written straight to disk that
+    # keeps state in browser storage is reported to the agent ONCE on its next real turn.
+    # See services/canvas_storage_findings.py; the page itself is never blocked or changed.
+    if user_message not in ('__session_start__',):
+        try:
+            from services.canvas_storage_findings import consume_agent_notice
+            _canvas_storage_note = consume_agent_notice()
+            if _canvas_storage_note:
+                _suno_prefix = _canvas_storage_note + _suno_prefix
+                logger.info('### Canvas-storage [probation] note injected into this turn')
+        except Exception as _e:
+            logger.warning(f'Canvas-storage note injection failed: {_e}')
+
     _gateway_message_with_suno = _suno_prefix + _gateway_message if _suno_prefix else _gateway_message
     message_with_context = context_prefix + _gateway_message_with_suno if context_prefix else _gateway_message_with_suno
     ai_response = None

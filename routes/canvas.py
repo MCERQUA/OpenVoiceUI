@@ -2459,6 +2459,22 @@ def canvas_mtime(filename):
 # Canvas Page Version History
 # ---------------------------------------------------------------------------
 
+@canvas_bp.route('/api/canvas/storage-findings', methods=['GET'])
+def get_canvas_storage_findings():
+    """[probation] advisory: canvas pages saved outside the API (direct file write, plugin
+    copy) that keep state in browser storage. Read-only; pages are never blocked or changed.
+    GET /api/canvas/storage-findings            -> every open finding
+    GET /api/canvas/storage-findings?page=x.html -> that page's open finding (or none)
+    """
+    from services.canvas_storage_findings import LABEL, finding_for, open_findings
+    page = (request.args.get('page') or '').strip()
+    if page:
+        f = finding_for(page)
+        return jsonify({'label': LABEL, 'page': page, 'finding': f, 'count': 1 if f else 0})
+    items = open_findings()
+    return jsonify({'label': LABEL, 'findings': items, 'count': len(items)})
+
+
 @canvas_bp.route('/api/canvas/versions/<page_id>', methods=['GET'])
 def get_page_versions(page_id):
     """List all saved versions of a canvas page.

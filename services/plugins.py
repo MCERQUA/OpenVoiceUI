@@ -625,6 +625,20 @@ def load_plugins(app):
                     if src.is_file() and not dst.exists():
                         _copy_into(src, CANVAS_PAGES_DIR, dst)   # canvas-pages: no-follow create
                         logger.info(f"[Plugin:{plugin_id}] Copied page: {Path(page_file).name}")
+                        # Browser-storage rule (services/canvas_storage_guard.py): plugin pages
+                        # are platform-shipped and the plugin already runs its own Python in this
+                        # process, so the copy is SCANNED AND WARNED, not refused - refusing would
+                        # leave a half-installed plugin (routes registered, page missing). The
+                        # finding ([probation]) is logged and listed at
+                        # /api/canvas/storage-findings; it is not pushed to the tenant agent,
+                        # because the fix belongs in the plugin repo, not the tenant's copy.
+                        try:
+                            from services.canvas_storage_findings import record_scan
+                            record_scan(Path(page_file).name,
+                                        Anchored(CANVAS_PAGES_DIR, dst).read_bytes(max_bytes=8 * 1024 * 1024),
+                                        source=f'plugin:{plugin_id}', notify_agent=False)
+                        except Exception as e:
+                            logger.warning(f"[Plugin:{plugin_id}] Browser-storage scan failed: {e}")
                         # Register in manifest so icon meta tag gets extracted
                         try:
                             from routes.canvas import add_page_to_manifest
