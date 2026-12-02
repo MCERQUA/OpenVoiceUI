@@ -430,6 +430,15 @@ def create_app(config_override: dict = None):
             user_id = verify_clerk_token(token) if token else None
 
             if not user_id:
+                # Business backend: a real, current session of someone who is not a user of THIS business
+                # (another business's owner) is 403 not_this_business, not 401: signing in again cannot
+                # help, and the jail-cell rule reads "another business's data is forbidden". Expired,
+                # forged and absent tokens stay 401 (token_failure_reason is a classifier, never a grant).
+                if path.startswith('/api/biz/') and token:
+                    from services.auth import token_failure_reason, TOKEN_NOT_ALLOWED
+                    if token_failure_reason(token) == TOKEN_NOT_ALLOWED:
+                        return jsonify({'error': 'This session belongs to someone who is not a user of this '
+                                                 'business', 'code': 'not_this_business'}), 403
                 # For API calls return JSON 401; for page navigations redirect to /
                 if path.startswith('/api/') or request.headers.get('X-Requested-With'):
                     # Name what IS accepted (#477): an agent that got here spent hours

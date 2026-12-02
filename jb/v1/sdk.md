@@ -129,6 +129,42 @@ const hub = await jb.hub.summary();          // GET /api/biz/v1/hub/summary
 The business is decided by the server (the page's own sign-in, or the agent's key). The call takes no
 parameters; a `?tenant=` is refused (400) like everywhere else in `/api/biz/v1`.
 
+### 3.2 The business feed: `jb.feed` and `/jb/v1/feed.js`
+
+One card per thing that happened in the business, and one per thing that waits for the owner (a course step
+to approve, a value an agent wrote that needs a person's check). The server builds the cards on every call
+from records that already exist; it keeps only what the owner did to a card (saved, folders, read, done,
+approved). **The owner's Home page shows it.** Put the feed on a Home page with two lines:
+
+```html
+<div data-jb-feed data-title="What's new"></div>
+<script src="/jb/v1/feed.js"></script>
+```
+
+Register that page in section `home` (section 4) and it is the company menu's Home. `feed.js` draws the cards,
+the tabs (Needs you, Recent, Saved, Done, All) and the buttons each card allows. It stores nothing in the browser.
+
+By hand:
+
+```js
+const f = await jb.feed.list({ view: 'needs' });     // needs | recent | favorites | done | all; limit, cursor
+// f.cards[i]   -> { id, kind, title, body, author, at, status, needs_you, verbs, mine, state_version, source, ... }
+// f.counts     -> { needs, all, done, favorites, needs_not_shown }
+// f.sources    -> { records|course|canvas|social|promises|deliverables: { status, reason, cards } }
+//                 status: live | empty | unreachable | refused | not_connected | sandbox
+const r = await jb.feed.act(card.id, 'favorite', card.state_version);   // -> { card, state_version, receipt, replayed }
+```
+
+* Verbs: `favorite` `unfavorite` `read` `archive` (Done: hidden from the main views, kept) `unarchive`
+  `folder` (`{ folders: ['Jobs'] }`) and `approve` (only on a card whose `verbs` has it). `comment`, `edit` and
+  `withdraw` answer 501 until they are built. There is no delete.
+* `act` needs the card's `state_version`. A stale one is 409 `version_conflict` (reload the card, never retry blindly).
+* Retrying one tap: pass the same `{ idem }` again and the server answers it once (`replayed: true`).
+* Only a person acts on a card. An agent key may read the feed; it gets 403 `owner_only` on actions.
+* A source that could not be read says so in `f.sources` (`unreachable` / `refused` with a reason). Show it;
+  never treat it as "nothing happened".
+* Another business's session gets 403 `not_this_business`; a card id that is not this business's is 404.
+
 ## 4. The company system: register the page, get the menu
 
 When a page is a business tool (quotes, invoices, jobs, schedule, costs, materials, customers, crew,
