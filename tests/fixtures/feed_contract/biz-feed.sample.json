@@ -306,7 +306,7 @@
   },
   "social": {
    "cards": 0,
-   "reason": "Posts waiting for approval are not connected yet (the platform has no per-business list)",
+   "reason": "Posts being prepared for you are not connected on this server yet",
    "status": "not_connected"
   }
  },

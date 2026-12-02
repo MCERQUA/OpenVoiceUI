@@ -18,6 +18,8 @@ SCRATCH = os.environ.get('BIZ_MUTANTS_DIR', '/tmp/biz-feed-mutants')
 FD = 'services/biz/feed.py'
 SJ = 'default-schemas/core/feed_state.json'
 T = 'tests/test_biz_feed.py::'
+P = 'tests/test_biz_feed_posts.py::'
+FP = 'services/biz/feed_posts.py'
 
 # (name, [(file, old, new)], [tests that must fail])
 MUTANTS = [
@@ -54,7 +56,7 @@ MUTANTS = [
     ('idem-ignored', [(FD, "        if cur and cur['data'].get('last_idem') == idem_h:", "        if False:")],
      [T + 'test_a_repeated_idempotency_key_writes_once']),
     # approve allowed on any card
-    ('approve-any-card', [(FD, "            if not card.get('_approvable') or card['source']['type'] != 'course':",
+    ('approve-any-card', [(FD, "            if not card.get('_approvable') or card['source']['type'] not in ('course', 'deliverable'):",
                            "            if False:")],
      [T + 'test_only_course_approval_cards_can_be_approved']),
     # the raw idempotency key stored (a long digit run trips the card-number guard)
@@ -157,6 +159,62 @@ MUTANTS += [
                                          "    out += [f'{k}: private key served' for k in card if k.startswith('_')]\n    return out",
                                          "    return []")],
      [TC + 'test_the_validator_rejects_every_known_bad_card']),
+    # ── steps 4-5 (feed_post, comments, host snapshots) ──
+    # the generic record routes may write feed_post (skipping the post route's checks)
+    ('route-owned-off', [('services/biz/store.py', "        if spec.get('route_owned') and not route:",
+                          "        if False:")],
+     [P + 'test_only_the_agent_posts_and_never_through_the_generic_record_routes']),
+    # a link to another site is accepted
+    ('same-origin-off', [(FP, "    if not isinstance(v, str) or '..' in v or '//' in v or '\\\\' in v or not rx.match(v):",
+                          "    if not isinstance(v, str):")],
+     [P + 'test_links_and_media_stay_on_this_businesss_own_site']),
+    # money goes out without a second reader
+    ('money-check-off', [(FP, "    if carries_money(title, text):\n        check = _claim_check(body.get('claim_check'), now)",
+                          "    if False:\n        check = _claim_check(body.get('claim_check'), now)")],
+     [P + 'test_a_post_that_carries_money_needs_a_second_reader']),
+    # any model counts as the second reader
+    ('money-any-model', [(FP, "re.search(r'sonnet|opus', model, re.IGNORECASE)", "model")],
+     [P + 'test_a_post_that_carries_money_needs_a_second_reader']),
+    # a reply may answer another business's card
+    ('reply-to-any-card', [(FP, "        if reply_to is not None and reply_to not in project(store)['cards']:",
+                            "        if False:")],
+     [P + 'test_n10_posts_comments_and_responses_never_cross_businesses']),
+    # the body picks its author
+    ('author-from-body', [(FP, "'author_role': 'agent', 'status': 'posted',",
+                           "'author_role': body.get('author_role') or 'agent', 'status': 'posted',"),
+                          (FP, "              'source'}", "              'source', 'author_role'}")],
+     [P + 'test_only_the_agent_posts_and_never_through_the_generic_record_routes']),
+    # the owner may post cards
+    ('agent-only-off', [(FP, "    if not agent:\n        raise FeedError(403, 'agent_only', 'Posts come",
+                         "    if False:\n        raise FeedError(403, 'agent_only', 'Posts come")],
+     [P + 'test_only_the_agent_posts_and_never_through_the_generic_record_routes']),
+    # a repeated post is written twice
+    ('post-idem-off', [(FP, "        if prior is not None:\n            d = prior['data']",
+                        "        if False:\n            d = prior['data']")],
+     [P + 'test_a_repeated_post_is_written_once']),
+    # a host snapshot that names another business is shown
+    ('snapshot-tenant-off', [(FD, "    if payload.get('tenant') != store.tenant:\n        logger.error",
+                              "    if False:\n        logger.error")],
+     [P + 'test_n10_the_same_snapshot_item_is_a_different_card_in_each_business',
+      P + 'test_a_snapshot_for_another_business_or_in_another_shape_shows_nothing']),
+    # promise card ids without the tenant
+    ('promise-ref-without-tenant', [(FD, "    return _card(stype='promise', ref=f'{tenant}/{pid}',",
+                                     "    return _card(stype='promise', ref=pid,")],
+     [P + 'test_n10_the_same_snapshot_item_is_a_different_card_in_each_business']),
+    # an unreviewed social picture is shown
+    ('social-unreviewed-shown', [(FD, "a.get('reviewed') is True\n", "True\n")],
+     [P + 'test_social_snapshot_shows_only_checked_pictures_on_this_site']),
+    # an old snapshot is shown as current
+    ('snapshot-stale-ok', [(FD, "    if age_h > INBOUND_STALE_H:", "    if False:")],
+     [P + 'test_a_missing_old_or_unreadable_snapshot_is_said']),
+    # a withdrawn approval can still be approved
+    ('withdrawn-approvable', [(FD, "        approvable = kind == 'approval' and not withdrawn",
+                               "        approvable = kind == 'approval'")],
+     [P + 'test_the_agent_withdraws_its_own_post_and_it_stays']),
+    # an owner comment is not handed to the agent (responses forgets comments)
+    ('responses-drop-comments', [(FP, "        if d.get('author_role') != 'owner':\n            continue",
+                                  "        if True:\n            continue")],
+     [P + 'test_comments_reach_the_agent_and_its_reply_lands_on_the_same_card']),
 ]
 
 

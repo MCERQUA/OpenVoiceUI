@@ -285,8 +285,15 @@ class BizStore(PageRegistryMixin):
         secrets = self.registry.secret_fields(collection)
         return {k: (mask_secret(v) if k in secrets else v) for k, v in data.items()}
 
-    def _spec_for_write(self, collection):
+    def _spec_for_write(self, collection, *, route=False):
         spec = self.registry.require(collection)
+        if spec.get('route_owned') and not route:
+            # feed_post (and any later collection like it) is written only through its own route, which
+            # validates what the generic record routes cannot (same-origin links, money needs a second
+            # reader, author_role from the caller). Refused here so no path can skip that route.
+            raise _err(409, 'use_feed_route', f'{collection} records are written only through '
+                                              f'{spec["route_owned"]}', collection=collection,
+                       route=spec['route_owned'])
         if spec.get('read_through'):
             raise _err(501, 'read_through_not_built',
                        f'{collection} records come from the platform lead system (read-through, a later phase); '
@@ -376,9 +383,9 @@ class BizStore(PageRegistryMixin):
              (source or {}).get('channel'), (source or {}).get('ref'),
              json.dumps(diff) if diff is not None else None))
 
-    def create(self, collection, data, *, by, source=None, agent=False, via_pack=False, surface=False):
+    def create(self, collection, data, *, by, source=None, agent=False, via_pack=False, surface=False, route=False):
         self._writable()
-        spec = self._spec_for_write(collection)
+        spec = self._spec_for_write(collection, route=route)
         self._staff_guard(spec, collection, agent=agent, op='create',
                           keys=data.keys() if isinstance(data, dict) else ())
         source = self.check_source(source, agent=agent)
@@ -421,9 +428,9 @@ class BizStore(PageRegistryMixin):
         return self._row_to_record(row)
 
     def update(self, collection, rid, patch, *, expected_version, by, source=None, agent=False, clear=None,
-               via_pack=False, surface=False):
+               via_pack=False, surface=False, route=False):
         self._writable()
-        spec = self._spec_for_write(collection)
+        spec = self._spec_for_write(collection, route=route)
         self._staff_guard(spec, collection, agent=agent, op='edit',
                           keys=list((patch or {}).keys() if isinstance(patch, dict) else ())
                           + [c for c in (clear or []) if isinstance(c, str)])
@@ -514,7 +521,7 @@ class BizStore(PageRegistryMixin):
 
     def set_archived(self, collection, rid, archived: bool, *, by, source=None, agent=False, surface=False):
         self._writable()
-        spec = self._spec_for_write(collection)
+        spec = self._spec_for_write(collection)          # route_owned collections are never archived (no delete)
         self._staff_guard(spec, collection, agent=agent, op='archive' if archived else 'unarchive')
         source = self.check_source(source, agent=agent)
         current = self.get(collection, rid)

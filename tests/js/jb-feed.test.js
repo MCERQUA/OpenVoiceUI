@@ -95,7 +95,7 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
             sources: { course: { status: 'unreachable', reason: 'The course service could not be reached from this server' },
                 social: { status: 'not_connected', reason: 'x' } } });
         assert.ok(html.includes('Not everything could be shown') && html.includes('could not be reached'));
-        assert.ok(html.includes('Not connected yet: Posts waiting for approval'));
+        assert.ok(html.includes('Not connected yet: Social posts being prepared'));
         const quiet = f.listHtml({ view: 'needs', cards: [], next: null, counts: {}, fails: {}, sources: { course: { status: 'live', reason: '' } } });
         assert.ok(!quiet.includes('Not everything could be shown'));
     });

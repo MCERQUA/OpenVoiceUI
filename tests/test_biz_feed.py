@@ -279,8 +279,9 @@ def test_feed_projects_own_records_course_and_pages(world):
         assert c['tenant'] is None and not any(k.startswith('_') for k in c)
     s = f['sources']
     assert (s['records']['status'], s['course']['status'], s['canvas']['status']) == ('live', 'live', 'live')
-    for name in ('social', 'promises', 'deliverables'):
+    for name in ('social', 'promises'):                     # no host snapshot in this container's db dir
         assert s[name]['status'] == 'not_connected' and s[name]['reason']
+    assert s['deliverables']['status'] == 'empty' and s['deliverables']['reason']      # nothing posted yet
     needs = {c['id'] for c in _feed(a, 'needs')['cards']}
     assert needs == {rc, course, cid('course', 'tenant-a/m1.other')}
 
@@ -422,7 +423,7 @@ def test_no_delete_and_later_verbs_say_so(world):
     a = world['a']
     card = cid('canvas', 'tenant-a-quote-tool')
     assert a.owner('DELETE', f'{B}/feed/{card}').status_code == 405
-    for verb in ('comment', 'edit', 'withdraw'):
+    for verb in ('edit', 'withdraw'):                       # not owner verbs on the client feed (step 4)
         r = _act(a, card, verb, if_match=0, text='hello')
         assert r.status_code == 501 and r.get_json()['code'] == 'verb_not_built'
 
