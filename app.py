@@ -94,6 +94,17 @@ def create_app(config_override: dict = None):
     )
     app.limiter = limiter
 
+    # Canvas-page ASSET GETs the viewer may already load (grant cookie, public-page reference or a
+    # verified Clerk session) skip the default limit: every /pages/ file is ONE endpoint bucket, so a
+    # frame-image scroll animation 429'd its signed-in owner (2026-12-02). The canvas asset gate still
+    # runs in the view; HTML pages, _data/ and API routes stay limited. See routes/canvas.py.
+    @limiter.request_filter
+    def _canvas_asset_rate_exempt():
+        if not request.path.startswith('/pages/'):
+            return False
+        from routes.canvas import canvas_asset_rate_exempt
+        return canvas_asset_rate_exempt()
+
     # ── Staff origin (routes/biz.py, gate-4 R1) ─────────────────────────────────
     # BIZ_STAFF_ORIGIN names a SEPARATE origin for the business backend's platform staff pages. On that Host
     # this gate runs FIRST: it serves only the staff pages, their JSON API and /jb/v1/jb.js, authenticated only
