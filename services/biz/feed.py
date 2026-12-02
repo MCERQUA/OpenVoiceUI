@@ -82,6 +82,8 @@ IDEM_RE = re.compile(r'^[A-Za-z0-9_.:-]{8,80}\Z')
 FOLDER_RE = re.compile(r'^[^\x00-\x1f]{1,40}\Z')
 MAX_FOLDERS = 20
 PLATFORM_TIMEOUT_S = 3.0
+LOGO_HEIGHT_DEFAULT = 44      # px; the owner feed's business-logo header
+LOGO_HEIGHT_MIN, LOGO_HEIGHT_MAX = 24, 160
 
 _CHANNEL_WORDS = {'sms': 'from a text', 'voice': 'from a call', 'email': 'from an email',
                   'photo': 'from a photo', 'web': 'from the web', 'manual': 'by hand', 'import': 'from an import'}
@@ -637,6 +639,26 @@ def public_card(c: dict) -> dict:
     return {k: v for k, v in c.items() if not k.startswith('_')}
 
 
+def header(store) -> dict:
+    """The feed's business-logo header, from THIS business's own company record (brand.logo, the same field the
+    app shell uses: only its own /uploads/ or /pages/ files). No logo -> logo is None and the page draws no header.
+    The height is one server-side setting, company brand.feed_logo_height (px), default 44, clamped 24-160."""
+    try:
+        raw = store.company_brand()
+        with store._read() as conn:
+            row = conn.execute("SELECT data FROM records WHERE collection = 'company' AND archived_at IS NULL "
+                               'ORDER BY created_at LIMIT 1').fetchone()
+        brand = (json.loads(row['data']) if row else {}).get('brand')
+        h = brand.get('feed_logo_height') if isinstance(brand, dict) else None
+    except Exception:
+        logger.exception('biz feed: company record unreadable; no logo header')
+        return {'logo': None, 'name': None, 'logo_height': LOGO_HEIGHT_DEFAULT}
+    if isinstance(h, bool) or not isinstance(h, (int, float)) or h != h:
+        h = LOGO_HEIGHT_DEFAULT
+    h = max(LOGO_HEIGHT_MIN, min(int(h), LOGO_HEIGHT_MAX))
+    return {'logo': raw.get('logo'), 'name': raw.get('name'), 'logo_height': h}
+
+
 def view(store, *, view_name='needs', limit=50, cursor=None, sandbox=None, now=None) -> dict:
     if view_name not in VIEWS:
         raise FeedError(400, 'bad_view', 'view must be one of: ' + ', '.join(VIEWS))
@@ -668,7 +690,7 @@ def view(store, *, view_name='needs', limit=50, cursor=None, sandbox=None, now=N
     return {
         'feed': FEED_VERSION, 'api': BIZ_API, 'tenant': store.tenant, 'sandbox': sandbox,
         'generated_at': _iso(p['now']), 'view': view_name, 'cards': [public_card(c) for c in page],
-        'next_cursor': nxt, 'total': len(chosen),
+        'next_cursor': nxt, 'total': len(chosen), 'header': header(store),
         'counts': {'needs': sum(1 for c in allc if c['needs_you'] and not c['mine']['archived_at'])
                    + sum(s.get('needs_not_shown', 0) for s in p['sources'].values()),
                    'needs_not_shown': sum(s.get('needs_not_shown', 0) for s in p['sources'].values()),

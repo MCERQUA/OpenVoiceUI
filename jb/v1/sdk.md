@@ -150,6 +150,9 @@ By hand:
 const f = await jb.feed.list({ view: 'needs' });     // needs | recent | favorites | done | all; limit, cursor
 // f.cards[i]   -> { id, kind, title, body, author, at, status, needs_you, verbs, mine, state_version, source, ... }
 // f.counts     -> { needs, all, done, favorites, needs_not_shown }
+// f.header     -> { logo, name, logo_height }  the business-logo header: logo is this business's own
+//                 /uploads/ or /pages/ path or null (null = draw no header); logo_height in px
+//                 (company brand.feed_logo_height, default 44, clamped 24-160)
 // f.sources    -> { records|course|canvas|social|promises|deliverables: { status, reason, cards } }
 //                 status: live | empty | unreachable | refused | not_connected | sandbox
 const r = await jb.feed.act(card.id, 'favorite', card.state_version);   // -> { card, state_version, receipt, replayed }

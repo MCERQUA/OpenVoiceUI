@@ -61,7 +61,8 @@
       cards: raw.cards || raw.items || [],
       next: next === undefined ? null : next,
       counts: raw.counts || {},
-      sources: raw.sources || null
+      sources: raw.sources || null,
+      header: raw.header || null
     };
   }
   function normalizeAct(raw) {
@@ -231,6 +232,14 @@
     return (bad.length ? '<div class="jbf-note jbf-warnbox" role="status"><b>Not everything could be shown</b><ul>' + bad.join('') + '</ul></div>' : '') +
       (later.length ? '<div class="jbf-note jbf-muted">Not connected yet: ' + later.join(', ') + '.</div>' : '');
   }
+  /** The business-logo header: only when the server sent this business's own logo path; nothing otherwise. */
+  function headerHtml(state) {
+    var h = state.header;
+    if (!h || typeof h.logo !== 'string' || !/^\/(uploads|pages)\//.test(h.logo) || h.logo.indexOf('..') !== -1) return '';
+    var px = Math.max(24, Math.min(parseInt(h.logo_height, 10) || 44, 160));
+    return '<div class="jbf-brand"><img class="jbf-logo" src="' + esc(h.logo) + '" alt="' + esc(h.name || 'Business logo') +
+      '" style="height:' + px + 'px" data-jbf-logo="1"></div>';
+  }
   function tabsHtml(state) {
     return VIEWS.map(function (v) {
       var n = state.counts[v[0]];
@@ -332,7 +341,7 @@
 
   // ── the controller: state + what each tap does (no DOM, so it is tested on its own) ─────────────────
   function createController(backend, onChange) {
-    var S = { view: 'needs', cards: [], next: null, counts: {}, sources: null, open: null, fails: {}, error: null,
+    var S = { view: 'needs', cards: [], next: null, counts: {}, sources: null, header: null, open: null, fails: {}, error: null,
       loading: false, toast: null, now: null };
     function changed() { if (onChange) onChange(S); }
     function say(t) { S.toast = t; changed(); }
@@ -341,7 +350,7 @@
       S.loading = true;
       return backend.list(S.view, cursor, LIMIT).then(function (r) {
         S.cards = reset ? r.cards : S.cards.concat(r.cards);
-        S.next = r.next; S.counts = r.counts; S.sources = r.sources; S.error = null; S.loading = false;
+        S.next = r.next; S.counts = r.counts; S.sources = r.sources; S.header = r.header || null; S.error = null; S.loading = false;
         S.now = new Date();
         changed();
         return S;
@@ -422,6 +431,7 @@
     '--jbf-text:var(--jb-text,var(--text,#0f172a));--jbf-muted:var(--jb-muted,var(--text-muted,#5b6578))}}',
     '.jbf *{box-sizing:border-box}.jbf button,.jbf a{font:inherit;color:inherit}',
     '.jbf-i{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.75;stroke-linecap:round;stroke-linejoin:round;flex:none}',
+    '.jbf-brand{display:flex;align-items:center;padding:12px 16px 0}.jbf-logo{display:block;width:auto;max-width:100%;object-fit:contain}',
     '.jbf-top{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:12px 16px 8px}',
     '.jbf-top h2{margin:0;font-size:24px;line-height:30px;font-weight:700;letter-spacing:-.02em}',
     '.jbf-iconbtn{width:44px;height:44px;border-radius:12px;border:1px solid var(--jbf-line);background:var(--jbf-card);display:inline-flex;align-items:center;justify-content:center;color:var(--jbf-muted);cursor:pointer}',
@@ -488,13 +498,17 @@
     addStyle(doc);
     var backend = opts.backend || bizBackend();
     el.classList.add('jbf');
-    el.innerHTML = '<div class="jbf-top"><h2>' + esc(opts.title || 'Your feed') + '</h2>' +
+    el.innerHTML = '<div class="jbf-brandslot"></div><div class="jbf-top"><h2>' + esc(opts.title || 'Your feed') + '</h2>' +
       '<button type="button" class="jbf-iconbtn" data-jbf-refresh="1" aria-label="Refresh">' + svg('refresh') + '</button></div>' +
       '<div class="jbf-tabs" role="tablist"></div><section class="jbf-list" aria-live="polite"></section>' +
       '<div class="jbf-toast" role="status"></div>';
     var tabs = el.querySelector('.jbf-tabs'), list = el.querySelector('.jbf-list'), toast = el.querySelector('.jbf-toast');
     var timer = null;
+    var brandSlot = el.querySelector('.jbf-brandslot');
     function render(S) {
+      brandSlot.innerHTML = headerHtml(S);
+      var lg = brandSlot.querySelector('img');
+      if (lg) lg.addEventListener('error', function () { brandSlot.innerHTML = ''; });
       tabs.innerHTML = tabsHtml(S);
       list.innerHTML = listHtml(S);
       if (S.toast) {
@@ -563,7 +577,7 @@
 
   var api = {
     contract: 'v1', VIEWS: VIEWS, esc: esc, safePath: safePath, normalizeList: normalizeList, normalizeAct: normalizeAct,
-    inView: inView, pill: pill, cardHtml: cardHtml, listHtml: listHtml, tabsHtml: tabsHtml, sourceNotes: sourceNotes,
+    inView: inView, pill: pill, cardHtml: cardHtml, listHtml: listHtml, headerHtml: headerHtml, tabsHtml: tabsHtml, sourceNotes: sourceNotes,
     bizBackend: bizBackend, meshBackend: meshBackend, createController: createController, mount: mount, FeedError: FeedError
   };
   global.jbFeed = api;
