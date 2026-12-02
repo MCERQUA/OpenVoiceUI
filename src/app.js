@@ -3426,8 +3426,25 @@ connectAiradio();
                 const token = await Clerk.session?.getToken();
                 if (token) {
                     document.cookie = `__session=${token}; path=/; Max-Age=2592000; SameSite=Lax; Secure`;
+                    this._refreshUploadGrant(token);
                 }
                 return token || null;
+            },
+
+            _uploadGrantAt: 0,
+            _refreshUploadGrant(token) {
+                // Media elements (<img>, <video>, <audio>) send cookies, never a Bearer header, and the
+                // 60 s token above goes stale in a suspended tab. The server answers with an HttpOnly
+                // /uploads/-scoped grant cookie (12 h) so the shell's own media keeps loading (#620).
+                // Re-minted at most every 30 min; the timestamp lives in memory only.
+                const now = Date.now();
+                if (now - this._uploadGrantAt < 30 * 60 * 1000) return;
+                this._uploadGrantAt = now;
+                fetch('/api/uploads/grant', {
+                    method: 'POST', credentials: 'same-origin',
+                    headers: { 'Authorization': `Bearer ${token}` },
+                }).then(r => { if (!r.ok) this._uploadGrantAt = 0; })
+                  .catch(() => { this._uploadGrantAt = 0; });
             },
 
             async _syncSessionCookie() {

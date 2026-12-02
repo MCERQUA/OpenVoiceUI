@@ -211,3 +211,145 @@ def test_the_pages_asset_grant_does_not_open_uploads(client, monkeypatch):
     _as(monkeypatch, None)
     client.set_cookie("ovu_upload_assets", canvas._mint_asset_grant(), path="/uploads/")
     assert _media_fetch(client, "/uploads/clip.mp4").status_code == 401
+
+
+# ---------------------------------------------------------------- the app shell's own media (#620)
+# routes/canvas.py mints the grant on a verified PRIVATE-PAGE serve. The shell at / is not a canvas page, so its media
+# leaned on the 50 s __session refresh alone, which a suspended iOS tab throttles. The shell now asks
+# POST /api/uploads/grant (from refreshSessionCookie, src/app.js) with the fresh token it just took from Clerk.
+
+@pytest.fixture()
+def shell(env, monkeypatch):
+    """App with Clerk UNconfigured, so app.require_auth is open and these tests measure the route's OWN check (the
+    real deployed chain, gate included, is test_shell_grant_real_clerk_tokens_through_the_app_gate). Without this
+    the result would depend on whether the shell running pytest happens to export CLERK_PUBLISHABLE_KEY."""
+    import routes.canvas as canvas
+    from app import create_app
+    monkeypatch.delenv("CLERK_PUBLISHABLE_KEY", raising=False)
+    monkeypatch.delenv("VITE_CLERK_PUBLISHABLE_KEY", raising=False)
+    app, _ = create_app(config_override={"TESTING": True})
+    for bp in (canvas.canvas_bp, env.static_files_bp):
+        if bp.name not in app.blueprints:
+            app.register_blueprint(bp)
+    return app.test_client()
+
+
+def _shell_grant(client, **kw):
+    return client.post("/api/uploads/grant", headers={"Authorization": "Bearer tok"}, **kw)
+
+
+def test_shell_grant_mints_the_same_scoped_httponly_cookie(shell, monkeypatch):
+    _as(monkeypatch, "user_owner")
+    r = _shell_grant(shell)
+    assert r.status_code == 200, r.status_code
+    hdr = _grant_cookie(r)
+    assert len(hdr) == 1
+    h = hdr[0]
+    assert "Path=/uploads/" in h and "HttpOnly" in h and "Secure" in h and "SameSite=Strict" in h
+    assert "Max-Age=43200" in h
+    assert r.headers.get("Cache-Control") == "no-store"
+
+
+def test_shell_media_keeps_loading_after_the_clerk_token_expires(shell, env, monkeypatch):
+    _as(monkeypatch, "user_owner")
+    assert _shell_grant(shell).status_code == 200
+    _as(monkeypatch, None)                       # the tab was suspended: __session is present but expired
+    r = _media_fetch(shell, "/uploads/clip.mp4")
+    assert r.status_code == 206, r.status_code
+    assert r.data == MEDIA[:8]
+    assert not env.UPLOADS_SHADOW_LOG.exists() or env.UPLOADS_SHADOW_LOG.read_text() == ""
+
+
+@pytest.mark.parametrize("token", [None, "stale"])
+def test_shell_grant_refused_without_a_verified_session(shell, monkeypatch, token):
+    _as(monkeypatch, None, token=token)          # no token at all / a stale one
+    r = shell.post("/api/uploads/grant")
+    assert r.status_code == 401
+    assert _grant_cookie(r) == []
+    assert _media_fetch(shell, "/uploads/clip.mp4").status_code == 401
+
+
+def test_shell_grant_refused_for_the_agent_key_alone(shell, monkeypatch):
+    _as(monkeypatch, None, token=None)
+    r = shell.post("/api/uploads/grant", headers={"X-Agent-Key": "agent-key-for-tests"})
+    assert r.status_code == 401
+    assert _grant_cookie(r) == []
+
+
+def test_a_grant_cannot_renew_itself(shell, env, monkeypatch):
+    """Holding a valid grant, with no session, must not buy a fresh one: the grant would then never lapse."""
+    _as(monkeypatch, None)
+    shell.set_cookie("ovu_upload_assets", env.mint_upload_asset_grant(), path="/")
+    r = shell.post("/api/uploads/grant")
+    assert r.status_code == 401
+    assert _grant_cookie(r) == []
+
+
+def test_shell_grant_does_not_widen_past_single_uploads_reads(shell, env, monkeypatch):
+    _as(monkeypatch, "user_owner")
+    _shell_grant(shell)
+    _as(monkeypatch, None, token=None)
+    good = env.mint_upload_asset_grant()
+    shell.set_cookie("ovu_upload_assets", good, path="/")        # even if a browser sent it everywhere
+    assert shell.get("/api/uploads").status_code == 401                          # the listing
+    assert _media_fetch(shell, "/uploads/sms/inbound.jpg").status_code == 401    # an always-private area
+    r = shell.get("/pages/bulk-image-uploader.html")                             # a private page
+    assert r.status_code in (302, 401) and b"preload" not in r.data
+    assert shell.post("/api/uploads/grant").status_code == 401                   # a fresh grant
+
+
+def test_shell_grant_is_bound_to_its_tenant(shell, monkeypatch):
+    _as(monkeypatch, "user_owner")
+    assert _shell_grant(shell).status_code == 200                # minted on tenant-a
+    _as(monkeypatch, None)
+    monkeypatch.setenv("JAMBOT_TENANT", "tenant-b")
+    assert _media_fetch(shell, "/uploads/clip.mp4").status_code == 401
+
+
+def test_shell_grant_is_post_only_and_silent_when_uploads_are_not_gated(shell, env, monkeypatch):
+    _as(monkeypatch, "user_owner")
+    assert shell.get("/api/uploads/grant").status_code == 405
+    monkeypatch.setattr(env, "UPLOADS_REQUIRE_AUTH", False)
+    r = _shell_grant(shell)
+    assert r.status_code == 204 and _grant_cookie(r) == []
+
+
+def test_shell_grant_real_clerk_tokens_through_the_app_gate(env, monkeypatch):
+    """No auth mocks and Clerk configured, so the request also passes app.require_auth: a fresh Bearer token mints,
+    the same browser 2 minutes later (expired __session) still plays the video, an expired Bearer mints nothing."""
+    import routes.canvas as canvas
+    import services.auth as auth
+    from app import create_app
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    jwk = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key()))
+    jwk["kid"] = "k1"
+    monkeypatch.setattr(auth, "_jwks_cache", {"keys": [jwk], "fetched_at": time.time()})
+    monkeypatch.setattr(auth, "_ALLOWED_USER_IDS", {"user_owner"})
+    monkeypatch.setattr(auth, "_CLERK_CONFIGURED", True)
+    monkeypatch.setenv("CLERK_PUBLISHABLE_KEY", "pk_test_Y2xlcmsuZXhhbXBsZS5jb20k")
+
+    def mint(age):
+        iat = int(time.time()) - age
+        return jwt.encode({"sub": "user_owner", "iat": iat, "nbf": iat - 10, "exp": iat + 60},
+                          key, algorithm="RS256", headers={"kid": "k1"})
+
+    def new_client():
+        a, _ = create_app(config_override={"TESTING": True})
+        for bp in (canvas.canvas_bp, env.static_files_bp):
+            if bp.name not in a.blueprints:
+                a.register_blueprint(bp)
+        return a.test_client()
+
+    c = new_client()
+    anon = c.post("/api/uploads/grant")
+    assert anon.status_code == 401 and "accepted_credentials" in anon.get_json()   # app.require_auth is live
+    r = c.post("/api/uploads/grant", headers={"Authorization": "Bearer " + mint(age=0)})
+    assert r.status_code == 200, (r.status_code, r.data[:200])
+    c.set_cookie("__session", mint(age=120), domain="localhost")
+    assert _media_fetch(c, "/uploads/clip.mp4").status_code == 206
+
+    stale = new_client()
+    r = stale.post("/api/uploads/grant", headers={"Authorization": "Bearer " + mint(age=120)})
+    assert r.status_code == 401 and _grant_cookie(r) == []
+    stale.set_cookie("__session", mint(age=120), domain="localhost")
+    assert _media_fetch(stale, "/uploads/clip.mp4").status_code == 401

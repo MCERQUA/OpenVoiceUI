@@ -679,6 +679,29 @@ def _upload_asset_cookie_state() -> str:
         return 'invalid'
 
 
+def set_upload_asset_cookie(resp):
+    """Put a fresh owner-media grant on `resp`. Callers must have verified a Clerk viewer first."""
+    resp.set_cookie(UPLOAD_ASSET_COOKIE, mint_upload_asset_grant(), max_age=upload_asset_grant_ttl_s(),
+                    path='/uploads/', secure=True, httponly=True, samesite='Strict')
+    return resp
+
+
+# The app shell's own media (#620). routes/canvas.py mints the grant on a verified private-page serve, which covers
+# top-level canvas pages; the shell at / is not a canvas page, so it never got one. Its media leaned on the 50 s
+# __session refresh alone, which a suspended iOS tab throttles. The shell calls this from refreshSessionCookie
+# (src/app.js), with the fresh token it just took from Clerk. Only a verified Clerk session mints: NOT the agent
+# key (not a browser viewer) and NOT the grant itself (a grant must never renew itself without a session).
+@static_files_bp.route('/api/uploads/grant', methods=['POST'])
+def mint_upload_grant_for_shell():
+    if not UPLOADS_REQUIRE_AUTH:
+        return '', 204                      # /uploads/ is not gated here: nothing to grant
+    if not _upload_has_session():
+        return jsonify({'error': 'Unauthorized', 'code': 'auth_required'}), 401
+    resp = jsonify({'ok': True, 'ttl_s': upload_asset_grant_ttl_s()})
+    resp.headers['Cache-Control'] = 'no-store'
+    return set_upload_asset_cookie(resp)
+
+
 def _clerk_configured() -> bool:
     return bool((os.getenv('CLERK_PUBLISHABLE_KEY') or os.getenv('VITE_CLERK_PUBLISHABLE_KEY', '')).strip())
 
