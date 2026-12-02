@@ -1,0 +1,38 @@
+{
+  "contract": "feed-card/v1",
+  "about": "The one card contract both feed backends serve (feed app design section 2, control C1/S13): the business feed GET /api/biz/v1/feed (OpenVoiceUI routes/biz_feed.py) and the operator feed GET /api/mesh/cards/v1/items (the host blueprint, MIKE-AI scripts/feed/). /jb/v1/feed.js draws any card that passes this file. Both backends' tests validate their real output against THIS file; change it only together with both.",
+  "card": {
+    "id": {"type": "string", "pattern": "^c-[0-9a-f]{10}$"},
+    "kind": {"type": "string", "enum": ["ask", "decision", "correction", "notice", "approval", "media", "canvas_page", "deliverable"]},
+    "title": {"type": "string", "max_length": 90},
+    "body": {"type": "string"},
+    "author": {"type": "string"},
+    "owner": {"type": ["string", "null"]},
+    "tenant": {"type": ["string", "null"]},
+    "at": {"type": ["string", "null"]},
+    "source": {"type": "object", "keys": {"type": {"type": "string"}, "ref": {"type": "string"}}},
+    "ledger_id": {"type": ["string", "null"]},
+    "status": {"type": "string", "enum": ["open", "in_progress", "delivered", "confirmed", "withdrawn", "closed", "info"]},
+    "needs_you": {"type": "boolean"},
+    "flags": {"type": "array", "items": {"type": "string"}},
+    "verbs": {"type": "array", "items": {"type": "string", "enum": ["approve", "reject", "edit", "comment", "withdraw", "favorite", "unfavorite", "folder", "read", "archive", "unarchive", "link", "unlink", "close_withdrawn"]}},
+    "updates": {"type": "array", "items": {"type": "object", "keys": {"id": {"type": "string"}, "at": {"type": ["string", "null"]}, "by": {"type": "string"}, "kind": {"type": "string", "enum": ["receipt", "pledge", "update", "done"]}, "text": {"type": "string"}, "full": {"type": "boolean"}}}},
+    "thread": {"type": "object", "keys": {"root": {"type": ["string", "null"]}, "members": {"type": "array"}, "edges": {"type": "array"}, "final": {"type": ["string", "null"]}}},
+    "media": {"type": "array", "items": {"type": "object", "keys": {"type": {"type": "string", "enum": ["image", "video", "audio"]}, "url": {"type": "string", "pattern": "^/[^/]"}}}},
+    "mine": {"type": "object", "keys": {"favorite": {"type": "boolean"}, "folders": {"type": "array", "items": {"type": "string"}}, "read_at": {"type": ["string", "null"]}, "archived_at": {"type": ["string", "null"]}}},
+    "update_count": {"type": "integer"},
+    "last_activity": {"type": ["string", "null"]}
+  },
+  "rules": [
+    "No key of a served card starts with '_' (server-only fields never leave the server).",
+    "Every card of a business feed has tenant null: the business is the container's, never a card field.",
+    "approve is offered only where the card's verbs list it; any other approve is refused (409) and nothing is sent."
+  ],
+  "actions": {
+    "favorite": {"mine": {"favorite": true}, "in_views": ["favorites"]},
+    "unfavorite": {"mine": {"favorite": false}, "not_in_views": ["favorites"]},
+    "archive": {"mine": {"archived_at": "set"}, "in_views": ["done"], "not_in_views": ["needs", "recent"]},
+    "unarchive": {"mine": {"archived_at": null}, "not_in_views": ["done"]},
+    "same_idempotency_key_twice": "the second answer is a replay and nothing is written twice"
+  }
+}

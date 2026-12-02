@@ -62,7 +62,7 @@ PUT    /api/biz/v1/dev/pages/<file>        {html} publish a page into the sandbo
 GET    /api/biz/v1/dev/pages/<file>        the file + the shell tags the server would inject
 
 Static, served from the image (public assets; the data behind them is gated):
-GET    /jb/v1/jb.js  /jb/v1/shell.js  /jb/v1/shell.css  /jb/v1/sdk.md (also /jb/v1/)
+GET    /jb/v1/jb.js  /jb/v1/shell.js  /jb/v1/shell.css  /jb/v1/feed.js  /jb/v1/sdk.md (also /jb/v1/)
 """
 from __future__ import annotations
 
@@ -1189,6 +1189,7 @@ def unarchive_record(collection, rid):
 _JB_ASSETS = {
     'jb.js': 'application/javascript',
     'shell.js': 'application/javascript',
+    'feed.js': 'application/javascript',       # the card feed renderer (feed app phase 2 step 3)
     'shell.css': 'text/css',
     'sdk.md': 'text/markdown; charset=utf-8',
 }
