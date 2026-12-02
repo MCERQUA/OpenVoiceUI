@@ -713,3 +713,124 @@ def test_an_archived_flagged_record_outside_the_window_is_not_counted(world):
     rs = f['sources']['records']
     assert rs['needs_total'] == 0 and rs['truncated'] is True
     assert cid('record', f'contact/{rid}') not in {c['id'] for c in f['cards']}
+
+
+# ── review of PR #644: admin is READ-ONLY on a client's feed; the biz-blueprint 403; empty allowlist ──
+ADMIN = 'user_platform_admin'
+
+
+@contextlib.contextmanager
+def _platform_admin(c):
+    """The platform operator is allowlisted on the tenant (as provisioning does) and is the platform admin."""
+    import services.auth as auth
+    saved = (auth._ALLOWED_USER_IDS, auth._PLATFORM_ADMIN_USER_IDS)
+    orig_inside = c.inside
+
+    @contextlib.contextmanager
+    def inside():
+        with orig_inside():
+            auth._ALLOWED_USER_IDS = {OWNER[c.tenant], ADMIN}
+            auth._PLATFORM_ADMIN_USER_IDS = {ADMIN}
+            yield
+    c.inside = inside
+    try:
+        yield
+    finally:
+        c.inside = orig_inside
+        auth._ALLOWED_USER_IDS, auth._PLATFORM_ADMIN_USER_IDS = saved
+
+
+def _admin_rows(c):
+    import sqlite3
+    db = next(c.db_dir.rglob('business.db'))
+    with sqlite3.connect(db) as conn:
+        return conn.execute("SELECT tenant, by, diff FROM activity WHERE type = 'feed_admin_read'").fetchall()
+
+
+def test_admin_may_read_a_client_feed_and_the_read_is_recorded(world):
+    a = world['a']
+    with _platform_admin(a):
+        r = a.call('GET', f'{B}/feed?view=all', as_user=ADMIN)
+        assert r.status_code == 200 and r.get_json()['tenant'] == 'tenant-a'
+        r = a.call('GET', f'{B}/feed/{cid("canvas", "tenant-a-quote-tool")}', as_user=ADMIN)
+        assert r.status_code == 200
+    rows = _admin_rows(a)
+    assert len(rows) == 1, rows                                  # two reads inside 10 minutes = one record
+    assert rows[0][0] == 'tenant-a' and rows[0][1] == f'clerk:{ADMIN}' and 'tenant-a' in rows[0][2]
+    # an owner's own read leaves no admin record, and the audit row never becomes a card
+    assert a.owner('GET', f'{B}/feed?view=all').status_code == 200
+    assert len(_admin_rows(a)) == 1
+    assert not any('feed_admin_read' in json.dumps(c) for c in _feed(a)['cards'])
+
+
+def test_admin_cannot_act_on_a_card_and_no_platform_call_is_made(world, platform):
+    a = world['a']
+    _seed(a, 'N')
+    card = cid('course', f'tenant-a/{ITEM}')
+    calls_before = len(platform.calls)
+    with _platform_admin(a):
+        body = {'verb': 'approve', 'idem': 'admin-approve-0001'}
+        r = a.call('POST', f'{B}/feed/{card}/actions', as_user=ADMIN, json=body, if_match=0)
+        assert r.status_code == 403 and r.get_json()['code'] == 'admin_read_only'
+        r = a.call('POST', f'{B}/feed/{card}/actions', as_user=ADMIN, if_match=0,
+                   json={'verb': 'favorite', 'idem': 'admin-fav-0001'})
+        assert r.status_code == 403 and r.get_json()['code'] == 'admin_read_only'
+        # the generic collection route under the feed is closed to it as well
+        r = a.call('POST', f'{B}/feed_state', as_user=ADMIN, json={'data': {'card': card}})
+        assert r.status_code == 403 and r.get_json()['code'] == 'admin_read_only'
+    assert len(platform.calls) == calls_before                    # nothing was sent to the platform
+    assert platform.items['tenant-a']['status'] == 'awaiting_client'
+    f = _feed(a)
+    assert all(not c['mine'].get('favorite') for c in f['cards'])  # nothing written either
+    # the owner still can
+    assert _act(a, card, 'approve', if_match=0).status_code == 200
+
+
+def test_the_biz_blueprint_gate_answers_403_not_this_business_on_its_own(tmp_path, clerk):
+    """routes/biz.py _authenticate, reached WITHOUT app.py's gate: a bare Flask app holding only the biz blueprint,
+    so nothing else answers first. A real session of another business is 403; expired / forged / absent stay 401."""
+    import services.auth as auth
+    from flask import Flask
+    from routes.biz import biz_bp
+    env = {'CLERK_PUBLISHABLE_KEY': 'pk_test_ZXhhbXBsZS5jbGVyay5hY2NvdW50cy5kZXYk', 'JAMBOT_TENANT': 'tenant-a',
+           'BIZ_DB_DIR': str(tmp_path / 'db'), 'ALLOWED_USER_IDS': OWNER['tenant-a'], 'AGENT_API_KEY': KEY['tenant-a']}
+    saved_env = {k: os.environ.get(k) for k in list(env) + ['CANVAS_REQUIRE_AUTH', 'BIZ_SANDBOXES']}
+    saved = (auth._ALLOWED_USER_IDS, auth._CLERK_CONFIGURED, dict(auth._jwks_cache))
+    os.environ.update(env)
+    for k in ('CANVAS_REQUIRE_AUTH', 'BIZ_SANDBOXES'):
+        os.environ.pop(k, None)
+    auth._ALLOWED_USER_IDS, auth._CLERK_CONFIGURED = {OWNER['tenant-a']}, True
+    auth._jwks_cache.update({'keys': [clerk['jwk']], 'fetched_at': time.time()})
+    try:
+        app = Flask(__name__)
+        app.config.update(TESTING=True, CLERK_AUTH_ENABLED=True)
+        app.register_blueprint(biz_bp)
+        c = app.test_client()
+        h = lambda t: {'Authorization': 'Bearer ' + t}
+        r = c.get(f'{B}/feed', headers=h(clerk['tok'](OWNER['tenant-b'])))
+        assert r.status_code == 403 and r.get_json()['code'] == 'not_this_business'
+        assert c.get(f'{B}/feed', headers=h(clerk['forged'](OWNER['tenant-b']))).status_code == 401
+        assert c.get(f'{B}/feed', headers=h(clerk['tok_exp'](OWNER['tenant-a']))).status_code == 401
+        assert c.get(f'{B}/feed').status_code == 401
+        assert c.get(f'{B}/feed', headers=h(clerk['tok'](OWNER['tenant-a']))).status_code == 200
+    finally:
+        for k, v in saved_env.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        auth._ALLOWED_USER_IDS, auth._CLERK_CONFIGURED = saved[0], saved[1]
+        auth._jwks_cache.clear()
+        auth._jwks_cache.update(saved[2])
+
+
+def test_empty_allowlist_fails_closed_with_401_for_the_real_owner(world, clerk):
+    """Clerk configured + ALLOWED_USER_IDS empty = a misconfigured container: everyone is refused, and the
+    owner is told to sign in / fix config (401), never "another business" (403)."""
+    import services.auth as auth
+    a = world['a']
+    with a.inside():
+        auth._ALLOWED_USER_IDS = set()
+        assert auth.token_failure_reason(clerk['tok'](OWNER['tenant-a'])) == auth.TOKEN_ALLOWLIST_EMPTY
+        r = a.client.get(f'{B}/feed', headers={'Authorization': 'Bearer ' + clerk['tok'](OWNER['tenant-a'])})
+        assert r.status_code == 401 and r.get_json()['code'] == 'auth_required'

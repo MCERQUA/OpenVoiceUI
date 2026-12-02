@@ -16,9 +16,14 @@ feed_state is a staff_only collection, so the generic record routes refuse an ag
 """
 from __future__ import annotations
 
+import logging
+from datetime import datetime, timedelta, timezone
+
 from flask import g, jsonify, request
 
 from services.biz import feed as _feed
+
+logger = logging.getLogger(__name__)
 
 
 def register(bp, api, ctx):
@@ -37,8 +42,35 @@ def register(bp, api, ctx):
         except ValueError:
             return None
 
+    def _admin_read(what):
+        """Platform admin reads a client's feed: allowed, and recorded (who, which tenant, when) as a
+        feed_admin_read activity row (collection NULL, so it never becomes a card). One per admin per 10 min.
+        Fails closed: no trace, no read."""
+        if not getattr(g, 'biz_admin', False):
+            return None
+        try:
+            store = ctx.store()
+            with store._read() as conn:
+                recent = conn.execute(
+                    "SELECT 1 FROM activity WHERE tenant = ? AND type = 'feed_admin_read' AND by = ? "
+                    "AND at > ? LIMIT 1",
+                    (store.tenant, ctx.by(),
+                     (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat(timespec='milliseconds').replace('+00:00', 'Z'))).fetchone()
+            if not recent:
+                store.note_activity(collection=None, record_id=None, type_='feed_admin_read', by=ctx.by(),
+                                    diff={'tenant': store.tenant, 'what': what})
+            logger.info('biz feed: admin read by=%s tenant=%s what=%s', ctx.by(), store.tenant, what)
+        except Exception:
+            logger.exception('biz feed: admin read could not be recorded; read refused')
+            return jsonify({'error': 'The admin read could not be recorded, so it was not served',
+                            'code': 'audit_unavailable'}), 503
+        return None
+
     @bp.get(f'{api}/feed')
     def feed_list():
+        refused = _admin_read('list')
+        if refused:
+            return refused
         try:
             return jsonify(_feed.view(ctx.store(), view_name=request.args.get('view', 'needs'),
                                       limit=request.args.get('limit', 50), cursor=request.args.get('cursor'),
@@ -48,6 +80,9 @@ def register(bp, api, ctx):
 
     @bp.get(f'{api}/feed/<cid>')
     def feed_card(cid):
+        refused = _admin_read('card')
+        if refused:
+            return refused
         try:
             return jsonify(_feed.get_card(ctx.store(), cid, sandbox=g.biz_sandbox))
         except _feed.FeedError as exc:
@@ -55,6 +90,9 @@ def register(bp, api, ctx):
 
     @bp.post(f'{api}/feed/<cid>/actions')
     def feed_card_action(cid):
+        if getattr(g, 'biz_admin', False):
+            return jsonify({'error': 'An admin session may read a business feed, never act on it',
+                            'code': 'admin_read_only'}), 403
         token = None
         if not ctx.is_agent():
             from services import auth

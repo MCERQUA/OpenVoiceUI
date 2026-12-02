@@ -611,11 +611,20 @@ def _authenticate():
             return _fail(401, 'auth_required', 'Unauthorized')
         g.biz_role = 'owner'
         g.biz_by = f'clerk:{uid}'
+        from services import auth as _auth
+        # The platform operator's session may READ any business's feed; it never acts on a card
+        # (routes/biz_feed.py: 403 admin_read_only, and each read is recorded as feed_admin_read).
+        g.biz_admin = _auth.is_platform_admin(uid)
     else:
         if os.getenv('CANVAS_REQUIRE_AUTH', '').strip().lower() == 'true':
             return _fail(401, 'auth_required', 'Unauthorized')
         g.biz_role = 'owner'          # single-user local install (no Clerk configured)
         g.biz_by = 'local:owner'
+
+    if getattr(g, 'biz_admin', False) and request.method not in ('GET', 'HEAD', 'OPTIONS') \
+            and '/feed' in request.path:
+        # includes the generic /feed_state collection routes: an admin never writes a client's feed state
+        return _fail(403, 'admin_read_only', 'An admin session may read a business feed, never act on it')
 
     if g.biz_role == 'owner' and asked_sandbox:
         # The dev server's own owner may open a sandbox to look at it (jb.js sends this header
