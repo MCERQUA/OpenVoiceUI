@@ -56,7 +56,10 @@ def clerk():
     def tok(sub, key=None):
         return jwt.encode({'sub': sub, 'iat': int(time.time()), 'exp': int(time.time()) + 300},
                           key or priv, algorithm='RS256')
-    return {'jwk': jwk, 'tok': tok, 'forged': lambda sub: tok(sub, other)}
+    def tok_exp(sub):
+        return jwt.encode({'sub': sub, 'iat': int(time.time()) - 600, 'exp': int(time.time()) - 300},
+                          priv, algorithm='RS256')
+    return {'jwk': jwk, 'tok': tok, 'forged': lambda sub: tok(sub, other), 'tok_exp': tok_exp}
 
 
 # ── a fake platform service: answers for the tenant asked (caller binding), or misbinds on demand ─
@@ -396,6 +399,25 @@ def test_unauthenticated_and_forged_sessions_are_401(world, clerk):
         assert r.status_code == 401
 
 
+def test_only_a_real_session_of_another_business_is_403_everything_else_stays_401(world, clerk):
+    """403 not_this_business is for a genuine, current session of a user who is not this business's. An expired
+    session of the RIGHT owner stays 401 (the page refreshes its token and retries), a forged one stays 401, and
+    the 403 is scoped to /api/biz/ (the rest of the app keeps its 401)."""
+    a, b = world['a'], world['b']
+    other = OWNER['tenant-b']
+    for path in (f'{B}/feed', f'{B}/contact', f'{B}/hub/summary', f'{B}/schema'):
+        r = a.call('GET', path, as_user=other)
+        assert r.status_code == 403 and r.get_json()['code'] == 'not_this_business', (path, r.status_code)
+    assert b.call('GET', f'{B}/feed', as_user=OWNER['tenant-b']).status_code == 200       # B's owner, at B: fine
+    assert a.call('GET', f'{B}/feed', token=clerk['forged'](other)).status_code == 401     # forged: 401
+    # expired, genuinely signed, the right owner: 401 so the page's refresh-and-retry still works
+    expired = clerk['tok_exp'](OWNER['tenant-a'])
+    r = a.call('GET', f'{B}/feed', token=expired)
+    assert r.status_code == 401 and r.get_json()['code'] == 'auth_required'
+    # outside /api/biz/ the app's answer is unchanged
+    assert a.call('GET', '/api/not-the-business-backend', as_user=other).status_code == 401
+
+
 def test_no_delete_and_later_verbs_say_so(world):
     a = world['a']
     card = cid('canvas', 'tenant-a-quote-tool')
@@ -444,11 +466,14 @@ def test_n10_one_business_never_reaches_another_businesss_feed(world):
     a_course = cid('course', f'tenant-a/{ITEM}')
     assert b_course in b_cards and a_course != b_course          # same curriculum item, different card per business
 
-    # 1. A's owner, signed in for real, is not an owner of B: every feed route at B's container is 401
+    # 1. A's owner, signed in for real, is not an owner of B: every feed route at B's container is 403
+    #    not_this_business (a real session of the wrong business is forbidden, not "sign in again")
     for method, path in (('GET', f'{B}/feed'), ('GET', f'{B}/feed/{b_course}'),
                          ('POST', f'{B}/feed/{b_course}/actions')):
         r = b.call(method, path, as_user=OWNER['tenant-a'], if_match=0, json={'verb': 'approve', 'idem': 'n10-a-at-b'})
-        assert r.status_code == 401, (method, path, r.status_code)
+        assert r.status_code == 403, (method, path, r.status_code)
+        assert r.get_json()['code'] == 'not_this_business', r.get_json()
+        assert 'NONCE-B' not in r.get_data(as_text=True) and 'tenant-b' not in r.get_data(as_text=True)
     # 2. A's agent key at B's container: 403, never a fall-through to a session
     r = b.call('GET', f'{B}/feed', agent_key=KEY['tenant-a'])
     assert r.status_code == 403 and r.get_json()['code'] == 'agent_key_invalid'

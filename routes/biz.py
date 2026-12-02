@@ -603,6 +603,10 @@ def _authenticate():
             from services import auth
             token = auth.get_token_from_request()
             uid = auth.verify_clerk_token(token) if token else None
+            if not uid and token and auth.token_failure_reason(token) == auth.TOKEN_NOT_ALLOWED:
+                # a real session of another business's user: forbidden here, not "sign in" (app.py does the same)
+                return _fail(403, 'not_this_business',
+                             'This session belongs to someone who is not a user of this business')
         if not uid:
             return _fail(401, 'auth_required', 'Unauthorized')
         g.biz_role = 'owner'
