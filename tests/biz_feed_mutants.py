@@ -111,6 +111,55 @@ MUTANTS = [
 ]
 
 
+# ── 2026-12-02: N10 403 + step 3 (renderer, jb.feed, contract C1) ──────────────────────────────────
+TC = 'tests/test_biz_feed_contract.py::'
+FJ = 'jb/v1/feed.js'
+RENDER = [TC + 'test_the_renderer_suite_runs_in_ci']
+MUTANTS += [
+    # a real session of another business gets 401 again (the 403 classifier removed from the app gate)
+    ('n10-403-off', [('app.py', "                    if token_failure_reason(token) == TOKEN_NOT_ALLOWED:",
+                      "                    if False:")],
+     [T + 'test_n10_one_business_never_reaches_another_businesss_feed',
+      T + 'test_only_a_real_session_of_another_business_is_403_everything_else_stays_401']),
+    # 403 for any genuine-looking failure: an expired session of the RIGHT owner can no longer refresh
+    ('n10-403-for-expired-too', [('app.py', "                    if token_failure_reason(token) == TOKEN_NOT_ALLOWED:",
+                                  "                    if token_failure_reason(token) in (TOKEN_NOT_ALLOWED, 'expired'):")],
+     [T + 'test_only_a_real_session_of_another_business_is_403_everything_else_stays_401']),
+    # the renderer is not served from the image
+    ('feed-js-not-served', [('routes/biz.py', "    'feed.js': 'application/javascript',",
+                             "    'feed.js-off': 'application/javascript',")],
+     [TC + 'test_the_renderer_is_served_from_the_image']),
+    # a retried tap gets a NEW idempotency key (the server would act twice)
+    ('feed-js-retry-new-key', [(FJ, "var key = prev && prev.verb === verb ? prev.idem : backend.idem();",
+                                "var key = backend.idem();")], RENDER),
+    # buttons not taken from the card's verbs (Approve on every card)
+    ('feed-js-ignores-verbs', [(FJ, "    if (has(v, 'approve')) {", "    if (true) {")], RENDER),
+    # values not escaped
+    ('feed-js-no-escape', [(FJ, "    return String(s === null || s === undefined ? '' : s).replace(/[&<>\"']/g,",
+                            "    return String(s === null || s === undefined ? '' : s).replace(/[]/g,")], RENDER),
+    # off-site links and media drawn
+    ('feed-js-any-url', [(FJ, "    return typeof u === 'string' && /^\\/(?!\\/)[^\\s\"'<>\\\\]*$/.test(u) ? u : null;",
+                          "    return typeof u === 'string' ? u : null;")], RENDER),
+    # a stale version (409) is retried blindly instead of re-reading the card
+    ('feed-js-409-overwrites', [(FJ, "        if (e && e.status === 409) {", "        if (false) {")], RENDER),
+    # a source that could not be read is drawn as nothing
+    ('feed-js-unreachable-hidden', [(FJ, "      if (s.status === 'unreachable' || s.status === 'refused') bad.push(",
+                                     "      if (false) bad.push(")], RENDER),
+    # state kept in the browser
+    ('feed-js-browser-storage', [(FJ, "  function mount(el, opts) {\n    opts = opts || {};",
+                                  "  function mount(el, opts) {\n    opts = opts || {};\n"
+                                  "    try { global.localStorage.setItem('jbf-view', opts.view || ''); } catch (e) {}")], RENDER),
+    # jb.feed.act without If-Match (last write wins from the page)
+    ('jb-feed-act-no-if-match', [('jb/v1/jb.js', "return call('POST', '/feed/' + enc(id) + '/actions', body, { 'If-Match': String(version) });",
+                                  "return call('POST', '/feed/' + enc(id) + '/actions', body);")], RENDER),
+    # the contract validator accepts anything (C1 would then prove nothing)
+    ('contract-validator-accepts-all', [('tests/test_biz_feed_contract.py',
+                                         "    out += [f'{k}: private key served' for k in card if k.startswith('_')]\n    return out",
+                                         "    return []")],
+     [TC + 'test_the_validator_rejects_every_known_bad_card']),
+]
+
+
 def _copy(name):
     dest = os.path.join(SCRATCH, name)
     n = 0
