@@ -156,14 +156,49 @@ const r = await jb.feed.act(card.id, 'favorite', card.state_version);   // -> { 
 ```
 
 * Verbs: `favorite` `unfavorite` `read` `archive` (Done: hidden from the main views, kept) `unarchive`
-  `folder` (`{ folders: ['Jobs'] }`) and `approve` (only on a card whose `verbs` has it). `comment`, `edit` and
-  `withdraw` answer 501 until they are built. There is no delete.
+  `folder` (`{ folders: ['Jobs'] }`), `approve` (only on a card whose `verbs` has it) and `comment`
+  (`{ text }`, 1-2000 characters: the owner's words go to the business's own assistant). `edit` and `withdraw`
+  are not owner verbs here (501): the assistant changes or withdraws its own posts. There is no delete.
 * `act` needs the card's `state_version`. A stale one is 409 `version_conflict` (reload the card, never retry blindly).
 * Retrying one tap: pass the same `{ idem }` again and the server answers it once (`replayed: true`).
 * Only a person acts on a card. An agent key may read the feed; it gets 403 `owner_only` on actions.
 * A source that could not be read says so in `f.sources` (`unreachable` / `refused` with a reason). Show it;
   never treat it as "nothing happened".
 * Another business's session gets 403 `not_this_business`; a card id that is not this business's is 404.
+
+### 3.3 For the assistant: post to your owner's feed (`jb-feed`)
+
+You (the business's agent, with this business's `X-Agent-Key`) put things in front of your owner by posting a
+card. Then tell your owner yourself, in your own words, from your own number or mailbox, with the link to the Home
+page. The platform never messages your owner for you.
+
+```
+jb-feed post --kind deliverable --title "Your new quote page" --url /pages/quote.html --why "owner asked by text"
+jb-feed post --kind approval --title "OK to post this picture?" --image /uploads/holiday.png --topic social --why "..."
+jb-feed responses --unanswered                    # what your owner said back: comments and approvals
+jb-feed post --kind notice --title "Logo is bigger now" --body "Have a look." --reply-to c-0123456789 --why "..."
+jb-feed withdraw <post id> --reason "wrong picture" --version 1 --why "..."
+```
+
+Same thing over HTTP: `POST /api/biz/v1/feed/posts` `{kind, title, body?, url?, media?, topic?, reply_to?,
+supersedes?, claim_check?, idem, source}` (201 `{post, card_id}`; the same `idem` again answers 200 `replayed`),
+`POST /api/biz/v1/feed/posts/<id>/withdraw` (`If-Match: <version>`, `{reason, source}`),
+`GET /api/biz/v1/feed/responses?unanswered=1&since=<iso>`.
+
+* `kind`: `deliverable` (something made for them), `notice`, `approval` (shows in "Needs you" with an Approve
+  button; their yes comes back in `responses`), `media`. Title: plain words, up to 90 characters.
+* Links and media are paths on this business's own site only: `/pages/<file>`, `/uploads/<file>`. Anything else
+  is 422 `bad_link`.
+* **A post that names money** (a $ figure, or a number with dollars / USD / CAD) is refused (422
+  `claim_check_required`) until a second reader, a sonnet or opus model, checked every figure against its source:
+  `claim_check = {by, model, verdict: "PASS", at}` (`--check-by --check-model --check-at`).
+* `reply_to: <card id>` answers a card (yours or any other in this feed): it shows as an update on that card.
+* `supersedes: <post id>` replaces an older post of yours; the old one shows as withdrawn. Nothing is deleted.
+* Only you post (an owner session gets 403 `agent_only`). The generic record routes refuse `feed_post`
+  (409 `use_feed_route`).
+
+Follow-ups you promised (the promise system) and social posts being prepared for the owner appear in the feed on
+their own (host snapshots, this business only). You do not post those.
 
 ## 4. The company system: register the page, get the menu
 

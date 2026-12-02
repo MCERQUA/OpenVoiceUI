@@ -326,6 +326,7 @@
         }
         var body = { verb: verb, idem: opts.idem || jb.feed.idem() };
         if (opts.folders) body.folders = opts.folders;
+        if (opts.text) body.text = opts.text;                 // comment: the owner's words to the assistant
         return call('POST', '/feed/' + enc(id) + '/actions', body, { 'If-Match': String(version) });
       },
       /** A fresh idempotency key (8-80 of A-Z a-z 0-9 _ . : -). */
