@@ -20,11 +20,19 @@ and a source that could not be read says so. It never shows up as "nothing happe
               approval cards; Approve = the platform's existing POST /api/course/confirm, sent with the
               owner's own session and this store's tenant.
     canvas    local: this container's own canvas manifest (the pages the agent made for this business).
-    social    not_connected: the platform's pending-posts route returns every tenant's posts and is
-              refused to tenant containers (platformOnly). The feed never reads it. A tenant-scoped
-              route is a later step.
-    promises  not_connected: the promise registry is not mounted into this container. A later step.
-    deliverables  not_connected: agent-posted cards (`feed_post`) are a later step.
+    deliverables  local: what this business's own agent posted to the owner (`feed_post`, written only
+              through POST /api/biz/v1/feed/posts: services/biz/feed_posts.py). A post that answers a card
+              (reply_to) and an owner's comment are updates on that card, never cards of their own.
+    promises  host snapshot, this tenant only: <db dir>/feed-inbound/promises.json, written by the host
+              (MIKE-AI scripts/feed/client-feed-inbound.py) from the promise registry rows whose OWN tenant
+              field is this business. Read-only cards (follow-ups set, sent, not confirmed, cancelled).
+    social    host snapshot, this tenant only: <db dir>/feed-inbound/social.json, the social posts being
+              prepared for this business (the social-post job store). Read-only. The platform's pending-posts
+              route is never read: it returns every tenant's posts (platformOnly), and its tables are not in
+              the platform database (measured 2026-12-02: GET /api/social/pending -> 500).
+              A snapshot is checked like a platform answer (TENANT CHECK 1): it must name this business,
+              or nothing from it is shown. A missing snapshot is `not_connected`, an unreadable one
+              `unreachable`, an old one (the host sync stopped) `unreachable` with its cards and its age.
 
 Isolation (jail cell). The tenant is the store's (JAMBOT_TENANT, verified against meta.tenant when the
 store opened). No route takes a tenant (routes/biz.py refuses one). An action names a card id, and the
@@ -56,14 +64,19 @@ ACTIVITY_LIMIT = 500
 FLAGGED_LIMIT = 1000
 MAX_LIMIT = 200
 VIEWS = ('needs', 'recent', 'favorites', 'done', 'all')
-SYSTEM_COLLECTIONS = ('feed_state', '__probe__')
+SYSTEM_COLLECTIONS = ('feed_state', 'feed_post', '__probe__')
 SOURCES = ('records', 'course', 'canvas', 'social', 'promises', 'deliverables')
 LOG_VERBS = ('favorite', 'unfavorite', 'read', 'archive', 'unarchive', 'folder')
 LATER_VERBS = {
-    'comment': 'Comments reach the business agent in a later step (feed app phase 2 step 4-5)',
-    'edit': 'Edit is a later step (feed app phase 2 step 4)',
-    'withdraw': 'Withdraw is a later step (feed app phase 2 step 4)',
+    'edit': 'Edit is not an owner action on this feed: comment, and your assistant posts the change',
+    'withdraw': 'Withdraw is not an owner action on this feed: your assistant withdraws its own posts',
 }
+COMMENT_MAX = 2000
+INBOUND_DIR = 'feed-inbound'
+INBOUND_SCHEMA = 'feed-inbound/1'
+INBOUND_STALE_H = 3          # the host writes each snapshot every 20 min; 3 h old = the sync stopped
+INBOUND_MAX_BYTES = 2 * 1024 * 1024
+INBOUND_MAX_ITEMS = 300
 CARD_ID_RE = re.compile(r'^c-[0-9a-f]{10}\Z')
 IDEM_RE = re.compile(r'^[A-Za-z0-9_.:-]{8,80}\Z')
 FOLDER_RE = re.compile(r'^[^\x00-\x1f]{1,40}\Z')
@@ -376,11 +389,194 @@ def canvas_source(now, *, sandbox=None) -> dict:
 
 def _not_connected(name) -> dict:
     why = {
-        'social': 'Posts waiting for approval are not connected yet (the platform has no per-business list)',
-        'promises': 'Follow-ups your assistant promised are not connected yet',
+        'social': 'Posts being prepared for you are not connected on this server yet',
+        'promises': 'Follow-ups your assistant promised are not connected on this server yet',
         'deliverables': 'Things your assistant delivers to you are not connected yet',
     }[name]
     return _source('not_connected', why)
+
+
+# ── adapter: deliverables (what this business's own agent posted: feed_post) ─────────────────
+def _post_rows(store) -> list:
+    with store._read() as conn:
+        rows = conn.execute("SELECT id, data, created_at, created_by, version FROM records "
+                            "WHERE tenant = ? AND collection = 'feed_post' AND archived_at IS NULL "
+                            "ORDER BY created_at, id", (store.tenant,)).fetchall()
+    out = []
+    for r in rows:
+        try:
+            d = json.loads(r['data'] or '{}')
+        except ValueError:
+            continue
+        out.append({'id': r['id'], 'data': d, 'at': r['created_at'], 'by': r['created_by']})
+    return out
+
+
+def post_card_id(post_id: str) -> str:
+    return card_id('deliverable', post_id)
+
+
+_POST_STATUS = {'deliverable': 'delivered', 'notice': 'info', 'media': 'delivered', 'approval': 'open'}
+
+
+def deliverables_source(store, now) -> dict:
+    """One card per agent post that is not a reply; replies and owner comments become updates on the card
+    they answer (returned under `replies`, attached once every source is projected)."""
+    posts = _post_rows(store)
+    if not posts:
+        return _source('empty', 'Your assistant has not posted anything to your feed yet', replies={})
+    cards, replies = [], {}
+    by_id = {p['id']: p for p in posts}
+    superseded = {p['data'].get('supersedes') for p in posts
+                  if p['data'].get('supersedes') and p['data'].get('status') != 'withdrawn'}
+    for p in posts:
+        d = p['data']
+        if d.get('kind') == 'comment' or d.get('reply_to'):
+            target = d.get('reply_to')
+            if not (isinstance(target, str) and CARD_ID_RE.match(target)):
+                continue
+            mine = d.get('author_role') == 'owner'
+            text = d.get('body') or d.get('title') or ''
+            if d.get('status') == 'withdrawn':
+                text = '(withdrawn) ' + text
+            replies.setdefault(target, []).append({
+                'id': f'p{p["id"][:12]}', 'at': p['at'], 'by': 'you' if mine else 'your assistant',
+                'kind': 'update', 'text': text, 'full': True, '_comment': mine, '_post': p['id']})
+            continue
+        withdrawn = d.get('status') == 'withdrawn' or p['id'] in superseded
+        kind = d.get('kind') if d.get('kind') in _POST_STATUS else 'notice'
+        approvable = kind == 'approval' and not withdrawn
+        flags = []
+        if p['id'] in superseded:
+            flags.append('superseded')
+        if isinstance(d.get('claim_check'), dict):
+            flags.append('second-reader-checked')
+        body = d.get('body') or ''
+        if withdrawn and d.get('withdraw_reason'):
+            body = (body + '\n\n' if body else '') + 'Withdrawn: ' + str(d['withdraw_reason'])
+        c = _card(stype='deliverable', ref=p['id'], kind=kind, title=d.get('title') or kind, body=body,
+                  author='your assistant', at=p['at'], status='withdrawn' if withdrawn else _POST_STATUS[kind],
+                  needs_you=approvable, url=d.get('url'), approvable=approvable, flags=flags)
+        c['media'] = [m for m in (d.get('media') or []) if isinstance(m, dict)]
+        c['_post'] = p['id']
+        c['_withdrawn'] = withdrawn
+        if d.get('supersedes') in by_id:
+            c['updates'].append({'id': f's{p["id"][:12]}', 'at': p['at'], 'by': 'your assistant', 'kind': 'update',
+                                 'text': 'This replaces an earlier post: ' + _short(
+                                     by_id[d['supersedes']]['data'].get('title') or '', 80), 'full': True})
+        cards.append(c)
+    n = len(cards)
+    return _source('live', f'{n} post{"s" if n != 1 else ""} from your assistant', cards, replies=replies)
+
+
+# ── adapters: host snapshots (promises, social), this business only ───────────────────────────
+def _inbound(store, name, now):
+    """(status, reason, payload) for <db dir>/feed-inbound/<name>.json. TENANT CHECK 1 on the snapshot."""
+    path = store.db_dir / INBOUND_DIR / f'{name}.json'
+    try:
+        st = path.lstat()
+    except FileNotFoundError:
+        return 'not_connected', None, None
+    except OSError:
+        return 'unreachable', 'could not be read on this server', None
+    import stat as _stat
+    if not _stat.S_ISREG(st.st_mode) or st.st_size > INBOUND_MAX_BYTES:
+        logger.error('biz feed: %s snapshot is not a regular file under the size cap: refused', name)
+        return 'refused', 'the list on this server is not in the expected shape; nothing from it is shown', None
+    try:
+        payload = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return 'unreachable', 'could not be read on this server', None
+    if not isinstance(payload, dict) or payload.get('schema') != INBOUND_SCHEMA or payload.get('source') != name \
+            or not isinstance(payload.get('items'), list):
+        return 'refused', 'the list on this server is not in the expected shape; nothing from it is shown', None
+    if payload.get('tenant') != store.tenant:
+        logger.error('biz feed: %s snapshot named tenant %r, this store is %r: refused', name,
+                     str(payload.get('tenant'))[:40], store.tenant)
+        return 'refused', 'the list on this server was made for a different business; nothing from it is shown', None
+    gen = _parse(payload.get('generated_at'))
+    if gen is None:
+        return 'refused', 'the list on this server has no time stamp; nothing from it is shown', None
+    age_h = (now - gen).total_seconds() / 3600
+    if age_h > INBOUND_STALE_H:
+        return 'stale', f'last updated {int(age_h)} hours ago, so it may be out of date', payload
+    return 'live', None, payload
+
+
+def _inbound_source(store, name, now, build, *, sandbox=None) -> dict:
+    if sandbox:
+        return _source('sandbox', 'Not shown in a dev sandbox: it belongs to the dev server\'s real business')
+    status, why, payload = _inbound(store, name, now)
+    if status == 'not_connected':
+        return _not_connected(name)
+    if payload is None:
+        return _source(status, f'{_INBOUND_LABEL[name]}: {why}')
+    cards = []
+    for it in payload['items'][:INBOUND_MAX_ITEMS]:
+        if isinstance(it, dict):
+            c = build(store.tenant, it)
+            if c is not None:
+                cards.append(c)
+    truncated = len(payload['items']) > INBOUND_MAX_ITEMS
+    if status == 'stale':
+        return _source('unreachable', f'{_INBOUND_LABEL[name]}: {why}', cards, truncated=truncated)
+    if not cards:
+        return _source('empty', payload.get('empty_reason') if isinstance(payload.get('empty_reason'), str)
+                       else _INBOUND_EMPTY[name], truncated=False)
+    reason = f'{len(cards)} {_INBOUND_LABEL[name].lower()}'
+    if truncated:
+        reason += f'; showing the first {INBOUND_MAX_ITEMS}'
+    return _source('live', reason, cards, truncated=truncated)
+
+
+_INBOUND_LABEL = {'promises': 'Follow-ups', 'social': 'Social posts being prepared'}
+_INBOUND_EMPTY = {'promises': 'No follow-ups are set or were sent in the last week',
+                  'social': 'No social post is being prepared for you right now'}
+_ITEM_ID_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}\Z')
+_PROMISE_PHASE = {
+    'upcoming': ('open', 'Follow-up set', 'Your assistant will send this {when}:'),
+    'sent': ('confirmed', 'Follow-up sent', 'Sent {when}:'),
+    'not_confirmed': ('in_progress', 'Follow-up not confirmed yet', 'This was due {when} and is not confirmed as sent yet:'),
+    'cancelled': ('withdrawn', 'Follow-up cancelled', 'Cancelled. It was set for {when}:'),
+}
+
+
+def _promise_card(tenant, it):
+    pid, phase = it.get('id'), it.get('phase')
+    if not (isinstance(pid, str) and _ITEM_ID_RE.match(pid)) or phase not in _PROMISE_PHASE:
+        return None
+    status, head, lead = _PROMISE_PHASE[phase]
+    what = _short(it.get('what') or '', 400)
+    when = it.get('when_local') if isinstance(it.get('when_local'), str) else (it.get('due_utc') or '')
+    at = it.get('due_utc') if isinstance(it.get('due_utc'), str) else None
+    return _card(stype='promise', ref=f'{tenant}/{pid}', kind='notice', title=f'{head}: {what}' if what else head,
+                 body=(lead.format(when=_short(when, 60)) + (' "' + what + '"' if what else '')), author='your assistant',
+                 at=at, status=status)
+
+
+def _social_card(tenant, it):
+    jid = it.get('job_id')
+    if not (isinstance(jid, str) and _ITEM_ID_RE.match(jid)):
+        return None
+    occasion = _short(it.get('occasion') or 'a post', 80)
+    ready = [a for a in (it.get('assets') or []) if isinstance(a, dict) and a.get('reviewed') is True
+             and isinstance(a.get('url'), str) and a['url'].startswith('/uploads/') and '..' not in a['url']
+             and a.get('type') in ('image', 'video')]
+    body = ('A picture is ready for you to look at.' if ready else
+            'Your assistant is having the picture made. It will show here once it has been checked.')
+    c = _card(stype='social', ref=f'{tenant}/{jid}', kind='media' if ready else 'notice',
+              title=f'Social post being prepared: {occasion}', body=body, author='your assistant',
+              at=it.get('opened_at') if isinstance(it.get('opened_at'), str) else None, status='in_progress')
+    c['media'] = [{'type': a['type'], 'url': a['url']} for a in ready[:6]]
+    return c
+
+
+def promises_source(store, now, *, sandbox=None) -> dict:
+    return _inbound_source(store, 'promises', now, _promise_card, sandbox=sandbox)
+
+
+def social_source(store, now, *, sandbox=None) -> dict:
+    return _inbound_source(store, 'social', now, _social_card, sandbox=sandbox)
 
 
 # ── owner state (feed_state) ──────────────────────────────────────────────────────────────────
@@ -409,9 +605,9 @@ def _mine(state) -> dict:
 def project(store, *, sandbox=None, now=None) -> dict:
     now = now or datetime.now(timezone.utc)
     srcs = {'records': records_source(store, now), 'course': course_source(store, now, sandbox=sandbox),
-            'canvas': canvas_source(now, sandbox=sandbox)}
-    for name in ('social', 'promises', 'deliverables'):
-        srcs[name] = _not_connected(name)
+            'canvas': canvas_source(now, sandbox=sandbox), 'social': social_source(store, now, sandbox=sandbox),
+            'promises': promises_source(store, now, sandbox=sandbox), 'deliverables': deliverables_source(store, now)}
+    replies = srcs['deliverables'].pop('replies', {}) or {}
     states = _state_rows(store)
     cards = {}
     for name in SOURCES:
@@ -425,7 +621,10 @@ def project(store, *, sandbox=None, now=None) -> dict:
             if c['mine']['approved_at']:
                 c['needs_you'] = False
                 c['_approvable'] = False
-            c['verbs'] = (['approve'] if c['_approvable'] else []) + ['favorite', 'read', 'archive', 'folder']
+            for u in replies.get(c['id'], []):
+                c['updates'].append({k: v for k, v in u.items() if not k.startswith('_')})
+            c['_comments'] = [u for u in replies.get(c['id'], []) if u['_comment']]
+            c['verbs'] = (['approve'] if c['_approvable'] else []) + ['comment', 'favorite', 'read', 'archive', 'folder']
             c['last_activity'] = max([c['at'] or ''] + [u['at'] or '' for u in c['updates']])
             c['update_count'] = len(c['updates'])
             cards[c['id']] = c
@@ -504,8 +703,14 @@ def act(store, cid, body, *, if_match, by, agent, token=None, sandbox=None) -> d
     verb = body.get('verb')
     if verb in LATER_VERBS:
         raise FeedError(501, 'verb_not_built', LATER_VERBS[verb])
-    if verb not in LOG_VERBS and verb != 'approve':
-        raise FeedError(422, 'bad_verb', 'verb must be one of: ' + ', '.join(LOG_VERBS + ('approve',)))
+    if verb not in LOG_VERBS and verb not in ('approve', 'comment'):
+        raise FeedError(422, 'bad_verb', 'verb must be one of: ' + ', '.join(LOG_VERBS + ('approve', 'comment')))
+    text = None
+    if verb == 'comment':
+        text = body.get('text')
+        if not isinstance(text, str) or not text.strip() or len(text) > COMMENT_MAX:
+            raise FeedError(422, 'bad_text', f'A comment is "text": 1-{COMMENT_MAX} characters')
+        text = text.strip()
     idem = body.get('idem')
     if not isinstance(idem, str) or not IDEM_RE.match(idem):
         raise FeedError(422, 'idem_required', 'Send an idempotency key "idem" (8-80 letters, digits, _.:-)')
@@ -532,6 +737,12 @@ def act(store, cid, body, *, if_match, by, agent, token=None, sandbox=None) -> d
             return {'card': public_card(card), 'state_version': version,
                     'receipt': cur['data'].get('approve_receipt') if verb == 'approve' else {'state': 'saved'},
                     'replayed': True}
+        if verb == 'comment':
+            from services.biz import feed_posts
+            prior = feed_posts.comment_by_idem(store, idem_h)
+            if prior is not None:           # the comment was written but its state row was not: replay it
+                return {'card': public_card(card), 'state_version': version,
+                        'receipt': {'system': 'feed', 'comment_id': prior['id']}, 'replayed': True}
         if if_match is None:
             raise FeedError(428, 'if_match_required', 'Send If-Match: <state_version> (0 for a card never acted on)')
         if if_match != version:
@@ -556,16 +767,29 @@ def act(store, cid, body, *, if_match, by, agent, token=None, sandbox=None) -> d
                 patch['folders'] = folders
             else:
                 clear.append('folders')
+        elif verb == 'comment':
+            # The owner's words go to this business's own agent: a feed_post (author_role owner, reply_to this
+            # card) the agent reads at GET /feed/responses. Nothing leaves this business.
+            from services.biz import feed_posts
+            post = feed_posts.owner_comment(store, cid, text, by=by, idem_h=idem_h)
+            receipt = {'system': 'feed', 'comment_id': post['id'], 'at': now}
         elif verb == 'approve':
-            if not card.get('_approvable') or card['source']['type'] != 'course':
+            if not card.get('_approvable') or card['source']['type'] not in ('course', 'deliverable'):
                 raise FeedError(409, 'not_approvable', 'This card has nothing to approve')
-            try:
-                receipt = course_confirm(store, card['_item'], token)
-            except FeedError as exc:
-                store.note_activity(collection='feed_state', record_id=cur['rid'] if cur else None,
-                                    type_='feed_action_failed', by=by,
-                                    diff={'card_id': cid, 'verb': verb, 'code': exc.code})
-                raise
+            if card['source']['type'] == 'deliverable':
+                # An approval the agent asked for: the owner's yes is kept here, on the server, and the agent
+                # reads it at GET /feed/responses. No platform call.
+                receipt = {'system': 'feed', 'post_id': card['_post'], 'decision': 'approved'}
+                store.note_activity(collection='feed_post', record_id=card['_post'], type_='feed_post_approved',
+                                    by=by, diff={'card_id': cid})
+            else:
+                try:
+                    receipt = course_confirm(store, card['_item'], token)
+                except FeedError as exc:
+                    store.note_activity(collection='feed_state', record_id=cur['rid'] if cur else None,
+                                        type_='feed_action_failed', by=by,
+                                        diff={'card_id': cid, 'verb': verb, 'code': exc.code})
+                    raise
             receipt['at'] = now
             patch['approved_at'] = now
             patch['approve_receipt'] = receipt

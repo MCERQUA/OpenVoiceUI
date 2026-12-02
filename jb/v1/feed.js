@@ -216,7 +216,7 @@
     done: ['Nothing put away', ''], all: ['No cards yet', '']
   };
   var SOURCE_LABEL = { records: 'Your records', course: 'Your Brand Launch Course', canvas: 'Your pages',
-    social: 'Posts waiting for approval', promises: 'Follow-ups', deliverables: 'Things delivered to you' };
+    social: 'Social posts being prepared', promises: 'Follow-ups', deliverables: 'Things delivered to you' };
   /** Sources that could not be read are said up front; sources not connected yet are listed quietly. */
   function sourceNotes(sources) {
     if (!sources) return '';
@@ -283,7 +283,8 @@
       get: function (id) { return wrap(sdk().feed.get(id)); },
       act: function (card, verb, opts) {
         opts = opts || {};
-        return wrap(sdk().feed.act(card.id, verb, card.state_version || 0, { idem: opts.idem, folders: opts.folders }))
+        return wrap(sdk().feed.act(card.id, verb, card.state_version || 0,
+          { idem: opts.idem, folders: opts.folders, text: opts.text }))
           .then(normalizeAct);
       },
       idem: function () { return sdk().feed.idem(); }

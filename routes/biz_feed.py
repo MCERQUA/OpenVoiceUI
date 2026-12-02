@@ -3,8 +3,14 @@
 GET    /api/biz/v1/feed                    ?view=needs|recent|favorites|done|all&limit=&cursor=
 GET    /api/biz/v1/feed/<card id>
 POST   /api/biz/v1/feed/<card id>/actions  If-Match: <state_version>; {verb, idem, folders?}
-       verb = favorite | unfavorite | read | archive | unarchive | folder | approve
-       (comment / edit / withdraw answer 501 until their step ships). No DELETE: "archive" = done, kept.
+       verb = favorite | unfavorite | read | archive | unarchive | folder | approve | comment ({text})
+       (edit / withdraw are not owner verbs here: 501 says so). No DELETE: "archive" = done, kept.
+POST   /api/biz/v1/feed/posts              agent key only: {kind, title, body?, url?, media?, topic?, reply_to?,
+                                           supersedes?, claim_check?, idem, source} -> 201 {post, card_id}
+POST   /api/biz/v1/feed/posts/<post id>/withdraw   agent key only, If-Match: <post version>; {reason, source}
+GET    /api/biz/v1/feed/responses          ?since=<iso>&unanswered=1   what the owner said back (comments,
+                                           approvals of posts): the agent's inbox from its owner
+(services/biz/feed_posts.py is the contract for posts.)
 
 These routes are added to the biz blueprint itself (routes/biz.py calls register() at import), so the
 backend's one gate runs first: Clerk session or this tenant's agent key, the tenant fixed by the
@@ -22,6 +28,7 @@ from datetime import datetime, timedelta, timezone
 from flask import g, jsonify, request
 
 from services.biz import feed as _feed
+from services.biz import feed_posts as _posts
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +85,39 @@ def register(bp, api, ctx):
         except _feed.FeedError as exc:
             return _err(exc)
 
+    @bp.post(f'{api}/feed/posts')
+    def feed_post_create():
+        if getattr(g, 'biz_admin', False):
+            return jsonify({'error': 'An admin session may read a business feed, never post to it',
+                            'code': 'admin_read_only'}), 403
+        try:
+            out = _posts.create_post(ctx.store(), request.get_json(silent=True), by=ctx.by(), agent=ctx.is_agent())
+        except _feed.FeedError as exc:
+            return _err(exc)
+        return jsonify(out), (200 if out['replayed'] else 201)
+
+    @bp.post(f'{api}/feed/posts/<pid>/withdraw')
+    def feed_post_withdraw(pid):
+        if getattr(g, 'biz_admin', False):
+            return jsonify({'error': 'An admin session may read a business feed, never act on it',
+                            'code': 'admin_read_only'}), 403
+        try:
+            return jsonify(_posts.withdraw_post(ctx.store(), pid, request.get_json(silent=True), by=ctx.by(),
+                                                agent=ctx.is_agent(), if_match=_if_match()))
+        except _feed.FeedError as exc:
+            return _err(exc)
+
+    @bp.get(f'{api}/feed/responses')
+    def feed_responses():
+        refused = _admin_read('responses')
+        if refused:
+            return refused
+        try:
+            return jsonify(_posts.responses(ctx.store(), since=request.args.get('since'),
+                                            unanswered=request.args.get('unanswered') == '1'))
+        except _feed.FeedError as exc:
+            return _err(exc)
+
     @bp.get(f'{api}/feed/<cid>')
     def feed_card(cid):
         refused = _admin_read('card')
@@ -103,4 +143,4 @@ def register(bp, api, ctx):
         except _feed.FeedError as exc:
             return _err(exc)
 
-    return ['feed_list', 'feed_card', 'feed_card_action']
+    return ['feed_list', 'feed_card', 'feed_card_action', 'feed_post_create', 'feed_post_withdraw', 'feed_responses']
