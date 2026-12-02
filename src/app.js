@@ -244,6 +244,62 @@ connectAiradio();
             return true;
         }
 
+        // [BROWSE:url] and [BROWSE_ACTION:{...}] — server-side co-browsing (#154). ONE handler
+        // shared by the streamed reply and the proactive push (voice-say --push): before this,
+        // only the reply path started the session, so a pushed [BROWSE:...] was stripped from the
+        // text but never opened the viewer. `processed` (the reply's canvasCommandsProcessed set)
+        // dedupes across streaming passes; a push passes none. `guard(label, fn)` wraps the
+        // side-effect (the reply path's _tag). Returns true when the text held a BROWSE tag.
+        function openBrowseTag(text, { serverUrl = '', processed = null, guard = (l, fn) => fn() } = {}) {
+            const browseMatch = String(text || '').match(/\[BROWSE:([^\]]+)\]/i);
+            if (!browseMatch) return false;
+            if (processed) {
+                if (processed.has('BROWSE')) return true;
+                processed.add('BROWSE');
+            }
+            const browseUrl = browseMatch[1].trim();
+            const resolvedBrowse = resolveCanvasUrl(browseUrl);
+            if (resolvedBrowse) {
+                console.log('[Browse] start:', resolvedBrowse);
+                ActionConsole.addEntry('system', `Browse: opening ${resolvedBrowse}`);
+                AgentActivityChip.handleTag('canvas_url', resolvedBrowse);
+                guard('browse', async () => {
+                    try {
+                        await fetch(`${serverUrl}/api/browse/start`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ url: resolvedBrowse })
+                        });
+                    } catch (e) { console.warn('[Browse] start failed:', e); }
+                    const iframe = document.getElementById('canvas-iframe');
+                    if (iframe) { iframe.src = '/browse-viewer?t=' + Date.now(); CanvasControl.show(); }
+                });
+            } else {
+                ActionConsole.addEntry('system', 'Browse: blocked private/internal URL');
+            }
+            return true;
+        }
+
+        function runBrowseActionTags(text, { serverUrl = '', processed = null, guard = (l, fn) => fn() } = {}) {
+            const browseActionTags = extractBracketJsonTags(text, 'BROWSE_ACTION');
+            for (const t of browseActionTags) {
+                const action = t && t.action;
+                if (!action) continue;
+                if (processed) {
+                    const dedupeKey = 'BROWSE_ACTION:' + action + ':' + JSON.stringify(t);
+                    if (processed.has(dedupeKey)) continue;
+                    processed.add(dedupeKey);
+                }
+                ActionConsole.addEntry('system', `Browse: ${action}`);
+                guard('browse_action', () => fetch(`${serverUrl}/api/browse/action`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(t)
+                }).catch(e => console.warn('[Browse] action failed:', e)));
+            }
+            return browseActionTags.length > 0;
+        }
+
         // Route abort/interject calls to the active gateway's namespace.
         // When gateway_id=hermes, we MUST call /api/hermes/* because hermes
         // has its own mid-flight pipeline (separate active_runs dict,
@@ -4429,6 +4485,9 @@ connectAiradio();
                 // the same handler as the reply path. Opens whether or not the push carries
                 // audio (a profile with speak_unprompted=false gets text only).
                 openCanvasUrlTag(rawText, { chip: true });
+                // [BROWSE:url] / [BROWSE_ACTION:{...}] — same handlers as the reply path.
+                openBrowseTag(rawText, { serverUrl: this.config.serverUrl });
+                runBrowseActionTags(rawText, { serverUrl: this.config.serverUrl });
 
                 // Dispatch canvas-action tags, then strip ALL tags for display
                 window.__canvasAction?.dispatchFrom(rawText);
@@ -4940,49 +4999,11 @@ connectAiradio();
                         // Check for [BROWSE:url] — start a server-side co-browsing
                         // session (agent browses on the VPS, user watches live) and
                         // open the viewer in the canvas. (#154 Phase 2)
-                        const browseMatch = text.match(/\[BROWSE:([^\]]+)\]/i);
-                        if (browseMatch && !canvasCommandsProcessed.has('BROWSE')) {
-                            canvasCommandsProcessed.add('BROWSE');
-                            let browseUrl = browseMatch[1].trim();
-                            const resolvedBrowse = resolveCanvasUrl(browseUrl);
-                            if (resolvedBrowse) {
-                                console.log('[Browse] start:', resolvedBrowse);
-                                ActionConsole.addEntry('system', `Browse: opening ${resolvedBrowse}`);
-                                AgentActivityChip.handleTag('canvas_url', resolvedBrowse);
-                                _tag('browse', async () => {
-                                    try {
-                                        await fetch(`${CONFIG.serverUrl}/api/browse/start`, {
-                                            method: 'POST',
-                                            headers: { 'Content-Type': 'application/json' },
-                                            body: JSON.stringify({ url: resolvedBrowse })
-                                        });
-                                    } catch (e) { console.warn('[Browse] start failed:', e); }
-                                    const iframe = document.getElementById('canvas-iframe');
-                                    if (iframe) { iframe.src = '/browse-viewer?t=' + Date.now(); CanvasControl.show(); }
-                                });
-                            } else {
-                                ActionConsole.addEntry('system', 'Browse: blocked private/internal URL');
-                            }
-                        }
+                        openBrowseTag(text, { serverUrl: CONFIG.serverUrl, processed: canvasCommandsProcessed, guard: _tag });
                         // Check for [BROWSE_ACTION:{...JSON...}] — agent drives the
                         // server-side browser (click/type/scroll/goto/back/forward/
                         // reload/wait); the user sees it in the live viewer. (#154)
-                        const browseActionTags = extractBracketJsonTags(text, 'BROWSE_ACTION');
-                        if (browseActionTags.length > 0) {
-                            for (const t of browseActionTags) {
-                                const action = t && t.action;
-                                if (!action) continue;
-                                const dedupeKey = 'BROWSE_ACTION:' + action + ':' + JSON.stringify(t);
-                                if (canvasCommandsProcessed.has(dedupeKey)) continue;
-                                canvasCommandsProcessed.add(dedupeKey);
-                                ActionConsole.addEntry('system', `Browse: ${action}`);
-                                _tag('browse_action', () => fetch(`${CONFIG.serverUrl}/api/browse/action`, {
-                                    method: 'POST',
-                                    headers: { 'Content-Type': 'application/json' },
-                                    body: JSON.stringify(t)
-                                }).catch(e => console.warn('[Browse] action failed:', e)));
-                            }
-                        }
+                        runBrowseActionTags(text, { serverUrl: CONFIG.serverUrl, processed: canvasCommandsProcessed, guard: _tag });
                         // Check for [CANVAS_ACTION:{...JSON...}] — voice/agent-driven canvas
                         // form fill / submit. The canvas page must declare a `canvas-action`
                         // postMessage listener (see `quote-spray-foam.html` for reference).
@@ -6669,6 +6690,9 @@ connectAiradio();
                 }
                 // [CANVAS_URL:https://example.com]
                 openCanvasUrlTag(text);
+                // [BROWSE:url] / [BROWSE_ACTION:{...}]
+                openBrowseTag(text, { serverUrl: CONFIG.serverUrl });
+                runBrowseActionTags(text, { serverUrl: CONFIG.serverUrl });
                 // [MUSIC_PLAY] or [MUSIC_PLAY:track]
                 const musicPlay = text.match(/\[MUSIC_PLAY(?::([^\]]+))?\]/i);
                 if (musicPlay) {
