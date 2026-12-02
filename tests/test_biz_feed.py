@@ -256,6 +256,35 @@ def _act(c, card, verb, if_match, idem=None, **extra):
     return c.owner('POST', f'{B}/feed/{card}/actions', json=body, if_match=if_match)
 
 
+# ── the business-logo header ────────────────────────────────────────────────────────────────────
+def test_logo_header_comes_from_the_businesss_own_company_record(world):
+    a, b = world['a'], world['b']
+    assert _feed(a)['header'] == {'logo': None, 'name': None, 'logo_height': 44}       # absent: no header, default 44
+    r = a.owner('POST', f'{B}/company', json={'data': {'name': 'Acme Insulation', 'brand': {'logo': '/uploads/acme.png'}}})
+    assert r.status_code == 201, r.get_json()
+    assert _feed(a)['header'] == {'logo': '/uploads/acme.png', 'name': 'Acme Insulation', 'logo_height': 44}
+    assert _feed(b)['header']['logo'] is None                                            # another business never sees it
+
+
+@pytest.mark.parametrize('setting,want', [(60, 60), (8, 24), (900, 160), ('big', 44), (True, 44), (None, 44)])
+def test_logo_height_is_one_server_setting_default_44_and_clamped(world, setting, want):
+    a = world['a']
+    brand = {'logo': '/uploads/acme.png'}
+    if setting is not None:
+        brand['feed_logo_height'] = setting
+    r = a.owner('POST', f'{B}/company', json={'data': {'name': 'Acme', 'brand': brand}})
+    assert r.status_code == 201, r.get_json()
+    assert _feed(a)['header']['logo_height'] == want
+
+
+@pytest.mark.parametrize('bad', ['https://evil.example/logo.png', '/uploads/../secret.png'])
+def test_a_remote_or_traversing_logo_is_no_logo(world, bad):
+    a = world['a']
+    r = a.owner('POST', f'{B}/company', json={'data': {'name': 'Acme', 'brand': {'logo': bad}}})
+    assert r.status_code == 201, r.get_json()
+    assert _feed(a)['header']['logo'] is None
+
+
 # ── the feed itself ─────────────────────────────────────────────────────────────────────────────
 def test_feed_projects_own_records_course_and_pages(world):
     a = world['a']
