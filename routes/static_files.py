@@ -1157,7 +1157,7 @@ def _upload_session_state():
     except Exception:
         return 'invalid'
     # 'ok' here means it verified a moment after verify_clerk_token said no; the decision stands.
-    return why if why in ('expired', 'not-allowed', 'no-keys') else 'invalid'
+    return why if why in ('expired', 'not-allowed', 'allowlist-empty', 'no-keys') else 'invalid'
 
 
 def _upload_agent_key_state():

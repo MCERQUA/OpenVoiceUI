@@ -21,6 +21,8 @@ Auth (in addition to app.py require_auth):
 
 GET    /api/biz/v1/health
 GET    /api/biz/v1/hub/summary             the JamBot Hub overview: per-section counts + verdicts (read-only)
+GET    /api/biz/v1/feed                    the client feed (routes/biz_feed.py): ?view=needs|recent|favorites|done|all
+GET    /api/biz/v1/feed/<card>             one card;  POST /api/biz/v1/feed/<card>/actions  If-Match; owner only
 GET    /api/biz/v1/schema                  merged registry (core + library adoptions + tenant overlay)
 GET    /api/biz/v1/schema/<collection>
 POST   /api/biz/v1/schema/custom           additive only; new fields filed as library candidates
@@ -60,7 +62,7 @@ PUT    /api/biz/v1/dev/pages/<file>        {html} publish a page into the sandbo
 GET    /api/biz/v1/dev/pages/<file>        the file + the shell tags the server would inject
 
 Static, served from the image (public assets; the data behind them is gated):
-GET    /jb/v1/jb.js  /jb/v1/shell.js  /jb/v1/shell.css  /jb/v1/sdk.md (also /jb/v1/)
+GET    /jb/v1/jb.js  /jb/v1/shell.js  /jb/v1/shell.css  /jb/v1/feed.js  /jb/v1/sdk.md (also /jb/v1/)
 """
 from __future__ import annotations
 
@@ -601,15 +603,28 @@ def _authenticate():
             from services import auth
             token = auth.get_token_from_request()
             uid = auth.verify_clerk_token(token) if token else None
+            if not uid and token and auth.token_failure_reason(token) == auth.TOKEN_NOT_ALLOWED:
+                # a real session of another business's user: forbidden here, not "sign in" (app.py does the same)
+                return _fail(403, 'not_this_business',
+                             'This session belongs to someone who is not a user of this business')
         if not uid:
             return _fail(401, 'auth_required', 'Unauthorized')
         g.biz_role = 'owner'
         g.biz_by = f'clerk:{uid}'
+        from services import auth as _auth
+        # The platform operator's session may READ any business's feed; it never acts on a card
+        # (routes/biz_feed.py: 403 admin_read_only, and each read is recorded as feed_admin_read).
+        g.biz_admin = _auth.is_platform_admin(uid)
     else:
         if os.getenv('CANVAS_REQUIRE_AUTH', '').strip().lower() == 'true':
             return _fail(401, 'auth_required', 'Unauthorized')
         g.biz_role = 'owner'          # single-user local install (no Clerk configured)
         g.biz_by = 'local:owner'
+
+    if getattr(g, 'biz_admin', False) and request.method not in ('GET', 'HEAD', 'OPTIONS') \
+            and '/feed' in request.path:
+        # includes the generic /feed_state collection routes: an admin never writes a client's feed state
+        return _fail(403, 'admin_read_only', 'An admin session may read a business feed, never act on it')
 
     if g.biz_role == 'owner' and asked_sandbox:
         # The dev server's own owner may open a sandbox to look at it (jb.js sends this header
@@ -1183,6 +1198,7 @@ def unarchive_record(collection, rid):
 _JB_ASSETS = {
     'jb.js': 'application/javascript',
     'shell.js': 'application/javascript',
+    'feed.js': 'application/javascript',       # the card feed renderer (feed app phase 2 step 3)
     'shell.css': 'text/css',
     'sdk.md': 'text/markdown; charset=utf-8',
 }
@@ -1264,3 +1280,8 @@ def _register_pack_routes():
 
 
 PACK_ROUTES = _register_pack_routes()
+
+
+# ── the client feed (feed app phase 2): routes/biz_feed.py, on this blueprint so this gate runs first ──
+from routes.biz_feed import register as _register_feed  # noqa: E402  (needs PackContext, defined above)
+FEED_ROUTES = _register_feed(biz_bp, API, PackContext)
