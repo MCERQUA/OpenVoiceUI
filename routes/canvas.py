@@ -46,6 +46,9 @@ from services.canvas_versioning import (
 
 from services.paths import APP_ROOT as _APP_ROOT, CANVAS_MANIFEST_PATH, CANVAS_PAGES_DIR, WORKSPACE_DIR, CODE_WORKSPACE_DIR
 from services.safe_open import Anchored  # noqa: E402
+# Module-level (not a local import in the route) so the CRT route classifier follows the calls and
+# sees the route's real file I/O (tests/test_biz_crt_matrix.py follows module globals only).
+import services.canvas_storage_findings as _storage_findings  # noqa: E402
 from services.safe_open import (
     UnsafePath, open_beneath as safe_open_beneath, open_dir_beneath as safe_open_dir_beneath,
     read_fd as safe_read_fd, split_rel as safe_split_rel, write_beneath as safe_write_beneath)
@@ -2056,6 +2059,16 @@ def create_canvas_page():
                 'code': 'platform_page_reserved',
             }), 409
 
+        # Canvas pages keep state on the server, never in the browser (CLAUDE.md rule; ~108
+        # tenant pages were found violating it). Refuse the write - new page or update - and tell
+        # the agent exactly what to use instead. Pages already on disk are still served.
+        if isinstance(html_content, str):
+            from services.canvas_storage_guard import find_browser_storage, rejection_payload
+            _storage = find_browser_storage(html_content)
+            if _storage:
+                logger.warning('Canvas page %s rejected: %d browser-storage use(s)', filename, len(_storage))
+                return jsonify(rejection_payload(_storage, filename)), 422
+
         CANVAS_PAGES_DIR.mkdir(parents=True, exist_ok=True)
         filepath = CANVAS_PAGES_DIR / filename
 
@@ -2401,6 +2414,15 @@ def workspace_file_write():
     rel = _workspace_rel(raw)
     if rel is None:
         return jsonify({'error': 'invalid path'}), 400
+    # Same browser-storage rule as PUT /api/workspace/file (routes/workspace.py) and
+    # POST /api/canvas/pages: a Canvas/*.html page is refused before anything is written.
+    _parts = rel.strip('/').split('/')
+    if _parts[0] == 'Canvas' and _parts[-1].lower().endswith(('.html', '.htm')):
+        from services.canvas_storage_guard import find_browser_storage, rejection_payload
+        _storage = find_browser_storage(content)
+        if _storage:
+            logger.warning('Workspace page %s rejected: %d browser-storage use(s)', rel, len(_storage))
+            return jsonify(rejection_payload(_storage, _parts[-1])), 422
     try:
         safe_write_beneath(str(_workspace_root()), rel, encoded, mode=_WORKSPACE_FILE_MODE,
                            create_dirs=True, dir_mode=_WORKSPACE_DIR_MODE)
@@ -2448,6 +2470,22 @@ def canvas_mtime(filename):
 # ---------------------------------------------------------------------------
 # Canvas Page Version History
 # ---------------------------------------------------------------------------
+
+@canvas_bp.route('/api/canvas/storage-findings', methods=['GET'])
+def get_canvas_storage_findings():
+    """[probation] advisory: canvas pages saved outside the API (direct file write, plugin
+    copy) that keep state in browser storage. Read-only; pages are never blocked or changed.
+    GET /api/canvas/storage-findings            -> every open finding
+    GET /api/canvas/storage-findings?page=x.html -> that page's open finding (or none)
+    """
+    label = _storage_findings.LABEL
+    page = (request.args.get('page') or '').strip()
+    if page:
+        f = _storage_findings.finding_for(page)
+        return jsonify({'label': label, 'page': page, 'finding': f, 'count': 1 if f else 0})
+    items = _storage_findings.open_findings()
+    return jsonify({'label': label, 'findings': items, 'count': len(items)})
+
 
 @canvas_bp.route('/api/canvas/versions/<page_id>', methods=['GET'])
 def get_page_versions(page_id):
