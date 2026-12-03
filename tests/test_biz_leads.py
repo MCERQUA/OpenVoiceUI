@@ -385,6 +385,65 @@ def test_convert_upstream_mark_failure_is_retryable_and_creates_nothing_twice(cl
     assert r2.get_json()['job']['id'] in platform.rows['1']['notes']
 
 
+def test_reconvert_after_the_job_was_archived_returns_that_job_and_makes_nothing(client, owner, platform, store):
+    first = client.post(f'{B}/lead/1/convert', json={}).get_json()
+    job_id = first['job']['id']
+    assert client.post(f'{B}/job/{job_id}/archive', json={}).status_code == 200
+    with store._read() as conn:
+        rows_before = conn.execute('SELECT COUNT(*) FROM records').fetchone()[0]
+    again = client.post(f'{B}/lead/1/convert', json={})
+    assert again.status_code == 200, again.get_json()
+    assert again.get_json()['already'] is True and again.get_json()['job']['id'] == job_id
+    with store._read() as conn:
+        assert conn.execute('SELECT COUNT(*) FROM records').fetchone()[0] == rows_before
+        assert conn.execute("SELECT COUNT(*) FROM records WHERE collection = 'job'").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM records WHERE collection = 'contact'").fetchone()[0] == 1
+
+
+def test_two_connections_converting_the_same_lead_at_once_make_one_job(store, env, platform, monkeypatch):
+    """Two stores on the same business.db (own pools = own connections, as two gunicorn workers have), both past
+    the first lookup before either writes: the write lock + the re-check under it leave exactly one job."""
+    from services.biz import leads
+    from services.biz.store import BizStore
+    other = BizStore(store.db_dir, store.tenant)
+    real, gate, seen = leads._job_for, threading.Barrier(2, timeout=20), threading.local()
+
+    def racing(conn, ref):
+        row = real(conn, ref)
+        if not getattr(seen, 'passed', False):      # each worker's FIRST lookup (outside the lock) waits for the other
+            seen.passed = True
+            gate.wait()
+        return row
+    monkeypatch.setattr(leads, '_job_for', racing)
+    out, errs = [], []
+
+    def worker(s):
+        try:
+            out.append(leads.convert_lead(s, '1', {}, by='clerk:user_owner_a'))
+        except Exception as e:      # pragma: no cover - a failure shows up in errs
+            errs.append(e)
+    ts = [threading.Thread(target=worker, args=(s,)) for s in (store, other)]
+    try:
+        [t.start() for t in ts]
+        [t.join(30) for t in ts]
+    finally:
+        other.close()
+    assert not errs, errs
+    assert sorted(st for st, _ in out) == [200, 201]
+    assert len({r['job']['id'] for _, r in out}) == 1
+    with store._read() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM records WHERE collection = 'job'").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM records WHERE collection = 'contact'").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM activity WHERE type = 'lead_converted'").fetchone()[0] == 1
+
+
+def test_convert_writes_contact_and_job_together_or_not_at_all(client, owner, platform, store):
+    r = client.post(f'{B}/lead/1/convert', json={'job': {'status': 'not-a-status'}})
+    assert r.status_code == 422
+    assert store.aggregate('contact')['count'] == 0 and store.aggregate('job')['count'] == 0
+    assert not platform.sent('PATCH')
+
+
 # ── negative controls: jail cells ────────────────────────────────────────────
 def test_tenant_a_cannot_get_patch_or_convert_tenant_b_lead(client, owner, platform, store):
     assert client.get(f'{B}/lead/50').status_code == 404

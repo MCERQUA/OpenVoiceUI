@@ -25,7 +25,7 @@ import shutil
 import sqlite3
 import threading
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -394,7 +394,10 @@ class BizStore(PageRegistryMixin):
              (source or {}).get('channel'), (source or {}).get('ref'),
              json.dumps(diff) if diff is not None else None))
 
-    def create(self, collection, data, *, by, source=None, agent=False, via_pack=False, surface=False, route=False):
+    def create(self, collection, data, *, by, source=None, agent=False, via_pack=False, surface=False, route=False,
+               conn=None):
+        """conn: an open self._tx() connection to insert on (several records in ONE write transaction, decided
+        under the write lock, e.g. lead convert across gunicorn workers); None = this create's own transaction."""
         self._writable()
         spec = self._spec_for_write(collection, route=route)
         self._staff_guard(spec, collection, agent=agent, op='create',
@@ -407,7 +410,7 @@ class BizStore(PageRegistryMixin):
         if len(blob) > MAX_RECORD_BYTES:
             raise _err(413, 'record_too_large', 'Record is larger than 256 KB')
         rid, now = str(uuid.uuid4()), utcnow()
-        with self._tx() as conn:
+        with (self._tx() if conn is None else nullcontext(conn)) as conn:
             if spec.get('singleton'):
                 if conn.execute('SELECT 1 FROM records WHERE collection = ? AND archived_at IS NULL',
                                 (collection,)).fetchone():
@@ -740,14 +743,18 @@ class BizStore(PageRegistryMixin):
         if isinstance(pad, bool) or not isinstance(pad, int) or not 0 <= pad <= 9:
             raise _err(422, 'bad_counter', 'pad is a whole number 0-9')
         with self._tx() as conn:
-            conn.execute('INSERT OR IGNORE INTO counters(name, tenant, prefix, pad, last) VALUES (?, ?, ?, ?, 0)',
-                         (name, self.tenant, prefix, pad))
-            conn.execute('UPDATE counters SET last = last + 1 WHERE name = ?', (name,))
-            row = conn.execute('SELECT * FROM counters WHERE name = ?', (name,)).fetchone()
-            value = row['last']
-            formatted = f"{row['prefix']}{str(value).zfill(row['pad'])}"
-            self._activity(conn, collection=None, record_id=None, type_='counter_next', by=by,
-                           diff={'counter': name, 'value': value, 'formatted': formatted})
+            return self.counter_next_in(conn, name, prefix=prefix, pad=pad, by=by)
+
+    def counter_next_in(self, conn, name, *, prefix='', pad=0, by='system'):
+        """counter_next on an open self._tx() connection (arguments already checked by counter_next or the caller)."""
+        conn.execute('INSERT OR IGNORE INTO counters(name, tenant, prefix, pad, last) VALUES (?, ?, ?, ?, 0)',
+                     (name, self.tenant, prefix, pad))
+        conn.execute('UPDATE counters SET last = last + 1 WHERE name = ?', (name,))
+        row = conn.execute('SELECT * FROM counters WHERE name = ?', (name,)).fetchone()
+        value = row['last']
+        formatted = f"{row['prefix']}{str(value).zfill(row['pad'])}"
+        self._activity(conn, collection=None, record_id=None, type_='counter_next', by=by,
+                       diff={'counter': name, 'value': value, 'formatted': formatted})
         return {'name': name, 'value': value, 'formatted': formatted}
 
     # ── schema changes and the shared field library ─────────────────────

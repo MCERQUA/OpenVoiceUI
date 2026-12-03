@@ -33,7 +33,6 @@ import json
 import logging
 import os
 import re
-import threading
 import urllib.error
 import urllib.request
 
@@ -51,7 +50,6 @@ WRITE_TIMEOUT_S = 10.0
 MAX_LIMIT = 500
 MAX_BODY = 4 * 1024 * 1024
 FORM_TYPE = 'biz-api'
-_convert_lock = threading.Lock()      # one convert at a time in this process: two clicks never make two jobs
 
 # lead field <-> platform column
 TO_PLATFORM = {'lead_source': 'source_site', 'service': 'service_type', 'name': 'name', 'phone': 'phone',
@@ -348,17 +346,10 @@ def _marker(job):
     return f'Converted to job {num + " " if num else ""}in the business record (job {job["id"]}).'
 
 
-def _counter_in_use(store, name) -> bool:
-    with store._read() as conn:
-        return conn.execute('SELECT 1 FROM counters WHERE name = ?', (name,)).fetchone() is not None
-
-
-def _find(store, collection, ref):
-    with store._read() as conn:
-        row = conn.execute("SELECT id FROM records WHERE collection = ? AND archived_at IS NULL "
-                           "AND json_extract(data, '$.lead_ref') = ? ORDER BY created_at LIMIT 1",
-                           (collection, ref)).fetchone()
-    return store.get(collection, row['id']) if row else None
+def _job_for(conn, ref):
+    """The job a lead became, archived or not (the same rule as _converted(): an archived job still is that lead's)."""
+    return conn.execute("SELECT * FROM records WHERE collection = 'job' AND json_extract(data, '$.lead_ref') = ? "
+                        "ORDER BY created_at LIMIT 1", (ref,)).fetchone()
 
 
 def convert_lead(store, rid, body, *, by, source=None, agent=False, surface=False, sandbox=None):
@@ -379,55 +370,59 @@ def convert_lead(store, rid, body, *, by, source=None, agent=False, surface=Fals
         _status_ok(store, lead_status)
     row = _fetch(store, tenant, rid)
     lead = to_record(row)['data']
-    ref = REF_PREFIX + rid
-    kw = {'by': by, 'source': source, 'agent': agent, 'surface': surface}
-
-    with _convert_lock:
-        job, contact, already = _convert_local(store, rid, ref, lead, body, c_over, j_over, by, source, kw)
+    job, contact, already = _convert_local(store, rid, REF_PREFIX + rid, lead, body.get('contact_id'), c_over,
+                                           j_over, by=by, source=source, agent=agent, surface=surface)
     return _mark(store, tenant, rid, row, job, contact, already, lead_status)
 
 
-def _convert_local(store, rid, ref, lead, body, c_over, j_over, by, source, kw):
-    job = _find(store, 'job', ref)
-    already = job is not None
-    contact = None
-    if not already:
-        contact_id = body.get('contact_id')
-        if contact_id is not None:
-            contact = store.get('contact', contact_id)          # 404 when not this business's contact
-        else:
-            contact = _find(store, 'contact', ref)              # a first attempt that stopped half-way
-        c_data = None
-        if contact is None:
+def _convert_local(store, rid, ref, lead, contact_id, c_over, j_over, *, by, source, agent, surface):
+    """Find-or-make the lead's contact + job in ONE write transaction (BEGIN IMMEDIATE).
+
+    The write lock is the database's, so it holds across gunicorn workers and threads alike: two converts of the
+    same lead at once make one job, the second finds it under the lock. The records go in through BizStore.create
+    (conn=the open transaction), so every create check, the provenance and the 'created' activity are the usual
+    ones; both payloads are validated before the lock, and nothing is written unless contact AND job both go in.
+    """
+    kw = {'by': by, 'source': source, 'agent': agent, 'surface': surface}
+    existing = c_data = j_data = None
+    with store._read() as conn:
+        found = _job_for(conn, ref)
+    if found is None:
+        existing = store.get('contact', contact_id) if contact_id is not None else None   # 404: not this business's
+        if existing is None:
             c_data = {k: v for k, v in {'name': lead.get('name'), 'phone': lead.get('phone'),
                                         'email': lead.get('email'), 'address': lead.get('address'),
-                                        'lead_source': lead.get('lead_source'), 'lead_ref': ref}.items() if v}
+                                        'lead_source': lead.get('lead_source')}.items() if v}
             c_data.update(c_over)
             c_data['lead_ref'] = ref
             store.registry.validate('contact', c_data, partial=False, engine_too_old=store.engine_too_old)
         title = (lead.get('service') or lead.get('description') or f'Lead {rid}').strip().splitlines()[0][:120]
         j_data = {k: v for k, v in {'title': title, 'address': lead.get('address'),
                                     'service_type': lead.get('service'), 'status': 'lead',
-                                    'notes': lead.get('description'), 'lead_ref': ref}.items() if v}
-        j_data.update(j_over)
+                                    'notes': lead.get('description')}.items() if v}
+        j_data.update({k: v for k, v in j_over.items() if k != 'contact_id'})
         j_data['lead_ref'] = ref
-        # check the job before anything is written, so a bad job never leaves a contact behind
         store.registry.validate('job', dict(j_data, contact_id=None), partial=False,
                                 engine_too_old=store.engine_too_old)
-        if contact is None:
-            contact = store.create('contact', c_data, **kw)
-        if not j_data.get('job_number') and _counter_in_use(store, 'job_number'):
-            # this business numbers its jobs with the shared counter: the converted job takes the next number.
-            # A business that never started the counter keeps its own scheme; the job is left unnumbered.
-            j_data['job_number'] = store.counter_next('job_number', by=by)['formatted']
-        j_data['contact_id'] = contact['id']
-        job = store.create('job', j_data, **kw)
-        store.note_activity(collection='job', record_id=job['id'], type_='lead_converted', by=by, source=source,
-                            diff={'lead_ref': ref, 'contact_id': contact['id']})
-    else:
-        cid = job['data'].get('contact_id')
-        contact = store.get('contact', cid) if cid else None
-    return job, contact, already
+    with store._tx() as conn:
+        row = _job_for(conn, ref)                       # re-checked under the write lock: another worker may have won
+        if row is not None:
+            job, made = store._row_to_record(row), False
+        else:
+            cid = existing['id'] if existing is not None else store.create('contact', c_data, conn=conn, **kw)['id']
+            j_data['contact_id'] = cid
+            if not j_data.get('job_number') and conn.execute(
+                    "SELECT 1 FROM counters WHERE name = 'job_number'").fetchone() is not None:
+                # this business numbers its jobs with the shared counter: the converted job takes the next number.
+                # A business that never started the counter keeps its own scheme; the job is left unnumbered.
+                j_data['job_number'] = store.counter_next_in(conn, 'job_number', by=by)['formatted']
+            job = store.create('job', j_data, conn=conn, **kw)
+            store._activity(conn, collection='job', record_id=job['id'], type_='lead_converted', by=by,
+                            source=source, diff={'lead_ref': ref, 'contact_id': cid})
+            made = True
+    cid = job['data'].get('contact_id')
+    contact = store.get('contact', cid) if cid else None
+    return job, contact, not made
 
 
 def _mark(store, tenant, rid, row, job, contact, already, lead_status):
