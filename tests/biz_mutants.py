@@ -1371,6 +1371,32 @@ MUTANTS += [
     # the import key is not stable across runs: a re-run creates every row again
     ('canvas-key-unstable', [(IC, "            iid, hashed = _item_id(ent, item)\n", "            iid, hashed = _item_id(ent, item)\n            iid += str(id(item))\n")],
      [T_IC + 'test_rerun_adds_nothing']),
+    # ── the card check and identifiers (host ruling 2026-12-03): ids pass, the same digits anywhere else do not ──
+    # the importer stops passing its rows' source ids: a Luhn-looking legacy id is refused again
+    ('card-id-exemption-off-importer', [(IM, "identifiers=plan.id_values.get(key)", "identifiers=None")],
+     [T_IC + 'test_a_luhn_looking_source_id_in_the_id_field_imports']),
+    # the registry ignores the identifiers it is given
+    ('card-id-exemption-off-schema', [(SC, "        if identifiers:\n            scan = _without_identifiers(",
+                                       "        if False:\n            scan = _without_identifiers(")],
+     [T_IC + 'test_a_luhn_looking_source_id_in_the_id_field_imports']),
+    # any identifier on a record switches the whole scan off
+    ('card-id-exempts-every-field-schema', [(SC, "            scan = _without_identifiers(scan, fields, identifiers)\n",
+                                             "            scan = {}\n")],
+     [T_IC + 'test_the_same_digits_outside_the_id_are_still_refused']),
+    # the importer declares every string field it fills as an id
+    ('card-id-exempts-every-field-importer', [(IC, "        for loc, p in _id_locations(rule, idpaths):\n",
+                                               "        if isinstance(data.get(f), str):\n"
+                                               "            out.setdefault((f,), set()).add(data[f])\n"
+                                               "        for loc, p in _id_locations(rule, idpaths):\n")],
+     [T_IC + 'test_the_same_digits_outside_the_id_are_still_refused']),
+    # the id key of a whole-row copy exempts the whole copy (its note, memo, every other key)
+    ('card-id-exempts-whole-row-copy', [(SC, "        if ftype != 'object' or not isinstance(out[fname], dict):\n            continue\n",
+                                         "        if True:\n            out[fname] = None\n            continue\n")],
+     [T_IC + 'test_the_same_digits_outside_the_id_are_still_refused']),
+    # a mapping may type a text (note) field as an id
+    ('canvas-is-id-on-text', [(IC, "                elif fs.get('type') != 'string':\n                    bad(f'{fw}.is_id'",
+                               "                elif False:\n                    bad(f'{fw}.is_id'")],
+     [T_IC + 'test_is_id_only_types_a_whole_string_field']),
 ]
 
 

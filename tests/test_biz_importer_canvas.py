@@ -461,3 +461,98 @@ def test_rule_language_features(store):
     stores[D + 'draft.json']['jobName'] = 'Shed v2'
     rep2 = importer.run(store, bundle(mapping, stores), dry_run=False, expect_tenant='tenant-a')
     assert _by_store(rep2)['draft']['already_imported'] == 1 and len(_rows(store, 'estimate')) == 1
+
+
+# ── the card-number check and identifiers (host ruling 2026-12-03) ───────────────────────────────────
+# A legacy row id made by a page from Date.now() plus a random suffix: its 14-digit run passes Luhn.
+LUHN_ID = '17880399515242c2b'
+LUHN_RUN = '17880399515242'
+
+
+def _inv(log_rows, log_fields=None, unmapped_to=None):
+    stores = {D + 'bins.json': {'products': [{'id': 'p30', 'r': 30}], 'log': log_rows}}
+    fields = {'product_id': {'ref': 'bins.products', 'path': 'productId'}, 'qty': 'qty',
+              'type': {'const': 'correction'}, 'date': 'at', 'reason': {'path': 'note', 'default': 'Adjustment'},
+              'x_legacy': '@', 'x_legacy_id': {'path': 'id', 'transform': 'str'}}
+    fields.update(log_fields or {})
+    fields = {k: v for k, v in fields.items() if v is not None}       # None drops a rule (e.g. the "@" copy)
+    log = {'store': 'bins', 'items': 'log', 'collection': 'stock_move', 'fields': fields}
+    if unmapped_to:
+        log['unmapped_to'] = unmapped_to
+    mapping = {'format': importer_canvas.MAPPING_FORMAT, 'stores': [
+        {'store': 'bins', 'items': 'products', 'collection': 'product', 'fields': {'name': {'template': 'R-{r}'}}},
+        log]}
+    return bundle(mapping, stores)
+
+
+def _inv_schema(s):
+    s.add_custom_schema({'collection': 'stock_move', 'fields': {
+        'x_legacy': {'type': 'object'}, 'x_legacy_id': {'type': 'string'}, 'x_ref': {'type': 'string'},
+        'x_notes': {'type': 'text'}, 'x_leftovers': {'type': 'text'}}}, by='owner')
+
+
+def _row(rid=LUHN_ID, **kw):
+    return {'id': rid, 'productId': 'p30', 'qty': -1, 'note': 'Quick remove', 'at': '2026-08-29T21:45:51.524Z', **kw}
+
+
+def test_card_fixture_is_card_like():
+    # without this the tests below prove nothing: the id really does trip the check on its own
+    from services.biz.schema import contains_card_number
+    assert contains_card_number(LUHN_ID) and contains_card_number(LUHN_RUN)
+    assert contains_card_number({'note': 'paid ' + LUHN_RUN})
+
+
+def test_a_luhn_looking_source_id_in_the_id_field_imports(store):
+    _inv_schema(store)
+    rows = [_row(), _row(rid=LUHN_RUN, qty=2, note='Delivered')]      # suffixed and bare Date.now() ids
+    rep = importer.run(store, _inv(rows), dry_run=False, expect_tenant='tenant-a')
+    assert rep['rejects'] == [] and _by_store(rep)['bins.log']['created'] == 2
+    moves = {m['data']['x_legacy_id']: m['data'] for m in _rows(store, 'stock_move')}
+    assert set(moves) == {LUHN_ID, LUHN_RUN}
+    assert moves[LUHN_ID]['x_legacy']['id'] == LUHN_ID and moves[LUHN_ID]['reason'] == 'Quick remove'
+    # a field the mapping explicitly types as an id is an identifier too (and so is its key in the "@" copy)
+    store2 = BizStore(store.db_dir.parent.parent / 'tenant-b' / 'db', 'tenant-b')
+    try:
+        _inv_schema(store2)
+        rep2 = importer.run(store2, _inv([_row(rid='L1', legacyRef=LUHN_RUN)],
+                                         {'x_ref': {'path': 'legacyRef', 'is_id': True}}),
+                            dry_run=False, expect_tenant='tenant-b')
+        assert rep2['rejects'] == []
+        d = _rows(store2, 'stock_move')[0]['data']
+        assert d['x_ref'] == LUHN_RUN and d['x_legacy']['legacyRef'] == LUHN_RUN
+    finally:
+        store2.close()
+
+
+NO_COPY = {'x_legacy': None}        # each case below isolates ONE place; the "@" copy has its own case
+
+
+@pytest.mark.parametrize('row, extra_fields, unmapped_to', [
+    (_row(note='card ' + LUHN_RUN), NO_COPY, None),                              # a note -> reason (string)
+    (_row(note=LUHN_ID), NO_COPY, None),                                         # the id's exact text, in a note
+    (_row(memo='card ' + LUHN_RUN), {**NO_COPY, 'x_notes': 'memo'}, None),       # a text field
+    (_row(memo=LUHN_ID), {**NO_COPY, 'x_notes': 'memo'}, None),                  # the id's exact text, in text
+    (_row(memo=LUHN_RUN), NO_COPY, 'x_leftovers'),                               # an unmapped field kept as text
+    (_row(memo=LUHN_RUN), None, None),                                           # another key of the "@" copy
+    (_row(legacyRef=LUHN_ID), {**NO_COPY, 'x_ref': 'legacyRef'}, None),          # a string field NOT typed as id
+    (_row(legacyRef=LUHN_RUN, note='card ' + LUHN_RUN),                          # an is_id field does not open
+     {**NO_COPY, 'x_ref': {'path': 'legacyRef', 'is_id': True}}, None),          # the note next to it
+])
+def test_the_same_digits_outside_the_id_are_still_refused(store, row, extra_fields, unmapped_to):
+    _inv_schema(store)
+    rep = importer.run(store, _inv([row], extra_fields, unmapped_to), dry_run=False, expect_tenant='tenant-a')
+    assert [r['code'] for r in rep['rejects']] == ['card_number_refused']
+    assert _rows(store, 'stock_move') == []
+
+
+@pytest.mark.parametrize('rule, needle', [
+    ({'path': 'note', 'is_id': True}, 'only a string field'),                   # x_notes is a text field
+    ({'object': {'k': {'path': 'id', 'is_id': True}}}, 'never a part of one'),  # inside an object
+    ({'path': 'legacyRef', 'is_id': 'yes'}, 'must be true'),
+])
+def test_is_id_only_types_a_whole_string_field(store, rule, needle):
+    _inv_schema(store)
+    field = 'x_legacy' if 'object' in rule else 'x_ref' if rule.get('is_id') == 'yes' else 'x_notes'
+    b = _inv([_row()], {field: rule})
+    problems = importer_canvas.validate_mapping(b[MAP], store.registry)
+    assert any(needle in p['problem'] for p in problems), problems

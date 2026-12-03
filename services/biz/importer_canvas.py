@@ -42,6 +42,7 @@ Mapping document (format "jambot-canvas-data-mapping/1"):
         | {"ref": "<entry name>" | ["<entry>", ...], "path": p, "on": "@id" | "<target data field>"}
                                                  a link to a record planned by an earlier entry (exactly one
                                                  match links; none or several leave it unlinked, reported)
+        any top-level rule may add "is_id": true   this `string` field holds an identifier (see the card rule below)
   transforms: str text num int round bool date datetime digits lower raw neg
 
   SEED  = {"counter": "job_number_{yy}", "prefix": "{yy}", "pad": 3,
@@ -58,6 +59,13 @@ Rules this adapter keeps:
     a path; `gather_sources` (for file-reading callers) walks no-follow beneath the tenant root.
   * Never invents data: empty values stay empty, unknown enum words fall to the mapping's own default or
     are rejected by the schema, and source fields nothing maps are counted (or kept via `unmapped_to`).
+  * The card-number check (schema.contains_card_number) runs on every imported record, with ONE exception:
+    a value that IS the row's identifier. That is the row's own id (the entry's `id` path, unchanged) placed
+    into a `string` field or copied as a key inside an `object` field (a whole-row "@" copy keeps its `id`
+    key), or a `string` field whose rule says "is_id": true (that source path then counts as an id path too,
+    e.g. its key in a whole-row copy). Only the exact id value at that exact place is
+    left out of the scan. The same digits in a note, a text field, an `unmapped_to` dump or any other key of
+    a copied row are still refused. There is no switch that turns the check off and nothing per tenant.
 """
 from __future__ import annotations
 
@@ -84,7 +92,7 @@ MAX_FILE_BYTES = 2 * 1024 * 1024
 
 _ENTRY_KEYS = {'store', 'items', 'single', 'name', 'collection', 'id', 'dedupe', 'fields', 'unmapped_to', 'note'}
 _RULE_KEYS = {'path', 'transform', 'map', 'default', 'const', 'first', 'template', 'each', 'object', 'ref', 'on',
-              'scale', 'divide', 'less_sum_of', 'note'}
+              'scale', 'divide', 'less_sum_of', 'note', 'is_id'}
 _TRANSFORMS = {'str', 'text', 'num', 'int', 'round', 'bool', 'date', 'datetime', 'digits', 'lower', 'raw', 'neg'}
 _SEED_KEYS = {'counter', 'prefix', 'pad', 'pattern', 'from', 'note'}
 _TOP_KEYS = {'format', 'stores', 'counter_seed', 'notes'}
@@ -251,6 +259,14 @@ def validate_mapping(mapping, registry) -> list:
             if fs.get('staff_only'):
                 bad(fw, 'field is set only by a person on the staff surface')
             _check_rule(rule, fs, fw, bad, earlier, registry, 0)
+            if isinstance(rule, dict) and 'is_id' in rule:
+                if rule['is_id'] is not True:
+                    bad(f'{fw}.is_id', 'must be true (or left out)')
+                elif fs.get('type') != 'string':
+                    bad(f'{fw}.is_id', 'only a string field can be typed as an id (text, note and object fields '
+                                       'are always checked for card numbers)')
+                elif fname == ent.get('unmapped_to'):
+                    bad(f'{fw}.is_id', 'the unmapped_to field keeps leftovers, it is never an id')
         if not spec.get('read_through'):
             for req in spec.get('required') or []:
                 if req not in fields:
@@ -322,6 +338,8 @@ def _check_rule(rule, fs, where, bad, earlier, registry, depth):
         return
     for k in sorted(set(rule) - _RULE_KEYS):
         bad(f'{where}.{str(k)[:40]}', 'unknown rule key')
+    if depth and 'is_id' in rule:
+        bad(f'{where}.is_id', 'is_id types a whole field, never a part of one')
     primary = [k for k in ('const', 'first', 'template', 'each', 'object', 'ref') if k in rule]
     if len(primary) > 1 or (not primary and 'path' not in rule) or \
             ('path' in rule and primary and primary[0] not in ('each', 'ref')):
@@ -643,6 +661,59 @@ def _canon(v):
     return json.dumps(v, sort_keys=True, separators=(',', ':'), ensure_ascii=False, default=str)
 
 
+def _id_paths(ent):
+    idp = ent.get('id', 'id')
+    paths = idp if isinstance(idp, list) else [idp] if isinstance(idp, str) else []
+    return [p for p in paths if isinstance(p, str) and p and not p.startswith(('$', '@'))]
+
+
+def _id_locations(rule, idpaths, depth=0):
+    """[(location inside the field's value, source id path)]: where a rule puts the row's own id.
+
+    () = the field itself (a path rule reading an id path); ('id',) = the `id` key of a whole-row "@" copy;
+    ('k', ...) under an "object" rule. A const / first / template / each / ref rule places no id."""
+    if depth > MAX_RULE_DEPTH or not idpaths:
+        return []
+    if isinstance(rule, str):
+        rule = {'path': rule}
+    if not isinstance(rule, dict):
+        return []
+    if isinstance(rule.get('object'), dict) and not any(k in rule for k in ('const', 'ref', 'each')):
+        out = []
+        for sk, sr in rule['object'].items():
+            out += [((sk,) + loc, p) for loc, p in _id_locations(sr, idpaths, depth + 1)]
+        return out
+    if any(k in rule for k in ('const', 'first', 'template', 'each', 'object', 'ref')):
+        return []
+    p = rule.get('path')
+    if p == '@':
+        return [(tuple(ip.split('.')), ip) for ip in idpaths]
+    return [((), p)] if p in idpaths else []
+
+
+def _id_values(ent, item, data, fspecs):
+    """{(field, *location): {id value, ...}} for one row: the values the card check may leave out.
+
+    Only the row's own id value, exactly as it is (raw or trimmed), at a place a rule put it; the schema
+    still decides the field type (string, or a key inside an object). An "is_id" field is its own value."""
+    idpaths = _id_paths(ent)
+    for rule in ent['fields'].values():         # a source path the mapping typed as an id is one everywhere
+        if isinstance(rule, dict) and rule.get('is_id') is True and isinstance(rule.get('path'), str) and \
+                set(rule) <= {'path', 'transform', 'is_id', 'note'} and not rule['path'].startswith(('$', '@')):
+            idpaths.append(rule['path'])
+    out = {}
+    for f, rule in ent['fields'].items():
+        if isinstance(rule, dict) and rule.get('is_id') is True and isinstance(data.get(f), str) \
+                and (fspecs.get(f) or {}).get('type') == 'string':
+            out.setdefault((f,), set()).add(data[f])
+        for loc, p in _id_locations(rule, idpaths):
+            raw = get_path(item, p)
+            vals = {v for v in (raw if isinstance(raw, str) else None, _to_str(raw)) if v}
+            if vals:
+                out.setdefault((f,) + loc, set()).update(vals)
+    return out
+
+
 def _item_id(ent, item):
     idp = ent.get('id', 'id')
     if isinstance(idp, dict):
@@ -686,6 +757,7 @@ def plan_canvas(sources: dict, mapping_src: str, mapping: dict, registry, plan) 
     store_stats = {}
     entry_items = {}
     key_owner = {}        # key -> the entry that planned it first
+    id_map = {}           # key -> {location: {source id value}} (the card check leaves exactly these out)
     for ent in entries:
         store, name, coll = ent['store'], _entry_name(ent), ent['collection']
         named.add(store)
@@ -749,6 +821,7 @@ def plan_canvas(sources: dict, mapping_src: str, mapping: dict, registry, plan) 
             ctx = {'root': sources[src], 'iid': iid, 'sources': sources}
             data = {f: eval_rule(r, item, fspecs.get(f) or {}, ctx) for f, r in ent['fields'].items()}
             data = {k: v for k, v in data.items() if not _empty(v)}
+            row_ids = _id_values(ent, item, data, fspecs)
             extra = {} if '*' in mapped_keys else \
                 {k: v for k, v in item.items() if k not in mapped_keys and not _empty(v)}
             for k in extra:
@@ -792,11 +865,15 @@ def plan_canvas(sources: dict, mapping_src: str, mapping: dict, registry, plan) 
                             'unmapped_to'):
                         plan.canvas['conflicts'].append({'key': key, 'field': f, 'store': store,
                                                          'kept': 'first value', 'entry': name})
+                for loc, vals in row_ids.items():
+                    id_map.setdefault(key, {}).setdefault(loc, set()).update(vals)
                 st['merged'] += 1
                 plan.canvas['merges'].append({'key': key, 'collection': coll, 'into_from': key_owner.get(key),
                                               'store': store, 'row': iid[:80]})
             else:
                 group_data[key] = data
+                if row_ids:
+                    id_map[key] = row_ids
                 key_owner[key] = name
                 planned.append((name, key, coll, data, words))
                 st['planned'] += 1
@@ -838,7 +915,7 @@ def plan_canvas(sources: dict, mapping_src: str, mapping: dict, registry, plan) 
                      else f'no {label} record matches; left unlinked')
     plan.canvas_key_entry = {}
     for name, key, coll, data, words in planned:
-        plan.add(key, coll, data, words=words)
+        plan.add(key, coll, data, words=words, id_values=id_map.get(key))
         plan.canvas_key_entry[norm_key(key)] = name
     _plan_seeds(mapping, entry_items, store_stats, group_data, plan)
     for k in sources:

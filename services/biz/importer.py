@@ -6,7 +6,8 @@ Rules this module keeps (they are the point of it):
   * One tenant only. The store is opened for one tenant (env / meta.tenant wall in BizStore);
     a caller that names a tenant (the host CLI does) must match it, or the run is refused.
   * Writes go through BizStore.create / adopt_library_field / counter_next only, so every validation,
-    tenant trigger, card-number refusal and activity row applies exactly as for any write.
+    tenant trigger, card-number refusal and activity row applies exactly as for any write. The one
+    narrowing: a canvas row's own source id is not read as a card number (importer_canvas, card rule).
   * Additive and idempotent. Each imported record gets an import key
     (`import:<source path>#<item>`) stored as the `ref` of its append-only `created`
     activity row. A key that already has a created row is never written again, even if
@@ -113,9 +114,14 @@ class Plan:
         self.checks = []
         self.canvas = None       # the canvas-data adapter's per-store report (importer_canvas)
         self.canvas_key_entry = {}
+        # key -> {location: {source id value, ...}}: the values that ARE the source row's own id, which the
+        # card-number check leaves out (importer_canvas._id_locations; schema._without_identifiers)
+        self.id_values = {}
 
-    def add(self, key, collection, data, words=None):
+    def add(self, key, collection, data, words=None, id_values=None):
         self.items.append((norm_key(key), collection, {k: v for k, v in data.items() if v is not None}, words))
+        if id_values:
+            self.id_values[norm_key(key)] = id_values
 
     def gap(self, source, what, count, why):
         if count:
@@ -511,7 +517,7 @@ def apply_plan(store, plan: Plan, *, run_by: str | None = None, outcomes: dict |
         dropped = []
         clean = _resolve(data, ids, dropped)
         try:
-            rec = store.create(coll, clean, by=BY,
+            rec = store.create(coll, clean, by=BY, identifiers=plan.id_values.get(key),
                                source={'channel': 'import', 'ref': key,
                                        'words': _clip(f'importer {IMPORTER_VERSION}'
                                                       + (f' run by {run_by}' if run_by else '')
