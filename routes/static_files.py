@@ -1097,8 +1097,12 @@ def _private_prefixes():
     out = list(_BUILTIN_PRIVATE_PREFIXES)
     for p in extra.split(','):
         p = p.strip().strip('/')
+        # An entry ending in '*' is a plain startswith on the relative path ('hrsf-estimate-*' covers
+        # hrsf-estimate-<anything>); every other entry stays a whole path segment.
+        wild = p.endswith('*')
+        p = p.rstrip('*').lstrip('/')
         if p and not p.startswith('.') and '..' not in p:
-            out.append(p + '/')
+            out.append(p if wild else p + '/')
     return tuple(out)
 
 
