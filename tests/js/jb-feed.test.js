@@ -212,6 +212,17 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
         assert.ok(/another business/.test(ctx.jbFeed.listHtml(ctl.state)));
     });
 
+    await test('logo header: drawn from the server header at the set height, absent without a logo', () => {
+        const f = load(false).jbFeed;
+        const on = f.headerHtml({ header: { logo: '/uploads/logo.png', name: 'Acme', logo_height: 44 } });
+        assert.ok(on.includes('src="/uploads/logo.png"') && on.includes('height:44px') && on.includes('alt="Acme"'));
+        assert.ok(f.headerHtml({ header: { logo: '/uploads/logo.png', logo_height: 72 } }).includes('height:72px'));
+        for (const h of [null, undefined, {}, { logo: null, logo_height: 44 }, { logo: 'https://evil.example/x.png' }, { logo: '/uploads/../x.png' }]) {
+            assert.strictEqual(f.headerHtml({ header: h }), '', JSON.stringify(h));
+        }
+        assert.strictEqual(f.normalizeList(BIZ).header, BIZ.header || null);
+    });
+
     await test('no browser storage anywhere in the renderer or the SDK', () => {
         for (const [name, src] of [['feed.js', FEED], ['jb.js', SDK]]) {
             assert.ok(!/\b(localStorage|sessionStorage|indexedDB)\s*[.\[]|document\.cookie/.test(src), name);
