@@ -74,6 +74,16 @@ The AI Image Creator canvas page provides a visual UI for browsing, naming, and 
 | `POST` | `/api/image-gen/saved` | Add or replace entry in manifest |
 | `DELETE` | `/api/image-gen/saved` | Remove entry by URL |
 
+### Agents do not generate images
+
+`POST /api/image-gen`, `POST /api/image-gen/enhance` and `POST /api/fal/image` refuse a call that
+carries the internal `X-Agent-Key` header (the tenant agent) with `403`
+`{"code": "agent_image_gen_refused", "send_to": "mac-claude@mesh", "how": "..."}`, before any
+provider is called. Image work is sent to the Mac lane (skill `mac-image-gen`). A person signed in
+to the UI still generates, and `/api/image-gen/saved` is not gated. `IMAGE_GEN_ALLOW_AGENT=1`
+lets agents generate on an install that wants it; `IMAGE_GEN_AGENT_ROUTE` replaces the hint text.
+See `services/agent_image_gate.py`.
+
 ### Generate Request
 
 ```json
