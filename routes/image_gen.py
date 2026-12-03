@@ -8,6 +8,9 @@ POST /api/image-gen
   NOTE: every generated image is saved to UPLOADS_DIR on the server immediately
         before the response is returned. `url` is the permanent server path.
 
+  AGENT CALLERS (X-Agent-Key) ARE REFUSED with 403 agent_image_gen_refused, here and on
+  /enhance: agents do not build images, the Mac lane does (services/agent_image_gate.py).
+
 GET  /api/image-gen/saved       — load AI designs manifest (server-side, cross-device)
 POST /api/image-gen/saved       — append or replace entry in manifest
 DELETE /api/image-gen/saved     — remove an entry by url
@@ -23,6 +26,7 @@ from flask import Blueprint, jsonify, request
 from services.paths import UPLOADS_DIR
 from services.metered_spend import log_spend
 from services.safe_open import Anchored  # no-follow I/O (agent-writable dirs)
+from services.agent_image_gate import agent_image_refusal  # agents never build images (Mike 2026-11-27)
 
 logger = logging.getLogger(__name__)
 image_gen_bp = Blueprint('image_gen', __name__)
@@ -376,6 +380,11 @@ def _generate_imagen(model, prompt, aspect='1:1'):
 
 @image_gen_bp.route('/api/image-gen', methods=['POST'])
 def generate_image():
+    # Agents do not build images; a person in the UI still can. The refusal comes BEFORE any
+    # provider call, so an agent request spends nothing. See services/agent_image_gate.py.
+    refused = agent_image_refusal('/api/image-gen')
+    if refused:
+        return refused
     data = request.get_json(silent=True) or {}
     prompt = (data.get('prompt') or '').strip()
     images = data.get('images', [])
@@ -433,6 +442,9 @@ def generate_image():
 @image_gen_bp.route('/api/image-gen/enhance', methods=['POST'])
 def enhance_prompt_route():
     """Enhance a rough idea into a detailed sprayfoam merch image prompt using Gemini."""
+    refused = agent_image_refusal('/api/image-gen/enhance')   # only feeds image generation
+    if refused:
+        return refused
     if not GEMINI_KEY:
         return jsonify({'error': 'GEMINI_API_KEY not configured on server'}), 503
 
