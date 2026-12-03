@@ -1,0 +1,88 @@
+{
+  "collection": "feed_post",
+  "label": "Feed post",
+  "label_plural": "Feed posts",
+  "title_field": "title",
+  "required": [
+    "kind",
+    "title"
+  ],
+  "fields": {
+    "kind": {
+      "type": "enum",
+      "label": "What the post is",
+      "values": [
+        "deliverable",
+        "notice",
+        "approval",
+        "media",
+        "comment"
+      ]
+    },
+    "title": {
+      "type": "string",
+      "label": "Title (plain words, shown on the card)"
+    },
+    "body": {
+      "type": "text",
+      "label": "Body"
+    },
+    "url": {
+      "type": "string",
+      "label": "Link on this business's own site (a path: /pages/... or /uploads/...)"
+    },
+    "media": {
+      "type": "list",
+      "items": "object",
+      "label": "Media ({type: image|video|audio, url: /uploads/...})"
+    },
+    "topic": {
+      "type": "string",
+      "label": "Topic (social, quote, report, ...)"
+    },
+    "reply_to": {
+      "type": "string",
+      "label": "Card this post answers (c-<10 hex>); a reply is an update on that card, not a card of its own"
+    },
+    "supersedes": {
+      "type": "string",
+      "label": "Post this one replaces (that post shows as withdrawn)"
+    },
+    "author_role": {
+      "type": "enum",
+      "label": "Who wrote it (set by the server from the caller, never by the body)",
+      "values": [
+        "agent",
+        "owner"
+      ]
+    },
+    "status": {
+      "type": "enum",
+      "label": "Status",
+      "values": [
+        "posted",
+        "withdrawn"
+      ]
+    },
+    "withdrawn_at": {
+      "type": "datetime",
+      "label": "Withdrawn"
+    },
+    "withdraw_reason": {
+      "type": "string",
+      "label": "Why it was withdrawn"
+    },
+    "claim_check": {
+      "type": "object",
+      "label": "Second reader for a post that carries money ({by, model, verdict, at})"
+    },
+    "idem_sha256": {
+      "type": "string",
+      "format": "sha256",
+      "label": "sha256 of the idempotency key of the write that made this post"
+    }
+  },
+  "system": true,
+  "route_owned": "/api/biz/v1/feed/posts",
+  "description": "A card the business's own agent posts to the owner's feed (a deliverable, a notice, something to approve, media), and the owner's comments on any card. Written only through /api/biz/v1/feed/posts and the comment verb (the generic record routes refuse it: route_owned), so every post is validated: same-origin links only, a post carrying money needs a second reader, author_role comes from the caller. Never deleted: withdraw keeps it. Feed app phase 2 step 4 (docs/jambot/feed-app-system-overview.md section 8)."
+}

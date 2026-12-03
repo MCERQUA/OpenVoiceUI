@@ -1,0 +1,316 @@
+{
+ "api": "v1",
+ "cards": [
+  {
+   "at": "2026-12-02T13:25:38.940Z",
+   "author": "you",
+   "body": "Job added by you.",
+   "flags": [],
+   "id": "c-69f58d4843",
+   "kind": "notice",
+   "last_activity": "2026-12-02T13:25:38.940Z",
+   "ledger_id": null,
+   "media": [],
+   "mine": {
+    "approved_at": null,
+    "archived_at": null,
+    "favorite": false,
+    "folders": [],
+    "read_at": null
+   },
+   "needs_you": false,
+   "owner": null,
+   "source": {
+    "ref": "job/be1d87a6-409d-4eef-a1e2-bd4a218eabb2",
+    "type": "record",
+    "url": null
+   },
+   "state_version": 0,
+   "status": "info",
+   "tenant": null,
+   "thread": {
+    "edges": [],
+    "final": null,
+    "members": [],
+    "root": null
+   },
+   "title": "Job added: Attic SAMPLE",
+   "update_count": 0,
+   "updates": [],
+   "verbs": [
+    "favorite",
+    "read",
+    "archive",
+    "folder"
+   ]
+  },
+  {
+   "at": "2026-12-02T13:25:38.933Z",
+   "author": "your assistant",
+   "body": "Contact added by your assistant from a text.",
+   "flags": [
+    "needs-check"
+   ],
+   "id": "c-d4e1f97c1e",
+   "kind": "notice",
+   "last_activity": "2026-12-02T13:25:38.933Z",
+   "ledger_id": null,
+   "media": [],
+   "mine": {
+    "approved_at": null,
+    "archived_at": null,
+    "favorite": false,
+    "folders": [],
+    "read_at": null
+   },
+   "needs_you": true,
+   "owner": null,
+   "source": {
+    "ref": "contact/c399b68a-0e44-45eb-8bfc-3e4d3f1c80c4",
+    "type": "record",
+    "url": null
+   },
+   "state_version": 0,
+   "status": "info",
+   "tenant": null,
+   "thread": {
+    "edges": [],
+    "final": null,
+    "members": [],
+    "root": null
+   },
+   "title": "Contact added: Customer SAMPLE",
+   "update_count": 0,
+   "updates": [],
+   "verbs": [
+    "favorite",
+    "read",
+    "archive",
+    "folder"
+   ]
+  },
+  {
+   "at": "2026-12-02T12:25:38Z",
+   "author": "your Brand Launch Course",
+   "body": "Done.",
+   "flags": [],
+   "id": "c-8a18c20dee",
+   "kind": "notice",
+   "last_activity": "2026-12-02T12:25:38Z",
+   "ledger_id": null,
+   "media": [],
+   "mine": {
+    "approved_at": null,
+    "archived_at": null,
+    "favorite": false,
+    "folders": [],
+    "read_at": null
+   },
+   "needs_you": false,
+   "owner": null,
+   "source": {
+    "ref": "tenant-a/m1.done.recent",
+    "type": "course",
+    "url": "/pages/brand-course.html"
+   },
+   "state_version": 0,
+   "status": "confirmed",
+   "tenant": null,
+   "thread": {
+    "edges": [],
+    "final": null,
+    "members": [],
+    "root": null
+   },
+   "title": "Logo uploaded",
+   "update_count": 0,
+   "updates": [],
+   "verbs": [
+    "favorite",
+    "read",
+    "archive",
+    "folder"
+   ]
+  },
+  {
+   "at": "2026-12-02T11:25:38Z",
+   "author": "your Brand Launch Course",
+   "body": "Tap Approve once you have done this.",
+   "flags": [],
+   "id": "c-a83d0eaef3",
+   "kind": "approval",
+   "last_activity": "2026-12-02T11:25:38Z",
+   "ledger_id": null,
+   "media": [],
+   "mine": {
+    "approved_at": null,
+    "archived_at": null,
+    "favorite": false,
+    "folders": [],
+    "read_at": null
+   },
+   "needs_you": true,
+   "owner": null,
+   "source": {
+    "ref": "tenant-a/m1.other",
+    "type": "course",
+    "url": "/pages/brand-course.html"
+   },
+   "state_version": 0,
+   "status": "open",
+   "tenant": null,
+   "thread": {
+    "edges": [],
+    "final": null,
+    "members": [],
+    "root": null
+   },
+   "title": "Another step",
+   "update_count": 0,
+   "updates": [],
+   "verbs": [
+    "approve",
+    "favorite",
+    "read",
+    "archive",
+    "folder"
+   ]
+  },
+  {
+   "at": "2026-12-02T11:25:38Z",
+   "author": "your Brand Launch Course",
+   "body": "So customers find you. Tap Approve once you have done this.",
+   "flags": [],
+   "id": "c-38aad135a8",
+   "kind": "approval",
+   "last_activity": "2026-12-02T11:25:38Z",
+   "ledger_id": null,
+   "media": [],
+   "mine": {
+    "approved_at": null,
+    "archived_at": null,
+    "favorite": false,
+    "folders": [],
+    "read_at": null
+   },
+   "needs_you": true,
+   "owner": null,
+   "source": {
+    "ref": "tenant-a/m1.gbp.claim",
+    "type": "course",
+    "url": "/pages/brand-course.html"
+   },
+   "state_version": 0,
+   "status": "open",
+   "tenant": null,
+   "thread": {
+    "edges": [],
+    "final": null,
+    "members": [],
+    "root": null
+   },
+   "title": "Claim your Google profile (tenant-a secret title)",
+   "update_count": 0,
+   "updates": [],
+   "verbs": [
+    "approve",
+    "favorite",
+    "read",
+    "archive",
+    "folder"
+   ]
+  },
+  {
+   "at": "2026-12-02T10:25:38Z",
+   "author": "your assistant",
+   "body": "Page made.",
+   "flags": [],
+   "id": "c-138360f389",
+   "kind": "canvas_page",
+   "last_activity": "2026-12-02T10:25:38Z",
+   "ledger_id": null,
+   "media": [],
+   "mine": {
+    "approved_at": null,
+    "archived_at": null,
+    "favorite": true,
+    "folders": [],
+    "read_at": null
+   },
+   "needs_you": false,
+   "owner": null,
+   "source": {
+    "ref": "tenant-a-quote-tool",
+    "type": "canvas",
+    "url": "/pages/tenant-a-quote-tool.html"
+   },
+   "state_version": 1,
+   "status": "info",
+   "tenant": null,
+   "thread": {
+    "edges": [],
+    "final": null,
+    "members": [],
+    "root": null
+   },
+   "title": "Page made: Quote tool for tenant-a",
+   "update_count": 0,
+   "updates": [],
+   "verbs": [
+    "favorite",
+    "read",
+    "archive",
+    "folder"
+   ]
+  }
+ ],
+ "counts": {
+  "all": 6,
+  "done": 0,
+  "favorites": 1,
+  "needs": 3,
+  "needs_not_shown": 0
+ },
+ "feed": 1,
+ "generated_at": "2026-12-02T13:25:38Z",
+ "next_cursor": null,
+ "sandbox": null,
+ "sources": {
+  "canvas": {
+   "cards": 1,
+   "reason": "1 page",
+   "status": "live"
+  },
+  "course": {
+   "cards": 3,
+   "reason": "2 course step(s) wait for you",
+   "status": "live"
+  },
+  "deliverables": {
+   "cards": 0,
+   "reason": "Things your assistant delivers to you are not connected yet",
+   "status": "not_connected"
+  },
+  "promises": {
+   "cards": 0,
+   "reason": "Follow-ups your assistant promised are not connected yet",
+   "status": "not_connected"
+  },
+  "records": {
+   "cards": 2,
+   "needs_not_shown": 0,
+   "needs_total": 1,
+   "reason": "2 records with recent activity",
+   "status": "live",
+   "truncated": false
+  },
+  "social": {
+   "cards": 0,
+   "reason": "Posts being prepared for you are not connected on this server yet",
+   "status": "not_connected"
+  }
+ },
+ "tenant": "tenant-a",
+ "total": 6,
+ "view": "all"
+}

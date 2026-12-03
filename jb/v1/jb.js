@@ -304,6 +304,38 @@
       }
     },
 
+    /**
+     * The business feed (what happened in this business, and what waits for the owner). Cards are rebuilt by the
+     * server on every call; only what the owner did to a card is kept (feed_state). /jb/v1/feed.js draws them.
+     *   const f = await jb.feed.list({ view: 'needs' });     // views: needs recent favorites done all
+     *   await jb.feed.act(card.id, 'favorite', card.state_version);
+     * act() needs the card's state_version (a stale one is JbError 'version_conflict'). opts.idem: send the SAME
+     * key again when retrying one tap (the server answers it once); a fresh key is made when none is given.
+     */
+    feed: {
+      list: function (opts) {
+        opts = opts || {};
+        return call('GET', '/feed' + qs({ view: opts.view, limit: opts.limit, cursor: opts.cursor }));
+      },
+      get: function (id) { return call('GET', '/feed/' + enc(id)); },
+      act: function (id, verb, version, opts) {
+        opts = opts || {};
+        if (version === undefined || version === null) {
+          return Promise.reject(new JbError(428, { code: 'if_match_required',
+            error: 'jb.feed.act needs the card\'s state_version' }));
+        }
+        var body = { verb: verb, idem: opts.idem || jb.feed.idem() };
+        if (opts.folders) body.folders = opts.folders;
+        if (opts.text) body.text = opts.text;                 // comment: the owner's words to the assistant
+        return call('POST', '/feed/' + enc(id) + '/actions', body, { 'If-Match': String(version) });
+      },
+      /** A fresh idempotency key (8-80 of A-Z a-z 0-9 _ . : -). */
+      idem: function () {
+        try { if (global.crypto && global.crypto.randomUUID) return 'f-' + global.crypto.randomUUID(); } catch (e) { /* old browser */ }
+        return 'f-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12);
+      }
+    },
+
     /** The menu model the shell draws: {sections, tabs, more, company, theme, icons}. */
     shell: function (pageId) { return call('GET', '/registry/shell' + qs({ page: pageId })); },
 

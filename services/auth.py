@@ -238,6 +238,7 @@ TOKEN_OK = 'ok'                    # verifies now (it raced a refresh)
 TOKEN_ABSENT = 'absent'            # nothing presented
 TOKEN_EXPIRED = 'expired'          # genuine signature, exp in the past: a stale session cookie
 TOKEN_NOT_ALLOWED = 'not-allowed'  # genuine and current, but the user is not in ALLOWED_USER_IDS
+TOKEN_ALLOWLIST_EMPTY = 'allowlist-empty'  # misconfigured instance (Clerk on, ALLOWED_USER_IDS empty): fails closed, NOT "another business"
 TOKEN_NO_KEYS = 'no-keys'          # this instance could not load its JWKS
 TOKEN_INVALID = 'invalid'          # malformed, forged, or signed by another Clerk instance
 
@@ -264,8 +265,9 @@ def token_failure_reason(token: Optional[str]) -> str:
         user_id = payload.get('sub')
         if not user_id:
             return TOKEN_INVALID
-        if (_CLERK_CONFIGURED and not _ALLOWED_USER_IDS) or (
-                _ALLOWED_USER_IDS and user_id not in _ALLOWED_USER_IDS):
+        if _CLERK_CONFIGURED and not _ALLOWED_USER_IDS:
+            return TOKEN_ALLOWLIST_EMPTY   # everyone is refused, so it says nothing about "another business" (401, fail closed)
+        if _ALLOWED_USER_IDS and user_id not in _ALLOWED_USER_IDS:
             return TOKEN_NOT_ALLOWED
         return TOKEN_OK
     return TOKEN_INVALID

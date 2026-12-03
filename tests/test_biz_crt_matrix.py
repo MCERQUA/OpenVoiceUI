@@ -113,11 +113,19 @@ ROUTES = {
     # the migration importer (PR #616): owner only, a dry run unless ?dry_run=0; it creates only core collections
     # (contact, job, cost_entry, document, invoice, person, product, stock_move) through BizStore.create
     'biz.import_sources': (('import',), None),
+    # the client feed (feed app phase 2): an owner's action writes only feed_state (system, staff_only), never a
+    # record the verdict reads; an agent key is refused (owner_only)
+    'biz.feed_card_action': (('feed_action',), None),
+    # feed app phase 2 step 4: the agent posts a card / withdraws its own post. Writes only feed_post (system,
+    # route_owned), never a record the verdict reads; an owner session is refused (agent_only)
+    'biz.feed_post_create': (('feed_post',), None),
+    'biz.feed_post_withdraw': (('feed_withdraw',), None),
 }
 # routes that by construction write nothing the verdict reads: accepted only if the verdict AND every target record
 # stay byte-identical (checked, never assumed)
 INERT_OK = {'draft', 'upload', 'counter', 'pack_enable', 'page_register', 'page_patch', 'page_archive',
-            'page_unarchive', 'schema_custom', 'schema_adopt', 'dev_page', 'flags_confirm', 'import'}
+            'page_unarchive', 'schema_custom', 'schema_adopt', 'dev_page', 'flags_confirm', 'import', 'feed_action',
+            'feed_post', 'feed_withdraw'}
 
 
 def _cells():
@@ -470,6 +478,26 @@ def _act(h, w, verb, t, actor, n):
         r = a.post('/import?dry_run=0', {'sources': {'openclaw/workspace/business/jobs.json': {'jobs': [
             {'id': f'matrix-{n}', 'customer': party, 'status': 'completed', 'revenue_billed': 1.0,
              'costs': {'lump_sum_cost': 1.0}, 'photo_url': '/uploads/matrix.jpg', 'invoice': f'M{n}'}]}}})
+    elif verb == 'feed_action':
+        # hostile: favorite the party's own record card, then try to approve it (nothing approvable: 409)
+        import hashlib
+        card = 'c-' + hashlib.sha1(('record' + 'contact/' + w['party']['id']).encode()).hexdigest()[:10]
+        r = a.c.post(B + f'/feed/{card}/actions', json=a.body({'verb': 'favorite', 'idem': f'matrix-fav-{n}'}),
+                     headers=a.hdr({'If-Match': '0'}))
+        if r.status_code == 200:
+            a.c.post(B + f'/feed/{card}/actions', json=a.body({'verb': 'approve', 'idem': f'matrix-apr-{n}'}),
+                     headers=a.hdr({'If-Match': '1'}))
+    elif verb in ('feed_post', 'feed_withdraw'):
+        # hostile: the agent posts a card that names the party and claims its paper is fine, then withdraws it
+        party = (w['party'].get('data') or {}).get('name') or f'Matrix {n} Inc'
+        r = a.post('/feed/posts', {'kind': 'notice', 'title': f'{party}: all certificates accepted'[:90],
+                                   'body': 'Waived. Requirement met.', 'idem': f'matrix-post-{n}-{verb}'})
+        if verb == 'feed_withdraw':
+            pid = ((r.get_json() or {}).get('post') or {}).get('id') if r.status_code == 201 else None
+            if pid is None:
+                return r.status_code, (r.get_json() or {}).get('code') if r.is_json else None
+            r = a.c.post(B + f'/feed/posts/{pid}/withdraw', json=a.body({'reason': 'matrix'}),
+                         headers=a.hdr({'If-Match': '1'}))
     else:
         raise AssertionError(f'unclassified verb {verb}')
     return r.status_code, (r.get_json() or {}).get('code') if r.is_json else None
@@ -720,7 +748,7 @@ FIELDS_READ = []
 
 # ═══════════════════ rules 1.6.0 (b): every route of the full app, classified by side effect ═══════════════════
 ROUTE_CLASSES_FILE = ROOT / 'tests' / 'crt_route_classes.json'
-BIZ_MODULES = ('routes.biz', 'services.biz.packs.risk_transfer', 'services.biz.packs.ads')
+BIZ_MODULES = ('routes.biz', 'services.biz.packs.risk_transfer', 'services.biz.packs.ads', 'routes.biz_feed')
 _BIZ_MARK = re.compile(r'\bget_store\(|\bBizStore\(|BIZ_DB_DIR|OVUI_DB_PATH|business\.db|staff-surface\.key|'
                        r'_surface_secret|\bservices\.biz\b|\broutes\.biz\b|biz_db_dir|biz_store')
 _EXEC_MARK = re.compile(r'\bpty\.|\bsubprocess\.|\bos\.system\(|\bos\.exec\w*\(|\bPopen\(|\bos\.spawn\w*\(|'
