@@ -395,15 +395,17 @@ class BizStore(PageRegistryMixin):
              json.dumps(diff) if diff is not None else None))
 
     def create(self, collection, data, *, by, source=None, agent=False, via_pack=False, surface=False, route=False,
-               conn=None):
+               conn=None, identifiers=None):
         """conn: an open self._tx() connection to insert on (several records in ONE write transaction, decided
         under the write lock, e.g. lead convert across gunicorn workers); None = this create's own transaction."""
+        # identifiers: only the importer passes them (its rows' own source ids; schema._without_identifiers)
         self._writable()
         spec = self._spec_for_write(collection, route=route)
         self._staff_guard(spec, collection, agent=agent, op='create',
                           keys=data.keys() if isinstance(data, dict) else ())
         source = self.check_source(source, agent=agent)
-        clean, refs = self.registry.validate(collection, data, partial=False, engine_too_old=self.engine_too_old)
+        clean, refs = self.registry.validate(collection, data, partial=False, engine_too_old=self.engine_too_old,
+                                             identifiers=identifiers)
         clean = {k: v for k, v in clean.items() if v is not None}
         self._pack_hooks('create', collection, clean, None, by=by, agent=agent, via_pack=via_pack)
         blob = json.dumps(clean, separators=(',', ':'))

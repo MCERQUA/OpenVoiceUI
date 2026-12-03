@@ -792,6 +792,9 @@ def import_sources():
 
     Body: {"sources": {"<path relative to the tenant root>": <parsed JSON>, ...}}. The tenant is this
     container's (env), never the request's; the body cannot name one (the gate refuses a "tenant" key).
+    Legacy canvas stores (openvoiceui/canvas-pages/_data/<store>.json) go in with ONE mapping document
+    (openclaw/workspace/.../import-mapping.json, services/biz/importer_canvas.py); a mapping that does not
+    fit this business's schema is refused whole (409 mapping_invalid + "problems").
     """
     from services.biz import importer as _importer
     if _agent():
@@ -803,7 +806,7 @@ def import_sources():
     try:
         rep = _importer.run(g.biz_store, sources, dry_run=dry, run_by=g.biz_by)
     except _importer.ImportRefused as exc:
-        return _fail(409, exc.code, exc.message)
+        return _fail(409, exc.code, exc.message, **(exc.detail or {}))
     return jsonify(rep)
 
 
