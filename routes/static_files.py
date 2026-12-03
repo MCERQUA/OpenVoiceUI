@@ -1380,6 +1380,12 @@ def serve_upload(filename):
         resp.headers['Content-Type'] = _DOWNLOAD_MIME.get(_ext, 'text/plain; charset=utf-8')
         resp.headers['Content-Disposition'] = (
             'attachment; filename="%s"' % Path(filename).name.replace('"', ''))
+    elif request.args.get('download'):
+        # ?download=1 on inert media (mp3/m4a/mp4/png/pdf...): force save-to-disk. iOS Safari ignores
+        # the `download` attribute, so a play-only open was the only outcome. Filename is the basename
+        # with anything outside [\w.- ] stripped (no quotes/CRLF/path); the file path itself is unchanged.
+        _dl = re.sub(r'[^\w.\- ]+', '', Path(filename).name).strip() or ('download' + _ext)
+        resp.headers['Content-Disposition'] = 'attachment; filename="%s"' % _dl
     resp.headers['X-Content-Type-Options'] = 'nosniff'
     # CSP by type (2026-08-02): the strict `sandbox; default-src 'none'` neutralizes stored
     # XSS in html/svg/js, but `sandbox` with no allowlist ALSO stops the browser's built-in
