@@ -71,6 +71,19 @@ def _err(status, code, message, **extra):
     return SchemaError(status, code, message, **extra)
 
 
+def _read_through_refused(collection, what=None):
+    """A read-through collection (lead) is never stored here and never written through the generic store.
+
+    Its records live in the platform lead system and are served only by the lead routes
+    (services/biz/leads.py via routes/biz.py), so no importer, pack or internal caller can copy a lead into
+    business.db or create a platform lead by accident.
+    """
+    raise _err(409, 'read_through_collection',
+               f'{collection} records live in the platform lead system and are never stored in this database; '
+               + (what or f'use GET/POST /api/biz/v1/{collection}, GET/PATCH /api/biz/v1/{collection}/<id> or '
+                          f'POST /api/biz/v1/{collection}/<id>/convert'), collection=collection)
+
+
 # ── where the store lives: env only, never a request ─────────────────────────
 def resolve_location(env=None, *, hosted: bool):
     """(tenant, db_dir) from the container env. Raises SchemaError(503) when unsafe.
@@ -295,9 +308,7 @@ class BizStore(PageRegistryMixin):
                                               f'{spec["route_owned"]}', collection=collection,
                        route=spec['route_owned'])
         if spec.get('read_through'):
-            raise _err(501, 'read_through_not_built',
-                       f'{collection} records come from the platform lead system (read-through, a later phase); '
-                       'they are never copied into this database')
+            _read_through_refused(collection)
         return spec
 
     def _check_refs(self, conn, refs):
@@ -418,7 +429,8 @@ class BizStore(PageRegistryMixin):
         return self._row_to_record(row)
 
     def get(self, collection, rid):
-        self.registry.require(collection)
+        if self.registry.require(collection).get('read_through'):
+            _read_through_refused(collection)
         if not isinstance(rid, str) or not ID_RE.match(rid):
             raise _err(404, 'not_found', 'No such record')
         with self._read() as conn:
@@ -585,8 +597,7 @@ class BizStore(PageRegistryMixin):
              flagged=False):
         spec = self.registry.require(collection)
         if spec.get('read_through'):
-            raise _err(501, 'read_through_not_built',
-                       f'{collection} is served from the platform lead system (read-through, a later phase)')
+            _read_through_refused(collection)
         clauses, params = self._where_sql(spec, collection, where, archived)
         if flagged:     # the "needs check" queue: agent-written values a person has not confirmed yet
             clauses.append("json_array_length(COALESCE(source, '{}'), '$.flags') > 0")
@@ -632,7 +643,7 @@ class BizStore(PageRegistryMixin):
         """
         spec = self.registry.require(collection)
         if spec.get('read_through'):
-            raise _err(501, 'read_through_not_built', f'{collection} is read-through (a later phase)')
+            _read_through_refused(collection, 'counts: GET /api/biz/v1/hub/summary (leads section)')
         clauses, params = self._where_sql(spec, collection, where, archived)
         if flagged:
             clauses.append("json_array_length(COALESCE(source, '{}'), '$.flags') > 0")
