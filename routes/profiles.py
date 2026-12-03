@@ -81,13 +81,27 @@ def list_profiles():
     })
 
 
+def _private_read_denied(what):
+    """The /api/canvas/ private-read gate (routes/canvas.py _private_canvas_api_denied), reused: one policy.
+
+    A FULL profile carries the agent's system_prompt and LLM/voice/STT config and sits under app.py's public-read
+    /api/profiles prefix, so the two full-profile GETs gate themselves (logged-out 200 on test-dev, 2026-11-27).
+    The summary list (GET /api/profiles) stays open. Callers: the signed-in app (same-origin cookie, after sign-in),
+    admin (Bearer), the agent (X-Agent-Key)."""
+    from routes.canvas import _private_canvas_api_denied
+    return _private_canvas_api_denied(what)
+
+
 # ---------------------------------------------------------------------------
 # GET /api/profiles/active
 # ---------------------------------------------------------------------------
 
 @profiles_bp.route("/api/profiles/active", methods=["GET"])
 def get_active_profile():
-    """Return the full currently active profile object."""
+    """Return the full currently active profile object (PRIVATE: system_prompt, LLM/voice config -- gated)."""
+    denied = _private_read_denied('profiles/active')
+    if denied:
+        return denied
     manager = get_profile_manager()
     profile = manager.get_profile(_active_profile_id)
     if not profile:
@@ -101,7 +115,10 @@ def get_active_profile():
 
 @profiles_bp.route("/api/profiles/<profile_id>", methods=["GET"])
 def get_profile(profile_id):
-    """Return a single profile by id."""
+    """Return a single profile by id (PRIVATE: system_prompt, LLM/voice config -- gated)."""
+    denied = _private_read_denied('profiles/<id>')
+    if denied:
+        return denied
     manager = get_profile_manager()
     profile = manager.get_profile(profile_id)
     if not profile or profile.id != profile_id:

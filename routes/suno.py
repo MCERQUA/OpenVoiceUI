@@ -20,6 +20,7 @@ import ipaddress
 import json
 import logging
 import os
+import re
 import socket
 import threading
 import time
@@ -401,6 +402,9 @@ def _guess_genre(text: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+_PRIVATE_READ_ACTIONS = frozenset({'list', 'list_jingles', 'status'})   # jingle_styles, credits: not tenant data
+
+
 @suno_bp.route('/api/suno', methods=['GET', 'POST'])
 def handle_suno():
     """
@@ -419,6 +423,16 @@ def handle_suno():
         body = {}
         action = request.args.get('action', 'list')
         _q = lambda k, default='': request.args.get(k, default)
+
+    # app.py lets GET list/list_jingles/status through its global check (_PUBLIC_READ_ACTIONS). They return this
+    # tenant's songs (titles, descriptions, lyrics) and job records, so they gate themselves with the /api/canvas/
+    # private-read gate (one policy): logged-out test-dev listed 257 songs, lyrics on 138 (2026-11-27). Callers: the
+    # signed-in app + sing-along page (same-origin cookie), admin (Bearer), the agent (X-Agent-Key).
+    if action in _PRIVATE_READ_ACTIONS:
+        from routes.canvas import _private_canvas_api_denied
+        denied = _private_canvas_api_denied('suno?action=' + action)
+        if denied:
+            return denied
 
     if not SUNO_API_KEY:
         return jsonify({'action': 'error', 'response': 'SUNO_API_KEY not configured — add it to .env'})
@@ -2746,6 +2760,62 @@ def _action_file_upload(_q, body: dict):
 # ---------------------------------------------------------------------------
 # Webhook callback (sunoapi.org POSTs here when song is done)
 # ---------------------------------------------------------------------------
+#
+# ONLY TASKS THIS TENANT SUBMITTED (2026-11-27). /api/suno/callback is public (Suno posts from
+# outside, with no Clerk session) and SUNO_WEBHOOK_SECRET is unset on every container, so any
+# caller could post a "complete" payload: the server downloaded the caller's https URL (<= 50 MB)
+# into generated_music/ and wrote its title/lyrics into the metadata the agent and the UI read,
+# as often as asked. A callback now acts only for a taskId this tenant submitted: one held in
+# this worker's suno_jobs, a stem job's pending marker, or a 'submitted' row in the durable
+# suno-task-log.jsonl (every callback-carrying submission writes one, and the old image wrote it
+# too, so a job submitted before the roll still completes; measured 2026-11-27: 119 of 119
+# distinct callback taskIds since 2026-10-01, across all tenants, had that row). Anything else
+# is answered 200 `ignored` with no side effect (a 4xx would only invite provider retries). A
+# song task that already has its track saved is not saved again (replay -> no duplicate file,
+# no second "song ready" notice). Suno's taskIds are random 32-hex ids, readable only through the
+# login-gated /api/suno status/list reads. Follow-up, not done: a per-tenant random token in
+# callBackUrl, stored server-side at submit time.
+
+_TASK_ID_RE = re.compile(r'^[A-Za-z0-9_-]{1,128}$')
+
+
+def _callback_task_id(data) -> str:
+    d = data.get('data') if isinstance(data, dict) and isinstance(data.get('data'), dict) else {}
+    tid = d.get('taskId') or d.get('task_id') or ''
+    return tid if isinstance(tid, str) and _TASK_ID_RE.match(tid) else ''
+
+
+def _task_was_submitted(task_id: str) -> bool:
+    """True when THIS tenant submitted task_id (memory, stem marker, or the durable task log)."""
+    if not task_id:
+        return False
+    if any(isinstance(j, dict) and j.get('task_id') == task_id for j in list(suno_jobs.values())):
+        return True
+    if _stem_name_from_marker(task_id):
+        return True
+    try:
+        with Anchored(GENERATED_MUSIC_DIR, GENERATED_MUSIC_DIR / 'suno-task-log.jsonl').open() as f:
+            for line in f:
+                if task_id not in line:
+                    continue
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                if (isinstance(row, dict) and row.get('event') == 'submitted'
+                        and row.get('task_id') == task_id):
+                    return True
+    except OSError:
+        pass
+    return False
+
+
+def _song_saved_for_task(task_id: str) -> str:
+    """Filename of a track already saved for this song task (either leg), else ''."""
+    for fn, md in _load_generated_metadata().items():
+        if isinstance(md, dict) and md.get('task_id') == task_id and (GENERATED_MUSIC_DIR / fn).exists():
+            return fn
+    return ''
 
 
 @suno_bp.route('/api/suno/callback', methods=['POST'])
@@ -2775,7 +2845,14 @@ def suno_callback():
                 'fleet-wide to fail closed.', SUNO_MAX_DOWNLOAD_BYTES
             )
 
-        data = request.json or {}
+        data = request.get_json(silent=True) or {}
+        if not isinstance(data, dict):
+            data = {}
+        cb_task_id = _callback_task_id(data)
+        if not _task_was_submitted(cb_task_id):
+            logger.warning('Suno callback IGNORED: taskId %s was not submitted by this tenant',
+                           (cb_task_id[:8] + '...') if cb_task_id else '(none)')
+            return jsonify({'status': 'ignored', 'reason': 'unknown_task'})
         logger.info(f'Suno callback: {json.dumps(data, indent=2)[:500]}')
 
         # Vocal-removal completion (different shape: data.vocal_removal_info,
@@ -2849,6 +2926,14 @@ def suno_callback():
                 callback_type not in ('text', 'first', 'second') and data.get('data', {}).get('data')
             ):
                 songs = data.get('data', {}).get('data', [])
+                # Replay of a finished song task (the poller or an earlier callback already
+                # saved its track): nothing to do. Saving again would mint a second file and a
+                # second "song ready" notice for the same generation.
+                _already = _song_saved_for_task(task_id) if task_id else ''
+                if _already:
+                    logger.info('Suno callback: task %s... already saved as %s; not saved again',
+                                task_id[:8], _already)
+                    return jsonify({'status': 'ok', 'duplicate': True})
                 # Durable ledger: record EVERY clip id (incl. the second one
                 # we don't download) so task_id ↔ suno_id never gets lost.
                 for _clip in songs:
