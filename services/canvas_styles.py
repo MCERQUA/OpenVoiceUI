@@ -300,6 +300,13 @@ def lint_page_html(html: str) -> list[str]:
         issues.append('MISSING-VIEWPORT: add <meta name="viewport" content="width=device-width, initial-scale=1">')
     if 'page-icon' not in low:
         issues.append('MISSING-PAGE-ICON: add <meta name="page-icon" content="..."> for the desktop icon.')
+    try:
+        from services.canvas_storage_guard import find_browser_storage, lint_issue
+        _storage_issue = lint_issue(find_browser_storage(html))
+    except Exception:
+        _storage_issue = None
+    if _storage_issue:
+        issues.append(_storage_issue)
     active = get_active_style_id()
     if active:
         style = get_style(active)
