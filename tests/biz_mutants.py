@@ -1336,6 +1336,43 @@ MUTANTS += [
      [T_H + 'test_a_tenant_parameter_never_changes_whose_data']),
 ]
 
+# ── importer: legacy canvas _data stores + write-free dry run (importer 1.2.0) ──
+IM = 'services/biz/importer.py'
+IC = 'services/biz/importer_canvas.py'
+T_IC = 'tests/test_biz_importer_canvas.py::'
+MUTANTS += [
+    # the dry run opens the live store again (what main() did before 1.2.0): closing it checkpoints the WAL
+    ('import-dry-opens-live-db', [(IM, "        snapshot_db(db_dir, Path(tmp), tenant)\n",
+                                   "        BizStore(db_dir, tenant).close()\n        snapshot_db(db_dir, Path(tmp), tenant)\n")],
+     [T_IC + 'test_dry_run_on_a_closed_db_changes_no_byte_and_the_check_can_see_a_write',
+      T_IC + 'test_cli_dry_run_never_opens_the_live_db']),
+    # an unknown target field is skipped instead of refusing the mapping
+    ('canvas-unknown-field-allowed', [(IC, "            if fs is None:\n                bad(fw,", "            if fs is None:\n                continue\n                bad(fw,")],
+     [T_IC + 'test_unknown_field_is_refused_and_nothing_is_written']),
+    # a lead store is copied into business.db instead of skipped (read-through, design 4.3)
+    ('canvas-lead-copied', [(IC, "        if spec.get('read_through'):\n            st['skipped']", "        if False:\n            st['skipped']")],
+     [T_IC + 'test_mapped_stores_land_where_the_mapping_says']),
+    # file reads follow a planted symlink into another tenant
+    ('canvas-gather-follows-symlinks', [(IC, "            out[rel] = json.loads(safe_open.read_beneath(tenant_root, rel, max_bytes=MAX_FILE_BYTES))",
+                                         "            out[rel] = json.loads((__import__('pathlib').Path(tenant_root) / rel).read_bytes())")],
+     [T_IC + 'test_gather_reads_only_the_tenants_own_files']),
+    # a store name may be a path
+    ('canvas-store-name-is-a-path', [(IC, "STORE_RE = re.compile(r'^[a-z0-9][a-z0-9_-]{0,79}$')", "STORE_RE = re.compile(r'^.{1,200}$')")],
+     [T_IC + 'test_other_mapping_errors_are_refused']),
+    # a staff-only collection becomes an import target
+    ('canvas-staff-only-target', [(IC, "                          ('staff_only', 'written only by a person on the staff surface'),\n", "")],
+     [T_IC + 'test_staff_only_collection_is_never_an_import_target']),
+    # one person in two stores becomes two contacts
+    ('canvas-dedupe-off', [(IC, "            for tok in tokens:\n                key = token_key.get((coll, tok))", "            for tok in []:\n                key = token_key.get((coll, tok))")],
+     [T_IC + 'test_mapped_stores_land_where_the_mapping_says']),
+    # the job-number counter is not seeded
+    ('canvas-counter-not-seeded', [(IC, "        steps = max(0, row['max_used'] - before)", "        steps = 0")],
+     [T_IC + 'test_mapped_stores_land_where_the_mapping_says']),
+    # the import key is not stable across runs: a re-run creates every row again
+    ('canvas-key-unstable', [(IC, "            iid, hashed = _item_id(ent, item)\n", "            iid, hashed = _item_id(ent, item)\n            iid += str(id(item))\n")],
+     [T_IC + 'test_rerun_adds_nothing']),
+]
+
 
 def _copy(name):
     dest = os.path.join(SCRATCH, name)

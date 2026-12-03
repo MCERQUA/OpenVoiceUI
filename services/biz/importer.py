@@ -5,7 +5,7 @@ Design: client-backend design section 10 (migration) and the `POST /import?dry_r
 Rules this module keeps (they are the point of it):
   * One tenant only. The store is opened for one tenant (env / meta.tenant wall in BizStore);
     a caller that names a tenant (the host CLI does) must match it, or the run is refused.
-  * Writes go through BizStore.create / adopt_library_field only, so every validation,
+  * Writes go through BizStore.create / adopt_library_field / counter_next only, so every validation,
     tenant trigger, card-number refusal and activity row applies exactly as for any write.
   * Additive and idempotent. Each imported record gets an import key
     (`import:<source path>#<item>`) stored as the `ref` of its append-only `created`
@@ -15,25 +15,33 @@ Rules this module keeps (they are the point of it):
     adapter cannot place is reported under `unmapped`, never guessed.
   * Never touches the source files (they arrive as parsed JSON; nothing is written back).
   * dry_run=True runs the exact same apply path against a temporary copy of the db and
-    overlay, then reports what it would add; the live db is not written.
+    overlay, then reports what it would add. The copy is taken by READING the db files only
+    (snapshot_db: no sqlite connection to the live file, so no lock, no -shm update, no WAL
+    checkpoint, no migration), so the live db dir is byte-identical afterwards.
 
 Sources are keyed by their path relative to the tenant root (/mnt/clients/<tenant>/):
   openclaw/workspace/business/jobs.json              -> contact, job, cost_entry, document, invoice
   openclaw/workspace/field/field-data.json           -> person (roster)
   openvoiceui/canvas-pages/_data/field-dock/inventory.json   -> product (+ stock_move counts)
   openvoiceui/canvas-pages/_data/field-dock/extractions.json -> document (extracted fields)
+  openvoiceui/canvas-pages/_data/<store>.json  -> wherever the run's mapping document puts it
+  openclaw/workspace/.../import-mapping.json   -> that mapping (services/biz/importer_canvas.py)
 """
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
+import sqlite3
 import tempfile
 import threading
 from pathlib import Path
 
-IMPORTER_VERSION = '1.1.0'
+from services.biz import importer_canvas as _canvas
+
+IMPORTER_VERSION = '1.2.0'
 REF_PREFIX = 'import:'
 BY = 'import:biz-importer'
 MAX_KEY = 500                   # activity.ref / source.ref limit: every stored key fits, never truncated
@@ -47,10 +55,11 @@ KNOWN_SOURCES = (SRC_JOBS, SRC_FIELD, SRC_INVENTORY, SRC_EXTRACTIONS)
 
 
 class ImportRefused(Exception):
-    def __init__(self, code, message):
+    def __init__(self, code, message, detail=None):
         super().__init__(message)
         self.code = code
         self.message = message
+        self.detail = detail
 
 
 def norm_key(key: str) -> str:
@@ -102,6 +111,8 @@ class Plan:
         self.unmapped = []       # {source, what, count, why}
         self.source_rows = {}    # source -> rows seen
         self.checks = []
+        self.canvas = None       # the canvas-data adapter's per-store report (importer_canvas)
+        self.canvas_key_entry = {}
 
     def add(self, key, collection, data, words=None):
         self.items.append((norm_key(key), collection, {k: v for k, v in data.items() if v is not None}, words))
@@ -396,10 +407,37 @@ ADAPTERS = {SRC_JOBS: adapt_jobs, SRC_FIELD: adapt_field, SRC_INVENTORY: adapt_i
             SRC_EXTRACTIONS: adapt_extractions}
 
 
-def build_plan(sources: dict) -> Plan:
+def find_mapping(sources: dict):
+    """(source key, mapping) of the run's canvas-data mapping, (None, None) if there is none."""
+    keys = [k for k in sources if _canvas.is_mapping_source(k)]
+    if len(keys) > 1:
+        raise ImportRefused('mapping_ambiguous', 'more than one import-mapping.json in one run: send exactly one')
+    return (keys[0], sources[keys[0]]) if keys else (None, None)
+
+
+def check_mapping(sources: dict, registry):
+    """Validate the run's mapping against this business's live schema; refuse the whole run if it is wrong."""
+    src, mapping = find_mapping(sources)
+    if src is None:
+        return None
+    problems = _canvas.validate_mapping(mapping, registry)
+    if problems:
+        raise ImportRefused('mapping_invalid', f'the import mapping has {len(problems)} problem(s); nothing was '
+                                               'imported. ' + '; '.join(f'{p["where"]}: {p["problem"]}'
+                                                                         for p in problems[:5]),
+                            detail={'problems': problems[:200]})
+    return src, mapping
+
+
+def build_plan(sources: dict, *, canvas=None, registry=None) -> Plan:
+    """canvas = check_mapping()'s (mapping source, mapping), validated against `registry`."""
     plan = Plan()
     for name in sources:
-        if name not in ADAPTERS:
+        if _canvas.is_mapping_source(name) or (_canvas.is_canvas_source(name) and canvas is not None):
+            continue
+        if _canvas.is_canvas_source(name):
+            plan.gap(name, 'whole file', 1, 'a canvas _data store needs an import mapping in the same run')
+        elif name not in ADAPTERS:
             plan.gap(name, 'whole file', 1, 'no importer adapter for this source')
     # fixed order: contacts/jobs before things that point at them. Explicit by-name calls (no table
     # dispatch) so the agent-writable-IO guard can trace every callee.
@@ -411,6 +449,8 @@ def build_plan(sources: dict) -> Plan:
         adapt_inventory(SRC_INVENTORY, sources[SRC_INVENTORY], plan)
     if SRC_EXTRACTIONS in sources:
         adapt_extractions(SRC_EXTRACTIONS, sources[SRC_EXTRACTIONS], plan)
+    if canvas is not None:
+        _canvas.plan_canvas(sources, canvas[0], canvas[1], registry, plan)
     return plan
 
 
@@ -441,7 +481,7 @@ def _resolve(data, ids, dropped):
     return out
 
 
-def apply_plan(store, plan: Plan, *, run_by: str | None = None) -> dict:
+def apply_plan(store, plan: Plan, *, run_by: str | None = None, outcomes: dict | None = None) -> dict:
     from services.biz.schema import SchemaError
     have = existing_keys(store)
     ids = {k: rid for k, (_c, rid) in have.items()}
@@ -458,11 +498,15 @@ def apply_plan(store, plan: Plan, *, run_by: str | None = None) -> dict:
         row['planned'] += 1
         if key in have and have[key][0] == coll:
             row['already_imported'] += 1
+            if outcomes is not None:
+                outcomes[key] = 'already_imported'
             continue
         if key in ids:
             # the same item planned again in this run (a repeat customer, a shared phone, a repeated id):
             # it already exists, so this copy is merged into it, never created twice
             row['merged_in_run'] += 1
+            if outcomes is not None:
+                outcomes.setdefault(key, 'merged_in_run')
             continue
         dropped = []
         clean = _resolve(data, ids, dropped)
@@ -474,12 +518,16 @@ def apply_plan(store, plan: Plan, *, run_by: str | None = None) -> dict:
                                                       + f': {words or key}', 4000)})
         except SchemaError as exc:
             row['rejected'] += 1
+            if outcomes is not None:
+                outcomes[key] = 'rejected'
             rejects.append({'key': key, 'collection': coll, 'code': exc.code,
                             'fields': [f.get('field') for f in exc.extra.get('fields', [])][:10],
                             'dropped_refs': dropped})
             continue
         ids[key] = rec['id']
         row['created'] += 1
+        if outcomes is not None:
+            outcomes[key] = 'created'
         if dropped:
             rejects.append({'key': key, 'collection': coll, 'code': 'ref_dropped', 'fields': dropped,
                             'note': 'created without these links: the record they point at was not imported'})
@@ -527,11 +575,101 @@ def _run_lock(store):
         return _RUN_LOCKS.setdefault(str(Path(store.path).resolve()), threading.Lock())
 
 
+DB_FILES = ('business.db', 'business.db-wal')
+SNAPSHOT_TRIES = 8
+
+
+def _stat_sig(path: Path):
+    try:
+        st = os.stat(path)
+    except FileNotFoundError:
+        return None
+    return (st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+def snapshot_db(db_dir: Path, dest: Path, tenant: str) -> dict:
+    """Copy business.db (+ its WAL) and the schema overlay into dest by READING the files only.
+
+    No sqlite connection is opened on the live file: an open would take locks, update -shm and, on
+    the last close, checkpoint the WAL into business.db (measured: the old dry run through main()
+    rewrote business.db and removed -wal/-shm), and a stale schema would be migrated in place. The
+    bytes are copied while neither file changes (size/mtime/inode checked before and after, retried);
+    the copy is then opened, recovered from its WAL, integrity-checked and its meta.tenant compared.
+    """
+    db_dir, dest = Path(db_dir), Path(dest)
+    dest.mkdir(parents=True, exist_ok=True)
+    for _ in range(SNAPSHOT_TRIES):
+        before = {n: _stat_sig(db_dir / n) for n in DB_FILES}
+        for n in DB_FILES:
+            if before[n] is not None:
+                with open(db_dir / n, 'rb') as src, open(dest / n, 'wb') as out:
+                    shutil.copyfileobj(src, out)
+            elif (dest / n).exists():
+                os.replace(dest / n, dest / (n + '.stale'))
+        if {n: _stat_sig(db_dir / n) for n in DB_FILES} == before:
+            break
+    else:
+        raise ImportRefused('snapshot_unstable', 'the business database kept changing while it was copied for '
+                                                 'the dry run; try again')
+    overlay = db_dir / 'schema' / 'custom'
+    if overlay.is_dir():
+        shutil.copytree(overlay, dest / 'schema' / 'custom')
+    if before['business.db'] is None:
+        return {'existed': False}
+    conn = sqlite3.connect(str(dest / 'business.db'))
+    try:
+        integrity = conn.execute('PRAGMA integrity_check').fetchone()[0]
+        row = conn.execute("SELECT value FROM meta WHERE key = 'tenant'").fetchone()
+    finally:
+        conn.close()
+    if integrity != 'ok':
+        raise ImportRefused('snapshot_unreadable', 'the dry-run copy of the business database did not verify')
+    if row is None or row[0] != tenant:
+        raise ImportRefused('tenant_mismatch', 'this business database belongs to another tenant; refused')
+    return {'existed': True}
+
+
+def _apply_and_report(target, plan, report, *, run_by):
+    outcomes = {}
+    report.update(apply_plan(target, plan, run_by=run_by, outcomes=outcomes))
+    report['checks'] = recompute_checks(target, plan)
+    if plan.canvas is not None:
+        _canvas.seed_counters(target, plan, by=BY)
+        _canvas.store_report(plan, outcomes, report['rejects'])
+        report['canvas_data'] = plan.canvas
+    report['counts_after'] = target.collection_counts()
+
+
+def _new_report(tenant, plan, dry_run):
+    return {'importer': IMPORTER_VERSION, 'tenant': tenant, 'dry_run': bool(dry_run),
+            'source_rows': plan.source_rows, 'unmapped': plan.unmapped}
+
+
+def run_dry_at(db_dir: Path, tenant: str, sources: dict, *, run_by: str | None = None) -> dict:
+    """A dry run for the db in db_dir WITHOUT opening it: snapshot_db, then the real apply path on the copy."""
+    from services.biz.store import BizStore
+    if not isinstance(sources, dict) or not sources:
+        raise ImportRefused('no_sources', 'nothing to import')
+    with tempfile.TemporaryDirectory(prefix='biz-import-dry-') as tmp:
+        snapshot_db(db_dir, Path(tmp), tenant)
+        copy = BizStore(Path(tmp), tenant)
+        try:
+            canvas = check_mapping(sources, copy.registry)
+            plan = build_plan(sources, canvas=canvas, registry=copy.registry)
+            report = _new_report(tenant, plan, True)
+            report['counts_before'] = copy.collection_counts()
+            _apply_and_report(copy, plan, report, run_by=run_by)
+        finally:
+            copy.close()
+    return report
+
+
 def run(store, sources: dict, *, dry_run: bool = True, expect_tenant: str | None = None,
         run_by: str | None = None) -> dict:
     """Import `sources` ({relative source path: parsed JSON}) into this tenant's store.
 
-    dry_run: run the identical apply path against a temporary copy and report; the live db is untouched.
+    dry_run: run the identical apply path against a byte copy of the db (run_dry_at); the live db dir is
+    not opened, locked or written by the dry run.
     expect_tenant: the tenant the caller believes it is importing for; a mismatch is refused.
     """
     if expect_tenant is not None and expect_tenant != store.tenant:
@@ -539,30 +677,14 @@ def run(store, sources: dict, *, dry_run: bool = True, expect_tenant: str | None
                                                f'belongs to {store.tenant!r}; refused')
     if not isinstance(sources, dict) or not sources:
         raise ImportRefused('no_sources', 'nothing to import')
-    plan = build_plan(sources)
-    report = {'importer': IMPORTER_VERSION, 'tenant': store.tenant, 'dry_run': bool(dry_run),
-              'source_rows': plan.source_rows, 'unmapped': plan.unmapped}
-    if not dry_run:
-        with _run_lock(store):
-            report.update(apply_plan(store, plan, run_by=run_by))
-            report['checks'] = recompute_checks(store, plan)
-            report['counts_after'] = store.collection_counts()
-        return report
-    from services.biz.store import BizStore
-    with tempfile.TemporaryDirectory(prefix='biz-import-dry-') as tmp:
-        tmp = Path(tmp)
-        store.backup_to(tmp / 'business.db')
-        overlay = store.db_dir / 'schema' / 'custom'
-        if overlay.is_dir():
-            shutil.copytree(overlay, tmp / 'schema' / 'custom')
-        copy = BizStore(tmp, store.tenant)
-        try:
-            report.update(apply_plan(copy, plan, run_by=run_by))
-            report['checks'] = recompute_checks(copy, plan)
-            report['counts_after'] = copy.collection_counts()
-        finally:
-            copy.close()
-    report['counts_before'] = store.collection_counts()
+    if dry_run:
+        return run_dry_at(store.db_dir, store.tenant, sources, run_by=run_by)
+    canvas = check_mapping(sources, store.registry)
+    plan = build_plan(sources, canvas=canvas, registry=store.registry)
+    report = _new_report(store.tenant, plan, False)
+    with _run_lock(store):
+        report['counts_before'] = store.collection_counts()
+        _apply_and_report(store, plan, report, run_by=run_by)
     return report
 
 
@@ -583,12 +705,31 @@ def main(argv=None):
     bundle = json.load(sys.stdin)
     try:
         tenant, db_dir = resolve_location(hosted=True)
+    except SchemaError as exc:
+        print(json.dumps({'refused': exc.code, 'message': exc.message}))
+        return 3
+    if not a.apply:
+        # a dry run never opens the live db (opening it can migrate it, and closing the last
+        # connection checkpoints its WAL): it reads the files into a temp copy and runs there
+        try:
+            if a.expect_tenant != tenant:
+                raise ImportRefused('tenant_mismatch', f'import is for tenant {a.expect_tenant!r} but this '
+                                                       f'container is {tenant!r}; refused')
+            print(json.dumps(run_dry_at(db_dir, tenant, bundle.get('sources') or {}), default=str))
+            return 0
+        except ImportRefused as exc:
+            print(json.dumps({'refused': exc.code, 'message': exc.message, **(exc.detail or {})}))
+            return 3
+        except SchemaError as exc:
+            print(json.dumps({'refused': exc.code, 'message': exc.message}))
+            return 3
+    try:
         store = BizStore(db_dir, tenant)
     except SchemaError as exc:
         print(json.dumps({'refused': exc.code, 'message': exc.message}))
         return 3
     try:
-        if a.apply and a.backup_to:
+        if a.backup_to:
             if '/' in a.backup_to or not a.backup_to.startswith('business.db.bak-pre-import-'):
                 print(json.dumps({'refused': 'bad_backup_name'}))
                 return 2
@@ -596,11 +737,11 @@ def main(argv=None):
             if not b.get('verified'):
                 print(json.dumps({'refused': 'backup_not_verified', 'backup': b}))
                 return 4
-        rep = run(store, bundle.get('sources') or {}, dry_run=not a.apply, expect_tenant=a.expect_tenant)
+        rep = run(store, bundle.get('sources') or {}, dry_run=False, expect_tenant=a.expect_tenant)
         print(json.dumps(rep, default=str))
         return 0
     except ImportRefused as exc:
-        print(json.dumps({'refused': exc.code, 'message': exc.message}))
+        print(json.dumps({'refused': exc.code, 'message': exc.message, **(exc.detail or {})}))
         return 3
     finally:
         store.close()
