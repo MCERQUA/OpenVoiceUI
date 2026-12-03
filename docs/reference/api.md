@@ -634,6 +634,8 @@ Archive a generated song file (renames to `.deleted`, never truly removes).
 
 Proxy for image generation APIs (Google Gemini, HuggingFace, Imagen). Every generated image is saved to the server immediately.
 
+Calls carrying `X-Agent-Key` (the tenant agent) to `/api/image-gen`, `/api/image-gen/enhance` and `/api/fal/image` get `403 agent_image_gen_refused`; images are made on the Mac lane. See [Image generation](../features/image-generation.md#agents-do-not-generate-images).
+
 ### POST /api/image-gen
 
 Generate an image from a text prompt, optionally with reference images.
