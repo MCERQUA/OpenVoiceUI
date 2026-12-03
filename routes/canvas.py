@@ -1175,6 +1175,46 @@ def _asset_grant_ok(token) -> bool:
         return False
 
 
+def canvas_asset_rate_exempt() -> bool:
+    """True when this request is a canvas-page ASSET GET the viewer is already allowed to load.
+
+    app.py registers it as the Flask-Limiter request_filter. The 200/minute default limit is one
+    bucket per endpoint, and every /pages/ file is the same endpoint (canvas_pages_proxy): a
+    scroll animation built from frame images (sunroom-3d-demo: ~1072 files) 429'd its own signed-in
+    owner halfway through the first load (2026-12-02). Exempted ONLY when the asset gate in
+    canvas_pages_proxy would let the request through (grant cookie, public-page reference, or a
+    verified Clerk session), so an anonymous caller probing private assets keeps the limit, the
+    view still runs its own gate, and HTML pages, _data/ and every /api/ route keep their limits.
+    Fails closed (limited) on any error.
+    """
+    try:
+        if request.method not in ('GET', 'HEAD'):
+            return False
+        req_path = request.path
+        if not req_path.startswith('/pages/'):
+            return False
+        path = req_path[len('/pages/'):]
+        if not path or path.startswith('_data/') or '/_data/' in path:
+            return False
+        name = Path(path).name
+        ext = name.rsplit('.', 1)[-1].lower() if '.' in name else ''
+        if ext not in _CANVAS_OPEN_ASSET_EXTS:
+            return False
+        if not CANVAS_REQUIRE_AUTH:
+            return True                                  # self-hosted: every asset is open anyway
+        if _asset_grant_ok(request.cookies.get(_ASSET_GRANT_COOKIE)):
+            return True
+        import posixpath as _pp
+        if _pp.normpath(path) in _public_asset_refs():
+            return True
+        from services.auth import get_token_from_request, verify_clerk_token
+        token = get_token_from_request()
+        return bool(token and verify_clerk_token(token))
+    except Exception as exc:                            # noqa: BLE001 -- fail closed: keep the limit
+        logger.warning('[canvas] asset rate-limit exemption check failed: %s', exc)
+        return False
+
+
 def _platform_page_reserved(name) -> bool:
     """True for a page file name a business-backend pack ships (served only from the image, on the staff origin)."""
     try:
