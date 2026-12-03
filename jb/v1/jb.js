@@ -120,6 +120,18 @@
     hub: {
       summary: function () { return call('GET', '/hub/summary'); }
     },
+    /**
+     * Leads are read through from the platform lead system (never stored in this business's database):
+     * jb.list('lead', {where: {status: 'new'}}), jb.get('lead', id), jb.create('lead', {lead_source: 'permit', ...}),
+     * jb.update('lead', id, {status, notes}, version) work as for any collection. convert turns one into a
+     * contact + job here. opts: { contact_id, contact: {fields}, job: {fields}, lead_status: 'won' }
+     *   -> { lead, contact, job, lead_marked, already }   (calling it twice creates nothing twice)
+     */
+    leads: {
+      convert: function (id, opts) {
+        return call('POST', '/lead/' + enc(id) + '/convert', opts || {});
+      }
+    },
     schema: function (collection) { return call('GET', '/schema' + (collection ? '/' + enc(collection) : '')); },
     library: function (trade) { return call('GET', '/fields/library' + qs({ trade: trade })); },
 

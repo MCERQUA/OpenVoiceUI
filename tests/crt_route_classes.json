@@ -77,6 +77,7 @@
  "biz.aggregate_records": "biz-read",
  "biz.archive_record": "biz-state",
  "biz.confirm_record_flags": "biz-state",
+ "biz.convert_lead": "biz-state",
  "biz.counter_next": "biz-state",
  "biz.create_record": "biz-state",
  "biz.crt_account": "biz-read",

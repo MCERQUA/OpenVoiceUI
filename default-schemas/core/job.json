@@ -76,6 +76,10 @@
     "notes": {
       "type": "text",
       "label": "Notes"
+    },
+    "lead_ref": {
+      "type": "string",
+      "label": "From lead"
     }
   },
   "description": "The spine: one piece of work, keyed by job number."

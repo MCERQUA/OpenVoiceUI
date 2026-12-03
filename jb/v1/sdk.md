@@ -98,10 +98,30 @@ A page that can show one record reads `jb.currentRecord()` on load and opens it.
 
 **Counts and money are never `0` on failure.** A failed call is "could not load", never an empty list.
 
-Core collections: `company` (one record), `contact`, `lead` (read-through, a later phase), `job`,
+Core collections: `company` (one record), `contact`, `lead` (read-through, see 3.0), `job`,
 `estimate`, `line_item`, `invoice`, `payment`, `cost_entry`, `time_entry`, `product`, `stock_move`
 (append-only: correct with a reversing entry), `document`, `event`, `task`, `person`.
 Custom fields are named `x_<name>`, custom collections `c_<name>`.
+
+### 3.0 Leads: read through from the platform lead system
+
+Leads live in the platform lead system (the one web forms already fill) and are never copied into this
+business's database. The usual calls work on `lead`, for this business only:
+
+```js
+const page = await jb.list('lead', { where: { status: 'new' }, limit: 50 });   // newest first; where: status, lead_source
+const one  = await jb.get('lead', page.records[0].id);
+await jb.create('lead', { lead_source: 'permit', name: 'Dan', address: '9 Oak Ave', description: 'Permit 2026-1234' });
+await jb.update('lead', one.id, { status: 'contacted', notes: 'Left a voicemail' }, one.version);  // status + notes only
+const r = await jb.leads.convert(one.id, { job: { status: 'quoted' }, lead_status: 'won' });
+// r.contact and r.job are now this business's own records (job.lead_ref = 'platform-leads:<id>');
+// the lead's notes say which job it became. Calling convert again returns the same job (r.already = true).
+```
+
+`lead_source` is required on create (a few lower-case words: `permit`, `phone call`); web-site leads arrive on
+their own. Leads have no archive: set `status` to `lost` or `spam`. `quoted` is the platform's `proposal` step.
+If the lead system cannot be reached the call fails with a 503 (`lead_system_unreachable` and friends): show
+"could not load", never an empty list. In a dev sandbox leads answer `read_through_not_in_sandbox` (409).
 
 ### 3.1 The Hub overview: `jb.hub.summary()`
 
