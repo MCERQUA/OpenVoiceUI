@@ -1,6 +1,6 @@
-"""Review 4 of PR #597: R4-B1 (writers re-moded existing files) and R4-B2 (the
-tenant-mounted wan-video-studio plugin) fixed at class level, with the legitimate
-behaviour kept.
+"""Review 4 of PR #597: R4-B1 (writers re-moded existing files) fixed at class
+level, with the legitimate behaviour kept. (R4-B2, the wan-video-studio plugin, was removed
+with the plugin on 2026-12-04.)
 
 The reviewer's probes (tests/test_zz_review4_*.py, byte-identical) assert the attacks
 fail; these pin the semantics the fix relies on and cover the plugin's fallback path
@@ -17,8 +17,6 @@ import pytest
 from flask import Flask
 
 ROOT = Path(__file__).resolve().parent.parent
-WAN = ROOT / 'plugins' / 'wan-video-studio' / 'routes' / 'wan_video.py'
-WAN_ORIG = ROOT / 'tests' / 'review4_fixtures' / 'tenant_wan_video_6f65d714.tenant-copy.txt'
 
 
 def _mode(p):
@@ -106,106 +104,6 @@ def test_version_restore_keeps_a_0644_page_0644(tmp_path, monkeypatch):
     assert page.read_bytes() == b'<html>v1</html>' and _mode(page) == 0o644
 
 
-# ── R4-B2: the wan-video-studio plugin (tenant-mounted, now in the repo) ────────────
-
-
-def _wan(monkeypatch, uploads, without_safe_open, path=WAN):
-    name = f'r4_wan_{int(without_safe_open)}_{path.name.replace(".", "_")}'
-    spec = importlib.util.spec_from_file_location(
-        name, str(path), loader=importlib.machinery.SourceFileLoader(name, str(path)))
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    monkeypatch.setattr(mod, 'UPLOADS_DIR', uploads)
-    monkeypatch.setattr(mod, 'REQUESTS_DIR', uploads / '.wan-requests')
-    if without_safe_open:   # an older OVU image: the plugin's own fd-based fallback
-        monkeypatch.setattr(mod, '_Anchored', None)
-    app = Flask(__name__)
-    app.register_blueprint(mod.wan_video_bp)
-    return mod, app.test_client()
-
-
-@pytest.mark.parametrize('without_safe_open', [False, True])
-def test_wan_queue_still_works(monkeypatch, tmp_path, without_safe_open):
-    uploads = tmp_path / 'uploads'
-    uploads.mkdir()
-    _, c = _wan(monkeypatch, uploads, without_safe_open)
-    r = c.post('/api/wan-video', json={'image_url': '/uploads/x.png', 'prompt': 'waves'})
-    assert r.status_code == 200, r.get_json()
-    rid = r.get_json()['rid']
-    reqdir = uploads / '.wan-requests'
-    assert _mode(reqdir) == 0o777, 'the host drain (another uid) must write results here'
-    req = reqdir / f'{rid}.json'
-    assert _mode(req) == 0o666
-    body = json.loads(req.read_text())
-    assert body['id'] == rid and body['image'] == 'x.png' and body['prompt'] == 'waves'
-    assert sorted(p.name for p in reqdir.iterdir()) == [f'{rid}.json'], 'temp file left behind'
-    # a second request reuses the existing dir
-    assert c.post('/api/wan-video', json={'image_url': '/uploads/y.png'}).status_code == 200
-    # the drain's result is served back
-    assert c.get(f'/api/wan-video/result/{rid}').get_json() == {'status': 'pending'}
-    (reqdir / f'{rid}.result.json').write_text(json.dumps({'id': rid, 'url': '/uploads/v.mp4'}))
-    assert c.get(f'/api/wan-video/result/{rid}').get_json() == {
-        'id': rid, 'url': '/uploads/v.mp4', 'status': 'ok'}
-
-
-@pytest.mark.parametrize('without_safe_open', [False, True])
-def test_wan_planted_request_dir_symlink_is_refused(monkeypatch, tmp_path, without_safe_open):
-    uploads = tmp_path / 'uploads'
-    uploads.mkdir()
-    victim = tmp_path / 'app-routes'
-    victim.mkdir()
-    os.chmod(victim, 0o750)
-    (uploads / '.wan-requests').symlink_to(victim)
-    _, c = _wan(monkeypatch, uploads, without_safe_open)
-    r = c.post('/api/wan-video', json={'image_url': '/uploads/x.png'})
-    assert r.status_code == 500
-    assert _mode(victim) == 0o750 and list(victim.iterdir()) == []
-
-
-@pytest.mark.parametrize('without_safe_open', [False, True])
-def test_wan_planted_result_symlink_is_not_read(monkeypatch, tmp_path, without_safe_open):
-    uploads = tmp_path / 'uploads'
-    (uploads / '.wan-requests').mkdir(parents=True)
-    secret = tmp_path / 'secret.json'
-    secret.write_text(json.dumps({'token': 'SERVER-SECRET'}))
-    (uploads / '.wan-requests' / 'abc.result.json').symlink_to(secret)
-    _, c = _wan(monkeypatch, uploads, without_safe_open)
-    r = c.get('/api/wan-video/result/abc')
-    out = r.get_data(as_text=True)
-    # Anchored: a symlink is not a file (still pending); fallback: the no-follow open refuses
-    assert 'SERVER-SECRET' not in out and r.get_json()['status'] in ('pending', 'error')
-
-
-@pytest.mark.parametrize('without_safe_open', [False, True])
-def test_wan_gallery_lists_files_not_symlinks(monkeypatch, tmp_path, without_safe_open):
-    uploads = tmp_path / 'uploads'
-    uploads.mkdir()
-    (uploads / 'ai-gen-wan-1.mp4').write_bytes(b'v' * 10)
-    (tmp_path / 'big').write_bytes(b'x' * 1234)
-    (uploads / 'ai-gen-wan-2.mp4').symlink_to(tmp_path / 'big')
-    _, c = _wan(monkeypatch, uploads, without_safe_open)
-    d = c.get('/api/wan-video/gallery').get_json()
-    assert [v['name'] for v in d['videos']] == ['ai-gen-wan-1.mp4'] and d['videos'][0]['size'] == 10
-
-
-def test_wan_orig_tenant_copy_is_the_vulnerable_one(monkeypatch, tmp_path):
-    """Positive control for the reviewer's probe: the byte copy of the module live tenants
-    run today (sha256 6f65d714...) DOES chmod a dir outside uploads/ through the planted
-    symlink; the repo copy (the probe's fixture now points at it) does not."""
-    import hashlib
-    assert hashlib.sha256(WAN_ORIG.read_bytes()).hexdigest().startswith('6f65d714')
-    uploads = tmp_path / 'uploads'
-    uploads.mkdir()
-    victim = tmp_path / 'app-routes'
-    victim.mkdir()
-    os.chmod(victim, 0o750)
-    (uploads / '.wan-requests').symlink_to(victim)
-    _, c = _wan(monkeypatch, uploads, False, path=WAN_ORIG)
-    c.post('/api/wan-video', json={'image_url': '/uploads/x.png'})
-    assert _mode(victim) == 0o777
-
-
-def test_probe_fixture_is_the_repo_plugin():
-    fx = ROOT / 'tests' / 'review4_fixtures' / 'tenant_wan_video_6f65d714.py'
-    assert fx.is_symlink() and fx.resolve() == WAN.resolve(), (
-        'the review-4 probe must exercise the plugin file the repo ships and the rollout copies')
+# R4-B2 (the tenant-mounted wan-video-studio plugin) was REMOVED with the plugin itself
+# (Wan Video dropped from the platform 2026-12-04). The scanner negative control on the
+# vulnerable byte copy stays in tests/test_agent_writable_io_guard.py.
