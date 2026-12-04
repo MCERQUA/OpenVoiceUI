@@ -10,7 +10,7 @@
    reads; changes are made through the business's agent until write flows are built. */
 
 import { pageHead, tiles, block, table, rows, pill, filterbar, note, esc, grid, icon,
-         notConnected, empty, liveBody } from '../ui.js';
+         notConnected, empty, liveBody, outcomeButtons } from '../ui.js';
 import { sectionTile, money } from './home-live.js';
 
 /** active flag: true / false / null (not recorded) -> its own pill; null is never shown as 'Active'. */
@@ -63,7 +63,8 @@ export const customers = {
         { label: 'What they want', key: 'what' },
         { label: 'From', key: 'site', mute: true },
         { label: 'When', key: 'when', mute: true },
-        { label: 'Stage', html: true, get: r => pill(r.stage, r.stage === 'New' ? 'info' : 'ok') }
+        { label: 'Stage', html: true, get: r => pill(r.stage, r.stage === 'New' ? 'info' : 'ok') },
+        { label: 'What happened', html: true, get: r => outcomeButtons(r) }
       ], rows: d.leads,
       empty: { icon: 'inbox', title: 'Nothing here yet', note: 'New enquiries from your website appear here as they arrive.' }
     }), { what: 'your leads' }) })}`;

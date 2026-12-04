@@ -64,11 +64,6 @@ ALLOWLIST = {
         'opens the uploads MOUNT POINT itself as a directory fd (only on an image without '
         'services/safe_open); every file below it is then opened no-follow relative to that fd. '
         'The mount point\'s own path is not agent-replaceable (same as safe_open.open_root)',
-    # ── review 4 of PR #597: the tenant-mounted wan-video-studio plugin, now in the repo ──
-    'plugins/wan-video-studio/routes/wan_video.py::_uploads_fd::os.open':
-        'opens the uploads MOUNT POINT itself as a directory fd (O_DIRECTORY|O_NOFOLLOW); '
-        '.wan-requests and every file in it are then opened no-follow relative to that fd, '
-        'modes set by fchmod on the fds. Same as booking::_root_fd / safe_open.open_root',
     'routes/canvas.py::openclaw_ui_proxy::<dynamic-call>':
         'getattr(requests, request.method.lower())(url, params=request.args, ...): an HTTP verb '
         'on the requests module (GET/POST/... to the internal openclaw UI), no file I/O; the '
@@ -252,8 +247,8 @@ def _unscanned_plugin_modules(root):
 
 def test_every_known_tenant_plugin_module_is_scanned():
     scanned = _scanned_plugin_modules(ROOT)
-    # the two plugins rolled to tenants by sha-gated scripts (booking, wan-video-studio)
-    assert {'booking/routes/booking.py', 'wan-video-studio/routes/wan_video.py'} <= scanned
+    # the plugin rolled to tenants by a sha-gated script (booking; wan-video-studio was removed 2026-12-04)
+    assert {'booking/routes/booking.py'} <= scanned
     unscanned = _unscanned_plugin_modules(ROOT)
     assert not unscanned, (
         'tenant-loadable plugin route module(s) the I/O guard never scans (their code is not '

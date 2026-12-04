@@ -1,0 +1,258 @@
+{
+  "collection": "ads_config",
+  "label": "Advertising settings",
+  "label_plural": "Advertising settings",
+  "title_field": "brand",
+  "description": "ONE record per business (a second is refused): everything the Ads Hub hard-coded or kept in business/ads/client.json and hub-tabs.json. Key names follow client.json so a migration is a copy. Thresholds and budgets here are PLAN, never results. The Google Ads account id is NOT here: the host's ads tenant registry (scripts/ads/ads-tenants.json) is the one source for it.",
+  "required": [
+    "brand"
+  ],
+  "fields": {
+    "brand": {
+      "type": "string",
+      "label": "Business name on the hub"
+    },
+    "domain": {
+      "type": "string",
+      "label": "Website domain"
+    },
+    "domain_match": {
+      "type": "list",
+      "items": "string",
+      "label": "Other domains that count as this business"
+    },
+    "industry": {
+      "type": "string",
+      "label": "Industry / trade"
+    },
+    "platforms": {
+      "type": "list",
+      "items": "string",
+      "label": "Ad platforms in use",
+      "description": "google, meta, ... (what the business runs)."
+    },
+    "roles": {
+      "type": "object",
+      "label": "People and roles",
+      "description": "{admin:{label,name}, owner:{label,name}}: who asks and who approves. No phone numbers or emails."
+    },
+    "market": {
+      "type": "object",
+      "label": "Market",
+      "description": "{name, cities[], sample_city, benchmark_keyword, maps_query, example_keyword, ...}"
+    },
+    "targeting": {
+      "type": "object",
+      "label": "Ad targeting",
+      "description": "{cities[], ...}"
+    },
+    "timezone": {
+      "type": "string",
+      "label": "Time zone (IANA, e.g. America/Toronto)"
+    },
+    "timezone_label": {
+      "type": "string",
+      "label": "Time zone as shown"
+    },
+    "currency": {
+      "type": "string",
+      "label": "Currency (ISO code, e.g. USD)"
+    },
+    "locale": {
+      "type": "string",
+      "label": "Locale (e.g. en-US)"
+    },
+    "date_format": {
+      "type": "string",
+      "label": "Date format"
+    },
+    "hub_title": {
+      "type": "string",
+      "label": "Hub title"
+    },
+    "platform_label": {
+      "type": "string",
+      "label": "Platform label in the header"
+    },
+    "page_icon": {
+      "type": "string",
+      "label": "Page icon"
+    },
+    "status_labels": {
+      "type": "object",
+      "label": "Header status words"
+    },
+    "lanes": {
+      "type": "object",
+      "label": "Campaign lanes",
+      "description": "{core: 'name', explore: 'name', ...} plus colours: the hub no longer assumes exactly two lanes."
+    },
+    "campaigns": {
+      "type": "object",
+      "label": "Campaigns by lane",
+      "description": "{<lane>: {id, name}}"
+    },
+    "budget": {
+      "type": "object",
+      "label": "Budget (plan)",
+      "description": "{monthly, default, days, covers, source, scenarios:{...}}"
+    },
+    "schedule": {
+      "type": "object",
+      "label": "Ad schedule (plan)",
+      "description": "{label, days:[0..6], hours:[start,end]}"
+    },
+    "pacing": {
+      "type": "object",
+      "label": "Pacing rules",
+      "description": "{alert_pct, hard_stop_pct, min_pace_days}"
+    },
+    "stop_lines": {
+      "type": "object",
+      "label": "Stop lines",
+      "description": "{cpl, cpl_weeks, answered, ...}: the lines the gauges draw."
+    },
+    "gauges": {
+      "type": "list",
+      "items": "object",
+      "label": "Gauges",
+      "description": "{key, label, direction ('above'|'below'), stop_line, max, format, feed, action_text}. A gauge with no measured input shows unknown."
+    },
+    "thresholds": {
+      "type": "object",
+      "label": "Other thresholds",
+      "description": "{niche_floor_volume, niche_min_volume, verdict_min_leads, verdict_ratio, ...}"
+    },
+    "windows": {
+      "type": "object",
+      "label": "Time windows",
+      "description": "{week_start, week_days, compare_weeks, change_days}"
+    },
+    "stale_days": {
+      "type": "object",
+      "label": "When data counts as stale",
+      "description": "{research, live, manual, review}"
+    },
+    "lab": {
+      "type": "object",
+      "label": "Test lab rules",
+      "description": "probabilities, looks, max_days, loser_cut, launch_exception, rollback, bidding_ladder, anomaly, bid_ceiling, target_cpl, ..."
+    },
+    "guard": {
+      "type": "object",
+      "label": "Spend guard rules",
+      "description": "{warn_pct, stale_hours, min_pace_days, unattended}"
+    },
+    "changes": {
+      "type": "object",
+      "label": "Change rules",
+      "description": "{allowed[], gated{}, host_first[], classes[]}"
+    },
+    "review": {
+      "type": "object",
+      "label": "Weekly review",
+      "description": "{off_intent_words[], weekly_wake}"
+    },
+    "readiness": {
+      "type": "object",
+      "label": "Readiness checks",
+      "description": "{min_sitelinks, min_callouts, min_snippets, require_call_asset, require_images, call_seconds, lead_counting, geo_target_type, campaigns_on}"
+    },
+    "owner_view": {
+      "type": "object",
+      "label": "Owner view",
+      "description": "{enabled, title, footer, contact_channel, show_contact_details, status_words{}, lane_titles{}, lane_lines{}, group_names{}, sections[], banned_patterns[], words[], next}"
+    },
+    "status_sets": {
+      "type": "object",
+      "label": "Status chips",
+      "description": "Per list, the statuses in page order with label, chip and colour (was hub-tabs.json status_sets; also lab/creative/copy/landing/alert sets)."
+    },
+    "hub_layout": {
+      "type": "object",
+      "label": "Hub menu layout",
+      "description": "{title, groups[], tabs[], stubs{}} (was hub-tabs.json)."
+    },
+    "banned_words": {
+      "type": "list",
+      "items": "string",
+      "label": "Words the ads never use"
+    },
+    "banned_summary": {
+      "type": "text",
+      "label": "Why those words are banned"
+    },
+    "request_words": {
+      "type": "list",
+      "items": "string",
+      "label": "Words that mark an owner request in his texts"
+    },
+    "competitors": {
+      "type": "object",
+      "label": "Competitors",
+      "description": "{names:{domain: name}, messages:{domain: text}}"
+    },
+    "reviews": {
+      "type": "object",
+      "label": "Reviews on file",
+      "description": "{count, note, source}: copied from the real review source only."
+    },
+    "promo_credit": {
+      "type": "object",
+      "label": "Promo credit",
+      "description": "{credit, spend_required, deadline, reading_date, ...}"
+    },
+    "launch": {
+      "type": "object",
+      "label": "Launch",
+      "description": "{first_ads, first_ads_label, note}"
+    },
+    "old_plan": {
+      "type": "object",
+      "label": "Superseded plan"
+    },
+    "rules": {
+      "type": "list",
+      "items": "object",
+      "label": "House rules",
+      "description": "{t, d, source}"
+    },
+    "lead_outcomes": {
+      "type": "list",
+      "items": "string",
+      "label": "Lead outcome buttons",
+      "description": "e.g. Booked, Junk, No answer (the taps write to the lead store)."
+    },
+    "files": {
+      "type": "object",
+      "label": "Research files on file",
+      "description": "Pointers to dated research pulls; the numbers stay in their source."
+    },
+    "research": {
+      "type": "list",
+      "items": "object",
+      "label": "Research pulls",
+      "description": "{kind (volumes|longtail|maps|transparency), pulled_at, ref}: pointers, never the numbers."
+    },
+    "notes": {
+      "type": "object",
+      "label": "Topic notes",
+      "description": "{demand, build, copy_rsa, creative, channel_tags, tracking}"
+    },
+    "body": {
+      "type": "text",
+      "label": "Notes (open text)",
+      "description": "Free text the agent or a person writes: anything that does not fit a field. Never parsed for numbers."
+    },
+    "details": {
+      "type": "object",
+      "label": "More details",
+      "description": "Open structured extras (options, links, values, how-to steps). Shown as-is; never a measured number."
+    },
+    "source_ref": {
+      "type": "string",
+      "label": "Where this came from",
+      "description": "The message, file or mesh id this record was written from (provenance)."
+    }
+  }
+}

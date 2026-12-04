@@ -221,6 +221,35 @@ def voice_allowed(voice: Optional[str]) -> bool:
     return voice in _csv_env("QWEN_MLX_TTS_VOICES")
 
 
+_TAG_PAUSE = {"pause", "breath", "breathe", "inhale", "exhale", "sigh", "gasp", "beat", "silence"}
+_TAG_VOCAL = {"laugh": "Ha ha...", "laughs": "Ha ha...", "laughing": "Ha ha...",
+              "chuckle": "Heh...", "chuckles": "Heh...", "giggle": "Heh heh...",
+              "snicker": "Heh..."}
+_TAG_RE = re.compile(r'\[\s*([A-Za-z][A-Za-z _-]{0,24}?)\s*\]')
+_ASTERISK_ACTION_RE = re.compile(r'\*[^*\n]{1,60}\*')
+
+
+def sanitize_nonverbal_tags(text: str) -> str:
+    """Never speak emotion/stage tags. Qwen3-TTS has no non-verbal tokens, so
+    [pause]/[breath]/[sigh]... become an ellipsis (a natural pause), [laugh]/
+    [chuckle] become a spoken 'Ha ha...'/'Heh...', any other short [tag] and
+    *asterisk actions* are dropped. Spoken words are kept."""
+    def _tag(m):
+        k = m.group(1).strip().lower().replace('-', ' ').replace('_', ' ')
+        if k in _TAG_VOCAL:
+            return ' ' + _TAG_VOCAL[k] + ' '
+        if k in _TAG_PAUSE:
+            return '... '
+        return ' '
+    text = _TAG_RE.sub(_tag, text)
+    text = _ASTERISK_ACTION_RE.sub(' ', text)
+    text = text.replace('*', '')
+    text = re.sub(r'\s+', ' ', text)
+    text = re.sub(r'(?:\.\.\.\s*){2,}', '... ', text)   # collapse stacked pauses
+    text = re.sub(r'\s+([,.!?])', r'\1', text) if False else text
+    return text.strip()
+
+
 def split_sentences(text: str, min_chars: int = MIN_SENTENCE_CHARS) -> List[str]:
     """Split on sentence boundaries; merge fragments shorter than min_chars.
 
@@ -618,6 +647,9 @@ class Qwen3MlxProvider(TTSProvider):
 
     def generate_speech(self, text: str, voice: Optional[str] = None, **kwargs) -> bytes:
         self.validate_text(text)
+        text = sanitize_nonverbal_tags(text)
+        if not text.strip(" .\u2026"):
+            return b""  # tag-only chunk: nothing to say
         if not stream_hosts():
             raise TTSConfigurationError(PROVIDER_ID, "QWEN_MLX_TTS_URLS / QWEN_MLX_TTS_URL not set")
         call_start = time.monotonic()  # the first sentence's budget covers health + slot wait

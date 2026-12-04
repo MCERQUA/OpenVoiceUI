@@ -1,0 +1,77 @@
+{
+  "collection": "ads_update",
+  "label": "Ads update",
+  "label_plural": "Ads updates",
+  "title_field": "title",
+  "append_only": true,
+  "description": "The Updates feed and alerts: insert-only like the old hub-updates.jsonl / alerts.jsonl. To settle an open one, add a new entry with closes_id pointing at it; nothing is edited or deleted.",
+  "required": [
+    "title"
+  ],
+  "fields": {
+    "title": {
+      "type": "string",
+      "label": "Title"
+    },
+    "kind": {
+      "type": "string",
+      "label": "Kind",
+      "description": "Open word: ask, note, plan, build, tracking, result, research, creative, account, lab, correction, check, fix, todo, alert, learning, rule, change ..."
+    },
+    "tab": {
+      "type": "string",
+      "label": "Hub page it belongs to"
+    },
+    "happened_at": {
+      "type": "datetime",
+      "label": "When"
+    },
+    "open": {
+      "type": "boolean",
+      "label": "Still open"
+    },
+    "severity": {
+      "type": "enum",
+      "label": "Severity",
+      "values": [
+        "info",
+        "warn",
+        "bad"
+      ]
+    },
+    "closes_id": {
+      "type": "ref",
+      "ref": "ads_update",
+      "label": "Settles update"
+    },
+    "closes_at": {
+      "type": "datetime",
+      "label": "Settles the update from (old files: by time)"
+    },
+    "numbers": {
+      "type": "object",
+      "label": "Numbers quoted",
+      "description": "Only numbers copied from a measured source named in source_ref."
+    },
+    "body": {
+      "type": "text",
+      "label": "Notes (open text)",
+      "description": "Free text the agent or a person writes: anything that does not fit a field. Never parsed for numbers."
+    },
+    "details": {
+      "type": "object",
+      "label": "More details",
+      "description": "Open structured extras (options, links, values, how-to steps). Shown as-is; never a measured number."
+    },
+    "source_ref": {
+      "type": "string",
+      "label": "Where this came from",
+      "description": "The message, file or mesh id this record was written from (provenance)."
+    },
+    "legacy_id": {
+      "type": "string",
+      "label": "Old id",
+      "description": "The id this had in the tenant's old workspace file (for example R34, E0), kept so a migration never loses the link."
+    }
+  }
+}
