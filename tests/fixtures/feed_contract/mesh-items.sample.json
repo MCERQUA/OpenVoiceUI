@@ -1,0 +1,240 @@
+{
+ "built_at": "2026-12-02T00:00:00Z",
+ "counts": {
+  "all": 3,
+  "done": 0,
+  "favorites": 0,
+  "needs": 1,
+  "recent": 3
+ },
+ "items": [
+  {
+   "at": "2026-11-03T23:17:06Z",
+   "author": "host",
+   "body": "Sample body text 2",
+   "brief": {
+    "headline": "Sample headline",
+    "needs_mike": true,
+    "recommendation": "Sample rec",
+    "what": "Sample what",
+    "why_you": "Sample why",
+    "your_move": "Sample move"
+   },
+   "decision": {
+    "approve": "Sample approve effect",
+    "class": "mike_domain",
+    "gate": "G-sample",
+    "question": "Sample question?",
+    "recommendation": "Sample recommendation",
+    "reject": "Sample reject effect",
+    "why_you": "Sample reason"
+   },
+   "flags": [],
+   "id": "c-0f2a096416",
+   "kind": "decision",
+   "last_activity": "2026-11-03T23:17:06Z",
+   "ledger_id": null,
+   "ledger_status": null,
+   "media": [],
+   "mine": {
+    "archived_at": null,
+    "favorite": false,
+    "folders": [],
+    "read_at": null
+   },
+   "needs_you": true,
+   "owner": "host",
+   "source": {
+    "ref": "sample-c-0f2a096416",
+    "type": "decision",
+    "via": "mail"
+   },
+   "status": "open",
+   "tenant": null,
+   "thread": {
+    "edges": [],
+    "final": null,
+    "members": [],
+    "root": null
+   },
+   "title": "Sample title text 1",
+   "unread": true,
+   "update_count": 0,
+   "updates": [],
+   "verbs": [
+    "approve",
+    "reject",
+    "comment",
+    "favorite",
+    "archive",
+    "read"
+   ]
+  },
+  {
+   "at": "2026-11-16T23:04:24Z",
+   "author": "Mike (voice)",
+   "body": "Sample body text 4",
+   "flags": [
+    "ambiguous"
+   ],
+   "id": "c-d4c7d33db1",
+   "kind": "ask",
+   "last_activity": "2026-11-17T00:32:30Z",
+   "ledger_id": null,
+   "ledger_status": null,
+   "media": [],
+   "mine": {
+    "archived_at": null,
+    "favorite": false,
+    "folders": [],
+    "read_at": null
+   },
+   "needs_you": false,
+   "owner": "host",
+   "source": {
+    "ref": "sample-c-d4c7d33db1",
+    "type": "router-ask",
+    "via": "mail"
+   },
+   "status": "in_progress",
+   "tenant": null,
+   "thread": {
+    "close_withdrawn": [
+     {
+      "ledger_id": "ma-00000000"
+     },
+     {
+      "ledger_id": "ma-00000001"
+     }
+    ],
+    "edges": [
+     {
+      "ambiguous": true,
+      "from": "sample-m0",
+      "to": "sample-root",
+      "why": "my-last"
+     },
+     {
+      "ambiguous": true,
+      "from": "sample-m1",
+      "to": "sample-root",
+      "why": "related"
+     },
+     {
+      "ambiguous": false,
+      "from": "sample-m2",
+      "to": "sample-root",
+      "why": "my-last"
+     }
+    ],
+    "final": "Sample final line",
+    "members": [
+     {
+      "at": "2026-11-16T23:05:09Z",
+      "card": null,
+      "key": "sample-m0",
+      "kind": "correction",
+      "text": "Sample member text 8",
+      "withdrawn": true
+     },
+     {
+      "at": "2026-11-16T23:06:40Z",
+      "card": null,
+      "key": "sample-m1",
+      "kind": "retraction",
+      "text": "Sample member text 9",
+      "withdrawn": false
+     }
+    ],
+    "root": "sample-c-d4c7d33db1"
+   },
+   "title": "Sample title text 3",
+   "unread": true,
+   "update_count": 6,
+   "updates": [
+    {
+     "at": "2026-11-16T23:14:03Z",
+     "by": "host",
+     "full": true,
+     "id": "u0",
+     "kind": "update",
+     "text": "Sample update text 5"
+    },
+    {
+     "at": "2026-11-17T00:32:29Z",
+     "by": "host",
+     "full": true,
+     "id": "u1",
+     "kind": "update",
+     "text": "Sample update text 6"
+    },
+    {
+     "at": "2026-11-17T00:32:30Z",
+     "by": "host",
+     "full": true,
+     "id": "u2",
+     "kind": "update",
+     "text": "Sample update text 7"
+    }
+   ],
+   "verbs": [
+    "comment",
+    "favorite",
+    "archive",
+    "read",
+    "close_withdrawn"
+   ]
+  },
+  {
+   "at": "2026-11-09T23:41:05Z",
+   "author": "host",
+   "body": "Sample body text 11",
+   "flags": [],
+   "id": "c-b1d4a17c6e",
+   "kind": "notice",
+   "last_activity": "2026-11-09T23:41:05Z",
+   "ledger_id": null,
+   "ledger_status": null,
+   "media": [
+    {
+     "type": "audio",
+     "url": "/api/mesh/cards/v1/media/c-b1d4a17c6e/0"
+    }
+   ],
+   "mine": {
+    "archived_at": null,
+    "favorite": false,
+    "folders": [],
+    "read_at": null
+   },
+   "needs_you": false,
+   "owner": "host",
+   "source": {
+    "ref": "sample-c-b1d4a17c6e",
+    "type": "host-note",
+    "via": "mail"
+   },
+   "status": "info",
+   "tenant": null,
+   "thread": {
+    "edges": [],
+    "final": null,
+    "members": [],
+    "root": null
+   },
+   "title": "Sample title text 10",
+   "unread": true,
+   "update_count": 0,
+   "updates": [],
+   "verbs": [
+    "comment",
+    "favorite",
+    "archive",
+    "read"
+   ]
+  }
+ ],
+ "next": null,
+ "ok": true,
+ "view": "all"
+}

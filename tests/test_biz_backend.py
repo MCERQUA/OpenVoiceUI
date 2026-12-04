@@ -235,9 +235,14 @@ def test_stock_moves_are_append_only(client, owner):
     assert r.status_code == 409 and r.get_json()['code'] == 'append_only'
 
 
-def test_leads_are_read_through_not_copied(client, owner):
-    assert client.get(f'{B}/lead').status_code == 501
-    assert _create(client, 'lead', {'description': 'x'}).status_code == 501
+def test_leads_are_read_through_not_copied(client, owner, monkeypatch):
+    # served from the platform lead system (tests/test_biz_leads.py); with none connected it is a clean 503,
+    # and nothing is ever stored here
+    monkeypatch.setenv('BIZ_PLATFORM_API_URL', 'off')
+    r = client.get(f'{B}/lead')
+    assert r.status_code == 503 and r.get_json()['code'] == 'lead_system_not_connected'
+    r = _create(client, 'lead', {'description': 'x', 'lead_source': 'permit'})
+    assert r.status_code == 503 and r.get_json()['code'] == 'lead_system_not_connected'
 
 
 def test_company_is_a_singleton(client, owner):

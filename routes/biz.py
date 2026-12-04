@@ -21,6 +21,8 @@ Auth (in addition to app.py require_auth):
 
 GET    /api/biz/v1/health
 GET    /api/biz/v1/hub/summary             the JamBot Hub overview: per-section counts + verdicts (read-only)
+GET    /api/biz/v1/feed                    the client feed (routes/biz_feed.py): ?view=needs|recent|favorites|done|all
+GET    /api/biz/v1/feed/<card>             one card;  POST /api/biz/v1/feed/<card>/actions  If-Match; owner only
 GET    /api/biz/v1/schema                  merged registry (core + library adoptions + tenant overlay)
 GET    /api/biz/v1/schema/<collection>
 POST   /api/biz/v1/schema/custom           additive only; new fields filed as library candidates
@@ -31,6 +33,9 @@ GET    /api/biz/v1/<collection>            ?where=<json>&sort=-field&limit=&curs
 POST   /api/biz/v1/<collection>            {data, source}
 GET    /api/biz/v1/<collection>/<id>
 PATCH  /api/biz/v1/<collection>/<id>       If-Match: <version>; {data, clear, source}
+       lead (read-through, services/biz/leads.py): the four record routes above are served from the platform
+       lead system for this container's tenant only, never stored here; PATCH edits status and notes only
+POST   /api/biz/v1/lead/<id>/convert       {contact_id?, contact?, job?, lead_status?, source} -> contact + job here
 GET    /api/biz/v1/<collection>/<id>/timeline
 POST   /api/biz/v1/<collection>/<id>/archive | /unarchive
 POST   /api/biz/v1/counters/<name>/next    {prefix, pad} (used on first call only)
@@ -60,7 +65,7 @@ PUT    /api/biz/v1/dev/pages/<file>        {html} publish a page into the sandbo
 GET    /api/biz/v1/dev/pages/<file>        the file + the shell tags the server would inject
 
 Static, served from the image (public assets; the data behind them is gated):
-GET    /jb/v1/jb.js  /jb/v1/shell.js  /jb/v1/shell.css  /jb/v1/sdk.md (also /jb/v1/)
+GET    /jb/v1/jb.js  /jb/v1/shell.js  /jb/v1/shell.css  /jb/v1/feed.js  /jb/v1/sdk.md (also /jb/v1/)
 """
 from __future__ import annotations
 
@@ -81,6 +86,7 @@ from pathlib import Path
 
 from flask import Blueprint, Response, current_app, g, jsonify, redirect, request, send_file
 
+from services.biz import leads as _leads
 from services.biz import sandbox as _sandbox
 from services.biz import hub as _hub
 from services.biz.pages import FILE_RE, RECORD_PARAM, build_theme, check_file, page_for_record, shell_model
@@ -601,15 +607,28 @@ def _authenticate():
             from services import auth
             token = auth.get_token_from_request()
             uid = auth.verify_clerk_token(token) if token else None
+            if not uid and token and auth.token_failure_reason(token) == auth.TOKEN_NOT_ALLOWED:
+                # a real session of another business's user: forbidden here, not "sign in" (app.py does the same)
+                return _fail(403, 'not_this_business',
+                             'This session belongs to someone who is not a user of this business')
         if not uid:
             return _fail(401, 'auth_required', 'Unauthorized')
         g.biz_role = 'owner'
         g.biz_by = f'clerk:{uid}'
+        from services import auth as _auth
+        # The platform operator's session may READ any business's feed; it never acts on a card
+        # (routes/biz_feed.py: 403 admin_read_only, and each read is recorded as feed_admin_read).
+        g.biz_admin = _auth.is_platform_admin(uid)
     else:
         if os.getenv('CANVAS_REQUIRE_AUTH', '').strip().lower() == 'true':
             return _fail(401, 'auth_required', 'Unauthorized')
         g.biz_role = 'owner'          # single-user local install (no Clerk configured)
         g.biz_by = 'local:owner'
+
+    if getattr(g, 'biz_admin', False) and request.method not in ('GET', 'HEAD', 'OPTIONS') \
+            and '/feed' in request.path:
+        # includes the generic /feed_state collection routes: an admin never writes a client's feed state
+        return _fail(403, 'admin_read_only', 'An admin session may read a business feed, never act on it')
 
     if g.biz_role == 'owner' and asked_sandbox:
         # The dev server's own owner may open a sandbox to look at it (jb.js sends this header
@@ -765,6 +784,30 @@ def export():
     if _agent():
         return _fail(403, 'owner_only', 'Export is for the business owner only')
     return jsonify(g.biz_store.export())
+
+
+@biz_bp.post(f'{API}/import')
+def import_sources():
+    """Migration importer (services/biz/importer.py). Owner only. A dry run unless ?dry_run=0.
+
+    Body: {"sources": {"<path relative to the tenant root>": <parsed JSON>, ...}}. The tenant is this
+    container's (env), never the request's; the body cannot name one (the gate refuses a "tenant" key).
+    Legacy canvas stores (openvoiceui/canvas-pages/_data/<store>.json) go in with ONE mapping document
+    (openclaw/workspace/.../import-mapping.json, services/biz/importer_canvas.py); a mapping that does not
+    fit this business's schema is refused whole (409 mapping_invalid + "problems").
+    """
+    from services.biz import importer as _importer
+    if _agent():
+        return _fail(403, 'owner_only', 'Importing is for the business owner only')
+    sources = _body().get('sources')
+    if not isinstance(sources, dict) or not sources:
+        return _fail(422, 'no_sources', '"sources" must be an object of {source path: data}')
+    dry = request.args.get('dry_run', '1') != '0'
+    try:
+        rep = _importer.run(g.biz_store, sources, dry_run=dry, run_by=g.biz_by)
+    except _importer.ImportRefused as exc:
+        return _fail(409, exc.code, exc.message, **(exc.detail or {}))
+    return jsonify(rep)
 
 
 # ── backend-private file store (design amendment 2026-11-17) ──────────────
@@ -967,7 +1010,8 @@ def registry_resolve():
         rid = hits[0]['id']
     if not rid:
         raise SchemaError(400, 'bad_query', 'Send id=<record id> (or job_number= for a job)')
-    rec = store.get(collection, rid)
+    rec = (_leads.get_lead(store, rid, sandbox=g.biz_sandbox) if store.registry.require(collection).get('read_through')
+           else store.get(collection, rid))
     page = page_for_record(store.pages_list(), collection)
     if page is None:
         raise SchemaError(404, 'no_page_for_collection',
@@ -1095,6 +1139,11 @@ def confirm_record_flags(collection, rid):
     return jsonify(g.biz_store.confirm_flags(collection, rid, body.get('fields'), by=g.biz_by, note=body.get('note')))
 
 
+def _read_through(collection) -> bool:
+    """True for a collection served from the platform (lead): its records go through services/biz/leads.py."""
+    return bool(g.biz_store.registry.require(collection).get('read_through'))
+
+
 @biz_bp.get(f'{API}/<collection>')
 def list_records(collection):
     where = request.args.get('where')
@@ -1105,6 +1154,11 @@ def list_records(collection):
             return _fail(400, 'bad_query', 'where must be JSON, e.g. {"status":"open"}')
         if not isinstance(where, dict):
             return _fail(400, 'bad_query', 'where must be a JSON object')
+    if _read_through(collection):
+        return jsonify(_leads.list_leads(g.biz_store, sandbox=g.biz_sandbox, where=where or None,
+                                         sort=request.args.get('sort'), limit=request.args.get('limit', 50),
+                                         cursor=request.args.get('cursor'),
+                                         flagged=request.args.get('flagged') == '1'))
     include = [c.strip() for c in request.args.get('include', '').split(',') if c.strip()]
     return jsonify(g.biz_store.list(collection, where=where or None, sort=request.args.get('sort'),
                                     limit=request.args.get('limit', 50), cursor=request.args.get('cursor'),
@@ -1115,12 +1169,18 @@ def list_records(collection):
 @biz_bp.post(f'{API}/<collection>')
 def create_record(collection):
     body = _body()
+    if _read_through(collection):
+        rec = _leads.create_lead(g.biz_store, body.get('data'), source=body.get('source'), by=g.biz_by,
+                                 agent=_agent(), sandbox=g.biz_sandbox)
+        return jsonify(rec), 201
     rec = g.biz_store.create(collection, body.get('data'), source=body.get('source'), **_ws())
     return jsonify(rec), 201
 
 
 @biz_bp.get(f'{API}/<collection>/<rid>')
 def get_record(collection, rid):
+    if _read_through(collection):
+        return jsonify(_leads.get_lead(g.biz_store, rid, sandbox=g.biz_sandbox))
     return jsonify(g.biz_store.get(collection, rid))
 
 
@@ -1138,9 +1198,26 @@ def _if_match():
 @biz_bp.patch(f'{API}/<collection>/<rid>')
 def patch_record(collection, rid):
     body = _body()
+    if _read_through(collection):
+        return jsonify(_leads.update_lead(g.biz_store, rid, body.get('data'), expected_version=_if_match(),
+                                          clear=body.get('clear'), source=body.get('source'), by=g.biz_by,
+                                          agent=_agent(), sandbox=g.biz_sandbox))
     rec = g.biz_store.update(collection, rid, body.get('data'), expected_version=_if_match(),
                              clear=body.get('clear'), source=body.get('source'), **_ws())
     return jsonify(rec)
+
+
+@biz_bp.post(f'{API}/lead/<rid>/convert')
+def convert_lead(rid):
+    """A lead becomes a contact + job in this business's own store; the lead is marked in the lead system.
+
+    Body: {contact_id?, contact?: {fields}, job?: {fields}, lead_status?, source}. Idempotent: a second call
+    returns the job the first made (200, already=true) and only finishes the upstream mark.
+    """
+    body = _body()
+    status, out = _leads.convert_lead(g.biz_store, rid, body, source=body.get('source'), sandbox=g.biz_sandbox,
+                                      **_ws())
+    return jsonify(out), status
 
 
 @biz_bp.get(f'{API}/<collection>/<rid>/timeline')
@@ -1162,6 +1239,7 @@ def unarchive_record(collection, rid):
 _JB_ASSETS = {
     'jb.js': 'application/javascript',
     'shell.js': 'application/javascript',
+    'feed.js': 'application/javascript',       # the card feed renderer (feed app phase 2 step 3)
     'shell.css': 'text/css',
     'sdk.md': 'text/markdown; charset=utf-8',
 }
@@ -1243,3 +1321,8 @@ def _register_pack_routes():
 
 
 PACK_ROUTES = _register_pack_routes()
+
+
+# ── the client feed (feed app phase 2): routes/biz_feed.py, on this blueprint so this gate runs first ──
+from routes.biz_feed import register as _register_feed  # noqa: E402  (needs PackContext, defined above)
+FEED_ROUTES = _register_feed(biz_bp, API, PackContext)

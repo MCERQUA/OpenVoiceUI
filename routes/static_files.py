@@ -403,7 +403,9 @@ def upload_file():
         mime = 'image/jpeg'
     is_image = mime.startswith('image/')
 
-    # Full public URL — the agent (and the index) always get the complete location
+    # Full public URL — the agent (and the index) always get the complete location.
+    # url_full is the AGENT's copy (signed under enforce, see agent_upload_url); the index keeps
+    # the bare URL because it outlives any signature.
     url_full = f"https://{request.host}/uploads/{safe_name}"
 
     result = {
@@ -411,7 +413,7 @@ def upload_file():
         'path': str(dest),
         'filename': safe_name,
         'url': f'/uploads/{safe_name}',
-        'url_full': url_full,
+        'url_full': agent_upload_url(safe_name),
         'agent_path': f'workspace/uploads/{safe_name}',
         'file_size': file_size,
     }
@@ -624,6 +626,82 @@ def _upload_grant_ok(token: str) -> bool:
     return hmac.compare_digest(_chunk_sig('grant', exp, m.group(2), _chunk_tenant()), m.group(3))
 
 
+# ── Owner-media grant for /uploads/ (SEC-062 enforce prerequisite) ─────────────────────────────────────────────────
+# A media element (<img>, <video>, <audio>) sends cookies, never an Authorization header, and the only auth cookie a
+# canvas page has is __session: a ~60 s Clerk JWT that nothing on a canvas page refreshes (the shell's 50 s
+# _syncSessionCookie does not run on a top-level page and is throttled in a suspended iOS tab). So every lazy image
+# and every video Range request a page makes after its first minute presents an expired token. Measured 2026-11-22..29
+# (shadow logs joined with nginx): 1,488 owner-browser rows, reason session-expired, enforce_action 401, on allstate,
+# hrsf and sunroom; 1,204 of the 1,277 that matched came from /pages/bulk-image-uploader.html (mostly .mp4 ranges).
+# The /pages/ asset gate solved the same thing with ovu_canvas_assets, scoped to /pages/ so it never reaches here.
+# This is its sibling for /uploads/: minted by routes/canvas.py on the SAME verified-viewer page serve, same TTL, same
+# per-instance key and tenant binding, under its own purpose label so neither grant stands in for the other. It is a
+# viewer credential for single files only: never the /api/uploads listing, never an always-private area.
+UPLOAD_ASSET_COOKIE = 'ovu_upload_assets'
+_UPLOAD_ASSET_RE = re.compile(r'^u1\.([0-9]{1,12})\.([0-9a-f]{16})\.([0-9a-f]{64})$')
+
+
+def upload_asset_grant_ttl_s() -> int:
+    """Same lifetime as the /pages/ asset grant (OVU_CANVAS_ASSET_GRANT_TTL_H, default 12 h)."""
+    try:
+        return max(60, int(float(os.getenv('OVU_CANVAS_ASSET_GRANT_TTL_H', '12')) * 3600))
+    except ValueError:
+        return 12 * 3600
+
+
+def mint_upload_asset_grant() -> str:
+    """Grant to load single /uploads/ files, for a viewer a private-page serve has just verified."""
+    import secrets
+    import time
+    exp = int(time.time()) + upload_asset_grant_ttl_s()
+    nonce = secrets.token_hex(8)
+    return f'u1.{exp}.{nonce}.{_chunk_sig("upload-assets", exp, nonce, _chunk_tenant())}'
+
+
+def _upload_asset_cookie_state() -> str:
+    """'ok' | 'absent' | 'expired' | 'invalid'. Fails closed."""
+    import time
+    raw = request.cookies.get(UPLOAD_ASSET_COOKIE)
+    if not raw:
+        return 'absent'
+    try:
+        m = _UPLOAD_ASSET_RE.match(raw.strip())
+        if not m:
+            return 'invalid'
+        exp, now = int(m.group(1)), time.time()
+        if exp > now + upload_asset_grant_ttl_s() + 60:
+            return 'invalid'
+        if not hmac.compare_digest(_chunk_sig('upload-assets', exp, m.group(2), _chunk_tenant()), m.group(3)):
+            return 'invalid'
+        return 'ok' if exp > now else 'expired'
+    except Exception as exc:                            # noqa: BLE001 -- fail closed
+        logger.warning('[uploads-auth] upload asset grant check failed: %s', exc)
+        return 'invalid'
+
+
+def set_upload_asset_cookie(resp):
+    """Put a fresh owner-media grant on `resp`. Callers must have verified a Clerk viewer first."""
+    resp.set_cookie(UPLOAD_ASSET_COOKIE, mint_upload_asset_grant(), max_age=upload_asset_grant_ttl_s(),
+                    path='/uploads/', secure=True, httponly=True, samesite='Strict')
+    return resp
+
+
+# The app shell's own media (#620). routes/canvas.py mints the grant on a verified private-page serve, which covers
+# top-level canvas pages; the shell at / is not a canvas page, so it never got one. Its media leaned on the 50 s
+# __session refresh alone, which a suspended iOS tab throttles. The shell calls this from refreshSessionCookie
+# (src/app.js), with the fresh token it just took from Clerk. Only a verified Clerk session mints: NOT the agent
+# key (not a browser viewer) and NOT the grant itself (a grant must never renew itself without a session).
+@static_files_bp.route('/api/uploads/grant', methods=['POST'])
+def mint_upload_grant_for_shell():
+    if not UPLOADS_REQUIRE_AUTH:
+        return '', 204                      # /uploads/ is not gated here: nothing to grant
+    if not _upload_has_session():
+        return jsonify({'error': 'Unauthorized', 'code': 'auth_required'}), 401
+    resp = jsonify({'ok': True, 'ttl_s': upload_asset_grant_ttl_s()})
+    resp.headers['Cache-Control'] = 'no-store'
+    return set_upload_asset_cookie(resp)
+
+
 def _clerk_configured() -> bool:
     return bool((os.getenv('CLERK_PUBLISHABLE_KEY') or os.getenv('VITE_CLERK_PUBLISHABLE_KEY', '')).strip())
 
@@ -696,6 +774,39 @@ def _chunk_reservations(chunk_dir: Path) -> tuple[int, int]:
 
 def _chunk_done_marker(chunk_dir: Path, upload_id: str) -> Path:
     return chunk_dir / f'{upload_id}.done.json'
+
+
+def agent_upload_url(rel_path: str) -> str:
+    """The absolute URL of one upload as handed to the AGENT (SEC-062).
+
+    The agent passes this URL on to third parties that fetch it anonymously: Z.AI's analyze_image
+    tool fetches it from Z.AI's own servers, with no session and no X-Agent-Key. Under enforce a bare
+    /uploads/ URL is 401 for them, so here it is a signed link for this one file
+    (services/upload_links.py, this instance's UPLOADS_SIGNING_KEY, DEFAULT_TTL_SECONDS).
+
+    Signed ONLY when a bare URL would really be denied (auth required AND mode enforce). In shadow
+    and off the bare URL is still served, so it is returned unchanged: nothing a user sees changes.
+    Fails open to the bare URL (logged) when the instance has no usable signing key, which is
+    exactly today's behaviour. The UI's own display URL ('url', relative) is never signed: the
+    logged-in owner's session already grants it."""
+    bare = f"https://{request.host}/uploads/{rel_path}"
+    if not (UPLOADS_REQUIRE_AUTH and UPLOADS_AUTH_MODE == 'enforce'):
+        return bare
+    try:
+        from services import upload_links
+        return upload_links.signed_url(rel_path, upload_links.DEFAULT_TTL_SECONDS,
+                                       base_url=f"https://{request.host}")
+    except Exception as exc:   # UploadLinkError (no key) or anything else: never fail the upload
+        logger.warning('[uploads-auth] url_full left unsigned for %s: %s', str(rel_path)[:200], exc)
+        return bare
+
+
+def _with_agent_url(result):
+    """A chunked-upload result as returned to the client: url_full signed per agent_upload_url.
+    The stored done-marker keeps the bare URL (a resent slice re-signs it fresh)."""
+    if isinstance(result, dict) and result.get('filename'):
+        result = {**result, 'url_full': agent_upload_url(result['filename'])}
+    return result
 
 
 def _chunk_stored_result(done_marker: Path):
@@ -847,7 +958,7 @@ def upload_file_chunk():
     if not partial.exists():
         stored = _chunk_stored_result(done_marker)
         if stored is not None:
-            return jsonify(stored)
+            return jsonify(_with_agent_url(stored))
     if exp <= time.time():
         return jsonify({'error': 'This upload expired — start it again', 'code': 'start_required'}), 410
     try:
@@ -892,7 +1003,7 @@ def upload_file_chunk():
     except (FileNotFoundError, UnsafePath):
         stored = _chunk_stored_result(done_marker)
         if stored is not None:
-            return jsonify(stored)
+            return jsonify(_with_agent_url(stored))
         return jsonify({'error': 'This upload is no longer held — start it again', 'code': 'start_required'}), 410
 
     with fh_ctx as fh:
@@ -908,12 +1019,12 @@ def upload_file_chunk():
             if not same:
                 stored = _chunk_stored_result(done_marker)
                 if stored is not None:
-                    return jsonify(stored)
+                    return jsonify(_with_agent_url(stored))
                 return jsonify({'error': 'Upload state changed — retry'}), 409
             if done_marker.exists():
                 # A finish wrote its result and stopped before the rename: complete THAT finish
                 # (same name) instead of touching the bytes.
-                return jsonify(_chunk_finish(chunk_dir, uid, partial, done_marker, meta))
+                return jsonify(_with_agent_url(_chunk_finish(chunk_dir, uid, partial, done_marker, meta)))
             fh.seek(0, 2)
             held = fh.tell()
             if offset > held:
@@ -927,7 +1038,7 @@ def upload_file_chunk():
             held = fh.tell()
             if held < size:
                 return jsonify({'ok': True, 'received': held, 'size': size})
-            return jsonify(_chunk_finish(chunk_dir, uid, partial, done_marker, meta))
+            return jsonify(_with_agent_url(_chunk_finish(chunk_dir, uid, partial, done_marker, meta)))
         finally:
             fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
@@ -991,6 +1102,16 @@ def _private_prefixes():
     return tuple(out)
 
 
+_PROVENANCE_SIDECAR_SUFFIXES = ('.meta.json', '.social.json')
+
+
+def _is_provenance_sidecar(filename):
+    """True for a provenance record beside a media file (<name>.meta.json / <name>.social.json). Case-folded, judged
+    on the last path part, so 'x.PNG.Meta.JSON' and 'sub/x.png.meta.json' are caught too."""
+    name = Path(str(filename)).name.lower().rstrip('. ')
+    return name.endswith(_PROVENANCE_SIDECAR_SUFFIXES)
+
+
 def _upload_is_private(rel_path):
     """True when a path relative to UPLOADS_DIR (posix, already resolved) is in an always-private
     area. Case-folded so 'Field-Dock/' cannot slip past on a case-insensitive filesystem. The area's
@@ -1036,7 +1157,7 @@ def _upload_session_state():
     except Exception:
         return 'invalid'
     # 'ok' here means it verified a moment after verify_clerk_token said no; the decision stands.
-    return why if why in ('expired', 'not-allowed', 'no-keys') else 'invalid'
+    return why if why in ('expired', 'not-allowed', 'allowlist-empty', 'no-keys') else 'invalid'
 
 
 def _upload_agent_key_state():
@@ -1056,14 +1177,18 @@ def _upload_signature_state(filename):
     return upload_links.verify('/uploads/' + filename, request.args.get('exp'), request.args.get('sig'))
 
 
-def _upload_grants(filename, listing=False):
+def _upload_grants(filename, listing=False, private=False):
     """Evaluate grants cheapest-first, stopping at the first that holds. Returns
     (granted_by or None, {grant: state}) — states are only complete when nothing granted.
-    A listing (/api/uploads) has no signed-link grant: a signature opens one file, never the index."""
+    A listing (/api/uploads) has no signed-link grant: a signature opens one file, never the index.
+    The owner-media cookie (UPLOAD_ASSET_COOKIE) opens public-area single files only: never the
+    listing, never an always-private area."""
     states = {}
     checks = [('agent_key', _upload_agent_key_state)]
     if not listing:
         checks.append(('signature', lambda: _upload_signature_state(filename)))
+    if not listing and not private:
+        checks.append(('upload_cookie', _upload_asset_cookie_state))
     checks.append(('session', _upload_session_state))
     for name, check in checks:
         states[name] = check()
@@ -1074,7 +1199,7 @@ def _upload_grants(filename, listing=False):
 
 def _upload_deny_reason(states):
     """The most specific reason: the first PRESENTED credential that failed, else no credential."""
-    for name in ('signature', 'agent_key', 'session'):
+    for name in ('signature', 'agent_key', 'session', 'upload_cookie'):
         if states.get(name) not in (None, 'absent'):
             return f'{name}-{states[name]}'
     return 'no-credential'
@@ -1130,7 +1255,7 @@ def _upload_access_denied(filename, exists, listing=False, private=False):
     always = listing or private
     if not always and UPLOADS_AUTH_MODE not in ('shadow', 'enforce'):
         return None
-    granted_by, states = _upload_grants(filename, listing=listing)
+    granted_by, states = _upload_grants(filename, listing=listing, private=private)
     if granted_by:
         return None
     reason = _upload_deny_reason(states)
@@ -1201,6 +1326,13 @@ def serve_upload(filename):
     # dotfiles (e.g. the .uploads-index.jsonl ledger) are internal — never served
     if any(part.startswith('.') for part in Path(filename).parts):
         return jsonify({"error": "File not found"}), 404
+    # Provenance sidecars are internal records, never page assets (2026-11-27): <file>.meta.json (the Mac lane's
+    # generation record: tool, prompt, source paths) and <file>.social.json (the social-post gate's record) sit next to
+    # the media they describe. Measured the same day, signed out: a known *.meta.json answered 200 with its JSON on
+    # all 10 live tenants that have one. Same answer as a dotfile, in every UPLOADS_AUTH_MODE, before any existence
+    # check (no 401/404 oracle).
+    if _is_provenance_sidecar(filename):
+        return jsonify({"error": "File not found"}), 404
     upload_path = _safe_path(UPLOADS_DIR, filename)
     if upload_path is None:
         return jsonify({"error": "Invalid path"}), 400
@@ -1248,6 +1380,12 @@ def serve_upload(filename):
         resp.headers['Content-Type'] = _DOWNLOAD_MIME.get(_ext, 'text/plain; charset=utf-8')
         resp.headers['Content-Disposition'] = (
             'attachment; filename="%s"' % Path(filename).name.replace('"', ''))
+    elif request.args.get('download'):
+        # ?download=1 on inert media (mp3/m4a/mp4/png/pdf...): force save-to-disk. iOS Safari ignores
+        # the `download` attribute, so a play-only open was the only outcome. Filename is the basename
+        # with anything outside [\w.- ] stripped (no quotes/CRLF/path); the file path itself is unchanged.
+        _dl = re.sub(r'[^\w.\- ]+', '', Path(filename).name).strip() or ('download' + _ext)
+        resp.headers['Content-Disposition'] = 'attachment; filename="%s"' % _dl
     resp.headers['X-Content-Type-Options'] = 'nosniff'
     # CSP by type (2026-08-02): the strict `sandbox; default-src 'none'` neutralizes stored
     # XSS in html/svg/js, but `sandbox` with no allowlist ALSO stops the browser's built-in

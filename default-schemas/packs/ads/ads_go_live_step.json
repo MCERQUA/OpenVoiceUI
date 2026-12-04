@@ -1,0 +1,87 @@
+{
+  "collection": "ads_go_live_step",
+  "label": "Go-live step",
+  "label_plural": "Go-live steps",
+  "title_field": "title",
+  "description": "The Go-Live Steps stepper (was go-live-steps.json): ordered steps, who does each, and why.",
+  "required": [
+    "title",
+    "n"
+  ],
+  "fields": {
+    "n": {
+      "type": "integer",
+      "label": "Order",
+      "min": 0
+    },
+    "step_key": {
+      "type": "string",
+      "label": "Step key"
+    },
+    "title": {
+      "type": "string",
+      "label": "Step"
+    },
+    "gate": {
+      "type": "boolean",
+      "label": "Nothing moves until this is done"
+    },
+    "who": {
+      "type": "list",
+      "items": "string",
+      "label": "Who does it"
+    },
+    "status": {
+      "type": "enum",
+      "label": "Status",
+      "values": [
+        "waiting_on_admin",
+        "in_progress",
+        "waiting_on_host",
+        "blocked",
+        "done"
+      ]
+    },
+    "status_note": {
+      "type": "text",
+      "label": "Status note"
+    },
+    "why": {
+      "type": "text",
+      "label": "Why it matters"
+    },
+    "say": {
+      "type": "text",
+      "label": "The words to say"
+    },
+    "unblocks": {
+      "type": "list",
+      "items": "string",
+      "label": "Unblocks"
+    },
+    "depends": {
+      "type": "list",
+      "items": "string",
+      "label": "Depends on"
+    },
+    "done_note": {
+      "type": "text",
+      "label": "Done note"
+    },
+    "body": {
+      "type": "text",
+      "label": "Notes (open text)",
+      "description": "Free text the agent or a person writes: anything that does not fit a field. Never parsed for numbers."
+    },
+    "details": {
+      "type": "object",
+      "label": "More details",
+      "description": "Open structured extras (options, links, values, how-to steps). Shown as-is; never a measured number."
+    },
+    "source_ref": {
+      "type": "string",
+      "label": "Where this came from",
+      "description": "The message, file or mesh id this record was written from (provenance)."
+    }
+  }
+}

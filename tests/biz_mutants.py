@@ -1336,6 +1336,69 @@ MUTANTS += [
      [T_H + 'test_a_tenant_parameter_never_changes_whose_data']),
 ]
 
+# ── importer: legacy canvas _data stores + write-free dry run (importer 1.2.0) ──
+IM = 'services/biz/importer.py'
+IC = 'services/biz/importer_canvas.py'
+T_IC = 'tests/test_biz_importer_canvas.py::'
+MUTANTS += [
+    # the dry run opens the live store again (what main() did before 1.2.0): closing it checkpoints the WAL
+    ('import-dry-opens-live-db', [(IM, "        snapshot_db(db_dir, Path(tmp), tenant)\n",
+                                   "        BizStore(db_dir, tenant).close()\n        snapshot_db(db_dir, Path(tmp), tenant)\n")],
+     [T_IC + 'test_dry_run_on_a_closed_db_changes_no_byte_and_the_check_can_see_a_write',
+      T_IC + 'test_cli_dry_run_never_opens_the_live_db']),
+    # an unknown target field is skipped instead of refusing the mapping
+    ('canvas-unknown-field-allowed', [(IC, "            if fs is None:\n                bad(fw,", "            if fs is None:\n                continue\n                bad(fw,")],
+     [T_IC + 'test_unknown_field_is_refused_and_nothing_is_written']),
+    # a lead store is copied into business.db instead of skipped (read-through, design 4.3)
+    ('canvas-lead-copied', [(IC, "        if spec.get('read_through'):\n            st['skipped']", "        if False:\n            st['skipped']")],
+     [T_IC + 'test_mapped_stores_land_where_the_mapping_says']),
+    # file reads follow a planted symlink into another tenant
+    ('canvas-gather-follows-symlinks', [(IC, "            out[rel] = json.loads(safe_open.read_beneath(tenant_root, rel, max_bytes=MAX_FILE_BYTES))",
+                                         "            out[rel] = json.loads((__import__('pathlib').Path(tenant_root) / rel).read_bytes())")],
+     [T_IC + 'test_gather_reads_only_the_tenants_own_files']),
+    # a store name may be a path
+    ('canvas-store-name-is-a-path', [(IC, "STORE_RE = re.compile(r'^[a-z0-9][a-z0-9_-]{0,79}$')", "STORE_RE = re.compile(r'^.{1,200}$')")],
+     [T_IC + 'test_other_mapping_errors_are_refused']),
+    # a staff-only collection becomes an import target
+    ('canvas-staff-only-target', [(IC, "                          ('staff_only', 'written only by a person on the staff surface'),\n", "")],
+     [T_IC + 'test_staff_only_collection_is_never_an_import_target']),
+    # one person in two stores becomes two contacts
+    ('canvas-dedupe-off', [(IC, "            for tok in tokens:\n                key = token_key.get((coll, tok))", "            for tok in []:\n                key = token_key.get((coll, tok))")],
+     [T_IC + 'test_mapped_stores_land_where_the_mapping_says']),
+    # the job-number counter is not seeded
+    ('canvas-counter-not-seeded', [(IC, "        steps = max(0, row['max_used'] - before)", "        steps = 0")],
+     [T_IC + 'test_mapped_stores_land_where_the_mapping_says']),
+    # the import key is not stable across runs: a re-run creates every row again
+    ('canvas-key-unstable', [(IC, "            iid, hashed = _item_id(ent, item)\n", "            iid, hashed = _item_id(ent, item)\n            iid += str(id(item))\n")],
+     [T_IC + 'test_rerun_adds_nothing']),
+    # ── the card check and identifiers (host ruling 2026-12-03): ids pass, the same digits anywhere else do not ──
+    # the importer stops passing its rows' source ids: a Luhn-looking legacy id is refused again
+    ('card-id-exemption-off-importer', [(IM, "identifiers=plan.id_values.get(key)", "identifiers=None")],
+     [T_IC + 'test_a_luhn_looking_source_id_in_the_id_field_imports']),
+    # the registry ignores the identifiers it is given
+    ('card-id-exemption-off-schema', [(SC, "        if identifiers:\n            scan = _without_identifiers(",
+                                       "        if False:\n            scan = _without_identifiers(")],
+     [T_IC + 'test_a_luhn_looking_source_id_in_the_id_field_imports']),
+    # any identifier on a record switches the whole scan off
+    ('card-id-exempts-every-field-schema', [(SC, "            scan = _without_identifiers(scan, fields, identifiers)\n",
+                                             "            scan = {}\n")],
+     [T_IC + 'test_the_same_digits_outside_the_id_are_still_refused']),
+    # the importer declares every string field it fills as an id
+    ('card-id-exempts-every-field-importer', [(IC, "        for loc, p in _id_locations(rule, idpaths):\n",
+                                               "        if isinstance(data.get(f), str):\n"
+                                               "            out.setdefault((f,), set()).add(data[f])\n"
+                                               "        for loc, p in _id_locations(rule, idpaths):\n")],
+     [T_IC + 'test_the_same_digits_outside_the_id_are_still_refused']),
+    # the id key of a whole-row copy exempts the whole copy (its note, memo, every other key)
+    ('card-id-exempts-whole-row-copy', [(SC, "        if ftype != 'object' or not isinstance(out[fname], dict):\n            continue\n",
+                                         "        if True:\n            out[fname] = None\n            continue\n")],
+     [T_IC + 'test_the_same_digits_outside_the_id_are_still_refused']),
+    # a mapping may type a text (note) field as an id
+    ('canvas-is-id-on-text', [(IC, "                elif fs.get('type') != 'string':\n                    bad(f'{fw}.is_id'",
+                               "                elif False:\n                    bad(f'{fw}.is_id'")],
+     [T_IC + 'test_is_id_only_types_a_whole_string_field']),
+]
+
 
 def _copy(name):
     dest = os.path.join(SCRATCH, name)
