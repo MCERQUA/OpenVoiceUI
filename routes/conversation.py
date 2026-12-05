@@ -4320,7 +4320,11 @@ def conversation_interject():
         steered = gateway_manager.send_steer(message, session_key)
         if steered:
             record_recent_steer(session_key, message)
-        action = 'queued'
+        # Say what happened. This said 'queued' even when send_steer returned False (a gateway
+        # with no steer: comms-brain, every tenant since 2026-12-04), and the message was gone
+        # (test-dev 2026-12-05 16:36Z: an owner's photo message). The client sends an
+        # undelivered one as the next turn.
+        action = 'queued' if steered else 'not_delivered'
         logger.info(
             f"### INTERJECT [context] session={session_key} action={action} "
             f"source={source} text={message!r}"
@@ -4330,7 +4334,7 @@ def conversation_interject():
         steered = gateway_manager.send_steer(message, session_key)
         if steered:
             record_recent_steer(session_key, message)
-        action = 'steered'
+        action = 'steered' if steered else 'not_delivered'
         logger.info(
             f"### INTERJECT [steer] session={session_key} action={action} "
             f"source={source} text={message!r}"
@@ -4397,20 +4401,25 @@ def conversation_interject():
             logger.error(f'### FAST LANE failed, falling back to steer: {_fle}')
             # Fallback: steer mode
             steered = gateway_manager.send_steer(message, session_key)
-            action = 'steered'
+            action = 'steered' if steered else 'not_delivered'
             logger.info(
                 f"### INTERJECT [fast_lane→steer fallback] session={session_key} "
                 f"source={source} text={message!r}"
             )
 
-    # Log the interjected message as a user turn for transcript
-    log_conversation('user', message, session_id='default')
+    # Log the interjected message as a user turn for transcript. An undelivered one is logged
+    # when the client sends it as its own turn, not twice.
+    if steered:
+        log_conversation('user', message, session_id='default')
 
     return jsonify({
         'ok': True,
         'lane': lane,
         'action': action,
         'steered': steered if lane != 'context' else None,
+        # True only when the gateway took it into the running turn. False = it was NOT
+        # delivered; the caller must send it as its own turn.
+        'delivered': bool(steered),
     })
 
 
