@@ -1109,7 +1109,7 @@
             padding: 3px 8px;
             font-size: 11px;
             color: var(--cyan);
-            max-width: 140px;
+            max-width: 160px;
             white-space: nowrap;
             overflow: hidden;
             text-overflow: ellipsis;
@@ -1124,6 +1124,28 @@
             flex-shrink: 0;
         }
         .tp-file-clear:hover { color: var(--text-primary); }
+        /* Attachment chip (2026-12-05): thumbnail at once, upload progress / Ready / Sending under the name. */
+        .tp-file-thumb {
+            width: 30px;
+            height: 30px;
+            object-fit: cover;
+            border-radius: 4px;
+            flex-shrink: 0;
+        }
+        .tp-file-label {
+            display: flex;
+            flex-direction: column;
+            min-width: 0;
+            overflow: hidden;
+            line-height: 1.2;
+        }
+        .tp-file-label > span { overflow: hidden; text-overflow: ellipsis; }
+        .tp-file-status { font-size: 10px; color: var(--text-dim); }
+        .tp-file-status:empty { display: none; }
+        .tp-file-status.error { color: #f87171; }
+        .tp-file-clear:disabled { opacity: 0.3; cursor: default; }
+        .tp-send-btn.sending { opacity: 0.4; cursor: progress; }
+        .tp-text-input:read-only { opacity: 0.7; }
 
         /* Error message */
         .error-message {
