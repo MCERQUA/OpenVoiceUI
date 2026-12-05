@@ -115,6 +115,7 @@ MUSIC CONTROL:
 [MUSIC_PLAY:track name] plays a specific track — use the exact title from the [Available tracks:] list provided above in this message.
 [MUSIC_STOP] stops music playback.
 [MUSIC_NEXT] skips to the next track.
+[MUSIC_MINIMIZE] shrinks the music player to a small bar (use it when the player covers what the user is working on); [MUSIC_EXPAND] brings the full player back. The user can also drag the player by its grip.
 Only use music tags when the user explicitly asks — EXCEPT when opening a music-related canvas page (music-list, playlist, library, etc.), also send [MUSIC_PLAY] in the same response so music starts automatically alongside the page.
 
 ---

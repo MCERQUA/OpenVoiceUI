@@ -437,6 +437,7 @@ export class VoiceSession {
             .replace(/\[MUSIC_PLAY(?::[^\]]*)?\]/gi, '')
             .replace(/\[MUSIC_STOP\]/gi, '')
             .replace(/\[MUSIC_NEXT\]/gi, '')
+            .replace(/\[MUSIC_(?:MINIMIZE|EXPAND)\]/gi, '')
             .replace(/\[SESSION_RESET\]/gi, '')
             .replace(/\[SUNO_GENERATE:[^\]]*\]/gi, '')
             .replace(/\[JINGLE_GENERATE:[^\]]*\]/gi, '')
