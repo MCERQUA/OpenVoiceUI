@@ -458,7 +458,8 @@ return `
                 <div class="bar" style="height:24px;--d:0.8s"></div><div class="bar" style="height:10px;--d:0.55s"></div>
                 <div class="bar" style="height:20px;--d:1.1s"></div><div class="bar" style="height:16px;--d:0.75s"></div>
             </div>
-            <button class="mp-collapse" onclick="window.musicPlayer?.collapsePanel()" title="Minimize">&#9660;</button>
+            <div class="mp-grip" id="mp-grip" title="Drag to move (double-tap to re-dock)" aria-label="Move player"><span></span></div>
+            <button class="mp-collapse" onclick="window.musicPlayer?.collapsePanel()" title="Minimize" aria-label="Minimize player">&#9660;</button>
             <div class="mp-info-row">
                 <div class="mp-track-info">
                     <span class="track-label">NOW PLAYING</span>
@@ -491,6 +492,7 @@ return `
         </div>
         <!-- MINI VIEW -->
         <div class="mp-mini" id="mp-mini" style="display:none">
+            <div class="mp-grip mp-grip-mini" id="mp-grip-mini" title="Drag to move" aria-label="Move player"><span></span></div>
             <button onclick="window.musicPlayer?.prev()" title="Previous track">&#9198;</button>
             <button class="mp-play" onclick="window.musicPlayer?.togglePlay()" id="play-pause-btn-mini" title="Play / Pause">&#9208;</button>
             <button onclick="window.musicPlayer?.next()" title="Next track">&#9197;</button>

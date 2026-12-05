@@ -7,6 +7,7 @@
  * Loaded by thin-shell index.html via: <script type="module" src="src/app.js">
  */
 import { inject } from './ui/AppShell.js';
+import { enableMusicPanelDrag } from './ui/music-panel-drag.js';
 import { initUpdateChecker } from './ui/UpdateBanner.js';
 import { connectAiradio } from './shell/airadio-bridge.js';
 import { safeRedirectTarget } from './core/safeRedirect.js';
@@ -4723,6 +4724,7 @@ connectAiradio();
                             .replace(/\[MUSIC_PLAY(?::[^\]]*)?\]/gi, '')
                             .replace(/\[MUSIC_STOP\]/gi, '')
                             .replace(/\[MUSIC_NEXT\]/gi, '')
+                            .replace(/\[MUSIC_(?:MINIMIZE|EXPAND)\]/gi, '')
                             .replace(/\[SESSION_RESET\]/gi, '')
                             .replace(/\[SUNO_GENERATE:[^\]]*\]/gi, '')
                             .replace(/\[JINGLE_GENERATE:[^\]]*\]/gi, '')
@@ -4815,6 +4817,17 @@ connectAiradio();
                             ActionConsole.addEntry('system', 'Music: stopped');
                             AgentActivityChip.handleTag('music_stop');
                             _tag('music_stop', () => window.musicPlayer?.stop());
+                        }
+                        // [MUSIC_MINIMIZE] / [MUSIC_EXPAND]: shrink the player out of the way / bring it back
+                        if (/\[MUSIC_MINIMIZE\]/i.test(text) && !canvasCommandsProcessed.has('MUSIC_MINIMIZE')) {
+                            canvasCommandsProcessed.add('MUSIC_MINIMIZE');
+                            ActionConsole.addEntry('system', 'Music: minimised');
+                            _tag('music_minimize', () => window.musicPlayer?.collapsePanel());
+                        }
+                        if (/\[MUSIC_EXPAND\]/i.test(text) && !canvasCommandsProcessed.has('MUSIC_EXPAND')) {
+                            canvasCommandsProcessed.add('MUSIC_EXPAND');
+                            ActionConsole.addEntry('system', 'Music: expanded');
+                            _tag('music_expand', () => window.musicPlayer?.expandPanel());
                         }
                         // Check for [MUSIC_NEXT]
                         if (/\[MUSIC_NEXT\]/i.test(text) && !canvasCommandsProcessed.has('MUSIC_NEXT')) {
@@ -6443,6 +6456,7 @@ connectAiradio();
                             .replace(/\[MUSIC_PLAY(?::[^\]]*)?\]/gi, '')
                             .replace(/\[MUSIC_STOP\]/gi, '')
                             .replace(/\[MUSIC_NEXT\]/gi, '')
+                            .replace(/\[MUSIC_(?:MINIMIZE|EXPAND)\]/gi, '')
                             .replace(/\[SLEEP\]/gi, '')
                             .replace(/\[MOOD:[^\]]*\]/gi, '')
                             .replace(/\[AIRADIO_[A-Z_]+(?::[^\]]*)?\]/gi, '');
@@ -6619,6 +6633,7 @@ connectAiradio();
                             .replace(/\[MUSIC_PLAY(?::[^\]]*)?\]/gi, '')
                             .replace(/\[MUSIC_STOP\]/gi, '')
                             .replace(/\[MUSIC_NEXT\]/gi, '')
+                            .replace(/\[MUSIC_(?:MINIMIZE|EXPAND)\]/gi, '')
                             .replace(/\[SESSION_RESET\]/gi, '')
                             .replace(/\[SUNO_GENERATE:[^\]]*\]/gi, '')
                             .replace(/\[JINGLE_GENERATE:[^\]]*\]/gi, '')
@@ -6706,6 +6721,8 @@ connectAiradio();
                 if (/\[MUSIC_NEXT\]/i.test(text)) {
                     window.musicPlayer?.next();
                 }
+                if (/\[MUSIC_MINIMIZE\]/i.test(text)) window.musicPlayer?.collapsePanel();
+                if (/\[MUSIC_EXPAND\]/i.test(text)) window.musicPlayer?.expandPanel();
                 // [SUNO_GENERATE:prompt] — may appear multiple times
                 [...text.matchAll(/\[SUNO_GENERATE:([^\]]+)\]/gi)].forEach(m => {
                     window.sunoModule?.generate(m[1].trim());
@@ -7924,6 +7941,8 @@ connectAiradio();
             // Always expose these modules
             window.cameraModule = CameraModule;
             window.musicPlayer = MusicModule;
+            enableMusicPanelDrag(document.getElementById('music-panel'), document.getElementById('mp-grip'));
+            enableMusicPanelDrag(document.getElementById('music-panel'), document.getElementById('mp-grip-mini'));
             window.faceModule = FaceModule;
             window.sunoModule = SunoModule;
             SunoModule.init();

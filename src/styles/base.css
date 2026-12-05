@@ -1237,6 +1237,7 @@
             border-radius: var(--radius-lg) var(--radius-lg) 0 0;
             transform: translateX(-50%) translateY(100%);
             transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+            --mp-dx: 0px; --mp-dy: 0px;
             z-index: 200;
             overflow: hidden;
             box-shadow: 0 -4px 25px rgba(0, 229, 255, 0.25),
@@ -1244,8 +1245,19 @@
                         inset 0 1px 0 rgba(0, 229, 255, 0.1);
         }
         .music-panel.open {
-            transform: translateX(-50%) translateY(0);
+            transform: translateX(calc(-50% + var(--mp-dx))) translateY(var(--mp-dy));
         }
+        .music-panel.mp-dragging { transition: none; }
+        /* drag grip: touch-action none so a finger drags the panel instead of scrolling the page */
+        .mp-grip {
+            height: 22px; display: flex; align-items: center; justify-content: center;
+            cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none;
+            position: relative; z-index: 2;
+        }
+        .mp-grip span { width: 44px; height: 5px; border-radius: 3px; background: rgba(0, 229, 255, 0.45); }
+        .mp-grip-mini { width: 36px; height: 36px; flex: 0 0 auto; }
+        .mp-grip-mini span { width: 5px; height: 24px; }
+        .music-panel.mp-dragging .mp-grip { cursor: grabbing; }
 
         /* --- Full view --- */
         .mp-full {
@@ -1289,9 +1301,9 @@
 
         .mp-collapse {
             position: absolute;
-            top: -12px; right: -12px;
-            width: 24px;
-            height: 24px;
+            top: 2px; right: 6px;
+            width: 28px;
+            height: 28px;
             background: rgba(5, 10, 20, 0.95);
             border: 1px solid rgba(0, 229, 255, 0.3);
             border-radius: var(--radius-full);
@@ -1306,6 +1318,10 @@
             transition: all 0.2s;
             box-shadow: 0 0 8px rgba(0, 229, 255, 0.15);
             line-height: 1;
+        }
+        @media (pointer: coarse) {
+            .mp-collapse { width: 44px; height: 44px; top: 0; right: 4px; font-size: 1rem; }
+            .mp-expand { width: 44px !important; min-width: 44px !important; height: 44px !important; min-height: 44px !important; font-size: 1rem; }
         }
         .mp-collapse:hover {
             color: var(--cyan);
