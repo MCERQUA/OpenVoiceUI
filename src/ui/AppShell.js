@@ -129,7 +129,8 @@ return `
                        onchange="TranscriptPanel.handleUpload(this)">
             </label>
             <div class="tp-file-preview" id="tp-file-preview" style="display:none">
-                <span id="tp-file-name"></span>
+                <img class="tp-file-thumb" id="tp-file-thumb" alt="" style="display:none">
+                <span class="tp-file-label"><span id="tp-file-name"></span><span class="tp-file-status" id="tp-file-status" aria-live="polite"></span></span>
                 <button type="button" class="tp-file-clear" onclick="TranscriptPanel.clearFile()" title="Remove attachment">✕</button>
             </div>
             <input type="text" class="tp-text-input" id="tp-text-input"

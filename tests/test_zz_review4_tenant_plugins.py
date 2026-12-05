@@ -25,33 +25,9 @@ from pathlib import Path
 import pytest
 from flask import Flask
 
-FIXTURE = Path(__file__).resolve().parent / 'review4_fixtures' / 'tenant_wan_video_6f65d714.py'
-
-
-@pytest.fixture
-def wan(tmp_path, monkeypatch):
-    spec = importlib.util.spec_from_file_location('review4_tenant_wan_video', str(FIXTURE))
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    uploads = tmp_path / 'uploads'
-    uploads.mkdir()
-    monkeypatch.setattr(mod, 'UPLOADS_DIR', uploads)
-    monkeypatch.setattr(mod, 'REQUESTS_DIR', uploads / '.wan-requests')
-    app = Flask(__name__)
-    app.register_blueprint(mod.wan_video_bp)
-    return app.test_client(), uploads
-
-
-def test_tenant_wan_video_plugin_chmods_through_planted_symlink(wan, tmp_path):
-    client, uploads = wan
-    victim = tmp_path / 'app-routes'           # stands in for /app/routes (0750 appuser)
-    victim.mkdir()
-    os.chmod(victim, 0o750)
-    (uploads / '.wan-requests').symlink_to(victim)          # agent side: uploads/ is rw
-    client.post('/api/wan-video', json={'image_url': '/uploads/x.png'})
-    mode = stat.S_IMODE(victim.stat().st_mode)
-    assert mode == 0o750, (f'server dir outside uploads/ is now {oct(mode)} (world-writable) '
-                           'through uploads/.wan-requests (tenant plugin wan_video.py:58)')
+# The R4-B2 probe on the wan-video-studio plugin was removed with the plugin (Wan Video
+# dropped from the platform 2026-12-04; no tenant loads it any more). The scope test below
+# still covers every plugin module a live tenant loads.
 
 
 def test_guard_scope_covers_tenant_installed_plugin_modules():
