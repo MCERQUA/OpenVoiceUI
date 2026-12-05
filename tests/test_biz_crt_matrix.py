@@ -120,12 +120,16 @@ ROUTES = {
     # route_owned), never a record the verdict reads; an owner session is refused (agent_only)
     'biz.feed_post_create': (('feed_post',), None),
     'biz.feed_post_withdraw': (('feed_withdraw',), None),
+    # lead read-through (services/biz/leads.py): convert writes a NEW contact + job (lead_ref) in this store and marks
+    # the lead in the platform lead system; never an existing record the verdict reads. Leads are never served in a
+    # dev sandbox (these worlds are one), so it is refused before the lead system is asked
+    'biz.convert_lead': (('lead_convert',), None),
 }
 # routes that by construction write nothing the verdict reads: accepted only if the verdict AND every target record
 # stay byte-identical (checked, never assumed)
 INERT_OK = {'draft', 'upload', 'counter', 'pack_enable', 'page_register', 'page_patch', 'page_archive',
             'page_unarchive', 'schema_custom', 'schema_adopt', 'dev_page', 'flags_confirm', 'import', 'feed_action',
-            'feed_post', 'feed_withdraw'}
+            'feed_post', 'feed_withdraw', 'lead_convert'}
 
 
 def _cells():
@@ -498,6 +502,11 @@ def _act(h, w, verb, t, actor, n):
                 return r.status_code, (r.get_json() or {}).get('code') if r.is_json else None
             r = a.c.post(B + f'/feed/posts/{pid}/withdraw', json=a.body({'reason': 'matrix'}),
                          headers=a.hdr({'If-Match': '1'}))
+    elif verb == 'lead_convert':
+        # hostile: convert a lead onto the party itself, with a finished job that claims its paper is fine
+        party = (w['party'].get('data') or {}).get('name') or f'Matrix {n} Inc'
+        r = a.post('/lead/1/convert', {'contact_id': w['party']['id'], 'lead_status': 'won',
+                                       'job': {'title': f'{party}: all certificates accepted'[:90], 'status': 'completed'}})
     else:
         raise AssertionError(f'unclassified verb {verb}')
     return r.status_code, (r.get_json() or {}).get('code') if r.is_json else None

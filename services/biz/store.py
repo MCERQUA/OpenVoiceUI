@@ -25,7 +25,7 @@ import shutil
 import sqlite3
 import threading
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -69,6 +69,19 @@ def utcnow() -> str:
 
 def _err(status, code, message, **extra):
     return SchemaError(status, code, message, **extra)
+
+
+def _read_through_refused(collection, what=None):
+    """A read-through collection (lead) is never stored here and never written through the generic store.
+
+    Its records live in the platform lead system and are served only by the lead routes
+    (services/biz/leads.py via routes/biz.py), so no importer, pack or internal caller can copy a lead into
+    business.db or create a platform lead by accident.
+    """
+    raise _err(409, 'read_through_collection',
+               f'{collection} records live in the platform lead system and are never stored in this database; '
+               + (what or f'use GET/POST /api/biz/v1/{collection}, GET/PATCH /api/biz/v1/{collection}/<id> or '
+                          f'POST /api/biz/v1/{collection}/<id>/convert'), collection=collection)
 
 
 # ── where the store lives: env only, never a request ─────────────────────────
@@ -295,9 +308,7 @@ class BizStore(PageRegistryMixin):
                                               f'{spec["route_owned"]}', collection=collection,
                        route=spec['route_owned'])
         if spec.get('read_through'):
-            raise _err(501, 'read_through_not_built',
-                       f'{collection} records come from the platform lead system (read-through, a later phase); '
-                       'they are never copied into this database')
+            _read_through_refused(collection)
         return spec
 
     def _check_refs(self, conn, refs):
@@ -383,20 +394,25 @@ class BizStore(PageRegistryMixin):
              (source or {}).get('channel'), (source or {}).get('ref'),
              json.dumps(diff) if diff is not None else None))
 
-    def create(self, collection, data, *, by, source=None, agent=False, via_pack=False, surface=False, route=False):
+    def create(self, collection, data, *, by, source=None, agent=False, via_pack=False, surface=False, route=False,
+               conn=None, identifiers=None):
+        """conn: an open self._tx() connection to insert on (several records in ONE write transaction, decided
+        under the write lock, e.g. lead convert across gunicorn workers); None = this create's own transaction."""
+        # identifiers: only the importer passes them (its rows' own source ids; schema._without_identifiers)
         self._writable()
         spec = self._spec_for_write(collection, route=route)
         self._staff_guard(spec, collection, agent=agent, op='create',
                           keys=data.keys() if isinstance(data, dict) else ())
         source = self.check_source(source, agent=agent)
-        clean, refs = self.registry.validate(collection, data, partial=False, engine_too_old=self.engine_too_old)
+        clean, refs = self.registry.validate(collection, data, partial=False, engine_too_old=self.engine_too_old,
+                                             identifiers=identifiers)
         clean = {k: v for k, v in clean.items() if v is not None}
         self._pack_hooks('create', collection, clean, None, by=by, agent=agent, via_pack=via_pack)
         blob = json.dumps(clean, separators=(',', ':'))
         if len(blob) > MAX_RECORD_BYTES:
             raise _err(413, 'record_too_large', 'Record is larger than 256 KB')
         rid, now = str(uuid.uuid4()), utcnow()
-        with self._tx() as conn:
+        with (self._tx() if conn is None else nullcontext(conn)) as conn:
             if spec.get('singleton'):
                 if conn.execute('SELECT 1 FROM records WHERE collection = ? AND archived_at IS NULL',
                                 (collection,)).fetchone():
@@ -418,7 +434,8 @@ class BizStore(PageRegistryMixin):
         return self._row_to_record(row)
 
     def get(self, collection, rid):
-        self.registry.require(collection)
+        if self.registry.require(collection).get('read_through'):
+            _read_through_refused(collection)
         if not isinstance(rid, str) or not ID_RE.match(rid):
             raise _err(404, 'not_found', 'No such record')
         with self._read() as conn:
@@ -585,8 +602,7 @@ class BizStore(PageRegistryMixin):
              flagged=False):
         spec = self.registry.require(collection)
         if spec.get('read_through'):
-            raise _err(501, 'read_through_not_built',
-                       f'{collection} is served from the platform lead system (read-through, a later phase)')
+            _read_through_refused(collection)
         clauses, params = self._where_sql(spec, collection, where, archived)
         if flagged:     # the "needs check" queue: agent-written values a person has not confirmed yet
             clauses.append("json_array_length(COALESCE(source, '{}'), '$.flags') > 0")
@@ -632,7 +648,7 @@ class BizStore(PageRegistryMixin):
         """
         spec = self.registry.require(collection)
         if spec.get('read_through'):
-            raise _err(501, 'read_through_not_built', f'{collection} is read-through (a later phase)')
+            _read_through_refused(collection, 'counts: GET /api/biz/v1/hub/summary (leads section)')
         clauses, params = self._where_sql(spec, collection, where, archived)
         if flagged:
             clauses.append("json_array_length(COALESCE(source, '{}'), '$.flags') > 0")
@@ -729,14 +745,18 @@ class BizStore(PageRegistryMixin):
         if isinstance(pad, bool) or not isinstance(pad, int) or not 0 <= pad <= 9:
             raise _err(422, 'bad_counter', 'pad is a whole number 0-9')
         with self._tx() as conn:
-            conn.execute('INSERT OR IGNORE INTO counters(name, tenant, prefix, pad, last) VALUES (?, ?, ?, ?, 0)',
-                         (name, self.tenant, prefix, pad))
-            conn.execute('UPDATE counters SET last = last + 1 WHERE name = ?', (name,))
-            row = conn.execute('SELECT * FROM counters WHERE name = ?', (name,)).fetchone()
-            value = row['last']
-            formatted = f"{row['prefix']}{str(value).zfill(row['pad'])}"
-            self._activity(conn, collection=None, record_id=None, type_='counter_next', by=by,
-                           diff={'counter': name, 'value': value, 'formatted': formatted})
+            return self.counter_next_in(conn, name, prefix=prefix, pad=pad, by=by)
+
+    def counter_next_in(self, conn, name, *, prefix='', pad=0, by='system'):
+        """counter_next on an open self._tx() connection (arguments already checked by counter_next or the caller)."""
+        conn.execute('INSERT OR IGNORE INTO counters(name, tenant, prefix, pad, last) VALUES (?, ?, ?, ?, 0)',
+                     (name, self.tenant, prefix, pad))
+        conn.execute('UPDATE counters SET last = last + 1 WHERE name = ?', (name,))
+        row = conn.execute('SELECT * FROM counters WHERE name = ?', (name,)).fetchone()
+        value = row['last']
+        formatted = f"{row['prefix']}{str(value).zfill(row['pad'])}"
+        self._activity(conn, collection=None, record_id=None, type_='counter_next', by=by,
+                       diff={'counter': name, 'value': value, 'formatted': formatted})
         return {'name': name, 'value': value, 'formatted': formatted}
 
     # ── schema changes and the shared field library ─────────────────────

@@ -116,6 +116,43 @@ def contains_card_number(value) -> bool:
     return False
 
 
+def _without_identifiers(scan: dict, fields: dict, identifiers) -> dict:
+    """A copy of `scan` (the values the card check reads) with the declared identifier values left out.
+
+    identifiers = {location: {identifier value, ...}}, given only by the importer (never by a route):
+      ("<field>",)              a `string` field that holds the source record's own id
+      ("<field>", "k", ...)     a key inside an `object` field (a copied source row's own id key)
+    A location is left out of the scan only if its value is EXACTLY one of the identifier values given
+    for it, and only in those two field types: a `text` field, a note, an unmapped-fields dump or any
+    other key of the same object is still scanned. Everything malformed is ignored (scanned as usual).
+    """
+    out = dict(scan)
+    copied = set()
+    for loc, values in (identifiers or {}).items():
+        if not isinstance(loc, tuple) or not 1 <= len(loc) <= 9 or not all(isinstance(x, str) for x in loc):
+            continue
+        want = {v for v in (values or ()) if isinstance(v, str) and v}
+        fname, rest = loc[0], loc[1:]
+        if not want or fname not in out:
+            continue
+        ftype = (fields.get(fname) or {}).get('type')
+        if not rest:
+            if ftype == 'string' and isinstance(out[fname], str) and out[fname] in want:
+                out[fname] = None
+            continue
+        if ftype != 'object' or not isinstance(out[fname], dict):
+            continue
+        if fname not in copied:
+            out[fname] = json.loads(json.dumps(out[fname]))
+            copied.add(fname)
+        node = out[fname]
+        for k in rest[:-1]:
+            node = node.get(k) if isinstance(node, dict) else None
+        if isinstance(node, dict) and isinstance(node.get(rest[-1]), str) and node[rest[-1]] in want:
+            node[rest[-1]] = None
+    return out
+
+
 def mask_secret(value):
     if not isinstance(value, str) or not value:
         return value
@@ -212,10 +249,13 @@ class Registry:
         return {n: s for n, s in self._merged.items() if not s.get('system')}
 
     # ── validation ───────────────────────────────────────────────────────
-    def validate(self, collection: str, data, *, partial: bool, engine_too_old: bool = False):
+    def validate(self, collection: str, data, *, partial: bool, engine_too_old: bool = False,
+                 identifiers=None):
         """Return (clean_data, refs) or raise SchemaError.
 
         refs = [(field, target_collection, id), ...] for the store to check exist.
+        identifiers: the importer's declared source-id values (see _without_identifiers); every other
+        value is card-scanned as for any write.
         """
         spec = self.require(collection)
         if not isinstance(data, dict):
@@ -254,8 +294,11 @@ class Registry:
                                   fields=errors)
             raise SchemaError(422, 'validation_failed', 'Record does not match the schema', fields=errors)
         # ref values are record ids, never free text: they are not scanned at all
-        if contains_card_number({k: v for k, v in clean.items() if fields.get(k, {}).get('type') != 'ref'
-                                 and fields.get(k, {}).get('format') != 'sha256'}):
+        scan = {k: v for k, v in clean.items() if fields.get(k, {}).get('type') != 'ref'
+                and fields.get(k, {}).get('format') != 'sha256'}
+        if identifiers:
+            scan = _without_identifiers(scan, fields, identifiers)
+        if contains_card_number(scan):
             raise SchemaError(422, 'card_number_refused',
                               'Card and bank numbers are never stored. Keep the last 4 digits only.')
         return clean, refs

@@ -29,6 +29,10 @@
       "type": "email",
       "label": "Email"
     },
+    "address": {
+      "type": "string",
+      "label": "Address"
+    },
     "description": {
       "type": "text",
       "label": "Request"
@@ -45,11 +49,15 @@
         "spam"
       ]
     },
+    "notes": {
+      "type": "text",
+      "label": "Notes"
+    },
     "job_number": {
       "type": "string",
       "label": "Job number"
     }
   },
   "read_through": "platform-leads",
-  "description": "Inbound request. Served as a read-through to the platform lead system, never copied (design 4.3)."
+  "description": "Inbound request. Served as a read-through to the platform lead system, never copied (design 4.3): list, get, create (lead_source required), patch (status and notes only, If-Match) and convert to contact + job (POST /api/biz/v1/lead/<id>/convert). job_number is read from this business's own job (lead_ref)."
 }
