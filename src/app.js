@@ -4494,6 +4494,38 @@ connectAiradio();
                 return this._pushWake;
             }
 
+            // Messages that must wait for the reply in flight (an attached image, or an
+            // interjection the server could not deliver). Sent one per finished turn, in
+            // order, once the stream is closed and the reply has stopped playing (sending
+            // earlier would cut the reply's audio). Shown on screen when queued.
+            _queueAfterRun(text, opts = {}) {
+                if (!opts.skipDisplay) {
+                    this.displayMessage('user', text);
+                    this.callbacks.onMessage('user', text);
+                    TranscriptPanel.addMessage('user', text, { imageUrl: opts.imageUrl || null });
+                }
+                (this._afterRun = this._afterRun || []).push({ text, opts: { ...opts, skipDisplay: true }, at: Date.now() });
+                ActionConsole.addEntry('system', `Sends when this reply finishes: "${text.substring(0, 60)}"`);
+                console.log(`🕒 Queued for after the current reply: "${text.substring(0, 60)}"`);
+                this._flushAfterRun();
+            }
+
+            _flushAfterRun() {
+                if (this._afterRunTimer) { clearTimeout(this._afterRunTimer); this._afterRunTimer = null; }
+                if (!this._afterRun || this._afterRun.length === 0) return;
+                const busy = this._fetchAbortController || this._sending;
+                // Reply audio still playing: wait for it, but never more than 60 s.
+                const speaking = (this._ttsPlaying || this.isPlaying || (this.audioQueue && this.audioQueue.length > 0))
+                    && (Date.now() - this._afterRun[0].at < 60000);
+                if (busy || speaking) {
+                    this._afterRunTimer = setTimeout(() => this._flushAfterRun(), 300);
+                    return;
+                }
+                const next = this._afterRun.shift();
+                this.sendMessage(next.text, next.opts);
+                if (this._afterRun.length) this._afterRunTimer = setTimeout(() => this._flushAfterRun(), 300);
+            }
+
             async sendMessage(text, opts = {}) {
                 if (!text || !text.trim()) return;
 
@@ -4535,6 +4567,14 @@ connectAiradio();
                             body: JSON.stringify({ source: 'clawdbot-sendMessage', text: text.substring(0, 50) }),
                         }).catch(() => {});
                         this.stopAudio();
+                    } else if (opts.image_path) {
+                        // A message carrying an attached image never goes through /interject:
+                        // that endpoint takes text only (no image_path, so no vision read), and
+                        // a gateway that cannot steer (comms-brain, every tenant since 2026-12-04)
+                        // dropped it outright. It waits for the reply in flight, then goes as
+                        // its own turn with the image.
+                        this._queueAfterRun(text, opts);
+                        return;
                     } else {
                         // Agent working silently → INTERJECT (smart routing)
                         // Server classifies as context/steer/fast_lane and routes accordingly
@@ -4544,6 +4584,14 @@ connectAiradio();
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ message: text, source: 'clawdbot-sendMessage' }),
                         }).then(r => r.json()).then(data => {
+                            // delivered:false = the server could not hand it to the running
+                            // turn (the gateway has no steer). It used to answer "queued" and
+                            // the words were lost (test-dev 2026-12-05 16:36Z). Send it as the
+                            // next turn instead; it is already on screen.
+                            if (data && data.delivered === false) {
+                                this._queueAfterRun(text, { ...opts, skipDisplay: true });
+                                return;
+                            }
                             const lane = data.lane || 'context';
                             const labels = { context: 'Note', steer: 'Steering', fast_lane: 'Quick' };
                             ActionConsole.addEntry('system', `${labels[lane]}: "${text.substring(0, 60)}"`);
@@ -9328,38 +9376,100 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                 // Holding the handle and reading it later is the bug. Snapshot the bytes
                 // NOW, while the handle is still live, and upload the snapshot.
                 // Correct on every platform; only iOS made it load-bearing.
-                this._pendingFile = { file, name: file.name, type: file.type, size: file.size };
-                file.arrayBuffer().then((buf) => {
-                    if (this._pendingFile && this._pendingFile.file === file) {
-                        this._pendingFile.blob = new Blob([buf], { type: file.type || 'application/octet-stream' });
-                    }
-                }).catch((e) => {
-                    console.warn('stage: could not snapshot file bytes, will fall back to live handle:', e);
-                });
+                //
+                // UPLOAD ON ATTACH (2026-12-05, Mike on mobile: "very slow, doesnt show any
+                // processing ... then the message disapears with the image still attached").
+                // The photo used to go up only when Send was pressed, with nothing on screen
+                // while it did: the text box emptied, the chip stayed, and no bubble appeared
+                // until the upload finished (8 s for a 2.4 MB photo on a 2.5 Mbit/s uplink).
+                // Now the chip shows the thumbnail at once and the upload starts right here,
+                // with its progress on the chip, while the owner types. The file is on the
+                // server the moment it is picked (project rule: uploads go to the server at
+                // once, never only browser memory).
+                const staged = { file, name: file.name, type: file.type, size: file.size,
+                                 thumbUrl: null, upload: null, result: null, error: null };
+                this._pendingFile = staged;
                 this._pendingBulkFiles = null;
-                // Create blob URL for thumbnail preview in chat
-                if (file.type.startsWith('image/')) {
-                    this._pendingImageThumbUrl = URL.createObjectURL(file);
+                if (file.type && file.type.startsWith('image/')) {
+                    try { staged.thumbUrl = URL.createObjectURL(file); } catch (e) { staged.thumbUrl = null; }
                 }
-                const preview = document.getElementById('tp-file-preview');
-                const nameEl = document.getElementById('tp-file-name');
-                if (preview && nameEl) {
-                    nameEl.textContent = file.name.length > 20 ? file.name.substring(0, 17) + '...' : file.name;
-                    preview.style.display = 'flex';
-                }
+                this._showChip(staged, file.name);
+                const snapshot = (typeof file.arrayBuffer === 'function')
+                    ? file.arrayBuffer().then((buf) => {
+                        staged.blob = new Blob([buf], { type: file.type || 'application/octet-stream' });
+                    }).catch((e) => {
+                        console.warn('stage: could not snapshot file bytes, will fall back to live handle:', e);
+                    })
+                    : Promise.resolve();
+                staged.upload = snapshot.then(() => this._uploadStaged(staged));
+                staged.upload.catch(() => {});   // shown on the chip; Send retries once
                 document.getElementById('tp-text-input')?.focus();
                 if (!this.isVisible) this.show();
+            },
+
+            // Upload one staged file, progress on its chip. Resolves to the /api/upload result.
+            _uploadStaged(staged) {
+                staged.error = null;
+                this._setChipStatus(staged, 'Uploading…');
+                const p = this.uploadFile(staged.file, staged,
+                    (pct) => this._setChipStatus(staged, `Uploading ${pct}%`))
+                    .then((result) => {
+                        staged.result = result;
+                        this._setChipStatus(staged, staged.sending ? 'Sending…' : 'Ready');
+                        return result;
+                    }, (err) => {
+                        staged.error = err;
+                        this._setChipStatus(staged, 'Upload failed', true);
+                        throw err;
+                    });
+                staged.upload = p;
+                return p;
+            },
+
+            _showChip(staged, label) {
+                this._chipFor = staged;
+                const preview = document.getElementById('tp-file-preview');
+                const nameEl = document.getElementById('tp-file-name');
+                const thumb = document.getElementById('tp-file-thumb');
+                if (nameEl) nameEl.textContent = label.length > 20 ? label.substring(0, 17) + '...' : label;
+                if (thumb) {
+                    if (staged && staged.thumbUrl) { thumb.src = staged.thumbUrl; thumb.style.display = ''; }
+                    else { thumb.removeAttribute('src'); thumb.style.display = 'none'; }
+                }
+                this._setChipStatus(staged, '');
+                if (preview) preview.style.display = 'flex';
+            },
+
+            // Status line on the chip (Uploading 40% / Ready / Sending… / failed). Only the
+            // attachment the chip is showing may write it.
+            _setChipStatus(staged, text, isError) {
+                if (staged !== this._chipFor) return;
+                const el = document.getElementById('tp-file-status');
+                if (!el) return;
+                el.textContent = text || '';
+                el.classList.toggle('error', !!isError);
+            },
+
+            // While a message with an attachment is going, its text and chip stay on screen
+            // (box locked, send button busy) and are cleared only once it was handed to the
+            // agent. A second message can no longer overtake it without the photo, and a
+            // failed upload leaves both in place to send again.
+            _setAttachSending(on, staged) {
+                this._attachSending = !!on;
+                if (staged) staged.sending = !!on;
+                const input = document.getElementById('tp-text-input');
+                if (input) input.readOnly = !!on;
+                const btn = document.querySelector('#tp-input-form .tp-send-btn');
+                if (btn) { btn.disabled = !!on; btn.classList.toggle('sending', !!on); }
+                const clr = document.querySelector('#tp-file-preview .tp-file-clear');
+                if (clr) clr.disabled = !!on;
+                if (on && staged && staged.result) this._setChipStatus(staged, 'Sending…');
             },
 
             _stageBulkFiles(files) {
                 this._pendingFile = null;
                 this._pendingBulkFiles = files;
-                const preview = document.getElementById('tp-file-preview');
-                const nameEl = document.getElementById('tp-file-name');
-                if (preview && nameEl) {
-                    nameEl.textContent = `${files.length} files selected`;
-                    preview.style.display = 'flex';
-                }
+                this._showChip(files, `${files.length} files selected`);
                 document.getElementById('tp-text-input')?.focus();
                 if (!this.isVisible) this.show();
             },
@@ -9680,20 +9790,26 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
             _pendingBulkFiles: null,
 
             async sendText() {
+                // A message with an attachment is still going: its text and chip are on
+                // screen with progress, the box is locked. Never start a second one under it.
+                if (this._attachSending) return;
                 const input = document.getElementById('tp-text-input');
                 const text = input?.value?.trim() || '';
 
                 // Need either text or a file
                 if (!text && !this._pendingFile && !this._pendingBulkFiles) return;
 
-                // Grab and clear input + file immediately so repeat sends have nothing to send
-                if (input) input.value = '';
                 const stagedFile = this._pendingFile;
                 const stagedBulkFiles = this._pendingBulkFiles;
-                this._pendingFile = null;
-                this._pendingBulkFiles = null;
+                const hasAttachment = !!(stagedFile || (stagedBulkFiles && stagedBulkFiles.length));
+                // Text only: clear at once so a repeat send has nothing to send. With an
+                // attachment the text and chip stay until it was handed over (below).
+                if (!hasAttachment && input) input.value = '';
+                if (hasAttachment) this._setAttachSending(true, stagedFile);
 
                 let messageToSend = text;
+                let imagePath = null;
+                let imageThumbUrl = null;
 
                 // Bulk upload — upload all files, send summary to AI
                 if (stagedBulkFiles && stagedBulkFiles.length > 0) {
@@ -9723,21 +9839,32 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                         messageToSend = parts.join('') + (text ? `\n\n${text}` : '');
                     } catch (err) {
                         console.error('Bulk upload failed:', err);
+                        this._setAttachSending(false);
                         this.addMessage('assistant', `Bulk upload failed: ${err.message}`);
-                        return;
+                        return;   // text and files stay staged: Send tries again
                     }
-                    this.clearFile();
                 }
-                // Single file upload
+                // Single file upload — normally already on the server (started on attach)
                 else if (stagedFile) {
                     try {
-                        const result = await this.uploadFile(stagedFile.file, stagedFile);
+                        let result = stagedFile.result;
+                        if (!result) {
+                            try {
+                                result = await stagedFile.upload;
+                            } catch (firstErr) {
+                                console.warn('attach upload failed, retrying on send:', firstErr);
+                                result = await this._uploadStaged(stagedFile);
+                            }
+                        }
                         // Full location string so the agent always knows exactly where the
                         // file lives (local path + public URL, indexed in .uploads-index.jsonl)
                         const loc = result.url_full ? `${result.path} (public URL: ${result.url_full})` : result.path;
                         if (result.type === 'image') {
                             // Pass image path so server can run vision analysis
-                            this._pendingImagePath = result.path;
+                            imagePath = result.path;
+                            // The bubble shows the SERVER copy (the file is permanent there);
+                            // the local preview only if the server gave no url.
+                            imageThumbUrl = result.url || stagedFile.thumbUrl || null;
                             messageToSend = text || `What do you see in this image? (${result.original_name})`;
                             messageToSend += `\n[IMAGE SAVED: ${loc}]`;
                         } else if (result.content_preview) {
@@ -9752,10 +9879,19 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                         }
                     } catch (err) {
                         console.error('File upload failed:', err);
+                        this._setAttachSending(false, stagedFile);
+                        this._setChipStatus(stagedFile, 'Not sent \u2014 tap send to retry', true);
                         this.addMessage('assistant', `Upload failed: ${err.message}`);
-                        return;
+                        return;   // text and photo stay in place: nothing vanishes, nothing rides along
                     }
-                    this.clearFile();
+                }
+
+                if (hasAttachment) {
+                    // Handed over: now (and only now) clear what was sent. Clear the chip only
+                    // if it still shows THIS attachment.
+                    this._setAttachSending(false, stagedFile);
+                    if (input) input.value = '';
+                    if (this._pendingFile === stagedFile && this._pendingBulkFiles === stagedBulkFiles) this.clearFile();
                 }
 
                 if (!messageToSend.trim()) return;
@@ -9764,10 +9900,6 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                 if (!this.isVisible) this.show();
 
                 // Send through the existing voice conversation path
-                const imagePath = this._pendingImagePath || null;
-                const imageThumbUrl = this._pendingImageThumbUrl || null;
-                this._pendingImagePath = null;
-                this._pendingImageThumbUrl = null;
                 if (window.ModeManager?.clawdbotMode) {
                     window.ModeManager.clawdbotMode.sendMessage(messageToSend, { image_path: imagePath, imageUrl: imageThumbUrl });
                 } else {
@@ -9805,10 +9937,16 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
             },
 
             clearFile() {
+                if (this._attachSending) return;   // the ✕ is disabled while it goes; belt and braces
                 this._pendingFile = null;
                 this._pendingBulkFiles = null;
+                this._chipFor = null;
                 const preview = document.getElementById('tp-file-preview');
                 if (preview) preview.style.display = 'none';
+                const thumb = document.getElementById('tp-file-thumb');
+                if (thumb) { thumb.removeAttribute('src'); thumb.style.display = 'none'; }
+                const status = document.getElementById('tp-file-status');
+                if (status) { status.textContent = ''; status.classList.remove('error'); }
                 const fileInput = document.getElementById('tp-file-input');
                 if (fileInput) fileInput.value = '';
             },
@@ -9832,7 +9970,27 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                 return new Blob([buf], { type: file.type || 'application/octet-stream' });
             },
 
-            async uploadFile(file, staged) {
+            // POST with upload progress (fetch has none). Answers like a fetch Response.
+            _postWithProgress(url, body, onProgress) {
+                return new Promise((resolve, reject) => {
+                    const xhr = new XMLHttpRequest();
+                    xhr.open('POST', url);
+                    xhr.upload.onprogress = (e) => {
+                        if (e.lengthComputable && e.total > 0) onProgress(Math.min(99, Math.round(e.loaded * 100 / e.total)));
+                    };
+                    xhr.onload = () => resolve({
+                        ok: xhr.status >= 200 && xhr.status < 300,
+                        status: xhr.status,
+                        text: async () => xhr.responseText,
+                        json: async () => JSON.parse(xhr.responseText),
+                    });
+                    xhr.onerror = () => reject(new TypeError('network error'));
+                    xhr.onabort = () => reject(new TypeError('upload aborted'));
+                    xhr.send(body);
+                });
+            },
+
+            async uploadFile(file, staged, onProgress) {
                 const formData = new FormData();
                 const fname = (staged && staged.name) || file.name || 'upload';
                 // Send bytes the page has read, never the picker's live File (see
@@ -9848,11 +10006,13 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                 const serverUrl = window.CONFIG?.serverUrl || '';
                 let resp;
                 try {
-                    resp = await fetch(`${serverUrl}/api/upload`, {
-                        method: 'POST',
-                        body: formData,
-                        credentials: 'same-origin'
-                    });
+                    resp = (onProgress && typeof XMLHttpRequest !== 'undefined')
+                        ? await this._postWithProgress(`${serverUrl}/api/upload`, formData, onProgress)
+                        : await fetch(`${serverUrl}/api/upload`, {
+                            method: 'POST',
+                            body: formData,
+                            credentials: 'same-origin'
+                        });
                 } catch (networkErr) {
                     console.error('Upload network error:', networkErr, 'file:', file.name, 'size:', file.size);
                     throw new Error(`Network error uploading ${file.name} (${(file.size / 1024 / 1024).toFixed(1)}MB)`);
