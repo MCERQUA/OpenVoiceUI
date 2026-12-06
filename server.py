@@ -1905,19 +1905,41 @@ def _serve_push_socket(ws, keepalive_s=None, user_id=None):
             _unregister_push_client(ws)
 
     threading.Thread(target=_reader, name="push-socket-reader", daemon=True).start()
+    # A proactive push that arrives while this user's voice turn is open is
+    # held until the turn ends (services/push_turn_hold.py). Fail-open: no
+    # hold if the module cannot load.
+    try:
+        from services.push_turn_hold import SocketHold
+        hold = SocketHold(user_id, "ws/push")
+    except Exception as e:
+        logger.warning(f"Proactive push: turn hold unavailable ({e}) — pushes are not held")
+        hold = None
     try:
         ws.send(json.dumps({"type": "push_ready", "ts": time.time()}))
+        last_send = time.monotonic()
         while True:
             try:
-                frame = q.get(timeout=keepalive_s)
+                frame = q.get(timeout=hold.wait_s(keepalive_s) if hold else keepalive_s)
             except queue.Empty:
-                frame = json.dumps({"type": "keepalive", "ts": time.time()})
+                frame = False  # nothing new (False: the queue never carries it)
             if frame is None:  # unregistered: socket closed
                 break
-            ws.send(frame)
+            out = [frame] if frame is not False else []
+            if hold is not None:
+                try:
+                    out = hold.offer(frame) if frame is not False else hold.due()
+                except Exception as e:  # fail-open: write it now
+                    logger.warning(f"Proactive push: turn hold failed ({e}) — writing unheld")
+            if not out and frame is False and time.monotonic() - last_send >= keepalive_s:
+                out = [json.dumps({"type": "keepalive", "ts": time.time()})]
+            for f in out:
+                ws.send(f)
+                last_send = time.monotonic()
     except Exception:
         pass  # send failed: socket closed
     finally:
+        if hold is not None:
+            hold.lost_on_close()
         _unregister_push_client(ws)
         try:
             ws.close()
@@ -2194,15 +2216,43 @@ def clawdbot_websocket(ws):
                 async def _writer():
                     """The ONLY writer to ws. Drains the per-client outbound
                     queue so flask_sock's non-thread-safe send() is never
-                    called from two threads (WS-2)."""
-                    while True:
-                        frame = await loop.run_in_executor(None, out_q.get)
-                        if frame is None:  # shutdown sentinel
-                            break
-                        try:
-                            ws.send(frame)
-                        except Exception:
-                            break
+                    called from two threads (WS-2). Proactive pushes that
+                    arrive during this user's voice turn are held until it
+                    ends (services/push_turn_hold.py; fail-open)."""
+                    try:
+                        from services.push_turn_hold import SocketHold
+                        hold = SocketHold(user_id, "ws/clawdbot")
+                    except Exception as e:
+                        logger.warning(f"Proactive push: turn hold unavailable ({e}) — pushes are not held")
+                        hold = None
+
+                    def _next_frame():
+                        if hold is not None and hold.held:
+                            try:
+                                return out_q.get(timeout=hold.wait_s(25.0))
+                            except queue.Empty:
+                                return False  # nothing new: re-check the hold
+                        return out_q.get()
+
+                    try:
+                        while True:
+                            frame = await loop.run_in_executor(None, _next_frame)
+                            if frame is None:  # shutdown sentinel
+                                break
+                            out = [frame] if frame is not False else []
+                            if hold is not None:
+                                try:
+                                    out = hold.offer(frame) if frame is not False else hold.due()
+                                except Exception as e:  # fail-open: write it now
+                                    logger.warning(f"Proactive push: turn hold failed ({e}) — writing unheld")
+                            try:
+                                for f in out:
+                                    ws.send(f)
+                            except Exception:
+                                break
+                    finally:
+                        if hold is not None:
+                            hold.lost_on_close()
 
                 async def _from_client():
                     while True:
