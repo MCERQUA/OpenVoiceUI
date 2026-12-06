@@ -39,6 +39,7 @@ from routes.music import current_music_state as _music_state
 from services.gateway_manager import gateway_manager
 from services.gateways.compat import is_system_response
 from services.interim_status import DelegatedStatus
+from services import push_turn_hold
 from services.tts import generate_tts_b64 as _tts_generate_b64
 from tts_providers import get_provider, list_providers, invalidate as _tts_invalidate
 
@@ -1632,9 +1633,16 @@ def conversation():
         timing    : dict — handshake/llm/tts/total ms
         actions   : list — Gateway tool/lifecycle events (optional)
     """
+    # The turn is open from here until its text_done is written (streaming,
+    # closed in stream_with_offline_relay), the streamed response is closed
+    # (finished OR client gone), or a non-streamed reply is returned. While it
+    # is open, background pushes to this user's sockets are held
+    # (services/push_turn_hold.py) so they do not land mid-reply.
+    _turn_tok = _open_push_turn()
     try:
-        return _conversation_inner()
+        resp = _conversation_inner()
     except Exception as e:
+        _close_push_turn(_turn_tok, 'error')
         import traceback
         tb = traceback.format_exc()
         logger.error(f'FATAL: {tb}')
@@ -1642,6 +1650,45 @@ def conversation():
             'response': 'Something went wrong on my end. Try again?',
             'error': 'Internal server error'
         }), 500
+    return _bind_push_turn(resp, _turn_tok)
+
+
+def _open_push_turn():
+    """Open the push hold for this request's user. Fail-open: None on any error."""
+    try:
+        tok = push_turn_hold.open_turn(getattr(g, 'clerk_user_id', None), label='conversation')
+        g._push_turn_token = tok
+        return tok
+    except Exception as e:
+        logger.warning(f'proactive_push turn hold not opened ({e})')
+        return None
+
+
+def _close_push_turn(tok, reason):
+    try:
+        push_turn_hold.close_turn(tok, reason)
+    except Exception as e:
+        logger.warning(f'proactive_push turn close failed ({e})')
+
+
+def _bind_push_turn(resp, tok):
+    """Close the turn when the response is done with.
+
+    A streamed response closes at its text_done (stream_with_offline_relay) or,
+    at the latest, when the WSGI server closes the response: after the last
+    chunk, or when the client disconnected mid-stream. Anything else (JSON
+    reply, error tuple) is complete as returned."""
+    if tok is None:
+        return resp
+    r = resp[0] if isinstance(resp, tuple) and resp else resp
+    try:
+        if getattr(r, 'is_streamed', False) and hasattr(r, 'call_on_close'):
+            r.call_on_close(lambda: _close_push_turn(tok, 'stream_closed'))
+            return resp
+    except Exception as e:
+        logger.warning(f'proactive_push turn close not bound to the stream ({e})')
+    _close_push_turn(tok, 'response_returned')
+    return resp
 
 
 def _conversation_inner():
@@ -4005,6 +4052,9 @@ def _conversation_inner():
                         else:
                             logger.info(f"### STREAM EXIT drained {len(_remaining_evts)} stale tts_ready wake-ping(s) (already flushed)")
 
+                # Read in the request context: the generator body runs after it.
+                _push_turn_tok = getattr(g, '_push_turn_token', None)
+
                 def stream_with_offline_relay():
                     """stream-offline-relay: pass every chunk through
                     unchanged. Only when the client is gone (the WSGI server
@@ -4020,6 +4070,9 @@ def _conversation_inner():
                             if not text_done_sent and isinstance(chunk, str) \
                                     and '"type": "text_done"' in chunk[:40]:
                                 text_done_sent = True
+                                # The reply is out: release pushes held during
+                                # the turn (services/push_turn_hold.py).
+                                _close_push_turn(_push_turn_tok, 'text_done')
                     except GeneratorExit:
                         inner.close()
                         if not text_done_sent and not user_message.startswith('__'):
