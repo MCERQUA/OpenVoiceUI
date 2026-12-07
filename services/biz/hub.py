@@ -476,7 +476,15 @@ def _ads(base, tenant, now):
                    guard=_ads_guard(meta))
 
 
-_GUARD_MONEY = ('daily_budget_ceiling_micros', 'max_cpc_micros', 'monthly_cap_micros')
+_GUARD_MONEY = ('daily_budget_ceiling_micros', 'max_cpc_micros', 'monthly_cap_micros', 'weekly_cap_per_campaign_micros')
+_WEEKDAYS = ('MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN')
+# the host BUDGET GUARD (MIKE-AI scripts/ads/ads-budget-guard.py, 2026-12-07, NEWBORN): it ACTS spend-reducing only
+# (lowers daily budgets to pace, pauses at the cap). Its states, as the store passes them in /meta budget_guard:
+_BG_STATES = ('no_cap', 'ok', 'over_pace_lowered', 'campaigns_paused', 'cap_reached_paused', 'all_paused', 'killed',
+              'cannot_tell', 'action_failed', 'action_unverified')
+_BG_INTS = ('mtd_cost_micros', 'today_cost_micros', 'monthly_cap_micros', 'weekly_cap_per_campaign_micros',
+            'remaining_micros', 'expected_by_now_micros', 'projected_month_micros', 'scheduled_days_left',
+            'scheduled_days_in_month', 'enabled_campaigns', 'enabled_daily_budgets_micros')
 _GUARD_NUMBERS = ('month', 'through', 'days_elapsed', 'days_in_month', 'mtd_cost_micros', 'projected_month_micros',
                   'enabled_campaigns', 'enabled_daily_budgets_micros', 'monthly_limit_micros', 'monthly_limit_source',
                   'account_timezone')
@@ -487,14 +495,16 @@ def _ads_guard(meta):
     the platform ads registry) and the host spend watcher's last verdict, exactly as the store gives them for THIS
     business (the caller already refused an answer for another one). None when the store predates them. Advisory
     [probation]: a tile shows it, nothing here gates anything."""
-    lim, sw = meta.get('limits'), meta.get('spend_watch')
-    if not isinstance(lim, dict) and not isinstance(sw, dict):
+    lim, sw, bg = meta.get('limits'), meta.get('spend_watch'), meta.get('budget_guard')
+    if not isinstance(lim, dict) and not isinstance(sw, dict) and not isinstance(bg, dict):
         return None
-    out = {'limits': None, 'spend_watch': None}
+    out = {'limits': None, 'spend_watch': None, 'budget_guard': _budget_guard(bg)}
     if isinstance(lim, dict):
         vals = {k: (lim.get(k) if isinstance(lim.get(k), int) and not isinstance(lim.get(k), bool) else None)
                 for k in _GUARD_MONEY}
+        sd = lim.get('schedule_days')
         out['limits'] = {**vals, 'set': any(v is not None for v in vals.values()),
+                         'schedule_days': ([d for d in sd if d in _WEEKDAYS][:7] if isinstance(sd, list) else None),
                          'off_switch': lim.get('off_switch') if lim.get('off_switch') in ('dry_run', 'live') else None,
                          'error': bool(lim.get('error'))}
     if isinstance(sw, dict) and sw.get('verdict') in ('PASS', 'FIRE', 'CANNOT-TELL'):
@@ -506,6 +516,54 @@ def _ads_guard(meta):
                          for f in (sw.get('findings') or [])[:10] if isinstance(f, dict)],
             'numbers': {k: nums.get(k) for k in _GUARD_NUMBERS if k in nums},
             'probation': True}
+    return out
+
+
+def _int(v):
+    return v if isinstance(v, int) and not isinstance(v, bool) else None
+
+
+def _budget_guard(bg):
+    """The budget guard card for THIS business: state, cap, month-to-date vs cap (pace bar numbers), last action and
+    whether the kill switch is on. None when the guard has not run for this business. Only known fields pass; a
+    missing cap is state 'no_cap' with cap_set False (the card shows it loudly)."""
+    if not isinstance(bg, dict) or bg.get('state') not in _BG_STATES:
+        return None
+    nums = bg.get('numbers') if isinstance(bg.get('numbers'), dict) else {}
+    caps = bg.get('caps') if isinstance(bg.get('caps'), dict) else {}
+    la = bg.get('last_action') if isinstance(bg.get('last_action'), dict) else None
+    out = {
+        'state': bg['state'], 'ts': str(bg.get('ts') or '')[:30] or None, 'headline': str(bg.get('headline') or '')[:300],
+        'cap_set': bg.get('cap_set') is True,
+        'caps': {'monthly_cap_micros': _int(caps.get('monthly_cap_micros')),
+                 'weekly_cap_per_campaign_micros': _int(caps.get('weekly_cap_per_campaign_micros')),
+                 'daily_ceiling_micros': _int(caps.get('daily_ceiling_micros')),
+                 'schedule_days': ([d for d in caps['schedule_days'] if d in _WEEKDAYS][:7]
+                                   if isinstance(caps.get('schedule_days'), list) else None)},
+        'numbers': {**{k: _int(nums.get(k)) for k in _BG_INTS if k in nums},
+                    **{k: str(nums[k])[:10] for k in ('month', 'today', 'week_start') if nums.get(k)},
+                    **({'pct_of_cap': nums['pct_of_cap']} if isinstance(nums.get('pct_of_cap'), (int, float))
+                       and not isinstance(nums.get('pct_of_cap'), bool) else {}),
+                    'week': [{'campaign_id': str(c.get('campaign_id'))[:24], 'name': str(c.get('name') or '')[:120],
+                              'status': str(c.get('status') or '')[:20], 'wtd_cost_micros': _int(c.get('wtd_cost_micros'))}
+                             for c in (nums.get('week') or [])[:20] if isinstance(c, dict)]},
+        'last_action': None,
+        'kill_switch_on': bool((bg.get('kill_switch') or {}).get('active')) if isinstance(bg.get('kill_switch'), dict)
+        else False,
+        'findings': [{'code': str(f.get('code'))[:40], 'level': f.get('level') if f.get('level') in ('stop', 'warn')
+                      else 'warn', 'text': str(f.get('text') or '')[:400]}
+                     for f in (bg.get('findings') or [])[:10] if isinstance(f, dict)],
+        'probation': True}
+    if la:
+        out['last_action'] = {
+            'kind': la.get('kind') if la.get('kind') in ('lower_budgets', 'pause_all', 'pause_campaigns') else None,
+            'at': str(la.get('at') or '')[:30] or None, 'reason': str(la.get('reason') or '')[:400],
+            'applied': la.get('applied') is True, 'verified': la.get('verified') is True,
+            'ops': [{'label': str(o.get('label') or '')[:120], 'op': o.get('op') if o.get('op') in
+                     ('campaign_budget_decrease', 'campaign_pause') else None,
+                     'from': o.get('from') if isinstance(o.get('from'), (int, str)) else None,
+                     'to': o.get('to') if isinstance(o.get('to'), (int, str)) else None}
+                    for o in (la.get('ops') or [])[:20] if isinstance(o, dict)]}
     return out
 
 
