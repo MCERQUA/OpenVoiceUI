@@ -7,8 +7,13 @@ every-ad-dollar-must-buy-knowledge; clients are jail cells), not from the code:
   * money needs a second reader (claim_check) and whole-cent micros; an amount is required;
   * approving only moves it to approved (nothing else changes); a decision is final and idempotent; If-Match;
   * the generic record routes cannot write it (route-owned), and another business cannot see or decide it (404).
+  * "the OWNER" is ONE named Clerk id (BIZ_OWNER_USER_ID) signed in with Clerk on the business's own origin: any other
+    allowlisted user, a staff-origin session (even the named owner's) and the platform admin on any origin are 403;
+    an unset owner id refuses everyone (PR #668 review B1/B2, probes ported below);
+  * the linked experiment's decision fields are written only by the decide route (review N1).
 Runs two containers side by side (tests/test_biz_feed.py `world`).
 """
+import contextlib
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -221,3 +226,152 @@ def test_agent_withdraws_its_own_proposal_and_it_stays(world):
     r = _decide(a, p['id'], 'approve', r.get_json()['proposal']['version'])
     assert r.status_code == 409 and r.get_json()['code'] == 'already_decided'
     assert a.owner('GET', f'{B}/ads/proposals?state=withdrawn').get_json()['count'] == 1
+
+
+# ── PR #668 review: who "the owner" is (B1, B2) and the experiment's decision fields (N1) ──────────────────────────
+@contextlib.contextmanager
+def _env(c, **kv):
+    """Run c's calls with extra env / allowlist (restored after)."""
+    import os
+    import services.auth as auth
+    orig = c.inside
+    allow = kv.pop('allowed', None)
+
+    @contextlib.contextmanager
+    def inside():
+        with orig():
+            saved = {k: os.environ.get(k) for k in kv}
+            saved_allow = auth._ALLOWED_USER_IDS
+            for k, v in kv.items():
+                if v is None:
+                    os.environ.pop(k, None)
+                else:
+                    os.environ[k] = v
+            if allow is not None:
+                auth._ALLOWED_USER_IDS = set(allow)
+            try:
+                yield
+            finally:
+                for k, v in saved.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
+                auth._ALLOWED_USER_IDS = saved_allow
+    c.inside = inside
+    try:
+        yield
+    finally:
+        c.inside = orig
+
+
+def _state(a, pid):
+    return a.owner('GET', f'{B}/ads/proposals/{pid}').get_json()['proposal']['data']['state']
+
+
+def test_a_second_allowlisted_user_who_is_not_the_owner_cannot_approve(world):
+    """B1: allstate has 4 ALLOWED_USER_IDS / 3 ADMIN_USER_IDS; every allowlisted Clerk user is biz_role 'owner'."""
+    a = world['a']
+    _enable(a)
+    p = _propose(a).get_json()['proposal']
+    with _env(a, allowed={OWNER['tenant-a'], 'user_office_helper'}):
+        r = a.call('POST', f'{B}/ads/proposals/{p["id"]}/decide', as_user='user_office_helper',
+                   json={'decision': 'approve', 'idem': 'helper-dec-1'}, if_match=p['version'])
+        assert r.status_code == 403 and r.get_json()['code'] == 'not_the_owner', r.get_json()
+        assert _state(a, p['id']) == 'proposed'
+        r = _decide(a, p['id'], 'approve', p['version'])                        # positive control: the named owner
+        assert r.status_code == 200 and r.get_json()['proposal']['data']['state'] == 'approved', r.get_json()
+
+
+@pytest.mark.parametrize('owner_env', [None, '', '  ', 'not-a-clerk-id', 'clerk:user_owner_a'])
+def test_no_named_owner_means_nobody_decides(world, owner_env):
+    a = world['a']
+    _enable(a)
+    p = _propose(a).get_json()['proposal']
+    with _env(a, BIZ_OWNER_USER_ID=owner_env):
+        r = _decide(a, p['id'], 'approve', p['version'])
+        assert r.status_code == 403 and r.get_json()['code'] == 'owner_not_configured', r.get_json()
+    assert _state(a, p['id']) == 'proposed'
+
+
+def test_the_owner_id_naming_the_platform_admin_still_never_lets_him_decide(world):
+    a = world['a']
+    _enable(a)
+    p = _propose(a).get_json()['proposal']
+    with _platform_admin(a), _env(a, BIZ_OWNER_USER_ID='user_platform_admin'):
+        r = a.call('POST', f'{B}/ads/proposals/{p["id"]}/decide', as_user='user_platform_admin',
+                   json={'decision': 'approve', 'idem': 'admin-dec-2'}, if_match=p['version'])
+        assert r.status_code == 403 and r.get_json()['code'] == 'admin_read_only', r.get_json()
+    assert _state(a, p['id']) == 'proposed'
+
+
+def test_agent_cannot_forge_the_decision_on_the_linked_experiment(world):
+    """N1: ads_experiment is not route-owned, but its details.decision / decided_at / proposal_id are."""
+    a = world['a']
+    _enable(a)
+    out = _propose(a).get_json()
+    e = out['experiment']
+    for forged in ({'decision': 'approved'}, {'decided_at': '2026-12-07T00:00:00Z'}, {'proposal_id': 'other'}):
+        for who in (a.agent, a.owner):
+            det = dict(e['data']['details'], **forged)
+            r = who('PATCH', f'{B}/ads_experiment/{e["id"]}', json={'data': {'details': det}, 'source': SRC},
+                    headers={'If-Match': str(e['version'])})
+            assert r.status_code == 403 and r.get_json()['code'] == 'decision_route_owned', r.get_json()
+    det = {k: v for k, v in e['data']['details'].items() if k != 'proposal_id'}   # dropping the link is a change too
+    r = a.agent('PATCH', f'{B}/ads_experiment/{e["id"]}', json={'data': {'details': det}, 'source': SRC},
+                headers={'If-Match': str(e['version'])})
+    assert r.status_code == 403 and r.get_json()['code'] == 'decision_route_owned'
+    r = a.agent('POST', f'{B}/ads_experiment', json={'data': {'name': 'Forged', 'details': {'decision': 'approved'}},
+                                                     'source': SRC})
+    assert r.status_code == 403 and r.get_json()['code'] == 'decision_route_owned', r.get_json()
+    # the agent still runs the Test board: other fields, and details with the decision keys untouched
+    det = dict(e['data']['details'], note='built paused')
+    r = a.agent('PATCH', f'{B}/ads_experiment/{e["id"]}', json={'data': {'details': det, 'metric': 'calls'},
+                                                               'source': SRC}, headers={'If-Match': str(e['version'])})
+    assert r.status_code == 200, r.get_json()
+    r = a.agent('POST', f'{B}/ads_experiment', json={'data': {'name': 'Plain test', 'details': {'x': 1}}, 'source': SRC})
+    assert r.status_code in (200, 201), r.get_json()
+    # and the owner's decide route still writes them
+    p = out['proposal']
+    r = _decide(a, p['id'], 'approve', p['version'])
+    assert r.status_code == 200
+    exp = a.owner('GET', f'{B}/ads_experiment/{e["id"]}').get_json()
+    assert exp['data']['details']['decision'] == 'approved' and exp['data']['details']['note'] == 'built paused'
+
+
+# B2: the staff origin (BIZ_STAFF_ORIGIN; set on no fleet tenant 2026-12-07) never decides for the owner
+from tests import test_biz_crt_pack as crt  # noqa: E402
+from tests.test_biz_crt_pack import dirs, h  # noqa: E402,F401
+
+
+def _sbx_propose(h):
+    h.agent()
+    h.ok(h.post('/packs/ads/enable'))
+    body = {'kind': 'budget_change', 'title': 'More budget', 'hypothesis': 'h1 hypothesis', 'metric': 'calls',
+            'review_date': REVIEW, 'money': {'daily_budget_micros': 50_000_000}, 'claim_check': CHECK,
+            'idem': f'sbx-prop-{time.time_ns()}'}
+    return h.ok(h.post('/ads/proposals', body), 201)['proposal']
+
+
+def _staff_decide(h, pid, version, user):
+    h.staff(user)
+    hdr = dict(h.h, **{'If-Match': str(version)})
+    return h.c.post(f'{B}/ads/proposals/{pid}/decide', json={'decision': 'approve', 'idem': f'stf-{time.time_ns()}'},
+                    headers=hdr, base_url=h.base)
+
+
+def test_staff_origin_session_cannot_approve_ad_spend_even_as_the_named_owner(h, monkeypatch):
+    monkeypatch.setenv('BIZ_OWNER_USER_ID', crt.STAFF_2)
+    p = _sbx_propose(h)
+    r = _staff_decide(h, p['id'], p['version'], crt.STAFF_2)
+    assert r.status_code == 403 and r.get_json()['code'] == 'owner_only', (r.status_code, r.get_json())
+
+
+def test_platform_admin_on_the_staff_origin_cannot_approve(h, monkeypatch):
+    """g.biz_admin is set only in the Clerk branch; PackContext.is_platform_admin also checks the staff session."""
+    import services.auth as auth
+    monkeypatch.setattr(auth, '_PLATFORM_ADMIN_USER_IDS', {crt.STAFF_1})
+    monkeypatch.setenv('BIZ_OWNER_USER_ID', crt.STAFF_1)
+    p = _sbx_propose(h)
+    r = _staff_decide(h, p['id'], p['version'], crt.STAFF_1)
+    assert r.status_code == 403 and r.get_json().get('code') == 'admin_read_only', (r.status_code, r.get_json())

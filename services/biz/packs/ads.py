@@ -34,14 +34,21 @@ system to run it yet"). ads_proposal is route-owned: only these routes write it.
                                             A retried idem returns the first proposal (200, replayed).
   GET  /api/biz/v1/ads/proposals[?state=]   owner or agent: newest first.
   GET  /api/biz/v1/ads/proposals/<id>
-  POST /api/biz/v1/ads/proposals/<id>/decide   the OWNER only (a person's session; an agent key -> 403 owner_only,
-                                            the platform admin -> 403 admin_read_only). If-Match: <version>.
+  POST /api/biz/v1/ads/proposals/<id>/decide   the OWNER only: the ONE Clerk user id in BIZ_OWNER_USER_ID, signed in
+                                            with Clerk on this business's origin (owner_refusal). An agent key -> 403
+                                            owner_only; the platform admin (any origin) -> 403 admin_read_only; a
+                                            staff-origin or local session -> 403 owner_only; owner id unset -> 403
+                                            owner_not_configured; any other allowlisted user -> 403 not_the_owner
+                                            (PR #668 review B1/B2). If-Match: <version>.
                                             {decision: approve|decline, reason? (<=500), idem}. Only from proposed
                                             (409 already_decided otherwise; the same idem replays). approve -> state
                                             approved + experiment details.decision approved; decline -> declined +
                                             experiment status stopped with the owner's reason. Activity
                                             ads_proposal_decided. NOTHING is sent to Google: google-ops executes later,
                                             inside the ceilings, with Mike's words too while NEWBORN.
+                                            The linked ads_experiment's details.decision / decided_at / proposal_id
+                                            are written only by these routes (check_write refuses them through the
+                                            generic record API: 403 decision_route_owned, review N1).
   POST /api/biz/v1/ads/proposals/<id>/withdraw  agent only, {reason, source}; from proposed only.
 The tenant is the container's. A proposal id from another business is 404 (it is not in this business.db).
 Migration of Mr Glass's files into these records is a LATER, separate step (nothing is moved or deleted by this pack).
@@ -68,7 +75,26 @@ def _live_configs(store, exclude=None):
     return [r for r in recs if r['id'] != exclude]
 
 
+# details keys of an ads_experiment that record the owner's decision on its proposal: written ONLY by this pack's
+# own routes (propose / decide), never through the generic record API (PR #668 review N1).
+DECISION_DETAIL_KEYS = ('decision', 'decided_at', 'proposal_id')
+
+
+def _decision_details(data):
+    det = (data or {}).get('details')
+    det = det if isinstance(det, dict) else {}
+    return {k: det[k] for k in DECISION_DETAIL_KEYS if k in det}
+
+
 def check_write(store, op, collection, data, current, *, by, agent, via_pack):
+    if collection == 'ads_experiment' and not via_pack and op in ('create', 'edit'):
+        before = _decision_details((current or {}).get('data')) if op == 'edit' else {}
+        if _decision_details(data) != before:
+            raise SchemaError(403, 'decision_route_owned',
+                              'details.decision, details.decided_at and details.proposal_id record the owner\'s '
+                              'decision on a proposal; only POST /api/biz/v1/ads/proposals/<id>/decide writes them',
+                              fields=[f'details.{k}' for k in DECISION_DETAIL_KEYS])
+        return
     if collection != 'ads_config':
         return
     if op == 'create' and _live_configs(store):
@@ -277,12 +303,31 @@ def create_proposal(store, body, *, by, agent, now=None) -> tuple:
     return 201, {'proposal': rec, 'experiment': exp, 'replayed': False}
 
 
-def decide_proposal(store, pid, body, *, by, agent, admin, if_match, now=None) -> dict:
-    """The OWNER approves or declines. Approval only moves the proposal to approved: nothing is sent anywhere."""
+def owner_refusal(*, agent, admin, session, uid, owner_id):
+    """Why this caller may NOT decide for the owner, as a SchemaError, or None when it is the owner.
+    The owner is ONE named Clerk user id (BIZ_OWNER_USER_ID), signed in with Clerk on this business's own origin.
+    Never: an agent key, the platform admin (any origin), a staff-origin session, a local no-Clerk session, any other
+    allowlisted user. Unset owner id -> refused for everyone (fail closed). PR #668 review B1/B2."""
     if agent:
-        raise _err(403, 'owner_only', 'Only the owner approves or declines; an agent key cannot decide')
+        return _err(403, 'owner_only', 'Only the owner approves or declines; an agent key cannot decide')
     if admin:
-        raise _err(403, 'admin_read_only', 'The platform admin may read a proposal, never decide it for the owner')
+        return _err(403, 'admin_read_only', 'The platform admin may read a proposal, never decide it for the owner')
+    if session != 'clerk' or not uid:
+        return _err(403, 'owner_only', 'Only the owner\'s own sign-in on this business\'s app decides; a staff-page '
+                                       'or local session cannot')
+    if not owner_id:
+        return _err(403, 'owner_not_configured', 'This business has no named owner (BIZ_OWNER_USER_ID is not set), '
+                                                 'so nobody can approve or decline yet')
+    if uid != owner_id:
+        return _err(403, 'not_the_owner', 'Only the business owner approves or declines; this sign-in is not the owner')
+    return None
+
+
+def decide_proposal(store, pid, body, *, by, agent, admin, session, uid, owner_id, if_match, now=None) -> dict:
+    """The OWNER approves or declines. Approval only moves the proposal to approved: nothing is sent anywhere."""
+    why = owner_refusal(agent=agent, admin=admin, session=session, uid=uid, owner_id=owner_id)
+    if why is not None:
+        raise why
     if not isinstance(body, dict) or set(body) - {'decision', 'reason', 'idem'}:
         raise _err(400, 'bad_json', 'Body is {decision: approve|decline, reason?, idem}')
     decision = body.get('decision')
@@ -377,8 +422,10 @@ def register_routes(bp, api, ctx):
             im = int(im) if im is not None else None
         except ValueError:
             raise _err(400, 'bad_if_match', 'If-Match is the proposal\'s version number')
+        session, uid = ctx.person_session()
         return jsonify(decide_proposal(ctx.store(), pid, ctx.body(), by=ctx.by(), agent=ctx.is_agent(),
-                                       admin=ctx.is_platform_admin(), if_match=im))
+                                       admin=ctx.is_platform_admin(), session=session, uid=uid,
+                                       owner_id=ctx.owner_user_id(), if_match=im))
 
     def proposal_withdraw(pid):
         ctx.require_pack(PACK)
