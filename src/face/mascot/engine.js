@@ -815,7 +815,7 @@ const STYLE = `
 .face-box.${MODE}{transform-origin:0 0;will-change:transform;border:0;box-shadow:none;box-sizing:border-box;padding-bottom:0;overflow:hidden;border-radius:7%}
 .face-box.${MODE}.shake{animation:none}
 .face-box.${MODE} .side-visualizer,.face-box.${MODE} .visualizer-container{display:none!important}
-canvas.mf-stage{position:absolute;left:0;top:0;width:100%;height:100%;z-index:0;pointer-events:none;display:block}
+canvas.mf-stage{position:absolute;left:0;top:0;z-index:0;pointer-events:none;display:block}
 `;
 
 /**
@@ -860,9 +860,40 @@ export async function mount(opts) {
   container.insertBefore(canvas, container.firstChild);
 
   let W = 0, H = 0, OX = 0, OY = 0, dpr = Math.min(window.devicePixelRatio || 1, DPR_MAX), dprDropped = false;
+  /** The part of the face area the app's own chrome leaves clear: the transcript panel across the bottom and the
+   *  edge-tab columns at the sides sit on top of the face area, so he is framed inside what they leave (kept
+   *  centred: the same inset both sides). Re-read about once a second, so a panel that opens or closes re-frames. */
+  const CHROME = ['#transcript-panel', '.controls-left', '.controls-right'];
+  let FX = 0, FY = 0, FW = 0, FH = 0, chromeKey = '';
+  const freeRect = () => {
+    const cw = container.clientWidth, ch = container.clientHeight;
+    const cr = container.getBoundingClientRect();
+    let y1 = ch, side = 0, key = '';
+    for (const sel of CHROME) {
+      const el = document.querySelector(sel);
+      if (!el || container.contains(el)) continue;
+      const cs = getComputedStyle(el);
+      if (cs.display === 'none' || cs.visibility === 'hidden' || +cs.opacity === 0) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width < 1 || r.height < 1) continue;
+      const l = r.left - cr.left, t = r.top - cr.top, rr = r.right - cr.left, b = r.bottom - cr.top;
+      if (rr <= 0 || l >= cw || b <= 0 || t >= ch) continue;
+      key += sel + Math.round(l) + ',' + Math.round(t) + ',' + Math.round(r.width) + ',' + Math.round(r.height) + ';';
+      if (r.width > cw * 0.5 && t > ch * 0.45) y1 = Math.min(y1, t - 6);          // a panel across the lower part
+      else if (r.width < cw * 0.3 && l < cw * 0.2) side = Math.max(side, rr + 4);  // a column at the left edge
+      else if (r.width < cw * 0.3 && rr > cw * 0.8) side = Math.max(side, cw - l + 4);
+    }
+    side = Math.min(side, cw * 0.2);
+    y1 = Math.max(y1, ch * 0.55);
+    return { x: side, y: 0, w: cw - 2 * side, h: y1, key: key + cw + 'x' + ch };
+  };
   const layout = () => {
     const cw = container.clientWidth, ch = container.clientHeight;
     if (!cw || !ch) return;
+    const fr = freeRect();
+    FX = Math.round(fr.x); FY = Math.round(fr.y); FW = Math.round(fr.w); FH = Math.round(fr.h); chromeKey = fr.key;
+    const cs = canvas.style;
+    cs.left = FX + 'px'; cs.top = FY + 'px'; cs.width = FW + 'px'; cs.height = FH + 'px';
     // face-box = the glass: the group fills FACE_FILL of the width, centred; the original box size comes back on stop
     box.classList.remove(MODE); box.style.width = ''; box.style.height = ''; box.style.paddingTop = '';
     const [gw, gh] = groupSize();
@@ -873,7 +904,7 @@ export async function mount(opts) {
     box.style.width = W.toFixed(1) + 'px'; box.style.height = H.toFixed(1) + 'px';
     box.style.paddingTop = ((H - gh) / 2).toFixed(1) + 'px';
     OX = box.offsetLeft; OY = box.offsetTop;            // layout position (transforms do not move it): read once here
-    rig.setSize(cw, ch, dpr);
+    rig.setSize(FW, FH, dpr);
   };
   layout();
 
@@ -885,7 +916,7 @@ export async function mount(opts) {
       return;
     }
     if (!st.faceVisible) { box.style.visibility = ''; st.faceVisible = true; }
-    const m = quadMatrix(W, H, rig.quad, OX, OY);
+    const m = quadMatrix(W, H, rig.quad, OX - FX, OY - FY);
     if (m !== st.lastQuad) { box.style.transform = m; st.lastQuad = m; }
   };
 
@@ -1006,11 +1037,12 @@ export async function mount(opts) {
       st.winFrames++;
       if (now - st.winStart > 2000) {
         const avg = (now - st.winStart) / st.winFrames;
-        if (avg > 45 && dpr > 1) { dpr = 1; dprDropped = true; st.dpr = 1; rig.setSize(container.clientWidth, container.clientHeight, 1); }
+        if (avg > 45 && dpr > 1) { dpr = 1; dprDropped = true; st.dpr = 1; rig.setSize(FW, FH, 1); }
         st.winStart = now; st.winFrames = 0;
       }
     }
     last = now;
+    if (st.frames % 30 === 29 && freeRect().key !== chromeKey) { layout(); crect = canvas.getBoundingClientRect(); st.lastQuad = ''; }
     behave();
     rig.update(dt, false);
     rig.render();
@@ -1067,7 +1099,7 @@ export async function mount(opts) {
         boxPx: [Math.round(W), Math.round(H)], glassAspect: rig.screen ? +rig.screen.aspect.toFixed(3) : null,
         quad: Array.from(rig.quad, (x) => +x.toFixed(1)), clips: rig.clips.size, played: PLAYED.size,
         reach: rig.reach ? [rig.reach.min.x, rig.reach.max.x, rig.reach.min.y, rig.reach.max.y].map((x) => +x.toFixed(3)) : null,
-        reachByClip: rig.reachByClip, skipped: [...PLAYED].filter((n) => !rig.fits(n)), visHalf: +rig.visHalf.toFixed(3), fix: rig.fixStats, pxPerUnit: +rig.pxPerUnit.toFixed(1), reduced: !!reduced,
+        frame: [FX, FY, FW, FH], reachByClip: rig.reachByClip, skipped: [...PLAYED].filter((n) => !rig.fits(n)), visHalf: +rig.visHalf.toFixed(3), fix: rig.fixStats, pxPerUnit: +rig.pxPerUnit.toFixed(1), reduced: !!reduced,
       };
     },
   };
