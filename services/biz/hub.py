@@ -472,7 +472,41 @@ def _ads(base, tenant, now):
                    f'({counts["window_from"]} to {counts["window_to"]}); conversions are Google-counted, not booked jobs')
         else:
             why = 'Ad account read today; spend for the window is not available'
-    return section('ads', verdict=v, state='live', source='platform', counts=counts, last_activity=last, reason=why)
+    return section('ads', verdict=v, state='live', source='platform', counts=counts, last_activity=last, reason=why,
+                   guard=_ads_guard(meta))
+
+
+_GUARD_MONEY = ('daily_budget_ceiling_micros', 'max_cpc_micros', 'monthly_cap_micros')
+_GUARD_NUMBERS = ('month', 'through', 'days_elapsed', 'days_in_month', 'mtd_cost_micros', 'projected_month_micros',
+                  'enabled_campaigns', 'enabled_daily_budgets_micros', 'monthly_limit_micros', 'monthly_limit_source',
+                  'account_timezone')
+
+
+def _ads_guard(meta):
+    """The money rails for the Hub's ceiling + spend tiles (2026-12-07): the per-account limits (Mike's numbers, from
+    the platform ads registry) and the host spend watcher's last verdict, exactly as the store gives them for THIS
+    business (the caller already refused an answer for another one). None when the store predates them. Advisory
+    [probation]: a tile shows it, nothing here gates anything."""
+    lim, sw = meta.get('limits'), meta.get('spend_watch')
+    if not isinstance(lim, dict) and not isinstance(sw, dict):
+        return None
+    out = {'limits': None, 'spend_watch': None}
+    if isinstance(lim, dict):
+        vals = {k: (lim.get(k) if isinstance(lim.get(k), int) and not isinstance(lim.get(k), bool) else None)
+                for k in _GUARD_MONEY}
+        out['limits'] = {**vals, 'set': any(v is not None for v in vals.values()),
+                         'off_switch': lim.get('off_switch') if lim.get('off_switch') in ('dry_run', 'live') else None,
+                         'error': bool(lim.get('error'))}
+    if isinstance(sw, dict) and sw.get('verdict') in ('PASS', 'FIRE', 'CANNOT-TELL'):
+        nums = sw.get('numbers') if isinstance(sw.get('numbers'), dict) else {}
+        out['spend_watch'] = {
+            'verdict': sw['verdict'], 'ts': sw.get('ts'), 'why': str(sw.get('why') or '')[:600],
+            'findings': [{'code': str(f.get('code'))[:40], 'level': f.get('level') if f.get('level') in ('stop', 'warn')
+                          else 'warn', 'text': str(f.get('text') or '')[:400]}
+                         for f in (sw.get('findings') or [])[:10] if isinstance(f, dict)],
+            'numbers': {k: nums.get(k) for k in _GUARD_NUMBERS if k in nums},
+            'probation': True}
+    return out
 
 
 def read_through(tenant, now, *, sandbox=None):

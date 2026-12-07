@@ -162,7 +162,8 @@ class Container:
                                      'modified': _iso(NOW - timedelta(hours=3))}}}))
         self.env = {'CLERK_PUBLISHABLE_KEY': 'pk_test_ZXhhbXBsZS5jbGVyay5hY2NvdW50cy5kZXYk',
                     'AGENT_API_KEY': KEY[tenant], 'JAMBOT_TENANT': tenant, 'BIZ_DB_DIR': str(self.db_dir),
-                    'BIZ_PLATFORM_API_URL': platform.url, 'ALLOWED_USER_IDS': OWNER[tenant]}
+                    'BIZ_PLATFORM_API_URL': platform.url, 'ALLOWED_USER_IDS': OWNER[tenant],
+                    'BIZ_OWNER_USER_ID': OWNER[tenant]}
         with self.inside():
             from app import create_app
             from routes.biz import biz_bp, jb_sdk_bp

@@ -599,6 +599,7 @@ def _authenticate():
     elif getattr(g, 'biz_staff_by', None) and getattr(g, 'staff_host', False):
         g.biz_role = 'owner'          # the staff origin: authenticated only by its own httpOnly cookie (R1)
         g.biz_by = g.biz_staff_by
+        g.biz_session = 'staff'       # a staff session is a person, never the business owner (PR #668 B2)
     elif getattr(g, 'staff_host', False):
         return _fail(401, 'staff_session_required', 'Sign in on the staff pages again')
     elif current_app.config.get('CLERK_AUTH_ENABLED'):
@@ -615,6 +616,7 @@ def _authenticate():
             return _fail(401, 'auth_required', 'Unauthorized')
         g.biz_role = 'owner'
         g.biz_by = f'clerk:{uid}'
+        g.biz_session = 'clerk'
         from services import auth as _auth
         # The platform operator's session may READ any business's feed; it never acts on a card
         # (routes/biz_feed.py: 403 admin_read_only, and each read is recorded as feed_admin_read).
@@ -624,6 +626,7 @@ def _authenticate():
             return _fail(401, 'auth_required', 'Unauthorized')
         g.biz_role = 'owner'          # single-user local install (no Clerk configured)
         g.biz_by = 'local:owner'
+        g.biz_session = 'local'
 
     if getattr(g, 'biz_admin', False) and request.method not in ('GET', 'HEAD', 'OPTIONS') \
             and '/feed' in request.path:
@@ -869,6 +872,9 @@ def packs_enable(name):
     return jsonify(g.biz_store.enable_pack(name, source=_body().get('source'), **_w()))
 
 
+_OWNER_ID_RE = re.compile(r'^user_[A-Za-z0-9_]{3,80}\Z')
+
+
 class PackContext:
     """What a pack's routes may use (and nothing else): the caller's store, role and body."""
     api = API
@@ -889,6 +895,47 @@ class PackContext:
     @staticmethod
     def body() -> dict:
         return _body()
+
+    @staticmethod
+    def is_platform_admin() -> bool:
+        """The platform operator's session (read-only on a client's decisions: it never approves for the owner).
+        Detected on the Clerk branch (g.biz_admin) AND on the staff origin, where g.biz_admin is never set: the
+        platform admin signed in on the staff pages is still the platform admin (PR #668 B2)."""
+        if _agent():
+            return False
+        if getattr(g, 'biz_admin', False):
+            return True
+        kind, uid = PackContext.person_session()
+        if kind == 'staff' and uid:
+            from services import auth as _auth
+            return bool(_auth.is_platform_admin(uid))
+        return False
+
+    @staticmethod
+    def person_session() -> tuple:
+        """(kind, clerk user id) of the person calling: kind is 'clerk' (a Clerk sign-in on this business's own
+        origin), 'staff' (the staff origin's cookie), 'local' (no Clerk configured) or None (an agent key). The id is
+        the Clerk user id when the session names one, else None."""
+        if _agent():
+            return None, None
+        kind = getattr(g, 'biz_session', None)
+        by = getattr(g, 'biz_by', '') or ''
+        uid = by[len('clerk:'):] if by.startswith('clerk:') else None
+        return kind, (uid or None)
+
+    @staticmethod
+    def owner_user_id() -> str | None:
+        """The ONE Clerk user id that is this business's owner: BIZ_OWNER_USER_ID in the container env (host-owned
+        compose .env; its source is registry.json clerk_user_id). Read per call. None when unset or not a Clerk id:
+        whatever needs the owner then refuses (fail closed). Never inferred from ALLOWED_USER_IDS / ADMIN_USER_IDS:
+        those hold office helpers, sub-host operators and the platform admin too (PR #668 B1)."""
+        raw = (os.getenv('BIZ_OWNER_USER_ID') or '').strip()
+        if not raw:
+            return None
+        if not _OWNER_ID_RE.match(raw):
+            logger.error('biz: BIZ_OWNER_USER_ID is not a Clerk user id; owner-only actions are refused')
+            return None
+        return raw
 
     @staticmethod
     def require_pack(name):
