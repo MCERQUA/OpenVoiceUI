@@ -577,3 +577,33 @@ def test_no_browser_storage_in_the_pack():
     import services.biz.packs.social as soc
     src = open(soc.__file__, encoding='utf-8').read()
     assert 'localStorage' not in src and 'sessionStorage' not in src and 'indexedDB' not in src
+
+
+# ── review-667 hardening: fullmatch on picture links, 400 on malformed bodies, utm is part of the fingerprint ──
+def test_picture_link_with_trailing_newline_is_refused(world):
+    a = world['a']
+    p = _new(a)
+    for url in ('/uploads/x.png\n', '/uploads/x.png\n\n'):
+        r = a.owner('POST', f'{S}/posts/{p["id"]}/media', json={'version': 1, 'url': url})
+        assert r.status_code == 422, (url, r.status_code, r.get_json())
+        r = a.agent('POST', f'{S}/posts', json={'title': 't', 'media': [{'url': url}], 'source': SRC})
+        assert r.status_code == 422, (url, r.status_code, r.get_json())
+
+
+def test_malformed_bodies_are_400_not_500(world):
+    a = world['a']
+    p = _new(a)
+    r = a.owner('POST', f'{S}/posts/approve-bulk', json={'items': ['abc']})
+    assert r.status_code == 400, (r.status_code, r.get_json())
+    r = a.owner('POST', f'{S}/posts/{p["id"]}/media', json={'version': 1, 'remove_index': None})
+    assert r.status_code == 400, (r.status_code, r.get_json())
+
+
+def test_utm_only_edit_makes_a_new_version_and_cancels_approval(world):
+    a = world['a']
+    p = _new(a)
+    r = a.owner('POST', f'{S}/posts/{p["id"]}/edit', json={'version': 1, 'utm': {'utm_source': 'x'}})
+    assert r.status_code == 200, r.get_json()
+    body = r.get_json()
+    assert not body.get('unchanged'), body
+    assert body['content']['utm'] == {'utm_source': 'x'}

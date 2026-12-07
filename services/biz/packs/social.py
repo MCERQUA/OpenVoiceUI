@@ -186,7 +186,8 @@ def content_of(v: dict) -> dict:
     return {'caption': v.get('caption') or '', 'hashtags': list(v.get('hashtags') or []), 'link': v.get('link') or '',
             'media': [{k: m.get(k) for k in ('file', 'url', 'kind', 'alt', 'cover') if m.get(k) not in (None, '')}
                       for m in (v.get('media') or [])],
-            'per_platform': v.get('per_platform') or {}, 'platforms': sorted(v.get('platforms') or [])}
+            'per_platform': v.get('per_platform') or {}, 'platforms': sorted(v.get('platforms') or []),
+            'utm': v.get('utm') or {}}
 
 
 def content_hash(v: dict) -> str:
@@ -247,7 +248,7 @@ def _check_media_item(store, m):
         raise _err(422, 'bad_media', 'Each picture or video has either a stored file (biz-file:<id>) or a /uploads '
                                      'link on this site, not both and not neither')
     if f:
-        mm = BIZ_FILE_RE.match(str(f))
+        mm = BIZ_FILE_RE.fullmatch(str(f))
         if not mm or not store.file_verified(mm.group(1)):
             raise _err(422, 'media_not_stored', 'That picture is not in this business\'s file store; upload it '
                                                 'first (POST /api/biz/v1/files)')
@@ -259,7 +260,7 @@ def _check_media_item(store, m):
             if (p.hostname or '').lower() != f'{store.tenant}.jam-bot.com' or p.query or p.fragment:
                 raise _err(422, 'media_not_this_site', 'A picture link must be on this business\'s own site')
             u = p.path
-        if not UPLOAD_PATH_RE.match(u) or '..' in u or '//' in u:
+        if not UPLOAD_PATH_RE.fullmatch(u) or '..' in u or '//' in u:
             raise _err(422, 'media_not_this_site', 'A picture link must be a /uploads/... file on this site')
         out['url'] = u
     kind = m.get('kind') or 'image'
@@ -415,7 +416,7 @@ def _media_out(media):
     out = []
     for m in media or []:
         mm = dict(m)
-        f = BIZ_FILE_RE.match(str(m.get('file') or ''))
+        f = BIZ_FILE_RE.fullmatch(str(m.get('file') or ''))
         mm['src'] = f'/api/biz/v1/files/{f.group(1)}' if f else m.get('url')
         out.append(mm)
     return out
@@ -702,6 +703,8 @@ def register_routes(bp, api, ctx):
         items = ctx.body().get('items')
         if not isinstance(items, list) or not items or len(items) > 50:
             raise _err(422, 'bad_items', 'items is a list of {id, version} (up to 50)')
+        if not all(isinstance(it, dict) for it in items):
+            raise _err(400, 'bad_items', 'Each item must be an object like {id, version}')
         results = []
         for it in items:
             try:
@@ -795,7 +798,7 @@ def register_routes(bp, api, ctx):
         if not isinstance(refs, list) or len(refs) > 5:
             raise _err(422, 'bad_reference', 'reference_files is a list of up to 5 stored pictures')
         for r in refs:
-            mm = BIZ_FILE_RE.match(str(r))
+            mm = BIZ_FILE_RE.fullmatch(str(r))
             if not mm or not store.file_verified(mm.group(1)):
                 raise _err(422, 'media_not_stored', 'A reference picture is not in this business\'s file store')
         kind = 'regenerate_image' if mode == 'regenerate' else 'change_image'
@@ -876,6 +879,8 @@ def register_routes(bp, api, ctx):
         need(role, ('owner', 'delegate', 'team', 'agent'), 'change pictures')
         p, b = _post(store, pid), ctx.body()
         cur = list(_version(store, p)['data'].get('media') or [])
+        if 'remove_index' in b and b.get('remove_index') is None:
+            raise _err(400, 'bad_index', 'remove_index must be a picture position (a whole number), not null')
         idx = b.get('replace_index', b.get('remove_index'))
         if idx is not None and (not isinstance(idx, int) or isinstance(idx, bool) or not 0 <= idx < len(cur)):
             raise _err(422, 'bad_index', 'No picture at that position')
@@ -1073,7 +1078,7 @@ def register_routes(bp, api, ctx):
         owners = owner_logins()[0]
         for k in ('delegates', 'approvers'):
             if k in patch:
-                if not isinstance(patch[k], list) or not all(isinstance(x, str) and CLERK_LOGIN_RE.match(x)
+                if not isinstance(patch[k], list) or not all(isinstance(x, str) and CLERK_LOGIN_RE.fullmatch(x)
                                                              for x in patch[k]):
                     raise _err(422, 'bad_login', f'{k} is a list of logins (clerk:user_...)')
         if 'approvers' in patch and any(a not in owners for a in patch['approvers']):
@@ -1125,7 +1130,7 @@ def register_routes(bp, api, ctx):
         media = []
         for i, m in enumerate(ver['data'].get('media') or []):
             mm = dict(m)
-            f = BIZ_FILE_RE.match(str(m.get('file') or ''))
+            f = BIZ_FILE_RE.fullmatch(str(m.get('file') or ''))
             if f:
                 meta = store.file_meta(f.group(1))
                 mm.update({'sha256': meta.get('sha256') or f.group(1), 'size': meta.get('size'),
@@ -1155,7 +1160,7 @@ def register_routes(bp, api, ctx):
         items = _version(store, p)['data'].get('media') or []
         if not 0 <= idx < len(items):
             raise _err(404, 'not_found', 'No picture at that position')
-        f = BIZ_FILE_RE.match(str(items[idx].get('file') or ''))
+        f = BIZ_FILE_RE.fullmatch(str(items[idx].get('file') or ''))
         if not f:
             raise _err(404, 'not_stored', 'That picture is a site link, not a stored file')
         meta, path = store.file_open(f.group(1))
