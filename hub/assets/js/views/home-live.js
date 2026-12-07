@@ -72,7 +72,7 @@ export async function liveHome({ api }) {
     { href: '#/team',      icn: 'diversity_3',     title: 'Team',        sec: S.team, hub: true },
     { href: '#/inventory', icn: 'inventory_2',     title: 'Inventory',   sec: S.inventory, hub: true },
     { href: '#/website',   icn: 'language',        title: 'Website',     sec: S.site, hub: true },
-    { href: '#/ads',       icn: 'campaign',        title: 'Advertising', sec: S.ads, hub: true, meta: 'Ads and results' },
+    { href: '#/ads',       icn: 'campaign',        title: 'Advertising', sec: null, meta: 'Google, Facebook, Instagram' },
     { href: '#/support',   icn: 'support_agent',   title: 'Support',     sec: null, meta: 'Open tickets' }
   ];
 

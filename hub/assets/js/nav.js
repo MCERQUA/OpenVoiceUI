@@ -65,14 +65,9 @@ export const NAV = [
   {
     id: 'ads', label: 'Advertising', icon: 'campaign',
     pages: [
-      { id: '',           label: 'Overview',      view: 'ads.overview' },
-      { id: 'results',    label: 'Leads & spend', view: 'ads.results' },
-      { id: 'terms',      label: 'Search terms',  view: 'ads.terms' },
-      { id: 'requests',   label: 'Requests',      view: 'ads.requests' },
-      { id: 'updates',    label: 'Updates',       view: 'ads.updates' },
-      { id: 'tests',      label: 'Test board',    view: 'ads.tests' },
-      { id: 'golive',     label: 'Go live',       view: 'ads.golive' },
-      { id: 'facebook',   label: 'Facebook',      view: 'ads.facebook' },
+      { id: '',           label: 'Overview',   view: 'ads.overview' },
+      { id: 'google',     label: 'Google',     view: 'ads.google' },
+      { id: 'facebook',   label: 'Facebook',   view: 'ads.facebook' },
       { id: 'instagram',  label: 'Instagram',  view: 'ads.instagram' }
     ]
   },

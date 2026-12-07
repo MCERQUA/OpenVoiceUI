@@ -72,12 +72,7 @@ export const VIEWS = {
   'account.help':      account.help,
 
   'ads.overview':  ads.overview,
-  'ads.results':   ads.results,
-  'ads.terms':     ads.terms,
-  'ads.requests':  ads.requests,
-  'ads.updates':   ads.updates,
-  'ads.tests':     ads.tests,
-  'ads.golive':    ads.golive,
+  'ads.google':    ads.google,
   'ads.facebook':  ads.facebook,
   'ads.instagram': ads.instagram,
 

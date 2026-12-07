@@ -66,8 +66,6 @@ async function route() {
     return;
   }
 
-  viewEl.dataset.ready = '0';   // hydration signal for tests/tools: '1' once this route's view has finished rendering
-  viewEl.dataset.route = r.path;
   // Loading state is a first-class state — never a blank frame.
   viewEl.innerHTML = `<div class="card"><div class="empty">${icon('hourglass_top')}
     <div class="empty__title">Loading ${esc(r.page.label)}…</div></div></div>`;
@@ -83,26 +81,7 @@ async function route() {
   }
   document.querySelector('.main').scrollTo?.(0, 0);
   window.scrollTo(0, 0);
-  viewEl.dataset.ready = '1';
 }
-
-/* lead outcome buttons (live only): Booked / Junk / No answer saved on the server; tapping the chosen one again clears
-   a mis-click. The buttons show what the server answered, never what was merely tapped. */
-document.addEventListener('click', async e => {
-  const b = e.target.closest('[data-outcome]');
-  if (!b) return;
-  e.preventDefault();
-  const wrap = b.closest('[data-lead]');
-  if (!wrap || !api.isLive) return;
-  const outcome = b.classList.contains('is-picked') ? null : b.dataset.outcome;
-  const btns = [...wrap.querySelectorAll('button')];
-  btns.forEach(x => { x.disabled = true; });
-  const r = await api.markLeadOutcome(Number(wrap.dataset.lead), outcome);
-  btns.forEach(x => { x.disabled = false; });
-  wrap.querySelector('.outcomemsg')?.remove();
-  if (!r.ok) { wrap.insertAdjacentHTML('beforeend', `<span class="outcomemsg" role="alert">Not saved: ${esc(r.error)}</span>`); return; }
-  btns.forEach(x => { const on = x.dataset.outcome === r.outcome; x.classList.toggle('is-picked', on); x.setAttribute('aria-pressed', String(on)); });
-});
 
 /* demo-only affordance: the approve buttons acknowledge, so the flow reads as
    real without pretending to write anywhere. */

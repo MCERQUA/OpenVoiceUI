@@ -38,7 +38,6 @@ const BASE = globalThis.JAMDASH_API_BASE || '/social-api/api';   // :6350 behind
 // company/contact/lead/job/estimate/line_item/invoice/payment/cost_entry/time_entry/product/
 // stock_move/document/event/task/person. Distinct from BASE above — leave BASE alone.
 const BIZ_BASE = globalThis.JAMDASH_BIZ_API_BASE || '/api/biz/v1';
-const ADS_BASE = `${BASE}/ads/v1`;   // the platform ads store, same-origin like BASE
 const FIXTURES = 'data';
 
 /* tenant: in live mode the server derives it from the HOSTNAME and rejects a
@@ -106,22 +105,10 @@ export const SOURCES = {
   /* general-business additions (2026-09-28) — every key below is ready:'none'
      because nothing on the box backs any of them yet. Added so the structure
      is visible and views never need to change when a real system lands. */
-  /* ADVERTISING (2026-11-30). Measured numbers: the platform ads store (/api/ads/v1, filled only by the host's
-     read-only collector for tenants in the ads registry); the hub summary's `ads` section says whether this business
-     has any. The human-authored half (settings, owner requests, updates, test board, go-live) is pack:ads records in
-     the business's own store, switched on per business: a 404 there means "not switched on", never an error to hide.
-     Every key is live-only (no fixture), so the demo sandbox shows the honest empty states. */
-  'ads.board':     { live:`${BIZ_BASE}/ads/board`, fixture:null, ready:'live' },
-  'ads.config':    { live:[[`${BIZ_BASE}/ads_config`, { limit: 1 }]], fixture:null, ready:'live' },
-  'ads.results':   { live:[[`${ADS_BASE}/tables/campaigns`, { limit: 5000 }],
-                           [`${ADS_BASE}/tables/campaign_by_date`, { limit: 5000 }]], fixture:null, ready:'live' },
-  'ads.terms':     { live:[[`${ADS_BASE}/tables/search_terms`, { limit: 5000 }]], fixture:null, ready:'live' },
-  'ads.adtext':    { live:[[`${ADS_BASE}/tables/ads`, { limit: 200 }]], fixture:null, ready:'live' },
-  'ads.requests':  { live:[[`${BIZ_BASE}/task`, { where: JSON.stringify({ ads_request: true }), limit: 200, sort: '-updated_at' }]],
-                     fixture:null, ready:'live' },
-  'ads.updates':   { live:[[`${BIZ_BASE}/ads_update`, { limit: 200, sort: '-created_at' }]], fixture:null, ready:'live' },
-  'ads.tests':     { live:[[`${BIZ_BASE}/ads_experiment`, { limit: 200, sort: '-updated_at' }]], fixture:null, ready:'live' },
-  'ads.golive':    { live:[[`${BIZ_BASE}/ads_go_live_step`, { limit: 200, sort: 'n' }]], fixture:null, ready:'live' },
+  'ads.spend':        { live:null, fixture:null, ready:'none', note:'no ad-platform integration exists (this is paid spend, distinct from Get Found, which is organic/SEO)' },
+  'ads.google':        { live:null, fixture:null, ready:'none', note:'no Google Ads API connection exists' },
+  'ads.facebook':      { live:null, fixture:null, ready:'none', note:'no Meta Ads API connection exists' },
+  'ads.instagram':     { live:null, fixture:null, ready:'none', note:'no Meta Ads API connection exists (Instagram ads run through the same Meta Ads platform as Facebook)' },
   'finance.pnl':      { live:null, fixture:null, ready:'none', note:'no accounting/POS integration exists' },
   'finance.invoices': { live:null, fixture:null, ready:'none', note:'no client-side invoicing system exists (distinct from Account > Billing, which is JamBot billing the client)' },
   'finance.expenses': { live:null, fixture:null, ready:'none', note:'no expense tracking system exists' },
@@ -330,26 +317,6 @@ export async function badges() {
   const leads = hub.ok ? hub.data.sections.leads : null;
   const n = leads && leads.state === 'live' ? leads.counts.new : null;
   return { newLeads: Number.isInteger(n) && n > 0 ? n : null };
-}
-
-/** Owner marks a lead Booked / Junk / No answer (null clears a mis-click). Same-origin PUT to the platform lead store,
-    which checks the lead belongs to this business. Never throws: {ok:true, outcome} or {ok:false, error}. Live mode only. */
-export const LEAD_OUTCOMES = ['booked', 'junk', 'no_answer'];
-export async function markLeadOutcome(id, outcome) {
-  if (MODE !== 'live') return { ok: false, error: 'outcomes are saved only on a live business hub' };
-  if (!Number.isInteger(id) && !/^\d+$/.test(String(id))) return { ok: false, error: 'this lead has no id' };
-  if (outcome !== null && !LEAD_OUTCOMES.includes(outcome)) return { ok: false, error: 'not a valid outcome' };
-  try {
-    const res = await fetch(`${BASE}/leads/${encodeURIComponent(String(id))}/outcome?tenant=${encodeURIComponent(tenant())}`, {
-      method: 'PUT', credentials: 'same-origin',
-      headers: { Accept: 'application/json', 'Content-Type': 'application/json' }, body: JSON.stringify({ outcome })
-    });
-    if (!res.ok) return { ok: false, error: plainHttp(res.status), status: res.status };
-    const j = await res.json().catch(() => null);
-    if (!j || !('outcome' in j)) return { ok: false, error: 'the server did not confirm the change' };
-    cache.clear(); rawCache.clear();   // the lead list must re-read what the server now holds
-    return { ok: true, outcome: j.outcome };
-  } catch (e) { return { ok: false, error: 'the server could not be reached' }; }
 }
 
 export function clearCache() { cache.clear(); rawCache.clear(); domainP = null; }
