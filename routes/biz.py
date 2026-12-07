@@ -891,6 +891,11 @@ class PackContext:
         return _body()
 
     @staticmethod
+    def is_platform_admin() -> bool:
+        """The platform operator's session (read-only on a client's decisions: it never approves for the owner)."""
+        return bool(getattr(g, 'biz_admin', False)) and not _agent()
+
+    @staticmethod
     def require_pack(name):
         if not g.biz_store.pack_enabled(name):
             raise SchemaError(404, 'pack_not_enabled', f'The {name} pack is not turned on for this business')

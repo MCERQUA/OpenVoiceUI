@@ -1,0 +1,31 @@
+{
+  "collection": "ads_proposal",
+  "label": "Ads proposal",
+  "label_plural": "Ads proposals",
+  "title_field": "title",
+  "route_owned": "/api/biz/v1/ads/proposals",
+  "description": "A proposed change to the business's ad account (a campaign build or a budget change) waiting for the OWNER's yes or no. Written only through /api/biz/v1/ads/proposals (the generic record routes refuse it): the business's agent proposes, the owner approves or declines from his own signed-in session (an agent key or the platform admin can never decide). Approving only moves it to approved: nothing is sent to Google from here; the ads operator (google-ops) executes later, only inside the per-account ceilings, and only with Mike's words as well while the write path is NEWBORN. Every proposal is also an ads_experiment (hypothesis, metric, review date): every ad dollar must buy knowledge. Never deleted: a withdrawn or declined proposal stays.",
+  "required": ["kind", "title", "hypothesis", "metric", "review_date", "state"],
+  "fields": {
+    "kind": {"type": "enum", "label": "Change", "values": ["campaign_build", "budget_change"]},
+    "title": {"type": "string", "label": "Proposal"},
+    "summary": {"type": "text", "label": "What changes, in plain words"},
+    "hypothesis": {"type": "text", "label": "What we expect to learn"},
+    "metric": {"type": "string", "label": "How we measure it"},
+    "review_date": {"type": "string", "label": "Review date (YYYY-MM-DD)"},
+    "money": {"type": "object", "label": "Money asked for", "description": "{daily_budget_micros, max_cpc_micros, monthly_micros}: whole-cent integers in micros (1 dollar = 1,000,000). The owner's figures for this change; the per-account ceilings are enforced elsewhere (host apply_change)."},
+    "state": {"type": "enum", "label": "State", "values": ["proposed", "approved", "declined", "withdrawn"]},
+    "draft_ref": {"type": "string", "label": "Operator draft id", "description": "The ads operator's draft (data/<t>/ads/approvals/drafts/<id>.json on the platform host) this proposal stands for."},
+    "experiment_id": {"type": "string", "label": "Test board entry"},
+    "proposed_by_role": {"type": "string", "label": "Proposed by"},
+    "claim_check": {"type": "object", "label": "Second reader", "description": "{by, model, verdict PASS, at}: a sonnet/opus reader checked every figure against its source before the owner saw it."},
+    "decided_by": {"type": "string", "label": "Decided by"},
+    "decided_at": {"type": "datetime", "label": "Decided"},
+    "decision_reason": {"type": "text", "label": "Owner's reason (his words)"},
+    "decision_idem_sha256": {"type": "string", "label": "Decision idempotency key (hashed)"},
+    "withdraw_reason": {"type": "text", "label": "Why it was withdrawn"},
+    "idem_sha256": {"type": "string", "label": "Idempotency key (hashed)"},
+    "body": {"type": "text", "label": "Notes (open text)", "description": "Free text the agent writes: anything that does not fit a field. Never parsed for numbers."},
+    "details": {"type": "object", "label": "More details", "description": "Open structured extras (geo, keywords, landing page). Shown as-is; never a measured number."}
+  }
+}
