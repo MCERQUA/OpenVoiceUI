@@ -28,7 +28,7 @@
 import {
   WebGLRenderer, Scene, PerspectiveCamera, HemisphereLight, DirectionalLight, AnimationMixer, LoopOnce, LoopRepeat,
   Box3, Vector3, Quaternion, Matrix4, MeshLambertMaterial, MeshBasicMaterial, Color, SRGBColorSpace, NoToneMapping,
-  Group, Mesh, PlaneGeometry, CanvasTexture, BufferAttribute, GLTFLoader, MeshoptDecoder,
+  Group, Mesh, PlaneGeometry, CanvasTexture, BufferAttribute, TextureLoader, GLTFLoader, MeshoptDecoder,
 } from './three-lite.min.js';
 
 const DEG = Math.PI / 180;
@@ -48,7 +48,10 @@ const FACE_FILL = 0.65;
 /** framing: half-width (units, he is 1 tall) the frame must hold. On a narrow face area (phone portrait) the few
  *  clips that reach wider than this (spin, look_down, air_guitar) are skipped, so he can be drawn ~35% larger;
  *  where the area is wide enough every clip plays. */
-const FRAME_HALF_CAP = 0.37;
+// framing in the app's free area: px kept clear of the canvas edges / app chrome, body thickness around the tracked
+// bone points (sleeves, shoes, finger pads); a clip that needs the camera pulled back further than minZoom x the idle
+// scale is skipped on that screen
+const FIT = { padTop: 34, padBottom: 4, side: 2, sleeve: 0.04, minZoom: 0.5 };
 const ARM = { inward: 3.5 * DEG, forward: 4 * DEG, elbow: 16 * DEG };
 const CLIP_FIX = { headPad: 0.012, floorTol: 0.002 };
 const HAND_PTS = ['Hand', 'HandIndex1', 'HandIndex3', 'HandIndex4', 'HandMiddle1', 'HandMiddle3', 'HandMiddle4', 'HandRing3', 'HandRing4', 'HandPinky3', 'HandPinky4', 'HandThumb2', 'HandThumb3', 'HandThumb4'];
@@ -247,7 +250,8 @@ class Rig {
     this.aimW = { x: 1, v: 0 }; this.yaw = { x: 0, v: 0 }; this.pitch = { x: 0, v: 0 };
     this.eyeX = { x: 0, v: 0 }; this.eyeY = { x: 0, v: 0 }; this.bodyYaw = { x: BASE_YAW, v: 0 }; this.lean = { x: 0, v: 0 }; this.leanTo = 0;
     this.lookMode = 'user'; this.side = 1; this.pointer = null; this.pointerV = new Vector3();
-    this.reach = null; this.reachByClip = {}; this.halfByClip = {}; this.visHalf = 1; this._want = { yaw: 0, pitch: 0, rawYaw: 0 };
+    this.reach = null; this.reachByClip = {}; this.halfByClip = {}; this.ptsByClip = {}; this.fitSet = null; this.obs = []; this.sIdle = 0; this.sNeed = {}; this.scale = 0;
+    this.cam = { s: 0, from: 0, to: 0, t0: 0, dur: 0 }; this.camP = { visH: 1, dist: 1, cyc: 0.5 }; this.pendingUntil = 0; this.visHalf = 1; this._want = { yaw: 0, pitch: 0, rawYaw: 0 };
     this.tmp = { v: new Vector3(), v2: new Vector3(), q: new Quaternion(), pq: new Quaternion(), d: new Quaternion() };
     this.look = { r: new Quaternion(), p: new Quaternion(), prev: new Quaternion(), next: new Quaternion(), step: new Quaternion() };
     this.ik = { a: new Vector3(), b: new Vector3(), c: new Vector3(), d: new Vector3(), n: new Vector3(), e: new Vector3(), q: new Quaternion(),
@@ -261,8 +265,22 @@ class Rig {
   async load(url) {
     const loader = new GLTFLoader();
     loader.setMeshoptDecoder(MeshoptDecoder);
-    const gltf = await loader.loadAsync(url);
+    // The GLB's textures are embedded, so GLTFLoader hands them to an image loader as blob: URLs. In Chrome its
+    // default is ImageBitmapLoader, which fetch()es the blob: URL, and the app's CSP (connect-src 'self' wss: https:)
+    // blocks that: the suit and monitor then render untextured (white). An <img> load is covered by img-src blob:,
+    // so the parser gets the plain TextureLoader instead (same decode, flipY / colour space still set by GLTFLoader).
+    let texExpected = 0;
+    loader.register((parser) => {
+      parser.textureLoader = new TextureLoader(parser.options.manager);
+      texExpected = (parser.json.textures || []).length;
+      return { name: 'mf_img_textures' };
+    });
+    const gltf = await loader.loadAsync(url);   // resolves only after every texture has loaded (or failed)
     const model = gltf.scene;
+    const maps = new Set();
+    model.traverse((o) => { if (o.isMesh) for (const m of [].concat(o.material)) if (m.map && m.map.image) maps.add(m.map.image); });
+    this.texStats = { expected: texExpected, loaded: maps.size };
+    if (maps.size < texExpected) console.warn('[mascot-full] textures loaded ' + maps.size + ' of ' + texExpected);
     this.model = model;
     const old = [];
     model.traverse((o) => {
@@ -400,21 +418,24 @@ class Rig {
     const names = ['Hand', ...HAND_PTS.slice(1)];
     const bonesToTrack = [];
     for (const s of ['Left', 'Right']) for (const n of names) if (B[s + n]) bonesToTrack.push(B[s + n]);
-    for (const n of ['LeftToe_End', 'RightToe_End', 'LeftFoot', 'RightFoot', 'Hips']) if (B[n]) bonesToTrack.push(B[n]);
+    for (const n of ['LeftToe_End', 'RightToe_End', 'LeftFoot', 'RightFoot', 'Hips', 'LeftShoulder', 'RightShoulder',
+      'LeftArm', 'RightArm', 'LeftForeArm', 'RightForeArm']) if (B[n]) bonesToTrack.push(B[n]);
     const p = new Vector3();
     for (const name of PLAYED) {
       const clip = this.clips.get(name);
       if (!clip) continue;
       const box = new Box3();
+      const pts = [];
       const a = this.mixer.clipAction(clip);
       a.reset(); a.play();
       for (let k = 0; k <= 12; k++) {
         this.mixer.setTime((clip.duration * k) / 12 - (k === 12 ? 1e-3 : 0));
         head && head.scale.setScalar(HEAD_SCALE);
         this.char.updateMatrixWorld(true);
-        for (const b of bonesToTrack) add(box, p.setFromMatrixPosition(b.matrixWorld));
-        if (head && this.headPts) for (const hp of this.headPts) add(box, p.copy(hp).applyMatrix4(head.matrixWorld));
+        for (const b of bonesToTrack) { add(box, p.setFromMatrixPosition(b.matrixWorld)); pts.push(v.x, v.y, v.z); }
+        if (head && this.headPts) for (const hp of this.headPts) { add(box, p.copy(hp).applyMatrix4(head.matrixWorld)); pts.push(v.x, v.y, v.z); }
       }
+      this.ptsByClip[name] = new Float32Array(pts);   // every sampled point, for the exact fit in setSize
       a.stop();
       this.reachByClip[name] = [box.min.x, box.max.x, box.min.y, box.max.y].map((x) => +x.toFixed(3));
       this.halfByClip[name] = Math.max(-box.min.x, box.max.x);
@@ -434,7 +455,7 @@ class Rig {
   }
   has(name) { return this.clips.has(name); }
   /** the clip's whole reach fits the current frame (a narrow phone frame skips the widest few) */
-  fits(name) { const h = this.halfByClip[name]; return h === undefined || h <= this.visHalf * 0.985; }
+  fits(name) { return !this.fitSet || !this.ptsByClip[name] || this.fitSet.has(name); }
   clipLen(name) { const c = this.clips.get(name); return c ? c.duration : 0; }
   later(sec, fn) { this.timers.push({ at: this.time + sec, fn }); }
 
@@ -444,7 +465,16 @@ class Rig {
     if (!this.mixer || !this.loop) return 0;
     const seq = names.filter((n) => this.clips.has(n));
     if (!seq.length) return 0;
+    // the camera pulls back to the widest clip's frame first (the clip starts once it is there), so a wide gesture
+    // never reaches under the app's side buttons; it comes back in after the clip has faded out (update())
     let delay = 0;
+    if (this.sIdle) {
+      let need = this.sIdle;
+      for (const n of seq) if (this.sNeed[n]) need = Math.min(need, this.sNeed[n]);
+      if (need < this.cam.s - 0.5) delay = this.zoomTo(need);
+      else if (this.cam.dur > 0 && this.cam.to > need) this.zoomTo(need);
+      this.pendingUntil = this.time + delay + 0.05;
+    }
     seq.forEach((name, i) => {
       const p = CLIP_PLAY[name] || {};
       const last = i === seq.length - 1;
@@ -502,28 +532,103 @@ class Rig {
   }
   setLookMode(m) { if (m === 'side' && this.lookMode !== 'side') this.side = Math.random() < 0.5 ? -1 : 1; this.lookMode = m; }
 
-  setSize(cssW, cssH, dpr) {
+  /** Size + frame. obs = app chrome rects in canvas CSS px ({l,t,r,b}) that sit over the canvas. Every sampled
+   *  point of every clip he plays (hands, fingers, arms, feet, monitor corners) is projected through the real
+   *  camera at a candidate scale: a clip fits when all its points stay inside the canvas, below the top pad and off
+   *  every obstacle. Idle he is framed at the largest scale his idle pose fits; each clip gets the largest scale it
+   *  fits at, and play() dollies the camera back to it before the clip starts (feet stay on the bottom pad). */
+  setSize(cssW, cssH, dpr, obs) {
     this.cssW = cssW; this.cssH = cssH;
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(cssW, cssH, false);
     const aspect = cssW / cssH;
     this.camera.aspect = aspect;
-    // frame the whole reach of every clip he plays (full body, raised hands included), centred
-    const r = this.reach;
-    const x0 = r ? Math.min(r.min.x, -0.2) : -0.3, x1 = r ? Math.max(r.max.x, 0.2) : 0.3;
-    const y0 = r ? Math.min(r.min.y, 0) : 0, y1 = r ? Math.max(r.max.y, 1) : 1.05;
-    const halfX = Math.min(Math.max(-x0, x1), FRAME_HALF_CAP);   // centred on his own axis
-    const visH = Math.max((y1 - y0) * 1.08, (2 * halfX * 1.08) / aspect);
-    this.visH = visH;
-    this.visHalf = (visH * aspect) / 2;
-    const dist = visH / 2 / Math.tan((FOV / 2) * DEG);
-    const cyc = (y0 + y1) / 2;
-    this.camera.position.set(0, cyc, dist);
-    this.camera.lookAt(0, cyc, 0);
+    this.obs = obs || [];
+    const r = this.reach, tanH = Math.tan((FOV / 2) * DEG);
+    const y0 = r ? Math.min(r.min.y, 0) : 0;
+    const names = [...PLAYED].filter((n) => this.ptsByClip[n]);
+    const idle = this.ptsByClip.idle_breathe;
+    const place = (sc, out) => {     // camera for px-per-unit sc: centred on his axis, lowest idle point on the bottom pad
+      const visH = cssH / sc, dist = visH / 2 / tanH;
+      let cyc = y0 - FIT.padBottom / sc + visH / 2;
+      if (idle) for (let it = 0; it < 2; it++) {
+        let maxPy = -Infinity;
+        for (let i = 0; i < idle.length; i += 3) { const k = dist / (dist - idle[i + 2]); maxPy = Math.max(maxPy, cssH / 2 - (idle[i + 1] - cyc) * sc * k); }
+        cyc += (maxPy - (cssH - FIT.padBottom)) / sc;
+      }
+      out.visH = visH; out.dist = dist; out.cyc = cyc;
+      return out;
+    };
+    const fitsAt = (name, sc, P, why) => {
+      const pts = this.ptsByClip[name], mg = FIT.sleeve * sc, o = this.obs;
+      for (let i = 0; i < pts.length; i += 3) {
+        const k = P.dist / (P.dist - pts[i + 2]);
+        const px = cssW / 2 + pts[i] * sc * k, py = cssH / 2 - (pts[i + 1] - P.cyc) * sc * k;
+        if (py - mg < FIT.padTop || py > cssH + mg || px - mg < FIT.side || px + mg > cssW - FIT.side) {
+          if (why) why.r = py - mg < FIT.padTop ? 'top' : py > cssH + mg ? 'bottom' : 'side';
+          return false;
+        }
+        for (let j = 0; j < o.length; j++) if (py + mg > o[j].t && py - mg < o[j].b && px + mg > o[j].l && px - mg < o[j].r) { if (why) why.r = 'chrome'; return false; }
+      }
+      return true;
+    };
+    this._fit = { place, fitsAt, names };
+    if (r && idle) {
+      // idle frame: the largest scale the idle pose fits (3% steps down from "fills the height")
+      const top = this.reachByClip.idle_breathe ? this.reachByClip.idle_breathe[3] : 1;
+      let sc = (cssH - FIT.padTop - FIT.padBottom) / Math.max(0.5, top - y0);
+      while (sc > 20 && !fitsAt('idle_breathe', sc, place(sc, this.camP))) sc *= 0.97;
+      this.sIdle = sc;
+      // each clip's frame: the largest scale at or under the idle one where all of it fits
+      this.sNeed = {}; this.fitSet = new Set();
+      for (const n of names) {
+        for (let k = sc; k >= sc * FIT.minZoom; k *= 0.97) if (fitsAt(n, k, place(k, this.camP))) { this.sNeed[n] = k; this.fitSet.add(n); break; }
+      }
+      const cur = this.oneShot ? this.sNeed[this.oneShot.getClip().name] : 0;
+      this.cam.dur = 0;
+      this.applyCam(Math.min(sc, cur || sc));
+    } else {         // no reach yet: a whole-body frame
+      this.fitSet = null; this.sIdle = 0;
+      this.applyCam(cssH / Math.max(1.16, (2 * 0.37 * 1.08) / aspect));
+    }
+  }
+  /** camera for px-per-unit sc (feet held on the bottom pad, centred on his axis); no allocation */
+  applyCam(sc) {
+    const P = this.camP;
+    if (this._fit && this.reach && this.ptsByClip.idle_breathe) this._fit.place(sc, P);
+    else { P.visH = this.cssH / sc; P.dist = P.visH / 2 / Math.tan((FOV / 2) * DEG); P.cyc = P.visH / 2 - 0.04; }
+    this.cam.s = sc; this.scale = sc;
+    this.visH = P.visH;
+    this.visHalf = (P.visH * this.camera.aspect) / 2;
+    this.camera.position.set(0, P.cyc, P.dist);
+    this.camera.lookAt(0, P.cyc, 0);
     this.camera.updateProjectionMatrix();
     this.camera.updateMatrixWorld();
   }
-  get pxPerUnit() { return this.cssH / (this.visH || 1.16); }
+  /** start an eased dolly to scale sc; returns its length (s) */
+  zoomTo(sc) {
+    const c = this.cam;
+    if (Math.abs(sc - c.s) < 0.5) { c.dur = 0; return 0; }
+    c.from = c.s; c.to = sc; c.t0 = this.time; c.dur = 0.3 + 0.6 * Math.min(1, Math.abs(1 - sc / c.s));
+    return c.dur;
+  }
+  /** test readout (state() only): per clip, the largest px-per-unit (3% steps) at which it fits this canvas */
+  fitReport() {
+    const f = this._fit; if (!f) return null;
+    if (this._fitRep && this._fitRep.f === f) return this._fitRep.out;
+    const out = {};
+    const P = {}, P2 = {};
+    for (let sc = 900; sc > 120; sc *= 0.97) {
+      f.place(sc, P);
+      for (const n of f.names) if (!(n in out) && f.fitsAt(n, sc, P)) {
+        const why = {}; const s2 = sc / 0.97; f.fitsAt(n, s2, f.place(s2, P2), why);
+        out[n] = Math.round(sc) + ':' + (why.r || '-');
+      }
+    }
+    this._fitRep = { f, out };
+    return out;
+  }
+  get pxPerUnit() { return this.scale || this.cssH / (this.visH || 1.16); }
 
   /** pointer in canvas-local CSS px -> a point on the plane z = 0.8 in front of him */
   setPointer(x, y) {
@@ -693,6 +798,13 @@ class Rig {
     this.time += dt;
     const t = this.time;
     for (let i = this.timers.length - 1; i >= 0; i--) if (this.timers[i].at <= t) { const fn = this.timers[i].fn; this.timers.splice(i, 1); fn(); }
+    const c = this.cam;
+    if (c.dur > 0) {
+      const u = Math.min(1, (t - c.t0) / c.dur), e = u * u * (3 - 2 * u);
+      this.applyCam(c.from + (c.to - c.from) * e);
+      if (u >= 1) c.dur = 0;
+    } else if (this.sIdle && c.s < this.sIdle - 0.5 && !this.oneShot && t > this.pendingUntil
+      && t - this.lastOut.t > ((CLIP_PLAY[this.lastOut.name] || {}).fadeOut ?? 0.2) + 0.15) this.zoomTo(this.sIdle);
     // 1. joints this layer writes back to last frame's clip pose, 2. the clip
     const cp = this.clipPose;
     for (let i = 0; i < cp.length; i++) cp[i][0].quaternion.copy(cp[i][1]);
@@ -783,6 +895,21 @@ class Rig {
     return (q[2] - q[0]) * (q[7] - q[1]) - (q[3] - q[1]) * (q[6] - q[0]) > 0;
   }
 
+  /** test readout (state() only, never per frame): canvas CSS px of a jacket point on the side away from the pocket square and a point on the
+   *  monitor's chin just under the glass, for colour checks */
+  anchors() {
+    const B = this.bones, v = new Vector3(), q = this.quad, out = {};
+    if (B.Spine1) {
+      B.Spine1.getWorldPosition(v); v.x -= 0.075; v.y -= 0.04; v.project(this.camera);
+      out.jacket = [((v.x + 1) / 2) * this.cssW, ((1 - v.y) / 2) * this.cssH].map((x) => +x.toFixed(1));
+    }
+    if (this.screenQuad()) {
+      const bx = (q[4] + q[6]) / 2, by = (q[5] + q[7]) / 2, tx = (q[0] + q[2]) / 2, ty = (q[1] + q[3]) / 2;
+      out.chin = [bx + (bx - tx) * 0.2, by + (by - ty) * 0.2].map((x) => +x.toFixed(1));
+    }
+    return out;
+  }
+
   /** torso-width body rect in canvas CSS px (click target) */
   bodyRect(out) {
     const r = this.reach;
@@ -860,15 +987,18 @@ export async function mount(opts) {
   container.insertBefore(canvas, container.firstChild);
 
   let W = 0, H = 0, OX = 0, OY = 0, dpr = Math.min(window.devicePixelRatio || 1, DPR_MAX), dprDropped = false;
-  /** The part of the face area the app's own chrome leaves clear: the transcript panel across the bottom and the
-   *  edge-tab columns at the sides sit on top of the face area, so he is framed inside what they leave (kept
-   *  centred: the same inset both sides). Re-read about once a second, so a panel that opens or closes re-frames. */
+  /** The face area the app's own chrome leaves clear. The transcript panel across the bottom ends the canvas above
+   *  it; the edge-tab columns at the sides only cover part of the height, so they are passed to the fit as obstacles
+   *  (he may be wider than the gap between them above and below, never across them). Re-read about once a second,
+   *  so a panel that opens or closes re-frames. */
   const CHROME = ['#transcript-panel', '.controls-left', '.controls-right'];
-  let FX = 0, FY = 0, FW = 0, FH = 0, chromeKey = '';
+  const GAP = 4;
+  let FX = 0, FY = 0, FW = 0, FH = 0, chromeKey = '', OBS = [];
   const freeRect = () => {
     const cw = container.clientWidth, ch = container.clientHeight;
     const cr = container.getBoundingClientRect();
-    let y1 = ch, side = 0, key = '';
+    let y1 = ch, key = '';
+    const obs = [];
     for (const sel of CHROME) {
       const el = document.querySelector(sel);
       if (!el || container.contains(el)) continue;
@@ -879,19 +1009,18 @@ export async function mount(opts) {
       const l = r.left - cr.left, t = r.top - cr.top, rr = r.right - cr.left, b = r.bottom - cr.top;
       if (rr <= 0 || l >= cw || b <= 0 || t >= ch) continue;
       key += sel + Math.round(l) + ',' + Math.round(t) + ',' + Math.round(r.width) + ',' + Math.round(r.height) + ';';
-      if (r.width > cw * 0.5 && t > ch * 0.45) y1 = Math.min(y1, t - 6);          // a panel across the lower part
-      else if (r.width < cw * 0.3 && l < cw * 0.2) side = Math.max(side, rr + 4);  // a column at the left edge
-      else if (r.width < cw * 0.3 && rr > cw * 0.8) side = Math.max(side, cw - l + 4);
+      if (r.width > cw * 0.5 && t > ch * 0.45) y1 = Math.min(y1, t - 6);   // a panel across the lower part
+      else if (r.width < cw * 0.3) obs.push({ l: l - GAP, t: t - GAP, r: rr + GAP, b: b + GAP });
     }
-    side = Math.min(side, cw * 0.2);
     y1 = Math.max(y1, ch * 0.55);
-    return { x: side, y: 0, w: cw - 2 * side, h: y1, key: key + cw + 'x' + ch };
+    return { x: 0, y: 0, w: cw, h: y1, obs, key: key + cw + 'x' + ch };
   };
   const layout = () => {
     const cw = container.clientWidth, ch = container.clientHeight;
     if (!cw || !ch) return;
     const fr = freeRect();
     FX = Math.round(fr.x); FY = Math.round(fr.y); FW = Math.round(fr.w); FH = Math.round(fr.h); chromeKey = fr.key;
+    OBS = fr.obs.map((o) => ({ l: o.l - FX, t: o.t - FY, r: o.r - FX, b: o.b - FY }));
     const cs = canvas.style;
     cs.left = FX + 'px'; cs.top = FY + 'px'; cs.width = FW + 'px'; cs.height = FH + 'px';
     // face-box = the glass: the group fills FACE_FILL of the width, centred; the original box size comes back on stop
@@ -904,7 +1033,7 @@ export async function mount(opts) {
     box.style.width = W.toFixed(1) + 'px'; box.style.height = H.toFixed(1) + 'px';
     box.style.paddingTop = ((H - gh) / 2).toFixed(1) + 'px';
     OX = box.offsetLeft; OY = box.offsetTop;            // layout position (transforms do not move it): read once here
-    rig.setSize(FW, FH, dpr);
+    rig.setSize(FW, FH, dpr, OBS);
   };
   layout();
 
@@ -1037,7 +1166,7 @@ export async function mount(opts) {
       st.winFrames++;
       if (now - st.winStart > 2000) {
         const avg = (now - st.winStart) / st.winFrames;
-        if (avg > 45 && dpr > 1) { dpr = 1; dprDropped = true; st.dpr = 1; rig.setSize(FW, FH, 1); }
+        if (avg > 45 && dpr > 1) { dpr = 1; dprDropped = true; st.dpr = 1; rig.setSize(FW, FH, 1, OBS); }
         st.winStart = now; st.winFrames = 0;
       }
     }
@@ -1099,7 +1228,7 @@ export async function mount(opts) {
         boxPx: [Math.round(W), Math.round(H)], glassAspect: rig.screen ? +rig.screen.aspect.toFixed(3) : null,
         quad: Array.from(rig.quad, (x) => +x.toFixed(1)), clips: rig.clips.size, played: PLAYED.size,
         reach: rig.reach ? [rig.reach.min.x, rig.reach.max.x, rig.reach.min.y, rig.reach.max.y].map((x) => +x.toFixed(3)) : null,
-        frame: [FX, FY, FW, FH], reachByClip: rig.reachByClip, skipped: [...PLAYED].filter((n) => !rig.fits(n)), visHalf: +rig.visHalf.toFixed(3), fix: rig.fixStats, pxPerUnit: +rig.pxPerUnit.toFixed(1), reduced: !!reduced,
+        frame: [FX, FY, FW, FH], obs: OBS.map((o) => [o.l, o.t, o.r, o.b].map(Math.round)), reachByClip: rig.reachByClip, skipped: [...PLAYED].filter((n) => !rig.fits(n)), visHalf: +rig.visHalf.toFixed(3), fix: rig.fixStats, tex: rig.texStats, anchors: rig.anchors(), fitReport: rig.fitReport(), scale: +(rig.scale || 0).toFixed(1), sIdle: +rig.sIdle.toFixed(1), sNeedMin: Object.entries(rig.sNeed).sort((a, b) => a[1] - b[1]).slice(0, 4).map(([n, v]) => n + ":" + Math.round(v)), pxPerUnit: +rig.pxPerUnit.toFixed(1), reduced: !!reduced,
       };
     },
   };
