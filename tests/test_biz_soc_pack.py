@@ -19,9 +19,14 @@ import pytest
 
 from tests.test_biz_feed import B, KEY, OWNER, Container, clerk, platform  # noqa: F401
 
+for _t in ('danielle', 'allstate'):          # the two businesses of the self-approval ruling (danielle-sms 517)
+    OWNER.setdefault(_t, f'user_owner_{_t}')
+    KEY.setdefault(_t, f'agent-key-{_t}-0123456789')
+
 S = f'{B}/soc'
-TEAM = {'tenant-a': 'user_team_a', 'tenant-b': 'user_team_b'}
-OWNER2 = {'tenant-a': 'user_owner2_a', 'tenant-b': 'user_owner2_b'}
+TEAM = {'tenant-a': 'user_team_a', 'tenant-b': 'user_team_b', 'danielle': 'user_team_d', 'allstate': 'user_team_s'}
+OWNER2 = {'tenant-a': 'user_owner2_a', 'tenant-b': 'user_owner2_b', 'danielle': 'user_owner2_d',
+          'allstate': 'user_owner2_s'}
 ADMIN = 'user_platform_admin'
 SRC = {'channel': 'sms', 'ref': 'msg-9', 'confidence': 0.9, 'words': 'make the holiday post'}
 PNG = b'\x89PNG\r\n\x1a\n' + b'\x00' * 64
@@ -459,6 +464,46 @@ def test_a_delegate_approves_only_when_the_platform_and_the_owner_both_allow_it(
         c.close()
 
 
+# ── host ruling 2026-12-07 (danielle-sms 517): an owner may approve their own post only where the admin allows ──
+def test_danielle_owner_self_approves_her_own_brand_post_and_it_is_marked(tmp_path, platform, clerk):  # noqa: F811
+    c = SocContainer('danielle', tmp_path / 'c', platform, clerk)
+    try:
+        c.owner('POST', f'{B}/packs/social/enable', json={})
+        assert c.owner('GET', f'{S}/settings').get_json()['owner_may_approve_own'] is False     # default OFF
+        r = c.owner('PUT', f'{S}/settings', json={'owner_may_approve_own': True})
+        assert r.status_code == 403 and r.get_json()['code'] == 'admin_only'                    # owner cannot
+        r = c.admin('PUT', f'{S}/settings', json={'owner_may_approve_own': True})
+        assert r.status_code == 200 and r.get_json()['owner_may_approve_own'] is True
+        p = _new(c, who='owner')                                                                 # her own post
+        assert c.owner('GET', f'{S}/posts?view=needs_me').get_json()['counts']['needs_me'] == 1
+        r = _approve(c, p)
+        assert r.status_code == 200 and r.get_json()['state'] == 'approved', r.get_json()
+        assert r.get_json()['approvals'][0]['self_approved'] is True
+        full = _get(c, p['id'])
+        assert full['verdict']['verdict'] == 'OWNER-APPROVED'
+        row = [e for e in c.owner('GET', f'{S}/posts/{p["id"]}/timeline').get_json()['events']
+               if e['type'] == 'soc_approved'][0]
+        assert row['diff']['self_approved'] is True
+        mine = _new(c, who='team')                                                               # still never team
+        assert _approve(c, mine, 'team').status_code == 403
+    finally:
+        c.close()
+
+
+def test_allstate_owner_self_approval_stays_refused(tmp_path, platform, clerk):  # noqa: F811
+    c = SocContainer('allstate', tmp_path / 'c', platform, clerk)
+    try:
+        c.owner('POST', f'{B}/packs/social/enable', json={})
+        p = _new(c, who='owner')
+        r = _approve(c, p)
+        assert r.status_code == 403 and r.get_json()['code'] == 'approver_is_creator'
+        assert c.owner('GET', f'{S}/posts?view=needs_me').get_json()['counts']['needs_me'] == 0
+        _force_state(c, p['id'], 'approved')
+        assert _get(c, p['id'])['verdict']['verdict'] == 'NOT-APPROVED'
+    finally:
+        c.close()
+
+
 # ── the publisher's door: dry run only, verdict re-derived now ─────────────────────────────────
 def test_publisher_door_refuses_until_every_condition_holds_and_records_only_a_dry_run(world):
     a = world['a']
@@ -479,6 +524,10 @@ def test_publisher_door_refuses_until_every_condition_holds_and_records_only_a_d
     assert r.status_code == 200, r.get_json()
     b = r.get_json()
     assert b['postiz_type'] == 'draft' and b['verdict']['verdict'] == 'OWNER-APPROVED'
+    assert a.agent('GET', bundle + '/media/x').status_code == 404
+    r = a.agent('GET', bundle + '/media/0')                                                  # a site link, not bytes
+    assert r.status_code == 404 and r.get_json()['code'] == 'not_stored'
+    assert a.owner('GET', bundle + '/media/0').get_json()['code'] == 'publisher_only'
     rec = f'{S}/posts/{p["id"]}/postiz'
     r = a.agent('POST', rec, json={'mode': 'scheduled', 'content_hash': b['content_hash'], 'source': SRC})
     assert r.status_code == 409 and r.get_json()['code'] == 'live_not_enabled'

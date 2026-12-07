@@ -29,6 +29,9 @@ release, the dry-run record), never read from `state` alone. A post is OWNER-APP
      settings.approvers) or a delegate while delegation is on, after the last row that reset approval
      (new version, changes requested, rejected, withdrawn, restored, unapproved, sent);
   3. that approver is not the login that created the post (pilot rule), and a delegate also did not make the version;
+     EXCEPT an owner approving the owner's own post where the platform admin set owner_may_approve_own (host ruling
+     2026-12-07, danielle-sms 517: on for danielle's own brand only, client businesses stay off); such an approval is
+     marked self_approved in the post's approvals and in its activity row;
   4. the content_hash recorded in that row equals the hash recomputed NOW from the stored version;
   5. with approvers_rule = all, every approver has such a row.
 Anything else is NOT-APPROVED (with the reason). The host publisher (MIKE-AI scripts/social/soc-publisher.py)
@@ -67,7 +70,8 @@ VIEW_ALIASES = {'needs_you': 'needs_me'}
 SETTINGS_DEFAULT = {'approval_authority': 'owner_only', 'delegates': [], 'approvers': [], 'approvers_rule': 'any',
                     'after_approve': 'postiz_draft', 'meta_visibility': 'dev_mode',
                     'platforms_enabled': ['facebook', 'instagram', 'google_business'], 'publisher_mode': 'off',
-                    'undo_window_min': 10, 'pause_all': False}
+                    'undo_window_min': 10, 'pause_all': False, 'owner_may_approve_own': False}
+ADMIN_ONLY_SETTINGS = ('owner_may_approve_own',)
 CAPTION_LIMITS = {'facebook': 63206, 'instagram': 2200, 'google_business': 1500, 'youtube': 5000, 'tiktok': 2200,
                   'linkedin': 3000, 'x': 280}
 MAX_MEDIA = 10
@@ -128,6 +132,13 @@ def approvers(settings) -> set:
     owners, _ = owner_logins()
     narrowed = {a for a in (settings.get('approvers') or []) if a in owners}
     return narrowed or owners
+
+
+def may_self_approve(settings, by) -> bool:
+    """An OWNER approving a post that owner made: only where the platform admin set owner_may_approve_own (host
+    ruling 2026-12-07, danielle-sms 517: on for danielle's own brand only; client businesses stay off). Never a
+    delegate."""
+    return bool(settings.get('owner_may_approve_own')) and by in approvers(settings)
 
 
 def delegates(settings) -> set:
@@ -332,7 +343,7 @@ def approval_verdict(store, post, settings=None, version=None) -> dict:
                 counted = {}
         elif t == 'soc_approved':
             by = ev['by'] or ''
-            if by == post.get('created_by'):
+            if by == post.get('created_by') and not may_self_approve(settings, by):
                 continue
             if by in appr:
                 counted[by] = d
@@ -374,7 +385,8 @@ def view_of(post, by, role, settings):
     if s == 'awaiting_approval':
         mine = any(a.get('by') == by and a.get('version') == post['data'].get('current_version')
                    for a in (post['data'].get('approvals') or []))
-        if role in ('owner', 'delegate') and not mine and by != post.get('created_by'):
+        if role in ('owner', 'delegate') and not mine and (by != post.get('created_by')
+                                                           or may_self_approve(settings, by)):
             return 'needs_me'
         return 'waiting'
     return {'draft': 'drafts', 'changes_requested': 'changes', 'revised': 'changes', 'approved': 'approved',
@@ -414,7 +426,7 @@ def card(store, post, by, role, settings, *, version=None):
     v = version['data']
     d = post['data']
     you_can_approve = role in ('owner', 'delegate') and effective_state(post) == 'awaiting_approval' \
-        and by != post.get('created_by')
+        and (by != post.get('created_by') or may_self_approve(settings, by))
     return {
         'id': post['id'], 'record_version': post['version'], 'title': d.get('title'),
         'state': d.get('state'), 'effective_state': effective_state(post), 'view': view_of(post, by, role, settings),
@@ -652,7 +664,8 @@ def register_routes(bp, api, ctx):
             raise _err(409, 'post_by_passed', 'The must-go-out-by time has passed; this post can no longer go out')
         if s != 'awaiting_approval':
             raise _err(409, 'bad_state', f'This post is not waiting for approval (it is {s})')
-        if by == p.get('created_by'):
+        self_approved = by == p.get('created_by')
+        if self_approved and not may_self_approve(st, by):
             raise _err(403, 'approver_is_creator', 'The person who made a post does not approve it')
         ver = _version(store, p)
         if role == 'delegate' and by == ver.get('created_by'):
@@ -663,6 +676,8 @@ def register_routes(bp, api, ctx):
         owners = sorted(approvers(st))
         if role == 'delegate':
             entry['on_behalf_of'] = owners
+        if self_approved:
+            entry['self_approved'] = True                 # shown on the card: "approved by the owner, who made it"
         appr.append(entry)
         complete = st['approvers_rule'] != 'all' or all(o in {a['by'] for a in appr}
                                                         for o in owners if o != 'local:owner')
@@ -670,8 +685,8 @@ def register_routes(bp, api, ctx):
                          expected_version=p['version'], by=by, agent=False, via_pack=True, route=True)
         store.note_activity(collection=POST, record_id=p['id'], type_='soc_approved', by=by,
                             diff={'version': n, 'content_hash': h, 'role': role, 'complete': complete,
-                                  'rule': st['approvers_rule'], **({'on_behalf_of': owners} if role == 'delegate'
-                                                                    else {})})
+                                  'rule': st['approvers_rule'], 'self_approved': self_approved,
+                                  **({'on_behalf_of': owners} if role == 'delegate' else {})})
         return p
 
     @route('/posts/<pid>/approve', ['POST'], 'approve')
@@ -1045,6 +1060,10 @@ def register_routes(bp, api, ctx):
         patch = {k: b[k] for k in SETTINGS_DEFAULT if k in b}
         if not patch:
             raise _err(422, 'nothing_to_change', 'Send at least one setting')
+        if any(k in patch for k in ADMIN_ONLY_SETTINGS) and not _is_admin():
+            raise _err(403, 'admin_only', 'Only the platform admin changes who may approve their own posts')
+        if 'owner_may_approve_own' in patch and not isinstance(patch['owner_may_approve_own'], bool):
+            raise _err(422, 'bad_setting', 'owner_may_approve_own is true or false')
         if patch.get('publisher_mode') == 'live':
             raise _err(409, 'live_not_available', 'Live posting to Postiz is not switched on in this version: it '
                                                   'waits on decisions still open and a publisher with a clean record')
@@ -1123,9 +1142,12 @@ def register_routes(bp, api, ctx):
                         'after_approve': st['after_approve'], 'publisher_mode': st['publisher_mode'],
                         'postiz_type': 'draft', 'meta_visibility': st['meta_visibility'], 'verdict': v})
 
-    @route('/posts/<pid>/publish-bundle/media/<int:idx>', ['GET'], 'publish_media')
+    @route('/posts/<pid>/publish-bundle/media/<idx>', ['GET'], 'publish_media')
     def publish_media(pid, idx):
         store, st, by, agent, role = who()
+        if not re.fullmatch(r'[0-9]{1,2}', idx or ''):
+            raise _err(404, 'not_found', 'No picture at that position')
+        idx = int(idx)
         if not agent:
             raise _err(403, 'publisher_only', 'Only the publisher reads the bundle')
         p = _post(store, pid)
