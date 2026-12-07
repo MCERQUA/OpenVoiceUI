@@ -1,0 +1,82 @@
+{
+  "collection": "soc_version",
+  "label": "Post version",
+  "label_plural": "Post versions",
+  "title_field": "n",
+  "description": "Immutable content of one version of a social post (append_only): caption, hashtags, link, media (biz-file ids or this site's /uploads paths), per-platform captions. content_hash is computed by the server; an approval names the hash it covered.",
+  "required": [
+    "post",
+    "n",
+    "content_hash"
+  ],
+  "route_owned": "/api/biz/v1/soc",
+  "append_only": true,
+  "fields": {
+    "post": {
+      "type": "ref",
+      "label": "Post",
+      "ref": "soc_post"
+    },
+    "n": {
+      "type": "integer",
+      "label": "Version number",
+      "min": 1
+    },
+    "caption": {
+      "type": "text",
+      "label": "Caption (fallback for every platform)"
+    },
+    "hashtags": {
+      "type": "list",
+      "label": "Hashtags",
+      "items": "string"
+    },
+    "link": {
+      "type": "url",
+      "label": "Link"
+    },
+    "utm": {
+      "type": "object",
+      "label": "Tracking tags"
+    },
+    "media": {
+      "type": "list",
+      "label": "Pictures and video",
+      "items": "object"
+    },
+    "per_platform": {
+      "type": "object",
+      "label": "Per-platform captions"
+    },
+    "platforms": {
+      "type": "list",
+      "label": "Platforms",
+      "items": "string"
+    },
+    "made_how": {
+      "type": "enum",
+      "label": "How it was made",
+      "values": [
+        "upload",
+        "edit",
+        "regenerate",
+        "auto-caption",
+        "agent",
+        "import"
+      ]
+    },
+    "parent": {
+      "type": "integer",
+      "label": "Made from version"
+    },
+    "diff_summary": {
+      "type": "text",
+      "label": "What changed"
+    },
+    "content_hash": {
+      "type": "string",
+      "label": "Content fingerprint",
+      "format": "sha256"
+    }
+  }
+}

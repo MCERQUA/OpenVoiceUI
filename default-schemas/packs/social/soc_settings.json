@@ -1,0 +1,79 @@
+{
+  "collection": "soc_settings",
+  "label": "Social approval settings",
+  "label_plural": "Social approval settings",
+  "title_field": "after_approve",
+  "description": "ONE per business. The three questions Mike has not answered yet are settings with the SAFE default: approval_authority=owner_only, after_approve=postiz_draft, meta_visibility=dev_mode; publisher_mode=off (nothing is pushed to Postiz at all until an owner or the platform admin turns on dry_run; live is refused by this engine version). Written only by an owner login or the platform admin, never the agent key.",
+  "required": [],
+  "route_owned": "/api/biz/v1/soc",
+  "singleton": true,
+  "fields": {
+    "approval_authority": {
+      "type": "enum",
+      "label": "Who may approve",
+      "values": [
+        "owner_only",
+        "owner_or_delegate"
+      ]
+    },
+    "delegates": {
+      "type": "list",
+      "label": "Delegate logins (clerk:<id>)",
+      "items": "string"
+    },
+    "approvers": {
+      "type": "list",
+      "label": "Approver logins (a subset of the owner logins; empty = all owners)",
+      "items": "string"
+    },
+    "approvers_rule": {
+      "type": "enum",
+      "label": "With several approvers",
+      "values": [
+        "any",
+        "all"
+      ]
+    },
+    "after_approve": {
+      "type": "enum",
+      "label": "After the owner approves",
+      "values": [
+        "postiz_draft",
+        "postiz_schedule",
+        "final_click"
+      ]
+    },
+    "meta_visibility": {
+      "type": "enum",
+      "label": "Meta app",
+      "values": [
+        "dev_mode",
+        "live"
+      ]
+    },
+    "platforms_enabled": {
+      "type": "list",
+      "label": "Platforms used",
+      "items": "string"
+    },
+    "publisher_mode": {
+      "type": "enum",
+      "label": "Postiz publisher",
+      "values": [
+        "off",
+        "dry_run",
+        "live"
+      ]
+    },
+    "undo_window_min": {
+      "type": "integer",
+      "label": "Minutes an approval can be taken back",
+      "min": 0,
+      "max": 120
+    },
+    "pause_all": {
+      "type": "boolean",
+      "label": "Hold every push"
+    }
+  }
+}

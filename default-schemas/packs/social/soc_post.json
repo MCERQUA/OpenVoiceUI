@@ -1,0 +1,101 @@
+{
+  "collection": "soc_post",
+  "label": "Social post",
+  "label_plural": "Social posts",
+  "title_field": "title",
+  "description": "One social post moving toward owner approval and Postiz. Written ONLY through /api/biz/v1/soc (route_owned): the state is set by the pack's state machine, never by a generic PATCH. Content lives in immutable soc_version rows; current_version is the one the owner sees. Nothing is ever deleted (withdraw / reject / expire keep it).",
+  "required": [
+    "title",
+    "state"
+  ],
+  "route_owned": "/api/biz/v1/soc",
+  "fields": {
+    "title": {
+      "type": "string",
+      "label": "Title"
+    },
+    "state": {
+      "type": "enum",
+      "label": "Where it stands",
+      "values": [
+        "draft",
+        "awaiting_approval",
+        "changes_requested",
+        "revised",
+        "approved",
+        "in_postiz",
+        "published",
+        "failed",
+        "drift",
+        "rejected",
+        "withdrawn",
+        "expired"
+      ]
+    },
+    "current_version": {
+      "type": "integer",
+      "label": "Version the owner sees",
+      "min": 1
+    },
+    "current_version_id": {
+      "type": "ref",
+      "label": "Current version record",
+      "ref": "soc_version"
+    },
+    "platforms": {
+      "type": "list",
+      "label": "Platforms",
+      "items": "string"
+    },
+    "scheduled_at": {
+      "type": "datetime",
+      "label": "Scheduled for (UTC)"
+    },
+    "tz": {
+      "type": "string",
+      "label": "Business time zone"
+    },
+    "post_by": {
+      "type": "datetime",
+      "label": "Must go out by (UTC)"
+    },
+    "approve_by": {
+      "type": "datetime",
+      "label": "Approval wanted by (UTC)"
+    },
+    "occasion": {
+      "type": "string",
+      "label": "Occasion"
+    },
+    "labels": {
+      "type": "list",
+      "label": "Labels",
+      "items": "string"
+    },
+    "note": {
+      "type": "text",
+      "label": "Note from the poster"
+    },
+    "approvals": {
+      "type": "list",
+      "label": "Approvals of the current version",
+      "items": "object"
+    },
+    "withdrawn_from": {
+      "type": "string",
+      "label": "State before it was withdrawn"
+    },
+    "released_at": {
+      "type": "datetime",
+      "label": "Sent to Postiz by a person (final click)"
+    },
+    "postiz": {
+      "type": "object",
+      "label": "Postiz record (org, ids, mode, last sync)"
+    },
+    "legacy_id": {
+      "type": "string",
+      "label": "Old id (pilot c_post_review)"
+    }
+  }
+}

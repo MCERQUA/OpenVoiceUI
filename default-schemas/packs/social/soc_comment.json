@@ -1,0 +1,41 @@
+{
+  "collection": "soc_comment",
+  "label": "Post comment",
+  "label_plural": "Post comments",
+  "title_field": "text",
+  "description": "Thread per post between the owner, the team and the agent (separate from formal change requests).",
+  "required": [
+    "post",
+    "text"
+  ],
+  "route_owned": "/api/biz/v1/soc",
+  "append_only": true,
+  "fields": {
+    "post": {
+      "type": "ref",
+      "label": "Post",
+      "ref": "soc_post"
+    },
+    "on_version": {
+      "type": "integer",
+      "label": "On version"
+    },
+    "text": {
+      "type": "text",
+      "label": "Comment"
+    },
+    "reply_to": {
+      "type": "string",
+      "label": "Reply to comment id"
+    },
+    "kind": {
+      "type": "enum",
+      "label": "Kind",
+      "values": [
+        "comment",
+        "schedule_note",
+        "reject_reason"
+      ]
+    }
+  }
+}
