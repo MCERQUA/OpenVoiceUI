@@ -216,3 +216,146 @@ const cap1 = s => String(s).charAt(0).toUpperCase() + String(s).slice(1);
 
 /** verdict (ok|warn|bad|unknown) -> tile state; empty sections read as a calm "nothing yet". */
 export const verdictState = v => (v === 'ok' || v === 'warn' || v === 'bad') ? v : 'unknown';
+
+/* ==========================================================================
+   Ads components (2026-11-30, ported from the Ads Hub's gauge/donut/spark/hbar/linechart/phone
+   renderers; structure only, never a client's numbers). Pure functions: SVG/HTML strings.
+   Rules: every one takes MEASURED inputs or null; a null/NaN input draws the grey "unknown" form,
+   never a zero bar. Colours come from the existing verdict tokens plus --ads-blue (no purple).
+   ========================================================================== */
+const isNum = v => typeof v === 'number' && Number.isFinite(v);
+const SERIES = ['var(--ads-blue)', 'var(--ok)', 'var(--warn)', 'var(--outline)', 'var(--bad)', 'var(--primary)'];
+
+/** Outcome buttons for a lead (Booked / Junk / No answer). Live only: the click handler in app.js saves through
+    api.markLeadOutcome and shows the server's answer. outcome = what the server holds now (null = not marked). */
+export function outcomeButtons({ id, outcome }) {
+  if (!Number.isInteger(id)) return '<span class="muted">—</span>';
+  const L = { booked: 'Booked', junk: 'Junk', no_answer: 'No answer' };
+  return `<div class="outcomebtns" data-lead="${id}">${Object.entries(L).map(([k, label]) =>
+    `<button type="button" class="btn btn--ghost btn--sm${outcome === k ? ' is-picked' : ''}" data-outcome="${k}"
+      aria-pressed="${outcome === k}">${esc(label)}</button>`).join('')}</div>`;
+}
+
+/** Half-circle gauge. value/max/stopLine are numbers or null. direction: 'below' = lower is better
+    (a cost: the stop line is a ceiling), 'above' = higher is better (a rate: the line is a floor).
+    No value, or no max -> the grey unknown gauge with its reason. */
+export function gauge({ label, value, display, max, stopLine, stopDisplay, direction = 'below', note }) {
+  const known = isNum(value);                       // a measured value
+  const drawable = known && isNum(max) && max > 0;  // no scale -> the value is shown, no arc is invented
+  const frac = drawable ? Math.max(0, Math.min(1, value / max)) : 0;
+  let state = 'unknown';
+  if (known && isNum(stopLine)) {
+    const bad = direction === 'below' ? value > stopLine : value < stopLine;
+    state = bad ? 'bad' : 'ok';
+  } else if (known) state = 'neutral';
+  const R = 52, CX = 64, CY = 64;
+  const pt = f => { const a = Math.PI * (1 - f); return [CX + R * Math.cos(a), CY - R * Math.sin(a)]; };
+  const arc = f => { const [x, y] = pt(f); return `M ${CX - R} ${CY} A ${R} ${R} 0 ${f > 0.5 ? 1 : 0} 1 ${x.toFixed(2)} ${y.toFixed(2)}`; };
+  const tick = drawable && isNum(stopLine) && stopLine >= 0 && stopLine <= max
+    ? (() => { const a = Math.PI * (1 - stopLine / max);
+        const x1 = CX + (R - 9) * Math.cos(a), y1 = CY - (R - 9) * Math.sin(a);
+        const x2 = CX + (R + 9) * Math.cos(a), y2 = CY - (R + 9) * Math.sin(a);
+        return `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" class="gauge__stop"/>`; })()
+    : '';
+  return `<div class="gauge gauge--${state}" role="img" aria-label="${esc(label)}: ${esc(known ? (display ?? value) : 'unknown')}">
+    <svg viewBox="0 0 128 76" class="gauge__svg" aria-hidden="true">
+      <path d="${arc(1)}" class="gauge__track"/>
+      ${drawable && frac > 0 ? `<path d="${arc(frac)}" class="gauge__fill"/>` : ''}${tick}
+    </svg>
+    <div class="gauge__value">${esc(known ? (display ?? String(value)) : '—')}</div>
+    <div class="gauge__label">${esc(label)}</div>
+    <div class="gauge__note">${esc(known ? (isNum(stopLine) ? `Stop line ${stopDisplay ?? stopLine}` : (note || '')) : (note || 'Not enough measured data yet'))}</div>
+  </div>`;
+}
+
+/** Donut of shares. parts: [{label, value}]; non-finite or negative values are dropped, a total of 0 is unknown. */
+export function donut({ parts, centerLabel = '', centerValue = '' }) {
+  const ps = (parts || []).filter(p => isNum(p.value) && p.value > 0);
+  const total = ps.reduce((s, p) => s + p.value, 0);
+  if (!total) return `<div class="donut donut--unknown">${empty({ icon: 'donut_large', title: 'Nothing to split yet' })}</div>`;
+  const R = 40, C = 2 * Math.PI * R;
+  let off = 0;
+  const segs = ps.map((p, i) => {
+    const len = C * p.value / total;
+    const s = `<circle cx="50" cy="50" r="${R}" fill="none" stroke-width="14" stroke="${SERIES[i % SERIES.length]}"
+      stroke-dasharray="${len.toFixed(2)} ${(C - len).toFixed(2)}" stroke-dashoffset="${(-off).toFixed(2)}" transform="rotate(-90 50 50)"/>`;
+    off += len; return s;
+  }).join('');
+  return `<div class="donut">
+    <svg viewBox="0 0 100 100" class="donut__svg" role="img" aria-label="${esc(centerLabel || 'Share breakdown')}">${segs}
+      <text x="50" y="49" text-anchor="middle" class="donut__val">${esc(centerValue)}</text>
+      <text x="50" y="62" text-anchor="middle" class="donut__lab">${esc(centerLabel)}</text></svg>
+    <ul class="legend">${ps.map((p, i) => `<li><span class="legend__dot" style="background:${SERIES[i % SERIES.length]}"></span>
+      <span class="legend__name">${esc(p.label)}</span><span class="legend__val">${esc(p.display ?? Math.round(100 * p.value / total) + '%')}</span></li>`).join('')}</ul>
+  </div>`;
+}
+
+/** Tiny trend line. values: numbers (null = a gap). Fewer than 2 real points -> nothing is drawn. */
+export function spark(values, { label = 'Trend' } = {}) {
+  const pts = (values || []).map((v, i) => [i, v]).filter(([, v]) => isNum(v));
+  if (pts.length < 2) return `<span class="spark spark--unknown" aria-label="${esc(label)}: not enough data">—</span>`;
+  const n = (values || []).length - 1 || 1;
+  const lo = Math.min(...pts.map(p => p[1])), hi = Math.max(...pts.map(p => p[1])), span = hi - lo || 1;
+  const d = pts.map(([i, v], k) => `${k ? 'L' : 'M'} ${(100 * i / n).toFixed(1)} ${(22 - 20 * (v - lo) / span).toFixed(1)}`).join(' ');
+  return `<svg class="spark" viewBox="0 0 100 24" preserveAspectRatio="none" role="img" aria-label="${esc(label)}"><path d="${d}" fill="none" class="spark__line"/></svg>`;
+}
+
+/** Horizontal bars. rows: [{label, value, display}]; the longest bar is 100%. Unknown values keep their row, no bar. */
+export function hbar(rows, { empty: emptyTitle = 'Nothing to compare yet' } = {}) {
+  const rs = rows || [];
+  if (!rs.length) return empty({ icon: 'bar_chart', title: emptyTitle });
+  const max = Math.max(0, ...rs.filter(r => isNum(r.value)).map(r => r.value));
+  return `<div class="hbar">${rs.map(r => `<div class="hbar__row">
+    <div class="hbar__label" title="${esc(r.label)}">${esc(r.label)}</div>
+    <div class="hbar__track">${isNum(r.value) && max > 0 ? `<div class="hbar__fill" style="width:${Math.max(2, 100 * r.value / max).toFixed(1)}%"></div>` : ''}</div>
+    <div class="hbar__val">${esc(isNum(r.value) ? (r.display ?? r.value) : '—')}</div></div>`).join('')}</div>`;
+}
+
+/** Line chart. series: [{name, points:[{x:label, y:number|null}]}] sharing x labels. A null y breaks the line (a gap is
+    not a zero). Fewer than 2 plotted points in every series -> empty state. */
+export function lineChart({ series, yFormat = v => String(v), xLabels = null }) {
+  const ss = (series || []).filter(s => (s.points || []).some(p => isNum(p.y)));
+  const plotted = Math.max(0, ...ss.map(s => s.points.filter(p => isNum(p.y)).length));
+  if (!ss.length || plotted < 2) return empty({ icon: 'show_chart', title: 'Not enough days measured to draw a line' });
+  const W = 320, H = 130, PL = 6, PR = 6, PT = 8, PB = 18;
+  const n = Math.max(...ss.map(s => s.points.length)) - 1 || 1;
+  const ys = ss.flatMap(s => s.points.map(p => p.y).filter(isNum));
+  const lo = Math.min(0, ...ys), hi = Math.max(...ys), span = hi - lo || 1;
+  const X = i => PL + (W - PL - PR) * i / n, Y = v => PT + (H - PT - PB) * (1 - (v - lo) / span);
+  const paths = ss.map((s, k) => {
+    let d = '', pen = false;
+    s.points.forEach((p, i) => { if (!isNum(p.y)) { pen = false; return; } d += `${pen ? 'L' : 'M'} ${X(i).toFixed(1)} ${Y(p.y).toFixed(1)} `; pen = true; });
+    return `<path d="${d}" fill="none" stroke="${SERIES[k % SERIES.length]}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+  }).join('');
+  const labels = xLabels || ss[0].points.map(p => p.x);
+  return `<div class="linechart">
+    <svg viewBox="0 0 ${W} ${H}" class="linechart__svg" role="img" aria-label="${esc(ss.map(s => s.name).join(', '))} by day">
+      <line x1="${PL}" y1="${Y(lo)}" x2="${W - PR}" y2="${Y(lo)}" class="linechart__axis"/>
+      <line x1="${PL}" y1="${Y(hi)}" x2="${W - PR}" y2="${Y(hi)}" class="linechart__grid"/>${paths}
+      <text x="${PL}" y="${H - 4}" class="linechart__tick">${esc(labels[0] ?? '')}</text>
+      <text x="${W - PR}" y="${H - 4}" text-anchor="end" class="linechart__tick">${esc(labels[labels.length - 1] ?? '')}</text>
+    </svg>
+    <div class="linechart__meta"><span>Peak ${esc(yFormat(hi))}</span>
+      <ul class="legend legend--inline">${ss.map((s, k) => `<li><span class="legend__dot" style="background:${SERIES[k % SERIES.length]}"></span>${esc(s.name)}</li>`).join('')}</ul></div>
+  </div>`;
+}
+
+/** Phone mock of a search ad, drawn from REAL ad text (headlines/descriptions/final url the ads store holds).
+    No headlines -> the empty state, never placeholder copy. */
+export function phonePreview({ headlines, descriptions, url, label = 'Ad' }) {
+  const hs = (headlines || []).map(h => typeof h === 'string' ? h : h && h.text).filter(Boolean);
+  const ds = (descriptions || []).map(h => typeof h === 'string' ? h : h && h.text).filter(Boolean);
+  if (!hs.length) return empty({ icon: 'smartphone', title: 'No ad text on file yet' });
+  let host = '';
+  try { host = url ? new URL(url).hostname.replace(/^www\./, '') : ''; } catch (_) { host = ''; }
+  return `<div class="phone" role="img" aria-label="${esc(label)} preview">
+    <div class="phone__bar"></div>
+    <div class="phone__ad">
+      <div class="phone__sponsored"><span class="phone__tag">Ad</span>${host ? `<span>${esc(host)}</span>` : ''}</div>
+      <div class="phone__headline">${esc(hs.slice(0, 3).join(' | '))}</div>
+      ${ds.length ? `<div class="phone__desc">${esc(ds.slice(0, 2).join(' '))}</div>` : ''}
+    </div></div>`;
+}
+
+/** Open-text body: shown exactly as written (escaped, line breaks kept), never parsed for numbers. */
+export const openText = t => t ? `<div class="opentext">${esc(t)}</div>` : '';

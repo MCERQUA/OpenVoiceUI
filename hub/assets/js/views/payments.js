@@ -13,6 +13,7 @@ const statusPill = s =>
   : s === 'overdue' ? pill('Overdue', 'bad')
   : s === 'pending' || s === 'sent' ? pill('Awaiting payment', 'warn')
   : s === 'scheduled' ? pill('Scheduled', 'info')
+  : s === 'unrecorded' ? pill('Status not recorded', 'neutral')
   : pill(s, 'neutral');
 
 export async function overview({ api }) {
