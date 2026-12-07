@@ -608,7 +608,9 @@ def test_ads_guard_passes_limits_and_spend_watch_for_this_business(client, owner
     sec = client.get(f'{B}/hub/summary').get_json()['sections']['ads']
     g = sec['guard']
     assert g['limits'] == {'daily_budget_ceiling_micros': None, 'max_cpc_micros': None, 'monthly_cap_micros': None,
+                           'weekly_cap_per_campaign_micros': None, 'schedule_days': None,
                            'set': False, 'off_switch': 'dry_run', 'error': False}
+    assert g['budget_guard'] is None                                  # guard not run for this business yet
     sw = g['spend_watch']
     assert sw['verdict'] == 'FIRE' and sw['probation'] is True
     assert [f['code'] for f in sw['findings']] == ['no_ceiling', 'x'] and sw['findings'][1]['level'] == 'warn'
@@ -625,3 +627,47 @@ def test_ads_guard_is_none_when_the_store_predates_it_and_never_from_another_bus
     platform.ads = other
     sec = client.get(f'{B}/hub/summary').get_json()['sections']['ads']
     assert 'guard' not in sec and sec['verdict'] == 'unknown'
+
+
+# ── budget guard card (2026-12-07): the host guard that lowers budgets / pauses at the cap, passed through filtered ─
+def test_ads_budget_guard_card_passes_known_fields_only(client, owner, platform):
+    live = _ads_live()
+    live['/api/ads/v1/meta'].update({
+        'limits': {'set': True, 'daily_budget_ceiling_micros': 23_000_000, 'max_cpc_micros': 12_000_000,
+                   'monthly_cap_micros': 500_000_000, 'weekly_cap_per_campaign_micros': 50_000_000,
+                   'schedule_days': ['MON', 'FRI', 'NOPE'], 'off_switch': 'live', 'error': None},
+        'budget_guard': {'state': 'over_pace_lowered', 'ts': _iso(NOW), 'headline': 'Over pace: lowering 2 daily budget(s)',
+                         'cap_set': True, 'caps': {'monthly_cap_micros': 500_000_000, 'evidence': {'x': 'never'}},
+                         'numbers': {'mtd_cost_micros': 300_000_000, 'pct_of_cap': 60.0, 'month': '2026-12',
+                                     'secret': 'never', 'week': [{'campaign_id': '1', 'name': 'Core', 'status': 'ENABLED',
+                                                                  'wtd_cost_micros': 20_000_000, 'extra': 'never'}]},
+                         'last_action': {'kind': 'lower_budgets', 'at': _iso(NOW), 'applied': True, 'verified': True,
+                                         'approval_id': 'internal', 'ops': [{'label': 'Core', 'op': 'campaign_budget_decrease',
+                                                                             'from': 16_000_000, 'to': 8_000_000}]},
+                         'kill_switch': {'active': False, 'path': '/mnt/system/x'},
+                         'findings': [], 'record_path': '/never'}})
+    platform.ads = live
+    g = client.get(f'{B}/hub/summary').get_json()['sections']['ads']['guard']
+    assert g['limits']['weekly_cap_per_campaign_micros'] == 50_000_000 and g['limits']['schedule_days'] == ['MON', 'FRI']
+    bg = g['budget_guard']
+    assert bg['state'] == 'over_pace_lowered' and bg['cap_set'] is True and bg['probation'] is True
+    assert bg['caps']['monthly_cap_micros'] == 500_000_000 and 'evidence' not in bg['caps']
+    assert bg['numbers']['mtd_cost_micros'] == 300_000_000 and bg['numbers']['pct_of_cap'] == 60.0
+    assert 'secret' not in bg['numbers'] and 'extra' not in bg['numbers']['week'][0]
+    assert bg['last_action']['kind'] == 'lower_budgets' and 'approval_id' not in bg['last_action']
+    assert bg['last_action']['ops'] == [{'label': 'Core', 'op': 'campaign_budget_decrease', 'from': 16_000_000, 'to': 8_000_000}]
+    assert bg['kill_switch_on'] is False and 'record_path' not in bg
+
+
+def test_ads_budget_guard_no_cap_is_loud_and_unknown_state_is_dropped(client, owner, platform):
+    from services.biz import hub
+    live = _ads_live()
+    live['/api/ads/v1/meta']['budget_guard'] = {'state': 'no_cap', 'cap_set': False, 'headline': 'NO CAP SET: ...'}
+    platform.ads = live
+    bg = client.get(f'{B}/hub/summary').get_json()['sections']['ads']['guard']['budget_guard']
+    assert bg['state'] == 'no_cap' and bg['cap_set'] is False and bg['headline'].startswith('NO CAP SET')
+    hub.clear_cache()
+    live = _ads_live()
+    live['/api/ads/v1/meta']['budget_guard'] = {'state': 'raise_budget', 'cap_set': True}
+    platform.ads = live
+    assert client.get(f'{B}/hub/summary').get_json()['sections']['ads']['guard']['budget_guard'] is None
