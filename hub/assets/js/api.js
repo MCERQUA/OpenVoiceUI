@@ -73,6 +73,9 @@ export const SOURCES = {
   'course.next':     { live:`${BASE}/course/next`,        fixture:'course-next.json',   ready:'live' },
   'seo.snapshots':   { live:`${BASE}/seo/snapshots`,      fixture:'seo.json',           ready:'live',
                        needsDomain:true },
+  // accumulated keyword ranks (newest first as served; each row carries its own queriedAt, so it can be stale)
+  'seo.keywords':    { live:`${BASE}/seo/accumulated/keywords`, fixture:null,          ready:'live',
+                       needsDomain:true },
   'seo.reports':     { live:`${BASE}/seo/reports`,        fixture:'seo-reports.json',   ready:'live' },
   // leads.stats = stats + the newest 4 rows (the view's "recent" list); two real endpoints, one view model
   'leads.stats':     { live:[`${BASE}/leads/stats`, [`${BASE}/leads`, { limit: 4 }]],
