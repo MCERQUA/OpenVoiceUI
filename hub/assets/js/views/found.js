@@ -43,7 +43,9 @@ export async function overview({ api }) {
       body: api.isLive ? notConnected('The work list', 'The list of what we are working on is not connected to this page yet.') : rows((res.data?.working || []).map(w => ({
         icon: w.icon, title: w.title, meta: w.meta, side: pill(w.status, 'info') })) ) })}
   `)}
-  ${res.ok ? note('These numbers come from real daily search-position tracking, refreshed every morning.') : ''}`;
+  ${res.ok ? note(api.isLive
+    ? 'Counts on this page come from the latest saved search snapshot. The Where you rank page lists each term with the date it was last checked, so its term count can differ.'
+    : 'These numbers come from real daily search-position tracking, refreshed every morning.') : ''}`;
 }
 
 export async function rankings({ api }) {
