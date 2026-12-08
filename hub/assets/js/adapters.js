@@ -197,6 +197,27 @@ function seoSnapshots(raw) {
   };
 }
 
+/* accumulated keyword ranks: one row per tracked term with the position at its LAST check. Not a daily
+   feed: the newest queriedAt is carried as `as_of` so the view can say how old the numbers are.
+   No history is served, so `change` stays null (never a made-up arrow). */
+function seoKeywords(raw) {
+  const K = 'seo.keywords';
+  const list = needArray(K, raw, 'keywords');
+  const rows = list.map(k => ({
+    kw: need(K, k, 'keyword'),
+    pos: k.rank == null ? null : Number(k.rank),
+    change: null,
+    vol: k.volume == null ? null : Number(k.volume),
+    page: '—',
+    at: k.queriedAt || null
+  })).sort((a, b) => (a.pos == null) - (b.pos == null) || a.pos - b.pos);
+  const ats = rows.map(r => r.at).filter(Boolean).sort();
+  const newest = ats.length ? ats[ats.length - 1] : null, oldest = ats[0] || null;
+  // each term was last checked on its own date: say the span, never one "as of" that fits only the newest
+  const span = !newest ? null : (dateLabel(oldest) === dateLabel(newest) ? dateLabel(newest) : `${dateLabel(oldest)} to ${dateLabel(newest)}`);
+  return { keywords: rows, total: rows.length, as_of: newest, as_of_label: span };
+}
+
 function seoReports(raw) {
   const K = 'seo.reports';
   const reps = needArray(K, raw, 'reports').slice()
@@ -396,10 +417,10 @@ function paymentsInvoices(raw, ctx = {}) {
       const amount = firstOf(rd, ['amount', 'total', 'total_amount']);
       if (amount === null) throw new ShapeError(K, 'data.amount');
       const rawStatus = String(firstOf(rd, ['status']) || '').toLowerCase();
-      if (!rawStatus) throw new ShapeError(K, 'data.status');
+      // An invoice with no status is shown as "Status not recorded"; a status is never guessed.
       const dueDate = firstOf(rd, ['due_on', 'due_date', 'due_at']);
       const overdue = INV_UNPAID.has(rawStatus) && dueDate && new Date(dueDate) < now;
-      const status = overdue ? 'overdue' : rawStatus;
+      const status = overdue ? 'overdue' : (rawStatus || 'unrecorded');
       const legacyName = rd.contact && rd.contact.data && firstOf(rd.contact.data, ['name']);
       const due = status === 'paid'
         ? `Paid ${dateLabel(firstOf(rd, ['paid_at']) || r.updated_at || r.created_at)}`
@@ -689,12 +710,35 @@ function adsRecords(key) {
   });
 }
 
+/* ---------- Your Tools (GET /api/biz/v1/registry/pages) ----------
+   The business's own registered canvas pages. A link is ONLY ever built from the validated bare page file name,
+   as /pages/<file> on this business's own host: the registry's own url-ish text is never used, so a row can never
+   point at claude.ai / claude.site / another business (mac 375 hard rule). Archived rows and bad names are dropped. */
+const TOOL_FILE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,80}\.html$/;
+function toolsPages(raw) {
+  const list = need('tools.pages', raw, 'pages');
+  if (!Array.isArray(list)) throw new ShapeError('tools.pages', 'pages');
+  const pages = list
+    .filter(p => p && typeof p === 'object' && typeof p.file === 'string' && TOOL_FILE.test(p.file)
+                 && !p.archived_at && p.exists !== false)
+    .map(p => ({
+      id: p.file.slice(0, -5), file: p.file, url: `/pages/${p.file}`,
+      label: String(p.label || p.file.slice(0, -5)).slice(0, 60),
+      section: String(p.section || ''), kind: String(p.kind || 'tool'),
+      icon: typeof p.icon === 'string' && /^[a-z0-9_-]{1,30}$/.test(p.icon) ? p.icon : null,
+      order: Number.isInteger(p.order) ? p.order : 100
+    }))
+    .sort((a, b) => a.order - b.order || a.label.localeCompare(b.label));
+  return { pages };
+}
+
 /* ---------- registry ---------- */
 
 export const ADAPTERS = {
   'course.state':      { fn: courseState,      provides: ['progress_pct','done','total','awaiting_client','brand_score','module_no','module_index','module_title','modules','in_flight','recent_done','wins'], unbacked: [] },
   'course.next':        { fn: courseNext,       provides: ['awaiting_client','progress_pct','module_no','module_title','client_actions','recent'], unbacked: ['module_note','upcoming'] },
   'seo.snapshots':      { fn: seoSnapshots,     provides: ['latest'], unbacked: ['movers','working','keywords','gbp','ai','backlinks'] },
+  'seo.keywords':       { fn: seoKeywords,      provides: ['keywords','total','as_of','as_of_label'], unbacked: [] },
   'seo.reports':        { fn: seoReports,       provides: ['reports'], unbacked: [] },
   'leads.stats':        { fn: leadsStats,       provides: ['stats','recent'], unbacked: [] },
   'leads.list':         { fn: leadsList,        provides: ['leads'], unbacked: [] },
@@ -712,6 +756,7 @@ export const ADAPTERS = {
   'ads.terms':          { fn: adsTerms,         provides: ['complete','rows','terms','remainder'], unbacked: [] },
   'ads.adtext':         { fn: adsAdText,        provides: ['ads'], unbacked: [] },
   'ads.requests':       { fn: adsRecords('ads.requests'), provides: ['records','more'], unbacked: [] },
+  'tools.pages':        { fn: toolsPages,       provides: ['pages'], unbacked: [] },
   'ads.updates':        { fn: adsRecords('ads.updates'),  provides: ['records','more'], unbacked: [] },
   'ads.tests':          { fn: adsRecords('ads.tests'),    provides: ['records','more'], unbacked: [] },
   'ads.golive':         { fn: adsRecords('ads.golive'),   provides: ['records','more'], unbacked: [] },
