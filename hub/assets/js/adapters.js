@@ -710,6 +710,28 @@ function adsRecords(key) {
   });
 }
 
+/* ---------- Your Tools (GET /api/biz/v1/registry/pages) ----------
+   The business's own registered canvas pages. A link is ONLY ever built from the validated bare page file name,
+   as /pages/<file> on this business's own host: the registry's own url-ish text is never used, so a row can never
+   point at claude.ai / claude.site / another business (mac 375 hard rule). Archived rows and bad names are dropped. */
+const TOOL_FILE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,80}\.html$/;
+function toolsPages(raw) {
+  const list = need('tools.pages', raw, 'pages');
+  if (!Array.isArray(list)) throw new ShapeError('tools.pages', 'pages');
+  const pages = list
+    .filter(p => p && typeof p === 'object' && typeof p.file === 'string' && TOOL_FILE.test(p.file)
+                 && !p.archived_at && p.exists !== false)
+    .map(p => ({
+      id: p.file.slice(0, -5), file: p.file, url: `/pages/${p.file}`,
+      label: String(p.label || p.file.slice(0, -5)).slice(0, 60),
+      section: String(p.section || ''), kind: String(p.kind || 'tool'),
+      icon: typeof p.icon === 'string' && /^[a-z0-9_-]{1,30}$/.test(p.icon) ? p.icon : null,
+      order: Number.isInteger(p.order) ? p.order : 100
+    }))
+    .sort((a, b) => a.order - b.order || a.label.localeCompare(b.label));
+  return { pages };
+}
+
 /* ---------- registry ---------- */
 
 export const ADAPTERS = {
@@ -734,6 +756,7 @@ export const ADAPTERS = {
   'ads.terms':          { fn: adsTerms,         provides: ['complete','rows','terms','remainder'], unbacked: [] },
   'ads.adtext':         { fn: adsAdText,        provides: ['ads'], unbacked: [] },
   'ads.requests':       { fn: adsRecords('ads.requests'), provides: ['records','more'], unbacked: [] },
+  'tools.pages':        { fn: toolsPages,       provides: ['pages'], unbacked: [] },
   'ads.updates':        { fn: adsRecords('ads.updates'),  provides: ['records','more'], unbacked: [] },
   'ads.tests':          { fn: adsRecords('ads.tests'),    provides: ['records','more'], unbacked: [] },
   'ads.golive':         { fn: adsRecords('ads.golive'),   provides: ['records','more'], unbacked: [] },

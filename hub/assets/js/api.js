@@ -122,6 +122,8 @@ export const SOURCES = {
   'ads.adtext':    { live:[[`${ADS_BASE}/tables/ads`, { limit: 200 }]], fixture:null, ready:'live' },
   'ads.requests':  { live:[[`${BIZ_BASE}/task`, { where: JSON.stringify({ ads_request: true }), limit: 200, sort: '-updated_at' }]],
                      fixture:null, ready:'live' },
+  // the business's own registered canvas pages -> the "Your Tools" menu (live only; no demo equivalent)
+  'tools.pages':   { live:`${BIZ_BASE}/registry/pages`, fixture:null, ready:'live' },
   'ads.updates':   { live:[[`${BIZ_BASE}/ads_update`, { limit: 200, sort: '-created_at' }]], fixture:null, ready:'live' },
   'ads.tests':     { live:[[`${BIZ_BASE}/ads_experiment`, { limit: 200, sort: '-updated_at' }]], fixture:null, ready:'live' },
   'ads.golive':    { live:[[`${BIZ_BASE}/ads_go_live_step`, { limit: 200, sort: 'n' }]], fixture:null, ready:'live' },
