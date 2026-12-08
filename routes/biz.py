@@ -1326,3 +1326,7 @@ PACK_ROUTES = _register_pack_routes()
 # ── the client feed (feed app phase 2): routes/biz_feed.py, on this blueprint so this gate runs first ──
 from routes.biz_feed import register as _register_feed  # noqa: E402  (needs PackContext, defined above)
 FEED_ROUTES = _register_feed(biz_bp, API, PackContext)
+
+# ── the hub Ask box (jamhub-ops): POST /hub-ask, lane derived from this container's tenant ──
+from routes.biz_hub_ask import register as _register_hub_ask  # noqa: E402
+HUB_ASK_ROUTES = _register_hub_ask(biz_bp, API, PackContext)
