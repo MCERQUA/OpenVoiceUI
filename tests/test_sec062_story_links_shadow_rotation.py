@@ -1,0 +1,107 @@
+"""SEC-062 (2026-12-08): signed voice-story links + would-deny log rotation.
+
+1. POST /api/tts/story returns `url` (bare path, back-compat) AND `signed_url` (absolute, signed with the
+   instance UPLOADS_SIGNING_KEY via routes.static_files.agent_upload_url). With voice-stories/ in
+   UPLOADS_PRIVATE_PREFIXES the bare link is 401, the signed link 200, a tampered signature 401.
+2. The would-deny log used to stop recording at its size cap (allstate, 2026-12-07 18:20Z, blinding the
+   7-day enforce gate). A full log is now renamed to .1 (kept, never deleted) and a fresh one started.
+"""
+import base64
+import json
+import struct
+
+import pytest
+
+from tests.test_uploads_private_areas import SIGN_KEY, client, clerk, env, _rows  # noqa: F401  (fixtures)
+
+
+def _wav():
+    from services import voice_markup as vm
+    return vm._make_wav(struct.pack('<h', 1) * 2400, rate=24000)
+
+
+@pytest.fixture()
+def story_app(client, env, monkeypatch, tmp_path):  # noqa: F811
+    import routes.voice_tool as vt
+    monkeypatch.setattr(vt, "UPLOADS_DIR", env.UPLOADS_DIR)
+    monkeypatch.setattr(vt, "_encode_mp3", lambda wav: b"ID3fakemp3")
+    monkeypatch.setattr(vt, "_profile_voice", lambda: {"provider": "supertonic", "voice": "M1"})
+    import services.tts as tts
+    monkeypatch.setattr(tts, "generate_tts_b64", lambda *a, **k: base64.b64encode(_wav()).decode())
+    from services import voice_markup as vm
+    monkeypatch.setattr(vm, "agent_voice_catalog", lambda refresh=False: [])
+    monkeypatch.setenv("UPLOADS_PRIVATE_PREFIXES", "voice-stories")
+    monkeypatch.setenv("OVU_PUBLIC_BASE_URL", "https://tenant.example.test")
+    monkeypatch.setenv("AGENT_API_KEY", "agent-key-private-areas")
+    app = client.application
+    if "voice_tool" not in app.blueprints:
+        app.register_blueprint(vt.voice_tool_bp)
+    return client
+
+
+def _post_story(c):
+    return c.post("/api/tts/story", json={"label": "t", "segments": [{"text": "Hello there."}]},
+                  headers={"X-Agent-Key": "agent-key-private-areas"})
+
+
+def test_story_returns_signed_link_that_opens_and_tampered_one_does_not(story_app):
+    r = _post_story(story_app)
+    assert r.status_code == 200, r.get_data(as_text=True)
+    j = r.get_json()
+    assert j["url"] == f"/uploads/voice-stories/{j['filename']}"          # back-compat bare path kept
+    su = j["signed_url"]
+    assert su.startswith("https://tenant.example.test/uploads/voice-stories/") and "exp=" in su and "sig=" in su
+    assert 7 * 86400 < j["signed_url_ttl_s"] < 30 * 86400                  # outlives the 7-day default, under the cap
+    rel = su.split("https://tenant.example.test", 1)[1]
+    assert story_app.get(j["url"]).status_code == 401                      # bare: private prefix, no credential
+    assert story_app.get(rel).status_code == 200                           # signed: grant
+    head, sig = rel.rsplit("sig=", 1)
+    bad = head + "sig=" + ("0" if sig[0] != "0" else "1") + sig[1:]
+    assert story_app.get(bad).status_code == 401                           # tampered
+    lst = story_app.get("/api/tts/stories", headers={"X-Agent-Key": "agent-key-private-areas"}).get_json()
+    assert "sig=" in lst["stories"][0]["signed_url"]                       # re-minted on read
+    m = json.loads((story_app.application.config.get("x") or __import__("routes.voice_tool", fromlist=["x"]).UPLOADS_DIR
+                    / "voice-stories" / "manifest.json").read_text())
+    assert "signed_url" not in m["stories"][0]                             # an expiring link is never persisted
+
+
+def test_story_link_falls_open_to_bare_when_no_signing_key(story_app, monkeypatch):
+    monkeypatch.delenv("UPLOADS_SIGNING_KEY", raising=False)
+    j = _post_story(story_app).get_json()
+    assert j["signed_url"] == "https://tenant.example.test/uploads/voice-stories/" + j["filename"]
+
+
+def test_shadow_log_rotates_past_cap_and_keeps_recording(client, env, monkeypatch):  # noqa: F811
+    sf = env
+    (sf.UPLOADS_DIR / "ai-gen-unused.png").write_bytes(b"\x89PNG\r\n\x1a\nx")   # not on a public page -> a would-deny row
+    monkeypatch.setattr(sf, "_UPLOADS_SHADOW_MAX_BYTES", 2000)
+    for _ in range(40):                                  # anonymous would-deny rows (shadow mode, public file)
+        assert client.get("/uploads/ai-gen-unused.png").status_code == 200
+    before = len(_rows(sf))
+    rotated = sorted(p.name for p in sf.UPLOADS_SHADOW_LOG.parent.glob(".uploads-auth-shadow.jsonl.*"))
+    assert rotated and rotated[0].endswith(".1"), rotated                  # rotated, not stopped
+    assert sf.UPLOADS_SHADOW_LOG.stat().st_size <= 2000 + 1500
+    client.get("/uploads/ai-gen-unused.png")
+    assert len(_rows(sf)) >= 1                                             # new rows still land after rotation
+    total = before + sum(len(p.read_text().splitlines()) for p in sf.UPLOADS_SHADOW_LOG.parent.glob(".uploads-auth-shadow.jsonl.*"))
+    assert total >= 40                                                     # nothing lost: every row is in some file
+
+
+def test_shadow_rotation_never_deletes_and_failure_is_loud(client, env, monkeypatch, caplog):  # noqa: F811
+    sf = env
+    (sf.UPLOADS_DIR / "ai-gen-unused.png").write_bytes(b"\x89PNG\r\n\x1a\nx")
+    monkeypatch.setattr(sf, "_UPLOADS_SHADOW_MAX_BYTES", 500)
+    monkeypatch.setenv("UPLOADS_SHADOW_KEEP", "2")
+    for _ in range(80):
+        client.get("/uploads/ai-gen-unused.png")
+    names = sorted(p.name for p in sf.UPLOADS_SHADOW_LOG.parent.glob(".uploads-auth-shadow.jsonl*"))
+    assert any(".old-" in n for n in names), names                         # past KEEP: parked under a new name, kept
+    # a rotation that cannot rename is ONE loud error line, not a silent stop
+    import logging
+    monkeypatch.setattr(sf, "UPLOADS_SHADOW_LOG", sf.UPLOADS_SHADOW_LOG.parent / "nodir" / ".x.jsonl")
+    sf.UPLOADS_SHADOW_LOG.parent.mkdir()
+    sf.UPLOADS_SHADOW_LOG.write_text("x" * 600)
+    monkeypatch.setattr(type(sf.UPLOADS_SHADOW_LOG), "rename", lambda self, t: (_ for _ in ()).throw(OSError("ro")))
+    with caplog.at_level(logging.ERROR):
+        assert sf._upload_shadow_rotate() is False
+    assert "SHADOW LOG ROTATION FAILED" in caplog.text

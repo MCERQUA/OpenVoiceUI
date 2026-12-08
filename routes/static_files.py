@@ -16,6 +16,7 @@ import logging
 import os
 import random
 import re
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -776,7 +777,22 @@ def _chunk_done_marker(chunk_dir: Path, upload_id: str) -> Path:
     return chunk_dir / f'{upload_id}.done.json'
 
 
-def agent_upload_url(rel_path: str) -> str:
+def public_base_url() -> str:
+    """The origin a third party / the owner can reach this instance on.
+
+    The request host when it is public; an internal caller (the agent on http://openvoiceui:5001)
+    gets OVU_PUBLIC_BASE_URL or https://<JAMBOT_TENANT>.jam-bot.com (same rule as
+    routes/conversation.py _public_upload_url)."""
+    from urllib.parse import urlsplit
+    host = urlsplit(request.host_url).hostname or ''
+    if '.' in host and host != '127.0.0.1' and not host.startswith('openvoiceui'):
+        return f"https://{request.host}"
+    tenant = os.getenv('JAMBOT_TENANT', '').strip()
+    return (os.getenv('OVU_PUBLIC_BASE_URL', '').strip()
+            or (f"https://{tenant}.jam-bot.com" if tenant else request.host_url)).rstrip('/')
+
+
+def agent_upload_url(rel_path: str, *, ttl=None, always_sign: bool = False, base_url: str | None = None) -> str:
     """The absolute URL of one upload as handed to the AGENT (SEC-062).
 
     The agent passes this URL on to third parties that fetch it anonymously: Z.AI's analyze_image
@@ -786,16 +802,22 @@ def agent_upload_url(rel_path: str) -> str:
 
     Signed ONLY when a bare URL would really be denied (auth required AND mode enforce). In shadow
     and off the bare URL is still served, so it is returned unchanged: nothing a user sees changes.
+    always_sign=True is for a file under an always-private prefix (UPLOADS_PRIVATE_PREFIXES, e.g.
+    voice-stories/): it is denied in EVERY mode once auth is required, so it is signed whenever auth
+    is required. ttl overrides DEFAULT_TTL_SECONDS (the signer caps it); base_url overrides the
+    request host (an agent calling http://openvoiceui:5001 has no public host).
     Fails open to the bare URL (logged) when the instance has no usable signing key, which is
     exactly today's behaviour. The UI's own display URL ('url', relative) is never signed: the
     logged-in owner's session already grants it."""
-    bare = f"https://{request.host}/uploads/{rel_path}"
-    if not (UPLOADS_REQUIRE_AUTH and UPLOADS_AUTH_MODE == 'enforce'):
+    base = (base_url or f"https://{request.host}").rstrip('/')
+    bare = f"{base}/uploads/{rel_path}"
+    if not UPLOADS_REQUIRE_AUTH:
+        return bare
+    if not (always_sign or UPLOADS_AUTH_MODE == 'enforce'):
         return bare
     try:
         from services import upload_links
-        return upload_links.signed_url(rel_path, upload_links.DEFAULT_TTL_SECONDS,
-                                       base_url=f"https://{request.host}")
+        return upload_links.signed_url(rel_path, ttl or upload_links.DEFAULT_TTL_SECONDS, base_url=base)
     except Exception as exc:   # UploadLinkError (no key) or anything else: never fail the upload
         logger.warning('[uploads-auth] url_full left unsigned for %s: %s', str(rel_path)[:200], exc)
         return bare
@@ -1240,10 +1262,39 @@ def _upload_enforce_action(listing=False):
     return 'login-redirect' if (not listing and _upload_wants_html()) else '401'
 
 
+def _upload_shadow_rotate():
+    """The would-deny log is the SEC-062 enforce gate's evidence. A hard stop at the size cap blinded
+    it silently (allstate stopped recording 2026-12-07 18:20Z), so a full log is RENAMED to
+    <log>.1 (older ones shift up to .N) and a fresh one started. Nothing is deleted: the file past
+    UPLOADS_SHADOW_KEEP is renamed to .old-<ts> (kept). Returns True when rows can be written again.
+    One loud line when it cannot."""
+    try:
+        log = UPLOADS_SHADOW_LOG
+        if not (log.exists() and log.stat().st_size > _UPLOADS_SHADOW_MAX_BYTES):
+            return True   # another worker already rotated it
+        keep = max(1, int(os.getenv('UPLOADS_SHADOW_KEEP', '10')))
+        last = log.with_name(log.name + f'.{keep}')
+        if last.exists():   # never overwrite or delete: park it under a unique name
+            last.rename(log.with_name(log.name + f'.old-{int(time.time())}-{os.getpid()}'))
+        for i in range(keep - 1, 0, -1):
+            src = log.with_name(log.name + f'.{i}')
+            if src.exists():
+                src.rename(log.with_name(log.name + f'.{i + 1}'))
+        log.rename(log.with_name(log.name + '.1'))
+        return True
+    except FileNotFoundError:
+        return True       # lost a rotation race to another worker: the log is fresh
+    except Exception as e:
+        logger.error('[uploads-auth] SHADOW LOG ROTATION FAILED, would-deny rows are NOT being recorded '
+                     '(SEC-062 gate blind): %s', e)
+        return False
+
+
 def _upload_shadow_record(filename, exists, states=None, reason=None, listing=False, mode=None):
     try:
         if UPLOADS_SHADOW_LOG.exists() and UPLOADS_SHADOW_LOG.stat().st_size > _UPLOADS_SHADOW_MAX_BYTES:
-            return
+            if not _upload_shadow_rotate():
+                return
         ref = request.headers.get('Referer', '')
         row = {
             'ts': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
