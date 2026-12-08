@@ -239,3 +239,38 @@ def test_mlx_hosts_ordered_by_measured_latency(monkeypatch):
     assert [h for h, _ in p._hosts_for('v')] == ['http://fred', 'http://josh']
     mlx._LAT.clear()
     assert [h for h, _ in p._hosts_for('v')] == ['http://josh', 'http://fred']   # unmeasured = list order
+
+
+def test_mlx_inflight_request_spreads_to_other_host(monkeypatch):
+    import tts_providers.qwen3_mlx_provider as mlx
+    monkeypatch.setattr(mlx, 'stream_hosts', lambda: [('http://josh', 6000), ('http://fred', 6000)])
+    monkeypatch.setattr(mlx, 'is_demoted', lambda b: False)
+    monkeypatch.setattr(mlx, 'check_health', lambda b: {'state': 'ok', 'voices': ['v']})
+    monkeypatch.setattr(mlx, '_LAT', {'http://josh': 300.0, 'http://fred': 700.0})
+    monkeypatch.setattr(mlx, '_HOST_INFLIGHT', {'http://josh': 1})
+    p = mlx.Qwen3MlxProvider.__new__(mlx.Qwen3MlxProvider)
+    assert [h for h, _ in p._hosts_for('v')][0] == 'http://fred'
+
+
+def test_grant_never_unlocks_a_persona_voice(monkeypatch, tmp_path):
+    import services.paths as sp
+    import services.voice_tool_state as vts
+    import tts_providers.qwen3_mlx_provider as mlx
+    monkeypatch.setattr(sp, 'RUNTIME_DIR', tmp_path)
+    monkeypatch.setenv('QWEN_MLX_TTS_VOICES', 'el-chadwitch')
+    monkeypatch.delenv('QWEN_MLX_TTS_DENY_PREFIXES', raising=False)
+    vts._save_state({'sticky': None, 'history': [], 'mlx_granted': ['foam-enforcer', 'el-hope']})
+    assert mlx.voice_allowed('el-hope')
+    assert not mlx.voice_allowed('foam-enforcer')       # hand-added grant to a persona: refused
+    (tmp_path / 'db').mkdir()
+    assert vts._state_path() == tmp_path / 'db' / 'voice-tool' / 'state.json'
+
+
+def test_slots_one_per_host(monkeypatch):
+    import tts_providers.qwen3_mlx_provider as mlx
+    slots = mlx._HostSlots()
+    monkeypatch.setattr(mlx, 'stream_hosts', lambda: [('http://josh', 6000)])
+    assert slots.acquire(timeout=0.1) and not slots.acquire(timeout=0.1)
+    monkeypatch.setattr(mlx, 'stream_hosts', lambda: [('http://josh', 6000), ('http://fred', 6000)])
+    assert slots.acquire(timeout=0.1) and not slots.acquire(timeout=0.1)
+    slots.release(); slots.release()

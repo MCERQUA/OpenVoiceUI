@@ -307,9 +307,8 @@ def voice_timing():
     """Speed summary from RUNTIME_DIR/voice-tool/timing-<day>.jsonl (default today, UTC):
     per (kind, provider, host) count / p50 / p90 of gen_ms, fallbacks; per-turn TTFA.
     ?raw=N returns the last N raw lines too."""
-    from services.paths import RUNTIME_DIR
     day = re.sub(r'[^0-9]', '', request.args.get('day') or datetime.now(timezone.utc).strftime('%Y%m%d'))[:8]
-    path = Path(RUNTIME_DIR) / 'voice-tool' / f'timing-{day}.jsonl'
+    path = vm.voice_tool_dir() / f'timing-{day}.jsonl'
     rows = []
     try:
         with open(path) as f:

@@ -122,6 +122,15 @@ _LAT: Dict[str, float] = {}
 _LAT_ALPHA = 0.3
 # Which host served the last generate_speech() on THIS thread (voice-tool timing log).
 _TLS = threading.local()
+# Requests in flight per host from THIS app. A mac node renders one request at a time, so
+# each in-flight request is queue time for the next one: parallel voice-tool segments then
+# spread to another host that serves the voice instead of queueing on the fastest.
+_HOST_INFLIGHT: Dict[str, int] = {}
+
+
+def _inflight(base: str, delta: int) -> None:
+    with _HEALTH_LOCK:
+        _HOST_INFLIGHT[base] = max(0, _HOST_INFLIGHT.get(base, 0) + delta)
 
 
 def _note_latency(base: str, ms: float) -> None:
@@ -138,8 +147,59 @@ def host_latency_ms() -> Dict[str, float]:
 def last_host_on_thread() -> Optional[str]:
     return getattr(_TLS, "host", None)
 
-# One request in flight per process: parallel sentence threads queue here.
-_INFLIGHT = threading.Lock()
+class _HostSlots:
+    """In-flight requests per process, capped at ONE PER STREAM HOST (re-read from env on
+    every acquire). One host = the old single lock, unchanged. Two hosts (josh-mac +
+    fred-mac) = two requests at once, and the ranking below sends the second one to the
+    host that is not already rendering, so parallel voice segments really run in parallel."""
+
+    def __init__(self) -> None:
+        self._cond = threading.Condition()
+        self._n = 0
+
+    def _cap(self) -> int:
+        try:
+            return max(1, len({b for b, _ in stream_hosts()}))
+        except Exception:  # noqa: BLE001
+            return 1
+
+    def acquire(self, blocking: bool = True, timeout: Optional[float] = None) -> bool:
+        end = None if timeout is None else time.monotonic() + max(0.0, timeout)
+        with self._cond:
+            while self._n >= self._cap():
+                if not blocking:
+                    return False
+                left = None if end is None else end - time.monotonic()
+                if left is not None and left <= 0:
+                    return False
+                self._cond.wait(left)
+            self._n += 1
+            return True
+
+    def release(self) -> None:
+        with self._cond:
+            self._n = max(0, self._n - 1)
+            self._cond.notify()
+
+
+# In-flight slots: parallel sentence / segment threads queue here.
+_INFLIGHT = _HostSlots()
+
+
+def _rank_hosts(hosts: List[Tuple[str, int]]) -> List[Tuple[str, int]]:
+    """Free hosts before health-busy ones; within each, by measured first-byte EWMA plus a
+    penalty per request this app already has in flight there; then list order (so an
+    unmeasured host is tried in configured order and gets measured)."""
+    pen = _float_env("QWEN_MLX_TTS_INFLIGHT_PENALTY_MS", 1500.0)
+    order = {b: i for i, (b, _) in enumerate(stream_hosts())}
+    with _HEALTH_LOCK:
+        lat, busy_n = dict(_LAT), dict(_HOST_INFLIGHT)
+        state = {b: (_HEALTH.get(b) or {}).get("state") for b, _ in hosts}
+
+    def _k(h):
+        return (state.get(h[0]) == "busy", lat.get(h[0], 0.0) + busy_n.get(h[0], 0) * pen,
+                order.get(h[0], 0))
+    return sorted(hosts, key=_k)
 
 # The last generate_speech() outcome, for the shadow check (logs + get_info()).
 _LAST: Dict[str, Any] = {}
@@ -256,7 +316,16 @@ def voice_allowed(voice: Optional[str]) -> bool:
     matches no deny prefix."""
     if not voice or voice_denied(voice):
         return False
-    return voice in _csv_env("QWEN_MLX_TTS_VOICES") or voice in _owner_granted()
+    if voice in _csv_env("QWEN_MLX_TTS_VOICES"):
+        return True
+    # A grant only ever unlocks a STOCK voice (tool prefix): the state file sits on a volume
+    # an agent can write, so a hand-added grant must not reach another business's persona.
+    return voice in _owner_granted() and any(voice.startswith(p) for p in _tool_prefixes())
+
+
+def _tool_prefixes() -> List[str]:
+    return (_csv_env("QWEN_MLX_TTS_TOOL_PREFIXES")
+            if os.getenv("QWEN_MLX_TTS_TOOL_PREFIXES") is not None else ["el-"])
 
 
 def served_voices() -> List[str]:
@@ -281,8 +350,7 @@ def tool_voice_ok(voice: Optional[str]) -> bool:
         return False
     if voice_allowed(voice):
         return True
-    prefixes = _csv_env("QWEN_MLX_TTS_TOOL_PREFIXES") if os.getenv("QWEN_MLX_TTS_TOOL_PREFIXES") is not None else ["el-"]
-    return any(voice.startswith(p) for p in prefixes if p) and voice in served_voices()
+    return any(voice.startswith(p) for p in _tool_prefixes() if p) and voice in served_voices()
 
 
 def tool_voices() -> List[str]:
@@ -674,11 +742,7 @@ class Qwen3MlxProvider(TTSProvider):
             else:
                 errors.append(f"{base}: {st.get('error')}")
         if free or busy:
-            # fastest measured first; an unmeasured host sorts as 0 so it gets measured once
-            order = {b: i for i, (b, _) in enumerate(hosts)}
-            def _k(h):
-                return (_LAT.get(h[0], 0.0), order.get(h[0], 0))
-            return sorted(free, key=_k) + sorted(busy, key=_k)
+            return _rank_hosts(free) + _rank_hosts(busy)
         if demoted:
             raise TTSGenerationError(
                 PROVIDER_ID, f"{len(demoted)} stream host(s) demoted after a no-audio real line; "
@@ -699,6 +763,7 @@ class Qwen3MlxProvider(TTSProvider):
             if deadline - time.monotonic() <= 0.05:
                 failures.append("budget exhausted")
                 break
+            _inflight(base, +1)
             try:
                 pcm, rate, first_ms = _stream_once(base, sentence, voice, fb, deadline)
                 _note_real_success(base)
@@ -717,6 +782,8 @@ class Qwen3MlxProvider(TTSProvider):
                         known = list((_HEALTH.get(base) or {}).get("voices") or [])
                     _set_health(base, state="busy", voices=known, error=str(f))
                 logger.warning(f"[Qwen3Mlx] host failed, trying next: {base}: {f}")
+            finally:
+                _inflight(base, -1)
         msg = "; ".join(failures) or "no host tried"
         m = re.search(r"TTS error (\d{3})", msg)
         # Keep the provider-wide "TTS error NNN" shape so services/tts.py can classify it.
@@ -746,6 +813,7 @@ class Qwen3MlxProvider(TTSProvider):
                                     call_start + budget_s - time.monotonic()))
         if not _INFLIGHT.acquire(timeout=lock_timeout):
             raise TTSGenerationError(PROVIDER_ID, f"busy: no slot within {lock_timeout:.1f}s")
+        hosts = _rank_hosts(hosts)   # re-rank now: another thread may have just taken a host
         t0 = time.time()
         try:
             pcm = bytearray()

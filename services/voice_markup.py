@@ -168,15 +168,24 @@ def _host_of(provider_id: Optional[str]) -> Optional[str]:
     return None
 
 
+def voice_tool_dir() -> Path:
+    """Where the voice tool keeps its state + timing logs. RUNTIME_DIR/db is the persisted,
+    non-web-served per-tenant volume on hosted tenants (RUNTIME_DIR itself is the container
+    layer and is wiped by every recreate/roll — measured 2026-12-08). Falls back to
+    RUNTIME_DIR/voice-tool on installs without a db dir."""
+    from services.paths import RUNTIME_DIR
+    db = Path(RUNTIME_DIR) / 'db'
+    return (db / 'voice-tool') if db.is_dir() else (Path(RUNTIME_DIR) / 'voice-tool')
+
+
 def log_timing(rec: dict) -> None:
     try:
         import json as _json
         from datetime import datetime, timezone
-        from services.paths import RUNTIME_DIR
         now = datetime.now(timezone.utc)
         rec = {'ts': now.isoformat(timespec='milliseconds'),
                'tenant': os.getenv('JAMBOT_TENANT', '') or None, **rec}
-        d = Path(RUNTIME_DIR) / 'voice-tool'
+        d = voice_tool_dir()
         d.mkdir(parents=True, exist_ok=True)
         line = _json.dumps(rec, separators=(',', ':')) + '\n'
         with _TIMING_LOCK:

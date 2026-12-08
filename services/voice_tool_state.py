@@ -20,7 +20,8 @@ while the sticky entry still matches the active profile's voice, /api/conversati
 the sticky voice regardless of what the browser sent. If the owner later picks a voice in
 the UI, the profile no longer matches and the sticky entry yields (UI wins).
 
-State file: RUNTIME_DIR/voice-tool/state.json (per-tenant runtime volume).
+State file: RUNTIME_DIR/db/voice-tool/state.json (the persisted per-tenant db volume;
+RUNTIME_DIR itself is wiped by a container recreate).
 [probation] NEWBORN 2026-12-08.
 """
 from __future__ import annotations
@@ -41,8 +42,8 @@ MAX_HISTORY = 200
 
 
 def _state_path() -> Path:
-    from services.paths import RUNTIME_DIR
-    return Path(RUNTIME_DIR) / 'voice-tool' / 'state.json'
+    from services.voice_markup import voice_tool_dir
+    return voice_tool_dir() / 'state.json'
 
 
 def load_state() -> dict:
