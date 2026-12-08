@@ -22,6 +22,7 @@ from __future__ import annotations
 import base64
 import json
 import logging
+import os
 import re
 import subprocess
 import tempfile
@@ -126,6 +127,29 @@ def _encode_mp3(wav: bytes) -> bytes:
             pass
 
 
+def _story_links(filename: str) -> dict:
+    """The owner-shareable link for a saved story (SEC-062). `url` stays the bare path (back-compat);
+    `signed_url` is the ABSOLUTE public link the agent texts to the owner. It reuses
+    routes.static_files.agent_upload_url (the one signer, this instance's UPLOADS_SIGNING_KEY) and is
+    signed whenever auth is required, because voice-stories/ is meant to be an always-private prefix.
+    TTL: OVU_STORY_LINK_TTL_D days, default 29 (the signer's cap is 30): owners open texted links days
+    later. Never stored in the manifest (it expires); GET /api/tts/stories re-mints it each read."""
+    try:
+        from routes.static_files import agent_upload_url, public_base_url
+        from services import upload_links
+        try:
+            days = float(os.getenv('OVU_STORY_LINK_TTL_D', '29'))
+        except ValueError:
+            days = 29.0
+        ttl = max(60, min(int(days * 86400), upload_links.MAX_TTL_SECONDS - 3600))
+        return {'signed_url': agent_upload_url(f'{STORIES_DIR_NAME}/{filename}', ttl=ttl,
+                                               always_sign=True, base_url=public_base_url()),
+                'signed_url_ttl_s': ttl}
+    except Exception as e:  # never fail a saved story over its link
+        logger.warning('story signed link not minted for %s: %s', str(filename)[:80], e)
+        return {}
+
+
 @voice_tool_bp.route('/api/tts/story', methods=['POST'])
 def tts_story():
     data = request.get_json(silent=True) or {}
@@ -215,12 +239,14 @@ def tts_story():
     _stories('manifest.json').atomic_write_text(json.dumps(m, indent=2))
     logger.info(f"### VOICE TOOL story saved: {entry['url']} {duration_ms}ms "
                 f"segments={len(parsed)} fallbacks={entry['fallbacks']}")
-    return jsonify(entry), 200
+    return jsonify({**entry, **_story_links(entry['filename'])}), 200
 
 
 @voice_tool_bp.route('/api/tts/stories', methods=['GET'])
 def tts_stories():
-    return jsonify(_load_manifest())
+    m = _load_manifest()
+    return jsonify({**m, 'stories': [{**e, **_story_links(e['filename'])} if e.get('filename') else e
+                                     for e in m.get('stories', [])]})
 
 
 @voice_tool_bp.route('/api/tts/voice/stick', methods=['POST'])
