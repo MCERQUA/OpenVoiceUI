@@ -165,11 +165,19 @@ def tts_story():
     def _default(t):
         return generate_tts_b64(t, voice=d_voice, tts_provider=d_prov)
 
-    parts, report = [], []
-    for voice, text in parsed:
+    def _one(seg):
+        voice, text = seg
         ev = []
         b64 = vm.render_segments([(voice, text)], default_provider=d_prov, default_voice=d_voice,
-                                 default_generate=_default, clean=clean_for_tts, events=ev)
+                                 default_generate=_default, clean=clean_for_tts, events=ev,
+                                 budget_s=None)  # a saved story waits for every voice
+        return b64, ev
+
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=4, thread_name_prefix='story') as pool:
+        results = list(pool.map(_one, parsed))  # order kept
+    parts, report = [], []
+    for b64, ev in results:
         report.extend(ev)
         if b64:
             parts.append(base64.b64decode(b64))

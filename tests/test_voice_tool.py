@@ -163,3 +163,38 @@ def test_mlx_owner_grant_extends_allow_list_but_never_a_deny(monkeypatch, tmp_pa
     assert mlx.tool_voice_ok('el-timmy')                # stock voice, served
     assert not mlx.tool_voice_ok('bob-local-mc')        # personal clone, not a tool voice
     assert not mlx.tool_voice_ok('danielle-chloe')      # denied
+
+
+def test_slow_voice_misses_live_budget_and_falls_back_in_order(monkeypatch):
+    import time as _t
+    monkeypatch.setattr(vm, 'agent_voice_catalog', lambda refresh=False: [
+        {'provider': 'qwen3-gpu', 'free': True, 'usable': True, 'reason': '',
+         'voices': [{'id': 'slow', 'name': 'slow', 'cloned': True},
+                    {'id': 'fast', 'name': 'fast', 'cloned': True}]}])
+
+    def speak(p, v, t):
+        if v == 'slow':
+            _t.sleep(1.5)
+        return _wav(2400 if v == 'fast' else 4800)
+    monkeypatch.setattr(vm, 'speak_one', speak)
+    ev = []
+    t0 = _t.monotonic()
+    b64 = vm.render_segments([('fast', 'a'), ('slow', 'b'), (None, 'c')], default_provider='supertonic',
+                             default_voice='M1', default_generate=lambda t: base64.b64encode(_wav(240)).decode(),
+                             events=ev, budget_s=0.5)
+    assert _t.monotonic() - t0 < 1.4
+    assert [e['voice'] for e in ev] == ['fast', 'slow', None]
+    assert not ev[0]['fallback'] and ev[1]['fallback'] and 'budget' in ev[1]['reason']
+    assert b64
+
+
+def test_story_budget_none_waits_for_slow_voice(monkeypatch):
+    import time as _t
+    monkeypatch.setattr(vm, 'agent_voice_catalog', lambda refresh=False: [
+        {'provider': 'qwen3-gpu', 'free': True, 'usable': True, 'reason': '',
+         'voices': [{'id': 'slow', 'name': 'slow', 'cloned': True}]}])
+    monkeypatch.setattr(vm, 'speak_one', lambda p, v, t: (_t.sleep(0.6), _wav())[1])
+    ev = []
+    vm.render_segments([('slow', 'b')], default_provider='x', default_voice='y',
+                       default_generate=lambda t: None, events=ev, budget_s=None)
+    assert ev[0]['fallback'] is False and ev[0]['provider'] == 'qwen3-gpu'

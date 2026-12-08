@@ -398,50 +398,98 @@ def speak_one(provider_id: str, voice_id: str, text: str) -> bytes:
     return audio
 
 
+def live_segment_budget_s() -> float:
+    """Seconds a marked segment may take on a LIVE reply before it is spoken in the
+    profile voice instead. The whole chunk must land inside TTS_SENTENCE_TIMEOUT (20 s)
+    + TTS_DEFERRED_GRACE (10 s) or the browser gets nothing (measured 2026-12-08: a cold
+    qwen3-gpu clone took 32 s and the chunk was dropped)."""
+    try:
+        return float(os.getenv('VOICE_TOOL_SEGMENT_BUDGET_S', '12'))
+    except ValueError:
+        return 12.0
+
+
 def render_segments(segments: List[Tuple[Optional[str], str]], *,
                     default_provider: str, default_voice: str,
                     default_generate: Callable[[str], Optional[str]],
                     clean: Callable[[str], str] = lambda s: s,
-                    events: Optional[List[dict]] = None) -> Optional[str]:
+                    events: Optional[List[dict]] = None,
+                    budget_s: Optional[float] = -1.0) -> Optional[str]:
     """Generate each (voice_spec | None, text) segment and return ONE base64 WAV.
 
-    ``default_generate(text) -> b64`` is the caller's normal profile-voice path (with its
-    retries, fallbacks and sticky state), used for unmarked text AND as the fallback for a
-    voice that cannot be resolved or fails. ``events`` (optional) collects one dict per
-    segment: {voice, provider, used, fallback, reason, chars}."""
-    parts: List[bytes] = []
+    Segments are generated IN PARALLEL (order kept), so a reply costs its slowest
+    segment, not the sum. ``default_generate(text) -> b64`` is the caller's normal
+    profile-voice path (with its retries, fallbacks and sticky state), used for unmarked
+    text AND as the fallback for a voice that cannot be resolved, fails, or misses
+    ``budget_s`` (default: live_segment_budget_s(); None = wait as long as it takes, for
+    saved stories). ``events`` collects one dict per segment:
+    {voice, provider, used, fallback, reason, chars}."""
+    from concurrent.futures import ThreadPoolExecutor, TimeoutError as _FTimeout
+    if budget_s is not None and budget_s < 0:
+        budget_s = live_segment_budget_s()
+    jobs = []
     for spec, raw in segments:
         text = clean(raw)
-        if not text or not text.strip():
-            continue
-        ev = {'voice': spec, 'chars': len(text), 'provider': None, 'used': None,
-              'fallback': False, 'reason': ''}
-        audio = None
-        if spec:
-            pid, vid, why = resolve_voice(spec, prefer_provider=default_provider)
-            if pid:
+        if text and text.strip():
+            jobs.append((spec, text))
+    if not jobs:
+        return None
+
+    def _voice_job(spec, text):
+        pid, vid, why = resolve_voice(spec, prefer_provider=default_provider)
+        if not pid:
+            return None, None, None, why
+        try:
+            return speak_one(pid, vid, text), pid, vid, ''
+        except Exception as e:  # noqa: BLE001
+            return None, pid, vid, f'{pid}/{vid} failed: {e}'[:300]
+
+    pool = ThreadPoolExecutor(max_workers=min(6, len(jobs)), thread_name_prefix='vtool')
+    try:
+        futs = [pool.submit(_voice_job, sp, tx) if sp else pool.submit(default_generate, tx)
+                for sp, tx in jobs]
+        deadline = (time.monotonic() + budget_s) if budget_s is not None else None
+        parts: List[bytes] = []
+        for (spec, text), fut in zip(jobs, futs):
+            ev = {'voice': spec, 'chars': len(text), 'provider': None, 'used': None,
+                  'fallback': False, 'reason': ''}
+            audio = None
+            if spec:
                 try:
-                    audio = speak_one(pid, vid, text)
-                    ev.update(provider=pid, used=vid)
+                    wait = None if deadline is None else max(0.0, deadline - time.monotonic())
+                    audio, pid, vid, why = fut.result(timeout=wait)
+                    if audio:
+                        ev.update(provider=pid, used=vid)
+                except _FTimeout:
+                    why = f'over the live budget ({budget_s:.0f}s)'
                 except Exception as e:  # noqa: BLE001
-                    why = f'{pid}/{vid} failed: {e}'[:300]
-            if audio is None:
-                ev.update(fallback=True, reason=why)
-                logger.warning(f"### VOICE TOOL fallback: [voice:{spec}] -> profile voice "
-                               f"{default_provider}/{default_voice}: {why}")
-        if audio is None:
-            b64 = default_generate(text)
-            if b64:
+                    why = f'error: {e}'[:300]
+                if audio is None:
+                    ev.update(fallback=True, reason=why)
+                    logger.warning(f"### VOICE TOOL fallback: [voice:{spec}] -> profile voice "
+                                   f"{default_provider}/{default_voice}: {why}")
+                    b64 = default_generate(text)
+                else:
+                    b64 = None
+            else:
+                try:
+                    b64 = fut.result()
+                except Exception as e:  # noqa: BLE001
+                    logger.error(f"### VOICE TOOL: profile-voice segment failed: {e}")
+                    b64 = None
+            if audio is None and b64:
                 audio = base64.b64decode(b64)
                 ev.update(provider=ev['provider'] or default_provider,
                           used=ev['used'] or default_voice)
-        if audio:
-            parts.append(audio)
-        else:
-            ev['reason'] = (ev['reason'] + '; ' if ev['reason'] else '') + 'no audio from profile voice either'
-            logger.error(f"### VOICE TOOL: segment produced no audio ({spec or 'profile'}): {text[:60]!r}")
-        if events is not None:
-            events.append(ev)
+            if audio:
+                parts.append(audio)
+            else:
+                ev['reason'] = (ev['reason'] + '; ' if ev['reason'] else '') + 'no audio from profile voice either'
+                logger.error(f"### VOICE TOOL: segment produced no audio ({spec or 'profile'}): {text[:60]!r}")
+            if events is not None:
+                events.append(ev)
+    finally:
+        pool.shutdown(wait=False)  # a straggler past the budget finishes in the background, unused
     if not parts:
         return None
     if len(parts) == 1 and not any(e.get('voice') for e in (events or [])):
@@ -452,5 +500,5 @@ def render_segments(segments: List[Tuple[Optional[str], str]], *,
 __all__ = [
     'has_markup', 'strip_markup', 'VoiceMarkupState', 'agent_voice_catalog', 'resolve_voice',
     'note_provider_failure', 'provider_recent_failure', 'stitch', 'wav_duration_ms',
-    'speak_one', 'render_segments',
+    'speak_one', 'render_segments', 'live_segment_budget_s',
 ]
