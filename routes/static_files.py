@@ -1071,6 +1071,10 @@ def serve_emulator(filepath):
 #   session    — a valid Clerk token (the same check canvas pages use)
 #   signature  — ?exp=&sig= minted by services/upload_links.py with this instance's UPLOADS_SIGNING_KEY
 #   agent_key  — the internal X-Agent-Key header matching AGENT_API_KEY (same check as app.require_auth)
+#   upload_cookie — the owner-media grant a verified private-page serve (or the shell) sets (UPLOAD_ASSET_COOKIE)
+#   public_page — the file is embedded by a page served WITHOUT a session (is_public or an OS page): /uploads/ media
+#                 follows its page's is_public, like the /pages/ asset gate (routes/canvas.py public_upload_refs).
+#                 Single files only: never the listing, never an always-private area or a dotfile/sidecar.
 # Each would-deny row records the state of all three grants, so enforcement can be decided per consumer.
 # The would-deny log is a dotfile, so serve_upload never exposes it.
 # ---------------------------------------------------------------------------
@@ -1088,7 +1092,8 @@ _UPLOADS_SHADOW_MAX_BYTES = 5 * 1024 * 1024
 # symlinks cannot walk around them). An instance adds its own with UPLOADS_PRIVATE_PREFIXES
 # (comma-separated, e.g. "receipts/,leads/"); the built-in ones cannot be removed by env.
 # Top-level sms-*.jpg (sms-router MMS saves) are NOT here: they are deliberately public website
-# assets (sms-router app.py) and are used by public canvas pages; they wait for enforce mode.
+# assets (sms-router app.py) and are used by public canvas pages; under enforce, the ones a public page embeds
+# stay open through the public_page grant.
 _BUILTIN_PRIVATE_PREFIXES = ('field-dock/', 'sms/')
 
 
@@ -1177,18 +1182,33 @@ def _upload_signature_state(filename):
     return upload_links.verify('/uploads/' + filename, request.args.get('exp'), request.args.get('sig'))
 
 
+def _upload_public_page_state(filename):
+    """'ok' when a public page embeds exactly this file, else 'absent'. Fails closed."""
+    import posixpath
+    try:
+        rel = posixpath.normpath(str(filename).replace('\\', '/')).lstrip('/')
+        if not rel or rel.startswith('.') or '..' in rel.split('/'):
+            return 'absent'
+        from routes.canvas import public_upload_refs
+        return 'ok' if rel in public_upload_refs() else 'absent'
+    except Exception as exc:                            # noqa: BLE001 -- fail closed
+        logger.warning('[uploads-auth] public-page check failed: %s', exc)
+        return 'absent'
+
+
 def _upload_grants(filename, listing=False, private=False):
     """Evaluate grants cheapest-first, stopping at the first that holds. Returns
     (granted_by or None, {grant: state}) — states are only complete when nothing granted.
     A listing (/api/uploads) has no signed-link grant: a signature opens one file, never the index.
     The owner-media cookie (UPLOAD_ASSET_COOKIE) opens public-area single files only: never the
-    listing, never an always-private area."""
+    listing, never an always-private area. So does public_page (a file a public page embeds)."""
     states = {}
     checks = [('agent_key', _upload_agent_key_state)]
     if not listing:
         checks.append(('signature', lambda: _upload_signature_state(filename)))
     if not listing and not private:
         checks.append(('upload_cookie', _upload_asset_cookie_state))
+        checks.append(('public_page', lambda: _upload_public_page_state(filename)))
     checks.append(('session', _upload_session_state))
     for name, check in checks:
         states[name] = check()
