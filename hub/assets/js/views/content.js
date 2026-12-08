@@ -90,7 +90,7 @@ export async function social({ api }) {
     sub: 'What has gone out, what is queued, and how each post did.' })}
   ${filterbar([{ label: 'All' }, { label: 'Awaiting you', count: res.data?.pending },
                { label: 'Scheduled' }, { label: 'Published' }])}
-  ${block({ flush: true, body: table({
+  ${liveBody(res, data => block({ flush: true, body: table({
     cols: [
       { label: 'Post', key: 'title', strong: true },
       { label: 'Where', key: 'channel' },
@@ -98,8 +98,8 @@ export async function social({ api }) {
       { label: 'Stage', html: true, get: r => pill(r.status,
           r.status === 'Published' ? 'ok' : r.status === 'Needs you' ? 'warn' : 'info') },
       { label: 'Seen by', key: 'reach', num: true, mute: true }
-    ], rows: res.data?.posts || []
-  }) })}`;
+    ], rows: data?.posts || []
+  }) }), { what: 'your social posts', icon: 'share' })}`;
 }
 
 export async function articles({ api }) {
@@ -136,8 +136,10 @@ export async function media({ api }) {
     { label: 'Images', count: d.images?.length, icon: 'image' },
     { label: 'Audio', count: d.audio?.length, icon: 'graphic_eq' },
     { label: 'Songs', count: d.songs?.length, icon: 'music_note' }])}
+  ${liveBody(res, () => `
   ${block({ title: 'Recent', icon: 'perm_media', body:
     `<div class="media">${(d.videos || []).map(mediaCard).join('')}</div>` })}
   ${block({ title: 'Images', icon: 'image', body:
-    `<div class="media">${(d.images || []).map(mediaCard).join('')}</div>` })}`;
+    `<div class="media">${(d.images || []).map(mediaCard).join('')}</div>` })}`,
+    { what: 'your media library', icon: 'perm_media' })}`;
 }

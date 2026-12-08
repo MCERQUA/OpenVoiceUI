@@ -15,14 +15,14 @@ export async function overview({ api }) {
     actions: [{ label: 'Full report', icon: 'description', href: '#/found/reports' }] })}
   ${tiles(res.ok ? [
     api.metric({ value: s.top3_count, display: String(s.top3_count ?? ''), state: 'ok',
-      icon: 'looks_3', label: 'Search terms in the top 3', delta: { dir: 'up', label: '+3' },
+      icon: 'looks_3', label: 'Search terms in the top 3', ...(api.isLive ? {} : { delta: { dir: 'up', label: '+3' } }),
       link: { href: '#/found/rankings', label: 'See them' } }),
     api.metric({ value: s.top10_count, display: String(s.top10_count ?? ''), state: 'ok',
-      icon: 'trending_up', label: 'On page one', delta: { dir: 'up', label: '+6' } }),
+      icon: 'trending_up', label: 'On page one', ...(api.isLive ? {} : { delta: { dir: 'up', label: '+6' } }) }),
     api.metric({ value: s.total_keywords, display: String(s.total_keywords ?? ''), state: 'ok',
       icon: 'manage_search', label: 'Terms you show up for' }),
     api.metric({ value: s.backlinks_count, display: String(s.backlinks_count ?? ''), state: 'ok',
-      icon: 'link', label: 'Sites linking to you', delta: { dir: 'up', label: '+12' },
+      icon: 'link', label: 'Sites linking to you', ...(api.isLive ? {} : { delta: { dir: 'up', label: '+12' } }),
       link: { href: '#/found/backlinks', label: 'Backlinks' } })
   ] : [
     api.unknownMetric('Search terms in the top 3', res, { icon: 'looks_3', link: { href: '#/found/rankings', label: 'See them' } }),
@@ -32,7 +32,7 @@ export async function overview({ api }) {
   ])}
   ${grid(`
     ${block({ title: 'Biggest movers this month', icon: 'moving', flush: true,
-      body: table({ cols: [
+      body: api.isLive ? notConnected('Month-to-month movement', 'Position history is not tracked for your site yet, so no movers are shown.') : table({ cols: [
         { label: 'Search term', key: 'kw', strong: true },
         { label: 'Was', key: 'was', num: true, mute: true },
         { label: 'Now', key: 'now', num: true },
@@ -40,14 +40,16 @@ export async function overview({ api }) {
             ? pill(`+${r.was - r.now}`, 'ok') : pill(`-${r.now - r.was}`, 'bad') }
       ], rows: res.data?.movers || [] }) })}
     ${block({ title: 'What we are working on', icon: 'engineering', flush: true,
-      body: rows((res.data?.working || []).map(w => ({
+      body: api.isLive ? notConnected('The work list', 'The list of what we are working on is not connected to this page yet.') : rows((res.data?.working || []).map(w => ({
         icon: w.icon, title: w.title, meta: w.meta, side: pill(w.status, 'info') })) ) })}
   `)}
-  ${res.ok ? note('These numbers come from real daily search-position tracking, refreshed every morning.') : ''}`;
+  ${res.ok ? note(api.isLive
+    ? 'Counts on this page come from the latest saved search snapshot. The Where you rank page lists each term with the date it was last checked, so its term count can differ.'
+    : 'These numbers come from real daily search-position tracking, refreshed every morning.') : ''}`;
 }
 
 export async function rankings({ api }) {
-  const res = await api.get('seo.snapshots');
+  const res = api.isLive ? await api.get('seo.keywords') : await api.get('seo.snapshots');
   return `
   ${pageHead({ eyebrow: 'Get found', title: 'Where you rank', sub:
     'Every search term you appear for, and what position you hold. Position 1–3 is where nearly all the clicks go.' })}
@@ -63,7 +65,8 @@ export async function rankings({ api }) {
       { label: 'Your page', key: 'page', mute: true }
     ],
     rows: data?.keywords || []
-  }) }), { what: 'your rankings', icon: 'trending_up' })}`;
+  }) }) + (data?.as_of_label ? note(`Each position is from its term's last check (checked ${data.as_of_label}) — not a live reading, and no month-to-month change is shown.`) : ''),
+  { what: 'your rankings', icon: 'trending_up' })}`;
 }
 
 export async function local({ api }) {

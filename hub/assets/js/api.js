@@ -73,6 +73,9 @@ export const SOURCES = {
   'course.next':     { live:`${BASE}/course/next`,        fixture:'course-next.json',   ready:'live' },
   'seo.snapshots':   { live:`${BASE}/seo/snapshots`,      fixture:'seo.json',           ready:'live',
                        needsDomain:true },
+  // accumulated keyword ranks (newest first as served; each row carries its own queriedAt, so it can be stale)
+  'seo.keywords':    { live:`${BASE}/seo/accumulated/keywords`, fixture:null,          ready:'live',
+                       needsDomain:true },
   'seo.reports':     { live:`${BASE}/seo/reports`,        fixture:'seo-reports.json',   ready:'live' },
   // leads.stats = stats + the newest 4 rows (the view's "recent" list); two real endpoints, one view model
   'leads.stats':     { live:[`${BASE}/leads/stats`, [`${BASE}/leads`, { limit: 4 }]],
@@ -194,7 +197,15 @@ async function liveJson(url, params = {}) {
   } catch (e) {
     throw new LiveError('the server could not be reached', 0);
   }
-  if (!res.ok) throw new LiveError(plainHttp(res.status), res.status);
+  if (!res.ok) {
+    // A pack that is not switched on answers 400 "Unknown field in query: <pack field>" (e.g. ads_request):
+    // that is "not connected yet", never a server error. Report it as the same not-switched-on state as a 404.
+    if (res.status === 400) {
+      let t = ''; try { t = await res.text(); } catch (_) { /* no body */ }
+      if (/Unknown field in query/i.test(t)) throw new LiveError(plainHttp(404), 404);
+    }
+    throw new LiveError(plainHttp(res.status), res.status);
+  }
   try { return await res.json(); }
   catch (e) { throw new LiveError('the server answered with something that is not data', res.status); }
 }
@@ -206,7 +217,11 @@ export function tenantDomain() {
   if (!domainP) domainP = (async () => {
     try {
       const p = await liveJson(`${BASE}/seo/projects`);
-      const d = (p.projects || []).map(x => x.domain).find(Boolean);
+      // The business's own primary domain wins when the record names one (top-level primary_domain, or a
+      // project flagged primary); otherwise the first project's domain, as before.
+      const prim = p.primary_domain || p.primaryDomain
+        || (p.projects || []).find(x => x && (x.primary === true || x.is_primary === true || x.isPrimary === true) && x.domain)?.domain;
+      const d = prim || (p.projects || []).map(x => x.domain).find(Boolean);
       if (d) return d;
     } catch (_) { /* fall through to the report index */ }
     try {

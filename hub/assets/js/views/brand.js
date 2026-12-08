@@ -3,7 +3,7 @@
    chips, palette with copy-hex, type specimens, voice as sound-like/avoid. */
 
 import { pageHead, tiles, block, rows, pill, btn, note, swatch, progress,
-         filterbar, mediaCard, esc, grid, icon, notConnected } from '../ui.js';
+         filterbar, mediaCard, esc, grid, icon, notConnected, liveBody } from '../ui.js';
 
 export async function overview({ api }) {
   const res = await api.get('brand.kit');
@@ -43,13 +43,15 @@ export async function logos({ api }) {
     sub: 'Download-ready in every format you will be asked for.',
     actions: [{ label: 'Upload', kind: 'primary', icon: 'upload' }] })}
   ${filterbar([{ label: 'All' }, { label: 'Logos' }, { label: 'Documents' }, { label: 'Templates' }])}
-  ${block({ flush: true, body: rows((res.data?.logos || []).map(l => ({
+  ${liveBody(res, data => `
+  ${block({ flush: true, body: rows((data?.logos || []).map(l => ({
     icon: 'diamond', title: l.name, meta: `${l.formats.join(' · ')} · ${l.note || ''}`,
     side: `${btn({ label: 'Download', small: true, icon: 'download' })}
            ${btn({ label: 'Copy link', small: true, icon: 'link' })}` }))) })}
-  ${block({ title: 'Documents', icon: 'folder', flush: true, body: rows((res.data?.docs || []).map(d => ({
+  ${block({ title: 'Documents', icon: 'folder', flush: true, body: rows((data?.docs || []).map(d => ({
     icon: d.icon, title: d.name, meta: `${d.kind} · ${d.size}`,
-    side: btn({ label: 'Open', small: true }) }))) })}`;
+    side: btn({ label: 'Open', small: true }) }))) })}`,
+    { what: 'your logos and documents', icon: 'diamond' })}`;
 }
 
 export async function colors({ api }) {
@@ -58,6 +60,7 @@ export async function colors({ api }) {
   return `
   ${pageHead({ eyebrow: 'Brand', title: 'Colours & type',
     sub: 'Tap any colour to copy it. Hand these to anyone printing or building something for you.' })}
+  ${liveBody(res, () => `
   ${block({ title: 'Your palette', icon: 'palette',
     body: `<div class="swatches">${(b.colors || []).map(swatch).join('')}</div>` })}
   ${block({ title: 'Your typefaces', icon: 'match_case', body: `
@@ -68,7 +71,8 @@ export async function colors({ api }) {
         color:var(--primary);line-height:1.25">${esc(f.specimen)}</div>
       <div style="font-family:${esc(f.stack)};font-size:14px;color:var(--on-surface-variant);
         margin-top:6px">${esc(f.name)} · ${esc(f.note)}</div>
-    </div>`).join('')}` })}`;
+    </div>`).join('')}` })}`,
+    { what: 'your colours and typefaces', icon: 'palette' })}`;
 }
 
 export async function voice({ api }) {
@@ -77,6 +81,7 @@ export async function voice({ api }) {
   return `
   ${pageHead({ eyebrow: 'Brand', title: 'Your voice',
     sub: 'How you sound. Everything we write for you follows this — change it here and the writing changes.' })}
+  ${liveBody(res, () => `
   ${block({ title: 'How you sound', icon: 'record_voice_over', body: `
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:20px">
       ${(v.traits || []).map(t => pill(t, 'info')).join('')}
@@ -100,7 +105,8 @@ export async function voice({ api }) {
       <p style="margin:0 0 8px;font-size:14.5px;color:var(--on-surface-variant);max-width:74ch">
         ${esc(m.text)}</p>
       ${btn({ label: 'Copy', small: true, icon: 'content_copy' })}
-    </div>`).join('') })}`;
+    </div>`).join('') })}`,
+    { what: 'your brand voice', icon: 'record_voice_over' })}`;
 }
 
 export async function photos({ api }) {
@@ -110,6 +116,7 @@ export async function photos({ api }) {
     sub: 'Your own job photos beat stock every time — they are the single easiest thing you can send us.',
     actions: [{ label: 'Upload photos', kind: 'primary', icon: 'add_a_photo' }] })}
   ${note('Snap before-and-after shots on any job and text them to us. We handle the cropping, captions and where they go.')}
-  ${block({ title: 'Your photos', icon: 'photo_library', body:
-    `<div class="media">${(res.data?.photos || []).map(mediaCard).join('')}</div>` })}`;
+  ${liveBody(res, data => block({ title: 'Your photos', icon: 'photo_library', body:
+    `<div class="media">${(data?.photos || []).map(mediaCard).join('')}</div>` }),
+    { what: 'your photos', icon: 'photo_library' })}`;
 }
