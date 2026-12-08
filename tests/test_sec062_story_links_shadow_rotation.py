@@ -60,8 +60,8 @@ def test_story_returns_signed_link_that_opens_and_tampered_one_does_not(story_ap
     assert story_app.get(bad).status_code == 401                           # tampered
     lst = story_app.get("/api/tts/stories", headers={"X-Agent-Key": "agent-key-private-areas"}).get_json()
     assert "sig=" in lst["stories"][0]["signed_url"]                       # re-minted on read
-    m = json.loads((story_app.application.config.get("x") or __import__("routes.voice_tool", fromlist=["x"]).UPLOADS_DIR
-                    / "voice-stories" / "manifest.json").read_text())
+    import routes.voice_tool as vt
+    m = json.loads((vt.UPLOADS_DIR / "voice-stories" / "manifest.json").read_text())
     assert "signed_url" not in m["stories"][0]                             # an expiring link is never persisted
 
 
@@ -98,10 +98,9 @@ def test_shadow_rotation_never_deletes_and_failure_is_loud(client, env, monkeypa
     assert any(".old-" in n for n in names), names                         # past KEEP: parked under a new name, kept
     # a rotation that cannot rename is ONE loud error line, not a silent stop
     import logging
-    monkeypatch.setattr(sf, "UPLOADS_SHADOW_LOG", sf.UPLOADS_SHADOW_LOG.parent / "nodir" / ".x.jsonl")
-    sf.UPLOADS_SHADOW_LOG.parent.mkdir()
+    import services.safe_open as so
     sf.UPLOADS_SHADOW_LOG.write_text("x" * 600)
-    monkeypatch.setattr(type(sf.UPLOADS_SHADOW_LOG), "rename", lambda self, t: (_ for _ in ()).throw(OSError("ro")))
+    monkeypatch.setattr(so.Anchored, "rename", lambda self, t: (_ for _ in ()).throw(OSError("read-only")))
     with caplog.at_level(logging.ERROR):
         assert sf._upload_shadow_rotate() is False
     assert "SHADOW LOG ROTATION FAILED" in caplog.text

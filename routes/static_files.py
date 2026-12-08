@@ -1269,18 +1269,18 @@ def _upload_shadow_rotate():
     UPLOADS_SHADOW_KEEP is renamed to .old-<ts> (kept). Returns True when rows can be written again.
     One loud line when it cannot."""
     try:
-        log = UPLOADS_SHADOW_LOG
+        log = Anchored(UPLOADS_DIR, UPLOADS_SHADOW_LOG)   # no-follow: the uploads dir is agent-writable
         if not (log.exists() and log.stat().st_size > _UPLOADS_SHADOW_MAX_BYTES):
             return True   # another worker already rotated it
         keep = max(1, int(os.getenv('UPLOADS_SHADOW_KEEP', '10')))
-        last = log.with_name(log.name + f'.{keep}')
+        last = log.sibling(f'{log.name}.{keep}')
         if last.exists():   # never overwrite or delete: park it under a unique name
-            last.rename(log.with_name(log.name + f'.old-{int(time.time())}-{os.getpid()}'))
+            last.rename(log.sibling(f'{log.name}.old-{int(time.time())}-{os.getpid()}'))
         for i in range(keep - 1, 0, -1):
-            src = log.with_name(log.name + f'.{i}')
+            src = log.sibling(f'{log.name}.{i}')
             if src.exists():
-                src.rename(log.with_name(log.name + f'.{i + 1}'))
-        log.rename(log.with_name(log.name + '.1'))
+                src.rename(log.sibling(f'{log.name}.{i + 1}'))
+        log.rename(log.sibling(f'{log.name}.1'))
         return True
     except FileNotFoundError:
         return True       # lost a rotation race to another worker: the log is fresh
