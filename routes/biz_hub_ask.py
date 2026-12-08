@@ -18,6 +18,7 @@ from __future__ import annotations
 import logging
 import re
 import sqlite3
+import threading
 from datetime import datetime, timedelta, timezone
 
 from flask import g, jsonify, request
@@ -29,6 +30,10 @@ PER_MINUTE = 3
 PER_HOUR = 20
 _VIEW_RE = re.compile(r'^[a-z0-9][a-z0-9._-]{0,39}$')
 _TENANT_RE = re.compile(r'^[a-z0-9][a-z0-9-]{0,62}$')
+# Serialises count-then-create inside one worker process. Across gunicorn workers the count is read from the store,
+# so a burst split over N workers can overshoot the limit by at most N-1 asks; accepted (owner-only, one record
+# + one mail each, and the next request sees the true count).
+_ASK_LOCK = threading.Lock()
 
 
 def lane_for(tenant: str) -> str:
@@ -73,16 +78,17 @@ def register(bp, api, ctx):
             to = lane_for(store.tenant)
         except ValueError:
             return jsonify({'error': 'tenant_unsafe', 'message': 'This business cannot send asks'}), 503
-        now = datetime.now(timezone.utc)
-        if _recent(store, _iso(now - timedelta(minutes=1))) >= PER_MINUTE or \
-                _recent(store, _iso(now - timedelta(hours=1))) >= PER_HOUR:
-            resp = jsonify({'error': 'rate_limited', 'message': 'Too many asks just now; try again shortly'})
-            resp.headers['Retry-After'] = '60'
-            return resp, 429
-        text = text.strip()
-        rec = store.create('task', {'title': text[:80], 'notes': text, 'status': 'asked', 'hub_ask': True,
-                                    'assignee': 'agent', **({'hub_view': view} if view else {})},
-                           by=ctx.by(), agent=False)
+        with _ASK_LOCK:
+            now = datetime.now(timezone.utc)
+            if _recent(store, _iso(now - timedelta(minutes=1))) >= PER_MINUTE or \
+                    _recent(store, _iso(now - timedelta(hours=1))) >= PER_HOUR:
+                resp = jsonify({'error': 'rate_limited', 'message': 'Too many asks just now; try again shortly'})
+                resp.headers['Retry-After'] = '60'
+                return resp, 429
+            text = text.strip()
+            rec = store.create('task', {'title': text[:80], 'notes': text, 'status': 'asked', 'hub_ask': True,
+                                        'assignee': 'agent', **({'hub_view': view} if view else {})},
+                               by=ctx.by(), agent=False)
         rid = rec['id'] if isinstance(rec, dict) and 'id' in rec else None
         subject = f'hub-ask-{(view or "general")}'.replace('.', '-')[:100]
         mail = (f'ask_id: {rid}\nview: {view or "general"}\n\nThe owner asked from the hub:\n\n{text}\n\n'

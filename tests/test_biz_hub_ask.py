@@ -70,3 +70,23 @@ def test_unknown_outcome_is_unknown(world, monkeypatch):
     monkeypatch.setattr(hb, 'queue_mesh_task', slow)
     r = world['a'].owner('POST', f'{B}/hub-ask', json={'text': 'hello'})
     assert r.status_code == 202 and r.get_json()['delivered'] is None
+
+
+def test_legacy_path_passes_the_lane_to_mesh_send(monkeypatch):
+    """queue_vision_task_legacy's new `to` arg: default unchanged, explicit lane used, unsafe lane refused."""
+    import subprocess
+    seen = []
+
+    class R:
+        returncode = 0
+        stdout = stderr = b''
+
+    monkeypatch.setattr(subprocess, 'run', lambda cmd, *a, **k: seen.append(cmd) or R())
+    assert hb.queue_vision_task_legacy('tenant-a', 'subj', 'body') is True
+    assert f'--to {hb.MESH_TASK_TO} ' in seen[0][5]
+    assert hb.queue_mesh_task_legacy('tenant-a', 'tenant-a-sms@mesh', 'subj', 'body') is True
+    assert '--to tenant-a-sms@mesh ' in seen[1][5] and seen[1][2] == 'openclaw-tenant-a'
+    n = len(seen)
+    for bad in ('x;rm -rf /@mesh', 'a b@mesh', 'nolane', '@mesh', ''):
+        assert hb.queue_mesh_task_legacy('tenant-a', bad, 'subj', 'body') is False
+    assert len(seen) == n  # nothing executed for an unsafe lane
