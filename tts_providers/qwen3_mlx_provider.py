@@ -115,9 +115,98 @@ _PCM_TYPES = ("audio/pcm", "audio/l16", "audio/raw", "application/octet-stream")
 # base url -> {"state": ok|busy|down|bad, "checked_at", "voices", "model", "error"}
 _HEALTH: Dict[str, Dict[str, Any]] = {}
 _HEALTH_LOCK = threading.Lock()
+# Measured first-byte latency per host (EWMA, ms) — orders healthy hosts fastest first, so
+# a slow primary yields to the fallback host (josh-mac <-> fred-mac) by measurement, not by
+# list position alone. A host failure counts as its full first-byte timeout.
+_LAT: Dict[str, float] = {}
+_LAT_ALPHA = 0.3
+# Which host served the last generate_speech() on THIS thread (voice-tool timing log).
+_TLS = threading.local()
+# Requests in flight per host from THIS app. A mac node renders one request at a time, so
+# each in-flight request is queue time for the next one: parallel voice-tool segments then
+# spread to another host that serves the voice instead of queueing on the fastest.
+_HOST_INFLIGHT: Dict[str, int] = {}
 
-# One request in flight per process: parallel sentence threads queue here.
-_INFLIGHT = threading.Lock()
+
+def _inflight(base: str, delta: int) -> None:
+    with _HEALTH_LOCK:
+        _HOST_INFLIGHT[base] = max(0, _HOST_INFLIGHT.get(base, 0) + delta)
+
+
+def _note_latency(base: str, ms: float) -> None:
+    with _HEALTH_LOCK:
+        prev = _LAT.get(base)
+        _LAT[base] = ms if prev is None else (_LAT_ALPHA * ms + (1 - _LAT_ALPHA) * prev)
+
+
+def host_latency_ms() -> Dict[str, float]:
+    with _HEALTH_LOCK:
+        return dict(_LAT)
+
+
+def last_host_on_thread() -> Optional[str]:
+    return getattr(_TLS, "host", None)
+
+class _HostSlots:
+    """In-flight requests per process, capped at ONE PER STREAM HOST (re-read from env on
+    every acquire). One host = the old single lock, unchanged. Two hosts (josh-mac +
+    fred-mac) = two requests at once, and the ranking below sends the second one to the
+    host that is not already rendering, so parallel voice segments really run in parallel."""
+
+    def __init__(self) -> None:
+        self._cond = threading.Condition()
+        self._n = 0
+        self._q: List[object] = []   # FIFO: segment 1 of a reply gets the host before segment 2
+
+    def _cap(self) -> int:
+        try:
+            return max(1, len({b for b, _ in stream_hosts()}))
+        except Exception:  # noqa: BLE001
+            return 1
+
+    def acquire(self, blocking: bool = True, timeout: Optional[float] = None) -> bool:
+        end = None if timeout is None else time.monotonic() + max(0.0, timeout)
+        me = object()
+        with self._cond:
+            self._q.append(me)
+            try:
+                while self._n >= self._cap() or self._q[0] is not me:
+                    if not blocking:
+                        return False
+                    left = None if end is None else end - time.monotonic()
+                    if left is not None and left <= 0:
+                        return False
+                    self._cond.wait(left)
+                self._n += 1
+                return True
+            finally:
+                self._q.remove(me)
+                self._cond.notify_all()
+
+    def release(self) -> None:
+        with self._cond:
+            self._n = max(0, self._n - 1)
+            self._cond.notify_all()
+
+
+# In-flight slots: parallel sentence / segment threads queue here.
+_INFLIGHT = _HostSlots()
+
+
+def _rank_hosts(hosts: List[Tuple[str, int]]) -> List[Tuple[str, int]]:
+    """Free hosts before health-busy ones; within each, by measured first-byte EWMA plus a
+    penalty per request this app already has in flight there; then list order (so an
+    unmeasured host is tried in configured order and gets measured)."""
+    pen = _float_env("QWEN_MLX_TTS_INFLIGHT_PENALTY_MS", 1500.0)
+    order = {b: i for i, (b, _) in enumerate(stream_hosts())}
+    with _HEALTH_LOCK:
+        lat, busy_n = dict(_LAT), dict(_HOST_INFLIGHT)
+        state = {b: (_HEALTH.get(b) or {}).get("state") for b, _ in hosts}
+
+    def _k(h):
+        return (state.get(h[0]) == "busy", lat.get(h[0], 0.0) + busy_n.get(h[0], 0) * pen,
+                order.get(h[0], 0))
+    return sorted(hosts, key=_k)
 
 # The last generate_speech() outcome, for the shadow check (logs + get_info()).
 _LAST: Dict[str, Any] = {}
@@ -212,13 +301,72 @@ def _base_url() -> str:
     return hosts[0][0] if hosts else ""
 
 
+def voice_denied(voice: Optional[str]) -> bool:
+    """True when `voice` matches a deny prefix (cloned real people / other tenants'
+    personas). Nothing overrides a deny: not the voice tool, not an owner grant."""
+    return bool(voice) and any(voice.startswith(p) for p in _csv_env("QWEN_MLX_TTS_DENY_PREFIXES"))
+
+
+def _owner_granted() -> List[str]:
+    """Voices the tenant OWNER asked their agent to speak in (voice tool STICK,
+    services/voice_tool_state.py). Extends the env allow-list; never a deny."""
+    try:
+        from services.voice_tool_state import mlx_granted_voices
+        return list(mlx_granted_voices())
+    except Exception:  # noqa: BLE001 — a state read must never break speech
+        return []
+
+
 def voice_allowed(voice: Optional[str]) -> bool:
-    """True only if `voice` is on the allow-list and matches no deny prefix."""
-    if not voice:
+    """True only if `voice` is on the allow-list (env QWEN_MLX_TTS_VOICES, the tenant's
+    DEFAULT set, plus voices the owner explicitly granted through the voice tool) and
+    matches no deny prefix."""
+    if not voice or voice_denied(voice):
         return False
-    if any(voice.startswith(p) for p in _csv_env("QWEN_MLX_TTS_DENY_PREFIXES")):
+    if voice in _csv_env("QWEN_MLX_TTS_VOICES"):
+        return True
+    # A grant only ever unlocks a STOCK voice (tool prefix): the state file sits on a volume
+    # an agent can write, so a hand-added grant must not reach another business's persona.
+    return voice in _owner_granted() and any(voice.startswith(p) for p in _tool_prefixes())
+
+
+def _tool_prefixes() -> List[str]:
+    return (_csv_env("QWEN_MLX_TTS_TOOL_PREFIXES")
+            if os.getenv("QWEN_MLX_TTS_TOOL_PREFIXES") is not None else ["el-"])
+
+
+def served_voices() -> List[str]:
+    """Voices the reachable stream hosts report (last health read), deduped."""
+    out: List[str] = []
+    with _HEALTH_LOCK:
+        for base, _ in stream_hosts():
+            st = _HEALTH.get(base)
+            if st and st.get("state") in ("ok", "busy"):
+                for v in st.get("voices") or []:
+                    if v not in out:
+                        out.append(v)
+    return out
+
+
+def tool_voice_ok(voice: Optional[str]) -> bool:
+    """May the voice TOOL (per-segment markup / saved story) use `voice`?
+    Allowed set, or a served voice whose name starts with a tool prefix
+    (QWEN_MLX_TTS_TOOL_PREFIXES, default "el-": the stock library voices, never a
+    personal *-local-mc clone) — and never a denied voice."""
+    if not voice or voice_denied(voice):
         return False
-    return voice in _csv_env("QWEN_MLX_TTS_VOICES")
+    if voice_allowed(voice):
+        return True
+    return any(voice.startswith(p) for p in _tool_prefixes() if p) and voice in served_voices()
+
+
+def tool_voices() -> List[str]:
+    """Every voice the tool may use right now (allowed first, then stock served)."""
+    out = [v for v in _csv_env("QWEN_MLX_TTS_VOICES") + _owner_granted() if voice_allowed(v)]
+    for v in served_voices():
+        if v not in out and tool_voice_ok(v):
+            out.append(v)
+    return out
 
 
 _TAG_PAUSE = {"pause", "breath", "breathe", "inhale", "exhale", "sigh", "gasp", "beat", "silence"}
@@ -438,6 +586,13 @@ def _stream_once(base: str, sentence: str, voice: str, first_byte_ms: int,
 
         buf = bytearray()
         first_ms: Optional[int] = None
+        # Runaway guard (2026-12-08: a 194-char line streamed 163.8 s of audio on joshmac, no end
+        # token, and blocked the node's serialized queue for ~2.5 min). Speech runs ~10-15 chars/s;
+        # more than chars*0.1 s + 5 s of audio means the model never stopped: close the stream
+        # (frees the node) and fail the sentence so the caller falls back.
+        max_audio_s = (len(sentence) * _float_env("QWEN_MLX_TTS_MAX_AUDIO_S_PER_CHAR", 0.1)
+                       + _float_env("QWEN_MLX_TTS_MAX_AUDIO_PAD_S", 5.0))
+        max_bytes = int(max_audio_s * rate) * 2
         while True:
             if resp.isclosed():  # a Content-Length body was read to its end
                 break
@@ -466,6 +621,13 @@ def _stream_once(base: str, sentence: str, voice: str, first_byte_ms: int,
             buf.extend(part)
             if stop_after_first:
                 break
+            if len(buf) > max_bytes:
+                secs = len(buf) / 2.0 / rate
+                logger.warning(f"[Qwen3Mlx] RUNAWAY audio from {base}: {secs:.1f}s for "
+                               f"{len(sentence)} chars (cap {max_audio_s:.1f}s), voice={voice}; "
+                               f"stream closed")
+                raise _HostFailure("stream", f"runaway audio: {secs:.1f}s for {len(sentence)} chars "
+                                             f"(cap {max_audio_s:.1f}s), stream closed")
         if not buf:
             raise _HostFailure("stream", "empty audio response", no_audio=True)
         if len(buf) % 2:
@@ -601,7 +763,7 @@ class Qwen3MlxProvider(TTSProvider):
             else:
                 errors.append(f"{base}: {st.get('error')}")
         if free or busy:
-            return free + busy
+            return _rank_hosts(free) + _rank_hosts(busy)
         if demoted:
             raise TTSGenerationError(
                 PROVIDER_ID, f"{len(demoted)} stream host(s) demoted after a no-audio real line; "
@@ -622,11 +784,15 @@ class Qwen3MlxProvider(TTSProvider):
             if deadline - time.monotonic() <= 0.05:
                 failures.append("budget exhausted")
                 break
+            _inflight(base, +1)
             try:
                 pcm, rate, first_ms = _stream_once(base, sentence, voice, fb, deadline)
                 _note_real_success(base)
+                if first_ms is not None:
+                    _note_latency(base, float(first_ms))
                 return pcm, rate, first_ms, base
             except _HostFailure as f:
+                _note_latency(base, float(fb))
                 failures.append(f"{base}: {f}")
                 if f.no_audio:
                     _note_real_no_audio(base, voice, str(f))
@@ -637,6 +803,8 @@ class Qwen3MlxProvider(TTSProvider):
                         known = list((_HEALTH.get(base) or {}).get("voices") or [])
                     _set_health(base, state="busy", voices=known, error=str(f))
                 logger.warning(f"[Qwen3Mlx] host failed, trying next: {base}: {f}")
+            finally:
+                _inflight(base, -1)
         msg = "; ".join(failures) or "no host tried"
         m = re.search(r"TTS error (\d{3})", msg)
         # Keep the provider-wide "TTS error NNN" shape so services/tts.py can classify it.
@@ -653,8 +821,9 @@ class Qwen3MlxProvider(TTSProvider):
         if not stream_hosts():
             raise TTSConfigurationError(PROVIDER_ID, "QWEN_MLX_TTS_URLS / QWEN_MLX_TTS_URL not set")
         call_start = time.monotonic()  # the first sentence's budget covers health + slot wait
+        _TLS.host = None
         voice = voice or self.get_default_voice()
-        if not voice_allowed(voice):
+        if not voice_allowed(voice) and not (kwargs.get("tool_override") and tool_voice_ok(voice)):
             raise TTSVoiceNotFoundError(
                 PROVIDER_ID, f"voice {voice!r} is not on the allow-list (QWEN_MLX_TTS_VOICES)")
         hosts = self._hosts_for(voice)
@@ -665,6 +834,7 @@ class Qwen3MlxProvider(TTSProvider):
                                     call_start + budget_s - time.monotonic()))
         if not _INFLIGHT.acquire(timeout=lock_timeout):
             raise TTSGenerationError(PROVIDER_ID, f"busy: no slot within {lock_timeout:.1f}s")
+        hosts = _rank_hosts(hosts)   # re-rank now: another thread may have just taken a host
         t0 = time.time()
         try:
             pcm = bytearray()
@@ -691,6 +861,7 @@ class Qwen3MlxProvider(TTSProvider):
         finally:
             _INFLIGHT.release()
         total_ms = int((time.time() - t0) * 1000)
+        _TLS.host = used
         wav = pcm_to_wav(bytes(pcm), rate or DEFAULT_SAMPLE_RATE)
         _LAST.clear()
         _LAST.update(ok=True, voice=voice, host=used, sample_rate=rate,

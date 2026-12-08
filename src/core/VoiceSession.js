@@ -446,6 +446,7 @@ export class VoiceSession {
             .replace(/\[REGISTER_FACE:[^\]]*\]/gi, '')
             .replace(/\[SOUND:[^\]]*\]/gi, '')
             .replace(/\[CANVAS_SCREENSHOT\]/gi, '')
+            .replace(/\[\s*\/?\s*voice\s*(?::[^\]\[]*)?\]/gi, '')  // voice-tool markup
             .trim();
     }
 

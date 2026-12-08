@@ -606,3 +606,22 @@ def test_profile_save_rejects_a_fallback_voice_not_on_its_engine():
         "voice": {"tts_provider": "qwen3-mlx", "voice_id": "char-a",
                   "fallback_provider": "groq", "fallback_voice": "M1"}})
     assert any("fallback_voice" in e for e in errs)
+
+
+def test_runaway_audio_is_cut_off_and_fails_the_sentence(env):
+    """2026-12-08: a 194-char line streamed 163.8 s on joshmac and blocked the node. More than
+    chars*0.1 s + 5 s of audio = runaway: the stream is closed and the sentence fails."""
+    from tts_providers.base_provider import TTSGenerationError
+    mp, host = env
+    url, st = host(rate=1000, chunks=2000)       # ~400 s of "audio" at 1 kHz
+    _urls(mp, (url, 3000))
+    with pytest.raises(TTSGenerationError, match="runaway audio"):
+        _provider().generate_speech(LINE, voice="char-a")
+
+
+def test_normal_length_audio_is_not_runaway(env):
+    mp, host = env
+    url, st = host(rate=1000, chunks=50)         # ~10 s for a 70-char line: under the 12 s cap
+    _urls(mp, (url, 3000))
+    rate, data = _wav_rate_and_data(_provider().generate_speech(LINE, voice="char-a"))
+    assert rate == 1000 and len(data) > 0

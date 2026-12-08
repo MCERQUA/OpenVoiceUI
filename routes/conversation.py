@@ -40,6 +40,11 @@ from services.gateway_manager import gateway_manager
 from services.gateways.compat import is_system_response
 from services.interim_status import DelegatedStatus
 from services.tts import generate_tts_b64 as _tts_generate_b64
+from services.voice_markup import (
+    VoiceMarkupState as _VoiceMarkupState, has_markup as _has_voice_markup,
+    render_segments as _render_voice_segments, strip_markup as _strip_voice_markup,
+    log_timing as _log_voice_timing, _host_of as _voice_host_of,
+)
 from tts_providers import get_provider, list_providers, invalidate as _tts_invalidate
 
 logger = logging.getLogger(__name__)
@@ -1454,10 +1459,28 @@ def strip_canvas_action_tags(text: str) -> str:
     return ''.join(out)
 
 
-def clean_for_tts(text: str) -> str:
-    """Remove markdown, reasoning tokens, and non-speech characters for TTS."""
+def clean_for_tts(text: str, keep_voice_tags: bool = False) -> str:
+    """Remove markdown, reasoning tokens, and non-speech characters for TTS.
+
+    Voice-tool markup (``[voice:name]...[/voice]``, services/voice_markup.py) is
+    STRIPPED by default so no legacy path ever speaks a tag. ``keep_voice_tags=True``
+    protects the tags through the cleaning (placeholders) for callers that hand the
+    result on to the voice-aware ``_fire_tts``."""
     if not text:
         return ''
+    if not keep_voice_tags:
+        text = _strip_voice_markup(text)
+    elif _has_voice_markup(text):
+        _vtags = []
+
+        def _vt_hold(m):
+            _vtags.append(m.group(0))
+            return f' \ue010{len(_vtags) - 1}\ue011 '
+        from services.voice_markup import _TAG_RE as _VT_RE
+        held = _VT_RE.sub(_vt_hold, text)
+        out = clean_for_tts(held, keep_voice_tags=False)
+        out = re.sub('\ue010(\\d+)\ue011', lambda m: _vtags[int(m.group(1))], out)
+        return re.sub(r'\s+', ' ', out).strip()
 
     # Normalize sloppy tag whitespace FIRST so every strip regex below matches.
     text = normalize_action_tags(text)
@@ -1666,6 +1689,17 @@ def _conversation_inner():
     user_message = data.get('message', '').strip()
     tts_provider = data.get('tts_provider') or os.getenv('DEFAULT_TTS_PROVIDER', 'groq')
     voice = data.get('voice', 'M1')
+    # Voice tool STICK (services/voice_tool_state.py): the owner asked the agent to
+    # speak in another voice from now on. The browser still sends the voice it read
+    # at page load, so the server-side choice wins while it matches the profile.
+    try:
+        from services.voice_tool_state import sticky_override as _vt_sticky
+        _vt = _vt_sticky()
+        if _vt and (_vt[0], _vt[1]) != (tts_provider, voice):
+            logger.info(f"### VOICE TOOL sticky voice: {tts_provider}/{voice} -> {_vt[0]}/{_vt[1]}")
+            tts_provider, voice = _vt
+    except Exception as _vt_err:  # noqa: BLE001 — never break a turn over this
+        logger.warning(f"voice-tool sticky read failed: {_vt_err}")
     session_id = data.get('session_id', 'default')
     ui_context = data.get('ui_context', {})
     identified_person = data.get('identified_person') or None
@@ -2702,6 +2736,9 @@ def _conversation_inner():
                     # If one sentence falls back to a different provider, all subsequent
                     # sentences use the same fallback to keep the voice consistent.
                     _tts_fallback_state = {}
+                    # Voice-tool markup state for THIS reply (services/voice_markup.py).
+                    _voice_markup_state = _VoiceMarkupState()
+                    _voice_turn_marked = {'v': False}
 
                     # --- Dynamic status: describe what the agent is actually doing ---
                     _TOOL_DESCRIPTIONS = {
@@ -2730,25 +2767,52 @@ def _conversation_inner():
                             return "Going through a few steps, almost there."
                         return "Still on it, one moment."
 
-                    def _fire_tts(raw_text):
+                    def _fire_tts(raw_text, _presplit=None):
                         """Start TTS for raw_text. Parallel or sequential per profile config.
-                        Returns (done_event, result)."""
+                        Returns (done_event, result). ``_presplit`` = voice-tool segments
+                        already split by _fire_tts_multi (the markup state is not touched)."""
                         done = threading.Event()
                         result = {'audio': None, 'error': None}
                         if skip_tts:
                             done.set()
                             return (done, result)
+                        # Voice-tool markup: split NOW, in stream order (the open
+                        # [voice:x] carries across sentences), before any thread runs.
+                        _segments = _presplit
+                        if _segments is None and (_voice_markup_state.active or _has_voice_markup(raw_text)):
+                            _segments = _voice_markup_state.split(raw_text)
                         def _run():
                             try:
                                 t0 = time.time()
-                                cleaned = clean_for_tts(raw_text)
-                                t_clean = time.time()
-                                if cleaned and cleaned.strip():
+                                if _segments is not None:
+                                    _vt_events = []
+                                    result['audio'] = _render_voice_segments(
+                                        _segments,
+                                        default_provider=tts_provider,
+                                        default_voice=voice or 'M1',
+                                        default_generate=lambda _t: _tts_generate_b64(
+                                            _t, voice=voice or 'M1', tts_provider=tts_provider,
+                                            fallback_state=_tts_fallback_state),
+                                        clean=clean_for_tts,
+                                        events=_vt_events,
+                                    )
+                                    logger.info(f"### VOICE TOOL segments: {_vt_events}")
+                                    cleaned = ' '.join(t for _, t in _segments)
+                                    t_clean = t0
+                                else:
+                                    cleaned = clean_for_tts(raw_text)
+                                    t_clean = time.time()
+                                if _segments is None and cleaned and cleaned.strip():
                                     result['audio'] = _tts_generate_b64(
                                         cleaned, voice=voice or 'M1',
                                         tts_provider=tts_provider,
                                         fallback_state=_tts_fallback_state
                                     )
+                                    _log_voice_timing({
+                                        'kind': 'chunk', 'provider': tts_provider, 'used': voice,
+                                        'host': _voice_host_of(tts_provider), 'chars': len(cleaned),
+                                        'gen_ms': int((time.time() - t_clean) * 1000),
+                                        'ok': bool(result['audio'])})
                                 t_done = time.time()
                                 logger.info(
                                     f"### TTS TIMING: clean={int((t_clean-t0)*1000)}ms "
@@ -2775,8 +2839,26 @@ def _conversation_inner():
                             _run()  # sequential — block until this sentence is done
                         return done, result
 
+                    def _fire_tts_multi(raw_text):
+                        """Like _fire_tts, but a voice-tool reply becomes ONE pending entry
+                        PER SEGMENT, so segment 1 plays as soon as it is ready instead of
+                        after the slowest voice (sequenced streaming). Returns a list."""
+                        if skip_tts or not (_voice_markup_state.active or _has_voice_markup(raw_text)):
+                            return [_fire_tts(raw_text)]
+                        _voice_turn_marked['v'] = True
+                        return [_fire_tts(None, _presplit=[seg])
+                                for seg in _voice_markup_state.split(raw_text)] or [_fire_tts('')]
+
+                    _first_audio_logged = {'done': False}
+
                     def _audio_event(audio_b64, chunk_idx, tts_ms=0, fmt=None):
                         """Build an audio SSE event dict with gap config."""
+                        if not _first_audio_logged['done']:
+                            _first_audio_logged['done'] = True
+                            _log_voice_timing({
+                                'kind': 'turn', 'ttfa_ms': int((time.time() - t_request_start) * 1000),
+                                'provider': tts_provider, 'used': voice,
+                                'markup': _voice_turn_marked['v']})
                         evt = {
                             'type': 'audio',
                             'audio': audio_b64,
@@ -2957,7 +3039,7 @@ def _conversation_inner():
                                 sentence, _tts_buf = _extract_sentence(_tts_buf, min_len=_eff_min)
                                 if sentence:
                                     logger.info(f"### TTS sentence (streaming): {sentence[:80]}")
-                                    _tts_pending.append(_fire_tts(sentence))
+                                    _tts_pending.extend(_fire_tts_multi(sentence))
                                     _answer_tts_fired = True
                             yield json.dumps({'type': 'delta', 'text': evt['text']}) + '\n'
                             # Flush any TTS chunks that finished while text was streaming —
@@ -3023,7 +3105,7 @@ def _conversation_inner():
                             # Flush any buffered TTS text from streaming deltas
                             _remaining_interim = _tts_buf.strip()
                             if _remaining_interim:
-                                _tts_pending.append(_fire_tts(_remaining_interim))
+                                _tts_pending.extend(_fire_tts_multi(_remaining_interim))
                                 _tts_buf = ''
 
                             # Fallback: no sentences extracted mid-stream, fire TTS
@@ -3037,9 +3119,9 @@ def _conversation_inner():
                             # 2026-09-15 — same 217-char sentence TTS'd twice).
                             if (not _tts_pending and interim_response
                                     and (_chunks_sent == 0 or not _answer_tts_fired)):
-                                tts_text_interim = clean_for_tts(interim_response)
+                                tts_text_interim = clean_for_tts(interim_response, keep_voice_tags=True)
                                 if tts_text_interim and tts_text_interim.strip():
-                                    _tts_pending.append(_fire_tts(tts_text_interim))
+                                    _tts_pending.extend(_fire_tts_multi(tts_text_interim))
 
                             # Flush all pending TTS audio immediately. Bounded per-chunk
                             # wait (TTS-2) so a hung provider can't stall the interim
@@ -3834,7 +3916,7 @@ def _conversation_inner():
                             # Fire TTS for any remaining buffered text
                             _remaining = _tts_buf.strip()
                             if _remaining:
-                                _tts_pending.append(_fire_tts(_remaining))
+                                _tts_pending.extend(_fire_tts_multi(_remaining))
                                 _tts_buf = ''
 
                             # Fallback: no sentences extracted (very short response).
@@ -3847,9 +3929,9 @@ def _conversation_inner():
                             # went out, streaming TTS already covered the text.
                             if (not _tts_pending and full_response
                                     and (_chunks_sent == 0 or not _answer_tts_fired)):
-                                tts_text = clean_for_tts(full_response)
+                                tts_text = clean_for_tts(full_response, keep_voice_tags=True)
                                 if tts_text and tts_text.strip():
-                                    _tts_pending.append(_fire_tts(tts_text))
+                                    _tts_pending.extend(_fire_tts_multi(tts_text))
 
                             if _quiet_turn:
                                 # skip_tts placeholders carry no audio; drop them so the
@@ -4139,8 +4221,16 @@ def _conversation_inner():
     t_tts_start = time.time()
     audio_base64 = None
     if tts_text and tts_text.strip() and not _quiet_turn:
-        audio_base64 = _tts_generate_b64(tts_text, voice=voice or 'M1',
-                                          tts_provider=tts_provider)
+        if _has_voice_markup(ai_response):
+            audio_base64 = _render_voice_segments(
+                _VoiceMarkupState().split(ai_response),
+                default_provider=tts_provider, default_voice=voice or 'M1',
+                default_generate=lambda _t: _tts_generate_b64(
+                    _t, voice=voice or 'M1', tts_provider=tts_provider),
+                clean=clean_for_tts)
+        else:
+            audio_base64 = _tts_generate_b64(tts_text, voice=voice or 'M1',
+                                              tts_provider=tts_provider)
         if audio_base64 is None:
             metrics['tts_success'] = 0
             metrics['tts_error'] = 'TTS generation failed'
@@ -4813,6 +4903,30 @@ def _clone_error_response(err, provider_id):
     return resp
 
 
+def _public_upload_url(rel: str) -> str:
+    """A link to /uploads/<rel> that an OUTSIDE service (fal.ai) can fetch.
+
+    The request host is used when it is public; an internal caller (the agent on
+    http://openvoiceui:5001) gets OVU_PUBLIC_BASE_URL or https://<JAMBOT_TENANT>.jam-bot.com.
+    Signed (1 h) when UPLOADS_SIGNING_KEY is set, because uploads are private under
+    UPLOADS_AUTH_MODE=enforce and an unsigned link answers 401 to the provider."""
+    from urllib.parse import urlsplit
+    host = urlsplit(request.host_url).hostname or ''
+    if '.' in host and host not in ('127.0.0.1',) and not host.startswith('openvoiceui'):
+        base = f"https://{request.host}"
+    else:
+        tenant = os.getenv('JAMBOT_TENANT', '').strip()
+        base = (os.getenv('OVU_PUBLIC_BASE_URL', '').strip()
+                or (f"https://{tenant}.jam-bot.com" if tenant else request.host_url)).rstrip('/')
+    try:
+        from services.upload_links import signed_url, signing_configured
+        if signing_configured():
+            return signed_url(f'/uploads/{rel}', 3600, base_url=base)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"clone: could not sign upload link ({e}); using a plain link")
+    return f"{base}/uploads/{rel}"
+
+
 @conversation_bp.route('/api/tts/clone', methods=['POST'])
 def tts_clone_voice():
     """
@@ -4866,6 +4980,22 @@ def tts_clone_voice():
                 return jsonify({'error': 'audio_url is required'}), 400
             if not name:
                 return jsonify({'error': 'name is required'}), 400
+            # An agent may name a file it already saved: "/uploads/<file>". Hand the
+            # provider a SIGNED public link (uploads are private under enforce, and
+            # an internal caller's host_url is not reachable from fal.ai) and the
+            # local path (file-upload providers such as qwen3-gpu).
+            if audio_url.startswith('/uploads/'):
+                from services.paths import UPLOADS_DIR
+                _rel = audio_url[len('/uploads/'):].split('?', 1)[0]
+                if not _rel or '..' in _rel.split('/'):
+                    return jsonify({'error': 'bad audio_url path'}), 400
+                try:
+                    if not Anchored(UPLOADS_DIR, _rel).is_file():
+                        return jsonify({'error': f'no such upload: {audio_url}'}), 404
+                except Exception:
+                    return jsonify({'error': 'bad audio_url path'}), 400
+                save_path = UPLOADS_DIR / _rel
+                audio_url = _public_upload_url(_rel)
 
         elif 'audio' in request.files:
             from services.paths import UPLOADS_DIR
@@ -4889,7 +5019,7 @@ def tts_clone_voice():
             save_path = UPLOADS_DIR / safe_name
             with Anchored(UPLOADS_DIR, safe_name).open('wb') as _out:  # no-follow
                 audio_file.save(_out)
-            audio_url = f"{request.host_url.rstrip('/')}/uploads/{safe_name}"
+            audio_url = _public_upload_url(safe_name)
         else:
             return jsonify({
                 'error': 'Send JSON with audio_url or multipart form with audio file'
@@ -4954,6 +5084,11 @@ def tts_clone_voice():
                 'job_id': result.job_id,
             }), 500
 
+        try:  # the new voice is usable by the voice tool at once
+            from services import voice_markup as _vm
+            _vm._CAT_CACHE['data'] = None
+        except Exception:
+            pass
         return jsonify({
             'status': 'ok',
             'provider': provider_id,
