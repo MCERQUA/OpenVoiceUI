@@ -241,8 +241,12 @@ def test_ordinary_generated_image_still_public(client, env):
     for p in ("/uploads/ai-gen-hero.png", "/uploads/sms-d6a6940a.jpg"):
         r = client.get(p, headers={"Accept": "image/*"})
         assert r.status_code == 200, p
-    # shadow behaviour kept for ordinary files: served AND logged as a would-deny
-    assert any(r["file"] == "ai-gen-hero.png" and r["mode"] == "shadow" for r in _rows(env))
+    # both are embedded by the public promo page, so they follow its is_public: no would-deny row (public_page grant)
+    assert not any(r["file"] in ("ai-gen-hero.png", "sms-d6a6940a.jpg") for r in _rows(env))
+    # shadow behaviour kept for ordinary files no public page embeds: served AND logged as a would-deny
+    (env.UPLOADS_DIR / "ai-gen-unused.png").write_bytes(b"\x89PNG\r\n\x1a\nunused")
+    assert client.get("/uploads/ai-gen-unused.png", headers={"Accept": "image/*"}).status_code == 200
+    assert any(r["file"] == "ai-gen-unused.png" and r["mode"] == "shadow" for r in _rows(env))
 
 
 def test_public_page_and_its_images_render_anonymously(client):
