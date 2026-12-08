@@ -586,6 +586,13 @@ def _stream_once(base: str, sentence: str, voice: str, first_byte_ms: int,
 
         buf = bytearray()
         first_ms: Optional[int] = None
+        # Runaway guard (2026-12-08: a 194-char line streamed 163.8 s of audio on joshmac, no end
+        # token, and blocked the node's serialized queue for ~2.5 min). Speech runs ~10-15 chars/s;
+        # more than chars*0.1 s + 5 s of audio means the model never stopped: close the stream
+        # (frees the node) and fail the sentence so the caller falls back.
+        max_audio_s = (len(sentence) * _float_env("QWEN_MLX_TTS_MAX_AUDIO_S_PER_CHAR", 0.1)
+                       + _float_env("QWEN_MLX_TTS_MAX_AUDIO_PAD_S", 5.0))
+        max_bytes = int(max_audio_s * rate) * 2
         while True:
             if resp.isclosed():  # a Content-Length body was read to its end
                 break
@@ -614,6 +621,13 @@ def _stream_once(base: str, sentence: str, voice: str, first_byte_ms: int,
             buf.extend(part)
             if stop_after_first:
                 break
+            if len(buf) > max_bytes:
+                secs = len(buf) / 2.0 / rate
+                logger.warning(f"[Qwen3Mlx] RUNAWAY audio from {base}: {secs:.1f}s for "
+                               f"{len(sentence)} chars (cap {max_audio_s:.1f}s), voice={voice}; "
+                               f"stream closed")
+                raise _HostFailure("stream", f"runaway audio: {secs:.1f}s for {len(sentence)} chars "
+                                             f"(cap {max_audio_s:.1f}s), stream closed")
         if not buf:
             raise _HostFailure("stream", "empty audio response", no_audio=True)
         if len(buf) % 2:

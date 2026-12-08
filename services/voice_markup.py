@@ -602,6 +602,7 @@ def render_segments(segments: List[Tuple[Optional[str], str]], *,
                         'chars': len(text), 'queue_ms': tm.get('queue_ms'), 'gen_ms': tm.get('gen_ms'),
                         'fallback': ev['fallback'], 'fallback_gen_ms': tm.get('fallback_gen_ms'),
                         'fallback_host': tm.get('fallback_host'), 'reason': ev['reason'][:160] or None,
+                        'runaway': 'runaway audio' in (ev['reason'] or ''),
                         'ready_ms': int((time.monotonic() - t_submit) * 1000)})
     finally:
         pool.shutdown(wait=False)  # a straggler past the budget finishes in the background, unused
