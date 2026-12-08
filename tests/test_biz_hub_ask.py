@@ -83,9 +83,9 @@ def test_legacy_path_passes_the_lane_to_mesh_send(monkeypatch):
 
     monkeypatch.setattr(subprocess, 'run', lambda cmd, *a, **k: seen.append(cmd) or R())
     assert hb.queue_vision_task_legacy('tenant-a', 'subj', 'body') is True
-    assert f'--to {hb.MESH_TASK_TO} ' in seen[0][5]
+    assert f'--to {hb.MESH_TASK_TO} ' in seen[0][6]
     assert hb.queue_mesh_task_legacy('tenant-a', 'tenant-a-sms@mesh', 'subj', 'body') is True
-    assert '--to tenant-a-sms@mesh ' in seen[1][5] and seen[1][2] == 'openclaw-tenant-a'
+    assert '--to tenant-a-sms@mesh ' in seen[1][6] and seen[1][3] == 'openclaw-tenant-a'
     n = len(seen)
     for bad in ('x;rm -rf /@mesh', 'a b@mesh', 'nolane', '@mesh', ''):
         assert hb.queue_mesh_task_legacy('tenant-a', bad, 'subj', 'body') is False
