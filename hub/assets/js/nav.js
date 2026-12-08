@@ -192,3 +192,18 @@ export function resolve(path) {
 }
 
 export const TABS = NAV.filter(s => s.tab).slice(0, 4);
+
+/* "Your Tools": the business's own registered canvas pages (api 'tools.pages'), appended after the fixed sections.
+   Absent when the business has none (nothing to show is not an error). Links are built only by the adapter. */
+export function setTools(pages) {
+  const i = NAV.findIndex(s => s.id === 'tools');
+  if (i >= 0) NAV.splice(i, 1);
+  if (!pages || !pages.length) return;
+  const acct = NAV.findIndex(s => s.id === 'account');
+  const sec = {
+    id: 'tools', label: 'Your Tools', icon: 'apps',
+    pages: [{ id: '', label: 'All your tools', view: 'tools.index' },
+            ...pages.map(p => ({ id: p.id, label: p.label, view: 'tools.page', tool: p }))]
+  };
+  NAV.splice(acct >= 0 ? acct : NAV.length, 0, sec);
+}

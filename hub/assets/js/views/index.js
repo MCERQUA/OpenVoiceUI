@@ -17,6 +17,7 @@ import * as schedule from './schedule.js';
 import * as support from './support.js';
 import * as team from './team.js';
 import * as payments from './payments.js';
+import * as tools from './tools.js';
 
 export const VIEWS = {
   'home': home,
@@ -57,6 +58,9 @@ export const VIEWS = {
   'brand.colors':   brand.colors,
   'brand.voice':    brand.voice,
   'brand.photos':   brand.photos,
+
+  'tools.index':  tools.index,
+  'tools.page':   tools.page,
 
   'ask.chat':     ask.chat,
   'ask.requests': ask.requests,

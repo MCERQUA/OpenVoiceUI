@@ -4,7 +4,7 @@
    one menu definition and one mount point.
    ========================================================================== */
 
-import { NAV, TABS, resolve } from './nav.js';
+import { NAV, TABS, resolve, setTools } from './nav.js';
 import * as api from './api.js';
 import { icon, esc } from './ui.js';
 import { VIEWS } from './views/index.js';
@@ -164,6 +164,7 @@ async function liveShell() {
   const bp = api.badges().then(b => { badges = b; });
   if (api.isLive) { liveShell().catch(() => {}); }
   else await bp;
+  if (api.isLive) { const t = await api.get('tools.pages'); if (t.ok) setTools(t.data.pages); }
   await route();
   if (api.isLive) { await bp.catch(() => {}); const r = resolve(location.hash); renderRail(r.section, r.path); }
 })();
