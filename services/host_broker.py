@@ -193,7 +193,20 @@ def queue_vision_task(tenant: str, subject: str, body: str) -> dict:
                  {"to": MESH_TASK_TO, "subject": subject, "body": body}, timeout=20)
 
 
-def queue_vision_task_legacy(tenant: str, subject: str, body: str) -> bool:
+def queue_mesh_task(tenant: str, to: str, subject: str, body: str) -> dict:
+    """POST /mesh-task/<tenant> for an explicit lane. The broker binds the CALLER to <tenant> and keeps its own
+    allow-list of `to` per tenant; callers must derive `to` from the container's own tenant, never from a request."""
+    if len(body) > BODY_MAX:
+        body = body[:BODY_MAX]
+    return _post(tenant, f"/mesh-task/{tenant}", {"to": to, "subject": subject, "body": body}, timeout=20)
+
+
+def queue_mesh_task_legacy(tenant: str, to: str, subject: str, body: str) -> bool:
+    """Legacy (docker exec) twin of queue_mesh_task; same rules as queue_vision_task_legacy."""
+    return queue_vision_task_legacy(tenant, subject, body, to=to)
+
+
+def queue_vision_task_legacy(tenant: str, subject: str, body: str, to: str = MESH_TASK_TO) -> bool:
     """Pre-SEC-059 path: exec into the sibling openclaw-<tenant> container (which has
     mesh-send + the mesh mount) through a docker socket mounted into THIS container.
     Used only when restart_mode() is not 'broker'. Lives here, not in
@@ -206,8 +219,9 @@ def queue_vision_task_legacy(tenant: str, subject: str, body: str) -> bool:
     # the subject travels as a positional argument ("$1"), never spliced into the shell
     # text; it is also pre-sanitised to [A-Za-z0-9._-] (safe_subject)
     cmd = (f"AGENT_URI=openvoiceui@mesh /mnt/shared-skills/agent-mesh/bin/mesh-send "
-           f"--to {MESH_TASK_TO} --kind task --subject \"$1\"")
-    if not re.fullmatch(r"[A-Za-z0-9._-]{1,120}", subject or "") or not re.fullmatch(r"[a-z0-9-]{1,64}", tenant or ""):
+           f"--to {to} --kind task --subject \"$1\"")
+    if not re.fullmatch(r"[a-z0-9-]{1,64}@mesh", to or "") or \
+            not re.fullmatch(r"[A-Za-z0-9._-]{1,120}", subject or "") or not re.fullmatch(r"[a-z0-9-]{1,64}", tenant or ""):
         logger.error("[host-broker] legacy vision queue refused: unsafe subject/tenant")
         return False
     from services.safe_proc import minimal_env
