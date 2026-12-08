@@ -151,6 +151,41 @@ def _is_4xx(err: str) -> bool:
                                   'credits', 'invalid_api_key', 'not set'))
 
 
+# ── speed tracking (server-side JSONL, per tenant) ───────────────────────────
+# One line per spoken segment / chunk / turn: RUNTIME_DIR/voice-tool/timing-YYYYMMDD.jsonl
+# (the tenant's own runtime volume). Read by GET /api/tts/voice/timing and by any dispatcher
+# that wants measured per-voice / per-host speed. Never blocks or breaks speech.
+_TIMING_LOCK = threading.Lock()
+
+
+def _host_of(provider_id: Optional[str]) -> Optional[str]:
+    if provider_id == 'qwen3-mlx':
+        try:
+            from tts_providers.qwen3_mlx_provider import last_host_on_thread
+            return last_host_on_thread()
+        except Exception:  # noqa: BLE001
+            return None
+    return None
+
+
+def log_timing(rec: dict) -> None:
+    try:
+        import json as _json
+        from datetime import datetime, timezone
+        from services.paths import RUNTIME_DIR
+        now = datetime.now(timezone.utc)
+        rec = {'ts': now.isoformat(timespec='milliseconds'),
+               'tenant': os.getenv('JAMBOT_TENANT', '') or None, **rec}
+        d = Path(RUNTIME_DIR) / 'voice-tool'
+        d.mkdir(parents=True, exist_ok=True)
+        line = _json.dumps(rec, separators=(',', ':')) + '\n'
+        with _TIMING_LOCK:
+            with open(d / f"timing-{now.strftime('%Y%m%d')}.jsonl", 'a') as f:
+                f.write(line)
+    except Exception as e:  # noqa: BLE001
+        logger.debug(f'voice timing log failed: {e}')
+
+
 # ── catalog ──────────────────────────────────────────────────────────────────
 
 _CAT_LOCK = threading.Lock()
@@ -265,6 +300,44 @@ def _norm(s: str) -> str:
     return re.sub(r'[\s_\-]+', '', (s or '').strip().lower())
 
 
+# ── the Jam-Bot cast (Discord voice bot parity) ─────────────────────────────
+# Same characters and voices as the Discord Jam-Bot's CAST_DEFAULT (joshmac bot.js,
+# copy at mesh BLACKBOARD/mac-claude/botjs-meeting-test-route-20261118-v2/orig-bot.js
+# lines 1614-1626), so "do the cowboy" / [voice:narrator] means the same voice in the
+# OVU speaker as in the Discord room. Persona voices (piguy-real = Jam-Bot itself,
+# mcleod) are left out on purpose: a client's agent never borrows another persona.
+# A cast entry is offered only when its voice is usable on THIS tenant.
+CAST = [
+    {'name': 'narrator', 'aliases': ['narrator', 'movie guy', 'movie voice', 'trailer voice'], 'voice': 'el-movie-voice'},
+    {'name': 'cowboy', 'aliases': ['cowboy', 'cowboy bob', 'bob'], 'voice': 'el-cowboy-bob'},
+    {'name': 'grandma', 'aliases': ['grandma', 'granny', 'grandma rachel'], 'voice': 'el-grandma-rachel'},
+    {'name': 'grampa', 'aliases': ['grampa', 'grandpa', 'gramps', 'grampa werthers'], 'voice': 'el-grampa-werthers'},
+    {'name': 'johnny', 'aliases': ['johnny', 'johnny dynamite'], 'voice': 'el-johnny-dynamite'},
+    {'name': 'soul daddy', 'aliases': ['soul daddy', 'souldaddy'], 'voice': 'el-soul-daddy'},
+    {'name': 'rex', 'aliases': ['rex', 'rex thunder'], 'voice': 'el-rex-thunder'},
+    {'name': 'elijah', 'aliases': ['elijah', 'elijah boone'], 'voice': 'el-elijah-boone'},
+    {'name': 'leon', 'aliases': ['leon', 'leon deep', 'deep voice'], 'voice': 'el-leon-deep'},
+]
+
+
+def cast_for(catalog: List[dict]) -> List[dict]:
+    """The cast entries whose voice is usable on this tenant, with the engine."""
+    usable = {}
+    for e in catalog:
+        if e.get('usable'):
+            for v in e.get('voices') or []:
+                usable.setdefault(v['id'], e['provider'])
+    return [dict(c, provider=usable[c['voice']]) for c in CAST if c['voice'] in usable]
+
+
+def _cast_voice(spec: str) -> Optional[str]:
+    want = _norm(spec)
+    for c in CAST:
+        if any(_norm(a) == want for a in c['aliases']):
+            return c['voice']
+    return None
+
+
 def resolve_voice(spec: str, prefer_provider: Optional[str] = None
                   ) -> Tuple[Optional[str], Optional[str], str]:
     """``spec`` -> (provider_id, voice_id, '') or (None, None, reason).
@@ -282,6 +355,8 @@ def resolve_voice(spec: str, prefer_provider: Optional[str] = None
         p, _, n = spec.partition('/')
         if any(e['provider'] == p.strip() for e in cat):
             pin, name = p.strip(), n.strip()
+    if not pin:
+        name = _cast_voice(name) or name     # "cowboy" -> el-cowboy-bob (Discord cast parity)
     want = _norm(name)
     order = sorted(cat, key=lambda e: (e['provider'] != prefer_provider, not e['free'], e['provider']))
     blocked = None
@@ -435,22 +510,43 @@ def render_segments(segments: List[Tuple[Optional[str], str]], *,
     if not jobs:
         return None
 
-    def _voice_job(spec, text):
+    t_submit = time.monotonic()
+    timing: Dict[int, dict] = {}
+
+    def _voice_job(i, spec, text):
+        t0 = time.monotonic()
+        tm = timing.setdefault(i, {})
+        tm['queue_ms'] = int((t0 - t_submit) * 1000)
         pid, vid, why = resolve_voice(spec, prefer_provider=default_provider)
         if not pid:
+            tm['gen_ms'] = 0
             return None, None, None, why
         try:
-            return speak_one(pid, vid, text), pid, vid, ''
+            audio = speak_one(pid, vid, text)
+            return audio, pid, vid, ''
         except Exception as e:  # noqa: BLE001
             return None, pid, vid, f'{pid}/{vid} failed: {e}'[:300]
+        finally:
+            tm['gen_ms'] = int((time.monotonic() - t0) * 1000)
+            tm['host'] = _host_of(pid)
+
+    def _default_job(i, text):
+        t0 = time.monotonic()
+        tm = timing.setdefault(i, {})
+        tm['queue_ms'] = int((t0 - t_submit) * 1000)
+        try:
+            return default_generate(text)
+        finally:
+            tm['gen_ms'] = int((time.monotonic() - t0) * 1000)
+            tm['host'] = _host_of(default_provider)
 
     pool = ThreadPoolExecutor(max_workers=min(6, len(jobs)), thread_name_prefix='vtool')
     try:
-        futs = [pool.submit(_voice_job, sp, tx) if sp else pool.submit(default_generate, tx)
-                for sp, tx in jobs]
+        futs = [pool.submit(_voice_job, i, sp, tx) if sp else pool.submit(_default_job, i, tx)
+                for i, (sp, tx) in enumerate(jobs)]
         deadline = (time.monotonic() + budget_s) if budget_s is not None else None
         parts: List[bytes] = []
-        for (spec, text), fut in zip(jobs, futs):
+        for idx, ((spec, text), fut) in enumerate(zip(jobs, futs)):
             ev = {'voice': spec, 'chars': len(text), 'provider': None, 'used': None,
                   'fallback': False, 'reason': ''}
             audio = None
@@ -468,7 +564,10 @@ def render_segments(segments: List[Tuple[Optional[str], str]], *,
                     ev.update(fallback=True, reason=why)
                     logger.warning(f"### VOICE TOOL fallback: [voice:{spec}] -> profile voice "
                                    f"{default_provider}/{default_voice}: {why}")
+                    _tf = time.monotonic()
                     b64 = default_generate(text)
+                    timing.setdefault(idx, {})['fallback_gen_ms'] = int((time.monotonic() - _tf) * 1000)
+                    timing[idx]['fallback_host'] = _host_of(default_provider)
                 else:
                     b64 = None
             else:
@@ -488,6 +587,13 @@ def render_segments(segments: List[Tuple[Optional[str], str]], *,
                 logger.error(f"### VOICE TOOL: segment produced no audio ({spec or 'profile'}): {text[:60]!r}")
             if events is not None:
                 events.append(ev)
+            tm = timing.get(idx, {})
+            log_timing({'kind': 'segment', 'seg': idx, 'of': len(jobs), 'voice': spec,
+                        'provider': ev['provider'], 'used': ev['used'], 'host': tm.get('host'),
+                        'chars': len(text), 'queue_ms': tm.get('queue_ms'), 'gen_ms': tm.get('gen_ms'),
+                        'fallback': ev['fallback'], 'fallback_gen_ms': tm.get('fallback_gen_ms'),
+                        'fallback_host': tm.get('fallback_host'), 'reason': ev['reason'][:160] or None,
+                        'ready_ms': int((time.monotonic() - t_submit) * 1000)})
     finally:
         pool.shutdown(wait=False)  # a straggler past the budget finishes in the background, unused
     if not parts:
@@ -500,5 +606,5 @@ def render_segments(segments: List[Tuple[Optional[str], str]], *,
 __all__ = [
     'has_markup', 'strip_markup', 'VoiceMarkupState', 'agent_voice_catalog', 'resolve_voice',
     'note_provider_failure', 'provider_recent_failure', 'stitch', 'wav_duration_ms',
-    'speak_one', 'render_segments', 'live_segment_budget_s',
+    'speak_one', 'render_segments', 'live_segment_budget_s', 'CAST', 'cast_for', 'log_timing',
 ]

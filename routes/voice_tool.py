@@ -102,6 +102,8 @@ def agent_voices():
         'default_voice': _profile_voice(),
         'sticky': st.get('sticky'),
         'providers': cat,
+        'cast': [{k: c[k] for k in ('name', 'aliases', 'voice', 'provider')}
+                 for c in vm.cast_for(vm.agent_voice_catalog())],
         'how_to': MARKUP_HELP,
     })
 
@@ -239,11 +241,18 @@ def voice_stick():
         # An OWNER request may reach a served qwen3-mlx voice outside the default set
         # (never a denied one): resolve it against the live host list.
         try:
-            from tts_providers.qwen3_mlx_provider import served_voices, voice_denied
+            from tts_providers.qwen3_mlx_provider import served_voices, voice_denied, tool_voice_ok
             name = spec.partition('/')[2] if spec.startswith('qwen3-mlx/') else spec
             if name in served_voices():
                 if voice_denied(name):
                     return jsonify({'error': f'voice {name!r} is on this tenant\'s deny list'}), 403
+                if not tool_voice_ok(name):
+                    # The shared stream host also serves OTHER tenants' persona voices
+                    # (*-local-mc, named characters). A client's request never reaches
+                    # another client's persona: only stock (tool-prefix) voices, its own
+                    # allow-list and its own clones. Widening = an admin env change.
+                    return jsonify({'error': f'voice {name!r} is a persona voice that is not '
+                                             f'available to this business (not a stock voice)'}), 403
                 pid, vid, why = 'qwen3-mlx', name, ''
         except Exception:  # noqa: BLE001
             pass
@@ -284,3 +293,62 @@ def voice_state():
     st = load_state()
     return jsonify({'default_voice': _profile_voice(), 'sticky': st.get('sticky'),
                     'history': st.get('history', [])[-50:], 'mlx_granted': st.get('mlx_granted', [])})
+
+
+def _pct(vals, q):
+    if not vals:
+        return None
+    vals = sorted(vals)
+    return vals[min(len(vals) - 1, int(round(q * (len(vals) - 1))))]
+
+
+@voice_tool_bp.route('/api/tts/voice/timing', methods=['GET'])
+def voice_timing():
+    """Speed summary from RUNTIME_DIR/voice-tool/timing-<day>.jsonl (default today, UTC):
+    per (kind, provider, host) count / p50 / p90 of gen_ms, fallbacks; per-turn TTFA.
+    ?raw=N returns the last N raw lines too."""
+    from services.paths import RUNTIME_DIR
+    day = re.sub(r'[^0-9]', '', request.args.get('day') or datetime.now(timezone.utc).strftime('%Y%m%d'))[:8]
+    path = Path(RUNTIME_DIR) / 'voice-tool' / f'timing-{day}.jsonl'
+    rows = []
+    try:
+        with open(path) as f:
+            for line in f:
+                try:
+                    rows.append(json.loads(line))
+                except ValueError:
+                    continue
+    except FileNotFoundError:
+        pass
+    groups = {}
+    ttfa = {'markup': [], 'plain': []}
+    for r in rows:
+        if r.get('kind') == 'turn':
+            ttfa['markup' if r.get('markup') else 'plain'].append(r.get('ttfa_ms') or 0)
+            continue
+        key = f"{r.get('kind')}|{r.get('provider')}|{r.get('host') or '-'}"
+        g = groups.setdefault(key, {'gen': [], 'fallbacks': 0, 'chars': 0})
+        if r.get('gen_ms') is not None:
+            g['gen'].append(r['gen_ms'])
+        g['fallbacks'] += 1 if r.get('fallback') else 0
+        g['chars'] += r.get('chars') or 0
+    summary = []
+    for key, g in sorted(groups.items()):
+        kind, prov, host = key.split('|')
+        summary.append({'kind': kind, 'provider': prov, 'host': None if host == '-' else host,
+                        'count': len(g['gen']), 'gen_ms_p50': _pct(g['gen'], 0.5),
+                        'gen_ms_p90': _pct(g['gen'], 0.9), 'fallbacks': g['fallbacks'], 'chars': g['chars']})
+    out = {'day': day, 'lines': len(rows), 'summary': summary,
+           'ttfa_ms': {k: {'count': len(v), 'p50': _pct(v, 0.5), 'p90': _pct(v, 0.9)} for k, v in ttfa.items()}}
+    try:
+        from tts_providers.qwen3_mlx_provider import host_latency_ms
+        out['qwen3_mlx_host_first_byte_ewma_ms'] = host_latency_ms()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        n = int(request.args.get('raw') or 0)
+    except ValueError:
+        n = 0
+    if n > 0:
+        out['raw'] = rows[-min(n, 500):]
+    return jsonify(out)

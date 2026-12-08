@@ -43,6 +43,7 @@ from services.tts import generate_tts_b64 as _tts_generate_b64
 from services.voice_markup import (
     VoiceMarkupState as _VoiceMarkupState, has_markup as _has_voice_markup,
     render_segments as _render_voice_segments, strip_markup as _strip_voice_markup,
+    log_timing as _log_voice_timing, _host_of as _voice_host_of,
 )
 from tts_providers import get_provider, list_providers, invalidate as _tts_invalidate
 
@@ -2737,6 +2738,7 @@ def _conversation_inner():
                     _tts_fallback_state = {}
                     # Voice-tool markup state for THIS reply (services/voice_markup.py).
                     _voice_markup_state = _VoiceMarkupState()
+                    _voice_turn_marked = {'v': False}
 
                     # --- Dynamic status: describe what the agent is actually doing ---
                     _TOOL_DESCRIPTIONS = {
@@ -2765,9 +2767,10 @@ def _conversation_inner():
                             return "Going through a few steps, almost there."
                         return "Still on it, one moment."
 
-                    def _fire_tts(raw_text):
+                    def _fire_tts(raw_text, _presplit=None):
                         """Start TTS for raw_text. Parallel or sequential per profile config.
-                        Returns (done_event, result)."""
+                        Returns (done_event, result). ``_presplit`` = voice-tool segments
+                        already split by _fire_tts_multi (the markup state is not touched)."""
                         done = threading.Event()
                         result = {'audio': None, 'error': None}
                         if skip_tts:
@@ -2775,8 +2778,8 @@ def _conversation_inner():
                             return (done, result)
                         # Voice-tool markup: split NOW, in stream order (the open
                         # [voice:x] carries across sentences), before any thread runs.
-                        _segments = None
-                        if _voice_markup_state.active or _has_voice_markup(raw_text):
+                        _segments = _presplit
+                        if _segments is None and (_voice_markup_state.active or _has_voice_markup(raw_text)):
                             _segments = _voice_markup_state.split(raw_text)
                         def _run():
                             try:
@@ -2805,6 +2808,11 @@ def _conversation_inner():
                                         tts_provider=tts_provider,
                                         fallback_state=_tts_fallback_state
                                     )
+                                    _log_voice_timing({
+                                        'kind': 'chunk', 'provider': tts_provider, 'used': voice,
+                                        'host': _voice_host_of(tts_provider), 'chars': len(cleaned),
+                                        'gen_ms': int((time.time() - t_clean) * 1000),
+                                        'ok': bool(result['audio'])})
                                 t_done = time.time()
                                 logger.info(
                                     f"### TTS TIMING: clean={int((t_clean-t0)*1000)}ms "
@@ -2831,8 +2839,26 @@ def _conversation_inner():
                             _run()  # sequential — block until this sentence is done
                         return done, result
 
+                    def _fire_tts_multi(raw_text):
+                        """Like _fire_tts, but a voice-tool reply becomes ONE pending entry
+                        PER SEGMENT, so segment 1 plays as soon as it is ready instead of
+                        after the slowest voice (sequenced streaming). Returns a list."""
+                        if skip_tts or not (_voice_markup_state.active or _has_voice_markup(raw_text)):
+                            return [_fire_tts(raw_text)]
+                        _voice_turn_marked['v'] = True
+                        return [_fire_tts(None, _presplit=[seg])
+                                for seg in _voice_markup_state.split(raw_text)] or [_fire_tts('')]
+
+                    _first_audio_logged = {'done': False}
+
                     def _audio_event(audio_b64, chunk_idx, tts_ms=0, fmt=None):
                         """Build an audio SSE event dict with gap config."""
+                        if not _first_audio_logged['done']:
+                            _first_audio_logged['done'] = True
+                            _log_voice_timing({
+                                'kind': 'turn', 'ttfa_ms': int((time.time() - t_request_start) * 1000),
+                                'provider': tts_provider, 'used': voice,
+                                'markup': _voice_turn_marked['v']})
                         evt = {
                             'type': 'audio',
                             'audio': audio_b64,
@@ -3013,7 +3039,7 @@ def _conversation_inner():
                                 sentence, _tts_buf = _extract_sentence(_tts_buf, min_len=_eff_min)
                                 if sentence:
                                     logger.info(f"### TTS sentence (streaming): {sentence[:80]}")
-                                    _tts_pending.append(_fire_tts(sentence))
+                                    _tts_pending.extend(_fire_tts_multi(sentence))
                                     _answer_tts_fired = True
                             yield json.dumps({'type': 'delta', 'text': evt['text']}) + '\n'
                             # Flush any TTS chunks that finished while text was streaming —
@@ -3079,7 +3105,7 @@ def _conversation_inner():
                             # Flush any buffered TTS text from streaming deltas
                             _remaining_interim = _tts_buf.strip()
                             if _remaining_interim:
-                                _tts_pending.append(_fire_tts(_remaining_interim))
+                                _tts_pending.extend(_fire_tts_multi(_remaining_interim))
                                 _tts_buf = ''
 
                             # Fallback: no sentences extracted mid-stream, fire TTS
@@ -3095,7 +3121,7 @@ def _conversation_inner():
                                     and (_chunks_sent == 0 or not _answer_tts_fired)):
                                 tts_text_interim = clean_for_tts(interim_response, keep_voice_tags=True)
                                 if tts_text_interim and tts_text_interim.strip():
-                                    _tts_pending.append(_fire_tts(tts_text_interim))
+                                    _tts_pending.extend(_fire_tts_multi(tts_text_interim))
 
                             # Flush all pending TTS audio immediately. Bounded per-chunk
                             # wait (TTS-2) so a hung provider can't stall the interim
@@ -3890,7 +3916,7 @@ def _conversation_inner():
                             # Fire TTS for any remaining buffered text
                             _remaining = _tts_buf.strip()
                             if _remaining:
-                                _tts_pending.append(_fire_tts(_remaining))
+                                _tts_pending.extend(_fire_tts_multi(_remaining))
                                 _tts_buf = ''
 
                             # Fallback: no sentences extracted (very short response).
@@ -3905,7 +3931,7 @@ def _conversation_inner():
                                     and (_chunks_sent == 0 or not _answer_tts_fired)):
                                 tts_text = clean_for_tts(full_response, keep_voice_tags=True)
                                 if tts_text and tts_text.strip():
-                                    _tts_pending.append(_fire_tts(tts_text))
+                                    _tts_pending.extend(_fire_tts_multi(tts_text))
 
                             if _quiet_turn:
                                 # skip_tts placeholders carry no audio; drop them so the

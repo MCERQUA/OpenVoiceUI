@@ -115,6 +115,28 @@ _PCM_TYPES = ("audio/pcm", "audio/l16", "audio/raw", "application/octet-stream")
 # base url -> {"state": ok|busy|down|bad, "checked_at", "voices", "model", "error"}
 _HEALTH: Dict[str, Dict[str, Any]] = {}
 _HEALTH_LOCK = threading.Lock()
+# Measured first-byte latency per host (EWMA, ms) — orders healthy hosts fastest first, so
+# a slow primary yields to the fallback host (josh-mac <-> fred-mac) by measurement, not by
+# list position alone. A host failure counts as its full first-byte timeout.
+_LAT: Dict[str, float] = {}
+_LAT_ALPHA = 0.3
+# Which host served the last generate_speech() on THIS thread (voice-tool timing log).
+_TLS = threading.local()
+
+
+def _note_latency(base: str, ms: float) -> None:
+    with _HEALTH_LOCK:
+        prev = _LAT.get(base)
+        _LAT[base] = ms if prev is None else (_LAT_ALPHA * ms + (1 - _LAT_ALPHA) * prev)
+
+
+def host_latency_ms() -> Dict[str, float]:
+    with _HEALTH_LOCK:
+        return dict(_LAT)
+
+
+def last_host_on_thread() -> Optional[str]:
+    return getattr(_TLS, "host", None)
 
 # One request in flight per process: parallel sentence threads queue here.
 _INFLIGHT = threading.Lock()
@@ -652,7 +674,11 @@ class Qwen3MlxProvider(TTSProvider):
             else:
                 errors.append(f"{base}: {st.get('error')}")
         if free or busy:
-            return free + busy
+            # fastest measured first; an unmeasured host sorts as 0 so it gets measured once
+            order = {b: i for i, (b, _) in enumerate(hosts)}
+            def _k(h):
+                return (_LAT.get(h[0], 0.0), order.get(h[0], 0))
+            return sorted(free, key=_k) + sorted(busy, key=_k)
         if demoted:
             raise TTSGenerationError(
                 PROVIDER_ID, f"{len(demoted)} stream host(s) demoted after a no-audio real line; "
@@ -676,8 +702,11 @@ class Qwen3MlxProvider(TTSProvider):
             try:
                 pcm, rate, first_ms = _stream_once(base, sentence, voice, fb, deadline)
                 _note_real_success(base)
+                if first_ms is not None:
+                    _note_latency(base, float(first_ms))
                 return pcm, rate, first_ms, base
             except _HostFailure as f:
+                _note_latency(base, float(fb))
                 failures.append(f"{base}: {f}")
                 if f.no_audio:
                     _note_real_no_audio(base, voice, str(f))
@@ -704,6 +733,7 @@ class Qwen3MlxProvider(TTSProvider):
         if not stream_hosts():
             raise TTSConfigurationError(PROVIDER_ID, "QWEN_MLX_TTS_URLS / QWEN_MLX_TTS_URL not set")
         call_start = time.monotonic()  # the first sentence's budget covers health + slot wait
+        _TLS.host = None
         voice = voice or self.get_default_voice()
         if not voice_allowed(voice) and not (kwargs.get("tool_override") and tool_voice_ok(voice)):
             raise TTSVoiceNotFoundError(
@@ -742,6 +772,7 @@ class Qwen3MlxProvider(TTSProvider):
         finally:
             _INFLIGHT.release()
         total_ms = int((time.time() - t0) * 1000)
+        _TLS.host = used
         wav = pcm_to_wav(bytes(pcm), rate or DEFAULT_SAMPLE_RATE)
         _LAST.clear()
         _LAST.update(ok=True, voice=voice, host=used, sample_rate=rate,

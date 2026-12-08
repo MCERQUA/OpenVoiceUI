@@ -198,3 +198,44 @@ def test_story_budget_none_waits_for_slow_voice(monkeypatch):
     vm.render_segments([('slow', 'b')], default_provider='x', default_voice='y',
                        default_generate=lambda t: None, events=ev, budget_s=None)
     assert ev[0]['fallback'] is False and ev[0]['provider'] == 'qwen3-gpu'
+
+
+def test_cast_names_resolve_like_the_discord_bot(monkeypatch):
+    cat = [{'provider': 'qwen3-mlx', 'free': True, 'usable': True, 'reason': '',
+            'voices': [{'id': 'el-cowboy-bob', 'name': 'el-cowboy-bob', 'cloned': False},
+                       {'id': 'el-movie-voice', 'name': 'el-movie-voice', 'cloned': False}]}]
+    monkeypatch.setattr(vm, 'agent_voice_catalog', lambda refresh=False: cat)
+    assert vm.resolve_voice('cowboy')[:2] == ('qwen3-mlx', 'el-cowboy-bob')
+    assert vm.resolve_voice('Movie Guy')[:2] == ('qwen3-mlx', 'el-movie-voice')
+    assert vm.resolve_voice('grandma')[0] is None          # cast member whose voice is not here
+    assert {c['name'] for c in vm.cast_for(cat)} == {'cowboy', 'narrator'}
+    assert all(c['voice'] not in ('piguy-real', 'mcleod') for c in vm.CAST)
+
+
+def test_segment_timing_lines_are_written(monkeypatch, tmp_path):
+    import json as _json
+    import services.paths as sp
+    monkeypatch.setattr(sp, 'RUNTIME_DIR', tmp_path)
+    monkeypatch.setattr(vm, 'agent_voice_catalog', lambda refresh=False: [
+        {'provider': 'supertonic', 'free': True, 'usable': True, 'reason': '',
+         'voices': [{'id': 'F2', 'name': 'F2', 'cloned': False}]}])
+    monkeypatch.setattr(vm, 'speak_one', lambda p, v, t: _wav())
+    vm.render_segments([('F2', 'a'), (None, 'b'), ('bogus', 'c')], default_provider='supertonic',
+                       default_voice='M1', default_generate=lambda t: base64.b64encode(_wav()).decode())
+    files = list((tmp_path / 'voice-tool').glob('timing-*.jsonl'))
+    rows = [_json.loads(l) for l in files[0].read_text().splitlines()]
+    assert [r['seg'] for r in rows] == [0, 1, 2]
+    assert rows[0]['provider'] == 'supertonic' and rows[2]['fallback'] is True
+    assert all('gen_ms' in r and 'queue_ms' in r for r in rows)
+
+
+def test_mlx_hosts_ordered_by_measured_latency(monkeypatch):
+    import tts_providers.qwen3_mlx_provider as mlx
+    monkeypatch.setattr(mlx, 'stream_hosts', lambda: [('http://josh', 6000), ('http://fred', 6000)])
+    monkeypatch.setattr(mlx, 'is_demoted', lambda b: False)
+    monkeypatch.setattr(mlx, 'check_health', lambda b: {'state': 'ok', 'voices': ['v']})
+    monkeypatch.setattr(mlx, '_LAT', {'http://josh': 2500.0, 'http://fred': 400.0})
+    p = mlx.Qwen3MlxProvider.__new__(mlx.Qwen3MlxProvider)
+    assert [h for h, _ in p._hosts_for('v')] == ['http://fred', 'http://josh']
+    mlx._LAT.clear()
+    assert [h for h, _ in p._hosts_for('v')] == ['http://josh', 'http://fred']   # unmeasured = list order
