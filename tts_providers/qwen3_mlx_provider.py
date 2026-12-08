@@ -212,13 +212,64 @@ def _base_url() -> str:
     return hosts[0][0] if hosts else ""
 
 
+def voice_denied(voice: Optional[str]) -> bool:
+    """True when `voice` matches a deny prefix (cloned real people / other tenants'
+    personas). Nothing overrides a deny: not the voice tool, not an owner grant."""
+    return bool(voice) and any(voice.startswith(p) for p in _csv_env("QWEN_MLX_TTS_DENY_PREFIXES"))
+
+
+def _owner_granted() -> List[str]:
+    """Voices the tenant OWNER asked their agent to speak in (voice tool STICK,
+    services/voice_tool_state.py). Extends the env allow-list; never a deny."""
+    try:
+        from services.voice_tool_state import mlx_granted_voices
+        return list(mlx_granted_voices())
+    except Exception:  # noqa: BLE001 — a state read must never break speech
+        return []
+
+
 def voice_allowed(voice: Optional[str]) -> bool:
-    """True only if `voice` is on the allow-list and matches no deny prefix."""
-    if not voice:
+    """True only if `voice` is on the allow-list (env QWEN_MLX_TTS_VOICES, the tenant's
+    DEFAULT set, plus voices the owner explicitly granted through the voice tool) and
+    matches no deny prefix."""
+    if not voice or voice_denied(voice):
         return False
-    if any(voice.startswith(p) for p in _csv_env("QWEN_MLX_TTS_DENY_PREFIXES")):
+    return voice in _csv_env("QWEN_MLX_TTS_VOICES") or voice in _owner_granted()
+
+
+def served_voices() -> List[str]:
+    """Voices the reachable stream hosts report (last health read), deduped."""
+    out: List[str] = []
+    with _HEALTH_LOCK:
+        for base, _ in stream_hosts():
+            st = _HEALTH.get(base)
+            if st and st.get("state") in ("ok", "busy"):
+                for v in st.get("voices") or []:
+                    if v not in out:
+                        out.append(v)
+    return out
+
+
+def tool_voice_ok(voice: Optional[str]) -> bool:
+    """May the voice TOOL (per-segment markup / saved story) use `voice`?
+    Allowed set, or a served voice whose name starts with a tool prefix
+    (QWEN_MLX_TTS_TOOL_PREFIXES, default "el-": the stock library voices, never a
+    personal *-local-mc clone) — and never a denied voice."""
+    if not voice or voice_denied(voice):
         return False
-    return voice in _csv_env("QWEN_MLX_TTS_VOICES")
+    if voice_allowed(voice):
+        return True
+    prefixes = _csv_env("QWEN_MLX_TTS_TOOL_PREFIXES") if os.getenv("QWEN_MLX_TTS_TOOL_PREFIXES") is not None else ["el-"]
+    return any(voice.startswith(p) for p in prefixes if p) and voice in served_voices()
+
+
+def tool_voices() -> List[str]:
+    """Every voice the tool may use right now (allowed first, then stock served)."""
+    out = [v for v in _csv_env("QWEN_MLX_TTS_VOICES") + _owner_granted() if voice_allowed(v)]
+    for v in served_voices():
+        if v not in out and tool_voice_ok(v):
+            out.append(v)
+    return out
 
 
 _TAG_PAUSE = {"pause", "breath", "breathe", "inhale", "exhale", "sigh", "gasp", "beat", "silence"}
@@ -654,7 +705,7 @@ class Qwen3MlxProvider(TTSProvider):
             raise TTSConfigurationError(PROVIDER_ID, "QWEN_MLX_TTS_URLS / QWEN_MLX_TTS_URL not set")
         call_start = time.monotonic()  # the first sentence's budget covers health + slot wait
         voice = voice or self.get_default_voice()
-        if not voice_allowed(voice):
+        if not voice_allowed(voice) and not (kwargs.get("tool_override") and tool_voice_ok(voice)):
             raise TTSVoiceNotFoundError(
                 PROVIDER_ID, f"voice {voice!r} is not on the allow-list (QWEN_MLX_TTS_VOICES)")
         hosts = self._hosts_for(voice)

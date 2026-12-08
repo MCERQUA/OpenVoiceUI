@@ -256,6 +256,8 @@ app.register_blueprint(transcripts_bp)
 
 from routes.audio_clips import audio_clips_bp
 app.register_blueprint(audio_clips_bp)
+from routes.voice_tool import voice_tool_bp  # voices as an agent tool (2026-12-08)
+app.register_blueprint(voice_tool_bp)
 
 from routes.pi import pi_bp
 app.register_blueprint(pi_bp)
