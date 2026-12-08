@@ -156,6 +156,7 @@ class _HostSlots:
     def __init__(self) -> None:
         self._cond = threading.Condition()
         self._n = 0
+        self._q: List[object] = []   # FIFO: segment 1 of a reply gets the host before segment 2
 
     def _cap(self) -> int:
         try:
@@ -165,21 +166,27 @@ class _HostSlots:
 
     def acquire(self, blocking: bool = True, timeout: Optional[float] = None) -> bool:
         end = None if timeout is None else time.monotonic() + max(0.0, timeout)
+        me = object()
         with self._cond:
-            while self._n >= self._cap():
-                if not blocking:
-                    return False
-                left = None if end is None else end - time.monotonic()
-                if left is not None and left <= 0:
-                    return False
-                self._cond.wait(left)
-            self._n += 1
-            return True
+            self._q.append(me)
+            try:
+                while self._n >= self._cap() or self._q[0] is not me:
+                    if not blocking:
+                        return False
+                    left = None if end is None else end - time.monotonic()
+                    if left is not None and left <= 0:
+                        return False
+                    self._cond.wait(left)
+                self._n += 1
+                return True
+            finally:
+                self._q.remove(me)
+                self._cond.notify_all()
 
     def release(self) -> None:
         with self._cond:
             self._n = max(0, self._n - 1)
-            self._cond.notify()
+            self._cond.notify_all()
 
 
 # In-flight slots: parallel sentence / segment threads queue here.

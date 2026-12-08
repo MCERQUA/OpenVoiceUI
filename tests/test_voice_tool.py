@@ -274,3 +274,21 @@ def test_slots_one_per_host(monkeypatch):
     monkeypatch.setattr(mlx, 'stream_hosts', lambda: [('http://josh', 6000), ('http://fred', 6000)])
     assert slots.acquire(timeout=0.1) and not slots.acquire(timeout=0.1)
     slots.release(); slots.release()
+
+
+def test_slots_are_fifo(monkeypatch):
+    import threading, time as _t
+    import tts_providers.qwen3_mlx_provider as mlx
+    monkeypatch.setattr(mlx, 'stream_hosts', lambda: [('http://josh', 6000)])
+    slots = mlx._HostSlots()
+    assert slots.acquire(timeout=1)
+    got = []
+    def w(i):
+        assert slots.acquire(timeout=5); got.append(i); _t.sleep(0.02); slots.release()
+    ts = []
+    for i in range(4):
+        t = threading.Thread(target=w, args=(i,)); t.start(); ts.append(t); _t.sleep(0.05)
+    slots.release()
+    for t in ts:
+        t.join()
+    assert got == [0, 1, 2, 3]
