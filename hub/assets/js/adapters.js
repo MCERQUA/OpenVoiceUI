@@ -197,6 +197,27 @@ function seoSnapshots(raw) {
   };
 }
 
+/* accumulated keyword ranks: one row per tracked term with the position at its LAST check. Not a daily
+   feed: the newest queriedAt is carried as `as_of` so the view can say how old the numbers are.
+   No history is served, so `change` stays null (never a made-up arrow). */
+function seoKeywords(raw) {
+  const K = 'seo.keywords';
+  const list = needArray(K, raw, 'keywords');
+  const rows = list.map(k => ({
+    kw: need(K, k, 'keyword'),
+    pos: k.rank == null ? null : Number(k.rank),
+    change: null,
+    vol: k.volume == null ? null : Number(k.volume),
+    page: '—',
+    at: k.queriedAt || null
+  })).sort((a, b) => (a.pos == null) - (b.pos == null) || a.pos - b.pos);
+  const ats = rows.map(r => r.at).filter(Boolean).sort();
+  const newest = ats.length ? ats[ats.length - 1] : null, oldest = ats[0] || null;
+  // each term was last checked on its own date: say the span, never one "as of" that fits only the newest
+  const span = !newest ? null : (dateLabel(oldest) === dateLabel(newest) ? dateLabel(newest) : `${dateLabel(oldest)} to ${dateLabel(newest)}`);
+  return { keywords: rows, total: rows.length, as_of: newest, as_of_label: span };
+}
+
 function seoReports(raw) {
   const K = 'seo.reports';
   const reps = needArray(K, raw, 'reports').slice()
@@ -396,10 +417,10 @@ function paymentsInvoices(raw, ctx = {}) {
       const amount = firstOf(rd, ['amount', 'total', 'total_amount']);
       if (amount === null) throw new ShapeError(K, 'data.amount');
       const rawStatus = String(firstOf(rd, ['status']) || '').toLowerCase();
-      if (!rawStatus) throw new ShapeError(K, 'data.status');
+      // An invoice with no status is shown as "Status not recorded"; a status is never guessed.
       const dueDate = firstOf(rd, ['due_on', 'due_date', 'due_at']);
       const overdue = INV_UNPAID.has(rawStatus) && dueDate && new Date(dueDate) < now;
-      const status = overdue ? 'overdue' : rawStatus;
+      const status = overdue ? 'overdue' : (rawStatus || 'unrecorded');
       const legacyName = rd.contact && rd.contact.data && firstOf(rd.contact.data, ['name']);
       const due = status === 'paid'
         ? `Paid ${dateLabel(firstOf(rd, ['paid_at']) || r.updated_at || r.created_at)}`
@@ -695,6 +716,7 @@ export const ADAPTERS = {
   'course.state':      { fn: courseState,      provides: ['progress_pct','done','total','awaiting_client','brand_score','module_no','module_index','module_title','modules','in_flight','recent_done','wins'], unbacked: [] },
   'course.next':        { fn: courseNext,       provides: ['awaiting_client','progress_pct','module_no','module_title','client_actions','recent'], unbacked: ['module_note','upcoming'] },
   'seo.snapshots':      { fn: seoSnapshots,     provides: ['latest'], unbacked: ['movers','working','keywords','gbp','ai','backlinks'] },
+  'seo.keywords':       { fn: seoKeywords,      provides: ['keywords','total','as_of','as_of_label'], unbacked: [] },
   'seo.reports':        { fn: seoReports,       provides: ['reports'], unbacked: [] },
   'leads.stats':        { fn: leadsStats,       provides: ['stats','recent'], unbacked: [] },
   'leads.list':         { fn: leadsList,        provides: ['leads'], unbacked: [] },
