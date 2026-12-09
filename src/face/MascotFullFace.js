@@ -1,0 +1,78 @@
+/**
+ * MascotFullFace — "AI Eyes Character": the full 3D JamBot mascot (body, suit, tie, monitor head), alive (idle
+ * variety, glances, fidgets and gestures, reactions to listening / thinking / speaking, a greeting when the face
+ * is picked), with the classic AI Eyes face on his monitor screen.
+ *
+ * The face on the screen is NOT redrawn: it is the app's own .face-box (the eyes, eyelids, moods, blink and the
+ * original thin sound-reactive waveform mouth, driven by FaceModule / WaveformModule in app.js), mapped onto the
+ * projected screen glass every frame with one CSS matrix3d.
+ *
+ * This file is tiny and always loaded; it only registers the face. The 3D part (src/face/mascot/engine.js +
+ * three-lite.min.js + jambot-mascot.glb) is fetched with a dynamic import() the first time the face starts, so
+ * every other face pays nothing. Until it is ready, and whenever WebGL or the load fails, the plain eyes face
+ * shows (never a blank).
+ *
+ * Exposes: window.MascotFullFace.start(container), .stop(), .setMood(), .setThinking(),
+ *          ._state() and .beat(name) (test / demo hooks).
+ */
+window.MascotFullFace = (function () {
+    'use strict';
+
+    const ENGINE = '/src/face/mascot/engine.js?v=2';
+    const GLB = '/src/face/mascot/jambot-mascot.glb?v=1';
+
+    let _run = null, _token = 0, _status = 'idle', _error = '';
+
+    function start(container) {
+        stop();
+        if (!container) return;
+        // exactly what the 'eyes' face does: the classic eyes are shown (also the loading / fallback state)
+        const eyesEl = container.querySelector('.eyes-container');
+        if (eyesEl) eyesEl.style.display = 'flex';
+        const oldOrb = container.querySelector('#orb-canvas');
+        if (oldOrb) oldOrb.remove();
+
+        const tok = ++_token;
+        const t0 = performance.now();
+        const reduced = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+        _status = 'loading'; _error = '';
+        import(ENGINE)
+            .then((m) => {
+                if (tok !== _token) return null;
+                return m.mount({ box: container, container: container.parentElement, glbUrl: GLB, reduced, t0 });
+            })
+            .then((run) => {
+                if (!run) return;
+                if (tok !== _token) { run.stop(); return; }    // switched away while loading
+                _run = run; _status = 'running';
+            })
+            .catch((e) => {
+                if (tok !== _token) return;
+                _status = 'fallback'; _error = String((e && e.message) || e);
+                console.warn('[MascotFullFace] 3D character unavailable, showing the plain eyes face:', e);
+            });
+    }
+
+    function stop() {
+        _token++;
+        if (_run) { try { _run.stop(); } catch (e) { /* ignore */ } _run = null; }
+        if (_status !== 'fallback') _status = 'idle';
+    }
+
+    // Moods live on the shared eyes (FaceModule classes); the character reads them every frame.
+    function setMood(_mood) {}
+    function setThinking(_v) {}
+
+    function _state() { return _run ? _run.state() : { status: _status, error: _error }; }
+    function beat(name) { return _run ? _run.beat(name) : false; }
+
+    return { start, stop, setMood, setThinking, _state, beat };
+})();
+
+// Self-register with the FaceRenderer plugin system (same pattern as HaloSmokeFace / MonitorHeadFace)
+if (window.FaceRenderer?.registerFace) {
+    window.FaceRenderer.registerFace('mascot-full', window.MascotFullFace, {
+        name: 'AI Eyes Character',
+        description: 'The full 3D JamBot character, alive, with the classic AI Eyes on his monitor screen'
+    });
+}
