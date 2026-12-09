@@ -10,8 +10,9 @@
    reads; changes are made through the business's agent until write flows are built. */
 
 import { pageHead, tiles, block, table, rows, pill, filterbar, note, esc, grid, icon,
-         notConnected, empty, liveBody, outcomeButtons } from '../ui.js';
+         notConnected, empty, liveBody, outcomeButtons, btn } from '../ui.js';
 import { sectionTile, money } from './home-live.js';
+import { connectorCard, connectorCards, resolveConnectorState } from '../connector-card.js';
 
 /** active flag: true / false / null (not recorded) -> its own pill; null is never shown as 'Active'. */
 const activePill = a => (a === true ? pill('Active', 'ok') : a === false ? pill('Not active', 'neutral') : pill('Not set', 'unknown'));
@@ -272,9 +273,12 @@ export const account = {
         ? res.data.service_area.map(t => pill(t, 'ok')).join(' ') : empty({ icon: 'map', title: 'Nothing here yet', note: 'No service area listed yet.' }) })}
     `) : ''}`;
   },
-  async platforms() {
-    return `${pageHead({ eyebrow: 'Account', title: 'Connected apps', sub: 'The accounts your system works with on your behalf.' })}
-    ${block({ body: notConnected('This list', 'Which of your accounts are connected is not shown on this page yet. Your agent can tell you exactly what is connected right now.') })}`;
+  async platforms({ api }) {
+    const connRes = await api.connectorStates();
+    return `${pageHead({ eyebrow: 'Account', title: 'Connected apps', sub: 'Connect your accounts so live stats flow automatically into your Hub.' })}
+    <div class="stack" style="display:flex;flex-direction:column;gap:14px">
+      ${connectorCards(['google_business', 'google_ads', 'ga4_gsc', 'social'], connRes, true)}
+    </div>`;
   },
   async autonomy() {
     return `${pageHead({ eyebrow: 'Account', title: 'How much we do', sub: 'What your system does on its own, and what waits for you.' })}
@@ -288,21 +292,59 @@ export const account = {
 };
 
 /* ============================== ASK ============================== */
+const ASK_SUGGESTIONS = [
+  { icon: 'lightbulb', text: 'What should I post about this week?' },
+  { icon: 'call', text: 'Who should I follow up with today?' },
+  { icon: 'receipt_long', text: 'Make an invoice for my last job' },
+  { icon: 'photo_camera', text: 'Turn these job photos into a post' }
+];
+const askStatusPill = s =>
+  s === 'done' ? pill('Done', 'ok')
+  : s === 'cancelled' ? pill('Cancelled', 'neutral')
+  : s === 'open' ? pill('In progress', 'info')
+  : pill('Asked', 'warn');
+
 export const ask = {
   async chat() {
     return `${pageHead({ eyebrow: 'Ask', title: 'Ask your agent',
-      sub: 'Your agent lives on your JamBot home screen. Talk or type to it there.',
-      actions: [{ label: 'Open my agent', kind: 'primary', icon: 'auto_awesome', href: '/' }] })}
-    ${block({ title: 'Things people ask', icon: 'lightbulb', flush: true, body: rows([
-      { icon: 'lightbulb', title: 'What should I post about this week?' },
-      { icon: 'call', title: 'Who should I follow up with today?' },
-      { icon: 'receipt_long', title: 'Make an invoice for my last job' },
-      { icon: 'photo_camera', title: 'Turn these job photos into a post' }
-    ]) })}`;
+      sub: 'Send a request straight to your business agent in plain words. It replies to you directly.',
+      actions: [
+        { label: 'Past requests', icon: 'assignment', href: '#/ask/requests' },
+        { label: 'Open my agent', kind: 'primary', icon: 'auto_awesome', href: '/' }
+      ] })}
+    ${block({ body: `
+      <form data-hub-ask-form data-hub-ask-view="ask.chat">
+        <div style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap">
+          <textarea name="text" rows="3" maxlength="2000" required
+            placeholder="Ask anything, or tell your agent what you want done…"
+            style="flex:1;min-width:240px;border:1px solid var(--outline-variant);border-radius:14px;
+            padding:14px 16px;resize:vertical;background:rgba(255,255,255,.8);outline:none;
+            font-size:15px;line-height:1.5"></textarea>
+          <button type="submit" class="btn btn--primary">${icon('arrow_upward')}Send</button>
+        </div>
+        <div class="ask-status" role="status" aria-live="polite"></div>
+      </form>` })}
+    ${block({ title: 'Things people ask', icon: 'lightbulb', body: `
+      <div class="grid grid--2">
+        ${ASK_SUGGESTIONS.map(s => `<button type="button" class="card lift" data-hub-ask-fill="${esc(s.text)}"
+          style="padding:14px;text-align:left;display:flex;gap:11px;align-items:center;cursor:pointer">
+          <span class="row__icon" style="width:34px;height:34px">${icon(s.icon)}</span>
+          <span style="font-size:14px;color:var(--on-surface-variant);line-height:1.45">${esc(s.text)}</span>
+        </button>`).join('')}
+      </div>` })}`;
   },
-  async requests() {
-    return `${pageHead({ eyebrow: 'Ask', title: 'Requests', sub: 'Work you have asked for, and where it is.' })}
-    ${block({ body: notConnected('Your requests', 'Requests are not listed on this page yet. Ask your agent what is in progress.') })}`;
+  async requests({ api }) {
+    const res = await api.get('ask.requests');
+    return `${pageHead({ eyebrow: 'Ask', title: 'Requests', sub: 'Work you have asked your agent for from the Hub.',
+      actions: [{ label: 'New ask', kind: 'primary', icon: 'add', href: '#/ask' }] })}
+    ${res.ok && res.data.more ? note('Showing your 50 newest requests.', 'warn') : ''}
+    ${block({ flush: true, body: liveBody(res, d => d.requests.length ? rows(d.requests.map(r => ({
+      icon: 'assignment',
+      title: r.title,
+      meta: [r.when, r.notes && r.notes !== r.title ? r.notes.slice(0, 140) : null].filter(Boolean).join(' · '),
+      side: askStatusPill(r.status)
+    }))) : empty({ icon: 'assignment', title: 'No requests yet',
+      note: 'Messages you send from Ask your agent appear here with their status.' }), { what: 'your requests', icon: 'assignment' }) })}`;
   },
   async history() {
     return `${pageHead({ eyebrow: 'Ask', title: 'History', sub: 'Every conversation with your system.' })}
@@ -367,8 +409,21 @@ export const website = {
   }
 };
 export const content = {
-  async calendar() {
+  async calendar({ api }) {
+    const connRes = await api.connectorStates();
     return `${pageHead({ eyebrow: 'Content', title: 'Content calendar', sub: 'Everything planned across your channels.' })}
-    ${block({ body: notConnected('The content calendar', 'No scheduling system holds your planned posts yet, so this calendar stays empty rather than showing made-up entries.') })}`;
+    ${connectorCard('social', resolveConnectorState(connRes, 'social', true))}`;
+  },
+  async approvals({ api }) {
+    const connRes = await api.connectorStates();
+    return `${pageHead({ eyebrow: 'Content', title: 'Waiting for you',
+      sub: 'Nothing goes out until you say so. Connect your social accounts to review and approve drafts here.' })}
+    ${connectorCard('social', resolveConnectorState(connRes, 'social', true))}`;
+  },
+  async social({ api }) {
+    const connRes = await api.connectorStates();
+    return `${pageHead({ eyebrow: 'Content', title: 'Social posts',
+      sub: 'What has gone out, what is queued, and how each post did.' })}
+    ${connectorCard('social', resolveConnectorState(connRes, 'social', true))}`;
   }
 };

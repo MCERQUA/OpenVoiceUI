@@ -21,7 +21,7 @@ export function pageHead({ eyebrow, title, sub, actions = [] }) {
   </div>`;
 }
 
-export const btn = a => `<${a.href ? 'a' : 'button'}${a.href ? ` href="${esc(a.href)}"` : ''}
+export const btn = a => `<${a.href ? 'a' : 'button'}${a.href ? ` href="${esc(a.href)}"` : ''}${a.href && a.target ? ` target="${esc(a.target)}" rel="noopener noreferrer"` : ''}
   class="btn btn--${a.kind || 'ghost'}${a.small ? ' btn--sm' : ''}${a.full ? ' btn--full' : ''}"
   ${a.act ? `data-act="${esc(a.act)}"` : ''}>${a.icon ? icon(a.icon) : ''}${esc(a.label)}</${a.href ? 'a' : 'button'}>`;
 

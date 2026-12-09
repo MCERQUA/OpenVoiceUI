@@ -1,9 +1,51 @@
 /* WEBSITE — the client's digital HQ: pages, blog engine, topic map, forms. */
 
 import { pageHead, tiles, block, table, rows, pill, filterbar, note, btn,
-         notConnected, progress, stepper, esc, grid, icon, liveBody } from '../ui.js';
+         notConnected, empty, progress, stepper, esc, grid, icon, liveBody } from '../ui.js';
+import { connectorCard, resolveConnectorState } from '../connector-card.js';
 
 export async function overview({ api }) {
+  if (api.isLive) {
+    const [res, connRes] = await Promise.all([api.get('website.sites'), api.connectorStates()]);
+    const d = res.ok ? res.data : null;
+    const actions = d && d.primary_url
+      ? [{ label: 'Visit your site', kind: 'primary', icon: 'open_in_new', href: d.primary_url, target: '_blank' }]
+      : [];
+    const gaState = resolveConnectorState(connRes, 'ga4_gsc', true);
+    return `
+    ${pageHead({ eyebrow: 'Website', title: 'Your website',
+      sub: 'Your digital headquarters — every website on file for your business.',
+      actions })}
+    ${tiles([
+      ...(res.ok ? [
+        api.metric({ value: d.total, display: String(d.total), state: d.total > 0 ? 'ok' : 'unknown',
+          icon: 'language', label: 'Websites on file',
+          note: d.total > 0 ? undefined : 'No websites recorded yet',
+          link: { href: '#/website/pages', label: 'See all' } }),
+        api.metric({ value: d.with_topical_map, display: String(d.with_topical_map), state: d.total > 0 ? 'ok' : 'unknown',
+          icon: 'account_tree', label: 'With topical map',
+          note: d.total > 0 ? `of ${d.total} on file` : 'No websites recorded yet' }),
+        api.metric({ value: d.with_ai, display: String(d.with_ai), state: d.total > 0 ? 'ok' : 'unknown',
+          icon: 'auto_awesome', label: 'With AI content setup',
+          note: d.total > 0 ? `of ${d.total} on file` : 'No websites recorded yet' })
+      ] : [
+        api.unknownMetric('Websites on file', res, { icon: 'language', link: { href: '#/website/pages', label: 'See all' } }),
+        api.unknownMetric('With topical map', res, { icon: 'account_tree' }),
+        api.unknownMetric('With AI content setup', res, { icon: 'auto_awesome' })
+      ]),
+      api.unknownMetric('Visitors this month', { note: gaState.connected === true ? 'See connected stats below' : 'Analytics isn\'t connected yet' }, { icon: 'group' })
+    ])}
+    ${block({ title: 'Your websites', icon: 'language', flush: true,
+      action: d && d.total > 0 ? { label: `All ${d.total}`, href: '#/website/pages' } : undefined,
+      body: liveBody(res, data => data.sites.length ? rows(data.sites.slice(0, 8).map(s => ({
+        icon: 'language',
+        title: s.title,
+        meta: [s.has_topical_map ? 'Topical map ready' : null, s.has_ai ? 'AI content enabled' : null].filter(Boolean).join(' · ') || 'Website on file',
+        side: s.url ? btn({ label: 'Visit', small: true, href: s.url, target: '_blank' }) : pill('On file', 'neutral')
+      }))) : empty({ icon: 'language', title: 'No websites on file yet', note: 'Websites built for your business will appear here.' }),
+      { what: 'your websites', icon: 'language' }) })}
+    ${connectorCard('ga4_gsc', gaState)}`;
+  }
   const res = await api.get('website.builds');
   const d = res.data || {};
   return `
@@ -38,6 +80,22 @@ export async function overview({ api }) {
 }
 
 export async function pages({ api }) {
+  if (api.isLive) {
+    const res = await api.get('website.sites');
+    return `
+    ${pageHead({ eyebrow: 'Website', title: 'Websites & builds',
+      sub: 'Every website on file for your business.' })}
+    ${liveBody(res, data => block({ flush: true, body: table({
+      cols: [
+        { label: 'Website', key: 'title', strong: true },
+        { label: 'Topical map', html: true, get: r => pill(r.has_topical_map ? 'Ready' : 'Not set', r.has_topical_map ? 'ok' : 'neutral') },
+        { label: 'AI content', html: true, get: r => pill(r.has_ai ? 'Enabled' : 'Not set', r.has_ai ? 'ok' : 'neutral') },
+        { label: '', html: true, get: r => r.url ? btn({ label: 'Visit', small: true, href: r.url, target: '_blank' }) : '<span class="muted">—</span>' }
+      ],
+      rows: data?.sites || [],
+      empty: { icon: 'language', title: 'No websites on file yet', note: 'Websites built for your business will appear here.' }
+    }) }), { what: 'your websites', icon: 'language' })}`;
+  }
   const res = await api.get('website.builds');
   return `
   ${pageHead({ eyebrow: 'Website', title: 'Pages',

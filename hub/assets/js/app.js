@@ -104,6 +104,61 @@ document.addEventListener('click', async e => {
   btns.forEach(x => { const on = x.dataset.outcome === r.outcome; x.classList.toggle('is-picked', on); x.setAttribute('aria-pressed', String(on)); });
 });
 
+/* Connector Card: Connect opens the steps; "I sent the invite" asks the server to tell this business's own agent. */
+document.addEventListener('click', async e => {
+  const c = e.target.closest('[data-cc-connect]');
+  if (c) { e.preventDefault(); c.closest('.cc')?.querySelector('.cc__steps')?.toggleAttribute('hidden'); return; }
+  const b = e.target.closest('[data-cc-sent]');
+  if (!b || !api.isLive) return;
+  e.preventDefault();
+  const msg = b.closest('.cc__steps')?.querySelector('.cc__msg');
+  const id = b.dataset.ccSent;
+  b.disabled = true;
+  let r = await api.inviteSent(id);
+  // If /connect/v1/connectors/<id>/invite-sent is not deployed yet (404), route through the live tenant-scoped hub-ask endpoint.
+  if (!r.ok && r.status === 404) {
+    const title = b.closest('.cc')?.querySelector('.cc__title')?.textContent?.trim() || id;
+    r = await api.sendHubAsk(`I sent the invite to connect ${title}. Please accept it and confirm once connected.`, 'account.platforms');
+  }
+  b.disabled = false;
+  if (msg) msg.textContent = r.ok ? 'Thanks. Your assistant has been told and will confirm here once it connects.' : `Not sent: ${r.error}`;
+});
+
+/* Hub Ask form (live mode): submits directly to POST /api/biz/v1/hub-ask with honest delivery feedback. */
+document.addEventListener('click', e => {
+  const fillBtn = e.target.closest('[data-hub-ask-fill]');
+  if (!fillBtn) return;
+  e.preventDefault();
+  const ta = document.querySelector('[data-hub-ask-form] textarea[name="text"]');
+  if (ta) { ta.value = fillBtn.dataset.hubAskFill || ''; ta.focus(); }
+});
+document.addEventListener('submit', async e => {
+  const form = e.target.closest('[data-hub-ask-form]');
+  if (!form || !api.isLive) return;
+  e.preventDefault();
+  const ta = form.querySelector('textarea[name="text"]');
+  const btnEl = form.querySelector('button[type="submit"]');
+  const statusEl = form.querySelector('.ask-status');
+  const text = ta ? ta.value : '';
+  const view = form.dataset.hubAskView || 'ask.chat';
+  if (btnEl) btnEl.disabled = true;
+  if (statusEl) { statusEl.className = 'ask-status'; statusEl.textContent = 'Sending to your agent…'; }
+  const r = await api.sendHubAsk(text, view);
+  if (btnEl) btnEl.disabled = false;
+  if (r.ok) {
+    if (ta) ta.value = '';
+    if (statusEl) {
+      statusEl.className = `ask-status ${r.delivered === true ? 'ask-status--ok' : 'ask-status--warn'}`;
+      statusEl.textContent = r.delivered === true
+        ? 'Sent! Your agent received your request and will reply directly.'
+        : r.message;
+    }
+  } else if (statusEl) {
+    statusEl.className = 'ask-status ask-status--err';
+    statusEl.textContent = `Could not send: ${r.error}`;
+  }
+});
+
 /* demo-only affordance: the approve buttons acknowledge, so the flow reads as
    real without pretending to write anywhere. */
 document.addEventListener('click', e => {

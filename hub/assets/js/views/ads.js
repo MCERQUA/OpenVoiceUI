@@ -10,6 +10,7 @@
 import { pageHead, tiles, block, notConnected, empty, note, pill, table, progress, grid,
          gauge, donut, spark, hbar, lineChart, phonePreview, openText, outcomeButtons, esc, icon } from '../ui.js';
 import { when } from '../adapters.js';
+import { connectorCard, resolveConnectorState } from '../connector-card.js';
 
 const isNum = v => typeof v === 'number' && Number.isFinite(v);
 
@@ -48,27 +49,36 @@ const statusPill = (cfg, set, status) => {
 
 /* ---------- state gate for the MEASURED pages ---------- */
 async function loadSummary(api) {
-  const [sum, cfgRes] = await Promise.all([api.get('hub.summary'), api.get('ads.config')]);
+  const sum = await api.get('hub.summary');
+  const ads = sum.ok ? sum.data.sections.ads || null : null;
+  // Avoid fetching pack:ads ads_config (404) when the hub summary already says Ads is not connected or enabled.
+  const needCfg = ads && (ads.state === 'live' || ads.work !== null);
+  const cfgRes = needCfg ? await api.get('ads.config') : { ok: false };
   const cfg = cfgRes.ok ? cfgRes.data : { exists: false, gauges: [], platforms: [], stop_lines: {}, status_sets: {} };
-  return { sum, cfg, ads: sum.ok ? sum.data.sections.ads || null : null };
+  return { sum, cfg, ads };
 }
 
-/** A block of HTML when the ad numbers cannot be shown, or null when they are live. Server reasons are plain sentences
-    meant for the owner (HUB-SUMMARY-CONTRACT); where there is none, the wording here is generic. */
-function gateHtml(sum, ads) {
+/** A block of HTML when the ad numbers cannot be shown, or null when they are live.
+    When live and not connected, renders the shared two-state Google Ads Connector Card (no silent blanks,
+    no false-LIVE website-leads fallback). */
+async function gateSection(api, sum, ads) {
   if (!sum.ok) {
-    if (sum.kind === 'not_connected') return notConnected('Advertising numbers', 'This demo workspace has no ad account behind it.');
-    return empty({ icon: 'cloud_off', title: "Can't show your ad numbers right now",
-      note: sum.error ? `Reason: ${sum.error}. Nothing is lost, try again in a minute.` : 'Nothing is lost, try again in a minute.' });
+    if (sum.kind === 'not_connected') return block({ body: notConnected('Advertising numbers', 'This demo workspace has no ad account behind it.') });
+    return block({ body: empty({ icon: 'cloud_off', title: "Can't show your ad numbers right now",
+      note: sum.error ? `Reason: ${sum.error}. Nothing is lost, try again in a minute.` : 'Nothing is lost, try again in a minute.' }) });
   }
-  if (!ads) return notConnected('Advertising', 'This server does not report ad numbers yet.');
+  if (!ads) return block({ body: notConnected('Advertising', 'This server does not report ad numbers yet.') });
   if (ads.state === 'live') return null;
   if (ads.state === 'empty' || ads.state === 'not_built') {
-    return empty({ icon: 'power_off', title: ads.reason || 'No ad account is connected to this business yet',
-      note: 'When an ad account is connected, spend, clicks and results appear here by themselves. Nothing is guessed in the meantime.' });
+    if (api.isLive) {
+      const connRes = await api.connectorStates();
+      return connectorCard('google_ads', resolveConnectorState(connRes, 'google_ads', true));
+    }
+    return block({ body: empty({ icon: 'power_off', title: ads.reason || 'No ad account is connected to this business yet',
+      note: 'When an ad account is connected, spend, clicks and results appear here by themselves. Nothing is guessed in the meantime.' }) });
   }
-  if (ads.state === 'sandbox') return empty({ icon: 'science', title: 'Ad numbers are not shown in a test workspace', note: ads.reason });
-  return empty({ icon: 'cloud_off', title: "Can't show your ad numbers right now", note: ads.reason || 'Nothing is lost, try again in a minute.' });
+  if (ads.state === 'sandbox') return block({ body: empty({ icon: 'science', title: 'Ad numbers are not shown in a test workspace', note: ads.reason }) });
+  return block({ body: empty({ icon: 'cloud_off', title: "Can't show your ad numbers right now", note: ads.reason || 'Nothing is lost, try again in a minute.' }) });
 }
 
 const platformLabel = cfg => cfg.platform_label || 'Advertising';
@@ -107,9 +117,9 @@ export async function overview({ api }) {
   const { sum, cfg, ads } = await loadSummary(api);
   const head = pageHead({ eyebrow: platformLabel(cfg), title: cfg.hub_title || 'Paid ads',
     sub: 'What you are spending on ads and what it is bringing in.' });
-  const gate = gateHtml(sum, ads);
+  const gate = await gateSection(api, sum, ads);
   const work = ads && ads.work ? workStrip(ads.work) : '';
-  if (gate) return `${head}${block({ body: gate })}${work}`;
+  if (gate) return `${head}${gate}${work}`;
 
   const f = fmt(cfg);
   const [res, adtext] = await Promise.all([api.get('ads.results'), api.get('ads.adtext')]);
@@ -160,12 +170,14 @@ export async function results({ api }) {
   const { sum, cfg, ads } = await loadSummary(api);
   const head = pageHead({ eyebrow: platformLabel(cfg), title: 'Leads & spend',
     sub: 'Each campaign, what it cost and what came back. Then tell us what happened to your leads.' });
-  const gate = gateHtml(sum, ads);
-  const leadsBlock = await recentLeads(api);
-  if (gate) return `${head}${block({ body: gate })}${leadsBlock}`;
+  const gate = await gateSection(api, sum, ads);
+  // Do NOT fetch or render website contact-form leads when Google Ads is not connected (fixes false-LIVE on non-ads tenants).
+  if (gate) {
+    return `${head}${gate}${note('Website contact-form enquiries live under Customers > Leads.')}`;
+  }
 
   const f = fmt(cfg);
-  const res = await api.get('ads.results');
+  const [res, leadsBlock] = await Promise.all([api.get('ads.results'), recentLeads(api)]);
   if (!res.ok) return `${head}${block({ body: empty({ icon: 'cloud_off', title: "Can't show campaign numbers right now",
     note: res.error ? `Reason: ${res.error}.` : '' }) })}${leadsBlock}`;
   const r = res.data;
@@ -212,8 +224,8 @@ export async function terms({ api }) {
   const { sum, cfg, ads } = await loadSummary(api);
   const head = pageHead({ eyebrow: platformLabel(cfg), title: 'Search terms',
     sub: 'What people typed before they saw or clicked your ad.' });
-  const gate = gateHtml(sum, ads);
-  if (gate) return `${head}${block({ body: gate })}`;
+  const gate = await gateSection(api, sum, ads);
+  if (gate) return `${head}${gate}`;
   const f = fmt(cfg);
   const res = await api.get('ads.terms');
   if (!res.ok) return `${head}${block({ body: empty({ icon: 'cloud_off', title: "Can't show search terms right now", note: res.error ? `Reason: ${res.error}.` : '' }) })}`;
