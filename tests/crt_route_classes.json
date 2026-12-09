@@ -215,7 +215,7 @@
  "chatgpt_import.list_imported_conversations": "fs-caller-path",
  "check_usage": "no-fs",
  "clawdbot_websocket": "no-fs",
- "conversation.conversation": "fs-caller-path",
+ "conversation.conversation": "biz-read-helper",
  "conversation.conversation_abort": "no-fs",
  "conversation.conversation_interject": "fs-caller-path",
  "conversation.conversation_reset": "no-fs",
