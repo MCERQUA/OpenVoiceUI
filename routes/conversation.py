@@ -60,6 +60,39 @@ from services.safe_open import Anchored  # no-follow I/O (agent-writable dirs)
 BRAIN_EVENTS_PATH = Path(_EVENTS_PATH)
 MAX_HISTORY_MESSAGES = 20
 
+# ---------------------------------------------------------------------------
+# Company-system per-turn context tag (client-backend-design.md §12, host 250)
+# ---------------------------------------------------------------------------
+_MAX_COMPANY_SYSTEM_TAG_LEN = 299
+
+
+def build_company_system_tag() -> str:
+    """Build the compact (<300 chars) tenant-only [COMPANY_SYSTEM: ...] context tag.
+
+    Enforces client-backend-design.md §12 (host 250):
+    - Strictly < 300 chars (hard-capped).
+    - Tenant-only: reads ONLY this tenant's allowlisted section slugs via the read-only
+      helper in routes/biz (never opens a store here, never leaks PII or free text).
+    - Kill switch: COMPANY_SYSTEM_TAG=0|false|off disables injection.
+    """
+    if os.getenv('COMPANY_SYSTEM_TAG', '1').strip().lower() in ('0', 'false', 'off'):
+        return ''
+    try:
+        from routes.biz import active_company_sections
+        sections = active_company_sections()
+    except Exception:
+        sections = []
+    sections_str = ','.join(sections) if sections else 'none'
+    tag = (
+        f'[COMPANY_SYSTEM: sdk=/jb/v1/jb.js api=/api/biz/v1 sections={sections_str} '
+        f'- business pages MUST use /jb/v1/jb.js; NEVER localStorage for state; '
+        f'no new /api/canvas/data business stores.]'
+    )
+    if len(tag) > _MAX_COMPANY_SYSTEM_TAG_LEN:
+        tag = tag[: _MAX_COMPANY_SYSTEM_TAG_LEN - 4] + '...]'
+    return tag
+
+
 # Vision keyword detection — triggers camera frame analysis via GLM-4V
 _VISION_KEYWORDS = (
     'what do you see', 'what can you see', 'what are you seeing',
@@ -2388,6 +2421,15 @@ def _conversation_inner():
             )
     except Exception as _se:
         logger.warning(f'CANVAS_STYLE injection failed (non-fatal): {_se}')
+
+    # Inject [COMPANY_SYSTEM: ...] (client-backend-design.md §12, host 250).
+    # Compact (<300 chars), tenant-only (own allowlisted section slugs only, zero PII).
+    try:
+        _cs_tag = build_company_system_tag()
+        if _cs_tag:
+            static_parts.append(_cs_tag)
+    except Exception as _cse:
+        logger.warning(f'COMPANY_SYSTEM injection failed (non-fatal): {_cse}')
 
     # Inject voice assistant instructions so the agent knows about action tags.
     # This must be in-app (not workspace files) so it works out of the box.

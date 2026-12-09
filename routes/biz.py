@@ -1309,6 +1309,30 @@ def shell_injection(rel_path: str, content: bytes) -> bytes:
         return b''
 
 
+def active_company_sections() -> list[str]:
+    """Return active company-system section slugs for THIS container's tenant only.
+
+    Read-only helper for routes/conversation.py ([COMPANY_SYSTEM: ...] context tag).
+    Never creates a database if absent, never reads another tenant's DB, and restricts
+    output strictly to the fixed SECTION_IDS allowlist (zero PII / free text).
+    """
+    try:
+        from flask import has_app_context
+        from services.biz.pages import SECTION_IDS
+        if not has_app_context():
+            return []
+        ext = current_app.extensions.setdefault('biz', {})
+        if ext.get('store') is None:
+            _tenant, db_dir = resolve_location(hosted=_hosted())
+            if not (Path(db_dir) / 'business.db').is_file():
+                return []
+        pages = get_store(None).pages_list(archived=False)
+        active = {p.get('section') for p in (pages or []) if isinstance(p, dict)}
+        return [s for s in SECTION_IDS if s in active]
+    except Exception:
+        return []
+
+
 # ── pack routes: added once at import, before the blueprint is registered ──
 def _register_pack_routes():
     from services.biz import packs as _packs
