@@ -199,15 +199,32 @@ function plainHttp(status) {
   if (status >= 500) return 'the server had a problem answering';
   return `the server answered ${status}`;
 }
+const NETWORK_RETRY_DELAY_MS = 400;
+// Cloudflare origin-edge transient statuses (520-525) + status 0 (network/transport drop).
+// Only liveJson (GETs) retries these once; normal 4xx/5xx (401/500/502/503) never retry.
+const TRANSIENT_EDGE_STATUSES = new Set([0, 520, 521, 522, 523, 524, 525]);
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 async function liveJson(url, params = {}) {
   const q = { ...params };
   if (url.startsWith(BIZ_BASE)) delete q.tenant; else q.tenant = tenant();
   for (const k of Object.keys(q)) if (q[k] === undefined || q[k] === null || q[k] === '') delete q[k];
   const qs = new URLSearchParams(q).toString();
+  const fullUrl = qs ? `${url}?${qs}` : url;
+  const init = { credentials: 'same-origin', headers: { Accept: 'application/json' } };
   let res;
-  try {
-    res = await fetch(qs ? `${url}?${qs}` : url, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
-  } catch (e) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      res = await fetch(fullUrl, init);
+    } catch (e) {
+      res = null;
+    }
+    // Retry ONCE after ~400ms only on status === 0 or Cloudflare 520-525 (GETs only).
+    // Real HTTP errors (4xx/5xx such as 401/500/502/503) must surface immediately and never retry.
+    if (res && !TRANSIENT_EDGE_STATUSES.has(res.status)) break;
+    if (attempt === 0) await sleep(NETWORK_RETRY_DELAY_MS);
+  }
+  if (!res || res.status === 0) {
     throw new LiveError('the server could not be reached', 0);
   }
   if (!res.ok) {
@@ -308,7 +325,7 @@ export async function get(key, params = {}) {
       result = { ok:false, data:null, ready:src.ready, note:src.note, error:String(err.message || err) };
     }
   }
-  cache.set(ck, result);
+  if (!(!result.ok && result.kind === 'unreachable')) cache.set(ck, result);
   return result;
 }
 
