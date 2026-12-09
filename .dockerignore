@@ -1,22 +1,59 @@
+# Secrets & local env (root and nested)
 .env
 .env.*
 *.env
+**/.env
+**/.env.*
+**/*.env
+
+# Git & editor/OS metadata (keep .git — Dockerfile stamps version.json from git)
 .gitignore
+**/.gitignore
 .claude
+**/.DS_Store
+
+# Python caches, bytecode, test artifacts & virtualenvs (root and nested)
 __pycache__
+**/__pycache__
 *.pyc
+**/*.pyc
 *.pyo
+**/*.pyo
 *.pyd
+**/*.pyd
 .pytest_cache
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
 .coverage
 htmlcov
 venv
+**/venv
 .venv
+**/.venv
 env
+
+# JS / frontend dependencies & build outputs (root and nested)
 node_modules
+**/node_modules
+**/.next
+**/dist
+**/.docusaurus
+**/.cache-loader
+website/build/
+*.tgz
+
+# Logs & local SQLite databases (root and nested)
 *.log
+**/*.log
 *.sqlite3
+**/*.sqlite3
 *.db
+**/*.db
+**/*.db-shm
+**/*.db-wal
+
+# Runtime / user media & excluded plugins
 faces/
 known_faces/
 uploads/
@@ -24,6 +61,7 @@ generated_music/
 music/
 canvas-pages/
 plugins/bhb-animated-characters/
+
 # Repository-only material: never needed at runtime
 archive/
 docs/plans/
