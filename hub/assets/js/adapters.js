@@ -926,6 +926,50 @@ function toolsPages(raw) {
   return { pages };
 }
 
+/* ---------- brand.kit (/api/biz/v1/brand-kit) ----------
+   Pure pass-through normalizer: all classification (logos, colors/palette, docs,
+   other, completeness, checklist, empty state) lives in the OVU backend
+   (services/biz/brand_kit.py). The adapter and UI only render. */
+function brandKit(raw) {
+  const K = 'brand.kit';
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new ShapeError(K, 'expected object payload from /api/biz/v1/brand-kit');
+  }
+  const logos = Array.isArray(raw.logos) ? raw.logos : [];
+  const colors = Array.isArray(raw.colors) ? raw.colors
+    : (Array.isArray(raw.palette) ? raw.palette : []);
+  const docs = Array.isArray(raw.docs) ? raw.docs : [];
+  const other = Array.isArray(raw.other) ? raw.other : [];
+  const fonts = Array.isArray(raw.fonts) ? raw.fonts : [];
+  const voice = raw.voice && typeof raw.voice === 'object' && !Array.isArray(raw.voice) ? raw.voice : {};
+  const checklist = Array.isArray(raw.checklist) ? raw.checklist : [];
+  const summary = raw.summary && typeof raw.summary === 'object'
+    ? raw.summary
+    : { logos: logos.length, colors: colors.length, docs: docs.length, other: other.length,
+        total_assets: logos.length + docs.length + other.length };
+  const empty = typeof raw.empty === 'boolean'
+    ? raw.empty
+    : (logos.length === 0 && colors.length === 0 && docs.length === 0 && other.length === 0);
+  const completeness = typeof raw.completeness === 'number' && Number.isFinite(raw.completeness)
+    ? raw.completeness : 0;
+  return {
+    tenant: typeof raw.tenant === 'string' ? raw.tenant : null,
+    connected: raw.connected !== false,
+    empty,
+    empty_message: typeof raw.empty_message === 'string' ? raw.empty_message : null,
+    completeness,
+    checklist,
+    summary,
+    logos,
+    colors,
+    palette: colors,
+    docs,
+    other,
+    fonts,
+    voice
+  };
+}
+
 /* ---------- registry ---------- */
 
 export const ADAPTERS = {
@@ -959,7 +1003,8 @@ export const ADAPTERS = {
   'ads.updates':        { fn: adsRecords('ads.updates'),  provides: ['records','more'], unbacked: [] },
   'ads.tests':          { fn: adsRecords('ads.tests'),    provides: ['records','more'], unbacked: [] },
   'ads.golive':         { fn: adsRecords('ads.golive'),   provides: ['records','more'], unbacked: [] },
-  'inventory.products': { fn: inventoryProducts, provides: ['products'], unbacked: [] }
+  'inventory.products': { fn: inventoryProducts, provides: ['products'], unbacked: [] },
+  'brand.kit':          { fn: brandKit,          provides: ['tenant','connected','empty','empty_message','completeness','checklist','summary','logos','colors','palette','docs','other','fonts','voice'], unbacked: [] }
 };
 
 /** normalize(key, raw|raws, ctx) -> view model. Throws ShapeError / Error('no adapter'). */

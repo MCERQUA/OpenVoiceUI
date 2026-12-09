@@ -21,6 +21,7 @@ Auth (in addition to app.py require_auth):
 
 GET    /api/biz/v1/health
 GET    /api/biz/v1/hub/summary             the JamBot Hub overview: per-section counts + verdicts (read-only)
+GET    /api/biz/v1/brand-kit               the business's Brand Kit from uploads/ (read-only, metered)
 GET    /api/biz/v1/feed                    the client feed (routes/biz_feed.py): ?view=needs|recent|favorites|done|all
 GET    /api/biz/v1/feed/<card>             one card;  POST /api/biz/v1/feed/<card>/actions  If-Match; owner only
 GET    /api/biz/v1/schema                  merged registry (core + library adoptions + tenant overlay)
@@ -86,6 +87,7 @@ from pathlib import Path
 
 from flask import Blueprint, Response, current_app, g, jsonify, redirect, request, send_file
 
+from services.biz import brand_kit as _brand_kit
 from services.biz import leads as _leads
 from services.biz import sandbox as _sandbox
 from services.biz import hub as _hub
@@ -565,6 +567,16 @@ def _authenticate():
         return None
     # The tenant is fixed by the container. A request that tries to name one is refused outright.
     if 'tenant' in request.args or request.headers.get('X-Tenant') or request.headers.get('X-Jambot-Tenant'):
+        if request.path == API + '/brand-kit':
+            _brand_kit.record_brand_kit_usage(
+                tenant=_brand_kit.resolve_server_tenant(),
+                caller='rejected_tenant_param',
+                outcome='denied',
+                rc=400,
+                dur_ms=0,
+                uploads_dir=current_app.config.get('BRAND_KIT_UPLOADS_DIR'),
+                usage_log_path=current_app.config.get('BRAND_KIT_USAGE_LOG'),
+            )
         return _fail(400, 'tenant_param_refused',
                      'The business backend serves only this container\'s tenant; it never takes a tenant parameter')
     is_upload = request.method == 'POST' and request.path == API + '/files'
@@ -723,6 +735,56 @@ def hub_summary():
     read-through sections say they are not shown. Contract: services/biz/hub.py docstring.
     """
     return jsonify(_hub.summary(g.biz_store, sandbox=g.biz_sandbox))
+
+
+@biz_bp.get(f'{API}/brand-kit')
+def brand_kit():
+    """Read-only per-tenant Brand Kit from this container's uploads/ root.
+
+    Tenant comes ONLY from server-side JAMBOT_TENANT; any tenant parameter in query,
+    headers, form, or JSON body is refused with 400. All classification (logos,
+    colors/palette, docs, other, completeness, empty state) runs server-side.
+    Metered per tenant to .api-usage.jsonl (api-menu-catalog.md contract).
+    """
+    t0 = time.monotonic()
+    uploads_dir = current_app.config.get('BRAND_KIT_UPLOADS_DIR')
+    usage_log = current_app.config.get('BRAND_KIT_USAGE_LOG')
+    caller = getattr(g, 'biz_role', None) or 'unknown'
+    tenant = _brand_kit.resolve_server_tenant()
+
+    # Defense in depth: also reject case-insensitive tenant in query/form/JSON body.
+    has_tenant_param = any(k.lower() == 'tenant' for k in request.args.keys())
+    if not has_tenant_param and request.form:
+        has_tenant_param = any(k.lower() == 'tenant' for k in request.form.keys())
+    if not has_tenant_param and request.data:
+        body_json = request.get_json(silent=True)
+        if isinstance(body_json, dict):
+            has_tenant_param = any(str(k).lower() == 'tenant' for k in body_json.keys())
+    if has_tenant_param:
+        dur_ms = int((time.monotonic() - t0) * 1000)
+        _brand_kit.record_brand_kit_usage(
+            tenant=tenant, caller=caller, outcome='denied', rc=400, dur_ms=dur_ms,
+            uploads_dir=uploads_dir, usage_log_path=usage_log,
+        )
+        return _fail(400, 'tenant_param_refused',
+                     'The business backend serves only this container\'s tenant; it never takes a tenant parameter')
+
+    if not tenant:
+        dur_ms = int((time.monotonic() - t0) * 1000)
+        _brand_kit.record_brand_kit_usage(
+            tenant=None, caller=caller, outcome='error', rc=503, dur_ms=dur_ms,
+            uploads_dir=uploads_dir, usage_log_path=usage_log,
+        )
+        return _fail(503, 'tenant_unconfigured',
+                     'Server-side JAMBOT_TENANT is not configured for this container')
+
+    payload = _brand_kit.build_brand_kit(tenant, uploads_dir=uploads_dir)
+    dur_ms = int((time.monotonic() - t0) * 1000)
+    _brand_kit.record_brand_kit_usage(
+        tenant=tenant, caller=caller, outcome='ok', rc=200, dur_ms=dur_ms,
+        uploads_dir=uploads_dir, usage_log_path=usage_log,
+    )
+    return jsonify(payload), 200
 
 
 @biz_bp.get(f'{API}/schema')

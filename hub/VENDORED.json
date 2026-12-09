@@ -1,12 +1,12 @@
 {
- "commit": "e26c3224f032800fd9d6a4e17438e87d80acb03a",
+ "commit": "f5304aa742feb3168ebe53800c297967a0cdc0d3",
  "file_count": 28,
  "fixtures_dropped": true,
  "repo": "MCERQUA/jamdash",
  "sha256": {
   "assets/css/app.css": "baeac0bcce5f42e352b3885d5bf0affbe96197a1508a756e8539aabc8264e42c",
-  "assets/js/adapters.js": "fa5886274d4f276390bd8fb0884849c300aa0c23bc4532018c0046ccd7a16e9e",
-  "assets/js/api.js": "f9d8a2e0772199df98d1250b9df26002f6b8fa6ba2f12f14e8bf1368e81c00c9",
+  "assets/js/adapters.js": "32721242816797167765760b07861eb4d39b74484f866c8fafffae07d504107e",
+  "assets/js/api.js": "c7d4a358f3a332d91b13532685c8c804537d248d3cc9745f0943f191963f1eb8",
   "assets/js/app.js": "9ccf1fb278646cddbb3be4e48df2a7c40f37f3bbb5906640ea30f31cd913ebb5",
   "assets/js/connector-card.js": "a2384d0ebd8d7bdad71e00dcfb3c637d19e62dfa5dff6ea442e2e2aa028da8c7",
   "assets/js/nav.js": "31f1f55c6c9c70ac166846c5413d0afc8b7bdbf50313ba91b7bf7b15cab910ae",
@@ -14,7 +14,7 @@
   "assets/js/views/account.js": "d0393a29fb4b0e271efcb180b4da29b83b29f71f6ce916c3ca3896ea14d53afd",
   "assets/js/views/ads.js": "ae6ed5da1bc60d7d25d9ebc14a2c59599ba4c026b7ae1c495d55e3c7ed8769dd",
   "assets/js/views/ask.js": "0c40a8f5f73b3c106327a64024af45aef7cd54630b7e5260ca4445905297e824",
-  "assets/js/views/brand.js": "83b2e940941841f09c05411f94ef88f9948c7fbace344befe197d628b83ab069",
+  "assets/js/views/brand.js": "e61d1abb9a8c773bb4c4a9b7fdb686bc0ee38496f9fca64f2962cec40e7b47fd",
   "assets/js/views/content.js": "f27315854c7fd6da37e9d2e54672cc38a7f7d9ad55cea014be9c1d559c080fab",
   "assets/js/views/customers.js": "719d8e4db012b73ac784fd5f10ea0091f1abca1a612fe1329f2efc3d14374696",
   "assets/js/views/finances.js": "2a0dad8f02f1fc57814ee1476ccf822a9e5055eec632c1e3f3a53af44fea567d",
@@ -33,5 +33,5 @@
   "assets/js/views/website.js": "051cd8732f670edfdd65ce35ebe2d65416ca03a8465c2ff392f27e9272eb5fc9",
   "index.html": "d37a230c658400263d61b2ba0f66ebd723eddb08b46c4b73f3e32bddc3fbacf5"
  },
- "vendored_at": "2026-12-09T03:39:45Z"
+ "vendored_at": "2026-12-09T19:33:06Z"
 }

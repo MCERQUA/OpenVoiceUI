@@ -112,6 +112,7 @@
  "biz.file_upload": "biz-state",
  "biz.get_record": "biz-read",
  "biz.health": "biz-read",
+ "biz.brand_kit": "biz-read",
  "biz.hub_summary": "biz-read",
  "biz.hub_ask": "biz-state",
  "biz.import_sources": "biz-state",
