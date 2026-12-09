@@ -38,6 +38,9 @@ const BASE = globalThis.JAMDASH_API_BASE || '/social-api/api';   // :6350 behind
 // company/contact/lead/job/estimate/line_item/invoice/payment/cost_entry/time_entry/product/
 // stock_move/document/event/task/person. Distinct from BASE above — leave BASE alone.
 const BIZ_BASE = globalThis.JAMDASH_BIZ_API_BASE || '/api/biz/v1';
+// Connector Card endpoints live in OVU itself (same-origin, Clerk-session auth, no tenant param).
+// Distinct from :6350 BASE above — leave BASE alone.
+const CONNECT_BASE = globalThis.JAMDASH_CONNECT_API_BASE || '/api/connect/v1';
 const ADS_BASE = `${BASE}/ads/v1`;   // the platform ads store, same-origin like BASE
 const FIXTURES = 'data';
 
@@ -386,7 +389,7 @@ export async function connectorStates(fetchImpl = globalThis.fetch) {
   if (useCache && connectorsP) return connectorsP;
   const run = (async () => {
     try {
-      const res = await fetchImpl(`${BASE}/connect/v1/connectors`, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+      const res = await fetchImpl(`${CONNECT_BASE}/connectors`, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
       if (!res.ok) return { ok: false, error: plainHttp(res.status), status: res.status };
       const j = await res.json().catch(() => null);
       if (!j || !Array.isArray(j.connectors)) return { ok: false, error: 'the server answered in a shape the hub does not know' };
@@ -401,7 +404,7 @@ export async function inviteSent(id, fetchImpl = globalThis.fetch) {
   if (MODE !== 'live') return { ok: false, error: 'invites are sent only from a live business hub' };
   if (!/^[a-z0-9_]{1,32}$/.test(String(id))) return { ok: false, error: 'not a known connection' };
   try {
-    const res = await fetchImpl(`${BASE}/connect/v1/connectors/${id}/invite-sent`, { method: 'POST', credentials: 'same-origin', headers: { Accept: 'application/json' } });
+    const res = await fetchImpl(`${CONNECT_BASE}/connectors/${id}/invite-sent`, { method: 'POST', credentials: 'same-origin', headers: { Accept: 'application/json' } });
     if (!res.ok) return { ok: false, error: plainHttp(res.status), status: res.status };
     const j = await res.json().catch(() => null);
     if (!j || j.ok !== true) return { ok: false, error: 'the server did not confirm it was passed on' };

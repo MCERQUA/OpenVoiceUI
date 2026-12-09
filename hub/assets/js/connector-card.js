@@ -14,12 +14,12 @@
    ========================================================================== */
 import { esc, icon } from './ui.js';
 
-/** Server contract (built by the :6350 owner; this file only consumes it):
-      GET  <BASE>/connect/v1/connectors            -> { connectors:[ { id, connected:bool, account?:str,
-                                                         connect_url?:https-url, stats?:[{label,value,as_of?}] } ] }
-      POST <BASE>/connect/v1/connectors/<id>/invite-sent  (empty body) -> { ok:true, event_id }
+/** Server contract (served by OVU same-origin; this file only consumes it):
+      GET  /api/connect/v1/connectors            -> { connectors:[ { id, connected:bool, account?:str,
+                                                       connect_url?:https-url, stats?:[{label,value,as_of?}] } ] }
+      POST /api/connect/v1/connectors/<id>/invite-sent  (empty body) -> { ok:true, event_id }
     No tenant parameter in either: tenant = authenticated session, server side. */
-export const CONNECT_API = { list: '/connect/v1/connectors', sent: id => `/connect/v1/connectors/${id}/invite-sent` };
+export const CONNECT_API = { list: '/api/connect/v1/connectors', sent: id => `/api/connect/v1/connectors/${id}/invite-sent` };
 
 /* Shared copy. Words only; never a state. `steps` may use {{address}} for the sanctioned invite address
    the server sends as `invite_address` (never a new address, never invented here). */
