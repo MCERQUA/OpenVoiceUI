@@ -467,6 +467,7 @@ def _connector_state(cid: str, tenant: str, invite_email: str | None) -> dict[st
 
 
 @hub_connectors_bp.get('/connect/v1/connectors')
+@hub_connectors_bp.get('/api/connect/v1/connectors')
 def list_connectors():
     tenant = g.hub_connector_tenant
     invite_email = _invite_address()
@@ -478,6 +479,7 @@ def list_connectors():
 
 
 @hub_connectors_bp.get('/connect/v1/connectors/<connector_id>')
+@hub_connectors_bp.get('/api/connect/v1/connectors/<connector_id>')
 def get_connector(connector_id: str):
     if not _CONNECTOR_RE.fullmatch(connector_id or '') or connector_id not in CONNECTOR_IDS:
         return _fail(404, 'unknown_connector', 'Unknown connector id')
@@ -490,6 +492,7 @@ def get_connector(connector_id: str):
 
 
 @hub_connectors_bp.post('/connect/v1/connectors/<connector_id>/invite-sent')
+@hub_connectors_bp.post('/api/connect/v1/connectors/<connector_id>/invite-sent')
 def invite_sent(connector_id: str):
     if g.hub_connector_role not in ('owner', 'local'):
         return _fail(403, 'owner_only', 'Only the business owner can report an invite sent')

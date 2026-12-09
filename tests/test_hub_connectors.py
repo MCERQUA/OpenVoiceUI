@@ -545,3 +545,36 @@ def test_contract_13_checks_live_http(monkeypatch, tmp_path):
             assert all(('invite_address' not in c) or isinstance(c['invite_address'], str) for c in j['connectors'])
     finally:
         srv.shutdown()
+
+
+def test_api_prefix_mount_returns_200_for_connector_card(monkeypatch, tmp_path):
+    """Host 769 follow-up: connector-card.js calls /api/connect/v1/connectors — must return 200, not 404."""
+    omap = tmp_path / 'owner-map.json'
+    omap.write_text(json.dumps({'tenant-a': ['chA']}), encoding='utf-8')
+    dispatched = []
+    app = _make_app(
+        monkeypatch,
+        tenant='tenant-a',
+        owner_map_path=omap,
+        invite_email='ops@example.invalid',
+        dispatcher=lambda **kw: dispatched.append(kw),
+    )
+    _as_clerk(monkeypatch, OWNER_A)
+    c = app.test_client()
+
+    r_list = c.get('/api/connect/v1/connectors')
+    assert r_list.status_code == 200
+    cards = _by_id(r_list.get_json())
+    assert set(cards.keys()) == set(CONNECTOR_IDS)
+
+    # Tenant parameter is still refused on /api/connect/v1/*
+    r_refused = c.get('/api/connect/v1/connectors?tenant=tenant-b')
+    assert r_refused.status_code == 403
+    assert r_refused.get_json()['code'] == 'tenant_param_refused'
+
+    # Single-connector & invite-sent also work under /api/connect/v1/*
+    assert c.get('/api/connect/v1/connectors/google_ads').status_code == 200
+    r_inv = c.post('/api/connect/v1/connectors/google_ads/invite-sent')
+    assert r_inv.status_code == 200
+    assert r_inv.get_json()['ok'] is True
+    assert len(dispatched) == 1 and dispatched[0]['lane'] == 'tenant-a-sms@mesh'
