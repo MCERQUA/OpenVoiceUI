@@ -22,6 +22,16 @@
       "moods_visual_collapse": "Halo only renders two visual states — 'thinking' = animated dots; any other mood = idle smoke. The full mood vocab is accepted so FaceModule.setMood routing works uniformly.",
       "features": ["audio-reactive", "smoke", "halo", "speech-reactive"],
       "configurable": false
+    },
+    {
+      "id": "monitor-head",
+      "name": "AI Eyes Monitor",
+      "description": "The classic AI Eyes on the JamBot computer-monitor head, looking around in 3D. Light: no WebGL, no render loop",
+      "module": "/src/face/MonitorHeadFace.js",
+      "preview": "/src/face/previews/monitor-head.svg",
+      "moods": ["neutral", "happy", "sad", "angry", "thinking", "surprised", "listening"],
+      "features": ["blink", "eye-tracking", "mood-eyelids", "3d-head", "head-tracking"],
+      "configurable": false
     }
   ]
 }
