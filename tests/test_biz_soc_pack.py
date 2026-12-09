@@ -571,6 +571,9 @@ def test_n10_posts_never_cross_businesses(world):
     assert a.owner('POST', f'{S}/posts/{pb["id"]}/approve', json={'version': 1}).status_code == 404
     assert 'NONCE-B' not in json.dumps(a.owner('GET', f'{S}/posts').get_json())
     assert 'NONCE-B' not in json.dumps(a.agent('GET', f'{S}/responses').get_json())
+    bulk = a.owner('POST', f'{S}/posts/approve-bulk', json={'items': [{'id': pb['id'], 'version': 1}]})
+    assert bulk.status_code == 200 and bulk.get_json()['approved'] == 0
+    assert bulk.get_json()['results'][0]['ok'] is False
 
 
 def test_no_browser_storage_in_the_pack():
@@ -607,3 +610,189 @@ def test_utm_only_edit_makes_a_new_version_and_cancels_approval(world):
     body = r.get_json()
     assert not body.get('unchanged'), body
     assert body['content']['utm'] == {'utm_source': 'x'}
+
+
+# ── synthetic Danielle Cortez per_platform fixtures + negative controls (state machine, verdict, settings) ──
+def _cortez_fixtures():
+    path = os.path.join(os.path.dirname(__file__), 'fixtures', 'social_approval', 'cortez_per_platform.sample.json')
+    with open(path, encoding='utf-8') as f:
+        data = json.load(f)
+    assert data.get('_synthetic') is True
+    return data['posts']
+
+
+def test_synthetic_cortez_per_platform_fixtures_roundtrip_and_invalidate_on_edit(world):
+    a = world['a']
+    assert _settings(a, publisher_mode='dry_run').status_code == 200
+    fixtures = _cortez_fixtures()
+    assert len(fixtures) >= 2
+    created = []
+    for fx in fixtures:
+        payload = {k: v for k, v in fx.items() if k != 'fixture_id'}
+        payload['source'] = SRC
+        r = a.agent('POST', f'{S}/posts', json=payload)
+        assert r.status_code == 201, (fx['fixture_id'], r.get_json())
+        post = r.get_json()
+        assert post['content']['per_platform'] == fx['per_platform']
+        assert post['content']['platforms'] == ['facebook', 'instagram', 'google_business']
+        chk = a.owner('GET', f'{S}/checks/{post["id"]}').get_json()
+        assert chk['advisory'] is True and chk['checks'] == []
+        created.append((fx, post))
+
+    # First fixture has send=True -> approve -> publish-bundle carries full per_platform shape
+    fx0, p0 = created[0]
+    assert p0['state'] == 'awaiting_approval'
+    assert _approve(a, p0).status_code == 200
+    _age_approvals(a, p0['id'])
+    bun = a.agent('GET', f'{S}/posts/{p0["id"]}/publish-bundle')
+    assert bun.status_code == 200, bun.get_json()
+    b0 = bun.get_json()
+    assert b0['per_platform']['facebook']['comment_question'] == fx0['per_platform']['facebook']['comment_question']
+    assert b0['per_platform']['instagram']['ig_collab'] == fx0['per_platform']['instagram']['ig_collab']
+    assert b0['per_platform']['google_business']['gbp_cta'] == fx0['per_platform']['google_business']['gbp_cta']
+    old_hash = b0['content_hash']
+
+    # Editing a single per_platform sub-field creates v2, changes content_hash, and revokes approval
+    updated_pp = json.loads(json.dumps(fx0['per_platform']))
+    updated_pp['google_business']['gbp_cta'] = 'CALL'
+    ed = a.team('POST', f'{S}/posts/{p0["id"]}/edit', json={'version': 1, 'per_platform': updated_pp})
+    assert ed.status_code == 200, ed.get_json()
+    eb = ed.get_json()
+    assert eb['current_version'] == 2 and eb['state'] == 'awaiting_approval' and eb['approvals'] == []
+    assert eb['content']['content_hash'] != old_hash
+    assert _get(a, p0['id'])['verdict']['verdict'] == 'NOT-APPROVED'
+    assert a.agent('GET', f'{S}/posts/{p0["id"]}/publish-bundle').status_code == 403
+
+    # Invalid per_platform shapes are refused cleanly (422 bad_per_platform)
+    for bad_pp in (
+        'not-an-object',
+        {'myspace': {'hook': 'hi'}},
+        {'facebook': 'not-an-object'},
+        {'facebook': {'unknown_key': 'x'}},
+        {'instagram': {'hashtags': 'not-a-list'}},
+    ):
+        r = a.agent('POST', f'{S}/posts', json={'title': 'bad pp', 'per_platform': bad_pp, 'source': SRC})
+        assert r.status_code == 422 and r.get_json()['code'] == 'bad_per_platform', (bad_pp, r.get_json())
+
+
+def test_state_machine_invalid_transitions_are_refused(world):
+    a = world['a']
+
+    # Draft: cannot approve, cannot reject, cannot restore
+    draft = _new(a, send=False)
+    assert draft['state'] == 'draft'
+    assert _approve(a, draft).status_code == 409 and _approve(a, draft).get_json()['code'] == 'bad_state'
+    r = a.owner('POST', f'{S}/posts/{draft["id"]}/reject', json={'version': 1, 'reason': 'not sent yet'})
+    assert r.status_code == 409 and r.get_json()['code'] == 'bad_state'
+    r = a.team('POST', f'{S}/posts/{draft["id"]}/restore', json={})
+    assert r.status_code == 409 and r.get_json()['code'] == 'bad_state'
+
+    # Awaiting approval: cannot send again, cannot restore
+    waiting = _new(a, send=True)
+    r = a.team('POST', f'{S}/posts/{waiting["id"]}/send', json={})
+    assert r.status_code == 409 and r.get_json()['code'] == 'bad_state'
+    r = a.team('POST', f'{S}/posts/{waiting["id"]}/restore', json={})
+    assert r.status_code == 409 and r.get_json()['code'] == 'bad_state'
+
+    # Changes requested: cannot approve directly until sent/edited
+    r = a.owner('POST', f'{S}/posts/{waiting["id"]}/request-changes', json={'version': 1, 'notes': 'Tighten hook'})
+    assert r.status_code == 200
+    r = _approve(a, waiting)
+    assert r.status_code == 409 and r.get_json()['code'] == 'bad_state'
+
+    # Approved: cannot send, cannot restore, cannot be unapproved by a different owner
+    app_p = _new(a, send=True)
+    assert _approve(a, app_p).status_code == 200
+    assert a.team('POST', f'{S}/posts/{app_p["id"]}/send', json={}).status_code == 409
+    assert a.team('POST', f'{S}/posts/{app_p["id"]}/restore', json={}).status_code == 409
+    r = a.owner2('POST', f'{S}/posts/{app_p["id"]}/unapprove', json={})
+    assert r.status_code == 409 and r.get_json()['code'] == 'nothing_to_undo'
+
+    # Rejected: cannot send, approve, edit, request-changes, schedule, withdraw, or reject again
+    rej = _new(a, send=True)
+    assert a.owner('POST', f'{S}/posts/{rej["id"]}/reject', json={'version': 1, 'reason': 'Off brand'}).status_code == 200
+    assert a.team('POST', f'{S}/posts/{rej["id"]}/send', json={}).status_code == 409
+    assert _approve(a, rej).status_code == 409
+    assert a.team('POST', f'{S}/posts/{rej["id"]}/edit', json={'version': 1, 'caption': 'x'}).status_code == 409
+    assert a.owner('POST', f'{S}/posts/{rej["id"]}/request-changes', json={'version': 1, 'notes': 'x'}).status_code == 409
+    assert a.team('POST', f'{S}/posts/{rej["id"]}/schedule', json={'scheduled_at': '2099-05-01T12:00:00Z'}).status_code == 409
+    assert a.team('POST', f'{S}/posts/{rej["id"]}/withdraw', json={}).status_code == 409
+    assert a.owner('POST', f'{S}/posts/{rej["id"]}/reject', json={'version': 1, 'reason': 'again'}).status_code == 409
+
+    # Withdrawn: cannot send, approve, edit, request-changes, schedule, withdraw again, or reject
+    wd = _new(a, send=True)
+    assert a.team('POST', f'{S}/posts/{wd["id"]}/withdraw', json={}).status_code == 200
+    assert a.team('POST', f'{S}/posts/{wd["id"]}/send', json={}).status_code == 409
+    assert _approve(a, wd).status_code == 409
+    assert a.team('POST', f'{S}/posts/{wd["id"]}/edit', json={'version': 1, 'caption': 'x'}).status_code == 409
+    assert a.owner('POST', f'{S}/posts/{wd["id"]}/request-changes', json={'version': 1, 'notes': 'x'}).status_code == 409
+    assert a.team('POST', f'{S}/posts/{wd["id"]}/schedule', json={'scheduled_at': '2099-05-01T12:00:00Z'}).status_code == 409
+    assert a.team('POST', f'{S}/posts/{wd["id"]}/withdraw', json={}).status_code == 409
+    assert a.owner('POST', f'{S}/posts/{wd["id"]}/reject', json={'version': 1, 'reason': 'nope'}).status_code == 409
+
+
+def test_verdict_negative_controls_self_approve_revocation_and_post_by_expiry(tmp_path, platform, clerk):  # noqa: F811
+    c = SocContainer('danielle', tmp_path / 'c', platform, clerk)
+    try:
+        c.owner('POST', f'{B}/packs/social/enable', json={})
+        # Admin enables owner_may_approve_own + dry_run; owner self-approves -> OWNER-APPROVED
+        r = c.admin('PUT', f'{S}/settings', json={'owner_may_approve_own': True, 'publisher_mode': 'dry_run'})
+        assert r.status_code == 200, r.get_json()
+        p = _new(c, who='owner')
+        assert _approve(c, p).status_code == 200
+        _age_approvals(c, p['id'])
+        assert _get(c, p['id'])['verdict']['verdict'] == 'OWNER-APPROVED'
+        assert c.agent('GET', f'{S}/posts/{p["id"]}/publish-bundle').status_code == 200
+
+        # Admin turns owner_may_approve_own OFF -> verdict immediately flips to NOT-APPROVED and publisher refuses
+        rv = c.admin('GET', f'{S}/settings').get_json()['record_version']
+        r = c.admin('PUT', f'{S}/settings', json={'owner_may_approve_own': False, 'record_version': rv})
+        assert r.status_code == 200
+        assert _get(c, p['id'])['verdict']['verdict'] == 'NOT-APPROVED'
+        bun = c.agent('GET', f'{S}/posts/{p["id"]}/publish-bundle')
+        assert bun.status_code == 403 and bun.get_json()['code'] == 'not_owner_approved'
+
+        # Approved post whose post_by has passed -> effective_state=expired, verdict=NOT-APPROVED, publisher refuses
+        q = _new(c, who='agent', post_by='2099-12-24T23:00:00Z')
+        assert _approve(c, q).status_code == 200
+        _age_approvals(c, q['id'])
+        assert c.agent('GET', f'{S}/posts/{q["id"]}/publish-bundle').status_code == 200
+        con = sqlite3.connect(c.db_dir / 'business.db')
+        data = json.loads(con.execute('SELECT data FROM records WHERE id = ?', (q['id'],)).fetchone()[0])
+        data['post_by'] = '2020-01-01T00:00:00Z'
+        con.execute('UPDATE records SET data = ? WHERE id = ?', (json.dumps(data), q['id']))
+        con.commit()
+        con.close()
+        full_q = _get(c, q['id'])
+        assert full_q['effective_state'] == 'expired' and full_q['verdict']['verdict'] == 'NOT-APPROVED'
+        bun_q = c.agent('GET', f'{S}/posts/{q["id"]}/publish-bundle')
+        assert bun_q.status_code == 403 and bun_q.get_json()['code'] == 'not_owner_approved'
+    finally:
+        c.close()
+
+
+def test_settings_negative_controls_bundled_admin_key_types_and_stale_version(world):
+    a = world['a']
+    # Owner bundling owner_may_approve_own with an allowed setting -> 403 admin_only, no partial write
+    r = a.owner('PUT', f'{S}/settings', json={'pause_all': True, 'owner_may_approve_own': True})
+    assert r.status_code == 403 and r.get_json()['code'] == 'admin_only'
+    assert a.owner('GET', f'{S}/settings').get_json()['pause_all'] is False
+    # Owner attempting to explicitly set owner_may_approve_own=False -> still 403 admin_only
+    r = a.owner('PUT', f'{S}/settings', json={'owner_may_approve_own': False})
+    assert r.status_code == 403 and r.get_json()['code'] == 'admin_only'
+    # Admin sending non-bool owner_may_approve_own -> 422 bad_setting
+    r = a.admin('PUT', f'{S}/settings', json={'owner_may_approve_own': 'yes'})
+    assert r.status_code == 422 and r.get_json()['code'] == 'bad_setting'
+    # Empty / unknown platforms_enabled -> 422 bad_platforms
+    assert _settings(a, platforms_enabled=[]).status_code == 422
+    assert _settings(a, platforms_enabled=['facebook', 'myspace']).status_code == 422
+    # Bad / newline delegates login -> 422 bad_login
+    r = _settings(a, delegates=['clerk:user_valid_1\n'])
+    assert r.status_code == 422 and r.get_json()['code'] == 'bad_login'
+    r = _settings(a, delegates=['not-a-clerk-login'])
+    assert r.status_code == 422 and r.get_json()['code'] == 'bad_login'
+    # Stale record_version -> 409
+    assert _settings(a, pause_all=True).status_code == 200
+    assert _settings(a, pause_all=False).status_code == 200
+    r = a.owner('PUT', f'{S}/settings', json={'pause_all': True, 'record_version': 1})
+    assert r.status_code == 409

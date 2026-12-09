@@ -1,0 +1,108 @@
+{
+  "_synthetic": true,
+  "_note": "100% synthetic contract fixtures for pack:social (/api/biz/v1/soc). Modeled on the Danielle Cortez per_platform full-quality caption shape (docs/jambot/social-post-approval-system-overview.md sections 3 & 5). Zero real tenant rows, PII, or secrets.",
+  "posts": [
+    {
+      "fixture_id": "syn-cortez-001",
+      "title": "Spring Maintenance Checklist (Synthetic)",
+      "caption": "Three quick spring checks every homeowner can do before the warm weather hits.",
+      "hashtags": ["#HomeCare", "#SpringChecklist", "#LocalPros"],
+      "link": "https://example.invalid/spring-checklist",
+      "utm": {
+        "utm_source": "social",
+        "utm_medium": "organic",
+        "utm_campaign": "spring-checklist-2099"
+      },
+      "platforms": ["facebook", "instagram", "google_business"],
+      "per_platform": {
+        "facebook": {
+          "hook": "Three 5-minute checks before the warm weather arrives.",
+          "copy": "A quick look at gutters, seals, and outdoor valves now saves a bigger call later in the season.",
+          "comment_question": "Which spring project is first on your weekend list?",
+          "contact_line": "Message us here or visit example.invalid to book a seasonal checkup.",
+          "hashtags": ["#SpringChecklist", "#HomeMaintenance", "#LocalService"],
+          "first_comment": "Full printable checklist: https://example.invalid/spring-checklist",
+          "alt_text": "Branded graphic showing a three-item spring home checklist.",
+          "raw_text": "Three 5-minute checks before the warm weather arrives.\n\nA quick look at gutters, seals, and outdoor valves now saves a bigger call later in the season.\n\nWhich spring project is first on your weekend list?\n\nMessage us here or visit example.invalid to book a seasonal checkup.\n\n#SpringChecklist #HomeMaintenance #LocalService"
+        },
+        "instagram": {
+          "hook": "Save this 3-step spring checklist.",
+          "copy": "1) Clear debris from drainage\n2) Check weather seals\n3) Test outdoor shutoffs",
+          "comment_question": "Drop a checkmark if you already started spring prep.",
+          "contact_line": "Link in bio for the full guide.",
+          "hashtags": ["#SpringPrep", "#HomeTips", "#SeasonalCare", "#LocalBusiness"],
+          "first_comment": "Bookmark this for your next sunny Saturday.",
+          "alt_text": "Square branded card with three numbered spring home care steps.",
+          "ig_collab": "@demo_partner_handle",
+          "raw_text": "Save this 3-step spring checklist.\n\n1) Clear debris from drainage\n2) Check weather seals\n3) Test outdoor shutoffs\n\nDrop a checkmark if you already started spring prep.\nLink in bio for the full guide."
+        },
+        "google_business": {
+          "hook": "Spring seasonal checkups are now open.",
+          "copy": "Book a quick inspection before peak season fills up. Friendly local crew, clear upfront notes.",
+          "contact_line": "Visit example.invalid/spring-checklist to pick a time.",
+          "hashtags": ["#SpringService", "#LocalBusiness"],
+          "gbp_cta": "BOOK",
+          "alt_text": "Clean branded photo card for seasonal checkup bookings.",
+          "raw_text": "Spring seasonal checkups are now open.\n\nBook a quick inspection before peak season fills up. Friendly local crew, clear upfront notes.\n\nVisit example.invalid/spring-checklist to pick a time."
+        }
+      },
+      "media": [
+        {
+          "url": "/uploads/synthetic-spring-checklist.png",
+          "kind": "image",
+          "alt": "Synthetic branded checklist visual"
+        }
+      ],
+      "scheduled_at": "2099-04-10T14:00:00Z",
+      "tz": "America/Toronto",
+      "post_by": "2099-04-20T23:59:00Z",
+      "approve_by": "2099-04-08T17:00:00Z",
+      "occasion": "spring-2099",
+      "labels": ["seasonal", "educational"],
+      "send": true
+    },
+    {
+      "fixture_id": "syn-cortez-002",
+      "title": "Behind the Scenes Crew Spotlight (Synthetic)",
+      "caption": "Meet the crew keeping projects on schedule all month long.",
+      "hashtags": ["#TeamSpotlight", "#BehindTheScenes"],
+      "platforms": ["facebook", "instagram", "google_business"],
+      "per_platform": {
+        "facebook": {
+          "hook": "Good work starts with the people who show up on time.",
+          "copy": "Here is a quick behind-the-scenes look at how our crew preps every morning before heading out.",
+          "comment_question": "What do you look for most when hiring a local crew?",
+          "contact_line": "Reach out anytime at example.invalid.",
+          "hashtags": ["#BehindTheScenes", "#LocalCrew"],
+          "alt_text": "Synthetic team prep graphic."
+        },
+        "instagram": {
+          "hook": "Morning load-in, every detail checked.",
+          "copy": "Clean trucks, labeled gear, and clear notes before the first stop of the day.",
+          "comment_question": "Early bird or night owl?",
+          "contact_line": "DM us for estimates.",
+          "hashtags": ["#MorningPrep", "#Craftsmanship", "#LocalTeam"],
+          "alt_text": "Synthetic square graphic of organized tools."
+        },
+        "google_business": {
+          "hook": "Reliable local service, every weekday.",
+          "copy": "See how our crew prepares for every appointment with clear schedules and clean job sites.",
+          "contact_line": "Call or book online at example.invalid.",
+          "gbp_cta": "LEARN_MORE"
+        }
+      },
+      "media": [
+        {
+          "url": "/uploads/synthetic-crew-spotlight.png",
+          "kind": "image",
+          "alt": "Synthetic crew spotlight visual"
+        }
+      ],
+      "scheduled_at": "2099-04-14T16:30:00Z",
+      "tz": "America/Toronto",
+      "occasion": "team-spotlight-2099",
+      "labels": ["brand", "team"],
+      "send": false
+    }
+  ]
+}
