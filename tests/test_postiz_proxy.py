@@ -11,7 +11,8 @@ from services.postiz_proxy import PostizProxy, Refused, Upstream, scan_for_token
 
 KEY = 'pz_TESTKEY_0123456789abcdef'
 POSTS = {'posts': [
-    {'group': 'ga', 'integration': {'id': 'chA'}}, {'group': 'gb', 'integration': {'id': 'chB'}}]}
+    {'group': 'ga', 'integration': {'id': 'chA'}}, {'group': 'gb', 'integration': {'id': 'chB'}},
+    {'group': 'gx', 'integration': {'id': 'chA'}}, {'group': 'gx', 'integration': {'id': 'chB'}}]}
 CHANS = [{'id': 'chA'}, {'id': 'chB'}, {'id': 'chC'}]
 
 
@@ -56,7 +57,7 @@ def test_a_cross_tenant_refused(px):
     with pytest.raises(Refused): p.delete_post('ta', 'gb')
     with pytest.raises(Refused): p.upload('ta', 'chB', 'x.png', 'AA==')
     assert [c['id'] for c in p.list_channels('ta')] == ['chA']
-    assert [x['group'] for x in p.list_posts('ta')] == ['ga']
+    assert [x['group'] for x in p.list_posts('ta')] == ['ga', 'gx']
     assert not [l for l in _H.log if l[0] != 'GET']  # nothing mutating reached upstream
 
 
@@ -108,3 +109,12 @@ def test_e_token_scan_negative_control(tmp_path):
     os.symlink(str(planted / 'deep' / '.env'), str(clean / 'lnk'))
     assert scan_for_token([str(clean)], KEY)[0] == []  # symlinks not followed
     with pytest.raises(ValueError): scan_for_token([str(clean)], 'x')
+
+
+def test_delete_group_spanning_channels_needs_all_owned(px):
+    p, _ = px
+    # gx spans chA (ta) and chB (tb): neither tenant owns ALL of it, so both refused
+    with pytest.raises(Refused): p.delete_post('ta', 'gx')
+    with pytest.raises(Refused): p.delete_post('tb', 'gx')
+    with pytest.raises(Refused): p.delete_post('ta', 'nope')
+    assert not [l for l in _H.log if l[0] != 'GET']
