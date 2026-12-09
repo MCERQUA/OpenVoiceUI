@@ -218,7 +218,7 @@
       "sample_rate": 24000
     },
     "qwen3-mlx": {
-      "name": "Qwen3-TTS (tailnet stream)",
+      "name": "Qwen3-TTS (Local)",
       "provider_id": "qwen3-mlx",
       "cost_per_minute": 0.0,
       "quality": "very-high",
