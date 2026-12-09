@@ -73,6 +73,14 @@ export const SOURCES = {
   'course.next':     { live:`${BASE}/course/next`,        fixture:'course-next.json',   ready:'live' },
   'seo.snapshots':   { live:`${BASE}/seo/snapshots`,      fixture:'seo.json',           ready:'live',
                        needsDomain:true },
+  // 30-day snapshot history & computed deltas (shares rawCache with seo.snapshots — zero extra network call)
+  'seo.history':     { live:`${BASE}/seo/snapshots`,      fixture:null,                 ready:'live',
+                       needsDomain:true },
+  // accumulated keyword ranks (newest first as served; each row carries its own queriedAt, so it can be stale)
+  'seo.keywords':    { live:`${BASE}/seo/accumulated/keywords`, fixture:null,          ready:'live',
+                       needsDomain:true },
+  'seo.local':       { live:`${BASE}/seo/accumulated/local`, fixture:null,             ready:'live' },
+  'seo.backlinks':   { live:`${BASE}/seo/accumulated/backlinks`, fixture:null,         ready:'live' },
   'seo.reports':     { live:`${BASE}/seo/reports`,        fixture:'seo-reports.json',   ready:'live' },
   // leads.stats = stats + the newest 4 rows (the view's "recent" list); two real endpoints, one view model
   'leads.stats':     { live:[`${BASE}/leads/stats`, [`${BASE}/leads`, { limit: 4 }]],
@@ -84,16 +92,19 @@ export const SOURCES = {
                              [`${BIZ_BASE}/job`, { limit: 200, sort: '-updated_at' }],
                              `${BIZ_BASE}/contact/aggregate`, `${BIZ_BASE}/job/aggregate`],
                                                           fixture:'crm.json',         ready:'live' },
-  'social.pending':  { live:`${BASE}/social/pending`,     fixture:'social.json',        ready:'partial',
-                       note:'queue is real; publishing is down (OneUp key absent)' },
+  'social.pending':  { live:null,                         fixture:'social.json',        ready:'partial',
+                       note:'OneUp retired; social connects via Postiz proxy and pack:social' },
   'media.state':     { live:null,                         fixture:'media.json',         ready:'partial',
                        note:'media-studio/state.json per tenant; 9 of 18 have a manifest' },
   'brand.kit':       { live:null,                         fixture:'brand.json',         ready:'partial',
                        note:'4 fragmented stores; needs a unifier' },
   'articles.index':  { live:null,                         fixture:'articles.json',      ready:'none',
                        note:'~92 files on disk, no index exists' },
-  'website.builds':  { live:`${BASE}/canvas/data/builds`, fixture:'website.json',       ready:'partial',
-                       note:'only 2 tenants have build state' },
+  'website.builds':  { live:null,                         fixture:'website.json',       ready:'partial',
+                       note:'superseded in live mode by website.sites (/api/websites/available)' },
+  'website.sites':   { live:`${BASE}/websites/available`, fixture:null,                 ready:'live' },
+  'ask.requests':    { live:[[`${BIZ_BASE}/task`, { where: JSON.stringify({ hub_ask: true }), limit: 50, sort: '-created_at' }]],
+                       fixture:null,                      ready:'live' },
   'calendar.items':  { live:null,                         fixture:'calendar.json',      ready:'none',
                        note:'NO calendar exists anywhere — zero future-dated items fleet-wide' },
   'jobs.list':       { live:[[`${BIZ_BASE}/job`, { limit: 200, sort: '-updated_at', include: 'contact' }]],
@@ -119,6 +130,8 @@ export const SOURCES = {
   'ads.adtext':    { live:[[`${ADS_BASE}/tables/ads`, { limit: 200 }]], fixture:null, ready:'live' },
   'ads.requests':  { live:[[`${BIZ_BASE}/task`, { where: JSON.stringify({ ads_request: true }), limit: 200, sort: '-updated_at' }]],
                      fixture:null, ready:'live' },
+  // the business's own registered canvas pages -> the "Your Tools" menu (live only; no demo equivalent)
+  'tools.pages':   { live:`${BIZ_BASE}/registry/pages`, fixture:null, ready:'live' },
   'ads.updates':   { live:[[`${BIZ_BASE}/ads_update`, { limit: 200, sort: '-created_at' }]], fixture:null, ready:'live' },
   'ads.tests':     { live:[[`${BIZ_BASE}/ads_experiment`, { limit: 200, sort: '-updated_at' }]], fixture:null, ready:'live' },
   'ads.golive':    { live:[[`${BIZ_BASE}/ads_go_live_step`, { limit: 200, sort: 'n' }]], fixture:null, ready:'live' },
@@ -194,7 +207,15 @@ async function liveJson(url, params = {}) {
   } catch (e) {
     throw new LiveError('the server could not be reached', 0);
   }
-  if (!res.ok) throw new LiveError(plainHttp(res.status), res.status);
+  if (!res.ok) {
+    // A pack that is not switched on answers 400 "Unknown field in query: <pack field>" (e.g. ads_request):
+    // that is "not connected yet", never a server error. Report it as the same not-switched-on state as a 404.
+    if (res.status === 400) {
+      let t = ''; try { t = await res.text(); } catch (_) { /* no body */ }
+      if (/Unknown field in query/i.test(t)) throw new LiveError(plainHttp(404), 404);
+    }
+    throw new LiveError(plainHttp(res.status), res.status);
+  }
   try { return await res.json(); }
   catch (e) { throw new LiveError('the server answered with something that is not data', res.status); }
 }
@@ -206,7 +227,11 @@ export function tenantDomain() {
   if (!domainP) domainP = (async () => {
     try {
       const p = await liveJson(`${BASE}/seo/projects`);
-      const d = (p.projects || []).map(x => x.domain).find(Boolean);
+      // The business's own primary domain wins when the record names one (top-level primary_domain, or a
+      // project flagged primary); otherwise the first project's domain, as before.
+      const prim = p.primary_domain || p.primaryDomain
+        || (p.projects || []).find(x => x && (x.primary === true || x.is_primary === true || x.isPrimary === true) && x.domain)?.domain;
+      const d = prim || (p.projects || []).map(x => x.domain).find(Boolean);
       if (d) return d;
     } catch (_) { /* fall through to the report index */ }
     try {
@@ -352,4 +377,74 @@ export async function markLeadOutcome(id, outcome) {
   } catch (e) { return { ok: false, error: 'the server could not be reached' }; }
 }
 
-export function clearCache() { cache.clear(); rawCache.clear(); domainP = null; }
+/* ---- Connector Card state (connector-card.js). No tenant is ever sent: the server derives the business from the
+   authenticated session. Never throws; {ok:true, byId} or {ok:false, error}. Live mode only (fixture mode has no real business). */
+let connectorsP = null;
+export async function connectorStates(fetchImpl = globalThis.fetch) {
+  if (MODE !== 'live') return { ok: false, error: 'connections are shown only on a live business hub' };
+  const useCache = fetchImpl === globalThis.fetch;
+  if (useCache && connectorsP) return connectorsP;
+  const run = (async () => {
+    try {
+      const res = await fetchImpl(`${BASE}/connect/v1/connectors`, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+      if (!res.ok) return { ok: false, error: plainHttp(res.status), status: res.status };
+      const j = await res.json().catch(() => null);
+      if (!j || !Array.isArray(j.connectors)) return { ok: false, error: 'the server answered in a shape the hub does not know' };
+      return { ok: true, byId: Object.fromEntries(j.connectors.filter(c => c && typeof c.id === 'string').map(c => [c.id, c])) };
+    } catch (e) { return { ok: false, error: 'the server could not be reached', status: 0 }; }
+  })();
+  if (useCache) connectorsP = run;
+  return run;
+}
+/** "I sent the invite": the server posts the structured task to THIS business's own agent. Empty body, no tenant. */
+export async function inviteSent(id, fetchImpl = globalThis.fetch) {
+  if (MODE !== 'live') return { ok: false, error: 'invites are sent only from a live business hub' };
+  if (!/^[a-z0-9_]{1,32}$/.test(String(id))) return { ok: false, error: 'not a known connection' };
+  try {
+    const res = await fetchImpl(`${BASE}/connect/v1/connectors/${id}/invite-sent`, { method: 'POST', credentials: 'same-origin', headers: { Accept: 'application/json' } });
+    if (!res.ok) return { ok: false, error: plainHttp(res.status), status: res.status };
+    const j = await res.json().catch(() => null);
+    if (!j || j.ok !== true) return { ok: false, error: 'the server did not confirm it was passed on' };
+    clearCache();
+    return { ok: true, event_id: j.event_id || null };
+  } catch (e) { return { ok: false, error: 'the server could not be reached', status: 0 }; }
+}
+
+/** Ask your agent: POST /api/biz/v1/hub-ask ({text, view?}). No tenant is ever sent — server derives this business
+    from its container. Owner session only. Never throws: {ok, id, delivered, status, message, error}. */
+const ASK_VIEW_RE = /^[a-z0-9][a-z0-9._-]{0,39}$/;
+export async function sendHubAsk(text, view = 'ask.chat', fetchImpl = globalThis.fetch) {
+  if (MODE !== 'live') return { ok: false, error: 'asks are sent only from a live business hub' };
+  const clean = String(text ?? '').trim();
+  if (!clean) return { ok: false, error: 'type a message first' };
+  if (clean.length > 2000) return { ok: false, error: 'please keep your message under 2,000 characters' };
+  const body = { text: clean };
+  if (view != null && view !== '') {
+    if (typeof view !== 'string' || !ASK_VIEW_RE.test(view)) return { ok: false, error: 'invalid section name' };
+    body.view = view;
+  }
+  try {
+    const res = await fetchImpl(`${BIZ_BASE}/hub-ask`, {
+      method: 'POST', credentials: 'same-origin',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const j = await res.json().catch(() => null);
+    if (res.status === 201 && j && j.delivered === true) {
+      clearCache();
+      return { ok: true, delivered: true, id: j.id || null, status: res.status, message: 'Sent to your agent.' };
+    }
+    if (res.status === 202 && j) {
+      clearCache();
+      return { ok: true, delivered: null, id: j.id || null, status: res.status,
+               message: j.message || 'Your ask is saved; we could not confirm it reached your agent yet.' };
+    }
+    if (res.status === 429) {
+      return { ok: false, status: 429, error: (j && j.message) || 'too many asks just now — try again in a minute' };
+    }
+    return { ok: false, status: res.status, id: (j && j.id) || null,
+             error: (j && j.message) || plainHttp(res.status) };
+  } catch (e) { return { ok: false, status: 0, error: 'the server could not be reached' }; }
+}
+
+export function clearCache() { cache.clear(); rawCache.clear(); domainP = null; connectorsP = null; }

@@ -230,6 +230,31 @@ def test_instance_can_add_private_prefixes(client, monkeypatch):
     assert client.get("/uploads/ai-gen-hero.png").status_code == 200
 
 
+def test_wildcard_prefix_gates_top_level_filename_prefix(client, env, monkeypatch):
+    """An entry ending in '*' is a plain startswith on the relative path, so a top-level file named
+    hrsf-estimate-<x> can be gated by pattern. Without the '*' the entry is a whole path segment and
+    cannot match a filename prefix (the negative control: fails on main)."""
+    (env.UPLOADS_DIR / "hrsf-estimate-jane-20261201.png").write_bytes(b"\x89PNG\r\n\x1a\nest")
+    (env.UPLOADS_DIR / "hrsf-estimates-banner.png").write_bytes(b"\x89PNG\r\n\x1a\nban")
+    (env.UPLOADS_DIR / "hrsf-hero.png").write_bytes(b"\x89PNG\r\n\x1a\nhero")
+    monkeypatch.setenv("UPLOADS_PRIVATE_PREFIXES", "hrsf-estimate")      # no star: segment match only
+    assert client.get("/uploads/hrsf-estimate-jane-20261201.png").status_code == 200
+    monkeypatch.setenv("UPLOADS_PRIVATE_PREFIXES", "hrsf-estimate-*")
+    assert client.get("/uploads/hrsf-estimate-jane-20261201.png").status_code == 401
+    assert client.get("/uploads/hrsf-hero.png").status_code == 200
+    assert client.get("/uploads/ai-gen-hero.png").status_code == 200
+
+
+def test_wildcard_and_segment_entries_mix_and_junk_is_ignored(env, monkeypatch):
+    sf = env
+    monkeypatch.setenv("UPLOADS_PRIVATE_PREFIXES", "estimates/, hrsf-estimate-* ,*, ../x*, .h*")
+    assert sf._upload_is_private("estimates/a.pdf")
+    assert sf._upload_is_private("hrsf-estimate-a.png")
+    assert not sf._upload_is_private("hrsf-hero.png")
+    assert not sf._upload_is_private("estimatesX/a.pdf")                 # segment entry stays a segment
+    assert not sf._upload_is_private("anything.png")                     # a bare '*' gates nothing
+
+
 def test_auth_off_self_hosted_unchanged(client, env, monkeypatch):
     monkeypatch.setattr(env, "UPLOADS_REQUIRE_AUTH", False)
     assert client.get("/uploads/" + PHOTO).status_code == 200
@@ -241,8 +266,12 @@ def test_ordinary_generated_image_still_public(client, env):
     for p in ("/uploads/ai-gen-hero.png", "/uploads/sms-d6a6940a.jpg"):
         r = client.get(p, headers={"Accept": "image/*"})
         assert r.status_code == 200, p
-    # shadow behaviour kept for ordinary files: served AND logged as a would-deny
-    assert any(r["file"] == "ai-gen-hero.png" and r["mode"] == "shadow" for r in _rows(env))
+    # both are embedded by the public promo page, so they follow its is_public: no would-deny row (public_page grant)
+    assert not any(r["file"] in ("ai-gen-hero.png", "sms-d6a6940a.jpg") for r in _rows(env))
+    # shadow behaviour kept for ordinary files no public page embeds: served AND logged as a would-deny
+    (env.UPLOADS_DIR / "ai-gen-unused.png").write_bytes(b"\x89PNG\r\n\x1a\nunused")
+    assert client.get("/uploads/ai-gen-unused.png", headers={"Accept": "image/*"}).status_code == 200
+    assert any(r["file"] == "ai-gen-unused.png" and r["mode"] == "shadow" for r in _rows(env))
 
 
 def test_public_page_and_its_images_render_anonymously(client):

@@ -629,3 +629,18 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:now
 .outcomemsg{font-size:12.5px;color:var(--bad);display:block;margin-top:4px}
 /* 44px touch targets on phones (filter chips, small buttons): added with the Ads views, 2026-11-30 */
 @media (max-width:720px){.btn--sm{min-height:44px}.chip{min-height:44px}}
+
+/* Connector Card (connector-card.js) */
+.cc{padding:18px;display:flex;flex-direction:column;gap:10px}
+.cc__head{display:flex;align-items:center;gap:10px}.cc__title{font-weight:600;flex:1}
+.cc__unlocks,.cc__note,.cc__acct{color:var(--outline)}
+.cc__steps{display:flex;flex-direction:column;gap:10px}.cc__steps[hidden]{display:none}
+.cc__addr{font-family:monospace;padding:8px 10px;border-radius:8px;background:var(--surface-2,rgba(0,0,0,.05));word-break:break-all}
+.cc__stats{display:flex;flex-wrap:wrap;gap:18px}.cc__val{font-size:1.4rem;font-weight:600}.cc__lbl,.cc__asof{font-size:.8rem;color:var(--outline)}
+.cc__msg{font-size:.875rem;color:var(--on-surface-variant)}
+
+/* Hub Ask form status */
+.ask-status{font-size:13.5px;margin-top:8px;min-height:1.2em;color:var(--on-surface-variant)}
+.ask-status--ok{color:var(--ok);font-weight:600}
+.ask-status--warn{color:var(--warn);font-weight:600}
+.ask-status--err{color:var(--bad);font-weight:600}

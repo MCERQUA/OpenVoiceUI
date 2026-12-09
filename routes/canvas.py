@@ -1006,8 +1006,33 @@ _ASSET_REF_SCAN_EXTS = frozenset({'html', 'css', 'svg', 'js', 'mjs', 'webmanifes
 _ASSET_REF_MAX_BYTES = 4 * 1024 * 1024
 _ASSET_REF_MAX_DEPTH = 3
 _ASSET_REF_MAX_AGE_S = 30   # CSS/JS a public page pulls in are not in the signature: rescan at least this often
-_public_asset_cache = {'sig': None, 'refs': frozenset(), 'at': 0.0}
+_public_asset_cache = {'sig': None, 'refs': frozenset(), 'uploads': frozenset(), 'at': 0.0}
 _public_asset_lock = threading.Lock()
+
+
+def _resolve_upload_ref(token, base_dir):
+    """UPLOADS_DIR-relative path a reference points at, or None if it is not under /uploads/.
+
+    The /uploads/ sibling of _resolve_asset_ref: '/uploads/a.jpg', 'https://<any host>/uploads/a.jpg' (an og:image)
+    and a page-relative '../uploads/a.jpg' all name 'a.jpg'. The host of an absolute URL is not checked: the page is
+    this tenant's own content, and naming a file by host is no more a publication than naming it by path."""
+    from urllib.parse import unquote
+    import posixpath
+    t = unquote(token.strip())
+    m = re.match(r'^(?:[a-z][a-z0-9+.-]*:)?//[^/]+(/.*)$', t, re.IGNORECASE)   # absolute or protocol-relative URL
+    if m:
+        t = m.group(1)
+    elif re.match(r'^[a-z][a-z0-9+.-]*:', t, re.IGNORECASE):                  # data:, blob:, mailto: ...
+        return None
+    if not t.startswith('/'):
+        t = posixpath.join('/pages', base_dir, t) if base_dir else posixpath.join('/pages', t)
+    t = posixpath.normpath(t)
+    if not t.startswith('/uploads/'):
+        return None
+    rel = t[len('/uploads/'):]
+    if not rel or rel.startswith('.') or '/.' in rel or '..' in rel.split('/'):
+        return None
+    return rel
 
 
 def _resolve_asset_ref(token, base_dir):
@@ -1074,7 +1099,7 @@ def _public_asset_refs():
         if _public_asset_cache['sig'] == sig and time.monotonic() - _public_asset_cache['at'] < _ASSET_REF_MAX_AGE_S:
             return _public_asset_cache['refs']
     import posixpath
-    refs, seen = set(), set()
+    refs, uploads, seen = set(), set(), set()
     frontier = [(name, 0) for name in roots]
     while frontier:
         name, depth = frontier.pop()
@@ -1087,6 +1112,10 @@ def _public_asset_refs():
             continue
         base_dir = posixpath.dirname(name)
         for token in _ASSET_REF_RE.findall(text):
+            up = _resolve_upload_ref(token, base_dir)
+            if up:
+                uploads.add(up)
+                continue
             rel = _resolve_asset_ref(token, base_dir)
             if not rel:
                 continue
@@ -1098,8 +1127,21 @@ def _public_asset_refs():
     with _public_asset_lock:
         _public_asset_cache['sig'] = sig
         _public_asset_cache['refs'] = frozen
+        _public_asset_cache['uploads'] = frozenset(uploads)
         _public_asset_cache['at'] = time.monotonic()
     return frozen
+
+
+def public_upload_refs():
+    """Set of UPLOADS_DIR-relative files that a page served without a session embeds (<img>, <video>, poster,
+    og:image ...). routes/static_files.py serves exactly these single files to an anonymous viewer: /uploads/ media
+    follows its page's is_public, the same rule the /pages/ asset gate applies (SEC-094). Measured 2026-12-07 on
+    allstate: a public page opened from a shared link, signed out, would get 401 on all 11 of its photos and videos
+    under UPLOADS_AUTH_MODE=enforce, and so would the link-preview fetchers reading its og:image.
+    Same scan and cache as _public_asset_refs; fails closed (an unreadable page names nothing)."""
+    _public_asset_refs()
+    with _public_asset_lock:
+        return _public_asset_cache['uploads']
 
 
 _TRAILING_PUNCT_PAGE_RE = re.compile('(.+\\.html)[.,;:!)\\]}>\'"\u2019\u201d\u2026]+')

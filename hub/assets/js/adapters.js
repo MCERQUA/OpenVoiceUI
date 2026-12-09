@@ -197,6 +197,208 @@ function seoSnapshots(raw) {
   };
 }
 
+/** 30-day snapshot history & computed deltas from /api/seo/snapshots (live-only key, shares rawCache). */
+function seoHistory(raw) {
+  const K = 'seo.history';
+  const snaps = needArray(K, raw, 'snapshots').slice()
+    .sort((a, b) => String(a.snapshot_date || '').localeCompare(String(b.snapshot_date || '')));
+  const diff = (a, b) => {
+    const na = finiteNum(a), nb = finiteNum(b);
+    return na !== null && nb !== null ? nb - na : null;
+  };
+  const first = snaps.length >= 2 ? snaps[0] : null;
+  const last = snaps.length >= 2 ? snaps[snaps.length - 1] : null;
+  return {
+    count: snaps.length,
+    from_date: first ? (first.snapshot_date || null) : null,
+    to_date: last ? (last.snapshot_date || null) : null,
+    from_label: first ? dateLabel(first.snapshot_date) : null,
+    to_label: last ? dateLabel(last.snapshot_date) : null,
+    deltas: first && last ? {
+      top3: diff(first.top3_count, last.top3_count),
+      top10: diff(first.top10_count, last.top10_count),
+      total_keywords: diff(first.total_keywords, last.total_keywords),
+      backlinks: diff(first.backlinks_count, last.backlinks_count)
+    } : { top3: null, top10: null, total_keywords: null, backlinks: null },
+    series: snaps.map(s => ({
+      date: s.snapshot_date || '',
+      label: dateLabel(s.snapshot_date),
+      keywords: finiteNum(s.total_keywords),
+      top10: finiteNum(s.top10_count),
+      backlinks: finiteNum(s.backlinks_count)
+    }))
+  };
+}
+
+/** Google Business Profile / local accumulated data from /api/seo/accumulated/local.
+    Never invents ratings or review counts: if reviews.averageRating is null, computes the real mean
+    only from stored review items that carry a positive numeric rating. */
+function seoLocal(raw) {
+  const K = 'seo.local';
+  if (!raw || typeof raw !== 'object' || (!('reviews' in raw) && !('businessData' in raw) && !('mapResults' in raw))) {
+    throw new ShapeError(K, 'reviews|businessData|mapResults');
+  }
+  const rev = raw.reviews && typeof raw.reviews === 'object' ? raw.reviews : {};
+  const revItems = Array.isArray(rev.items) ? rev.items : [];
+  const bd = Array.isArray(raw.businessData) ? raw.businessData : [];
+  const mr = Array.isArray(raw.mapResults) ? raw.mapResults : [];
+
+  const itemRating = it => {
+    if (!it || typeof it !== 'object') return null;
+    const v = typeof it.rating === 'object' && it.rating !== null ? it.rating.value : it.rating;
+    const n = finiteNum(v);
+    return n !== null && n > 0 && n <= 5 ? n : null;
+  };
+  let rating = finiteNum(rev.averageRating);
+  let rating_source = rating !== null && rating > 0 ? 'api' : null;
+  if (rating === null || rating <= 0) {
+    const vals = revItems.map(itemRating).filter(v => v !== null);
+    if (vals.length) {
+      rating = Math.round((vals.reduce((a, b) => a + b, 0) / vals.length) * 10) / 10;
+      rating_source = 'computed_from_reviews';
+    } else {
+      const bdRating = bd.map(b => finiteNum(b && b.summary && b.summary.rating)).find(v => v !== null && v > 0);
+      if (bdRating !== undefined) { rating = Math.round(bdRating * 10) / 10; rating_source = 'business_listing'; }
+      else rating = null;
+    }
+  }
+  const totalCount = finiteNum(rev.totalCount);
+  const review_count = totalCount !== null && totalCount > 0 ? totalCount : (revItems.length ? revItems.length : null);
+
+  let profile = null;
+  for (const b of bd) {
+    const s = b && b.summary && typeof b.summary === 'object' ? b.summary : null;
+    if (s && (s.name || s.address || s.category)) {
+      profile = {
+        name: (s.name && String(s.name).trim()) || null,
+        address: (s.address && String(s.address).trim()) || null,
+        category: (s.category && String(s.category).trim()) || null,
+        updated: b.date ? dateLabel(b.date) : null
+      };
+      break;
+    }
+  }
+  const recent_reviews = revItems.slice(0, 8).map(it => ({
+    rating: itemRating(it),
+    text: typeof it.text === 'string' && it.text.trim() ? it.text.trim().slice(0, 240) : '',
+    author: typeof it.author === 'string' && it.author.trim() ? it.author.trim() : null,
+    date: typeof it.date === 'string' && it.date.trim() ? it.date.trim() : null
+  })).filter(r => r.text || r.rating !== null);
+
+  const has_data = Boolean((review_count && review_count > 0) || rating !== null || bd.length > 0 || mr.length > 0);
+  return {
+    has_data, rating, rating_source, review_count,
+    business_records: bd.length, map_queries: mr.length,
+    total_queries: finiteNum(raw.totalQueries) ?? (bd.length + mr.length),
+    profile, recent_reviews
+  };
+}
+
+/** Accumulated backlinks summary & rows from /api/seo/accumulated/backlinks. */
+function seoBacklinks(raw) {
+  const K = 'seo.backlinks';
+  if (!raw || typeof raw !== 'object' || (!('summary' in raw) && !('backlinks' in raw))) {
+    throw new ShapeError(K, 'summary|backlinks');
+  }
+  const s = raw.summary && typeof raw.summary === 'object' ? raw.summary : {};
+  const total_backlinks = finiteNum(s.total_backlinks);
+  const referring_domains = finiteNum(s.referring_domains);
+  const domain_rank = finiteNum(s.domain_rank);
+  const dofollow = finiteNum(s.dofollow);
+  const nofollow = finiteNum(s.nofollow);
+  const rawList = Array.isArray(raw.backlinks) ? raw.backlinks : [];
+  const firstSeen = rawList.map(b => b && b.first_seen).find(Boolean) || null;
+  const backlinks = rawList
+    .filter(b => b && typeof b === 'object' && (b.site || b.domain_from || b.url_from))
+    .map(b => ({
+      site: String(b.site || b.domain_from || b.url_from),
+      kind: b.kind || b.type || '—',
+      dr: finiteNum(b.dr ?? b.domain_from_rank ?? b.rank),
+      when: b.first_seen ? dateLabel(b.first_seen) : (b.when || '—')
+    }));
+  const has_data = Boolean(total_backlinks !== null || referring_domains !== null || domain_rank !== null || backlinks.length > 0);
+  return {
+    has_data,
+    domain: typeof raw.domain === 'string' && raw.domain.trim() ? raw.domain.trim() : null,
+    total_backlinks, referring_domains, domain_rank, dofollow, nofollow,
+    as_of: raw.queriedAt || null,
+    as_of_label: raw.queriedAt ? dateLabel(raw.queriedAt) : null,
+    first_seen: firstSeen ? dateLabel(firstSeen) : null,
+    backlinks
+  };
+}
+
+const DOMAIN_LIKE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
+/** Available websites from /api/websites/available. */
+function websiteSites(raw) {
+  const K = 'website.sites';
+  const list = needArray(K, raw, 'websites');
+  const sites = list
+    .filter(w => w && typeof w === 'object' && typeof (w.folder || w.domain || w.name) === 'string' && String(w.folder || w.domain || w.name).trim())
+    .map(w => {
+      const folder = String(w.folder || w.domain || w.name).trim();
+      const is_domain = DOMAIN_LIKE.test(folder);
+      return {
+        folder,
+        title: folder,
+        url: is_domain ? `https://${folder}` : null,
+        has_ai: w.hasAI === true,
+        has_topical_map: w.hasTopicalMap === true
+      };
+    });
+  return {
+    total: sites.length,
+    with_ai: sites.filter(s => s.has_ai).length,
+    with_topical_map: sites.filter(s => s.has_topical_map).length,
+    primary_url: (sites.find(s => s.url) || {}).url || null,
+    sites
+  };
+}
+
+/** Hub Ask requests from /api/biz/v1/task?where={"hub_ask":true}. */
+function askRequests(raw, ctx = {}) {
+  const K = 'ask.requests';
+  const now = ctx.now || new Date();
+  const recs = bizRecords(K, raw);
+  return {
+    requests: recs.map(r => {
+      const d = bizData(r);
+      return {
+        id: r.id,
+        title: firstOf(d, ['title']) || 'Untitled',
+        notes: firstOf(d, ['notes']) || '',
+        status: String(firstOf(d, ['status']) || 'asked').toLowerCase(),
+        view: firstOf(d, ['hub_view']) || null,
+        when: r.created_at ? when(r.created_at, now) : '—',
+        created_at: r.created_at || null
+      };
+    }),
+    more: !!(raw && raw.next_cursor)
+  };
+}
+
+/* accumulated keyword ranks: one row per tracked term with the position at its LAST check. Not a daily
+   feed: the newest queriedAt is carried as `as_of` so the view can say how old the numbers are.
+   No history is served, so `change` stays null (never a made-up arrow). */
+function seoKeywords(raw) {
+  const K = 'seo.keywords';
+  const list = needArray(K, raw, 'keywords');
+  const rows = list.map(k => ({
+    kw: need(K, k, 'keyword'),
+    pos: k.rank == null ? null : Number(k.rank),
+    change: null,
+    vol: k.volume == null ? null : Number(k.volume),
+    page: '—',
+    at: k.queriedAt || null
+  })).sort((a, b) => (a.pos == null) - (b.pos == null) || a.pos - b.pos);
+  const ats = rows.map(r => r.at).filter(Boolean).sort();
+  const newest = ats.length ? ats[ats.length - 1] : null, oldest = ats[0] || null;
+  // each term was last checked on its own date: say the span, never one "as of" that fits only the newest
+  const span = !newest ? null : (dateLabel(oldest) === dateLabel(newest) ? dateLabel(newest) : `${dateLabel(oldest)} to ${dateLabel(newest)}`);
+  return { keywords: rows, total: rows.length, as_of: newest, as_of_label: span };
+}
+
+const REPORT_FILE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\.html$/;
 function seoReports(raw) {
   const K = 'seo.reports';
   const reps = needArray(K, raw, 'reports').slice()
@@ -204,12 +406,25 @@ function seoReports(raw) {
   return {
     reports: reps.map(r => {
       const d = new Date(need(K, r, 'generatedAt'));
-      const hs = r.kpis && r.kpis.healthScore;
+      const hs = finiteNum(r.kpis && r.kpis.healthScore);
+      const domain = typeof r.domain === 'string' && r.domain.trim() ? r.domain.trim() : null;
+      const baseTitle = isNaN(d) ? 'Brand report' : `${MONTHS_LONG[d.getMonth()]} brand report`;
+      const fname = typeof r.fileName === 'string' && REPORT_FILE.test(r.fileName) && r.file_exists !== false ? r.fileName : null;
+      const k = r.kpis || {};
+      const parts = [];
+      const kws = finiteNum(k.keywords), bls = finiteNum(k.backlinks), revs = finiteNum(k.reviewCount), avg = finiteNum(k.avgRating);
+      if (kws !== null) parts.push(`${kws} keyword${kws === 1 ? '' : 's'}`);
+      if (bls !== null) parts.push(`${bls} backlink${bls === 1 ? '' : 's'}`);
+      if (avg !== null && revs !== null) parts.push(`${avg.toFixed(1)}★ (${revs})`);
+      else if (revs !== null) parts.push(`${revs} review${revs === 1 ? '' : 's'}`);
       return {
-        title: isNaN(d) ? 'Brand report' : `${MONTHS_LONG[d.getMonth()]} brand report`,
+        title: domain ? `${baseTitle} — ${domain}` : baseTitle,
+        domain,
+        url: fname ? `/pages/${fname}` : null,
+        summary: parts.length ? parts.join(' · ') : null,
         date: dateLabel(r.generatedAt),
         pages: '—',                                  // UNBACKED: the index carries no page count
-        score: hs == null ? '—' : String(hs)         // health score as served (0-100), never a made-up grade
+        score: hs === null ? '—' : `${Math.round(hs)}/100`
       };
     })
   };
@@ -396,10 +611,10 @@ function paymentsInvoices(raw, ctx = {}) {
       const amount = firstOf(rd, ['amount', 'total', 'total_amount']);
       if (amount === null) throw new ShapeError(K, 'data.amount');
       const rawStatus = String(firstOf(rd, ['status']) || '').toLowerCase();
-      if (!rawStatus) throw new ShapeError(K, 'data.status');
+      // An invoice with no status is shown as "Status not recorded"; a status is never guessed.
       const dueDate = firstOf(rd, ['due_on', 'due_date', 'due_at']);
       const overdue = INV_UNPAID.has(rawStatus) && dueDate && new Date(dueDate) < now;
-      const status = overdue ? 'overdue' : rawStatus;
+      const status = overdue ? 'overdue' : (rawStatus || 'unrecorded');
       const legacyName = rd.contact && rd.contact.data && firstOf(rd.contact.data, ['name']);
       const due = status === 'paid'
         ? `Paid ${dateLabel(firstOf(rd, ['paid_at']) || r.updated_at || r.created_at)}`
@@ -689,13 +904,41 @@ function adsRecords(key) {
   });
 }
 
+/* ---------- Your Tools (GET /api/biz/v1/registry/pages) ----------
+   The business's own registered canvas pages. A link is ONLY ever built from the validated bare page file name,
+   as /pages/<file> on this business's own host: the registry's own url-ish text is never used, so a row can never
+   point at claude.ai / claude.site / another business (mac 375 hard rule). Archived rows and bad names are dropped. */
+const TOOL_FILE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,80}\.html$/;
+function toolsPages(raw) {
+  const list = need('tools.pages', raw, 'pages');
+  if (!Array.isArray(list)) throw new ShapeError('tools.pages', 'pages');
+  const pages = list
+    .filter(p => p && typeof p === 'object' && typeof p.file === 'string' && TOOL_FILE.test(p.file)
+                 && !p.archived_at && p.exists !== false)
+    .map(p => ({
+      id: p.file.slice(0, -5), file: p.file, url: `/pages/${p.file}`,
+      label: String(p.label || p.file.slice(0, -5)).slice(0, 60),
+      section: String(p.section || ''), kind: String(p.kind || 'tool'),
+      icon: typeof p.icon === 'string' && /^[a-z0-9_-]{1,30}$/.test(p.icon) ? p.icon : null,
+      order: Number.isInteger(p.order) ? p.order : 100
+    }))
+    .sort((a, b) => a.order - b.order || a.label.localeCompare(b.label));
+  return { pages };
+}
+
 /* ---------- registry ---------- */
 
 export const ADAPTERS = {
   'course.state':      { fn: courseState,      provides: ['progress_pct','done','total','awaiting_client','brand_score','module_no','module_index','module_title','modules','in_flight','recent_done','wins'], unbacked: [] },
   'course.next':        { fn: courseNext,       provides: ['awaiting_client','progress_pct','module_no','module_title','client_actions','recent'], unbacked: ['module_note','upcoming'] },
   'seo.snapshots':      { fn: seoSnapshots,     provides: ['latest'], unbacked: ['movers','working','keywords','gbp','ai','backlinks'] },
+  'seo.history':        { fn: seoHistory,       provides: ['count','from_date','to_date','from_label','to_label','deltas','series'], unbacked: [] },
+  'seo.keywords':       { fn: seoKeywords,      provides: ['keywords','total','as_of','as_of_label'], unbacked: [] },
+  'seo.local':          { fn: seoLocal,         provides: ['has_data','rating','rating_source','review_count','business_records','map_queries','total_queries','profile','recent_reviews'], unbacked: [] },
+  'seo.backlinks':      { fn: seoBacklinks,     provides: ['has_data','domain','total_backlinks','referring_domains','domain_rank','dofollow','nofollow','as_of','as_of_label','first_seen','backlinks'], unbacked: [] },
   'seo.reports':        { fn: seoReports,       provides: ['reports'], unbacked: [] },
+  'website.sites':      { fn: websiteSites,     provides: ['total','with_ai','with_topical_map','primary_url','sites'], unbacked: [] },
+  'ask.requests':       { fn: askRequests,      provides: ['requests','more'], unbacked: [] },
   'leads.stats':        { fn: leadsStats,       provides: ['stats','recent'], unbacked: [] },
   'leads.list':         { fn: leadsList,        provides: ['leads'], unbacked: [] },
   'crm.pipeline':       { fn: crmPipeline,      provides: ['contacts','deals','contacts_list','stages'], unbacked: ['value','value_display','stale'] },
@@ -712,6 +955,7 @@ export const ADAPTERS = {
   'ads.terms':          { fn: adsTerms,         provides: ['complete','rows','terms','remainder'], unbacked: [] },
   'ads.adtext':         { fn: adsAdText,        provides: ['ads'], unbacked: [] },
   'ads.requests':       { fn: adsRecords('ads.requests'), provides: ['records','more'], unbacked: [] },
+  'tools.pages':        { fn: toolsPages,       provides: ['pages'], unbacked: [] },
   'ads.updates':        { fn: adsRecords('ads.updates'),  provides: ['records','more'], unbacked: [] },
   'ads.tests':          { fn: adsRecords('ads.tests'),    provides: ['records','more'], unbacked: [] },
   'ads.golive':         { fn: adsRecords('ads.golive'),   provides: ['records','more'], unbacked: [] },
