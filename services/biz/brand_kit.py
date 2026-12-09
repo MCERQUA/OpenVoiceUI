@@ -32,6 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from services.paths import UPLOADS_DIR
+from services.safe_open import Anchored
 
 logger = logging.getLogger(__name__)
 
@@ -198,7 +199,7 @@ def _load_metadata(root_real: str) -> dict[str, Any]:
             st = os.stat(real)
             if st.st_size > MAX_METADATA_BYTES:
                 continue
-            with open(real, 'r', encoding='utf-8') as f:
+            with Anchored(Path(root_real), Path(real)).open('r', encoding='utf-8') as f:
                 data = json.load(f)
         except (OSError, ValueError, TypeError):
             continue
@@ -497,7 +498,7 @@ def record_brand_kit_usage(
             'tenant': tenant,
             'ref': ref or uuid.uuid4().hex[:12],
         }
-        with open(log_path, 'a', encoding='utf-8') as f:
+        with Anchored(log_path.parent, log_path).open('a', encoding='utf-8') as f:
             f.write(json.dumps(row, separators=(',', ':')) + '\n')
     except Exception:  # noqa: BLE001 — metering must never break the endpoint
         logger.warning('brand_kit: failed to record usage row', exc_info=True)
