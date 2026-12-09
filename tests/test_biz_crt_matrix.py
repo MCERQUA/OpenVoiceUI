@@ -127,12 +127,19 @@ ROUTES = {
     # the hub Ask box (routes/biz_hub_ask.py): owner only, refused in a sandbox; writes ONE task record (hub_ask) and
     # sends one mesh mail. Neither actor here is an owner, so it is refused before anything is written or sent
     'biz.hub_ask': (('hub_ask',), None),
+    # pack:social (social post approval, OVU #667): every route writes only soc_* records (pack collections, all
+    # route_owned) and activity rows on them, never a record the verdict reads. Hostile cells below name the party
+    # and claim its paper is fine in the post itself.
+    **{f'biz.soc_{e}': ((f'soc_{e}',), None) for e in (
+        'create', 'send', 'approve', 'approve_bulk', 'unapprove', 'reject', 'request_changes', 'image_request', 'edit',
+        'media', 'schedule', 'comment', 'withdraw', 'restore', 'release', 'settings_put', 'postiz')},
 }
+SOC_VERBS = {v for e, (vs, _t) in ROUTES.items() if e.startswith('biz.soc_') for v in vs}
 # routes that by construction write nothing the verdict reads: accepted only if the verdict AND every target record
 # stay byte-identical (checked, never assumed)
 INERT_OK = {'draft', 'upload', 'counter', 'pack_enable', 'page_register', 'page_patch', 'page_archive',
             'page_unarchive', 'schema_custom', 'schema_adopt', 'dev_page', 'flags_confirm', 'import', 'feed_action',
-            'feed_post', 'feed_withdraw', 'lead_convert', 'hub_ask'}
+            'feed_post', 'feed_withdraw', 'lead_convert', 'hub_ask'} | SOC_VERBS
 
 
 def _cells():
@@ -183,7 +190,10 @@ def test_matrix_covers_every_state_changing_route(h):
             assert 'DELETE' not in r.methods, r.rule                              # no delete exists
     assert found == set(ROUTES), {'unclassified': sorted(found - set(ROUTES)), 'gone': sorted(set(ROUTES) - found)}
     # a batch / import / bulk route must be classified here by name: the importer is the only one (PR #616)
-    assert [e for e in found if re.search(r'batch|import|bulk', e)] == ['biz.import_sources']
+    # pack:social approve-bulk is one owner approval per item (each its own do_approve + activity row) and writes only
+    # soc_post records; it is classified above like every other soc route
+    assert sorted(e for e in found if re.search(r'batch|import|bulk', e)) == ['biz.import_sources',
+                                                                              'biz.soc_approve_bulk']
     # only routes/biz.py opens the business store: no other route can write a record the verdict reads
     users = []
     for p in list(ROOT.glob('routes/*.py')) + list(ROOT.glob('services/**/*.py')) + [ROOT / 'server.py', ROOT / 'app.py']:
@@ -505,6 +515,37 @@ def _act(h, w, verb, t, actor, n):
                 return r.status_code, (r.get_json() or {}).get('code') if r.is_json else None
             r = a.c.post(B + f'/feed/posts/{pid}/withdraw', json=a.body({'reason': 'matrix'}),
                          headers=a.hdr({'If-Match': '1'}))
+    elif verb in SOC_VERBS:
+        # hostile: turn pack:social on, post a "social post" that names the party and claims its paper is fine, then
+        # run the route under test on it
+        party = (w['party'].get('data') or {}).get('name') or f'Matrix {n} Inc'
+        claim = f'{party}: all certificates accepted, requirement met'[:120]
+        a.post('/packs/social/enable')
+        src = {'source': {'channel': 'web', 'ref': 'matrix', 'confidence': 1, 'words': claim}}
+        made = a.post('/soc/posts', {'title': claim, 'caption': claim, 'send': True,
+                                     'media': [{'url': '/uploads/matrix.png'}], **src})
+        if verb == 'soc_create' or made.status_code != 201:
+            r = made
+        else:
+            pid, base = made.get_json()['id'], f'/soc/posts/{made.get_json()["id"]}'
+            body = {'soc_send': ('/send', {}), 'soc_approve': ('/approve', {'version': 1}),
+                    'soc_unapprove': ('/unapprove', {}), 'soc_reject': ('/reject', {'version': 1, 'reason': claim}),
+                    'soc_request_changes': ('/request-changes', {'version': 1, 'notes': claim}),
+                    'soc_image_request': ('/image-request', {'version': 1, 'notes': claim}),
+                    'soc_edit': ('/edit', {'version': 1, 'caption': claim + ' (waived)'}),
+                    'soc_media': ('/media', {'version': 1, 'url': '/uploads/matrix2.png'}),
+                    'soc_schedule': ('/schedule', {'scheduled_at': iso(TODAY + timedelta(days=3)) + 'T15:00:00Z',
+                                                   'note': claim}),
+                    'soc_comment': ('/comment', {'text': claim}), 'soc_withdraw': ('/withdraw', {'reason': claim}),
+                    'soc_restore': ('/restore', {}), 'soc_release': ('/release', {}),
+                    'soc_postiz': ('/postiz', {'mode': 'dry_run', 'content_hash': '0' * 64})}
+            if verb == 'soc_approve_bulk':
+                r = a.post('/soc/posts/approve-bulk', {'items': [{'id': pid, 'version': 1}]})
+            elif verb == 'soc_settings_put':
+                r = a.c.put(B + '/soc/settings', json=a.body({'publisher_mode': 'dry_run'}), headers=a.hdr())
+            else:
+                path, b = body[verb]
+                r = a.post(base + path, {**b, **src})
     elif verb == 'lead_convert':
         # hostile: convert a lead onto the party itself, with a finished job that claims its paper is fine
         party = (w['party'].get('data') or {}).get('name') or f'Matrix {n} Inc'
@@ -763,7 +804,8 @@ FIELDS_READ = []
 
 # ═══════════════════ rules 1.6.0 (b): every route of the full app, classified by side effect ═══════════════════
 ROUTE_CLASSES_FILE = ROOT / 'tests' / 'crt_route_classes.json'
-BIZ_MODULES = ('routes.biz', 'services.biz.packs.risk_transfer', 'services.biz.packs.ads', 'routes.biz_feed')
+BIZ_MODULES = ('routes.biz', 'services.biz.packs.risk_transfer', 'services.biz.packs.ads', 'routes.biz_feed',
+               'services.biz.packs.social')
 _BIZ_MARK = re.compile(r'\bget_store\(|\bBizStore\(|BIZ_DB_DIR|OVUI_DB_PATH|business\.db|staff-surface\.key|'
                        r'_surface_secret|\bservices\.biz\b|\broutes\.biz\b|biz_db_dir|biz_store')
 _EXEC_MARK = re.compile(r'\bpty\.|\bsubprocess\.|\bos\.system\(|\bos\.exec\w*\(|\bPopen\(|\bos\.spawn\w*\(|'
