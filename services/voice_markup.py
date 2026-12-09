@@ -627,8 +627,7 @@ def save_generated_audio(audio_b64: str, *, provider: str = 'tts', voice: str = 
         from datetime import datetime, timezone
         import uuid as _uuid
         from services.paths import UPLOADS_DIR
-        clips_dir = Path(UPLOADS_DIR) / 'voice-clips'
-        clips_dir.mkdir(parents=True, exist_ok=True)
+        from services.safe_open import atomic_write_beneath
         raw = base64.b64decode(audio_b64)
         if not raw:
             return None
@@ -638,10 +637,7 @@ def save_generated_audio(audio_b64: str, *, provider: str = 'tts', voice: str = 
         safe = lambda s: re.sub(r'[^a-zA-Z0-9_-]+', '-', (s or 'x'))[:24].strip('-') or 'x'
         ts = datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')
         fname = f'{ts}-{safe(tag)}-{safe(provider)}-{safe(voice)}-{_uuid.uuid4().hex[:6]}.{ext}'
-        dst = clips_dir / fname
-        tmp = clips_dir / f'.{fname}.tmp'
-        tmp.write_bytes(raw)
-        tmp.replace(dst)
+        atomic_write_beneath(UPLOADS_DIR, f'voice-clips/{fname}', raw, create_dirs=True)
         return f'/uploads/voice-clips/{fname}'
     except Exception as e:  # noqa: BLE001
         logger.warning(f'save_generated_audio failed (non-fatal): {e}')
