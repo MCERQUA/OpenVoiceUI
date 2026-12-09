@@ -1,0 +1,1193 @@
+"""pack:social hooks + routes: ONE social post approval feed per business (2026-12-07, host@mesh). NEWBORN [probation].
+
+Design: MIKE-AI docs/jambot/social-post-approval-system-overview.md (sections 3-5, 3a settings, 9 publisher).
+The allstate pilot (custom collection c_post_review + post-approvals.html verdict()) is what this generalizes.
+
+Records (this business's own business.db; every soc_* collection is route_owned, so the generic record routes
+refuse writes with 409 and only the routes below write them):
+  soc_post      one per post; `state` moves only through the state machine here (STATES / transitions below)
+  soc_version   immutable (append_only) content of each version; content_hash is computed HERE, never sent
+  soc_request   change requests (change_text, change_image, regenerate_image, replace_image, reschedule, other)
+  soc_comment   thread per post (append_only)
+  soc_settings  ONE per business; safe defaults (SETTINGS_DEFAULT) while Mike's three answers are pending
+
+Who is who (no route takes a tenant; the tenant is the container's):
+  agent     this business's X-Agent-Key (writes need source, as everywhere on the backend)
+  owner     a Clerk login in the OWNER set: BIZ_OWNER_CLERK_IDS when the container has it, else ALLOWED_USER_IDS
+            minus the platform admins (PLATFORM_ADMIN_USER_IDS) and the sub-host operators (PUSH_NON_OWNER_USER_IDS)
+            -- the same exclusion server.py uses for push "seen". Measured 2026-12-07 on allstate: the derived set
+            equals registry clerk_user_id + owner_app_clerk_ids exactly. Empty set = nobody can approve (fail closed).
+  delegate  a login named in settings.delegates, ONLY while settings.approval_authority = owner_or_delegate AND the
+            platform switch SOC_DELEGATION_ALLOWED=1 is set in the container (Mike has not ruled on delegation)
+  team      any other signed-in person of this business (Danielle, the platform admin): drafts, edits, notes,
+            schedules, the final "send to Postiz" click; never approves
+
+THE APPROVAL VERDICT (approval_verdict) is re-derived from the timeline every time it matters (publish-bundle,
+release, the dry-run record), never read from `state` alone. A post is OWNER-APPROVED only when:
+  1. its state is approved / in_postiz / published;
+  2. an soc_approved activity row exists for the CURRENT version, written by an approver (owner set, narrowed by
+     settings.approvers) or a delegate while delegation is on, after the last row that reset approval
+     (new version, changes requested, rejected, withdrawn, restored, unapproved, sent);
+  3. that approver is not the login that created the post (pilot rule), and a delegate also did not make the version;
+     EXCEPT an owner approving the owner's own post where the platform admin set owner_may_approve_own (host ruling
+     2026-12-07, danielle-sms 517: on for danielle's own brand only, client businesses stay off); such an approval is
+     marked self_approved in the post's approvals and in its activity row;
+  4. the content_hash recorded in that row equals the hash recomputed NOW from the stored version;
+  5. with approvers_rule = all, every approver has such a row.
+Anything else is NOT-APPROVED (with the reason). The host publisher (MIKE-AI scripts/social/soc-publisher.py)
+re-derives the same verdict from the timeline with the REGISTRY's owner ids: two readers, two sources of owners.
+
+Postiz: this engine version never sends anything to Postiz. publisher_mode is off by default; dry_run lets the host
+publisher fetch the publish bundle and log the exact payload it WOULD send (an soc_publish_dry_run row on the post);
+live is refused (409 live_not_available) until Mike answers and the publisher is PROVEN.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+from datetime import date, datetime, timedelta, timezone
+from urllib.parse import urlparse
+
+from services.biz.schema import SchemaError
+
+PACK = 'social'
+POST, VERSION, REQUEST, COMMENT, SETTINGS = 'soc_post', 'soc_version', 'soc_request', 'soc_comment', 'soc_settings'
+COLLECTIONS = (POST, VERSION, REQUEST, COMMENT, SETTINGS)
+
+PLATFORMS = ('facebook', 'instagram', 'google_business', 'youtube', 'tiktok', 'linkedin', 'x')
+PER_PLATFORM_KEYS = ('hook', 'copy', 'comment_question', 'contact_line', 'hashtags', 'first_comment', 'alt_text',
+                     'ig_collab', 'gbp_cta', 'raw_text')
+PRE_PUBLISH = ('draft', 'awaiting_approval', 'changes_requested', 'revised', 'approved')
+EDITABLE = ('draft', 'awaiting_approval', 'changes_requested', 'revised', 'approved')
+APPROVED_LIKE = ('approved', 'in_postiz', 'published')
+CLOSED = ('rejected', 'withdrawn', 'expired')
+RESET_TYPES = ('soc_version_added', 'soc_changes_requested', 'soc_image_request', 'soc_rejected', 'soc_withdrawn',
+               'soc_restored', 'soc_unapproved', 'soc_sent')
+VIEWS = ('needs_me', 'waiting', 'changes', 'approved', 'scheduled', 'published', 'drafts', 'problems', 'closed', 'all')
+VIEW_ALIASES = {'needs_you': 'needs_me'}
+SETTINGS_DEFAULT = {'approval_authority': 'owner_only', 'delegates': [], 'approvers': [], 'approvers_rule': 'any',
+                    'after_approve': 'postiz_draft', 'meta_visibility': 'dev_mode',
+                    'platforms_enabled': ['facebook', 'instagram', 'google_business'], 'publisher_mode': 'off',
+                    'undo_window_min': 10, 'pause_all': False, 'owner_may_approve_own': False}
+ADMIN_ONLY_SETTINGS = ('owner_may_approve_own',)
+CAPTION_LIMITS = {'facebook': 63206, 'instagram': 2200, 'google_business': 1500, 'youtube': 5000, 'tiktok': 2200,
+                  'linkedin': 3000, 'x': 280}
+MAX_MEDIA = 10
+CLERK_LOGIN_RE = re.compile(r'^clerk:user_[A-Za-z0-9_]{3,64}$')
+UPLOAD_PATH_RE = re.compile(r'^/uploads/[A-Za-z0-9._\-/]{1,300}$')
+BIZ_FILE_RE = re.compile(r'^biz-file:([0-9a-f]{64})$')
+
+
+def _err(status, code, message, **extra):
+    return SchemaError(status, code, message, **extra)
+
+
+def _now():
+    return datetime.now(timezone.utc)
+
+
+def _iso(dt):
+    return dt.astimezone(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
+
+
+def _dt(raw):
+    if not raw:
+        return None
+    try:
+        d = datetime.fromisoformat(str(raw).replace('Z', '+00:00'))
+    except ValueError:
+        return None
+    return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+
+
+# ── identity ────────────────────────────────────────────────────────────────────────────────────
+def _ids(raw):
+    return {x.strip() for x in (raw or '').split(',') if x.strip()}
+
+
+def owner_logins() -> tuple[set, str]:
+    """(owner logins as 'clerk:<id>', where the set came from). Read per call: the container env is the truth."""
+    explicit = _ids(os.getenv('BIZ_OWNER_CLERK_IDS'))
+    if explicit:
+        return {'clerk:' + i for i in explicit}, 'env:BIZ_OWNER_CLERK_IDS'
+    allowed = _ids(os.getenv('ALLOWED_USER_IDS'))
+    operators = _ids(os.getenv('PLATFORM_ADMIN_USER_IDS')) | _ids(os.getenv('PUSH_NON_OWNER_USER_IDS'))
+    try:
+        from services.auth import is_platform_admin
+    except Exception:                                   # pragma: no cover
+        def is_platform_admin(_u):
+            return True                                 # cannot tell who operates: nobody counts as owner
+    out = {'clerk:' + u for u in allowed - operators if not is_platform_admin(u)}
+    out.add('local:owner')                              # single-user local install only (no Clerk); never hosted
+    return out, 'derived:ALLOWED-minus-operators'
+
+
+def delegation_switch() -> bool:
+    return os.getenv('SOC_DELEGATION_ALLOWED', '').strip() == '1'
+
+
+def approvers(settings) -> set:
+    owners, _ = owner_logins()
+    narrowed = {a for a in (settings.get('approvers') or []) if a in owners}
+    return narrowed or owners
+
+
+def may_self_approve(settings, by) -> bool:
+    """An OWNER approving a post that owner made: only where the platform admin set owner_may_approve_own (host
+    ruling 2026-12-07, danielle-sms 517: on for danielle's own brand only; client businesses stay off). Never a
+    delegate."""
+    return bool(settings.get('owner_may_approve_own')) and by in approvers(settings)
+
+
+def delegates(settings) -> set:
+    if settings.get('approval_authority') != 'owner_or_delegate' or not delegation_switch():
+        return set()
+    return set(settings.get('delegates') or [])
+
+
+def _is_admin():
+    try:
+        from flask import g
+        return bool(getattr(g, 'biz_admin', False))
+    except Exception:                                   # pragma: no cover
+        return False
+
+
+def role_of(by, agent, settings) -> str:
+    if agent:
+        return 'agent'
+    if by in approvers(settings):
+        return 'owner'
+    if by in delegates(settings):
+        return 'delegate'
+    return 'team'
+
+
+# ── settings ────────────────────────────────────────────────────────────────────────────────────
+def _settings_rec(store):
+    recs = store.list(SETTINGS, limit=2)['records']
+    return recs[0] if recs else None
+
+
+def settings_of(store) -> dict:
+    rec = _settings_rec(store)
+    out = dict(SETTINGS_DEFAULT)
+    if rec:
+        out.update({k: v for k, v in rec['data'].items() if k in SETTINGS_DEFAULT})
+    out['_id'] = rec['id'] if rec else None
+    out['_version'] = rec['version'] if rec else 0
+    return out
+
+
+# ── content ─────────────────────────────────────────────────────────────────────────────────────
+def content_of(v: dict) -> dict:
+    return {'caption': v.get('caption') or '', 'hashtags': list(v.get('hashtags') or []), 'link': v.get('link') or '',
+            'media': [{k: m.get(k) for k in ('file', 'url', 'kind', 'alt', 'cover') if m.get(k) not in (None, '')}
+                      for m in (v.get('media') or [])],
+            'per_platform': v.get('per_platform') or {}, 'platforms': sorted(v.get('platforms') or []),
+            'utm': v.get('utm') or {}}
+
+
+def content_hash(v: dict) -> str:
+    blob = json.dumps(content_of(v), sort_keys=True, separators=(',', ':'), ensure_ascii=False)
+    return hashlib.sha256(blob.encode('utf-8')).hexdigest()
+
+
+def _check_platforms(platforms, settings):
+    if not isinstance(platforms, list) or not platforms or not all(isinstance(p, str) for p in platforms):
+        raise _err(422, 'bad_platforms', 'Pick at least one platform for this post')
+    unknown = sorted(set(platforms) - set(PLATFORMS))
+    if unknown:
+        raise _err(422, 'bad_platforms', 'Unknown platform: ' + ', '.join(unknown), allowed=list(PLATFORMS))
+    off = sorted(set(platforms) - set(settings.get('platforms_enabled') or PLATFORMS))
+    if off:
+        raise _err(422, 'platform_not_enabled', 'This business does not post on: ' + ', '.join(off),
+                   enabled=settings.get('platforms_enabled'))
+    return sorted(set(platforms), key=PLATFORMS.index)
+
+
+def _check_per_platform(pp):
+    if pp in (None, {}):
+        return {}
+    if not isinstance(pp, dict):
+        raise _err(422, 'bad_per_platform', 'per_platform must be an object of platform captions')
+    out = {}
+    for p, cap in pp.items():
+        if p not in PLATFORMS:
+            raise _err(422, 'bad_per_platform', f'Unknown platform in per_platform: {str(p)[:30]}')
+        if not isinstance(cap, dict):
+            raise _err(422, 'bad_per_platform', f'per_platform.{p} must be an object')
+        extra = sorted(set(cap) - set(PER_PLATFORM_KEYS))
+        if extra:
+            raise _err(422, 'bad_per_platform', f'Unknown keys in per_platform.{p}', keys=extra)
+        clean = {}
+        for k, val in cap.items():
+            if val is None:
+                continue
+            if k == 'hashtags':
+                if not isinstance(val, list) or not all(isinstance(h, str) and len(h) <= 140 for h in val) \
+                        or len(val) > 60:
+                    raise _err(422, 'bad_per_platform', f'per_platform.{p}.hashtags must be a list of tags')
+                clean[k] = val
+            elif isinstance(val, str) and len(val) <= 10000:
+                clean[k] = val
+            else:
+                raise _err(422, 'bad_per_platform', f'per_platform.{p}.{k} must be text')
+        out[p] = clean
+    return out
+
+
+def _check_media_item(store, m):
+    if not isinstance(m, dict):
+        raise _err(422, 'bad_media', 'Each picture or video is an object')
+    out = {}
+    f, url = m.get('file'), m.get('url')
+    if bool(f) == bool(url):
+        raise _err(422, 'bad_media', 'Each picture or video has either a stored file (biz-file:<id>) or a /uploads '
+                                     'link on this site, not both and not neither')
+    if f:
+        mm = BIZ_FILE_RE.fullmatch(str(f))
+        if not mm or not store.file_verified(mm.group(1)):
+            raise _err(422, 'media_not_stored', 'That picture is not in this business\'s file store; upload it '
+                                                'first (POST /api/biz/v1/files)')
+        out['file'] = f
+    else:
+        u = str(url)
+        if u.startswith(('http://', 'https://')):
+            p = urlparse(u)
+            if (p.hostname or '').lower() != f'{store.tenant}.jam-bot.com' or p.query or p.fragment:
+                raise _err(422, 'media_not_this_site', 'A picture link must be on this business\'s own site')
+            u = p.path
+        if not UPLOAD_PATH_RE.fullmatch(u) or '..' in u or '//' in u:
+            raise _err(422, 'media_not_this_site', 'A picture link must be a /uploads/... file on this site')
+        out['url'] = u
+    kind = m.get('kind') or 'image'
+    if kind not in ('image', 'video'):
+        raise _err(422, 'bad_media', 'kind is image or video')
+    out['kind'] = kind
+    if m.get('alt') is not None:
+        if not isinstance(m['alt'], str) or len(m['alt']) > 1000:
+            raise _err(422, 'bad_media', 'alt text is up to 1000 characters')
+        out['alt'] = m['alt']
+    if m.get('cover') is not None:
+        out['cover'] = bool(m['cover'])
+    if m.get('provenance') is not None:
+        out['provenance'] = str(m['provenance'])[:500]
+    return out
+
+
+def _check_media(store, media):
+    if media in (None, []):
+        return []
+    if not isinstance(media, list) or len(media) > MAX_MEDIA:
+        raise _err(422, 'bad_media', f'media is a list of up to {MAX_MEDIA} pictures or videos')
+    return [_check_media_item(store, m) for m in media]
+
+
+def _check_hashtags(h):
+    if h in (None, []):
+        return []
+    if not isinstance(h, list) or len(h) > 60 or not all(isinstance(x, str) and len(x) <= 140 for x in h):
+        raise _err(422, 'bad_hashtags', 'hashtags is a list of tags')
+    return h
+
+
+# ── reading posts ───────────────────────────────────────────────────────────────────────────────
+def _all(store, collection, where=None):
+    cursor = None
+    while True:
+        page = store.list(collection, where=where, limit=500, cursor=cursor, sort='created_at')
+        yield from page['records']
+        cursor = page['next_cursor']
+        if not cursor:
+            return
+
+
+def _post(store, pid):
+    return store.get(POST, pid)
+
+
+def _version(store, post):
+    vid = post['data'].get('current_version_id')
+    if not vid:
+        raise _err(500, 'version_missing', 'This post has no current version')
+    return store.get(VERSION, vid)
+
+
+def effective_state(post, now=None):
+    s = post['data'].get('state')
+    pb = _dt(post['data'].get('post_by'))
+    if s in PRE_PUBLISH and pb and (now or _now()) > pb:
+        return 'expired'
+    return s
+
+
+def approval_verdict(store, post, settings=None, version=None) -> dict:
+    """The server-side verdict (module docstring). Never trusts `state` alone."""
+    settings = settings or settings_of(store)
+    version = version or _version(store, post)
+    state = effective_state(post)
+    n = post['data'].get('current_version')
+    appr, dele = approvers(settings), delegates(settings)
+    if state not in APPROVED_LIKE:
+        return {'verdict': 'NOT-APPROVED', 'reason': f'state is {state}', 'approved_by': []}
+    events = store.timeline(POST, post['id'])
+    counted = {}
+    for ev in events:
+        t, d = ev['type'], ev.get('diff') or {}
+        if t in RESET_TYPES:
+            if t == 'soc_unapproved':
+                counted.pop(ev['by'], None)
+            else:
+                counted = {}
+        elif t == 'soc_approved':
+            by = ev['by'] or ''
+            if by == post.get('created_by') and not may_self_approve(settings, by):
+                continue
+            if by in appr:
+                counted[by] = d
+            elif by in dele and by != version.get('created_by'):
+                counted[by] = d
+    now_hash = content_hash(version['data'])
+    if version['data'].get('content_hash') != now_hash:
+        return {'verdict': 'NOT-APPROVED', 'reason': 'the stored version no longer matches its fingerprint',
+                'approved_by': []}
+    good = {by: d for by, d in counted.items() if d.get('version') == n and d.get('content_hash') == now_hash}
+    if not good:
+        return {'verdict': 'NOT-APPROVED', 'approved_by': [],
+                'reason': 'no approval by an owner login covers the current version' if not counted else
+                          'the approval covered other content than the current version'}
+    if settings.get('approvers_rule') == 'all':
+        missing = sorted(a for a in appr if a not in good and a != 'local:owner')
+        if missing:
+            return {'verdict': 'NOT-APPROVED', 'reason': f'{len(missing)} more approver(s) needed',
+                    'approved_by': sorted(good)}
+    return {'verdict': 'OWNER-APPROVED', 'reason': 'approved by ' + ', '.join(sorted(good)),
+            'approved_by': sorted(good), 'version': n, 'content_hash': now_hash}
+
+
+def _last_type_after(events, types, after_types):
+    """True when a row of `types` exists after the last row of `after_types`."""
+    last_after = max((i for i, e in enumerate(events) if e['type'] in after_types), default=-1)
+    return any(e['type'] in types for e in events[last_after + 1:])
+
+
+def _approved_at(post):
+    ats = [_dt(a.get('at')) for a in (post['data'].get('approvals') or []) if a.get('version') ==
+           post['data'].get('current_version')]
+    ats = [a for a in ats if a]
+    return max(ats) if ats else None
+
+
+def view_of(post, by, role, settings):
+    s = effective_state(post)
+    if s == 'awaiting_approval':
+        mine = any(a.get('by') == by and a.get('version') == post['data'].get('current_version')
+                   for a in (post['data'].get('approvals') or []))
+        if role in ('owner', 'delegate') and not mine and (by != post.get('created_by')
+                                                           or may_self_approve(settings, by)):
+            return 'needs_me'
+        return 'waiting'
+    return {'draft': 'drafts', 'changes_requested': 'changes', 'revised': 'changes', 'approved': 'approved',
+            'in_postiz': 'scheduled', 'published': 'published', 'failed': 'problems', 'drift': 'problems'}.get(
+        s, 'closed')
+
+
+def next_step(post, settings):
+    s = effective_state(post)
+    if s != 'approved':
+        return None
+    if settings.get('pause_all'):
+        return 'Approved. Every push is on hold (pause all is on).'
+    if settings.get('publisher_mode') == 'off':
+        return 'Approved. Nothing goes to Postiz yet: the Postiz publisher is off for this business.'
+    if settings.get('after_approve') == 'final_click' and not post['data'].get('released_at'):
+        return 'Approved. Waiting for the team\'s final "Send to Postiz" tap.'
+    extra = (' Scheduling straight from approval is not switched on yet, so it goes in as a draft.'
+             if settings.get('after_approve') == 'postiz_schedule' else '')
+    mode = ' (practice run: nothing is sent)' if settings.get('publisher_mode') == 'dry_run' else ''
+    return (f'Approved. After the {settings.get("undo_window_min")}-minute undo window it goes to Postiz as a '
+            f'draft; a person schedules it there.{extra}{mode}')
+
+
+def _media_out(media):
+    out = []
+    for m in media or []:
+        mm = dict(m)
+        f = BIZ_FILE_RE.fullmatch(str(m.get('file') or ''))
+        mm['src'] = f'/api/biz/v1/files/{f.group(1)}' if f else m.get('url')
+        out.append(mm)
+    return out
+
+
+def card(store, post, by, role, settings, *, version=None):
+    version = version or _version(store, post)
+    v = version['data']
+    d = post['data']
+    you_can_approve = role in ('owner', 'delegate') and effective_state(post) == 'awaiting_approval' \
+        and (by != post.get('created_by') or may_self_approve(settings, by))
+    return {
+        'id': post['id'], 'record_version': post['version'], 'title': d.get('title'),
+        'state': d.get('state'), 'effective_state': effective_state(post), 'view': view_of(post, by, role, settings),
+        'current_version': d.get('current_version'),
+        'content': {'caption': v.get('caption') or '', 'hashtags': v.get('hashtags') or [], 'link': v.get('link'),
+                    'utm': v.get('utm'), 'media': _media_out(v.get('media')), 'per_platform': v.get('per_platform')
+                    or {}, 'platforms': v.get('platforms') or d.get('platforms') or [],
+                    'made_how': v.get('made_how'), 'made_by': version.get('created_by'),
+                    'content_hash': v.get('content_hash')},
+        'scheduled_at': d.get('scheduled_at'), 'tz': d.get('tz'), 'post_by': d.get('post_by'),
+        'approve_by': d.get('approve_by'), 'occasion': d.get('occasion'), 'labels': d.get('labels') or [],
+        'note': d.get('note'), 'approvals': d.get('approvals') or [], 'released_at': d.get('released_at'),
+        'postiz': d.get('postiz'), 'created_by': post.get('created_by'), 'created_at': post.get('created_at'),
+        'updated_at': post.get('updated_at'), 'next_step': next_step(post, settings),
+        'you': {'role': role, 'can_approve': you_can_approve,
+                'can_edit': effective_state(post) in EDITABLE},
+    }
+
+
+# ── checks (advisory, never blockers while NEWBORN) ─────────────────────────────────────────────
+def checks(version, settings):
+    v = version['data']
+    out = []
+    plats = v.get('platforms') or []
+    for p in plats:
+        cap = (v.get('per_platform') or {}).get(p) or {}
+        text = cap.get('raw_text') or '\n\n'.join(x for x in (cap.get('hook'), cap.get('copy'),
+                                                             cap.get('comment_question'), cap.get('contact_line'))
+                                                 if x) or v.get('caption') or ''
+        tags = cap.get('hashtags') if cap.get('hashtags') is not None else (v.get('hashtags') or [])
+        lim = CAPTION_LIMITS.get(p)
+        if not text.strip():
+            out.append({'platform': p, 'check': 'caption', 'level': 'warn', 'says': 'No words for this platform yet'})
+        elif lim and len(text) > lim:
+            out.append({'platform': p, 'check': 'caption_length', 'level': 'warn',
+                        'says': f'The words are {len(text)} characters; {p.replace("_", " ")} allows {lim}'})
+        if p == 'instagram' and len(tags) > 30:
+            out.append({'platform': p, 'check': 'hashtags', 'level': 'warn', 'says': 'Instagram allows 30 hashtags'})
+        elif p == 'instagram' and len(tags) > 8:
+            out.append({'platform': p, 'check': 'hashtags', 'level': 'info', 'says': '3 to 8 hashtags read best'})
+    if not v.get('media'):
+        out.append({'platform': None, 'check': 'picture', 'level': 'warn',
+                    'says': 'No picture or video: posts always carry a branded picture'})
+    return {'checks': out, 'advisory': True, 'version': v.get('n')}
+
+
+# ── hooks contract ──────────────────────────────────────────────────────────────────────────────
+def check_write(store, op, collection, data, current, *, by, agent, via_pack):
+    """Belt to route_owned's braces: no soc_* write happens except through this pack's own routes."""
+    if collection in COLLECTIONS and not via_pack:
+        raise _err(409, 'use_soc_route', f'{collection} records are written only through /api/biz/v1/soc')
+
+
+# ── routes ──────────────────────────────────────────────────────────────────────────────────────
+def register_routes(bp, api, ctx):
+    from flask import jsonify, request, send_file
+
+    base = f'{api}/soc'
+
+    def route(rule, methods, name):
+        def deco(fn):
+            def view(**kw):
+                ctx.require_pack(PACK)
+                return fn(**kw)
+            view.__name__ = 'soc_' + name
+            bp.add_url_rule(base + rule, endpoint='soc_' + name, view_func=view, methods=methods)
+            return fn
+        return deco
+
+    def who():
+        store = ctx.store()
+        st = settings_of(store)
+        by, agent = ctx.by(), ctx.is_agent()
+        return store, st, by, agent, role_of(by, agent, st)
+
+    def src(body, agent):
+        s = body.get('source')
+        return s if s is not None or not agent else None    # the store refuses an agent write without one (422)
+
+    def need(role, allowed, what):
+        if role not in allowed:
+            if role == 'agent':
+                raise _err(403, 'agent_not_allowed', f'The agent key cannot {what}; a person does that')
+            if 'owner' in allowed and role == 'team':
+                raise _err(403, 'owner_only', f'Only the business owner can {what}')
+            raise _err(403, 'not_allowed', f'You cannot {what} on this post')
+
+    def same_version(post, body):
+        v = body.get('version')
+        if v is None:
+            raise _err(428, 'version_required', 'Say which version you are acting on (version)')
+        if v != post['data'].get('current_version'):
+            raise _err(409, 'stale_version', 'This post changed since you opened it. Reload to see the new version.',
+                       current_version=post['data'].get('current_version'))
+
+    def move(store, post, patch, *, by, agent, source, event, diff, clear=None):
+        rec = store.update(POST, post['id'], patch, expected_version=post['version'], by=by, source=source,
+                           agent=agent, via_pack=True, route=True, clear=clear)
+        store.note_activity(collection=POST, record_id=post['id'], type_=event, by=by, source=source, diff=diff)
+        return rec
+
+    def out(store, post, by, role, st, status=200, **extra):
+        return jsonify({**card(store, post, by, role, st), **extra}), status
+
+    def new_version(store, post, st, changes, *, by, agent, source, made_how):
+        cur = _version(store, post)
+        v = dict(cur['data'])
+        for k in ('caption', 'hashtags', 'link', 'utm', 'media', 'per_platform', 'platforms'):
+            if k in changes:
+                v[k] = changes[k]
+        v.update({'n': post['data']['current_version'] + 1, 'parent': post['data']['current_version'],
+                  'made_how': made_how, 'diff_summary': changes.get('diff_summary') or
+                  ('changed: ' + ', '.join(sorted(k for k in changes if k != 'diff_summary')))})
+        v.pop('content_hash', None)
+        h = content_hash(v)
+        if h == cur['data'].get('content_hash'):
+            return None
+        v['content_hash'] = h
+        return store.create(VERSION, {k: val for k, val in v.items() if val not in (None, '')}, by=by,
+                            source=source, agent=agent, via_pack=True, route=True)
+
+    def after_edit_state(state):
+        return 'draft' if state == 'draft' else 'awaiting_approval'
+
+    # ── reads ──
+    @route('/posts', ['GET'], 'list')
+    def list_posts():
+        store, st, by, agent, role = who()
+        view = VIEW_ALIASES.get(request.args.get('view') or 'all', request.args.get('view') or 'all')
+        if view not in VIEWS:
+            raise _err(400, 'bad_view', 'view is one of ' + ', '.join(VIEWS))
+        counts = {v: 0 for v in VIEWS}
+        cards = []
+        for p in _all(store, POST):
+            c = card(store, p, by, role, st)
+            counts[c['view']] += 1
+            counts['all'] += 1
+            if view == 'all' or c['view'] == view:
+                cards.append(c)
+        cards.sort(key=lambda c: (c.get('scheduled_at') or '9999', c['updated_at'] or ''))
+        return jsonify({'view': view, 'posts': cards, 'counts': counts, 'you': {'role': role, 'by': by},
+                        'settings': {k: st[k] for k in ('platforms_enabled', 'after_approve', 'meta_visibility',
+                                                        'publisher_mode', 'pause_all', 'approvers_rule')}})
+
+    @route('/posts/<pid>', ['GET'], 'get')
+    def get_post(pid):
+        store, st, by, agent, role = who()
+        p = _post(store, pid)
+        reqs = [dict(r['data'], id=r['id'], by=r['created_by'], at=r['created_at']) for r in
+                _all(store, REQUEST, where={'post': pid})]
+        coms = [dict(r['data'], id=r['id'], by=r['created_by'], at=r['created_at']) for r in
+                _all(store, COMMENT, where={'post': pid})]
+        return jsonify({**card(store, p, by, role, st), 'requests': reqs, 'comments': coms,
+                        'verdict': approval_verdict(store, p, st)})
+
+    @route('/posts/<pid>/timeline', ['GET'], 'timeline')
+    def timeline(pid):
+        store = ctx.store()
+        return jsonify({'events': store.timeline(POST, pid)})
+
+    @route('/posts/<pid>/versions', ['GET'], 'versions')
+    def versions(pid):
+        store = ctx.store()
+        _post(store, pid)
+        vs = sorted(_all(store, VERSION, where={'post': pid}), key=lambda r: r['data'].get('n') or 0)
+        return jsonify({'versions': [dict(r['data'], id=r['id'], media=_media_out(r['data'].get('media')),
+                                          made_by=r['created_by'], at=r['created_at']) for r in vs]})
+
+    @route('/checks/<pid>', ['GET'], 'checks')
+    def post_checks(pid):
+        store = ctx.store()
+        p = _post(store, pid)
+        return jsonify(checks(_version(store, p), settings_of(store)))
+
+    # ── create + send ──
+    @route('/posts', ['POST'], 'create')
+    def create():
+        store, st, by, agent, role = who()
+        need(role, ('agent', 'team', 'owner', 'delegate'), 'add posts')
+        b = ctx.body()
+        title = b.get('title')
+        if not isinstance(title, str) or not title.strip():
+            raise _err(422, 'title_required', 'Give the post a short title')
+        plats = _check_platforms(b.get('platforms') or list(st['platforms_enabled']), st)
+        v = {'n': 1, 'caption': b.get('caption') or '', 'hashtags': _check_hashtags(b.get('hashtags')),
+             'link': b.get('link') or '', 'utm': b.get('utm') if isinstance(b.get('utm'), dict) else None,
+             'media': _check_media(store, b.get('media')), 'per_platform': _check_per_platform(b.get('per_platform')),
+             'platforms': plats, 'made_how': 'agent' if agent else (b.get('made_how') if b.get('made_how') in
+                                                                    ('upload', 'import') else 'upload')}
+        v['content_hash'] = content_hash(v)
+        for k in ('scheduled_at', 'post_by', 'approve_by'):
+            if b.get(k) is not None and _dt(b[k]) is None:
+                raise _err(422, 'bad_datetime', f'{k} must be an ISO date-time')
+        if b.get('scheduled_at') and b.get('post_by') and _dt(b['scheduled_at']) > _dt(b['post_by']):
+            raise _err(422, 'after_post_by', 'The scheduled time is after the must-go-out-by time')
+        source = src(b, agent)
+        # validate the version before anything is written (the ref is checked on insert)
+        store.registry.validate(VERSION, {**{k: x for k, x in v.items() if x not in (None, '')},
+                                          'post': '00000000-0000-0000-0000-000000000000'}, partial=False)
+        pdata = {'title': title.strip()[:300], 'state': 'draft', 'current_version': 1, 'platforms': plats}
+        for k in ('scheduled_at', 'tz', 'post_by', 'approve_by', 'occasion', 'labels', 'note', 'legacy_id'):
+            if b.get(k) not in (None, '', []):
+                pdata[k] = b[k]
+        post = store.create(POST, pdata, by=by, source=source, agent=agent, via_pack=True, route=True)
+        ver = store.create(VERSION, {**{k: x for k, x in v.items() if x not in (None, '')}, 'post': post['id']},
+                           by=by, source=source, agent=agent, via_pack=True, route=True)
+        post = store.update(POST, post['id'], {'current_version_id': ver['id']}, expected_version=post['version'],
+                            by=by, source=source, agent=agent, via_pack=True, route=True)
+        store.note_activity(collection=POST, record_id=post['id'], type_='soc_created', by=by, source=source,
+                            diff={'version': 1, 'content_hash': v['content_hash'], 'title': pdata['title']})
+        if b.get('send') is True:
+            post = move(store, post, {'state': 'awaiting_approval'}, by=by, agent=agent, source=source,
+                        event='soc_sent', diff={'version': 1, 'from': 'draft'})
+        return out(store, post, by, role, st, 201)
+
+    @route('/posts/<pid>/send', ['POST'], 'send')
+    def send(pid):
+        store, st, by, agent, role = who()
+        need(role, ('agent', 'team', 'owner', 'delegate'), 'send posts for approval')
+        p, b = _post(store, pid), ctx.body()
+        s = effective_state(p)
+        if s not in ('draft', 'revised', 'changes_requested'):
+            raise _err(409, 'bad_state', f'Only a draft or a revised post is sent for approval (this one is {s})')
+        p = move(store, p, {'state': 'awaiting_approval'}, by=by, agent=agent, source=src(b, agent), event='soc_sent',
+                 diff={'version': p['data']['current_version'], 'from': s}, clear=['approvals'] if
+                 p['data'].get('approvals') else None)
+        return out(store, p, by, role, st)
+
+    # ── owner decisions ──
+    def do_approve(store, st, p, by, role, b):
+        need(role, ('owner', 'delegate'), 'approve a post')
+        same_version(p, b)
+        s = effective_state(p)
+        if s == 'expired':
+            raise _err(409, 'post_by_passed', 'The must-go-out-by time has passed; this post can no longer go out')
+        if s != 'awaiting_approval':
+            raise _err(409, 'bad_state', f'This post is not waiting for approval (it is {s})')
+        self_approved = by == p.get('created_by')
+        if self_approved and not may_self_approve(st, by):
+            raise _err(403, 'approver_is_creator', 'The person who made a post does not approve it')
+        ver = _version(store, p)
+        if role == 'delegate' and by == ver.get('created_by'):
+            raise _err(403, 'approver_is_creator', 'A delegate does not approve a version they made')
+        n, h = p['data']['current_version'], ver['data']['content_hash']
+        appr = [a for a in (p['data'].get('approvals') or []) if a.get('version') == n and a.get('by') != by]
+        entry = {'by': by, 'at': _iso(_now()), 'version': n, 'role': role}   # the hash lives in the activity row
+        owners = sorted(approvers(st))
+        if role == 'delegate':
+            entry['on_behalf_of'] = owners
+        if self_approved:
+            entry['self_approved'] = True                 # shown on the card: "approved by the owner, who made it"
+        appr.append(entry)
+        complete = st['approvers_rule'] != 'all' or all(o in {a['by'] for a in appr}
+                                                        for o in owners if o != 'local:owner')
+        p = store.update(POST, p['id'], {'approvals': appr, **({'state': 'approved'} if complete else {})},
+                         expected_version=p['version'], by=by, agent=False, via_pack=True, route=True)
+        store.note_activity(collection=POST, record_id=p['id'], type_='soc_approved', by=by,
+                            diff={'version': n, 'content_hash': h, 'role': role, 'complete': complete,
+                                  'rule': st['approvers_rule'], 'self_approved': self_approved,
+                                  **({'on_behalf_of': owners} if role == 'delegate' else {})})
+        return p
+
+    @route('/posts/<pid>/approve', ['POST'], 'approve')
+    def approve(pid):
+        store, st, by, agent, role = who()
+        p = do_approve(store, st, _post(store, pid), by, role, ctx.body())
+        return out(store, p, by, role, st)
+
+    @route('/posts/approve-bulk', ['POST'], 'approve_bulk')
+    def approve_bulk():
+        store, st, by, agent, role = who()
+        need(role, ('owner', 'delegate'), 'approve posts')
+        items = ctx.body().get('items')
+        if not isinstance(items, list) or not items or len(items) > 50:
+            raise _err(422, 'bad_items', 'items is a list of {id, version} (up to 50)')
+        if not all(isinstance(it, dict) for it in items):
+            raise _err(400, 'bad_items', 'Each item must be an object like {id, version}')
+        results = []
+        for it in items:
+            try:
+                p = do_approve(store, st, _post(store, str((it or {}).get('id'))), by, role, it or {})
+                results.append({'id': p['id'], 'ok': True, 'state': p['data']['state']})
+            except SchemaError as exc:
+                results.append({'id': (it or {}).get('id'), 'ok': False, 'code': exc.code, 'error': exc.message})
+        return jsonify({'results': results, 'approved': sum(r['ok'] for r in results)})
+
+    @route('/posts/<pid>/unapprove', ['POST'], 'unapprove')
+    def unapprove(pid):
+        store, st, by, agent, role = who()
+        need(role, ('owner', 'delegate'), 'take back an approval')
+        p = _post(store, pid)
+        mine = [a for a in (p['data'].get('approvals') or []) if a.get('by') == by
+                and a.get('version') == p['data']['current_version']]
+        if not mine or effective_state(p) not in ('approved', 'awaiting_approval'):
+            raise _err(409, 'nothing_to_undo', 'You have not approved this version')
+        at = _dt(mine[-1].get('at'))
+        if at and _now() - at > timedelta(minutes=int(st['undo_window_min'])):
+            raise _err(409, 'undo_window_passed', 'The undo window has passed; ask for changes instead')
+        rest = [a for a in p['data']['approvals'] if a not in mine]
+        p = move(store, p, {'state': 'awaiting_approval', 'approvals': rest} if rest else
+                 {'state': 'awaiting_approval'}, by=by, agent=False, source=None, event='soc_unapproved',
+                 diff={'version': p['data']['current_version']}, clear=None if rest else ['approvals'])
+        return out(store, p, by, role, st)
+
+    @route('/posts/<pid>/reject', ['POST'], 'reject')
+    def reject(pid):
+        store, st, by, agent, role = who()
+        need(role, ('owner', 'delegate'), 'turn a post down')
+        p, b = _post(store, pid), ctx.body()
+        same_version(p, b)
+        reason = b.get('reason')
+        if not isinstance(reason, str) or not reason.strip():
+            raise _err(422, 'reason_required', 'Say why, so the next post is better')
+        s = effective_state(p)
+        if s not in ('awaiting_approval', 'approved', 'changes_requested', 'revised'):
+            raise _err(409, 'bad_state', f'This post cannot be turned down now (it is {s})')
+        store.create(COMMENT, {'post': p['id'], 'on_version': p['data']['current_version'], 'text': reason[:4000],
+                               'kind': 'reject_reason'}, by=by, agent=False, via_pack=True, route=True)
+        p = move(store, p, {'state': 'rejected'}, by=by, agent=False, source=None, event='soc_rejected',
+                 diff={'version': p['data']['current_version'], 'from': s, 'reason': reason[:4000]},
+                 clear=['approvals'] if p['data'].get('approvals') else None)
+        return out(store, p, by, role, st)
+
+    # ── change requests ──
+    def file_request(store, st, p, by, agent, role, b, kind, event, extra=None):
+        same_version(p, b)
+        notes = b.get('notes')
+        if not isinstance(notes, str) or not notes.strip():
+            raise _err(422, 'notes_required', 'Say what should change')
+        source = src(b, agent)
+        if agent and not ((source or {}).get('words')):
+            raise _err(422, 'words_required', 'A change the agent files for someone carries their own words '
+                                              '(source.words, verbatim)')
+        s = effective_state(p)
+        if s not in ('draft', 'awaiting_approval', 'approved', 'changes_requested', 'revised'):
+            raise _err(409, 'bad_state', f'Changes cannot be asked on this post now (it is {s})')
+        req = store.create(REQUEST, {'post': p['id'], 'on_version': p['data']['current_version'], 'kind': kind,
+                                     'notes': notes[:8000], 'state': 'open', **(extra or {})},
+                           by=by, source=source, agent=agent, via_pack=True, route=True)
+        p = move(store, p, {'state': 'changes_requested'}, by=by, agent=agent, source=source, event=event,
+                 diff={'version': p['data']['current_version'], 'from': s, 'request': req['id'], 'kind': kind,
+                       'notes': notes[:8000], **({'words': source.get('words')} if source and source.get('words')
+                                                  else {})},
+                 clear=['approvals'] if p['data'].get('approvals') else None)
+        return p, req
+
+    @route('/posts/<pid>/request-changes', ['POST'], 'request_changes')
+    def request_changes(pid):
+        store, st, by, agent, role = who()
+        need(role, ('owner', 'delegate', 'team', 'agent'), 'ask for changes')
+        b = ctx.body()
+        kind = b.get('kind') or 'change_text'
+        if kind not in ('change_text', 'change_image', 'replace_image', 'reschedule', 'other', 'regenerate_image'):
+            raise _err(422, 'bad_kind', 'kind is change_text, change_image, replace_image, regenerate_image, '
+                                        'reschedule or other')
+        p, req = file_request(store, st, _post(store, pid), by, agent, role, b, kind, 'soc_changes_requested')
+        return out(store, p, by, role, st, request_id=req['id'])
+
+    @route('/posts/<pid>/image-request', ['POST'], 'image_request')
+    def image_request(pid):
+        store, st, by, agent, role = who()
+        need(role, ('owner', 'delegate', 'team', 'agent'), 'ask for a new picture')
+        b = ctx.body()
+        mode = b.get('mode') or 'regenerate'
+        if mode not in ('regenerate', 'edit'):
+            raise _err(422, 'bad_mode', 'mode is regenerate (a new picture) or edit (change this picture)')
+        refs = b.get('reference_files') or []
+        if not isinstance(refs, list) or len(refs) > 5:
+            raise _err(422, 'bad_reference', 'reference_files is a list of up to 5 stored pictures')
+        for r in refs:
+            mm = BIZ_FILE_RE.fullmatch(str(r))
+            if not mm or not store.file_verified(mm.group(1)):
+                raise _err(422, 'media_not_stored', 'A reference picture is not in this business\'s file store')
+        kind = 'regenerate_image' if mode == 'regenerate' else 'change_image'
+        p, req = file_request(store, st, _post(store, pid), by, agent, role, b, kind, 'soc_image_request',
+                              extra={'mode': mode, **({'reference_files': refs} if refs else {})})
+        return out(store, p, by, role, st, request_id=req['id'])
+
+    # ── edits (each makes a new immutable version) ──
+    def apply_edit(store, st, p, by, agent, role, b, changes, made_how):
+        same_version(p, b)
+        s = effective_state(p)
+        if s not in EDITABLE:
+            raise _err(409, 'bad_state', f'This post cannot be edited now (it is {s})')
+        source = src(b, agent)
+        ver = new_version(store, p, st, changes, by=by, agent=agent, source=source, made_how=made_how)
+        if ver is None:
+            return p, False
+        resolves = b.get('resolves') or []
+        if not isinstance(resolves, list):
+            raise _err(422, 'bad_resolves', 'resolves is a list of request ids')
+        done = []
+        for rid in resolves:
+            r = store.get(REQUEST, str(rid))
+            if r['data'].get('post') != p['id']:
+                raise _err(404, 'not_found', 'No such request on this post')
+            if r['data'].get('state') in ('open', 'in_work'):
+                store.update(REQUEST, r['id'], {'state': 'done', 'result_version': ver['data']['n']},
+                             expected_version=r['version'], by=by, source=source, agent=agent, via_pack=True,
+                             route=True)
+                done.append(r['id'])
+        to = after_edit_state(s)
+        patch = {'current_version': ver['data']['n'], 'current_version_id': ver['id'], 'state': to}
+        if 'platforms' in changes:
+            patch['platforms'] = changes['platforms']
+        p = move(store, p, patch, by=by, agent=agent, source=source, event='soc_version_added',
+                 diff={'version': ver['data']['n'], 'parent': ver['data']['parent'], 'from': s, 'to': to,
+                       'made_how': made_how, 'content_hash': ver['data']['content_hash'], 'resolves': done,
+                       'changed': sorted(k for k in changes if k != 'diff_summary')},
+                 clear=['approvals'] if p['data'].get('approvals') else None)
+        return p, True
+
+    @route('/posts/<pid>/edit', ['POST'], 'edit')
+    def edit(pid):
+        store, st, by, agent, role = who()
+        need(role, ('owner', 'delegate', 'team', 'agent'), 'edit posts')
+        p, b = _post(store, pid), ctx.body()
+        changes = {}
+        if 'caption' in b:
+            if not isinstance(b['caption'], str) or len(b['caption']) > 50000:
+                raise _err(422, 'bad_caption', 'caption is text')
+            changes['caption'] = b['caption']
+        if 'hashtags' in b:
+            changes['hashtags'] = _check_hashtags(b['hashtags'])
+        if 'link' in b:
+            if b['link'] and (not isinstance(b['link'], str) or not b['link'].startswith(('https://', 'http://'))):
+                raise _err(422, 'bad_link', 'link is an http(s) address')
+            changes['link'] = b['link'] or ''
+        if 'utm' in b:
+            changes['utm'] = b['utm'] if isinstance(b['utm'], dict) else None
+        if 'per_platform' in b:
+            changes['per_platform'] = _check_per_platform(b['per_platform'])
+        if 'platforms' in b:
+            changes['platforms'] = _check_platforms(b['platforms'], st)
+        if b.get('diff_summary'):
+            changes['diff_summary'] = str(b['diff_summary'])[:500]
+        if not [k for k in changes if k != 'diff_summary']:
+            raise _err(422, 'nothing_to_change', 'Send caption, hashtags, link, per_platform or platforms')
+        if b.get('approve') is True and role not in ('owner', 'delegate'):
+            raise _err(403, 'owner_only', 'Only the business owner can approve a post')
+        p, changed = apply_edit(store, st, p, by, agent, role, b, changes, 'agent' if agent else 'edit')
+        if b.get('approve') is True and changed:
+            p = do_approve(store, st, p, by, role, {'version': p['data']['current_version']})
+        return out(store, p, by, role, st, unchanged=not changed)
+
+    @route('/posts/<pid>/media', ['POST'], 'media')
+    def media(pid):
+        store, st, by, agent, role = who()
+        need(role, ('owner', 'delegate', 'team', 'agent'), 'change pictures')
+        p, b = _post(store, pid), ctx.body()
+        cur = list(_version(store, p)['data'].get('media') or [])
+        if 'remove_index' in b and b.get('remove_index') is None:
+            raise _err(400, 'bad_index', 'remove_index must be a picture position (a whole number), not null')
+        idx = b.get('replace_index', b.get('remove_index'))
+        if idx is not None and (not isinstance(idx, int) or isinstance(idx, bool) or not 0 <= idx < len(cur)):
+            raise _err(422, 'bad_index', 'No picture at that position')
+        if 'remove_index' in b and b.get('file') is None and b.get('url') is None:
+            cur.pop(idx)
+        else:
+            item = _check_media_item(store, {k: b.get(k) for k in ('file', 'url', 'kind', 'alt', 'cover',
+                                                                    'provenance')})
+            if idx is None:
+                if len(cur) >= MAX_MEDIA:
+                    raise _err(422, 'bad_media', f'A post carries up to {MAX_MEDIA} pictures or videos')
+                cur.append(item)
+            else:
+                cur[idx] = item
+        made_how = b.get('made_how') if b.get('made_how') in ('regenerate', 'upload', 'agent') else \
+            ('agent' if agent else 'upload')
+        p, changed = apply_edit(store, st, p, by, agent, role, b, {'media': cur}, made_how)
+        return out(store, p, by, role, st, unchanged=not changed)
+
+    # ── schedule, comment, withdraw/restore, final click ──
+    @route('/posts/<pid>/schedule', ['POST'], 'schedule')
+    def schedule(pid):
+        store, st, by, agent, role = who()
+        need(role, ('owner', 'delegate', 'team', 'agent'), 'change the schedule')
+        p, b = _post(store, pid), ctx.body()
+        when = _dt(b.get('scheduled_at'))
+        if when is None:
+            raise _err(422, 'bad_datetime', 'scheduled_at must be an ISO date-time')
+        s = effective_state(p)
+        if s not in PRE_PUBLISH:
+            raise _err(409, 'bad_state', f'The schedule cannot change now (it is {s})')
+        pb = _dt(p['data'].get('post_by'))
+        if pb and when > pb:
+            raise _err(422, 'after_post_by', 'That time is after the must-go-out-by time')
+        source = src(b, agent)
+        patch = {'scheduled_at': _iso(when)}
+        if isinstance(b.get('tz'), str) and b['tz'].strip():
+            patch['tz'] = b['tz'].strip()[:64]
+        note = b.get('note')
+        if isinstance(note, str) and note.strip():
+            store.create(COMMENT, {'post': p['id'], 'on_version': p['data']['current_version'], 'text': note[:4000],
+                                   'kind': 'schedule_note'}, by=by, source=source, agent=agent, via_pack=True,
+                         route=True)
+        p = move(store, p, patch, by=by, agent=agent, source=source, event='soc_rescheduled',
+                 diff={'from': p['data'].get('scheduled_at'), 'to': patch['scheduled_at'], 'tz': patch.get('tz'),
+                       **({'note': note[:4000]} if isinstance(note, str) and note.strip() else {})})
+        return out(store, p, by, role, st)
+
+    @route('/posts/<pid>/comment', ['POST'], 'comment')
+    def comment(pid):
+        store, st, by, agent, role = who()
+        p, b = _post(store, pid), ctx.body()
+        text = b.get('text')
+        if not isinstance(text, str) or not text.strip() or len(text) > 4000:
+            raise _err(422, 'text_required', 'Write the comment (up to 4000 characters)')
+        reply_to = b.get('reply_to')
+        if reply_to:
+            r = store.get(COMMENT, str(reply_to))
+            if r['data'].get('post') != p['id']:
+                raise _err(404, 'not_found', 'No such comment on this post')
+        source = src(b, agent)
+        c = store.create(COMMENT, {'post': p['id'], 'on_version': p['data']['current_version'], 'text': text,
+                                   'kind': 'comment', **({'reply_to': reply_to} if reply_to else {})},
+                         by=by, source=source, agent=agent, via_pack=True, route=True)
+        store.note_activity(collection=POST, record_id=p['id'], type_='soc_comment_added', by=by, source=source,
+                            diff={'comment': c['id'], 'text': text, 'version': p['data']['current_version']})
+        return jsonify({'comment': dict(c['data'], id=c['id'], by=by, at=c['created_at'])}), 201
+
+    @route('/posts/<pid>/withdraw', ['POST'], 'withdraw')
+    def withdraw(pid):
+        store, st, by, agent, role = who()
+        need(role, ('owner', 'delegate', 'team', 'agent'), 'withdraw a post')
+        p, b = _post(store, pid), ctx.body()
+        s = p['data'].get('state')
+        if s not in PRE_PUBLISH:
+            raise _err(409, 'bad_state', f'This post cannot be withdrawn now (it is {s})')
+        p = move(store, p, {'state': 'withdrawn', 'withdrawn_from': s}, by=by, agent=agent, source=src(b, agent),
+                 event='soc_withdrawn', diff={'from': s, 'reason': str(b.get('reason') or '')[:2000]},
+                 clear=['approvals'] if p['data'].get('approvals') else None)
+        return out(store, p, by, role, st)
+
+    @route('/posts/<pid>/restore', ['POST'], 'restore')
+    def restore(pid):
+        store, st, by, agent, role = who()
+        need(role, ('owner', 'delegate', 'team', 'agent'), 'put a post back')
+        p, b = _post(store, pid), ctx.body()
+        s = p['data'].get('state')
+        if s not in ('withdrawn', 'rejected'):
+            raise _err(409, 'bad_state', 'Only a withdrawn or turned-down post is put back')
+        p = move(store, p, {'state': 'draft'}, by=by, agent=agent, source=src(b, agent), event='soc_restored',
+                 diff={'from': s})
+        return out(store, p, by, role, st)
+
+    @route('/posts/<pid>/release', ['POST'], 'release')
+    def release(pid):
+        """The final click (after_approve = final_click): a PERSON sends an approved post on to the publisher."""
+        store, st, by, agent, role = who()
+        need(role, ('owner', 'delegate', 'team'), 'send a post to Postiz')
+        p = _post(store, pid)
+        if st['after_approve'] != 'final_click':
+            raise _err(409, 'not_needed', 'This business sends approved posts on without a final click')
+        v = approval_verdict(store, p, st)
+        if effective_state(p) != 'approved' or v['verdict'] != 'OWNER-APPROVED':
+            raise _err(409, 'not_owner_approved', 'Only a post the owner approved is sent on', reason=v['reason'])
+        p = move(store, p, {'released_at': _iso(_now())}, by=by, agent=False, source=None, event='soc_released',
+                 diff={'version': p['data']['current_version'], 'content_hash': v['content_hash']})
+        return out(store, p, by, role, st)
+
+    # ── the agent's inbox, calendar, integrations ──
+    @route('/responses', ['GET'], 'responses')
+    def responses():
+        store, st, by, agent, role = who()
+        try:
+            since = int(request.args.get('since') or 0)
+        except ValueError:
+            raise _err(400, 'bad_query', 'since is an activity id (a number)')
+        ev = store.events(since=since, limit=1000)
+        owners = owner_logins()[0]
+        items = []
+        for e in ev['events']:
+            if not (e['type'] or '').startswith('soc_') or e['collection'] != POST or e['by'] == by:
+                continue
+            d = e.get('diff') or {}
+            items.append({'id': e['id'], 'at': e['at'], 'type': e['type'], 'post': e['record_id'],
+                          'by': e['by'], 'by_role': 'agent' if (e['by'] or '').startswith('agent:') else
+                          ('owner' if e['by'] in owners else 'team'), 'channel': e.get('channel'),
+                          **{k: d[k] for k in ('version', 'kind', 'notes', 'text', 'words', 'reason', 'request',
+                                               'comment', 'from', 'to', 'note') if k in d}})
+        return jsonify({'responses': items, 'last_id': ev['last_id']})
+
+    @route('/calendar', ['GET'], 'calendar')
+    def calendar():
+        store, st, by, agent, role = who()
+        try:
+            f = date.fromisoformat(request.args.get('from') or _now().date().isoformat())
+            t = date.fromisoformat(request.args.get('to') or (f + timedelta(days=31)).isoformat())
+        except ValueError:
+            raise _err(400, 'bad_query', 'from and to are dates (YYYY-MM-DD)')
+        if t < f or (t - f).days > 400:
+            raise _err(400, 'bad_query', 'to is after from, at most 400 days apart')
+        days = {}
+        for p in _all(store, POST):
+            when = _dt(p['data'].get('scheduled_at'))
+            s = effective_state(p)
+            if not when or not f <= when.date() <= t or (s in ('withdrawn', 'rejected')
+                                                          and request.args.get('all') != '1'):
+                continue
+            days.setdefault(when.date().isoformat(), []).append(
+                {'id': p['id'], 'title': p['data'].get('title'), 'state': s, 'scheduled_at': p['data']['scheduled_at'],
+                 'tz': p['data'].get('tz'), 'platforms': p['data'].get('platforms') or [],
+                 'view': view_of(p, by, role, st)})
+        return jsonify({'from': f.isoformat(), 'to': t.isoformat(), 'days': days,
+                        'postiz_items': {'state': 'not_connected',
+                                         'says': 'Postiz-side items show here once this business has its own '
+                                                 'Postiz organization'}})
+
+    @route('/integrations', ['GET'], 'integrations')
+    def integrations():
+        store, st, by, agent, role = who()
+        return jsonify({'state': 'not_connected', 'channels': [], 'meta_visibility': st['meta_visibility'],
+                        'publisher_mode': st['publisher_mode'],
+                        'says': 'Your social accounts show here once your business has its own Postiz organization.'})
+
+    # ── settings ──
+    @route('/settings', ['GET'], 'settings_get')
+    def settings_get():
+        store, st, by, agent, role = who()
+        owners, how = owner_logins()
+        return jsonify({**{k: st[k] for k in SETTINGS_DEFAULT}, 'record_version': st['_version'],
+                        'delegation_switch': delegation_switch(), 'owner_source': how,
+                        'approver_count': len([o for o in approvers(st) if o != 'local:owner']),
+                        'you': {'role': role}})
+
+    @route('/settings', ['PUT'], 'settings_put')
+    def settings_put():
+        store, st, by, agent, role = who()
+        if agent:
+            raise _err(403, 'agent_not_allowed', 'Only the owner changes these settings; the agent key cannot')
+        if by not in owner_logins()[0] and not _is_admin():
+            raise _err(403, 'owner_only', 'Only the business owner changes these settings')
+        b = ctx.body()
+        patch = {k: b[k] for k in SETTINGS_DEFAULT if k in b}
+        if not patch:
+            raise _err(422, 'nothing_to_change', 'Send at least one setting')
+        if any(k in patch for k in ADMIN_ONLY_SETTINGS) and not _is_admin():
+            raise _err(403, 'admin_only', 'Only the platform admin changes who may approve their own posts')
+        if 'owner_may_approve_own' in patch and not isinstance(patch['owner_may_approve_own'], bool):
+            raise _err(422, 'bad_setting', 'owner_may_approve_own is true or false')
+        if patch.get('publisher_mode') == 'live':
+            raise _err(409, 'live_not_available', 'Live posting to Postiz is not switched on in this version: it '
+                                                  'waits on decisions still open and a publisher with a clean record')
+        if patch.get('approval_authority') == 'owner_or_delegate' and not delegation_switch():
+            raise _err(409, 'delegation_not_allowed', 'Approving on the owner\'s behalf is not allowed on this '
+                                                      'platform yet')
+        owners = owner_logins()[0]
+        for k in ('delegates', 'approvers'):
+            if k in patch:
+                if not isinstance(patch[k], list) or not all(isinstance(x, str) and CLERK_LOGIN_RE.fullmatch(x)
+                                                             for x in patch[k]):
+                    raise _err(422, 'bad_login', f'{k} is a list of logins (clerk:user_...)')
+        if 'approvers' in patch and any(a not in owners for a in patch['approvers']):
+            raise _err(422, 'approver_not_owner', 'Approvers are chosen from the business owner logins only')
+        if 'platforms_enabled' in patch:
+            pe = patch['platforms_enabled']
+            if not isinstance(pe, list) or not pe or any(p not in PLATFORMS for p in pe):
+                raise _err(422, 'bad_platforms', 'platforms_enabled is a list of platforms', allowed=list(PLATFORMS))
+        if st['_id'] is None:
+            rec = store.create(SETTINGS, {**{k: v for k, v in SETTINGS_DEFAULT.items() if v not in ([],)}, **patch},
+                               by=by, agent=False, via_pack=True, route=True)
+        else:
+            ver = b.get('record_version')
+            if ver is None:
+                raise _err(428, 'version_required', 'Send record_version (the settings version you read)')
+            rec = store.update(SETTINGS, st['_id'], patch, expected_version=ver, by=by, agent=False, via_pack=True,
+                               route=True)
+        store.note_activity(collection=SETTINGS, record_id=rec['id'], type_='soc_settings_changed', by=by,
+                            diff={'set': patch})
+        return settings_get()
+
+    # ── the publisher's door (agent key only; verdict re-derived NOW) ──
+    def publishable(store, st, p):
+        if st['publisher_mode'] == 'off':
+            raise _err(409, 'publisher_off', 'The Postiz publisher is off for this business')
+        if st['pause_all']:
+            raise _err(409, 'paused', 'Every push is on hold for this business (pause all)')
+        v = approval_verdict(store, p, st)
+        if v['verdict'] != 'OWNER-APPROVED' or effective_state(p) != 'approved':
+            raise _err(403, 'not_owner_approved', 'This post is not approved by the owner', reason=v['reason'])
+        at = _approved_at(p)
+        if at and _now() - at < timedelta(minutes=int(st['undo_window_min'])):
+            raise _err(409, 'undo_window', 'The owner can still take this approval back; try after the undo window',
+                       until=_iso(at + timedelta(minutes=int(st['undo_window_min']))))
+        if st['after_approve'] == 'final_click':
+            events = store.timeline(POST, p['id'])
+            if not _last_type_after(events, ('soc_released',), RESET_TYPES + ('soc_approved',)):
+                raise _err(409, 'waiting_final_click', 'Waiting for the team\'s final "Send to Postiz" tap')
+        return v
+
+    @route('/posts/<pid>/publish-bundle', ['GET'], 'publish_bundle')
+    def publish_bundle(pid):
+        store, st, by, agent, role = who()
+        if not agent:
+            raise _err(403, 'publisher_only', 'Only the publisher (this business\'s agent key) reads the bundle')
+        p = _post(store, pid)
+        v = publishable(store, st, p)
+        ver = _version(store, p)
+        media = []
+        for i, m in enumerate(ver['data'].get('media') or []):
+            mm = dict(m)
+            f = BIZ_FILE_RE.fullmatch(str(m.get('file') or ''))
+            if f:
+                meta = store.file_meta(f.group(1))
+                mm.update({'sha256': meta.get('sha256') or f.group(1), 'size': meta.get('size'),
+                           'content_type': meta.get('content_type'),
+                           'fetch': f'{base}/posts/{pid}/publish-bundle/media/{i}'})
+            media.append(mm)
+        return jsonify({'post': pid, 'record_version': p['version'], 'version': p['data']['current_version'],
+                        'content_hash': ver['data']['content_hash'], 'title': p['data'].get('title'),
+                        'caption': ver['data'].get('caption') or '', 'hashtags': ver['data'].get('hashtags') or [],
+                        'link': ver['data'].get('link'), 'utm': ver['data'].get('utm'),
+                        'per_platform': ver['data'].get('per_platform') or {},
+                        'platforms': ver['data'].get('platforms') or [], 'media': media,
+                        'scheduled_at': p['data'].get('scheduled_at'), 'tz': p['data'].get('tz'),
+                        'after_approve': st['after_approve'], 'publisher_mode': st['publisher_mode'],
+                        'postiz_type': 'draft', 'meta_visibility': st['meta_visibility'], 'verdict': v})
+
+    @route('/posts/<pid>/publish-bundle/media/<idx>', ['GET'], 'publish_media')
+    def publish_media(pid, idx):
+        store, st, by, agent, role = who()
+        if not re.fullmatch(r'[0-9]{1,2}', idx or ''):
+            raise _err(404, 'not_found', 'No picture at that position')
+        idx = int(idx)
+        if not agent:
+            raise _err(403, 'publisher_only', 'Only the publisher reads the bundle')
+        p = _post(store, pid)
+        publishable(store, st, p)
+        items = _version(store, p)['data'].get('media') or []
+        if not 0 <= idx < len(items):
+            raise _err(404, 'not_found', 'No picture at that position')
+        f = BIZ_FILE_RE.fullmatch(str(items[idx].get('file') or ''))
+        if not f:
+            raise _err(404, 'not_stored', 'That picture is a site link, not a stored file')
+        meta, path = store.file_open(f.group(1))
+        return send_file(path, mimetype=meta['content_type'], as_attachment=True, download_name=f.group(1)[:16],
+                         max_age=0, conditional=False, etag=False)
+
+    @route('/posts/<pid>/postiz', ['POST'], 'postiz')
+    def postiz(pid):
+        """What the publisher did. This engine version records a DRY RUN only (the payload it would have sent); a
+        live outcome needs publisher_mode = live, which settings refuse until Mike answers (409)."""
+        store, st, by, agent, role = who()
+        if not agent:
+            raise _err(403, 'publisher_only', 'Only the publisher records what was sent to Postiz')
+        p, b = _post(store, pid), ctx.body()
+        mode = b.get('mode')
+        if mode not in ('dry_run', 'draft', 'scheduled', 'published', 'failed'):
+            raise _err(422, 'bad_mode', 'mode is dry_run, draft, scheduled, published or failed')
+        if mode != 'dry_run' and st['publisher_mode'] != 'live':
+            raise _err(409, 'live_not_enabled', 'Only a practice run is recorded: live posting is not switched on')
+        v = publishable(store, st, p)
+        if b.get('content_hash') != v['content_hash']:
+            raise _err(409, 'content_changed', 'The post changed after the bundle was read; read it again')
+        plan = b.get('plan') if isinstance(b.get('plan'), dict) else {}
+        if len(json.dumps(plan)) > 20000:
+            raise _err(413, 'plan_too_large', 'The plan is larger than 20 KB')
+        source = src(b, agent)
+        store.note_activity(collection=POST, record_id=p['id'], type_='soc_publish_dry_run', by=by, source=source,
+                            diff={'version': p['data']['current_version'], 'content_hash': v['content_hash'],
+                                  'after_approve': st['after_approve'], 'postiz_type': 'draft', 'plan': plan})
+        return jsonify({'recorded': 'dry_run', 'post': pid, 'version': p['data']['current_version']})
