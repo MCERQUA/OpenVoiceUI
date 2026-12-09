@@ -32,6 +32,16 @@
       "moods": ["neutral", "happy", "sad", "angry", "thinking", "surprised", "listening"],
       "features": ["blink", "eye-tracking", "mood-eyelids", "3d-head", "head-tracking"],
       "configurable": false
+    },
+    {
+      "id": "mascot-full",
+      "name": "AI Eyes Character",
+      "description": "The full 3D JamBot character with the classic AI Eyes on his monitor screen: idles, gestures, reacts to listening, thinking and speaking. Real 3D (WebGL): the model loads only when this face is picked",
+      "module": "/src/face/MascotFullFace.js",
+      "preview": "/src/face/previews/mascot-full.svg",
+      "moods": ["neutral", "happy", "sad", "angry", "thinking", "surprised", "listening"],
+      "features": ["blink", "eye-tracking", "mood-eyelids", "3d-character", "animated-gestures", "state-reactive"],
+      "configurable": false
     }
   ]
 }
