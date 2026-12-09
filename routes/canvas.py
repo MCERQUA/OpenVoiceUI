@@ -2053,6 +2053,61 @@ def track_access(page_id):
     return jsonify({'status': 'ok'})
 
 
+_BIZ_STORE_STORAGE_RE = re.compile(
+    r'\b(?:localStorage|sessionStorage)\s*\.\s*setItem\s*\(|\bindexedDB\s*\.\s*open\s*\(',
+    re.I,
+)
+_BIZ_STORE_CANVAS_DATA_RE = re.compile(r'/api/canvas/data\b', re.I)
+_BIZ_STORE_WORKSPACE_WRITE_RE = re.compile(
+    r'fetch\s*\([^)]*/api/workspace/file[^)]*\)|/api/workspace/file[^"\']*\.json',
+    re.I,
+)
+_BIZ_STORE_BIZ_FILENAME_RE = re.compile(
+    r'(?:estimat|invoice|inventor|job|customer|lead|crm|cost|profit|quote|takeoff|'
+    r'crew|material|payroll|expense|pipeline|intake|booking|calendar|schedule|order)',
+    re.I,
+)
+_BIZ_STORE_SDK_RE = re.compile(r'/jb/v1/jb\.js\b|/api/biz/v1\b', re.I)
+
+
+def lint_biz_store(html: str, filename: str = '', *, is_new_page: bool = True) -> list[str]:
+    """Advisory BIZ-STORE lint (client-backend-design.md §12, host 250).
+
+    Returns advisory warning strings ONLY; callers MUST NEVER block a canvas save on these.
+    - localStorage/sessionStorage/IndexedDB state: flagged (forbidden by platform rule).
+    - /api/canvas/data persistence: flagged on NEW pages only (existing pages are not warned).
+    - Business-shaped new page writing via /api/workspace/file or submitting data without
+      /jb/v1/jb.js: flagged on NEW pages only.
+    """
+    if not html:
+        return []
+    warnings: list[str] = []
+    if _BIZ_STORE_STORAGE_RE.search(html):
+        warnings.append(
+            'BIZ-STORE: browser storage (localStorage/sessionStorage/IndexedDB) is forbidden for state '
+            '— persist business data via /jb/v1/jb.js and /api/biz/v1 instead.'
+        )
+    if is_new_page and _BIZ_STORE_CANVAS_DATA_RE.search(html):
+        warnings.append(
+            'BIZ-STORE: new page references /api/canvas/data — new business/app pages should use '
+            '/jb/v1/jb.js + /api/biz/v1 instead of /api/canvas/data.'
+        )
+    if is_new_page and filename and _BIZ_STORE_BIZ_FILENAME_RE.search(filename):
+        if _BIZ_STORE_WORKSPACE_WRITE_RE.search(html):
+            warnings.append(
+                'BIZ-STORE: new business page references /api/workspace/file JSON — store records '
+                'in business.db via /jb/v1/jb.js + /api/biz/v1 instead.'
+            )
+        elif not _BIZ_STORE_SDK_RE.search(html) and (
+            '<form' in html.lower() or re.search(r"method\s*:\s*['\"](?:POST|PUT|PATCH)['\"]", html, re.I)
+        ):
+            warnings.append(
+                'BIZ-STORE: new business-shaped page submits data without /jb/v1/jb.js — load '
+                '/jb/v1/jb.js and persist through /api/biz/v1.'
+            )
+    return warnings
+
+
 @canvas_bp.route('/api/canvas/pages', methods=['POST'])
 def create_canvas_page():
     """
@@ -2100,6 +2155,7 @@ def create_canvas_page():
 
         CANVAS_PAGES_DIR.mkdir(parents=True, exist_ok=True)
         filepath = CANVAS_PAGES_DIR / filename
+        _is_new_page = not filepath.exists()
 
         _write_page_replacing(filepath, html_content)
         logger.info(f'Canvas page saved: {filename} ({len(html_content)} bytes)')
@@ -2110,9 +2166,15 @@ def create_canvas_page():
         # Deterministic QA — agents see warnings in the tool result and fix them.
         try:
             from services.canvas_styles import lint_page_html
-            _warnings = lint_page_html(html_content)
+            _warnings = list(lint_page_html(html_content))
         except Exception:
             _warnings = []
+        # Advisory BIZ-STORE lint (client-backend-design.md §12, host 250):
+        # warnings[] ONLY — NEVER blocks a canvas save.
+        try:
+            _warnings.extend(lint_biz_store(html_content, filename=filename, is_new_page=_is_new_page))
+        except Exception:
+            pass
 
         _resp = {
             'filename': filename,
