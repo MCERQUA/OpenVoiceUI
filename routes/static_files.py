@@ -1497,6 +1497,7 @@ def serve_src(filepath):
         '.css': 'text/css',
         '.html': 'text/html',
         '.json': 'application/json',
+        '.glb': 'model/gltf-binary',   # the 3D character face's model (src/face/mascot/)
     }
     mime_type = mime_types.get(src_path.suffix.lower(), 'text/plain')
     resp = send_file(src_path, mimetype=mime_type)
