@@ -2070,7 +2070,7 @@ _BIZ_STORE_BIZ_FILENAME_RE = re.compile(
 _BIZ_STORE_SDK_RE = re.compile(r'/jb/v1/jb\.js\b|/api/biz/v1\b', re.I)
 
 
-def lint_biz_store(html: str, filename: str = '', *, is_new_page: bool = True) -> list[str]:
+def lint_company_storage(html: str, filename: str = '', *, is_new_page: bool = True) -> list[str]:
     """Advisory BIZ-STORE lint (client-backend-design.md §12, host 250).
 
     Returns advisory warning strings ONLY; callers MUST NEVER block a canvas save on these.
@@ -2096,7 +2096,7 @@ def lint_biz_store(html: str, filename: str = '', *, is_new_page: bool = True) -
         if _BIZ_STORE_WORKSPACE_WRITE_RE.search(html):
             warnings.append(
                 'BIZ-STORE: new business page references /api/workspace/file JSON — store records '
-                'in business.db via /jb/v1/jb.js + /api/biz/v1 instead.'
+                'in the company database via /jb/v1/jb.js + /api/biz/v1 instead.'
             )
         elif not _BIZ_STORE_SDK_RE.search(html) and (
             '<form' in html.lower() or re.search(r"method\s*:\s*['\"](?:POST|PUT|PATCH)['\"]", html, re.I)
@@ -2172,7 +2172,7 @@ def create_canvas_page():
         # Advisory BIZ-STORE lint (client-backend-design.md §12, host 250):
         # warnings[] ONLY — NEVER blocks a canvas save.
         try:
-            _warnings.extend(lint_biz_store(html_content, filename=filename, is_new_page=_is_new_page))
+            _warnings.extend(lint_company_storage(html_content, filename=filename, is_new_page=_is_new_page))
         except Exception:
             pass
 

@@ -168,8 +168,8 @@ def lint_page(page_id):
         logger.error('lint failed for %s: %s', page_id, exc)
         return jsonify({'error': 'lint failed'}), 500
     try:
-        from routes.canvas import lint_biz_store
-        warnings = lint_biz_store(html_text, filename=f'{safe}.html', is_new_page=True)
+        from routes.canvas import lint_company_storage
+        warnings = lint_company_storage(html_text, filename=f'{safe}.html', is_new_page=True)
     except Exception:
         warnings = []
     resp = {'page_id': safe, 'ok': not issues, 'issues': issues}

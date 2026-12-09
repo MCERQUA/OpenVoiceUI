@@ -66,47 +66,22 @@ MAX_HISTORY_MESSAGES = 20
 _MAX_COMPANY_SYSTEM_TAG_LEN = 299
 
 
-def _get_company_system_sections() -> list[str]:
-    """Return active company-system section slugs for THIS container's tenant only.
-
-    Never creates business.db if absent, never reads another tenant's DB, and
-    restricts output strictly to the fixed SECTION_IDS allowlist (zero PII / free text).
-    """
-    try:
-        from flask import current_app, has_app_context
-        from routes.biz import _hosted, get_store
-        from services.biz.pages import SECTION_IDS
-        from services.biz.store import resolve_location
-    except Exception:
-        return []
-    if not has_app_context():
-        return []
-    try:
-        ext = current_app.extensions.setdefault('biz', {})
-        if ext.get('store') is None:
-            _tenant, db_dir = resolve_location(hosted=_hosted())
-            db_path = Path(db_dir) / 'business.db'
-            if not db_path.is_file():
-                return []
-        pages = get_store(None).pages_list(archived=False)
-        active = {p.get('section') for p in (pages or []) if isinstance(p, dict)}
-        return [s for s in SECTION_IDS if s in active]
-    except Exception:
-        return []
-
-
 def build_company_system_tag() -> str:
     """Build the compact (<300 chars) tenant-only [COMPANY_SYSTEM: ...] context tag.
 
     Enforces client-backend-design.md §12 (host 250):
     - Strictly < 300 chars (hard-capped).
-    - Tenant-only: includes ONLY this tenant's allowlisted section slugs from app_pages
-      (never free text, never another tenant's data, never creates business.db).
+    - Tenant-only: reads ONLY this tenant's allowlisted section slugs via the read-only
+      helper in routes/biz (never opens a store here, never leaks PII or free text).
     - Kill switch: COMPANY_SYSTEM_TAG=0|false|off disables injection.
     """
     if os.getenv('COMPANY_SYSTEM_TAG', '1').strip().lower() in ('0', 'false', 'off'):
         return ''
-    sections = _get_company_system_sections()
+    try:
+        from routes.biz import active_company_sections
+        sections = active_company_sections()
+    except Exception:
+        sections = []
     sections_str = ','.join(sections) if sections else 'none'
     tag = (
         f'[COMPANY_SYSTEM: sdk=/jb/v1/jb.js api=/api/biz/v1 sections={sections_str} '
