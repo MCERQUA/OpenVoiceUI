@@ -9,8 +9,9 @@ Readiness (/health/ready) — can it serve requests? (Gateway + TTS loaded)
 import os
 import socket
 import time
+import urllib.request
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 from urllib.parse import urlparse
 
 
@@ -71,15 +72,78 @@ class HealthChecker:
 # Individual check helpers
 # ---------------------------------------------------------------------------
 
+def _active_gateway_id() -> str:
+    """Return the active voice profile's configured gateway_id (defaults to 'openclaw')."""
+    try:
+        import routes.profiles as _rp
+        from profiles.manager import get_profile_manager
+
+        active_id = getattr(_rp, "_active_profile_id", None)
+        if active_id:
+            prof = get_profile_manager().get_profile(active_id)
+            if prof is not None:
+                ac = getattr(prof, "adapter_config", None)
+                if ac is None and isinstance(prof, dict):
+                    ac = prof.get("adapter_config")
+                if isinstance(ac, dict) and ac.get("gateway_id"):
+                    return str(ac["gateway_id"])
+    except Exception:
+        pass
+    return "openclaw"
+
+
+def _comms_brain_target() -> Tuple[str, int]:
+    """Resolve host:port for the comms-brain voice-bridge (default openclaw:18797)."""
+    raw = os.getenv("COMMS_BRAIN_URL") or os.getenv("VOICE_BRIDGE_URL") or ""
+    if raw:
+        parsed = urlparse(raw)
+        host = parsed.hostname or "openclaw"
+        port = parsed.port or (443 if parsed.scheme == "https" else 18797)
+        return host, port
+    gw_url = os.getenv("CLAWDBOT_GATEWAY_URL", "")
+    host = (urlparse(gw_url).hostname if gw_url else None) or "openclaw"
+    return host, int(os.getenv("VOICE_BRIDGE_PORT", "18797"))
+
+
+def _check_comms_brain() -> CheckResult:
+    """Cheap local HTTP /health probe for comms-brain voice-bridge (:18797)."""
+    host, port = _comms_brain_target()
+    url = f"http://{host}:{port}/health"
+    try:
+        with urllib.request.urlopen(url, timeout=1.5) as resp:
+            if resp.status == 200:
+                return CheckResult(
+                    healthy=True,
+                    message=f"comms-brain voice-bridge reachable ({host}:{port})",
+                    details={"gateway_id": "comms-brain", "host": host, "port": port},
+                )
+            return CheckResult(
+                healthy=False,
+                message=f"comms-brain voice-bridge HTTP {resp.status} ({host}:{port})",
+                details={"gateway_id": "comms-brain", "host": host, "port": port},
+            )
+    except Exception as exc:
+        return CheckResult(
+            healthy=False,
+            message=f"comms-brain voice-bridge unreachable ({host}:{port}): {exc}",
+            details={"gateway_id": "comms-brain", "host": host, "port": port},
+        )
+
+
 def _check_gateway() -> CheckResult:
     """Check gateway REACHABILITY without making a third-party HTTP call.
 
-    Readiness must be cheap: no WebSocket handshake, no vendor API. We (1)
-    confirm the gateway is configured, then (2) prefer the persistent
-    GatewayConnection's live `_connected` flag if one exists, else fall back to
-    a cheap local TCP connect to the gateway host:port. This makes readiness go
-    503 when the socket is actually down, not merely when env vars are missing.
+    Readiness must be cheap: no WebSocket handshake, no vendor API. When the
+    active profile routes through `comms-brain`, probe the local voice-bridge
+    (:18797 /health) instead of the legacy OpenClaw gateway (:18789) so putting
+    the OpenClaw daemon to sleep does not fail readiness with HTTP 503.
+    Otherwise, (1) confirm OpenClaw gateway env vars are set, (2) prefer the
+    persistent GatewayConnection's live `_connected` flag, else fall back to a
+    cheap local TCP connect to the OpenClaw gateway host:port.
     """
+    if _active_gateway_id() == "comms-brain":
+        return _check_comms_brain()
+
     token = os.getenv("CLAWDBOT_AUTH_TOKEN")
     if not token:
         return CheckResult(healthy=False, message="CLAWDBOT_AUTH_TOKEN not set")
