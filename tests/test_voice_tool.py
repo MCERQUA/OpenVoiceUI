@@ -292,3 +292,44 @@ def test_slots_are_fifo(monkeypatch):
     for t in ts:
         t.join()
     assert got == [0, 1, 2, 3]
+
+
+def test_resolve_voice_provider_plus_cast_alias_and_active_override(monkeypatch):
+    import services.voice_markup as vm
+    fake_cat = [
+        {'provider': 'qwen3-mlx', 'free': True, 'usable': True, 'reason': '',
+         'voices': [{'id': 'el-cowboy-bob', 'name': 'el-cowboy-bob', 'cloned': False}]},
+        {'provider': 'supertonic', 'free': True, 'usable': True, 'reason': '',
+         'voices': [{'id': 'F2', 'name': 'F2', 'cloned': False}]},
+        {'provider': 'groq', 'free': False, 'usable': False, 'reason': 'paid',
+         'voices': [{'id': 'troy', 'name': 'troy', 'cloned': False}]},
+    ]
+    monkeypatch.setattr(vm, 'agent_voice_catalog', lambda refresh=False: fake_cat)
+    # Provider + cast alias resolves cleanly even when UI selected groq
+    assert vm.resolve_voice('qwen3-mlx/cowboy', prefer_provider='groq') == ('qwen3-mlx', 'el-cowboy-bob', '')
+    assert vm.resolve_voice('supertonic/F2', prefer_provider='groq') == ('supertonic', 'F2', '')
+    # Active profile provider is also usable when pinned
+    assert vm.resolve_voice('groq/troy', prefer_provider='groq') == ('groq', 'troy', '')
+
+
+def test_save_generated_audio_persists_immediately(monkeypatch, tmp_path):
+    import base64
+    import services.paths as sp
+    import services.voice_markup as vm
+    monkeypatch.setattr(sp, 'UPLOADS_DIR', tmp_path)
+    wav = vm._make_wav(b'\x00\x00' * 240)
+    b64 = base64.b64encode(wav).decode()
+    url = vm.save_generated_audio(b64, provider='qwen3-mlx', voice='el-cowboy-bob', audio_format='wav', tag='multi')
+    assert url and url.startswith('/uploads/voice-clips/') and url.endswith('.wav')
+    saved = tmp_path / 'voice-clips' / url.rsplit('/', 1)[-1]
+    assert saved.is_file() and saved.read_bytes() == wav
+
+
+def test_local_qwen_display_name_and_private_voice_clips():
+    import json
+    from pathlib import Path
+    import routes.static_files as sf
+    cfg = json.loads((Path(__file__).resolve().parents[1] / 'tts_providers' / 'providers_config.json').read_text())
+    assert cfg['providers']['qwen3-mlx']['name'] == 'Qwen3-TTS (Local)'
+    assert 'voice-clips/' in sf._BUILTIN_PRIVATE_PREFIXES
+

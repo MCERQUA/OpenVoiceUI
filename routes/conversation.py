@@ -44,6 +44,8 @@ from services.voice_markup import (
     VoiceMarkupState as _VoiceMarkupState, has_markup as _has_voice_markup,
     render_segments as _render_voice_segments, strip_markup as _strip_voice_markup,
     log_timing as _log_voice_timing, _host_of as _voice_host_of,
+    save_generated_audio as _save_generated_audio,
+    resolve_voice as _resolve_voice_spec,
 )
 from tts_providers import get_provider, list_providers, invalidate as _tts_invalidate
 
@@ -1722,6 +1724,27 @@ def _conversation_inner():
     user_message = data.get('message', '').strip()
     tts_provider = data.get('tts_provider') or os.getenv('DEFAULT_TTS_PROVIDER', 'groq')
     voice = data.get('voice', 'M1')
+    # Agent/API per-utterance override (optional): {"provider": "...", "voice": "..."}
+    # or "provider/voice" or voice/cast name — overrides UI selection for this turn.
+    _tts_override = data.get('tts_override')
+    if _tts_override:
+        try:
+            _spec = None
+            if isinstance(_tts_override, str):
+                _spec = _tts_override.strip()
+            elif isinstance(_tts_override, dict):
+                _ov_p = (_tts_override.get('provider') or _tts_override.get('tts_provider') or '').strip()
+                _ov_v = (_tts_override.get('voice') or _tts_override.get('voice_id') or '').strip()
+                _spec = f'{_ov_p}/{_ov_v}' if (_ov_p and _ov_v) else (_ov_v or _ov_p)
+            if _spec:
+                _op, _ov, _oreason = _resolve_voice_spec(_spec, prefer_provider=tts_provider)
+                if _op and _ov:
+                    logger.info(f'### TTS OVERRIDE (API): {_spec!r} -> {_op}/{_ov} (was {tts_provider}/{voice})')
+                    tts_provider, voice = _op, _ov
+                else:
+                    logger.warning(f'### TTS OVERRIDE (API) ignored ({_spec!r}): {_oreason}')
+        except Exception as _oe:
+            logger.warning(f'### TTS OVERRIDE (API) error: {_oe}')
     # Voice tool STICK (services/voice_tool_state.py): the owner asked the agent to
     # speak in another voice from now on. The browser still sends the voice it read
     # at page load, so the server-side choice wins while it matches the profile.
@@ -2901,10 +2924,18 @@ def _conversation_inner():
                                 'kind': 'turn', 'ttfa_ms': int((time.time() - t_request_start) * 1000),
                                 'provider': tts_provider, 'used': voice,
                                 'markup': _voice_turn_marked['v']})
+                        _fmt = fmt or _detect_audio_fmt(audio_b64)
+                        _saved_url = _save_generated_audio(
+                            audio_b64,
+                            provider=tts_provider,
+                            voice=voice or 'default',
+                            audio_format=_fmt,
+                            tag='multi' if _voice_turn_marked['v'] else 'live',
+                        )
                         evt = {
                             'type': 'audio',
                             'audio': audio_b64,
-                            'audio_format': fmt or _detect_audio_fmt(audio_b64),
+                            'audio_format': _fmt,
                             'chunk': chunk_idx,
                             'total_chunks': None,
                             'timing': {
@@ -2912,6 +2943,8 @@ def _conversation_inner():
                                 'total_ms': int((time.time() - t_request_start) * 1000),
                             },
                         }
+                        if _saved_url:
+                            evt['audio_url'] = _saved_url
                         if _inter_sentence_gap_ms:
                             evt['gap_ms'] = _inter_sentence_gap_ms
                         return json.dumps(evt) + '\n'

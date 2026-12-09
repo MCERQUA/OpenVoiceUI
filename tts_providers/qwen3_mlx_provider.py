@@ -917,7 +917,7 @@ class Qwen3MlxProvider(TTSProvider):
         self._status = status
         errors = [f"{b}: {s.get('error')}" for b, s in states.items() if s.get("error")]
         return {
-            "name": "Qwen3-TTS (tailnet stream)",
+            "name": "Qwen3-TTS (Local)",
             "provider_id": PROVIDER_ID,
             "status": status,
             "description": ("Qwen3-TTS on tailnet stream hosts (MLX node / GPU box) over HTTP. "
