@@ -404,6 +404,18 @@ connectAiradio();
                 if (providerId === this.selectedProvider) return;
 
                 this.selectedProvider = providerId;
+                // Pick a valid voice for the new provider if the current voice isn't in its list
+                const provider = this.providers.find(p => p.provider_id === providerId);
+                if (provider) {
+                    const voices = provider.voices || [];
+                    const clonedIds = (provider.cloned_voices || []).map(c => c.voice_id);
+                    const allIds = [...voices, ...clonedIds];
+                    if (allIds.length > 0 && !allIds.includes(this.currentVoice)) {
+                        this.currentVoice = (provider.default_voice && allIds.includes(provider.default_voice))
+                            ? provider.default_voice
+                            : allIds[0];
+                    }
+                }
                 this._saveVoiceToProfile();
 
                 // Update VoiceConversation if it exists
@@ -413,8 +425,11 @@ connectAiradio();
 
                 // Update UI
                 this.updateProviderStatus();
-                document.getElementById('voice-provider-select').value = providerId;
+                const provSel = document.getElementById('voice-provider-select');
+                if (provSel) provSel.value = providerId;
                 this.updateVoiceUI();
+                const spProvSel = document.getElementById('sp-voice-provider-select');
+                if (spProvSel) spProvSel.value = providerId;
             },
 
             setVoice(voice) {
@@ -4529,6 +4544,9 @@ connectAiradio();
 
             async sendMessage(text, opts = {}) {
                 if (!text || !text.trim()) return;
+                // Unlock Web Audio on the user's send gesture so typed-chat TTS plays
+                // through the normal speaker path even when a voice call isn't active.
+                this._unlockAudio();
 
                 // ── Interrupt vs Steer ─────────────────────────────────────
                 // When a new message arrives while a request is in-flight:
@@ -5376,10 +5394,12 @@ connectAiradio();
                                         console.log(`TTS ready (${data.timing?.tts_ms}ms, total: ${data.timing?.total_ms}ms)`);
                                         ActionConsole.addEntry('tts', `Playing TTS (TTS: ${data.timing?.tts_ms}ms)`);
                                         AgentActivityChip.show('🔊', 'Speaking...');
+                                        this._clearTTSErrorBanner();
                                         this.playAudio(data.audio, data.audio_format || 'wav');
                                     } else {
                                         console.warn('No audio in TTS response');
                                         ActionConsole.addEntry('error', 'No audio generated');
+                                        this._showTTSErrorBanner('Voice audio was not generated for this reply.');
                                     }
                                 }
 
@@ -5420,6 +5440,11 @@ connectAiradio();
                                 if (data.type === 'tts_error') {
                                     console.error('TTS failed:', data);
                                     ActionConsole.addEntry('system', 'Audio unavailable for this reply — text shown above');
+                                    // Fail-visible: never let TTS fail silently into text-only without telling the user.
+                                    // Keep message client-safe (no raw provider/billing strings).
+                                    this._showTTSErrorBanner('Voice audio unavailable for this reply — text shown above.');
+                                    AgentActivityChip.show('⚠️', 'Audio unavailable');
+                                    AgentActivityChip.hide(6000);
                                     // Restart STT so the mic comes back (only if call still active)
                                     if (this._voiceActive && this.stt) {
                                         if (this.stt.resume) {
@@ -5830,6 +5855,91 @@ connectAiradio();
                 }
             }
 
+            _unlockAudio() {
+                try {
+                    if (!this._audioCtx) {
+                        const AC = window.AudioContext || window.webkitAudioContext;
+                        if (AC) {
+                            this._audioCtx = new AC();
+                            this._analyser = this._audioCtx.createAnalyser();
+                            this._analyser.fftSize = 2048;
+                            this._analyser.smoothingTimeConstant = 0.55;
+                            this._analyser.minDecibels = -95;
+                            this._analyser.maxDecibels = -12;
+                            this._analyser.connect(this._audioCtx.destination);
+                            window.audioAnalyser = this._analyser;
+                        }
+                    }
+                    if (this._audioCtx && this._audioCtx.state === 'suspended') {
+                        this._audioCtx.resume().catch(() => {});
+                    }
+                } catch (e) {
+                    console.warn('[ClawdBot] _unlockAudio failed:', e);
+                }
+            }
+
+            _clearTTSErrorBanner() {
+                const existing = document.getElementById('tts-error-banner');
+                if (existing) existing.remove();
+            }
+
+            _showTTSErrorBanner(message, actionLabel = null, onAction = null) {
+                try {
+                    this._clearTTSErrorBanner();
+                    const banner = document.createElement('div');
+                    banner.id = 'tts-error-banner';
+                    banner.setAttribute('role', 'alert');
+                    banner.style.cssText = [
+                        'position:fixed', 'top:54px', 'left:50%', 'transform:translateX(-50%)',
+                        'z-index:10050', 'display:flex', 'align-items:center', 'gap:10px',
+                        'background:rgba(127,29,29,0.95)', 'color:#fef2f2',
+                        'border:1px solid rgba(248,113,113,0.65)', 'border-radius:10px',
+                        'padding:9px 14px', 'font-size:13px', 'font-weight:500',
+                        'box-shadow:0 8px 24px rgba(0,0,0,0.45)', 'max-width:92vw',
+                    ].join(';');
+                    const textSpan = document.createElement('span');
+                    textSpan.textContent = `⚠️ ${message}`;
+                    banner.appendChild(textSpan);
+                    if (actionLabel && typeof onAction === 'function') {
+                        const actBtn = document.createElement('button');
+                        actBtn.type = 'button';
+                        actBtn.textContent = actionLabel;
+                        actBtn.style.cssText = 'background:#f59e0b;color:#111827;border:none;border-radius:6px;padding:4px 10px;font-weight:600;cursor:pointer;white-space:nowrap;';
+                        actBtn.onclick = () => {
+                            this._clearTTSErrorBanner();
+                            onAction();
+                        };
+                        banner.appendChild(actBtn);
+                    }
+                    const closeBtn = document.createElement('button');
+                    closeBtn.type = 'button';
+                    closeBtn.textContent = '✕';
+                    closeBtn.setAttribute('aria-label', 'Dismiss');
+                    closeBtn.style.cssText = 'background:transparent;color:#fecaca;border:none;cursor:pointer;font-size:14px;padding:0 4px;';
+                    closeBtn.onclick = () => banner.remove();
+                    banner.appendChild(closeBtn);
+                    document.body.appendChild(banner);
+                } catch (e) {
+                    console.warn('[ClawdBot] Failed to render TTS error banner:', e);
+                }
+            }
+
+            _showAudioBlockedBanner(base64, format) {
+                // Keep the blocked chunk at the front of the queue so clicking Play
+                // unlocks AudioContext and plays the full reply in order.
+                this.audioQueue.unshift({ base64, format });
+                this.isPlaying = false;
+                this._showTTSErrorBanner(
+                    'Browser blocked audio autoplay — click to hear the reply.',
+                    '🔊 Play Audio',
+                    () => {
+                        this._unlockAudio();
+                        this.playNextAudio();
+                    }
+                );
+                AgentActivityChip.show('🔇', 'Click Play Audio');
+            }
+
             playAudio(base64Audio, format = 'wav') {
                 try {
                     // Skip audio if user switched to text mode mid-stream
@@ -5923,12 +6033,16 @@ connectAiradio();
                 this.callbacks.onSpeaking();
 
                 if (this._audioCtx) {
-                    // iOS-safe path: AudioContext was unlocked in startVoiceInput() during
-                    // the user gesture, so decoding and playing here is always allowed —
-                    // even though this runs asynchronously from the network response.
+                    // iOS-safe path: AudioContext was unlocked during user gesture,
+                    // so decoding and playing here is allowed even after a long LLM turn.
                     try {
                         if (this._audioCtx.state === 'suspended') {
-                            await this._audioCtx.resume();
+                            try { await this._audioCtx.resume(); } catch (_) {}
+                        }
+                        if (this._audioCtx.state !== 'running') {
+                            console.warn('[ClawdBot] AudioContext still suspended (autoplay blocked)');
+                            this._showAudioBlockedBanner(base64, format);
+                            return;
                         }
                         const mimeType = format === 'mp3' ? 'audio/mpeg' : 'audio/wav';
                         const blob = this.base64ToBlob(base64, mimeType);
@@ -5943,6 +6057,7 @@ connectAiradio();
                             return;
                         }
 
+                        this._clearTTSErrorBanner();
                         await new Promise((resolve) => {
                             const source = this._audioCtx.createBufferSource();
                             source.buffer = audioBuffer;
@@ -5957,10 +6072,11 @@ connectAiradio();
                     } catch (err) {
                         console.error('[ClawdBot] AudioContext playback failed:', err);
                         this.currentSource = null;
+                        this._showTTSErrorBanner('Audio playback failed for this reply.');
                     }
                     this.playNextAudio();
                 } else {
-                    // Fallback: HTMLAudioElement path (non-iOS or AudioContext unavailable)
+                    // Fallback: HTMLAudioElement path (AudioContext unavailable / never created)
                     // Race condition fix: check if stopAudio was called
                     if (!this.isPlaying) {
                         console.log('[ClawdBot] Audio cancelled, skipping playback');
@@ -5972,24 +6088,18 @@ connectAiradio();
                     const audio = new Audio(audioUrl);
                     audio.crossOrigin = 'anonymous';
 
-                    // Route HTMLAudioElement through analyser for audio-reactive faces
-                    try {
-                        if (!this._audioCtx) {
-                            this._audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-                            this._analyser = this._audioCtx.createAnalyser();
-                            this._analyser.fftSize = 2048;
-                            this._analyser.smoothingTimeConstant = 0.55;
-                            this._analyser.minDecibels = -95;
-                            this._analyser.maxDecibels = -12;
-                            this._analyser.connect(this._audioCtx.destination);
-                            window.audioAnalyser = this._analyser;
+                    // NEVER create a new suspended AudioContext and bind createMediaElementSource()
+                    // here — binding a suspended AudioContext mutes <audio> completely with zero error.
+                    // Only connect to analyser if an already-running AudioContext exists.
+                    if (this._audioCtx && this._audioCtx.state === 'running' && this._analyser) {
+                        try {
+                            if (!this._fallbackSource) {
+                                this._fallbackSource = this._audioCtx.createMediaElementSource(audio);
+                                this._fallbackSource.connect(this._analyser);
+                            }
+                        } catch (e) {
+                            console.warn('[ClawdBot] Fallback analyser setup failed:', e);
                         }
-                        if (!this._fallbackSource) {
-                            this._fallbackSource = this._audioCtx.createMediaElementSource(audio);
-                            this._fallbackSource.connect(this._analyser);
-                        }
-                    } catch (e) {
-                        console.warn('[ClawdBot] Fallback analyser setup failed:', e);
                     }
 
                     audio.onended = () => {
@@ -6002,16 +6112,21 @@ connectAiradio();
                         console.error('Audio playback error:', e);
                         URL.revokeObjectURL(audioUrl);
                         this._fallbackSource = null;
+                        this._showTTSErrorBanner('Audio playback error for this reply.');
                         this.playNextAudio();
                     };
 
                     this.currentAudio = audio;
                     const playPromise = audio.play();
                     if (playPromise) {
-                        playPromise.catch(err => {
+                        playPromise.then(() => {
+                            this._clearTTSErrorBanner();
+                        }).catch(err => {
                             console.error('Audio play blocked:', err.message);
                             URL.revokeObjectURL(audioUrl);
-                            this.playNextAudio();
+                            this._fallbackSource = null;
+                            this.currentAudio = null;
+                            this._showAudioBlockedBanner(base64, format);
                         });
                     }
                 }
@@ -9812,6 +9927,9 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
             _pendingBulkFiles: null,
 
             async sendText() {
+                // Unlock AudioContext synchronously inside the click/Enter user gesture
+                // before any async upload or network await, so TTS audio always plays.
+                window.ModeManager?.clawdbotMode?._unlockAudio?.();
                 // A message with an attachment is still going: its text and chip are on
                 // screen with progress, the box is locked. Never start a second one under it.
                 if (this._attachSending) return;

@@ -1116,7 +1116,7 @@ _UPLOADS_SHADOW_MAX_BYTES = 5 * 1024 * 1024
 # Top-level sms-*.jpg (sms-router MMS saves) are NOT here: they are deliberately public website
 # assets (sms-router app.py) and are used by public canvas pages; under enforce, the ones a public page embeds
 # stay open through the public_page grant.
-_BUILTIN_PRIVATE_PREFIXES = ('field-dock/', 'sms/')
+_BUILTIN_PRIVATE_PREFIXES = ('field-dock/', 'sms/', 'voice-clips/')
 
 
 def _private_prefixes():

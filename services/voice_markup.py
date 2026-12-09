@@ -364,8 +364,7 @@ def resolve_voice(spec: str, prefer_provider: Optional[str] = None
         p, _, n = spec.partition('/')
         if any(e['provider'] == p.strip() for e in cat):
             pin, name = p.strip(), n.strip()
-    if not pin:
-        name = _cast_voice(name) or name     # "cowboy" -> el-cowboy-bob (Discord cast parity)
+    name = _cast_voice(name) or name     # "cowboy" or "qwen3-mlx/cowboy" -> el-cowboy-bob
     want = _norm(name)
     order = sorted(cat, key=lambda e: (e['provider'] != prefer_provider, not e['free'], e['provider']))
     blocked = None
@@ -374,7 +373,12 @@ def resolve_voice(spec: str, prefer_provider: Optional[str] = None
             continue
         for v in e['voices']:
             if _norm(v['id']) == want or _norm(v['name']) == want:
-                if e['usable']:
+                # Usable providers always allowed; also allow the tenant's own active
+                # provider (prefer_provider) if it is active and has no recent 4xx.
+                if e['usable'] or (
+                    prefer_provider and e['provider'] == prefer_provider
+                    and not provider_recent_failure(e['provider'])
+                ):
                     return e['provider'], v['id'], ''
                 blocked = blocked or f"{e['provider']}/{v['id']}: {e['reason']}"
     if blocked:
@@ -613,8 +617,40 @@ def render_segments(segments: List[Tuple[Optional[str], str]], *,
     return base64.b64encode(stitch(parts)).decode()
 
 
+def save_generated_audio(audio_b64: str, *, provider: str = 'tts', voice: str = 'default',
+                         audio_format: str = 'wav', tag: str = 'live') -> Optional[str]:
+    """Immediately persist generated TTS audio under UPLOADS_DIR/voice-clips/.
+    Returns relative URL '/uploads/voice-clips/<fname>' or None on error (never raises)."""
+    if not audio_b64:
+        return None
+    try:
+        from datetime import datetime, timezone
+        import uuid as _uuid
+        from services.paths import UPLOADS_DIR
+        clips_dir = Path(UPLOADS_DIR) / 'voice-clips'
+        clips_dir.mkdir(parents=True, exist_ok=True)
+        raw = base64.b64decode(audio_b64)
+        if not raw:
+            return None
+        ext = (audio_format or 'wav').lower().lstrip('.')
+        if ext not in ('wav', 'mp3', 'ogg'):
+            ext = 'wav'
+        safe = lambda s: re.sub(r'[^a-zA-Z0-9_-]+', '-', (s or 'x'))[:24].strip('-') or 'x'
+        ts = datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')
+        fname = f'{ts}-{safe(tag)}-{safe(provider)}-{safe(voice)}-{_uuid.uuid4().hex[:6]}.{ext}'
+        dst = clips_dir / fname
+        tmp = clips_dir / f'.{fname}.tmp'
+        tmp.write_bytes(raw)
+        tmp.replace(dst)
+        return f'/uploads/voice-clips/{fname}'
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f'save_generated_audio failed (non-fatal): {e}')
+        return None
+
+
 __all__ = [
     'has_markup', 'strip_markup', 'VoiceMarkupState', 'agent_voice_catalog', 'resolve_voice',
     'note_provider_failure', 'provider_recent_failure', 'stitch', 'wav_duration_ms',
     'speak_one', 'render_segments', 'live_segment_budget_s', 'CAST', 'cast_for', 'log_timing',
+    'save_generated_audio',
 ]
