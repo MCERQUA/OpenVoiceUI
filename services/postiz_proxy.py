@@ -119,11 +119,12 @@ class PostizProxy:
     def delete_post(self, tenant, group):
         allowed = self._allowed(tenant)
         res = self._call('GET', '/posts')
-        owner = None
+        owners = []
         for p in (res.get('posts') if isinstance(res, dict) else None) or []:
             if isinstance(p, dict) and p.get('group') == group:
-                owner = (p.get('integration') or {}).get('id')
-        if owner not in allowed:  # unknown post = refuse, not 404
+                owners.append((p.get('integration') or {}).get('id'))
+        # unknown post = refuse, not 404; a group spanning channels needs ALL owned
+        if not owners or any(o not in allowed for o in owners):
             raise Refused('post not owned by tenant')
         return self._call('DELETE', '/posts/%s' % urllib.request.quote(group, safe=''))
 
