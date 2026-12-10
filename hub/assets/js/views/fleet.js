@@ -24,13 +24,18 @@ export function isAdminHost(loc = (typeof location !== 'undefined' ? location : 
 }
 
 let feedP = null;
-function feed() {
+export function resetAdminFeedCache() {
+  feedP = null;
+}
+
+export function loadAdminFeed() {
   if (!feedP) feedP = fetch(FEED, { credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' } })
     .then(r => { if (!r.ok) throw new Error(`the client list answered ${r.status}`); return r.json(); })
     .then(d => { if (!d || !Array.isArray(d.rows)) throw new Error('the client list is not in the expected shape'); return d; })
     .catch(e => { feedP = null; throw e; });
   return feedP;
 }
+const feed = loadAdminFeed;
 
 const torontoTime = iso => {
   const d = new Date(iso);
@@ -157,9 +162,11 @@ export async function adminShell() {
   const sel = document.querySelector('#tenantSel');
   const av = document.querySelector('.avatar');
   const dot = document.querySelector('.iconbtn__dot');
+  const privacy = document.querySelector('.cmdk__privacy');
   if (railTenant) railTenant.textContent = 'All clients';
   if (av) av.textContent = '';
   if (dot) dot.remove();                      // no notification feed behind it on this host
+  if (privacy) privacy.textContent = 'In-memory only · admin fleet';
   document.title = 'JamDash — all clients';
   if (sel) { sel.innerHTML = '<option>All clients</option>'; sel.disabled = true; }
   let d;
@@ -170,5 +177,8 @@ export async function adminShell() {
   sel.innerHTML = `<option value="">All clients (${clients.length})</option>` +
     clients.map(r => `<option value="${esc(r.hub_url)}">${esc(label(r))}</option>`).join('');
   sel.disabled = false;
-  sel.addEventListener('change', () => { if (sel.value) location.assign(sel.value); });
+  if (!sel.dataset.adminBound) {
+    sel.dataset.adminBound = '1';
+    sel.addEventListener('change', () => { if (sel.value) location.assign(sel.value); });
+  }
 }

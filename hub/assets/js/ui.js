@@ -66,8 +66,8 @@ export function block({ title, icon: ic, action, body, flush }) {
 export const pill = (label, kind = 'neutral') =>
   `<span class="pill pill--${esc(kind)}">${esc(label)}</span>`;
 
-export const filterbar = (items, active = 0) =>
-  `<div class="filterbar">${items.map((c, i) => `<button class="chip${i === active ? ' is-active' : ''}">
+export const filterbar = (items, active = 0, { group = '' } = {}) =>
+  `<div class="filterbar"${group ? ` data-filter-group="${esc(group)}"` : ''}>${items.map((c, i) => `<button type="button" class="chip${i === active ? ' is-active' : ''}"${c.val != null ? ` data-filter-val="${esc(c.val)}"` : ''}${group ? ` data-${esc(group)}-filter="${esc(c.val ?? c.label)}"` : ''} aria-pressed="${i === active}">
     ${c.icon ? icon(c.icon) : ''}${esc(c.label)}
     ${c.count != null ? `<span class="chip__count">${esc(c.count)}</span>` : ''}
   </button>`).join('')}</div>`;
@@ -438,4 +438,35 @@ export function safeLineChart({ connected = true, label = '', series = [], yForm
     return notConnectedChart({ label, note: note || 'Not connected yet', icon: 'show_chart' });
   }
   return lineChart({ series: ss, yFormat, xLabels });
+}
+
+/** Local Map Pack Geo-Grid heatmap (pure HTML/CSS, zero external map deps).
+    points: [{ rank: number|null, row?: number, col?: number, label?: string }]
+    When disconnected or empty -> honest grey "not connected" card. */
+export function geoGrid({ connected = true, label = 'Local Map Pack Grid', size = 0, points = [], keyword = '', note = '' } = {}) {
+  const pts = Array.isArray(points) ? points.filter(Boolean) : [];
+  if (!connected || !pts.length) {
+    return notConnectedChart({ label, note: note || 'No local map grid scan on file yet', icon: 'grid_on' });
+  }
+  const n = (isNum(size) && size >= 2 && size <= 15) ? Math.round(size) : Math.max(2, Math.round(Math.sqrt(pts.length)));
+  const cells = pts.slice(0, n * n).map((p, idx) => {
+    const r = isNum(p.rank) && p.rank > 0 ? Math.round(p.rank) : null;
+    const cls = r === null ? 'geogrid__cell--none'
+      : r <= 3 ? 'geogrid__cell--top3'
+      : r <= 10 ? 'geogrid__cell--p1'
+      : 'geogrid__cell--low';
+    const txt = r === null ? '—' : String(r);
+    const title = p.label ? `${p.label}: ${r === null ? 'Not in top 20' : `Rank #${r}`}` : `Point ${idx + 1}: ${r === null ? 'Not in top 20' : `Rank #${r}`}`;
+    return `<div class="geogrid__cell ${cls}" title="${esc(title)}">${esc(txt)}</div>`;
+  }).join('');
+  return `<div class="geogrid" role="img" aria-label="${esc(label)}${keyword ? ` for ${esc(keyword)}` : ''}">
+    ${keyword ? `<div class="geogrid__meta">Keyword: <strong>${esc(keyword)}</strong> · ${n}×${n} grid</div>` : ''}
+    <div class="geogrid__grid" style="grid-template-columns:repeat(${n}, minmax(28px, 1fr))">${cells}</div>
+    <div class="geogrid__legend">
+      <span><i class="geogrid__dot geogrid__cell--top3"></i>Top 3</span>
+      <span><i class="geogrid__dot geogrid__cell--p1"></i>4–10</span>
+      <span><i class="geogrid__dot geogrid__cell--low"></i>11+</span>
+      <span><i class="geogrid__dot geogrid__cell--none"></i>Not ranked</span>
+    </div>
+  </div>`;
 }
