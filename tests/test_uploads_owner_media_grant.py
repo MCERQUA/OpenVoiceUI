@@ -199,11 +199,48 @@ def test_tampered_expired_cross_tenant_and_other_purpose_grants_rejected(client,
     assert _media_fetch(client, "/uploads/clip.mp4").status_code == 401
 
 
-def test_grant_never_opens_the_listing_or_a_private_area(client, monkeypatch):
+def test_grant_never_opens_the_listing_or_another_private_area(client, env, monkeypatch):
     _open_uploader(client, monkeypatch)
     _as(monkeypatch, None)
     assert client.get("/api/uploads").status_code == 401
-    assert _media_fetch(client, "/uploads/sms/inbound.jpg").status_code == 401
+    for area in ("field-dock", "voice-clips"):
+        (env.UPLOADS_DIR / area).mkdir(exist_ok=True)
+        (env.UPLOADS_DIR / area / "x.jpg").write_bytes(b"\xff\xd8\xff" + b"\x00" * 32)
+        assert _media_fetch(client, f"/uploads/{area}/x.jpg").status_code == 401, area
+    # a symlink named like an sms file but resolving into field-dock/ stays closed
+    (env.UPLOADS_DIR / "sms" / "sneaky.jpg").symlink_to(env.UPLOADS_DIR / "field-dock" / "x.jpg")
+    assert _media_fetch(client, "/uploads/sms/sneaky.jpg").status_code == 401
+    # an instance prefix nested under sms/ stays closed too
+    monkeypatch.setenv("UPLOADS_PRIVATE_PREFIXES", "sms/secret/")
+    (env.UPLOADS_DIR / "sms" / "secret").mkdir()
+    (env.UPLOADS_DIR / "sms" / "secret" / "y.jpg").write_bytes(b"\xff\xd8\xff")
+    assert _media_fetch(client, "/uploads/sms/secret/y.jpg").status_code == 401
+
+
+def test_owner_cookie_opens_sms_media_only_with_a_valid_grant(client, env, monkeypatch):
+    """Inbound MMS photos embedded in the owner's canvas pages keep loading past the 60 s Clerk token."""
+    _open_uploader(client, monkeypatch)
+    _as(monkeypatch, None, token=None)
+    assert _media_fetch(client, "/uploads/sms/inbound.jpg").status_code == 206
+    assert client.get("/api/uploads").status_code == 401                       # still never the listing
+    good = env.mint_upload_asset_grant()
+    _, exp, nonce, sig = good.split(".")
+    old = int(time.time()) - 10
+    for value in ("", "garbage", f"u1.{int(exp) + 1}.{nonce}.{sig}",
+                  f"u1.{old}.{nonce}.{env._chunk_sig('upload-assets', old, nonce, 'tenant-a')}"):
+        client.set_cookie("ovu_upload_assets", value, path="/uploads/")
+        assert _media_fetch(client, "/uploads/sms/inbound.jpg").status_code == 401, value
+
+
+def test_sms_media_without_any_grant_is_401(env, monkeypatch):
+    from app import create_app
+    import routes.canvas as canvas
+    app, _ = create_app(config_override={"TESTING": True})
+    for bp in (canvas.canvas_bp, env.static_files_bp):
+        if bp.name not in app.blueprints:
+            app.register_blueprint(bp)
+    _as(monkeypatch, None, token=None)
+    assert _media_fetch(app.test_client(), "/uploads/sms/inbound.jpg").status_code == 401
 
 
 def test_the_pages_asset_grant_does_not_open_uploads(client, monkeypatch):
@@ -292,7 +329,9 @@ def test_shell_grant_does_not_widen_past_single_uploads_reads(shell, env, monkey
     good = env.mint_upload_asset_grant()
     shell.set_cookie("ovu_upload_assets", good, path="/")        # even if a browser sent it everywhere
     assert shell.get("/api/uploads").status_code == 401                          # the listing
-    assert _media_fetch(shell, "/uploads/sms/inbound.jpg").status_code == 401    # an always-private area
+    (env.UPLOADS_DIR / "field-dock").mkdir(exist_ok=True)
+    (env.UPLOADS_DIR / "field-dock" / "x.jpg").write_bytes(b"\xff\xd8\xff")
+    assert _media_fetch(shell, "/uploads/field-dock/x.jpg").status_code == 401   # an always-private area
     r = shell.get("/pages/bulk-image-uploader.html")                             # a private page
     assert r.status_code in (302, 401) and b"preload" not in r.data
     assert shell.post("/api/uploads/grant").status_code == 401                   # a fresh grant

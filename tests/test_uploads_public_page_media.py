@@ -20,6 +20,7 @@ PUBLIC_HTML = (
     b'<body><img src="/uploads/logo.png"><img src="../uploads/rel-shot.jpg">'
     b'<video src="/uploads/spray.mp4" poster="/uploads/spray-poster.jpg"></video>'
     b'<img src="/uploads/sms/inbound.jpg"><img src="/uploads/.uploads-index.jsonl">'
+    b'<img src="/uploads/field-dock/receipt.jpg">'
     b'<img src="/uploads/../secret.png"></body></html>'
 )
 PRIVATE_HTML = b'<html><body><img src="/uploads/private-only.jpg"></body></html>'
@@ -45,9 +46,13 @@ def env(tmp_path, monkeypatch):
 
     up = tmp_path / "uploads"
     (up / "sms").mkdir(parents=True)
+    (up / "field-dock").mkdir()
+    (up / "field-dock" / "receipt.jpg").write_bytes(b"private-receipt")
     for name in FILES:
         (up / name).write_bytes(b"media-" + name.encode())
     (up / "sms" / "inbound.jpg").write_bytes(b"private-mms")
+    (up / "sms" / "unembedded.jpg").write_bytes(b"private-mms-2")
+    (up / "sms" / "private-only.jpg").write_bytes(b"private-mms-3")
     monkeypatch.setattr(sf, "UPLOADS_DIR", up)
     monkeypatch.setattr(sf, "UPLOADS_INDEX", up / ".uploads-index.jsonl")
     monkeypatch.setattr(sf, "UPLOADS_SHADOW_LOG", up / ".uploads-auth-shadow.jsonl")
@@ -113,7 +118,30 @@ def test_media_no_public_page_embeds_is_still_401(client, env, name):
     assert rows[-1]["grants"]["public_page"] == "absent"
 
 
-def test_a_public_page_never_opens_an_always_private_area(client):
+def test_a_public_page_opens_only_the_sms_files_it_embeds(client):
+    """uploads/sms/ (inbound MMS) is the one always-private area the public_page grant reaches, and only for the
+    exact files a public page embeds."""
+    r = client.get("/uploads/sms/inbound.jpg", headers=IMG)
+    assert r.status_code == 200 and r.data == b"private-mms"
+    # negatives: an sms file no public page names, one only a private page could name, a sibling by traversal
+    assert client.get("/uploads/sms/unembedded.jpg", headers=IMG).status_code == 401
+    assert client.get("/uploads/sms/private-only.jpg", headers=IMG).status_code == 401
+    assert client.get("/uploads/sms/../sms/unembedded.jpg", headers=IMG).status_code in (401, 404)
+    assert client.get("/uploads/sms/inbound.jpg/../unembedded.jpg", headers=IMG).status_code in (401, 404)
+
+
+def test_a_public_page_never_opens_other_always_private_areas(client):
+    # the public page embeds field-dock/receipt.jpg; every private area but sms/ stays closed to it
+    assert client.get("/uploads/field-dock/receipt.jpg", headers=IMG).status_code == 401
+
+
+def test_sms_closes_again_when_the_embedding_page_goes_private(client, env):
+    import os, time
+    assert client.get("/uploads/sms/inbound.jpg", headers=IMG).status_code == 200
+    env._manifest_path_for_test.write_text(json.dumps({"pages": {
+        "public-page": {"is_public": False}, "private-page": {"is_public": False}}}))
+    t = time.time() + 5
+    os.utime(env._manifest_path_for_test, (t, t))
     assert client.get("/uploads/sms/inbound.jpg", headers=IMG).status_code == 401
 
 
