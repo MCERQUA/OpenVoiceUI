@@ -138,7 +138,7 @@ export async function overview({ api }) {
           icon: 'hub', label: 'Connected accounts',
           link: { href: '#/social/accounts', label: 'Accounts' }
         })
-      : api.unknownMetric('Connected accounts', { note: 'Social accounts not connected yet' }, { icon: 'hub' })
+      : api.unknownMetric('Connected accounts', { note: 'Ready to connect social accounts' }, { icon: 'hub' })
   ]);
 
   const approvalGauge = safeGauge({
@@ -150,7 +150,7 @@ export async function overview({ api }) {
     stopLine: 70,
     stopDisplay: '70%',
     direction: 'above',
-    note: postsOk ? 'Share of active posts approved, scheduled, or published' : 'Social posts feed not connected'
+    note: postsOk ? 'Share of active posts approved, scheduled, or published' : 'Connect social channels to track approvals'
   });
 
   const scheduleGauge = safeGauge({
@@ -162,7 +162,7 @@ export async function overview({ api }) {
     stopLine: 50,
     stopDisplay: '50%',
     direction: 'above',
-    note: postsOk ? 'Share of posts scheduled or published' : 'Social schedule feed not connected'
+    note: postsOk ? 'Share of posts scheduled or published' : 'Connect social channels to track your schedule'
   });
 
   const stageParts = postsOk ? [
@@ -179,14 +179,14 @@ export async function overview({ api }) {
     parts: stageParts,
     centerValue: postsOk ? String(c.all) : '',
     centerLabel: 'posts',
-    note: postsOk ? 'No social posts on file yet' : 'Social posts feed not connected'
+    note: postsOk ? 'No social posts on file yet' : 'Connect social channels to see posts here'
   });
 
   const platformBars = safeHbar({
     connected: postsOk && pd.platforms.length > 0,
     label: 'Posts by platform',
     rows: postsOk ? pd.platforms.map(p => ({ label: p.platform, value: p.count, display: String(p.count) })) : [],
-    note: postsOk ? 'No platform posts recorded yet' : 'Social posts feed not connected'
+    note: postsOk ? 'No platform posts recorded yet' : 'Connect social channels to compare platforms'
   });
 
   const cadenceSpark = safeSpark({

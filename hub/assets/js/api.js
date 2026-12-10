@@ -441,7 +441,7 @@ export function unknownMetric(label, res, extra = {}) {
   return metric({
     value: null, state: 'unknown', label,
     note: res?.error ? `Can't read this right now: ${res.error}`
-      : (fromSource ? 'Not connected yet' : (res?.note || 'Not connected yet')),
+      : (fromSource ? 'Ready to connect' : (res?.note || 'Ready to connect')),
     ...extra
   });
 }

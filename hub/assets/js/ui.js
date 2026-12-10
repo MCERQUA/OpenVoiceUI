@@ -104,12 +104,40 @@ export const empty = ({ icon: ic = 'inbox', title = 'Nothing here yet', note = '
   `<div class="empty">${icon(ic)}<div class="empty__title">${esc(title)}</div>
    ${note ? `<div class="empty__note">${esc(note)}</div>` : ''}</div>`;
 
-/** The honest empty state for a section with no backing system. */
-export const notConnected = (what, why) => empty({
-  icon: 'power_off',
-  title: `${what} isn't connected yet`,
-  note: why || 'When the system behind this is wired up, it will appear here automatically.'
-});
+function connectIconFor(what) {
+  const s = String(what || '').toLowerCase();
+  if (/pay|invoic|bill|payout|financ|profit|expense|tax|transaction/.test(s)) return 'payments';
+  if (/ad|campaign/.test(s)) return 'campaign';
+  if (/blog|article|publish|content/.test(s)) return 'article';
+  if (/topic|seo|found|map/.test(s)) return 'travel_explore';
+  if (/form/.test(s)) return 'dynamic_form';
+  if (/ticket|support/.test(s)) return 'support_agent';
+  if (/chat|conversation|messag/.test(s)) return 'forum';
+  if (/file|photo|media/.test(s)) return 'folder_shared';
+  if (/stock|invent|catalog|product/.test(s)) return 'inventory_2';
+  if (/appoint|schedul|calendar|shift/.test(s)) return 'calendar_month';
+  if (/staff|team|login/.test(s)) return 'groups';
+  if (/location/.test(s)) return 'storefront';
+  if (/quot|estimat/.test(s)) return 'request_quote';
+  return 'hub';
+}
+
+/** Consumer-grade empty state for a section ready to be connected. */
+export const notConnected = (what, why, { ctaHref = '#/ask', ctaLabel = 'Ask your agent to set this up', secondaryHref = '#/account/tools', secondaryLabel = 'View connected tools' } = {}) => {
+  const label = String(what || 'This section').trim();
+  const ic = connectIconFor(label);
+  const noteText = why || `Connect ${label.toLowerCase()} to track activity, alerts, and updates right here in JamDash.`;
+  return `<div class="empty empty--connect" data-empty-state="ready-to-connect">
+    <div class="empty--connect__badge">${icon(ic)}</div>
+    <span class="empty--connect__pill">Ready to connect</span>
+    <div class="empty__title">Set up ${esc(label)}</div>
+    <div class="empty__note">${esc(noteText)}</div>
+    <div class="empty--connect__actions">
+      <a class="btn btn--accent" href="${esc(ctaHref)}">${icon('auto_awesome')} ${esc(ctaLabel)}</a>
+      <a class="btn btn--ghost" href="${esc(secondaryHref)}">${esc(secondaryLabel)}</a>
+    </div>
+  </div>`;
+};
 
 export const note = (text, kind = '') =>
   `<div class="note${kind ? ` note--${kind}` : ''}">${icon(kind === 'warn' ? 'warning' : 'lightbulb')}
@@ -380,22 +408,22 @@ export const openText = t => t ? `<div class="opentext">${esc(t)}</div>` : '';
    When a source is absent, null, empty, or non-finite, it renders an honest
    grey "not connected" card/state — NEVER NaN, undefined, or fake placeholder 0. */
 
-export function notConnectedChart({ label = '', note = '', icon: ic = 'link_off', inline = false } = {}) {
-  const reason = note || 'No data source connected yet';
+export function notConnectedChart({ label = '', note = '', icon: ic = 'hub', inline = false } = {}) {
+  const reason = note || 'Connect this data source to start tracking metrics here.';
   if (inline) {
-    return `<span class="chart-unconnected chart-unconnected--inline" data-chart-state="not-connected" aria-label="${esc(label ? `${label}: not connected` : 'not connected')}">not connected</span>`;
+    return `<span class="chart-unconnected chart-unconnected--inline" data-chart-state="not-connected" aria-label="${esc(label ? `${label}: not connected` : 'not connected')}">Ready to connect</span>`;
   }
   return `<div class="chart-unconnected" data-chart-state="not-connected" role="status" aria-label="${esc(label ? `${label}: not connected` : 'not connected')}">
-    ${icon(ic)}
+    <div class="chart-unconnected__ic">${icon(ic)}</div>
     ${label ? `<div class="chart-unconnected__label">${esc(label)}</div>` : ''}
-    <div class="chart-unconnected__badge">not connected</div>
+    <div class="chart-unconnected__badge">Ready to connect</div>
     <div class="chart-unconnected__note">${esc(reason)}</div>
   </div>`;
 }
 
 export function safeGauge({ connected = true, label = '', value, display, max, stopLine, stopDisplay, direction = 'below', note } = {}) {
   if (!connected || !isNum(value) || !isNum(max) || max <= 0) {
-    return notConnectedChart({ label, note: note || 'Not connected yet', icon: 'speed' });
+    return notConnectedChart({ label, note: note || 'Connect this source to measure live scores here.', icon: 'speed' });
   }
   const safeDisplay = display !== undefined && display !== null && !/\b(NaN|undefined)\b/.test(String(display))
     ? String(display)
@@ -411,7 +439,7 @@ export function safeDonut({ connected = true, label = '', parts = [], centerLabe
   const valid = (parts || []).filter(p => p && isNum(p.value) && p.value > 0);
   const total = valid.reduce((s, p) => s + p.value, 0);
   if (!connected || !valid.length || !isNum(total) || total <= 0) {
-    return notConnectedChart({ label: label || centerLabel, note: note || 'Not connected yet', icon: 'donut_large' });
+    return notConnectedChart({ label: label || centerLabel, note: note || 'Connect this source to view the breakdown here.', icon: 'donut_large' });
   }
   return donut({ parts: valid, centerLabel, centerValue });
 }
@@ -427,7 +455,7 @@ export function safeSpark({ connected = true, values = [], label = 'Trend', note
 export function safeHbar({ connected = true, label = '', rows: rs = [], note } = {}) {
   const validRows = (rs || []).filter(r => r && isNum(r.value));
   if (!connected || !validRows.length) {
-    return notConnectedChart({ label, note: note || 'Not connected yet', icon: 'bar_chart' });
+    return notConnectedChart({ label, note: note || 'Connect this source to compare items here.', icon: 'bar_chart' });
   }
   return hbar(rs);
 }
@@ -435,7 +463,7 @@ export function safeHbar({ connected = true, label = '', rows: rs = [], note } =
 export function safeLineChart({ connected = true, label = '', series = [], yFormat = v => String(v), xLabels = null, note } = {}) {
   const ss = (series || []).filter(s => s && (s.points || []).filter(p => p && isNum(p.y)).length >= 2);
   if (!connected || !ss.length) {
-    return notConnectedChart({ label, note: note || 'Not connected yet', icon: 'show_chart' });
+    return notConnectedChart({ label, note: note || 'Connect this source to track trends over time.', icon: 'show_chart' });
   }
   return lineChart({ series: ss, yFormat, xLabels });
 }
