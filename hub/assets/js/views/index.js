@@ -6,6 +6,7 @@ import * as plan from './plan.js';
 import * as found from './found.js';
 import * as customers from './customers.js';
 import * as content from './content.js';
+import * as social from './social.js';
 import * as website from './website.js';
 import * as brand from './brand.js';
 import * as ask from './ask.js';
@@ -46,6 +47,11 @@ export const VIEWS = {
   'content.social':    content.social,
   'content.articles':  content.articles,
   'content.media':     content.media,
+
+  'social.overview':   social.overview,
+  'social.accounts':   social.accounts,
+  'social.calendar':   social.calendar,
+  'social.approvals':  social.approvals,
 
   'website.overview': website.overview,
   'website.pages':    website.pages,
@@ -117,7 +123,7 @@ export const VIEWS = {
 import { isLive } from '../api.js';
 import * as live from './live-sections.js';
 if (isLive) {
-  for (const [section, impl] of Object.entries({ customers: live.customers, payments: live.payments, team: live.team, account: live.account, ask: live.ask, inventory: live.inventory, website: live.website, content: live.content })) {
+  for (const [section, impl] of Object.entries({ customers: live.customers, payments: live.payments, team: live.team, account: live.account, ask: live.ask, inventory: live.inventory, website: live.website })) {
     for (const [page, fn] of Object.entries(impl)) {
       const key = `${section}.${page}`;
       if (key in VIEWS) VIEWS[key] = fn;

@@ -16,13 +16,20 @@
      tab     true => also appears in the mobile bottom bar (max 5)
    ========================================================================== */
 
+export const NAV_GROUPS = [
+  { id: 'overview', label: 'Overview' },
+  { id: 'growth',   label: 'Growth & Brand' },
+  { id: 'ops',      label: 'Operations & Money' },
+  { id: 'tools',    label: 'Tools & Support' }
+];
+
 export const NAV = [
   {
-    id: 'home', label: 'Home', icon: 'space_dashboard', tab: true,
+    id: 'home', label: 'Home', icon: 'space_dashboard', tab: true, group: 'overview',
     pages: [{ id: '', label: 'Home', view: 'home' }]
   },
   {
-    id: 'plan', label: 'Your Plan', icon: 'route', badge: 'yourTurn', tab: true,
+    id: 'plan', label: 'Your Plan', icon: 'route', badge: 'yourTurn', tab: true, group: 'overview',
     pages: [
       { id: '',         label: 'Overview',    view: 'plan.overview' },
       { id: 'your-turn',label: 'Your Turn',   view: 'plan.yourTurn' },
@@ -31,7 +38,7 @@ export const NAV = [
     ]
   },
   {
-    id: 'found', label: 'Get Found', icon: 'travel_explore',
+    id: 'found', label: 'Get Found', icon: 'travel_explore', group: 'growth',
     pages: [
       { id: '',          label: 'Overview',            view: 'found.overview' },
       { id: 'rankings',  label: 'Rankings',            view: 'found.rankings' },
@@ -42,7 +49,7 @@ export const NAV = [
     ]
   },
   {
-    id: 'customers', label: 'Customers', icon: 'groups', badge: 'newLeads', tab: true,
+    id: 'customers', label: 'Customers', icon: 'groups', badge: 'newLeads', tab: true, group: 'ops',
     pages: [
       { id: '',         label: 'Overview',        view: 'customers.overview' },
       { id: 'leads',    label: 'Leads',           view: 'customers.leads' },
@@ -52,7 +59,7 @@ export const NAV = [
     ]
   },
   {
-    id: 'content', label: 'Content', icon: 'auto_awesome', badge: 'approvals', tab: true,
+    id: 'content', label: 'Content', icon: 'auto_awesome', badge: 'approvals', tab: true, group: 'growth',
     pages: [
       { id: '',          label: 'Overview',   view: 'content.overview' },
       { id: 'calendar',  label: 'Calendar',   view: 'content.calendar' },
@@ -63,7 +70,16 @@ export const NAV = [
     ]
   },
   {
-    id: 'ads', label: 'Advertising', icon: 'campaign',
+    id: 'social', label: 'Social Media', icon: 'share', group: 'growth',
+    pages: [
+      { id: '',          label: 'Overview',         view: 'social.overview' },
+      { id: 'accounts',  label: 'Accounts',         view: 'social.accounts' },
+      { id: 'calendar',  label: 'Calendar & Queue', view: 'social.calendar' },
+      { id: 'approvals', label: 'Approvals',        view: 'social.approvals' }
+    ]
+  },
+  {
+    id: 'ads', label: 'Advertising', icon: 'campaign', group: 'growth',
     pages: [
       { id: '',           label: 'Overview',      view: 'ads.overview' },
       { id: 'results',    label: 'Leads & spend', view: 'ads.results' },
@@ -77,7 +93,7 @@ export const NAV = [
     ]
   },
   {
-    id: 'finances', label: 'Finances', icon: 'account_balance',
+    id: 'finances', label: 'Finances', icon: 'account_balance', group: 'ops',
     pages: [
       { id: '',          label: 'Overview',          view: 'finances.overview' },
       { id: 'pnl',       label: 'Revenue & P&L',     view: 'finances.pnl' },
@@ -88,7 +104,7 @@ export const NAV = [
     ]
   },
   {
-    id: 'payments', label: 'Payments', icon: 'credit_card',
+    id: 'payments', label: 'Payments', icon: 'credit_card', group: 'ops',
     pages: [
       { id: '',         label: 'Getting paid',  view: 'payments.overview' },
       { id: 'invoices', label: 'Invoices',      view: 'payments.invoices' },
@@ -97,7 +113,7 @@ export const NAV = [
     ]
   },
   {
-    id: 'inventory', label: 'Inventory', icon: 'inventory_2',
+    id: 'inventory', label: 'Inventory', icon: 'inventory_2', group: 'ops',
     pages: [
       { id: '',         label: 'Overview',      view: 'inventory.overview' },
       { id: 'products', label: 'Products',      view: 'inventory.products' },
@@ -105,14 +121,14 @@ export const NAV = [
     ]
   },
   {
-    id: 'schedule', label: 'Calendar', icon: 'calendar_month',
+    id: 'schedule', label: 'Calendar', icon: 'calendar_month', group: 'ops',
     pages: [
       { id: '',             label: 'Schedule',      view: 'schedule.overview' },
       { id: 'appointments', label: 'Appointments',  view: 'schedule.appointments' }
     ]
   },
   {
-    id: 'team', label: 'Team', icon: 'diversity_3',
+    id: 'team', label: 'Team', icon: 'diversity_3', group: 'ops',
     pages: [
       { id: '',      label: 'Your team',    view: 'team.overview' },
       { id: 'chat',  label: 'Chat',         view: 'team.chat' },
@@ -120,7 +136,7 @@ export const NAV = [
     ]
   },
   {
-    id: 'website', label: 'Website', icon: 'language',
+    id: 'website', label: 'Website', icon: 'language', group: 'growth',
     pages: [
       { id: '',        label: 'Overview',      view: 'website.overview' },
       { id: 'pages',   label: 'Pages',         view: 'website.pages' },
@@ -130,7 +146,7 @@ export const NAV = [
     ]
   },
   {
-    id: 'brand', label: 'Brand', icon: 'palette',
+    id: 'brand', label: 'Brand', icon: 'palette', group: 'growth',
     pages: [
       { id: '',       label: 'Overview',        view: 'brand.overview' },
       { id: 'logos',  label: 'Logos & assets',  view: 'brand.logos' },
@@ -140,7 +156,7 @@ export const NAV = [
     ]
   },
   {
-    id: 'ask', label: 'Ask', icon: 'forum',
+    id: 'ask', label: 'Ask', icon: 'forum', group: 'tools',
     pages: [
       { id: '',         label: 'Ask your agent', view: 'ask.chat' },
       { id: 'requests', label: 'Requests',       view: 'ask.requests' },
@@ -148,14 +164,14 @@ export const NAV = [
     ]
   },
   {
-    id: 'support', label: 'Support', icon: 'support_agent',
+    id: 'support', label: 'Support', icon: 'support_agent', group: 'tools',
     pages: [
       { id: '',         label: 'Overview', view: 'support.overview' },
       { id: 'tickets',  label: 'Tickets',  view: 'support.tickets' }
     ]
   },
   {
-    id: 'account', label: 'Account', icon: 'settings',
+    id: 'account', label: 'Account', icon: 'settings', group: 'tools',
     pages: [
       { id: '',          label: 'Business profile', view: 'account.business' },
       { id: 'platforms', label: 'Connected apps',   view: 'account.platforms' },
@@ -201,7 +217,7 @@ export function setTools(pages) {
   if (!pages || !pages.length) return;
   const acct = NAV.findIndex(s => s.id === 'account');
   const sec = {
-    id: 'tools', label: 'Your Tools', icon: 'apps',
+    id: 'tools', label: 'Your Tools', icon: 'apps', group: 'tools',
     pages: [{ id: '', label: 'All your tools', view: 'tools.index' },
             ...pages.map(p => ({ id: p.id, label: p.label, view: 'tools.page', tool: p }))]
   };
