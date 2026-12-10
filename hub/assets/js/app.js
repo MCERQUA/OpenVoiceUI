@@ -7,7 +7,12 @@
 import { NAV, TABS, resolve, setTools } from './nav.js';
 import * as api from './api.js';
 import { icon, esc } from './ui.js';
+import { initTheme, syncControls } from './theme.js';
 import { VIEWS } from './views/index.js';
+import { isAdminHost, adminView, adminShell } from './views/fleet.js';
+
+// jamdash.jam-bot.com shows the REAL client list (views/fleet.js); every other host is unchanged.
+const ADMIN = !api.isLive && isAdminHost();
 
 const $ = s => document.querySelector(s);
 const railNav = $('#railNav'), viewEl = $('#view'), tabbar = $('#tabbar');
@@ -57,7 +62,7 @@ async function route() {
   renderTabs(r.section);
   closeDrawer();
 
-  const render = VIEWS[r.view];
+  const render = ADMIN ? adminView : VIEWS[r.view];
   if (!render) {
     viewEl.innerHTML = `<div class="card"><div class="empty">
       ${icon('construction')}<div class="empty__title">This screen isn't drawn yet</div>
@@ -73,7 +78,7 @@ async function route() {
     <div class="empty__title">Loading ${esc(r.page.label)}…</div></div></div>`;
 
   try {
-    viewEl.innerHTML = await render({ api, section: r.section, page: r.page });
+    viewEl.innerHTML = await render({ api, section: r.section, page: r.page, path: r.path });
   } catch (err) {
     // A view that throws shows an honest failure, not a white screen.
     viewEl.innerHTML = `<div class="card"><div class="empty">${icon('error')}
@@ -83,6 +88,7 @@ async function route() {
   }
   document.querySelector('.main').scrollTo?.(0, 0);
   window.scrollTo(0, 0);
+  syncControls();
   viewEl.dataset.ready = '1';
 }
 
@@ -159,6 +165,102 @@ document.addEventListener('submit', async e => {
   }
 });
 
+/* Brand Course confirm (live only): POST /social-api/api/course/confirm via owner's Clerk session.
+   NEVER optimistic: UI marks confirmed ONLY after server returns HTTP 200; 401/403 renders "sign in again". */
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-course-confirm]');
+  if (!b) return;
+  e.preventDefault();
+  const wrap = b.closest('.course-confirm-wrap');
+  const statusEl = wrap ? wrap.querySelector('.course-confirm-status') : null;
+  if (!api.isLive) {
+    if (statusEl) {
+      statusEl.className = 'course-confirm-status course-confirm-status--warn';
+      statusEl.textContent = 'Demo preview — confirmations save only on a live business hub';
+    }
+    return;
+  }
+  const itemId = b.dataset.courseConfirm;
+  if (!itemId || b.dataset.confirmed === '1') return;
+  const origHtml = b.innerHTML;
+  b.disabled = true;
+  if (statusEl) {
+    statusEl.className = 'course-confirm-status';
+    statusEl.textContent = 'Saving…';
+  }
+  const r = await api.confirmCourseItem(itemId);
+  if (r.ok) {
+    b.dataset.confirmed = '1';
+    b.setAttribute('aria-pressed', 'true');
+    b.classList.remove('btn--primary');
+    b.classList.add('btn--ghost', 'is-confirmed');
+    const doneLabel = r.item_status === 'done' ? 'Confirmed' : 'Sent for verification';
+    b.innerHTML = `${icon('check_circle')}${esc(doneLabel)}`;
+    if (statusEl) {
+      statusEl.className = 'course-confirm-status course-confirm-status--ok';
+      statusEl.textContent = r.item_status === 'done' ? 'Confirmed on server.' : 'Saved — verification queued.';
+    }
+    const row = b.closest('.course-item');
+    if (row) {
+      row.dataset.itemStatus = r.item_status;
+      const stEl = row.querySelector('.course-item__status');
+      if (stEl) {
+        const cls = r.item_status === 'done' ? 'pill--ok' : 'pill--info';
+        const txt = r.item_status === 'done' ? 'Done' : 'Checking';
+        stEl.innerHTML = `<span class="pill ${cls}">${txt}</span>`;
+      }
+    }
+    return;
+  }
+  b.disabled = false;
+  b.innerHTML = origHtml;
+  b.removeAttribute('data-confirmed');
+  b.setAttribute('aria-pressed', 'false');
+  if (statusEl) {
+    statusEl.className = 'course-confirm-status course-confirm-status--err';
+    statusEl.textContent = (r.status === 401 || r.status === 403 || r.authError)
+      ? 'sign in again'
+      : `Could not confirm: ${r.error}`;
+  }
+});
+
+/* Brand Course artifact viewer (live only): GET /social-api/api/course/artifact */
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-course-artifact]');
+  if (!b) return;
+  e.preventDefault();
+  const wrap = b.closest('.artifact-wrap') || b.parentElement;
+  if (!wrap) return;
+  const existing = wrap.querySelector('.artifact-viewer');
+  if (existing) { existing.remove(); return; }
+  const src = b.dataset.courseArtifact;
+  const viewer = document.createElement('div');
+  viewer.className = 'artifact-viewer';
+  if (!api.isLive) {
+    viewer.textContent = `Artifact preview (${src}) is available on a live business hub.`;
+    wrap.appendChild(viewer);
+    return;
+  }
+  viewer.textContent = 'Loading artifact…';
+  wrap.appendChild(viewer);
+  const r = await api.getCourseArtifact(src);
+  if (!r.ok) {
+    viewer.className = 'artifact-viewer artifact-viewer--err';
+    viewer.textContent = (r.status === 401 || r.status === 403 || r.authError)
+      ? 'sign in again'
+      : `Could not load artifact: ${r.error}`;
+    return;
+  }
+  const a = r.artifact || {};
+  if (a.kind === 'text' && a.content) {
+    viewer.innerHTML = `<div class="artifact-viewer__head"><strong>${esc(a.name || src)}</strong>${a.web_path ? ` <a href="${esc(a.web_path)}" target="_blank" rel="noopener noreferrer">Open file ↗</a>` : ''}</div><pre class="artifact-viewer__pre">${esc(a.content)}</pre>`;
+  } else if (a.web_path) {
+    viewer.innerHTML = `<a href="${esc(a.web_path)}" target="_blank" rel="noopener noreferrer">Open ${esc(a.name || src)} ↗</a>`;
+  } else {
+    viewer.textContent = `${a.name || src} (${a.kind || 'file'})`;
+  }
+});
+
 /* demo-only affordance: the approve buttons acknowledge, so the flow reads as
    real without pretending to write anywhere. */
 document.addEventListener('click', e => {
@@ -205,6 +307,15 @@ async function liveShell() {
 }
 
 (async function boot() {
+  initTheme();
+  if (ADMIN) {
+    // real client list: no demo business, no demo badge counts (badges stays {})
+    document.documentElement.dataset.mode = 'admin';
+    await adminShell().catch(() => {});
+    if (!location.hash) location.hash = '#/home';
+    await route();
+    return;
+  }
   if (api.isLive) {
     document.documentElement.dataset.mode = 'live';
     $('#railTenant').textContent = api.tenant();

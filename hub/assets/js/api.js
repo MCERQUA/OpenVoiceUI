@@ -467,4 +467,74 @@ export async function sendHubAsk(text, view = 'ask.chat', fetchImpl = globalThis
   } catch (e) { return { ok: false, status: 0, error: 'the server could not be reached' }; }
 }
 
+export async function confirmCourseItem(itemId, fetchImpl = globalThis.fetch) {
+  if (MODE !== 'live') {
+    return { ok: false, status: 0, authError: false, error: 'confirmations are saved only on a live business hub' };
+  }
+  const cleanId = String(itemId ?? '').trim();
+  if (!cleanId) return { ok: false, status: 400, authError: false, error: 'missing item id' };
+  try {
+    const res = await fetchImpl(`${BASE}/course/confirm?tenant=${encodeURIComponent(tenant())}`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ item_id: cleanId })
+    });
+    const j = await res.json().catch(() => null);
+    if (res.status === 401 || res.status === 403) {
+      return { ok: false, status: res.status, authError: true, error: 'sign in again' };
+    }
+    if (res.status === 200 && j && j.ok === true) {
+      clearCache();
+      return {
+        ok: true,
+        status: res.status,
+        item_id: j.item_id || cleanId,
+        item_status: j.status || 'done',
+        changed: Boolean(j.changed),
+        unlocked: Array.isArray(j.unlocked) ? j.unlocked : [],
+        achievements: Array.isArray(j.achievements) ? j.achievements : []
+      };
+    }
+    return {
+      ok: false,
+      status: res.status,
+      authError: false,
+      error: (j && (j.message || j.error)) || plainHttp(res.status)
+    };
+  } catch (_) {
+    return { ok: false, status: 0, authError: false, error: 'the server could not be reached' };
+  }
+}
+
+export async function getCourseArtifact(src, fetchImpl = globalThis.fetch) {
+  if (MODE !== 'live') {
+    return { ok: false, status: 0, authError: false, error: 'artifacts are loaded only on a live business hub' };
+  }
+  const cleanSrc = String(src ?? '').trim();
+  if (!cleanSrc) return { ok: false, status: 400, authError: false, error: 'missing artifact path' };
+  try {
+    const qs = `tenant=${encodeURIComponent(tenant())}&src=${encodeURIComponent(cleanSrc)}`;
+    const res = await fetchImpl(`${BASE}/course/artifact?${qs}`, {
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' }
+    });
+    const j = await res.json().catch(() => null);
+    if (res.status === 401 || res.status === 403) {
+      return { ok: false, status: res.status, authError: true, error: 'sign in again' };
+    }
+    if (res.ok && j) {
+      return { ok: true, status: res.status, artifact: j };
+    }
+    return {
+      ok: false,
+      status: res.status,
+      authError: false,
+      error: (j && (j.message || j.error)) || plainHttp(res.status)
+    };
+  } catch (_) {
+    return { ok: false, status: 0, authError: false, error: 'the server could not be reached' };
+  }
+}
+
 export function clearCache() { cache.clear(); rawCache.clear(); domainP = null; connectorsP = null; }

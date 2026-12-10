@@ -4,13 +4,14 @@
    Lifted from the Stitch reference's content-preferences onboarding step. */
 
 import { pageHead, block, rows, pill, btn, table, note, notConnected,
-         filterbar, esc, grid, icon, tiles } from '../ui.js';
+         filterbar, esc, grid, icon, tiles, themePicker } from '../ui.js';
+import { getTheme } from '../theme.js';
 
 const field = (label, value, hint) => `<div style="margin-bottom:16px">
   <label style="display:block;font-size:12.5px;font-weight:650;color:var(--on-surface-variant);
     margin-bottom:6px">${esc(label)}</label>
-  <input value="${esc(value)}" style="width:100%;padding:11px 14px;border-radius:11px;
-    border:1px solid var(--outline-variant);background:rgba(255,255,255,.8);outline:none;font-size:14.5px">
+  <input value="${esc(value)}" style="width:100%;padding:11px 14px;border-radius:var(--radius-control);
+    border:1px solid var(--border-control);background:var(--surface);color:var(--ink);outline:none;font-size:14.5px">
   ${hint ? `<div style="font-size:12px;color:var(--outline);margin-top:5px">${esc(hint)}</div>` : ''}
 </div>`;
 
@@ -19,6 +20,14 @@ export async function business() {
   ${pageHead({ eyebrow: 'Account', title: 'Your business',
     sub: 'What we know about you. Everything we write, build and publish uses this.',
     actions: [{ label: 'Save changes', kind: 'primary', icon: 'check' }] })}
+  ${block({ title: 'Appearance', icon: 'contrast', body: `
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap">
+      <div>
+        <div style="font-weight:600;color:var(--primary);font-size:14.5px">Theme</div>
+        <div style="font-size:13px;color:var(--outline);margin-top:2px">Follow your device setting, or lock JamDash to Light or Dark mode.</div>
+      </div>
+      ${themePicker(getTheme())}
+    </div>` })}
   ${block({ title: 'The basics', icon: 'storefront', body: `
     <div class="grid grid--2">
       <div>${field('Business name', 'Demo Insulation Co.')}
@@ -82,9 +91,9 @@ export async function autonomy() {
   ${pageHead({ eyebrow: 'Account', title: 'How much we do',
     sub: 'The single most important setting here. It decides how often we interrupt you.' })}
   ${modes.map(m => `<div class="card block lift" style="padding:20px;display:flex;gap:16px;align-items:flex-start;
-      ${m.chosen ? 'border-color:var(--secondary);box-shadow:0 0 0 2px rgba(126,219,255,.45)' : ''}">
-    <div class="row__icon" style="background:${m.chosen ? 'var(--secondary)' : 'var(--surface-container)'};
-      color:${m.chosen ? '#fff' : 'var(--outline)'}">${icon(m.chosen ? 'radio_button_checked' : 'radio_button_unchecked')}</div>
+      ${m.chosen ? 'border-color:var(--accent);box-shadow:0 0 0 2px var(--accent-ring)' : ''}">
+    <div class="row__icon" style="background:${m.chosen ? 'var(--accent-deep)' : 'var(--surface-container)'};
+      color:${m.chosen ? 'var(--on-accent)' : 'var(--outline)'}">${icon(m.chosen ? 'radio_button_checked' : 'radio_button_unchecked')}</div>
     <div style="flex:1">
       <div style="display:flex;align-items:center;gap:10px;margin-bottom:6px">
         <h3 style="font-size:16.5px">${esc(m.title)}</h3>${m.chosen ? pill('Your setting', 'info') : ''}</div>
