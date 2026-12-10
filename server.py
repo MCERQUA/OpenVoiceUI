@@ -807,7 +807,10 @@ def trigger_update():
 # Routes — health probes
 # ---------------------------------------------------------------------------
 
-from services.health import health_checker as _health_checker
+from services.health import (
+    health_checker as _health_checker,
+    readiness_http_response as _readiness_http_response,
+)
 
 
 @app.route("/health/live", methods=["GET"])
@@ -819,10 +822,10 @@ def health_live():
 
 @app.route("/health/ready", methods=["GET"])
 def health_ready():
-    """Readiness probe — 200 only when Gateway and TTS are available."""
+    """Readiness probe — 200 when healthy or degraded (gateway down), 503 on core failure."""
     result = _health_checker.readiness()
-    code = 200 if result.healthy else 503
-    return jsonify({"healthy": result.healthy, "message": result.message, "details": result.details}), code
+    payload, code = _readiness_http_response(result)
+    return jsonify(payload), code
 
 
 @app.route("/api/memory-status", methods=["GET"])
