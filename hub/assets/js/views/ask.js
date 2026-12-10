@@ -21,7 +21,7 @@ export async function chat() {
     <div style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap">
       <textarea rows="3" placeholder="Ask anything, or tell it what you want done…"
         style="flex:1;min-width:240px;border:1px solid var(--outline-variant);border-radius:14px;
-        padding:14px 16px;resize:vertical;background:rgba(255,255,255,.8);outline:none;
+        padding:14px 16px;resize:vertical;background:var(--surface);color:var(--ink);outline:none;
         font-size:15px;line-height:1.5"></textarea>
       <div style="display:flex;gap:8px">
         ${btn({ label: 'Speak', icon: 'mic' })}

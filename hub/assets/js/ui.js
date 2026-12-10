@@ -217,14 +217,29 @@ const cap1 = s => String(s).charAt(0).toUpperCase() + String(s).slice(1);
 /** verdict (ok|warn|bad|unknown) -> tile state; empty sections read as a calm "nothing yet". */
 export const verdictState = v => (v === 'ok' || v === 'warn' || v === 'bad') ? v : 'unknown';
 
+/* ---------- theme switcher (Light / Dark / System — server-side persistence Phase B) ---------- */
+export function themePicker(active = 'system') {
+  const opts = [
+    { id: 'light',  label: 'Light',  icon: 'light_mode' },
+    { id: 'dark',   label: 'Dark',   icon: 'dark_mode' },
+    { id: 'system', label: 'System', icon: 'contrast' }
+  ];
+  return `<div class="theme-seg" role="group" aria-label="Appearance theme">${opts.map(o =>
+    `<button type="button" class="theme-seg__btn${active === o.id ? ' is-active' : ''}" data-theme-pick="${o.id}" aria-pressed="${active === o.id}">${icon(o.icon)}<span>${esc(o.label)}</span></button>`
+  ).join('')}</div>`;
+}
+
 /* ==========================================================================
    Ads components (2026-11-30, ported from the Ads Hub's gauge/donut/spark/hbar/linechart/phone
    renderers; structure only, never a client's numbers). Pure functions: SVG/HTML strings.
    Rules: every one takes MEASURED inputs or null; a null/NaN input draws the grey "unknown" form,
-   never a zero bar. Colours come from the existing verdict tokens plus --ads-blue (no purple).
+   never a zero bar. Single-series charts use --accent; multi-series use --chart-1..8.
    ========================================================================== */
 const isNum = v => typeof v === 'number' && Number.isFinite(v);
-const SERIES = ['var(--ads-blue)', 'var(--ok)', 'var(--warn)', 'var(--outline)', 'var(--bad)', 'var(--primary)'];
+const SERIES = [
+  'var(--chart-1)', 'var(--chart-2)', 'var(--chart-3)', 'var(--chart-4)',
+  'var(--chart-5)', 'var(--chart-6)', 'var(--chart-7)', 'var(--chart-8)'
+];
 
 /** Outcome buttons for a lead (Booked / Junk / No answer). Live only: the click handler in app.js saves through
     api.markLeadOutcome and shows the server's answer. outcome = what the server holds now (null = not marked). */
@@ -359,3 +374,68 @@ export function phonePreview({ headlines, descriptions, url, label = 'Ad' }) {
 
 /** Open-text body: shown exactly as written (escaped, line breaks kept), never parsed for numbers. */
 export const openText = t => t ? `<div class="opentext">${esc(t)}</div>` : '';
+
+/* ---------- Honest chart/gauge wrapper helpers (Wave-1 PR1) ----------
+   Every chart/gauge wrapper checks source connectivity and finite numeric data.
+   When a source is absent, null, empty, or non-finite, it renders an honest
+   grey "not connected" card/state — NEVER NaN, undefined, or fake placeholder 0. */
+
+export function notConnectedChart({ label = '', note = '', icon: ic = 'link_off', inline = false } = {}) {
+  const reason = note || 'No data source connected yet';
+  if (inline) {
+    return `<span class="chart-unconnected chart-unconnected--inline" data-chart-state="not-connected" aria-label="${esc(label ? `${label}: not connected` : 'not connected')}">not connected</span>`;
+  }
+  return `<div class="chart-unconnected" data-chart-state="not-connected" role="status" aria-label="${esc(label ? `${label}: not connected` : 'not connected')}">
+    ${icon(ic)}
+    ${label ? `<div class="chart-unconnected__label">${esc(label)}</div>` : ''}
+    <div class="chart-unconnected__badge">not connected</div>
+    <div class="chart-unconnected__note">${esc(reason)}</div>
+  </div>`;
+}
+
+export function safeGauge({ connected = true, label = '', value, display, max, stopLine, stopDisplay, direction = 'below', note } = {}) {
+  if (!connected || !isNum(value) || !isNum(max) || max <= 0) {
+    return notConnectedChart({ label, note: note || 'Not connected yet', icon: 'speed' });
+  }
+  const safeDisplay = display !== undefined && display !== null && !/\b(NaN|undefined)\b/.test(String(display))
+    ? String(display)
+    : String(value);
+  return gauge({
+    label, value, display: safeDisplay, max,
+    stopLine: isNum(stopLine) ? stopLine : null,
+    stopDisplay, direction, note
+  });
+}
+
+export function safeDonut({ connected = true, label = '', parts = [], centerLabel = '', centerValue = '', note } = {}) {
+  const valid = (parts || []).filter(p => p && isNum(p.value) && p.value > 0);
+  const total = valid.reduce((s, p) => s + p.value, 0);
+  if (!connected || !valid.length || !isNum(total) || total <= 0) {
+    return notConnectedChart({ label: label || centerLabel, note: note || 'Not connected yet', icon: 'donut_large' });
+  }
+  return donut({ parts: valid, centerLabel, centerValue });
+}
+
+export function safeSpark({ connected = true, values = [], label = 'Trend', note } = {}) {
+  const pts = (values || []).filter(isNum);
+  if (!connected || pts.length < 2) {
+    return notConnectedChart({ label, note, inline: true });
+  }
+  return spark(values, { label });
+}
+
+export function safeHbar({ connected = true, label = '', rows: rs = [], note } = {}) {
+  const validRows = (rs || []).filter(r => r && isNum(r.value));
+  if (!connected || !validRows.length) {
+    return notConnectedChart({ label, note: note || 'Not connected yet', icon: 'bar_chart' });
+  }
+  return hbar(rs);
+}
+
+export function safeLineChart({ connected = true, label = '', series = [], yFormat = v => String(v), xLabels = null, note } = {}) {
+  const ss = (series || []).filter(s => s && (s.points || []).filter(p => p && isNum(p.y)).length >= 2);
+  if (!connected || !ss.length) {
+    return notConnectedChart({ label, note: note || 'Not connected yet', icon: 'show_chart' });
+  }
+  return lineChart({ series: ss, yFormat, xLabels });
+}

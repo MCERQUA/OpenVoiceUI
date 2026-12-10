@@ -99,7 +99,7 @@ export async function liveHome({ api }) {
           ? turn.map(a => approval({
               title: a.title, excerpt: a.why, channel: a.module,
               status: 'Needs you', icon: a.icon || 'flag', when: a.when
-            })).join('<div style="height:1px;background:rgba(196,198,207,.25)"></div>')
+            })).join('<div style="height:1px;background:var(--outline-variant)"></div>')
           : empty({ icon: 'celebration', title: 'Nothing needs you right now',
                     note: 'Anything that needs your call will show up right here.' }),
           { what: 'your to-do list' })

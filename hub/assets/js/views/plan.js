@@ -1,30 +1,136 @@
 /* YOUR PLAN — the Brand Launch Course, in client language.
-   This is the section with the strongest real backing today: 167 items per
-   tenant, live on 11 tenants, with a working Clerk-authenticated confirm API. */
+   Full 12-module parity backed by /social-api/api/course/* (state, next, confirm, artifact).
+   Server-side state only: zero writes to localStorage or sessionStorage. */
 
-import { pageHead, tiles, block, rows, approval, pill, btn, progress,
-         stepper, table, filterbar, note, icon, esc, grid, liveBody } from '../ui.js';
+import {
+  pageHead, tiles, block, rows, pill, progress, stepper, table,
+  note, icon, esc, grid, liveBody,
+  safeGauge, safeDonut, safeHbar, safeLineChart
+} from '../ui.js';
+
+const isNum = v => typeof v === 'number' && Number.isFinite(v);
+
+function paragraphs(text) {
+  const clean = String(text || '').trim();
+  if (!clean) return '';
+  return clean
+    .split(/\n{2,}/)
+    .map(p => p.trim())
+    .filter(Boolean)
+    .map(p => `<p class="course-para">${esc(p).replace(/\n/g, '<br>')}</p>`)
+    .join('');
+}
+
+function ownerChip(owner) {
+  const o = String(owner || '').toLowerCase();
+  if (o === 'client') return '<span class="owner-chip owner-chip--you">YOU DO</span>';
+  if (o === 'together') return '<span class="owner-chip owner-chip--together">TOGETHER</span>';
+  return '<span class="owner-chip owner-chip--we">WE DO</span>';
+}
+
+function statusPill(status) {
+  switch (status) {
+    case 'done': return pill('Done', 'ok');
+    case 'in_progress': return pill('In progress', 'info');
+    case 'awaiting_verify': return pill('Checking', 'info');
+    case 'awaiting_client': return pill('Waiting on you', 'warn');
+    case 'not_applicable': return pill('N/A', 'unknown');
+    case 'locked': return pill('Locked', 'unknown');
+    default: return pill('Up next', 'unknown');
+  }
+}
+
+function proofControl(url, value, label = 'View proof') {
+  const u = String(url || '').trim();
+  if (/^https?:\/\//i.test(u)) {
+    return `<a class="block__action" href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(label)} ↗</a>`;
+  }
+  if (u && (u.startsWith('/pages/') || u.startsWith('/uploads/') || u.startsWith('file:'))) {
+    return `<span class="artifact-wrap"><button type="button" class="btn btn--ghost btn--sm" data-course-artifact="${esc(u)}">${icon('description')}View artifact</button></span>`;
+  }
+  if (value && String(value).trim()) {
+    return `<span class="muted">${esc(String(value).trim())}</span>`;
+  }
+  return '<span class="muted">—</span>';
+}
+
+function confirmControl(itemId, isLive) {
+  if (!itemId) return '';
+  return `<div class="course-confirm-wrap">
+    <button type="button" class="btn btn--primary btn--sm" data-course-confirm="${esc(itemId)}"${isLive ? '' : ' data-demo-confirm="1"'}>
+      ${icon('check')}I did this
+    </button>
+    <span class="course-confirm-status" role="status" aria-live="polite"></span>
+  </div>`;
+}
 
 export async function overview({ api }) {
   const res = await api.get('course.state');
-  const d = res.data || {};
+  const d = res.ok && res.data ? res.data : null;
+  const connected = Boolean(res.ok && d);
+
+  const progressPct = connected && isNum(d.progress_pct) ? d.progress_pct : null;
+  const doneCount = connected && isNum(d.done) ? d.done : null;
+  const totalCount = connected && isNum(d.total) ? d.total : null;
+  const awaitingCount = connected && isNum(d.awaiting_client) ? d.awaiting_client : null;
+  const brandScore = connected && isNum(d.brand_score) ? d.brand_score : null;
+  const inFlightCount = connected && Array.isArray(d.in_flight) ? d.in_flight.length : 0;
+  const remainingCount = (doneCount !== null && totalCount !== null && awaitingCount !== null)
+    ? Math.max(0, totalCount - doneCount - awaitingCount - inFlightCount)
+    : null;
+
+  const donutParts = connected && totalCount && totalCount > 0 ? [
+    { label: 'Completed', value: doneCount || 0 },
+    { label: 'In flight', value: inFlightCount },
+    { label: 'Waiting on you', value: awaitingCount || 0 },
+    { label: 'Remaining', value: remainingCount || 0 }
+  ].filter(p => p.value > 0) : [];
+
+  const modBars = connected && Array.isArray(d.modules)
+    ? d.modules.map(m => ({
+        label: `${m.no}. ${m.short || m.title}`,
+        value: isNum(m.pct) ? m.pct : null,
+        display: isNum(m.pct) ? `${m.pct}%` : '—'
+      }))
+    : [];
+
+  const era2 = connected && d.era2 ? d.era2 : null;
+  const era2Series = era2 ? [
+    { name: 'Brand score', points: era2.brand_score_series || [] },
+    { name: 'Reviews', points: era2.reviews_series || [] },
+    { name: 'Keywords', points: era2.keywords_series || [] }
+  ] : [];
+  const sprintRows = era2 && Array.isArray(era2.sprints)
+    ? era2.sprints.map(s => ({
+        label: s.title,
+        value: isNum(s.pct) ? s.pct : null,
+        display: isNum(s.pct) ? `${s.pct}%` : (s.status || '—')
+      }))
+    : [];
+
   return `
   ${pageHead({
     eyebrow: 'Your plan',
     title: 'Getting your business found',
     sub: 'Twelve steps from "nobody can find us" to a complete online presence. We do most of it. You confirm the few things only an owner can.',
-    actions: [{ label: 'What needs me', kind: 'primary', icon: 'pan_tool_alt', href: '#/plan/your-turn' }]
+    actions: [
+      { label: 'What needs me', kind: 'primary', icon: 'pan_tool_alt', href: '#/plan/your-turn' },
+      { label: 'All 12 steps', icon: 'route', href: '#/plan/modules' }
+    ]
   })}
-  ${tiles(res.ok ? [
-    api.metric({ value: d.progress_pct, display: `${d.progress_pct ?? ''}%`, state: 'ok',
-      icon: 'donut_large', label: 'Overall progress', delta: { dir: 'up', label: '+4 this month' } }),
-    api.metric({ value: d.done, display: String(d.done ?? ''), state: 'ok',
-      icon: 'check_circle', label: 'Steps completed' }),
-    api.metric({ value: d.awaiting_client, display: String(d.awaiting_client ?? ''),
-      state: 'warn', icon: 'pan_tool_alt', label: 'Waiting on you',
-      link: { href: '#/plan/your-turn', label: 'Open' } }),
-    api.metric({ value: d.brand_score, display: String(d.brand_score ?? ''), state: 'ok',
-      icon: 'verified', label: 'Brand health score', delta: { dir: 'up', label: '+14 since day one' } })
+  ${tiles(connected ? [
+    progressPct !== null
+      ? api.metric({ value: progressPct, display: `${progressPct}%`, state: 'ok', icon: 'donut_large', label: 'Overall progress' })
+      : api.unknownMetric('Overall progress', { note: 'Not connected yet' }, { icon: 'donut_large' }),
+    doneCount !== null
+      ? api.metric({ value: doneCount, display: totalCount !== null ? `${doneCount} / ${totalCount}` : String(doneCount), state: 'ok', icon: 'check_circle', label: 'Steps completed' })
+      : api.unknownMetric('Steps completed', { note: 'Not connected yet' }, { icon: 'check_circle' }),
+    awaitingCount !== null
+      ? api.metric({ value: awaitingCount, display: String(awaitingCount), state: awaitingCount > 0 ? 'warn' : 'ok', icon: 'pan_tool_alt', label: 'Waiting on you', link: { href: '#/plan/your-turn', label: 'Open' } })
+      : api.unknownMetric('Waiting on you', { note: 'Not connected yet' }, { icon: 'pan_tool_alt', link: { href: '#/plan/your-turn', label: 'Open' } }),
+    brandScore !== null
+      ? api.metric({ value: brandScore, display: String(brandScore), state: 'ok', icon: 'verified', label: 'Brand health score' })
+      : api.unknownMetric('Brand health score', { note: 'Not connected yet' }, { icon: 'verified' })
   ] : [
     api.unknownMetric('Overall progress', res, { icon: 'donut_large' }),
     api.unknownMetric('Steps completed', res, { icon: 'check_circle' }),
@@ -33,24 +139,97 @@ export async function overview({ api }) {
   ])}
 
   ${block({
-    title: 'Where you are', icon: 'route',
-    body: `${stepper((d.modules || []).map(m => m.short), d.module_index ?? 0)}
-      <div style="margin-top:20px">${progress(d.progress_pct ?? 0,
-        `Step ${d.module_no ?? '–'} of 12 · ${esc(d.module_title || '')}`,
-        `${d.done ?? 0} of ${d.total ?? 0} tasks done`)}</div>`
+    title: 'Progress & health gauges',
+    icon: 'speed',
+    body: `<div class="gaugegrid">
+      ${safeGauge({
+        connected: connected && progressPct !== null,
+        label: 'Course progress',
+        value: progressPct,
+        display: progressPct !== null ? `${progressPct}%` : null,
+        max: 100,
+        direction: 'above',
+        note: connected && doneCount !== null && totalCount !== null ? `${doneCount} of ${totalCount} tasks done` : 'Not connected yet'
+      })}
+      ${safeGauge({
+        connected: connected && brandScore !== null,
+        label: 'Brand health score',
+        value: brandScore,
+        display: brandScore !== null ? `${brandScore}/100` : null,
+        max: 100,
+        direction: 'above',
+        note: brandScore !== null ? 'Measured from live brand checks' : 'Not connected yet'
+      })}
+      <div class="plan-donut-cell">
+        ${safeDonut({
+          connected: connected && donutParts.length > 0,
+          label: 'Task status breakdown',
+          parts: donutParts,
+          centerLabel: 'tasks',
+          centerValue: totalCount !== null ? String(totalCount) : '',
+          note: 'Not connected yet'
+        })}
+      </div>
+    </div>`
   })}
 
   ${grid(`
     ${block({
+      title: 'Module progress (12 steps)',
+      icon: 'bar_chart',
+      action: { label: 'Open drill-down', href: '#/plan/modules' },
+      body: safeHbar({
+        connected: connected && modBars.length > 0,
+        label: 'Module progress',
+        rows: modBars,
+        note: 'Course state not connected yet'
+      })
+    })}
+    ${block({
+      title: 'Era-2 progress & sprints',
+      icon: 'show_chart',
+      body: `<div class="plan-era2">
+        ${safeLineChart({
+          connected: connected && era2Series.length > 0,
+          label: 'Growth history',
+          series: era2Series,
+          note: 'Needs 2+ measured snapshots to plot'
+        })}
+        <div style="margin-top:16px">
+          ${safeHbar({
+            connected: connected && sprintRows.length > 0,
+            label: 'Active sprints',
+            rows: sprintRows,
+            note: 'No active sprints connected yet'
+          })}
+        </div>
+      </div>`
+    })}
+  `)}
+
+  ${liveBody(res, data => block({
+    title: 'Where you are',
+    icon: 'route',
+    action: { label: 'View all 12 steps', href: '#/plan/modules' },
+    body: `${stepper((data.modules || []).map(m => m.short), isNum(data.module_index) ? data.module_index : 0)}
+      ${isNum(data.progress_pct) ? `<div style="margin-top:20px">${progress(
+        data.progress_pct,
+        `Step ${isNum(data.module_no) ? data.module_no : '–'} of ${(data.modules || []).length || 12} · ${esc(data.module_title || '')}`,
+        isNum(data.done) && isNum(data.total) ? `${data.done} of ${data.total} tasks done` : ''
+      )}</div>` : ''}`
+  }), { what: 'your plan progress', icon: 'route' })}
+
+  ${grid(`
+    ${block({
       title: 'Happening now', icon: 'bolt', flush: true,
-      body: rows((d.in_flight || []).map(i => ({
+      body: rows((d?.in_flight || []).map(i => ({
         icon: i.icon, title: i.title, meta: i.meta, side: pill('We\'re on it', 'info')
       })))
     })}
     ${block({
       title: 'Recently finished', icon: 'task_alt', flush: true,
       action: { label: 'All wins', href: '#/plan/wins' },
-      body: rows((d.recent_done || []).map(i => ({
+      body: rows((d?.recent_done || []).map(i => ({
         icon: 'check_circle', title: i.title, meta: i.when, side: pill('Done', 'ok')
       })))
     })}
@@ -65,56 +244,124 @@ export async function yourTurn({ api }) {
     title: 'Only you can do these',
     sub: 'Small things, big effect. Each one takes a few minutes and unlocks work we can then do for you.'
   })}
-  ${note('We deliberately show you two at a time. The rest stay queued so this never feels like homework.')}
+  ${note('Confirming an item writes directly to your live plan on the server once verified.')}
   ${liveBody(res, data => {
     const items = data?.client_actions || [];
     return items.length ? items.map(a => block({
-        title: a.module, icon: a.icon || 'flag',
-        body: `<h3 style="font-size:17px;margin-bottom:8px">${esc(a.title)}</h3>
-          <p style="font-size:14.5px;color:var(--on-surface-variant);margin-bottom:8px;max-width:70ch">
-            ${esc(a.why)}</p>
-          ${a.how ? `<p style="font-size:14px;color:var(--on-surface-variant);margin-bottom:16px;max-width:70ch">
-            <strong style="color:var(--primary)">How:</strong> ${esc(a.how)}</p>` : ''}
-          <div class="approval__actions">
-            ${btn({ label: 'I did this', kind: 'primary', icon: 'check', act: 'approve' })}
-            ${btn({ label: 'Do it for me', icon: 'support_agent', act: 'changes' })}
-            ${btn({ label: 'Not now', icon: 'schedule', act: 'view' })}
-          </div>`
-      })).join('')
+      title: a.module, icon: a.icon || 'flag',
+      body: `<div class="course-action-head">
+          <h3 style="font-size:17px;margin:0 0 8px">${esc(a.title)}</h3>
+          ${ownerChip(a.owner || 'client')}
+        </div>
+        ${paragraphs(a.why)}
+        ${a.how ? `<div class="course-how"><strong style="color:var(--primary)">How:</strong>${paragraphs(a.how)}</div>` : ''}
+        <div class="approval__actions">
+          ${confirmControl(a.id, api.isLive)}
+        </div>`
+    })).join('')
       : block({ body: `<div class="empty">${icon('celebration')}
           <div class="empty__title">You're all caught up</div></div>` });
   }, { what: 'your to-do list', icon: 'pan_tool_alt' })}`;
 }
 
+function renderItemGroup(heading, groupItems, isLive) {
+  if (!groupItems.length) return '';
+  return `<div class="course-group">
+    <h4 class="course-group__title">${esc(heading)} <span class="muted">(${groupItems.length})</span></h4>
+    <div class="course-items">
+      ${groupItems.map(it => `<div class="course-item" data-item-id="${esc(it.id)}" data-item-status="${esc(it.status)}">
+        <div class="course-item__top">
+          <div class="course-item__title-wrap">
+            ${it.num ? `<span class="course-item__num">${esc(it.num)}</span>` : ''}
+            <span class="course-item__title">${esc(it.title)}</span>
+          </div>
+          <div class="course-item__chips">
+            ${ownerChip(it.owner)}
+            <span class="course-item__status">${statusPill(it.status)}</span>
+          </div>
+        </div>
+        ${it.why ? `<div class="course-item__why">${esc(it.why)}</div>` : ''}
+        ${it.how ? `<details class="course-item__how"><summary>Read guide</summary>${paragraphs(it.how)}</details>` : ''}
+        <div class="course-item__foot">
+          <div class="course-item__proof">${proofControl(it.proof_url, it.proof_value)}</div>
+          ${it.confirmable ? confirmControl(it.id, isLive) : ''}
+        </div>
+      </div>`).join('')}
+    </div>
+  </div>`;
+}
+
 export async function modules({ api }) {
   const res = await api.get('course.state');
   return `
-  ${pageHead({ eyebrow: 'Your plan', title: 'The twelve steps',
-    sub: 'The whole map, so you always know what is coming and why it matters.' })}
-  ${liveBody(res, data => (data?.modules || []).map(m => block({
-    title: `${m.no}. ${m.title}`, icon: m.icon || 'check_circle',
-    action: { label: m.pct === 100 ? 'Complete' : `${m.pct}%`, href: '#/plan' },
-    body: `<p style="margin:0 0 14px;color:var(--on-surface-variant);font-size:14.5px;max-width:74ch">
-        ${esc(m.why)}</p>
-      ${progress(m.pct, `${m.done} of ${m.total} done`,
-        m.awaiting ? `${m.awaiting} waiting on you` : '')}`
-  })).join(''), { what: 'your plan steps', icon: 'route' })}`;
+  ${pageHead({
+    eyebrow: 'Your plan',
+    title: 'The twelve steps',
+    sub: 'Full lessons, checklists, ownership, proof artifacts, and live confirmation for every step.'
+  })}
+  ${liveBody(res, data => {
+    const mods = data?.modules || [];
+    const activeIdx = isNum(data?.module_index) ? data.module_index : 0;
+    return mods.map((m, idx) => {
+      const items = Array.isArray(m.items) ? m.items : [];
+      const awaiting = items.filter(it => it.status === 'awaiting_client');
+      const inProg = items.filter(it => it.status === 'in_progress' || it.status === 'awaiting_verify');
+      const done = items.filter(it => it.status === 'done');
+      const rest = items.filter(it => !['awaiting_client', 'in_progress', 'awaiting_verify', 'done'].includes(it.status));
+      const pctLabel = isNum(m.pct) ? (m.pct === 100 ? 'Complete' : `${m.pct}%`) : '—';
+      const countLabel = isNum(m.done) && isNum(m.total) ? `${m.done} of ${m.total} done` : '';
+      const awaitingLabel = isNum(m.awaiting) && m.awaiting > 0 ? `${m.awaiting} waiting on you` : '';
+
+      return `<details class="card course-mod" data-module-id="${esc(m.id || `m${m.no}`)}"${idx === activeIdx ? ' open' : ''}>
+        <summary class="course-mod__summary">
+          <div class="course-mod__head">
+            ${icon(m.icon || 'check_circle')}
+            <div>
+              <div class="course-mod__title">${esc(`${m.no}. ${m.title}`)}</div>
+              <div class="course-mod__meta">${esc(countLabel)}${awaitingLabel ? ` · ${esc(awaitingLabel)}` : ''}</div>
+            </div>
+          </div>
+          <div class="course-mod__right">
+            ${pill(pctLabel, m.pct === 100 ? 'ok' : (m.awaiting > 0 ? 'warn' : 'info'))}
+          </div>
+        </summary>
+        <div class="course-mod__body">
+          ${isNum(m.pct) ? `<div style="margin-bottom:16px">${progress(m.pct, countLabel, awaitingLabel)}</div>` : ''}
+          <div class="course-lesson">${paragraphs(m.lesson || m.why)}</div>
+          ${items.length ? `
+            ${renderItemGroup('Waiting on you', awaiting, api.isLive)}
+            ${renderItemGroup('In progress', inProg, api.isLive)}
+            ${renderItemGroup('Completed', done, api.isLive)}
+            ${renderItemGroup('Up next', rest, api.isLive)}
+          ` : '<div class="muted">No checklist items in this step yet.</div>'}
+        </div>
+      </details>`;
+    }).join('');
+  }, { what: 'your plan steps', icon: 'route' })}`;
 }
 
 export async function wins({ api }) {
   const res = await api.get('course.state');
   return `
-  ${pageHead({ eyebrow: 'Your plan', title: 'Wins',
-    sub: 'Everything we have finished for you, newest first. Click any of them through to the real page or file.' })}
-  ${filterbar([{ label: 'Everything' }, { label: 'Website' }, { label: 'Google' },
-               { label: 'Reviews' }, { label: 'Content' }])}
-  ${liveBody(res, data => block({ flush: true, body: table({
-    cols: [
-      { label: 'What we did', key: 'title', strong: true },
-      { label: 'Area', key: 'area' },
-      { label: 'When', key: 'when', mute: true },
-      { label: 'Proof', html: true, get: r => `<a class="block__action" href="#">${r.proof} ›</a>` }
-    ],
-    rows: data?.wins || []
-  }) }), { what: 'your wins', icon: 'task_alt' })}`;
+  ${pageHead({
+    eyebrow: 'Your plan',
+    title: 'Wins',
+    sub: 'Everything we have finished for you, newest first. Open any proof link or artifact directly.'
+  })}
+  ${liveBody(res, data => block({
+    flush: true,
+    body: table({
+      cols: [
+        { label: 'What we did', key: 'title', strong: true },
+        { label: 'Area', key: 'area' },
+        { label: 'When', key: 'when', mute: true },
+        {
+          label: 'Proof',
+          html: true,
+          get: r => proofControl(r.proof_url, r.proof_value, r.proof && r.proof !== '—' ? r.proof : 'View proof')
+        }
+      ],
+      rows: data?.wins || []
+    })
+  }), { what: 'your wins', icon: 'task_alt' })}`;
 }

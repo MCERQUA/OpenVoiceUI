@@ -55,7 +55,7 @@ export async function overview({ api }) {
       ${progress(pct, progressLabel, `${pct}% complete`)}
       <div class="grid grid--3" style="margin-top:18px">
         ${(b.checklist || []).map(c => `<div class="row" style="padding:12px;border:0;
-          background:rgba(255,255,255,.5);border-radius:12px">
+          background:var(--surface-container-low);border-radius:var(--radius)">
           <div class="row__icon" style="background:${c.ok ? 'var(--ok-bg)' : 'var(--warn-bg)'};
             color:${c.ok ? 'var(--ok)' : 'var(--warn)'}">${icon(c.ok ? 'check' : 'priority_high')}</div>
           <div class="row__main"><div class="row__title">${esc(c.label)}</div>
@@ -181,11 +181,11 @@ export async function voice({ api }) {
         ${(v.traits || []).map(t => pill(t, 'info')).join('')}
       </div>
       <div class="grid grid--2">
-        <div class="card" style="padding:16px;background:rgba(223,243,232,.5)">
+        <div class="card" style="padding:16px;background:var(--ok-bg)">
           <div style="font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;
             color:var(--ok);margin-bottom:8px">We sound like</div>
           <p style="margin:0;font-size:15px;color:var(--on-surface-variant)">${esc(v.like || '')}</p></div>
-        <div class="card" style="padding:16px;background:rgba(255,218,214,.4)">
+        <div class="card" style="padding:16px;background:var(--bad-bg)">
           <div style="font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;
             color:var(--bad);margin-bottom:8px">We never sound like</div>
           <p style="margin:0;font-size:15px;color:var(--on-surface-variant)">${esc(v.avoid || '')}</p></div>
