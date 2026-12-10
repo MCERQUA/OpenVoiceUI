@@ -91,6 +91,21 @@ function currentModule(mods) {
 }
 const sum = (mods, f) => mods.filter(m => !m.recurring).reduce((a, m) => a + (Number(m[f]) || 0), 0);
 
+const courseFiniteNum = v => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+const statLatest = s => (courseFiniteNum(s) ?? (s && typeof s === 'object' ? courseFiniteNum(s.latest) : null));
+const normOwner = o => {
+  const s = String(o || '').toLowerCase();
+  if (s === 'client') return 'client';
+  if (s === 'together') return 'together';
+  return 'jambot';
+};
+function historySeries(mh, key) {
+  const arr = mh && Array.isArray(mh[key]) ? mh[key] : [];
+  return arr
+    .filter(p => p && typeof p.value === 'number' && Number.isFinite(p.value))
+    .map(p => ({ x: String(p.at || '').slice(0, 10), y: p.value }));
+}
+
 function courseState(raw, ctx = {}) {
   const K = 'course.state';
   const now = ctx.now || new Date();
@@ -102,24 +117,56 @@ function courseState(raw, ctx = {}) {
   const pm = moduleProgress(K, progress, modulesRaw.map(m => m.id));
   const byId = Object.fromEntries(pm.map(m => [m.id, m]));
   const cur = currentModule(pm);
+  const label = it => fill(it.client_title || it.title, vars);
 
   const modules = modulesRaw.map((m, i) => {
     const p = byId[m.id] || {};
     const [short, icon] = ui(m.id);
+    const modItems = needArray(K, m, 'items').map(it => {
+      const st = it.state || {};
+      const status = st.status || 'queued';
+      const ev = st.evidence || {};
+      return {
+        id: String(it.id || ''),
+        num: String(it.num || ''),
+        title: label(it),
+        owner: normOwner(it.owner),
+        status,
+        why: fill(String(it.why || ''), vars),
+        how: fill(String(it.micro_lesson || ''), vars),
+        when: st.updated_at ? when(st.updated_at, now) : '',
+        proof_url: typeof ev.url === 'string' ? ev.url : '',
+        proof_value: typeof ev.value === 'string' ? ev.value : '',
+        confirmable: status === 'awaiting_client' || status === 'queued'
+      };
+    });
     return {
+      id: String(m.id || `m${i}`),
       no: i, short, title: fill(String(need(K, m, 'title')).split(':')[0], vars), icon,
       pct: p.pct == null ? null : Math.round(p.pct), done: p.done ?? null, total: p.total ?? null,
-      awaiting: p.awaiting_client ?? null, why: fill(firstPara(m.lesson), vars)
+      awaiting: p.awaiting_client ?? null,
+      why: fill(firstPara(m.lesson), vars),
+      lesson: fill(String(m.lesson || ''), vars),
+      recurring: Boolean(m.recurring),
+      items: modItems
     };
   });
 
   const items = [];
   for (const m of modulesRaw) for (const it of needArray(K, m, 'items')) items.push({ m, it, st: it.state || {} });
-  const label = it => fill(it.client_title || it.title, vars);
   const inFlight = items.filter(x => ['in_progress', 'awaiting_verify'].includes(x.st.status))
     .map(x => ({ icon: ui(x.m.id)[1], title: label(x.it), meta: `${ui(x.m.id)[0]} · started ${when(x.st.updated_at, now)}` }));
   const done = items.filter(x => x.st.status === 'done')
     .sort((a, b) => String(b.st.updated_at || '').localeCompare(String(a.st.updated_at || '')));
+
+  const mh = raw.metrics_history && typeof raw.metrics_history === 'object' ? raw.metrics_history : {};
+  const sprints = Array.isArray(raw.sprints)
+    ? raw.sprints.filter(Boolean).map(s => ({
+        title: String(s.title || s.name || s.id || 'Sprint'),
+        status: String(s.status || ''),
+        pct: courseFiniteNum(s.pct) != null ? Math.round(s.pct) : null
+      }))
+    : [];
 
   return {
     progress_pct: overall == null ? null : Math.round(overall),
@@ -127,8 +174,7 @@ function courseState(raw, ctx = {}) {
     total: sum(pm, 'total'),
     awaiting_client: sum(pm, 'awaiting_client'),
     // stats.<metric> = {latest, points, delta_7d, delta_30d} (course-routes computeStats), not a bare number
-    brand_score: typeof stats.brand_score === 'number' ? stats.brand_score
-      : (stats.brand_score && typeof stats.brand_score.latest === 'number' ? stats.brand_score.latest : null),
+    brand_score: statLatest(stats.brand_score),
     module_no: pm.length ? cur + 1 : null,   // human step number ("Step N of 12")
     module_index: pm.length ? cur : null,
     module_title: modules[cur] ? modules[cur].title : '',
@@ -136,9 +182,25 @@ function courseState(raw, ctx = {}) {
     in_flight: inFlight,
     recent_done: done.slice(0, 5).map(x => ({ title: label(x.it), when: when(x.st.updated_at, now) })),
     wins: done.map(x => ({
+      item_id: String(x.it.id || ''),
       title: label(x.it), area: ui(x.m.id)[0], when: when(x.st.updated_at, now),
-      proof: x.st.evidence && x.st.evidence.url ? 'See it' : '—'
-    }))
+      proof: x.st.evidence && x.st.evidence.url ? 'See it' : '—',
+      proof_url: (x.st.evidence && typeof x.st.evidence.url === 'string') ? x.st.evidence.url : '',
+      proof_value: (x.st.evidence && typeof x.st.evidence.value === 'string') ? x.st.evidence.value : ''
+    })),
+    era2: {
+      brand_score_series: historySeries(mh, 'brand_score'),
+      reviews_series: historySeries(mh, 'reviews_count'),
+      keywords_series: historySeries(mh, 'ranked_keywords'),
+      sprints,
+      stats: {
+        brand_score: statLatest(stats.brand_score),
+        reviews_count: statLatest(stats.reviews_count),
+        reviews_rating: statLatest(stats.reviews_rating),
+        ranked_keywords: statLatest(stats.ranked_keywords),
+        llm_mentions: statLatest(stats.llm_mentions)
+      }
+    }
   };
 }
 
@@ -161,9 +223,11 @@ function courseNext(raw, ctx = {}) {
     module_title: titled ? String(titled.module.title).split(':')[0] : (curId ? ui(curId)[0] : ''),
     module_note: '',
     client_actions: actions.map(a => ({
+      id: String(a.id || ''),
       title: need(K, a, 'title'),
       module: a.module ? String(a.module.title).split(':')[0] : '—',
       icon: ui(a.module && a.module.id)[1],
+      owner: normOwner(a.owner || 'client'),
       why: a.why || '',
       how: a.micro_lesson || '',
       when: a.updated_at ? `Waiting since ${when(a.updated_at, now)}` : '—'
@@ -973,7 +1037,7 @@ function brandKit(raw) {
 /* ---------- registry ---------- */
 
 export const ADAPTERS = {
-  'course.state':      { fn: courseState,      provides: ['progress_pct','done','total','awaiting_client','brand_score','module_no','module_index','module_title','modules','in_flight','recent_done','wins'], unbacked: [] },
+  'course.state':      { fn: courseState,      provides: ['progress_pct','done','total','awaiting_client','brand_score','module_no','module_index','module_title','modules','in_flight','recent_done','wins','era2'], unbacked: [] },
   'course.next':        { fn: courseNext,       provides: ['awaiting_client','progress_pct','module_no','module_title','client_actions','recent'], unbacked: ['module_note','upcoming'] },
   'seo.snapshots':      { fn: seoSnapshots,     provides: ['latest'], unbacked: ['movers','working','keywords','gbp','ai','backlinks'] },
   'seo.history':        { fn: seoHistory,       provides: ['count','from_date','to_date','from_label','to_label','deltas','series'], unbacked: [] },
