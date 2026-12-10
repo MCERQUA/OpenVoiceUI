@@ -1097,6 +1097,10 @@ def serve_emulator(filepath):
 #   public_page — the file is embedded by a page served WITHOUT a session (is_public or an OS page): /uploads/ media
 #                 follows its page's is_public, like the /pages/ asset gate (routes/canvas.py public_upload_refs).
 #                 Single files only: never the listing, never an always-private area or a dotfile/sidecar.
+#                 The one exception is uploads/sms/ (inbound MMS): upload_cookie and public_page apply there too
+#                 (_upload_is_sms_only), so a canvas page's MMS photos load for the signed-in owner (the 60 s Clerk
+#                 token never refreshes inside an <img>) and for a public page's own embeds. field-dock/,
+#                 voice-clips/ and instance prefixes stay session / signed link / agent key only.
 # Each would-deny row records the state of all three grants, so enforcement can be decided per consumer.
 # The would-deny log is a dotfile, so serve_upload never exposes it.
 # ---------------------------------------------------------------------------
@@ -1222,17 +1226,38 @@ def _upload_public_page_state(filename):
         return 'absent'
 
 
-def _upload_grants(filename, listing=False, private=False):
+def _upload_is_sms_only(filename, resolved_rel=None):
+    """True when the ONLY always-private area this request touches is the built-in uploads/sms/ (inbound MMS).
+    Judged on the path as requested AND the resolved path (a top-level symlink into sms/ counts). Any other
+    private prefix on either path (field-dock/, voice-clips/, an UPLOADS_PRIVATE_PREFIXES entry) -> False, so
+    the relaxed grants below never reach them."""
+    others = [p.lower() for p in _private_prefixes() if p.lower() != 'sms/']
+    saw_sms = False
+    for cand in (filename, resolved_rel):
+        if not cand:
+            continue
+        rel = str(cand).replace('\\', '/').strip('/').lower() + '/'
+        if any(rel.startswith(p) for p in others):
+            return False
+        if rel.startswith('sms/'):
+            saw_sms = True
+    return saw_sms
+
+
+def _upload_grants(filename, listing=False, private=False, owner_media=False):
     """Evaluate grants cheapest-first, stopping at the first that holds. Returns
     (granted_by or None, {grant: state}) — states are only complete when nothing granted.
     A listing (/api/uploads) has no signed-link grant: a signature opens one file, never the index.
     The owner-media cookie (UPLOAD_ASSET_COOKIE) opens public-area single files only: never the
-    listing, never an always-private area. So does public_page (a file a public page embeds)."""
+    listing, never an always-private area. So does public_page (a file a public page embeds).
+    Exception: owner_media=True (set only by _upload_access_denied for uploads/sms/, see _upload_is_sms_only)
+    lets those two grants through on that one private area. They stay exact-file: the cookie is the owner's
+    viewer grant and public_page names only files a page served without a session actually embeds."""
     states = {}
     checks = [('agent_key', _upload_agent_key_state)]
     if not listing:
         checks.append(('signature', lambda: _upload_signature_state(filename)))
-    if not listing and not private:
+    if not listing and (not private or owner_media):
         checks.append(('upload_cookie', _upload_asset_cookie_state))
         checks.append(('public_page', lambda: _upload_public_page_state(filename)))
     checks.append(('session', _upload_session_state))
@@ -1311,7 +1336,7 @@ def _upload_shadow_record(filename, exists, states=None, reason=None, listing=Fa
         logger.warning('[uploads-auth] shadow record failed: %s', e)
 
 
-def _upload_access_denied(filename, exists, listing=False, private=False):
+def _upload_access_denied(filename, exists, listing=False, private=False, resolved_rel=None):
     """None = serve. Otherwise the deny response.
 
     Every route that serves bytes from UPLOADS_DIR calls this BEFORE checking existence:
@@ -1330,7 +1355,8 @@ def _upload_access_denied(filename, exists, listing=False, private=False):
     always = listing or private
     if not always and UPLOADS_AUTH_MODE not in ('shadow', 'enforce'):
         return None
-    granted_by, states = _upload_grants(filename, listing=listing, private=private)
+    owner_media = bool(private and not listing and _upload_is_sms_only(filename, resolved_rel))
+    granted_by, states = _upload_grants(filename, listing=listing, private=private, owner_media=owner_media)
     if granted_by:
         return None
     reason = _upload_deny_reason(states)
@@ -1414,7 +1440,8 @@ def serve_upload(filename):
     # Uploads auth: decide access BEFORE answering whether the file exists (no 401/404 existence oracle).
     # Private areas are judged on the RESOLVED path, so './', '//', '../' and symlinks cannot dodge them.
     private = _upload_is_private(_upload_rel(upload_path)) or _upload_is_private(filename)
-    denied = _upload_access_denied(filename, upload_path.exists(), private=private)
+    denied = _upload_access_denied(filename, upload_path.exists(), private=private,
+                                   resolved_rel=_upload_rel(upload_path))
     if denied is not None:
         return denied
     if not upload_path.exists():
