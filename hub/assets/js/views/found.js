@@ -1,127 +1,546 @@
-/* GET FOUND — search visibility. Backed by /api/seo/snapshots (live, daily
-   cron, 34 domains, zero failures). The Google-traffic tile is deliberately
-   unknown: Search Console and Analytics were never wired. */
+/* GET FOUND — search visibility (Wave-1 PR2).
+   All 6 routes upgraded with real SEO gauges/charts/visuals backed by verified
+   per-tenant /social-api/api/seo/* endpoints. Every absent/null/empty source
+   renders an honest grey "not connected" card — NEVER fake 0, NaN, or undefined. */
 
 import { pageHead, tiles, block, table, rows, pill, filterbar, note,
-         notConnected, empty, progress, esc, grid, btn, liveBody, lineChart } from '../ui.js';
+         notConnected, empty, esc, grid, btn, liveBody, icon,
+         safeGauge, safeDonut, safeSpark, safeHbar, safeLineChart,
+         geoGrid, notConnectedChart } from '../ui.js';
 import { connectorCard, resolveConnectorState } from '../connector-card.js';
 
 const sub = 'When someone nearby searches for what you sell, we work on making you the answer.';
+const isNum = v => typeof v === 'number' && Number.isFinite(v);
+
+/** Safely unwrap any table/row cell value into plain text; never emits "[object Object]". */
+function safeCellText(v, fallback = '—', depth = 0) {
+  if (v === null || v === undefined || depth > 3) return fallback;
+  if (typeof v === 'string') {
+    const s = v.trim();
+    return (!s || /^\[object [A-Za-z]+\]$/.test(s)) ? fallback : s;
+  }
+  if (typeof v === 'number') return Number.isFinite(v) ? String(v) : fallback;
+  if (typeof v === 'boolean') return String(v);
+  if (Array.isArray(v)) {
+    const parts = v.map(x => safeCellText(x, '', depth + 1)).filter(Boolean);
+    return parts.length ? parts.join(', ') : fallback;
+  }
+  if (typeof v === 'object') {
+    const keys = [
+      'question', 'user_prompt', 'query', 'topic', 'prompt', 'keyword',
+      'text', 'title', 'name', 'label', 'domain', 'site', 'url', 'target', 'source', 'value'
+    ];
+    for (const k of keys) {
+      if (k in v) {
+        const s = safeCellText(v[k], '', depth + 1);
+        if (s) return s;
+      }
+    }
+    for (const val of Object.values(v)) {
+      if (typeof val === 'string') {
+        const s = safeCellText(val, '', depth + 1);
+        if (s) return s;
+      }
+    }
+    return fallback;
+  }
+  return fallback;
+}
 const computedDelta = v => {
-  if (typeof v !== 'number' || !Number.isFinite(v) || v === 0) return undefined;
+  if (!isNum(v) || v === 0) return undefined;
   return { dir: v > 0 ? 'up' : 'down', label: `${v > 0 ? '+' : ''}${v}`, computed: true };
 };
 
+/** Multi-domain selector bar (live only, shown ONLY when THIS tenant owns > 1 SEO domain). */
+async function domainSelectorBar(api) {
+  if (!api.isLive || typeof api.tenantDomains !== 'function') return '';
+  try {
+    const info = await api.tenantDomains();
+    if (!info || !Array.isArray(info.domains) || info.domains.length <= 1) return '';
+    const active = info.selected || info.primary || info.domains[0];
+    return `<div class="seo-domain-bar" data-seo-domain-bar="1">
+      <span class="seo-domain-bar__label">${icon('language')}Site domain</span>
+      <select class="seo-domain-bar__select" data-seo-domain-select aria-label="Select site domain">
+        ${info.domains.map(d => `<option value="${esc(d)}"${d === active ? ' selected' : ''}>${esc(d)}${d === info.primary ? ' (primary)' : ''}</option>`).join('')}
+      </select>
+    </div>`;
+  } catch (_) {
+    return '';
+  }
+}
+
+/** Build keyword position distribution parts from latest snapshot counts. */
+function positionPartsFromSnapshot(s) {
+  if (!s || typeof s !== 'object') return [];
+  const top3 = isNum(s.top3_count) ? Math.max(0, s.top3_count) : 0;
+  const top10 = isNum(s.top10_count) ? Math.max(0, s.top10_count) : 0;
+  const top20 = isNum(s.top20_count) ? Math.max(0, s.top20_count) : 0;
+  const total = isNum(s.total_keywords) ? Math.max(0, s.total_keywords) : 0;
+  const p4to10 = Math.max(0, top10 - top3);
+  const p11to20 = Math.max(0, top20 - top10);
+  const p21plus = Math.max(0, total - Math.max(top20, top10, top3));
+  return [
+    { label: 'Top 3', value: top3, display: String(top3) },
+    { label: 'Pos 4–10', value: p4to10, display: String(p4to10) },
+    { label: 'Pos 11–20', value: p11to20, display: String(p11to20) },
+    { label: 'Pos 21+', value: p21plus, display: String(p21plus) }
+  ].filter(p => p.value > 0);
+}
+
+/** Build keyword position distribution parts from a keyword rows array. */
+function positionPartsFromKeywords(list) {
+  const kws = Array.isArray(list) ? list : [];
+  let top3 = 0, p4to10 = 0, p11to20 = 0, p21 = 0;
+  for (const k of kws) {
+    if (!k || !isNum(k.pos) || k.pos <= 0) continue;
+    if (k.pos <= 3) top3++;
+    else if (k.pos <= 10) p4to10++;
+    else if (k.pos <= 20) p11to20++;
+    else p21++;
+  }
+  return [
+    { label: 'Top 3', value: top3, display: String(top3) },
+    { label: 'Pos 4–10', value: p4to10, display: String(p4to10) },
+    { label: 'Pos 11–20', value: p11to20, display: String(p11to20) },
+    { label: 'Pos 21+', value: p21, display: String(p21) }
+  ].filter(p => p.value > 0);
+}
+
+function parseReportScore(scoreStr) {
+  if (typeof scoreStr !== 'string') return null;
+  const m = scoreStr.match(/^(\d+)\s*\/\s*100$/);
+  return m ? Number(m[1]) : null;
+}
+
+/* ==========================================================================
+   1. OVERVIEW (found.overview)
+   ========================================================================== */
 export async function overview({ api }) {
-  const [res, hist] = api.isLive
-    ? await Promise.all([api.get('seo.snapshots'), api.get('seo.history')])
-    : [await api.get('seo.snapshots'), null];
-  const s = res.data?.latest || {};
+  const [domBar, res, hist, auditsRes, compRes, alertsRes, localRes] = api.isLive
+    ? await Promise.all([
+        domainSelectorBar(api),
+        api.get('seo.snapshots'),
+        api.get('seo.history'),
+        api.get('seo.audits'),
+        api.get('seo.competitors'),
+        api.get('seo.alerts'),
+        api.get('seo.local')
+      ])
+    : ['', await api.get('seo.snapshots'), null, null, null, null, null];
+
+  const s = res.ok && res.data?.latest ? res.data.latest : {};
+  const hasSnap = res.ok && (isNum(s.total_keywords) || isNum(s.top3_count) || isNum(s.top10_count) || isNum(s.backlinks_count));
   const h = hist && hist.ok ? hist.data : null;
   const dl = h ? h.deltas : {};
-  const liveMovers = () => {
-    if (!h || h.count < 2) {
-      return notConnected('Month-to-month movement', 'Not enough daily snapshots yet to show a trend.');
+
+  // Sparkline series from snapshot history (live)
+  const kwSparkVals = h && Array.isArray(h.series) ? h.series.map(p => p.keywords) : [];
+  const p1SparkVals = h && Array.isArray(h.series) ? h.series.map(p => p.top10) : [];
+  const blSparkVals = h && Array.isArray(h.series) ? h.series.map(p => p.backlinks) : [];
+
+  // Gauges & distribution
+  const auditData = auditsRes && auditsRes.ok ? auditsRes.data : null;
+  const healthGaugeHtml = api.isLive
+    ? safeGauge({
+        connected: Boolean(auditData && auditData.has_data),
+        label: 'SEO Site Health',
+        value: auditData?.latest_score ?? null,
+        display: isNum(auditData?.latest_score) ? `${auditData.latest_score}/100` : null,
+        max: 100,
+        stopLine: 70,
+        stopDisplay: '70',
+        direction: 'above',
+        note: auditData?.latest_date ? `Last crawl ${auditData.latest_date}` : 'No site health audit on file yet'
+      })
+    : safeGauge({
+        connected: hasSnap,
+        label: 'SEO Site Health',
+        value: hasSnap ? 84 : null,
+        display: hasSnap ? '84/100' : null,
+        max: 100,
+        stopLine: 70,
+        stopDisplay: '70',
+        direction: 'above',
+        note: 'Demo site health score'
+      });
+
+  const posParts = positionPartsFromSnapshot(s);
+  const posDonutHtml = safeDonut({
+    connected: hasSnap && posParts.length > 0,
+    label: 'Keyword positions',
+    parts: posParts,
+    centerValue: isNum(s.total_keywords) ? String(s.total_keywords) : '',
+    centerLabel: 'terms',
+    note: 'No keyword position breakdown yet'
+  });
+
+  const locData = localRes && localRes.ok ? localRes.data : null;
+  const locRating = api.isLive ? (locData?.rating ?? null) : (res.ok ? res.data?.gbp?.rating ?? null : null);
+  const locReviews = api.isLive ? (locData?.review_count ?? null) : (res.ok ? res.data?.gbp?.reviews ?? null : null);
+  const localGaugeHtml = safeGauge({
+    connected: isNum(locRating) && locRating > 0,
+    label: 'Google Business Rating',
+    value: locRating,
+    display: isNum(locRating) ? `${locRating.toFixed(1)}★` : null,
+    max: 5,
+    stopLine: 4.0,
+    stopDisplay: '4.0★',
+    direction: 'above',
+    note: isNum(locReviews) ? `${locReviews} Google review${locReviews === 1 ? '' : 's'}` : 'No Google rating measured yet'
+  });
+
+  // 30-day search trend multi-series line chart
+  const trendBody = () => {
+    if (!api.isLive) {
+      return table({
+        cols: [
+          { label: 'Search term', get: r => safeCellText(r.kw), strong: true },
+          { label: 'Was', get: r => safeCellText(r.was), num: true, mute: true },
+          { label: 'Now', get: r => safeCellText(r.now), num: true },
+          { label: '', html: true, get: r => r.dir === 'up'
+              ? pill(`+${r.was - r.now}`, 'ok') : pill(`-${r.now - r.was}`, 'bad') }
+        ],
+        rows: res.data?.movers || []
+      });
     }
-    const pts = h.series.map(p => ({ x: p.label, y: p.keywords }));
-    const fmtD = (n, lbl) => (typeof n === 'number' && Number.isFinite(n) ? `${n > 0 ? '+' : ''}${n} ${lbl}` : null);
-    const changes = [fmtD(dl.total_keywords, 'tracked terms'), fmtD(dl.top10, 'page-one terms'), fmtD(dl.backlinks, 'backlinks')].filter(Boolean);
+    if (!h || h.count < 2) {
+      return notConnectedChart({
+        label: '30-day search trend',
+        note: 'Not enough daily snapshots yet to show a trend.',
+        icon: 'show_chart'
+      });
+    }
+    const fmtD = (n, lbl) => (isNum(n) ? `${n > 0 ? '+' : ''}${n} ${lbl}` : null);
+    const changes = [
+      fmtD(dl.total_keywords, 'tracked terms'),
+      fmtD(dl.top10, 'page-one terms'),
+      fmtD(dl.backlinks, 'backlinks')
+    ].filter(Boolean);
+    const chartHtml = safeLineChart({
+      connected: true,
+      label: '30-day search trend',
+      series: [
+        { name: 'Tracked terms', points: h.series.map(p => ({ x: p.label, y: p.keywords })) },
+        { name: 'Page one', points: h.series.map(p => ({ x: p.label, y: p.top10 })) },
+        { name: 'Backlinks', points: h.series.map(p => ({ x: p.label, y: p.backlinks })) }
+      ]
+    });
     return `<div style="padding:16px">
-      ${lineChart({ series: [{ name: 'Tracked terms', points: pts }] })}
-      ${note(`Snapshot trend (${h.from_label} to ${h.to_label}, ${h.count} snapshots)${changes.length ? `: ${changes.join(' · ')}` : ''}. Per-keyword movers are not tracked separately yet.`)}
+      ${chartHtml}
+      <div class="seo-spark-wrap">
+        <span class="muted" style="font-size:12px">Terms</span>${safeSpark({ connected: kwSparkVals.filter(isNum).length >= 2, values: kwSparkVals, label: 'Tracked terms trend' })}
+        <span class="muted" style="font-size:12px">Page 1</span>${safeSpark({ connected: p1SparkVals.filter(isNum).length >= 2, values: p1SparkVals, label: 'Page-one trend' })}
+        <span class="muted" style="font-size:12px">Links</span>${safeSpark({ connected: blSparkVals.filter(isNum).length >= 2, values: blSparkVals, label: 'Backlinks trend' })}
+      </div>
+      ${note(`Snapshot trend (${h.from_label} to ${h.to_label}, ${h.count} snapshots)${changes.length ? `: ${changes.join(' · ')}` : ''}.`)}
     </div>`;
   };
+
+  // Competitor comparison hbar
+  const compData = compRes && compRes.ok ? compRes.data : null;
+  const compRows = (compData?.competitors || []).slice(0, 6).map(c => ({
+    label: safeCellText(c.domain),
+    value: c.common_keywords ?? c.organic_keywords ?? c.rank,
+    display: c.common_keywords != null ? `${c.common_keywords} shared`
+      : (c.organic_keywords != null ? `${c.organic_keywords} kws` : (c.rank != null ? `DR ${c.rank}` : '—'))
+  }));
+  const compHtml = safeHbar({
+    connected: Boolean(compData && compData.has_data && compRows.some(r => isNum(r.value))),
+    label: 'Competitor comparison',
+    rows: compRows,
+    note: 'No competitor comparison data collected yet'
+  });
+
+  // What we are working on (SEO alerts in live mode; fixture working list in demo)
+  const alertList = alertsRes && alertsRes.ok ? (alertsRes.data?.alerts || []) : [];
+  const workingBody = api.isLive
+    ? (alertList.length
+        ? rows(alertList.slice(0, 8).map(a => ({
+            icon: a.severity === 'critical' || a.severity === 'high' ? 'warning' : 'engineering',
+            title: safeCellText(a.title, 'SEO update'),
+            meta: [safeCellText(a.message, ''), safeCellText(a.when, '')].filter(Boolean).join(' · '),
+            side: pill(a.is_read ? 'Reviewed' : 'Active', a.is_read ? 'neutral' : 'info')
+          })))
+        : notConnectedChart({
+            label: 'SEO alerts & active work',
+            note: 'No active SEO alerts on record yet.',
+            icon: 'engineering'
+          }))
+    : rows((res.data?.working || []).map(w => ({
+        icon: w.icon, title: safeCellText(w.title), meta: safeCellText(w.meta, ''), side: pill(safeCellText(w.status, 'Active'), 'info')
+      })));
+
   return `
   ${pageHead({ eyebrow: 'Get found', title: 'Being found online', sub,
     actions: [{ label: 'Full report', icon: 'description', href: '#/found/reports' }] })}
-  ${tiles(res.ok ? [
-    api.metric({ value: s.top3_count, display: String(s.top3_count ?? ''), state: 'ok',
-      icon: 'looks_3', label: 'Search terms in the top 3',
-      delta: api.isLive ? computedDelta(dl.top3) : { dir: 'up', label: '+3' },
-      link: { href: '#/found/rankings', label: 'See them' } }),
-    api.metric({ value: s.top10_count, display: String(s.top10_count ?? ''), state: 'ok',
-      icon: 'trending_up', label: 'On page one',
-      delta: api.isLive ? computedDelta(dl.top10) : { dir: 'up', label: '+6' } }),
-    api.metric({ value: s.total_keywords, display: String(s.total_keywords ?? ''), state: 'ok',
-      icon: 'manage_search', label: 'Terms you show up for',
-      delta: api.isLive ? computedDelta(dl.total_keywords) : undefined }),
-    api.metric({ value: s.backlinks_count, display: String(s.backlinks_count ?? ''), state: 'ok',
-      icon: 'link', label: 'Sites linking to you',
-      delta: api.isLive ? computedDelta(dl.backlinks) : { dir: 'up', label: '+12' },
-      link: { href: '#/found/backlinks', label: 'Backlinks' } })
+  ${domBar}
+  ${tiles(hasSnap ? [
+    isNum(s.top3_count)
+      ? api.metric({ value: s.top3_count, display: String(s.top3_count), state: 'ok',
+          icon: 'looks_3', label: 'Search terms in the top 3',
+          delta: api.isLive ? computedDelta(dl.top3) : { dir: 'up', label: '+3' },
+          link: { href: '#/found/rankings', label: 'See them' } })
+      : api.unknownMetric('Search terms in the top 3', { note: 'Not measured yet' }, { icon: 'looks_3', link: { href: '#/found/rankings', label: 'See them' } }),
+    isNum(s.top10_count)
+      ? api.metric({ value: s.top10_count, display: String(s.top10_count), state: 'ok',
+          icon: 'trending_up', label: 'On page one',
+          delta: api.isLive ? computedDelta(dl.top10) : { dir: 'up', label: '+6' } })
+      : api.unknownMetric('On page one', { note: 'Not measured yet' }, { icon: 'trending_up' }),
+    isNum(s.total_keywords)
+      ? api.metric({ value: s.total_keywords, display: String(s.total_keywords), state: 'ok',
+          icon: 'manage_search', label: 'Terms you show up for',
+          delta: api.isLive ? computedDelta(dl.total_keywords) : undefined })
+      : api.unknownMetric('Terms you show up for', { note: 'Not measured yet' }, { icon: 'manage_search' }),
+    isNum(s.backlinks_count)
+      ? api.metric({ value: s.backlinks_count, display: String(s.backlinks_count), state: 'ok',
+          icon: 'link', label: 'Sites linking to you',
+          delta: api.isLive ? computedDelta(dl.backlinks) : { dir: 'up', label: '+12' },
+          link: { href: '#/found/backlinks', label: 'Backlinks' } })
+      : api.unknownMetric('Sites linking to you', { note: 'Not measured yet' }, { icon: 'link', link: { href: '#/found/backlinks', label: 'Backlinks' } })
   ] : [
     api.unknownMetric('Search terms in the top 3', res, { icon: 'looks_3', link: { href: '#/found/rankings', label: 'See them' } }),
     api.unknownMetric('On page one', res, { icon: 'trending_up' }),
     api.unknownMetric('Terms you show up for', res, { icon: 'manage_search' }),
     api.unknownMetric('Sites linking to you', res, { icon: 'link', link: { href: '#/found/backlinks', label: 'Backlinks' } })
   ])}
+  <div class="seo-gauges-grid">
+    <div class="card seo-gauge-card">${healthGaugeHtml}</div>
+    <div class="card seo-gauge-card">${posDonutHtml}</div>
+    <div class="card seo-gauge-card">${localGaugeHtml}</div>
+  </div>
   ${grid(`
     ${block({ title: api.isLive ? '30-day search trend' : 'Biggest movers this month', icon: 'moving', flush: true,
-      body: api.isLive ? liveMovers() : table({ cols: [
-        { label: 'Search term', key: 'kw', strong: true },
-        { label: 'Was', key: 'was', num: true, mute: true },
-        { label: 'Now', key: 'now', num: true },
-        { label: '', html: true, get: r => r.dir === 'up'
-            ? pill(`+${r.was - r.now}`, 'ok') : pill(`-${r.now - r.was}`, 'bad') }
-      ], rows: res.data?.movers || [] }) })}
+      body: trendBody() })}
     ${block({ title: 'What we are working on', icon: 'engineering', flush: true,
-      body: api.isLive ? notConnected('The work list', 'The list of what we are working on is not connected to this page yet.') : rows((res.data?.working || []).map(w => ({
-        icon: w.icon, title: w.title, meta: w.meta, side: pill(w.status, 'info') })) ) })}
+      body: workingBody })}
   `)}
+  ${api.isLive ? block({ title: 'Competitor comparison', icon: 'leaderboard', body: compHtml }) : ''}
   ${res.ok ? note(api.isLive
     ? 'Counts on this page come from the latest saved search snapshot. The Where you rank page lists each term with the date it was last checked, so its term count can differ.'
     : 'These numbers come from real daily search-position tracking, refreshed every morning.') : ''}`;
 }
 
+/* ==========================================================================
+   2. RANKINGS (found.rankings)
+   ========================================================================== */
 export async function rankings({ api }) {
-  const res = api.isLive ? await api.get('seo.keywords') : await api.get('seo.snapshots');
+  const [domBar, res, trackedRes, histRes] = api.isLive
+    ? await Promise.all([
+        domainSelectorBar(api),
+        api.get('seo.keywords'),
+        api.get('seo.tracked'),
+        api.get('seo.history')
+      ])
+    : ['', await api.get('seo.snapshots'), null, null];
+
+  const baseRows = res.ok ? (res.data?.keywords || []) : [];
+  const trackedRows = trackedRes && trackedRes.ok ? (trackedRes.data?.keywords || []) : [];
+  // Merge tracked keywords (which carry change/prev_pos) with accumulated keywords without duplicates
+  const byKw = new Map();
+  for (const r of baseRows) byKw.set(String(r.kw || '').toLowerCase(), { ...r });
+  for (const t of trackedRows) {
+    const k = String(t.kw || '').toLowerCase();
+    if (!k) continue;
+    const prev = byKw.get(k);
+    if (prev) {
+      byKw.set(k, {
+        ...prev,
+        pos: isNum(t.pos) ? t.pos : prev.pos,
+        change: isNum(t.change) ? t.change : prev.change,
+        vol: isNum(t.vol) ? t.vol : prev.vol,
+        page: t.page && t.page !== '—' ? t.page : prev.page
+      });
+    } else {
+      byKw.set(k, { ...t });
+    }
+  }
+  const allRows = [...byKw.values()].sort((a, b) => (a.pos == null) - (b.pos == null) || (a.pos ?? 999) - (b.pos ?? 999));
+
+  const top3Cnt = allRows.filter(r => isNum(r.pos) && r.pos <= 3).length;
+  const p1Cnt = allRows.filter(r => isNum(r.pos) && r.pos <= 10).length;
+  const upCnt = allRows.filter(r => isNum(r.change) && r.change > 0).length;
+  const downCnt = allRows.filter(r => isNum(r.change) && r.change < 0).length;
+
+  const posParts = positionPartsFromKeywords(allRows);
+  const posDonut = safeDonut({
+    connected: allRows.length > 0 && posParts.length > 0,
+    label: 'Ranking distribution',
+    parts: posParts,
+    centerValue: String(allRows.length),
+    centerLabel: 'terms',
+    note: 'No keyword positions stored yet'
+  });
+
+  const topVolRows = allRows
+    .filter(r => isNum(r.vol) && r.vol > 0)
+    .slice()
+    .sort((a, b) => b.vol - a.vol)
+    .slice(0, 6)
+    .map(r => ({ label: r.kw, value: r.vol, display: `${r.vol.toLocaleString()}/mo` }));
+  const volHbar = safeHbar({
+    connected: topVolRows.length > 0,
+    label: 'Highest search volume terms',
+    rows: topVolRows,
+    note: 'No search volume figures stored yet'
+  });
+
+  const h = histRes && histRes.ok ? histRes.data : null;
+  const serpTrend = safeLineChart({
+    connected: Boolean(h && h.count >= 2),
+    label: 'SERP history trend',
+    series: h && h.count >= 2 ? [
+      { name: 'Page one', points: h.series.map(p => ({ x: p.label, y: p.top10 })) },
+      { name: 'Tracked terms', points: h.series.map(p => ({ x: p.label, y: p.keywords })) }
+    ] : [],
+    note: 'Need at least 2 daily snapshots to draw SERP history'
+  });
+
+  const tableHtml = allRows.length
+    ? `<div class="tablewrap" id="rankingsTable"><table>
+        <thead><tr>
+          <th>Search term</th>
+          <th class="num">Position</th>
+          <th class="num">Change</th>
+          <th class="num">Searches / mo</th>
+          <th>Your page</th>
+        </tr></thead>
+        <tbody>${allRows.map(r => {
+          const kwText = safeCellText(r.kw);
+          const pageText = safeCellText(r.page);
+          const posStr = isNum(r.pos) ? String(r.pos) : '—';
+          const volStr = isNum(r.vol) ? r.vol.toLocaleString() : '—';
+          const chgHtml = isNum(r.change) && r.change > 0 ? pill(`+${r.change}`, 'ok')
+            : isNum(r.change) && r.change < 0 ? pill(String(r.change), 'bad')
+            : pill('—', 'neutral');
+          return `<tr data-kw="${esc(kwText.toLowerCase())}" data-page="${esc(pageText.toLowerCase())}" data-pos="${isNum(r.pos) ? r.pos : ''}" data-change="${isNum(r.change) ? r.change : ''}">
+            <td class="cell-strong">${esc(kwText)}</td>
+            <td class="num">${esc(posStr)}</td>
+            <td class="num">${chgHtml}</td>
+            <td class="num cell-mute">${esc(volStr)}</td>
+            <td class="cell-mute">${esc(pageText)}</td>
+          </tr>`;
+        }).join('')}</tbody>
+      </table></div>`
+    : (res.ok
+        ? empty({ icon: 'trending_up', title: 'No ranked keywords stored yet', note: 'Tracked keywords will appear here once search positions are checked.' })
+        : liveBody(res, () => '', { what: 'your rankings', icon: 'trending_up' }));
+
   return `
   ${pageHead({ eyebrow: 'Get found', title: 'Where you rank', sub:
     'Every search term you appear for, and what position you hold. Position 1–3 is where nearly all the clicks go.' })}
-  ${api.isLive ? '' : filterbar([{ label: 'All terms' }, { label: 'Top 3', count: 8 }, { label: 'Page 1', count: 22 },
-               { label: 'Improving', count: 14 }, { label: 'Slipping', count: 3 }])}
-  ${liveBody(res, data => block({ flush: true, body: table({
-    cols: [
-      { label: 'Search term', key: 'kw', strong: true },
-      { label: 'Position', key: 'pos', num: true },
-      { label: 'Change', html: true, num: true, get: r =>
-          r.change > 0 ? pill(`+${r.change}`, 'ok') : r.change < 0 ? pill(String(r.change), 'bad') : pill('—', 'neutral') },
-      { label: 'Searches / mo', key: 'vol', num: true, mute: true },
-      { label: 'Your page', key: 'page', mute: true }
-    ],
-    rows: data?.keywords || []
-  }) }) + (data?.as_of_label ? note(`Each position is from its term's last check (checked ${data.as_of_label}) — not a live reading, and no month-to-month change is shown.`) : ''),
-  { what: 'your rankings', icon: 'trending_up' })}`;
+  ${domBar}
+  <div class="seo-charts-grid">
+    ${block({ title: 'Ranking distribution', icon: 'donut_large', body: posDonut })}
+    ${block({ title: 'Top search volume', icon: 'bar_chart', body: volHbar })}
+  </div>
+  ${api.isLive ? block({ title: 'SERP history trend', icon: 'show_chart', body: serpTrend }) : ''}
+  <div class="seo-toolbar">
+    ${filterbar([
+      { label: 'All terms', val: 'all', count: allRows.length },
+      { label: 'Top 3', val: 'top3', count: top3Cnt },
+      { label: 'Page 1', val: 'page1', count: p1Cnt },
+      { label: 'Improving', val: 'up', count: upCnt },
+      { label: 'Slipping', val: 'down', count: downCnt }
+    ], 0, { group: 'rankings' })}
+    <input type="search" class="seo-search-input" data-rankings-search placeholder="Filter keywords or pages…" aria-label="Filter keywords or pages">
+  </div>
+  ${block({ flush: true, body: tableHtml })}
+  ${res.ok && res.data?.as_of_label ? note(`Each position is from its term's last check (checked ${res.data.as_of_label}).`) : ''}`;
 }
 
+/* ==========================================================================
+   3. LOCAL / GOOGLE BUSINESS (found.local)
+   ========================================================================== */
 export async function local({ api }) {
   const head = pageHead({ eyebrow: 'Get found', title: 'Your Google Business listing', sub:
     'The single biggest lever for a local business. This is what people see in Maps and the local results.' });
+
   if (api.isLive) {
-    const [res, connRes] = await Promise.all([api.get('seo.local'), api.connectorStates()]);
+    const [domBar, res, gridRes, connRes] = await Promise.all([
+      domainSelectorBar(api),
+      api.get('seo.local'),
+      api.get('seo.localGrid'),
+      api.connectorStates()
+    ]);
     const connState = resolveConnectorState(connRes, 'google_business', true);
     const connIsLive = connState && connState.connected === true;
+
+    // If a completed local-grid run exists without inline points, fetch the run details
+    let gridRun = gridRes && gridRes.ok && gridRes.data?.has_data ? gridRes.data.latest_run : null;
+    if (gridRun && gridRun.run_id && (!gridRun.points || !gridRun.points.length) && typeof api.getLocalGridRun === 'function') {
+      const detail = await api.getLocalGridRun(gridRun.run_id);
+      if (detail.ok && detail.data && Array.isArray(detail.data.points)) {
+        gridRun = { ...gridRun, points: detail.data.points, size: detail.data.size || gridRun.size };
+      }
+    }
+
+    const geoHtml = geoGrid({
+      connected: Boolean(gridRun && Array.isArray(gridRun.points) && gridRun.points.length > 0),
+      label: 'Local Map Pack Grid',
+      size: gridRun?.size || 0,
+      points: gridRun?.points || [],
+      keyword: gridRun?.keyword || '',
+      note: 'No local map grid scan on file yet'
+    });
+
     if (!res.ok) {
-      return `${head}${block({ body: liveBody(res, () => '', { what: 'your Google Business data', icon: 'storefront' }) })}
+      return `${head}${domBar}
+      <div class="seo-charts-grid">
+        <div class="card seo-gauge-card">${safeGauge({ connected: false, label: 'Google Business Rating', note: 'Google Business data not connected yet' })}</div>
+        ${block({ title: 'Local Map Pack Grid', icon: 'grid_on', body: geoHtml })}
+      </div>
+      ${block({ body: liveBody(res, () => '', { what: 'your Google Business data', icon: 'storefront' }) })}
       ${connectorCard('google_business', connState)}`;
     }
+
     const d = res.data;
+    const ratingGauge = safeGauge({
+      connected: isNum(d.rating) && d.rating > 0,
+      label: 'Google Business Rating',
+      value: d.rating,
+      display: isNum(d.rating) ? `${d.rating.toFixed(1)}★` : null,
+      max: 5,
+      stopLine: 4.0,
+      stopDisplay: '4.0★',
+      direction: 'above',
+      note: d.rating_source === 'computed_from_reviews' ? 'Computed from stored Google reviews' : 'No rating measured yet'
+    });
+
+    const starDist = d.star_distribution;
+    const starRows = starDist ? [5, 4, 3, 2, 1].map(st => ({
+      label: `${st}★`,
+      value: starDist[st] ?? 0,
+      display: String(starDist[st] ?? 0)
+    })) : [];
+    const starHbar = safeHbar({
+      connected: Boolean(starDist && starRows.some(r => r.value > 0)),
+      label: 'Review star distribution',
+      rows: starRows,
+      note: 'No review star breakdown stored yet'
+    });
+
     if (!d.has_data && !connIsLive) {
-      return `${head}${connectorCard('google_business', connState)}`;
+      return `${head}${domBar}
+      <div class="seo-charts-grid">
+        <div class="card seo-gauge-card">${ratingGauge}</div>
+        ${block({ title: 'Local Map Pack Grid', icon: 'grid_on', body: geoHtml })}
+      </div>
+      ${connectorCard('google_business', connState)}`;
     }
+
     const ratingNote = d.rating_source === 'computed_from_reviews' ? 'From stored Google reviews' : undefined;
     const profileRows = d.profile ? [
-      d.profile.name ? { icon: 'storefront', title: d.profile.name, meta: 'Business name on listing', side: pill('Found', 'ok') } : null,
-      d.profile.address ? { icon: 'location_on', title: d.profile.address, meta: 'Listed address', side: pill('Found', 'ok') } : null,
-      d.profile.category ? { icon: 'category', title: d.profile.category, meta: 'Primary category', side: pill('Found', 'ok') } : null
+      d.profile.name ? { icon: 'storefront', title: safeCellText(d.profile.name), meta: 'Business name on listing', side: pill('Found', 'ok') } : null,
+      d.profile.address ? { icon: 'location_on', title: safeCellText(d.profile.address), meta: 'Listed address', side: pill('Found', 'ok') } : null,
+      d.profile.category ? { icon: 'category', title: safeCellText(d.profile.category), meta: 'Primary category', side: pill('Found', 'ok') } : null
     ].filter(Boolean) : [];
     const reviewRows = (d.recent_reviews || []).map(r => ({
       icon: 'reviews',
-      title: r.text || (r.rating !== null ? `${r.rating}★ review` : 'Google review'),
-      meta: [r.author, r.date].filter(Boolean).join(' · ') || 'Stored Google review',
+      title: safeCellText(r.text, '') || (r.rating !== null ? `${r.rating}★ review` : 'Google review'),
+      meta: [safeCellText(r.author, ''), safeCellText(r.date, '')].filter(Boolean).join(' · ') || 'Stored Google review',
       side: r.rating !== null ? pill(`${r.rating}★`, r.rating >= 4 ? 'ok' : 'warn') : ''
     }));
-    return `${head}
+    return `${head}${domBar}
     ${tiles([
       d.rating !== null
         ? api.metric({ value: d.rating, display: `${d.rating.toFixed(1)}★`, state: 'ok', icon: 'star', label: 'Star rating', note: ratingNote })
@@ -135,6 +554,11 @@ export async function local({ api }) {
         : api.unknownMetric('Local listing checks', { note: 'No local checks yet' }, { icon: 'map' }),
       api.unknownMetric('Calls from Maps', { note: connIsLive ? 'No Maps call counts yet' : 'Needs Google profile access' }, { icon: 'call' })
     ])}
+    <div class="seo-gauges-grid">
+      <div class="card seo-gauge-card">${ratingGauge}</div>
+      ${block({ title: 'Review breakdown', icon: 'bar_chart', body: starHbar })}
+      ${block({ title: 'Local Map Pack Grid', icon: 'grid_on', body: geoHtml })}
+    </div>
     ${grid(`
       ${block({ title: 'Recent Google reviews', icon: 'reviews', flush: true,
         body: reviewRows.length ? rows(reviewRows) : empty({ icon: 'reviews', title: 'No review text stored yet' }) })}
@@ -144,6 +568,8 @@ export async function local({ api }) {
     ${connState.connected === true ? connectorCard('google_business', connState)
       : (connState.connected === false ? connectorCard('google_business', connState) : '')}`;
   }
+
+  // Fixture mode
   const res = await api.get('seo.snapshots');
   const g = res.data?.gbp || {};
   return `${head}
@@ -162,51 +588,215 @@ export async function local({ api }) {
     ]),
     api.unknownMetric('Calls from Maps', { note: 'Needs Google profile access' }, { icon: 'call' })
   ])}
+  <div class="seo-charts-grid">
+    <div class="card seo-gauge-card">${safeGauge({ connected: res.ok && isNum(g.rating), label: 'Google Business Rating', value: g.rating, display: isNum(g.rating) ? `${g.rating}★` : null, max: 5, stopLine: 4.0, stopDisplay: '4.0★', direction: 'above' })}</div>
+    ${block({ title: 'Local Map Pack Grid', icon: 'grid_on', body: geoGrid({ connected: false, label: 'Local Map Pack Grid', note: 'Available on live business hubs with a grid scan' }) })}
+  </div>
   ${block({ title: 'Listing health', icon: 'fact_check', flush: true,
     body: rows((g.checks || []).map(c => ({
       icon: c.ok ? 'check_circle' : 'error', title: c.label, meta: c.note,
       side: pill(c.ok ? 'Good' : 'Needs work', c.ok ? 'ok' : 'warn') }))) })}`;
 }
 
+/* ==========================================================================
+   4. AI VISIBILITY (found.ai)
+   ========================================================================== */
 export async function ai({ api }) {
+  const head = pageHead({ eyebrow: 'Get found', title: 'Showing up in AI answers', sub:
+    'More people ask ChatGPT and Google\'s AI for recommendations every month. We track whether you get named.' });
+
+  if (api.isLive) {
+    const [domBar, res] = await Promise.all([domainSelectorBar(api), api.get('seo.ai')]);
+    const d = res.ok && res.data ? res.data : null;
+    const connected = Boolean(d && d.has_data);
+
+    const shareGauge = safeGauge({
+      connected: connected && isNum(d.share_pct),
+      label: 'AI Visibility Share',
+      value: d?.share_pct ?? null,
+      display: isNum(d?.share_pct) ? `${d.share_pct}%` : null,
+      max: 100,
+      stopLine: 25,
+      stopDisplay: '25%',
+      direction: 'above',
+      note: connected ? 'Share of AI visibility checks citing your business' : 'AI visibility tracking has no stored runs yet'
+    });
+
+    const sent = d?.sentiment;
+    const sentParts = sent ? [
+      { label: 'Positive', value: sent.positive, display: String(sent.positive) },
+      { label: 'Neutral', value: sent.neutral, display: String(sent.neutral) },
+      { label: 'Negative', value: sent.negative, display: String(sent.negative) }
+    ].filter(p => p.value > 0) : [];
+    const sentDonut = safeDonut({
+      connected: connected && sentParts.length > 0,
+      label: 'Mention sentiment',
+      parts: sentParts,
+      centerValue: sentParts.length ? String(sentParts.reduce((a, p) => a + p.value, 0)) : '',
+      centerLabel: 'mentions',
+      note: 'No sentiment breakdown stored yet'
+    });
+
+    const srcRows = (d?.top_sources || []).slice(0, 6).map(s => ({
+      label: safeCellText(s.domain), value: s.count, display: String(s.count)
+    }));
+    const srcHbar = safeHbar({
+      connected: connected && srcRows.length > 0,
+      label: 'Top citing sources',
+      rows: srcRows,
+      note: 'No citing sources recorded yet'
+    });
+
+    return `${head}${domBar}
+    ${tiles([
+      connected && isNum(d.mention_count)
+        ? api.metric({ value: d.mention_count, display: String(d.mention_count), state: 'ok', icon: 'smart_toy', label: 'Times you were named' })
+        : api.unknownMetric('Times you were named', res.ok ? { note: 'Not connected yet' } : res, { icon: 'smart_toy' }),
+      connected && isNum(d.query_count)
+        ? api.metric({ value: d.query_count, display: String(d.query_count), state: 'ok', icon: 'quiz', label: 'AI checks recorded' })
+        : api.unknownMetric('AI checks recorded', res.ok ? { note: 'Not connected yet' } : res, { icon: 'quiz' }),
+      connected && isNum(d.share_pct)
+        ? api.metric({ value: d.share_pct, display: `${d.share_pct}%`, state: d.share_pct >= 25 ? 'ok' : 'warn', icon: 'donut_small', label: 'Share of answers' })
+        : api.unknownMetric('Share of answers', res.ok ? { note: 'Not connected yet' } : res, { icon: 'donut_small' })
+    ])}
+    <div class="seo-gauges-grid">
+      <div class="card seo-gauge-card">${shareGauge}</div>
+      <div class="card seo-gauge-card">${sentDonut}</div>
+      ${block({ title: 'Top citing sources', icon: 'source', body: srcHbar })}
+    </div>
+    ${block({ title: 'AI mentions & checks', icon: 'help', flush: true,
+      body: connected && d.rows.length
+        ? table({
+            cols: [
+              { label: 'Question / Topic', get: r => safeCellText(r.q, 'AI visibility check'), strong: true },
+              { label: 'Are you named?', html: true, get: r => r.named ? pill('Yes', 'ok') : pill('Not yet', 'neutral') },
+              { label: 'Source / Result', get: r => safeCellText(r.who), mute: true },
+              { label: 'Date', get: r => safeCellText(r.date), mute: true }
+            ],
+            rows: d.rows
+          })
+        : notConnectedChart({ label: 'AI mentions & checks', note: 'No AI visibility checks recorded for this domain yet.', icon: 'smart_toy' }) })}`;
+  }
+
+  // Fixture mode
   const res = await api.get('seo.snapshots');
-  return `
-  ${pageHead({ eyebrow: 'Get found', title: 'Showing up in AI answers', sub:
-    'More people ask ChatGPT and Google\'s AI for recommendations every month. We track whether you get named.' })}
-  ${tiles(res.ok ? [
-    api.metric({ value: res.data?.ai?.mentions, display: String(res.data?.ai?.mentions ?? ''),
+  const aiData = res.ok && res.data?.ai ? res.data.ai : {};
+  const hasAi = res.ok && (isNum(aiData.mentions) || isNum(aiData.questions) || isNum(aiData.share));
+  return `${head}
+  ${tiles(hasAi ? [
+    api.metric({ value: aiData.mentions, display: String(aiData.mentions),
       state: 'ok', icon: 'smart_toy', label: 'Times you were named',
       delta: { dir: 'up', label: '+5' } }),
-    api.metric({ value: res.data?.ai?.questions, display: String(res.data?.ai?.questions ?? ''),
+    api.metric({ value: aiData.questions, display: String(aiData.questions),
       state: 'ok', icon: 'quiz', label: 'Questions we track' }),
-    api.metric({ value: res.data?.ai?.share, display: `${res.data?.ai?.share ?? ''}%`,
+    api.metric({ value: aiData.share, display: `${aiData.share}%`,
       state: 'warn', icon: 'donut_small', label: 'Share of answers',
-      note: api.isLive ? undefined : 'Against 6 local competitors' })
+      note: 'Against 6 local competitors' })
   ] : [
     api.unknownMetric('Times you were named', res, { icon: 'smart_toy' }),
     api.unknownMetric('Questions we track', res, { icon: 'quiz' }),
     api.unknownMetric('Share of answers', res, { icon: 'donut_small' })
   ])}
+  <div class="seo-charts-grid">
+    <div class="card seo-gauge-card">${safeGauge({ connected: hasAi && isNum(aiData.share), label: 'AI Visibility Share', value: aiData.share, display: isNum(aiData.share) ? `${aiData.share}%` : null, max: 100, stopLine: 25, stopDisplay: '25%', direction: 'above' })}</div>
+  </div>
   ${block({ title: 'Questions people ask', icon: 'help', flush: true, body: table({
     cols: [
-      { label: 'Question', key: 'q', strong: true },
+      { label: 'Question', get: r => safeCellText(r.q, 'AI visibility check'), strong: true },
       { label: 'Are you named?', html: true, get: r => r.named ? pill('Yes', 'ok') : pill('Not yet', 'neutral') },
-      { label: 'Who is', key: 'who', mute: true }
-    ], rows: res.data?.ai?.rows || []
+      { label: 'Who is', get: r => safeCellText(r.who), mute: true }
+    ], rows: aiData.rows || []
   }) })}`;
 }
 
+/* ==========================================================================
+   5. BACKLINKS (found.backlinks)
+   ========================================================================== */
 export async function backlinks({ api }) {
   const head = pageHead({ eyebrow: 'Get found', title: 'Sites linking to you', sub:
     'Each link from a real local site is a vote of confidence that search engines count.' });
+
   if (api.isLive) {
-    const res = await api.get('seo.backlinks');
-    return `${head}
+    const [domBar, res, histRes] = await Promise.all([
+      domainSelectorBar(api),
+      api.get('seo.backlinks'),
+      api.get('seo.history')
+    ]);
+    const h = histRes && histRes.ok ? histRes.data : null;
+    const blTrend = safeLineChart({
+      connected: Boolean(h && h.count >= 2 && h.series.some(p => isNum(p.backlinks))),
+      label: 'Backlink velocity',
+      series: h && h.count >= 2 ? [{ name: 'Backlinks', points: h.series.map(p => ({ x: p.label, y: p.backlinks })) }] : [],
+      note: 'Not enough daily snapshots yet to plot backlink velocity'
+    });
+
+    if (!res.ok) {
+      return `${head}${domBar}
+      <div class="seo-gauges-grid">
+        <div class="card seo-gauge-card">${safeGauge({ connected: false, label: 'Domain Rank', note: 'Backlink source not connected yet' })}</div>
+        <div class="card seo-gauge-card">${safeDonut({ connected: false, label: 'DoFollow vs NoFollow', note: 'Backlink source not connected yet' })}</div>
+      </div>
+      ${block({ title: 'Backlink velocity', icon: 'show_chart', body: blTrend })}
+      ${block({ body: liveBody(res, () => '', { what: 'your backlinks', icon: 'link' }) })}`;
+    }
+
+    return `${head}${domBar}
     ${liveBody(res, d => {
       if (!d.has_data) {
-        return block({ body: empty({ icon: 'link', title: 'No backlink data yet',
-          note: 'Once search tracking pulls backlinks for your site, totals and linking domains will appear here.' }) });
+        return `<div class="seo-gauges-grid">
+          <div class="card seo-gauge-card">${safeGauge({ connected: false, label: 'Domain Rank', note: 'No backlink data collected yet' })}</div>
+          <div class="card seo-gauge-card">${safeDonut({ connected: false, label: 'Link follow mix', note: 'No backlink data collected yet' })}</div>
+        </div>
+        ${block({ title: 'Backlink velocity', icon: 'show_chart', body: blTrend })}`;
       }
+
+      const drGauge = safeGauge({
+        connected: isNum(d.domain_rank),
+        label: 'Domain Rank',
+        value: d.domain_rank,
+        display: isNum(d.domain_rank) ? String(d.domain_rank) : null,
+        max: 100,
+        stopLine: 30,
+        stopDisplay: '30',
+        direction: 'above',
+        note: d.domain ? `Measured for ${d.domain}` : 'Domain authority rank (0–100)'
+      });
+
+      // DoFollow vs NoFollow from summary or individual backlinks
+      let df = isNum(d.dofollow) ? d.dofollow : 0;
+      let nf = isNum(d.nofollow) ? d.nofollow : 0;
+      if (df === 0 && nf === 0 && Array.isArray(d.backlinks) && d.backlinks.length) {
+        for (const b of d.backlinks) {
+          if (b.kind === 'dofollow') df++;
+          else if (b.kind === 'nofollow') nf++;
+        }
+      }
+      const followParts = [
+        { label: 'DoFollow', value: df, display: String(df) },
+        { label: 'NoFollow', value: nf, display: String(nf) }
+      ].filter(p => p.value > 0);
+      const followDonut = safeDonut({
+        connected: followParts.length > 0,
+        label: 'DoFollow vs NoFollow',
+        parts: followParts,
+        centerValue: followParts.length ? String(df + nf) : '',
+        centerLabel: 'links',
+        note: 'Follow attributes not stored yet'
+      });
+
+      const topDomains = (d.backlinks || [])
+        .filter(b => b && b.site && isNum(b.dr))
+        .slice()
+        .sort((a, b) => b.dr - a.dr)
+        .slice(0, 6)
+        .map(b => ({ label: b.site, value: b.dr, display: `DR ${b.dr}` }));
+      const topDomHbar = safeHbar({
+        connected: topDomains.length > 0,
+        label: 'Top referring domains',
+        rows: topDomains,
+        note: 'Individual referring-domain ranks not stored yet'
+      });
+
       return `
       ${tiles([
         d.total_backlinks !== null
@@ -219,48 +809,101 @@ export async function backlinks({ api }) {
           ? api.metric({ value: d.domain_rank, display: String(d.domain_rank), state: 'ok', icon: 'trending_up', label: 'Domain rank' })
           : api.unknownMetric('Domain rank', { note: 'Not measured yet' }, { icon: 'trending_up' })
       ])}
+      <div class="seo-gauges-grid">
+        <div class="card seo-gauge-card">${drGauge}</div>
+        <div class="card seo-gauge-card">${followDonut}</div>
+        ${block({ title: 'Top referring domains', icon: 'bar_chart', body: topDomHbar })}
+      </div>
+      ${block({ title: 'Backlink velocity', icon: 'show_chart', body: blTrend })}
       ${d.backlinks.length ? block({ title: 'Linking sites', icon: 'link', flush: true, body: table({
         cols: [
-          { label: 'Site', key: 'site', strong: true },
-          { label: 'What it is', key: 'kind', mute: true },
-          { label: 'Strength', key: 'dr', num: true },
-          { label: 'First seen', key: 'when', mute: true }
+          { label: 'Site', get: r => safeCellText(r.site), strong: true },
+          { label: 'What it is', get: r => safeCellText(r.kind), mute: true },
+          { label: 'Strength', get: r => (isNum(r.dr) ? String(r.dr) : safeCellText(r.dr)), num: true },
+          { label: 'First seen', get: r => safeCellText(r.when), mute: true }
         ], rows: d.backlinks
       }) }) : note(`Summary counts measured${d.domain ? ` for ${d.domain}` : ''}${d.as_of_label ? ` as of ${d.as_of_label}` : ''}${d.first_seen ? ` (oldest link first seen ${d.first_seen})` : ''}. Individual referring-site rows are not stored yet.`)}`;
     }, { what: 'your backlinks', icon: 'link' })}`;
   }
+
+  // Fixture mode
   const res = await api.get('seo.snapshots');
+  const bls = res.ok ? (res.data?.backlinks || []) : [];
+  const topDomHbar = safeHbar({
+    connected: bls.length > 0,
+    label: 'Top referring domains',
+    rows: bls.slice(0, 6).map(b => ({ label: safeCellText(b.site), value: b.dr, display: `DR ${b.dr}` }))
+  });
   return `${head}
+  ${block({ title: 'Top referring domains', icon: 'bar_chart', body: topDomHbar })}
   ${liveBody(res, data => block({ flush: true, body: table({
     cols: [
-      { label: 'Site', key: 'site', strong: true },
-      { label: 'What it is', key: 'kind', mute: true },
-      { label: 'Strength', key: 'dr', num: true },
-      { label: 'Added', key: 'when', mute: true }
+      { label: 'Site', get: r => safeCellText(r.site), strong: true },
+      { label: 'What it is', get: r => safeCellText(r.kind), mute: true },
+      { label: 'Strength', get: r => (isNum(r.dr) ? String(r.dr) : safeCellText(r.dr)), num: true },
+      { label: 'Added', get: r => safeCellText(r.when), mute: true }
     ], rows: data?.backlinks || []
   }) }), { what: 'your backlinks', icon: 'link' })}`;
 }
 
+/* ==========================================================================
+   6. REPORTS (found.reports)
+   ========================================================================== */
 export async function reports({ api }) {
-  const res = await api.get('seo.reports');
+  const [domBar, res] = await Promise.all([
+    api.isLive ? domainSelectorBar(api) : Promise.resolve(''),
+    api.get('seo.reports')
+  ]);
   const list = res.ok ? (res.data?.reports || []) : [];
   const newest = list.find(r => r.url);
   const actions = newest?.url
     ? [{ label: 'Newest report', kind: 'primary', icon: 'description', href: newest.url, target: '_blank' }]
     : (!api.isLive ? [{ label: 'Newest report', kind: 'primary', icon: 'description', act: 'view' }] : []);
+
+  const scored = list
+    .map(r => ({ date: r.date, score: parseReportScore(r.score) }))
+    .filter(x => isNum(x.score));
+  const latestScore = scored.length ? scored[0].score : null;
+  const trendPoints = scored.slice().reverse().map(x => ({ x: x.date, y: x.score }));
+
+  const scoreGauge = safeGauge({
+    connected: isNum(latestScore),
+    label: 'Latest Brand Health Score',
+    value: latestScore,
+    display: isNum(latestScore) ? `${latestScore}/100` : null,
+    max: 100,
+    stopLine: 70,
+    stopDisplay: '70',
+    direction: 'above',
+    note: scored.length ? `From ${scored[0].date}` : 'No scored brand report yet'
+  });
+  const scoreTrend = safeLineChart({
+    connected: trendPoints.length >= 2,
+    label: 'Brand health score trend',
+    series: trendPoints.length >= 2 ? [{ name: 'Health score', points: trendPoints }] : [],
+    yFormat: v => `${Math.round(v)}/100`,
+    note: 'Need at least 2 scored reports to plot a trend'
+  });
+
   return `
   ${pageHead({ eyebrow: 'Get found', title: 'Reports', sub:
     'A plain-language summary of your online presence, produced monthly.',
     actions })}
+  ${domBar}
+  <div class="seo-charts-grid">
+    <div class="card seo-gauge-card">${scoreGauge}</div>
+    ${block({ title: 'Brand health score trend', icon: 'show_chart', body: scoreTrend })}
+  </div>
   ${liveBody(res, data => block({ flush: true, body: rows((data?.reports || []).map(r => {
-    const metaParts = [r.date, r.pages !== '—' ? `${r.pages} pages` : null, r.summary].filter(Boolean);
-    const scorePill = r.score && r.score !== '—' ? pill(r.score, 'ok') : pill('—', 'neutral');
+    const metaParts = [safeCellText(r.date, ''), r.pages && r.pages !== '—' ? `${safeCellText(r.pages)} pages` : null, safeCellText(r.summary, '')].filter(Boolean);
+    const scoreTxt = safeCellText(r.score, '—');
+    const scorePill = scoreTxt !== '—' ? pill(scoreTxt, 'ok') : pill('—', 'neutral');
     const openCtrl = r.url
       ? btn({ label: 'Open', small: true, href: r.url, target: '_blank' })
       : (!api.isLive ? btn({ label: 'Open', small: true, act: 'view' })
         : '<span class="muted" style="font-size:12.5px">File unavailable</span>');
     return {
-      icon: 'description', title: r.title, meta: metaParts.join(' · '),
+      icon: 'description', title: safeCellText(r.title, 'Brand report'), meta: metaParts.join(' · '),
       side: `${scorePill}${openCtrl}`
     };
   })) }), { what: 'your reports', icon: 'description' })}`;

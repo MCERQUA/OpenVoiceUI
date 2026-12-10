@@ -4,40 +4,85 @@
    one menu definition and one mount point.
    ========================================================================== */
 
-import { NAV, TABS, resolve, setTools } from './nav.js';
+import { NAV, NAV_GROUPS, TABS, resolve, setTools } from './nav.js';
 import * as api from './api.js';
 import { icon, esc } from './ui.js';
 import { initTheme, syncControls } from './theme.js';
 import { VIEWS } from './views/index.js';
-import { isAdminHost, adminView, adminShell } from './views/fleet.js';
+import { isAdminHost, adminView, adminShell, loadAdminFeed } from './views/fleet.js';
+import { buildSearchIndex, filterSearchItems } from './search.js';
 
 // jamdash.jam-bot.com shows the REAL client list (views/fleet.js); every other host is unchanged.
 const ADMIN = !api.isLive && isAdminHost();
 
 const $ = s => document.querySelector(s);
 const railNav = $('#railNav'), viewEl = $('#view'), tabbar = $('#tabbar');
+const crumbsEl = $('#topbarBreadcrumbs');
 let badges = {};
+// Strictly in-memory nav expand/collapse state (zero browser storage)
+const collapsedGroups = new Set();
+const expandedSections = new Set();
 
-/* ---------- rail ---------- */
+/* ---------- rail (grouped, collapsible, cobalt active state) ---------- */
 function renderRail(activeSection, activePath) {
-  railNav.innerHTML = NAV.map(s => {
-    const isActive = s.id === activeSection.id;
-    const multi = s.pages.length > 1;
-    const count = s.badge ? badges[s.badge] : null;
-    const head = `<a class="navlink${isActive && !multi ? ' is-active' : ''}${isActive && multi ? ' is-open' : ''}"
-        href="#/${s.id}" data-section="${s.id}">
-        ${icon(s.icon)}<span>${esc(s.label)}</span>
-        ${count ? `<span class="navlink__badge">${esc(count)}</span>`
-                : multi ? `<span class="material-symbols-outlined navlink__chev">expand_more</span>` : ''}
-      </a>`;
-    const sub = multi ? `<div class="subnav${isActive ? ' is-open' : ''}">
-        ${s.pages.map(p => {
-          const path = p.id ? `${s.id}/${p.id}` : s.id;
-          return `<a class="sublink${path === activePath ? ' is-active' : ''}" href="#/${path}">
-            <span class="sublink__dot"></span>${esc(p.label)}</a>`;
-        }).join('')}
-      </div>` : '';
-    return `<div class="navgroup">${head}${sub}</div>`;
+  const byGroup = new Map(NAV_GROUPS.map(g => [g.id, []]));
+  for (const s of NAV) {
+    const gid = s.group && byGroup.has(s.group) ? s.group : 'tools';
+    byGroup.get(gid).push(s);
+  }
+  const activeGroup = activeSection.group && byGroup.has(activeSection.group) ? activeSection.group : null;
+  if (activeGroup) collapsedGroups.delete(activeGroup);
+
+  railNav.innerHTML = NAV_GROUPS.map(g => {
+    const secs = byGroup.get(g.id) || [];
+    if (!secs.length) return '';
+    const isCollapsed = collapsedGroups.has(g.id);
+    const itemsHtml = secs.map(s => {
+      const isActive = s.id === activeSection.id;
+      const multi = s.pages.length > 1;
+      const isOpen = multi && (isActive || expandedSections.has(s.id));
+      const count = s.badge ? badges[s.badge] : null;
+      const head = `<div class="navitem">
+        <a class="navlink${isActive && !multi ? ' is-active' : ''}${isActive && multi ? ' is-active-sec' : ''}${isOpen ? ' is-open' : ''}"
+          href="#/${s.id}" data-section="${s.id}">
+          ${icon(s.icon)}<span class="navlink__label">${esc(s.label)}</span>
+          ${count ? `<span class="navlink__badge">${esc(count)}</span>` : ''}
+        </a>
+        ${multi ? `<button type="button" class="navlink__toggle${isOpen ? ' is-open' : ''}" data-section-toggle="${s.id}" aria-label="Toggle ${esc(s.label)} pages" aria-expanded="${isOpen}"><span class="material-symbols-outlined">expand_more</span></button>` : ''}
+      </div>`;
+      const sub = multi ? `<div class="subnav${isOpen ? ' is-open' : ''}">
+          ${s.pages.map(p => {
+            const path = p.id ? `${s.id}/${p.id}` : s.id;
+            return `<a class="sublink${path === activePath ? ' is-active' : ''}" href="#/${path}">
+              <span class="sublink__dot"></span>${esc(p.label)}</a>`;
+          }).join('')}
+        </div>` : '';
+      return `<div class="navgroup">${head}${sub}</div>`;
+    }).join('');
+    return `<div class="rail__group${isCollapsed ? ' is-collapsed' : ''}" data-nav-group="${g.id}">
+      <button type="button" class="rail__group-head" data-nav-group-toggle="${g.id}" aria-expanded="${!isCollapsed}">
+        <span>${esc(g.label)}</span>
+        <span class="material-symbols-outlined rail__group-chev">expand_more</span>
+      </button>
+      <div class="rail__group-body">${itemsHtml}</div>
+    </div>`;
+  }).join('');
+}
+
+function renderBreadcrumbs(r) {
+  if (!crumbsEl) return;
+  const parts = [{ label: 'Home', href: '#/home', current: r.section.id === 'home' }];
+  if (r.section.id !== 'home') {
+    const isSub = Boolean(r.page && r.page.id);
+    parts.push({ label: r.section.label, href: `#/${r.section.id}`, current: !isSub });
+    if (isSub) {
+      parts.push({ label: r.page.label, href: `#/${r.path}`, current: true });
+    }
+  }
+  crumbsEl.innerHTML = parts.map((p, idx) => {
+    const sep = idx > 0 ? `<span class="topbar__crumb-sep" aria-hidden="true">›</span>` : '';
+    if (p.current) return `${sep}<span class="topbar__crumb is-current" aria-current="page">${esc(p.label)}</span>`;
+    return `${sep}<a class="topbar__crumb" href="${esc(p.href)}">${esc(p.label)}</a>`;
   }).join('');
 }
 
@@ -48,17 +93,44 @@ function renderTabs(activeSection) {
 }
 
 /* ---------- drawer ---------- */
-const rail = $('#rail'), scrim = $('#scrim');
-const closeDrawer = () => { rail.classList.remove('is-open'); scrim.classList.remove('is-open'); };
-$('#menuBtn').addEventListener('click', () => {
-  rail.classList.toggle('is-open'); scrim.classList.toggle('is-open');
+const rail = $('#rail'), scrim = $('#scrim'), menuBtn = $('#menuBtn');
+const closeDrawer = () => {
+  rail.classList.remove('is-open');
+  scrim.classList.remove('is-open');
+  if (menuBtn) menuBtn.setAttribute('aria-expanded', 'false');
+};
+menuBtn?.addEventListener('click', () => {
+  const open = rail.classList.toggle('is-open');
+  scrim.classList.toggle('is-open', open);
+  menuBtn.setAttribute('aria-expanded', String(open));
 });
 scrim.addEventListener('click', closeDrawer);
+
+railNav.addEventListener('click', e => {
+  const gBtn = e.target.closest('[data-nav-group-toggle]');
+  if (gBtn) {
+    e.preventDefault();
+    const gid = gBtn.dataset.navGroupToggle;
+    if (collapsedGroups.has(gid)) collapsedGroups.delete(gid); else collapsedGroups.add(gid);
+    const r = resolve(location.hash);
+    renderRail(r.section, r.path);
+    return;
+  }
+  const sBtn = e.target.closest('[data-section-toggle]');
+  if (sBtn) {
+    e.preventDefault();
+    const sid = sBtn.dataset.sectionToggle;
+    if (expandedSections.has(sid)) expandedSections.delete(sid); else expandedSections.add(sid);
+    const r = resolve(location.hash);
+    renderRail(r.section, r.path);
+  }
+});
 
 /* ---------- router ---------- */
 async function route() {
   const r = resolve(location.hash);
   renderRail(r.section, r.path);
+  renderBreadcrumbs(r);
   renderTabs(r.section);
   closeDrawer();
 
@@ -291,6 +363,313 @@ document.addEventListener('click', e => {
 });
 
 window.addEventListener('hashchange', route);
+
+/* Get Found: multi-domain switcher (live only, strictly among THIS tenant's own domains; in-memory only) */
+document.addEventListener('change', e => {
+  const sel = e.target.closest('[data-seo-domain-select]');
+  if (!sel || !api.isLive) return;
+  if (api.setSelectedDomain(sel.value)) route();
+});
+
+/* Get Found > Rankings: live client-side filterbar + search box (zero browser storage) */
+function applyRankingsFilter() {
+  const tbl = document.getElementById('rankingsTable');
+  if (!tbl) return;
+  const activeBtn = document.querySelector('[data-filter-group="rankings"] .chip.is-active');
+  const mode = activeBtn ? (activeBtn.dataset.rankingsFilter || 'all') : 'all';
+  const searchEl = document.querySelector('[data-rankings-search]');
+  const q = searchEl ? searchEl.value.trim().toLowerCase() : '';
+  for (const tr of tbl.querySelectorAll('tbody tr')) {
+    const pos = tr.dataset.pos !== '' ? Number(tr.dataset.pos) : null;
+    const chg = tr.dataset.change !== '' ? Number(tr.dataset.change) : null;
+    const kw = tr.dataset.kw || '';
+    const pg = tr.dataset.page || '';
+    let matchMode = true;
+    if (mode === 'top3') matchMode = pos !== null && pos <= 3;
+    else if (mode === 'page1') matchMode = pos !== null && pos <= 10;
+    else if (mode === 'up') matchMode = chg !== null && chg > 0;
+    else if (mode === 'down') matchMode = chg !== null && chg < 0;
+    const matchText = !q || kw.includes(q) || pg.includes(q);
+    tr.hidden = !(matchMode && matchText);
+  }
+}
+document.addEventListener('click', e => {
+  const chip = e.target.closest('[data-rankings-filter]');
+  if (!chip) return;
+  const group = chip.closest('[data-filter-group="rankings"]');
+  if (group) {
+    for (const b of group.querySelectorAll('.chip')) {
+      const on = b === chip;
+      b.classList.toggle('is-active', on);
+      b.setAttribute('aria-pressed', String(on));
+    }
+  }
+  applyRankingsFilter();
+});
+document.addEventListener('input', e => {
+  if (e.target.closest('[data-rankings-search]')) applyRankingsFilter();
+  if (e.target.closest('[data-articles-search]')) applyArticlesFilter();
+});
+
+/* Content > Articles: client-side filterbar + search + escaped Article Preview Drawer (zero storage) */
+function applyArticlesFilter() {
+  const tbl = document.getElementById('articlesTable');
+  if (!tbl) return;
+  const activeBtn = document.querySelector('[data-filter-group="articles"] .chip.is-active');
+  const mode = activeBtn ? (activeBtn.dataset.articlesFilter || 'all') : 'all';
+  const searchEl = document.querySelector('[data-articles-search]');
+  const q = searchEl ? searchEl.value.trim().toLowerCase() : '';
+  for (const tr of tbl.querySelectorAll('tbody tr')) {
+    const bucket = tr.dataset.articleBucket || '';
+    const title = tr.dataset.articleTitle || '';
+    const cat = tr.dataset.articleCat || '';
+    const matchMode = mode === 'all' || bucket === mode;
+    const matchText = !q || title.includes(q) || cat.includes(q);
+    tr.hidden = !(matchMode && matchText);
+  }
+}
+
+function applyMediaFilter(mode) {
+  const gridEl = document.getElementById('mediaGrid');
+  if (!gridEl) return;
+  for (const card of gridEl.querySelectorAll('.mediacard[data-media-cat]')) {
+    const cat = card.dataset.mediaCat || '';
+    card.hidden = !(mode === 'all' || cat === mode);
+  }
+}
+
+document.addEventListener('click', async e => {
+  const artChip = e.target.closest('[data-articles-filter]');
+  if (artChip) {
+    const group = artChip.closest('[data-filter-group="articles"]');
+    if (group) {
+      for (const b of group.querySelectorAll('.chip')) {
+        const on = b === artChip;
+        b.classList.toggle('is-active', on);
+        b.setAttribute('aria-pressed', String(on));
+      }
+    }
+    applyArticlesFilter();
+    return;
+  }
+
+  const medChip = e.target.closest('[data-media-filter]');
+  if (medChip) {
+    const group = medChip.closest('[data-filter-group="media"]');
+    if (group) {
+      for (const b of group.querySelectorAll('.chip')) {
+        const on = b === medChip;
+        b.classList.toggle('is-active', on);
+        b.setAttribute('aria-pressed', String(on));
+      }
+    }
+    applyMediaFilter(medChip.dataset.mediaFilter || 'all');
+    return;
+  }
+
+  const prevBtn = e.target.closest('[data-article-preview]');
+  if (prevBtn) {
+    e.preventDefault();
+    const drawer = document.getElementById('articleDrawer');
+    if (!drawer) return;
+    const folder = prevBtn.dataset.folder || '';
+    const slug = prevBtn.dataset.slug || '';
+    drawer.hidden = false;
+    drawer.innerHTML = `<div class="card article-drawer__card"><div class="article-drawer__head"><strong>Loading article…</strong><button type="button" class="iconbtn" data-article-drawer-close aria-label="Close preview">${icon('close')}</button></div></div>`;
+    const r = await api.getWebsiteArticleDetail(folder, slug);
+    if (!r.ok || !r.data) {
+      drawer.innerHTML = `<div class="card article-drawer__card"><div class="article-drawer__head"><strong>Could not load article</strong><button type="button" class="iconbtn" data-article-drawer-close aria-label="Close preview">${icon('close')}</button></div><p class="muted">${esc(r.error || 'Unavailable right now')}</p></div>`;
+      return;
+    }
+    const art = r.data.article || r.data;
+    const title = art.title || slug;
+    const bodyText = typeof art.content === 'string' ? art.content
+      : (typeof art.markdown === 'string' ? art.markdown
+      : (typeof art.body === 'string' ? art.body : 'No preview text returned.'));
+    drawer.innerHTML = `<div class="card article-drawer__card">
+      <div class="article-drawer__head">
+        <div><strong>${esc(title)}</strong>${art.status ? ` <span class="pill pill--blue">${esc(art.status)}</span>` : ''}</div>
+        <button type="button" class="iconbtn" data-article-drawer-close aria-label="Close preview">${icon('close')}</button>
+      </div>
+      <pre class="article-drawer__body">${esc(bodyText.slice(0, 6000))}</pre>
+    </div>`;
+    drawer.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+    return;
+  }
+
+  if (e.target.closest('[data-article-drawer-close]')) {
+    const drawer = document.getElementById('articleDrawer');
+    if (drawer) drawer.hidden = true;
+  }
+});
+
+/* ---------- Global Find-My-Stuff Search Palette (STRICTLY in-memory; ZERO storage/history) ---------- */
+const cmdkEl = $('#searchPalette');
+const cmdkInput = $('#cmdkInput');
+const cmdkResults = $('#cmdkResults');
+const cmdkStatus = $('#cmdkStatus');
+let cmdkAllItems = [];
+let cmdkFiltered = [];
+let cmdkActiveIdx = 0;
+let cmdkHydrating = null;
+let cmdkHydrated = false;
+
+function renderCmdkResults() {
+  if (!cmdkResults) return;
+  const q = cmdkInput ? cmdkInput.value : '';
+  cmdkFiltered = filterSearchItems(cmdkAllItems, q, { limit: 28 });
+  if (cmdkActiveIdx >= cmdkFiltered.length) cmdkActiveIdx = Math.max(0, cmdkFiltered.length - 1);
+  if (!cmdkFiltered.length) {
+    cmdkResults.innerHTML = `<div class="cmdk__empty">${icon('search_off')}<span>No matching pages or items for this business.</span></div>`;
+    return;
+  }
+  let lastCat = null;
+  cmdkResults.innerHTML = cmdkFiltered.map((it, idx) => {
+    const hdr = it.category !== lastCat
+      ? `<div class="cmdk__cat">${esc(it.category)}</div>`
+      : '';
+    lastCat = it.category;
+    const active = idx === cmdkActiveIdx;
+    return `${hdr}<button type="button" class="cmdk__item${active ? ' is-active' : ''}" role="option" aria-selected="${active}" data-cmdk-idx="${idx}" data-cmdk-href="${esc(it.href)}">
+      <span class="cmdk__icon">${icon(it.icon)}</span>
+      <span class="cmdk__text">
+        <span class="cmdk__title">${esc(it.title)}</span>
+        ${it.subtitle ? `<span class="cmdk__sub">${esc(it.subtitle)}</span>` : ''}
+      </span>
+      <span class="material-symbols-outlined cmdk__go">chevron_right</span>
+    </button>`;
+  }).join('');
+}
+
+async function hydrateCmdkData() {
+  if (cmdkHydrated || cmdkHydrating) return cmdkHydrating;
+  cmdkHydrating = (async () => {
+    if (cmdkStatus) cmdkStatus.textContent = ADMIN ? 'Indexing fleet clients in memory…' : 'Indexing your workspace in memory…';
+    if (ADMIN) {
+      // Admin host (jamdash.jam-bot.com): NEVER fetch demo fixtures; index only real admin-data/clients.json + NAV.
+      const d = await loadAdminFeed().catch(() => null);
+      const data = d && Array.isArray(d.rows) ? { adminClients: d.rows } : {};
+      cmdkAllItems = buildSearchIndex({ nav: NAV, data });
+      cmdkHydrated = true;
+      cmdkHydrating = null;
+      if (cmdkStatus) cmdkStatus.textContent = `${cmdkAllItems.length} items ready`;
+      if (cmdkEl && !cmdkEl.hidden) renderCmdkResults();
+      return;
+    }
+    const data = {};
+    const safeGet = async key => {
+      try { const r = await api.get(key); return r.ok ? r.data : null; } catch (_) { return null; }
+    };
+    const [course, seoKeywords, seoReports, brandKit, leads, crm, sites, packs] = await Promise.all([
+      safeGet('course.state'),
+      safeGet('seo.keywords'),
+      safeGet('seo.reports'),
+      safeGet('brand.kit'),
+      safeGet('leads.list'),
+      safeGet('crm.pipeline'),
+      api.isLive ? safeGet('website.sites') : Promise.resolve(null),
+      api.isLive ? safeGet('biz.packs') : Promise.resolve(null)
+    ]);
+    if (course) data.course = course;
+    if (seoKeywords) data.seoKeywords = seoKeywords;
+    if (seoReports) data.seoReports = seoReports;
+    if (brandKit) data.brandKit = brandKit;
+    if (leads) data.leads = leads;
+    if (crm) data.crm = crm;
+
+    const folder = sites && Array.isArray(sites.sites) && sites.sites[0] ? sites.sites[0].folder : null;
+    const followUps = [];
+    if (api.isLive && folder) {
+      followUps.push(api.getWebsiteArticles(folder).then(r => { if (r.ok && r.data) data.articles = r.data; }).catch(() => {}));
+    }
+    // Strictly gate /api/biz/v1/soc/* by biz.packs.social_enabled === true (ZERO /soc/* when OFF!)
+    if (api.isLive && packs && packs.social_enabled === true) {
+      followUps.push(safeGet('soc.posts').then(p => { if (p) data.socPosts = p; }));
+    }
+    if (followUps.length) await Promise.all(followUps);
+
+    cmdkAllItems = buildSearchIndex({ nav: NAV, data });
+    cmdkHydrated = true;
+    cmdkHydrating = null;
+    if (cmdkStatus) cmdkStatus.textContent = `${cmdkAllItems.length} items ready`;
+    if (cmdkEl && !cmdkEl.hidden) renderCmdkResults();
+  })();
+  return cmdkHydrating;
+}
+
+function openSearchPalette() {
+  if (!cmdkEl) return;
+  closeDrawer();
+  if (!cmdkAllItems.length) cmdkAllItems = buildSearchIndex({ nav: NAV, data: {} });
+  cmdkEl.hidden = false;
+  cmdkActiveIdx = 0;
+  if (cmdkInput) {
+    cmdkInput.value = '';
+    cmdkInput.focus();
+  }
+  renderCmdkResults();
+  hydrateCmdkData();
+}
+
+function closeSearchPalette() {
+  if (!cmdkEl || cmdkEl.hidden) return;
+  cmdkEl.hidden = true;
+  if (cmdkInput) cmdkInput.value = '';
+}
+
+function selectCmdkItem(idx) {
+  const it = cmdkFiltered[idx];
+  if (!it) return;
+  closeSearchPalette();
+  if (it.external || /^https?:\/\//i.test(it.href)) {
+    location.assign(it.href);
+    return;
+  }
+  if (location.hash === it.href) route();
+  else location.hash = it.href;
+}
+
+$('#topbarSearchTrigger')?.addEventListener('click', e => { e.preventDefault(); openSearchPalette(); });
+$('#globalSearchInput')?.addEventListener('focus', () => openSearchPalette());
+$('#mobileSearchBtn')?.addEventListener('click', e => { e.preventDefault(); openSearchPalette(); });
+
+cmdkEl?.addEventListener('click', e => {
+  if (e.target.closest('[data-cmdk-close]')) { closeSearchPalette(); return; }
+  const btn = e.target.closest('[data-cmdk-idx]');
+  if (btn) selectCmdkItem(Number(btn.dataset.cmdkIdx));
+});
+
+cmdkInput?.addEventListener('input', () => {
+  cmdkActiveIdx = 0;
+  renderCmdkResults();
+});
+
+document.addEventListener('keydown', e => {
+  if ((e.metaKey || e.ctrlKey) && String(e.key || '').toLowerCase() === 'k') {
+    e.preventDefault();
+    if (cmdkEl && !cmdkEl.hidden) closeSearchPalette();
+    else openSearchPalette();
+    return;
+  }
+  if (!cmdkEl || cmdkEl.hidden) return;
+  if (e.key === 'Escape') { e.preventDefault(); closeSearchPalette(); }
+  else if (e.key === 'ArrowDown') {
+    e.preventDefault();
+    if (cmdkFiltered.length) {
+      cmdkActiveIdx = (cmdkActiveIdx + 1) % cmdkFiltered.length;
+      renderCmdkResults();
+    }
+  } else if (e.key === 'ArrowUp') {
+    e.preventDefault();
+    if (cmdkFiltered.length) {
+      cmdkActiveIdx = (cmdkActiveIdx - 1 + cmdkFiltered.length) % cmdkFiltered.length;
+      renderCmdkResults();
+    }
+  } else if (e.key === 'Enter') {
+    e.preventDefault();
+    selectCmdkItem(cmdkActiveIdx);
+  }
+});
 
 /* live shell: the business's own name (company record) in the rail, workspace chip and avatar.
    Unknown name -> the address label, never the demo business. */

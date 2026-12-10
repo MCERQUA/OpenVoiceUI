@@ -37,10 +37,13 @@
 
   <!-- ===== topbar ===== -->
   <header class="topbar">
-    <button class="iconbtn" id="menuBtn" aria-label="Menu"><span class="material-symbols-outlined">menu</span></button>
-    <div class="topbar__search">
+    <button type="button" class="iconbtn" id="menuBtn" aria-label="Menu" aria-expanded="false" aria-controls="rail"><span class="material-symbols-outlined">menu</span></button>
+    <button type="button" class="iconbtn topbar__msearch" id="mobileSearchBtn" aria-label="Search everything" aria-haspopup="dialog" aria-controls="searchPalette"><span class="material-symbols-outlined">search</span></button>
+    <nav class="topbar__crumbs" id="topbarBreadcrumbs" aria-label="Breadcrumb"></nav>
+    <div class="topbar__search" id="topbarSearchTrigger">
       <span class="material-symbols-outlined">search</span>
-      <input type="search" placeholder="Search everything…" aria-label="Search">
+      <input type="search" id="globalSearchInput" placeholder="Find my stuff…" aria-label="Search everything" autocomplete="off" readonly>
+      <kbd class="topbar__kbd" aria-hidden="true">⌘K</kbd>
     </div>
     <div style="flex:1"></div>
     <div class="tenantchip">
@@ -64,6 +67,26 @@
 </div>
 
 <nav class="tabbar" id="tabbar" aria-label="Sections"></nav>
+
+<!-- ===== Global Find-My-Stuff Search Palette (strictly in-memory; zero storage) ===== -->
+<div class="cmdk" id="searchPalette" hidden role="dialog" aria-modal="true" aria-label="Find my stuff">
+  <div class="cmdk__backdrop" data-cmdk-close></div>
+  <div class="cmdk__panel">
+    <div class="cmdk__head">
+      <span class="material-symbols-outlined">search</span>
+      <input type="search" id="cmdkInput" class="cmdk__input" placeholder="Search pages, plan steps, rankings, articles, assets…" aria-label="Filter items" autocomplete="off" spellcheck="false">
+      <button type="button" class="iconbtn cmdk__close" data-cmdk-close aria-label="Close search"><span class="material-symbols-outlined">close</span></button>
+    </div>
+    <div class="cmdk__status" id="cmdkStatus" aria-live="polite"></div>
+    <div class="cmdk__results" id="cmdkResults" role="listbox" aria-label="Search results"></div>
+    <div class="cmdk__foot">
+      <span><kbd>↑</kbd><kbd>↓</kbd> Move</span>
+      <span><kbd>Enter</kbd> Open</span>
+      <span><kbd>Esc</kbd> Close</span>
+      <span class="cmdk__privacy">In-memory only · this business only</span>
+    </div>
+  </div>
+</div>
 
 <script type="module" src="assets/js/app.js"></script>
 </body>

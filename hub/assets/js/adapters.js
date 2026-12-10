@@ -72,6 +72,48 @@ export function when(iso, now = new Date()) {
 }
 const dateLabel = iso => { const d = new Date(iso); return isNaN(d) ? '—' : `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`; };
 const cap = s => (s ? String(s).charAt(0).toUpperCase() + String(s).slice(1) : '—');
+/** Safely unwrap a string, JSON string, array, or object field into readable text (never "[object Object]"). */
+function unwrapText(v, maxLen = 140, depth = 0) {
+  if (v === null || v === undefined || depth > 3) return '';
+  if (typeof v === 'string') {
+    const raw = v.trim();
+    if (!raw || /^\[object [A-Za-z]+\]$/.test(raw)) return '';
+    if ((raw.startsWith('{') && raw.endsWith('}')) || (raw.startsWith('[') && raw.endsWith(']'))) {
+      try {
+        const nested = unwrapText(JSON.parse(raw), maxLen, depth + 1);
+        if (nested) return nested;
+      } catch (_) {}
+    }
+    const s = raw.replace(/^["'{\\]+|["'}\\]+$/g, '').trim();
+    if (!s || /^\[object [A-Za-z]+\]$/.test(s)) return '';
+    return maxLen && s.length > maxLen ? s.slice(0, maxLen) : s;
+  }
+  if (typeof v === 'number') return Number.isFinite(v) ? String(v) : '';
+  if (typeof v === 'boolean') return '';
+  if (Array.isArray(v)) {
+    const joined = v.map(x => unwrapText(x, maxLen, depth + 1)).filter(Boolean).join(', ');
+    return maxLen && joined.length > maxLen ? joined.slice(0, maxLen) : joined;
+  }
+  if (typeof v === 'object') {
+    const keys = [
+      'question', 'user_prompt', 'query', 'topic', 'prompt', 'keyword',
+      'text', 'title', 'name', 'label', 'domain', 'site', 'url', 'target', 'snippet', 'source', 'value'
+    ];
+    for (const k of keys) {
+      if (k in v) {
+        const s = unwrapText(v[k], maxLen, depth + 1);
+        if (s) return s;
+      }
+    }
+    for (const val of Object.values(v)) {
+      if (typeof val === 'string') {
+        const s = unwrapText(val, maxLen, depth + 1);
+        if (s) return s;
+      }
+    }
+  }
+  return '';
+}
 const fill = (text, vars) => String(text || '').replace(/\{\{\s*([A-Z_]+)\s*\}\}/g,
   (_, k) => (vars && vars[k] != null && vars[k] !== '' ? String(vars[k]) : 'your business'));
 const firstPara = s => String(s || '').split(/\n\s*\n/)[0].trim();
@@ -349,11 +391,29 @@ function seoLocal(raw) {
     date: typeof it.date === 'string' && it.date.trim() ? it.date.trim() : null
   })).filter(r => r.text || r.rating !== null);
 
+  const rawStars = rev.starDistribution && typeof rev.starDistribution === 'object' ? rev.starDistribution : null;
+  const star_distribution = rawStars ? {
+    5: finiteNum(rawStars[5] ?? rawStars['5']) ?? 0,
+    4: finiteNum(rawStars[4] ?? rawStars['4']) ?? 0,
+    3: finiteNum(rawStars[3] ?? rawStars['3']) ?? 0,
+    2: finiteNum(rawStars[2] ?? rawStars['2']) ?? 0,
+    1: finiteNum(rawStars[1] ?? rawStars['1']) ?? 0
+  } : null;
+  const starTotal = star_distribution ? Object.values(star_distribution).reduce((a, b) => a + b, 0) : 0;
+  const rawSent = rev.sentiment && typeof rev.sentiment === 'object' ? rev.sentiment : null;
+  const sentiment = rawSent ? {
+    positive: finiteNum(rawSent.positive) ?? 0,
+    neutral: finiteNum(rawSent.neutral) ?? 0,
+    negative: finiteNum(rawSent.negative) ?? 0
+  } : null;
+
   const has_data = Boolean((review_count && review_count > 0) || rating !== null || bd.length > 0 || mr.length > 0);
   return {
     has_data, rating, rating_source, review_count,
     business_records: bd.length, map_queries: mr.length,
     total_queries: finiteNum(raw.totalQueries) ?? (bd.length + mr.length),
+    star_distribution: starTotal > 0 ? star_distribution : null,
+    sentiment,
     profile, recent_reviews
   };
 }
@@ -375,10 +435,10 @@ function seoBacklinks(raw) {
   const backlinks = rawList
     .filter(b => b && typeof b === 'object' && (b.site || b.domain_from || b.url_from))
     .map(b => ({
-      site: String(b.site || b.domain_from || b.url_from),
-      kind: b.kind || b.type || '—',
+      site: unwrapText(b.site || b.domain_from || b.url_from, 160) || '—',
+      kind: unwrapText(b.kind || b.type, 60) || '—',
       dr: finiteNum(b.dr ?? b.domain_from_rank ?? b.rank),
-      when: b.first_seen ? dateLabel(b.first_seen) : (b.when || '—')
+      when: b.first_seen ? dateLabel(b.first_seen) : (unwrapText(b.when, 40) || '—')
     }));
   const has_data = Boolean(total_backlinks !== null || referring_domains !== null || domain_rank !== null || backlinks.length > 0);
   return {
@@ -491,6 +551,187 @@ function seoReports(raw) {
         score: hs === null ? '—' : `${Math.round(hs)}/100`
       };
     })
+  };
+}
+
+/** Site health audits from /api/seo/accumulated/audits. */
+function seoAudits(raw) {
+  const K = 'seo.audits';
+  const list = needArray(K, raw, 'audits');
+  const series = list
+    .filter(a => a && finiteNum(a.onpage_score) !== null)
+    .map(a => ({ x: dateLabel(a.date), y: Math.round(finiteNum(a.onpage_score)) }));
+  const latest = list.length ? list[list.length - 1] : null;
+  const latest_score = latest ? finiteNum(latest.onpage_score) : null;
+  return {
+    has_data: latest_score !== null,
+    count: list.length,
+    latest_score: latest_score !== null ? Math.round(latest_score) : null,
+    latest_pages: latest ? finiteNum(latest.total_pages) : null,
+    latest_errors: latest ? finiteNum(latest.errors) : null,
+    latest_warnings: latest ? finiteNum(latest.warnings) : null,
+    latest_date: latest && latest.date ? dateLabel(latest.date) : null,
+    series
+  };
+}
+
+/** Competitor comparison from /api/seo/accumulated/competitors. */
+function seoCompetitors(raw) {
+  const K = 'seo.competitors';
+  const list = needArray(K, raw, 'competitors');
+  const competitors = list
+    .filter(c => c && typeof c.domain === 'string' && c.domain.trim())
+    .map(c => {
+      const m = c.metrics && typeof c.metrics === 'object' ? c.metrics : {};
+      return {
+        domain: c.domain.trim(),
+        organic_keywords: finiteNum(m.organic_keywords),
+        organic_traffic: finiteNum(m.organic_traffic),
+        common_keywords: finiteNum(m.common_keywords),
+        rank: finiteNum(m.rank)
+      };
+    })
+    .sort((a, b) => (b.common_keywords ?? b.organic_keywords ?? 0) - (a.common_keywords ?? a.organic_keywords ?? 0));
+  return {
+    has_data: competitors.length > 0,
+    total: competitors.length,
+    competitors
+  };
+}
+
+/** SEO alerts / active work items from /api/seo/alerts. */
+function seoAlerts(raw) {
+  const K = 'seo.alerts';
+  const list = needArray(K, raw, 'alerts');
+  const alerts = list.filter(Boolean).map(a => ({
+    id: a.id ?? null,
+    title: String(a.title || a.alert_type || a.type || 'SEO update').trim(),
+    message: String(a.message || a.description || '').trim(),
+    severity: String(a.severity || 'info').toLowerCase(),
+    domain: typeof a.domain === 'string' ? a.domain : null,
+    when: a.created_at ? dateLabel(a.created_at) : '—',
+    is_read: Boolean(a.is_read)
+  }));
+  return {
+    count: alerts.length,
+    unread_count: finiteNum(raw.unread_count) ?? alerts.filter(a => !a.is_read).length,
+    alerts
+  };
+}
+
+/** Tracked keywords from /api/seo/tracked-keywords. */
+function seoTracked(raw) {
+  const K = 'seo.tracked';
+  const list = needArray(K, raw, 'keywords');
+  const keywords = list
+    .filter(k => k && typeof (k.keyword || k.kw) === 'string' && String(k.keyword || k.kw).trim())
+    .map(k => {
+      const pos = finiteNum(k.current_rank ?? k.rank ?? k.position);
+      const prev = finiteNum(k.previous_rank ?? k.prev_rank);
+      const change = pos !== null && prev !== null ? prev - pos : finiteNum(k.change);
+      return {
+        kw: String(k.keyword || k.kw).trim(),
+        pos,
+        prev_pos: prev,
+        change,
+        vol: finiteNum(k.search_volume ?? k.volume),
+        page: typeof (k.target_url || k.url) === 'string' && (k.target_url || k.url).trim() ? String(k.target_url || k.url).trim() : '—',
+        at: k.last_checked || k.updated_at || k.added_at || null
+      };
+    });
+  return { total: keywords.length, keywords };
+}
+
+/** AI visibility & brand mentions from [content-monitor, history?tool=ai_visibility].
+    Honest: returns has_data=false and share_pct=null whenever no real mentions/queries exist. */
+function seoAi(raws) {
+  const K = 'seo.ai';
+  const [cmRaw, histRaw] = Array.isArray(raws) ? raws : [raws, null];
+  if (!cmRaw || typeof cmRaw !== 'object') throw new ShapeError(K, 'content-monitor object');
+  const cmMentions = Array.isArray(cmRaw.mentions) ? cmRaw.mentions : [];
+  const histQueries = histRaw && Array.isArray(histRaw.queries) ? histRaw.queries : [];
+  const rawSent = cmRaw.sentiment && typeof cmRaw.sentiment === 'object' ? cmRaw.sentiment : {};
+  const sentiment = {
+    positive: finiteNum(rawSent.positive) ?? 0,
+    neutral: finiteNum(rawSent.neutral) ?? 0,
+    negative: finiteNum(rawSent.negative) ?? 0
+  };
+  const totalSentiment = sentiment.positive + sentiment.neutral + sentiment.negative;
+  const top_sources = (Array.isArray(cmRaw.topSources) ? cmRaw.topSources : [])
+    .filter(s => s && typeof s.domain === 'string' && s.domain.trim() && finiteNum(s.count) !== null && s.count > 0)
+    .map(s => ({ domain: s.domain.trim(), count: Math.round(finiteNum(s.count)) }));
+
+  const rows = [];
+  for (const m of cmMentions.slice(0, 50)) {
+    if (!m || typeof m !== 'object') continue;
+    rows.push({
+      q: unwrapText(m.title, 140) || unwrapText(m.snippet, 140)
+        || unwrapText(m.question ?? m.query ?? m.topic ?? m.prompt ?? m.text ?? m.name, 140)
+        || 'Brand mention',
+      named: true,
+      who: unwrapText(m.source, 80) || 'AI / Web',
+      platform: unwrapText(m.type, 40) || 'mention',
+      date: m.date ? dateLabel(m.date) : '—'
+    });
+  }
+  let aiHits = 0;
+  let aiChecks = 0;
+  for (const q of histQueries.slice(0, 50)) {
+    if (!q || typeof q !== 'object') continue;
+    const items = Array.isArray(q.items) ? q.items : [];
+    const sum = q.summary && typeof q.summary === 'object' ? q.summary : {};
+    const cnt = finiteNum(sum.total_count ?? sum.mentions_count ?? q.result_count) ?? items.length;
+    aiChecks++;
+    if (cnt > 0) aiHits++;
+    const qp = q.query_params && typeof q.query_params === 'object' ? q.query_params : {};
+    const qText = unwrapText(q.query_target, 120)
+      || unwrapText(qp.user_prompt ?? qp.prompt ?? qp.question ?? qp.query ?? qp.topic ?? qp.keyword ?? qp.target, 120)
+      || unwrapText(q.question ?? q.query ?? q.topic ?? q.prompt ?? q.text ?? q.title ?? q.name, 120);
+    if (rows.length < 50 && (qText || q.query_target || items.length)) {
+      rows.push({
+        q: qText || 'AI visibility check',
+        named: cnt > 0,
+        who: cnt > 0 ? `${cnt} mention${cnt === 1 ? '' : 's'}` : 'Not cited yet',
+        platform: 'ai_visibility',
+        date: q.created_at ? dateLabel(q.created_at) : '—'
+      });
+    }
+  }
+  const mention_count = cmMentions.length > 0 ? cmMentions.length : (aiHits > 0 ? aiHits : null);
+  const query_count = aiChecks > 0 ? aiChecks : (cmMentions.length > 0 ? cmMentions.length : null);
+  const share_pct = aiChecks > 0 ? Math.round((aiHits / aiChecks) * 100) : null;
+  const has_data = Boolean((mention_count !== null && mention_count > 0) || rows.length > 0 || top_sources.length > 0 || totalSentiment > 0);
+  return {
+    has_data,
+    mention_count,
+    query_count,
+    share_pct,
+    sentiment: totalSentiment > 0 ? sentiment : null,
+    top_sources,
+    rows
+  };
+}
+
+/** Local map pack geo-grid runs from /api/seo/local-grid/runs. */
+function seoLocalGrid(raw) {
+  const K = 'seo.localGrid';
+  const runs = needArray(K, raw, 'runs');
+  const completed = runs.find(r => r && (r.status === 'completed' || r.status === 'done')) || runs[0] || null;
+  return {
+    enrolled: raw.enrolled !== false,
+    has_data: Boolean(completed && completed.run_id),
+    runs_count: runs.length,
+    latest_run: completed ? {
+      run_id: String(completed.run_id || ''),
+      keyword: String(completed.keyword || ''),
+      domain: typeof completed.domain === 'string' ? completed.domain : null,
+      size: finiteNum(completed.size),
+      spacing_mi: finiteNum(completed.spacing_mi),
+      status: String(completed.status || ''),
+      finished_at: completed.finished_at ? dateLabel(completed.finished_at) : null,
+      summary: completed.summary && typeof completed.summary === 'object' ? completed.summary : null,
+      points: Array.isArray(completed.points) ? completed.points : []
+    } : null
   };
 }
 
@@ -1034,6 +1275,402 @@ function brandKit(raw) {
   };
 }
 
+/* ---------- Wave-1 PR3: Top-level Social Media (Clerk-auth /api/biz/v1/packs + /api/biz/v1/soc/*) ---------- */
+
+function bizPacks(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new ShapeError('biz.packs', 'root');
+  const rawEnabled = Array.isArray(raw.enabled) ? raw.enabled
+    : Array.isArray(raw.enabled_packs) ? raw.enabled_packs
+    : Array.isArray(raw.packs) ? raw.packs
+    : null;
+  if (!rawEnabled) throw new ShapeError('biz.packs', 'enabled (array)');
+  const enabled = rawEnabled
+    .map(p => (typeof p === 'string' ? p : (p && typeof p.name === 'string' ? p.name : '')))
+    .map(s => s.trim().toLowerCase())
+    .filter(Boolean);
+  const available = Array.isArray(raw.available)
+    ? raw.available.map(p => (typeof p === 'string' ? p : (p && typeof p.name === 'string' ? p.name : ''))).filter(Boolean)
+    : [];
+  const social_enabled = enabled.includes('social');
+  return { enabled, available, social_enabled };
+}
+
+const SOC_STAGE_LABELS = {
+  awaiting_approval: 'Needs approval',
+  changes_requested: 'Changes requested',
+  approved: 'Approved',
+  in_postiz: 'Scheduled',
+  scheduled: 'Scheduled',
+  published: 'Published',
+  draft: 'Draft',
+  revised: 'Revised',
+  rejected: 'Rejected',
+  withdrawn: 'Withdrawn',
+  expired: 'Expired',
+  failed: 'Problem'
+};
+
+function normPlatformName(p) {
+  const s = String(p || '').trim().toLowerCase();
+  if (!s) return 'Other';
+  if (s === 'fb' || s === 'facebook') return 'Facebook';
+  if (s === 'ig' || s === 'instagram') return 'Instagram';
+  if (s === 'gbp' || s === 'google' || s === 'google_business') return 'Google Business';
+  if (s === 'yt' || s === 'youtube') return 'YouTube';
+  if (s === 'li' || s === 'linkedin') return 'LinkedIn';
+  if (s === 'tt' || s === 'tiktok') return 'TikTok';
+  return s.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+}
+
+function socPosts(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new ShapeError('soc.posts', 'root');
+  const list = Array.isArray(raw.posts) ? raw.posts
+    : Array.isArray(raw.cards) ? raw.cards
+    : Array.isArray(raw.items) ? raw.items
+    : null;
+  if (!list) throw new ShapeError('soc.posts', 'posts (array)');
+  const rawCounts = (raw.counts && typeof raw.counts === 'object') ? raw.counts : {};
+  const posts = list.filter(p => p && typeof p === 'object').map((p, idx) => {
+    const id = p.id != null ? String(p.id) : `post-${idx + 1}`;
+    const ver = (p.current_version && typeof p.current_version === 'object') ? p.current_version
+      : (p.version && typeof p.version === 'object') ? p.version : null;
+    const state = String(p.state || p.status || 'draft').toLowerCase();
+    const view = String(p.view || '').toLowerCase();
+    const platformsRaw = Array.isArray(p.platforms) ? p.platforms
+      : (ver && Array.isArray(ver.platforms) ? ver.platforms : []);
+    const platforms = platformsRaw.map(normPlatformName);
+    const caption = typeof p.caption === 'string' ? p.caption
+      : (ver && typeof ver.caption === 'string' ? ver.caption : '');
+    const title = typeof p.title === 'string' && p.title.trim()
+      ? p.title.trim()
+      : (caption ? caption.slice(0, 64) : `Post ${id}`);
+    const scheduled_at = p.scheduled_at || null;
+    const published_at = p.published_at || null;
+    const updated_at = p.updated_at || p.created_at || null;
+    const version_num = Number.isFinite(Number(p.version_num ?? p.version)) ? Number(p.version_num ?? p.version) : 1;
+    const engagement = (p.metrics && typeof p.metrics === 'object') ? p.metrics
+      : (p.analytics && typeof p.analytics === 'object') ? p.analytics : null;
+    const reach = engagement && Number.isFinite(Number(engagement.reach ?? engagement.impressions))
+      ? Number(engagement.reach ?? engagement.impressions) : null;
+    const likes = engagement && Number.isFinite(Number(engagement.likes ?? engagement.reactions))
+      ? Number(engagement.likes ?? engagement.reactions) : null;
+    const comments = engagement && Number.isFinite(Number(engagement.comments))
+      ? Number(engagement.comments) : null;
+    return {
+      id, title, caption, state, view,
+      stage_label: SOC_STAGE_LABELS[state] || state.replace(/_/g, ' ').replace(/^./, c => c.toUpperCase()),
+      platforms,
+      platforms_display: platforms.length ? platforms.join(', ') : '—',
+      scheduled_at, published_at, updated_at,
+      when_label: when(scheduled_at || published_at || updated_at),
+      tz: typeof p.tz === 'string' ? p.tz : null,
+      version: version_num,
+      reach, likes, comments,
+      needs_approval: view === 'needs_me' || view === 'needs_you' || state === 'awaiting_approval',
+      is_scheduled: state === 'scheduled' || state === 'in_postiz' || view === 'scheduled',
+      is_published: state === 'published' || view === 'published',
+      is_approved: state === 'approved' || view === 'approved'
+    };
+  });
+
+  const numOr = (v, fallback) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : fallback);
+  const counts = {
+    needs_me: numOr(rawCounts.needs_me ?? rawCounts.needs_you, posts.filter(p => p.needs_approval).length),
+    waiting: numOr(rawCounts.waiting, posts.filter(p => p.view === 'waiting').length),
+    changes: numOr(rawCounts.changes, posts.filter(p => p.state === 'changes_requested').length),
+    approved: numOr(rawCounts.approved, posts.filter(p => p.is_approved).length),
+    scheduled: numOr(rawCounts.scheduled, posts.filter(p => p.is_scheduled).length),
+    published: numOr(rawCounts.published, posts.filter(p => p.is_published).length),
+    drafts: numOr(rawCounts.drafts, posts.filter(p => p.state === 'draft').length),
+    problems: numOr(rawCounts.problems, posts.filter(p => p.state === 'failed' || p.state === 'expired').length),
+    closed: numOr(rawCounts.closed, posts.filter(p => p.state === 'rejected' || p.state === 'withdrawn').length),
+    all: numOr(rawCounts.all, posts.length)
+  };
+
+  const platMap = new Map();
+  for (const p of posts) {
+    for (const pl of p.platforms) platMap.set(pl, (platMap.get(pl) || 0) + 1);
+  }
+  const platforms = [...platMap.entries()]
+    .map(([platform, count]) => ({ platform, count }))
+    .sort((a, b) => b.count - a.count);
+
+  const dayMap = new Map();
+  for (const p of posts) {
+    const iso = p.scheduled_at || p.published_at || p.updated_at;
+    const day = typeof iso === 'string' && /^\d{4}-\d{2}-\d{2}/.test(iso) ? iso.slice(0, 10) : null;
+    if (day) dayMap.set(day, (dayMap.get(day) || 0) + 1);
+  }
+  const series = [...dayMap.entries()]
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .map(([day, count]) => ({ day, count }));
+
+  const readyCount = counts.approved + counts.scheduled + counts.published;
+  const activeCount = readyCount + counts.needs_me + counts.waiting + counts.changes;
+  const approval_rate_pct = activeCount > 0 ? Math.round((readyCount / activeCount) * 100) : null;
+  const scheduled_share_pct = counts.all > 0 ? Math.round(((counts.scheduled + counts.published) / counts.all) * 100) : null;
+
+  const role = raw.you && typeof raw.you.role === 'string' ? raw.you.role : null;
+  return {
+    posts,
+    counts,
+    role,
+    total: posts.length,
+    has_data: posts.length > 0,
+    platforms,
+    series,
+    approval_rate_pct,
+    scheduled_share_pct
+  };
+}
+
+function socCalendar(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new ShapeError('soc.calendar', 'root');
+  const items = [];
+  const pushItem = (p, dayFallback) => {
+    if (!p || typeof p !== 'object') return;
+    const state = String(p.state || p.status || 'scheduled').toLowerCase();
+    const scheduled_at = p.scheduled_at || dayFallback || null;
+    const day = typeof scheduled_at === 'string' && /^\d{4}-\d{2}-\d{2}/.test(scheduled_at)
+      ? scheduled_at.slice(0, 10) : (dayFallback || '—');
+    const platforms = Array.isArray(p.platforms) ? p.platforms.map(normPlatformName) : [];
+    items.push({
+      id: p.id != null ? String(p.id) : `cal-${items.length + 1}`,
+      day,
+      title: typeof p.title === 'string' && p.title.trim() ? p.title.trim() : 'Untitled post',
+      state,
+      stage_label: SOC_STAGE_LABELS[state] || state.replace(/_/g, ' ').replace(/^./, c => c.toUpperCase()),
+      platforms,
+      platforms_display: platforms.length ? platforms.join(', ') : '—',
+      scheduled_at,
+      when_label: when(scheduled_at),
+      tz: typeof p.tz === 'string' ? p.tz : null
+    });
+  };
+  if (Array.isArray(raw.items)) {
+    for (const p of raw.items) pushItem(p, null);
+  } else if (Array.isArray(raw.posts)) {
+    for (const p of raw.posts) pushItem(p, null);
+  } else if (raw.days && typeof raw.days === 'object') {
+    if (Array.isArray(raw.days)) {
+      for (const d of raw.days) {
+        if (d && Array.isArray(d.posts)) for (const p of d.posts) pushItem(p, d.date || d.day || null);
+      }
+    } else {
+      for (const [day, list] of Object.entries(raw.days)) {
+        if (Array.isArray(list)) for (const p of list) pushItem(p, day);
+      }
+    }
+  } else {
+    throw new ShapeError('soc.calendar', 'days|items|posts');
+  }
+  items.sort((a, b) => String(a.day).localeCompare(String(b.day)));
+  const postiz_connected = raw.postiz_status === 'connected' || raw.postiz_connected === true;
+  return {
+    items,
+    postiz_connected,
+    has_data: items.length > 0,
+    scheduled_count: items.length
+  };
+}
+
+function socIntegrations(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new ShapeError('soc.integrations', 'root');
+  const status = typeof raw.status === 'string' ? raw.status.toLowerCase() : null;
+  const list = Array.isArray(raw.integrations) ? raw.integrations
+    : Array.isArray(raw.accounts) ? raw.accounts
+    : [];
+  const accounts = list.filter(a => a && typeof a === 'object').map((a, idx) => {
+    const platform = normPlatformName(a.platform || a.provider || a.type || 'Other');
+    const name = typeof a.name === 'string' && a.name.trim() ? a.name.trim()
+      : (typeof a.handle === 'string' && a.handle.trim() ? a.handle.trim() : `${platform} account ${idx + 1}`);
+    const handle = typeof a.handle === 'string' ? a.handle : (typeof a.username === 'string' ? a.username : '—');
+    const acctStatus = String(a.status || (a.disabled ? 'disconnected' : 'connected')).toLowerCase();
+    return {
+      id: a.id != null ? String(a.id) : `acct-${idx + 1}`,
+      platform,
+      name,
+      handle,
+      status: acctStatus,
+      connected: acctStatus === 'connected' || acctStatus === 'active' || acctStatus === 'ok',
+      synced_label: when(a.synced_at || a.updated_at || null)
+    };
+  });
+  const connected = status === 'not_connected' ? false : (raw.connected === true || accounts.length > 0);
+  return {
+    connected,
+    status: status || (connected ? 'connected' : 'not_connected'),
+    accounts,
+    has_data: accounts.length > 0
+  };
+}
+
+function socSettings(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new ShapeError('soc.settings', 'root');
+  const s = (raw.settings && typeof raw.settings === 'object') ? raw.settings : raw;
+  return {
+    exists: raw.exists !== false,
+    paused: Boolean(s.paused),
+    publisher_mode: typeof s.publisher_mode === 'string' ? s.publisher_mode : 'off',
+    approval_authority: typeof s.approval_authority === 'string' ? s.approval_authority : 'owner_only',
+    approvers_rule: typeof s.approvers_rule === 'string' ? s.approvers_rule : 'any',
+    undo_window_min: Number.isFinite(Number(s.undo_window_min)) ? Number(s.undo_window_min) : null
+  };
+}
+
+/* ---------- Wave-1 PR4: Website Content (/social-api/api/website-content/:domainFolder/*) ---------- */
+
+const ARTICLE_STAGE_LABELS = {
+  completed: 'Completed',
+  complete: 'Completed',
+  published: 'Completed',
+  done: 'Completed',
+  live: 'Completed',
+  draft: 'Draft',
+  in_progress: 'Draft',
+  writing: 'Draft',
+  review: 'Draft',
+  research: 'Research',
+  planned: 'Research',
+  queued: 'Research',
+  outline: 'Research'
+};
+
+function normArticleBucket(status) {
+  const s = String(status || '').trim().toLowerCase();
+  if (['completed', 'complete', 'published', 'done', 'live'].includes(s)) return 'completed';
+  if (['research', 'planned', 'queued', 'outline', 'brief'].includes(s)) return 'research';
+  return 'draft';
+}
+
+function contentArticles(raw) {
+  const K = 'content.articles';
+  if (!raw || (typeof raw !== 'object')) throw new ShapeError(K, 'root');
+  const list = Array.isArray(raw) ? raw
+    : Array.isArray(raw.articles) ? raw.articles
+    : Array.isArray(raw.items) ? raw.items
+    : null;
+  if (!list) throw new ShapeError(K, 'articles (array)');
+  const articles = list.filter(a => a && typeof a === 'object').map((a, idx) => {
+    const slug = String(a.slug || a.id || a.filename || `article-${idx + 1}`).replace(/\.md$/i, '');
+    const title = String(a.title || a.headline || slug.replace(/[-_]+/g, ' ')).trim() || `Article ${idx + 1}`;
+    const rawStatus = String(a.status || a.stage || (a.published ? 'completed' : 'draft')).toLowerCase();
+    const bucket = normArticleBucket(rawStatus);
+    const stage_label = ARTICLE_STAGE_LABELS[rawStatus] || (bucket === 'completed' ? 'Completed' : bucket === 'research' ? 'Research' : 'Draft');
+    const words = finiteNum(a.word_count ?? a.wordCount ?? a.words);
+    const updated = a.updated_at || a.updatedAt || a.published_at || a.publishedAt || a.created_at || a.date || null;
+    return {
+      slug,
+      title,
+      status: rawStatus,
+      bucket,
+      stage_label,
+      category: String(a.category || a.topic || a.cluster || '—'),
+      word_count: words,
+      updated_at: updated,
+      updated_label: updated ? dateLabel(updated) : '—',
+      qc_passed: typeof a.qc_passed === 'boolean' ? a.qc_passed : (typeof a.qcPassed === 'boolean' ? a.qcPassed : null),
+      url: typeof a.url === 'string' && /^https?:\/\//i.test(a.url) ? a.url : null
+    };
+  });
+  const counts = {
+    total: articles.length,
+    completed: articles.filter(a => a.bucket === 'completed').length,
+    draft: articles.filter(a => a.bucket === 'draft').length,
+    research: articles.filter(a => a.bucket === 'research').length
+  };
+  const completion_pct = counts.total > 0 ? Math.round((counts.completed / counts.total) * 100) : null;
+  const stages = [
+    { label: 'Completed', count: counts.completed },
+    { label: 'Draft', count: counts.draft },
+    { label: 'Research', count: counts.research }
+  ].filter(s => s.count > 0);
+  return {
+    domain: typeof raw.domain === 'string' ? raw.domain : (typeof raw.domainFolder === 'string' ? raw.domainFolder : null),
+    articles,
+    counts,
+    completion_pct,
+    stages,
+    has_data: articles.length > 0
+  };
+}
+
+function contentQc(raw) {
+  const K = 'content.qc';
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new ShapeError(K, 'root');
+  const summary = (raw.summary && typeof raw.summary === 'object') ? raw.summary : raw;
+  const total = finiteNum(summary.totalArticles ?? summary.total ?? summary.articles_total ?? raw.total);
+  const complete = finiteNum(summary.complete ?? summary.passed ?? summary.completed ?? raw.complete ?? raw.passed);
+  let score_pct = finiteNum(summary.score_pct ?? summary.pass_rate ?? summary.completion_pct ?? raw.score_pct);
+  if (score_pct === null && total !== null && total > 0 && complete !== null) {
+    score_pct = Math.round((complete / total) * 100);
+  }
+  const items = Array.isArray(raw.articles) ? raw.articles : (Array.isArray(raw.items) ? raw.items : []);
+  return {
+    total,
+    complete,
+    score_pct,
+    has_data: (total !== null && total > 0) || score_pct !== null || items.length > 0,
+    items
+  };
+}
+
+function contentCalendar(raws) {
+  const K = 'content.calendar';
+  const [autoRaw, sessRaw] = Array.isArray(raws) ? raws : [raws, null];
+  const items = [];
+  if (autoRaw && typeof autoRaw === 'object') {
+    const jobs = Array.isArray(autoRaw.jobs) ? autoRaw.jobs
+      : Array.isArray(autoRaw.schedules) ? autoRaw.schedules
+      : Array.isArray(autoRaw.items) ? autoRaw.items
+      : [];
+    for (const j of jobs) {
+      if (!j || typeof j !== 'object') continue;
+      const dt = j.next_run || j.nextRun || j.scheduled_at || j.date || null;
+      items.push({
+        id: String(j.id || `auto-${items.length + 1}`),
+        title: String(j.title || j.topic || j.name || 'Scheduled content run'),
+        channel: 'Website',
+        kind: 'sched',
+        stage_label: String(j.status || 'Scheduled'),
+        date: typeof dt === 'string' && /^\d{4}-\d{2}-\d{2}/.test(dt) ? dt.slice(0, 10) : null,
+        when_label: dt ? when(dt) : '—'
+      });
+    }
+    if (!jobs.length && autoRaw.enabled && autoRaw.nextRun) {
+      items.push({
+        id: 'auto-next',
+        title: String(autoRaw.cadence || autoRaw.schedule || 'Automated article run'),
+        channel: 'Website',
+        kind: 'sched',
+        stage_label: 'Scheduled',
+        date: /^\d{4}-\d{2}-\d{2}/.test(String(autoRaw.nextRun)) ? String(autoRaw.nextRun).slice(0, 10) : null,
+        when_label: when(autoRaw.nextRun)
+      });
+    }
+  }
+  if (sessRaw && typeof sessRaw === 'object') {
+    const sessions = Array.isArray(sessRaw.sessions) ? sessRaw.sessions
+      : Array.isArray(sessRaw.items) ? sessRaw.items
+      : [];
+    for (const s of sessions.slice(0, 30)) {
+      if (!s || typeof s !== 'object') continue;
+      const dt = s.created_at || s.createdAt || s.updated_at || s.date || null;
+      items.push({
+        id: String(s.id || `sess-${items.length + 1}`),
+        title: String(s.title || s.topic || s.keyword || 'Content session'),
+        channel: 'Website',
+        kind: String(s.status || '').toLowerCase() === 'completed' ? 'done' : 'draft',
+        stage_label: String(s.status || 'Draft'),
+        date: typeof dt === 'string' && /^\d{4}-\d{2}-\d{2}/.test(dt) ? dt.slice(0, 10) : null,
+        when_label: dt ? when(dt) : '—'
+      });
+    }
+  }
+  items.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+  return { items, has_data: items.length > 0 };
+}
+
 /* ---------- registry ---------- */
 
 export const ADAPTERS = {
@@ -1042,9 +1679,15 @@ export const ADAPTERS = {
   'seo.snapshots':      { fn: seoSnapshots,     provides: ['latest'], unbacked: ['movers','working','keywords','gbp','ai','backlinks'] },
   'seo.history':        { fn: seoHistory,       provides: ['count','from_date','to_date','from_label','to_label','deltas','series'], unbacked: [] },
   'seo.keywords':       { fn: seoKeywords,      provides: ['keywords','total','as_of','as_of_label'], unbacked: [] },
-  'seo.local':          { fn: seoLocal,         provides: ['has_data','rating','rating_source','review_count','business_records','map_queries','total_queries','profile','recent_reviews'], unbacked: [] },
+  'seo.local':          { fn: seoLocal,         provides: ['has_data','rating','rating_source','review_count','business_records','map_queries','total_queries','star_distribution','sentiment','profile','recent_reviews'], unbacked: [] },
   'seo.backlinks':      { fn: seoBacklinks,     provides: ['has_data','domain','total_backlinks','referring_domains','domain_rank','dofollow','nofollow','as_of','as_of_label','first_seen','backlinks'], unbacked: [] },
   'seo.reports':        { fn: seoReports,       provides: ['reports'], unbacked: [] },
+  'seo.audits':         { fn: seoAudits,        provides: ['has_data','count','latest_score','latest_pages','latest_errors','latest_warnings','latest_date','series'], unbacked: [] },
+  'seo.competitors':    { fn: seoCompetitors,   provides: ['has_data','total','competitors'], unbacked: [] },
+  'seo.alerts':         { fn: seoAlerts,        provides: ['count','unread_count','alerts'], unbacked: [] },
+  'seo.tracked':        { fn: seoTracked,       provides: ['total','keywords'], unbacked: [] },
+  'seo.ai':             { fn: seoAi,            provides: ['has_data','mention_count','query_count','share_pct','sentiment','top_sources','rows'], unbacked: [] },
+  'seo.localGrid':      { fn: seoLocalGrid,     provides: ['enrolled','has_data','runs_count','latest_run'], unbacked: [] },
   'website.sites':      { fn: websiteSites,     provides: ['total','with_ai','with_topical_map','primary_url','sites'], unbacked: [] },
   'ask.requests':       { fn: askRequests,      provides: ['requests','more'], unbacked: [] },
   'leads.stats':        { fn: leadsStats,       provides: ['stats','recent'], unbacked: [] },
@@ -1068,7 +1711,15 @@ export const ADAPTERS = {
   'ads.tests':          { fn: adsRecords('ads.tests'),    provides: ['records','more'], unbacked: [] },
   'ads.golive':         { fn: adsRecords('ads.golive'),   provides: ['records','more'], unbacked: [] },
   'inventory.products': { fn: inventoryProducts, provides: ['products'], unbacked: [] },
-  'brand.kit':          { fn: brandKit,          provides: ['tenant','connected','empty','empty_message','completeness','checklist','summary','logos','colors','palette','docs','other','fonts','voice'], unbacked: [] }
+  'brand.kit':          { fn: brandKit,          provides: ['tenant','connected','empty','empty_message','completeness','checklist','summary','logos','colors','palette','docs','other','fonts','voice'], unbacked: [] },
+  'biz.packs':          { fn: bizPacks,          provides: ['enabled','available','social_enabled'], unbacked: [] },
+  'soc.posts':          { fn: socPosts,          provides: ['posts','counts','role','total','has_data','platforms','series','approval_rate_pct','scheduled_share_pct'], unbacked: [] },
+  'soc.calendar':       { fn: socCalendar,       provides: ['items','postiz_connected','has_data','scheduled_count'], unbacked: [] },
+  'soc.integrations':   { fn: socIntegrations,   provides: ['connected','status','accounts','has_data'], unbacked: [] },
+  'soc.settings':       { fn: socSettings,       provides: ['exists','paused','publisher_mode','approval_authority','approvers_rule','undo_window_min'], unbacked: [] },
+  'content.articles':   { fn: contentArticles,   provides: ['domain','articles','counts','completion_pct','stages','has_data'], unbacked: [] },
+  'content.qc':         { fn: contentQc,         provides: ['total','complete','score_pct','has_data','items'], unbacked: [] },
+  'content.calendar':   { fn: contentCalendar,   provides: ['items','has_data'], unbacked: [] }
 };
 
 /** normalize(key, raw|raws, ctx) -> view model. Throws ShapeError / Error('no adapter'). */

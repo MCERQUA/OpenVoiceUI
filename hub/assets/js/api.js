@@ -82,9 +82,24 @@ export const SOURCES = {
   // accumulated keyword ranks (newest first as served; each row carries its own queriedAt, so it can be stale)
   'seo.keywords':    { live:`${BASE}/seo/accumulated/keywords`, fixture:null,          ready:'live',
                        needsDomain:true },
-  'seo.local':       { live:`${BASE}/seo/accumulated/local`, fixture:null,             ready:'live' },
-  'seo.backlinks':   { live:`${BASE}/seo/accumulated/backlinks`, fixture:null,         ready:'live' },
+  'seo.local':       { live:`${BASE}/seo/accumulated/local`, fixture:null,             ready:'live',
+                       needsDomain:true },
+  'seo.backlinks':   { live:`${BASE}/seo/accumulated/backlinks`, fixture:null,         ready:'live',
+                       needsDomain:true },
   'seo.reports':     { live:`${BASE}/seo/reports`,        fixture:'seo-reports.json',   ready:'live' },
+  'seo.audits':      { live:`${BASE}/seo/accumulated/audits`, fixture:null,            ready:'live',
+                       needsDomain:true },
+  'seo.competitors': { live:`${BASE}/seo/accumulated/competitors`, fixture:null,       ready:'live',
+                       needsDomain:true },
+  'seo.alerts':      { live:`${BASE}/seo/alerts`,         fixture:null,                ready:'live',
+                       needsDomain:true },
+  'seo.tracked':     { live:`${BASE}/seo/tracked-keywords`, fixture:null,              ready:'live',
+                       needsDomain:true },
+  'seo.ai':          { live:[`${BASE}/seo/accumulated/content-monitor`, [`${BASE}/seo/history`, { tool: 'ai_visibility' }]],
+                                                          fixture:null,                ready:'live',
+                       needsDomain:true },
+  'seo.localGrid':   { live:`${BASE}/seo/local-grid/runs`, fixture:null,               ready:'live',
+                       needsDomain:true },
   // leads.stats = stats + the newest 4 rows (the view's "recent" list); two real endpoints, one view model
   'leads.stats':     { live:[`${BASE}/leads/stats`, [`${BASE}/leads`, { limit: 4 }]],
                                                           fixture:'leads.json',         ready:'live' },
@@ -97,10 +112,29 @@ export const SOURCES = {
                                                           fixture:'crm.json',         ready:'live' },
   'social.pending':  { live:null,                         fixture:'social.json',        ready:'partial',
                        note:'OneUp retired; social connects via Postiz proxy and pack:social' },
+  /* Top-level Social Media section (Wave-1 PR3): strictly Clerk-authenticated same-origin
+     /api/biz/v1/packs + /api/biz/v1/soc/* per caller tenant. Zero :6350 /social-api/api/social/*
+     calls, zero unauthenticated feeds, zero fixtures in live mode. */
+  'biz.packs':        { live:`${BIZ_BASE}/packs`,            fixture:null, ready:'live',
+                        note:'Enabled biz/v1 packs for this business' },
+  'soc.posts':        { live:[[`${BIZ_BASE}/soc/posts`, { view: 'all' }]], fixture:null, ready:'live',
+                        note:'Social posts via Clerk-authenticated /api/biz/v1/soc/posts' },
+  'soc.calendar':     { live:`${BIZ_BASE}/soc/calendar`,     fixture:null, ready:'live',
+                        note:'Social calendar via Clerk-authenticated /api/biz/v1/soc/calendar' },
+  'soc.integrations': { live:`${BIZ_BASE}/soc/integrations`, fixture:null, ready:'live',
+                        note:'Connected social accounts via Clerk-authenticated /api/biz/v1/soc/integrations' },
+  'soc.settings':     { live:`${BIZ_BASE}/soc/settings`,     fixture:null, ready:'live',
+                        note:'Social settings via Clerk-authenticated /api/biz/v1/soc/settings' },
   'media.state':     { live:null,                         fixture:'media.json',         ready:'partial',
                        note:'media-studio/state.json per tenant; 9 of 18 have a manifest' },
-  'brand.kit':       { live:null,                         fixture:'brand.json',         ready:'partial',
-                       note:'4 fragmented stores; needs a unifier' },
+  'brand.kit':       { live:`${BIZ_BASE}/brand-kit`,      fixture:'brand.json',         ready:'live',
+                       note:'Per-tenant brand kit from server-side uploads/ (/api/biz/v1/brand-kit)' },
+  'content.articles':{ live:null,                         fixture:null,                 ready:'live',
+                       note:'Tenant website articles via api.getWebsiteArticles(domainFolder)' },
+  'content.qc':      { live:null,                         fixture:null,                 ready:'live',
+                       note:'Tenant website article QC via api.getWebsiteQc(domainFolder)' },
+  'content.calendar':{ live:null,                         fixture:null,                 ready:'live',
+                       note:'Tenant website content automation & sessions via api.getWebsiteCalendar(domainFolder)' },
   'articles.index':  { live:null,                         fixture:'articles.json',      ready:'none',
                        note:'~92 files on disk, no index exists' },
   'website.builds':  { live:null,                         fixture:'website.json',       ready:'partial',
@@ -240,27 +274,72 @@ async function liveJson(url, params = {}) {
   catch (e) { throw new LiveError('the server answered with something that is not data', res.status); }
 }
 
-/* The tenant's site domain (seo.snapshots requires ?domain=). Same answer a real client gets:
-   its active SEO project first, else the newest brand-report index entry. null = unknown. */
+/* The tenant's site domains (seo.snapshots requires ?domain=). Same answer a real client gets:
+   its active SEO project primary domain first, else the newest brand-report index entry.
+   Multi-domain tenants (e.g. city domains) always default to their primary domain and can switch
+   strictly among THIS tenant's own domains — never another tenant's. In-memory only (zero storage). */
 let domainP = null;
-export function tenantDomain() {
-  if (!domainP) domainP = (async () => {
+let domainListP = null;
+let knownTenantDomains = new Set();
+let selectedDomain = null;
+
+export function tenantDomains() {
+  if (!domainListP) domainListP = (async () => {
+    const out = { primary: null, domains: [] };
+    if (MODE !== 'live') return { primary: null, selected: null, domains: [] };
     try {
       const p = await liveJson(`${BASE}/seo/projects`);
-      // The business's own primary domain wins when the record names one (top-level primary_domain, or a
-      // project flagged primary); otherwise the first project's domain, as before.
+      const projects = Array.isArray(p.projects) ? p.projects : [];
+      const seen = new Set();
+      const list = [];
+      const add = d => {
+        const clean = typeof d === 'string' ? d.trim().toLowerCase() : '';
+        if (clean && !seen.has(clean)) { seen.add(clean); list.push(clean); }
+      };
       const prim = p.primary_domain || p.primaryDomain
-        || (p.projects || []).find(x => x && (x.primary === true || x.is_primary === true || x.isPrimary === true) && x.domain)?.domain;
-      const d = prim || (p.projects || []).map(x => x.domain).find(Boolean);
-      if (d) return d;
+        || projects.find(x => x && (x.primary === true || x.is_primary === true || x.isPrimary === true) && x.domain)?.domain
+        || null;
+      if (prim) add(prim);
+      for (const x of projects) if (x && x.domain) add(x.domain);
+      out.primary = (prim ? String(prim).trim().toLowerCase() : null) || list[0] || null;
+      out.domains = list;
     } catch (_) { /* fall through to the report index */ }
-    try {
-      const r = await liveJson(`${BASE}/seo/reports`);
-      const d = (r.reports || []).slice().sort((a, b) =>
-        String(b.generatedAt || '').localeCompare(String(a.generatedAt || ''))).map(x => x.domain).find(Boolean);
-      if (d) return d;
-    } catch (_) { /* unknown */ }
-    return null;
+    if (!out.primary) {
+      try {
+        const r = await liveJson(`${BASE}/seo/reports`);
+        const d = (r.reports || []).slice().sort((a, b) =>
+          String(b.generatedAt || '').localeCompare(String(a.generatedAt || ''))).map(x => x.domain).find(Boolean);
+        if (d) {
+          const clean = String(d).trim().toLowerCase();
+          out.primary = clean;
+          if (!out.domains.includes(clean)) out.domains.push(clean);
+        }
+      } catch (_) { /* unknown */ }
+    }
+    knownTenantDomains = new Set(out.domains);
+    if (selectedDomain && !knownTenantDomains.has(selectedDomain)) selectedDomain = null;
+    return { primary: out.primary, selected: selectedDomain || out.primary, domains: out.domains };
+  })();
+  return domainListP;
+}
+
+export function getSelectedDomain() { return selectedDomain; }
+
+export function setSelectedDomain(d) {
+  const clean = typeof d === 'string' ? d.trim().toLowerCase() : '';
+  if (!clean || !knownTenantDomains.has(clean)) return false;
+  selectedDomain = clean;
+  domainP = Promise.resolve(clean);
+  cache.clear();
+  rawCache.clear();
+  return true;
+}
+
+export function tenantDomain() {
+  if (selectedDomain && knownTenantDomains.has(selectedDomain)) return Promise.resolve(selectedDomain);
+  if (!domainP) domainP = (async () => {
+    const info = await tenantDomains();
+    return info.selected || info.primary || null;
   })();
   return domainP;
 }
@@ -537,4 +616,108 @@ export async function getCourseArtifact(src, fetchImpl = globalThis.fetch) {
   }
 }
 
-export function clearCache() { cache.clear(); rawCache.clear(); domainP = null; connectorsP = null; }
+const LOCAL_GRID_RUN_RE = /^[A-Za-z0-9_-]{4,80}$/;
+export async function getLocalGridRun(runId, fetchImpl = globalThis.fetch) {
+  if (MODE !== 'live') return { ok: false, data: null, error: 'local grid runs are live-only' };
+  const clean = String(runId ?? '').trim();
+  if (!LOCAL_GRID_RUN_RE.test(clean)) return { ok: false, data: null, error: 'invalid run id' };
+  try {
+    const res = await fetchImpl(`${BASE}/seo/local-grid/run/${encodeURIComponent(clean)}?tenant=${encodeURIComponent(tenant())}`, {
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' }
+    });
+    if (!res.ok) return { ok: false, data: null, status: res.status, error: plainHttp(res.status) };
+    const j = await res.json().catch(() => null);
+    if (!j || typeof j !== 'object') return { ok: false, data: null, error: 'invalid grid payload' };
+    return { ok: true, data: j };
+  } catch (_) {
+    return { ok: false, data: null, status: 0, error: 'the server could not be reached' };
+  }
+}
+
+/* ---------- Website Content (/social-api/api/website-content/:domainFolder/*) ----------
+   Verified tenant-scoped endpoints (requireTenant + Clerk). Strictly in-memory cache via rawCache.
+   NEVER reads fixtures in live mode; NEVER calls :6350 /api/social/*. */
+const DOMAIN_FOLDER_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/;
+const ARTICLE_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,159}$/;
+
+function safeFolder(folder) {
+  const s = String(folder ?? '').trim();
+  if (!s || s.includes('..') || !DOMAIN_FOLDER_RE.test(s)) return null;
+  return s;
+}
+
+async function cachedWebsiteJson(path) {
+  const rk = `wc:${path}`;
+  if (!rawCache.has(rk)) {
+    rawCache.set(rk, liveJson(`${BASE}/website-content/${path}`).catch(e => { rawCache.delete(rk); throw e; }));
+  }
+  return rawCache.get(rk);
+}
+
+export async function getWebsiteArticles(domainFolder) {
+  if (MODE !== 'live') return { ok: false, data: null, kind: 'not_connected', error: 'live-only' };
+  const f = safeFolder(domainFolder);
+  if (!f) return { ok: false, data: null, kind: 'not_connected', error: 'no website folder on file' };
+  try {
+    const raw = await cachedWebsiteJson(`${encodeURIComponent(f)}/articles`);
+    return { ok: true, data: normalize('content.articles', raw), kind: 'live' };
+  } catch (err) {
+    return { ok: false, data: null, kind: 'unreachable', status: err.status ?? null, error: String(err.message || err) };
+  }
+}
+
+export async function getWebsiteQc(domainFolder) {
+  if (MODE !== 'live') return { ok: false, data: null, kind: 'not_connected', error: 'live-only' };
+  const f = safeFolder(domainFolder);
+  if (!f) return { ok: false, data: null, kind: 'not_connected', error: 'no website folder on file' };
+  try {
+    const raw = await cachedWebsiteJson(`${encodeURIComponent(f)}/qc`);
+    return { ok: true, data: normalize('content.qc', raw), kind: 'live' };
+  } catch (err) {
+    return { ok: false, data: null, kind: 'unreachable', status: err.status ?? null, error: String(err.message || err) };
+  }
+}
+
+export async function getWebsiteArticleDetail(domainFolder, slug) {
+  if (MODE !== 'live') return { ok: false, data: null, kind: 'not_connected', error: 'live-only' };
+  const f = safeFolder(domainFolder);
+  const s = String(slug ?? '').trim();
+  if (!f || !s || s.includes('..') || !ARTICLE_SLUG_RE.test(s)) {
+    return { ok: false, data: null, kind: 'not_connected', error: 'invalid article reference' };
+  }
+  try {
+    const raw = await cachedWebsiteJson(`${encodeURIComponent(f)}/articles/${encodeURIComponent(s)}`);
+    return { ok: true, data: raw, kind: 'live' };
+  } catch (err) {
+    return { ok: false, data: null, kind: 'unreachable', status: err.status ?? null, error: String(err.message || err) };
+  }
+}
+
+export async function getWebsiteCalendar(domainFolder) {
+  if (MODE !== 'live') return { ok: false, data: null, kind: 'not_connected', error: 'live-only' };
+  const f = safeFolder(domainFolder);
+  if (!f) return { ok: false, data: null, kind: 'not_connected', error: 'no website folder on file' };
+  const [autoRes, sessRes] = await Promise.all([
+    cachedWebsiteJson(`${encodeURIComponent(f)}/automation`).catch(() => null),
+    cachedWebsiteJson(`${encodeURIComponent(f)}/sessions`).catch(() => null)
+  ]);
+  if (!autoRes && !sessRes) {
+    return { ok: false, data: null, kind: 'not_connected', error: 'no website content schedule on file' };
+  }
+  try {
+    return { ok: true, data: normalize('content.calendar', [autoRes, sessRes]), kind: 'live' };
+  } catch (err) {
+    return { ok: false, data: null, kind: 'unreachable', status: err.status ?? null, error: String(err.message || err) };
+  }
+}
+
+export function clearCache() {
+  cache.clear();
+  rawCache.clear();
+  domainP = null;
+  domainListP = null;
+  knownTenantDomains = new Set();
+  selectedDomain = null;
+  connectorsP = null;
+}
