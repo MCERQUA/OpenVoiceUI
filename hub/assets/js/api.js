@@ -73,6 +73,11 @@ export const SOURCES = {
   'account.state':   { live:null,                         fixture:'account-state.json', ready:'partial',
                        note:'ACCOUNT-STATE.md is markdown; needs a JSON emitter (Phase 0)' },
   'course.state':    { live:`${BASE}/course/state`,       fixture:'course.json',        ready:'live' },
+  // spam checklist: generated from docs/jambot/client-spam-reduction-checklist.md by
+  // scripts/jamdash-spam-checklist-build.py (one source of truth). Per-business status endpoint not built:
+  // live = null renders "not connected", never the demo's list.
+  'spam.checklist':  { live:null,                         fixture:'spam-checklist.json', ready:'none',
+                       note:'per-business spam-checklist status endpoint not built yet' },
   'course.next':     { live:`${BASE}/course/next`,        fixture:'course-next.json',   ready:'live' },
   'seo.snapshots':   { live:`${BASE}/seo/snapshots`,      fixture:'seo.json',           ready:'live',
                        needsDomain:true },
