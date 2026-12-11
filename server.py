@@ -2071,6 +2071,10 @@ def _warm_gateway_connection():
     loop's next pass is a cheap no-op and simply returns.
     """
     try:
+        from services.gateways.openclaw import is_openclaw_gateway_disabled
+        if is_openclaw_gateway_disabled():
+            logger.info("Gateway boot warm-up skipped (OPENCLAW_GATEWAY disabled)")
+            return
         from services.gateway_manager import gateway_manager as _gm
         from services.warmup_retry import retry_until_success
         _gw = _gm.get('openclaw')
@@ -2093,8 +2097,17 @@ def _warm_gateway_connection():
         logger.warning(f"Gateway boot warm-up failed permanently (will connect lazily): {e}")
 
 
-threading.Thread(target=_warm_gateway_connection,
-                 name='gateway-warmup', daemon=True).start()
+try:
+    from services.gateways.openclaw import is_openclaw_gateway_disabled as _gw_disabled
+    _should_warm = not _gw_disabled()
+except Exception:
+    _should_warm = True
+
+if _should_warm:
+    threading.Thread(target=_warm_gateway_connection,
+                     name='gateway-warmup', daemon=True).start()
+else:
+    logger.info("Gateway boot warm-up thread not started (OPENCLAW_GATEWAY disabled)")
 
 
 @sock.route("/ws/push")
@@ -2132,6 +2145,13 @@ def clawdbot_websocket(ws):
         ws.close()
         return
     logger.info(f"WebSocket authenticated: user_id={user_id}")
+
+    from services.gateways.openclaw import is_openclaw_gateway_disabled
+    if is_openclaw_gateway_disabled():
+        logger.info("OpenClaw UI WebSocket skipped — OPENCLAW_GATEWAY is disabled")
+        ws.send(json.dumps({"type": "error", "message": "OpenClaw gateway is disabled"}))
+        ws.close()
+        return
 
     gateway_url = os.getenv("CLAWDBOT_GATEWAY_URL", "ws://127.0.0.1:18791")
     auth_token = os.getenv("CLAWDBOT_AUTH_TOKEN")
@@ -2351,6 +2371,13 @@ def openclaw_ui_websocket(ws):
     # not be reachable here. `connect` is permitted (handshake).
     from routes.admin import ALLOWED_RPC_METHODS
     _allowed_ws_methods = set(ALLOWED_RPC_METHODS) | {"connect"}
+
+    from services.gateways.openclaw import is_openclaw_gateway_disabled
+    if is_openclaw_gateway_disabled():
+        logger.info("OpenClaw UI WebSocket skipped — OPENCLAW_GATEWAY is disabled")
+        ws.send(json.dumps({"type": "error", "message": "OpenClaw gateway is disabled"}))
+        ws.close()
+        return
 
     gateway_url = os.getenv("CLAWDBOT_GATEWAY_URL", "ws://127.0.0.1:18791")
     auth_token = os.getenv("CLAWDBOT_AUTH_TOKEN")
