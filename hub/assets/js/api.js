@@ -438,10 +438,12 @@ export function metric({ value, display, state, label, note, delta, source, link
     'Analytics isn't connected yet' or a hub summary section's reason) is client copy and keeps its words. */
 export function unknownMetric(label, res, extra = {}) {
   const fromSource = !!res && typeof res === 'object' && 'kind' in res;
+  const isNotSwitchedOn = !!res && typeof res === 'object' && (res.kind === 'not_connected' || res.status === 404);
   return metric({
     value: null, state: 'unknown', label,
-    note: res?.error ? `Can't read this right now: ${res.error}`
-      : (fromSource ? 'Ready to connect' : (res?.note || 'Ready to connect')),
+    note: isNotSwitchedOn ? 'Ready to connect'
+      : (res?.error ? `Can't read this right now: ${res.error}`
+        : (fromSource ? 'Ready to connect' : (res?.note || 'Ready to connect'))),
     ...extra
   });
 }

@@ -496,17 +496,18 @@ a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,te
 .block__body--flush{padding:0}
 
 /* rows / lists */
-.row{display:flex;align-items:center;gap:14px;padding:14px 20px;
+.row{display:flex;align-items:center;flex-wrap:wrap;gap:10px 12px;padding:14px 18px;
   border-bottom:1px solid var(--outline-variant)}
 .row:last-child{border-bottom:0}
 .row:hover{background:var(--surface-row-hover)}
 .row__icon{width:40px;height:40px;border-radius:var(--radius-control);display:grid;place-items:center;flex:none;
   background:var(--surface-container);color:var(--on-surface-variant)}
-.row__main{flex:1;min-width:0}
-.row__title{font-weight:600;font-size:14.5px;color:var(--primary)}
+.row__main{flex:1 1 110px;min-width:0}
+.row__title{font-weight:600;font-size:14.5px;color:var(--primary);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .row__meta{font-size:12.5px;color:var(--outline);margin-top:3px;
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.row__side{display:flex;align-items:center;gap:9px;flex:none}
+.row__side{display:flex;align-items:center;gap:6px;flex:none;margin-left:auto}
 
 /* tables */
 .tablewrap{overflow-x:auto;-webkit-overflow-scrolling:touch}

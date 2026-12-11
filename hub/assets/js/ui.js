@@ -230,9 +230,9 @@ export const grid = (html, kind = '2') => `<div class="grid grid--${kind}">${htm
    never a confident zero for something that was not measured. */
 export function liveBody(res, render, { what = 'this', icon: ic } = {}) {
   if (res && res.ok) return render(res.data);
-  // res.note is an api.js SOURCES engineering note (e.g. "OneUp key absent"), never client copy:
-  // a not-connected source gets notConnected()'s client-facing default sentence instead.
-  if (res && res.kind === 'not_connected') return notConnected(cap1(what));
+  // Not-switched-on (404) or not_connected is NOT a transient failure: render the finished
+  // "Ready to connect" state; reserve "Can't show ... right now" for real 5xx/read failures (host 005).
+  if (res && (res.kind === 'not_connected' || res.status === 404)) return notConnected(cap1(what));
   return empty({
     icon: ic || 'cloud_off',
     title: `Can't show ${what} right now`,
