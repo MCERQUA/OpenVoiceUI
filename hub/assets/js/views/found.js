@@ -486,7 +486,7 @@ export async function local({ api }) {
     if (!res.ok) {
       return `${head}${domBar}
       <div class="seo-charts-grid">
-        <div class="card seo-gauge-card">${safeGauge({ connected: false, label: 'Google Business Rating', note: 'Google Business data not connected yet' })}</div>
+        <div class="card seo-gauge-card">${safeGauge({ connected: false, label: 'Google Business Rating', note: 'Connect Google Business Profile to display live ratings' })}</div>
         ${block({ title: 'Local Map Pack Grid', icon: 'grid_on', body: geoHtml })}
       </div>
       ${block({ body: liveBody(res, () => '', { what: 'your Google Business data', icon: 'storefront' }) })}
@@ -651,13 +651,13 @@ export async function ai({ api }) {
     ${tiles([
       connected && isNum(d.mention_count)
         ? api.metric({ value: d.mention_count, display: String(d.mention_count), state: 'ok', icon: 'smart_toy', label: 'Times you were named' })
-        : api.unknownMetric('Times you were named', res.ok ? { note: 'Not connected yet' } : res, { icon: 'smart_toy' }),
+        : api.unknownMetric('Times you were named', res.ok ? { note: 'Ready to connect' } : res, { icon: 'smart_toy' }),
       connected && isNum(d.query_count)
         ? api.metric({ value: d.query_count, display: String(d.query_count), state: 'ok', icon: 'quiz', label: 'AI checks recorded' })
-        : api.unknownMetric('AI checks recorded', res.ok ? { note: 'Not connected yet' } : res, { icon: 'quiz' }),
+        : api.unknownMetric('AI checks recorded', res.ok ? { note: 'Ready to connect' } : res, { icon: 'quiz' }),
       connected && isNum(d.share_pct)
         ? api.metric({ value: d.share_pct, display: `${d.share_pct}%`, state: d.share_pct >= 25 ? 'ok' : 'warn', icon: 'donut_small', label: 'Share of answers' })
-        : api.unknownMetric('Share of answers', res.ok ? { note: 'Not connected yet' } : res, { icon: 'donut_small' })
+        : api.unknownMetric('Share of answers', res.ok ? { note: 'Ready to connect' } : res, { icon: 'donut_small' })
     ])}
     <div class="seo-gauges-grid">
       <div class="card seo-gauge-card">${shareGauge}</div>
@@ -733,8 +733,8 @@ export async function backlinks({ api }) {
     if (!res.ok) {
       return `${head}${domBar}
       <div class="seo-gauges-grid">
-        <div class="card seo-gauge-card">${safeGauge({ connected: false, label: 'Domain Rank', note: 'Backlink source not connected yet' })}</div>
-        <div class="card seo-gauge-card">${safeDonut({ connected: false, label: 'DoFollow vs NoFollow', note: 'Backlink source not connected yet' })}</div>
+        <div class="card seo-gauge-card">${safeGauge({ connected: false, label: 'Domain Rank', note: 'Connect backlink tracking to see domain authority' })}</div>
+        <div class="card seo-gauge-card">${safeDonut({ connected: false, label: 'DoFollow vs NoFollow', note: 'Connect backlink tracking to see link split' })}</div>
       </div>
       ${block({ title: 'Backlink velocity', icon: 'show_chart', body: blTrend })}
       ${block({ body: liveBody(res, () => '', { what: 'your backlinks', icon: 'link' }) })}`;

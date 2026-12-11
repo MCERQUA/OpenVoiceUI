@@ -121,16 +121,16 @@ export async function overview({ api }) {
   ${tiles(connected ? [
     progressPct !== null
       ? api.metric({ value: progressPct, display: `${progressPct}%`, state: 'ok', icon: 'donut_large', label: 'Overall progress' })
-      : api.unknownMetric('Overall progress', { note: 'Not connected yet' }, { icon: 'donut_large' }),
+      : api.unknownMetric('Overall progress', { note: 'Ready to connect' }, { icon: 'donut_large' }),
     doneCount !== null
       ? api.metric({ value: doneCount, display: totalCount !== null ? `${doneCount} / ${totalCount}` : String(doneCount), state: 'ok', icon: 'check_circle', label: 'Steps completed' })
-      : api.unknownMetric('Steps completed', { note: 'Not connected yet' }, { icon: 'check_circle' }),
+      : api.unknownMetric('Steps completed', { note: 'Ready to connect' }, { icon: 'check_circle' }),
     awaitingCount !== null
       ? api.metric({ value: awaitingCount, display: String(awaitingCount), state: awaitingCount > 0 ? 'warn' : 'ok', icon: 'pan_tool_alt', label: 'Waiting on you', link: { href: '#/plan/your-turn', label: 'Open' } })
-      : api.unknownMetric('Waiting on you', { note: 'Not connected yet' }, { icon: 'pan_tool_alt', link: { href: '#/plan/your-turn', label: 'Open' } }),
+      : api.unknownMetric('Waiting on you', { note: 'Ready to connect' }, { icon: 'pan_tool_alt', link: { href: '#/plan/your-turn', label: 'Open' } }),
     brandScore !== null
       ? api.metric({ value: brandScore, display: String(brandScore), state: 'ok', icon: 'verified', label: 'Brand health score' })
-      : api.unknownMetric('Brand health score', { note: 'Not connected yet' }, { icon: 'verified' })
+      : api.unknownMetric('Brand health score', { note: 'Ready to connect' }, { icon: 'verified' })
   ] : [
     api.unknownMetric('Overall progress', res, { icon: 'donut_large' }),
     api.unknownMetric('Steps completed', res, { icon: 'check_circle' }),
@@ -149,7 +149,7 @@ export async function overview({ api }) {
         display: progressPct !== null ? `${progressPct}%` : null,
         max: 100,
         direction: 'above',
-        note: connected && doneCount !== null && totalCount !== null ? `${doneCount} of ${totalCount} tasks done` : 'Not connected yet'
+        note: connected && doneCount !== null && totalCount !== null ? `${doneCount} of ${totalCount} tasks done` : 'Ready to connect'
       })}
       ${safeGauge({
         connected: connected && brandScore !== null,
@@ -158,7 +158,7 @@ export async function overview({ api }) {
         display: brandScore !== null ? `${brandScore}/100` : null,
         max: 100,
         direction: 'above',
-        note: brandScore !== null ? 'Measured from live brand checks' : 'Not connected yet'
+        note: brandScore !== null ? 'Measured from live brand checks' : 'Ready to connect'
       })}
       <div class="plan-donut-cell">
         ${safeDonut({
@@ -167,7 +167,7 @@ export async function overview({ api }) {
           parts: donutParts,
           centerLabel: 'tasks',
           centerValue: totalCount !== null ? String(totalCount) : '',
-          note: 'Not connected yet'
+          note: 'Ready to connect'
         })}
       </div>
     </div>`
@@ -182,7 +182,7 @@ export async function overview({ api }) {
         connected: connected && modBars.length > 0,
         label: 'Module progress',
         rows: modBars,
-        note: 'Course state not connected yet'
+        note: 'Connect your brand plan to track progress here'
       })
     })}
     ${block({
@@ -200,7 +200,7 @@ export async function overview({ api }) {
             connected: connected && sprintRows.length > 0,
             label: 'Active sprints',
             rows: sprintRows,
-            note: 'No active sprints connected yet'
+            note: 'Connect your active plan sprints to track them here'
           })}
         </div>
       </div>`

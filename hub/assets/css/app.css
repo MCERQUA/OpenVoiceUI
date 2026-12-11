@@ -1,10 +1,10 @@
 /* ==========================================================================
    JamDash — JamBot client dashboard
-   Brand tokens derived from jam-bot.com (websites/jam-bot.com/app/globals.css):
-   near-black ink #0a0a0c, deep red #e10600 / #ff2a1a / #930300, CRT beige
-   #e8dcc4 / #d9cbb0, warm bone #f6f1ea, go green #6fbf3a.
+   Brand tokens derived from live jam-bot.com main (app/globals.css):
+   near-black ink #0a0a0c, JamBot blue #006fd6 / #0088ff / #0055aa / #00214a,
+   CRT beige #e8dcc4 / #d9cbb0, warm bone #f6f1ea, go green #6fbf3a.
    Light default in :root; dark via [data-theme="dark"] and prefers-color-scheme.
-   Neutral surfaces, one red accent, 12px card / 8px control / 999px pill radii.
+   Neutral surfaces, one blue accent, zero purple (no hue 240-290).
    ========================================================================== */
 
 :root{
@@ -20,7 +20,7 @@
   --surface-rail:rgba(255,255,255,.96);
   --surface-scrim:rgba(10,10,12,.45);
   --surface-table-head:#faf7f2;
-  --surface-row-hover:rgba(225,6,0,.04);
+  --surface-row-hover:rgba(0,111,214,.04);
 
   --ink:#1d1810;                        /* beige-ink */
   --on-surface:#1d1810;                 /* beige-ink */
@@ -34,21 +34,21 @@
   --on-primary:#f6f1ea;                 /* bone on primary */
   --primary-hover:#332b1f;
 
-  --accent:#e10600;                     /* brand red — active accents, focus ring, single-series charts */
-  --accent-deep:#930300;                /* brand red-deep — link text & hover on light */
-  --accent-tint:#fbe3e1;                /* soft red tint — selected row / chip bg */
-  --on-accent:#ffffff;                  /* >= 4.97:1 on #e10600 */
-  --accent-ring:rgba(225,6,0,.28);
-  --accent-hover-bg:rgba(225,6,0,.08);
+  --accent:#006fd6;                     /* JamBot blue — active accents, focus ring, single-series charts */
+  --accent-deep:#0055aa;                /* JamBot blue-deep — link text & hover on light */
+  --accent-tint:#e3f0fd;                /* soft blue tint — selected row / chip bg */
+  --on-accent:#ffffff;                  /* >= 4.95:1 on #006fd6 */
+  --accent-ring:rgba(0,111,214,.28);
+  --accent-hover-bg:rgba(0,111,214,.08);
 
   /* legacy semantic aliases kept so all existing views stay compatible */
   --secondary:var(--accent);
   --secondary-container:var(--accent-tint);
   --secondary-fixed:var(--accent-tint);
-  --secondary-fixed-dim:#f2b8b5;
+  --secondary-fixed-dim:#b3d5f7;
   --on-secondary-container:var(--accent-deep);
 
-  /* verdict palette — four-verdict contract in ui.js (distinct from brand red; always icon + label) */
+  /* verdict palette — four-verdict contract in ui.js (always icon + label) */
   --ok:#0f7a4a;      --ok-bg:#dff3e8;
   --warn:#8a5400;    --warn-bg:#fdeed6;
   --bad:#9b1c1c;     --bad-bg:#fde2e1;
@@ -62,13 +62,13 @@
   --demo-border:#c9a97c;
   --demo-ink:#6b4212;
 
-  /* multi-series categorical chart palette (8 colors; #6 is multi-series only) */
-  --chart-1:#e10600;
+  /* multi-series categorical chart palette (8 colors, zero hue 240-290) */
+  --chart-1:#006fd6;
   --chart-2:#0f7a4a;
   --chart-3:#b4690e;
   --chart-4:#1d6f8a;
   --chart-5:#5a5046;
-  --chart-6:#1e4fa3;                    /* cobalt blue — multi-series chart palette only */
+  --chart-6:#0055aa;
   --chart-7:#c2512d;
   --chart-8:#4f6d7a;
 
@@ -97,7 +97,7 @@
   --surface-rail:rgba(18,17,20,.96);
   --surface-scrim:rgba(0,0,0,.68);
   --surface-table-head:#121114;
-  --surface-row-hover:rgba(255,42,26,.07);
+  --surface-row-hover:rgba(0,136,255,.08);
 
   --ink:#f6f1ea;                        /* bone */
   --on-surface:#f6f1ea;                 /* bone */
@@ -111,18 +111,18 @@
   --on-primary:#0a0a0c;                 /* ink on bone */
   --primary-hover:#e8dcc4;              /* beige */
 
-  --accent:#ff2a1a;                     /* red-hot — >= 4.75:1 on panel */
-  --accent-deep:#e10600;                /* red — filled accent buttons/badges */
-  --accent-tint:#3d0100;                /* red-ink */
-  --on-accent:#ffffff;                  /* >= 4.97:1 on #e10600 */
-  --accent-ring:rgba(255,42,26,.40);
-  --accent-hover-bg:rgba(255,42,26,.12);
+  --accent:#0088ff;                     /* JamBot blue-hot — >= 5.1:1 on panel */
+  --accent-deep:#006fd6;                /* JamBot blue — filled accent buttons/badges */
+  --accent-tint:#00214a;                /* JamBot blue-ink */
+  --on-accent:#ffffff;                  /* >= 4.95:1 on #006fd6 */
+  --accent-ring:rgba(0,136,255,.40);
+  --accent-hover-bg:rgba(0,136,255,.14);
 
   --secondary:var(--accent);
   --secondary-container:var(--accent-tint);
   --secondary-fixed:var(--accent-tint);
-  --secondary-fixed-dim:#6b1714;
-  --on-secondary-container:#ffb3ad;     /* >= 10:1 on red-ink #3d0100 */
+  --secondary-fixed-dim:#003a75;
+  --on-secondary-container:#b8dcff;     /* >= 10:1 on blue-ink #00214a */
 
   --ok:#6fbf3a;      --ok-bg:#132616;   /* brand go */
   --warn:#f0b44c;    --warn-bg:#2c200c;
@@ -136,12 +136,12 @@
   --demo-border:#6e5226;
   --demo-ink:#f0c47a;
 
-  --chart-1:#ff2a1a;
+  --chart-1:#0088ff;
   --chart-2:#6fbf3a;
   --chart-3:#f0b44c;
   --chart-4:#56b4d3;
   --chart-5:#b8aa9c;
-  --chart-6:#5b8def;                    /* cobalt blue — multi-series chart palette only */
+  --chart-6:#38a3d1;
   --chart-7:#e58560;
   --chart-8:#8aa5b5;
 
@@ -163,7 +163,7 @@
     --surface-rail:rgba(18,17,20,.96);
     --surface-scrim:rgba(0,0,0,.68);
     --surface-table-head:#121114;
-    --surface-row-hover:rgba(255,42,26,.07);
+    --surface-row-hover:rgba(0,136,255,.08);
 
     --ink:#f6f1ea;
     --on-surface:#f6f1ea;
@@ -177,18 +177,18 @@
     --on-primary:#0a0a0c;
     --primary-hover:#e8dcc4;
 
-    --accent:#ff2a1a;
-    --accent-deep:#e10600;
-    --accent-tint:#3d0100;
+    --accent:#0088ff;
+    --accent-deep:#006fd6;
+    --accent-tint:#00214a;
     --on-accent:#ffffff;
-    --accent-ring:rgba(255,42,26,.40);
-    --accent-hover-bg:rgba(255,42,26,.12);
+    --accent-ring:rgba(0,136,255,.40);
+    --accent-hover-bg:rgba(0,136,255,.14);
 
     --secondary:var(--accent);
     --secondary-container:var(--accent-tint);
     --secondary-fixed:var(--accent-tint);
-    --secondary-fixed-dim:#6b1714;
-    --on-secondary-container:#ffb3ad;
+    --secondary-fixed-dim:#003a75;
+    --on-secondary-container:#b8dcff;
 
     --ok:#6fbf3a;      --ok-bg:#132616;
     --warn:#f0b44c;    --warn-bg:#2c200c;
@@ -202,12 +202,12 @@
     --demo-border:#6e5226;
     --demo-ink:#f0c47a;
 
-    --chart-1:#ff2a1a;
+    --chart-1:#0088ff;
     --chart-2:#6fbf3a;
     --chart-3:#f0b44c;
     --chart-4:#56b4d3;
     --chart-5:#b8aa9c;
-    --chart-6:#5b8def;                  /* cobalt blue — multi-series chart palette only */
+    --chart-6:#38a3d1;
     --chart-7:#e58560;
     --chart-8:#8aa5b5;
 
@@ -272,7 +272,7 @@ a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,te
 .rail__brand{display:flex;align-items:center;gap:11px;padding:0 18px 18px}
 .rail__mark{
   width:38px;height:38px;border-radius:var(--radius-control);flex:none;
-  background:#e10600;
+  background:#006fd6;
   display:grid;place-items:center;color:#f6f1ea;
   font-family:var(--font-display);font-weight:800;font-size:15px;letter-spacing:-.03em;
 }
@@ -298,7 +298,7 @@ a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,te
   min-width:20px;height:20px;padding:0 6px;border-radius:var(--radius-pill);display:grid;place-items:center;
   font-variant-numeric:tabular-nums;
 }
-.navlink.is-active .navlink__badge{background:#e10600;color:#ffffff}
+.navlink.is-active .navlink__badge{background:#006fd6;color:#ffffff}
 .subnav{overflow:hidden;max-height:0;transition:max-height .24s ease}
 .subnav.is-open{max-height:560px}
 .sublink{
@@ -409,8 +409,8 @@ a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,te
 }
 .btn--primary{background:var(--primary);color:var(--on-primary)}
 .btn--primary:hover{background:var(--primary-hover)}
-.btn--accent{background:#e10600;color:#ffffff}
-.btn--accent:hover{background:#930300}
+.btn--accent{background:#006fd6;color:#ffffff}
+.btn--accent:hover{background:#0055aa}
 .btn--ghost{background:var(--surface);border:1px solid var(--border-control);color:var(--primary)}
 .btn--ghost:hover{border-color:var(--accent);color:var(--on-secondary-container);background:var(--accent-hover-bg)}
 .btn--sm{padding:8px 14px;min-height:44px;font-size:13.5px}
@@ -496,17 +496,18 @@ a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,te
 .block__body--flush{padding:0}
 
 /* rows / lists */
-.row{display:flex;align-items:center;gap:14px;padding:14px 20px;
+.row{display:flex;align-items:center;flex-wrap:wrap;gap:10px 12px;padding:14px 18px;
   border-bottom:1px solid var(--outline-variant)}
 .row:last-child{border-bottom:0}
 .row:hover{background:var(--surface-row-hover)}
 .row__icon{width:40px;height:40px;border-radius:var(--radius-control);display:grid;place-items:center;flex:none;
   background:var(--surface-container);color:var(--on-surface-variant)}
-.row__main{flex:1;min-width:0}
-.row__title{font-weight:600;font-size:14.5px;color:var(--primary)}
+.row__main{flex:1 1 110px;min-width:0}
+.row__title{font-weight:600;font-size:14.5px;color:var(--primary);
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .row__meta{font-size:12.5px;color:var(--outline);margin-top:3px;
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.row__side{display:flex;align-items:center;gap:9px;flex:none}
+.row__side{display:flex;align-items:center;gap:6px;flex:none;margin-left:auto}
 
 /* tables */
 .tablewrap{overflow-x:auto;-webkit-overflow-scrolling:touch}
@@ -527,7 +528,7 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:now
 .approval{padding:20px;display:flex;gap:18px;flex-wrap:wrap}
 .approval__thumb{
   width:132px;height:132px;border-radius:var(--radius);flex:none;
-  background:linear-gradient(135deg,#1d1810,#930300);
+  background:linear-gradient(135deg,#1d1810,#0055aa);
   display:grid;place-items:center;color:#f6f1ea;
 }
 .approval__thumb .material-symbols-outlined{font-size:38px;opacity:.9}
@@ -547,7 +548,7 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:now
 .step__dot{width:26px;height:26px;border-radius:var(--radius-pill);margin:0 auto 8px;display:grid;place-items:center;
   background:var(--surface-container-high);color:var(--outline);font-size:12px;font-weight:700;
   border:2px solid transparent;position:relative;z-index:1}
-.step.is-done .step__dot{background:#e10600;color:#ffffff}
+.step.is-done .step__dot{background:#006fd6;color:#ffffff}
 .step.is-current .step__dot{background:var(--surface);border-color:var(--accent);color:var(--on-secondary-container)}
 .step__label{font-size:12px;color:var(--on-surface-variant);line-height:1.35;padding:0 4px}
 .step.is-current .step__label{font-weight:700;color:var(--primary)}
@@ -564,12 +565,12 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:now
 .cal__day{background:var(--surface);min-height:104px;padding:8px;display:flex;flex-direction:column;gap:4px}
 .cal__day--out{background:var(--surface-container-low)}
 .cal__num{font-size:12.5px;font-weight:700;color:var(--on-surface-variant);margin-bottom:2px;font-variant-numeric:tabular-nums}
-.cal__day--today .cal__num{background:#e10600;color:#ffffff;width:24px;height:24px;
+.cal__day--today .cal__num{background:#006fd6;color:#ffffff;width:24px;height:24px;
   border-radius:var(--radius-pill);display:grid;place-items:center;font-size:12px}
 .cal__add{margin-top:auto;align-self:flex-start;width:44px;height:44px;border-radius:var(--radius-control);
   border:1px dashed var(--border-control);background:transparent;color:var(--outline);
   display:grid;place-items:center;cursor:pointer;transition:.15s}
-.cal__add:hover{background:#e10600;color:#ffffff;border-style:solid;border-color:#e10600}
+.cal__add:hover{background:#006fd6;color:#ffffff;border-style:solid;border-color:#006fd6}
 .cal__add .material-symbols-outlined{font-size:16px}
 .calitem{
   display:flex;align-items:center;gap:5px;padding:4px 7px;border-radius:6px;
@@ -607,6 +608,16 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:now
 .empty .material-symbols-outlined{font-size:38px;opacity:.55;margin-bottom:10px}
 .empty__title{font-weight:600;color:var(--on-surface-variant);margin-bottom:5px;font-size:15px}
 .empty__note{font-size:13.5px;max-width:46ch;margin:0 auto}
+.empty--connect{padding:36px 28px;border:1px solid var(--outline-variant);border-radius:var(--radius);
+  background:var(--surface-container-low);display:flex;flex-direction:column;align-items:center;gap:10px}
+.empty--connect__badge{width:48px;height:48px;border-radius:12px;background:var(--accent-tint);
+  color:var(--on-secondary-container);display:inline-flex;align-items:center;justify-content:center;margin-bottom:2px}
+.empty--connect__badge .material-symbols-outlined{font-size:24px;opacity:1;margin:0;color:var(--accent)}
+.empty--connect__pill{display:inline-flex;align-items:center;gap:5px;padding:3px 10px;border-radius:var(--radius-pill);
+  background:var(--accent-tint);color:var(--on-secondary-container);font-size:11.5px;font-weight:600;letter-spacing:.02em}
+.empty--connect .empty__title{font-family:var(--font-display);font-size:17px;font-weight:700;color:var(--ink);margin:2px 0 0}
+.empty--connect .empty__note{color:var(--on-surface-variant);line-height:1.5;max-width:52ch}
+.empty--connect__actions{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;margin-top:8px}
 .note{background:var(--accent-tint);border:1px solid var(--secondary-fixed-dim);
   border-radius:var(--radius);padding:14px 16px;font-size:14px;color:var(--on-secondary-container);
   display:flex;gap:11px;align-items:flex-start;margin-bottom:18px}
@@ -850,23 +861,29 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:now
 /* 44px touch targets on phones (filter chips, small buttons) */
 @media (max-width:720px){.btn--sm{min-height:44px}.chip{min-height:44px}}
 
-/* Wave-1 PR1: Honest grey "not connected" chart wrappers + Your Plan 12-module drill-down */
+/* Finished consumer-grade "Ready to connect" chart empty states (blue system, zero purple) */
 .chart-unconnected{
   display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;
-  gap:4px;padding:18px 14px;border-radius:12px;
-  background:var(--unknown-bg,#f1f3f5);color:var(--unknown,#64748b);
-  border:1px dashed var(--outline-variant,#cbd5e1);min-height:112px;
+  gap:6px;padding:20px 16px;border-radius:var(--radius);
+  background:var(--surface-container-low);color:var(--on-surface-variant);
+  border:1px solid var(--outline-variant);min-height:124px;
 }
+.chart-unconnected__ic{
+  width:36px;height:36px;border-radius:10px;background:var(--accent-tint);
+  display:inline-flex;align-items:center;justify-content:center;margin-bottom:2px;
+}
+.chart-unconnected__ic .material-symbols-outlined{font-size:20px;color:var(--accent)}
 .chart-unconnected--inline{
-  display:inline-flex;flex-direction:row;min-height:0;padding:2px 8px;
-  font-size:12px;font-weight:600;border-radius:99px;
+  display:inline-flex;flex-direction:row;min-height:0;padding:3px 9px;
+  font-size:11.5px;font-weight:600;border-radius:var(--radius-pill);
+  background:var(--accent-tint);color:var(--on-secondary-container);border:none;
 }
-.chart-unconnected__label{font-size:13.5px;font-weight:600;color:var(--on-surface-variant,#475569)}
+.chart-unconnected__label{font-family:var(--font-display);font-size:13.5px;font-weight:700;color:var(--ink)}
 .chart-unconnected__badge{
-  font-size:12px;font-weight:700;text-transform:lowercase;letter-spacing:.02em;
-  padding:2px 9px;border-radius:99px;background:rgba(100,116,139,.14);color:var(--unknown,#475569);
+  font-size:11px;font-weight:600;letter-spacing:.02em;
+  padding:2px 9px;border-radius:var(--radius-pill);background:var(--accent-tint);color:var(--on-secondary-container);
 }
-.chart-unconnected__note{font-size:12px;color:var(--outline,#64748b);max-width:28ch}
+.chart-unconnected__note{font-size:12.5px;color:var(--on-surface-variant);max-width:34ch;line-height:1.45}
 .plan-donut-cell{display:flex;align-items:center;justify-content:center}
 
 .owner-chip{

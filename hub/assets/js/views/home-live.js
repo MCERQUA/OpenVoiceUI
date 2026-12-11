@@ -30,9 +30,9 @@ export function sectionTile(api, sec, { label, icon: ic, value, display, link, n
 }
 
 export function sectionPill(sec) {
-  if (!sec) return pill('Not connected', 'unknown');
+  if (!sec) return pill('Ready to connect', 'info');
   if (sec.state === 'empty') return pill('Nothing yet', 'neutral');
-  if (sec.verdict === 'unknown') return pill(sec.state === 'not_built' ? 'Not measured yet' : 'Can’t tell', 'unknown');
+  if (sec.verdict === 'unknown') return pill(sec.state === 'not_built' ? 'Not measured' : 'Can’t tell', 'unknown');
   return pill(sec.verdict === 'ok' ? 'All good' : sec.verdict === 'warn' ? 'Needs a look' : 'Needs you', sec.verdict);
 }
 
@@ -144,7 +144,7 @@ export async function liveHome({ api }) {
   ${block({
     title: 'Your schedule', icon: 'calendar_month',
     action: { label: 'Open Calendar', href: '#/schedule' },
-    body: `${note('No booking system is connected yet, so this calendar is empty rather than filled with made-up appointments.', 'warn')}
+    body: `${note('Your calendar is ready for bookings. Ask your agent to connect your booking system so appointments appear here automatically.', 'info')}
       ${calGrid({ year: now.getFullYear(), month: now.getMonth(), today: now.getDate(), items: [], clickable: false })}`
   })}
   `;
