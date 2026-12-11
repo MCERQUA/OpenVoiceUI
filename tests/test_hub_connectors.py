@@ -18,6 +18,7 @@ import json
 import os
 import re
 import threading
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -578,3 +579,80 @@ def test_api_prefix_mount_returns_200_for_connector_card(monkeypatch, tmp_path):
     assert r_inv.status_code == 200
     assert r_inv.get_json()['ok'] is True
     assert len(dispatched) == 1 and dispatched[0]['lane'] == 'tenant-a-sms@mesh'
+
+
+def test_social_connector_agrees_with_feed_inbound_slice_positive_and_negative(monkeypatch, tmp_path):
+    """Host 481 Batch 1 PR 2: in a tenant container (POSTIZ_OWNER_MAP unset), absent or empty
+    feed-inbound/social-channels.json slice returns not_connected (agreeing with /soc/integrations),
+    while malformed / cross-tenant / stale slices still fail closed as refused (403)."""
+    db_dir = tmp_path / 'tenant_db'
+    db_dir.mkdir()
+    monkeypatch.delenv('POSTIZ_OWNER_MAP', raising=False)
+    monkeypatch.setenv('HUB_SOCIAL_CONNECT_URL', 'https://connect.social.example/start')
+
+    app = _make_app(
+        monkeypatch,
+        tenant='tenant-a',
+        owner_map_path=None,
+    )
+    app.config['POSTIZ_OWNER_MAP'] = None
+    app.config['BIZ_DB_DIR'] = str(db_dir)
+    _as_clerk(monkeypatch, OWNER_A)
+    c = app.test_client()
+
+    # Positive 1: absent slice file -> not_connected (+ connect_url), HTTP 200 (never refused)
+    r_absent = c.get('/api/connect/v1/connectors/social')
+    assert r_absent.status_code == 200
+    j_absent = r_absent.get_json()
+    assert j_absent['connected'] is False
+    assert j_absent['status'] == 'not_connected'
+    assert j_absent['connect_url'] == 'https://connect.social.example/start'
+
+    # Positive 2: valid fresh empty slice (exact test-dev shape) -> not_connected, HTTP 200
+    slice_path = db_dir / 'feed-inbound' / 'social-channels.json'
+    slice_path.parent.mkdir(parents=True, exist_ok=True)
+    now_iso = datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
+    slice_path.write_text(json.dumps({
+        'schema': 'feed-inbound/1',
+        'tenant': 'tenant-a',
+        'as_of': now_iso,
+        'source': 'host:postiz-owner-map',
+        'channels': [],
+    }), encoding='utf-8')
+    r_empty = c.get('/api/connect/v1/connectors/social')
+    assert r_empty.status_code == 200
+    assert r_empty.get_json()['status'] == 'not_connected'
+    assert r_empty.get_json()['connected'] is False
+
+    # Positive 3: valid fresh populated slice -> connected, HTTP 200
+    slice_path.write_text(json.dumps({
+        'schema': 'feed-inbound/1',
+        'tenant': 'tenant-a',
+        'as_of': now_iso,
+        'source': 'host:postiz-owner-map',
+        'channels': [{'id': 'ch1', 'name': 'Tenant A FB', 'platform': 'facebook'}],
+    }), encoding='utf-8')
+    r_conn = c.get('/api/connect/v1/connectors/social')
+    assert r_conn.status_code == 200
+    j_conn = r_conn.get_json()
+    assert j_conn['connected'] is True and j_conn['status'] == 'connected'
+    assert j_conn['account'] == 'Tenant A FB'
+
+    # Negative 1: cross-tenant slice mismatch -> MUST fail closed (refused, HTTP 403)
+    slice_path.write_text(json.dumps({
+        'schema': 'feed-inbound/1',
+        'tenant': 'tenant-b',
+        'as_of': now_iso,
+        'channels': [{'id': 'chB', 'name': 'Tenant B FB', 'platform': 'facebook'}],
+    }), encoding='utf-8')
+    r_xtenant = c.get('/api/connect/v1/connectors/social')
+    assert r_xtenant.status_code == 403
+    assert r_xtenant.get_json()['status'] == 'refused'
+    assert 'Tenant B FB' not in json.dumps(r_xtenant.get_json())
+
+    # Negative 2: malformed JSON slice -> MUST fail closed (refused, HTTP 403)
+    slice_path.write_text('{not-json', encoding='utf-8')
+    r_bad = c.get('/api/connect/v1/connectors/social')
+    assert r_bad.status_code == 403
+    assert r_bad.get_json()['status'] == 'refused'
+
