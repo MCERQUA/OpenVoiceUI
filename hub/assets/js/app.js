@@ -182,10 +182,38 @@ document.addEventListener('click', async e => {
   btns.forEach(x => { const on = x.dataset.outcome === r.outcome; x.classList.toggle('is-picked', on); x.setAttribute('aria-pressed', String(on)); });
 });
 
-/* Connector Card: Connect opens the steps; "I sent the invite" asks the server to tell this business's own agent. */
+/* Connector Card:
+   - Generic request button ([data-cc-request]): POST /api/connect/v1/connectors/<id>/request -> structured task to this business's own agent.
+   - Provider URL link ([data-cc-connect][data-cc-mode="url"]): native external link, do not preventDefault.
+   - Invite card ([data-cc-connect]): toggles .cc__steps; [data-cc-sent] POSTs /invite-sent. */
 document.addEventListener('click', async e => {
+  const reqBtn = e.target.closest('[data-cc-request]');
+  if (reqBtn) {
+    e.preventDefault();
+    if (!api.isLive) return;
+    const card = reqBtn.closest('.cc');
+    const msg = card?.querySelector('.cc__msg');
+    const id = reqBtn.dataset.ccRequest;
+    const title = card?.querySelector('.cc__title')?.textContent?.trim() || id;
+    reqBtn.disabled = true;
+    if (msg) msg.textContent = 'Sending request to your assistant…';
+    let r = await api.requestConnect(id);
+    if (!r.ok && r.status === 404) {
+      r = await api.sendHubAsk(`Please help me connect ${title} in my JamBot Hub.`, 'account.platforms');
+    }
+    reqBtn.disabled = false;
+    if (msg) msg.textContent = r.ok
+      ? `Sent to your assistant — they will help you connect ${title}.`
+      : `Not sent: ${r.error}`;
+    return;
+  }
   const c = e.target.closest('[data-cc-connect]');
-  if (c) { e.preventDefault(); c.closest('.cc')?.querySelector('.cc__steps')?.toggleAttribute('hidden'); return; }
+  if (c) {
+    if (c.dataset.ccMode === 'url') return; // let browser open server-supplied https connect_url
+    e.preventDefault();
+    c.closest('.cc')?.querySelector('.cc__steps')?.toggleAttribute('hidden');
+    return;
+  }
   const b = e.target.closest('[data-cc-sent]');
   if (!b || !api.isLive) return;
   e.preventDefault();
@@ -200,6 +228,29 @@ document.addEventListener('click', async e => {
   }
   b.disabled = false;
   if (msg) msg.textContent = r.ok ? 'Thanks. Your assistant has been told and will confirm here once it connects.' : `Not sent: ${r.error}`;
+});
+
+/* Pack switch-on request (e.g. Ads hub): sends a request to THIS business's own agent; NEVER auto-enables. */
+document.addEventListener('click', async e => {
+  const btn = e.target.closest('[data-pack-request]');
+  if (!btn || !api.isLive) return;
+  e.preventDefault();
+  const pack = btn.dataset.packRequest;
+  if (!/^[a-z0-9_-]{1,32}$/.test(String(pack || ''))) return;
+  const view = btn.dataset.packView || 'ads.requests';
+  const msg = btn.closest('.cc')?.querySelector('.cc__msg');
+  btn.disabled = true;
+  if (msg) msg.textContent = 'Sending request to your assistant…';
+  const prompt = pack === 'ads'
+    ? 'Please turn on the Ads hub (pack:ads) for my business and confirm once it is ready.'
+    : `Please turn on the ${pack} pack for my business and confirm once it is ready.`;
+  const r = await api.sendHubAsk(prompt, view);
+  btn.disabled = false;
+  if (msg) msg.textContent = r.ok
+    ? (r.delivered === true
+        ? 'Sent to your assistant — they will turn on the Ads hub and confirm here.'
+        : (r.message || 'Your request is saved; we could not confirm delivery to your assistant yet.'))
+    : `Not sent: ${r.error}`;
 });
 
 /* Hub Ask form (live mode): submits directly to POST /api/biz/v1/hub-ask with honest delivery feedback. */

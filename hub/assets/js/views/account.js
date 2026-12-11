@@ -6,7 +6,7 @@
 import { pageHead, block, rows, pill, btn, table, note, empty, liveBody,
          filterbar, esc, grid, icon, tiles, themePicker } from '../ui.js';
 import { getTheme } from '../theme.js';
-import { connectorCards } from '../connector-card.js';
+import { connectorCards, ALL_CONNECTOR_IDS } from '../connector-card.js';
 
 const field = (label, value, hint) => `<div style="margin-bottom:16px">
   <label style="display:block;font-size:12.5px;font-weight:650;color:var(--on-surface-variant);
@@ -58,7 +58,7 @@ export async function business() {
 
 export async function platforms({ api } = {}) {
   const head = pageHead({ eyebrow: 'Account', title: 'Connected apps',
-    sub: 'Google accounts connect here; all other workspace tools are active automatically.' });
+    sub: 'Connect the accounts and tools you want synced with your JamBot Hub.' });
   const disclaimer = note('We never publish anywhere without your approval, and you can unlink any channel at any time.');
 
   if (api && api.isLive) {
@@ -68,31 +68,24 @@ export async function platforms({ api } = {}) {
       api.get('course.state').catch(() => ({ ok: false }))
     ]);
 
-    const cardsHtml = `<div class="cc-grid">${connectorCards(['google_business', 'google_ads', 'ga4_gsc'], connRes, false)}</div>`;
+    const cardsHtml = `<div class="cc-grid">${connectorCards(ALL_CONNECTOR_IDS, connRes, false)}</div>`;
 
-    // Social is ON for every tenant. Show linked channels from /api/biz/v1/soc/integrations if present,
-    // otherwise show Social Media as Active automatically (never "Not Connected").
     const socData = socRes && socRes.ok && socRes.data ? socRes.data : null;
     const socChannels = socData && Array.isArray(socData.accounts) ? socData.accounts : [];
-    const socialChannelsBlock = block({
-      title: socChannels.length ? 'Linked social channels' : 'Social Media',
-      icon: 'share',
-      flush: true,
-      action: { label: 'Open Social', href: '#/social' },
-      body: socChannels.length
-        ? rows(socChannels.map(ch => ({
+    const socialChannelsBlock = socChannels.length
+      ? block({
+          title: 'Linked social channels',
+          icon: 'share',
+          flush: true,
+          action: { label: 'Open Social', href: '#/social' },
+          body: rows(socChannels.map(ch => ({
             icon: 'share',
             title: ch.name || ch.platform || 'Social channel',
             meta: [ch.platform, ch.handle && ch.handle !== '—' ? ch.handle : null].filter(Boolean).join(' · ') || 'Social channel',
             side: pill(ch.connected ? 'Active' : 'Linked', ch.connected ? 'ok' : 'info')
           })))
-        : rows([{
-            icon: 'share',
-            title: 'Social workspace',
-            meta: 'Active — posts, approvals, and calendar are on for every workspace. Link Facebook or Instagram channels anytime in Social › Accounts.',
-            side: pill('Active', 'ok')
-          }])
-    });
+        })
+      : '';
 
     // Real Brand Course m7 social presence evidence (already domain-guarded by adapters.js).
     const cMods = courseRes && courseRes.ok && Array.isArray(courseRes.data?.modules) ? courseRes.data.modules : [];
