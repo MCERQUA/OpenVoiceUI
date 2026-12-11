@@ -91,6 +91,7 @@ from services.biz import brand_kit as _brand_kit
 from services.biz import leads as _leads
 from services.biz import sandbox as _sandbox
 from services.biz import hub as _hub
+from services.biz import spam_checklist as _spam_checklist
 from services.biz.pages import FILE_RE, RECORD_PARAM, build_theme, check_file, page_for_record, shell_model
 from services.biz.schema import SchemaError
 from services.biz.store import FILE_ID_RE, FILE_MAX_BYTES, BizStore, resolve_location
@@ -735,6 +736,22 @@ def hub_summary():
     read-through sections say they are not shown. Contract: services/biz/hub.py docstring.
     """
     return jsonify(_hub.summary(g.biz_store, sandbox=g.biz_sandbox))
+
+
+@biz_bp.get(f'{API}/spam/checklist')
+def spam_checklist():
+    """Per-business, tenant-scoped spam-reduction checklist status (read-only, host 444).
+
+    Tenant comes strictly from g.biz_store.tenant (server-side JAMBOT_TENANT; any tenant
+    query/header param is already refused 400 by _authenticate). Reads ONLY this tenant's
+    Anchored db/feed-inbound/spam-checklist.json slice.
+    """
+    status, payload, err = _spam_checklist.read_spam_checklist(g.biz_store)
+    if status == 'missing':
+        return _fail(404, 'spam_checklist_not_ready', err or 'Spam checklist not published yet')
+    if status == 'refused':
+        return _fail(403, 'spam_checklist_refused', err or 'Spam checklist refused')
+    return jsonify(payload)
 
 
 @biz_bp.get(f'{API}/brand-kit')
