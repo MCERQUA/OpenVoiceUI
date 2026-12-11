@@ -219,3 +219,34 @@ def test_brand_kit_merges_company_db_colors_and_voice_with_uploads(tmp_path, mon
         assert leaked['empty'] is True
     finally:
         _close_store(app)
+
+
+def test_social_manifest_and_feed_inbound_refuse_symlinks(tmp_path, monkeypatch):
+    app, client, db_dir, up_dir = _make_app(tmp_path, monkeypatch, 'tenant-a', OWNER_A, KEY_A)
+    try:
+        outside = tmp_path / 'outside-secret.json'
+        outside.write_text(json.dumps({
+            'tenant': 'tenant-a',
+            'items': [{
+                'id': 'sym1',
+                'title': 'Symlinked secret',
+                'url': '/uploads/image-gen/sym.png',
+                'state': 'draft',
+            }],
+        }), encoding='utf-8')
+
+        img_dir = up_dir / 'image-gen'
+        img_dir.mkdir(parents=True, exist_ok=True)
+        (img_dir / 'manifest.json').symlink_to(outside)
+
+        fi_dir = db_dir / 'feed-inbound'
+        fi_dir.mkdir(parents=True, exist_ok=True)
+        (fi_dir / 'social.json').symlink_to(outside)
+
+        r = client.get(f'{B}/soc/posts')
+        assert r.status_code == 200
+        ids = {p['id'] for p in r.get_json()['posts']}
+        assert 'img:sym1' not in ids
+        assert 'feed:sym1' not in ids
+    finally:
+        _close_store(app)

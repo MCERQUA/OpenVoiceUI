@@ -54,6 +54,7 @@ from urllib.parse import urlparse
 from services.biz.schema import SchemaError
 from services.paths import UPLOADS_DIR
 from services.postiz_proxy import PostizProxy, Refused as PostizRefused, Upstream as PostizUpstream, load_owner_map
+from services.safe_open import Anchored, UnsafePath
 
 PACK = 'social'
 POST, VERSION, REQUEST, COMMENT, SETTINGS = 'soc_post', 'soc_version', 'soc_request', 'soc_comment', 'soc_settings'
@@ -484,27 +485,11 @@ def check_write(store, op, collection, data, current, *, by, agent, via_pack):
         raise _err(409, 'use_soc_route', f'{collection} records are written only through /api/biz/v1/soc')
 
 
-def _safe_within(root: Path, candidate: Path) -> Path | None:
-    """Return resolved candidate if it stays strictly inside resolved root (no symlinks escaping)."""
-    try:
-        root_real = os.path.realpath(str(root))
-        cand_real = os.path.realpath(str(candidate))
-        if os.path.commonpath([root_real, cand_real]) != root_real:
-            return None
-        return Path(cand_real)
-    except (OSError, ValueError):
-        return None
-
-
 def _load_feed_inbound_social(store) -> list[dict]:
-    """Read-only posts from this tenant's db/feed-inbound/social.json (refuses tenant mismatch)."""
-    fp = store.db_dir / 'feed-inbound' / 'social.json'
-    safe = _safe_within(store.db_dir, fp)
-    if safe is None or not safe.is_file():
-        return []
+    """Read-only posts from this tenant's db/feed-inbound/social.json (no-follow, refuses tenant mismatch)."""
     try:
-        raw = json.loads(safe.read_text(encoding='utf-8'))
-    except (OSError, ValueError):
+        raw = json.loads(Anchored(store.db_dir, 'feed-inbound/social.json').read_text(encoding='utf-8'))
+    except (OSError, UnsafePath, ValueError):
         return []
     if not isinstance(raw, dict) or raw.get('tenant') != store.tenant:
         return []
@@ -548,24 +533,19 @@ def _load_feed_inbound_social(store) -> list[dict]:
 
 
 def _load_uploads_social_manifest(store, uploads_dir: Path | str | None = None) -> list[dict]:
-    """Read-only made social images from this tenant's uploads/ image-gen manifest."""
+    """Read-only made social images from this tenant's uploads/ image-gen manifest (no-follow)."""
     base = Path(uploads_dir) if uploads_dir is not None else UPLOADS_DIR
-    if not base.exists() or not base.is_dir():
-        return []
-    candidates = [
-        base / 'image-gen' / 'manifest.json',
-        base / 'social' / 'manifest.json',
-        base / 'social-images' / 'manifest.json',
-    ]
+    candidates = (
+        'image-gen/manifest.json',
+        'social/manifest.json',
+        'social-images/manifest.json',
+    )
     out = []
     seen_urls: set[str] = set()
-    for cand in candidates:
-        safe = _safe_within(base, cand)
-        if safe is None or not safe.is_file():
-            continue
+    for rel in candidates:
         try:
-            raw = json.loads(safe.read_text(encoding='utf-8'))
-        except (OSError, ValueError):
+            raw = json.loads(Anchored(base, rel).read_text(encoding='utf-8'))
+        except (OSError, UnsafePath, ValueError):
             continue
         if isinstance(raw, dict) and raw.get('tenant') and raw.get('tenant') != store.tenant:
             continue
