@@ -1,5 +1,5 @@
 {
- "commit": "1f6200386fe66982ca51c76591622c183d9d97b5",
+ "commit": "a3dd513fa051e0f8d2d2bd6b86323ebc9e18e6e3",
  "file_count": 34,
  "fixtures_dropped": true,
  "repo": "MCERQUA/jamdash",
@@ -8,7 +8,7 @@
   "assets/css/tokens.css": "b78ee80f7ce04f530a77d9af56130ac77942a6bd4def5b397df9a66bde1b1bc3",
   "assets/img/jambot-mark.jpg": "69919988bc830ea9c39c73d581f54a9c59476601556d1b3ef6242196f61ce5a0",
   "assets/js/adapters.js": "d4fadaf621e80b0be61e7ba0da4b893f94f91cd84ebc07d30c64c84509b4fd3d",
-  "assets/js/api.js": "1e5d3b12737da56c4af11d10a22b2043534b6d30a83c37f072f7bc710fd2fd68",
+  "assets/js/api.js": "3dc8d8efaa8cf8a17df4e1bc5f8c1e2e4e73e0b39369612fa723f77456bda04d",
   "assets/js/app.js": "64dc4a259b83cdc49acddf8dfbd5f04e63e8972040e5c51433ca70440d4a44cb",
   "assets/js/connector-card.js": "a2384d0ebd8d7bdad71e00dcfb3c637d19e62dfa5dff6ea442e2e2aa028da8c7",
   "assets/js/nav.js": "62d846a8d1f41a3b92370287169a92c2fd31057f5981f91f849379133697d2de",
@@ -39,5 +39,5 @@
   "assets/js/views/website.js": "3720599a6037265f9010760a1da1e0032a19ac6cd566e1d8bc4f1d0ebeaf650c",
   "index.html": "ec4624627a4b95b7dbcfe81182fb3901c08b7d4723a63c2efb3c130fa5365fb0"
  },
- "vendored_at": "2026-12-11T20:45:35Z"
+ "vendored_at": "2026-12-11T21:24:14Z"
 }

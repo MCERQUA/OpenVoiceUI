@@ -158,6 +158,7 @@
  "biz.soc_send": "biz-state",
  "biz.soc_settings_get": "biz-read",
  "biz.soc_settings_put": "biz-state",
+ "biz.spam_checklist": "biz-read",
  "biz.soc_timeline": "biz-read",
  "biz.soc_unapprove": "biz-state",
  "biz.soc_versions": "biz-read",
