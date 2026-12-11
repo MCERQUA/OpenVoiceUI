@@ -250,3 +250,107 @@ def test_social_manifest_and_feed_inbound_refuse_symlinks(tmp_path, monkeypatch)
         assert 'feed:sym1' not in ids
     finally:
         _close_store(app)
+
+
+def test_soc_integrations_feed_inbound_slice_positive_and_negative_controls(tmp_path, monkeypatch):
+    # 1. Positive control: allstate slice with 1 channel (POSTIZ_OWNER_MAP unset)
+    app_all, client_all, db_all, _ = _make_app(tmp_path, monkeypatch, 'allstate', OWNER_A, KEY_A)
+    try:
+        fi_all = db_all / 'feed-inbound'
+        fi_all.mkdir(parents=True, exist_ok=True)
+        (fi_all / 'social-channels.json').write_text(json.dumps({
+            'schema': 'feed-inbound/1',
+            'source': 'postiz-owner-map',
+            'tenant': 'allstate',
+            'generated_at': '2026-12-11T03:30:00Z',
+            'channels': [
+                {'id': 'cmx3he06f0001mr8n0xqb4dak', 'name': 'Allstate Spray Foam FB', 'platform': 'facebook', 'status': 'connected'},
+            ],
+        }), encoding='utf-8')
+
+        r = client_all.get(f'{B}/soc/integrations')
+        assert r.status_code == 200
+        body = r.get_json()
+        assert body['connected'] is True
+        assert body['state'] == 'connected'
+        assert body['source'] == 'feed_inbound_slice'
+        assert 'owner_map_status' not in body
+        assert len(body['channels']) == 1
+        assert body['channels'][0]['id'] == 'cmx3he06f0001mr8n0xqb4dak'
+        assert body['channels'][0]['platform'] == 'facebook'
+
+        # Own channel_id succeeds; foreign channel_id is 403
+        assert client_all.get(f'{B}/soc/integrations?channel_id=cmx3he06f0001mr8n0xqb4dak').status_code == 200
+        assert client_all.get(f'{B}/soc/integrations?channel_id=foreign_chan_999').status_code == 403
+    finally:
+        _close_store(app_all)
+
+    # 2. Negative control 1: test-dev slice with 0 channels -> clean not_connected (NOT owner_map_status=refused)
+    app_td, client_td, db_td, _ = _make_app(tmp_path, monkeypatch, 'test-dev', OWNER_B, KEY_B)
+    try:
+        fi_td = db_td / 'feed-inbound'
+        fi_td.mkdir(parents=True, exist_ok=True)
+        (fi_td / 'social-channels.json').write_text(json.dumps({
+            'schema': 'feed-inbound/1',
+            'source': 'postiz-owner-map',
+            'tenant': 'test-dev',
+            'generated_at': '2026-12-11T03:30:00Z',
+            'channels': [],
+        }), encoding='utf-8')
+
+        r0 = client_td.get(f'{B}/soc/integrations')
+        assert r0.status_code == 200
+        b0 = r0.get_json()
+        assert b0['connected'] is False
+        assert b0['state'] == 'not_connected'
+        assert b0['channels'] == []
+        assert b0['source'] == 'feed_inbound_slice'
+        assert 'owner_map_status' not in b0
+        assert 'error' not in b0
+
+        # 3. Negative control 2: cross-tenant slice (tenant="allstate" inside test-dev's db) -> REFUSED
+        (fi_td / 'social-channels.json').write_text(json.dumps({
+            'schema': 'feed-inbound/1',
+            'source': 'postiz-owner-map',
+            'tenant': 'allstate',
+            'generated_at': '2026-12-11T03:30:00Z',
+            'channels': ['cmx3he06f0001mr8n0xqb4dak'],
+        }), encoding='utf-8')
+
+        rx = client_td.get(f'{B}/soc/integrations')
+        assert rx.status_code == 200
+        bx = rx.get_json()
+        assert bx['connected'] is False
+        assert bx['channels'] == []
+        assert bx['slice_status'] == 'refused'
+        assert 'mismatch' in bx['error']
+        assert client_td.get(f'{B}/soc/integrations?channel_id=cmx3he06f0001mr8n0xqb4dak').status_code == 403
+    finally:
+        _close_store(app_td)
+
+
+def test_soc_integrations_feed_inbound_slice_refuses_symlink(tmp_path, monkeypatch):
+    # 4. Negative control 3: symlink social-channels.json -> REFUSED by Anchored O_NOFOLLOW
+    app, client, db_dir, _ = _make_app(tmp_path, monkeypatch, 'allstate', OWNER_A, KEY_A)
+    try:
+        outside = tmp_path / 'outside-social-channels.json'
+        outside.write_text(json.dumps({
+            'schema': 'feed-inbound/1',
+            'tenant': 'allstate',
+            'channels': ['cmx3he06f0001mr8n0xqb4dak'],
+        }), encoding='utf-8')
+
+        fi_dir = db_dir / 'feed-inbound'
+        fi_dir.mkdir(parents=True, exist_ok=True)
+        (fi_dir / 'social-channels.json').symlink_to(outside)
+
+        r = client.get(f'{B}/soc/integrations')
+        assert r.status_code == 200
+        body = r.get_json()
+        assert body['connected'] is False
+        assert body['channels'] == []
+        assert body['slice_status'] == 'refused'
+        assert 'refused' in body['error']
+        assert client.get(f'{B}/soc/integrations?channel_id=cmx3he06f0001mr8n0xqb4dak').status_code == 403
+    finally:
+        _close_store(app)
