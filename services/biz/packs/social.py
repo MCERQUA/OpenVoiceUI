@@ -53,7 +53,13 @@ from urllib.parse import urlparse
 
 from services.biz.schema import SchemaError
 from services.paths import UPLOADS_DIR
-from services.postiz_proxy import PostizProxy, Refused as PostizRefused, Upstream as PostizUpstream, load_owner_map
+from services.postiz_proxy import (
+    PostizProxy,
+    Refused as PostizRefused,
+    Upstream as PostizUpstream,
+    load_owner_map,
+    load_social_channels_slice,
+)
 from services.safe_open import Anchored, UnsafePath
 
 PACK = 'social'
@@ -586,106 +592,12 @@ def _load_uploads_social_manifest(store, uploads_dir: Path | str | None = None) 
     return out
 
 
-def _slice_max_age_s() -> float:
-    raw = os.getenv('POSTIZ_SLICE_MAX_AGE_S')
-    if raw is None or not str(raw).strip():
-        return 86400.0
-    try:
-        return float(raw)
-    except ValueError:
-        return -1.0
-
-
 def load_social_channels_slice_for_dir(db_dir, tenant: str) -> tuple[str, list[dict], str | None]:
-    """Read a tenant's db/feed-inbound/social-channels.json via Anchored (O_NOFOLLOW).
-
-    Returns (status, channels, error) where status is:
-      - 'ok'      valid, fresh feed-inbound/1 slice for ``tenant`` (channels may be empty)
-      - 'missing' slice file does not exist
-      - 'refused' symlink, unreadable, invalid JSON/schema, stale, or cross-tenant mismatch
-    """
-    try:
-        anc = Anchored(db_dir, 'feed-inbound/social-channels.json')
-        raw_text = anc.read_text(encoding='utf-8')
-        st_mtime = os.lstat(anc.path).st_mtime
-    except FileNotFoundError:
-        return 'missing', [], None
-    except (UnsafePath, OSError) as exc:
-        return 'refused', [], f'social channels slice refused: {exc}'
-    max_age = _slice_max_age_s()
-    if max_age < 0:
-        return 'refused', [], 'invalid POSTIZ_SLICE_MAX_AGE_S'
-    now_ts = datetime.now(timezone.utc).timestamp()
-    if max_age > 0 and (now_ts - st_mtime) > max_age:
-        return 'refused', [], 'social channels slice stale (mtime exceeded max age)'
-    try:
-        raw = json.loads(raw_text)
-    except ValueError:
-        return 'refused', [], 'social channels slice is not valid JSON'
-    if not isinstance(raw, dict):
-        return 'refused', [], 'social channels slice must be a JSON object'
-    if raw.get('schema') != 'feed-inbound/1':
-        return 'refused', [], f"unsupported social channels slice schema: {raw.get('schema')!r}"
-    if raw.get('tenant') != tenant:
-        return 'refused', [], 'social channels slice tenant mismatch'
-    as_of_raw = raw.get('as_of')
-    if as_of_raw is not None and max_age > 0:
-        if not isinstance(as_of_raw, str) or not as_of_raw.strip():
-            return 'refused', [], 'social channels slice invalid as_of'
-        s = as_of_raw.strip()
-        if s.endswith('Z'):
-            s = s[:-1] + '+00:00'
-        try:
-            as_of_dt = datetime.fromisoformat(s)
-        except ValueError:
-            return 'refused', [], 'social channels slice unparseable as_of'
-        if as_of_dt.tzinfo is None:
-            as_of_dt = as_of_dt.replace(tzinfo=timezone.utc)
-        if (now_ts - as_of_dt.timestamp()) > max_age:
-            return 'refused', [], 'social channels slice stale (as_of exceeded max age)'
-    entries = raw.get('channels')
-    if not isinstance(entries, list):
-        return 'refused', [], 'social channels slice channels must be a list'
-
-    channels = []
-    seen: set[str] = set()
-    for entry in entries:
-        if isinstance(entry, str):
-            cid = entry.strip()
-            if not cid or cid in seen:
-                continue
-            seen.add(cid)
-            channels.append({
-                'id': cid,
-                'name': 'Social account',
-                'platform': 'social',
-                'handle': '',
-                'status': 'connected',
-            })
-        elif isinstance(entry, dict):
-            raw_id = entry.get('id')
-            if not isinstance(raw_id, str) or not raw_id.strip():
-                continue
-            cid = raw_id.strip()
-            if cid in seen:
-                continue
-            seen.add(cid)
-            platform = str(entry.get('platform') or entry.get('providerIdentifier') or entry.get('type') or 'social').strip() or 'social'
-            handle = str(entry.get('handle') or entry.get('profile') or '').strip()
-            raw_name = str(entry.get('name') or '').strip()
-            fallback_name = f'{platform.replace("_", " ").capitalize()} account' if platform else 'Social account'
-            channels.append({
-                'id': cid,
-                'name': raw_name or handle or fallback_name,
-                'platform': platform,
-                'handle': handle,
-                'status': str(entry.get('status') or ('disconnected' if entry.get('disabled') else 'connected')),
-            })
-    return 'ok', channels, None
+    return load_social_channels_slice(db_dir, tenant)
 
 
 def _load_social_channels_slice(store) -> tuple[str, list[dict], str | None]:
-    return load_social_channels_slice_for_dir(store.db_dir, store.tenant)
+    return load_social_channels_slice(store.db_dir, store.tenant)
 
 
 def _read_social_integrations(tenant: str, st: dict, *, map_path: str | None = None,

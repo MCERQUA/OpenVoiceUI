@@ -40,7 +40,7 @@ from urllib.parse import urlparse
 from flask import Blueprint, current_app, g, jsonify, request
 
 from services import host_broker as _hb
-from services.postiz_proxy import PostizProxy, Refused, Upstream, load_owner_map
+from services.postiz_proxy import PostizProxy, Refused, Upstream, load_owner_map, load_social_channels_slice
 
 logger = logging.getLogger(__name__)
 
@@ -403,8 +403,7 @@ def _state_social(tenant: str) -> dict[str, Any]:
         if map_path is None:
             db_dir = _resolve_social_slice_dir()
             if db_dir:
-                from services.biz.packs.social import load_social_channels_slice_for_dir
-                slice_status, slice_channels, slice_err = load_social_channels_slice_for_dir(db_dir, tenant)
+                slice_status, slice_channels, slice_err = load_social_channels_slice(db_dir, tenant)
                 if slice_status == 'ok':
                     if not slice_channels:
                         entry: dict[str, Any] = {

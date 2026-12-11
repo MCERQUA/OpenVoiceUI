@@ -431,6 +431,101 @@ class PostizProxy:
         return out
 
 
+def load_social_channels_slice(db_dir, tenant, *, max_age_s=None):
+    """Read a tenant's db/feed-inbound/social-channels.json via Anchored (O_NOFOLLOW).
+
+    Returns (status, channels, error) where status is:
+      - 'ok'      valid, fresh feed-inbound/1 slice for ``tenant`` (channels may be empty)
+      - 'missing' slice file does not exist
+      - 'refused' symlink, unreadable, invalid JSON/schema, stale, or cross-tenant mismatch
+    """
+    from services.safe_open import Anchored, UnsafePath
+
+    try:
+        anc = Anchored(db_dir, 'feed-inbound/social-channels.json')
+        raw_text = anc.read_text(encoding='utf-8')
+        st_mtime = os.lstat(anc.path).st_mtime
+    except FileNotFoundError:
+        return 'missing', [], None
+    except (UnsafePath, OSError) as exc:
+        return 'refused', [], f'social channels slice refused: {exc}'
+
+    if max_age_s is None:
+        raw_age = os.getenv('POSTIZ_SLICE_MAX_AGE_S')
+        if raw_age is None or not str(raw_age).strip():
+            eff_max_age = float(DEFAULT_MAX_AGE_S)
+        else:
+            try:
+                eff_max_age = float(raw_age)
+            except ValueError:
+                return 'refused', [], 'invalid POSTIZ_SLICE_MAX_AGE_S'
+    else:
+        eff_max_age = float(max_age_s)
+
+    now_ts = time.time()
+    if eff_max_age > 0 and (now_ts - st_mtime) > eff_max_age:
+        return 'refused', [], 'social channels slice stale (mtime exceeded max age)'
+
+    try:
+        raw = json.loads(raw_text)
+    except ValueError:
+        return 'refused', [], 'social channels slice is not valid JSON'
+    if not isinstance(raw, dict):
+        return 'refused', [], 'social channels slice must be a JSON object'
+    if raw.get('schema') != 'feed-inbound/1':
+        return 'refused', [], f"unsupported social channels slice schema: {raw.get('schema')!r}"
+    if raw.get('tenant') != tenant:
+        return 'refused', [], 'social channels slice tenant mismatch'
+
+    as_of_raw = raw.get('as_of')
+    if as_of_raw is not None and eff_max_age > 0:
+        as_of_dt = _parse_iso_utc(as_of_raw)
+        if as_of_dt is None:
+            return 'refused', [], 'social channels slice unparseable as_of'
+        if (now_ts - as_of_dt.timestamp()) > eff_max_age:
+            return 'refused', [], 'social channels slice stale (as_of exceeded max age)'
+
+    entries = raw.get('channels')
+    if not isinstance(entries, list):
+        return 'refused', [], 'social channels slice channels must be a list'
+
+    channels = []
+    seen = set()
+    for entry in entries:
+        if isinstance(entry, str):
+            cid = entry.strip()
+            if not cid or cid in seen:
+                continue
+            seen.add(cid)
+            channels.append({
+                'id': cid,
+                'name': 'Social account',
+                'platform': 'social',
+                'handle': '',
+                'status': 'connected',
+            })
+        elif isinstance(entry, dict):
+            raw_id = entry.get('id')
+            if not isinstance(raw_id, str) or not raw_id.strip():
+                continue
+            cid = raw_id.strip()
+            if cid in seen:
+                continue
+            seen.add(cid)
+            platform = str(entry.get('platform') or entry.get('providerIdentifier') or entry.get('type') or 'social').strip() or 'social'
+            handle = str(entry.get('handle') or entry.get('profile') or '').strip()
+            raw_name = str(entry.get('name') or '').strip()
+            fallback_name = f'{platform.replace("_", " ").capitalize()} account' if platform else 'Social account'
+            channels.append({
+                'id': cid,
+                'name': raw_name or handle or fallback_name,
+                'platform': platform,
+                'handle': handle,
+                'status': str(entry.get('status') or ('disconnected' if entry.get('disabled') else 'connected')),
+            })
+    return 'ok', channels, None
+
+
 def scan_for_token(roots, token, max_bytes=2_000_000):
     """Return paths under ``roots`` whose content contains ``token`` (test e).
     Walks without following symlinks; skips unreadable files (listed in the
