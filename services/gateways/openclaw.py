@@ -48,6 +48,13 @@ from services.gateways.compat import (
 
 logger = logging.getLogger(__name__)
 
+_GATEWAY_OFF_VALUES = frozenset({"off", "0", "false", "disabled"})
+
+
+def is_openclaw_gateway_disabled() -> bool:
+    """Return True when OPENCLAW_GATEWAY is explicitly disabled (off/0/false/disabled)."""
+    return os.getenv("OPENCLAW_GATEWAY", "").strip().lower() in _GATEWAY_OFF_VALUES
+
 # Lightweight prompt armor prepended to every user message.
 # Voice instructions (action tags, style rules) now live in the OpenClaw workspace
 # TOOLS.md and are loaded once at session bootstrap — NOT repeated per-message.
@@ -1018,6 +1025,8 @@ class GatewayConnection:
         return os.getenv('CLAWDBOT_AUTH_TOKEN')
 
     def is_configured(self):
+        if is_openclaw_gateway_disabled():
+            return False
         return bool(self.auth_token)
 
     def _ensure_started(self):
@@ -1214,6 +1223,9 @@ class GatewayConnection:
             logger.warning("### force_disconnect: scheduled WS disconnect")
 
     async def _ensure_connected(self):
+        if is_openclaw_gateway_disabled():
+            logger.info("### _ensure_connected: skipped (OPENCLAW_GATEWAY disabled)")
+            return False
         async with self._ws_lock:
             if self._connected and self._ws is not None:
                 # Cheap, NON-blocking liveness check (no ping/pong roundtrip —
@@ -2486,6 +2498,8 @@ class GatewayRouter:
         return self._connections[url]
 
     def is_configured(self) -> bool:
+        if is_openclaw_gateway_disabled():
+            return False
         return bool(os.getenv('CLAWDBOT_AUTH_TOKEN'))
 
     def stream_to_queue(self, event_queue, message, session_key,
@@ -2536,6 +2550,8 @@ class OpenClawGateway(GatewayBase):
         self._router = GatewayRouter()
 
     def is_configured(self) -> bool:
+        if is_openclaw_gateway_disabled():
+            return False
         return self._router.is_configured()
 
     def is_healthy(self) -> bool:
