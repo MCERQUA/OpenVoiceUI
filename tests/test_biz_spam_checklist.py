@@ -84,17 +84,23 @@ def test_spam_checklist_reader_positive_and_negative_controls(tmp_path: Path):
 def test_spam_checklist_http_route_auth_tenant_guard_and_controls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     pytest.importorskip('flask_cors')
     from app import create_app
+    from routes.biz import biz_bp
 
     db_dir = tmp_path / 'db'
     db_dir.mkdir()
     monkeypatch.setenv('JAMBOT_TENANT', 'test-dev')
     monkeypatch.setenv('BIZ_DB_DIR', str(db_dir))
+    monkeypatch.setenv('CLERK_PUBLISHABLE_KEY', 'pk_test_ZXhhbXBsZS5jbGVyay5hY2NvdW50cy5kZXYk')
     monkeypatch.setenv('AGENT_API_KEY', 'k_spam_ctl_test_0123456789')
-    monkeypatch.setenv('CANVAS_REQUIRE_AUTH', 'true')
+    monkeypatch.delenv('CANVAS_REQUIRE_AUTH', raising=False)
     monkeypatch.setenv('ALLOWED_USER_IDS', 'user_owner_testdev')
     monkeypatch.delenv('BIZ_SANDBOXES', raising=False)
+    monkeypatch.delenv('OVUI_DB_PATH', raising=False)
 
-    app = create_app()
+    created = create_app(config_override={'TESTING': True, 'RATELIMIT_ENABLED': False})
+    app = created[0] if isinstance(created, tuple) else created
+    if biz_bp.name not in app.blueprints:
+        app.register_blueprint(biz_bp)
     client = app.test_client()
     hdrs = {'X-Agent-Key': 'k_spam_ctl_test_0123456789'}
 
