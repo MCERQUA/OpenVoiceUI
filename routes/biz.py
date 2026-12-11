@@ -1397,6 +1397,33 @@ def active_company_sections() -> list[str]:
         return []
 
 
+def social_channels_slice(tenant: str):
+    """Read-only helper for routes/hub_connectors.py: read THIS tenant's Anchored social-channels.json slice.
+
+    Resolves the tenant's db_dir from current_app.config['BIZ_DB_DIR'] / resolve_location() without
+    creating any database or writing anything, and enforces fail-closed O_NOFOLLOW + tenant matching.
+    """
+    from flask import has_app_context
+    from services.postiz_proxy import load_social_channels_slice
+
+    if not has_app_context():
+        return 'missing', None, None
+    raw_db_dir = (
+        current_app.config.get('BIZ_DB_DIR')
+        or os.getenv('BIZ_DB_DIR')
+        or ''
+    ).strip()
+    if raw_db_dir:
+        db_dir = raw_db_dir
+    else:
+        try:
+            _t, resolved = resolve_location(hosted=_hosted())
+            db_dir = str(resolved)
+        except Exception:
+            return 'missing', None, None
+    return load_social_channels_slice(db_dir, tenant)
+
+
 # ── pack routes: added once at import, before the blueprint is registered ──
 def _register_pack_routes():
     from services.biz import packs as _packs

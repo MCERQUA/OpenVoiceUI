@@ -40,7 +40,7 @@ from urllib.parse import urlparse
 from flask import Blueprint, current_app, g, jsonify, request
 
 from services import host_broker as _hb
-from services.postiz_proxy import PostizProxy, Refused, Upstream, load_owner_map, load_social_channels_slice
+from services.postiz_proxy import PostizProxy, Refused, Upstream, load_owner_map
 
 logger = logging.getLogger(__name__)
 
@@ -375,61 +375,48 @@ def _state_ga4_gsc(tenant: str, invite_email: str | None) -> dict[str, Any]:
     return entry
 
 
-def _resolve_social_slice_dir():
-    raw_db_dir = (
-        current_app.config.get('BIZ_DB_DIR')
-        or os.getenv('BIZ_DB_DIR')
-        or ''
-    ).strip()
-    if raw_db_dir:
-        return raw_db_dir
-    ovui_db = (os.getenv('OVUI_DB_PATH') or '').strip()
-    if ovui_db:
-        return os.path.dirname(os.path.abspath(ovui_db))
-    return None
-
-
 def _state_social(tenant: str) -> dict[str, Any]:
     """Postiz/social connector state: STRICTLY fail-closed on missing/malformed/stale owner map.
 
     Inside a tenant container (where POSTIZ_OWNER_MAP and platform keys never live),
-    reads the tenant's own Anchored ``db/feed-inbound/social-channels.json`` slice.
+    reads the tenant's own Anchored ``db/feed-inbound/social-channels.json`` slice via
+    the read-only ``routes.biz.social_channels_slice`` helper.
     """
+    from routes.biz import social_channels_slice
+
     map_path = current_app.config.get('POSTIZ_OWNER_MAP') or os.getenv('POSTIZ_OWNER_MAP') or None
     connect_url = _safe_https_url(os.getenv('HUB_SOCIAL_CONNECT_URL'))
     try:
         owner_map = load_owner_map(map_path)
     except Refused as exc:
         if map_path is None:
-            db_dir = _resolve_social_slice_dir()
-            if db_dir:
-                slice_status, slice_channels, slice_err = load_social_channels_slice(db_dir, tenant)
-                if slice_status == 'ok':
-                    if not slice_channels:
-                        entry: dict[str, Any] = {
-                            'id': 'social',
-                            'connected': False,
-                            'status': 'not_connected',
-                        }
-                        if connect_url:
-                            entry['connect_url'] = connect_url
-                        return entry
-                    names = [str(c.get('name') or 'Social account') for c in slice_channels]
-                    return {
-                        'id': 'social',
-                        'connected': True,
-                        'status': 'connected',
-                        'account': ', '.join(names[:3]) + (f' (+{len(names) - 3})' if len(names) > 3 else ''),
-                        'stats': [{'label': 'Connected channels', 'value': len(slice_channels)}],
-                    }
-                if slice_status == 'refused':
-                    return {
+            slice_status, slice_channels, slice_err = social_channels_slice(tenant)
+            if slice_status == 'ok':
+                if not slice_channels:
+                    entry: dict[str, Any] = {
                         'id': 'social',
                         'connected': False,
-                        'status': 'refused',
-                        'code': 'postiz_owner_map_refused',
-                        'error': slice_err or str(exc),
+                        'status': 'not_connected',
                     }
+                    if connect_url:
+                        entry['connect_url'] = connect_url
+                    return entry
+                names = [str(c.get('name') or 'Social account') for c in slice_channels]
+                return {
+                    'id': 'social',
+                    'connected': True,
+                    'status': 'connected',
+                    'account': ', '.join(names[:3]) + (f' (+{len(names) - 3})' if len(names) > 3 else ''),
+                    'stats': [{'label': 'Connected channels', 'value': len(slice_channels)}],
+                }
+            if slice_status == 'refused':
+                return {
+                    'id': 'social',
+                    'connected': False,
+                    'status': 'refused',
+                    'code': 'postiz_owner_map_refused',
+                    'error': slice_err or str(exc),
+                }
         return {
             'id': 'social',
             'connected': False,
