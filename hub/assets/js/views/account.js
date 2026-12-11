@@ -3,7 +3,7 @@
    setting that makes "the owner doesn't have to use this" literally true.
    Lifted from the Stitch reference's content-preferences onboarding step. */
 
-import { pageHead, block, rows, pill, btn, table, note, notConnected,
+import { pageHead, block, rows, pill, btn, table, note, empty, liveBody,
          filterbar, esc, grid, icon, tiles, themePicker } from '../ui.js';
 import { getTheme } from '../theme.js';
 import { connectorCards } from '../connector-card.js';
@@ -58,8 +58,8 @@ export async function business() {
 
 export async function platforms({ api } = {}) {
   const head = pageHead({ eyebrow: 'Account', title: 'Connected apps',
-    sub: 'What we can reach on your behalf. Connect once and we handle it from there.' });
-  const disclaimer = note('We never post anywhere you have not connected, and you can disconnect anything at any time.');
+    sub: 'Google accounts connect here; all other workspace tools are active automatically.' });
+  const disclaimer = note('We never publish anywhere without your approval, and you can unlink any channel at any time.');
 
   if (api && api.isLive) {
     const [connRes, socRes, courseRes] = await Promise.all([
@@ -68,24 +68,31 @@ export async function platforms({ api } = {}) {
       api.get('course.state').catch(() => ({ ok: false }))
     ]);
 
-    const cardsHtml = `<div class="cc-grid">${connectorCards(['google_business', 'google_ads', 'ga4_gsc', 'social'], connRes, false)}</div>`;
+    const cardsHtml = `<div class="cc-grid">${connectorCards(['google_business', 'google_ads', 'ga4_gsc'], connRes, false)}</div>`;
 
-    // Real social channels from /api/biz/v1/soc/integrations (owner-map backed, never hard-coded).
+    // Social is ON for every tenant. Show linked channels from /api/biz/v1/soc/integrations if present,
+    // otherwise show Social Media as Active automatically (never "Not Connected").
     const socData = socRes && socRes.ok && socRes.data ? socRes.data : null;
     const socChannels = socData && Array.isArray(socData.accounts) ? socData.accounts : [];
-    const socialChannelsBlock = socChannels.length
-      ? block({
-          title: 'Linked social channels',
-          icon: 'share',
-          flush: true,
-          body: rows(socChannels.map(ch => ({
+    const socialChannelsBlock = block({
+      title: socChannels.length ? 'Linked social channels' : 'Social Media',
+      icon: 'share',
+      flush: true,
+      action: { label: 'Open Social', href: '#/social' },
+      body: socChannels.length
+        ? rows(socChannels.map(ch => ({
             icon: 'share',
             title: ch.name || ch.platform || 'Social channel',
-            meta: [ch.platform, ch.handle && ch.handle !== '—' ? ch.handle : null].filter(Boolean).join(' · ') || 'Postiz channel',
-            side: pill(ch.connected ? 'Connected' : 'Disconnected', ch.connected ? 'ok' : 'warn')
+            meta: [ch.platform, ch.handle && ch.handle !== '—' ? ch.handle : null].filter(Boolean).join(' · ') || 'Social channel',
+            side: pill(ch.connected ? 'Active' : 'Linked', ch.connected ? 'ok' : 'info')
           })))
-        })
-      : '';
+        : rows([{
+            icon: 'share',
+            title: 'Social workspace',
+            meta: 'Active — posts, approvals, and calendar are on for every workspace. Link Facebook or Instagram channels anytime in Social › Accounts.',
+            side: pill('Active', 'ok')
+          }])
+    });
 
     // Real Brand Course m7 social presence evidence (already domain-guarded by adapters.js).
     const cMods = courseRes && courseRes.ok && Array.isArray(courseRes.data?.modules) ? courseRes.data.modules : [];
@@ -111,11 +118,12 @@ export async function platforms({ api } = {}) {
   }
 
   // Fixture / demo preview only — never shown on a live tenant hub.
+  // Social (Facebook & Instagram) is ON for everyone; only Google Business, Google Ads, and Google Analytics may show Not connected.
   const apps = [
-    { name: 'Your website', icon: 'language', on: true, note: 'Demo preview — forms deliver to you and your phone' },
+    { name: 'Your website', icon: 'language', on: true, note: 'Active — forms deliver to you and your phone' },
     { name: 'Google Business Profile', icon: 'storefront', on: false, note: 'Not connected in demo preview' },
-    { name: 'Facebook', icon: 'thumb_up', on: false, note: 'Not connected in demo preview' },
-    { name: 'Instagram', icon: 'photo_camera', on: false, note: 'Not connected in demo preview' },
+    { name: 'Facebook', icon: 'thumb_up', on: true, note: 'Active — posts, approvals and calendar are on for every workspace' },
+    { name: 'Instagram', icon: 'photo_camera', on: true, note: 'Active — posts, approvals and calendar are on for every workspace' },
     { name: 'Google Ads', icon: 'ads_click', on: false, note: 'Not connected in demo preview' },
     { name: 'Google Analytics', icon: 'analytics', on: false, note: 'Not connected — visitor numbers stay blank until it is' }
   ];
@@ -124,7 +132,7 @@ export async function platforms({ api } = {}) {
   ${disclaimer}
   ${block({ flush: true, body: rows(apps.map(a => ({
     icon: a.icon, title: a.name, meta: a.note,
-    side: a.on ? `${pill('Demo', 'info')}`
+    side: a.on ? pill('Active', 'ok')
                : pill('Not connected', 'neutral')
   }))) })}`;
 }
@@ -162,18 +170,31 @@ export async function autonomy() {
 }
 
 export async function team({ api } = {}) {
-  // Live mode must never show the fixture staff list on a real business's host
-  // (host-measured 2026-11-18: a signed-in render still showed "Alex Demo"/"Sam Office").
-  // No real staff-login directory is wired yet, so the honest state is empty, not fabricated.
-  const live = api?.MODE === 'live';
+  const live = api?.MODE === 'live' || api?.isLive;
+  if (live) {
+    const res = await api.get('team.roster');
+    return `
+    ${pageHead({ eyebrow: 'Account', title: 'Team',
+      sub: 'Everyone on your team in JamDash.' })}
+    ${block({ flush: true, body: liveBody(res, d => d.roster.length
+      ? table({
+          cols: [
+            { label: 'Person', key: 'name', strong: true },
+            { label: 'Role', key: 'role' },
+            { label: 'Phone', key: 'phone', mute: true },
+            { label: 'Status', html: true, get: r => pill(r.status, r.status === 'Active' ? 'ok' : 'neutral') }
+          ],
+          rows: d.roster
+        })
+      : empty({ icon: 'groups', title: 'No team members added yet', note: 'People added to your team appear here automatically.' }),
+      { what: 'your team', icon: 'groups' }) })}`;
+  }
   return `
   ${pageHead({ eyebrow: 'Account', title: 'Team',
     sub: 'Give your staff their own login. Everyone sees what they need and nothing they should not.',
     actions: [{ label: 'Invite someone', kind: 'primary', icon: 'person_add' }] })}
   ${note('Roles are not switched on yet — right now every login sees everything. Ask us before adding staff.', 'warn')}
-  ${block({ flush: true, body: live
-    ? notConnected('Staff directory', 'No staff logins are on file yet. Invite someone to see them here.')
-    : table({
+  ${block({ flush: true, body: table({
     cols: [
       { label: 'Person', key: 'name', strong: true },
       { label: 'Email', key: 'email', mute: true },
@@ -192,28 +213,42 @@ export async function schedule({ api }) {
   ${pageHead({ eyebrow: 'Account', title: 'Staff scheduling',
     sub: 'Who’s working when, and payroll for the period.' })}
   ${tiles([
-    api.unknownMetric('On shift today', null, { icon: 'badge' }),
-    api.unknownMetric('Hours scheduled this week', null, { icon: 'schedule' }),
-    api.unknownMetric('Payroll this period', null, { icon: 'payments' })
+    api.unknownMetric('On shift today', { note: 'No shifts scheduled yet' }, { icon: 'badge' }),
+    api.unknownMetric('Hours scheduled this week', { note: 'No shifts scheduled yet' }, { icon: 'schedule' }),
+    api.unknownMetric('Payroll this period', { note: 'No payroll period recorded yet' }, { icon: 'payments' })
   ])}
   ${block({ title: 'This week’s shifts', icon: 'calendar_view_week', body:
-    notConnected('Staff scheduling', 'Once a scheduling/payroll system is connected, shifts and hours will appear here for every team member listed on the Team page.') })}`;
+    empty({ icon: 'calendar_view_week', title: 'No shifts scheduled yet', note: 'Staff shifts and scheduled hours will appear here once added for your team.' }) })}`;
 }
 
-export async function locations() {
+export async function locations({ api } = {}) {
+  const head = pageHead({ eyebrow: 'Account', title: 'Locations',
+    sub: 'Every place you operate, if you have more than one.' });
+  if (api && api.isLive) {
+    const prof = await api.get('business.profile').catch(() => ({ ok: false }));
+    const d = prof && prof.ok ? prof.data : null;
+    if (d && (d.address || (Array.isArray(d.service_area) && d.service_area.length))) {
+      return `${head}
+      ${block({ title: 'Primary location', icon: 'storefront', flush: true, body: rows([{
+        icon: 'storefront',
+        title: d.name || 'Primary business location',
+        meta: [d.address, ...(d.service_area || [])].filter(Boolean).join(' · '),
+        side: pill('Primary', 'ok')
+      }]) })}`;
+    }
+  }
   return `
-  ${pageHead({ eyebrow: 'Account', title: 'Locations',
-    sub: 'Every place you operate, if you have more than one.' })}
-  ${block({ body: notConnected('Multiple locations',
-    'Your business profile currently models a single location and service area. Once multi-location support is switched on, you’ll be able to add and manage each location here — hours, address, and its own local presence.') })}`;
+  ${head}
+  ${block({ body: empty({ icon: 'storefront', title: 'Single location active',
+    note: 'Your primary business address and service area live under Account › Your business. Additional locations will appear here when added.' }) })}`;
 }
 
 export async function billing() {
   return `
   ${pageHead({ eyebrow: 'Account', title: 'Billing',
     sub: 'Your plan, invoices and payment method.' })}
-  ${block({ body: notConnected('Billing',
-    'Billing is handled directly with us at the moment. When self-serve invoices and plan changes are switched on, they will appear here.') })}`;
+  ${block({ body: empty({ icon: 'receipt_long', title: 'No billing invoices yet',
+    note: 'Your plan invoices and payment history will appear here once recorded.' }) })}`;
 }
 
 export async function help() {

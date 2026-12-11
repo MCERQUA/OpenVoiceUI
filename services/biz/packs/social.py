@@ -586,9 +586,76 @@ def _load_uploads_social_manifest(store, uploads_dir: Path | str | None = None) 
     return out
 
 
+def _load_social_channels_slice(store) -> tuple[str, list[dict], str | None]:
+    """Read this tenant's db/feed-inbound/social-channels.json via Anchored (O_NOFOLLOW).
+
+    Returns (status, channels, error) where status is:
+      - 'ok'      valid feed-inbound/1 slice for store.tenant (channels may be empty)
+      - 'missing' slice file does not exist
+      - 'refused' symlink, unreadable, invalid JSON/schema, or cross-tenant mismatch
+    """
+    try:
+        raw_text = Anchored(store.db_dir, 'feed-inbound/social-channels.json').read_text(encoding='utf-8')
+    except FileNotFoundError:
+        return 'missing', [], None
+    except (UnsafePath, OSError) as exc:
+        return 'refused', [], f'social channels slice refused: {exc}'
+    try:
+        raw = json.loads(raw_text)
+    except ValueError:
+        return 'refused', [], 'social channels slice is not valid JSON'
+    if not isinstance(raw, dict):
+        return 'refused', [], 'social channels slice must be a JSON object'
+    if raw.get('schema') != 'feed-inbound/1':
+        return 'refused', [], f"unsupported social channels slice schema: {raw.get('schema')!r}"
+    if raw.get('tenant') != store.tenant:
+        return 'refused', [], 'social channels slice tenant mismatch'
+    entries = raw.get('channels')
+    if not isinstance(entries, list):
+        return 'refused', [], 'social channels slice channels must be a list'
+
+    channels = []
+    seen: set[str] = set()
+    for entry in entries:
+        if isinstance(entry, str):
+            cid = entry.strip()
+            if not cid or cid in seen:
+                continue
+            seen.add(cid)
+            channels.append({
+                'id': cid,
+                'name': 'Social account',
+                'platform': 'social',
+                'handle': '',
+                'status': 'connected',
+            })
+        elif isinstance(entry, dict):
+            raw_id = entry.get('id')
+            if not isinstance(raw_id, str) or not raw_id.strip():
+                continue
+            cid = raw_id.strip()
+            if cid in seen:
+                continue
+            seen.add(cid)
+            platform = str(entry.get('platform') or entry.get('providerIdentifier') or entry.get('type') or 'social').strip() or 'social'
+            handle = str(entry.get('handle') or entry.get('profile') or '').strip()
+            raw_name = str(entry.get('name') or '').strip()
+            fallback_name = f'{platform.replace("_", " ").capitalize()} account' if platform else 'Social account'
+            channels.append({
+                'id': cid,
+                'name': raw_name or handle or fallback_name,
+                'platform': platform,
+                'handle': handle,
+                'status': str(entry.get('status') or ('disconnected' if entry.get('disabled') else 'connected')),
+            })
+    return 'ok', channels, None
+
+
 def _read_social_integrations(tenant: str, st: dict, *, map_path: str | None = None,
-                              channel_id: str | None = None) -> dict:
-    """Real fail-closed social integrations reader backed by POSTIZ_OWNER_MAP + PostizProxy.
+                              channel_id: str | None = None, store=None) -> dict:
+    """Real fail-closed social integrations reader backed by POSTIZ_OWNER_MAP + PostizProxy
+    or, when POSTIZ_OWNER_MAP is absent in a tenant container, the tenant's own Anchored
+    db/feed-inbound/social-channels.json slice.
 
     Tenant identity comes ONLY from server-side store.tenant. Foreign channel IDs are refused.
     """
@@ -599,6 +666,50 @@ def _read_social_integrations(tenant: str, st: dict, *, map_path: str | None = N
     try:
         owner_map = load_owner_map(map_path)
     except PostizRefused as exc:
+        if map_path is None and store is not None:
+            slice_status, slice_channels, slice_err = _load_social_channels_slice(store)
+            if slice_status == 'ok':
+                if channel_id:
+                    matched = [c for c in slice_channels if c['id'] == channel_id]
+                    if not matched:
+                        raise _err(403, 'channel_not_owned', 'Social channel is not owned by this business')
+                    slice_channels = matched
+                if not slice_channels:
+                    return {
+                        'state': 'not_connected',
+                        'status': 'not_connected',
+                        'connected': False,
+                        'source': 'feed_inbound_slice',
+                        'channels': [],
+                        'accounts': [],
+                        'says': 'No social accounts linked yet.',
+                        **base_meta,
+                    }
+                return {
+                    'state': 'connected',
+                    'status': 'connected',
+                    'connected': True,
+                    'source': 'feed_inbound_slice',
+                    'channels': slice_channels,
+                    'accounts': slice_channels,
+                    'says': f'{len(slice_channels)} social account{"s" if len(slice_channels) != 1 else ""} connected.',
+                    **base_meta,
+                }
+            if slice_status == 'refused':
+                if channel_id:
+                    raise _err(403, 'channel_not_owned', 'Social channel is not owned by this business')
+                return {
+                    'state': 'not_connected',
+                    'status': 'not_connected',
+                    'connected': False,
+                    'owner_map_status': 'refused',
+                    'slice_status': 'refused',
+                    'channels': [],
+                    'accounts': [],
+                    'says': 'No social accounts linked yet.',
+                    'error': slice_err,
+                    **base_meta,
+                }
         if channel_id:
             raise _err(403, 'channel_not_owned', 'Social channel is not owned by this business')
         return {
@@ -1279,7 +1390,7 @@ def register_routes(bp, api, ctx):
         store, st, by, agent, role = who()
         map_path = current_app.config.get('POSTIZ_OWNER_MAP') or os.getenv('POSTIZ_OWNER_MAP') or None
         channel_id = (request.args.get('channel_id') or '').strip() or None
-        return jsonify(_read_social_integrations(store.tenant, st, map_path=map_path, channel_id=channel_id))
+        return jsonify(_read_social_integrations(store.tenant, st, map_path=map_path, channel_id=channel_id, store=store))
 
     # ── settings ──
     @route('/settings', ['GET'], 'settings_get')
