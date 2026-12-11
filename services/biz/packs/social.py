@@ -624,7 +624,7 @@ def _load_social_channels_slice(store) -> tuple[str, list[dict], str | None]:
             seen.add(cid)
             channels.append({
                 'id': cid,
-                'name': cid,
+                'name': 'Social account',
                 'platform': 'social',
                 'handle': '',
                 'status': 'connected',
@@ -637,11 +637,15 @@ def _load_social_channels_slice(store) -> tuple[str, list[dict], str | None]:
             if cid in seen:
                 continue
             seen.add(cid)
+            platform = str(entry.get('platform') or entry.get('providerIdentifier') or entry.get('type') or 'social').strip() or 'social'
+            handle = str(entry.get('handle') or entry.get('profile') or '').strip()
+            raw_name = str(entry.get('name') or '').strip()
+            fallback_name = f'{platform.replace("_", " ").capitalize()} account' if platform else 'Social account'
             channels.append({
                 'id': cid,
-                'name': str(entry.get('name') or entry.get('profile') or cid),
-                'platform': str(entry.get('platform') or entry.get('providerIdentifier') or entry.get('type') or 'social'),
-                'handle': str(entry.get('handle') or entry.get('profile') or ''),
+                'name': raw_name or handle or fallback_name,
+                'platform': platform,
+                'handle': handle,
                 'status': str(entry.get('status') or ('disconnected' if entry.get('disabled') else 'connected')),
             })
     return 'ok', channels, None

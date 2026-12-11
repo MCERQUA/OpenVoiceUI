@@ -354,3 +354,37 @@ def test_soc_integrations_feed_inbound_slice_refuses_symlink(tmp_path, monkeypat
         assert client.get(f'{B}/soc/integrations?channel_id=cmx3he06f0001mr8n0xqb4dak').status_code == 403
     finally:
         _close_store(app)
+
+
+def test_soc_integrations_feed_inbound_slice_never_falls_back_to_raw_id(tmp_path, monkeypatch):
+    # Host 186: when a slice entry has no name/handle (or is a bare id string),
+    # never leak the raw channel id as display name; use a neutral platform label.
+    app, client, db_dir, _ = _make_app(tmp_path, monkeypatch, 'allstate', OWNER_A, KEY_A)
+    try:
+        fi_dir = db_dir / 'feed-inbound'
+        fi_dir.mkdir(parents=True, exist_ok=True)
+        (fi_dir / 'social-channels.json').write_text(json.dumps({
+            'schema': 'feed-inbound/1',
+            'source': 'postiz-owner-map',
+            'tenant': 'allstate',
+            'generated_at': '2026-12-11T04:05:00Z',
+            'channels': [
+                {'id': 'x', 'platform': 'social', 'status': 'connected'},
+                {'id': 'y', 'platform': 'facebook', 'status': 'connected'},
+                'z',
+            ],
+        }), encoding='utf-8')
+
+        r = client.get(f'{B}/soc/integrations')
+        assert r.status_code == 200
+        body = r.get_json()
+        assert body['connected'] is True
+        by_id = {c['id']: c for c in body['channels']}
+        assert by_id['x']['name'] != 'x'
+        assert by_id['x']['name'] == 'Social account'
+        assert by_id['y']['name'] != 'y'
+        assert by_id['y']['name'] == 'Facebook account'
+        assert by_id['z']['name'] != 'z'
+        assert by_id['z']['name'] == 'Social account'
+    finally:
+        _close_store(app)

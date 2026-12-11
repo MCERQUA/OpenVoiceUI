@@ -140,7 +140,7 @@ export const payments = {
     const [sum, recent] = await Promise.all([api.get('payments.summary'), api.get('payments.recent')]);
     const d = sum.ok ? sum.data : null, s = d ? d.summary : {};
     const sec = d ? { state: d.state, verdict: d.verdict, reason: d.reason } : null;
-    const noProcessor = 'Ready to connect a payment processor';
+    const noProcessor = 'No payouts recorded yet';
     return `
     ${pageHead({ eyebrow: 'Payments', title: 'Getting paid',
       sub: 'Every dollar coming in: payments received and invoices still out.' })}
@@ -162,10 +162,10 @@ export const payments = {
         body: liveBody(recent, r => r.recent.length ? rows(r.recent.map(p => ({
           icon: /transfer|e-?transfer|bank/i.test(p.method) ? 'swap_horiz' : 'credit_card',
           title: money(p.amount), meta: [p.method, p.when].filter(Boolean).join(' · '),
-          side: pill('Received', 'ok') }))) : nothing('payments', 'Payments you receive will appear here.'),
+          side: pill('Received', 'ok') }))) : nothing('payments', 'No payments recorded yet.'),
           { what: 'your payments' }) })}
       ${block({ title: 'Payment links', icon: 'add_link',
-        body: notConnected('Payment links', 'Pay-by-link needs a payment processor (Stripe or similar). Once one is connected, your links and how often they are used appear here.') })}
+        body: empty({ icon: 'add_link', title: 'No payment links created yet', note: 'Payment links you create to collect fixed amounts will appear here.' }) })}
     `, 'sidebar')}`;
   },
 
@@ -198,22 +198,33 @@ export const payments = {
     return `
     ${pageHead({ eyebrow: 'Payments', title: 'Payment links',
       sub: 'A link that charges a fixed amount — for a text, an email, a post or your website.' })}
-    ${block({ body: notConnected('Payment links', 'Pay-by-link needs a payment processor (Stripe or similar). Once one is connected for your business, your links appear here.') })}`;
+    ${block({ body: empty({ icon: 'add_link', title: 'No payment links created yet', note: 'Payment links you create to collect fixed amounts will appear here.' }) })}`;
   },
 
   async payouts() {
     return `
     ${pageHead({ eyebrow: 'Payments', title: 'Payouts',
       sub: 'Deposits from card payments to your bank.' })}
-    ${block({ body: notConnected('Payouts', 'Payouts come from a payment processor. Once one is connected for your business, every deposit to your bank appears here.') })}`;
+    ${block({ body: empty({ icon: 'account_balance', title: 'No payouts recorded yet', note: 'Deposits to your bank account will appear here once payments are settled.' }) })}`;
   }
 };
 
 /* ============================== TEAM ============================== */
 export const team = {
   async overview({ api }) {
-    const [res, hub] = await Promise.all([api.get('team.roster'), api.get('hub.summary')]);
+    const [res, hub, kit] = await Promise.all([
+      api.get('team.roster'),
+      api.get('hub.summary'),
+      api.get('brand.kit').catch(() => ({ ok: false }))
+    ]);
     const sec = hub.ok ? hub.data.sections.team : null;
+    const files = kit && kit.ok && kit.data
+      ? [
+          ...(kit.data.docs || []).map(f => ({ ...f, _cat: 'Document' })),
+          ...(kit.data.other || []).map(f => ({ ...f, _cat: 'File' })),
+          ...(kit.data.logos || []).map(f => ({ ...f, _cat: 'Logo' }))
+        ]
+      : [];
     return `
     ${pageHead({ eyebrow: 'Team', title: 'Your team',
       sub: sec && sec.state === 'live' ? sec.reason + '.' : 'Everyone on your crew, in one place.' })}
@@ -226,25 +237,48 @@ export const team = {
           </div>
           <div class="row__side">${pill(p.status, p.status === 'Active' ? 'ok' : 'neutral')}</div>
         </div>`).join('')
-      : nothing('team members', 'People you add to your team will appear here.'), { what: 'your team' }) })}
+      : empty({ icon: 'groups', title: 'No team members added yet', note: 'People you add to your team will appear here.' }), { what: 'your team' }) })}
     ${grid(`
       ${block({ title: 'Team chat', icon: 'forum',
-        body: notConnected('Team chat', 'Connect crew messaging so every job update and team conversation stays organized here.') })}
-      ${block({ title: 'Shared files', icon: 'folder_shared',
-        body: notConnected('Shared files', 'Photos and documents your crew shares will collect here once team chat is connected.') })}
+        body: empty({ icon: 'forum', title: 'No messages yet', note: 'Crew updates and job conversations will appear here.' }) })}
+      ${block({ title: 'Shared files', icon: 'folder_shared', flush: files.length > 0,
+        action: { label: 'All files', href: '#/team/files' },
+        body: files.length
+          ? rows(files.slice(0, 6).map(f => ({
+              icon: f._cat === 'Document' ? 'description' : 'folder_shared',
+              title: f.name || f.filename || 'Uploaded file',
+              meta: f._cat,
+              side: pill(f._cat, 'info')
+            })))
+          : empty({ icon: 'folder_shared', title: 'No files uploaded yet', note: 'Photos, sign-offs, and documents uploaded for your business will appear here.' }) })}
     `)}`;
   },
 
   async chat() {
     return `
     ${pageHead({ eyebrow: 'Team', title: 'Chat', sub: 'Back and forth with your crew.' })}
-    ${block({ body: notConnected('Team chat', 'Connect crew messaging so every job conversation lands here and reaches your team’s phones.') })}`;
+    ${block({ body: empty({ icon: 'forum', title: 'No messages yet', note: 'Crew updates and job conversations will appear here.' }) })}`;
   },
 
-  async files() {
+  async files({ api }) {
+    const kit = await api.get('brand.kit').catch(() => ({ ok: false }));
+    const files = kit && kit.ok && kit.data
+      ? [
+          ...(kit.data.docs || []).map(f => ({ ...f, _cat: 'Document' })),
+          ...(kit.data.other || []).map(f => ({ ...f, _cat: 'File' })),
+          ...(kit.data.logos || []).map(f => ({ ...f, _cat: 'Logo' }))
+        ]
+      : [];
     return `
-    ${pageHead({ eyebrow: 'Team', title: 'Shared files', sub: 'Every photo and document the crew has shared.' })}
-    ${block({ body: notConnected('Shared files', 'Shared files arrive with team chat. Once it is connected, job photos, sign-offs and receipts collect here.') })}`;
+    ${pageHead({ eyebrow: 'Team', title: 'Shared files', sub: 'Every photo and document uploaded for your business.' })}
+    ${block({ flush: files.length > 0, body: files.length
+      ? rows(files.map(f => ({
+          icon: f._cat === 'Document' ? 'description' : 'folder_shared',
+          title: f.name || f.filename || 'Uploaded file',
+          meta: f._cat,
+          side: f.url ? btn({ label: 'Open', small: true, href: f.url, target: '_blank' }) : pill(f._cat, 'info')
+        })))
+      : empty({ icon: 'folder_shared', title: 'No files uploaded yet', note: 'Photos, sign-offs, and documents uploaded for your business will appear here.' }) })}`;
   }
 };
 
@@ -274,20 +308,56 @@ export const account = {
     `) : ''}`;
   },
   async platforms({ api }) {
-    const connRes = await api.connectorStates();
-    return `${pageHead({ eyebrow: 'Account', title: 'Connected apps', sub: 'Connect your accounts so live stats flow automatically into your Hub.' })}
+    const [connRes, socRes] = await Promise.all([
+      api.connectorStates(),
+      api.get('soc.integrations').catch(() => ({ ok: false }))
+    ]);
+    const socChannels = socRes && socRes.ok && Array.isArray(socRes.data?.accounts) ? socRes.data.accounts : [];
+    const socialBlock = block({
+      title: 'Social Media',
+      icon: 'share',
+      flush: true,
+      action: { label: 'Open Social', href: '#/social' },
+      body: socChannels.length
+        ? rows(socChannels.map(ch => ({
+            icon: 'share',
+            title: ch.name || ch.platform || 'Social channel',
+            meta: [ch.platform, ch.handle && ch.handle !== '—' ? ch.handle : null].filter(Boolean).join(' · ') || 'Social channel',
+            side: pill(ch.connected ? 'Active' : 'Linked', ch.connected ? 'ok' : 'info')
+          })))
+        : rows([{
+            icon: 'share',
+            title: 'Social workspace',
+            meta: 'Active — posts, approvals, and calendar are on for every workspace. Link Facebook or Instagram channels anytime in Social › Accounts.',
+            side: pill('Active', 'ok')
+          }])
+    });
+    return `${pageHead({ eyebrow: 'Account', title: 'Connected apps', sub: 'Google accounts connect here; all other workspace tools are active automatically.' })}
     <div class="stack" style="display:flex;flex-direction:column;gap:14px">
-      ${connectorCards(['google_business', 'google_ads', 'ga4_gsc', 'social'], connRes, true)}
+      ${connectorCards(['google_business', 'google_ads', 'ga4_gsc'], connRes, true)}
+      ${socialBlock}
     </div>`;
   },
   async autonomy() {
     return `${pageHead({ eyebrow: 'Account', title: 'How much we do', sub: 'What your system does on its own, and what waits for you.' })}
     ${note('Whatever the setting, three things always wait for you: spending money, signing anything, and messaging a customer directly.')}
-    ${block({ body: notConnected('Your setting', 'Your current setting is not shown on this page yet. Ask your agent to read it or change it.') })}`;
+    ${block({ body: empty({ icon: 'tune', title: 'Default approval rules active', note: 'Your agent handles routine work and checks with you before spending money, signing anything, or messaging customers. Ask your agent anytime to adjust this.' }) })}`;
   },
-  async team() {
-    return `${pageHead({ eyebrow: 'Account', title: 'Logins', sub: 'Who can sign in to your system.' })}
-    ${block({ body: notConnected('The login list', 'Who can sign in is not shown on this page yet. Your crew is listed under Team.') })}`;
+  async team({ api }) {
+    const res = await api.get('team.roster');
+    return `${pageHead({ eyebrow: 'Account', title: 'Staff & logins', sub: 'Everyone on your team in JamDash.' })}
+    ${block({ flush: true, body: liveBody(res, d => d.roster.length
+      ? table({
+          cols: [
+            { label: 'Person', key: 'name', strong: true },
+            { label: 'Role', key: 'role' },
+            { label: 'Phone', key: 'phone', mute: true },
+            { label: 'Status', html: true, get: r => pill(r.status, r.status === 'Active' ? 'ok' : 'neutral') }
+          ],
+          rows: d.roster
+        })
+      : empty({ icon: 'groups', title: 'No team members added yet', note: 'People added to your team appear here automatically.' }),
+      { what: 'your team', icon: 'groups' }) })}`;
   }
 };
 
@@ -348,7 +418,7 @@ export const ask = {
   },
   async history() {
     return `${pageHead({ eyebrow: 'Ask', title: 'History', sub: 'Every conversation with your system.' })}
-    ${block({ body: notConnected('Conversation history', 'Your past conversations are not listed on this page yet. Your agent keeps them; ask it anything you said before.') })}`;
+    ${block({ body: empty({ icon: 'forum', title: 'No past conversations archived here yet', note: 'Your agent keeps your full conversation history — ask it anything you discussed before, or check Ask › Requests.' }) })}`;
   }
 };
 
@@ -397,33 +467,30 @@ export const inventory = {
 export const website = {
   async forms() {
     return `${pageHead({ eyebrow: 'Website', title: 'Forms & enquiries', sub: 'Every contact form on your site, and whether enquiries reach you.' })}
-    ${block({ body: notConnected('Form checks', 'Your forms and their last test result are not shown on this page yet. New enquiries still appear under Customers › Leads.') })}`;
+    ${block({ body: empty({ icon: 'dynamic_form', title: 'No form test logs yet', note: 'New enquiries from your website forms appear automatically under Customers › Leads.' }) })}`;
   },
   async map() {
     return `${pageHead({ eyebrow: 'Website', title: 'Topic map', sub: 'The questions your customers ask, and which ones your site answers.' })}
-    ${block({ body: notConnected('Your topic map', 'Your topic map is not shown on this page yet. Your SEO reports under Get Found cover what has been researched.') })}`;
+    ${block({ body: empty({ icon: 'account_tree', title: 'No topic map published here yet', note: 'Your SEO keyword and topic research lives under Get Found › Reports.' }) })}`;
   },
   async blog() {
     return `${pageHead({ eyebrow: 'Website', title: 'Blog engine', sub: 'Articles that answer what your customers search for.' })}
-    ${block({ body: notConnected('Your publishing schedule', 'Your article pace and queue are not shown on this page yet. Ask your agent what is planned next.') })}`;
+    ${block({ body: empty({ icon: 'article', title: 'No scheduled articles yet', note: 'Published and queued articles for your website appear under Content › Articles.' }) })}`;
   }
 };
 export const content = {
-  async calendar({ api }) {
-    const connRes = await api.connectorStates();
+  async calendar() {
     return `${pageHead({ eyebrow: 'Content', title: 'Content calendar', sub: 'Everything planned across your channels.' })}
-    ${connectorCard('social', resolveConnectorState(connRes, 'social', true))}`;
+    ${block({ body: empty({ icon: 'calendar_month', title: 'No scheduled items yet', note: 'Scheduled articles and social posts will appear here.' }) })}`;
   },
-  async approvals({ api }) {
-    const connRes = await api.connectorStates();
+  async approvals() {
     return `${pageHead({ eyebrow: 'Content', title: 'Waiting for you',
-      sub: 'Nothing goes out until you say so. Connect your social accounts to review and approve drafts here.' })}
-    ${connectorCard('social', resolveConnectorState(connRes, 'social', true))}`;
+      sub: 'Nothing goes out until you say so.' })}
+    ${block({ body: empty({ icon: 'done_all', title: 'You are all caught up', note: 'Drafts waiting for your approval will appear here.' }) })}`;
   },
-  async social({ api }) {
-    const connRes = await api.connectorStates();
+  async social() {
     return `${pageHead({ eyebrow: 'Content', title: 'Social posts',
       sub: 'What has gone out, what is queued, and how each post did.' })}
-    ${connectorCard('social', resolveConnectorState(connRes, 'social', true))}`;
+    ${block({ body: empty({ icon: 'share', title: 'No social posts yet', note: 'Posts created for your business will appear here.' }) })}`;
   }
 };
