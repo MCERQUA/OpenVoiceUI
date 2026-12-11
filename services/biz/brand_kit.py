@@ -251,8 +251,83 @@ def _load_metadata(root_real: str) -> dict[str, Any]:
     return merged
 
 
-def build_brand_kit(tenant: str, uploads_dir: Path | str | None = None) -> dict[str, Any]:
-    """Scan tenant's uploads/ root (read-only) and return structured brand-kit payload."""
+def _load_company_brand(store: Any, tenant: str) -> dict[str, Any]:
+    """Read brand colors, fonts, and voice from THIS tenant's business.db company record (read-only)."""
+    out: dict[str, Any] = {'colors': [], 'fonts': [], 'voice': {}}
+    if store is None or getattr(store, 'tenant', None) != tenant:
+        return out
+    try:
+        page = store.list('company', limit=1)
+    except Exception:
+        return out
+    recs = page.get('records') if isinstance(page, dict) else None
+    if not recs or not isinstance(recs, list):
+        return out
+    data = recs[0].get('data') if isinstance(recs[0], dict) else None
+    if not isinstance(data, dict):
+        return out
+    brand = data.get('brand') if isinstance(data.get('brand'), dict) else {}
+
+    seen_hex: set[str] = set()
+    raw_colors: list[Any] = []
+    for key in ('colors', 'palette'):
+        if isinstance(brand.get(key), list):
+            raw_colors.extend(brand[key])
+    for role_key, label in (('primary', 'Primary'), ('secondary', 'Secondary'), ('accent', 'Accent')):
+        val = brand.get(role_key)
+        if isinstance(val, str) and _HEX_RE.fullmatch(val.strip()):
+            raw_colors.append({'name': label, 'hex': val.strip(), 'role': role_key, 'usage': ''})
+    for item in raw_colors:
+        c = _normalize_color(item)
+        if c and c['hex'] not in seen_hex:
+            seen_hex.add(c['hex'])
+            out['colors'].append(c)
+
+    if isinstance(brand.get('fonts'), list):
+        for ft in brand['fonts'][:20]:
+            if isinstance(ft, dict) and ft.get('name'):
+                out['fonts'].append({
+                    'role': str(ft.get('role') or 'Body')[:40],
+                    'name': str(ft.get('name'))[:80],
+                    'stack': str(ft.get('stack') or ft.get('name'))[:120],
+                    'weight': int(ft.get('weight') or 400),
+                    'specimen': str(ft.get('specimen') or 'Aa Bb Cc 123')[:120],
+                    'note': str(ft.get('note') or '')[:160],
+                })
+
+    v = brand.get('voice') if isinstance(brand.get('voice'), dict) else {}
+    voice_out: dict[str, Any] = {}
+    traits = [str(t)[:40] for t in (v.get('traits') or [])[:12] if isinstance(t, str) and t.strip()]
+    like_txt = str(v.get('like') or v.get('tone') or '').strip()[:400]
+    avoid_txt = str(v.get('avoid') or '').strip()[:400]
+    messaging: list[dict[str, str]] = [
+        {'label': str(m.get('label') or 'Message')[:60], 'text': str(m.get('text') or '')[:500]}
+        for m in (v.get('messaging') or [])[:12]
+        if isinstance(m, dict) and str(m.get('text') or '').strip()
+    ]
+    tagline = str(brand.get('tagline') or v.get('tagline') or '').strip()[:300]
+    story = str(brand.get('story') or v.get('story') or '').strip()[:500]
+    if tagline and not any(m['label'].lower() == 'tagline' for m in messaging):
+        messaging.insert(0, {'label': 'Tagline', 'text': tagline})
+    if story and not any(m['label'].lower() == 'story' for m in messaging):
+        messaging.append({'label': 'Brand story', 'text': story})
+    if traits or like_txt or avoid_txt or messaging:
+        voice_out = {
+            'traits': traits,
+            'like': like_txt,
+            'avoid': avoid_txt,
+            'messaging': messaging,
+        }
+    out['voice'] = voice_out
+    return out
+
+
+def build_brand_kit(
+    tenant: str,
+    uploads_dir: Path | str | None = None,
+    store: Any = None,
+) -> dict[str, Any]:
+    """Scan tenant's uploads/ root and business.db company.brand (read-only) and return structured brand-kit payload."""
     base_dir = Path(uploads_dir) if uploads_dir is not None else UPLOADS_DIR
     logos: list[dict[str, Any]] = []
     docs: list[dict[str, Any]] = []
@@ -396,6 +471,36 @@ def build_brand_kit(tenant: str, uploads_dir: Path | str | None = None) -> dict[
 
             if truncated:
                 break
+
+    if store is not None:
+        db_brand = _load_company_brand(store, tenant)
+        seen_hex = {c['hex'] for c in colors if isinstance(c, dict) and c.get('hex')}
+        for c in db_brand['colors']:
+            if c['hex'] not in seen_hex:
+                seen_hex.add(c['hex'])
+                colors.append(c)
+        if not fonts and db_brand['fonts']:
+            fonts = db_brand['fonts']
+        if db_brand['voice']:
+            if not voice:
+                voice = db_brand['voice']
+            else:
+                if not voice.get('traits') and db_brand['voice'].get('traits'):
+                    voice['traits'] = db_brand['voice']['traits']
+                if not voice.get('like') and db_brand['voice'].get('like'):
+                    voice['like'] = db_brand['voice']['like']
+                if not voice.get('avoid') and db_brand['voice'].get('avoid'):
+                    voice['avoid'] = db_brand['voice']['avoid']
+                if db_brand['voice'].get('messaging'):
+                    existing_labels = {
+                        str(m.get('label') or '').lower()
+                        for m in (voice.get('messaging') or [])
+                        if isinstance(m, dict)
+                    }
+                    voice.setdefault('messaging', [])
+                    for m in db_brand['voice']['messaging']:
+                        if m['label'].lower() not in existing_labels:
+                            voice['messaging'].append(m)
 
     checklist = [
         {
