@@ -27,6 +27,7 @@ export const VIEWS = {
   'plan.yourTurn': plan.yourTurn,
   'plan.modules':  plan.modules,
   'plan.wins':     plan.wins,
+  'plan.spam':     plan.spam,
 
   'found.overview':  found.overview,
   'found.rankings':  found.rankings,

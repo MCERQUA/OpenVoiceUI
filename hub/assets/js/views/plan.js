@@ -5,7 +5,7 @@
 import {
   pageHead, tiles, block, rows, pill, progress, stepper, table,
   note, icon, esc, grid, liveBody, empty,
-  safeGauge, safeDonut, safeHbar, safeLineChart
+  safeGauge, safeDonut, safeHbar, safeLineChart, openFirst
 } from '../ui.js';
 import { isAllowedCourseEvidenceUrl } from '../adapters.js';
 
@@ -311,9 +311,12 @@ export async function modules({ api }) {
     sub: 'Full lessons, checklists, ownership, proof artifacts, and live confirmation for every step.'
   })}
   ${liveBody(res, data => {
-    const mods = data?.modules || [];
+    const all = data?.modules || [];
     const activeIdx = isNum(data?.module_index) ? data.module_index : 0;
-    return mods.map((m, idx) => {
+    const activeMod = all[activeIdx];
+    // open-first: unfinished steps lead, completed steps sit at the bottom
+    const mods = openFirst(all, m => m.pct === 100);
+    return mods.map(m => {
       const items = Array.isArray(m.items) ? m.items : [];
       const awaiting = items.filter(it => it.status === 'awaiting_client');
       const inProg = items.filter(it => it.status === 'in_progress' || it.status === 'awaiting_verify');
@@ -323,7 +326,7 @@ export async function modules({ api }) {
       const countLabel = isNum(m.done) && isNum(m.total) ? `${m.done} of ${m.total} done` : '';
       const awaitingLabel = isNum(m.awaiting) && m.awaiting > 0 ? `${m.awaiting} waiting on you` : '';
 
-      return `<details class="card course-mod" data-module-id="${esc(m.id || `m${m.no}`)}"${idx === activeIdx ? ' open' : ''}>
+      return `<details class="card course-mod" data-module-id="${esc(m.id || `m${m.no}`)}"${m === activeMod ? ' open' : ''}>
         <summary class="course-mod__summary">
           <div class="course-mod__head">
             ${icon(m.icon || 'check_circle')}
@@ -380,4 +383,37 @@ export async function wins({ api }) {
       }
     })
   }), { what: 'your wins', icon: 'task_alt' })}`;
+}
+
+/* SPAM CHECKLIST — rendered from data/spam-checklist.json (generated from the one authoritative
+   docs/jambot/client-spam-reduction-checklist.md). Per section: to-do first, done last. */
+export async function spam({ api }) {
+  const res = await api.get('spam.checklist');
+  const done = i => i.state === 'done';
+  const kindOf = i => done(i) ? 'ok' : i.state === 'in_progress' ? 'info' : 'warn';
+  const label = i => done(i) ? 'Done' : i.state === 'in_progress' ? 'In progress' : 'To do';
+  return `
+  ${pageHead({ eyebrow: 'Your plan', title: 'Spam checklist',
+    sub: 'Everything that cuts the junk reaching your inbox and keeps your own mail out of other people\'s spam folders. Open items first; finished ones sit at the bottom.' })}
+  ${liveBody(res, data => {
+    const items = data?.items || [];
+    const secs = [];
+    for (const i of items) {
+      let s = secs.find(x => x.id === i.section);
+      if (!s) secs.push(s = { id: i.section, title: i.section_title, items: [] });
+      s.items.push(i);
+    }
+    return secs.map(s => {
+      const n = s.items.filter(done).length;
+      return block({
+        title: `${s.title} (${n} of ${s.items.length} done)`, icon: s.id === 'inbound' ? 'move_to_inbox' : 'outbox',
+        flush: true,
+        body: rows(openFirst(s.items, done).map(i => ({
+          icon: done(i) ? 'check_circle' : 'radio_button_unchecked', done: done(i),
+          title: i.title, meta: i.note ? `${i.why} ${i.note}` : i.why,
+          side: pill(label(i), kindOf(i))
+        })))
+      });
+    }).join('');
+  }, { what: 'your spam checklist', icon: 'shield' })}`;
 }

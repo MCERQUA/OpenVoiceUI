@@ -63,10 +63,11 @@ a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,te
 .rail__brand{display:flex;align-items:center;gap:11px;padding:0 18px 18px}
 .rail__mark{
   width:38px;height:38px;border-radius:var(--radius-control);flex:none;
-  background:#006fd6;
+  background:#006fd6;overflow:hidden;
   display:grid;place-items:center;color:#f6f1ea;
   font-family:var(--font-display);font-weight:800;font-size:15px;letter-spacing:-.03em;
 }
+.rail__mark img{width:100%;height:100%;object-fit:cover;display:block}
 .rail__name{font-family:var(--font-display);font-weight:700;font-size:16px;color:var(--primary);line-height:1.15;letter-spacing:-.02em}
 .rail__sub{font-size:12px;color:var(--outline);letter-spacing:.01em}
 .rail__scroll{flex:1;overflow-y:auto;padding:0 10px;scrollbar-width:thin}
@@ -290,6 +291,9 @@ a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,te
 .row{display:flex;align-items:center;flex-wrap:wrap;gap:10px 12px;padding:14px 18px;
   border-bottom:1px solid var(--outline-variant)}
 .row:last-child{border-bottom:0}
+.row--done{opacity:.55}
+.row--done .row__title{text-decoration:line-through}
+.block--done{opacity:.6}
 .row:hover{background:var(--surface-row-hover)}
 .row__icon{width:40px;height:40px;border-radius:var(--radius-control);display:grid;place-items:center;flex:none;
   background:var(--surface-container);color:var(--on-surface-variant)}
