@@ -293,7 +293,8 @@ export function gauge({ label, value, display, max, stopLine, stopDisplay, direc
   } else if (known) state = 'neutral';
   const R = 52, CX = 64, CY = 64;
   const pt = f => { const a = Math.PI * (1 - f); return [CX + R * Math.cos(a), CY - R * Math.sin(a)]; };
-  const arc = f => { const [x, y] = pt(f); return `M ${CX - R} ${CY} A ${R} ${R} 0 ${f > 0.5 ? 1 : 0} 1 ${x.toFixed(2)} ${y.toFixed(2)}`; };
+  // Semicircle sweep is f * 180 deg <= 180 deg, so SVG large-arc-flag is always 0.
+  const arc = f => { const [x, y] = pt(f); return `M ${CX - R} ${CY} A ${R} ${R} 0 0 1 ${x.toFixed(3)} ${y.toFixed(3)}`; };
   const tick = drawable && isNum(stopLine) && stopLine >= 0 && stopLine <= max
     ? (() => { const a = Math.PI * (1 - stopLine / max);
         const x1 = CX + (R - 9) * Math.cos(a), y1 = CY - (R - 9) * Math.sin(a);
