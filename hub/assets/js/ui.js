@@ -51,8 +51,8 @@ export function tile(m) {
 export const tiles = list => `<div class="tiles">${list.map(tile).join('')}</div>`;
 
 /* ---------- block (titled card) ---------- */
-export function block({ title, icon: ic, action, body, flush }) {
-  return `<div class="card block">
+export function block({ title, icon: ic, action, body, flush, cls }) {
+  return `<div class="card block${cls ? ' ' + esc(cls) : ''}">
     ${title ? `<div class="block__head">
       ${ic ? `<span class="block__icon">${icon(ic)}</span>` : ''}
       <span class="block__title">${esc(title)}</span>
@@ -73,7 +73,12 @@ export const filterbar = (items, active = 0, { group = '' } = {}) =>
   </button>`).join('')}</div>`;
 
 /* ---------- rows ---------- */
-export const row = r => `<div class="row">
+/** Stable partition: open / to-do items first, completed last (order inside each group unchanged).
+    The ONE ordering rule for every plan list (Mike 2026-12-11) so people never scroll past done work. */
+export const openFirst = (list, isDone) =>
+  [...list.filter(x => !isDone(x)), ...list.filter(x => isDone(x))];
+
+export const row = r => `<div class="row${r.done ? ' row--done' : ''}">
   ${r.icon ? `<div class="row__icon">${icon(r.icon)}</div>` : ''}
   <div class="row__main">
     <div class="row__title">${esc(r.title)}</div>
