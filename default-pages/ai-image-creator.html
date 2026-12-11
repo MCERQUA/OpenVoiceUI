@@ -25,7 +25,7 @@
         .page-header h1 {
             font-size: 1.9em;
             font-weight: 700;
-            background: linear-gradient(90deg, #6366f1, #a78bfa, #38bdf8);
+            background: linear-gradient(90deg, #006fd6, #38a3d1, #38bdf8);
             -webkit-background-clip: text;
             -webkit-text-fill-color: transparent;
             background-clip: text;
@@ -36,7 +36,7 @@
         /* ── Creator card ── */
         .creator-card {
             background: #111827;
-            border: 2px solid rgba(99,102,241,0.3);
+            border: 2px solid rgba(0,111,214,0.3);
             border-radius: 16px;
             padding: 22px;
             margin-bottom: 32px;
@@ -67,8 +67,8 @@
             cursor: pointer;
             transition: all 0.15s;
         }
-        .model-btn:hover { border-color: #818cf8; color: #818cf8; }
-        .model-btn.active { background: rgba(99,102,241,0.18); border-color: #818cf8; color: #a5b4fc; font-weight: 600; }
+        .model-btn:hover { border-color: #38a3d1; color: #38a3d1; }
+        .model-btn.active { background: rgba(0,111,214,0.18); border-color: #38a3d1; color: #93c5fd; font-weight: 600; }
 
         .opt-btn {
             background: rgba(30,41,59,0.7);
@@ -80,8 +80,8 @@
             cursor: pointer;
             transition: all 0.15s;
         }
-        .opt-btn:hover { border-color: #818cf8; color: #818cf8; }
-        .opt-btn.active { background: rgba(99,102,241,0.12); border-color: rgba(99,102,241,0.55); color: #a5b4fc; font-weight: 600; }
+        .opt-btn:hover { border-color: #38a3d1; color: #38a3d1; }
+        .opt-btn.active { background: rgba(0,111,214,0.12); border-color: rgba(0,111,214,0.55); color: #93c5fd; font-weight: 600; }
 
         .opt-hint { font-size: 0.68em; color: #475569; }
 
@@ -109,7 +109,7 @@
             box-sizing: border-box;
             transition: border-color 0.2s;
         }
-        textarea#creator-prompt:focus { border-color: rgba(99,102,241,0.5); }
+        textarea#creator-prompt:focus { border-color: rgba(0,111,214,0.5); }
 
         .prompt-meta {
             display: flex;
@@ -130,8 +130,8 @@
             transition: all 0.15s;
         }
         .sm-btn:hover { border-color: #60a5fa; color: #60a5fa; }
-        .sm-btn.purple { background: rgba(139,92,246,0.12); border-color: rgba(139,92,246,0.35); color: #a78bfa; }
-        .sm-btn.purple:hover { background: rgba(139,92,246,0.22); }
+        .sm-btn.accent-blue { background: rgba(0,136,255,0.12); border-color: rgba(0,136,255,0.35); color: #38a3d1; }
+        .sm-btn.accent-blue:hover { background: rgba(0,136,255,0.22); }
 
         /* ── Reference image slots ── */
         .ref-label { font-size: 0.77em; color: #64748b; margin-bottom: 6px; }
@@ -150,8 +150,8 @@
             position: relative;
             transition: border-color 0.2s;
         }
-        .ref-slot:hover { border-color: rgba(99,102,241,0.45); }
-        .ref-slot.loaded { border-style: solid; border-color: rgba(99,102,241,0.5); }
+        .ref-slot:hover { border-color: rgba(0,111,214,0.45); }
+        .ref-slot.loaded { border-style: solid; border-color: rgba(0,111,214,0.5); }
         .ref-placeholder { color: #334155; font-size: 1.7em; font-weight: 300; }
         .ref-slot img { width: 100%; height: 100%; object-fit: cover; }
         .ref-remove { position: absolute; top: 2px; right: 4px; background: rgba(0,0,0,0.75); color: #ef4444; border: none; cursor: pointer; font-size: 0.85em; border-radius: 3px; padding: 1px 4px; display: none; }
@@ -160,7 +160,7 @@
         /* ── Generate button ── */
         .gen-wrap { text-align: center; margin-bottom: 20px; }
         #generate-btn {
-            background: linear-gradient(135deg, #6366f1, #8b5cf6);
+            background: linear-gradient(135deg, #006fd6, #0088ff);
             color: #fff;
             border: none;
             padding: 13px 52px;
@@ -169,16 +169,16 @@
             font-weight: 700;
             cursor: pointer;
             transition: all 0.2s;
-            box-shadow: 0 4px 20px rgba(99,102,241,0.35);
+            box-shadow: 0 4px 20px rgba(0,111,214,0.35);
         }
-        #generate-btn:hover { transform: translateY(-1px); box-shadow: 0 6px 24px rgba(99,102,241,0.5); }
+        #generate-btn:hover { transform: translateY(-1px); box-shadow: 0 6px 24px rgba(0,111,214,0.5); }
         #generate-btn:disabled { opacity: 0.45; cursor: not-allowed; transform: none; box-shadow: none; }
 
         /* ── Loading ── */
         #creator-loading { display: none; text-align: center; padding: 36px 20px; }
         @keyframes spin { from { transform: rotate(0deg) } to { transform: rotate(360deg) } }
         .spinner { font-size: 2.4em; animation: spin 1s linear infinite; display: inline-block; }
-        #load-msg { margin-top: 14px; font-size: 1.05em; color: #818cf8; font-weight: 600; }
+        #load-msg { margin-top: 14px; font-size: 1.05em; color: #38a3d1; font-weight: 600; }
 
         /* ── Result ── */
         #creator-result {
@@ -196,7 +196,7 @@
 
         #result-img-wrap {
             background: #030710;
-            border: 2px solid rgba(99,102,241,0.25);
+            border: 2px solid rgba(0,111,214,0.25);
             border-radius: 12px;
             overflow: hidden;
             display: flex;
@@ -231,8 +231,8 @@
         .rab.amber:hover  { background: rgba(245,158,11,0.1); }
         .rab.blue   { border-color: rgba(96,165,250,0.45); color: #60a5fa; }
         .rab.blue:hover   { background: rgba(96,165,250,0.1); }
-        .rab.purple { border-color: rgba(167,139,250,0.45); color: #a78bfa; }
-        .rab.purple:hover { background: rgba(167,139,250,0.1); }
+        .rab.accent-blue { border-color: rgba(0,136,255,0.45); color: #38a3d1; }
+        .rab.accent-blue:hover { background: rgba(0,136,255,0.1); }
         .rab.teal   { border-color: rgba(20,184,166,0.45); color: #2dd4bf; }
         .rab.teal:hover   { background: rgba(20,184,166,0.1); }
         .rab.gray   { border-color: rgba(100,116,139,0.35); color: #94a3b8; }
@@ -258,12 +258,12 @@
 
         .gcard {
             background: #111827;
-            border: 1.5px solid rgba(99,102,241,0.18);
+            border: 1.5px solid rgba(0,111,214,0.18);
             border-radius: 12px;
             overflow: hidden;
             transition: border-color 0.2s, transform 0.2s;
         }
-        .gcard:hover { border-color: rgba(99,102,241,0.5); transform: translateY(-2px); }
+        .gcard:hover { border-color: rgba(0,111,214,0.5); transform: translateY(-2px); }
 
         .gcard-img {
             background: #060d1c;
@@ -299,7 +299,7 @@
             transition: all 0.15s;
             white-space: nowrap;
         }
-        .gcard-actions button:hover { border-color: #818cf8; color: #a5b4fc; }
+        .gcard-actions button:hover { border-color: #38a3d1; color: #93c5fd; }
         .gcard-actions button.del:hover { border-color: #f87171; color: #f87171; }
 
         #gallery-empty {
@@ -329,9 +329,9 @@
         #lightbox img { max-width: 90vw; max-height: 85vh; object-fit: contain; border-radius: 8px; }
         #lightbox-actions { display: flex; gap: 10px; }
         #lightbox-actions button {
-            background: rgba(99,102,241,0.2);
-            border: 1.5px solid rgba(99,102,241,0.5);
-            color: #a5b4fc;
+            background: rgba(0,111,214,0.2);
+            border: 1.5px solid rgba(0,111,214,0.5);
+            color: #93c5fd;
             padding: 8px 18px;
             border-radius: 8px;
             cursor: pointer;
@@ -339,7 +339,7 @@
             font-weight: 600;
             transition: all 0.15s;
         }
-        #lightbox-actions button:hover { background: rgba(99,102,241,0.35); }
+        #lightbox-actions button:hover { background: rgba(0,111,214,0.35); }
         #lightbox-actions button.close-btn { background: rgba(100,116,139,0.2); border-color: rgba(100,116,139,0.4); color: #94a3b8; }
 
         /* ── Toast ── */
@@ -362,7 +362,7 @@
         #toast.show { transform: translateX(-50%) translateY(0); }
         #toast.ok  { border-color: rgba(34,197,94,0.5); color: #4ade80; }
         #toast.err { border-color: rgba(239,68,68,0.5); color: #f87171; }
-        #toast.info { border-color: rgba(99,102,241,0.5); color: #a5b4fc; }
+        #toast.info { border-color: rgba(0,111,214,0.5); color: #93c5fd; }
     </style>
 </head>
 <body>
@@ -433,12 +433,12 @@
             <div class="prompt-meta">
                 <div style="display:flex;align-items:center;gap:10px;">
                     <span id="char-count" style="font-size:0.74em;color:#475569;">0 chars</span>
-                    <span id="enhance-status" style="display:none;font-size:0.74em;color:#a78bfa;">⏳ Enhancing...</span>
+                    <span id="enhance-status" style="display:none;font-size:0.74em;color:#38a3d1;">⏳ Enhancing...</span>
                 </div>
                 <div class="prompt-btns">
                     <button class="sm-btn" onclick="clearPrompt()">Clear</button>
                     <button class="sm-btn" onclick="randomPrompt()">✨ Inspire</button>
-                    <button class="sm-btn purple" id="enhance-btn" onclick="enhancePrompt()">🦥 Enhance</button>
+                    <button class="sm-btn accent-blue" id="enhance-btn" onclick="enhancePrompt()">🦥 Enhance</button>
                 </div>
             </div>
         </div>
@@ -498,7 +498,7 @@
                     📋 Copy Image URL
                     <div class="sub">Copy server URL to clipboard</div>
                 </button>
-                <button class="rab purple" onclick="downloadResult()">
+                <button class="rab accent-blue" onclick="downloadResult()">
                     ⬇️ Download
                     <div class="sub">Save image to your device</div>
                 </button>
@@ -665,7 +665,7 @@ async function loadUrlAsRef(url, name) {
 ['ref-0','ref-1','ref-2','ref-3'].forEach((id,i)=>{
     const slot = document.getElementById(id);
     if (!slot) return;
-    slot.addEventListener('dragover', e => { e.preventDefault(); slot.style.borderColor='#818cf8'; });
+    slot.addEventListener('dragover', e => { e.preventDefault(); slot.style.borderColor='#38a3d1'; });
     slot.addEventListener('dragleave', ()=>{ slot.style.borderColor=''; });
     slot.addEventListener('drop', e => {
         e.preventDefault(); slot.style.borderColor='';

@@ -33,7 +33,7 @@ export async function overview({ api }) {
         api.unknownMetric('With topical map', res, { icon: 'account_tree' }),
         api.unknownMetric('With AI content setup', res, { icon: 'auto_awesome' })
       ]),
-      api.unknownMetric('Visitors this month', { note: gaState.connected === true ? 'See connected stats below' : 'Analytics isn\'t connected yet' }, { icon: 'group' })
+      api.unknownMetric('Visitors this month', { note: gaState.connected === true ? 'See connected stats below' : 'Ready to connect Google Analytics' }, { icon: 'group' })
     ])}
     ${block({ title: 'Your websites', icon: 'language', flush: true,
       action: d && d.total > 0 ? { label: `All ${d.total}`, href: '#/website/pages' } : undefined,
@@ -66,7 +66,7 @@ export async function overview({ api }) {
       api.unknownMetric('Speed score', res, { icon: 'speed' }),
       api.unknownMetric('Working contact forms', res, { icon: 'contact_page', link: { href: '#/website/forms', label: 'Check' } })
     ]),
-    api.unknownMetric('Visitors this month', { note: 'Analytics isn\'t connected yet' }, { icon: 'group' })
+    api.unknownMetric('Visitors this month', { note: 'Ready to connect Google Analytics' }, { icon: 'group' })
   ])}
   ${grid(`
     ${block({ title: 'Recently added', icon: 'new_releases', flush: true,
@@ -121,7 +121,7 @@ export async function blog({ api }) {
     // No blog-engine source is wired into /api/biz/v1 yet — this whole page was hardcoded
     // sample content that would look like a real publishing schedule to a client (host-measured
     // 2026-11-18). Show the honest "not connected" state instead; fixture mode is unchanged.
-    ? block({ body: notConnected('Your blog engine', 'Your blog engine isn’t connected yet.') })
+    ? block({ body: notConnected('Your blog engine', 'Connect your site blog to view published articles, drafts, and publishing cadence in one place.') })
     : `${block({ title: 'How it works', icon: 'conveyor_belt', body:
     stepper(['Pick the topic', 'Research it', 'Write it', 'You review', 'Publish', 'Track it'], 3) })}
   ${note('Set to publish two articles a month. You can change the pace, or ask for a specific topic any time.')}
@@ -151,7 +151,7 @@ export async function map({ api }) {
   ${api.isLive
     // Same reasoning as blog() above: no topic-map source is wired yet, and these were
     // hardcoded sample topics/counts that would read as real client data.
-    ? block({ body: notConnected('Your topic map', 'Your topic map isn’t connected yet.') })
+    ? block({ body: notConnected('Your topic map', 'Connect your SEO research plan to explore pillar pages, topic clusters, and internal-link coverage here.') })
     : `${tiles([
     api.metric({ value: 48, display: '48', state: 'ok', icon: 'account_tree', label: 'Topics identified' }),
     api.metric({ value: 19, display: '19', state: 'ok', icon: 'check_circle', label: 'Already covered' }),
@@ -182,7 +182,7 @@ export async function forms({ api }) {
   ${api.isLive
     // Same reasoning again: no form-monitoring source is wired yet, and these were hardcoded
     // "Working" rows that would falsely tell a client their forms were tested today.
-    ? block({ body: notConnected('Form monitoring', 'Form monitoring isn’t connected yet.') })
+    ? block({ body: notConnected('Form monitoring', 'Connect form monitoring to verify every quote and contact form on your site is delivering leads cleanly.') })
     : `${note('We test every form automatically. If one ever stops delivering, you get a text the same day — a silent broken form is the most expensive thing on a website.')}
   ${block({ flush: true, body: table({
     cols: [

@@ -140,7 +140,7 @@ export const payments = {
     const [sum, recent] = await Promise.all([api.get('payments.summary'), api.get('payments.recent')]);
     const d = sum.ok ? sum.data : null, s = d ? d.summary : {};
     const sec = d ? { state: d.state, verdict: d.verdict, reason: d.reason } : null;
-    const noProcessor = 'Needs a payment processor — not connected yet';
+    const noProcessor = 'Ready to connect a payment processor';
     return `
     ${pageHead({ eyebrow: 'Payments', title: 'Getting paid',
       sub: 'Every dollar coming in: payments received and invoices still out.' })}
@@ -229,7 +229,7 @@ export const team = {
       : nothing('team members', 'People you add to your team will appear here.'), { what: 'your team' }) })}
     ${grid(`
       ${block({ title: 'Team chat', icon: 'forum',
-        body: notConnected('Team chat', 'Messaging your crew from here is not connected yet. When it is, every job conversation lands here.') })}
+        body: notConnected('Team chat', 'Connect crew messaging so every job update and team conversation stays organized here.') })}
       ${block({ title: 'Shared files', icon: 'folder_shared',
         body: notConnected('Shared files', 'Photos and documents your crew shares will collect here once team chat is connected.') })}
     `)}`;
@@ -238,7 +238,7 @@ export const team = {
   async chat() {
     return `
     ${pageHead({ eyebrow: 'Team', title: 'Chat', sub: 'Back and forth with your crew.' })}
-    ${block({ body: notConnected('Team chat', 'Messaging your crew from here is not connected yet. When it is, every job conversation lands here and reaches their phones.') })}`;
+    ${block({ body: notConnected('Team chat', 'Connect crew messaging so every job conversation lands here and reaches your team’s phones.') })}`;
   },
 
   async files() {

@@ -557,7 +557,7 @@ details[open] summary .arrow{transform:rotate(90deg)}
 #bpConsole .cline-err{color:#f87171}
 #bpConsole .cline-warn{color:#fbbf24}
 #bpConsole .cline-ok{color:#4ade80}
-#bpConsole .cline-phase{color:#818cf8;font-weight:600}
+#bpConsole .cline-phase{color:#38a3d1;font-weight:600}
 </style>
 </head>
 <body>
@@ -1017,7 +1017,7 @@ const esc=s=>{const d=document.createElement('div');d.textContent=s;return d.inn
 // [primary, secondary, accent, background]
 const THEMES = [
   {id:'stripe',name:'Stripe',sub:'SaaS, fintech, dev tools',colors:['#635BFF','#0A2540','#00D4AA','#F6F9FC']},
-  {id:'tailwind-indigo',name:'Tailwind Indigo',sub:'Dashboards, B2B apps',colors:['#4F46E5','#0F172A','#F59E0B','#F8FAFC']},
+  {id:'jambot-blue',name:'JamBot Blue',sub:'Dashboards, B2B apps',colors:['#0055aa','#0F172A','#F59E0B','#F8FAFC']},
   {id:'material-blue',name:'Material Blue',sub:'Enterprise, corporate',colors:['#1976D2','#424242','#FF9800','#FAFAFA']},
   {id:'airbnb',name:'Airbnb Coral',sub:'Marketplaces, lifestyle',colors:['#FF5A5F','#484848','#00A699','#FFFFFF']},
   {id:'shopify',name:'Shopify Green',sub:'E-commerce, retail',colors:['#95BF47','#5E8E3E','#F49342','#F4F6F8']},
@@ -1873,7 +1873,7 @@ function setCustomColor(which,val){
 function resetColors(){
   formData.branding.customColors={primary:'',secondary:'',accent:'',background:''};
   const t=findTheme(formData.branding.theme);
-  $('f-colorPrimary').value=t?.colors[0]||'#4F46E5';
+  $('f-colorPrimary').value=t?.colors[0]||'#0055aa';
   $('f-colorSecondary').value=t?.colors[1]||'#0F172A';
   $('f-colorAccent').value=t?.colors[2]||'#F59E0B';
   $('f-colorBg').value=t?.colors[3]||'#F8FAFC';
@@ -2921,7 +2921,7 @@ function _defaultFormData(){
     basics:{businessName:'',industry:'',description:'',about:'',ownerName:'',yearsInBusiness:'',
       license:'',domain:'',phone:'',email:'',address:'',hours:'',gbpUrl:'',
       socials:{facebook:'',instagram:'',youtube:'',linkedin:'',yelp:'',tiktok:''}},
-    branding:{theme:'professional-dark',tone:'professional',style:'modern',customColors:{primary:'#6366f1',secondary:'#8b5cf6',accent:'#06b6d4',background:'#ffffff'},designTemplate:null},
+    branding:{theme:'professional-dark',tone:'professional',style:'modern',customColors:{primary:'#006fd6',secondary:'#0088ff',accent:'#06b6d4',background:'#ffffff'},designTemplate:null},
     siteConfig:{siteType:'',pages:['home','about','services','contact'],primaryCTA:'Get a Free Quote',specialFeatures:[],urlStructure:''},
     targetAudience:{services:[],targetMarkets:[],topics:[],idealCustomer:'',geographicScope:'local'},
     seo:{primaryKeywords:[],competitors:[],referenceSites:[]},
