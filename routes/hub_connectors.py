@@ -409,6 +409,15 @@ def _state_social(tenant: str) -> dict[str, Any]:
                     'account': ', '.join(names[:3]) + (f' (+{len(names) - 3})' if len(names) > 3 else ''),
                     'stats': [{'label': 'Connected channels', 'value': len(slice_channels)}],
                 }
+            if slice_status == 'missing':
+                entry = {
+                    'id': 'social',
+                    'connected': False,
+                    'status': 'not_connected',
+                }
+                if connect_url:
+                    entry['connect_url'] = connect_url
+                return entry
             if slice_status == 'refused':
                 return {
                     'id': 'social',
