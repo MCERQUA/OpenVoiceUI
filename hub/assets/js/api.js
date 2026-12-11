@@ -202,7 +202,7 @@ export const SOURCES = {
      (no payout/banking collection) and come back null -> rendered "not connected". */
   'payments.summary':  { live:`${BIZ_BASE}/hub/summary`, fixture:'payments.json', ready:'partial',
                        note:'collected/awaiting/overdue come from your invoices and payments; payouts and ' +
-                            'card share need a payment processor, which is not connected yet' },
+                            'card share are ready once a payment processor is linked' },
   'payments.recent':   { live:[[`${BIZ_BASE}/payment`, { limit: 6, sort: '-paid_at' }]], fixture:null, ready:'live' },
   'payments.invoices': { live:[[`${BIZ_BASE}/invoice`, { limit: 200, sort: '-updated_at', include: 'contact' }]],
                        fixture:'payments.json', ready:'live' },
@@ -350,7 +350,7 @@ async function getLive(key, src, params) {
   if (!src.live) {
     // live:null = nothing behind this key for a real business yet: "not connected", never fixture data
     return { ok:false, data:null, ready:'none', kind:'not_connected',
-             note: src.note || 'Not connected yet' };
+             note: src.note || 'Ready to connect' };
   }
   if (!ADAPTERS[key]) {
     return { ok:false, data:null, ready:src.ready, kind:'not_connected',
@@ -426,7 +426,7 @@ export function metric({ value, display, state, label, note, delta, source, link
     display: known ? (display ?? String(value)) : '—',
     state: known ? (state || 'ok') : 'unknown',
     label, icon, delta: showDelta ? delta : null, link,
-    note: known ? note : (note || 'No data source connected yet'),
+    note: known ? note : (note || 'Ready to connect'),
     source
   };
 }

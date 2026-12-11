@@ -140,7 +140,7 @@ export const payments = {
     const [sum, recent] = await Promise.all([api.get('payments.summary'), api.get('payments.recent')]);
     const d = sum.ok ? sum.data : null, s = d ? d.summary : {};
     const sec = d ? { state: d.state, verdict: d.verdict, reason: d.reason } : null;
-    const noProcessor = 'Needs a payment processor — not connected yet';
+    const noProcessor = 'Ready to connect a payment processor';
     return `
     ${pageHead({ eyebrow: 'Payments', title: 'Getting paid',
       sub: 'Every dollar coming in: payments received and invoices still out.' })}

@@ -43,7 +43,7 @@ export default async function home({ api }) {
       delta: { dir: 'up', label: '+6' },
       link: { href: '#/found/rankings', label: 'Rankings' } }),
     // Deliberately unknown — Search Console was never wired. It must not read 0.
-    api.unknownMetric('Website visitors', { note: 'Google Analytics isn\'t connected yet' },
+    api.unknownMetric('Website visitors', { note: 'Ready to connect Google Analytics' },
       { icon: 'group' })
   ];
 
@@ -141,7 +141,7 @@ export default async function home({ api }) {
   ${block({
     title: 'Your schedule', icon: 'calendar_month',
     action: { label: 'Open Calendar', href: '#/schedule' },
-    body: `${note('No booking or appointments system is connected yet, so this calendar is genuinely empty rather than filled with placeholder bookings. Click the + on any day to add one — full appointment management lives under Calendar.', 'warn')}
+    body: `${note('Your calendar is ready for bookings. Click + on any day to add an appointment, or ask your agent to connect your booking system.', 'info')}
       ${calGrid({ year: now.getFullYear(), month: now.getMonth(), today: now.getDate(), items: [], clickable: true })}`
   })}
 

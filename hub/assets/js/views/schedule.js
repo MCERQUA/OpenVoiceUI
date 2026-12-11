@@ -22,7 +22,7 @@ export async function overview({ api }) {
     api.unknownMetric('No-shows this month', null, { icon: 'event_busy' })
   ])}
   ${filterbar([{ label: 'Month' }, { label: 'Week' }, { label: 'List' }])}
-  ${note('No booking or appointments system is connected yet, so this calendar is genuinely empty rather than filled with placeholder bookings. The design is ready to be wired up.', 'warn')}
+  ${note('Your booking calendar is ready to connect. Ask your agent to link your scheduling system so appointments appear here automatically.', 'info')}
   ${block({ title: `${MONTH_NAMES[now.getMonth()]} ${now.getFullYear()}`, icon: 'calendar_month', body: calGrid({
     year: now.getFullYear(), month: now.getMonth(), today: now.getDate(), items: [], clickable: true
   }) })}`;

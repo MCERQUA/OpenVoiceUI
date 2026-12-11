@@ -33,7 +33,7 @@ export async function overview({ api }) {
         api.unknownMetric('With topical map', res, { icon: 'account_tree' }),
         api.unknownMetric('With AI content setup', res, { icon: 'auto_awesome' })
       ]),
-      api.unknownMetric('Visitors this month', { note: gaState.connected === true ? 'See connected stats below' : 'Analytics isn\'t connected yet' }, { icon: 'group' })
+      api.unknownMetric('Visitors this month', { note: gaState.connected === true ? 'See connected stats below' : 'Ready to connect Google Analytics' }, { icon: 'group' })
     ])}
     ${block({ title: 'Your websites', icon: 'language', flush: true,
       action: d && d.total > 0 ? { label: `All ${d.total}`, href: '#/website/pages' } : undefined,
@@ -66,7 +66,7 @@ export async function overview({ api }) {
       api.unknownMetric('Speed score', res, { icon: 'speed' }),
       api.unknownMetric('Working contact forms', res, { icon: 'contact_page', link: { href: '#/website/forms', label: 'Check' } })
     ]),
-    api.unknownMetric('Visitors this month', { note: 'Analytics isn\'t connected yet' }, { icon: 'group' })
+    api.unknownMetric('Visitors this month', { note: 'Ready to connect Google Analytics' }, { icon: 'group' })
   ])}
   ${grid(`
     ${block({ title: 'Recently added', icon: 'new_releases', flush: true,

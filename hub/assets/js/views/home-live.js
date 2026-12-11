@@ -144,7 +144,7 @@ export async function liveHome({ api }) {
   ${block({
     title: 'Your schedule', icon: 'calendar_month',
     action: { label: 'Open Calendar', href: '#/schedule' },
-    body: `${note('No booking system is connected yet, so this calendar is empty rather than filled with made-up appointments.', 'warn')}
+    body: `${note('Your calendar is ready for bookings. Ask your agent to connect your booking system so appointments appear here automatically.', 'info')}
       ${calGrid({ year: now.getFullYear(), month: now.getMonth(), today: now.getDate(), items: [], clickable: false })}`
   })}
   `;
