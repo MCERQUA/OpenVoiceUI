@@ -891,8 +891,8 @@ def _classify(app, rule):
         return 'biz-read'                      # reads the business store only: run below, must change nothing
     src = _route_source(fn) if fn else ''
     params = bool(rule.arguments)
-    # read-only helpers of routes/biz.py other routes may call (page names a pack ships; the menu shell tags; active sections)
-    helper = re.compile(r'^\s*from routes\.biz import (platform_page_names|shell_injection|active_company_sections)\s*$', re.M)
+    # read-only helpers of routes/biz.py other routes may call (page names a pack ships; the menu shell tags; active sections; social channels slice)
+    helper = re.compile(r'^\s*from routes\.biz import (platform_page_names|shell_injection|active_company_sections|social_channels_slice)\s*$', re.M)
     uses_helper = bool(helper.search(src))
     # routes/forms.py (anonymous form capture, SEC-062) keeps its own store in the SAME durable db dir, so it borrows
     # two pure helpers: the dir resolver and the card-number scan. These exact imports only; any other biz mark in
