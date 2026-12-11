@@ -342,11 +342,11 @@ export async function golive({ api }) {
 async function metaPage(api, what) {
   const cfgRes = await api.get('ads.config');
   const cfg = cfgRes.ok ? cfgRes.data : { platforms: [] };
-  const runs = cfg.platforms.includes('meta');
+  const runs = Array.isArray(cfg.platforms) && cfg.platforms.includes('meta');
   return `${pageHead({ eyebrow: platformLabel(cfg), title: what, sub: `${what} ad campaigns, spend and results.` })}
   ${block({ body: notConnected(`${what} ad numbers`, runs
-    ? 'Your settings say you run Meta ads, but their numbers are not collected here yet. Nothing is shown rather than a guess.'
-    : 'No Meta ad account is connected to this business, so there is nothing to show.') })}`;
+    ? `Your settings say you run Meta ads, but their numbers are not connected here yet. Nothing is shown rather than a guess.`
+    : `Meta ads are not connected to this business yet. Once connected, ${what} ad spend and results will appear here.`) })}`;
 }
 export const facebook = ({ api }) => metaPage(api, 'Facebook');
 export const instagram = ({ api }) => metaPage(api, 'Instagram');

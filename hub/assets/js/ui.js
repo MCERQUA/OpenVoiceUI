@@ -126,7 +126,7 @@ function connectIconFor(what) {
 export const notConnected = (what, why, { ctaHref = '#/ask', ctaLabel = 'Ask your agent to set this up', secondaryHref = '#/account/tools', secondaryLabel = 'View connected tools' } = {}) => {
   const label = String(what || 'This section').trim();
   const ic = connectIconFor(label);
-  const noteText = why || `Connect ${label.toLowerCase()} to track activity, alerts, and updates right here in JamDash.`;
+  const noteText = why || `${label} is not connected yet. Connect it to track activity, alerts, and updates right here in JamDash.`;
   return `<div class="empty empty--connect" data-empty-state="ready-to-connect">
     <div class="empty--connect__badge">${icon(ic)}</div>
     <span class="empty--connect__pill">Ready to connect</span>

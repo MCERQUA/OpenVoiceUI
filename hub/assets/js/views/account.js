@@ -6,6 +6,7 @@
 import { pageHead, block, rows, pill, btn, table, note, notConnected,
          filterbar, esc, grid, icon, tiles, themePicker } from '../ui.js';
 import { getTheme } from '../theme.js';
+import { connectorCards } from '../connector-card.js';
 
 const field = (label, value, hint) => `<div style="margin-bottom:16px">
   <label style="display:block;font-size:12.5px;font-weight:650;color:var(--on-surface-variant);
@@ -55,23 +56,76 @@ export async function business() {
     </div>` })}`;
 }
 
-export async function platforms() {
+export async function platforms({ api } = {}) {
+  const head = pageHead({ eyebrow: 'Account', title: 'Connected apps',
+    sub: 'What we can reach on your behalf. Connect once and we handle it from there.' });
+  const disclaimer = note('We never post anywhere you have not connected, and you can disconnect anything at any time.');
+
+  if (api && api.isLive) {
+    const [connRes, socRes, courseRes] = await Promise.all([
+      typeof api.connectorStates === 'function' ? api.connectorStates() : Promise.resolve({ ok: false, error: 'unavailable' }),
+      api.get('soc.integrations').catch(() => ({ ok: false })),
+      api.get('course.state').catch(() => ({ ok: false }))
+    ]);
+
+    const cardsHtml = `<div class="cc-grid">${connectorCards(['google_business', 'google_ads', 'ga4_gsc', 'social'], connRes, false)}</div>`;
+
+    // Real social channels from /api/biz/v1/soc/integrations (owner-map backed, never hard-coded).
+    const socData = socRes && socRes.ok && socRes.data ? socRes.data : null;
+    const socChannels = socData && Array.isArray(socData.accounts) ? socData.accounts : [];
+    const socialChannelsBlock = socChannels.length
+      ? block({
+          title: 'Linked social channels',
+          icon: 'share',
+          flush: true,
+          body: rows(socChannels.map(ch => ({
+            icon: 'share',
+            title: ch.name || ch.platform || 'Social channel',
+            meta: [ch.platform, ch.handle && ch.handle !== '—' ? ch.handle : null].filter(Boolean).join(' · ') || 'Postiz channel',
+            side: pill(ch.connected ? 'Connected' : 'Disconnected', ch.connected ? 'ok' : 'warn')
+          })))
+        })
+      : '';
+
+    // Real Brand Course m7 social presence evidence (already domain-guarded by adapters.js).
+    const cMods = courseRes && courseRes.ok && Array.isArray(courseRes.data?.modules) ? courseRes.data.modules : [];
+    const m7 = cMods.find(m => m && m.id === 'm7');
+    const m7Items = m7 && Array.isArray(m7.items)
+      ? m7.items.filter(it => it && (it.status === 'done' || it.proof_url))
+      : [];
+    const m7Block = m7Items.length
+      ? block({
+          title: 'Brand Course social profiles (M7)',
+          icon: 'verified',
+          flush: true,
+          body: rows(m7Items.slice(0, 10).map(it => ({
+            icon: 'public',
+            title: it.title || it.id,
+            meta: it.proof_url ? it.proof_url : (it.proof_value || 'Tracked in Brand Course'),
+            side: pill(it.status === 'done' ? 'Verified' : 'In progress', it.status === 'done' ? 'ok' : 'info')
+          })))
+        })
+      : '';
+
+    return `${head}${disclaimer}${cardsHtml}${socialChannelsBlock}${m7Block}`;
+  }
+
+  // Fixture / demo preview only — never shown on a live tenant hub.
   const apps = [
-    { name: 'Your website', icon: 'language', on: true, note: 'Forms deliver to you and your phone' },
-    { name: 'Google Business Profile', icon: 'storefront', on: true, note: 'Reviews, hours, photos' },
-    { name: 'Facebook', icon: 'thumb_up', on: true, note: 'Posting and messages' },
-    { name: 'Instagram', icon: 'photo_camera', on: true, note: 'Posting' },
-    { name: 'LinkedIn', icon: 'work', on: false, note: 'Not connected' },
+    { name: 'Your website', icon: 'language', on: true, note: 'Demo preview — forms deliver to you and your phone' },
+    { name: 'Google Business Profile', icon: 'storefront', on: false, note: 'Not connected in demo preview' },
+    { name: 'Facebook', icon: 'thumb_up', on: false, note: 'Not connected in demo preview' },
+    { name: 'Instagram', icon: 'photo_camera', on: false, note: 'Not connected in demo preview' },
+    { name: 'Google Ads', icon: 'ads_click', on: false, note: 'Not connected in demo preview' },
     { name: 'Google Analytics', icon: 'analytics', on: false, note: 'Not connected — visitor numbers stay blank until it is' }
   ];
   return `
-  ${pageHead({ eyebrow: 'Account', title: 'Connected apps',
-    sub: 'What we can reach on your behalf. Connect once and we handle it from there.' })}
-  ${note('We never post anywhere you have not connected, and you can disconnect anything at any time.')}
+  ${head}
+  ${disclaimer}
   ${block({ flush: true, body: rows(apps.map(a => ({
     icon: a.icon, title: a.name, meta: a.note,
-    side: a.on ? `${pill('Connected', 'ok')}${btn({ label: 'Manage', small: true })}`
-               : btn({ label: 'Connect', small: true, kind: 'primary' })
+    side: a.on ? `${pill('Demo', 'info')}`
+               : pill('Not connected', 'neutral')
   }))) })}`;
 }
 

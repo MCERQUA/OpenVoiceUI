@@ -128,12 +128,13 @@ def _age_approvals(c, pid, minutes=30):
     con.close()
 
 
-# ── the pack is a pack ─────────────────────────────────────────────────────────────────────────
-def test_the_feed_is_invisible_until_the_business_turns_the_pack_on(tmp_path, platform, clerk):  # noqa: F811
+# ── the pack is on by default for hub tenants (Mike 2026-12-11 ruling / host 015) ──────────────
+def test_social_pack_is_enabled_by_default_on_new_container(tmp_path, platform, clerk):  # noqa: F811
     c = SocContainer('tenant-a', tmp_path / 'c', platform, clerk)
     try:
         r = c.owner('GET', f'{S}/posts')
-        assert r.status_code == 404 and r.get_json()['code'] == 'pack_not_enabled'
+        assert r.status_code == 200
+        assert r.get_json()['posts'] == []
     finally:
         c.close()
 

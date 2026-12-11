@@ -941,7 +941,8 @@ def test_pack_routes_404_until_the_pack_is_on(h, monkeypatch):
     r = h.c.get(f'{B}/crt/book')
     assert r.status_code == 404 and r.get_json()['code'] == 'pack_not_enabled'
     assert h.c.get(f'{B}/crt_policy').status_code == 404
-    assert h.c.get(f'{B}/health').get_json()['packs'] == []
+    # 'social' is default-on on fresh BizStore boot (Wave 1b); 'risk-transfer' remains off until enabled
+    assert h.c.get(f'{B}/health').get_json()['packs'] == ['social']
 
 
 # ── pages: UI only, no browser storage, published + registered in the sandbox ──

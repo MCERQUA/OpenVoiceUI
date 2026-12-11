@@ -109,6 +109,10 @@ export async function overview({ api }) {
     ? note('Social publishing is currently paused in your settings. Approved posts are held until you unpause.', 'warn')
     : '';
 
+  const accountStatusLine = acctOk && ad.connected && connectedCount > 0
+    ? note(`${connectedCount} social account${connectedCount === 1 ? '' : 's'} linked (${ad.accounts.filter(a => a.connected).map(a => a.name || a.platform).slice(0, 3).join(', ')}).`)
+    : note('No social accounts linked yet — posts and images created for your business still appear below.');
+
   const kpiTiles = tiles([
     postsOk
       ? api.metric({
@@ -138,7 +142,7 @@ export async function overview({ api }) {
           icon: 'hub', label: 'Connected accounts',
           link: { href: '#/social/accounts', label: 'Accounts' }
         })
-      : api.unknownMetric('Connected accounts', { note: 'Ready to connect social accounts' }, { icon: 'hub' })
+      : api.unknownMetric('Connected accounts', { note: 'No social accounts linked yet' }, { icon: 'hub', link: { href: '#/social/accounts', label: 'Accounts' } })
   ]);
 
   const approvalGauge = safeGauge({
@@ -226,6 +230,7 @@ export async function overview({ api }) {
     })}
     ${subTabBar('overview')}
     ${pausedBanner}
+    ${accountStatusLine}
     ${kpiTiles}
     <div class="social-gauges-grid">
       <div class="card social-gauge-card">${approvalGauge}</div>

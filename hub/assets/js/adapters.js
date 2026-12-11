@@ -148,9 +148,68 @@ function historySeries(mh, key) {
     .map(p => ({ x: String(p.at || '').slice(0, 10), y: p.value }));
 }
 
+/* ---------- B13: foreign-domain course evidence guard ----------
+   Never render a course evidence URL whose host is not in THIS tenant's own domains
+   (or a known public directory/social platform where business listings legitimately live).
+   Prevents stale cross-tenant evidence (e.g. allstate's itssocialcollective.com refs)
+   from ever rendering in any hub view. */
+const KNOWN_EVIDENCE_PLATFORM_HOSTS = new Set([
+  'google.com', 'g.page', 'maps.app.goo.gl', 'facebook.com', 'fb.com',
+  'instagram.com', 'linkedin.com', 'yelp.com', 'bbb.org', 'youtube.com',
+  'youtu.be', 'tiktok.com', 'x.com', 'twitter.com', 'nextdoor.com',
+  'angi.com', 'homeadvisor.com', 'thumbtack.com', 'apple.com', 'bing.com',
+  'bingplaces.com', 'yellowpages.com', 'trustpilot.com', 'houzz.com',
+  'pinterest.com', 'mapquest.com', 'foursquare.com'
+]);
+
+function normHost(d) {
+  return String(d || '').trim().toLowerCase().replace(/^https?:\/\//, '').split('/')[0].split(':')[0].replace(/^www\./, '');
+}
+
+function hostMatches(host, base) {
+  return Boolean(host && base && (host === base || host.endsWith('.' + base)));
+}
+
+/** Pure guard: returns true iff `url` is safe to render as course evidence for this tenant. */
+export function isAllowedCourseEvidenceUrl(url, allowedDomains = [], tenantSlug = '') {
+  const u = String(url || '').trim();
+  if (!u) return false;
+  if (u.startsWith('/pages/') || u.startsWith('/uploads/') || u.startsWith('file:')) {
+    return !u.includes('..');
+  }
+  if (!/^https?:\/\//i.test(u)) return false;
+  let host;
+  try {
+    host = normHost(new URL(u).hostname);
+  } catch (_) {
+    return false;
+  }
+  if (!host) return false;
+  const slug = String(tenantSlug || '').trim().toLowerCase();
+  if (slug && host === `${slug}.jam-bot.com`) return true;
+  for (const d of (Array.isArray(allowedDomains) ? allowedDomains : [])) {
+    const clean = normHost(d);
+    if (clean && hostMatches(host, clean)) return true;
+  }
+  for (const plat of KNOWN_EVIDENCE_PLATFORM_HOSTS) {
+    if (hostMatches(host, plat)) return true;
+  }
+  return false;
+}
+
 function courseState(raw, ctx = {}) {
   const K = 'course.state';
   const now = ctx.now || new Date();
+  const allowedDomains = Array.isArray(ctx.allowedDomains) ? ctx.allowedDomains : [];
+  const tenantSlug = String(ctx.tenant || raw.tenant || '').trim().toLowerCase();
+  const guardDomains = Boolean(ctx.enforceDomainGuard || Array.isArray(ctx.allowedDomains) || tenantSlug);
+  const safeEvidenceUrl = u => {
+    if (typeof u !== 'string') return '';
+    const trimmed = u.trim();
+    if (!trimmed) return '';
+    if (!guardDomains) return trimmed;
+    return isAllowedCourseEvidenceUrl(trimmed, allowedDomains, tenantSlug) ? trimmed : '';
+  };
   const modulesRaw = needArray(K, raw, 'modules');
   const progress = need(K, raw, 'progress');
   const overall = need(K, progress, 'overall_pct');
@@ -177,7 +236,7 @@ function courseState(raw, ctx = {}) {
         why: fill(String(it.why || ''), vars),
         how: fill(String(it.micro_lesson || ''), vars),
         when: st.updated_at ? when(st.updated_at, now) : '',
-        proof_url: typeof ev.url === 'string' ? ev.url : '',
+        proof_url: safeEvidenceUrl(ev.url),
         proof_value: typeof ev.value === 'string' ? ev.value : '',
         confirmable: status === 'awaiting_client' || status === 'queued'
       };
@@ -223,17 +282,21 @@ function courseState(raw, ctx = {}) {
     modules,
     in_flight: inFlight,
     recent_done: done.slice(0, 5).map(x => ({ title: label(x.it), when: when(x.st.updated_at, now) })),
-    wins: done.map(x => ({
-      item_id: String(x.it.id || ''),
-      title: label(x.it), area: ui(x.m.id)[0], when: when(x.st.updated_at, now),
-      proof: x.st.evidence && x.st.evidence.url ? 'See it' : '—',
-      proof_url: (x.st.evidence && typeof x.st.evidence.url === 'string') ? x.st.evidence.url : '',
-      proof_value: (x.st.evidence && typeof x.st.evidence.value === 'string') ? x.st.evidence.value : ''
-    })),
+    wins: done.map(x => {
+      const safeUrl = safeEvidenceUrl(x.st.evidence && x.st.evidence.url);
+      return {
+        item_id: String(x.it.id || ''),
+        title: label(x.it), area: ui(x.m.id)[0], when: when(x.st.updated_at, now),
+        proof: safeUrl ? 'See it' : '—',
+        proof_url: safeUrl,
+        proof_value: (x.st.evidence && typeof x.st.evidence.value === 'string') ? x.st.evidence.value : ''
+      };
+    }),
     era2: {
       brand_score_series: historySeries(mh, 'brand_score'),
       reviews_series: historySeries(mh, 'reviews_count'),
       keywords_series: historySeries(mh, 'ranked_keywords'),
+      llm_mentions_series: historySeries(mh, 'llm_mentions'),
       sprints,
       stats: {
         brand_score: statLatest(stats.brand_score),
@@ -1476,9 +1539,11 @@ function socCalendar(raw) {
 
 function socIntegrations(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new ShapeError('soc.integrations', 'root');
-  const status = typeof raw.status === 'string' ? raw.status.toLowerCase() : null;
+  const rawStatus = typeof raw.status === 'string' ? raw.status : (typeof raw.state === 'string' ? raw.state : null);
+  const status = rawStatus ? rawStatus.toLowerCase() : null;
   const list = Array.isArray(raw.integrations) ? raw.integrations
     : Array.isArray(raw.accounts) ? raw.accounts
+    : Array.isArray(raw.channels) ? raw.channels
     : [];
   const accounts = list.filter(a => a && typeof a === 'object').map((a, idx) => {
     const platform = normPlatformName(a.platform || a.provider || a.type || 'Other');
