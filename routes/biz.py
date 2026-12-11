@@ -778,7 +778,9 @@ def brand_kit():
         return _fail(503, 'tenant_unconfigured',
                      'Server-side JAMBOT_TENANT is not configured for this container')
 
-    payload = _brand_kit.build_brand_kit(tenant, uploads_dir=uploads_dir)
+    payload = _brand_kit.build_brand_kit(
+        tenant, uploads_dir=uploads_dir, store=getattr(g, 'biz_store', None)
+    )
     dur_ms = int((time.monotonic() - t0) * 1000)
     _brand_kit.record_brand_kit_usage(
         tenant=tenant, caller=caller, outcome='ok', rc=200, dur_ms=dur_ms,

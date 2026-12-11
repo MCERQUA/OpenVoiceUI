@@ -152,6 +152,15 @@ class BizStore(PageRegistryMixin):
             raise
         self._migrate()
         self.registry.set_packs(self.packs_enabled())
+        # Default-on social pack for hub tenants (host 015 / Mike 2026-12-11 ruling):
+        # additive, idempotent, and only activates when the social pack ships in packs_dir.
+        if (not self.read_only
+                and 'social' in self.registry.available_packs
+                and 'social' not in self.registry.enabled_packs):
+            try:
+                self.enable_pack('social', by='system:default', agent=False)
+            except Exception:
+                logger.warning('biz: failed to auto-enable default social pack for %s', self.tenant, exc_info=True)
 
     # ── plumbing ─────────────────────────────────────────────────────────
     @contextmanager

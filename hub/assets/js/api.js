@@ -371,7 +371,12 @@ async function getLive(key, src, params) {
       if (!rawCache.has(rk)) rawCache.set(rk, liveJson(u, q).catch(e => { rawCache.delete(rk); throw e; }));
       return rawCache.get(rk);
     }));
-    const data = normalize(key, raws.length === 1 ? raws[0] : raws);
+    let ctx = undefined;
+    if (key === 'course.state') {
+      const domInfo = await tenantDomains().catch(() => ({ domains: [] }));
+      ctx = { allowedDomains: Array.isArray(domInfo?.domains) ? domInfo.domains : [], tenant: tenant(), enforceDomainGuard: true };
+    }
+    const data = normalize(key, raws.length === 1 ? raws[0] : raws, ctx);
     return { ok:true, data, ready:src.ready, note:src.note, kind:'live' };
   } catch (err) {
     // HTTP failure or a ShapeError from the adapter: UNKNOWN with the reason, never a wrong number.

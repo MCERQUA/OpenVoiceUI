@@ -4,9 +4,10 @@
 
 import {
   pageHead, tiles, block, rows, pill, progress, stepper, table,
-  note, icon, esc, grid, liveBody,
+  note, icon, esc, grid, liveBody, empty,
   safeGauge, safeDonut, safeHbar, safeLineChart
 } from '../ui.js';
+import { isAllowedCourseEvidenceUrl } from '../adapters.js';
 
 const isNum = v => typeof v === 'number' && Number.isFinite(v);
 
@@ -40,9 +41,15 @@ function statusPill(status) {
   }
 }
 
-function proofControl(url, value, label = 'View proof') {
+function proofControl(url, value, label = 'View proof', allowedDomains = null, tenantSlug = '') {
   const u = String(url || '').trim();
   if (/^https?:\/\//i.test(u)) {
+    // Defense-in-depth B13 guard: never render an external URL whose host is not allowed for this tenant.
+    if (allowedDomains !== null && !isAllowedCourseEvidenceUrl(u, allowedDomains, tenantSlug)) {
+      return value && String(value).trim()
+        ? `<span class="muted">${esc(String(value).trim())}</span>`
+        : '<span class="muted">—</span>';
+    }
     return `<a class="block__action" href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(label)} ↗</a>`;
   }
   if (u && (u.startsWith('/pages/') || u.startsWith('/uploads/') || u.startsWith('file:'))) {
@@ -219,21 +226,25 @@ export async function overview({ api }) {
       )}</div>` : ''}`
   }), { what: 'your plan progress', icon: 'route' })}
 
-  ${grid(`
+  ${connected ? grid(`
     ${block({
       title: 'Happening now', icon: 'bolt', flush: true,
-      body: rows((d?.in_flight || []).map(i => ({
-        icon: i.icon, title: i.title, meta: i.meta, side: pill('We\'re on it', 'info')
-      })))
+      body: (d?.in_flight || []).length
+        ? rows(d.in_flight.map(i => ({
+            icon: i.icon, title: i.title, meta: i.meta, side: pill('We\'re on it', 'info')
+          })))
+        : empty({ icon: 'bolt', title: 'Nothing in progress right now', note: 'Active tasks will appear here as we work through your plan.' })
     })}
     ${block({
       title: 'Recently finished', icon: 'task_alt', flush: true,
       action: { label: 'All wins', href: '#/plan/wins' },
-      body: rows((d?.recent_done || []).map(i => ({
-        icon: 'check_circle', title: i.title, meta: i.when, side: pill('Done', 'ok')
-      })))
+      body: (d?.recent_done || []).length
+        ? rows(d.recent_done.map(i => ({
+            icon: 'check_circle', title: i.title, meta: i.when, side: pill('Done', 'ok')
+          })))
+        : empty({ icon: 'task_alt', title: 'No completed steps yet', note: 'Finished steps will appear here as your plan moves forward.' })
     })}
-  `)}`;
+  `) : ''}`;
 }
 
 export async function yourTurn({ api }) {
@@ -361,7 +372,12 @@ export async function wins({ api }) {
           get: r => proofControl(r.proof_url, r.proof_value, r.proof && r.proof !== '—' ? r.proof : 'View proof')
         }
       ],
-      rows: data?.wins || []
+      rows: data?.wins || [],
+      empty: {
+        icon: 'emoji_events',
+        title: 'No completed steps yet',
+        note: 'Finished steps and proof links will appear here as your plan moves forward.'
+      }
     })
   }), { what: 'your wins', icon: 'task_alt' })}`;
 }

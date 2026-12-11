@@ -606,20 +606,44 @@ export async function ai({ api }) {
     'More people ask ChatGPT and Google\'s AI for recommendations every month. We track whether you get named.' });
 
   if (api.isLive) {
-    const [domBar, res] = await Promise.all([domainSelectorBar(api), api.get('seo.ai')]);
+    const [domBar, res, courseRes] = await Promise.all([
+      domainSelectorBar(api),
+      api.get('seo.ai'),
+      api.get('course.state')
+    ]);
     const d = res.ok && res.data ? res.data : null;
-    const connected = Boolean(d && d.has_data);
+    const seoConnected = Boolean(d && d.has_data);
+
+    // B6: also read Brand Course metrics_history.llm_mentions so AI visibility
+    // never shows "Ready to connect" when the course already tracks daily LLM mentions.
+    const cEra2 = courseRes && courseRes.ok && courseRes.data ? courseRes.data.era2 : null;
+    const llmSeries = Array.isArray(cEra2?.llm_mentions_series) ? cEra2.llm_mentions_series : [];
+    const llmLatest = isNum(cEra2?.stats?.llm_mentions)
+      ? cEra2.stats.llm_mentions
+      : (llmSeries.length ? llmSeries[llmSeries.length - 1].y : null);
+    const hasCourseLlm = llmSeries.length > 0 || llmLatest !== null;
+
+    const connected = seoConnected || hasCourseLlm;
+    const mentionCount = seoConnected && isNum(d.mention_count) ? d.mention_count : llmLatest;
+    const queryCount = seoConnected && isNum(d.query_count)
+      ? d.query_count
+      : (llmSeries.length > 0 ? llmSeries.length : (hasCourseLlm ? 1 : null));
+    const sharePct = seoConnected && isNum(d.share_pct) ? d.share_pct : null;
 
     const shareGauge = safeGauge({
-      connected: connected && isNum(d.share_pct),
+      connected: isNum(sharePct),
       label: 'AI Visibility Share',
-      value: d?.share_pct ?? null,
-      display: isNum(d?.share_pct) ? `${d.share_pct}%` : null,
+      value: sharePct,
+      display: isNum(sharePct) ? `${sharePct}%` : null,
       max: 100,
       stopLine: 25,
       stopDisplay: '25%',
       direction: 'above',
-      note: connected ? 'Share of AI visibility checks citing your business' : 'AI visibility tracking has no stored runs yet'
+      note: isNum(sharePct)
+        ? 'Share of AI visibility checks citing your business'
+        : (hasCourseLlm
+            ? 'Tracked daily via Brand Course LLM mention checks'
+            : 'AI visibility tracking has no stored runs yet')
     });
 
     const sent = d?.sentiment;
@@ -629,7 +653,7 @@ export async function ai({ api }) {
       { label: 'Negative', value: sent.negative, display: String(sent.negative) }
     ].filter(p => p.value > 0) : [];
     const sentDonut = safeDonut({
-      connected: connected && sentParts.length > 0,
+      connected: seoConnected && sentParts.length > 0,
       label: 'Mention sentiment',
       parts: sentParts,
       centerValue: sentParts.length ? String(sentParts.reduce((a, p) => a + p.value, 0)) : '',
@@ -641,31 +665,59 @@ export async function ai({ api }) {
       label: safeCellText(s.domain), value: s.count, display: String(s.count)
     }));
     const srcHbar = safeHbar({
-      connected: connected && srcRows.length > 0,
+      connected: seoConnected && srcRows.length > 0,
       label: 'Top citing sources',
       rows: srcRows,
       note: 'No citing sources recorded yet'
     });
 
+    const courseRows = !seoConnected && llmSeries.length
+      ? llmSeries.slice().reverse().slice(0, 30).map(pt => ({
+          q: 'Daily Brand Course AI mention check',
+          named: pt.y > 0,
+          who: pt.y > 0 ? `${pt.y} mention${pt.y === 1 ? '' : 's'}` : '0 mentions recorded',
+          date: pt.x || '—'
+        }))
+      : [];
+    const allRows = seoConnected && Array.isArray(d.rows) && d.rows.length ? d.rows : courseRows;
+
+    const llmTrendBlock = llmSeries.length >= 2
+      ? block({
+          title: 'Daily AI mention history',
+          icon: 'show_chart',
+          body: safeLineChart({
+            connected: true,
+            label: 'LLM mentions over time',
+            series: [{ name: 'AI mentions', points: llmSeries }]
+          })
+        })
+      : '';
+
+    const gaugesGridHtml = (seoConnected || isNum(sharePct) || sentParts.length > 0 || srcRows.length > 0)
+      ? `<div class="seo-gauges-grid">
+          <div class="card seo-gauge-card">${shareGauge}</div>
+          <div class="card seo-gauge-card">${sentDonut}</div>
+          ${block({ title: 'Top citing sources', icon: 'source', body: srcHbar })}
+        </div>`
+      : '';
+
     return `${head}${domBar}
     ${tiles([
-      connected && isNum(d.mention_count)
-        ? api.metric({ value: d.mention_count, display: String(d.mention_count), state: 'ok', icon: 'smart_toy', label: 'Times you were named' })
-        : api.unknownMetric('Times you were named', res.ok ? { note: 'Ready to connect' } : res, { icon: 'smart_toy' }),
-      connected && isNum(d.query_count)
-        ? api.metric({ value: d.query_count, display: String(d.query_count), state: 'ok', icon: 'quiz', label: 'AI checks recorded' })
-        : api.unknownMetric('AI checks recorded', res.ok ? { note: 'Ready to connect' } : res, { icon: 'quiz' }),
-      connected && isNum(d.share_pct)
-        ? api.metric({ value: d.share_pct, display: `${d.share_pct}%`, state: d.share_pct >= 25 ? 'ok' : 'warn', icon: 'donut_small', label: 'Share of answers' })
-        : api.unknownMetric('Share of answers', res.ok ? { note: 'Ready to connect' } : res, { icon: 'donut_small' })
+      connected && isNum(mentionCount)
+        ? api.metric({ value: mentionCount, display: String(mentionCount), state: mentionCount > 0 ? 'ok' : 'neutral', icon: 'smart_toy', label: 'Times you were named',
+            note: !seoConnected && hasCourseLlm ? 'Measured daily by Brand Course' : undefined })
+        : api.unknownMetric('Times you were named', res.ok ? { note: 'Not measured yet' } : res, { icon: 'smart_toy' }),
+      connected && isNum(queryCount)
+        ? api.metric({ value: queryCount, display: String(queryCount), state: 'ok', icon: 'quiz', label: 'AI checks recorded' })
+        : api.unknownMetric('AI checks recorded', res.ok ? { note: 'Not measured yet' } : res, { icon: 'quiz' }),
+      isNum(sharePct)
+        ? api.metric({ value: sharePct, display: `${sharePct}%`, state: sharePct >= 25 ? 'ok' : 'warn', icon: 'donut_small', label: 'Share of answers' })
+        : api.unknownMetric('Share of answers', { note: hasCourseLlm ? 'Share % not measured yet' : 'Not measured yet' }, { icon: 'donut_small' })
     ])}
-    <div class="seo-gauges-grid">
-      <div class="card seo-gauge-card">${shareGauge}</div>
-      <div class="card seo-gauge-card">${sentDonut}</div>
-      ${block({ title: 'Top citing sources', icon: 'source', body: srcHbar })}
-    </div>
+    ${gaugesGridHtml}
+    ${llmTrendBlock}
     ${block({ title: 'AI mentions & checks', icon: 'help', flush: true,
-      body: connected && d.rows.length
+      body: allRows.length
         ? table({
             cols: [
               { label: 'Question / Topic', get: r => safeCellText(r.q, 'AI visibility check'), strong: true },
@@ -673,7 +725,7 @@ export async function ai({ api }) {
               { label: 'Source / Result', get: r => safeCellText(r.who), mute: true },
               { label: 'Date', get: r => safeCellText(r.date), mute: true }
             ],
-            rows: d.rows
+            rows: allRows
           })
         : notConnectedChart({ label: 'AI mentions & checks', note: 'No AI visibility checks recorded for this domain yet.', icon: 'smart_toy' }) })}`;
   }
