@@ -30,7 +30,7 @@ export function sectionTile(api, sec, { label, icon: ic, value, display, link, n
 }
 
 export function sectionPill(sec) {
-  if (!sec) return pill('Ready to connect', 'info');
+  if (!sec) return pill('Nothing yet', 'neutral');
   if (sec.state === 'empty') return pill('Nothing yet', 'neutral');
   if (sec.verdict === 'unknown') return pill(sec.state === 'not_built' ? 'Not measured' : 'Can’t tell', 'unknown');
   return pill(sec.verdict === 'ok' ? 'All good' : sec.verdict === 'warn' ? 'Needs a look' : 'Needs you', sec.verdict);

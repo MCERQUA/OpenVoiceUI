@@ -230,9 +230,15 @@ export const grid = (html, kind = '2') => `<div class="grid grid--${kind}">${htm
    never a confident zero for something that was not measured. */
 export function liveBody(res, render, { what = 'this', icon: ic } = {}) {
   if (res && res.ok) return render(res.data);
-  // Not-switched-on (404) or not_connected is NOT a transient failure: render the finished
-  // "Ready to connect" state; reserve "Can't show ... right now" for real 5xx/read failures (host 005).
-  if (res && (res.kind === 'not_connected' || res.status === 404)) return notConnected(cap1(what));
+  // Not-switched-on (404) or not_connected is NOT a transient failure: render a finished,
+  // honest empty state (no "not connected" / "Set up" CTA outside the 3 Google scopes; host 183).
+  if (res && (res.kind === 'not_connected' || res.status === 404)) {
+    return empty({
+      icon: ic || 'inbox',
+      title: 'Nothing here yet',
+      note: `No ${what} recorded yet.`
+    });
+  }
   return empty({
     icon: ic || 'cloud_off',
     title: `Can't show ${what} right now`,
@@ -410,21 +416,21 @@ export const openText = t => t ? `<div class="opentext">${esc(t)}</div>` : '';
    grey "not connected" card/state — NEVER NaN, undefined, or fake placeholder 0. */
 
 export function notConnectedChart({ label = '', note = '', icon: ic = 'hub', inline = false } = {}) {
-  const reason = note || 'Connect this data source to start tracking metrics here.';
+  const reason = note || 'No data recorded yet.';
   if (inline) {
-    return `<span class="chart-unconnected chart-unconnected--inline" data-chart-state="not-connected" aria-label="${esc(label ? `${label}: not connected` : 'not connected')}">Ready to connect</span>`;
+    return `<span class="chart-unconnected chart-unconnected--inline" data-chart-state="not-connected" aria-label="${esc(label ? `${label}: no data yet` : 'no data yet')}">No data yet</span>`;
   }
-  return `<div class="chart-unconnected" data-chart-state="not-connected" role="status" aria-label="${esc(label ? `${label}: not connected` : 'not connected')}">
+  return `<div class="chart-unconnected" data-chart-state="not-connected" role="status" aria-label="${esc(label ? `${label}: no data yet` : 'no data yet')}">
     <div class="chart-unconnected__ic">${icon(ic)}</div>
     ${label ? `<div class="chart-unconnected__label">${esc(label)}</div>` : ''}
-    <div class="chart-unconnected__badge">Ready to connect</div>
+    <div class="chart-unconnected__badge">No data yet</div>
     <div class="chart-unconnected__note">${esc(reason)}</div>
   </div>`;
 }
 
 export function safeGauge({ connected = true, label = '', value, display, max, stopLine, stopDisplay, direction = 'below', note } = {}) {
   if (!connected || !isNum(value) || !isNum(max) || max <= 0) {
-    return notConnectedChart({ label, note: note || 'Connect this source to measure live scores here.', icon: 'speed' });
+    return notConnectedChart({ label, note: note || 'No live scores measured yet.', icon: 'speed' });
   }
   const safeDisplay = display !== undefined && display !== null && !/\b(NaN|undefined)\b/.test(String(display))
     ? String(display)
@@ -440,7 +446,7 @@ export function safeDonut({ connected = true, label = '', parts = [], centerLabe
   const valid = (parts || []).filter(p => p && isNum(p.value) && p.value > 0);
   const total = valid.reduce((s, p) => s + p.value, 0);
   if (!connected || !valid.length || !isNum(total) || total <= 0) {
-    return notConnectedChart({ label: label || centerLabel, note: note || 'Connect this source to view the breakdown here.', icon: 'donut_large' });
+    return notConnectedChart({ label: label || centerLabel, note: note || 'No breakdown data recorded yet.', icon: 'donut_large' });
   }
   return donut({ parts: valid, centerLabel, centerValue });
 }
@@ -456,7 +462,7 @@ export function safeSpark({ connected = true, values = [], label = 'Trend', note
 export function safeHbar({ connected = true, label = '', rows: rs = [], note } = {}) {
   const validRows = (rs || []).filter(r => r && isNum(r.value));
   if (!connected || !validRows.length) {
-    return notConnectedChart({ label, note: note || 'Connect this source to compare items here.', icon: 'bar_chart' });
+    return notConnectedChart({ label, note: note || 'Nothing to compare yet.', icon: 'bar_chart' });
   }
   return hbar(rs);
 }
@@ -464,7 +470,7 @@ export function safeHbar({ connected = true, label = '', rows: rs = [], note } =
 export function safeLineChart({ connected = true, label = '', series = [], yFormat = v => String(v), xLabels = null, note } = {}) {
   const ss = (series || []).filter(s => s && (s.points || []).filter(p => p && isNum(p.y)).length >= 2);
   if (!connected || !ss.length) {
-    return notConnectedChart({ label, note: note || 'Connect this source to track trends over time.', icon: 'show_chart' });
+    return notConnectedChart({ label, note: note || 'Not enough snapshots yet to plot a trend.', icon: 'show_chart' });
   }
   return lineChart({ series: ss, yFormat, xLabels });
 }

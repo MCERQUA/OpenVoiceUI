@@ -121,7 +121,7 @@ export async function blog({ api }) {
     // No blog-engine source is wired into /api/biz/v1 yet — this whole page was hardcoded
     // sample content that would look like a real publishing schedule to a client (host-measured
     // 2026-11-18). Show the honest "not connected" state instead; fixture mode is unchanged.
-    ? block({ body: notConnected('Your blog engine', 'Connect your site blog to view published articles, drafts, and publishing cadence in one place.') })
+    ? block({ body: empty({ icon: 'article', title: 'No scheduled articles yet', note: 'Published and queued articles for your site appear under Content › Articles.' }) })
     : `${block({ title: 'How it works', icon: 'conveyor_belt', body:
     stepper(['Pick the topic', 'Research it', 'Write it', 'You review', 'Publish', 'Track it'], 3) })}
   ${note('Set to publish two articles a month. You can change the pace, or ask for a specific topic any time.')}
@@ -151,7 +151,7 @@ export async function map({ api }) {
   ${api.isLive
     // Same reasoning as blog() above: no topic-map source is wired yet, and these were
     // hardcoded sample topics/counts that would read as real client data.
-    ? block({ body: notConnected('Your topic map', 'Connect your SEO research plan to explore pillar pages, topic clusters, and internal-link coverage here.') })
+    ? block({ body: empty({ icon: 'account_tree', title: 'No topic map published here yet', note: 'Your SEO keyword and topic research lives under Get Found › Reports.' }) })
     : `${tiles([
     api.metric({ value: 48, display: '48', state: 'ok', icon: 'account_tree', label: 'Topics identified' }),
     api.metric({ value: 19, display: '19', state: 'ok', icon: 'check_circle', label: 'Already covered' }),
@@ -182,7 +182,7 @@ export async function forms({ api }) {
   ${api.isLive
     // Same reasoning again: no form-monitoring source is wired yet, and these were hardcoded
     // "Working" rows that would falsely tell a client their forms were tested today.
-    ? block({ body: notConnected('Form monitoring', 'Connect form monitoring to verify every quote and contact form on your site is delivering leads cleanly.') })
+    ? block({ body: empty({ icon: 'dynamic_form', title: 'No form test logs yet', note: 'New enquiries from your website forms appear automatically under Customers › Leads.' }) })
     : `${note('We test every form automatically. If one ever stops delivering, you get a text the same day — a silent broken form is the most expensive thing on a website.')}
   ${block({ flush: true, body: table({
     cols: [

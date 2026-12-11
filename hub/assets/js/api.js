@@ -348,9 +348,9 @@ export function tenantDomain() {
    adapter renders unknown with its note, so a real client never sees the demo's hand-made data. */
 async function getLive(key, src, params) {
   if (!src.live) {
-    // live:null = nothing behind this key for a real business yet: "not connected", never fixture data
+    // live:null = nothing behind this key for a real business yet: honest empty state, never fixture data
     return { ok:false, data:null, ready:'none', kind:'not_connected',
-             note: src.note || 'Ready to connect' };
+             note: src.note || 'No data recorded yet' };
   }
   if (!ADAPTERS[key]) {
     return { ok:false, data:null, ready:src.ready, kind:'not_connected',
@@ -431,7 +431,7 @@ export function metric({ value, display, state, label, note, delta, source, link
     display: known ? (display ?? String(value)) : '—',
     state: known ? (state || 'ok') : 'unknown',
     label, icon, delta: showDelta ? delta : null, link,
-    note: known ? note : (note || 'Ready to connect'),
+    note: known ? note : (note || 'Not recorded yet'),
     source
   };
 }
@@ -446,9 +446,9 @@ export function unknownMetric(label, res, extra = {}) {
   const isNotSwitchedOn = !!res && typeof res === 'object' && (res.kind === 'not_connected' || res.status === 404);
   return metric({
     value: null, state: 'unknown', label,
-    note: isNotSwitchedOn ? 'Ready to connect'
+    note: isNotSwitchedOn ? 'Nothing recorded yet'
       : (res?.error ? `Can't read this right now: ${res.error}`
-        : (fromSource ? 'Ready to connect' : (res?.note || 'Ready to connect'))),
+        : (fromSource ? 'Not recorded yet' : (res?.note || 'Not recorded yet'))),
     ...extra
   });
 }

@@ -5,7 +5,7 @@
    rather than a row of confident zeroes. */
 
 import { pageHead, tiles, block, table, rows, pill, filterbar, note, btn,
-         notConnected, progress, esc, grid, icon } from '../ui.js';
+         empty, progress, esc, grid, icon } from '../ui.js';
 
 export async function overview({ api }) {
   const [ld, crm] = await Promise.all([api.get('leads.stats'), api.get('crm.pipeline')]);
@@ -105,8 +105,8 @@ export async function jobs({ api }) {
   if (!res.ok || !res.data?.jobs?.length) {
     return `${pageHead({ eyebrow: 'Customers', title: 'Jobs & quotes',
       sub: 'Estimates, job costing and quotes.' })}
-      ${block({ body: notConnected('Quoting',
-        'The quoting engine is live for one pilot business. When it is switched on for you, your quotes and job costs will appear here.') })}`;
+      ${block({ body: empty({ icon: 'construction', title: 'No jobs or quotes recorded yet',
+        note: 'Estimates and jobs you or your agent create will appear here.' }) })}`;
   }
   return `
   ${pageHead({ eyebrow: 'Customers', title: 'Jobs & quotes',

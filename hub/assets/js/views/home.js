@@ -105,7 +105,7 @@ export default async function home({ api }) {
               <div class="row__title">${esc(r.title)}</div>
               <div class="row__meta">${esc(r.meta)}</div>
             </div>
-            <div class="row__side">${pill('Ready to connect', 'info')}${icon('chevron_right')}</div>
+            <div class="row__side">${pill('Open', 'neutral')}${icon('chevron_right')}</div>
           </a>`).join('')
       })}
 

@@ -158,7 +158,7 @@ export async function overview({ api }) {
           note: `${art.counts.completed} completed · ${art.counts.draft} draft`,
           link: { href: '#/content/articles', label: 'Articles' }
         })
-      : api.unknownMetric('Website articles', { note: folder ? 'Ready to connect article library' : 'No website on file yet' }, { icon: 'article' }),
+      : api.unknownMetric('Website articles', { note: folder ? 'No articles recorded yet' : 'No website on file yet' }, { icon: 'article' }),
     brandOk
       ? api.metric({
           value: totalMedia, display: String(totalMedia),
@@ -175,14 +175,14 @@ export async function overview({ api }) {
           icon: 'rate_review', label: 'Waiting for approval',
           link: { href: '#/content/approvals', label: 'Review' }
         })
-      : api.unknownMetric('Waiting for approval', { note: packGate.enabled ? 'Ready to connect social posts' : 'Social pack not enabled' }, { icon: 'rate_review' }),
+      : api.unknownMetric('Waiting for approval', { note: 'No posts waiting for approval yet' }, { icon: 'rate_review' }),
     socOk
       ? api.metric({
           value: soc.counts.scheduled, display: String(soc.counts.scheduled),
           state: 'ok', icon: 'schedule_send', label: 'Scheduled social posts',
           link: { href: '#/content/calendar', label: 'Calendar' }
         })
-      : api.unknownMetric('Scheduled social posts', { note: packGate.enabled ? 'Ready to connect social calendar' : 'Social pack not enabled' }, { icon: 'schedule_send' })
+      : api.unknownMetric('Scheduled social posts', { note: 'No scheduled posts yet' }, { icon: 'schedule_send' })
   ]);
 
   const qcGauge = safeGauge({
@@ -194,7 +194,7 @@ export async function overview({ api }) {
     stopLine: 75,
     stopDisplay: '75%',
     direction: 'above',
-    note: (qcOk || artOk) && qcPct !== null ? 'Share of website articles completed & passing QC' : 'Connect article QC to track pass rate'
+    note: (qcOk || artOk) && qcPct !== null ? 'Share of website articles completed & passing QC' : 'No article QC scores recorded yet'
   });
 
   const approvalGauge = safeGauge({
@@ -207,8 +207,8 @@ export async function overview({ api }) {
     stopDisplay: '70%',
     direction: 'above',
     note: !packGate.enabled
-      ? 'Social pack (pack:social) is not enabled'
-      : (socOk ? 'Share of social posts approved, scheduled, or published' : 'Connect social posts to track approvals')
+      ? 'No social posts recorded yet'
+      : (socOk ? 'Share of social posts approved, scheduled, or published' : 'No social posts recorded yet')
   });
 
   const outputRows = [];
@@ -293,8 +293,8 @@ export async function articles({ api }) {
       return `${pageHead({ eyebrow: 'Content', title: 'Articles',
         sub: 'Long-form pieces written for your site.' })}
         ${subTabBar('articles')}
-        ${block({ body: notConnected('Your article library',
-          'Articles are being written and published to your site, but nothing indexes them into a list yet. That index is a known piece of work.') })}`;
+        ${block({ body: empty({ icon: 'article', title: 'No articles indexed yet',
+          note: 'Published articles for your website will appear here.' }) })}`;
     }
     return `
     ${pageHead({ eyebrow: 'Content', title: 'Articles',
@@ -330,7 +330,7 @@ export async function articles({ api }) {
       ${subTabBar('articles')}
       ${block({ body: notConnectedChart({
         label: 'Website articles',
-        note: artRes.ok ? `No articles have been created for ${folder} yet` : (artRes.error || 'Connect your article library to manage posts here'),
+        note: artRes.ok ? `No articles have been created for ${folder} yet` : (artRes.error || 'No articles recorded yet'),
         icon: 'article'
       }) })}`;
   }
@@ -463,7 +463,7 @@ export async function media({ api }) {
     ${block({ title: 'Brand & uploaded media', icon: 'perm_media', body: libraryBody })}
     ${block({
       title: 'Audio & songs', icon: 'graphic_eq',
-      body: notConnectedChart({ label: 'Audio & songs library', note: 'Connect audio studio storage to browse tracks here', icon: 'graphic_eq' })
+      body: notConnectedChart({ label: 'Audio & songs library', note: 'No audio tracks uploaded yet', icon: 'graphic_eq' })
     })}`;
 }
 
@@ -593,7 +593,7 @@ export async function approvals({ api }) {
     return `
       ${pageHead({ eyebrow: 'Content', title: 'Waiting for you', sub: 'Nothing goes out until you approve it.' })}
       ${subTabBar('approvals')}
-      ${block({ body: notConnectedChart({ label: 'Approval queue', note: 'Connect social approvals to review posts before publishing', icon: 'rate_review' }) })}`;
+      ${block({ body: notConnectedChart({ label: 'Approval queue', note: 'No posts waiting for approval yet', icon: 'rate_review' }) })}`;
   }
 
   const d = res.data;
@@ -680,7 +680,7 @@ export async function social({ api }) {
     return `
       ${pageHead({ eyebrow: 'Content', title: 'Social posts', sub: 'What has gone out and what is queued.' })}
       ${subTabBar('social')}
-      ${block({ body: notConnectedChart({ label: 'Social posts', note: 'Connect social channels to see published and scheduled posts', icon: 'share' }) })}`;
+      ${block({ body: notConnectedChart({ label: 'Social posts', note: 'No social posts recorded yet', icon: 'share' }) })}`;
   }
 
   const d = res.data;

@@ -154,7 +154,7 @@ export async function overview({ api }) {
     stopLine: 70,
     stopDisplay: '70%',
     direction: 'above',
-    note: postsOk ? 'Share of active posts approved, scheduled, or published' : 'Connect social channels to track approvals'
+    note: postsOk ? 'Share of active posts approved, scheduled, or published' : 'No social posts recorded yet'
   });
 
   const scheduleGauge = safeGauge({
@@ -166,7 +166,7 @@ export async function overview({ api }) {
     stopLine: 50,
     stopDisplay: '50%',
     direction: 'above',
-    note: postsOk ? 'Share of posts scheduled or published' : 'Connect social channels to track your schedule'
+    note: postsOk ? 'Share of posts scheduled or published' : 'No scheduled posts yet'
   });
 
   const stageParts = postsOk ? [
@@ -183,14 +183,14 @@ export async function overview({ api }) {
     parts: stageParts,
     centerValue: postsOk ? String(c.all) : '',
     centerLabel: 'posts',
-    note: postsOk ? 'No social posts on file yet' : 'Connect social channels to see posts here'
+    note: postsOk ? 'No social posts on file yet' : 'No social posts recorded yet'
   });
 
   const platformBars = safeHbar({
     connected: postsOk && pd.platforms.length > 0,
     label: 'Posts by platform',
     rows: postsOk ? pd.platforms.map(p => ({ label: p.platform, value: p.count, display: String(p.count) })) : [],
-    note: postsOk ? 'No platform posts recorded yet' : 'Connect social channels to compare platforms'
+    note: postsOk ? 'No platform posts recorded yet' : 'No platform posts recorded yet'
   });
 
   const cadenceSpark = safeSpark({
@@ -203,7 +203,7 @@ export async function overview({ api }) {
   const recentPostsBlock = !postsOk
     ? block({
         title: 'Recent social activity', icon: 'dynamic_feed',
-        body: notConnectedChart({ label: 'Social posts', note: 'Connect social channels to see published and scheduled posts', icon: 'share' })
+        body: notConnectedChart({ label: 'Social posts', note: 'No social posts recorded yet', icon: 'share' })
       })
     : block({
         title: 'Recent social activity', icon: 'dynamic_feed', flush: true,
@@ -265,7 +265,7 @@ export async function accounts({ api }) {
         label: 'Connected social accounts',
         note: !ok
           ? 'Could not read connected social accounts right now'
-          : 'No social accounts are connected to this business yet',
+          : 'No social accounts linked yet — link Facebook or Instagram anytime when ready.',
         icon: 'hub'
       })
     : table({
@@ -311,7 +311,7 @@ export async function calendar({ api }) {
   const queueRows = calItems.length ? calItems : fallbackQueued;
 
   const queueBody = (!calOk && !postsOk)
-    ? notConnectedChart({ label: 'Scheduled queue', note: 'Connect social channels to view your publishing calendar', icon: 'calendar_month' })
+    ? notConnectedChart({ label: 'Scheduled queue', note: 'No scheduled posts yet', icon: 'calendar_month' })
     : queueRows.length
       ? table({
           cols: [
@@ -331,7 +331,7 @@ export async function calendar({ api }) {
       sub: 'Upcoming scheduled posts and publishing queue for your channels.'
     })}
     ${subTabBar('calendar')}
-    ${calOk && !calRes.data.postiz_connected ? note('Scheduled items below come from your business approval queue; external publisher sync is ready to connect.') : ''}
+    ${calOk && !calRes.data.postiz_connected ? note('Scheduled items below come from your business approval queue; external publisher sync can be linked in Social › Accounts.') : ''}
     ${block({ title: 'Scheduled posts', icon: 'calendar_month', flush: queueRows.length > 0, body: queueBody })}`;
 }
 
@@ -356,7 +356,7 @@ export async function approvals({ api }) {
       })}
       ${subTabBar('approvals')}
       ${block({
-        body: notConnectedChart({ label: 'Approval queue', note: 'Connect social approvals to review posts before publishing', icon: 'rate_review' })
+        body: notConnectedChart({ label: 'Approval queue', note: 'No posts waiting for approval yet', icon: 'rate_review' })
       })}`;
   }
 
