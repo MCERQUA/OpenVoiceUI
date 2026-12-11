@@ -380,7 +380,7 @@ def _state_social(tenant: str) -> dict[str, Any]:
 
     Inside a tenant container (where POSTIZ_OWNER_MAP and platform keys never live),
     reads the tenant's own Anchored ``db/feed-inbound/social-channels.json`` slice via
-    the read-only ``routes.biz.social_channels_slice`` helper.
+    the read-only ``social_channels_slice`` helper.
     """
     from routes.biz import social_channels_slice
 
