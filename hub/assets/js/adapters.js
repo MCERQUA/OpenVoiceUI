@@ -1953,6 +1953,21 @@ function contentCalendar(raws) {
 
 /* ---------- registry ---------- */
 
+/* spam.checklist: GET /api/biz/v1/spam/checklist -> {source, items[]}. Without this adapter getLive()
+   returned not_connected ("no adapter yet") and the page read "Nothing here yet" for every tenant (host 444b). */
+function spamChecklist(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new ShapeError('spam.checklist', 'root');
+  const list = needArray('spam.checklist', raw, 'items');
+  const items = list.map((i, n) => {
+    if (!i || typeof i !== 'object') throw new ShapeError('spam.checklist', `items[${n}]`);
+    const s = v => (typeof v === 'string' ? v : '');
+    const state = ['todo', 'in_progress', 'done'].includes(i.state) ? i.state : 'todo';
+    return { id: s(i.id), section: s(i.section) || 'inbound', section_title: s(i.section_title),
+             title: s(i.title), why: s(i.why), how: s(i.how), who: s(i.who), state, note: s(i.note) };
+  });
+  return { source: typeof raw.source === 'string' ? raw.source : '', items };
+}
+
 export const ADAPTERS = {
   'course.state':      { fn: courseState,      provides: ['progress_pct','done','total','awaiting_client','brand_score','module_no','module_index','module_title','modules','in_flight','recent_done','wins','era2'], unbacked: [] },
   'course.next':        { fn: courseNext,       provides: ['awaiting_client','progress_pct','module_no','module_title','client_actions','recent'], unbacked: ['module_note','upcoming'] },
@@ -2002,7 +2017,8 @@ export const ADAPTERS = {
   'soc.settings':       { fn: socSettings,       provides: ['exists','paused','publisher_mode','approval_authority','approvers_rule','undo_window_min'], unbacked: [] },
   'content.articles':   { fn: contentArticles,   provides: ['domain','articles','counts','completion_pct','stages','has_data'], unbacked: [] },
   'content.qc':         { fn: contentQc,         provides: ['total','complete','score_pct','has_data','items'], unbacked: [] },
-  'content.calendar':   { fn: contentCalendar,   provides: ['items','has_data'], unbacked: [] }
+  'content.calendar':   { fn: contentCalendar,   provides: ['items','has_data'], unbacked: [] },
+  'spam.checklist':     { fn: spamChecklist,     provides: ['source','items'], unbacked: [] }
 };
 
 /** normalize(key, raw|raws, ctx) -> view model. Throws ShapeError / Error('no adapter'). */
