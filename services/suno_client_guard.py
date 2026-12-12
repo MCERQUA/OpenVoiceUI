@@ -1,22 +1,29 @@
-"""Client-use refusal for reseller Suno (vendored from skills/suno-music/suno_client_guard.py; host ruling 2026-12-10).
+"""Client-use refusal for reseller Suno (vendored from the suno-music skill's suno_client_guard.py; ruling 2026-12-10).
 
-Host ruling 2026-12-10: music from the reseller has no proven commercial rights, so it must not be generated for
-client work. Internal tenants (test-dev + allowlist) still allowed. Stdlib only; same logic is vendored in
-OpenVoiceUI services/suno_client_guard.py (route needs an image rebuild to take effect).
-Kill switch (any one): file <skill dir>/suno-client-refusal.off, file <operator repo>/data/suno-client-refusal.off,
-env SUNO_CLIENT_REFUSAL=off.  Log: <operator repo>/logs/suno-client-refusal.jsonl (falls back to the skill dir).
+Ruling 2026-12-10: music from the reseller has no proven commercial rights, so it must not be generated for
+client work. Internal tenants (test-dev + allowlist) still allowed. Stdlib only.
+Kill switch (any one): file <this dir>/suno-client-refusal.off, the file named by SUNO_CLIENT_REFUSAL_KILL_FILE,
+env SUNO_CLIENT_REFUSAL=off.  Log: SUNO_CLIENT_REFUSAL_LOG_FILE (falls back to <this dir>).
+Allowlist: <this dir>/suno-internal-tenants.txt and the file named by SUNO_INTERNAL_TENANTS_FILE.
 [probation] NEWBORN 2026-12-10.
 """
 import json, os, time
 from pathlib import Path
 
 MESSAGE = ("Client music must be licensed (written terms) or CC0; reseller Suno generation is not cleared "
-           "for client use (host ruling 2026-12-10).")
+           "for client use (ruling 2026-12-10).")
 INTERNAL = {"test-dev"}
 _HERE = Path(__file__).resolve().parent
-_KILL = [_HERE / "suno-client-refusal.off", Path("<operator repo>/data/suno-client-refusal.off")]
-_LOGS = [Path("<operator repo>/logs/suno-client-refusal.jsonl"), _HERE / "suno-client-refusal.jsonl"]
-_ALLOWLIST_FILES = [_HERE / "suno-internal-tenants.txt", Path("<operator repo>/data/suno-internal-tenants.txt")]
+
+
+def _env_path(name):
+    v = os.environ.get(name, "").strip()
+    return [Path(v)] if v else []
+
+
+_KILL = [_HERE / "suno-client-refusal.off"] + _env_path("SUNO_CLIENT_REFUSAL_KILL_FILE")
+_LOGS = _env_path("SUNO_CLIENT_REFUSAL_LOG_FILE") + [_HERE / "suno-client-refusal.jsonl"]
+_ALLOWLIST_FILES = [_HERE / "suno-internal-tenants.txt"] + _env_path("SUNO_INTERNAL_TENANTS_FILE")
 
 
 class ClientMusicRefused(RuntimeError):

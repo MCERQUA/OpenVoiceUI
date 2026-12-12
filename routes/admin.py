@@ -593,10 +593,11 @@ def install_start():
 
 @admin_bp.route('/api/admin/clients', methods=['GET'])
 def list_clients():
-    """Scan <clients-root>/ for all client directories and report status."""
-    clients_dir = Path('<clients-root>')
-    if not clients_dir.is_dir():
-        return jsonify({"clients": [], "error": "No <clients-root> mount"})
+    """Scan OVU_CLIENTS_ROOT for all client directories and report status."""
+    from services.paths import clients_root
+    clients_dir = clients_root()
+    if clients_dir is None or not clients_dir.is_dir():
+        return jsonify({"clients": [], "error": "No clients root configured (OVU_CLIENTS_ROOT)"})
 
     skip = {'.pnpm-store', 'lost+found'}
     clients = []

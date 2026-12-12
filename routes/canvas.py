@@ -1136,7 +1136,7 @@ def public_upload_refs():
     """Set of UPLOADS_DIR-relative files that a page served without a session embeds (<img>, <video>, poster,
     og:image ...). routes/static_files.py serves exactly these single files to an anonymous viewer: /uploads/ media
     follows its page's is_public, the same rule the /pages/ asset gate applies (SEC-094). Measured 2026-12-07 on
-    acme: a public page opened from a shared link, signed out, would get 401 on all 11 of its photos and videos
+    a tenant: a public page opened from a shared link, signed out, would get 401 on all 11 of its photos and videos
     under UPLOADS_AUTH_MODE=enforce, and so would the link-preview fetchers reading its og:image.
     Same scan and cache as _public_asset_refs; fails closed (an unreadable page names nothing)."""
     _public_asset_refs()
@@ -1236,8 +1236,8 @@ def canvas_pages_proxy(path):
     - Default (self-hosted): all pages served without auth.
     """
     # Trailing punctuation glued to a page link (2026-11-07). Agents end sentences with the URL, so the
-    # owner copies "…/pages/x.html." and gets a 404 forever. Measured on acme 2026-11-03 22:00-22:04Z:
-    # three 404s on "acme-post-checklist.html." for a page that had served 200 since 21:42:33; the agent
+    # owner copies "…/pages/x.html." and gets a 404 forever. Measured on one tenant 2026-11-03 22:00-22:04Z:
+    # three 404s on "brand-post-checklist.html." for a page that had served 200 since 21:42:33; the agent
     # then invented an "index registration delay" to explain it. Normalise to the clean URL BEFORE any gate,
     # and unconditionally (not only when the page exists), so the redirect reveals nothing about which
     # pages exist; the clean URL then gets the normal auth / 404 handling.
@@ -1323,7 +1323,7 @@ def canvas_pages_proxy(path):
             return 'Invalid path', 400
         # Slug-only URLs (no extension): redirect to .html so shared client links work.
         # is_file(), not exists(): a DIRECTORY with the same name as a page (pages/foo/ beside foo.html) used to
-        # block this redirect and then 500 on open() ('Is a directory'). Measured on globex 2026-10-26.
+        # block this redirect and then 500 on open() ('Is a directory'). Measured on one tenant 2026-10-26.
         if not resolved.is_file() and not path.endswith('.html') and '.' not in Path(path).name:
             html_resolved = _safe_canvas_path(str(CANVAS_PAGES_DIR), path + '.html')
             if html_resolved and html_resolved.is_file():   # same rule as the outer checks (review, PR #561)

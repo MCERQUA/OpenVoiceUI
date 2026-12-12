@@ -21,7 +21,7 @@ Security & honesty guarantees:
     unset -> ``null`` (card shows not-configured); zero hardcoded addresses.
   * Honest ``not_connected``: never invents fake LIVE numbers when unconnected.
   * ``invite-sent`` delivers a structured task ONLY to this tenant's own agent
-    lane (``<tenant>-sms@<mesh-domain>``) via ``services/host_broker.py``.
+    lane (``<tenant>-sms@<OVU_MESH_DOMAIN>``) via ``services/host_broker.py``.
 """
 from __future__ import annotations
 
@@ -587,7 +587,7 @@ def _build_connector_mail(
     body_note: str,
 ) -> tuple[str, str, str, str, str]:
     tenant = g.hub_connector_tenant
-    lane = f'{tenant}-sms@<mesh-domain>'
+    lane = _hb.lane_uri(f'{tenant}-sms')
     event_id = f'{prefix}-{tenant}-{connector_id}-{secrets.token_hex(6)}'
     subject = _hb.safe_subject(subject_slug, prefix='')
     ts = datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')

@@ -272,7 +272,7 @@ def test_host_433_connector_social_slice_fallback_and_stale_refusal(tmp_path, mo
             'tenant': 'acme',
             'source': 'host:postiz-owner-map',
             'as_of': now_iso,
-            'channels': [{'id': 'cmfakechannel000000000001', 'platform': 'facebook', 'name': 'acme business', 'status': 'connected'}],
+            'channels': [{'id': 'cmfakechannel000000000001', 'platform': 'facebook', 'name': 'Acme Foam', 'status': 'connected'}],
         }),
         encoding='utf-8',
     )
@@ -284,9 +284,9 @@ def test_host_433_connector_social_slice_fallback_and_stale_refusal(tmp_path, mo
         st = _state_social('acme')
         assert st['connected'] is True
         assert st['status'] == 'connected'
-        assert st['account'] == 'acme business'
-        # Cross-tenant negative control: reading acme's slice as acme -> REFUSED
-        st_x = _state_social('acme')
+        assert st['account'] == 'Acme Foam'
+        # Cross-tenant negative control: reading acme's slice as initech -> REFUSED
+        st_x = _state_social('initech')
         assert st_x['connected'] is False
         assert st_x['status'] == 'refused'
 

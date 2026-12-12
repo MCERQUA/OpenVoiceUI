@@ -1,4 +1,4 @@
-"""Rules 1.3.0: the host rulings on gate-4 re-check #3 (docs/jambot/acme risk-claimcheck3-20261117.md).
+"""Rules 1.3.0: the host rulings on gate-4 re-check #3 (docs/jambot/risk-transfer-claimcheck3-20261117.md).
 
 One regression set per ruling, each through the real API, each failing on 21408a8 (rules 1.2.0):
   H1  the trade is a staff-chosen CATEGORY (never a substring); exclusions are staff-mapped CLASSES; wording that

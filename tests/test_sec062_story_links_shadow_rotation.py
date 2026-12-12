@@ -3,7 +3,7 @@
 1. POST /api/tts/story returns `url` (bare path, back-compat) AND `signed_url` (absolute, signed with the
    instance UPLOADS_SIGNING_KEY via routes.static_files.agent_upload_url). With voice-stories/ in
    UPLOADS_PRIVATE_PREFIXES the bare link is 401, the signed link 200, a tampered signature 401.
-2. The would-deny log used to stop recording at its size cap (acme, 2026-12-07 18:20Z, blinding the
+2. The would-deny log used to stop recording at its size cap (one tenant, 2026-12-07 18:20Z, blinding the
    7-day enforce gate). A full log is now renamed to .1 (kept, never deleted) and a fresh one started.
 """
 import base64

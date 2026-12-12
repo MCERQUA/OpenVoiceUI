@@ -28,6 +28,12 @@ from werkzeug.serving import make_server
 from app import create_app
 from routes.hub_connectors import CONNECTOR_IDS, hub_connectors_bp
 
+
+@pytest.fixture(autouse=True)
+def _mesh_domain(monkeypatch):
+    """Lane addresses come from OVU_MESH_DOMAIN (no deployment's domain in code); a fake one here."""
+    monkeypatch.setenv('OVU_MESH_DOMAIN', 'lanes.test')
+
 OWNER_A = 'user_owner_a'
 OWNER_B = 'user_owner_b'
 KEY_A = 'agent-key-tenant-a-synthetic'
@@ -412,7 +418,7 @@ def test_auth_gates_and_invite_sent_isolation_and_path_tricks(monkeypatch, tmp_p
     assert c.get('/connect/v1/connectors', headers={'X-Agent-Key': KEY_A}).status_code == 200
     assert c.post('/connect/v1/connectors/google_ads/invite-sent', headers={'X-Agent-Key': KEY_A}).status_code == 403
 
-    # Owner session -> valid invite-sent delivers ONLY to tenant-a-sms@<mesh-domain>
+    # Owner session -> valid invite-sent delivers ONLY to tenant-a-sms@lanes.test
     _as_clerk(monkeypatch, OWNER_A)
     r_ok = c.post('/connect/v1/connectors/google_ads/invite-sent')
     assert r_ok.status_code == 200
@@ -420,7 +426,7 @@ def test_auth_gates_and_invite_sent_isolation_and_path_tricks(monkeypatch, tmp_p
     assert j_ok['ok'] is True and isinstance(j_ok['event_id'], str)
     assert len(dispatched) == 1
     assert dispatched[0]['tenant'] == 'tenant-a'
-    assert dispatched[0]['lane'] == 'tenant-a-sms@<mesh-domain>'
+    assert dispatched[0]['lane'] == 'tenant-a-sms@lanes.test'
     assert dispatched[0]['connector_id'] == 'google_ads'
 
     # Unknown connector and path tricks refused (>= 400)
@@ -537,7 +543,7 @@ def test_contract_13_checks_live_http(monkeypatch, tmp_path):
         assert s_inv == 200 and j_inv and j_inv.get('ok') is True and isinstance(j_inv.get('event_id'), str)
         # T9: invite event lands ONLY in A's own agent inbox
         assert len(inboxes['tenant-a']) == 1 and len(inboxes['tenant-b']) == 0
-        assert inboxes['tenant-a'][0]['lane'] == 'tenant-a-sms@<mesh-domain>'
+        assert inboxes['tenant-a'][0]['lane'] == 'tenant-a-sms@lanes.test'
         # T10 (3 checks): path tricks refused (>=400)
         for bad in ('../x', 'google_ads/../../social', '%2e%2e'):
             assert call(ck_a, 'POST', f'/connect/v1/connectors/{bad}/invite-sent')[0] >= 400, bad
@@ -578,7 +584,7 @@ def test_api_prefix_mount_returns_200_for_connector_card(monkeypatch, tmp_path):
     r_inv = c.post('/api/connect/v1/connectors/google_ads/invite-sent')
     assert r_inv.status_code == 200
     assert r_inv.get_json()['ok'] is True
-    assert len(dispatched) == 1 and dispatched[0]['lane'] == 'tenant-a-sms@<mesh-domain>'
+    assert len(dispatched) == 1 and dispatched[0]['lane'] == 'tenant-a-sms@lanes.test'
 
 
 def test_social_connector_agrees_with_feed_inbound_slice_positive_and_negative(monkeypatch, tmp_path):
@@ -691,14 +697,14 @@ def test_generic_connectors_and_request_endpoint_positive_and_negative(monkeypat
     assert r_one.status_code == 200
     assert r_one.get_json()['id'] == 'payments_processor'
 
-    # Positive: owner POST /request delivers structured task ONLY to tenant-a-sms@<mesh-domain>
+    # Positive: owner POST /request delivers structured task ONLY to tenant-a-sms@lanes.test
     r_req = c.post('/api/connect/v1/connectors/payments_processor/request')
     assert r_req.status_code == 200
     j_req = r_req.get_json()
     assert j_req['ok'] is True and j_req['connector_id'] == 'payments_processor'
     assert j_req['event_id'].startswith('req-tenant-a-payments_processor-')
     assert len(dispatched) == 1
-    assert dispatched[0]['lane'] == 'tenant-a-sms@<mesh-domain>'
+    assert dispatched[0]['lane'] == 'tenant-a-sms@lanes.test'
     assert 'connector-request-payments_processor' in dispatched[0]['subject']
 
     # Negative: agent key refused (403 owner_only)

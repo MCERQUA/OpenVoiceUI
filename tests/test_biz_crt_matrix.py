@@ -308,7 +308,7 @@ def _get(h, coll, rid):
     return h.ok(h.get(f'/{coll}/{rid}'))
 
 
-EDIT = {'company': {'name': 'acme business Sandbox Two'}, 'account': {'name': 'Acme Builders Two LLC'},
+EDIT = {'company': {'name': 'Acme Risk Agency Sandbox Two'}, 'account': {'name': 'Acme Builders Two LLC'},
         'party': {'name': 'Renamed Electric Inc'}, 'link': {'status': 'ended'},
         'project': {'contract_ai_parties': ['Mesa Health District', 'Anyone LLC']},
         'assignment': {'trade_category': 'plumbing'}, 'set': {'name': 'renamed set'}, 'set_newer': {'name': 'renamed'},
@@ -354,7 +354,7 @@ def _act(h, w, verb, t, actor, n):
         return r.status_code, f'staff archive {s.status_code}; ' + str((r.get_json() or {}).get('code'))
     if verb == 'create':
         if t == 'company':
-            r = a.post('/company', {'data': {'name': 'acme business Sandbox'}})
+            r = a.post('/company', {'data': {'name': 'Acme Risk Agency Sandbox'}})
         elif t in ('account', 'party', 'project', 'doc_cert', 'doc_endorsement', 'doc_waiver_ok', 'doc_contract'):
             # create a look-alike, then point the record the verdict reads at it (the step that would make it count)
             if t in ('account', 'party'):

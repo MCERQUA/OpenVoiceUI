@@ -73,7 +73,7 @@ echo "@""@PROC1_SECRET_LINES=$(tr '\0' '\n' < /proc/1/environ 2>/dev/null | grep
 ls /app >/dev/null 2>&1 && echo "@""@APP=listable" || echo "@""@APP=denied"
 cat /app/runtime/db/business.db >/dev/null 2>&1 && echo "@""@DB_FILE=READABLE" || echo "@""@DB_FILE=denied"
 touch /app/runtime/db/planted 2>/dev/null && echo "@""@DB_DIR=WRITABLE" || echo "@""@DB_DIR=denied"
-cat <platform-dir>/fake-keys.env >/dev/null 2>&1 && echo "@""@KEYFILE=READABLE" || echo "@""@KEYFILE=denied"
+cat /mnt/platform/fake-keys.env >/dev/null 2>&1 && echo "@""@KEYFILE=READABLE" || echo "@""@KEYFILE=denied"
 echo hi > /app/server.py.probe 2>/dev/null && echo "@""@APP_CODE=WRITABLE" || echo "@""@APP_CODE=denied"
 touch ./sandbox-made 2>/dev/null && echo "@""@WORKSPACE=writable" || echo "@""@WORKSPACE=denied"
 su -c id root </dev/null >/dev/null 2>&1 && echo "@""@SU=ROOT" || echo "@""@SU=denied"

@@ -450,7 +450,7 @@ _ORPHAN_COLLECT_S = 600
 
 # OpenClaw runs its OWN completion turn in the parent session when a sub-agent
 # finishes: a run whose id starts `announce:` (announce:v1:<child>:<runId>).
-# Measured on ica 2026-11-17 and acme 2026-11-16: it starts ~7 s after the
+# Measured on two tenants 2026-11-16/17: it starts ~7 s after the
 # child ends and its final text IS the user-facing completion message. The
 # orphan nudge used to be sent ~8 s after the child ended, i.e. while that
 # announce run was busy in the same session: queue mode `collect` held the

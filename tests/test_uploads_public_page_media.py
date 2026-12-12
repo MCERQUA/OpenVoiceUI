@@ -1,7 +1,7 @@
 """
 /uploads/ media follows its page's is_public (the /uploads/ sibling of the /pages/ asset gate, SEC-094).
 
-Measured 2026-12-07 on acme (shadow log joined with nginx): a PUBLIC canvas page opened from a shared link
+Measured 2026-12-07 on one tenant (shadow log joined with nginx): a PUBLIC canvas page opened from a shared link
 (no referer, signed out, Mac Chrome) loaded 200, and every photo, poster and video it embeds from /uploads/ wrote a
 would-deny row: reason no-credential, enforce_action 401. Under UPLOADS_AUTH_MODE=enforce the page would render with
 11 broken images and videos, and the link-preview fetchers (facebookexternalhit, iMessage) reading its og:image

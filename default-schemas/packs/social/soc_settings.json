@@ -78,7 +78,7 @@
     "owner_may_approve_own": {
       "type": "boolean",
       "label": "The owner may approve posts the owner made",
-      "description": "Default false: creator and approver must differ. Set only by the platform admin (host ruling 2026-12-07, acme 517): true only for a business whose posts are the owner's own brand (acme); client businesses stay false. A self-approval is marked self_approved in the approval and its activity row."
+      "description": "Default false: creator and approver must differ. Set only by the platform admin (platform ruling 2026-12-07): true only for a business whose posts are the operator's own brand; client businesses stay false. A self-approval is marked self_approved in the approval and its activity row."
     }
   }
 }

@@ -16,6 +16,12 @@ import requests as real_requests
 
 from services import host_broker as hb
 
+
+@pytest.fixture(autouse=True)
+def _mesh_domain(monkeypatch):
+    """Lane addresses come from OVU_MESH_DOMAIN (no deployment's domain in code); a fake one here."""
+    monkeypatch.setenv('OVU_MESH_DOMAIN', 'lanes.test')
+
 TENANT = "alpha"
 TOKEN = "f" * 64
 ROOT = Path(__file__).resolve().parents[1]
@@ -249,7 +255,7 @@ def test_queue_vision_task_success_and_failure(broker):
     assert res["ok"] is True and res["delivered"] == "/x.md"
     call = broker.calls[0]
     assert call["url"].endswith(f"/mesh-task/{TENANT}")
-    assert call["json"] == {"to": "vision@<mesh-domain>", "subject": "analyze-IMG_1",
+    assert call["json"] == {"to": "vision@lanes.test", "subject": "analyze-IMG_1",
                             "body": "image_path: <clients-root>/alpha/x.png\n"}
     assert call["headers"]["X-Tenant-Token"] == TOKEN
 

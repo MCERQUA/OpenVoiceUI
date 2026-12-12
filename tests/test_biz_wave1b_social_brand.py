@@ -264,7 +264,7 @@ def test_soc_integrations_feed_inbound_slice_positive_and_negative_controls(tmp_
             'tenant': 'acme',
             'generated_at': '2026-12-11T03:30:00Z',
             'channels': [
-                {'id': 'cmfakechannel000000000001', 'name': 'acme business FB', 'platform': 'facebook', 'status': 'connected'},
+                {'id': 'cmfakechannel000000000001', 'name': 'Acme Foam FB', 'platform': 'facebook', 'status': 'connected'},
             ],
         }), encoding='utf-8')
 

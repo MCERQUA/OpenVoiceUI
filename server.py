@@ -1714,7 +1714,7 @@ def _push_tts_args() -> dict:
 
     These paths used to call _generate_tts_b64(text, voice="M1") with no provider: groq (the default
     engine) + "M1" (a supertonic MALE voice) -> the speak-time mismatch map -> groq/troy. Every push
-    came out in a male voice whatever the profile said (acme 2026-11-15: profile groq/autumn,
+    came out in a male voice whatever the profile said (one tenant 2026-11-15: profile groq/autumn,
     owner on a live call: "You are a male's voice I want Chloe's voice back"). It went unheard until
     #585 opened the push socket in every voice mode. The browser's own turns already send the profile
     voice; this makes server-initiated audio match. No profile -> the old call, unchanged.
