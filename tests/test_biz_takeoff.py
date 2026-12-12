@@ -233,18 +233,23 @@ def test_takeoff_no_dollar_figures_in_brief_or_projection_and_no_inline_quote(wo
     """Host 468 / G10 / N6: Fail-closed price scrubber rejects price keys & '$' everywhere, allowlists quote_handoff_url."""
     a = world['a']
 
-    # Clean job with allowlisted quote_handoff_url passes
+    # Clean job with allowlisted quote_handoff_url AND normal plan text like 'CAD 5 sheets' passes
     _seed_job(
         a.db_dir,
         'tenant-a',
         'clean-shop-1',
         extra_public={'quote_handoff_url': '/pages/quote.html?ref=abc', 'quote_engine_configured': True},
-        extra_detail={'viewer': {'meta': {'title': 'Clean viewer object'}, 'items': [{'qty': 2480}]}},
+        extra_detail={'viewer': {'meta': {'title': 'CAD 5 sheets architectural set'}, 'items': [{'qty': 2480}]}},
     )
     r_ok = a.owner('GET', f'{B}/takeoff/jobs/clean-shop-1')
     assert r_ok.status_code == 200 and r_ok.get_json()['quote_handoff_url'] == '/pages/quote.html?ref=abc'
     r_det = a.owner('GET', f'{B}/takeoff/jobs/clean-shop-1/rev/rev-2')
-    assert r_det.status_code == 200 and r_det.get_json()['viewer']['meta']['title'] == 'Clean viewer object'
+    assert r_det.status_code == 200 and r_det.get_json()['viewer']['meta']['title'] == 'CAD 5 sheets architectural set'
+
+    # Currency-formatted CAD/USD amount in brief -> 422 price_content_refused
+    _seed_job(a.db_dir, 'tenant-a', 'bad-cad-1', extra_brief={'summary': 'Budget CAD 1,200.00 total'})
+    r_bc = a.owner('GET', f'{B}/takeoff/jobs/bad-cad-1/brief')
+    assert r_bc.status_code == 422 and r_bc.get_json()['error'] == 'price_content_refused'
 
     # Dollar sign in brief -> 422 price_content_refused
     _seed_job(a.db_dir, 'tenant-a', 'bad-brief-1', extra_brief={'summary': 'Estimated $12,400 for foam'})
@@ -347,7 +352,7 @@ def test_takeoff_view_state_and_brief_active_session_binding(world):
     r_agent_post = a.agent('POST', f'{B}/takeoff/view-state', json={'job': 'view-job-01'})
     assert r_agent_post.status_code == 403 and r_agent_post.get_json()['error'] == 'owner_only'
 
-    # Owner saves view-state with a sensitive raw session key
+    # Owner saves view-state with a sensitive raw session key AND additive `ui` object (<= 2 KB)
     raw_session_key = 'raw-secret-tab-id-999'
     r_post = a.owner('POST', f'{B}/takeoff/view-state', json={
         'job': 'view-job-01',
@@ -356,9 +361,17 @@ def test_takeoff_view_state_and_brief_active_session_binding(world):
         'item_id': 'wall-ext-main',
         'node_id': 'n-wall-ext-qty',
         'session_key': raw_session_key,
+        'ui': {'theme': 'dark', 'trade': 'insulation', 'tab': 'viewer'},
         'last_action_result': {'action': 'takeoff.focus_line', 'ok': True},
     })
     assert r_post.status_code == 200
+    assert r_post.get_json()['state']['ui']['theme'] == 'dark'
+    # Oversize ui (> 2 KB) refused 422
+    r_big_ui = a.owner('POST', f'{B}/takeoff/view-state', json={
+        'job': 'view-job-01',
+        'ui': {'blob': 'x' * 2500},
+    })
+    assert r_big_ui.status_code == 422 and r_big_ui.get_json()['error'] == 'ui_too_large'
     shash = r_post.get_json()['active_session_hash']
     assert len(shash) == 64
 
@@ -418,6 +431,37 @@ def test_takeoff_agent_entered_state_unconfirmed_until_owner_confirms(world):
     assert saved['confirmed'] is False
     assert saved['owner_answer_eligible'] is False
     assert saved['confirmation_label'] == 'entered by your assistant, not confirmed'
+
+    # R1 negative (PR #706 review fix): via='agent' WITH a client-supplied voice_turn_id MUST STILL stay unconfirmed
+    r_ag_v = a.owner('POST', f'{B}/takeoff/jobs/state-job-01/state', json={
+        'kind': 'answer',
+        'target_id': 'q-wall-height',
+        'value': '10 ft',
+        'via': 'agent',
+        'agent_action_id': 'act-002',
+        'voice_turn_id': 'made-up-by-agent',
+        'revision_hash': HASH_A2,
+    })
+    assert r_ag_v.status_code == 201
+    saved_av = r_ag_v.get_json()['saved']
+    assert saved_av['confirmed'] is False
+    assert saved_av['owner_answer_eligible'] is False
+    assert saved_av['confirmation_label'] == 'entered by your assistant, not confirmed'
+
+    # R1 negative (PR #706 review fix): via='voice' with unverified voice_turn_id MUST stay unconfirmed until P4 turn log exists
+    r_voice = a.owner('POST', f'{B}/takeoff/jobs/state-job-01/state', json={
+        'kind': 'answer',
+        'target_id': 'q-wall-height',
+        'value': '10 ft',
+        'via': 'voice',
+        'voice_turn_id': 'anything',
+        'revision_hash': HASH_A2,
+    })
+    assert r_voice.status_code == 201
+    saved_v = r_voice.get_json()['saved']
+    assert saved_v['confirmed'] is False
+    assert saved_v['owner_answer_eligible'] is False
+    assert saved_v['confirmation_label'] == 'voice turn not server-verified yet'
 
     # Positive: direct touch confirmation records confirmed=True, owner_answer_eligible=True
     r_touch = a.owner('POST', f'{B}/takeoff/jobs/state-job-01/state', json={
