@@ -115,10 +115,19 @@ FORBIDDEN_PRICE_KEYS = frozenset({
     'price_usd',
     'cost_usd',
 })
-_CURRENCY_RE = re.compile(r'(?:\$|\b(?:USD|CAD)\s*\d)', re.IGNORECASE)
+_CURRENCY_RE = re.compile(
+    r'(?:\$'
+    r'|\b(?:USD|CAD)\s*\d{1,3}(?:,\d{3})+(?:\.\d{2})?\b'
+    r'|\b(?:USD|CAD)\s*\d+\.\d{2}\b'
+    r'|\b\d{1,3}(?:,\d{3})+(?:\.\d{2})?\s*(?:USD|CAD)\b'
+    r'|\b\d+\.\d{2}\s*(?:USD|CAD)\b)',
+    re.IGNORECASE,
+)
 
 ALLOWED_VIA = frozenset({'touch', 'voice', 'agent'})
 AGENT_UNCONFIRMED_LABEL = 'entered by your assistant, not confirmed'
+VOICE_UNCONFIRMED_LABEL = 'voice turn not server-verified yet'
+MAX_VIEW_STATE_UI_BYTES = 2048
 
 
 class TakeoffError(Exception):
@@ -579,11 +588,17 @@ def save_view_state(
     allowed_fields = {
         'job', 'rev', 'revision_hash', 'view', 'item_id', 'node_id',
         'line_anchor', 'proof_id', 'filter_status', 'tv_mode',
-        'last_action_result', 'session_key',
+        'last_action_result', 'session_key', 'ui',
     }
     extra = set(payload.keys()) - allowed_fields
     if extra:
         raise TakeoffError(400, 'unknown_fields', 'Unexpected fields in view-state payload', keys=sorted(extra))
+
+    if 'ui' in payload and payload['ui'] is not None:
+        if not isinstance(payload['ui'], dict):
+            raise TakeoffError(422, 'invalid_ui', 'ui must be a JSON object')
+        if len(json.dumps(payload['ui'], separators=(',', ':')).encode('utf-8')) > MAX_VIEW_STATE_UI_BYTES:
+            raise TakeoffError(422, 'ui_too_large', f'ui object must be at most {MAX_VIEW_STATE_UI_BYTES} bytes')
 
     job = payload.get('job')
     if job is not None:
@@ -603,7 +618,7 @@ def save_view_state(
         'last_seen_at': now,
         'updated_by': author,
     }
-    for k in ('job', 'view', 'item_id', 'node_id', 'line_anchor', 'proof_id', 'filter_status', 'tv_mode', 'last_action_result'):
+    for k in ('job', 'view', 'item_id', 'node_id', 'line_anchor', 'proof_id', 'filter_status', 'tv_mode', 'last_action_result', 'ui'):
         if k in payload:
             record[k] = payload[k]
     if rev is not None:
@@ -784,19 +799,21 @@ def save_job_state(
             )
     bound_hash = req_hash or pub_hash
 
-    # R1 invariant: agent-entered changes with no owner voice turn are ALWAYS unconfirmed
-    if via == 'agent' and not voice_turn_id:
+    # R1 invariant: until the server-minted voice turn log exists (P4), ONLY direct human touch
+    # (`via == 'touch'`) is confirmed / owner_answer_eligible. Any `via == 'agent'` (with or without
+    # a client-supplied voice_turn_id) and any `via == 'voice'` MUST stay unconfirmed.
+    if via == 'agent':
         confirmed = False
         owner_answer_eligible = False
         confirmation_label = AGENT_UNCONFIRMED_LABEL
     elif via == 'voice':
         if not voice_turn_id:
             raise TakeoffError(422, 'missing_voice_turn_id', 'via=voice requires voice_turn_id')
-        confirmed = True
-        owner_answer_eligible = True
-        confirmation_label = None
+        confirmed = False
+        owner_answer_eligible = False
+        confirmation_label = VOICE_UNCONFIRMED_LABEL
     else:
-        # touch (or agent with verified owner voice_turn_id)
+        # via == 'touch'
         confirmed = True
         owner_answer_eligible = True
         confirmation_label = None

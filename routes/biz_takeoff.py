@@ -152,9 +152,12 @@ def register(bp, api, ctx):
         t0, tenant, root, _, err = _preflight(tool)
         if err:
             return err
+        raw_if_match = (request.headers.get('If-Match') or '').strip()
+        if raw_if_match.startswith('W/'):
+            raw_if_match = raw_if_match[2:].strip()
         expected_hash = (
             request.args.get('expected_revision_hash')
-            or request.headers.get('If-Match')
+            or raw_if_match
             or ''
         ).strip().strip('"') or None
         try:
