@@ -17,11 +17,14 @@ Covers:
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 
 import pytest
 
+from services.biz import takeoff as _takeoff
 from tests.test_biz_feed import B, world, clerk, platform  # noqa: F401
 
 
@@ -77,10 +80,10 @@ def test_p3_create_draft_chunked_multipart_upload_and_start_lifecycle(world):
     })
     assert r_no_files.status_code == 422 and r_no_files.get_json()['error'] == 'no_files_uploaded'
 
-    # Multi-part PDF upload > 1.5 MB split into 3 parts (proves >1 MB per-request default cap bypassed safely for parts)
-    pdf_bytes = b'%PDF-1.7\n' + (b'0123456789ABCDEF' * 100_000)  # ~1.6 MB
+    # Multi-part PDF upload > 2.2 MB split into 3 parts (each 1 MiB >= MIN_CHUNK_BYTES, <= 16 MiB)
+    pdf_bytes = b'%PDF-1.7\n' + (b'0123456789ABCDEF' * 140_000)  # ~2.24 MB
     uid, expected_sha, r_done = _upload_file(
-        a, 'maple-barn-20261212', 'maple-barn-plans.pdf', pdf_bytes, chunk_bytes=600_000
+        a, 'maple-barn-20261212', 'maple-barn-plans.pdf', pdf_bytes, chunk_bytes=1024 * 1024
     )
     assert r_done.status_code == 201
     frec = r_done.get_json()['file']
@@ -89,16 +92,23 @@ def test_p3_create_draft_chunked_multipart_upload_and_start_lifecycle(world):
     assert frec['bytes'] == len(pdf_bytes)
     assert frec['mime'] == 'application/pdf'
 
+    # Staged temporary chunk files were released after verified complete
+    up_dir = a.db_dir / 'takeoff' / 'jobs' / 'maple-barn-20261212' / 'files' / '.uploads' / uid
+    assert list(up_dir.glob('part-*.bin')) == []
+
     # Assembled file on disk matches byte-for-byte
     disk_file = a.db_dir / 'takeoff' / 'jobs' / 'maple-barn-20261212' / 'files' / 'maple-barn-plans.pdf'
     assert disk_file.read_bytes() == pdf_bytes
 
-    # Idempotent complete replay returns 200 already_completed=True
+    # Idempotent complete replay returns 200 already_completed=True even after parts released
     r_replay = a.owner('POST', f'{B}/takeoff/jobs/maple-barn-20261212/files/{uid}/complete', json={})
     assert r_replay.status_code == 200 and r_replay.get_json()['already_completed'] is True
 
-    # Start with lane paused -> honest accepted_not_processing + plain message
-    a.app.config['TAKEOFF_LANE_PAUSED'] = True
+    # create MUST NOT have fabricated lane_paused=False in index.json
+    idx_raw = json.loads((a.db_dir / 'takeoff' / 'index.json').read_text(encoding='utf-8'))
+    assert 'lane_paused' not in idx_raw
+
+    # Default start with NO ingest heartbeat -> honest accepted_not_processing + plain message + files[] returned
     r_start = a.owner('POST', f'{B}/takeoff/jobs/maple-barn-20261212/start', json={
         'owner_words': 'Spray foam exterior walls and roof deck, exclude porch.',
     })
@@ -109,6 +119,7 @@ def test_p3_create_draft_chunked_multipart_upload_and_start_lifecycle(world):
     assert sdata['start_state'] == 'accepted_not_processing'
     assert sdata['status'] == 'queued'
     assert sdata['next_step_plain'] == "Received — we'll start as soon as we can."
+    assert [f['name'] for f in sdata['files']] == ['maple-barn-plans.pdf']
 
     # Verify requests/<job>.json schema matches Contract §4.5
     req_path = a.db_dir / 'takeoff' / 'requests' / 'maple-barn-20261212.json'
@@ -229,3 +240,112 @@ def test_p3_upload_security_and_policy_refusals(world):
     assert a.owner('POST', f'{B}/takeoff/jobs/policy-job-1/start', json={
         'owner_words': 'Budget is $15,000 for foam',
     }).status_code == 422
+
+    # Tiny chunk_bytes=1 on a >=1 MiB file -> 422 chunk_too_small
+    r_tiny = a.owner('POST', f'{B}/takeoff/jobs/policy-job-1/files/init', json={
+        'filename': 'big.pdf', 'total_bytes': 2 * 1024 * 1024, 'sha256': good_sha, 'chunk_bytes': 1,
+    })
+    assert r_tiny.status_code == 422 and r_tiny.get_json()['error'] == 'chunk_too_small'
+
+
+def test_p3_parallel_completes_keep_all_files_and_start_returns_files(world):
+    """#707 Blocking #1: 6 parallel complete calls on one job MUST all appear in manifest.json and start.files[]."""
+    a = world['a']
+    assert a.owner('POST', f'{B}/takeoff/jobs', json={'job': 'parallel-job-1', 'title': 'Parallel Plans'}).status_code == 201
+    root = a.db_dir / 'takeoff'
+
+    # Prepare 6 staged uploads sequentially, then call complete_chunked_upload in parallel from 6 threads
+    uids = []
+    for i in range(6):
+        data = f'%PDF-1.4\n% sheet {i}\n'.encode('utf-8') + bytes([65 + i]) * 512
+        sha = hashlib.sha256(data).hexdigest()
+        r_init = a.owner('POST', f'{B}/takeoff/jobs/parallel-job-1/files/init', json={
+            'filename': f'sheet-{i}.pdf', 'total_bytes': len(data), 'sha256': sha, 'chunk_bytes': 1024,
+        })
+        assert r_init.status_code == 201
+        uid = r_init.get_json()['upload_id']
+        r_part = a.owner('PUT', f'{B}/takeoff/jobs/parallel-job-1/files/{uid}/part/1', data=data)
+        assert r_part.status_code == 200
+        uids.append(uid)
+
+    def _finish(uid: str):
+        return _takeoff.complete_chunked_upload(root, 'tenant-a', 'parallel-job-1', uid, author='user_owner_a')
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        results = list(pool.map(_finish, uids))
+    assert len(results) == 6
+    assert all(r['already_completed'] is False for r in results)
+
+    manifest = json.loads((root / 'jobs' / 'parallel-job-1' / 'files' / 'manifest.json').read_text(encoding='utf-8'))
+    assert sorted(f['name'] for f in manifest['files']) == [f'sheet-{i}.pdf' for i in range(6)]
+
+    # start returns all 6 files
+    r_start = a.owner('POST', f'{B}/takeoff/jobs/parallel-job-1/start', json={'owner_words': 'Measure all 6 sheets.'})
+    assert r_start.status_code == 202
+    assert sorted(f['name'] for f in r_start.get_json()['files']) == [f'sheet-{i}.pdf' for i in range(6)]
+
+
+def test_p3_open_uploads_count_toward_job_cap_and_open_upload_count_cap(world):
+    """#707 Blocking #2: open uploads' declared bytes count toward job cap; open uploads per job capped; parts released."""
+    a = world['a']
+    assert a.owner('POST', f'{B}/takeoff/jobs', json={'job': 'cap-job-1', 'title': 'Cap Test'}).status_code == 201
+    a.app.config['TAKEOFF_MAX_JOB_BYTES'] = 2000
+    a.app.config['TAKEOFF_MAX_OPEN_UPLOADS_PER_JOB'] = 3
+
+    # Open two 900-byte uploads (total 1800 <= 2000) -> both 201
+    for i in range(2):
+        r = a.owner('POST', f'{B}/takeoff/jobs/cap-job-1/files/init', json={
+            'filename': f'open-{i}.pdf', 'total_bytes': 900, 'sha256': f'{i}' * 64, 'chunk_bytes': 1024,
+        })
+        assert r.status_code == 201
+
+    # Third 900-byte upload (1800 + 900 = 2700 > 2000) -> MUST be refused 413 even before earlier ones finish
+    r_over = a.owner('POST', f'{B}/takeoff/jobs/cap-job-1/files/init', json={
+        'filename': 'open-2.pdf', 'total_bytes': 900, 'sha256': '2' * 64, 'chunk_bytes': 1024,
+    })
+    assert r_over.status_code == 413 and r_over.get_json()['error'] == 'job_size_limit_exceeded'
+
+    # Third small upload (100 bytes, total 1900 <= 2000) succeeds (now 3 open uploads = cap)
+    r_third = a.owner('POST', f'{B}/takeoff/jobs/cap-job-1/files/init', json={
+        'filename': 'open-small.pdf', 'total_bytes': 100, 'sha256': '3' * 64, 'chunk_bytes': 1024,
+    })
+    assert r_third.status_code == 201
+
+    # Fourth open upload (even 10 bytes) -> MUST be refused 429 too_many_open_uploads
+    r_many = a.owner('POST', f'{B}/takeoff/jobs/cap-job-1/files/init', json={
+        'filename': 'open-fourth.pdf', 'total_bytes': 10, 'sha256': '4' * 64, 'chunk_bytes': 1024,
+    })
+    assert r_many.status_code == 429 and r_many.get_json()['error'] == 'too_many_open_uploads'
+
+
+def test_p3_start_ingest_heartbeat_fresh_vs_stale_or_absent(world):
+    """#707 Blocking #3: default/absent/stale heartbeat -> accepted_not_processing; fresh heartbeat -> queued."""
+    a = world['a']
+    root = a.db_dir / 'takeoff'
+    pdf_a = b'%PDF-1.4\n% heartbeat stale test\n' + b'S' * 128
+    pdf_b = b'%PDF-1.4\n% heartbeat fresh test\n' + b'F' * 128
+
+    # Stale heartbeat (1 hour old) -> STILL accepted_not_processing
+    assert a.owner('POST', f'{B}/takeoff/jobs', json={'job': 'hb-stale-1', 'title': 'Stale HB'}).status_code == 201
+    stale_ts = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat().replace('+00:00', 'Z')
+    (root / 'ingest-heartbeat.json').write_text(json.dumps({
+        'status': 'running', 'updated_at': stale_ts,
+    }), encoding='utf-8')
+    _, _, rc1 = _upload_file(a, 'hb-stale-1', 'stale.pdf', pdf_a, chunk_bytes=1024)
+    assert rc1.status_code == 201
+    rs1 = a.owner('POST', f'{B}/takeoff/jobs/hb-stale-1/start', json={'owner_words': 'Walls only.'})
+    assert rs1.status_code == 202
+    assert rs1.get_json()['start_state'] == 'accepted_not_processing'
+
+    # Fresh heartbeat (now) -> queued
+    assert a.owner('POST', f'{B}/takeoff/jobs', json={'job': 'hb-fresh-1', 'title': 'Fresh HB'}).status_code == 201
+    fresh_ts = datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')
+    (root / 'ingest-heartbeat.json').write_text(json.dumps({
+        'status': 'running', 'updated_at': fresh_ts,
+    }), encoding='utf-8')
+    _, _, rc2 = _upload_file(a, 'hb-fresh-1', 'fresh.pdf', pdf_b, chunk_bytes=1024)
+    assert rc2.status_code == 201
+    rs2 = a.owner('POST', f'{B}/takeoff/jobs/hb-fresh-1/start', json={'owner_words': 'Roof only.'})
+    assert rs2.status_code == 202
+    assert rs2.get_json()['start_state'] == 'queued'
+

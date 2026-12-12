@@ -25,6 +25,7 @@ Security & honesty guarantees:
 """
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import logging
@@ -33,6 +34,7 @@ import os
 import re
 import tempfile
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -864,8 +866,11 @@ def save_job_state(
 UPLOAD_ID_RE = re.compile(r'^up-[0-9a-f]{24}$')
 SAFE_FILENAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9 _-]{0,160}\.[A-Za-z0-9]{1,8}$')
 MAX_CHUNK_BYTES = 16 * 1024 * 1024
+MIN_CHUNK_BYTES = 1024 * 1024
 DEFAULT_MAX_FILE_BYTES = 500 * 1024 * 1024
 DEFAULT_MAX_JOB_BYTES = 1024 * 1024 * 1024
+DEFAULT_MAX_OPEN_UPLOADS_PER_JOB = 10
+INGEST_HEARTBEAT_TTL_S = 600
 
 CAD_EXTS = frozenset({'.dwg', '.dxf'})
 UPLOAD_ALLOWED_TYPES: dict[str, tuple[bytes, str]] = {
@@ -881,6 +886,108 @@ OVERSIZE_REFUSAL_MSG = (
     '(for example Architectural and Structural) and upload both.'
 )
 PAUSED_NEXT_STEP_PLAIN = "Received — we'll start as soon as we can."
+
+
+@contextmanager
+def _file_lock(root: Path, lock_path: Path):
+    """Advisory exclusive lock strictly inside `root` (safe across threaded handlers)."""
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    root_real = os.path.realpath(str(root))
+    parent_real = os.path.realpath(str(lock_path.parent))
+    if os.path.commonpath([root_real, parent_real]) != root_real or lock_path.is_symlink():
+        raise TakeoffError(403, 'path_refused', 'Lock path escapes takeoff root')
+    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o640)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
+@contextmanager
+def _job_files_lock(root: Path, job_id: str):
+    lock_path = _safe_path_under(root, 'jobs', job_id, 'files', '.manifest.lock', must_exist=False)
+    with _file_lock(root, lock_path):
+        yield
+
+
+@contextmanager
+def _index_lock(root: Path):
+    root.mkdir(parents=True, exist_ok=True)
+    lock_path = _safe_path_under(root, '.index.lock', must_exist=False)
+    with _file_lock(root, lock_path):
+        yield
+
+
+def _parse_iso_utc(raw: Any) -> datetime | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    s = raw.strip()
+    if s.endswith('Z'):
+        s = s[:-1] + '+00:00'
+    try:
+        dt = datetime.fromisoformat(s)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _has_fresh_ingest_signal(root: Path, *, max_age_s: int = INGEST_HEARTBEAT_TTL_S) -> bool:
+    """Return True ONLY when a positive, fresh lane ingest signal exists inside `<TAKEOFF_ROOT>`."""
+    now = datetime.now(timezone.utc)
+    # 1. Explicit ingest heartbeat file touched by the lane's intake task
+    hb_path = _safe_path_under(root, 'ingest-heartbeat.json', must_exist=False)
+    if hb_path.exists() and hb_path.is_file() and not hb_path.is_symlink():
+        try:
+            hb = _read_json_file(root, hb_path)
+            if hb.get('status') == 'running' and hb.get('paused') is not True:
+                dt = _parse_iso_utc(hb.get('updated_at') or hb.get('at'))
+                if dt is not None:
+                    age = (now - dt).total_seconds()
+                    if -60 <= age <= max_age_s:
+                        return True
+        except TakeoffError:
+            pass
+    # 2. index.json written by the lane's own publisher with lane_paused=False and fresh generated_at
+    idx_path = _safe_path_under(root, 'index.json', must_exist=False)
+    if idx_path.exists() and idx_path.is_file() and not idx_path.is_symlink():
+        try:
+            idx = _read_json_file(root, idx_path)
+            if idx.get('publisher') == 'takeoff-lane' and idx.get('lane_paused') is False:
+                dt = _parse_iso_utc(idx.get('generated_at'))
+                if dt is not None:
+                    age = (now - dt).total_seconds()
+                    if -60 <= age <= max_age_s:
+                        return True
+        except TakeoffError:
+            pass
+    return False
+
+
+def _scan_open_uploads(root: Path, tenant: str, job_id: str) -> list[dict[str, Any]]:
+    """Return all currently open upload metadata dicts for `job_id`."""
+    up_root = _safe_path_under(root, 'jobs', job_id, 'files', '.uploads', must_exist=False)
+    if not up_root.exists() or not up_root.is_dir():
+        return []
+    open_list: list[dict[str, Any]] = []
+    for entry in sorted(up_root.iterdir()):
+        if entry.is_symlink() or not entry.is_dir():
+            continue
+        meta_p = entry / 'meta.json'
+        if meta_p.is_symlink() or not meta_p.is_file():
+            continue
+        try:
+            meta = _read_json_file(root, meta_p)
+        except TakeoffError:
+            continue
+        if meta.get('tenant') == tenant and meta.get('status') == 'open':
+            open_list.append(meta)
+    return open_list
 
 
 def _slugify_job_id(title: str) -> str:
@@ -920,25 +1027,26 @@ def _validate_upload_filename(raw_name: Any) -> tuple[str, str]:
 
 
 def _upsert_index_row(root: Path, tenant: str, row: dict[str, Any]) -> None:
-    idx_path = _safe_path_under(root, 'index.json', must_exist=False)
-    if idx_path.exists():
-        idx = _read_json_file(root, idx_path)
-        _verify_tenant(idx, tenant, where='index.json')
-    else:
-        idx = {
-            'schema_version': 'jamdash_takeoff_index_v1',
-            'tenant': tenant,
-            'generated_at': utcnow(),
-            'lane_paused': False,
-            'is_sample_fixture': False,
-            'jobs': [],
-        }
-    jobs = [r for r in (idx.get('jobs') or []) if isinstance(r, dict) and r.get('job') != row['job']]
-    jobs.insert(0, row)
-    idx['jobs'] = jobs
-    idx['generated_at'] = utcnow()
-    idx['tenant'] = tenant
-    _atomic_write_json(root, idx_path, idx)
+    """Upsert one job row into `index.json` under an exclusive lock without fabricating `lane_paused`."""
+    with _index_lock(root):
+        idx_path = _safe_path_under(root, 'index.json', must_exist=False)
+        if idx_path.exists():
+            idx = _read_json_file(root, idx_path)
+            _verify_tenant(idx, tenant, where='index.json')
+        else:
+            idx = {
+                'schema_version': 'jamdash_takeoff_index_v1',
+                'tenant': tenant,
+                'generated_at': utcnow(),
+                'is_sample_fixture': False,
+                'jobs': [],
+            }
+        jobs = [r for r in (idx.get('jobs') or []) if isinstance(r, dict) and r.get('job') != row['job']]
+        jobs.insert(0, row)
+        idx['jobs'] = jobs
+        idx['generated_at'] = utcnow()
+        idx['tenant'] = tenant
+        _atomic_write_json(root, idx_path, idx)
 
 
 def create_draft_job(
@@ -1037,6 +1145,7 @@ def init_chunked_upload(
     author: str,
     max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
     max_job_bytes: int = DEFAULT_MAX_JOB_BYTES,
+    max_open_uploads: int = DEFAULT_MAX_OPEN_UPLOADS_PER_JOB,
 ) -> dict[str, Any]:
     """POST /api/biz/v1/takeoff/jobs/<job>/files/init — start chunked upload (<= 16 MB parts, N3)."""
     job_id = validate_job_id(job_id)
@@ -1057,17 +1166,6 @@ def init_chunked_upload(
     if total_bytes > max_file_bytes:
         raise TakeoffError(413, 'file_too_large', OVERSIZE_REFUSAL_MSG, max_file_bytes=max_file_bytes)
 
-    manifest = _load_files_manifest(root, tenant, job_id)
-    existing_bytes = sum(int(f.get('bytes') or 0) for f in manifest['files'] if isinstance(f, dict))
-    if existing_bytes + total_bytes > max_job_bytes:
-        raise TakeoffError(
-            413,
-            'job_size_limit_exceeded',
-            'This takeoff exceeds the 1 GB total file limit across all uploaded files.',
-            max_job_bytes=max_job_bytes,
-            existing_bytes=existing_bytes,
-        )
-
     sha256_hex = payload.get('sha256')
     if not isinstance(sha256_hex, str) or not SHA256_RE.fullmatch(sha256_hex):
         raise TakeoffError(422, 'invalid_sha256', 'sha256 must be 64 lowercase hex characters')
@@ -1082,28 +1180,60 @@ def init_chunked_upload(
             f'chunk_bytes must be <= {MAX_CHUNK_BYTES} (16 MB)',
             max_chunk_bytes=MAX_CHUNK_BYTES,
         )
+    if total_bytes >= MIN_CHUNK_BYTES and chunk_bytes < MIN_CHUNK_BYTES:
+        raise TakeoffError(
+            422,
+            'chunk_too_small',
+            f'chunk_bytes must be at least {MIN_CHUNK_BYTES} (1 MiB) for files >= 1 MiB',
+            min_chunk_bytes=MIN_CHUNK_BYTES,
+        )
 
     expected_parts = max(1, math.ceil(total_bytes / chunk_bytes))
     upload_id = f'up-{uuid.uuid4().hex[:24]}'
-    meta = {
-        'upload_id': upload_id,
-        'tenant': tenant,
-        'job': job_id,
-        'filename': safe_name,
-        'ext': ext,
-        'mime': UPLOAD_ALLOWED_TYPES[ext][1],
-        'total_bytes': total_bytes,
-        'chunk_bytes': chunk_bytes,
-        'expected_parts': expected_parts,
-        'sha256': sha256_hex,
-        'author': author,
-        'created_at': utcnow(),
-        'status': 'open',
-    }
-    meta_path = _safe_path_under(
-        root, 'jobs', job_id, 'files', '.uploads', upload_id, 'meta.json', must_exist=False
-    )
-    _atomic_write_json(root, meta_path, meta)
+
+    with _job_files_lock(root, job_id):
+        manifest = _load_files_manifest(root, tenant, job_id)
+        completed_bytes = sum(int(f.get('bytes') or 0) for f in manifest['files'] if isinstance(f, dict))
+        open_uploads = _scan_open_uploads(root, tenant, job_id)
+        if len(open_uploads) >= max_open_uploads:
+            raise TakeoffError(
+                429,
+                'too_many_open_uploads',
+                'Too many open uploads for this takeoff — complete existing uploads before starting more.',
+                max_open_uploads=max_open_uploads,
+                open_uploads=len(open_uploads),
+            )
+        open_bytes = sum(int(u.get('total_bytes') or 0) for u in open_uploads)
+        existing_bytes = completed_bytes + open_bytes
+        if existing_bytes + total_bytes > max_job_bytes:
+            raise TakeoffError(
+                413,
+                'job_size_limit_exceeded',
+                'This takeoff exceeds the 1 GB total file limit across all uploaded and open files.',
+                max_job_bytes=max_job_bytes,
+                existing_bytes=existing_bytes,
+            )
+
+        meta = {
+            'upload_id': upload_id,
+            'tenant': tenant,
+            'job': job_id,
+            'filename': safe_name,
+            'ext': ext,
+            'mime': UPLOAD_ALLOWED_TYPES[ext][1],
+            'total_bytes': total_bytes,
+            'chunk_bytes': chunk_bytes,
+            'expected_parts': expected_parts,
+            'sha256': sha256_hex,
+            'author': author,
+            'created_at': utcnow(),
+            'status': 'open',
+        }
+        meta_path = _safe_path_under(
+            root, 'jobs', job_id, 'files', '.uploads', upload_id, 'meta.json', must_exist=False
+        )
+        _atomic_write_json(root, meta_path, meta)
+
     return {
         'upload_id': upload_id,
         'job': job_id,
@@ -1304,16 +1434,25 @@ def complete_chunked_upload(
         'uploaded_at': utcnow(),
         'uploaded_by': author,
     }
-    manifest = _load_files_manifest(root, tenant, job_id)
-    manifest['files'] = [f for f in manifest['files'] if isinstance(f, dict) and f.get('name') != safe_name]
-    manifest['files'].append(file_rec)
-    man_path = _safe_path_under(root, 'jobs', job_id, 'files', 'manifest.json', must_exist=False)
-    _atomic_write_json(root, man_path, manifest)
+    with _job_files_lock(root, job_id):
+        manifest = _load_files_manifest(root, tenant, job_id)
+        manifest['files'] = [f for f in manifest['files'] if isinstance(f, dict) and f.get('name') != safe_name]
+        manifest['files'].append(file_rec)
+        man_path = _safe_path_under(root, 'jobs', job_id, 'files', 'manifest.json', must_exist=False)
+        _atomic_write_json(root, man_path, manifest)
 
-    meta['status'] = 'completed'
-    meta['completed_at'] = utcnow()
-    meta['completed_file'] = file_rec
-    _atomic_write_json(root, meta_path, meta)
+        meta['status'] = 'completed'
+        meta['completed_at'] = utcnow()
+        meta['completed_file'] = file_rec
+        _atomic_write_json(root, meta_path, meta)
+
+    # Release server-staged temporary chunk files now that the assembled file passed sha256 & magic checks
+    for pp in part_paths:
+        try:
+            if pp.is_file() and not pp.is_symlink():
+                os.unlink(str(pp))
+        except OSError:
+            pass
     return {'file': file_rec, 'already_completed': False}
 
 
@@ -1377,31 +1516,25 @@ def start_job(
     else:
         title = str(pub.get('title') or job_id)
 
-    manifest = _load_files_manifest(root, tenant, job_id)
-    files = [f for f in manifest.get('files', []) if isinstance(f, dict) and f.get('sha256')]
+    with _job_files_lock(root, job_id):
+        manifest = _load_files_manifest(root, tenant, job_id)
+        files = [f for f in manifest.get('files', []) if isinstance(f, dict) and f.get('sha256')]
     if not files:
         raise TakeoffError(422, 'no_files_uploaded', 'Upload at least one plan file before starting a takeoff')
 
     bundle_sha = _bundle_sha256(files)
     words_sha = _owner_words_sha256(owner_words)
 
-    # Determine honest lane pause state
-    is_paused = bool(lane_paused)
-    if lane_paused is None:
-        env_paused = (os.environ.get('TAKEOFF_LANE_PAUSED') or '').strip().lower()
-        if env_paused in ('1', 'true', 'yes'):
-            is_paused = True
-        else:
-            idx_path = _safe_path_under(root, 'index.json', must_exist=False)
-            if idx_path.exists():
-                try:
-                    idx_doc = _read_json_file(root, idx_path)
-                    is_paused = bool(idx_doc.get('lane_paused', False))
-                except TakeoffError:
-                    is_paused = False
+    # Honest default (Contract §3): ALWAYS report accepted_not_processing unless a positive,
+    # fresh ingest signal exists (or explicitly overridden in test/config).
+    env_paused = (os.environ.get('TAKEOFF_LANE_PAUSED') or '').strip().lower()
+    if lane_paused is True or env_paused in ('1', 'true', 'yes'):
+        ingest_active = False
+    else:
+        ingest_active = _has_fresh_ingest_signal(root)
 
-    start_state = 'accepted_not_processing' if is_paused else 'queued'
-    next_step_plain = PAUSED_NEXT_STEP_PLAIN if is_paused else 'Queued — we will begin processing shortly.'
+    start_state = 'queued' if ingest_active else 'accepted_not_processing'
+    next_step_plain = 'Queued — we will begin processing shortly.' if ingest_active else PAUSED_NEXT_STEP_PLAIN
 
     # N7 dedupe & new-revision check across tenant requests
     existing = _scan_existing_requests(root, tenant)
@@ -1419,6 +1552,7 @@ def start_job(
                         'status': 'queued',
                         'status_label': STATUS_LABELS['queued'],
                         'next_step_plain': next_step_plain,
+                        'files': req.get('files') if isinstance(req.get('files'), list) else [],
                         'files_bundle_sha256': bundle_sha,
                         'owner_words_sha256': words_sha,
                     },
@@ -1434,6 +1568,16 @@ def start_job(
         target_job = job_id
         request_kind = 'new_job'
 
+    req_files = [
+        {
+            'name': f['name'],
+            'rel_path': f['rel_path'],
+            'sha256': f['sha256'],
+            'bytes': f['bytes'],
+            'mime': f['mime'],
+        }
+        for f in files
+    ]
     req_doc = {
         'schema_version': 'jamdash_takeoff_request_v1',
         'tenant': tenant,
@@ -1444,16 +1588,7 @@ def start_job(
         'owner_words_sha256': words_sha,
         'author': author,
         'created': now,
-        'files': [
-            {
-                'name': f['name'],
-                'rel_path': f['rel_path'],
-                'sha256': f['sha256'],
-                'bytes': f['bytes'],
-                'mime': f['mime'],
-            }
-            for f in files
-        ],
+        'files': req_files,
         'files_bundle_sha256': bundle_sha,
     }
     req_path = _safe_path_under(root, 'requests', f'{target_job}.json', must_exist=False)
@@ -1493,6 +1628,7 @@ def start_job(
             'status': 'queued',
             'status_label': STATUS_LABELS['queued'],
             'next_step_plain': next_step_plain,
+            'files': req_files,
             'files_bundle_sha256': bundle_sha,
             'owner_words_sha256': words_sha,
         },
