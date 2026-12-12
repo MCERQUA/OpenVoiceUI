@@ -884,6 +884,11 @@ connectAiradio();
                     // Fallback: no analyser — use random (legacy behavior)
                     this.wavePhase += 0.12 + this.amplitude * 0.1;
                     this.targetAmplitude = 0.3 + Math.random() * 0.7;
+                } else {
+                    // Sing-along mouth drive for 3D JamBot when music plays and AI is not speaking
+                    const singAmp = (typeof window.__mascotSingAmp === 'number' && window.__mascotSingAmp > 0.02)
+                        ? window.__mascotSingAmp : 0;
+                    this.targetAmplitude = singAmp > 0 ? Math.min(0.95, singAmp) : 0;
                 }
 
                 this.amplitude += (this.targetAmplitude - this.amplitude) * 0.25;
@@ -895,7 +900,7 @@ connectAiradio();
                 const time = Date.now() * 0.001;
 
                 // Draw real waveform from analyser when speaking with audio data
-                if (this.amplitude > 0.05 && an && this._tdBuf) {
+                if (this.isSpeaking && this.amplitude > 0.05 && an && this._tdBuf) {
                     const td = this._tdBuf;
                     const w = this.canvas.width;
                     const h = this.canvas.height;
@@ -2576,6 +2581,11 @@ connectAiradio();
                     this.animationId = null;
                 }
                 this._containersActive = false;
+                if (window.__musicTelemetry) {
+                    window.__musicTelemetry.active = false;
+                    window.__musicTelemetry.isBeat = false;
+                    window.__musicTelemetry.energy = 0;
+                }
                 const dom = this._dom;
                 if (dom && dom.partyContainer) dom.partyContainer.classList.remove('active');
                 if (dom && dom.oscContainer) dom.oscContainer.classList.remove('active');
@@ -2648,6 +2658,58 @@ connectAiradio();
 
                 const time = Date.now() / 1000;
                 const isBeat = this.detectBeat(fullBass);
+
+                // Track rolling beat-interval BPM & publish lightweight music telemetry for reactive faces (3D JamBot)
+                const curTrack = musicPlayer.currentTrack || '';
+                if (curTrack !== this._bpmTrack) {
+                    this._bpmTrack = curTrack;
+                    this._beatTimes = [];
+                    this._beatCount = 0;
+                    this._estimatedBpm = 104;
+                }
+                if (isBeat) {
+                    this._beatCount = (this._beatCount || 0) + 1;
+                    this._lastBeatTs = nowTs;
+                    const bt = this._beatTimes || (this._beatTimes = []);
+                    if (!bt.length || (nowTs - bt[bt.length - 1]) >= 280) {
+                        bt.push(nowTs);
+                        if (bt.length > 10) bt.shift();
+                        if (bt.length >= 4) {
+                            const diffs = [];
+                            for (let i = 1; i < bt.length; i++) {
+                                const d = bt[i] - bt[i - 1];
+                                if (d >= 300 && d <= 1200) diffs.push(d);
+                            }
+                            if (diffs.length >= 2) {
+                                diffs.sort((a, b) => a - b);
+                                const med = diffs[diffs.length >> 1];
+                                const rawBpm = 60000 / med;
+                                this._estimatedBpm = Math.max(65, Math.min(175, rawBpm));
+                            }
+                        }
+                    }
+                }
+                const mt = window.__musicTelemetry || (window.__musicTelemetry = {});
+                mt.active = true;
+                mt.bass = bass;
+                mt.subBass = subBass;
+                mt.lowMid = lowMid;
+                mt.mid = mid;
+                mt.highMid = highMid;
+                mt.treble = treble;
+                mt.fullBass = fullBass;
+                mt.energy = energy;
+                mt.isBeat = isBeat;
+                mt.beatCount = this._beatCount || 0;
+                mt.lastBeatTs = this._lastBeatTs || 0;
+                mt.bpm = this._estimatedBpm || 104;
+                mt.currentTime = musicPlayer.audio ? (musicPlayer.audio.currentTime || 0) : 0;
+                mt.duration = (musicPlayer.audio && isFinite(musicPlayer.audio.duration))
+                    ? musicPlayer.audio.duration
+                    : ((musicPlayer.currentMetadata && musicPlayer.currentMetadata.duration_seconds) || 0);
+                mt.track = curTrack;
+                mt.meta = musicPlayer.currentMetadata || null;
+                mt.ts = nowTs;
 
                 // Use the real values
                 const useBass = fullBass;
