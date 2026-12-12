@@ -360,3 +360,21 @@ def test_token_path_host_fallback_is_vault_not_compose(monkeypatch, tmp_path):
     p = host_broker.tenant_token_path("acme")
     assert p == tmp_path / "clients" / "acme" / "vault" / ".sec059-broker-token"
     assert "compose" not in p.parts
+
+
+@pytest.mark.parametrize('bad', ['x.test;touch /tmp/p', 'a b', '$(id).test', 'UPPER.test', "q'.test", 'a.test\nb'])
+def test_bad_mesh_domain_is_refused(monkeypatch, bad):
+    """OVU_MESH_DOMAIN reaches a shell command string: outside [a-z0-9.-] it counts as unconfigured."""
+    monkeypatch.setenv('OVU_MESH_DOMAIN', bad)
+    assert hb.mesh_domain() == ''
+    assert hb.lane_uri('x') == ''
+    assert not hb.is_lane_uri('x@' + bad)
+    called = []
+    monkeypatch.setattr(subprocess, 'run', lambda *a, **k: called.append(a))
+    assert hb.queue_vision_task_legacy(TENANT, 'subj', 'body') is False
+    assert not called
+
+
+def test_good_mesh_domain_is_kept(monkeypatch):
+    monkeypatch.setenv('OVU_MESH_DOMAIN', 'lanes-1.example.test')
+    assert hb.mesh_domain() == 'lanes-1.example.test'
