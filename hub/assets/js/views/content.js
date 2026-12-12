@@ -424,9 +424,68 @@ export async function media({ api }) {
       { what: 'your media library', icon: 'perm_media' })}`;
   }
 
-  const res = await api.get('brand.kit');
-  const ok = Boolean(res.ok && res.data && res.data.connected !== false);
-  const d = ok ? res.data : null;
+  const [uploadsRes, brandRes] = await Promise.all([
+    api.get('media.state'),
+    api.get('brand.kit')
+  ]);
+  const uploadsOk = Boolean(uploadsRes && uploadsRes.ok && uploadsRes.data && Array.isArray(uploadsRes.data.items));
+  const brandOk = Boolean(brandRes && brandRes.ok && brandRes.data && brandRes.data.connected !== false);
+
+  if (uploadsOk) {
+    const u = uploadsRes.data;
+    const images = u.images || [];
+    const videos = u.videos || [];
+    const audio = u.audio || [];
+    const docs = u.docs || [];
+    const other = u.other || [];
+    const visualCards = [
+      ...images.map(x => mediaAssetCard(x, 'Images')),
+      ...videos.map(x => mediaAssetCard(x, 'Video')),
+      ...docs.map(x => mediaAssetCard(x, 'Documents')),
+      ...other.map(x => mediaAssetCard(x, 'Files'))
+    ];
+    const libraryBody = !visualCards.length
+      ? notConnectedChart({
+          label: 'Uploaded brand & media files',
+          note: 'No images, videos, or documents uploaded yet',
+          icon: 'perm_media'
+        })
+      : `<div class="media" id="mediaGrid">${visualCards.join('')}</div>`;
+
+    const audioBody = audio.length
+      ? rows(audio.map(a => ({
+          icon: 'graphic_eq',
+          title: a.name,
+          meta: [a.meta, a.when && a.when !== '—' ? a.when : null].filter(Boolean).join(' · '),
+          side: a.url
+            ? `<a class="btn btn--small" href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">${icon('download')}Open</a>`
+            : pill('Audio', 'info')
+        })))
+      : notConnectedChart({ label: 'Audio & songs library', note: 'No audio tracks uploaded yet', icon: 'graphic_eq' });
+
+    return `
+      ${pageHead({
+        eyebrow: 'Content',
+        title: 'Media library',
+        sub: 'Images, videos, audio tracks, and documents uploaded for your business — ready to view or download.',
+        actions: [{ label: 'Ask for something new', kind: 'primary', icon: 'auto_awesome', href: '#/ask' }]
+      })}
+      ${subTabBar('media')}
+      <div data-content-media="live">
+        ${filterbar([
+          { label: 'Everything', val: 'all', count: u.total },
+          { label: 'Images', val: 'images', count: images.length, icon: 'image' },
+          { label: 'Video', val: 'video', count: videos.length, icon: 'movie' },
+          { label: 'Audio', val: 'audio', count: audio.length, icon: 'graphic_eq' },
+          { label: 'Documents', val: 'documents', count: docs.length, icon: 'description' }
+        ], 0, { group: 'media' })}
+        ${block({ title: 'Uploaded media', icon: 'perm_media', body: libraryBody })}
+        ${block({ title: 'Audio & songs', icon: 'graphic_eq', flush: audio.length > 0, body: audioBody })}
+      </div>`;
+  }
+
+  // Fallback to brand.kit when /api/biz/v1/media/uploads is 404/absent (or surface error honestly)
+  const d = brandOk ? brandRes.data : null;
   const logos = d ? d.logos : [];
   const other = d ? d.other : [];
   const docs = d ? d.docs : [];
@@ -438,13 +497,16 @@ export async function media({ api }) {
     ...docs.map(x => mediaAssetCard(x, 'Documents'))
   ];
 
-  const libraryBody = !ok || !cards.length
-    ? notConnectedChart({
-        label: 'Uploaded brand & media files',
-        note: !ok ? 'Could not read your brand media library right now' : 'No logos, images, or documents uploaded yet',
-        icon: 'perm_media'
-      })
-    : `<div class="media" id="mediaGrid">${cards.join('')}</div>`;
+  const isHardError = !brandOk && uploadsRes && !uploadsRes.ok && uploadsRes.status && uploadsRes.status !== 404;
+  const libraryBody = isHardError
+    ? liveBody(uploadsRes, () => '', { what: 'your media library', icon: 'perm_media' })
+    : (!brandOk || !cards.length
+        ? notConnectedChart({
+            label: 'Uploaded brand & media files',
+            note: !brandOk ? 'Could not read your brand media library right now' : 'No logos, images, or documents uploaded yet',
+            icon: 'perm_media'
+          })
+        : `<div class="media" id="mediaGrid">${cards.join('')}</div>`);
 
   return `
     ${pageHead({
@@ -454,17 +516,19 @@ export async function media({ api }) {
       actions: [{ label: 'Ask for something new', kind: 'primary', icon: 'auto_awesome', href: '#/ask' }]
     })}
     ${subTabBar('media')}
-    ${filterbar([
-      { label: 'Everything', val: 'all', count: ok ? total : undefined },
-      { label: 'Logos', val: 'logos', count: ok ? logos.length : undefined, icon: 'palette' },
-      { label: 'Images & files', val: 'files', count: ok ? other.length : undefined, icon: 'image' },
-      { label: 'Documents', val: 'documents', count: ok ? docs.length : undefined, icon: 'description' }
-    ], 0, { group: 'media' })}
-    ${block({ title: 'Brand & uploaded media', icon: 'perm_media', body: libraryBody })}
-    ${block({
-      title: 'Audio & songs', icon: 'graphic_eq',
-      body: notConnectedChart({ label: 'Audio & songs library', note: 'No audio tracks uploaded yet', icon: 'graphic_eq' })
-    })}`;
+    <div data-content-media="live">
+      ${filterbar([
+        { label: 'Everything', val: 'all', count: brandOk ? total : undefined },
+        { label: 'Logos', val: 'logos', count: brandOk ? logos.length : undefined, icon: 'palette' },
+        { label: 'Images & files', val: 'files', count: brandOk ? other.length : undefined, icon: 'image' },
+        { label: 'Documents', val: 'documents', count: brandOk ? docs.length : undefined, icon: 'description' }
+      ], 0, { group: 'media' })}
+      ${block({ title: 'Brand & uploaded media', icon: 'perm_media', body: libraryBody })}
+      ${block({
+        title: 'Audio & songs', icon: 'graphic_eq',
+        body: notConnectedChart({ label: 'Audio & songs library', note: 'No audio tracks uploaded yet', icon: 'graphic_eq' })
+      })}
+    </div>`;
 }
 
 /* ============================== CALENDAR ============================== */
@@ -703,7 +767,11 @@ export async function social({ api }) {
     return `
       ${pageHead({ eyebrow: 'Content', title: 'Social posts', sub: 'What has gone out and what is queued.' })}
       ${subTabBar('social')}
-      ${block({ body: notConnectedChart({ label: 'Social posts', note: 'No social posts recorded yet', icon: 'share' }) })}`;
+      <div data-content-social="live">
+        ${block({ body: res.status && res.status !== 404
+          ? liveBody(res, () => '', { what: 'your social posts', icon: 'share' })
+          : notConnectedChart({ label: 'Social posts', note: 'No social posts recorded yet', icon: 'share' }) })}
+      </div>`;
   }
 
   const d = res.data;
@@ -732,7 +800,7 @@ export async function social({ api }) {
       actions: [{ label: 'Open Social Media', kind: 'primary', icon: 'share', href: '#/social' }]
     })}
     ${subTabBar('social')}
-    <div class="social-charts-grid">
+    <div class="social-charts-grid" data-content-social="live">
       ${block({ title: 'Posts by stage', icon: 'donut_large', body: stageDonut })}
       ${block({
         title: 'All social posts', icon: 'share', flush: d.posts.length > 0,

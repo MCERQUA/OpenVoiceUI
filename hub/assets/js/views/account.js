@@ -202,16 +202,55 @@ export async function team({ api } = {}) {
 }
 
 export async function schedule({ api }) {
+  const head = pageHead({ eyebrow: 'Account', title: 'Staff scheduling',
+    sub: 'Logged crew hours, active shifts, and time entries across your jobs.' });
+  if (!api || !api.isLive) {
+    return `
+    ${head}
+    ${tiles([
+      api.unknownMetric('On shift today', { note: 'No shifts scheduled yet' }, { icon: 'badge' }),
+      api.unknownMetric('Hours logged (last 7d)', { note: 'No shifts scheduled yet' }, { icon: 'schedule' }),
+      api.unknownMetric('Payroll this period', { note: 'No payroll rates configured yet' }, { icon: 'payments' })
+    ])}
+    ${block({ title: 'Crew time entries', icon: 'calendar_view_week', body:
+      empty({ icon: 'calendar_view_week', title: 'No shifts or time entries logged yet', note: 'Staff shifts and logged hours will appear here once added for your team.' }) })}`;
+  }
+
+  const res = await api.get('account.staffSchedule');
+  const d = res.ok ? res.data : null;
+  const s = d ? d.summary : null;
+
   return `
-  ${pageHead({ eyebrow: 'Account', title: 'Staff scheduling',
-    sub: 'Who’s working when, and payroll for the period.' })}
-  ${tiles([
-    api.unknownMetric('On shift today', { note: 'No shifts scheduled yet' }, { icon: 'badge' }),
-    api.unknownMetric('Hours scheduled this week', { note: 'No shifts scheduled yet' }, { icon: 'schedule' }),
-    api.unknownMetric('Payroll this period', { note: 'No payroll period recorded yet' }, { icon: 'payments' })
-  ])}
-  ${block({ title: 'This week’s shifts', icon: 'calendar_view_week', body:
-    empty({ icon: 'calendar_view_week', title: 'No shifts scheduled yet', note: 'Staff shifts and scheduled hours will appear here once added for your team.' }) })}`;
+  ${head}
+  <div data-account-staff-schedule="live">
+    ${tiles(d && d.has_data ? [
+      api.metric({ value: s.on_today, display: String(s.on_today), state: s.on_today > 0 ? 'ok' : 'info',
+        icon: 'badge', label: 'Logged today', note: d.today }),
+      api.metric({ value: s.hours_7d, display: `${s.hours_7d}h`, state: 'ok',
+        icon: 'schedule', label: 'Hours logged (last 7d)', note: `${s.hours_total}h across ${s.total_entries} entries` }),
+      api.unknownMetric('Payroll this period', { note: 'No payroll rates configured yet' }, { icon: 'payments' })
+    ] : [
+      api.unknownMetric('On shift today', res.ok ? { note: 'No shifts logged yet' } : res, { icon: 'badge' }),
+      api.unknownMetric('Hours logged (last 7d)', res.ok ? { note: 'No time entries logged yet' } : res, { icon: 'schedule' }),
+      api.unknownMetric('Payroll this period', { note: 'No payroll rates configured yet' }, { icon: 'payments' })
+    ])}
+    ${block({ title: 'Crew time entries', icon: 'calendar_view_week', flush: Boolean(d && d.entries.length),
+      body: liveBody(res, data => data.entries.length
+        ? table({
+            cols: [
+              { label: 'Date', key: 'when', mute: true },
+              { label: 'Person', key: 'person', strong: true },
+              { label: 'Job', key: 'job' },
+              { label: 'Hours', num: true, get: r => r.hours !== null ? `${r.hours}h` : '—' },
+              { label: 'Crew', num: true, mute: true, get: r => r.crew_count !== null ? String(r.crew_count) : '—' },
+              { label: 'Notes', key: 'notes', mute: true }
+            ],
+            rows: data.entries
+          })
+        : empty({ icon: 'calendar_view_week', title: 'No shifts or time entries logged yet',
+            note: 'Staff shifts and logged crew hours will appear here once recorded.' }),
+        { what: 'your staff schedule', icon: 'calendar_view_week' }) })}
+  </div>`;
 }
 
 export async function locations({ api } = {}) {

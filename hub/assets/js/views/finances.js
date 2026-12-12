@@ -1,12 +1,17 @@
 /* FINANCES — revenue & P&L, invoices, expenses, vendors, tax & compliance.
-   Nothing here has a backing system yet (no accounting/POS integration, no
-   client-side invoicing). Drawn as the target design, labelled honestly,
-   same treatment Content > Calendar gets for the same reason. Distinct from
-   Account > Billing, which is JamBot's own subscription billing OF the
-   client, not the client's own books. */
+   Live mode reads tenant-scoped /api/biz/v1/payment, /cost_entry and /invoice
+   records with honest empty states when zero records exist (never fake $0 green).
+   Accounting/POS sync (QuickBooks/Xero) remains an optional connector card.
+   Distinct from Account > Billing, which is JamBot's own subscription billing. */
 
-import { pageHead, tiles, block, empty, icon } from '../ui.js';
+import { pageHead, tiles, block, empty, icon, table, pill, note, liveBody, esc } from '../ui.js';
 import { connectorCard, resolveConnectorState } from '../connector-card.js';
+
+function fmtMoney(n) {
+  if (typeof n !== 'number' || !Number.isFinite(n)) return '—';
+  const sign = n < 0 ? '-' : '';
+  return `${sign}$${Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
 
 async function accountingCard(api) {
   const connRes = api && api.isLive && typeof api.connectorStates === 'function'
@@ -16,24 +21,106 @@ async function accountingCard(api) {
 }
 
 export async function overview({ api }) {
+  const head = pageHead({ eyebrow: 'Finances', title: 'Your money, in one place',
+    sub: 'Revenue, expenses, profit and cash position for your business.' });
+
+  if (!api || !api.isLive) {
+    return `
+    ${head}
+    ${tiles([
+      api.unknownMetric('Revenue this month', { note: 'No payments recorded yet' }, { icon: 'payments' }),
+      api.unknownMetric('Expenses this month', { note: 'No expenses recorded yet' }, { icon: 'receipt_long' }),
+      api.unknownMetric('Net profit', { note: 'No entries recorded yet' }, { icon: 'trending_up' }),
+      api.unknownMetric('Cash position', { note: 'No bank feed connected yet' }, { icon: 'account_balance_wallet' })
+    ])}
+    ${block({ title: 'Recent transactions', icon: 'receipt', body:
+      empty({ icon: 'receipt', title: 'No transactions recorded yet', note: 'Payments and expenses recorded for your business will appear here.' }) })}`;
+  }
+
+  const res = await api.get('finance.overview');
+  const d = res.ok ? res.data : null;
+
+  const tileList = d ? [
+    d.has_payments
+      ? api.metric({ value: d.revenue_mtd, display: fmtMoney(d.revenue_mtd), state: 'ok',
+          icon: 'payments', label: `Revenue (${d.month})`, note: `${d.counts.payments} recorded payment${d.counts.payments === 1 ? '' : 's'}` })
+      : api.unknownMetric('Revenue this month', { note: 'No payments recorded yet' }, { icon: 'payments' }),
+    d.has_expenses
+      ? api.metric({ value: d.expenses_mtd, display: fmtMoney(d.expenses_mtd), state: 'ok',
+          icon: 'receipt_long', label: `Expenses (${d.month})`, note: `${d.counts.expenses} recorded expense${d.counts.expenses === 1 ? '' : 's'}`,
+          link: { href: '#/finances/expenses', label: 'See all' } })
+      : api.unknownMetric('Expenses this month', { note: 'No expenses recorded yet' }, { icon: 'receipt_long' }),
+    d.has_data
+      ? api.metric({ value: d.net_mtd, display: fmtMoney(d.net_mtd), state: d.net_mtd >= 0 ? 'ok' : 'warn',
+          icon: 'trending_up', label: `Net (${d.month})`, note: 'Recorded payments minus expenses',
+          link: { href: '#/finances/pnl', label: 'Monthly P&L' } })
+      : api.unknownMetric('Net profit', { note: 'No entries recorded yet' }, { icon: 'trending_up' }),
+    d.awaiting_invoices !== null
+      ? api.metric({ value: d.awaiting_invoices, display: fmtMoney(d.awaiting_invoices), state: 'info',
+          icon: 'account_balance_wallet', label: 'Awaiting invoice payment',
+          link: { href: '#/payments/invoices', label: 'Invoices' } })
+      : api.unknownMetric('Cash position', { note: 'No bank feed connected yet' }, { icon: 'account_balance_wallet' })
+  ] : [
+    api.unknownMetric('Revenue this month', res, { icon: 'payments' }),
+    api.unknownMetric('Expenses this month', res, { icon: 'receipt_long' }),
+    api.unknownMetric('Net profit', res, { icon: 'trending_up' }),
+    api.unknownMetric('Cash position', res, { icon: 'account_balance_wallet' })
+  ];
+
   return `
-  ${pageHead({ eyebrow: 'Finances', title: 'Your money, in one place',
-    sub: 'Revenue, expenses, profit and cash position for your business.' })}
-  ${tiles([
-    api.unknownMetric('Revenue this month', { note: 'No payments recorded yet' }, { icon: 'payments' }),
-    api.unknownMetric('Expenses this month', { note: 'No expenses recorded yet' }, { icon: 'receipt_long' }),
-    api.unknownMetric('Net profit', { note: 'No entries recorded yet' }, { icon: 'trending_up' }),
-    api.unknownMetric('Cash position', { note: 'No entries recorded yet' }, { icon: 'account_balance_wallet' })
-  ])}
-  ${block({ title: 'Recent transactions', icon: 'receipt', body:
-    empty({ icon: 'receipt', title: 'No transactions recorded yet', note: 'Payments and expenses recorded for your business will appear here.' }) })}`;
+  ${head}
+  <div data-finances-overview="live">
+    ${tiles(tileList)}
+    ${block({ title: 'Recent transactions', icon: 'receipt', flush: Boolean(d && d.transactions.length),
+      body: liveBody(res, data => data.transactions.length
+        ? table({
+            cols: [
+              { label: 'Date', key: 'when', mute: true },
+              { label: 'Description', key: 'title', strong: true },
+              { label: 'Category', html: true, get: r => pill(r.category, r.kind === 'payment' ? 'ok' : 'neutral') },
+              { label: 'Amount', num: true, html: true, get: r =>
+                `<span style="font-weight:650;color:${r.signed >= 0 ? 'var(--ok)' : 'var(--ink)'}">${esc(r.signed >= 0 ? `+${fmtMoney(r.amount)}` : fmtMoney(-r.amount))}</span>` }
+            ],
+            rows: data.transactions
+          })
+        : empty({ icon: 'receipt', title: 'No transactions recorded yet', note: 'Payments and expenses recorded for your business will appear here.' }),
+        { what: 'your transactions', icon: 'receipt' }) })}
+  </div>`;
 }
 
 export async function pnl({ api } = {}) {
+  const head = pageHead({ eyebrow: 'Finances', title: 'Revenue & P&L',
+    sub: 'What came in, what went out, and what you kept — month by month.' });
+  const card = await accountingCard(api);
+
+  if (!api || !api.isLive) {
+    return `${head}${card}`;
+  }
+
+  const res = await api.get('finance.pnl');
+  const d = res.ok ? res.data : null;
   return `
-  ${pageHead({ eyebrow: 'Finances', title: 'Revenue & P&L',
-    sub: 'What came in, what went out, and what you kept — month by month.' })}
-  ${await accountingCard(api)}`;
+  ${head}
+  <div data-finances-pnl="live">
+    ${d && d.has_data ? note('Computed from recorded JamBot payments and expenses. Connect an accounting tool below for full bookkeeping sync.') : ''}
+    ${block({ title: 'Monthly summary', icon: 'trending_up', flush: Boolean(d && d.months.length),
+      body: liveBody(res, data => data.months.length
+        ? table({
+            cols: [
+              { label: 'Month', key: 'month', strong: true },
+              { label: 'Revenue', num: true, get: r => fmtMoney(r.revenue) },
+              { label: 'Expenses', num: true, get: r => fmtMoney(r.expenses) },
+              { label: 'Net', num: true, html: true, get: r =>
+                `<span style="font-weight:650;color:${r.net >= 0 ? 'var(--ok)' : 'var(--bad)'}">${esc(fmtMoney(r.net))}</span>` },
+              { label: 'Entries', key: 'entries', num: true, mute: true }
+            ],
+            rows: data.months
+          })
+        : empty({ icon: 'trending_up', title: 'No financial entries recorded yet',
+            note: 'Monthly revenue, expenses and net profit will calculate automatically once payments or expenses are recorded.' }),
+        { what: 'your monthly P&L', icon: 'trending_up' }) })}
+    ${card}
+  </div>`;
 }
 
 export async function invoices({ api } = {}) {
@@ -50,19 +137,81 @@ export async function invoices({ api } = {}) {
 }
 
 export async function expenses({ api } = {}) {
+  const head = pageHead({ eyebrow: 'Finances', title: 'Expenses',
+    sub: 'Everything spent running the business, by category and job.' });
+  const card = await accountingCard(api);
+
+  if (!api || !api.isLive) {
+    return `${head}${card}`;
+  }
+
+  const res = await api.get('finance.expenses');
+  const d = res.ok ? res.data : null;
+
   return `
-  ${pageHead({ eyebrow: 'Finances', title: 'Expenses',
-    sub: 'Everything spent running the business, categorised automatically.' })}
-  ${await accountingCard(api)}`;
+  ${head}
+  <div data-finances-expenses="live">
+    ${d && d.has_data ? tiles([
+      api.metric({ value: d.mtd, display: fmtMoney(d.mtd), state: 'ok', icon: 'receipt_long', label: `Spent (${d.month})` }),
+      api.metric({ value: d.total, display: fmtMoney(d.total), state: 'ok', icon: 'payments', label: 'Total recorded', note: `${d.count} entries` }),
+      ...(d.categories[0] ? [api.metric({ value: d.categories[0].amount, display: fmtMoney(d.categories[0].amount), state: 'info', icon: 'category', label: `Top category: ${d.categories[0].label}` })] : [])
+    ]) : ''}
+    ${block({ title: 'Recorded expenses', icon: 'receipt_long', flush: Boolean(d && d.expenses.length),
+      body: liveBody(res, data => data.expenses.length
+        ? table({
+            cols: [
+              { label: 'Date', key: 'when', mute: true },
+              { label: 'Description', key: 'description', strong: true },
+              { label: 'Category', html: true, get: r => pill(r.kind_label, 'neutral') },
+              { label: 'Qty', num: true, mute: true, get: r => r.qty !== null ? `${r.qty}${r.unit ? ` ${r.unit}` : ''}` : '—' },
+              { label: 'Amount', num: true, get: r => fmtMoney(r.amount) }
+            ],
+            rows: data.expenses
+          })
+        : empty({ icon: 'receipt_long', title: 'No expenses recorded yet',
+            note: 'Material, labor, fuel, equipment and subcontractor costs recorded for your jobs will appear here.' }),
+        { what: 'your expenses', icon: 'receipt_long' }) })}
+    ${card}
+  </div>`;
 }
 
-export async function vendors() {
+export async function vendors({ api } = {}) {
+  const live = Boolean(api && api.isLive);
+  const head = pageHead({ eyebrow: 'Finances', title: 'Vendors',
+    sub: 'Everyone you buy from — suppliers, vendors and contact details.',
+    actions: live ? [] : [{ label: 'Add a vendor', icon: 'add_business' }] });
+  if (!live) {
+    return `${head}
+    ${block({ body: empty({ icon: 'store', title: 'No vendors added yet',
+      note: 'Your supplier list, payment terms, and open bills will appear here once added.' }) })}`;
+  }
+  const res = await api.get('finance.vendors');
+  const d = res.ok ? res.data : null;
   return `
-  ${pageHead({ eyebrow: 'Finances', title: 'Vendors',
-    sub: 'Everyone you buy from — contact details, terms, and what you owe.',
-    actions: [{ label: 'Add a vendor', icon: 'add_business' }] })}
-  ${block({ body: empty({ icon: 'store', title: 'No vendors added yet',
-    note: 'Your supplier list, payment terms, and open bills will appear here once added.' }) })}`;
+  ${head}
+  <div data-finances-vendors="live">
+    ${d && d.has_data ? tiles([
+      api.metric({ value: d.count, display: String(d.count), state: 'ok', icon: 'store', label: 'Vendors & suppliers' }),
+      api.metric({ value: d.suppliers_count, display: String(d.suppliers_count), state: 'info', icon: 'local_shipping', label: 'Suppliers' }),
+      api.metric({ value: d.vendors_count, display: String(d.vendors_count), state: 'info', icon: 'storefront', label: 'Vendors' })
+    ]) : ''}
+    ${block({ title: 'Suppliers & vendors', icon: 'store', flush: Boolean(d && d.vendors.length),
+      body: liveBody(res, data => data.vendors.length
+        ? table({
+            cols: [
+              { label: 'Name', key: 'name', strong: true },
+              { label: 'Company', key: 'company' },
+              { label: 'Type', html: true, get: r => pill(r.type_label, r.type === 'vendor' ? 'ok' : 'info') },
+              { label: 'Phone', key: 'phone', mute: true },
+              { label: 'Email', key: 'email', mute: true },
+              { label: 'Updated', key: 'updated', mute: true }
+            ],
+            rows: data.vendors
+          })
+        : empty({ icon: 'store', title: 'No vendors or suppliers recorded yet',
+            note: 'Contacts tagged as vendor or supplier via your agent will appear here.' }),
+        { what: 'your vendors', icon: 'store' }) })}
+  </div>`;
 }
 
 export async function tax() {

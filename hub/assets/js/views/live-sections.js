@@ -218,19 +218,29 @@ export const payments = {
 /* ============================== TEAM ============================== */
 export const team = {
   async overview({ api }) {
-    const [res, hub, kit] = await Promise.all([
+    const [res, hub, storedRes, kit] = await Promise.all([
       api.get('team.roster'),
       api.get('hub.summary'),
+      api.get('team.files').catch(() => ({ ok: false })),
       api.get('brand.kit').catch(() => ({ ok: false }))
     ]);
     const sec = hub.ok ? hub.data.sections.team : null;
-    const files = kit && kit.ok && kit.data
+    const storedFiles = storedRes && storedRes.ok && Array.isArray(storedRes.data?.files)
+      ? storedRes.data.files.map(f => ({
+          name: f.name,
+          url: f.url,
+          _cat: f.kind === 'image' ? 'Image' : f.kind === 'doc' ? 'Document' : 'Stored file',
+          meta: [f.size_label, f.when !== '—' ? f.when : null].filter(Boolean).join(' · ') || 'Stored file'
+        }))
+      : [];
+    const kitFiles = kit && kit.ok && kit.data
       ? [
-          ...(kit.data.docs || []).map(f => ({ ...f, _cat: 'Document' })),
-          ...(kit.data.other || []).map(f => ({ ...f, _cat: 'File' })),
-          ...(kit.data.logos || []).map(f => ({ ...f, _cat: 'Logo' }))
+          ...(kit.data.docs || []).map(f => ({ ...f, _cat: 'Document', meta: 'Document' })),
+          ...(kit.data.other || []).map(f => ({ ...f, _cat: 'File', meta: 'File' })),
+          ...(kit.data.logos || []).map(f => ({ ...f, _cat: 'Logo', meta: 'Logo' }))
         ]
       : [];
+    const files = storedFiles.length ? storedFiles : kitFiles;
     return `
     ${pageHead({ eyebrow: 'Team', title: 'Your team',
       sub: sec && sec.state === 'live' ? sec.reason + '.' : 'Everyone on your crew, in one place.' })}
@@ -251,9 +261,9 @@ export const team = {
         action: { label: 'All files', href: '#/team/files' },
         body: files.length
           ? rows(files.slice(0, 6).map(f => ({
-              icon: f._cat === 'Document' ? 'description' : 'folder_shared',
+              icon: f._cat === 'Document' ? 'description' : f._cat === 'Image' ? 'image' : 'folder_shared',
               title: f.name || f.filename || 'Uploaded file',
-              meta: f._cat,
+              meta: f.meta || f._cat,
               side: pill(f._cat, 'info')
             })))
           : empty({ icon: 'folder_shared', title: 'No files uploaded yet', note: 'Photos, sign-offs, and documents uploaded for your business will appear here.' }) })}
@@ -267,24 +277,64 @@ export const team = {
   },
 
   async files({ api }) {
-    const kit = await api.get('brand.kit').catch(() => ({ ok: false }));
-    const files = kit && kit.ok && kit.data
+    const [storedRes, kit] = await Promise.all([
+      api.get('team.files'),
+      api.get('brand.kit').catch(() => ({ ok: false }))
+    ]);
+    const head = pageHead({ eyebrow: 'Team', title: 'Shared files', sub: 'Every photo, sign-off and document stored for your business.' });
+    const kitFiles = kit && kit.ok && kit.data
       ? [
           ...(kit.data.docs || []).map(f => ({ ...f, _cat: 'Document' })),
           ...(kit.data.other || []).map(f => ({ ...f, _cat: 'File' })),
           ...(kit.data.logos || []).map(f => ({ ...f, _cat: 'Logo' }))
         ]
       : [];
-    return `
-    ${pageHead({ eyebrow: 'Team', title: 'Shared files', sub: 'Every photo and document uploaded for your business.' })}
-    ${block({ flush: files.length > 0, body: files.length
-      ? rows(files.map(f => ({
+
+    // If /api/biz/v1/files is live (ok), render stored files via liveBody; on non-404 error, surface honestly.
+    // On 404 (older container before OVU #709 rolls), gracefully fall back to brand.kit uploads if any exist.
+    const isNotBuiltYet = !storedRes.ok && (storedRes.status === 404 || storedRes.kind === 'not_connected');
+    if (isNotBuiltYet && kitFiles.length) {
+      return `${head}
+      <div data-team-files="live">
+        ${block({ flush: true, body: rows(kitFiles.map(f => ({
           icon: f._cat === 'Document' ? 'description' : 'folder_shared',
           title: f.name || f.filename || 'Uploaded file',
           meta: f._cat,
           side: f.url ? btn({ label: 'Open', small: true, href: f.url, target: '_blank' }) : pill(f._cat, 'info')
-        })))
-      : empty({ icon: 'folder_shared', title: 'No files uploaded yet', note: 'Photos, sign-offs, and documents uploaded for your business will appear here.' }) })}`;
+        }))) })}
+      </div>`;
+    }
+
+    const storedBlock = block({
+      title: 'Stored files',
+      icon: 'folder_shared',
+      flush: Boolean(storedRes.ok && storedRes.data && storedRes.data.files.length),
+      body: liveBody(storedRes, d => d.files.length
+        ? rows(d.files.map(f => ({
+            icon: f.kind === 'doc' ? 'description' : f.kind === 'image' ? 'image' : f.kind === 'audio' ? 'graphic_eq' : f.kind === 'video' ? 'movie' : 'folder_shared',
+            title: f.name,
+            meta: [f.content_type, f.size_label, f.when !== '—' ? f.when : null, f.created_by ? `by ${f.created_by}` : null].filter(Boolean).join(' · '),
+            side: f.url ? btn({ label: 'Open', small: true, href: f.url, target: '_blank' }) : pill(f.kind, 'info')
+          })))
+        : empty({ icon: 'folder_shared', title: 'No files uploaded yet', note: 'Photos, sign-offs, and documents stored for your business will appear here.' }),
+        { what: 'your shared files', icon: 'folder_shared' })
+    });
+
+    const uploadsBlock = kitFiles.length
+      ? block({
+          title: 'Workspace uploads',
+          icon: 'perm_media',
+          flush: true,
+          body: rows(kitFiles.map(f => ({
+            icon: f._cat === 'Document' ? 'description' : 'folder_shared',
+            title: f.name || f.filename || 'Uploaded file',
+            meta: f._cat,
+            side: f.url ? btn({ label: 'Open', small: true, href: f.url, target: '_blank' }) : pill(f._cat, 'info')
+          })))
+        })
+      : '';
+
+    return `${head}<div data-team-files="live">${storedBlock}${uploadsBlock}</div>`;
   }
 };
 
@@ -554,36 +604,4 @@ export const inventory = {
   }
 };
 
-/* ============================== WEBSITE / CONTENT (inline-demo pages) ==============================
-   These fixture pages carry the demo business's forms, topic map, blog pace and an illustrative
-   calendar written into the page. Live: say plainly that they are not shown here yet. */
-export const website = {
-  async forms() {
-    return `${pageHead({ eyebrow: 'Website', title: 'Forms & enquiries', sub: 'Every contact form on your site, and whether enquiries reach you.' })}
-    ${block({ body: empty({ icon: 'dynamic_form', title: 'No form test logs yet', note: 'New enquiries from your website forms appear automatically under Customers › Leads.' }) })}`;
-  },
-  async map() {
-    return `${pageHead({ eyebrow: 'Website', title: 'Topic map', sub: 'The questions your customers ask, and which ones your site answers.' })}
-    ${block({ body: empty({ icon: 'account_tree', title: 'No topic map published here yet', note: 'Your SEO keyword and topic research lives under Get Found › Reports.' }) })}`;
-  },
-  async blog() {
-    return `${pageHead({ eyebrow: 'Website', title: 'Blog engine', sub: 'Articles that answer what your customers search for.' })}
-    ${block({ body: empty({ icon: 'article', title: 'No scheduled articles yet', note: 'Published and queued articles for your website appear under Content › Articles.' }) })}`;
-  }
-};
-export const content = {
-  async calendar() {
-    return `${pageHead({ eyebrow: 'Content', title: 'Content calendar', sub: 'Everything planned across your channels.' })}
-    ${block({ body: empty({ icon: 'calendar_month', title: 'No scheduled items yet', note: 'Scheduled articles and social posts will appear here.' }) })}`;
-  },
-  async approvals() {
-    return `${pageHead({ eyebrow: 'Content', title: 'Waiting for you',
-      sub: 'Nothing goes out until you say so.' })}
-    ${block({ body: empty({ icon: 'done_all', title: 'You are all caught up', note: 'Drafts waiting for your approval will appear here.' }) })}`;
-  },
-  async social() {
-    return `${pageHead({ eyebrow: 'Content', title: 'Social posts',
-      sub: 'What has gone out, what is queued, and how each post did.' })}
-    ${block({ body: empty({ icon: 'share', title: 'No social posts yet', note: 'Posts created for your business will appear here.' }) })}`;
-  }
-};
+/* Website and Content live views now live directly in views/website.js and views/content.js. */
