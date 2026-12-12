@@ -24,7 +24,7 @@ and a source that could not be read says so. It never shows up as "nothing happe
               through POST /api/biz/v1/feed/posts: services/biz/feed_posts.py). A post that answers a card
               (reply_to) and an owner's comment are updates on that card, never cards of their own.
     promises  host snapshot, this tenant only: <db dir>/feed-inbound/promises.json, written by the host
-              (MIKE-AI scripts/feed/client-feed-inbound.py) from the promise registry rows whose OWN tenant
+              (operator-repo scripts/feed/client-feed-inbound.py) from the promise registry rows whose OWN tenant
               field is this business. Read-only cards (follow-ups set, sent, not confirmed, cancelled).
     social    host snapshot, this tenant only: <db dir>/feed-inbound/social.json, the social posts being
               prepared for this business (the social-post job store). Read-only. The platform's pending-posts

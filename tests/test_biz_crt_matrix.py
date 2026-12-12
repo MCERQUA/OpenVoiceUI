@@ -250,7 +250,7 @@ def _rid(w, t):
 def _snapshot(h, w):
     h.staff()
     out = {}
-    store = h.app.extensions['biz']['sandbox:josh']
+    store = h.app.extensions['biz']['sandbox:globex']
     for t in TARGETS:
         r = h.c.get(f'{B}/{COLL[t]}/{_rid(w, t)}', headers=h.h, base_url=h.base).get_json()
         out[t] = (json.dumps(r.get('data'), sort_keys=True), r.get('archived_at'))
@@ -308,7 +308,7 @@ def _get(h, coll, rid):
     return h.ok(h.get(f'/{coll}/{rid}'))
 
 
-EDIT = {'company': {'name': 'Contractors Choice Agency Sandbox Two'}, 'account': {'name': 'Acme Builders Two LLC'},
+EDIT = {'company': {'name': 'Acme Risk Agency Sandbox Two'}, 'account': {'name': 'Acme Builders Two LLC'},
         'party': {'name': 'Renamed Electric Inc'}, 'link': {'status': 'ended'},
         'project': {'contract_ai_parties': ['Mesa Health District', 'Anyone LLC']},
         'assignment': {'trade_category': 'plumbing'}, 'set': {'name': 'renamed set'}, 'set_newer': {'name': 'renamed'},
@@ -354,7 +354,7 @@ def _act(h, w, verb, t, actor, n):
         return r.status_code, f'staff archive {s.status_code}; ' + str((r.get_json() or {}).get('code'))
     if verb == 'create':
         if t == 'company':
-            r = a.post('/company', {'data': {'name': 'Contractors Choice Agency Sandbox'}})
+            r = a.post('/company', {'data': {'name': 'Acme Risk Agency Sandbox'}})
         elif t in ('account', 'party', 'project', 'doc_cert', 'doc_endorsement', 'doc_waiver_ok', 'doc_contract'):
             # create a look-alike, then point the record the verdict reads at it (the step that would make it count)
             if t in ('account', 'party'):
@@ -747,7 +747,7 @@ def test_matrix_lists_every_record_the_code_reads(h, dirs, monkeypatch):
     w, w2 = _rich_world(h)
     h.staff()
     h.ok(h.post(f'/crt/assignment/{w2["asg"]["id"]}/review'), 201)
-    store = h.app.extensions['biz']['sandbox:josh']
+    store = h.app.extensions['biz']['sandbox:globex']
     tr = _Trace()
     with monkeypatch.context() as mp:
         tr.store(mp, store)
@@ -961,7 +961,7 @@ def test_every_route_of_the_full_app_is_classified_by_side_effect(monkeypatch, t
 def _db_fingerprint(dirs):
     import hashlib
     import sqlite3
-    conn = sqlite3.connect(f"file:{dirs['a'] / 'sandboxes' / 'josh' / 'business.db'}?mode=ro", uri=True)
+    conn = sqlite3.connect(f"file:{dirs['a'] / 'sandboxes' / 'globex' / 'business.db'}?mode=ro", uri=True)
     try:
         rows = conn.execute('SELECT id, data, version, archived_at FROM records ORDER BY id').fetchall()
         act = conn.execute('SELECT COUNT(*) FROM activity').fetchone()[0]
@@ -1325,7 +1325,7 @@ def _field_world(h, key, n):
 def test_every_field_the_verdict_reads_is_matrixed(h, dirs, monkeypatch):
     from services.biz.packs import risk_transfer as rt
     w0 = world(h, party_name='Fields Trace Inc')
-    store = h.app.extensions['biz']['sandbox:josh']
+    store = h.app.extensions['biz']['sandbox:globex']
     tr = _Trace()
     with monkeypatch.context() as mp:
         tr.store(mp, store)

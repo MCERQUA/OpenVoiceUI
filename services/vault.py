@@ -35,10 +35,9 @@ def _platform_config_dir() -> Path:
 
     Order of precedence:
       1. PLATFORM_CONFIG_DIR env var (explicit override — set by Pinokio
-         install.js or npm postinstall)
-      2. /mnt/system/base — Docker mode (the JamBot multi-tenant deployment)
-      3. $XDG_CONFIG_HOME/openvoiceui — XDG standard for desktop installs
-      4. Current working directory — last-resort fallback for dev/test
+         install.js, npm postinstall, or a multi-tenant operator's compose env)
+      2. $XDG_CONFIG_HOME/openvoiceui — XDG standard for desktop installs
+      3. Current working directory — last-resort fallback for dev/test
 
     All platform-level config files (platform-credentials.json,
     .platform-oauth.env, .platform-keys.env, etc.) are located here.
@@ -46,9 +45,6 @@ def _platform_config_dir() -> Path:
     explicit = os.getenv('PLATFORM_CONFIG_DIR', '').strip()
     if explicit:
         return Path(explicit)
-    docker_path = Path('/mnt/system/base')
-    if docker_path.is_dir():
-        return docker_path
     xdg_config = Path(os.getenv('XDG_CONFIG_HOME', str(Path.home() / '.config')))
     xdg_path = xdg_config / 'openvoiceui'
     if xdg_path.is_dir():
@@ -60,16 +56,16 @@ _PLATFORM_CONFIG_DIR = _platform_config_dir()
 _PLATFORM_CATALOG_PATH = _PLATFORM_CONFIG_DIR / 'platform-credentials.json'
 _PLATFORM_OAUTH_PATH = _PLATFORM_CONFIG_DIR / 'platform-oauth.json'  # legacy
 _PLATFORM_OAUTH_ENV = _PLATFORM_CONFIG_DIR / '.platform-oauth.env'   # Phase 1.5
-_CLIENTS_DIR = Path('/mnt/clients')
-_PLUGINS_DIR = Path('/app/plugins')
+from services.paths import clients_root as _clients_root, PLUGIN_DIR as _PLUGINS_DIR
+_CLIENTS_DIR = _clients_root() or Path('/nonexistent-ovu-clients-root')
 _OPENCLAW_CONFIG_PATH = Path('/app/runtime/openclaw.json')
 
 # Inside container, vault is mounted at /app/runtime/vault
-# which maps to /mnt/clients/<user>/vault on the host
+# which maps to <OVU_CLIENTS_ROOT>/<user>/vault on the host
 _RUNTIME_VAULT_DIR = Path('/app/runtime/vault')
 
 # Fallback paths for local / dev mode. NEVER a shared dir: hosted tenant
-# containers have no /mnt/clients, and the old '/tmp/vault-clients' fallback was
+# containers have no OVU_CLIENTS_ROOT mount, and the old '/tmp/vault-clients' fallback was
 # writable by the terminal's sandbox user, which could pre-plant the compose env
 # file and its '.vault-tmp' name as a symlink so a credential save wrote the key
 # plus sandbox-chosen lines into /app/server.py (review 2 of PR #597, H-A). The
@@ -218,7 +214,7 @@ def _safe_exists(path: Path) -> bool:
     """Path.exists() that returns False on PermissionError instead of raising.
     Needed because stat() requires directory search permission on every
     ancestor, which fails when openvoiceui container tries to stat paths
-    under /mnt/clients/<user>/openclaw/ (chmod 700 mike:mike).
+    under <clients-root>/<user>/openclaw/ (chmod 700 mike:mike).
     """
     try:
         return path.is_file()
@@ -289,8 +285,8 @@ def _now_iso() -> str:
 def _vault_dir(username: str) -> Path:
     """
     Get vault directory for a client.
-    Inside container: /app/runtime/vault (mounted from /mnt/clients/<user>/vault)
-    On host: /mnt/clients/<user>/vault
+    Inside container: /app/runtime/vault (mounted from <clients-root>/<user>/vault)
+    On host: <clients-root>/<user>/vault
     """
     if _RUNTIME_VAULT_DIR.exists():
         return _RUNTIME_VAULT_DIR
@@ -960,11 +956,11 @@ def get_credentials_status(username: str) -> list[dict]:
 # Sync engine — push credentials to consumers
 #
 # Phase 1.5 architecture:
-#   - Credentials are stored in /mnt/clients/<user>/vault/credentials.json
+#   - Credentials are stored in <clients-root>/<user>/vault/credentials.json
 #   - Sync writes the corresponding env vars to the per-client env files
 #     that Docker loads at container startup:
-#       openclaw consumers   → /mnt/clients/<user>/compose/.openclaw.env
-#       openvoiceui consumers → /mnt/clients/<user>/compose/.env
+#       openclaw consumers   → <clients-root>/<user>/compose/.openclaw.env
+#       openvoiceui consumers → <clients-root>/<user>/compose/.env
 #   - openclaw.json uses ${MINIMAX_API_KEY} substitution, so setting the
 #     env var is sufficient — we NEVER write into openclaw.json directly
 #   - After writes, the affected container(s) are restarted via docker socket
@@ -1017,7 +1013,7 @@ def sync_credential(username: str, cred_id: str) -> set[str]:
                 # through the JamBot provisioning service's PUT /config/<plugin>/<user>
                 # endpoint instead of writing the plugin's .env directly. The
                 # provision service runs as mike on the host with full access
-                # to /mnt/clients/<user>/<plugin>/ (chmod 700 mike:mike) which
+                # to <clients-root>/<user>/<plugin>/ (chmod 700 mike:mike) which
                 # the openvoiceui container cannot reach. The service handles
                 # the file write AND the container restart in one call.
                 #
@@ -1140,7 +1136,7 @@ def _update_env_file(path: Path, updates: dict) -> bool:
 
     # Try atomic write via tmp + rename first (works when parent dir is writable).
     # Fall back to direct write if the parent dir isn't writable but the file
-    # itself is — this is the case for /mnt/system/base/.platform-oauth.env
+    # itself is — this is the case for <platform-dir>/.platform-oauth.env
     # which is bind-mounted as a single file rw, with parent dir read-only.
     tmp = None
     try:
@@ -1180,7 +1176,7 @@ def _sync_to_plugin_via_provision_service(
       2. Restarts the plugin container so new values take effect
 
     We use this instead of writing env files directly because plugin data
-    dirs are typically /mnt/clients/<user>/<plugin>/ owned 700 mike:mike —
+    dirs are typically <clients-root>/<user>/<plugin>/ owned 700 mike:mike —
     not accessible from inside the openvoiceui container. The provision
     service runs as mike on the host and has full access.
 
@@ -2058,7 +2054,7 @@ def get_current_model_selection(username: str) -> dict:
     Resolution order:
       1. /app/runtime/openclaw-client.json — Phase 1.5 single-file bind mount
          (bypasses 700-perm parent dir; read-only)
-      2. /mnt/clients/<user>/openclaw/openclaw.json — direct host path
+      2. <clients-root>/<user>/openclaw/openclaw.json — direct host path
          (usually fails PermissionError from the openvoiceui container)
       3. /app/runtime/openclaw.json — fallback runtime path
 

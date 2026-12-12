@@ -87,13 +87,13 @@ def test_brand_vision_reader_positive_and_negative_controls(tmp_path: Path):
     assert payload['payload_schema'] == 'brand-vision/1'
 
     # Negative control 1: non-test-dev tenant ALWAYS not_enabled (even with planted valid slice!)
-    db_other = tmp_path / 'allstate'
+    db_other = tmp_path / 'acme'
     (db_other / 'feed-inbound').mkdir(parents=True)
     (db_other / 'feed-inbound' / 'brand-vision-internal.json').write_text(json.dumps(_sample_slice('test-dev')), encoding='utf-8')
-    st_o1, p_o1, _ = read_internal_brand_vision(_FakeStore(db_other, 'allstate'))
+    st_o1, p_o1, _ = read_internal_brand_vision(_FakeStore(db_other, 'acme'))
     assert st_o1 == 'not_enabled' and p_o1 is None
-    (db_other / 'feed-inbound' / 'brand-vision-internal.json').write_text(json.dumps(_sample_slice('allstate')), encoding='utf-8')
-    st_o2, p_o2, _ = read_internal_brand_vision(_FakeStore(db_other, 'allstate'))
+    (db_other / 'feed-inbound' / 'brand-vision-internal.json').write_text(json.dumps(_sample_slice('acme')), encoding='utf-8')
+    st_o2, p_o2, _ = read_internal_brand_vision(_FakeStore(db_other, 'acme'))
     assert st_o2 == 'not_enabled' and p_o2 is None
 
     # Negative control 2: wrong raw.tenant inside test-dev -> refused
@@ -140,20 +140,20 @@ def test_brand_vision_http_route_test_dev_controls(monkeypatch: pytest.MonkeyPat
     assert body['counts']['evidence'] == 1
 
     # Negative control: mismatched raw.tenant -> 403 refused
-    (fi / 'brand-vision-internal.json').write_text(json.dumps(_sample_slice('allstate')), encoding='utf-8')
+    (fi / 'brand-vision-internal.json').write_text(json.dumps(_sample_slice('acme')), encoding='utf-8')
     r403 = client.get('/api/biz/v1/brand/vision', headers=_hdrs())
     assert r403.status_code == 403
     assert r403.get_json()['code'] == 'brand_vision_refused'
 
 
 def test_brand_vision_http_route_non_test_dev_tenant_refused_403(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
-    client, db_dir, _ = _make_app_client(monkeypatch, tmp_path, 'allstate')
+    client, db_dir, _ = _make_app_client(monkeypatch, tmp_path, 'acme')
     # No slice -> 403 brand_vision_not_enabled
     r1 = client.get('/api/biz/v1/brand/vision', headers=_hdrs())
     assert r1.status_code == 403
     assert r1.get_json()['code'] == 'brand_vision_not_enabled'
 
-    # Even with a slice planted in allstate's db/feed-inbound -> STILL 403
+    # Even with a slice planted in acme's db/feed-inbound -> STILL 403
     fi = db_dir / 'feed-inbound'
     fi.mkdir(parents=True, exist_ok=True)
     (fi / 'brand-vision-internal.json').write_text(json.dumps(_sample_slice('test-dev')), encoding='utf-8')

@@ -6,7 +6,7 @@ tests/fixtures/feed_contract/card-contract.json is the contract. This file prove
   * the two sample answers the renderer test draws (tests/js/jb-feed.test.js) meet it, so the renderer is
     tested on contract-valid input from BOTH backends: biz-feed.sample.json (a real answer of this backend,
     synthetic businesses) and mesh-items.sample.json (the host operator feed's shape, neutral text).
-The host side validates its own real output against the same file (MIKE-AI scripts/feed/tests/contract_check.py).
+The host side validates its own real output against the same file (operator-repo scripts/feed/tests/contract_check.py).
 The validator is fired once on known-bad cards first, so a validator that accepts anything cannot pass here.
 """
 import copy

@@ -213,7 +213,7 @@ def test_x8_agent_written_page_runs_with_the_staff_session(h):
     print('X8 agent PUT page', r.status_code, r.get_json())
     # what the page's script does in the staff browser: the same call the real intake page makes
     h.staff()
-    got = h.c.get('/pages/sandbox/josh/cca-crt-intake.html', headers={'Authorization': 'Bearer tok'})
+    got = h.c.get('/pages/sandbox/globex/cca-crt-intake.html', headers={'Authorization': 'Bearer tok'})
     csp = got.headers.get('Content-Security-Policy', '')
     print('X8 served to staff', got.status_code, 'agent script served:', b'Tick all' in got.data,
           "connect-src 'self' in CSP:", "connect-src 'self'" in csp)

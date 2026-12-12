@@ -609,7 +609,7 @@ def test_profile_save_rejects_a_fallback_voice_not_on_its_engine():
 
 
 def test_runaway_audio_is_cut_off_and_fails_the_sentence(env):
-    """2026-12-08: a 194-char line streamed 163.8 s on joshmac and blocked the node. More than
+    """2026-12-08: a 194-char line streamed 163.8 s on one node and blocked the node. More than
     chars*0.1 s + 5 s of audio = runaway: the stream is closed and the sentence fails."""
     from tts_providers.base_provider import TTSGenerationError
     mp, host = env

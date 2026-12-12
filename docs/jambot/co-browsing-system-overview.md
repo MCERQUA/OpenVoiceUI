@@ -138,7 +138,7 @@ The Phase-1 `proxy` seam made this **config + provider**, not a rewrite. Built:
 - **`browse-viewer.html`** — footer pill shows the exit IP + location: `🛡 <ip> · <city, country>` green when masked, grey `<ip>` when direct.
 - **`scripts/jambot-browse-service.sh`** — reads `BROWSE_PROXY_*` from `.platform-keys.env` and passes them to the container; prints `egress: residential proxy …` or `egress: DIRECT`.
 
-**Turning it on (operator step):** add to `/mnt/system/base/.platform-keys.env`, then `bash scripts/jambot-browse-service.sh restart`:
+**Turning it on (operator step):** add to `<platform-dir>/.platform-keys.env`, then `bash scripts/jambot-browse-service.sh restart`:
 ```
 BROWSE_PROXY_SERVER=http://gate.example-provider.com:PORT
 BROWSE_PROXY_USERNAME=<user>-sessid-{session}      # {session} → sticky per session
@@ -160,11 +160,11 @@ Verify with `GET /api/browse/ip` (or the viewer pill) — a residential IP means
 ## Phase 5 — Multi-tab + downloads + health ✅ BUILT (2026-07-19)
 
 - **Multi-tab** — `Session` now owns N `Tab`s; `sess.page`/`sess.cdp` resolve to the active tab (so all single-tab code paths work unchanged). Actions `new_tab`/`switch_tab`/`close_tab` via `[BROWSE_ACTION:{…}]`; the screencast **follows the active tab** (stops the old tab's cast, starts the new). `/session/tabs` (+ OVU `/api/browse/tabs`) lists them; the viewer renders a **tab strip** (click to switch, × to close, + for new). Never closes the last tab.
-- **Download capture** — `accept_downloads=True`; a page download is auto-saved to a **container-local** per-tenant staging dir and `last_download` is recorded. Security: the browse container runs arbitrary sites' JS (`--no-sandbox`), so it is **NOT** given `/mnt/clients` access. OVU (the per-tenant trust boundary) pulls the file via `/api/browse/download` → `/session/download` (path-guarded stream) and writes it into the tenant's real uploads, returning `/uploads/<name>`. The agent sees `download: <file>` in `[BROWSE_STATE]` and tells the user it's saved.
+- **Download capture** — `accept_downloads=True`; a page download is auto-saved to a **container-local** per-tenant staging dir and `last_download` is recorded. Security: the browse container runs arbitrary sites' JS (`--no-sandbox`), so it is **NOT** given `<clients-root>` access. OVU (the per-tenant trust boundary) pulls the file via `/api/browse/download` → `/session/download` (path-guarded stream) and writes it into the tenant's real uploads, returning `/uploads/<name>`. The agent sees `download: <file>` in `[BROWSE_STATE]` and tells the user it's saved.
 - **Health** — `jambot-health-monitor.sh` checks `jambot-browse` (container up + `/health`) and alerts if the shared service is down (all fleet `[BROWSE:url]` sessions depend on it). Screencast already pauses when the last viewer disconnects (Phase 1).
 - **`[BROWSE_STATE]`** now includes `tabs open: N (active #i)` and `download captured: <file>` alongside url/title/links/buttons.
 
-**Verified live 2026-07-19:** new_tab→2 tabs (Example Domain + IANA), switch_tab(0), close_tab(1)→1 tab; screencast delivered frames after a tab switch (follows active); a page download was captured and OVU pulled a real 131-byte file into `test-dev`'s uploads with the browse container having no `/mnt/clients` mount.
+**Verified live 2026-07-19:** new_tab→2 tabs (Example Domain + IANA), switch_tab(0), close_tab(1)→1 tab; screencast delivered frames after a tab switch (follows active); a page download was captured and OVU pulled a real 131-byte file into `test-dev`'s uploads with the browse container having no `<clients-root>` mount.
 
 **Remaining polish (optional, not blocking):** adaptive screencast quality/FPS under memory pressure; per-tenant GB budget when residential masking is on; a node on the JamFlow board.
 
@@ -211,6 +211,6 @@ Key finding: *"a rebrowser/Patchright session from a clean residential IP passes
 - **Container:** `jambot-browse` on `jambot-shared`, `jambot/browse:latest`, 3GB / 1.5 CPU / 1GB shm cap.
 - **Reach:** fleet → `http://jambot-browse:8712` (internal only; not nginx-exposed).
 - **Restart/manage:** `bash scripts/jambot-browse-service.sh {start|stop|restart|status|logs|smoke}`.
-- **Auth key:** `BROWSE_SERVICE_KEY` in `/mnt/system/base/.platform-keys.env` (add before any non-dev exposure).
-- **Disk:** image is ~1.8GB (Playwright base). Counts toward `/mnt/system` — prune build cache after building (`docker builder prune -af`, playbook pb-20260715-001).
+- **Auth key:** `BROWSE_SERVICE_KEY` in `<platform-dir>/.platform-keys.env` (add before any non-dev exposure).
+- **Disk:** image is ~1.8GB (Playwright base). Counts toward `<platform-volume>` — prune build cache after building (`docker builder prune -af`, playbook pb-20260715-001).
 - **Update this doc** in the same commit as any co-browsing change (per the overview-doc rule in CLAUDE.md).

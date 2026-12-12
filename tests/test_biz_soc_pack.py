@@ -1,6 +1,6 @@
 """pack:social — the social post approval feed on the common backend (/api/biz/v1/soc).
 
-Cases come from the design (MIKE-AI docs/jambot/social-post-approval-system-overview.md sections 2-5, 3a, 9, 11,
+Cases come from the design (operator-repo docs/jambot/social-post-approval-system-overview.md sections 2-5, 3a, 9, 11,
 12), not from the code: only an OWNER login approves (never the agent key, a team login or the platform admin);
 the person who made a post does not approve it; an owner action lands on the version it was taken on (stale = 409);
 any content change after approval sends it back and the approval no longer counts; the approval verdict is
@@ -19,14 +19,14 @@ import pytest
 
 from tests.test_biz_feed import B, KEY, OWNER, Container, clerk, platform  # noqa: F401
 
-for _t in ('danielle', 'allstate'):          # the two businesses of the self-approval ruling (danielle-sms 517)
+for _t in ('initech', 'acme'):          # the two businesses of the self-approval ruling (initech-sms 517)
     OWNER.setdefault(_t, f'user_owner_{_t}')
     KEY.setdefault(_t, f'agent-key-{_t}-0123456789')
 
 S = f'{B}/soc'
-TEAM = {'tenant-a': 'user_team_a', 'tenant-b': 'user_team_b', 'danielle': 'user_team_d', 'allstate': 'user_team_s'}
-OWNER2 = {'tenant-a': 'user_owner2_a', 'tenant-b': 'user_owner2_b', 'danielle': 'user_owner2_d',
-          'allstate': 'user_owner2_s'}
+TEAM = {'tenant-a': 'user_team_a', 'tenant-b': 'user_team_b', 'initech': 'user_team_d', 'acme': 'user_team_s'}
+OWNER2 = {'tenant-a': 'user_owner2_a', 'tenant-b': 'user_owner2_b', 'initech': 'user_owner2_d',
+          'acme': 'user_owner2_s'}
 ADMIN = 'user_platform_admin'
 SRC = {'channel': 'sms', 'ref': 'msg-9', 'confidence': 0.9, 'words': 'make the holiday post'}
 PNG = b'\x89PNG\r\n\x1a\n' + b'\x00' * 64
@@ -465,9 +465,9 @@ def test_a_delegate_approves_only_when_the_platform_and_the_owner_both_allow_it(
         c.close()
 
 
-# ── host ruling 2026-12-07 (danielle-sms 517): an owner may approve their own post only where the admin allows ──
-def test_danielle_owner_self_approves_her_own_brand_post_and_it_is_marked(tmp_path, platform, clerk):  # noqa: F811
-    c = SocContainer('danielle', tmp_path / 'c', platform, clerk)
+# ── host ruling 2026-12-07 (initech-sms 517): an owner may approve their own post only where the admin allows ──
+def test_initech_owner_self_approves_her_own_brand_post_and_it_is_marked(tmp_path, platform, clerk):  # noqa: F811
+    c = SocContainer('initech', tmp_path / 'c', platform, clerk)
     try:
         c.owner('POST', f'{B}/packs/social/enable', json={})
         assert c.owner('GET', f'{S}/settings').get_json()['owner_may_approve_own'] is False     # default OFF
@@ -491,8 +491,8 @@ def test_danielle_owner_self_approves_her_own_brand_post_and_it_is_marked(tmp_pa
         c.close()
 
 
-def test_allstate_owner_self_approval_stays_refused(tmp_path, platform, clerk):  # noqa: F811
-    c = SocContainer('allstate', tmp_path / 'c', platform, clerk)
+def test_acme_owner_self_approval_stays_refused(tmp_path, platform, clerk):  # noqa: F811
+    c = SocContainer('acme', tmp_path / 'c', platform, clerk)
     try:
         c.owner('POST', f'{B}/packs/social/enable', json={})
         p = _new(c, who='owner')
@@ -613,19 +613,19 @@ def test_utm_only_edit_makes_a_new_version_and_cancels_approval(world):
     assert body['content']['utm'] == {'utm_source': 'x'}
 
 
-# ── synthetic Danielle Cortez per_platform fixtures + negative controls (state machine, verdict, settings) ──
-def _cortez_fixtures():
-    path = os.path.join(os.path.dirname(__file__), 'fixtures', 'social_approval', 'cortez_per_platform.sample.json')
+# ── synthetic Sample Brand per_platform fixtures + negative controls (state machine, verdict, settings) ──
+def _brand_fixtures():
+    path = os.path.join(os.path.dirname(__file__), 'fixtures', 'social_approval', 'brand_per_platform.sample.json')
     with open(path, encoding='utf-8') as f:
         data = json.load(f)
     assert data.get('_synthetic') is True
     return data['posts']
 
 
-def test_synthetic_cortez_per_platform_fixtures_roundtrip_and_invalidate_on_edit(world):
+def test_synthetic_brand_per_platform_fixtures_roundtrip_and_invalidate_on_edit(world):
     a = world['a']
     assert _settings(a, publisher_mode='dry_run').status_code == 200
-    fixtures = _cortez_fixtures()
+    fixtures = _brand_fixtures()
     assert len(fixtures) >= 2
     created = []
     for fx in fixtures:
@@ -733,7 +733,7 @@ def test_state_machine_invalid_transitions_are_refused(world):
 
 
 def test_verdict_negative_controls_self_approve_revocation_and_post_by_expiry(tmp_path, platform, clerk):  # noqa: F811
-    c = SocContainer('danielle', tmp_path / 'c', platform, clerk)
+    c = SocContainer('initech', tmp_path / 'c', platform, clerk)
     try:
         c.owner('POST', f'{B}/packs/social/enable', json={})
         # Admin enables owner_may_approve_own + dry_run; owner self-approves -> OWNER-APPROVED

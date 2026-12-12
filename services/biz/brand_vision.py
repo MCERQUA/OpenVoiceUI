@@ -8,7 +8,7 @@ Fail-closed jail-cell invariants:
   * Restricted to ``store.tenant == 'test-dev'`` AND ``raw['tenant'] == 'test-dev'``:
     any other tenant ALWAYS returns ``('not_enabled', None, ...)`` -> HTTP 403, even if a
     slice file was planted inside its ``db/feed-inbound/`` directory. (The test-dev
-    container bind-mounts /mnt/clients, so we never rely on mount isolation.)
+    container bind-mounts <clients-root>, so we never rely on mount isolation.)
   * Symlinks and path traversal are refused via ``services.safe_open.Anchored``
     (``O_NOFOLLOW``) -> HTTP 403.
   * Wrong schema/payload_schema/scope or malformed JSON -> HTTP 403.

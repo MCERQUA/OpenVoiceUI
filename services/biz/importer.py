@@ -20,7 +20,7 @@ Rules this module keeps (they are the point of it):
     (snapshot_db: no sqlite connection to the live file, so no lock, no -shm update, no WAL
     checkpoint, no migration), so the live db dir is byte-identical afterwards.
 
-Sources are keyed by their path relative to the tenant root (/mnt/clients/<tenant>/):
+Sources are keyed by their path relative to the tenant root (<clients-root>/<tenant>/):
   openclaw/workspace/business/jobs.json              -> contact, job, cost_entry, document, invoice
   openclaw/workspace/field/field-data.json           -> person (roster)
   openvoiceui/canvas-pages/_data/field-dock/inventory.json   -> product (+ stock_move counts)

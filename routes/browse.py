@@ -209,7 +209,7 @@ def browse_tabs():
 def browse_download():
     """Pull a captured download from the browse service into THIS tenant's
     uploads (#154 P5). OVU is the per-tenant trust boundary — the browse
-    container never touches /mnt/clients. Returns the saved /uploads/ URL."""
+    container never touches <clients-root>. Returns the saved /uploads/ URL."""
     from services.paths import UPLOADS_DIR
     name = (request.get_json(silent=True) or {}).get("name")
     try:

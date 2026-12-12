@@ -153,16 +153,16 @@ def test_mlx_owner_grant_extends_allow_list_but_never_a_deny(monkeypatch, tmp_pa
     import services.voice_tool_state as vts
     monkeypatch.setattr(vts, '_state_path', lambda: tmp_path / 'state.json')
     monkeypatch.setenv('QWEN_MLX_TTS_VOICES', 'el-chadwitch')
-    monkeypatch.setenv('QWEN_MLX_TTS_DENY_PREFIXES', 'el-mike,danielle')
+    monkeypatch.setenv('QWEN_MLX_TTS_DENY_PREFIXES', 'el-mike,initech')
     assert mlx.voice_allowed('el-chadwitch')
     assert not mlx.voice_allowed('el-cowboy-bob')
     vts._save_state({'sticky': None, 'history': [], 'mlx_granted': ['el-cowboy-bob', 'el-mike-x']})
     assert mlx.voice_allowed('el-cowboy-bob')
     assert not mlx.voice_allowed('el-mike-x')          # deny wins over a grant
-    monkeypatch.setattr(mlx, 'served_voices', lambda: ['el-timmy', 'bob-local-mc', 'danielle-chloe'])
+    monkeypatch.setattr(mlx, 'served_voices', lambda: ['el-timmy', 'bob-local-mc', 'initech-chloe'])
     assert mlx.tool_voice_ok('el-timmy')                # stock voice, served
     assert not mlx.tool_voice_ok('bob-local-mc')        # personal clone, not a tool voice
-    assert not mlx.tool_voice_ok('danielle-chloe')      # denied
+    assert not mlx.tool_voice_ok('initech-chloe')      # denied
 
 
 def test_slow_voice_misses_live_budget_and_falls_back_in_order(monkeypatch):
@@ -231,23 +231,23 @@ def test_segment_timing_lines_are_written(monkeypatch, tmp_path):
 
 def test_mlx_hosts_ordered_by_measured_latency(monkeypatch):
     import tts_providers.qwen3_mlx_provider as mlx
-    monkeypatch.setattr(mlx, 'stream_hosts', lambda: [('http://josh', 6000), ('http://fred', 6000)])
+    monkeypatch.setattr(mlx, 'stream_hosts', lambda: [('http://globex', 6000), ('http://fred', 6000)])
     monkeypatch.setattr(mlx, 'is_demoted', lambda b: False)
     monkeypatch.setattr(mlx, 'check_health', lambda b: {'state': 'ok', 'voices': ['v']})
-    monkeypatch.setattr(mlx, '_LAT', {'http://josh': 2500.0, 'http://fred': 400.0})
+    monkeypatch.setattr(mlx, '_LAT', {'http://globex': 2500.0, 'http://fred': 400.0})
     p = mlx.Qwen3MlxProvider.__new__(mlx.Qwen3MlxProvider)
-    assert [h for h, _ in p._hosts_for('v')] == ['http://fred', 'http://josh']
+    assert [h for h, _ in p._hosts_for('v')] == ['http://fred', 'http://globex']
     mlx._LAT.clear()
-    assert [h for h, _ in p._hosts_for('v')] == ['http://josh', 'http://fred']   # unmeasured = list order
+    assert [h for h, _ in p._hosts_for('v')] == ['http://globex', 'http://fred']   # unmeasured = list order
 
 
 def test_mlx_inflight_request_spreads_to_other_host(monkeypatch):
     import tts_providers.qwen3_mlx_provider as mlx
-    monkeypatch.setattr(mlx, 'stream_hosts', lambda: [('http://josh', 6000), ('http://fred', 6000)])
+    monkeypatch.setattr(mlx, 'stream_hosts', lambda: [('http://globex', 6000), ('http://fred', 6000)])
     monkeypatch.setattr(mlx, 'is_demoted', lambda b: False)
     monkeypatch.setattr(mlx, 'check_health', lambda b: {'state': 'ok', 'voices': ['v']})
-    monkeypatch.setattr(mlx, '_LAT', {'http://josh': 300.0, 'http://fred': 700.0})
-    monkeypatch.setattr(mlx, '_HOST_INFLIGHT', {'http://josh': 1})
+    monkeypatch.setattr(mlx, '_LAT', {'http://globex': 300.0, 'http://fred': 700.0})
+    monkeypatch.setattr(mlx, '_HOST_INFLIGHT', {'http://globex': 1})
     p = mlx.Qwen3MlxProvider.__new__(mlx.Qwen3MlxProvider)
     assert [h for h, _ in p._hosts_for('v')][0] == 'http://fred'
 
@@ -269,9 +269,9 @@ def test_grant_never_unlocks_a_persona_voice(monkeypatch, tmp_path):
 def test_slots_one_per_host(monkeypatch):
     import tts_providers.qwen3_mlx_provider as mlx
     slots = mlx._HostSlots()
-    monkeypatch.setattr(mlx, 'stream_hosts', lambda: [('http://josh', 6000)])
+    monkeypatch.setattr(mlx, 'stream_hosts', lambda: [('http://globex', 6000)])
     assert slots.acquire(timeout=0.1) and not slots.acquire(timeout=0.1)
-    monkeypatch.setattr(mlx, 'stream_hosts', lambda: [('http://josh', 6000), ('http://fred', 6000)])
+    monkeypatch.setattr(mlx, 'stream_hosts', lambda: [('http://globex', 6000), ('http://fred', 6000)])
     assert slots.acquire(timeout=0.1) and not slots.acquire(timeout=0.1)
     slots.release(); slots.release()
 
@@ -279,7 +279,7 @@ def test_slots_one_per_host(monkeypatch):
 def test_slots_are_fifo(monkeypatch):
     import threading, time as _t
     import tts_providers.qwen3_mlx_provider as mlx
-    monkeypatch.setattr(mlx, 'stream_hosts', lambda: [('http://josh', 6000)])
+    monkeypatch.setattr(mlx, 'stream_hosts', lambda: [('http://globex', 6000)])
     slots = mlx._HostSlots()
     assert slots.acquire(timeout=1)
     got = []

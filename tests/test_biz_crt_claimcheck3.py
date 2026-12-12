@@ -1,4 +1,4 @@
-"""Rules 1.3.0: the host rulings on gate-4 re-check #3 (docs/jambot/contractors-choice-claimcheck3-20261117.md).
+"""Rules 1.3.0: the host rulings on gate-4 re-check #3 (docs/jambot/risk-transfer-claimcheck3-20261117.md).
 
 One regression set per ruling, each through the real API, each failing on 21408a8 (rules 1.2.0):
   H1  the trade is a staff-chosen CATEGORY (never a substring); exclusions are staff-mapped CLASSES; wording that
@@ -126,7 +126,7 @@ def test_h1_water_moisture_wording_needs_a_class(h):
 
 def test_h1_a_stored_set_still_carrying_the_word_rule_is_not_read(h):
     w = world(h, template='high_severity', trade='excavation', policies=_hs(['XCU']))
-    store = h.app.extensions['biz']['sandbox:josh']
+    store = h.app.extensions['biz']['sandbox:globex']
     with store._tx() as conn:          # a set approved under rules 1.2.0, before the word rule was retired
         row = conn.execute('SELECT data FROM records WHERE id = ?', (w['set']['id'],)).fetchone()
         import json
@@ -471,7 +471,7 @@ def test_h4_the_token_is_bound_to_the_session_the_sandbox_and_the_site(h):
         assert r.status_code == 403 and r.get_json()['code'] == 'staff_surface_invalid', (user, extra, r.get_json())
     r = confirm_with(STAFF_1, tok1, **{'Sec-Fetch-Site': 'same-origin', 'Origin': STAFF_ORIGIN})
     assert r.status_code == 201 and r.get_json()['data']['confirmed_by'] == 'clerk:' + STAFF_1
-    # a token from the josh sandbox's page is not the foam sandbox's
+    # a token from the globex sandbox's page is not the foam sandbox's
     h.staff(STAFF_1)
     r = h.c.post(f'{B}/contact', json={'data': {'name': 'x', 'type': 'commercial'}}, base_url=STAFF_ORIGIN,
                  headers={'X-Biz-Sandbox': 'foam', 'X-JB-Staff-Surface': tok1, 'Origin': STAFF_ORIGIN})

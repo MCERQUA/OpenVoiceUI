@@ -1,13 +1,13 @@
 /* ==========================================================================
    fleet.js — JamDash on its OWN hostname (jamdash.jam-bot.com): the REAL client list.
-   Added by host@mesh 2026-12-07 on Mike's order ("this has mockup stuff still and not the real
-   companies and info"). Composes only from ui.js, so it inherits Danielle's design as-is.
+   Added by the platform host 2026-12-07 on Mike's order ("this has mockup stuff still and not the real
+   companies and info"). Composes only from ui.js, so it inherits the Hub design as-is.
 
-   When it is on: only on jamdash.jam-bot.com (behind the Danielle + Mike login gate). Everywhere else
+   When it is on: only on jamdash.jam-bot.com (behind the operator login gate). Everywhere else
    nothing changes: localhost previews and browser-check stay on the fixture demo, and a business's own
    /hub/ stays live mode. globalThis.JAMDASH_ADMIN (true|false) exists ONLY so tests can drive it.
 
-   Data: admin-data/clients.json, written by /home/mike/MIKE-AI/scripts/jamdash-client-feed.py from the
+   Data: admin-data/clients.json, written by <operator repo>/scripts/jamdash-client-feed.py from the
    registry, the client vaults, docker and each business's own Hub summary. Same login gate as the app,
    git-excluded here so real names never enter the repo. A failed read says so; it never falls back to
    the demo. Every business links to its own real Hub (https://<business>.jam-bot.com/hub/).

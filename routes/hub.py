@@ -1,6 +1,6 @@
 """routes/hub.py — the JamBot Hub (JamDash) served on the business's own hostname at /hub/.
 
-The Hub is a static app (MCERQUA/jamdash, built by Danielle's lane) that reads business data only
+The Hub is a static app (MCERQUA/jamdash) that reads business data only
 through the common backend (/api/biz/v1, routes/biz.py) and the existing per-tenant read-throughs.
 It ships INSIDE this image, vendored from a pinned jamdash commit into hub/ (tools/hub/vendor-hub.sh),
 so every business runs the same versioned Hub, exactly like the rest of OpenVoiceUI.

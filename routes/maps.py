@@ -18,7 +18,7 @@ so both endpoints require a Clerk session (browser / canvas authFetch) or the
 internal X-Agent-Key (openclaw agent inside the Docker network). Same pattern
 as routes/fal.py.
 
-Key: GOOGLE_MAPS_API_KEY lives in /mnt/system/base/.platform-keys.env, which is
+Key: GOOGLE_MAPS_API_KEY lives in <platform-dir>/.platform-keys.env, which is
 mounted into every openvoiceui container via env_file. Read at request time so
 a key rotation only needs a container restart, never a code change.
 """

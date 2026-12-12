@@ -9,7 +9,7 @@ and canvas pages call these routes; the Flask app then proxies to the
 scoped AI-Radio "agent API" at `${AIRADIO_URL}/api/agent/*`, signing
 every outbound request with `X-JamBot-Agent-Key` + `X-JamBot-User`.
 
-Spec: /mnt/system/base/airadio/docs/PLAN/18-OVU-INTEGRATION.md
+Spec: <platform-dir>/airadio/docs/PLAN/18-OVU-INTEGRATION.md
 
 Endpoints registered:
   POST  /api/airadio/push-song
@@ -76,7 +76,7 @@ AIRADIO_JAMBOT_USER = os.environ.get("AIRADIO_JAMBOT_USER", "")
 AIRADIO_TIMEOUT = int(os.environ.get("AIRADIO_TIMEOUT", "30"))
 
 # Persistent override for AIRADIO_USER_KEY. Lives in the runtime dir which is
-# bind-mounted from the host (/mnt/clients/<user>/openvoiceui/runtime-config),
+# bind-mounted from the host (<clients-root>/<user>/openvoiceui/runtime-config),
 # so the value survives container restarts and re-images. Written by
 # /api/airadio/set-user-key, read at request time to avoid module-reload churn.
 _USER_KEY_PERSIST_PATH = RUNTIME_DIR / "airadio-user-key"
@@ -507,7 +507,7 @@ def _resolve_image_path(raw_path: str):
 
 
 # Keys AI-Radio's push-song `meta` schema actually accepts (see
-# /mnt/system/base/airadio/app/api/agent/push-song/route.ts). Everything else
+# <platform-dir>/airadio/app/api/agent/push-song/route.ts). Everything else
 # the bridge tracks internally (source, playlist, playlistId, ...) is dropped
 # here so it never reaches — nor is silently mangled by — the server validator.
 _AIRADIO_META_KEYS = (

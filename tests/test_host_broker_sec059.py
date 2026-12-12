@@ -1,7 +1,7 @@
 """
 SEC-059: container restart + vision queue via the host broker, with requests MOCKED.
 
-Nothing here touches docker, the network, or /mnt/clients: the token path is redirected
+Nothing here touches docker, the network, or <clients-root>: the token path is redirected
 with SEC059_TOKEN_FILE, the broker host with PROVISION_SERVICE_HOST, and every HTTP call
 goes through a FakeHTTP installed over services.host_broker.requests.
 """
@@ -15,6 +15,12 @@ import pytest
 import requests as real_requests
 
 from services import host_broker as hb
+
+
+@pytest.fixture(autouse=True)
+def _mesh_domain(monkeypatch):
+    """Lane addresses come from OVU_MESH_DOMAIN (no deployment's domain in code); a fake one here."""
+    monkeypatch.setenv('OVU_MESH_DOMAIN', 'lanes.test')
 
 TENANT = "alpha"
 TOKEN = "f" * 64
@@ -245,12 +251,12 @@ def test_vault_plugin_config_sync_sends_tenant_token(vault, broker, monkeypatch)
 # ── vision queue ──────────────────────────────────────────────────────────
 
 def test_queue_vision_task_success_and_failure(broker):
-    res = hb.queue_vision_task(TENANT, "analyze-IMG_1", "image_path: /mnt/clients/alpha/x.png\n")
+    res = hb.queue_vision_task(TENANT, "analyze-IMG_1", "image_path: <clients-root>/alpha/x.png\n")
     assert res["ok"] is True and res["delivered"] == "/x.md"
     call = broker.calls[0]
     assert call["url"].endswith(f"/mesh-task/{TENANT}")
-    assert call["json"] == {"to": "vision@mesh", "subject": "analyze-IMG_1",
-                            "body": "image_path: /mnt/clients/alpha/x.png\n"}
+    assert call["json"] == {"to": "vision@lanes.test", "subject": "analyze-IMG_1",
+                            "body": "image_path: <clients-root>/alpha/x.png\n"}
     assert call["headers"]["X-Tenant-Token"] == TOKEN
 
     broker.answer = FakeResp(502, {"ok": False, "error": "mesh-send failed", "rc": 3})

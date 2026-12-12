@@ -104,7 +104,7 @@ PROXY_STICKY = os.getenv("BROWSE_PROXY_STICKY", "1").strip() not in ("0", "", "f
 
 # Where captured downloads land (#154 Phase 5). CONTAINER-LOCAL on purpose: the
 # browse container runs arbitrary websites' JS in Chromium (--no-sandbox), so it
-# is NOT given write access to /mnt/clients. Files stage here per-tenant; OVU
+# is NOT given write access to <clients-root>. Files stage here per-tenant; OVU
 # (the per-tenant trust boundary, which already mounts the tenant's uploads)
 # pulls them into the real uploads dir via /api/browse/download.
 import pathlib as _pathlib

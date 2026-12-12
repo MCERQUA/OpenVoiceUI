@@ -111,5 +111,5 @@ def test_media_uploads_list_excludes_dotfiles_secrets_and_symlinks(biz_app, tmp_
     assert 'my-secret-token.txt' not in names
 
     # Negative control: cross-tenant query param refused (400)
-    r_bad = client.get('/api/biz/v1/media/uploads?tenant=hrsf', headers=_auth())
+    r_bad = client.get('/api/biz/v1/media/uploads?tenant=acme', headers=_auth())
     assert r_bad.status_code == 400

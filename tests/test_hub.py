@@ -1,6 +1,6 @@
 """The JamBot Hub served at /hub/ (routes/hub.py).
 
-Cases come from the Hub build plan (docs/jambot/jambot-hub-build-plan.md, milestone b, MIKE-AI repo) and the
+Cases come from the Hub build plan (docs/jambot/jambot-hub-build-plan.md, milestone b, operator repo) and the
 backend design's jail-cell rules, not from the implementation:
   same people as /api/biz/v1 (this business's Clerk users or its own agent key); a wrong agent key is 403; a
   dev-sandbox key is no Hub credential; no session -> a page goes to /?redirect=/hub/, anything else 401;

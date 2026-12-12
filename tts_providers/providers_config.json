@@ -204,7 +204,7 @@
       ],
       "requires_api_key": false,
       "status": "active",
-      "description": "Qwen3-TTS-12Hz-1.7B-Base on the GPU lane (res-desktop-gpu) via the vcg endpoint over the tailnet. Tenant-scoped clones only.",
+      "description": "Qwen3-TTS-12Hz-1.7B-Base on the GPU lane via the vcg endpoint over the tailnet. Tenant-scoped clones only.",
       "languages": [
         "en"
       ],

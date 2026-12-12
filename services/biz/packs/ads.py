@@ -1,4 +1,4 @@
-"""pack:ads hooks: the human-authored half of a business's Ads Hub as records (2026-11-30, host@mesh). NEWBORN [probation].
+"""pack:ads hooks: the human-authored half of a business's Ads Hub as records (2026-11-30, the platform host). NEWBORN [probation].
 
 What the Mr Glass Ads Hub kept in agent-typed workspace files (owner-requests.jsonl, hub-updates.jsonl, alerts.jsonl,
 experiments.jsonl, go-live-steps.json, build-requests.jsonl, ad-copy.json, creative.json, readiness-manual.json,

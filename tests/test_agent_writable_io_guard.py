@@ -199,7 +199,7 @@ def test_scanner_flags_the_review4_wan_video_plugin(tmp_path):
 
 # ── tenant-loadable plugin code (review 4 of PR #597, R4-B2) ─────────────────────────
 # OVU imports /app/plugins/<id>/<routes[].module> in-process; /app/plugins is a PER-TENANT
-# mount (/mnt/clients/<t>/openvoiceui/plugins), not the image. The guard only sees what is
+# mount (<clients-root>/<t>/openvoiceui/plugins), not the image. The guard only sees what is
 # in this repo, so every plugin route module a tenant can load must be HERE (and is then
 # scanned via SCAN's plugins/), or be named below as a known, not-yet-scanned module.
 # Sources: the route modules declared by this repo's plugins/*/plugin.json, plus the
@@ -211,7 +211,7 @@ KNOWN_TENANT_PLUGIN_MODULES_WITHOUT_REPO_MANIFEST = {
 # Known tenant-loaded modules whose code is NOT in this repo yet, so the guard has never
 # scanned them. Follow-up (review 4, R4-B2 part 3): bring each into plugins/ (then remove
 # it here; test_unscanned_plugin_list_is_not_stale enforces that) or gate rollouts on a
-# host-side scan of /mnt/clients/*/openvoiceui/plugins.
+# host-side scan of <clients-root>/*/openvoiceui/plugins.
 UNSCANNED_TENANT_PLUGIN_MODULES = {
     'bhb-animated-characters/routes/bighead.py':
         'catalog stub only (plugin.json + README); review 4: .write_text x3 in create_agent, '

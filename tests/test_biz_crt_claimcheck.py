@@ -1,4 +1,4 @@
-"""Gate-4 claim-check regression set (2026-11-17, docs/jambot/contractors-choice-claimcheck-20261117.md).
+"""Gate-4 claim-check regression set (2026-11-17, docs/jambot/risk-transfer-claimcheck-20261117.md).
 
 P1-P9 and W4 are the non-author reviewer's probes, copied verbatim (each asserts the SAFE behaviour; all
 failed on 093f758), with ONE change in P5 and W4: the waiver's acceptance document is the contractor's
@@ -321,9 +321,9 @@ def test_w3_agent_cannot_repoint_and_watcher_fails_a_meets_on_an_agent_written_a
     r = h.patch(f'/crt_assignment/{a["id"]}', {'data': {'requirement_set_id': weak['id']}}, a['version'])
     assert r.status_code == 403
     # a bypass that writes as the agent anyway (the engine's guard broken) is caught by the watcher
-    store = h.app.extensions['biz']['sandbox:josh']
+    store = h.app.extensions['biz']['sandbox:globex']
     store.update('crt_assignment', a['id'], {'requirement_set_id': weak['id'], 'requirement_set_version': weak['version']},
-                 expected_version=a['version'], by='agent:test-dev-sbx-josh', agent=False,
+                 expected_version=a['version'], by='agent:test-dev-sbx-globex', agent=False,
                  source={'channel': 'email', 'ref': 'bypass'})
     h.staff()
     from tests.test_biz_crt_tools import _forge_meets

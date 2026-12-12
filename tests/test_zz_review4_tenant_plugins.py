@@ -2,12 +2,12 @@
 
 47d88bf added plugins/ to the guard's SCAN, but SCAN is the REPO's plugins/. What a tenant's
 server actually imports is /app/plugins = the per-tenant mount
-/mnt/clients/<t>/openvoiceui/plugins, which holds plugin route modules that are NOT in the
+<clients-root>/<t>/openvoiceui/plugins, which holds plugin route modules that are NOT in the
 repo at all (bighead.py, seo.py, hermes.py, wan_video.py, routes.py of desktop-native /
 ovui-core, crm.py, housecall_pro.py, client_history_admin.py). The guard passes on the repo
 while the fleet runs unscanned blueprints.
 
-REAL example (fixture = byte copy of the module loaded on danielle + test-dev, sha256
+REAL example (fixture = byte copy of the module loaded on two tenants, sha256
 6f65d714..., `[Plugin:wan-video-studio] Registered blueprint: wan_video_bp` in both logs):
 POST /api/wan-video (not an admin prefix: the agent key reaches it) does
 `os.chmod(UPLOADS_DIR/'.wan-requests', 0o777)` BY NAME. The agent plants
@@ -32,21 +32,22 @@ from flask import Flask
 
 def test_guard_scope_covers_tenant_installed_plugin_modules():
     """Every plugin route module a live tenant loads must be in the scanned repo tree with
-    the same bytes; otherwise tests/agent_io_scan.py never saw it. Host-only: skips where
-    /mnt/clients is not present (CI, the container harness)."""
+    the same bytes; otherwise tests/agent_io_scan.py never saw it. Host-only: skips unless
+    OVU_CLIENTS_ROOT names a present clients root (CI, the container harness skip)."""
     import hashlib
     import json
-    clients = Path('/mnt/clients')
-    if not clients.is_dir():
-        pytest.skip('no /mnt/clients here')
+    from services.paths import clients_root, platform_root
+    clients = clients_root()
+    if clients is None or not clients.is_dir():
+        pytest.skip('no clients root here (OVU_CLIENTS_ROOT)')
     repo = Path(__file__).resolve().parent.parent
     retired = set()
-    rf = Path('/mnt/system/base/retired-tenants.txt')
-    if rf.is_file():
+    rf = (platform_root() / 'retired-tenants.txt') if platform_root() else None
+    if rf is not None and rf.is_file():
         retired = {l.strip() for l in rf.read_text().splitlines() if l.strip() and not l.startswith('#')}
     unscanned = set()
     for pj in sorted(clients.glob('*/openvoiceui/plugins/*/plugin.json')):
-        tenant, pdir = pj.parts[3], pj.parent
+        tenant, pdir = pj.relative_to(clients).parts[0], pj.parent
         if tenant in retired:
             continue
         for r in json.loads(pj.read_text()).get('routes', []):

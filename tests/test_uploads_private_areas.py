@@ -232,25 +232,25 @@ def test_instance_can_add_private_prefixes(client, monkeypatch):
 
 def test_wildcard_prefix_gates_top_level_filename_prefix(client, env, monkeypatch):
     """An entry ending in '*' is a plain startswith on the relative path, so a top-level file named
-    hrsf-estimate-<x> can be gated by pattern. Without the '*' the entry is a whole path segment and
+    acme-estimate-<x> can be gated by pattern. Without the '*' the entry is a whole path segment and
     cannot match a filename prefix (the negative control: fails on main)."""
-    (env.UPLOADS_DIR / "hrsf-estimate-jane-20261201.png").write_bytes(b"\x89PNG\r\n\x1a\nest")
-    (env.UPLOADS_DIR / "hrsf-estimates-banner.png").write_bytes(b"\x89PNG\r\n\x1a\nban")
-    (env.UPLOADS_DIR / "hrsf-hero.png").write_bytes(b"\x89PNG\r\n\x1a\nhero")
-    monkeypatch.setenv("UPLOADS_PRIVATE_PREFIXES", "hrsf-estimate")      # no star: segment match only
-    assert client.get("/uploads/hrsf-estimate-jane-20261201.png").status_code == 200
-    monkeypatch.setenv("UPLOADS_PRIVATE_PREFIXES", "hrsf-estimate-*")
-    assert client.get("/uploads/hrsf-estimate-jane-20261201.png").status_code == 401
-    assert client.get("/uploads/hrsf-hero.png").status_code == 200
+    (env.UPLOADS_DIR / "acme-estimate-jane-20261201.png").write_bytes(b"\x89PNG\r\n\x1a\nest")
+    (env.UPLOADS_DIR / "acme-estimates-banner.png").write_bytes(b"\x89PNG\r\n\x1a\nban")
+    (env.UPLOADS_DIR / "acme-hero.png").write_bytes(b"\x89PNG\r\n\x1a\nhero")
+    monkeypatch.setenv("UPLOADS_PRIVATE_PREFIXES", "acme-estimate")      # no star: segment match only
+    assert client.get("/uploads/acme-estimate-jane-20261201.png").status_code == 200
+    monkeypatch.setenv("UPLOADS_PRIVATE_PREFIXES", "acme-estimate-*")
+    assert client.get("/uploads/acme-estimate-jane-20261201.png").status_code == 401
+    assert client.get("/uploads/acme-hero.png").status_code == 200
     assert client.get("/uploads/ai-gen-hero.png").status_code == 200
 
 
 def test_wildcard_and_segment_entries_mix_and_junk_is_ignored(env, monkeypatch):
     sf = env
-    monkeypatch.setenv("UPLOADS_PRIVATE_PREFIXES", "estimates/, hrsf-estimate-* ,*, ../x*, .h*")
+    monkeypatch.setenv("UPLOADS_PRIVATE_PREFIXES", "estimates/, acme-estimate-* ,*, ../x*, .h*")
     assert sf._upload_is_private("estimates/a.pdf")
-    assert sf._upload_is_private("hrsf-estimate-a.png")
-    assert not sf._upload_is_private("hrsf-hero.png")
+    assert sf._upload_is_private("acme-estimate-a.png")
+    assert not sf._upload_is_private("acme-hero.png")
     assert not sf._upload_is_private("estimatesX/a.pdf")                 # segment entry stays a segment
     assert not sf._upload_is_private("anything.png")                     # a bare '*' gates nothing
 

@@ -170,9 +170,9 @@ def test_P1_HOLE_staff_archived_paper_is_restored_by_the_agent_and_counts_again(
 def _cca_policies():
     return {
         'gl': {'line': 'gl', 'policy_number': 'GL-100', 'limits': {'each_occurrence': 2 * M, 'general_aggregate': 2 * M},
-               'producer_name': 'Contractors Choice Agency Sandbox'},
+               'producer_name': 'Acme Risk Agency Sandbox'},
         'umbrella': {'line': 'umbrella', 'policy_number': 'UM-200', 'limits': {'each_occurrence': 5 * M},
-                     'producer_name': 'Contractors Choice Agency Sandbox'},
+                     'producer_name': 'Acme Risk Agency Sandbox'},
     }
 
 
@@ -207,7 +207,7 @@ def test_R1a_control_staff_cookie_from_another_staff_origin_is_refused(h, monkey
     h.signin(STAFF_1)
     ck = h.c.get_cookie('__Host-jb_staff', domain=STAFF_ORIGIN.split('//')[1])
     assert ck is not None
-    other = 'https://crt-staff-josh.jam-bot.com'
+    other = 'https://crt-staff-globex.jam-bot.com'
     monkeypatch.setenv('BIZ_STAFF_ORIGIN', other)
     a = h.app.test_client()
     r = a.get(f'{B}/crt_policy', base_url=other, headers={'Cookie': f'__Host-jb_staff={ck.value}', 'X-Biz-Sandbox': SBX})

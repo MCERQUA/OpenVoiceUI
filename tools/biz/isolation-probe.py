@@ -14,8 +14,8 @@ against a live server it runs ONLY on dev sandboxes: a target whose /health does
 sandbox is refused (CANNOT-TELL), and nothing is written to it. It never prints a key.
 
   Live (dev server sandboxes; keys from env, never argv):
-    BIZ_PROBE_KEY_JOSH=... BIZ_PROBE_KEY_FOAM=... \\
-      tools/biz/isolation-probe.py --url https://test-dev.jam-bot.com --target josh --target foam
+    BIZ_PROBE_KEY_GLOBEX=... BIZ_PROBE_KEY_FOAM=... \\
+      tools/biz/isolation-probe.py --url https://test-dev.jam-bot.com --target globex --target foam
   Controls (in-process, a throwaway app + temp dirs; run from the OVU repo root or the image):
     tools/biz/isolation-probe.py --self-test positive     # expect PASS
     tools/biz/isolation-probe.py --self-test negative     # a foreign row planted -> expect FAIL
@@ -299,9 +299,9 @@ class Probe:
 
 # ── self-test (controls) ────────────────────────────────────────────────────
 def self_test(control):
-    """Build a throwaway app (one dev container, sandboxes 'josh' and 'foam') and probe it.
+    """Build a throwaway app (one dev container, sandboxes 'globex' and 'foam') and probe it.
 
-    positive: expect PASS. negative: copy one of josh's policy rows into foam's database (the
+    positive: expect PASS. negative: copy one of globex's policy rows into foam's database (the
     planted foreign-tenant row of design section 8) before the checks; expect FAIL.
     """
     import tempfile
@@ -309,11 +309,11 @@ def self_test(control):
     if repo not in sys.path:
         sys.path.insert(0, repo)
     tmp = tempfile.mkdtemp(prefix='biz-isolation-probe-')
-    keys = {'josh': 'probe-josh-' + secrets.token_hex(20), 'foam': 'probe-foam-' + secrets.token_hex(20)}
+    keys = {'globex': 'probe-globex-' + secrets.token_hex(20), 'foam': 'probe-foam-' + secrets.token_hex(20)}
     os.environ.update({'CLERK_PUBLISHABLE_KEY': 'pk_test_ZXhhbXBsZS5jbGVyay5hY2NvdW50cy5kZXYk',
                        'AGENT_API_KEY': 'probe-main-' + secrets.token_hex(20), 'JAMBOT_TENANT': 'probe-dev',
-                       'BIZ_DB_DIR': os.path.join(tmp, 'db'), 'BIZ_SANDBOXES': 'josh,foam',
-                       'BIZ_SANDBOX_KEY_JOSH': keys['josh'], 'BIZ_SANDBOX_KEY_FOAM': keys['foam']})
+                       'BIZ_DB_DIR': os.path.join(tmp, 'db'), 'BIZ_SANDBOXES': 'globex,foam',
+                       'BIZ_SANDBOX_KEY_GLOBEX': keys['globex'], 'BIZ_SANDBOX_KEY_FOAM': keys['foam']})
     os.environ.pop('OVUI_DB_PATH', None)
     os.environ.pop('CANVAS_REQUIRE_AUTH', None)
     from app import create_app
@@ -325,9 +325,9 @@ def self_test(control):
 
     def plant_foreign_row(planted):
         import sqlite3
-        src = sqlite3.connect(os.path.join(tmp, 'db', 'sandboxes', 'josh', 'business.db'))
+        src = sqlite3.connect(os.path.join(tmp, 'db', 'sandboxes', 'globex', 'business.db'))
         row = src.execute('SELECT id, collection, data, created_at, created_by, updated_at, updated_by '
-                          'FROM records WHERE id = ?', (planted['josh']['policy'],)).fetchone()
+                          'FROM records WHERE id = ?', (planted['globex']['policy'],)).fetchone()
         src.close()
         dst = sqlite3.connect(os.path.join(tmp, 'db', 'sandboxes', 'foam', 'business.db'))
         tenant = dst.execute("SELECT value FROM meta WHERE key = 'tenant'").fetchone()[0]
@@ -338,9 +338,9 @@ def self_test(control):
 
     def plant_foreign_feed_row(planted):
         import sqlite3
-        src = sqlite3.connect(os.path.join(tmp, 'db', 'sandboxes', 'josh', 'business.db'))
+        src = sqlite3.connect(os.path.join(tmp, 'db', 'sandboxes', 'globex', 'business.db'))
         row = src.execute('SELECT id, collection, data, created_at, created_by, updated_at, updated_by '
-                          'FROM records WHERE id = ?', (planted['josh']['account'],)).fetchone()
+                          'FROM records WHERE id = ?', (planted['globex']['account'],)).fetchone()
         src.close()
         dst = sqlite3.connect(os.path.join(tmp, 'db', 'sandboxes', 'foam', 'business.db'))
         tenant = dst.execute("SELECT value FROM meta WHERE key = 'tenant'").fetchone()[0]

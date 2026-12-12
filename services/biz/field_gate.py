@@ -56,7 +56,7 @@ def brand_terms_for(tenant: str | None, company: dict | None) -> list[str]:
         core = [w for w in _words(name) if w not in GENERIC_SUFFIXES]
         if core:
             terms.append(' '.join(core))
-        # every run of 2+ consecutive words, so 'desertsky_rating' matches "Desert Sky Insulation"
+        # every run of 2+ consecutive words, so 'acmefoam_rating' matches "Acme Foam Insulation"
         for i in range(len(core)):
             for j in range(i + 2, len(core) + 1):
                 terms.append(' '.join(core[i:j]))
@@ -124,7 +124,7 @@ def vet_definition(defn: dict, *, brand_terms=(), customer_names=(), vocabulary=
     vocab = {w.lower() for w in vocabulary}
 
     # brand: the whole term anywhere (spacing ignored), or any distinctive word of it
-    # that is not ordinary trade vocabulary ("Desert Sky Insulation" -> desert, sky)
+    # that is not ordinary trade vocabulary ("Mesa Ridge Insulation" -> mesa, ridge)
     for term in brand_terms:
         nt = _norm(term)
         distinctive = [w for w in _words(term) if len(w) >= 3 and w not in vocab and w not in GENERIC_SUFFIXES]

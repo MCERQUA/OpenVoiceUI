@@ -22,7 +22,7 @@ never waits on it. `fetch_once()`:
   * on failure records it in the marker and does NOT retry inline — the host sync is
     the safety net and retries at most once per 24 h;
   * appends one JSON line per paid call to generated_music/suno-lyrics-calls.jsonl
-    (host: /mnt/clients/<tenant>/openvoiceui/generated_music/suno-lyrics-calls.jsonl).
+    (host: <clients-root>/<tenant>/openvoiceui/generated_music/suno-lyrics-calls.jsonl).
     Only real HTTP attempts are logged, so the line count IS the paid-call count.
 
 THE EXPLICIT ACTION (routes/suno.py action=timestamped_lyrics) REUSES, never re-buys: the raw

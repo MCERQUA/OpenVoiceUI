@@ -6,7 +6,7 @@ System overview: `<ops-repo>/docs/jambot/canvas-style-system.md`.
 
 ## Session bootstrap (fresh context)
 
-1. Repo: `/mnt/system/base/OpenVoiceUI/`, branch `feat/canvas-style-system`
+1. Repo: `<your OpenVoiceUI checkout>/`, branch `feat/canvas-style-system`
    (check `git branch --show-current` — after merge, work on a new branch off main).
 2. Existing presets: `default-styles/src/<id>/` — 21 as of 2026-07-11:
    meridian = SaaS light (default recommendation), atelier = editorial warm
@@ -63,7 +63,7 @@ System overview: `<ops-repo>/docs/jambot/canvas-style-system.md`.
 ## Validation snippet (step 3)
 
 ```bash
-cd /mnt/system/base/OpenVoiceUI && python3 - <<'EOF'
+cd <your OpenVoiceUI checkout>/ && python3 - <<'EOF'
 import json, sys
 sys.path.insert(0, '.')
 from services.canvas_styles import _validate

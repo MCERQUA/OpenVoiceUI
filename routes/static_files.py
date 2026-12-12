@@ -515,7 +515,7 @@ def upload_file():
 #     creates a partial (slices open it without O_CREAT). A retried slice (offset <= bytes
 #     held) truncates back to its offset and rewrites, so a lost response never duplicates
 #     bytes; a slice past the end answers 409 with what is held. Free space is re-checked on
-#     every slice, because /mnt/clients is ONE disk shared by every tenant on the host.
+#     every slice, because <clients-root> is ONE disk shared by every tenant on the host.
 #
 # Files in uploads/.chunks/ (a dot-dir: never served, never listed):
 #   <id>.meta.json  frozen name/ext/size/expiry      <id>.partial   the bytes so far
@@ -632,8 +632,8 @@ def _upload_grant_ok(token: str) -> bool:
 # canvas page has is __session: a ~60 s Clerk JWT that nothing on a canvas page refreshes (the shell's 50 s
 # _syncSessionCookie does not run on a top-level page and is throttled in a suspended iOS tab). So every lazy image
 # and every video Range request a page makes after its first minute presents an expired token. Measured 2026-11-22..29
-# (shadow logs joined with nginx): 1,488 owner-browser rows, reason session-expired, enforce_action 401, on allstate,
-# hrsf and sunroom; 1,204 of the 1,277 that matched came from /pages/bulk-image-uploader.html (mostly .mp4 ranges).
+# (shadow logs joined with nginx): 1,488 owner-browser rows, reason session-expired, enforce_action 401, on three
+# tenants; 1,204 of the 1,277 that matched came from /pages/bulk-image-uploader.html (mostly .mp4 ranges).
 # The /pages/ asset gate solved the same thing with ovu_canvas_assets, scoped to /pages/ so it never reaches here.
 # This is its sibling for /uploads/: minted by routes/canvas.py on the SAME verified-viewer page serve, same TTL, same
 # per-instance key and tenant binding, under its own purpose label so neither grant stands in for the other. It is a
@@ -1128,8 +1128,8 @@ def _private_prefixes():
     out = list(_BUILTIN_PRIVATE_PREFIXES)
     for p in extra.split(','):
         p = p.strip().strip('/')
-        # An entry ending in '*' is a plain startswith on the relative path ('hrsf-estimate-*' covers
-        # hrsf-estimate-<anything>); every other entry stays a whole path segment.
+        # An entry ending in '*' is a plain startswith on the relative path ('acme-estimate-*' covers
+        # acme-estimate-<anything>); every other entry stays a whole path segment.
         wild = p.endswith('*')
         p = p.rstrip('*').lstrip('/')
         if p and not p.startswith('.') and '..' not in p:
@@ -1289,7 +1289,7 @@ def _upload_enforce_action(listing=False):
 
 def _upload_shadow_rotate():
     """The would-deny log is the SEC-062 enforce gate's evidence. A hard stop at the size cap blinded
-    it silently (allstate stopped recording 2026-12-07 18:20Z), so a full log is RENAMED to
+    it silently (one tenant stopped recording 2026-12-07 18:20Z), so a full log is RENAMED to
     <log>.1 (older ones shift up to .N) and a fresh one started. Nothing is deleted: the file past
     UPLOADS_SHADOW_KEEP is renamed to .old-<ts> (kept). Returns True when rows can be written again.
     One loud line when it cannot."""

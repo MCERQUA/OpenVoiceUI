@@ -1,4 +1,4 @@
-"""Rules 1.7.0 regression set: gate-4 re-check #7 (docs/jambot/contractors-choice-claimcheck7-20261117.md). Each case is
+"""Rules 1.7.0 regression set: gate-4 re-check #7 (docs/jambot/risk-transfer-claimcheck7-20261117.md). Each case is
 written to FAIL on df962ce (rules 1.6.0, before PR #597 was merged in) and pass here; positive controls say so in their
 name; guards that already held on df962ce (by another rule) say `already_held` in theirs. The verbatim re-checker probes are tests/test_claimcheck7_probes.py. Fake data only.
 
@@ -35,7 +35,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def _store(h):
-    return h.app.extensions['biz']['sandbox:josh']
+    return h.app.extensions['biz']['sandbox:globex']
 
 
 def _set(h, sid):
@@ -54,7 +54,7 @@ def _items_with(x, iid, change):
 
 
 def _db(dirs):
-    return dirs['a'] / 'sandboxes' / 'josh' / 'business.db'
+    return dirs['a'] / 'sandboxes' / 'globex' / 'business.db'
 
 
 def _raw_patch(dirs, rid, fn):

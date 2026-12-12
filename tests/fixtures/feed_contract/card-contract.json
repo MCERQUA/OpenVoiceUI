@@ -1,6 +1,6 @@
 {
   "contract": "feed-card/v1",
-  "about": "The one card contract both feed backends serve (feed app design section 2, control C1/S13): the business feed GET /api/biz/v1/feed (OpenVoiceUI routes/biz_feed.py) and the operator feed GET /api/mesh/cards/v1/items (the host blueprint, MIKE-AI scripts/feed/). /jb/v1/feed.js draws any card that passes this file. Both backends' tests validate their real output against THIS file; change it only together with both.",
+  "about": "The one card contract both feed backends serve (feed app design section 2, control C1/S13): the business feed GET /api/biz/v1/feed (OpenVoiceUI routes/biz_feed.py) and the operator feed GET /api/mesh/cards/v1/items (the host blueprint, operator-repo scripts/feed/). /jb/v1/feed.js draws any card that passes this file. Both backends' tests validate their real output against THIS file; change it only together with both.",
   "card": {
     "id": {"type": "string", "pattern": "^c-[0-9a-f]{10}$"},
     "kind": {"type": "string", "enum": ["ask", "decision", "correction", "notice", "approval", "media", "canvas_page", "deliverable"]},

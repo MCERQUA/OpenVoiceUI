@@ -210,7 +210,7 @@ what's behind it. Detail: `future-dev-plans/17-MULTI-AGENT-FRAMEWORK.md` §6.
 ## 8. Known gaps / not yet done
 
 - `XAI_API_KEY` exists only in `test-dev`'s compose `.env` — **not** in
-  `/mnt/system/base/.platform-keys.env`. Grok Voice is one-tenant until that moves.
+  `<platform-dir>/.platform-keys.env`. Grok Voice is one-tenant until that moves.
 - Grok voice (`Celeste`) and model (`grok-voice-think-fast-1.0`, hardcoded in the
   `server.py` proxy URL) are not profile-configurable.
 - `elevenlabs-classic` / `elevenlabs-hybrid` remain commented out in `adapter-registry.js`.

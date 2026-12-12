@@ -90,6 +90,7 @@ def provider(tmp_path, monkeypatch):
     p = Provider()
     monkeypatch.delenv('IMAGE_GEN_ALLOW_AGENT', raising=False)
     monkeypatch.delenv('IMAGE_GEN_AGENT_ROUTE', raising=False)
+    monkeypatch.delenv('IMAGE_GEN_AGENT_SEND_TO', raising=False)
     monkeypatch.setattr(image_gen, 'GEMINI_KEY', 'test-gemini-key')
     monkeypatch.setattr(image_gen, 'UPLOADS_DIR', tmp_path)
     monkeypatch.setattr(image_gen, 'AI_DESIGNS_MANIFEST', tmp_path / 'ai-designs-manifest.json')
@@ -127,13 +128,16 @@ AGENT = {'X-Agent-Key': AGENT_KEY}
     ('/api/image-gen/enhance', {'idea': 'a mascot'}),
     ('/api/fal/image', {'prompt': 'a spray foam truck'}),
 ])
-def test_agent_generation_is_refused_and_names_the_mac(gated, provider, path, body):
+def test_agent_generation_is_refused_and_names_the_mac(gated, provider, path, body, monkeypatch):
+    # An operator deployment names its image lane through env (nothing deployment-specific in code).
+    monkeypatch.setenv('IMAGE_GEN_AGENT_SEND_TO', 'image-lane@lanes.example')
+    monkeypatch.setenv('IMAGE_GEN_AGENT_ROUTE', 'Images are made by the image lane (skill image-gen).')
     r = gated.post(path, json=body, headers=AGENT)
     assert r.status_code == 403, (r.status_code, r.get_data(as_text=True)[:300])
     j = r.get_json()
     assert j['code'] == 'agent_image_gen_refused'
-    assert j['send_to'] == 'mac-claude@mesh'
-    assert 'mac-image-gen' in j['how']
+    assert j['send_to'] == 'image-lane@lanes.example'
+    assert 'image-gen' in j['how']
     assert provider.calls == [], f'provider was called for an agent: {provider.calls}'
     assert _generated(provider.dir) == []
 

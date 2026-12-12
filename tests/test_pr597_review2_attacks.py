@@ -150,9 +150,9 @@ def test_control_uploads_converted_route_holds(monkeypatch, tmp_path, secret_dir
     assert leaks == 0 and n > 50, f"control leaked {leaks}x in {n}"
 
 
-# ---- sandbox -> server via /tmp/vault-clients (no /mnt/clients in tenant containers) --
+# ---- sandbox -> server via /tmp/vault-clients (no <clients-root> in tenant containers) --
 def test_vault_env_sync_into_sandbox_owned_tmp(monkeypatch, tmp_path):
-    """services/vault.py: _CLIENTS_DIR falls back to /tmp/vault-clients when /mnt/clients
+    """services/vault.py: _CLIENTS_DIR falls back to /tmp/vault-clients when <clients-root>
     is absent (true in live tenant containers). /tmp is shared with the sandbox, which can
     pre-create <user>/compose/ and plant the .vault-tmp name as a symlink. sync_credential()
     then calls _update_env_file(<that>/.openclaw.env, {KEY: secret}) when an admin saves a key."""

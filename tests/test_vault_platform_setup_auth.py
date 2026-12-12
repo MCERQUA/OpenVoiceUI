@@ -8,7 +8,7 @@ tenant owner), so before this fix any tenant owner could rewrite
 platform-wide OAuth credentials from their own admin UI.
 
 Every file path is redirected into tmp_path. Nothing here touches
-/mnt/system, a real vault, Clerk, or the network.
+<platform-volume>, a real vault, Clerk, or the network.
 """
 import os
 import stat

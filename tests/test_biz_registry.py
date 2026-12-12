@@ -229,7 +229,7 @@ def test_unknown_collection_is_422(client, owner):
     assert r.status_code == 422 and r.get_json()['code'] == 'unknown_collection'
 
 
-@pytest.mark.parametrize('f', ['../tenant-b/canvas-pages/b-secret.html', '/mnt/clients/tenant-b/b.html',
+@pytest.mark.parametrize('f', ['../tenant-b/canvas-pages/b-secret.html', '/srv/clients/tenant-b/b.html',
                                'sandbox/one/x.html', 'https://evil.example/x.html', 'C:\\x.html',
                                'x.htm', '.hidden.html', ''])
 def test_page_file_must_be_a_bare_file_of_this_tenant(client, owner, f):

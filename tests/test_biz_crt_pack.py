@@ -1,4 +1,4 @@
-"""pack:risk-transfer (CCA Risk Transfer Tracker), plan section 7.2, in a "josh" dev sandbox.
+"""pack:risk-transfer (CCA Risk Transfer Tracker), plan section 7.2, in a "globex" dev sandbox.
 
 Every case goes through the real API: the sandbox key is the agent (exactly what an outside
 builder or the tenant's agent holds), a mocked Clerk session is staff. Fixtures inject `today`
@@ -15,8 +15,8 @@ import pytest
 
 STAFF_1, STAFF_2 = 'user_cca_staff_1', 'user_cca_staff_2'
 KEY_A = 'agent-key-tenant-a'
-SBX = 'josh'
-SBX_KEY = 'sbx-josh-' + 'j' * 40
+SBX = 'globex'
+SBX_KEY = 'sbx-globex-' + 'j' * 40
 SBX_KEY_OTHER = 'sbx-foam-' + 'f' * 40
 B = '/api/biz/v1'
 # R1 (rules 1.4.0): the staff surface is its own origin. The bridge-handed JWT a canvas page holds carries
@@ -48,7 +48,7 @@ def dirs(tmp_path):
 
 
 class H:
-    """One test's view of the josh sandbox: .staff(user) / .agent() switch who is calling."""
+    """One test's view of the globex sandbox: .staff(user) / .agent() switch who is calling."""
 
     def __init__(self, client, monkeypatch):
         self.c = client
@@ -166,8 +166,8 @@ def h(dirs, monkeypatch):
     monkeypatch.setenv('JAMBOT_TENANT', 'test-dev')
     monkeypatch.setenv('BIZ_DB_DIR', str(dirs['a']))
     monkeypatch.delenv('OVUI_DB_PATH', raising=False)
-    monkeypatch.setenv('BIZ_SANDBOXES', 'josh,foam')
-    monkeypatch.setenv('BIZ_SANDBOX_KEY_JOSH', SBX_KEY)
+    monkeypatch.setenv('BIZ_SANDBOXES', 'globex,foam')
+    monkeypatch.setenv('BIZ_SANDBOX_KEY_GLOBEX', SBX_KEY)
     monkeypatch.setenv('BIZ_SANDBOX_KEY_FOAM', SBX_KEY_OTHER)
     monkeypatch.setenv('BIZ_STAFF_ORIGIN', STAFF_ORIGIN)
     monkeypatch.setattr(canvas, 'CANVAS_PAGES_DIR', dirs['pages'])
@@ -219,7 +219,7 @@ def world(h, template='mep', trade='electrical', today=TODAY, policies=None, end
     w = {}
     h.staff()
     have = h.ok(h.get('/company'))['records']
-    w['company'] = have[0] if have else h.mk('company', {'name': 'Contractors Choice Agency Sandbox'})
+    w['company'] = have[0] if have else h.mk('company', {'name': 'Acme Risk Agency Sandbox'})
     w['account'] = h.mk('contact', {'name': account_name, 'type': 'commercial'})
     w['party'] = h.mk('contact', {'name': party_name, 'type': 'subcontractor'})
     w['link'] = h.mk('crt_account_party', {'crt_account_id': w['account']['id'], 'party_contact_id': w['party']['id'],
@@ -505,7 +505,7 @@ def test_tb2_confirmation_written_with_a_wrong_hash_does_not_count(h):
     for e in w['end'].values():
         confirm(h, 'crt_endorsement', e, END_FIELDS, e['data']['document_id'])
     confirm(h, 'crt_project', w['project'], ['contract_requires_ai', 'contract_ai_parties'], w['docs']['contract']['id'])
-    store = h.app.extensions['biz']['sandbox:josh']
+    store = h.app.extensions['biz']['sandbox:globex']
     for p in w['pol'].values():
         store.create('crt_confirmation', {'record_collection': 'crt_policy', 'record_id': p['id'],
                                           'record_version': p['version'], 'fields': POLICY_FIELDS,
@@ -875,7 +875,7 @@ def test_cca_as_producer_needs_a_second_different_staff_confirmer(h):
 
 
 def test_producer_named_like_our_agency_counts_as_us_even_unflagged(h):
-    pols = {'gl': {'line': 'gl', 'policy_number': 'GL-1', 'producer_name': 'Contractors Choice Agency Sandbox',
+    pols = {'gl': {'line': 'gl', 'policy_number': 'GL-1', 'producer_name': 'Acme Risk Agency Sandbox',
                    'limits': {'each_occurrence': 2 * M, 'general_aggregate': 2 * M}},
             'umbrella': {'line': 'umbrella', 'policy_number': 'UM-1', 'limits': {'each_occurrence': 5 * M}}}
     w = world(h, policies=pols)
@@ -984,7 +984,7 @@ def test_pages_publish_register_and_serve_in_the_sandbox(h):
         r = h.c.get(f'{B}/crt/staff/{p}?sandbox={SBX}', headers=nav, base_url=STAFF_ORIGIN)
         assert r.status_code == 200, (p, r.status_code)
         body = r.get_data(as_text=True)
-        assert 'window.__JB_SURFACE__' in body and '"sandbox": "josh"' in body
+        assert 'window.__JB_SURFACE__' in body and '"sandbox": "globex"' in body
         assert 'Tick all' not in body
         assert all('nonce="' in tag for tag in re.findall(r'<script[^>]*>', body)), p
         csp = r.headers['Content-Security-Policy']

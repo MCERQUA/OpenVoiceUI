@@ -151,7 +151,7 @@ function historySeries(mh, key) {
 /* ---------- B13: foreign-domain course evidence guard ----------
    Never render a course evidence URL whose host is not in THIS tenant's own domains
    (or a known public directory/social platform where business listings legitimately live).
-   Prevents stale cross-tenant evidence (e.g. allstate's itssocialcollective.com refs)
+   Prevents stale cross-tenant evidence (e.g. one tenant's crossover-site refs)
    from ever rendering in any hub view. */
 const KNOWN_EVIDENCE_PLATFORM_HOSTS = new Set([
   'google.com', 'g.page', 'maps.app.goo.gl', 'facebook.com', 'fb.com',

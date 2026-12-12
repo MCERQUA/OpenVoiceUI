@@ -41,9 +41,9 @@ async function test(name, fn) {
     });
     await test('on a sandbox page it reads that sandbox (header), never a tenant', async () => {
         const calls = [];
-        const jb = loadSdk('/pages/sandbox/foamology/overview.html', calls);
+        const jb = loadSdk('/pages/sandbox/acme/overview.html', calls);
         await jb.hub.summary();
-        assert.strictEqual(calls[0].opts.headers['X-Biz-Sandbox'], 'foamology');
+        assert.strictEqual(calls[0].opts.headers['X-Biz-Sandbox'], 'acme');
     });
     if (failed) { console.log(`${failed} failed`); process.exit(1); }
     console.log('all passed');

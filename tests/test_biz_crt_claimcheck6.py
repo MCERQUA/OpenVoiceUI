@@ -1,4 +1,4 @@
-"""Rules 1.6.0 regression set: gate-4 re-check #6 (docs/jambot/contractors-choice-claimcheck6-20261117.md) under
+"""Rules 1.6.0 regression set: gate-4 re-check #6 (docs/jambot/risk-transfer-claimcheck6-20261117.md) under
 host rulings D, M, U, G, W, K and X4. Each case is written to FAIL on 9ba90ea (rules 1.5.0) and pass here; positive
 controls say so in their name. The verbatim re-checker probes are tests/test_claimcheck6_probes{,_b}.py. Fake data only.
 
@@ -34,7 +34,7 @@ MEETS = ('meets', 'meets_accepted', 'expiring_30', 'expiring_15')
 
 
 def _store(h):
-    return h.app.extensions['biz']['sandbox:josh']
+    return h.app.extensions['biz']['sandbox:globex']
 
 
 def _set(h, sid):
@@ -332,7 +332,7 @@ def test_watch_m_a_null_min_meets_is_not_backed(h, dirs):
     # the stored set carries min null (as 1.5.0 accepted), approved and pinned, then a forged Meets
     import sqlite3
     items = _items_with(x, 'gl_occ', {'min': None})
-    conn = sqlite3.connect(str(Path(dirs['a']) / 'sandboxes' / 'josh' / 'business.db'))
+    conn = sqlite3.connect(str(Path(dirs['a']) / 'sandboxes' / 'globex' / 'business.db'))
     conn.execute('UPDATE records SET data = ? WHERE id = ?', (json.dumps(dict(x['data'], items=items)), x['id']))
     conn.commit()
     conn.close()

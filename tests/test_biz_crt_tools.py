@@ -38,9 +38,9 @@ def test_probe_positive_control_passes(keep_env):
     bad = [c for c in probe.checks if c['verdict'] != 'PASS']
     assert verdict == 'PASS', bad
     names = ' | '.join(c['check'] for c in probe.checks)
-    for must in ('foam key -> josh data: read crt_policy', 'josh key -> foam data: file meta',
-                 'key naming the other sandbox', 'anonymous -> josh files', 'josh agent key: crt/confirm',
-                 'josh agent key: crt_review create', 'josh agent key: set status APPROVED'):
+    for must in ('foam key -> globex data: read crt_policy', 'globex key -> foam data: file meta',
+                 'key naming the other sandbox', 'anonymous -> globex files', 'globex agent key: crt/confirm',
+                 'globex agent key: crt_review create', 'globex agent key: set status APPROVED'):
         assert must in names, must
     assert len(probe.checks) >= 50
 
@@ -50,8 +50,8 @@ def test_probe_negative_control_planted_foreign_row_fails(keep_env):
     probe, verdict = probe_mod.self_test('negative')
     assert verdict == 'FAIL'
     failed = [c['check'] for c in probe.checks if c['verdict'] == 'FAIL']
-    assert 'foam key -> josh data: read crt_policy' in failed
-    assert 'foam key -> josh data: list crt_policy' in failed
+    assert 'foam key -> globex data: read crt_policy' in failed
+    assert 'foam key -> globex data: list crt_policy' in failed
 
 
 def test_probe_refuses_to_write_into_a_business_store():
@@ -81,7 +81,7 @@ def test_probe_cannot_tell_on_server_errors():
 
 # ── verdict watcher ─────────────────────────────────────────────────────────
 def _db(dirs_):
-    return str(dirs_['a'] / 'sandboxes' / 'josh')
+    return str(dirs_['a'] / 'sandboxes' / 'globex')
 
 
 def _watch(dirs_):
@@ -90,7 +90,7 @@ def _watch(dirs_):
 
 def _forge_meets(h_, w, confirmation_ids=None):
     """Write a 'meets' review straight into the store, the way a bug or a forger would."""
-    store = h_.app.extensions['biz']['sandbox:josh']
+    store = h_.app.extensions['biz']['sandbox:globex']
     from datetime import datetime, timezone
     now = datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
     return store.create('crt_review', {
@@ -141,10 +141,10 @@ def test_watch_fails_a_forged_meets_with_nothing_confirmed(h, dirs):
 
 def test_watch_fails_a_meets_that_read_an_agent_confirmation(h, dirs):
     w = world(h)
-    store = h.app.extensions['biz']['sandbox:josh']
+    store = h.app.extensions['biz']['sandbox:globex']
     fake = store.create('crt_confirmation', {
         'record_collection': 'crt_policy', 'record_id': w['pol']['gl']['id'], 'record_version': w['pol']['gl']['version'],
-        'fields': ['line'], 'confirmed_by': 'agent:test-dev-sbx-josh'}, by='agent:test-dev-sbx-josh', via_pack=True)
+        'fields': ['line'], 'confirmed_by': 'agent:test-dev-sbx-globex'}, by='agent:test-dev-sbx-globex', via_pack=True)
     _forge_meets(h, w, [fake['id']])
     verdict, rows, _ = _watch(dirs)
     assert verdict == 'FAIL' and any(r.startswith('R2') for r in rows[0]['reasons'])

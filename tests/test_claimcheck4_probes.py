@@ -24,7 +24,7 @@ MEETS = ('meets', 'expiring_30', 'expiring_15')
 # no browser, so it sets whatever Sec-Fetch-* it likes and omits Origin.
 
 def _agent_replay_headers(jwt='tok', **extra):
-    # what curl in openclaw-josh sends: the stolen bearer, the sandbox, nothing browser-enforced
+    # what curl in openclaw-globex sends: the stolen bearer, the sandbox, nothing browser-enforced
     return {'Authorization': f'Bearer {jwt}', 'X-Biz-Sandbox': SBX, **extra}
 
 

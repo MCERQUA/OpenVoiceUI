@@ -1,7 +1,7 @@
 """
 Server-initiated audio (proactive push, /ws/clawdbot proxy) must speak in the ACTIVE PROFILE's voice.
 
-Measured 2026-11-15 (danielle): profile groq/autumn (female), but every push logged
+Measured 2026-11-15 (one tenant): profile groq/autumn (female), but every push logged
 "TTS VOICE MISMATCH: voice 'M1' is not available on groq ... speaking with groq/troy" and the owner
 heard a male voice on a live call. push_proactive_message and _tts_bytes hard-coded voice="M1"
 with no provider, so the default engine (groq) mapped the supertonic male voice to troy.
