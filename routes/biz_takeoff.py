@@ -331,10 +331,11 @@ def register(bp, api, ctx):
         actor = _actor_id(ctx)
         max_file = int(current_app.config.get('TAKEOFF_MAX_FILE_BYTES', _takeoff.DEFAULT_MAX_FILE_BYTES))
         max_job = int(current_app.config.get('TAKEOFF_MAX_JOB_BYTES', _takeoff.DEFAULT_MAX_JOB_BYTES))
+        max_open = int(current_app.config.get('TAKEOFF_MAX_OPEN_UPLOADS_PER_JOB', _takeoff.DEFAULT_MAX_OPEN_UPLOADS_PER_JOB))
         try:
             data = _takeoff.init_chunked_upload(
                 root, tenant, job, payload=body, author=actor,
-                max_file_bytes=max_file, max_job_bytes=max_job,
+                max_file_bytes=max_file, max_job_bytes=max_job, max_open_uploads=max_open,
             )
             _meter(tool, tenant=tenant, outcome='ok', rc=201, t0=t0)
             return jsonify(data), 201
