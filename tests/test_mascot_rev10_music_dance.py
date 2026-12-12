@@ -13,8 +13,11 @@ DANCE_JS = REPO_ROOT / "src" / "face" / "mascot" / "music-dance.js"
 FACE_JS = REPO_ROOT / "src" / "face" / "MascotFullFace.js"
 APP_JS = REPO_ROOT / "src" / "app.js"
 INDEX_HTML = REPO_ROOT / "index.html"
+SW_JS = REPO_ROOT / "static" / "sw.js"
 
-EXPECTED_REV10_SHA256 = "13c304d596e1d6cb098865c27c842d50d4c9e771ea3ce1272872100eb0ebcb4b"
+EXPECTED_REV10_SHA256 = "94d5943a57a2fdd0180f9f63a4cf8da51f30c06b727df7797e28582c4c40172b"
+EXPECTED_REV10_SIZE = 1653208
+ALLOWED_IMAGE_MIMES = {"image/webp", "image/png"}
 
 
 def _parse_glb_json(path: pathlib.Path) -> dict:
@@ -25,33 +28,80 @@ def _parse_glb_json(path: pathlib.Path) -> dict:
     return json.loads(raw[20 : 20 + chunk_len])
 
 
+def _validate_no_ktx2_runtime_crash(g: dict) -> list[str]:
+    """Return list of runtime-compatibility violations for three-lite (no KTX2Loader shipped)."""
+    errs: list[str] = []
+    if "KHR_texture_basisu" in (g.get("extensionsUsed") or []):
+        errs.append("KHR_texture_basisu in extensionsUsed")
+    if "KHR_texture_basisu" in (g.get("extensionsRequired") or []):
+        errs.append("KHR_texture_basisu in extensionsRequired")
+    for idx, tex in enumerate(g.get("textures") or []):
+        if "KHR_texture_basisu" in (tex.get("extensions") or {}):
+            errs.append(f"KHR_texture_basisu on texture[{idx}]")
+    for idx, img in enumerate(g.get("images") or []):
+        mime = img.get("mimeType")
+        if mime not in ALLOWED_IMAGE_MIMES:
+            errs.append(f"image[{idx}] ({img.get('name')}) has unsupported mimeType {mime!r}")
+    return errs
+
+
 def test_rev10_glb_integrity_and_armpit_rig():
     assert GLB_PATH.exists(), "jambot-mascot.glb missing"
-    digest = hashlib.sha256(GLB_PATH.read_bytes()).hexdigest()
+    raw = GLB_PATH.read_bytes()
+    assert len(raw) == EXPECTED_REV10_SIZE, f"Expected rev10 WebP GLB size {EXPECTED_REV10_SIZE}, got {len(raw)}"
+    digest = hashlib.sha256(raw).hexdigest()
     assert digest == EXPECTED_REV10_SHA256, f"Expected rev10 GLB sha256 {EXPECTED_REV10_SHA256}, got {digest}"
 
     g = _parse_glb_json(GLB_PATH)
+    # Positive check: production GLB has zero KTX2 / BasisU references and only WebP/PNG images
+    assert _validate_no_ktx2_runtime_crash(g) == []
+
+    # Negative control: synthetic raw KTX2 GLB JSON MUST be flagged so regression guard is proven real
+    bad_ktx2 = {
+        "extensionsUsed": ["EXT_meshopt_compression", "KHR_texture_basisu"],
+        "extensionsRequired": ["EXT_meshopt_compression", "KHR_texture_basisu"],
+        "textures": [{"sampler": 0, "extensions": {"KHR_texture_basisu": {"source": 0}}}],
+        "images": [{"name": "T_Body_BaseColor_v2", "mimeType": "image/ktx2"}],
+    }
+    bad_errs = _validate_no_ktx2_runtime_crash(bad_ktx2)
+    assert len(bad_errs) == 4, f"Negative control should flag all 4 KTX2 violations, got {bad_errs}"
+
     mesh_nodes = {n.get("name") for n in g.get("nodes", []) if "mesh" in n}
     assert {"Accent", "Body", "Hands", "Monitor", "Screen"}.issubset(mesh_nodes)
 
     mat_by_name = {m.get("name"): m for m in g.get("materials", [])}
     assert "Accent" in mat_by_name
     assert "baseColorTexture" in mat_by_name["Accent"].get("pbrMetallicRoughness", {})
-    assert len(g.get("textures", [])) == 6
+    assert "baseColorTexture" in mat_by_name["Body"].get("pbrMetallicRoughness", {})
+    assert "baseColorTexture" in mat_by_name["M_CRT_Plastic"].get("pbrMetallicRoughness", {})
+
+    images = g.get("images", [])
+    assert len(g.get("textures", [])) == 3
+    assert len(images) == 3
+    assert {img.get("name") for img in images} == {
+        "T_Body_BaseColor_v2",
+        "T_CRT_Body_BaseColor_1024",
+        "T_Accent_Silk",
+    }
+    assert all(img.get("mimeType") == "image/webp" for img in images)
 
     clips = {a.get("name") for a in g.get("animations", [])}
+    assert len(clips) == 43, f"Expected all 43 rev10 animation clips, got {len(clips)}"
     for required in ("idle_breathe", "air_guitar", "spin", "finger_guns", "proud", "tie_flip", "weight_shift"):
         assert required in clips, f"Missing required clip {required}"
 
 
 def test_cache_busters_and_hooks_wired():
     idx = INDEX_HTML.read_text(encoding="utf-8")
-    assert "src/face/MascotFullFace.js?v=2" in idx
+    assert "src/face/MascotFullFace.js?v=3" in idx
     assert "src/app.js?v=36" in idx
 
+    sw_src = SW_JS.read_text(encoding="utf-8")
+    assert "const VERSION = 'v3';" in sw_src
+
     face_src = FACE_JS.read_text(encoding="utf-8")
-    assert "/src/face/mascot/engine.js?v=3" in face_src
-    assert "/src/face/mascot/jambot-mascot.glb?v=2" in face_src
+    assert "/src/face/mascot/engine.js?v=4" in face_src
+    assert "/src/face/mascot/jambot-mascot.glb?v=3" in face_src
     assert "musicState" in face_src
     assert "setDanceStyle" in face_src
 
