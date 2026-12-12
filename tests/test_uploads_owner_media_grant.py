@@ -1,7 +1,7 @@
 """
 SEC-062: an owner's own canvas page keeps loading its /uploads/ media after the 60 s Clerk token expires.
 
-Measured 2026-11-22..29 in the shadow logs: 1,488 would-deny rows on allstate, hrsf and sunroom came from the owner's
+Measured 2026-11-22..29 in the shadow logs: 1,488 would-deny rows on three tenants came from the owner's
 own browser on their own host (iPhone Safari, Windows Chrome), reason `session-expired`, enforce_action 401. Joined
 with the nginx access log, 1,204 of the 1,277 rows that matched carry the referer `/pages/bulk-image-uploader.html`,
 the uploads gallery that renders every upload as an <img loading=lazy> or a <video preload=metadata> (mostly .mp4

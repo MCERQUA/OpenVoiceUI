@@ -3,7 +3,7 @@ SEC-062: the upload URL OVU hands the AGENT (`url_full`) is a signed link under 
 
 The chat composer writes `url_full` into the message (src/app.js `[IMAGE SAVED: ... (public URL:
 <url_full>)]`). The agent passes that URL to Z.AI's analyze_image, and Z.AI's servers fetch it
-anonymously (Apache-HttpClient, no session, no X-Agent-Key). Measured 2026-11-19 on hrsf: under
+anonymously (Apache-HttpClient, no session, no X-Agent-Key). Measured 2026-11-19 on one tenant: under
 UPLOADS_AUTH_MODE=enforce a bare /uploads/ URL is 401 for them. So under enforce url_full is
 signed for that one file (services/upload_links.py, instance key, DEFAULT_TTL_SECONDS); in shadow
 it is the bare URL, byte for byte, as before. The UI's own display URL ('url') is never signed.

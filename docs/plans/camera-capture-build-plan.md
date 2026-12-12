@@ -39,7 +39,7 @@
 
 ### Storage layout (NEW mount needed)
 ```
-/mnt/clients/<tenant>/openvoiceui/captures/    → /app/runtime/captures
+<clients-root>/<tenant>/openvoiceui/captures/    → /app/runtime/captures
   index.json                    # lightweight album summaries
   albums/
     <album_id>/

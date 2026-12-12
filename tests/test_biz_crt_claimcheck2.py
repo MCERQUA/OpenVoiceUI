@@ -1,4 +1,4 @@
-"""Gate-4 re-check regression set, rules 1.2.0 (2026-11-17, docs/jambot/contractors-choice-claimcheck2-20261117.md).
+"""Gate-4 re-check regression set, rules 1.2.0 (2026-11-17, docs/jambot/risk-transfer-claimcheck2-20261117.md).
 
 One test per host ruling (N1 per-field provenance, N2 endorsement document, L3/N3/N4 backing documents,
 N8 exact party names, N9 accepted label keeps the expiry, N10 WRONG_INSURED never waivable, N5 watcher
@@ -383,7 +383,7 @@ def test_n1_unexplained_value_has_no_writer(h):
     """A value no logged write explains (a restore, a hand edit of the database) is vouched for by nobody."""
     w = world(h)
     assert h.state(w['asg']['id'])['state'] == 'meets'
-    store = h.app.extensions['biz']['sandbox:josh']
+    store = h.app.extensions['biz']['sandbox:globex']
     with store._tx() as conn:
         conn.execute("UPDATE records SET data = json_set(data, '$.trade_category', 'steel erection') WHERE id = ?",
                      (w['asg']['id'],))

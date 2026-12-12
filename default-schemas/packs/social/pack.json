@@ -3,7 +3,7 @@
   "prefix": "soc",
   "version": "0.1.0",
   "label": "Social post approval",
-  "description": "One social post approval feed per business: posts, immutable versions, change requests (text, image, regenerate, reschedule), comments, owner approval with a server-side verdict, and per-business settings for what happens after approval. Postiz is downstream only: the host publisher reads approved posts through this business's own agent key, dry-run by default. Design: docs/jambot/social-post-approval-system-overview.md (MIKE-AI). NEWBORN.",
+  "description": "One social post approval feed per business: posts, immutable versions, change requests (text, image, regenerate, reschedule), comments, owner approval with a server-side verdict, and per-business settings for what happens after approval. Postiz is downstream only: the host publisher reads approved posts through this business's own agent key, dry-run by default. Design: docs/jambot/social-post-approval-system-overview.md (operator repo). NEWBORN.",
   "hooks": "social",
   "collections": [
     "soc_post",

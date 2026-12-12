@@ -1,4 +1,4 @@
-"""Rules 1.10.2 regression set: gate-4 re-check #12 (docs/jambot/contractors-choice-claimcheck12-20261117.md) under the
+"""Rules 1.10.2 regression set: gate-4 re-check #12 (docs/jambot/risk-transfer-claimcheck12-20261117.md) under the
 host rulings N3b, D11, M2f. Every case here is written to FAIL on 6b5187c (rules 1.10.1) and pass on 1.10.2; controls
 are folded into cases that also check the change. The verbatim re-checker probes are tests/test_claimcheck12_probes.py
 (their D11 / M2f WATCH asserts flipped per the rulings). Fake data only.

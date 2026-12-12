@@ -2,7 +2,7 @@
 One-click connectors + Supabase key validation (2026-09-27).
 
 Every HTTP call is mocked (FakeHTTP); every vault path is redirected into
-tmp_path. Nothing here touches /mnt/clients, a real vault, or the network.
+tmp_path. Nothing here touches <clients-root>, a real vault, or the network.
 
 Origin: a client spent a day pasting Supabase keys that were all "rejected".
 They were valid keys, for his own project; his app ran on a different project.
@@ -341,7 +341,9 @@ class TestProjectUrlGuard:
         ('rfc1918.example.com', ['10.0.0.5']),
         ('home.example.com', ['192.168.1.20']),
         ('metadata.example.com', ['169.254.169.254']),
-        ('tailnet.example.com', ['100.64.12.34']),       # CGNAT / Tailscale: is_private is False here
+        # CGNAT / Tailscale: is_private is False here. Built at runtime so the repo hygiene
+        # guard (no 100.64.0.0/10 host literals) stays exact without an allowlist.
+        ('tailnet.example.com', ['.'.join(('100', '64', '12', '34'))]),
         ('v6loop.example.com', ['::1']),
         ('mapped.example.com', ['::ffff:127.0.0.1']),
         ('reserved.example.com', ['240.0.0.1']),

@@ -1,4 +1,4 @@
-"""Rules 1.5.0 regression set: gate-4 re-check #5 (docs/jambot/contractors-choice-claimcheck5-20261117.md) under
+"""Rules 1.5.0 regression set: gate-4 re-check #5 (docs/jambot/risk-transfer-claimcheck5-20261117.md) under
 host rulings E, F, P and C. Each case is written to FAIL on 3cd3d6b (rules 1.4.0) and pass here; positive controls
 say so in their name. The verbatim re-checker probes are tests/test_claimcheck5_probes{,_b}.py. Fake data only.
 
@@ -440,9 +440,9 @@ def test_watch_p_an_agent_unarchive_is_not_backed(h, dirs):
 def _cca_pols():
     return {
         'gl': {'line': 'gl', 'policy_number': 'GL-100', 'limits': {'each_occurrence': 2 * M, 'general_aggregate': 2 * M},
-               'producer_name': 'Contractors Choice Agency Sandbox'},
+               'producer_name': 'Acme Risk Agency Sandbox'},
         'umbrella': {'line': 'umbrella', 'policy_number': 'UM-200', 'limits': {'each_occurrence': 5 * M},
-                     'producer_name': 'Contractors Choice Agency Sandbox'},
+                     'producer_name': 'Acme Risk Agency Sandbox'},
     }
 
 
@@ -485,7 +485,7 @@ def test_c_producer_is_cca_is_staff_only_and_missing_is_cant_tell(h):
     assert r.status_code == 403 and r.get_json()['code'] == 'staff_only_field', r.get_json()
     # a policy whose producer staff never stated: Can't tell
     w2 = world(h, party_name='C5c2 Inc')
-    store = h.app.extensions['biz']['sandbox:josh']
+    store = h.app.extensions['biz']['sandbox:globex']
     p = store.get('crt_policy', w2['pol']['gl']['id'])
     store.update('crt_policy', p['id'], {}, clear=['producer_is_cca'], expected_version=p['version'],
                  by='clerk:' + STAFF_1, agent=False, surface=True)
@@ -498,7 +498,7 @@ def test_c_producer_is_cca_is_staff_only_and_missing_is_cant_tell(h):
 def test_c_producer_is_cca_written_by_a_person_off_the_surface_is_cant_tell(h):
     """A person's write that the store did not stamp as made on the staff surface vouches for nothing."""
     w = world(h, party_name='C5c3 Inc')
-    store = h.app.extensions['biz']['sandbox:josh']
+    store = h.app.extensions['biz']['sandbox:globex']
     p = store.get('crt_policy', w['pol']['gl']['id'])
     store.update('crt_policy', p['id'], {'producer_is_cca': True}, expected_version=p['version'],
                  by='clerk:' + STAFF_1, agent=False, surface=False)
@@ -522,7 +522,7 @@ def test_c_a_confirmation_not_made_on_the_staff_surface_never_counts(h, dirs):
     """A confirmation written around the route (no staff-surface stamp) is not a person's staff-surface check."""
     w = world(h, policies=_cca_pols(), party_name='C5e Inc')
     assert h.state(w['asg']['id'])['state'] == 'cant_tell'
-    store = h.app.extensions['biz']['sandbox:josh']
+    store = h.app.extensions['biz']['sandbox:globex']
     # a second person's confirmations of every policy AND endorsement, written around the route (no surface)
     for coll, recs, fields in (('crt_policy', w['pol'].values(), POLICY_FIELDS),
                                ('crt_endorsement', w['end'].values(), END_FIELDS)):
@@ -555,7 +555,7 @@ def test_watch_c_fails_closed(h, dirs, how):
         h.agent()
         h.ok(h.post(f'/company/{w["company"]["id"]}/archive'))
     if how == 'producer_unset':
-        store = h.app.extensions['biz']['sandbox:josh']
+        store = h.app.extensions['biz']['sandbox:globex']
         for p in w['pol'].values():
             cur = store.get('crt_policy', p['id'])
             store.update('crt_policy', p['id'], {}, clear=['producer_is_cca'], expected_version=cur['version'],

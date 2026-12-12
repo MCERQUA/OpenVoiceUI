@@ -35,7 +35,7 @@ OpenVoiceUI face-box (iframe ~380×380px)
 ## Phase 1 — Static face prototype (1–2 hours)
 
 **Files:**
-- `/mnt/system/base/OpenVoiceUI/default-faces/talkinghead-3d.html`
+- `<your OpenVoiceUI checkout>/default-faces/talkinghead-3d.html`
 
 **Tasks:**
 1. Set up HTML shell — transparent canvas, no scroll, fills iframe

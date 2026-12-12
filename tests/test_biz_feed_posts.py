@@ -20,7 +20,7 @@ from tests.test_biz_feed import (B, ITEM, KEY, OWNER, SRC, _act, _feed, _iso, _p
 from tests.test_biz_feed_contract import violations
 
 NOW = datetime.now(timezone.utc)
-CHECK = {'by': 'tenant-a-reviewer@mesh', 'model': 'claude-sonnet-4', 'verdict': 'PASS', 'at': _iso(NOW - timedelta(hours=1))}
+CHECK = {'by': 'tenant-a-reviewer@lanes.test', 'model': 'claude-sonnet-4', 'verdict': 'PASS', 'at': _iso(NOW - timedelta(hours=1))}
 
 
 def _post(c, **kw):
@@ -386,7 +386,7 @@ def test_the_agent_cli_builds_posts_the_backend_accepts(world, monkeypatch, caps
     assert cli.main(['post', '--kind', 'deliverable', '--title', 'Quote', '--body', 'Total $1,200', '--why', 'x']) == 1
     assert json.loads(capsys.readouterr().out)['code'] == 'claim_check_required'
     assert cli.main(['post', '--kind', 'deliverable', '--title', 'Quote', '--body', 'Total $1,200', '--why', 'x',
-                     '--check-by', 'reviewer@mesh', '--check-model', 'claude-opus-4', '--check-at', CHECK['at']]) == 0
+                     '--check-by', 'reviewer@lanes.test', '--check-model', 'claude-opus-4', '--check-at', CHECK['at']]) == 0
     capsys.readouterr()
     assert _act(a, out['card_id'], 'comment', if_match=0, text='Yes, but brighter').status_code == 200
     assert cli.main(['responses', '--unanswered']) == 0

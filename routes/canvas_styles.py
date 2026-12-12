@@ -211,7 +211,7 @@ def style_from_website():
                                  'try something like example.com'}), 400
 
     # Provenance only — the worker derives the real tenant from the job file's
-    # own path (/mnt/clients/<tenant>/...), which is authoritative and cannot be
+    # own path (<clients-root>/<tenant>/...), which is authoritative and cannot be
     # wrong even on tenants that never set these env vars.
     tenant = (os.getenv('JAMBOT_TENANT') or os.getenv('TENANT_NAME')
               or os.getenv('CLIENT_NAME') or None)

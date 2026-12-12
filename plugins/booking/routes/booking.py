@@ -78,7 +78,7 @@ CAL_API_VERSION = os.environ.get("CAL_API_VERSION", "2024-08-13")
 
 # Server-side config + the per-tenant booking event log both live under
 # UPLOADS_DIR (confirmed bind-mounted per-tenant to
-# /mnt/clients/<user>/openvoiceui/uploads — the bare RUNTIME_DIR root is NOT
+# <clients-root>/<user>/openvoiceui/uploads — the bare RUNTIME_DIR root is NOT
 # itself a single bind mount, only specific named subdirectories under it are;
 # a file written directly at RUNTIME_DIR root would silently live only in the
 # container's writable layer and be LOST on the next recreate. Caught and
@@ -94,11 +94,11 @@ CONFIG_PATH = UPLOADS_DIR / ".booking-config.json"
 LEGACY_CONFIG_PATH = UPLOADS_DIR / "booking-config.json"
 WEBHOOK_LOG_PATH = UPLOADS_DIR / ".booking-events.jsonl"
 # Outbound notify requests are dropped here for a host-side cron to drain and
-# send via InkBox — OVU containers do NOT have /mnt/agent-mesh mounted (only
+# send via InkBox — OVU containers do NOT have <mesh-root> mounted (only
 # openclaw does), so the usual broker-queue-under-agent-mesh pattern doesn't
 # reach from here. UPLOADS_DIR is bind-mounted and host-globbable instead:
 # scripts/booking-sms-notify-drain.sh globs
-# /mnt/clients/*/openvoiceui/uploads/.booking-notify-queue/*.json fleet-wide.
+# <clients-root>/*/openvoiceui/uploads/.booking-notify-queue/*.json fleet-wide.
 NOTIFY_QUEUE_DIR = UPLOADS_DIR / ".booking-notify-queue"
 # The webhook signing secret lives in its OWN dotfile, never in booking-config.json:
 # routes/static_files.py serve_upload refuses every dotfile in every UPLOADS_AUTH_MODE,
@@ -108,7 +108,7 @@ NOTIFY_QUEUE_DIR = UPLOADS_DIR / ".booking-notify-queue"
 WEBHOOK_SECRET_PATH = UPLOADS_DIR / ".booking-webhook-secret"
 # 2026-11-21 (SEC-092 R2): both secrets now live in ONE fixed, never-renamed directory,
 # UPLOADS_DIR/.booking-secrets/ (booking-config.json, booking-webhook-secret). Why: the admin
-# tenant (test-dev) binds the whole /mnt/clients tree read-only and every OVU container runs as
+# tenant (test-dev) binds the whole <clients-root> tree read-only and every OVU container runs as
 # the same uid/gid, so file modes cannot hide one tenant's secrets from it; the host masks this
 # DIRECTORY there instead (scripts/sec034-sync-admin-masks.sh). A per-FILE mask would not hold:
 # every writer replaces these files by rename, which detaches a file bind. The directory itself

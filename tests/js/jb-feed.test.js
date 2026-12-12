@@ -189,7 +189,7 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
         const calls = [];
         const ctx = load(false);
         const be = ctx.jbFeed.meshBackend({ fetch: (u, o) => { calls.push({ u, o }); return o.method === 'POST' ?
-            resp(200, { ok: true, duplicate: true, action: { receipt: { to: 'host@mesh' } }, item: MESH.items[0] }) : resp(200, MESH); } });
+            resp(200, { ok: true, duplicate: true, action: { receipt: { to: 'host@lanes.test' } }, item: MESH.items[0] }) : resp(200, MESH); } });
         const r = await be.list('all', 0, 30);
         assert.strictEqual(calls[0].u, '/api/mesh/cards/v1/items?view=all&cursor=0&limit=30');
         assert.strictEqual(r.cards.length, MESH.items.length);

@@ -118,10 +118,10 @@ Verdict: PASS (exit 0) every Meets is backed / FAIL (exit 1) at least one Meets 
 watcher disagrees with the stored verdict / CANNOT-TELL (exit 3) unreadable store, nothing to check, a
 review it cannot judge, or a STALE review. Output is a report on stdout (--json for machines).
 
-  tools/biz/crt-verdict-watch.py --db-dir /mnt/clients/<tenant>/openvoiceui/db
-  tools/biz/crt-verdict-watch.py --db-dir <db dir>/sandboxes/josh --json
-  BIZ_WATCH_KEY=... tools/biz/crt-verdict-watch.py --db-dir <db dir>/sandboxes/josh \\
-      --live-url https://test-dev.jam-bot.com --sandbox josh                       (also the live states)
+  tools/biz/crt-verdict-watch.py --db-dir <clients-root>/<tenant>/openvoiceui/db
+  tools/biz/crt-verdict-watch.py --db-dir <db dir>/sandboxes/globex --json
+  BIZ_WATCH_KEY=... tools/biz/crt-verdict-watch.py --db-dir <db dir>/sandboxes/globex \\
+      --live-url https://test-dev.jam-bot.com --sandbox globex                       (also the live states)
 """
 from __future__ import annotations
 

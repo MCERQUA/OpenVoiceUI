@@ -1,9 +1,9 @@
 {
   "_synthetic": true,
-  "_note": "100% synthetic contract fixtures for pack:social (/api/biz/v1/soc). Modeled on the Danielle Cortez per_platform full-quality caption shape (docs/jambot/social-post-approval-system-overview.md sections 3 & 5). Zero real tenant rows, PII, or secrets.",
+  "_note": "100% synthetic contract fixtures for pack:social (/api/biz/v1/soc). Modeled on the Sample Brand per_platform full-quality caption shape (docs/jambot/social-post-approval-system-overview.md sections 3 & 5). Zero real tenant rows, PII, or secrets.",
   "posts": [
     {
-      "fixture_id": "syn-cortez-001",
+      "fixture_id": "syn-brand-001",
       "title": "Spring Maintenance Checklist (Synthetic)",
       "caption": "Three quick spring checks every homeowner can do before the warm weather hits.",
       "hashtags": ["#HomeCare", "#SpringChecklist", "#LocalPros"],
@@ -62,7 +62,7 @@
       "send": true
     },
     {
-      "fixture_id": "syn-cortez-002",
+      "fixture_id": "syn-brand-002",
       "title": "Behind the Scenes Crew Spotlight (Synthetic)",
       "caption": "Meet the crew keeping projects on schedule all month long.",
       "hashtags": ["#TeamSpotlight", "#BehindTheScenes"],

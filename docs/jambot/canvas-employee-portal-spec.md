@@ -42,7 +42,7 @@ The portal backend checks `jambot_role === "canvas_viewer"` on every request. If
 
 Per-tenant JSON file (server-side, NOT localStorage):
 ```
-/mnt/clients/<tenant>/openvoiceui/canvas-assignments.json
+<clients-root>/<tenant>/openvoiceui/canvas-assignments.json
 ```
 
 Schema:

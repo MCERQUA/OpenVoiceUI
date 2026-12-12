@@ -203,7 +203,7 @@ export const SOURCES = {
   'account.locations':{ live:[[`${BIZ_BASE}/company`, { limit: 1 }]], fixture:null, ready:'live', note:'primary business location, service areas, ZIPs, hours and timezone from /api/biz/v1/company' },
   'account.autonomy': { live:`${BIZ_BASE}/autonomy`, fixture:null, ready:'live', note:'per-tenant social approval rules, ads guard summary and hard-stop rails from /api/biz/v1/autonomy' },
 
-  /* team comms (2026-09-30, Danielle's ask) — fixtures show the structure:
+  /* team comms (2026-09-30, design ask) — fixtures show the structure:
      roster, employer↔employee threads with attachments, shared-file index.
      A real build needs message persistence, file storage and an
      employee-facing surface (login or SMS/email bridge) — host wires it. */
@@ -211,7 +211,7 @@ export const SOURCES = {
   'team.threads': { live:[[`${BIZ_BASE}/team_message`, { limit: 200, sort: '-created_at' }], [`${BIZ_BASE}/person`, { limit: 200 }]], fixture:'team.json', ready:'live', note:'read-only Phase 1 team messages from /api/biz/v1/team_message + /person' },
   'team.files':   { live:[[`${BIZ_BASE}/files`, { limit: 200 }]], fixture:'team.json', ready:'live', note:'tenant-scoped stored files from /api/biz/v1/files' },
 
-  /* payments (2026-09-30, Danielle's ask) — the "get paid" surface, distinct
+  /* payments (2026-09-30, design ask) — the "get paid" surface, distinct
      from Finances (the accounting view). A Stripe-class processor is the
      intended backing: links charge cards, invoices carry Pay Now, payouts
      batch to the bank. Host wires it when the client picks a processor. */
@@ -457,7 +457,7 @@ export function metric({ value, display, state, label, note, delta, source, link
 /** Build an unknown metric straight from a failed/absent source.
     A get() result's res.note is an internal SOURCES engineering note (e.g. "only 2 tenants have build
     state"), never client copy: never show it, same reasoning as liveBody()'s not_connected branch
-    (danielle-desktop a81053c + host 96f9116). A hand-written { note: '...' } object (no `kind`, e.g.
+    (a81053c + 96f9116). A hand-written { note: '...' } object (no `kind`, e.g.
     'Analytics isn't connected yet' or a hub summary section's reason) is client copy and keeps its words. */
 export function unknownMetric(label, res, extra = {}) {
   const fromSource = !!res && typeof res === 'object' && 'kind' in res;

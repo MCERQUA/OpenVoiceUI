@@ -263,16 +263,16 @@ def test_host_433_connector_social_slice_fallback_and_stale_refusal(tmp_path, mo
     monkeypatch.delenv('POSTIZ_OWNER_MAP', raising=False)
     monkeypatch.delenv('POSTIZ_API_KEY', raising=False)
 
-    db_all = tmp_path / 'allstate_db'
+    db_all = tmp_path / 'acme_db'
     (db_all / 'feed-inbound').mkdir(parents=True)
     now_iso = datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
     (db_all / 'feed-inbound' / 'social-channels.json').write_text(
         json.dumps({
             'schema': 'feed-inbound/1',
-            'tenant': 'allstate',
+            'tenant': 'acme',
             'source': 'host:postiz-owner-map',
             'as_of': now_iso,
-            'channels': [{'id': 'cmx3he06f0001mr8n0xqb4dak', 'platform': 'facebook', 'name': 'Allstate Spray Foam', 'status': 'connected'}],
+            'channels': [{'id': 'cmfakechannel000000000001', 'platform': 'facebook', 'name': 'Acme Foam', 'status': 'connected'}],
         }),
         encoding='utf-8',
     )
@@ -281,12 +281,12 @@ def test_host_433_connector_social_slice_fallback_and_stale_refusal(tmp_path, mo
     app.register_blueprint(hub_connectors_bp)
     app.config['BIZ_DB_DIR'] = str(db_all)
     with app.app_context():
-        st = _state_social('allstate')
+        st = _state_social('acme')
         assert st['connected'] is True
         assert st['status'] == 'connected'
-        assert st['account'] == 'Allstate Spray Foam'
-        # Cross-tenant negative control: reading allstate's slice as danielle -> REFUSED
-        st_x = _state_social('danielle')
+        assert st['account'] == 'Acme Foam'
+        # Cross-tenant negative control: reading acme's slice as initech -> REFUSED
+        st_x = _state_social('initech')
         assert st_x['connected'] is False
         assert st_x['status'] == 'refused'
 
@@ -294,14 +294,14 @@ def test_host_433_connector_social_slice_fallback_and_stale_refusal(tmp_path, mo
     (db_all / 'feed-inbound' / 'social-channels.json').write_text(
         json.dumps({
             'schema': 'feed-inbound/1',
-            'tenant': 'allstate',
+            'tenant': 'acme',
             'source': 'host:postiz-owner-map',
             'as_of': '2020-01-01T00:00:00Z',
-            'channels': [{'id': 'cmx3he06f0001mr8n0xqb4dak', 'platform': 'facebook', 'status': 'connected'}],
+            'channels': [{'id': 'cmfakechannel000000000001', 'platform': 'facebook', 'status': 'connected'}],
         }),
         encoding='utf-8',
     )
     with app.app_context():
-        st_stale = _state_social('allstate')
+        st_stale = _state_social('acme')
         assert st_stale['connected'] is False
         assert st_stale['status'] == 'refused'

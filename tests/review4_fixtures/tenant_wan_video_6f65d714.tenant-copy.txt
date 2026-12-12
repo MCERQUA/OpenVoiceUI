@@ -2,7 +2,7 @@
 routes/wan_video.py — Video Studio plugin backend (image-to-video).
 
 THE BRIDGE (browser -> host generation):
-  The OVU container CANNOT reach /mnt/agent-mesh, but each tenant's uploads/ dir
+  The OVU container CANNOT reach <mesh-root>, but each tenant's uploads/ dir
   IS shared OVU<->host. So this route is pure file-I/O (NO gradio_client, NO new
   deps): it drops a request JSON into  <uploads>/.wan-requests/<rid>.json  and the
   host drain (scripts/wan-video-drain.sh, cron */1) sweeps it, runs the proven

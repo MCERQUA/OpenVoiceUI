@@ -102,7 +102,7 @@ def _is_seam(p: Path) -> bool:
     VOICE_CLONES_DIR/_seam, and the read-only workspace bind WORKSPACE_DIR/Voice-Clones/_seam
     of the same host directory. It must be invisible to the workspace browser on BOTH, for READ
     as well as write: a tenant admin must not read the bearer or edit the audit trail that is
-    supposed to be the independent instrument (mac-claude@mesh review, 2026-11-07).
+    supposed to be the independent instrument (independent review, 2026-11-07).
     """
     from services.paths import VOICE_CLONE_SEAM_DIR
     try:

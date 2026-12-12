@@ -63,7 +63,7 @@ def test_auth_off_default_unchanged(client, pages, monkeypatch):
     assert client.get("/pages/plan.json").status_code == 200
 
 
-# Trailing punctuation glued to a page link (2026-11-07, danielle "cortez-post-checklist.html." 404s).
+# Trailing punctuation glued to a page link (2026-11-07, a tenant's "brand-post-checklist.html." 404s).
 @pytest.mark.parametrize("bad,clean", [
     ("slugpage.html.", "slugpage.html"), ("slugpage.html,", "slugpage.html"),
     ("slugpage.html).", "slugpage.html"), ("slugpage.html’", "slugpage.html"),

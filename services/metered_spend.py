@@ -5,7 +5,7 @@ spend that nobody on the box could see until the bill arrived. Nothing here
 watches metered keys — the usage-costs layer tracks subscription tokens, not
 per-call metered APIs. This module is the missing receipt trail: every call
 that costs real money appends one line, into the tenant's UPLOADS_DIR so the
-HOST sees it via the existing /mnt/clients/<t>/openvoiceui/uploads mount with
+HOST sees it via the existing <clients-root>/<t>/openvoiceui/uploads mount with
 no new plumbing. Host-side aggregator: scripts/metered-spend-report.py →
 boot-gate line.
 

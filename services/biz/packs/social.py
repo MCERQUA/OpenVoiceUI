@@ -1,7 +1,7 @@
-"""pack:social hooks + routes: ONE social post approval feed per business (2026-12-07, host@mesh). NEWBORN [probation].
+"""pack:social hooks + routes: ONE social post approval feed per business (2026-12-07, the platform host). NEWBORN [probation].
 
-Design: MIKE-AI docs/jambot/social-post-approval-system-overview.md (sections 3-5, 3a settings, 9 publisher).
-The allstate pilot (custom collection c_post_review + post-approvals.html verdict()) is what this generalizes.
+Design: operator-repo docs/jambot/social-post-approval-system-overview.md (sections 3-5, 3a settings, 9 publisher).
+The first tenant pilot (custom collection c_post_review + post-approvals.html verdict()) is what this generalizes.
 
 Records (this business's own business.db; every soc_* collection is route_owned, so the generic record routes
 refuse writes with 409 and only the routes below write them):
@@ -15,11 +15,11 @@ Who is who (no route takes a tenant; the tenant is the container's):
   agent     this business's X-Agent-Key (writes need source, as everywhere on the backend)
   owner     a Clerk login in the OWNER set: BIZ_OWNER_CLERK_IDS when the container has it, else ALLOWED_USER_IDS
             minus the platform admins (PLATFORM_ADMIN_USER_IDS) and the sub-host operators (PUSH_NON_OWNER_USER_IDS)
-            -- the same exclusion server.py uses for push "seen". Measured 2026-12-07 on allstate: the derived set
+            -- the same exclusion server.py uses for push "seen". Measured 2026-12-07 on one tenant: the derived set
             equals registry clerk_user_id + owner_app_clerk_ids exactly. Empty set = nobody can approve (fail closed).
   delegate  a login named in settings.delegates, ONLY while settings.approval_authority = owner_or_delegate AND the
             platform switch SOC_DELEGATION_ALLOWED=1 is set in the container (Mike has not ruled on delegation)
-  team      any other signed-in person of this business (Danielle, the platform admin): drafts, edits, notes,
+  team      any other signed-in person of this business (e.g. the platform admin): drafts, edits, notes,
             schedules, the final "send to Postiz" click; never approves
 
 THE APPROVAL VERDICT (approval_verdict) is re-derived from the timeline every time it matters (publish-bundle,
@@ -30,11 +30,11 @@ release, the dry-run record), never read from `state` alone. A post is OWNER-APP
      (new version, changes requested, rejected, withdrawn, restored, unapproved, sent);
   3. that approver is not the login that created the post (pilot rule), and a delegate also did not make the version;
      EXCEPT an owner approving the owner's own post where the platform admin set owner_may_approve_own (host ruling
-     2026-12-07, danielle-sms 517: on for danielle's own brand only, client businesses stay off); such an approval is
+     2026-12-07: on for the operator's own brand only, client businesses stay off); such an approval is
      marked self_approved in the post's approvals and in its activity row;
   4. the content_hash recorded in that row equals the hash recomputed NOW from the stored version;
   5. with approvers_rule = all, every approver has such a row.
-Anything else is NOT-APPROVED (with the reason). The host publisher (MIKE-AI scripts/social/soc-publisher.py)
+Anything else is NOT-APPROVED (with the reason). The host publisher (operator-repo scripts/social/soc-publisher.py)
 re-derives the same verdict from the timeline with the REGISTRY's owner ids: two readers, two sources of owners.
 
 Postiz: this engine version never sends anything to Postiz. publisher_mode is off by default; dry_run lets the host
@@ -146,7 +146,7 @@ def approvers(settings) -> set:
 
 def may_self_approve(settings, by) -> bool:
     """An OWNER approving a post that owner made: only where the platform admin set owner_may_approve_own (host
-    ruling 2026-12-07, danielle-sms 517: on for danielle's own brand only; client businesses stay off). Never a
+    ruling 2026-12-07: on for the operator's own brand only; client businesses stay off). Never a
     delegate."""
     return bool(settings.get('owner_may_approve_own')) and by in approvers(settings)
 

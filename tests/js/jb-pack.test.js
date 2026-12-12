@@ -36,11 +36,11 @@ async function test(name, fn) {
 (async () => {
     await test('jb.pack(prefix) calls /api/biz/v1/<prefix>/<path> with the sandbox header', async () => {
         const calls = [];
-        const jb = loadSdk('/pages/sandbox/josh/cca-crt-book.html', calls);
+        const jb = loadSdk('/pages/sandbox/globex/cca-crt-book.html', calls);
         await jb.pack('crt').get('book', { days: 30 });
         await jb.pack('crt').post('confirm', { record_id: 'r' });
         assert.strictEqual(calls[0].url, '/api/biz/v1/crt/book?days=30');
-        assert.strictEqual(calls[0].opts.headers['X-Biz-Sandbox'], 'josh');
+        assert.strictEqual(calls[0].opts.headers['X-Biz-Sandbox'], 'globex');
         assert.strictEqual(calls[1].opts.method, 'POST');
         assert.strictEqual(JSON.parse(calls[1].opts.body).record_id, 'r');
     });
@@ -52,11 +52,11 @@ async function test(name, fn) {
     });
     await test('jb.files.upload posts multipart (no JSON content type) and the source as JSON text', async () => {
         const calls = [];
-        const jb = loadSdk('/pages/sandbox/josh/cca-crt-intake.html', calls);
+        const jb = loadSdk('/pages/sandbox/globex/cca-crt-intake.html', calls);
         await jb.files.upload({ name: 'coi.pdf' }, { source: { channel: 'email' } });
         assert.strictEqual(calls[0].url, '/api/biz/v1/files');
         assert.strictEqual(calls[0].opts.headers['Content-Type'], undefined);
-        assert.strictEqual(calls[0].opts.headers['X-Biz-Sandbox'], 'josh');
+        assert.strictEqual(calls[0].opts.headers['X-Biz-Sandbox'], 'globex');
         const parts = calls[0].opts.body.parts;
         assert.strictEqual(parts[0][0], 'file');
         assert.deepStrictEqual(JSON.parse(parts[1][1]), { channel: 'email' });
@@ -71,13 +71,13 @@ async function test(name, fn) {
     await test('on a platform staff page every call carries the per-render token (host ruling H4), and the global is gone', async () => {
         const calls = [];
         const jb = loadSdk('/api/biz/v1/crt/staff/cca-crt-intake.html', calls,
-                           { token: 'v1.1.abc.def', sandbox: 'josh', base: '/api/biz/v1/crt/staff/' });
+                           { token: 'v1.1.abc.def', sandbox: 'globex', base: '/api/biz/v1/crt/staff/' });
         await jb.pack('crt').post('confirm', { record_id: 'r' });
         await jb.list('crt_policy');
         await jb.files.upload({ name: 'coi.pdf' });
         for (const c of calls) {
             assert.strictEqual(c.opts.headers['X-JB-Staff-Surface'], 'v1.1.abc.def');
-            assert.strictEqual(c.opts.headers['X-Biz-Sandbox'], 'josh');
+            assert.strictEqual(c.opts.headers['X-Biz-Sandbox'], 'globex');
         }
         assert.strictEqual(jb.staffBase, '/api/biz/v1/crt/staff/');
         assert.strictEqual('__JB_SURFACE__' in lastCtx, false);   // nothing later on the page can read it
@@ -88,7 +88,7 @@ async function test(name, fn) {
         boot.parentNode = { removeChild: (n) => { removed.push(n); } };
         const doc = { getElementById: (id) => (id === 'jb-surface-boot' ? boot : null) };
         const jb = loadSdk('/api/biz/v1/crt/staff/cca-crt-intake.html', [],
-                           { token: 'v2.1.abc.def', sandbox: 'josh', base: '/api/biz/v1/crt/staff/' }, doc);
+                           { token: 'v2.1.abc.def', sandbox: 'globex', base: '/api/biz/v1/crt/staff/' }, doc);
         assert.strictEqual(removed.length, 1);
         assert.strictEqual(removed[0], boot);
         assert.strictEqual(jb.staffBase, '/api/biz/v1/crt/staff/');
@@ -119,7 +119,7 @@ async function test(name, fn) {
     });
     await test('a canvas page (no platform boot) never sends a surface token', async () => {
         const calls = [];
-        const jb = loadSdk('/pages/sandbox/josh/agent-intake.html', calls);
+        const jb = loadSdk('/pages/sandbox/globex/agent-intake.html', calls);
         await jb.pack('crt').post('confirm', { record_id: 'r' });
         assert.strictEqual(calls[0].opts.headers['X-JB-Staff-Surface'], undefined);
         assert.strictEqual(jb.staffBase, null);

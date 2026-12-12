@@ -57,6 +57,10 @@ RUN git config --global --add safe.directory /app
 # Bind to all interfaces inside the container
 ENV HOST=0.0.0.0
 
+# Installed plugins + local catalog: the documented container mounts. A bare (non-Docker)
+# install defaults to runtime/plugins instead (services/paths.py).
+ENV PLUGIN_DIR=/app/plugins PLUGIN_CATALOG_DIR=/app/plugin-catalog
+
 EXPOSE 5001
 
 ENTRYPOINT ["./entrypoint.sh"]

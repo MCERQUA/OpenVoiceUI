@@ -11,14 +11,14 @@ mesh queue (OVU has no mesh mount) — the voice agent is the bridge, per the co
 in docs/jambot/grid-creator-spec.md.
 
 Order/status files live UNDER the uploads/ dir — the one runtime subdir that is bind-mounted
-to the host (`/mnt/clients/<t>/openvoiceui/uploads/`) AND is world-writable (drwxrwxrwx), so
+to the host (`<clients-root>/<t>/openvoiceui/uploads/`) AND is world-writable (drwxrwxrwx), so
 BOTH this route (container uid 1001) and the Mac creative node (host uid 1000) can write to it.
 A top-level runtime/grid-orders/ would live only inside the container fs — the Mac's host-side
 marker would be invisible to the page. Do NOT move this out from under uploads/ without adding a
 corresponding compose bind-mount to every tenant.
   uploads/grid-orders/<request_id>.json         # created by this route (status=queued)
   uploads/grid-orders/<request_id>.status.json  # written by the Mac on progress/completion
-Host path the Mac writes to: /mnt/clients/<client_id>/openvoiceui/uploads/grid-orders/
+Host path the Mac writes to: <clients-root>/<client_id>/openvoiceui/uploads/grid-orders/
 """
 from __future__ import annotations
 

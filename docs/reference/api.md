@@ -1218,7 +1218,7 @@ Trigger agent-driven framework installation via the Gateway. Returns an SSE stre
 
 ### GET /api/admin/clients
 
-List all client directories under `/mnt/clients/` with container status information (JamBot multi-tenant only).
+List all client directories under `<clients-root>/` with container status information (JamBot multi-tenant only).
 
 ### GET /api/server-stats
 

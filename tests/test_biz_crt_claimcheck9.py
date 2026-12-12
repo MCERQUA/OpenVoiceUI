@@ -1,4 +1,4 @@
-"""Rules 1.9.0 regression set: gate-4 re-check #9 (docs/jambot/contractors-choice-claimcheck9-20261117.md), findings L
+"""Rules 1.9.0 regression set: gate-4 re-check #9 (docs/jambot/risk-transfer-claimcheck9-20261117.md), findings L
 and P. Every case here is written to FAIL on 215858b (rules 1.8.0) and pass on 1.9.0; a positive control is folded
 into a case that also checks the hole, so no case passes on 215858b. The verbatim re-checker probes are
 tests/test_claimcheck9_probes.py. Fake data only.

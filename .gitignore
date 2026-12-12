@@ -88,6 +88,10 @@ runtime/transcripts/*
 !runtime/music/.gitkeep
 runtime/canvas-manifest.json
 runtime/canvas-manifest.bak
+# server-private state (upload-grant signing key, event logs) and voice-tool timing logs:
+# written at runtime, never source. A bare `python3 server.py` or a test run creates them.
+runtime/.server-private/
+runtime/voice-tool/
 
 # Plugins — catalog stubs (plugin.json + README.md) are tracked so they
 # show up in the repo and admin panel.  Installed code is NOT tracked —

@@ -2,7 +2,7 @@
 
 A :where(h1..h4){color:...} rule has zero specificity but still matches the
 heading, and a matching rule beats inheritance: unstamped light pages that let
-headings inherit rendered white titles on white cards (josh coi-approval).
+headings inherit rendered white titles on white cards (a tenant approval page).
 """
 import re
 

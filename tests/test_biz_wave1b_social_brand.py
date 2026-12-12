@@ -253,18 +253,18 @@ def test_social_manifest_and_feed_inbound_refuse_symlinks(tmp_path, monkeypatch)
 
 
 def test_soc_integrations_feed_inbound_slice_positive_and_negative_controls(tmp_path, monkeypatch):
-    # 1. Positive control: allstate slice with 1 channel (POSTIZ_OWNER_MAP unset)
-    app_all, client_all, db_all, _ = _make_app(tmp_path, monkeypatch, 'allstate', OWNER_A, KEY_A)
+    # 1. Positive control: acme slice with 1 channel (POSTIZ_OWNER_MAP unset)
+    app_all, client_all, db_all, _ = _make_app(tmp_path, monkeypatch, 'acme', OWNER_A, KEY_A)
     try:
         fi_all = db_all / 'feed-inbound'
         fi_all.mkdir(parents=True, exist_ok=True)
         (fi_all / 'social-channels.json').write_text(json.dumps({
             'schema': 'feed-inbound/1',
             'source': 'postiz-owner-map',
-            'tenant': 'allstate',
+            'tenant': 'acme',
             'generated_at': '2026-12-11T03:30:00Z',
             'channels': [
-                {'id': 'cmx3he06f0001mr8n0xqb4dak', 'name': 'Allstate Spray Foam FB', 'platform': 'facebook', 'status': 'connected'},
+                {'id': 'cmfakechannel000000000001', 'name': 'Acme Foam FB', 'platform': 'facebook', 'status': 'connected'},
             ],
         }), encoding='utf-8')
 
@@ -276,11 +276,11 @@ def test_soc_integrations_feed_inbound_slice_positive_and_negative_controls(tmp_
         assert body['source'] == 'feed_inbound_slice'
         assert 'owner_map_status' not in body
         assert len(body['channels']) == 1
-        assert body['channels'][0]['id'] == 'cmx3he06f0001mr8n0xqb4dak'
+        assert body['channels'][0]['id'] == 'cmfakechannel000000000001'
         assert body['channels'][0]['platform'] == 'facebook'
 
         # Own channel_id succeeds; foreign channel_id is 403
-        assert client_all.get(f'{B}/soc/integrations?channel_id=cmx3he06f0001mr8n0xqb4dak').status_code == 200
+        assert client_all.get(f'{B}/soc/integrations?channel_id=cmfakechannel000000000001').status_code == 200
         assert client_all.get(f'{B}/soc/integrations?channel_id=foreign_chan_999').status_code == 403
     finally:
         _close_store(app_all)
@@ -308,13 +308,13 @@ def test_soc_integrations_feed_inbound_slice_positive_and_negative_controls(tmp_
         assert 'owner_map_status' not in b0
         assert 'error' not in b0
 
-        # 3. Negative control 2: cross-tenant slice (tenant="allstate" inside test-dev's db) -> REFUSED
+        # 3. Negative control 2: cross-tenant slice (tenant="acme" inside test-dev's db) -> REFUSED
         (fi_td / 'social-channels.json').write_text(json.dumps({
             'schema': 'feed-inbound/1',
             'source': 'postiz-owner-map',
-            'tenant': 'allstate',
+            'tenant': 'acme',
             'generated_at': '2026-12-11T03:30:00Z',
-            'channels': ['cmx3he06f0001mr8n0xqb4dak'],
+            'channels': ['cmfakechannel000000000001'],
         }), encoding='utf-8')
 
         rx = client_td.get(f'{B}/soc/integrations')
@@ -324,20 +324,20 @@ def test_soc_integrations_feed_inbound_slice_positive_and_negative_controls(tmp_
         assert bx['channels'] == []
         assert bx['slice_status'] == 'refused'
         assert 'mismatch' in bx['error']
-        assert client_td.get(f'{B}/soc/integrations?channel_id=cmx3he06f0001mr8n0xqb4dak').status_code == 403
+        assert client_td.get(f'{B}/soc/integrations?channel_id=cmfakechannel000000000001').status_code == 403
     finally:
         _close_store(app_td)
 
 
 def test_soc_integrations_feed_inbound_slice_refuses_symlink(tmp_path, monkeypatch):
     # 4. Negative control 3: symlink social-channels.json -> REFUSED by Anchored O_NOFOLLOW
-    app, client, db_dir, _ = _make_app(tmp_path, monkeypatch, 'allstate', OWNER_A, KEY_A)
+    app, client, db_dir, _ = _make_app(tmp_path, monkeypatch, 'acme', OWNER_A, KEY_A)
     try:
         outside = tmp_path / 'outside-social-channels.json'
         outside.write_text(json.dumps({
             'schema': 'feed-inbound/1',
-            'tenant': 'allstate',
-            'channels': ['cmx3he06f0001mr8n0xqb4dak'],
+            'tenant': 'acme',
+            'channels': ['cmfakechannel000000000001'],
         }), encoding='utf-8')
 
         fi_dir = db_dir / 'feed-inbound'
@@ -351,7 +351,7 @@ def test_soc_integrations_feed_inbound_slice_refuses_symlink(tmp_path, monkeypat
         assert body['channels'] == []
         assert body['slice_status'] == 'refused'
         assert 'refused' in body['error']
-        assert client.get(f'{B}/soc/integrations?channel_id=cmx3he06f0001mr8n0xqb4dak').status_code == 403
+        assert client.get(f'{B}/soc/integrations?channel_id=cmfakechannel000000000001').status_code == 403
     finally:
         _close_store(app)
 
@@ -359,14 +359,14 @@ def test_soc_integrations_feed_inbound_slice_refuses_symlink(tmp_path, monkeypat
 def test_soc_integrations_feed_inbound_slice_never_falls_back_to_raw_id(tmp_path, monkeypatch):
     # Host 186: when a slice entry has no name/handle (or is a bare id string),
     # never leak the raw channel id as display name; use a neutral platform label.
-    app, client, db_dir, _ = _make_app(tmp_path, monkeypatch, 'allstate', OWNER_A, KEY_A)
+    app, client, db_dir, _ = _make_app(tmp_path, monkeypatch, 'acme', OWNER_A, KEY_A)
     try:
         fi_dir = db_dir / 'feed-inbound'
         fi_dir.mkdir(parents=True, exist_ok=True)
         (fi_dir / 'social-channels.json').write_text(json.dumps({
             'schema': 'feed-inbound/1',
             'source': 'postiz-owner-map',
-            'tenant': 'allstate',
+            'tenant': 'acme',
             'generated_at': '2026-12-11T04:05:00Z',
             'channels': [
                 {'id': 'x', 'platform': 'social', 'status': 'connected'},

@@ -68,7 +68,7 @@ def test_spam_checklist_reader_positive_and_negative_controls(tmp_path: Path):
     assert payload['counts'] == {'total': 2, 'done': 1, 'in_progress': 1, 'todo': 0}
 
     # Negative control 1: cross-tenant slice planted inside test-dev -> REFUSED
-    (fi / 'spam-checklist.json').write_text(json.dumps(_sample_slice('allstate')), encoding='utf-8')
+    (fi / 'spam-checklist.json').write_text(json.dumps(_sample_slice('acme')), encoding='utf-8')
     st_x, payload_x, err_x = read_spam_checklist(_FakeStore(db_td, 'test-dev'))
     assert st_x == 'refused' and payload_x is None and 'mismatch' in (err_x or '')
 
@@ -107,8 +107,8 @@ def test_spam_checklist_http_route_auth_tenant_guard_and_controls(tmp_path: Path
     # Unauthenticated -> 401
     assert client.get('/api/biz/v1/spam/checklist').status_code == 401
     # Tenant param refused -> 400
-    assert client.get('/api/biz/v1/spam/checklist?tenant=allstate', headers=hdrs).status_code == 400
-    assert client.get('/api/biz/v1/spam/checklist', headers={**hdrs, 'X-Tenant': 'allstate'}).status_code == 400
+    assert client.get('/api/biz/v1/spam/checklist?tenant=acme', headers=hdrs).status_code == 400
+    assert client.get('/api/biz/v1/spam/checklist', headers={**hdrs, 'X-Tenant': 'acme'}).status_code == 400
     # Missing slice -> 404
     r404 = client.get('/api/biz/v1/spam/checklist', headers=hdrs)
     assert r404.status_code == 404
@@ -125,7 +125,7 @@ def test_spam_checklist_http_route_auth_tenant_guard_and_controls(tmp_path: Path
     assert len(body['items']) == 2
 
     # Negative control: foreign tenant slice -> 403
-    (fi / 'spam-checklist.json').write_text(json.dumps(_sample_slice('allstate')), encoding='utf-8')
+    (fi / 'spam-checklist.json').write_text(json.dumps(_sample_slice('acme')), encoding='utf-8')
     r403 = client.get('/api/biz/v1/spam/checklist', headers=hdrs)
     assert r403.status_code == 403
     assert r403.get_json()['code'] == 'spam_checklist_refused'
