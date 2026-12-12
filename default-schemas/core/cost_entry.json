@@ -33,6 +33,17 @@
       "type": "money",
       "label": "Amount"
     },
+    "tax_amount": {
+      "type": "money",
+      "label": "Tax amount"
+    },
+    "tax_rate": {
+      "type": "number",
+      "label": "Tax rate",
+      "unit": "%",
+      "min": 0,
+      "max": 100
+    },
     "qty": {
       "type": "number",
       "label": "Quantity"
