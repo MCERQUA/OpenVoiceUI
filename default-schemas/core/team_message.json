@@ -1,0 +1,53 @@
+{
+  "collection": "team_message",
+  "label": "Team message",
+  "label_plural": "Team messages",
+  "title_field": "sender_name",
+  "required": [
+    "thread_id",
+    "sender_name",
+    "body"
+  ],
+  "fields": {
+    "thread_id": {
+      "type": "string",
+      "label": "Thread"
+    },
+    "thread_title": {
+      "type": "string",
+      "label": "Thread title"
+    },
+    "sender_person_id": {
+      "type": "ref",
+      "label": "Sender",
+      "ref": "person"
+    },
+    "sender_name": {
+      "type": "string",
+      "label": "Sender name"
+    },
+    "body": {
+      "type": "text",
+      "label": "Message"
+    },
+    "attachment_file_id": {
+      "type": "string",
+      "label": "Attachment file"
+    },
+    "channel": {
+      "type": "enum",
+      "label": "Channel",
+      "values": [
+        "hub",
+        "sms",
+        "email",
+        "note"
+      ]
+    },
+    "sent_at": {
+      "type": "datetime",
+      "label": "Sent at"
+    }
+  },
+  "description": "Team thread messages (read-only in Phase 1 Hub; employee write and SMS bridge are Phase 2)."
+}

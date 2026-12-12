@@ -1,0 +1,56 @@
+{
+  "collection": "tax_filing",
+  "label": "Tax filing",
+  "label_plural": "Tax filings",
+  "title_field": "period",
+  "required": [
+    "period",
+    "jurisdiction"
+  ],
+  "fields": {
+    "period": {
+      "type": "string",
+      "label": "Tax period"
+    },
+    "jurisdiction": {
+      "type": "string",
+      "label": "Jurisdiction"
+    },
+    "due_on": {
+      "type": "date",
+      "label": "Due date"
+    },
+    "status": {
+      "type": "enum",
+      "label": "Status",
+      "values": [
+        "upcoming",
+        "draft",
+        "filed",
+        "paid",
+        "overdue"
+      ]
+    },
+    "amount_due": {
+      "type": "money",
+      "label": "Amount due"
+    },
+    "tax_collected": {
+      "type": "money",
+      "label": "Tax collected"
+    },
+    "tax_paid": {
+      "type": "money",
+      "label": "Tax paid"
+    },
+    "filed_on": {
+      "type": "date",
+      "label": "Filed date"
+    },
+    "notes": {
+      "type": "text",
+      "label": "Notes"
+    }
+  },
+  "description": "Tax period & filing deadline tracking (tracking only — never files or pays anything on its own)."
+}
