@@ -582,6 +582,19 @@ def _authenticate():
                 uploads_dir=current_app.config.get('BRAND_KIT_UPLOADS_DIR'),
                 usage_log_path=current_app.config.get('BRAND_KIT_USAGE_LOG'),
             )
+        elif request.path.startswith(API + '/takeoff'):
+            from services.biz import metering as _metering
+            _metering.record_api_usage(
+                api='takeoff',
+                tool=f'{request.method} {request.path}',
+                tenant=_brand_kit.resolve_server_tenant(),
+                caller='rejected_tenant_param',
+                outcome='denied',
+                rc=400,
+                dur_ms=0,
+                uploads_dir=current_app.config.get('TAKEOFF_UPLOADS_DIR') or current_app.config.get('BRAND_KIT_UPLOADS_DIR'),
+                usage_log_path=current_app.config.get('TAKEOFF_USAGE_LOG') or current_app.config.get('BRAND_KIT_USAGE_LOG'),
+            )
         return _fail(400, 'tenant_param_refused',
                      'The business backend serves only this container\'s tenant; it never takes a tenant parameter')
     is_upload = request.method == 'POST' and request.path == API + '/files'
@@ -1647,3 +1660,7 @@ FEED_ROUTES = _register_feed(biz_bp, API, PackContext)
 # ── the hub Ask box (jamhub-ops): POST /hub-ask, lane derived from this container's tenant ──
 from routes.biz_hub_ask import register as _register_hub_ask  # noqa: E402
 HUB_ASK_ROUTES = _register_hub_ask(biz_bp, API, PackContext)
+
+# ── per-tenant takeoff API (P2 read + view-state + state routes): /api/biz/v1/takeoff/... ──
+from routes.biz_takeoff import register as _register_takeoff  # noqa: E402
+TAKEOFF_ROUTES = _register_takeoff(biz_bp, API, PackContext)

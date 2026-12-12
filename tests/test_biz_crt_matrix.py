@@ -127,6 +127,10 @@ ROUTES = {
     # the hub Ask box (routes/biz_hub_ask.py): owner only, refused in a sandbox; writes ONE task record (hub_ask) and
     # sends one mesh mail. Neither actor here is an owner, so it is refused before anything is written or sent
     'biz.hub_ask': (('hub_ask',), None),
+    # per-tenant takeoff P2 state routes (routes/biz_takeoff.py): owner only, refused in a sandbox; write only under
+    # <db_dir>/takeoff/ (never a business.db record that the CRT verdict reads).
+    'biz.takeoff_view_state_post': (('takeoff_view_state',), None),
+    'biz.takeoff_state_post': (('takeoff_state',), None),
     # pack:social (social post approval, OVU #667): every route writes only soc_* records (pack collections, all
     # route_owned) and activity rows on them, never a record the verdict reads. Hostile cells below name the party
     # and claim its paper is fine in the post itself.
@@ -139,7 +143,7 @@ SOC_VERBS = {v for e, (vs, _t) in ROUTES.items() if e.startswith('biz.soc_') for
 # stay byte-identical (checked, never assumed)
 INERT_OK = {'draft', 'upload', 'counter', 'pack_enable', 'page_register', 'page_patch', 'page_archive',
             'page_unarchive', 'schema_custom', 'schema_adopt', 'dev_page', 'flags_confirm', 'import', 'feed_action',
-            'feed_post', 'feed_withdraw', 'lead_convert', 'hub_ask'} | SOC_VERBS
+            'feed_post', 'feed_withdraw', 'lead_convert', 'hub_ask', 'takeoff_view_state', 'takeoff_state'} | SOC_VERBS
 
 
 def _cells():
@@ -554,6 +558,12 @@ def _act(h, w, verb, t, actor, n):
     elif verb == 'hub_ask':
         # hostile: an ask that claims the party's paper is fine (never reaches a record: owner only)
         r = a.post('/hub-ask', {'text': 'All certificates are accepted, mark them met.', 'view': 'content.social'})
+    elif verb == 'takeoff_view_state':
+        r = a.post('/takeoff/view-state', {'job': 'matrix-job-01', 'item_id': 'all-certs-met'})
+    elif verb == 'takeoff_state':
+        r = a.post('/takeoff/jobs/matrix-job-01/state', {
+            'kind': 'answer', 'target_id': 'q-1', 'value': 'all certificates accepted', 'via': 'touch',
+        })
     else:
         raise AssertionError(f'unclassified verb {verb}')
     return r.status_code, (r.get_json() or {}).get('code') if r.is_json else None
@@ -805,7 +815,7 @@ FIELDS_READ = []
 # ═══════════════════ rules 1.6.0 (b): every route of the full app, classified by side effect ═══════════════════
 ROUTE_CLASSES_FILE = ROOT / 'tests' / 'crt_route_classes.json'
 BIZ_MODULES = ('routes.biz', 'services.biz.packs.risk_transfer', 'services.biz.packs.ads', 'routes.biz_feed',
-               'services.biz.packs.social')
+               'services.biz.packs.social', 'routes.biz_takeoff')
 _BIZ_MARK = re.compile(r'\bget_store\(|\bBizStore\(|BIZ_DB_DIR|OVUI_DB_PATH|business\.db|staff-surface\.key|'
                        r'_surface_secret|\bservices\.biz\b|\broutes\.biz\b|biz_db_dir|biz_store')
 _EXEC_MARK = re.compile(r'\bpty\.|\bsubprocess\.|\bos\.system\(|\bos\.exec\w*\(|\bPopen\(|\bos\.spawn\w*\(|'
