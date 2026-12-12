@@ -51,15 +51,21 @@ elif [ -n "$GATEWAY_URL" ]; then
         esac
         LAST_LOG=-10
         while ! python3 -c "
-import socket, sys
-s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-s.settimeout(2)
-try:
-    s.connect(('$GW_HOST', $GW_PORT))
-except Exception:
-    sys.exit(1)
-finally:
-    s.close()
+import os, socket, sys
+if str(os.getenv('OPENCLAW_GATEWAY', 'on')).lower() in ('off', '0', 'false'):
+    sys.exit(0)
+vb_port = int(os.getenv('VOICE_BRIDGE_PORT', '18797'))
+for port in ($GW_PORT, vb_port):
+    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    s.settimeout(2)
+    try:
+        s.connect(('$GW_HOST', port))
+        sys.exit(0)
+    except Exception:
+        pass
+    finally:
+        s.close()
+sys.exit(1)
 " 2>/dev/null; do
             if [ "$WAITED" -ge "$MAX_WAIT" ]; then
                 echo "entrypoint: gateway $GW_HOST:$GW_PORT not up after ${MAX_WAIT}s — starting anyway (lazy connect will retry)"
