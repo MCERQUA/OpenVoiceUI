@@ -17,6 +17,29 @@ if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
 
+@pytest.fixture(autouse=True)
+def _isolate_push_turn_hold():
+    """Voice-turn records (services/push_turn_hold.py) are process-global.
+
+    A test that POSTs /api/conversation through the Flask test client and never
+    consumes/closes the streamed response leaves its turn "open" (the close runs
+    on the WSGI server's response close, which the test client does not do). The
+    leaked turn (user "") then holds every later proactive push in the same
+    process for MAX_HOLD_S, which broke tests/test_push_socket.py in the full
+    run. Start and end every test with no open turns.
+    """
+    try:
+        from services import push_turn_hold as _pth
+    except Exception:
+        yield
+        return
+    with _pth._lock:
+        _pth._turns.clear()
+    yield
+    with _pth._lock:
+        _pth._turns.clear()
+
+
 @pytest.fixture(scope="session")
 def flask_app():
     """Return a configured Flask test app via the create_app() factory."""
