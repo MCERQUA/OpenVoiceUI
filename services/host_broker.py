@@ -48,9 +48,19 @@ DEFAULT_PORT = "5200"
 VISION_LANE_NAME = "vision"
 
 
+_MESH_DOMAIN_RE = re.compile(r"[a-z0-9.-]+")
+
+
 def mesh_domain() -> str:
-    """The agent-mesh address domain (OVU_MESH_DOMAIN), '' when this install has no mesh."""
-    return os.getenv("OVU_MESH_DOMAIN", "").strip()
+    """The agent-mesh address domain (OVU_MESH_DOMAIN), '' when this install has no mesh.
+
+    The value reaches a shell command string (queue_mesh_task_legacy), so anything outside
+    [a-z0-9.-] is refused: it is treated as 'no mesh configured' and logged."""
+    d = os.getenv("OVU_MESH_DOMAIN", "").strip()
+    if d and not _MESH_DOMAIN_RE.fullmatch(d):
+        logger.error("[host-broker] OVU_MESH_DOMAIN refused: only [a-z0-9.-] is allowed")
+        return ""
+    return d
 
 
 def lane_uri(name: str) -> str:
@@ -244,7 +254,11 @@ def queue_vision_task_legacy(tenant: str, subject: str, body: str, to: str | Non
         to = lane_uri(VISION_LANE_NAME)
     # the subject travels as a positional argument ("$1"), never spliced into the shell
     # text; it is also pre-sanitised to [A-Za-z0-9._-] (safe_subject)
-    cmd = (f"AGENT_URI={lane_uri('openvoiceui')} /mnt/shared-skills/agent-mesh/bin/mesh-send "
+    from_lane = lane_uri('openvoiceui')
+    if not from_lane:
+        logger.error("[host-broker] legacy vision queue refused: no valid OVU_MESH_DOMAIN")
+        return False
+    cmd = (f"AGENT_URI={from_lane} /mnt/shared-skills/agent-mesh/bin/mesh-send "
            f"--to {to} --kind task --subject \"$1\"")
     if not is_lane_uri(to) or \
             not re.fullmatch(r"[A-Za-z0-9._-]{1,120}", subject or "") or not re.fullmatch(r"[a-z0-9-]{1,64}", tenant or ""):
