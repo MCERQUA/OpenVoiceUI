@@ -255,19 +255,47 @@ export async function schedule({ api }) {
 
 export async function locations({ api } = {}) {
   const head = pageHead({ eyebrow: 'Account', title: 'Locations',
-    sub: 'Every place you operate, if you have more than one.' });
+    sub: 'Your primary business address, service areas, hours, and time zone.' });
   if (api && api.isLive) {
-    const prof = await api.get('business.profile').catch(() => ({ ok: false }));
-    const d = prof && prof.ok ? prof.data : null;
-    if (d && (d.address || (Array.isArray(d.service_area) && d.service_area.length))) {
-      return `${head}
-      ${block({ title: 'Primary location', icon: 'storefront', flush: true, body: rows([{
-        icon: 'storefront',
-        title: d.name || 'Primary business location',
-        meta: [d.address, ...(d.service_area || [])].filter(Boolean).join(' · '),
-        side: pill('Primary', 'ok')
-      }]) })}`;
-    }
+    const res = await api.get('account.locations');
+    return `${head}
+    <div data-account-locations="live">
+      ${block({ title: 'Primary location', icon: 'storefront', flush: Boolean(res.ok && res.data && res.data.has_data),
+        body: liveBody(res, d => {
+          if (!d.has_data) {
+            return empty({ icon: 'storefront', title: 'No location details recorded yet',
+              note: 'Your business address, service areas, ZIP codes, and hours will appear here once added to your profile.' });
+          }
+          const detailRows = [
+            { icon: 'storefront', title: d.name || 'Primary business location',
+              meta: [d.address, d.timezone ? `Time zone: ${d.timezone}` : null, d.phone].filter(Boolean).join(' · ') || 'Primary business location',
+              side: pill('Primary', 'ok') }
+          ];
+          if (d.gbp_url) {
+            detailRows.push({
+              icon: 'public', title: 'Google Business Profile', meta: d.gbp_url,
+              side: btn({ label: 'Open', small: true, href: d.gbp_url, target: '_blank' })
+            });
+          }
+          return rows(detailRows);
+        }, { what: 'your locations', icon: 'storefront' }) })}
+      ${res.ok && res.data && res.data.has_data ? grid(`
+        ${block({ title: 'Service areas & ZIP codes', icon: 'map', body:
+          (d => {
+            const areas = d.service_area.length
+              ? `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:${d.zips.length ? '12px' : '0'}">${d.service_area.map(a => pill(a, 'ok')).join('')}</div>`
+              : '';
+            const zips = d.zips.length
+              ? `<div style="font-size:12px;color:var(--outline);margin-bottom:6px">ZIP / Postal codes</div><div style="display:flex;gap:6px;flex-wrap:wrap">${d.zips.map(z => pill(z, 'neutral')).join('')}</div>`
+              : '';
+            return (areas + zips) || empty({ icon: 'map', title: 'No service areas listed yet', note: 'Cities and ZIP codes you serve will appear here.' });
+          })(res.data) })}
+        ${block({ title: 'Operating hours', icon: 'schedule', flush: res.data.hours.length > 0, body:
+          res.data.hours.length
+            ? rows(res.data.hours.map(h => ({ icon: 'schedule', title: h.day, meta: h.value })))
+            : empty({ icon: 'schedule', title: 'No hours listed yet', note: 'Business hours on file will appear here.' }) })}
+      `) : ''}
+    </div>`;
   }
   return `
   ${head}

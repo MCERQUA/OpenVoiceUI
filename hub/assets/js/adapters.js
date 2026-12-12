@@ -1114,6 +1114,7 @@ function businessProfile(raw) {
     phone: firstOf(d, ['phone']), email: firstOf(d, ['email']), address: firstOf(d, ['address']),
     website: firstOf(d, ['website']), gbp_url: firstOf(d, ['gbp_url']), license_no: firstOf(d, ['license_no']),
     timezone: firstOf(d, ['timezone']), services: list(d.services), service_area: list(d.service_area),
+    zips: list(d.zips), hours: d.hours && typeof d.hours === 'object' && !Array.isArray(d.hours) ? d.hours : null,
     updated: rec && rec.updated_at ? when(rec.updated_at) : null
   };
 }
@@ -2365,6 +2366,290 @@ function financeVendors(raw, ctx = {}) {
   };
 }
 
+/** account.locations: primary business location, service areas, ZIPs, hours and timezone from company record. */
+function accountLocations(raw) {
+  const p = businessProfile(raw);
+  const hoursList = p.hours
+    ? Object.entries(p.hours)
+        .filter(([, v]) => v !== null && v !== undefined && String(v).trim() !== '')
+        .map(([day, val]) => ({ day: String(day), value: typeof val === 'string' ? val : JSON.stringify(val) }))
+    : [];
+  const hasData = Boolean(
+    p.address || p.service_area.length || p.zips.length || hoursList.length || p.timezone || p.gbp_url
+  );
+  return {
+    has_data: hasData,
+    name: p.name,
+    address: p.address,
+    phone: p.phone,
+    gbp_url: p.gbp_url,
+    timezone: p.timezone,
+    service_area: p.service_area,
+    zips: p.zips,
+    hours: hoursList,
+    updated: p.updated
+  };
+}
+
+/** ask.history: redacted, capped tenant-scoped conversation transcripts and hub asks from /api/biz/v1/ask/history. */
+function askHistory(raw, { now = new Date() } = {}) {
+  const K = 'ask.history';
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new ShapeError(K, 'root');
+  const rawItems = needArray(K, raw, 'items');
+  const labelFor = ch => (ch === 'chat' ? 'Chat' : ch === 'transcript' ? 'Transcript' : ch === 'request' ? 'Request' : cap(ch || 'chat'));
+  const items = rawItems.map((it, i) => {
+    if (!it || typeof it !== 'object') throw new ShapeError(K, `items[${i}]`);
+    const ch = String(it.channel || 'chat').toLowerCase();
+    return {
+      id: String(it.id || `item-${i}`),
+      channel: ch,
+      channel_label: labelFor(ch),
+      title: String(it.title || 'Conversation'),
+      preview: String(it.preview || ''),
+      when: it.timestamp ? when(it.timestamp, now) : (it.date || '—'),
+      status: String(it.status || 'done'),
+      source: String(it.source || 'transcript')
+    };
+  });
+  const c = raw.counts && typeof raw.counts === 'object' ? raw.counts : {};
+  return {
+    empty: items.length === 0,
+    total: items.length,
+    capped: Boolean(raw.capped),
+    counts: {
+      chat: Number.isFinite(Number(c.chat)) ? Number(c.chat) : items.filter(i => i.channel === 'chat').length,
+      transcript: Number.isFinite(Number(c.transcript)) ? Number(c.transcript) : items.filter(i => i.channel === 'transcript').length,
+      request: Number.isFinite(Number(c.request)) ? Number(c.request) : items.filter(i => i.channel === 'request').length
+    },
+    items
+  };
+}
+
+/** support.tickets: per-tenant ticket slice from /api/biz/v1/support/tickets. */
+function supportTickets(raw) {
+  const K = 'support.tickets';
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new ShapeError(K, 'root');
+  const rawItems = needArray(K, raw, 'items');
+  const items = rawItems.map((it, i) => {
+    if (!it || typeof it !== 'object') throw new ShapeError(K, `items[${i}]`);
+    const st = String(it.status || 'open').toLowerCase();
+    return {
+      id: String(it.id || `${i + 1}`),
+      tag: String(it.tag || 'TICKET').toUpperCase(),
+      section: String(it.section || 'ticket').toLowerCase(),
+      status: st,
+      status_label: st === 'open' ? 'Open' : 'Closed',
+      title: String(it.title || ''),
+      added: String(it.added || '—') || '—',
+      urgent: Boolean(it.urgent)
+    };
+  });
+  const c = raw.counts && typeof raw.counts === 'object' ? raw.counts : {};
+  return {
+    source: String(raw.source || 'CLIENT-INBOX.md'),
+    as_of: String(raw.as_of || ''),
+    capped: Boolean(raw.capped),
+    has_data: items.length > 0,
+    counts: {
+      total: Number.isFinite(Number(c.total)) ? Number(c.total) : items.length,
+      open: Number.isFinite(Number(c.open)) ? Number(c.open) : items.filter(i => i.status === 'open').length,
+      urgent: Number.isFinite(Number(c.urgent)) ? Number(c.urgent) : items.filter(i => i.urgent && i.status === 'open').length,
+      closed: Number.isFinite(Number(c.closed)) ? Number(c.closed) : items.filter(i => i.status !== 'open').length
+    },
+    items
+  };
+}
+
+/** account.autonomy: real per-tenant social approval rules, ads guard summary and hard-stop rails. */
+function accountAutonomy(raw) {
+  const K = 'account.autonomy';
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new ShapeError(K, 'root');
+  const soc = raw.social && typeof raw.social === 'object' ? raw.social : {};
+  const ads = raw.ads && typeof raw.ads === 'object' ? raw.ads : {};
+  const stops = needArray(K, raw, 'hard_stops').map((h, i) => {
+    if (!h || typeof h !== 'object') throw new ShapeError(K, `hard_stops[${i}]`);
+    return {
+      id: String(h.id || `stop-${i}`),
+      title: String(h.title || ''),
+      detail: String(h.detail || '')
+    };
+  });
+  const auth = String(soc.approval_authority || 'owner_only');
+  const pub = String(soc.publisher_mode || 'off');
+  const authLabel = auth === 'owner_only' ? 'Owner approves every post'
+    : auth === 'delegates' ? 'Owner or delegates approve'
+    : cap(auth.replace(/_/g, ' '));
+  const pubLabel = pub === 'off' ? 'Publishing off (drafts only)'
+    : pub === 'dry_run' ? 'Dry-run preview mode'
+    : pub === 'live' ? 'Live publishing enabled'
+    : cap(pub.replace(/_/g, ' '));
+  return {
+    packs_enabled: Array.isArray(raw.packs_enabled) ? raw.packs_enabled.map(String) : [],
+    social: {
+      pack_enabled: Boolean(soc.pack_enabled),
+      is_default: Boolean(soc.is_default),
+      approval_authority: auth,
+      approval_label: authLabel,
+      publisher_mode: pub,
+      publisher_label: pubLabel,
+      after_approve: String(soc.after_approve || 'postiz_draft'),
+      pause_all: Boolean(soc.pause_all),
+      undo_window_min: Number.isFinite(Number(soc.undo_window_min)) ? Number(soc.undo_window_min) : 0,
+      platforms_enabled: Array.isArray(soc.platforms_enabled) ? soc.platforms_enabled.map(String) : []
+    },
+    ads: {
+      pack_enabled: Boolean(ads.pack_enabled),
+      configured: Boolean(ads.configured),
+      summary: ads.summary && typeof ads.summary === 'object' ? ads.summary : null
+    },
+    hard_stops: stops
+  };
+}
+
+/** finance.tax: combine [tax_filing, invoice, cost_entry] (tracking only, never files or pays). */
+function financeTax(raws) {
+  const K = 'finance.tax';
+  if (!Array.isArray(raws) || raws.length !== 3) throw new ShapeError(K, 'expected [tax_filing, invoice, cost_entry] payloads');
+  const filingRecs = bizRecords(`${K}:tax_filing`, raws[0]);
+  const invRecs = bizRecords(`${K}:invoice`, raws[1]);
+  const costRecs = bizRecords(`${K}:cost_entry`, raws[2]);
+
+  let invTaxCount = 0;
+  let taxCollected = 0;
+  for (const r of invRecs) {
+    const d = bizData(r);
+    if (String(d.status || '').toLowerCase() === 'void') continue;
+    const t = finiteNum(d.tax_amount);
+    if (t !== null) { taxCollected += t; invTaxCount += 1; }
+  }
+
+  let costTaxCount = 0;
+  let taxPaid = 0;
+  for (const r of costRecs) {
+    const d = bizData(r);
+    const t = finiteNum(d.tax_amount);
+    if (t !== null) { taxPaid += t; costTaxCount += 1; }
+  }
+
+  const filings = filingRecs.map(r => {
+    const d = bizData(r);
+    const st = String(d.status || 'upcoming').toLowerCase();
+    return {
+      id: String(r.id || ''),
+      period: String(firstOf(d, ['period']) || '—'),
+      jurisdiction: String(firstOf(d, ['jurisdiction']) || '—'),
+      due_on: String(firstOf(d, ['due_on']) || '—'),
+      status: st,
+      status_label: cap(st),
+      amount_due: finiteNum(d.amount_due),
+      tax_collected: finiteNum(d.tax_collected),
+      tax_paid: finiteNum(d.tax_paid),
+      filed_on: String(firstOf(d, ['filed_on']) || '—'),
+      notes: String(firstOf(d, ['notes']) || '')
+    };
+  });
+
+  const upcomingCount = filings.filter(f => f.status === 'upcoming' || f.status === 'draft').length;
+  const overdueCount = filings.filter(f => f.status === 'overdue').length;
+  const filedCount = filings.filter(f => f.status === 'filed' || f.status === 'paid').length;
+
+  return {
+    has_data: filings.length > 0 || invTaxCount > 0 || costTaxCount > 0,
+    tax_collected: invTaxCount > 0 ? Math.round(taxCollected * 100) / 100 : null,
+    tax_collected_count: invTaxCount,
+    tax_paid: costTaxCount > 0 ? Math.round(taxPaid * 100) / 100 : null,
+    tax_paid_count: costTaxCount,
+    upcoming_count: upcomingCount,
+    overdue_count: overdueCount,
+    filed_count: filedCount,
+    filings
+  };
+}
+
+/** team.threads: live [team_message, person] (read-only Phase 1) or fixture team.json threads. */
+function teamThreads(raws, { now = new Date() } = {}) {
+  const K = 'team.threads';
+  if (raws && !Array.isArray(raws) && typeof raws === 'object' && Array.isArray(raws.threads)) {
+    const threads = raws.threads.map((t, idx) => ({
+      id: String(t.id || `thread-${idx}`),
+      title: String(t.title || t.with || 'Team thread'),
+      message_count: Array.isArray(t.messages) ? t.messages.length : 0,
+      last_when: String(t.when || '—'),
+      last_sender: String(t.with || 'Team'),
+      last_preview: String(t.preview || ''),
+      messages: Array.isArray(t.messages) ? t.messages : []
+    }));
+    return {
+      has_data: threads.length > 0,
+      total_messages: threads.reduce((a, b) => a + b.message_count, 0),
+      total_threads: threads.length,
+      threads
+    };
+  }
+  if (!Array.isArray(raws) || raws.length !== 2) throw new ShapeError(K, 'expected [team_message, person] payloads');
+  const msgRecs = bizRecords(`${K}:team_message`, raws[0]);
+  const personRecs = bizRecords(`${K}:person`, raws[1]);
+  const personById = new Map();
+  for (const p of personRecs) {
+    const pd = bizData(p);
+    if (p.id && pd.name) personById.set(String(p.id), String(pd.name));
+  }
+
+  const byThread = new Map();
+  for (const r of msgRecs) {
+    const d = bizData(r);
+    const tid = String(firstOf(d, ['thread_id']) || 'general');
+    const tsRaw = String(firstOf(d, ['sent_at']) || r.created_at || r.updated_at || '');
+    const sender = (d.sender_person_id && personById.get(String(d.sender_person_id)))
+      || String(firstOf(d, ['sender_name']) || 'Team member');
+    const body = String(firstOf(d, ['body']) || '').trim();
+    if (!body) continue;
+    const msg = {
+      id: String(r.id || ''),
+      sender,
+      body,
+      channel: String(firstOf(d, ['channel']) || 'hub').toLowerCase(),
+      when: tsRaw ? when(tsRaw, now) : '—',
+      _ts: tsRaw
+    };
+    if (!byThread.has(tid)) {
+      byThread.set(tid, {
+        id: tid,
+        title: String(firstOf(d, ['thread_title']) || tid),
+        _latest_ts: tsRaw,
+        messages: []
+      });
+    }
+    const th = byThread.get(tid);
+    if (d.thread_title && th.title === tid) th.title = String(d.thread_title);
+    if (tsRaw > th._latest_ts) th._latest_ts = tsRaw;
+    th.messages.push(msg);
+  }
+
+  const threads = Array.from(byThread.values())
+    .sort((a, b) => String(b._latest_ts).localeCompare(String(a._latest_ts)))
+    .map(th => {
+      th.messages.sort((a, b) => String(b._ts).localeCompare(String(a._ts)));
+      const newest = th.messages[0];
+      return {
+        id: th.id,
+        title: th.title,
+        message_count: th.messages.length,
+        last_when: newest ? newest.when : '—',
+        last_sender: newest ? newest.sender : '—',
+        last_preview: newest ? newest.body.slice(0, 140) : '',
+        messages: th.messages.map(({ _ts, ...rest }) => rest)
+      };
+    });
+
+  return {
+    has_data: threads.length > 0,
+    total_messages: threads.reduce((a, b) => a + b.message_count, 0),
+    total_threads: threads.length,
+    threads
+  };
+}
+
 export const ADAPTERS = {
   'course.state':      { fn: courseState,      provides: ['progress_pct','done','total','awaiting_client','brand_score','module_no','module_index','module_title','modules','in_flight','recent_done','wins','era2'], unbacked: [] },
   'course.next':        { fn: courseNext,       provides: ['awaiting_client','progress_pct','module_no','module_title','client_actions','recent'], unbacked: ['module_note','upcoming'] },
@@ -2382,6 +2667,7 @@ export const ADAPTERS = {
   'seo.localGrid':      { fn: seoLocalGrid,     provides: ['enrolled','has_data','runs_count','latest_run'], unbacked: [] },
   'website.sites':      { fn: websiteSites,     provides: ['total','with_ai','with_topical_map','primary_url','sites'], unbacked: [] },
   'ask.requests':       { fn: askRequests,      provides: ['requests','more'], unbacked: [] },
+  'ask.history':        { fn: askHistory,       provides: ['empty','total','capped','counts','items'], unbacked: [] },
   'leads.stats':        { fn: leadsStats,       provides: ['stats','recent'], unbacked: [] },
   'leads.list':         { fn: leadsList,        provides: ['leads'], unbacked: [] },
   'crm.pipeline':       { fn: crmPipeline,      provides: ['contacts','deals','contacts_list','stages'], unbacked: ['value','value_display','stale'] },
@@ -2391,7 +2677,7 @@ export const ADAPTERS = {
   'payments.recent':    { fn: paymentsRecent,   provides: ['recent'], unbacked: [] },
   'team.roster':        { fn: teamRoster,       provides: ['roster'], unbacked: ['threads','files'] },
   'hub.summary':        { fn: hubSummary,       provides: ['sections','order','overall'], unbacked: [] },
-  'business.profile':   { fn: businessProfile,  provides: ['name','initials','phone','email','address','website','gbp_url','license_no','timezone','services','service_area','updated'], unbacked: [] },
+  'business.profile':   { fn: businessProfile,  provides: ['name','initials','phone','email','address','website','gbp_url','license_no','timezone','services','service_area','zips','hours','updated'], unbacked: [] },
   'ads.config':         { fn: adsConfig,        provides: ['exists','currency','locale','timezone','gauges','stop_lines','platforms','status_sets','hub_title','platform_label','lead_outcomes','budget','owner_view'], unbacked: [] },
   'ads.board':          { fn: adsBoard,         provides: ['config_exists','empty','lists'], unbacked: [] },
   'ads.results':        { fn: adsResults,       provides: ['complete','window','newest_as_of','campaigns','daily','totals'], unbacked: [] },
@@ -2419,7 +2705,12 @@ export const ADAPTERS = {
   'finance.expenses':   { fn: financeExpenses,   provides: ['has_data','month','count','total','mtd','categories','expenses'], unbacked: [] },
   'finance.pnl':        { fn: financePnl,        provides: ['has_data','months','totals'], unbacked: ['accounting_sync'] },
   'finance.vendors':    { fn: financeVendors,    provides: ['has_data','count','suppliers_count','vendors_count','vendors'], unbacked: [] },
+  'finance.tax':        { fn: financeTax,        provides: ['has_data','tax_collected','tax_collected_count','tax_paid','tax_paid_count','upcoming_count','overdue_count','filed_count','filings'], unbacked: ['auto_filing'] },
+  'team.threads':       { fn: teamThreads,       provides: ['has_data','total_messages','total_threads','threads'], unbacked: ['compose'] },
   'account.staffSchedule': { fn: accountStaffSchedule, provides: ['has_data','today','summary','entries'], unbacked: ['payroll'] },
+  'account.locations':  { fn: accountLocations,  provides: ['has_data','name','address','phone','gbp_url','timezone','service_area','zips','hours','updated'], unbacked: [] },
+  'account.autonomy':   { fn: accountAutonomy,   provides: ['packs_enabled','social','ads','hard_stops'], unbacked: [] },
+  'support.tickets':    { fn: supportTickets,    provides: ['source','as_of','capped','has_data','counts','items'], unbacked: [] },
   'team.files':         { fn: teamFiles,         provides: ['has_data','total','files'], unbacked: [] },
   'media.state':        { fn: mediaState,        provides: ['total','empty','counts','items','images','videos','audio','docs','other'], unbacked: ['songs'] },
   'spam.checklist':     { fn: spamChecklist,     provides: ['source','items'], unbacked: [] }
