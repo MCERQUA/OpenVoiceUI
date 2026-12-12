@@ -87,12 +87,15 @@ from pathlib import Path
 
 from flask import Blueprint, Response, current_app, g, jsonify, redirect, request, send_file
 
+from services.biz import ask_history as _ask_history
+from services.biz import autonomy as _autonomy
 from services.biz import brand_kit as _brand_kit
 from services.biz import brand_vision as _brand_vision
 from services.biz import leads as _leads
 from services.biz import sandbox as _sandbox
 from services.biz import hub as _hub
 from services.biz import spam_checklist as _spam_checklist
+from services.biz import support_tickets as _support_tickets
 from services.biz.pages import FILE_RE, RECORD_PARAM, build_theme, check_file, page_for_record, shell_model
 from services.biz.schema import SchemaError
 from services.biz.store import FILE_ID_RE, FILE_MAX_BYTES, BizStore, resolve_location
@@ -753,6 +756,60 @@ def spam_checklist():
     if status == 'refused':
         return _fail(403, 'spam_checklist_refused', err or 'Spam checklist refused')
     return jsonify(payload)
+
+
+def _has_tenant_param() -> bool:
+    if any(k.lower() == 'tenant' for k in request.args.keys()):
+        return True
+    if request.form and any(k.lower() == 'tenant' for k in request.form.keys()):
+        return True
+    if request.data:
+        body_json = request.get_json(silent=True)
+        if isinstance(body_json, dict) and any(str(k).lower() == 'tenant' for k in body_json.keys()):
+            return True
+    return False
+
+
+@biz_bp.get(f'{API}/ask/history')
+def ask_history():
+    """Read-only tenant-scoped Ask history (transcripts + hub_ask tasks, redacted & capped; Batch 2)."""
+    if _has_tenant_param():
+        return _fail(400, 'tenant_param_refused',
+                     'The business backend serves only this container\'s tenant; it never takes a tenant parameter')
+    try:
+        limit = int(request.args.get('limit', _ask_history.DEFAULT_LIMIT))
+    except ValueError:
+        raise SchemaError(422, 'bad_request', 'limit must be an integer')
+    from services.paths import TRANSCRIPTS_DIR as _DEFAULT_TX_DIR
+    tx_dir = str(current_app.config.get('ASK_HISTORY_TRANSCRIPTS_DIR') or _DEFAULT_TX_DIR)
+    return jsonify(_ask_history.build_ask_history(g.biz_store, tx_dir, limit=limit))
+
+
+@biz_bp.get(f'{API}/support/tickets')
+def support_tickets():
+    """Read-only per-tenant support tickets slice (Batch 2, host 223).
+
+    Reads ONLY this tenant's Anchored db/feed-inbound/support-tickets.json slice.
+    Refuses caller tenant parameters, symlinks, and any cross-tenant slice.
+    """
+    if _has_tenant_param():
+        return _fail(400, 'tenant_param_refused',
+                     'The business backend serves only this container\'s tenant; it never takes a tenant parameter')
+    status, payload, err = _support_tickets.read_support_tickets(g.biz_store)
+    if status == 'missing':
+        return _fail(404, 'support_tickets_not_ready', err or 'Support tickets not published yet')
+    if status == 'refused':
+        return _fail(403, 'support_tickets_refused', err or 'Support tickets slice refused')
+    return jsonify(payload)
+
+
+@biz_bp.get(f'{API}/autonomy')
+def autonomy_status():
+    """Read-only per-tenant autonomy & approval policy (soc_settings + ads_config + hard stops; Batch 2)."""
+    if _has_tenant_param():
+        return _fail(400, 'tenant_param_refused',
+                     'The business backend serves only this container\'s tenant; it never takes a tenant parameter')
+    return jsonify(_autonomy.build_autonomy_status(g.biz_store))
 
 
 @biz_bp.get(f'{API}/brand/vision')
