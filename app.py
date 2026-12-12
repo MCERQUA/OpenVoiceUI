@@ -263,7 +263,9 @@ def create_app(config_override: dict = None):
             '/api/music',     # GET track list — upload/delete gated
             '/api/faces',     # GET face list — enrollment writes gated
             '/api/custom-faces',  # GET manifest — HTML-face writes gated (SEC-3 stored XSS)
-            '/api/icons/',    # GET icon library — generate/upload gated (SEC-9)
+            '/api/icons/library',        # GET Lucide shared icon library — curated system icons only
+            '/api/icons/global-library', # GET curated shared system icon library — zero tenant data;
+                                         # /api/icons/generated* and /api/icons/generate stay gated (host 465)
             '/api/suno',      # GET read actions only (status/list/...) — see _PUBLIC_READ_ACTIONS;
                               # every generation action is gated on GET and POST (SEC-9)
             '/api/profiles',  # GET profile config — activate/save writes gated (SEC-10)
