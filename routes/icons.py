@@ -25,6 +25,7 @@ import json
 import base64
 import hashlib
 import mimetypes
+import stat
 import time
 from pathlib import Path
 
@@ -86,6 +87,34 @@ def _curated_icon_dirs():
         except OSError:
             continue
     return dirs
+
+
+def _read_curated_system_svg(filename: str):
+    """Read a curated shared system SVG strictly from _curated_icon_dirs() (no-follow).
+
+    Returns bytes if `filename` exists in the curated shared system set, None if absent.
+    Raises UnsafePath if a symlink or non-regular file is encountered.
+    Never touches any tenant's GENERATED_DIR.
+    """
+    if not filename or not _CURATED_FILENAME_RE.match(filename):
+        return None
+    for cdir in _curated_icon_dirs():
+        try:
+            return read_beneath(cdir, filename)
+        except FileNotFoundError:
+            continue
+    return None
+
+
+def is_curated_system_icon(filename: str) -> bool:
+    """True iff `filename` is a regular non-symlink SVG in the curated shared system set."""
+    if not filename or not _CURATED_FILENAME_RE.match(filename):
+        return False
+    for cdir in _curated_icon_dirs():
+        st = lstat_beneath(cdir, filename)
+        if st is not None and stat.S_ISREG(st.st_mode):
+            return True
+    return False
 
 
 def _ensure_svg_xmlns(svg_text: str) -> str:
@@ -648,6 +677,21 @@ def serve_generated(filename):
     ):
         return jsonify({'error': 'Not found'}), 404
 
+    # Legacy tenant desktop manifests reference curated shared system icons as
+    # /api/icons/generated/curated-<slug>.svg. Serve verified curated system icons
+    # strictly from _curated_icon_dirs() (never tenant GENERATED_DIR).
+    if _CURATED_FILENAME_RE.match(filename):
+        try:
+            curated_bytes = _read_curated_system_svg(filename)
+        except UnsafePath:
+            return jsonify({'error': 'Forbidden'}), 403
+        if curated_bytes is not None:
+            resp = Response(curated_bytes, mimetype='image/svg+xml')
+            resp.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
+            resp.headers['Pragma'] = 'no-cache'
+            resp.headers['Expires'] = '0'
+            return resp
+
     gen_dir = _ensure_generated_dir()
     try:
         src_fd = open_beneath(gen_dir, filename)
@@ -737,14 +781,10 @@ def serve_global_library_image(icon_path):
 
     svg_bytes = None
     if icon_path.startswith('curated-'):
-        for cdir in _curated_icon_dirs():
-            try:
-                svg_bytes = read_beneath(cdir, icon_path)
-                break
-            except UnsafePath:
-                return jsonify({'error': 'Forbidden'}), 403
-            except FileNotFoundError:
-                continue
+        try:
+            svg_bytes = _read_curated_system_svg(icon_path)
+        except UnsafePath:
+            return jsonify({'error': 'Forbidden'}), 403
     else:
         bare_key = icon_path[:-4]
         svg_text = _load_bare_key_svgs().get(bare_key)

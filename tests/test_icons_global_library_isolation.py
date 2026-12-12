@@ -342,6 +342,102 @@ def test_generate_icon_reuse_only_uses_curated_system_set(isolated_env):
         icons_mod.generate_icon_image("ALLSTATE_CONFIDENTIAL_POLICY_BADGE_9911", allow_reuse=True)
 
 
+def test_desktop_img_loads_real_rs256_session_cookie_and_curated_carveout(isolated_env, monkeypatch):
+    """Host 466 proof: real RS256 Clerk __session cookie (no Bearer, no X-Agent-Key)
+    loads both curated (/api/icons/generated/curated-<slug>.svg) and tenant-generated
+    (/api/icons/generated/<custom>.png) desktop <img> icons with HTTP 200; foreign or
+    expired cookies get 401 on tenant-generated icons while verified curated system
+    SVGs still serve 200 strictly from the read-only curated shared system set."""
+    import time
+    import jwt
+    from cryptography.hazmat.primitives.asymmetric import rsa
+    import services.auth as auth_mod
+
+    priv_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pub_jwk = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(priv_key.public_key()))
+    pub_jwk["kid"] = "test-466-kid"
+
+    monkeypatch.setattr(auth_mod, "_jwks_cache", {"keys": [pub_jwk], "fetched_at": time.time()})
+    monkeypatch.setattr(auth_mod, "_CLERK_CONFIGURED", True)
+    monkeypatch.setattr(auth_mod, "_ALLOWED_USER_IDS", {"user_tenant_b_owner"})
+
+    now = int(time.time())
+    owner_jwt = jwt.encode({"sub": "user_tenant_b_owner", "iat": now - 5, "exp": now + 60}, priv_key, algorithm="RS256")
+    foreign_jwt = jwt.encode({"sub": "user_allstate_other", "iat": now - 5, "exp": now + 60}, priv_key, algorithm="RS256")
+    expired_jwt = jwt.encode({"sub": "user_tenant_b_owner", "iat": now - 120, "exp": now - 30}, priv_key, algorithm="RS256")
+
+    # Plant two negative-control files inside tenant GENERATED_DIR:
+    # (a) a tenant file mimicking curated-*.svg that is NOT in the shared curated set
+    (isolated_env["local_gen"] / "curated-secret-tenant-badge.svg").write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg"><!-- TENANT_OWNED_CURATED_LOOKALIKE --></svg>',
+        encoding="utf-8",
+    )
+    # (b) a tampered copy of a real curated filename inside tenant GENERATED_DIR
+    (isolated_env["local_gen"] / "curated-ai-image-creator.svg").write_text(
+        '<svg xmlns="http://www.w3.org/2000/svg"><!-- TENANT_TAMPERED_SECRET --></svg>',
+        encoding="utf-8",
+    )
+
+    c = isolated_env["client"]
+
+    # 1. Logged-in owner browser <img> GET with ONLY Cookie: __session (no Authorization, no X-Agent-Key)
+    c.set_cookie("__session", owner_jwt)
+    r_curated = c.get("/api/icons/generated/curated-ai-image-creator.svg")
+    assert r_curated.status_code == 200
+    assert r_curated.mimetype == "image/svg+xml"
+    assert b"<svg" in r_curated.data
+    assert b"TENANT_TAMPERED_SECRET" not in r_curated.data
+
+    r_gen_thumb = c.get("/api/icons/generated/my-private-quote-badge.png")
+    assert r_gen_thumb.status_code == 200
+    assert r_gen_thumb.mimetype == "image/png"
+    assert len(r_gen_thumb.data) > 0
+
+    r_gen_full = c.get("/api/icons/generated/my-private-quote-badge.png?full=1")
+    assert r_gen_full.status_code == 200
+    assert r_gen_full.data == isolated_env["local_png_bytes"]
+
+    r_lookalike_owner = c.get("/api/icons/generated/curated-secret-tenant-badge.svg")
+    assert r_lookalike_owner.status_code == 200
+    assert b"TENANT_OWNED_CURATED_LOOKALIKE" in r_lookalike_owner.data
+
+    r_list_owner = c.get("/api/icons/generated")
+    assert r_list_owner.status_code == 200
+    assert [i["filename"] for i in r_list_owner.get_json()["icons"]] == ["my-private-quote-badge.png"]
+
+    # 2. Foreign tenant's real RS256 __session cookie -> 401 on tenant-generated icons & listing
+    c.set_cookie("__session", foreign_jwt)
+    r_foreign_gen = c.get("/api/icons/generated/my-private-quote-badge.png")
+    assert r_foreign_gen.status_code == 401
+    assert isolated_env["local_png_bytes"] not in r_foreign_gen.data
+
+    r_foreign_lookalike = c.get("/api/icons/generated/curated-secret-tenant-badge.svg")
+    assert r_foreign_lookalike.status_code == 401
+    assert b"TENANT_OWNED_CURATED_LOOKALIKE" not in r_foreign_lookalike.data
+
+    r_foreign_list = c.get("/api/icons/generated")
+    assert r_foreign_list.status_code == 401
+
+    # 3. Expired RS256 __session cookie (e.g. >60s suspended tab): tenant icons stay 401,
+    # verified curated shared system SVGs still serve 200 from read-only curated set
+    c.set_cookie("__session", expired_jwt)
+    assert c.get("/api/icons/generated/my-private-quote-badge.png").status_code == 401
+    assert c.get("/api/icons/generated/curated-secret-tenant-badge.svg").status_code == 401
+    r_exp_curated = c.get("/api/icons/generated/curated-ai-image-creator.svg")
+    assert r_exp_curated.status_code == 200
+    assert r_exp_curated.mimetype == "image/svg+xml"
+    assert b"TENANT_TAMPERED_SECRET" not in r_exp_curated.data
+
+    # 4. Completely unauthenticated caller: curated system SVG = 200 (read-only shared set),
+    # curated lookalike in tenant GENERATED_DIR = 401, tenant PNG = 401
+    c.delete_cookie("__session")
+    r_unauth_curated = c.get("/api/icons/generated/curated-ai-image-creator.svg")
+    assert r_unauth_curated.status_code == 200
+    assert b"TENANT_TAMPERED_SECRET" not in r_unauth_curated.data
+    assert c.get("/api/icons/generated/curated-secret-tenant-badge.svg").status_code == 401
+    assert c.get("/api/icons/generated/my-private-quote-badge.png").status_code == 401
+
+
 def test_routes_icons_has_zero_mnt_clients_references():
     src = Path(icons_mod.__file__).read_text(encoding="utf-8")
     assert "GLOBAL_ICONS_ROOT" not in src
