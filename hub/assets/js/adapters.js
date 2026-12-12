@@ -1496,6 +1496,63 @@ function brandKit(raw) {
   };
 }
 
+/* ---------- brand.vision (/api/biz/v1/brand/vision) ----------
+   Read-only pass-through normalizer for Step 1 internal JamBot brand/vision/journey slice.
+   All tenant isolation, verbatim verification, and section parsing happen server-side. */
+function brandVision(raw) {
+  const K = 'brand.vision';
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new ShapeError(K, 'expected object payload from /api/biz/v1/brand/vision');
+  }
+  if (raw.enabled === false) {
+    return {
+      schema: String(raw.schema || 'brand-vision/1'),
+      payload_schema: String(raw.payload_schema || 'brand-vision/1'),
+      tenant: typeof raw.tenant === 'string' ? raw.tenant : '',
+      mode: typeof raw.mode === 'string' ? raw.mode : 'client',
+      enabled: false,
+      counts: {},
+      watcher: {},
+      overview: {},
+      story: {},
+      present_background: { background: [], present: [] },
+      questions_tensions: { open_questions: [], contradictions: [] },
+      evidence: [],
+      sources: []
+    };
+  }
+  if (raw.payload_schema !== 'brand-vision/1') {
+    throw new ShapeError(K, `unexpected payload_schema: ${raw.payload_schema}`);
+  }
+  const obj = v => (v && typeof v === 'object' && !Array.isArray(v)) ? v : {};
+  const arr = v => Array.isArray(v) ? v : [];
+  return {
+    schema: String(raw.schema || 'feed-inbound/1'),
+    payload_schema: 'brand-vision/1',
+    tenant: typeof raw.tenant === 'string' ? raw.tenant : '',
+    scope: typeof raw.scope === 'string' ? raw.scope : '',
+    mode: typeof raw.mode === 'string' ? raw.mode : 'internal',
+    enabled: raw.enabled !== false,
+    exported_at: typeof raw.exported_at === 'string' ? raw.exported_at : '',
+    source_doc: typeof raw.source_doc === 'string' ? raw.source_doc : '',
+    source_doc_sha256: typeof raw.source_doc_sha256 === 'string' ? raw.source_doc_sha256 : '',
+    watcher: obj(raw.watcher),
+    counts: obj(raw.counts),
+    overview: obj(raw.overview),
+    story: obj(raw.story),
+    present_background: {
+      background: arr(obj(raw.present_background).background),
+      present: arr(obj(raw.present_background).present)
+    },
+    questions_tensions: {
+      open_questions: arr(obj(raw.questions_tensions).open_questions),
+      contradictions: arr(obj(raw.questions_tensions).contradictions)
+    },
+    evidence: arr(raw.evidence),
+    sources: arr(raw.sources)
+  };
+}
+
 /* ---------- Wave-1 PR3: Top-level Social Media (Clerk-auth /api/biz/v1/packs + /api/biz/v1/soc/*) ---------- */
 
 function bizPacks(raw) {
@@ -1937,6 +1994,7 @@ export const ADAPTERS = {
   'inventory.stock':    { fn: inventoryStock,    provides: ['items','alerts','recentMoves','summary'], unbacked: [] },
   'schedule.items':     { fn: scheduleItems,     provides: ['items','counts'], unbacked: [] },
   'brand.kit':          { fn: brandKit,          provides: ['tenant','connected','empty','empty_message','completeness','checklist','summary','logos','colors','palette','docs','other','fonts','voice'], unbacked: [] },
+  'brand.vision':       { fn: brandVision,       provides: ['schema','payload_schema','tenant','scope','mode','enabled','exported_at','source_doc','source_doc_sha256','watcher','counts','overview','story','present_background','questions_tensions','evidence','sources'], unbacked: [] },
   'biz.packs':          { fn: bizPacks,          provides: ['enabled','available','social_enabled'], unbacked: [] },
   'soc.posts':          { fn: socPosts,          provides: ['posts','counts','role','total','has_data','platforms','series','approval_rate_pct','scheduled_share_pct'], unbacked: [] },
   'soc.calendar':       { fn: socCalendar,       provides: ['items','postiz_connected','has_data','scheduled_count'], unbacked: [] },

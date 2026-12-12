@@ -153,7 +153,8 @@ export const NAV = [
       { id: 'logos',  label: 'Logos & assets',  view: 'brand.logos' },
       { id: 'colors', label: 'Colours & type',  view: 'brand.colors' },
       { id: 'voice',  label: 'Voice',           view: 'brand.voice' },
-      { id: 'photos', label: 'Photography',     view: 'brand.photos' }
+      { id: 'photos', label: 'Photography',     view: 'brand.photos' },
+      { id: 'vision', label: 'Story & direction', view: 'brand.vision' }
     ]
   },
   {
