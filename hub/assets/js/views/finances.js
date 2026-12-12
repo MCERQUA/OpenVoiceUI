@@ -6,6 +6,14 @@
    client, not the client's own books. */
 
 import { pageHead, tiles, block, empty, icon } from '../ui.js';
+import { connectorCard, resolveConnectorState } from '../connector-card.js';
+
+async function accountingCard(api) {
+  const connRes = api && api.isLive && typeof api.connectorStates === 'function'
+    ? await api.connectorStates()
+    : { ok: true, byId: { accounting: { id: 'accounting', connected: false } } };
+  return connectorCard('accounting', resolveConnectorState(connRes, 'accounting', false));
+}
 
 export async function overview({ api }) {
   return `
@@ -21,12 +29,11 @@ export async function overview({ api }) {
     empty({ icon: 'receipt', title: 'No transactions recorded yet', note: 'Payments and expenses recorded for your business will appear here.' }) })}`;
 }
 
-export async function pnl() {
+export async function pnl({ api } = {}) {
   return `
   ${pageHead({ eyebrow: 'Finances', title: 'Revenue & P&L',
     sub: 'What came in, what went out, and what you kept — month by month.' })}
-  ${block({ body: empty({ icon: 'trending_up', title: 'No financial entries recorded yet',
-    note: 'Monthly revenue, costs, and profit summaries will appear here once transactions are recorded.' }) })}`;
+  ${await accountingCard(api)}`;
 }
 
 export async function invoices({ api } = {}) {
@@ -42,12 +49,11 @@ export async function invoices({ api } = {}) {
        </div>` })}`;
 }
 
-export async function expenses() {
+export async function expenses({ api } = {}) {
   return `
   ${pageHead({ eyebrow: 'Finances', title: 'Expenses',
     sub: 'Everything spent running the business, categorised automatically.' })}
-  ${block({ body: empty({ icon: 'receipt_long', title: 'No expenses recorded yet',
-    note: 'Categorised business expenses will appear here as they are recorded.' }) })}`;
+  ${await accountingCard(api)}`;
 }
 
 export async function vendors() {

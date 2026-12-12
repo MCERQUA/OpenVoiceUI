@@ -496,17 +496,23 @@ export async function calendar({ api }) {
     checkSocialPackEnabled(api)
   ]);
 
-  const [webCalRes, socCalRes] = await Promise.all([
+  const [webCalRes, socCalRes, socPostsRes] = await Promise.all([
     folder ? api.getWebsiteCalendar(folder) : Promise.resolve({ ok: false }),
-    packGate.enabled ? api.get('soc.calendar') : Promise.resolve({ ok: false, kind: 'pack_off' })
+    packGate.enabled ? api.get('soc.calendar') : Promise.resolve({ ok: false, kind: 'pack_off' }),
+    packGate.enabled ? api.get('soc.posts') : Promise.resolve({ ok: false, kind: 'pack_off' })
   ]);
 
   const combined = [];
+  const seenIds = new Set();
   if (webCalRes.ok && webCalRes.data && Array.isArray(webCalRes.data.items)) {
-    for (const it of webCalRes.data.items) combined.push(it);
+    for (const it of webCalRes.data.items) {
+      combined.push(it);
+      if (it.id) seenIds.add(it.id);
+    }
   }
   if (packGate.enabled && socCalRes.ok && socCalRes.data && Array.isArray(socCalRes.data.items)) {
     for (const it of socCalRes.data.items) {
+      if (it.id) seenIds.add(it.id);
       combined.push({
         id: it.id,
         title: it.title,
@@ -515,6 +521,21 @@ export async function calendar({ api }) {
         kind: it.state === 'published' ? 'done' : it.state === 'awaiting_approval' ? 'pending' : 'sched',
         date: it.day,
         when_label: it.when_label
+      });
+    }
+  }
+  if (packGate.enabled && socPostsRes.ok && socPostsRes.data && Array.isArray(socPostsRes.data.posts)) {
+    for (const p of socPostsRes.data.posts) {
+      if (!p || (p.id && seenIds.has(p.id))) continue;
+      if (!p.is_scheduled && !p.is_approved && !p.needs_approval) continue;
+      combined.push({
+        id: p.id,
+        title: p.title,
+        channel: p.platforms_display && p.platforms_display !== '—' ? p.platforms_display : 'Social',
+        stage_label: p.stage_label,
+        kind: p.needs_approval ? 'pending' : 'sched',
+        date: p.day || null,
+        when_label: p.when_label || 'Queued'
       });
     }
   }
@@ -544,7 +565,9 @@ export async function calendar({ api }) {
       sub: 'Scheduled website content runs and social queue items for your business.'
     })}
     ${subTabBar('calendar')}
-    ${block({ title: 'Scheduled & recent runs', icon: 'calendar_month', flush: combined.length > 0, body })}`;
+    <div data-content-calendar="live">
+      ${block({ title: 'Scheduled & recent runs', icon: 'calendar_month', flush: combined.length > 0, body })}
+    </div>`;
 }
 
 /* ============================== APPROVALS ============================== */
@@ -627,7 +650,7 @@ export async function approvals({ api }) {
       actions: [{ label: 'Open Social Approvals', kind: 'primary', icon: 'share', href: '#/social/approvals' }]
     })}
     ${subTabBar('approvals')}
-    <div class="social-charts-grid">
+    <div class="social-charts-grid" data-content-approvals="live">
       <div class="card social-gauge-card">${gaugeHtml}</div>
       ${block({ title: 'Pending approval', icon: 'rate_review', flush: pending.length > 0, body: listBody })}
     </div>`;

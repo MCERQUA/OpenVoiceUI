@@ -12,7 +12,7 @@
 import { pageHead, tiles, block, table, rows, pill, filterbar, note, esc, grid, icon,
          notConnected, empty, liveBody, outcomeButtons, btn } from '../ui.js';
 import { sectionTile, money } from './home-live.js';
-import { connectorCard, connectorCards, resolveConnectorState } from '../connector-card.js';
+import { connectorCard, connectorCards, resolveConnectorState, ALL_CONNECTOR_IDS } from '../connector-card.js';
 
 /** active flag: true / false / null (not recorded) -> its own pill; null is never shown as 'Active'. */
 const activePill = a => (a === true ? pill('Active', 'ok') : a === false ? pill('Not active', 'neutral') : pill('Not set', 'unknown'));
@@ -194,18 +194,24 @@ export const payments = {
     }), { what: 'your invoices' }) })}`;
   },
 
-  async links() {
+  async links({ api } = {}) {
+    const connRes = api && api.isLive && typeof api.connectorStates === 'function'
+      ? await api.connectorStates()
+      : { ok: true, byId: { payments_processor: { id: 'payments_processor', connected: false } } };
     return `
     ${pageHead({ eyebrow: 'Payments', title: 'Payment links',
       sub: 'A link that charges a fixed amount — for a text, an email, a post or your website.' })}
-    ${block({ body: empty({ icon: 'add_link', title: 'No payment links created yet', note: 'Payment links you create to collect fixed amounts will appear here.' }) })}`;
+    ${connectorCard('payments_processor', resolveConnectorState(connRes, 'payments_processor', false))}`;
   },
 
-  async payouts() {
+  async payouts({ api } = {}) {
+    const connRes = api && api.isLive && typeof api.connectorStates === 'function'
+      ? await api.connectorStates()
+      : { ok: true, byId: { payments_processor: { id: 'payments_processor', connected: false } } };
     return `
     ${pageHead({ eyebrow: 'Payments', title: 'Payouts',
       sub: 'Deposits from card payments to your bank.' })}
-    ${block({ body: empty({ icon: 'account_balance', title: 'No payouts recorded yet', note: 'Deposits to your bank account will appear here once payments are settled.' }) })}`;
+    ${connectorCard('payments_processor', resolveConnectorState(connRes, 'payments_processor', false))}`;
   }
 };
 
@@ -313,28 +319,23 @@ export const account = {
       api.get('soc.integrations').catch(() => ({ ok: false }))
     ]);
     const socChannels = socRes && socRes.ok && Array.isArray(socRes.data?.accounts) ? socRes.data.accounts : [];
-    const socialBlock = block({
-      title: 'Social Media',
-      icon: 'share',
-      flush: true,
-      action: { label: 'Open Social', href: '#/social' },
-      body: socChannels.length
-        ? rows(socChannels.map(ch => ({
+    const socialBlock = socChannels.length
+      ? block({
+          title: 'Linked social channels',
+          icon: 'share',
+          flush: true,
+          action: { label: 'Open Social', href: '#/social' },
+          body: rows(socChannels.map(ch => ({
             icon: 'share',
             title: ch.name || ch.platform || 'Social channel',
             meta: [ch.platform, ch.handle && ch.handle !== '—' ? ch.handle : null].filter(Boolean).join(' · ') || 'Social channel',
             side: pill(ch.connected ? 'Active' : 'Linked', ch.connected ? 'ok' : 'info')
           })))
-        : rows([{
-            icon: 'share',
-            title: 'Social workspace',
-            meta: 'Active — posts, approvals, and calendar are on for every workspace. Link Facebook or Instagram channels anytime in Social › Accounts.',
-            side: pill('Active', 'ok')
-          }])
-    });
-    return `${pageHead({ eyebrow: 'Account', title: 'Connected apps', sub: 'Google accounts connect here; all other workspace tools are active automatically.' })}
+        })
+      : '';
+    return `${pageHead({ eyebrow: 'Account', title: 'Connected apps', sub: 'Connect the accounts and tools you want synced with your JamBot Hub.' })}
     <div class="stack" style="display:flex;flex-direction:column;gap:14px">
-      ${connectorCards(['google_business', 'google_ads', 'ga4_gsc'], connRes, true)}
+      <div class="cc-grid">${connectorCards(ALL_CONNECTOR_IDS, connRes, false)}</div>
       ${socialBlock}
     </div>`;
   },
@@ -425,9 +426,25 @@ export const ask = {
 /* ============================== INVENTORY ============================== */
 export const inventory = {
   async overview({ api }) {
-    const [hub, res] = await Promise.all([api.get('hub.summary'), api.get('inventory.products')]);
+    const [hub, res, stockRes] = await Promise.all([
+      api.get('hub.summary'),
+      api.get('inventory.products'),
+      api.get('inventory.stock').catch(() => ({ ok: false }))
+    ]);
     const sec = hub.ok ? hub.data.sections.inventory : null;
     const c = sec?.counts || {};
+    const st = stockRes && stockRes.ok && stockRes.data ? stockRes.data.summary : null;
+    const lowTile = st && st.trackedCount > 0
+      ? api.metric({
+          value: st.alertCount,
+          display: String(st.alertCount),
+          state: st.outCount > 0 ? 'bad' : st.lowCount > 0 ? 'warn' : 'ok',
+          icon: 'warning',
+          label: 'Low stock',
+          note: st.alertCount > 0 ? `${st.outCount} out · ${st.lowCount} low` : `All ${st.trackedCount} tracked items healthy`,
+          link: { href: '#/inventory/stock', label: 'Stock alerts' }
+        })
+      : api.unknownMetric('Low stock', { note: 'No stock movements recorded yet' }, { icon: 'warning', link: { href: '#/inventory/stock', label: 'Stock alerts' } });
     return `
     ${pageHead({ eyebrow: 'Inventory', title: 'What you sell and have on hand',
       sub: 'Your products and the stock moving in and out.' })}
@@ -435,7 +452,7 @@ export const inventory = {
       sectionTile(api, sec, { label: 'Active products', icon: 'inventory_2', value: c.products_active,
         link: { href: '#/inventory/products', label: 'Products' } }),
       sectionTile(api, sec, { label: 'Stock moves in 30 days', icon: 'swap_vert', value: c.stock_moves_30d }),
-      api.unknownMetric('Low stock', { note: 'Low-stock levels are not worked out yet' }, { icon: 'warning' })
+      lowTile
     ]) : block({ body: liveBody(hub, () => '', { what: 'your inventory numbers' }) })}
     ${block({ title: 'Products', icon: 'inventory_2', flush: true, action: { label: 'All products', href: '#/inventory/products' },
       body: liveBody(res, d => d.products.length ? rows(d.products.slice(0, 6).map(p => ({
@@ -458,6 +475,82 @@ export const inventory = {
       ], rows: d.products,
       empty: { icon: 'inventory_2', title: 'Nothing here yet', note: 'Products you or your agent add will appear here.' }
     }), { what: 'your products' }) })}`;
+  },
+  async stock({ api }) {
+    const res = await api.get('inventory.stock');
+    const head = pageHead({ eyebrow: 'Inventory', title: 'Stock alerts',
+      sub: 'On-hand levels and low-stock alerts computed from your products and stock movements.' });
+    if (!res.ok) {
+      return `${head}${block({ body: liveBody(res, () => '', { what: 'your stock levels', icon: 'inventory_2' }) })}`;
+    }
+    const d = res.data;
+    const s = d.summary;
+    const stockPill = st =>
+      st === 'out' ? pill('Out of stock', 'bad')
+      : st === 'low' ? pill('Low stock', 'warn')
+      : st === 'ok' ? pill('In stock', 'ok')
+      : pill('No moves yet', 'neutral');
+
+    const alertsBody = d.alerts.length
+      ? table({
+          cols: [
+            { label: 'Product', key: 'name', strong: true },
+            { label: 'On hand', num: true, get: r => r.on_hand === null ? '—' : `${r.on_hand}${r.unit && r.unit !== '—' ? ` ${r.unit}` : ''}` },
+            { label: 'Status', html: true, get: r => stockPill(r.status) },
+            { label: 'Supplier', key: 'supplier', mute: true },
+            { label: 'Last move', key: 'last_move_date', mute: true, get: r => r.last_move_date || '—' }
+          ],
+          rows: d.alerts
+        })
+      : empty({ icon: 'check_circle', title: 'No low-stock alerts',
+          note: s.trackedCount > 0 ? 'All tracked products are above their low-stock threshold.' : 'Stock alerts will appear once stock movements are recorded for your products.' });
+
+    const levelsBody = d.items.length
+      ? table({
+          cols: [
+            { label: 'Product', key: 'name', strong: true },
+            { label: 'Category', key: 'category' },
+            { label: 'On hand', num: true, get: r => r.on_hand === null ? '—' : `${r.on_hand}${r.unit && r.unit !== '—' ? ` ${r.unit}` : ''}` },
+            { label: 'Moves', key: 'moves_count', num: true },
+            { label: 'Status', html: true, get: r => stockPill(r.status) }
+          ],
+          rows: d.items
+        })
+      : empty({ icon: 'inventory_2', title: 'No products added yet', note: 'Products you or your agent add will appear here.' });
+
+    const movesBody = d.recentMoves.length
+      ? table({
+          cols: [
+            { label: 'Date', key: 'date', strong: true },
+            { label: 'Product', key: 'product_name' },
+            { label: 'Type', html: true, get: r => pill(r.type, r.type === 'receive' ? 'ok' : r.type === 'use' ? 'info' : 'neutral') },
+            { label: 'Qty', num: true, get: r => r.qty === null ? '—' : String(r.qty) },
+            { label: 'Reason', key: 'reason', mute: true }
+          ],
+          rows: d.recentMoves
+        })
+      : empty({ icon: 'swap_vert', title: 'No stock movements yet', note: 'Receive and usage movements will appear here as recorded.' });
+
+    return `${head}
+    ${tiles([
+      api.metric({ value: s.trackedCount, display: String(s.trackedCount), state: 'ok', icon: 'inventory_2', label: 'Tracked products',
+        note: `Of ${s.totalProducts} product${s.totalProducts === 1 ? '' : 's'} in catalog` }),
+      s.trackedCount > 0
+        ? api.metric({ value: s.alertCount, display: String(s.alertCount), state: s.outCount > 0 ? 'bad' : s.lowCount > 0 ? 'warn' : 'ok',
+            icon: 'warning', label: 'Needs attention', note: `${s.outCount} out · ${s.lowCount} low` })
+        : api.unknownMetric('Needs attention', { note: 'No stock movements recorded yet' }, { icon: 'warning' }),
+      api.metric({ value: s.moveCount, display: String(s.moveCount), state: 'ok', icon: 'swap_vert', label: 'Stock movements',
+        note: 'Recorded receive & usage entries' })
+    ])}
+    <div data-stock-alerts="live">
+      ${block({ title: 'Low & out of stock', icon: 'warning', flush: d.alerts.length > 0, body: alertsBody })}
+    </div>
+    <div data-stock-levels="live">
+      ${block({ title: 'Current stock levels', icon: 'inventory_2', flush: d.items.length > 0, body: levelsBody })}
+    </div>
+    <div data-stock-moves="live">
+      ${block({ title: 'Recent stock movements', icon: 'swap_vert', flush: d.recentMoves.length > 0, body: movesBody })}
+    </div>`;
   }
 };
 

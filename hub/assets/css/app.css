@@ -750,6 +750,7 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:now
 .cc__steps{display:flex;flex-direction:column;gap:10px}.cc__steps[hidden]{display:none}
 .cc__addr{font-family:monospace;padding:8px 10px;border-radius:8px;background:var(--surface-2,rgba(0,0,0,.05));word-break:break-all}
 .cc__stats{display:flex;flex-wrap:wrap;gap:18px}.cc__val{font-size:1.4rem;font-weight:600}.cc__lbl,.cc__asof{font-size:.8rem;color:var(--outline)}
+.cc__actions{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
 .cc__msg{font-size:.875rem;color:var(--on-surface-variant)}
 
 /* Hub Ask form status */

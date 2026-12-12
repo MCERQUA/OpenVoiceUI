@@ -1126,6 +1126,7 @@ function inventoryProducts(raw) {
       const d = bizData(r);
       const cost = firstOf(d, ['unit_cost']);
       return {
+        id: r.id || '',
         name: firstOf(d, ['name']) || '—', category: firstOf(d, ['category']) || '—',
         sku: firstOf(d, ['sku']) || '—', unit: firstOf(d, ['unit', 'size']) || '—',
         supplier: firstOf(d, ['supplier']) || '—',
@@ -1133,6 +1134,163 @@ function inventoryProducts(raw) {
         active: flagOrNull(d.active)   // absent -> null (unknown), same as team.roster; never a guessed 'Active'
       };
     })
+  };
+}
+
+/** inventory.stock: combine /api/biz/v1/product + /api/biz/v1/stock_move (read-only).
+    Computes net on-hand strictly from recorded moves; products with zero moves keep on_hand=null (never a guessed 0). */
+function inventoryStock(raws) {
+  const K = 'inventory.stock';
+  if (!Array.isArray(raws) || raws.length !== 2) throw new ShapeError(K, 'expected [product, stock_move] payloads');
+  const prodRecs = bizRecords(`${K}:product`, raws[0]);
+  const moveRecs = bizRecords(`${K}:stock_move`, raws[1]);
+
+  const byProdId = new Map();
+  const items = prodRecs.map(r => {
+    const d = bizData(r);
+    const reorder = finiteNum(firstOf(d, ['reorder_point', 'min_stock', 'low_stock_threshold']));
+    const item = {
+      id: String(r.id || ''),
+      name: firstOf(d, ['name']) || '—',
+      category: firstOf(d, ['category']) || '—',
+      unit: firstOf(d, ['unit', 'size']) || '—',
+      supplier: firstOf(d, ['supplier']) || '—',
+      active: flagOrNull(d.active),
+      reorder_point: reorder,
+      on_hand: null,
+      moves_count: 0,
+      last_move_date: null,
+      status: 'untracked'
+    };
+    if (item.id) byProdId.set(item.id, item);
+    return item;
+  });
+
+  const recentMoves = [];
+  for (const r of moveRecs) {
+    const d = bizData(r);
+    const pid = String(firstOf(d, ['product_id']) || '').trim();
+    const rawType = String(firstOf(d, ['type']) || '').trim().toLowerCase();
+    const qty = finiteNum(d.qty);
+    const dt = String(firstOf(d, ['date']) || r.created_at || '').slice(0, 10) || '—';
+    const reason = firstOf(d, ['reason', 'notes']) || '—';
+    const prod = pid ? byProdId.get(pid) : null;
+
+    if (prod && qty !== null) {
+      let delta = 0;
+      if (rawType === 'receive' || rawType === 'in' || rawType === 'return' || rawType === 'restock') delta = Math.abs(qty);
+      else if (rawType === 'use' || rawType === 'out' || rawType === 'consume' || rawType === 'issue') delta = -Math.abs(qty);
+      else if (rawType === 'adjust' || rawType === 'adjustment') delta = qty;
+      prod.on_hand = (prod.on_hand === null ? 0 : prod.on_hand) + delta;
+      prod.moves_count += 1;
+      if (dt !== '—' && (!prod.last_move_date || dt > prod.last_move_date)) prod.last_move_date = dt;
+    }
+    recentMoves.push({
+      id: String(r.id || ''),
+      date: dt,
+      product_id: pid,
+      product_name: prod ? prod.name : (pid || 'Unknown product'),
+      type: rawType || 'move',
+      qty,
+      reason
+    });
+  }
+
+  for (const it of items) {
+    if (it.on_hand === null) {
+      it.status = 'untracked';
+    } else if (it.on_hand <= 0) {
+      it.status = 'out';
+    } else if (it.reorder_point !== null ? it.on_hand <= it.reorder_point : it.on_hand <= 2) {
+      it.status = 'low';
+    } else {
+      it.status = 'ok';
+    }
+  }
+
+  // Open-first: out of stock -> low -> ok -> untracked
+  const rank = { out: 0, low: 1, ok: 2, untracked: 3 };
+  items.sort((a, b) => (rank[a.status] - rank[b.status]) || a.name.localeCompare(b.name));
+  const alerts = items.filter(it => it.status === 'out' || it.status === 'low');
+  const trackedCount = items.filter(it => it.on_hand !== null).length;
+  const lowCount = items.filter(it => it.status === 'low').length;
+  const outCount = items.filter(it => it.status === 'out').length;
+  recentMoves.sort((a, b) => String(b.date).localeCompare(String(a.date)));
+
+  return {
+    items,
+    alerts,
+    recentMoves: recentMoves.slice(0, 30),
+    summary: {
+      totalProducts: items.length,
+      trackedCount,
+      lowCount,
+      outCount,
+      alertCount: alerts.length,
+      moveCount: moveRecs.length
+    }
+  };
+}
+
+/** schedule.items: combine /api/biz/v1/job (scheduled_at) + /api/biz/v1/event (date/time), read-only. */
+function scheduleItems(raws) {
+  const K = 'schedule.items';
+  if (!Array.isArray(raws) || raws.length !== 2) throw new ShapeError(K, 'expected [job, event] payloads');
+  const jobRecs = bizRecords(`${K}:job`, raws[0]);
+  const eventRecs = bizRecords(`${K}:event`, raws[1]);
+  const items = [];
+
+  for (const r of jobRecs) {
+    const d = bizData(r);
+    const rawDt = String(firstOf(d, ['scheduled_at', 'scheduled_date', 'start_date']) || '').trim();
+    const m = rawDt.match(/^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}))?/);
+    if (!m) continue;
+    const status = String(firstOf(d, ['status']) || '').trim().toLowerCase();
+    const title = firstOf(d, ['title', 'job_number']) || 'Scheduled job';
+    const meta = [firstOf(d, ['service_type']), firstOf(d, ['crew']), status || null].filter(Boolean).join(' · ');
+    items.push({
+      id: `job:${r.id || ''}`,
+      source: 'job',
+      kind: status === 'completed' || status === 'done' ? 'done' : 'sched',
+      title,
+      date: m[1],
+      time: m[2] || '',
+      type: 'Job',
+      status: status || 'scheduled',
+      meta
+    });
+  }
+
+  for (const r of eventRecs) {
+    const d = bizData(r);
+    const rawDt = String(firstOf(d, ['date', 'scheduled_at']) || '').trim();
+    const m = rawDt.match(/^(\d{4}-\d{2}-\d{2})/);
+    if (!m) continue;
+    const evType = String(firstOf(d, ['type']) || 'event').trim();
+    const time = String(firstOf(d, ['time']) || '').trim();
+    const dur = finiteNum(d.duration_min);
+    const meta = [evType.replace(/_/g, ' '), dur ? `${dur} min` : null, firstOf(d, ['notes'])].filter(Boolean).join(' · ');
+    items.push({
+      id: `event:${r.id || ''}`,
+      source: 'event',
+      kind: evType === 'follow_up' ? 'pending' : 'sched',
+      title: firstOf(d, ['title']) || 'Scheduled event',
+      date: m[1],
+      time,
+      type: evType.replace(/_/g, ' '),
+      status: 'scheduled',
+      meta
+    });
+  }
+
+  items.sort((a, b) => `${a.date} ${a.time}`.localeCompare(`${b.date} ${b.time}`));
+  return {
+    items,
+    counts: {
+      total: items.length,
+      jobs: items.filter(i => i.source === 'job').length,
+      events: items.filter(i => i.source === 'event').length
+    }
   };
 }
 
@@ -1776,6 +1934,8 @@ export const ADAPTERS = {
   'ads.tests':          { fn: adsRecords('ads.tests'),    provides: ['records','more'], unbacked: [] },
   'ads.golive':         { fn: adsRecords('ads.golive'),   provides: ['records','more'], unbacked: [] },
   'inventory.products': { fn: inventoryProducts, provides: ['products'], unbacked: [] },
+  'inventory.stock':    { fn: inventoryStock,    provides: ['items','alerts','recentMoves','summary'], unbacked: [] },
+  'schedule.items':     { fn: scheduleItems,     provides: ['items','counts'], unbacked: [] },
   'brand.kit':          { fn: brandKit,          provides: ['tenant','connected','empty','empty_message','completeness','checklist','summary','logos','colors','palette','docs','other','fonts','voice'], unbacked: [] },
   'biz.packs':          { fn: bizPacks,          provides: ['enabled','available','social_enabled'], unbacked: [] },
   'soc.posts':          { fn: socPosts,          provides: ['posts','counts','role','total','has_data','platforms','series','approval_rate_pct','scheduled_share_pct'], unbacked: [] },

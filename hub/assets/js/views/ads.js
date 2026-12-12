@@ -243,14 +243,27 @@ export async function terms({ api }) {
 }
 
 /* ---------- BOARD pages (the business's own ads work records) ---------- */
-const NOT_ON = 'Advertising work is not switched on for this business yet. When your agent starts keeping it here, it appears by itself.';
-/** Load a record list; returns {html} when the page cannot show records, else {cfg, data}. */
+const NOT_ON = 'Track ad requests, campaign updates, experiments, and go-live steps together with your assistant. Tap below to ask your assistant to turn on the Ads hub — nothing switches on automatically.';
+
+export function adsPackSwitchOnCard(viewKey = 'ads.requests') {
+  return `<section class="card cc" data-pack-gate="ads" data-state="pack_off">
+    <div class="cc__head">${icon('campaign')}<div class="cc__title">Turn on the Ads hub</div><span class="chip chip--warn">Not switched on</span></div>
+    <div class="cc__unlocks">${esc(NOT_ON)}</div>
+    <div class="cc__actions">
+      <button type="button" class="btn btn--primary" data-pack-request="ads" data-pack-view="${esc(viewKey)}">Turn on the Ads hub</button>
+      <span class="cc__msg" role="status"></span>
+    </div>
+  </section>`;
+}
+
+/** Load a record list; returns {html, rawCard} when the page cannot show records, else {cfg, data}. */
 async function loadRecords(api, key) {
   const [res, cfgRes] = await Promise.all([api.get(key), api.get('ads.config')]);
   const cfg = cfgRes.ok ? cfgRes.data : { status_sets: {}, platforms: [], gauges: [] };
   if (!res.ok) {
     if (res.kind === 'not_connected') return { html: notConnected('Advertising work', 'This demo workspace has no ad work behind it.'), cfg };
-    if (res.status === 404) return { html: empty({ icon: 'toggle_off', title: "Advertising work isn't switched on yet", note: NOT_ON }), cfg };
+    const packOff = res.status === 404 || (res.status === 400 && !cfgRes.ok && cfgRes.status === 404);
+    if (packOff) return { html: adsPackSwitchOnCard(key), rawCard: true, cfg };
     return { html: empty({ icon: 'cloud_off', title: "Can't show this right now", note: res.error ? `Reason: ${res.error}. Nothing is lost, try again in a minute.` : 'Nothing is lost, try again in a minute.' }), cfg };
   }
   return { cfg, data: res.data };
@@ -266,9 +279,9 @@ function detailsHtml(obj) {
 const recTitle = (rec, ...keys) => { for (const k of keys) if (typeof rec.d[k] === 'string' && rec.d[k].trim()) return rec.d[k]; return 'Untitled'; };
 
 export async function requests({ api }) {
-  const { html, cfg, data } = await loadRecords(api, 'ads.requests');
+  const { html, rawCard, cfg, data } = await loadRecords(api, 'ads.requests');
   const head = pageHead({ eyebrow: 'Advertising', title: 'Requests', sub: 'What you asked for, and where each one stands, in your own words.' });
-  if (html) return `${head}${block({ body: html })}`;
+  if (html) return `${head}${rawCard ? html : block({ body: html })}`;
   const recs = data.records.filter(r => r.d.ads_internal !== true);
   const isOpen = r => ['open', 'waiting_on_admin', 'waiting_on_owner', 'in_progress'].includes(r.d.status);
   const one = r => `<div class="adsrec">
@@ -284,9 +297,9 @@ export async function requests({ api }) {
 }
 
 export async function updates({ api }) {
-  const { html, cfg, data } = await loadRecords(api, 'ads.updates');
+  const { html, rawCard, cfg, data } = await loadRecords(api, 'ads.updates');
   const head = pageHead({ eyebrow: 'Advertising', title: 'Updates', sub: 'What changed in your ads, and anything that needs a look.' });
-  if (html) return `${head}${block({ body: html })}`;
+  if (html) return `${head}${rawCard ? html : block({ body: html })}`;
   const closed = new Set(data.records.map(r => r.d.closes_id).filter(Boolean));
   const recs = data.records.slice().sort((a, b) => String(when2(b)).localeCompare(String(when2(a))));
   const one = r => {
@@ -303,9 +316,9 @@ export async function updates({ api }) {
 }
 
 export async function tests({ api }) {
-  const { html, cfg, data } = await loadRecords(api, 'ads.tests');
+  const { html, rawCard, cfg, data } = await loadRecords(api, 'ads.tests');
   const head = pageHead({ eyebrow: 'Advertising', title: 'Test board', sub: 'Ideas being tried, what each one is asking, and what was decided.' });
-  if (html) return `${head}${block({ body: html })}`;
+  if (html) return `${head}${rawCard ? html : block({ body: html })}`;
   const order = ['running', 'queued', 'paused', 'decided', 'stopped'];
   const groups = order.map(s => [s, data.records.filter(r => r.d.status === s)]).concat([['other', data.records.filter(r => !order.includes(r.d.status))]]).filter(([, l]) => l.length);
   const res = r => Array.isArray(r.d.results) ? r.d.results.filter(x => x && (x.period || x.measured)).map(x =>
@@ -322,9 +335,9 @@ export async function tests({ api }) {
 }
 
 export async function golive({ api }) {
-  const { html, cfg, data } = await loadRecords(api, 'ads.golive');
+  const { html, rawCard, cfg, data } = await loadRecords(api, 'ads.golive');
   const head = pageHead({ eyebrow: 'Advertising', title: 'Go live', sub: 'The steps before your ads switch on, who does each, and where each one is.' });
-  if (html) return `${head}${block({ body: html })}`;
+  if (html) return `${head}${rawCard ? html : block({ body: html })}`;
   const recs = data.records.slice().sort((a, b) => (isNum(a.d.n) ? a.d.n : 1e9) - (isNum(b.d.n) ? b.d.n : 1e9));
   const done = recs.filter(r => r.d.status === 'done').length;
   const one = (r, i) => `<div class="adsrec"><div class="adsrec__head"><div class="adsrec__title">${isNum(r.d.n) ? `${r.d.n}. ` : `${i + 1}. `}${esc(recTitle(r, 'title'))}</div>
@@ -338,19 +351,17 @@ export async function golive({ api }) {
   ${block({ title: 'Steps', icon: 'flag', body: recs.length ? recs.map(one).join('') : empty({ icon: 'flag', title: 'No steps yet', note: 'Your agent lists them here when your ads are being set up.' }) })}`;
 }
 
-/* ---------- Meta platforms: nothing collects their numbers yet, said neutrally ---------- */
+/* ---------- Meta platforms: server-measured Meta Ads connector card (Mike 12-11 / host 481) ---------- */
 async function metaPage(api, what) {
-  const cfgRes = await api.get('ads.config');
+  const [cfgRes, connRes] = await Promise.all([
+    api.get('ads.config'),
+    api && api.isLive && typeof api.connectorStates === 'function'
+      ? api.connectorStates()
+      : Promise.resolve({ ok: true, byId: { meta_ads: { id: 'meta_ads', connected: false } } })
+  ]);
   const cfg = cfgRes.ok ? cfgRes.data : { platforms: [] };
-  const runs = Array.isArray(cfg.platforms) && cfg.platforms.includes('meta');
   return `${pageHead({ eyebrow: platformLabel(cfg), title: what, sub: `${what} ad campaigns, spend and results.` })}
-  ${block({ body: empty({
-    icon: 'campaign',
-    title: 'No Meta ad data yet',
-    note: runs
-      ? `Your settings say you run Meta ads, and Meta ad numbers are not collected here yet. Nothing is shown rather than a guess.`
-      : `Meta ad numbers are not collected here yet. When Meta ad data is available, ${what} ad spend and results will appear here.`
-  }) })}`;
+  ${connectorCard('meta_ads', resolveConnectorState(connRes, 'meta_ads', false))}`;
 }
 export const facebook = ({ api }) => metaPage(api, 'Facebook');
 export const instagram = ({ api }) => metaPage(api, 'Instagram');
