@@ -248,3 +248,89 @@ def test_autonomy_status_defaults_packs_and_isolation(biz_app):
     # Negative controls: cross-tenant param 400, unauth 401
     assert client.get('/api/biz/v1/autonomy?tenant=tenant-b', headers=_auth()).status_code == 400
     assert client.get('/api/biz/v1/autonomy').status_code == 401
+
+
+def test_ask_history_redaction_gaps_ad_ordering_and_dir_symlinks(biz_app, monkeypatch: pytest.MonkeyPatch):
+    """Host 226 follow-up controls: gaps A-D, redact-before-truncate ordering, and root/day symlinks."""
+    app, _store, _db_dir, tx_dir, tmp_path = biz_app
+    client = app.test_client()
+
+    # Build all probes at runtime (Rule 10)
+    v_client = 'cs_' + 'Val998877'
+    v_openai = 'sk' + '-' + 'OpenAiProbe554433221100'
+    v_json_pw = 'Json' + 'Pass7766'
+    v_auth_tok = 'Tok' + 'Header332211'
+    v_bare_tok = 'Bare' + 'Tok112233'
+    # Secret placed right across the 320-char truncation boundary to prove redact-before-truncate
+    v_boundary_sec = 'sk' + '-' + 'BoundarySecretValue987654321'
+
+    day = tx_dir / '2026-12-12'
+    day.mkdir(parents=True, exist_ok=True)
+    # Gaps A, B, C in a .json turn (also verifies OPENAI_API_KEY=sk-... yields [REDACTED] with no stray bracket)
+    (day / '10-00-00_gaps.json').write_text(json.dumps({
+        'date': '2026-12-12',
+        'timestamp': '2026-12-12T10:00:00Z',
+        'user': f'client_secret={v_client} OPENAI_API_KEY={v_openai} ' + '{"pass' + f'word": "{v_json_pw}"' + '}',
+        'assistant': f'Authorization: Token {v_auth_tok} and token={v_bare_tok}',
+    }), encoding='utf-8')
+
+    # Gap D: .txt body where secret sits at offset 295 (straddling 320-char cap) AND offset 700
+    pad_a = 'a' * 290
+    pad_b = 'b' * 400
+    (day / '09-50-00_long.txt').write_text(
+        'Title: Long notes\nDate: 2026-12-12 09:50:00\nWords: 50\n\n---\n\n'
+        f'{pad_a} token={v_boundary_sec} {pad_b} client_secret={v_client}\n',
+        encoding='utf-8',
+    )
+
+    # Day-directory symlink escaping transcripts_dir MUST be ignored
+    ext_day = tmp_path / 'ext-day'
+    ext_day.mkdir()
+    (ext_day / '11-00-00_leak.json').write_text(json.dumps({
+        'date': '2026-12-13', 'timestamp': '2026-12-13T11:00:00Z',
+        'user': 'DAY_SYMLINK_LEAK', 'assistant': 'NOPE',
+    }), encoding='utf-8')
+    os.symlink(str(ext_day), str(tx_dir / '2026-12-13'))
+
+    r = client.get('/api/biz/v1/ask/history', headers=_auth())
+    assert r.status_code == 200
+    blob = json.dumps(r.get_json())
+    assert 'DAY_SYMLINK_LEAK' not in blob
+    for val in (v_client, v_openai, v_json_pw, v_auth_tok, v_bare_tok, v_boundary_sec, v_boundary_sec[:10]):
+        assert val not in blob
+    assert '[REDACTED]' in blob
+    assert '[REDACTED]]' not in blob
+    assert 'OPENAI_API_KEY=[REDACTED]' in blob
+
+    # Root transcripts_dir symlink MUST return empty (refused)
+    root_link = tmp_path / 'tx-root-link'
+    os.symlink(str(tx_dir), str(root_link))
+    app.config['ASK_HISTORY_TRANSCRIPTS_DIR'] = str(root_link)
+    r_root = client.get('/api/biz/v1/ask/history', headers=_auth())
+    assert r_root.status_code == 200
+    assert r_root.get_json()['counts']['chat'] == 0
+    assert r_root.get_json()['counts']['transcript'] == 0
+
+
+def test_autonomy_get_has_no_registry_write_side_effect(biz_app, monkeypatch: pytest.MonkeyPatch):
+    """Host 226 follow-up: GET /api/biz/v1/autonomy must NEVER call registry.set_packs."""
+    app, store, _db_dir, _tx_dir, _tmp = biz_app
+    client = app.test_client()
+
+    # Prime routes.biz get_store() first so BizStore.__init__ runs before installing the spy
+    assert client.get('/api/biz/v1/health', headers=_auth()).status_code == 200
+    store.enable_pack('ads', by='owner:test', agent=False)
+    called = []
+    from services.biz.schema import Registry
+    orig_set_packs = Registry.set_packs
+
+    def _spy(self, names):
+        called.append(list(names))
+        return orig_set_packs(self, names)
+
+    monkeypatch.setattr(Registry, 'set_packs', _spy)
+    r = client.get('/api/biz/v1/autonomy', headers=_auth())
+    assert r.status_code == 200
+    assert r.get_json()['ads']['pack_enabled'] is True
+    assert called == []
+
