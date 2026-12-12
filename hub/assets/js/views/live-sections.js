@@ -218,11 +218,12 @@ export const payments = {
 /* ============================== TEAM ============================== */
 export const team = {
   async overview({ api }) {
-    const [res, hub, storedRes, kit] = await Promise.all([
+    const [res, hub, storedRes, kit, threadsRes] = await Promise.all([
       api.get('team.roster'),
       api.get('hub.summary'),
       api.get('team.files').catch(() => ({ ok: false })),
-      api.get('brand.kit').catch(() => ({ ok: false }))
+      api.get('brand.kit').catch(() => ({ ok: false })),
+      api.get('team.threads').catch(() => ({ ok: false }))
     ]);
     const sec = hub.ok ? hub.data.sections.team : null;
     const storedFiles = storedRes && storedRes.ok && Array.isArray(storedRes.data?.files)
@@ -241,6 +242,7 @@ export const team = {
         ]
       : [];
     const files = storedFiles.length ? storedFiles : kitFiles;
+    const chatThreads = threadsRes && threadsRes.ok && Array.isArray(threadsRes.data?.threads) ? threadsRes.data.threads : [];
     return `
     ${pageHead({ eyebrow: 'Team', title: 'Your team',
       sub: sec && sec.state === 'live' ? sec.reason + '.' : 'Everyone on your crew, in one place.' })}
@@ -255,8 +257,16 @@ export const team = {
         </div>`).join('')
       : empty({ icon: 'groups', title: 'No team members added yet', note: 'People you add to your team will appear here.' }), { what: 'your team' }) })}
     ${grid(`
-      ${block({ title: 'Team chat', icon: 'forum',
-        body: empty({ icon: 'forum', title: 'No messages yet', note: 'Crew updates and job conversations will appear here.' }) })}
+      ${block({ title: 'Team chat', icon: 'forum', flush: chatThreads.length > 0,
+        action: { label: 'Open chat', href: '#/team/chat' },
+        body: chatThreads.length
+          ? rows(chatThreads.slice(0, 5).map(th => ({
+              icon: 'forum',
+              title: th.title,
+              meta: [th.last_sender, th.last_preview, th.last_when !== '—' ? th.last_when : null].filter(Boolean).join(' · '),
+              side: pill(`${th.message_count} msg${th.message_count === 1 ? '' : 's'}`, 'info')
+            })))
+          : empty({ icon: 'forum', title: 'No messages yet', note: 'Crew updates and job conversations will appear here.' }) })}
       ${block({ title: 'Shared files', icon: 'folder_shared', flush: files.length > 0,
         action: { label: 'All files', href: '#/team/files' },
         body: files.length
@@ -270,10 +280,39 @@ export const team = {
     `)}`;
   },
 
-  async chat() {
-    return `
-    ${pageHead({ eyebrow: 'Team', title: 'Chat', sub: 'Back and forth with your crew.' })}
-    ${block({ body: empty({ icon: 'forum', title: 'No messages yet', note: 'Crew updates and job conversations will appear here.' }) })}`;
+  async chat({ api }) {
+    const head = pageHead({ eyebrow: 'Team', title: 'Chat', sub: 'Recorded crew threads and job updates (read-only view).' });
+    const res = await api.get('team.threads');
+    const notReady = !res.ok && (res.status === 404 || res.kind === 'not_connected');
+    if (notReady) {
+      return `${head}
+      <div data-team-chat="live">
+        ${block({ body: empty({ icon: 'forum', title: 'No messages yet',
+          note: 'Crew updates and job conversations will appear here once recorded.' }) })}
+      </div>`;
+    }
+    const d = res.ok ? res.data : null;
+    return `${head}
+    ${note('Read-only in Phase 1 — recorded crew messages appear here automatically. Direct replies from the Hub will arrive in Phase 2.')}
+    <div data-team-chat="live">
+      ${!res.ok
+        ? block({ body: liveBody(res, () => '', { what: 'your team messages', icon: 'forum' }) })
+        : d.threads.length
+          ? d.threads.map(th => block({
+              title: th.title,
+              icon: 'forum',
+              flush: true,
+              action: { label: `${th.message_count} message${th.message_count === 1 ? '' : 's'}` },
+              body: rows(th.messages.slice(0, 20).map(m => ({
+                icon: 'chat_bubble_outline',
+                title: m.sender,
+                meta: [m.body, m.when !== '—' ? m.when : null].filter(Boolean).join(' · '),
+                side: pill(m.channel.toUpperCase(), 'neutral')
+              })))
+            })).join('')
+          : block({ body: empty({ icon: 'forum', title: 'No messages yet',
+              note: 'Crew updates and job conversations recorded by your team or agent will appear here.' }) })}
+    </div>`;
   },
 
   async files({ api }) {
@@ -389,10 +428,62 @@ export const account = {
       ${socialBlock}
     </div>`;
   },
-  async autonomy() {
-    return `${pageHead({ eyebrow: 'Account', title: 'How much we do', sub: 'What your system does on its own, and what waits for you.' })}
-    ${note('Whatever the setting, three things always wait for you: spending money, signing anything, and messaging a customer directly.')}
-    ${block({ body: empty({ icon: 'tune', title: 'Default approval rules active', note: 'Your agent handles routine work and checks with you before spending money, signing anything, or messaging customers. Ask your agent anytime to adjust this.' }) })}`;
+  async autonomy({ api }) {
+    const res = await api.get('account.autonomy');
+    const head = pageHead({ eyebrow: 'Account', title: 'How much we do',
+      sub: 'Your current approval rules, publishing controls, and the hard stops that always wait for you.' });
+    const isNotBuiltYet = !res.ok && (res.status === 404 || res.kind === 'not_connected');
+    if (isNotBuiltYet) {
+      return `${head}
+      ${note('Whatever the setting, three things always wait for you: spending money, signing anything, and messaging a customer directly.')}
+      ${block({ body: empty({ icon: 'tune', title: 'Default approval rules active',
+        note: 'Your agent handles routine work and checks with you before spending money, signing anything, or messaging customers.' }) })}`;
+    }
+    return `${head}
+    <div data-account-autonomy="live">
+      ${block({ title: 'Always waits for you', icon: 'verified_user', flush: Boolean(res.ok && res.data && res.data.hard_stops.length),
+        body: liveBody(res, d => rows(d.hard_stops.map(h => ({
+          icon: 'lock',
+          title: h.title,
+          meta: h.detail,
+          side: pill('Always enforced', 'ok')
+        }))), { what: 'your approval rules', icon: 'verified_user' }) })}
+      ${res.ok && res.data ? block({
+        title: 'Social publishing & approvals',
+        icon: 'share',
+        flush: true,
+        action: { label: 'Open Social', href: '#/social' },
+        body: rows([
+          { icon: 'how_to_reg', title: 'Approval policy',
+            meta: res.data.social.is_default ? `${res.data.social.approval_label} · Default policy` : res.data.social.approval_label,
+            side: pill(res.data.social.is_default ? 'Default' : 'Custom', res.data.social.is_default ? 'neutral' : 'info') },
+          { icon: 'publish', title: 'Publishing mode',
+            meta: res.data.social.publisher_label,
+            side: pill(res.data.social.pause_all ? 'Paused' : (res.data.social.publisher_mode === 'live' ? 'Live' : 'Safe'), res.data.social.pause_all ? 'warn' : 'ok') },
+          { icon: 'public', title: 'Enabled channels',
+            meta: res.data.social.platforms_enabled.length ? res.data.social.platforms_enabled.join(', ') : 'None selected yet',
+            side: pill(`${res.data.social.platforms_enabled.length} channel${res.data.social.platforms_enabled.length === 1 ? '' : 's'}`, 'info') }
+        ])
+      }) : ''}
+      ${res.ok && res.data && res.data.ads.pack_enabled ? block({
+        title: 'Advertising guardrails',
+        icon: 'ads_click',
+        flush: Boolean(res.data.ads.configured && res.data.ads.summary),
+        action: { label: 'Open Ads', href: '#/ads' },
+        body: res.data.ads.configured && res.data.ads.summary
+          ? rows([
+              { icon: 'campaign', title: res.data.ads.summary.brand || 'Advertising workspace',
+                meta: (res.data.ads.summary.platforms || []).length ? `Platforms: ${res.data.ads.summary.platforms.join(', ')}` : 'Ads configuration active',
+                side: pill('Active', 'ok') },
+              { icon: 'account_balance_wallet', title: 'Monthly budget plan',
+                meta: res.data.ads.summary.monthly_budget_plan !== null && res.data.ads.summary.monthly_budget_plan !== undefined
+                  ? `Planned ceiling: $${res.data.ads.summary.monthly_budget_plan}/mo (never raised without your approval)`
+                  : 'No monthly budget plan recorded yet',
+                side: pill('Guarded', 'info') }
+            ])
+          : empty({ icon: 'ads_click', title: 'No advertising rules configured yet', note: 'Guardrail rules will appear here once recorded.' })
+      }) : ''}
+    </div>`;
   },
   async team({ api }) {
     const res = await api.get('team.roster');
@@ -467,9 +558,40 @@ export const ask = {
     }))) : empty({ icon: 'assignment', title: 'No requests yet',
       note: 'Messages you send from Ask your agent appear here with their status.' }), { what: 'your requests', icon: 'assignment' }) })}`;
   },
-  async history() {
-    return `${pageHead({ eyebrow: 'Ask', title: 'History', sub: 'Every conversation with your system.' })}
-    ${block({ body: empty({ icon: 'forum', title: 'No past conversations archived here yet', note: 'Your agent keeps your full conversation history — ask it anything you discussed before, or check Ask › Requests.' }) })}`;
+  async history({ api }) {
+    const res = await api.get('ask.history');
+    const head = pageHead({ eyebrow: 'Ask', title: 'History', sub: 'Recent conversations, saved transcripts, and Hub requests.' });
+    const isNotBuiltYet = !res.ok && (res.status === 404 || res.kind === 'not_connected');
+    if (isNotBuiltYet) {
+      return `${head}
+      ${block({ body: empty({ icon: 'forum', title: 'No past conversations archived here yet',
+        note: 'Your agent keeps your conversation history — check Ask › Requests for recent asks.' }) })}`;
+    }
+    const d = res.ok ? res.data : null;
+    const chTone = ch => (ch === 'request' ? 'info' : ch === 'transcript' ? 'ok' : 'neutral');
+    return `${head}
+    <div data-ask-history="live">
+      ${d && d.total > 0 ? filterbar([
+        { label: 'All', count: d.total },
+        { label: 'Chat', count: d.counts.chat },
+        { label: 'Transcripts', count: d.counts.transcript },
+        { label: 'Requests', count: d.counts.request }
+      ]) : ''}
+      ${d && d.capped ? note('Showing your 50 newest redacted entries.') : ''}
+      ${block({ flush: Boolean(d && d.items.length), body: liveBody(res, data => data.items.length
+        ? table({
+            cols: [
+              { label: 'When', key: 'when', mute: true },
+              { label: 'Channel', html: true, get: r => pill(r.channel_label, chTone(r.channel)) },
+              { label: 'Topic', key: 'title', strong: true },
+              { label: 'Summary', key: 'preview', mute: true }
+            ],
+            rows: data.items
+          })
+        : empty({ icon: 'forum', title: 'No conversation history yet',
+            note: 'Conversations, saved transcripts, and requests you send from the Hub will appear here.' }),
+        { what: 'your conversation history', icon: 'forum' }) })}
+    </div>`;
   }
 };
 

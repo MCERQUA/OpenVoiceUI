@@ -214,10 +214,79 @@ export async function vendors({ api } = {}) {
   </div>`;
 }
 
-export async function tax() {
+const taxStatusPill = s =>
+  s === 'paid' || s === 'filed' ? pill(s === 'paid' ? 'Paid' : 'Filed', 'ok')
+  : s === 'overdue' ? pill('Overdue', 'bad')
+  : s === 'draft' ? pill('Draft', 'neutral')
+  : pill('Upcoming', 'info');
+
+export async function tax({ api } = {}) {
+  const live = Boolean(api && api.isLive);
+  const head = pageHead({ eyebrow: 'Finances', title: 'Tax & compliance',
+    sub: 'Recorded sales tax totals and filing deadline reminders.' });
+  const trackingBanner = note('Tracking only — JamDash summarizes your recorded tax totals and filing reminders, and never files or pays anything on its own.');
+  if (!live) {
+    return `
+    ${head}
+    ${trackingBanner}
+    ${block({ body: empty({ icon: 'account_balance', title: 'No tax filings recorded yet',
+      note: 'Sales tax totals and upcoming filing deadlines will appear here once recorded. This never files or pays anything on its own.' }) })}`;
+  }
+
+  const res = await api.get('finance.tax');
+  const notReady = !res.ok && (res.status === 404 || res.kind === 'not_connected');
+  if (notReady) {
+    return `
+    ${head}
+    ${trackingBanner}
+    <div data-finances-tax="live">
+      ${tiles([
+        api.unknownMetric('Sales tax collected', { note: 'No invoice tax recorded yet' }, { icon: 'receipt_long' }),
+        api.unknownMetric('Tax paid on expenses', { note: 'No expense tax recorded yet' }, { icon: 'shopping_bag' }),
+        api.unknownMetric('Upcoming filings', { note: 'No tax filings recorded yet' }, { icon: 'event' })
+      ])}
+      ${block({ title: 'Filing deadlines', icon: 'account_balance', body:
+        empty({ icon: 'account_balance', title: 'No tax filings recorded yet',
+          note: 'Sales tax totals and upcoming filing deadlines will appear here once recorded.' }) })}
+    </div>`;
+  }
+
+  const d = res.ok ? res.data : null;
   return `
-  ${pageHead({ eyebrow: 'Finances', title: 'Tax & compliance',
-    sub: 'Sales tax collected, filing deadlines, and what’s due.' })}
-  ${block({ body: empty({ icon: 'account_balance', title: 'No tax filings recorded yet',
-    note: 'Sales tax totals and upcoming filing deadlines will appear here once recorded. This never files or pays anything on its own.' }) })}`;
+  ${head}
+  ${trackingBanner}
+  <div data-finances-tax="live">
+    ${d ? tiles([
+      d.tax_collected !== null
+        ? api.metric({ value: d.tax_collected, display: fmtMoney(d.tax_collected), state: 'ok', icon: 'receipt_long',
+            label: 'Sales tax collected', note: `Across ${d.tax_collected_count} invoice${d.tax_collected_count === 1 ? '' : 's'}` })
+        : api.unknownMetric('Sales tax collected', { note: 'No invoice tax recorded yet' }, { icon: 'receipt_long' }),
+      d.tax_paid !== null
+        ? api.metric({ value: d.tax_paid, display: fmtMoney(d.tax_paid), state: 'info', icon: 'shopping_bag',
+            label: 'Tax paid on expenses', note: `Across ${d.tax_paid_count} expense${d.tax_paid_count === 1 ? '' : 's'}` })
+        : api.unknownMetric('Tax paid on expenses', { note: 'No expense tax recorded yet' }, { icon: 'shopping_bag' }),
+      d.filings.length > 0
+        ? api.metric({ value: d.upcoming_count + d.overdue_count, display: String(d.upcoming_count + d.overdue_count),
+            state: d.overdue_count > 0 ? 'bad' : d.upcoming_count > 0 ? 'warn' : 'ok',
+            icon: 'event', label: 'Open filings',
+            note: d.overdue_count > 0 ? `${d.overdue_count} overdue · ${d.filed_count} filed` : `${d.filed_count} filed or paid` })
+        : api.unknownMetric('Open filings', { note: 'No tax filings recorded yet' }, { icon: 'event' })
+    ]) : ''}
+    ${block({ title: 'Filing deadlines', icon: 'account_balance', flush: Boolean(d && d.filings.length),
+      body: liveBody(res, data => data.filings.length
+        ? table({
+            cols: [
+              { label: 'Period', key: 'period', strong: true },
+              { label: 'Jurisdiction', key: 'jurisdiction' },
+              { label: 'Due date', key: 'due_on', mute: true },
+              { label: 'Amount due', num: true, get: r => (r.amount_due === null ? '—' : fmtMoney(r.amount_due)) },
+              { label: 'Status', html: true, get: r => taxStatusPill(r.status) },
+              { label: 'Notes', key: 'notes', mute: true }
+            ],
+            rows: data.filings
+          })
+        : empty({ icon: 'account_balance', title: 'No tax filings recorded yet',
+            note: 'Upcoming filing deadlines and recorded periods will appear here. Tracking only — never files or pays on its own.' }),
+        { what: 'your tax filings', icon: 'account_balance' }) })}
+  </div>`;
 }
