@@ -262,6 +262,9 @@ _VOICE_INSTRUCTIONS = (
     "CANVAS HTML RULES (mandatory for every canvas page you create): "
     "NO external CDN scripts — Tailwind CDN, Bootstrap CDN, any <script src='https://...'> are BANNED (break in sandboxed iframes). "
     "All CSS and JS must be inline in <style> and <script> tags only. "
+    "Page state (lists, selections, settings, progress) is saved on the SERVER, never in "
+    "localStorage/sessionStorage/IndexedDB (a page that uses them is rejected on save): "
+    "on load GET /api/canvas/data/<page>-state.json ({} when new); on change POST the JSON back to the same URL. "
     "Google Fonts @import url(...) in <style> is OK. "
     "Dark theme: background #0d1117 or #13141a, text #e2e8f0, accent blue #3b82f6 or amber #f59e0b. "
     "Body: padding:20px; color:#e2e8f0; background:#0a0a0a; "
@@ -2657,6 +2660,19 @@ def _conversation_inner():
     # SUNO-REJECT-SURFACED (2026-09-29): see _suno_failure_prefix().
     if user_message not in ('__session_start__',):
         _suno_prefix = _suno_failure_prefix() + _suno_prefix
+
+    # CANVAS-STORAGE advisory ([probation]): a canvas page written straight to disk that
+    # keeps state in browser storage is reported to the agent ONCE on its next real turn.
+    # See services/canvas_storage_findings.py; the page itself is never blocked or changed.
+    if user_message not in ('__session_start__',):
+        try:
+            from services.canvas_storage_findings import consume_agent_notice
+            _canvas_storage_note = consume_agent_notice()
+            if _canvas_storage_note:
+                _suno_prefix = _canvas_storage_note + _suno_prefix
+                logger.info('### Canvas-storage [probation] note injected into this turn')
+        except Exception as _e:
+            logger.warning(f'Canvas-storage note injection failed: {_e}')
 
     _gateway_message_with_suno = _suno_prefix + _gateway_message if _suno_prefix else _gateway_message
     message_with_context = context_prefix + _gateway_message_with_suno if context_prefix else _gateway_message_with_suno

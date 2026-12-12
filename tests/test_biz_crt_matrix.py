@@ -835,17 +835,21 @@ def _route_source(fn):
     calls (one level): what the route does, read from the code."""
     import ast
     import inspect
-    seen, out, todo = set(), [], [(inspect.unwrap(fn), 0)]
+    # best[id] = the shallowest depth a function was reached at. A function first reached deep (and so not followed)
+    # is followed again when reached at a shallower depth; its source is emitted once.
+    best, out, todo = {}, [], [(inspect.unwrap(fn), 0)]
     while todo:
         f, depth = todo.pop()
-        if id(f) in seen or not callable(f):
+        if not callable(f) or best.get(id(f), depth + 1) <= depth:
             continue
-        seen.add(id(f))
+        first = id(f) not in best
+        best[id(f)] = depth
         try:
             src = inspect.getsource(f)
         except (OSError, TypeError):
             continue
-        out.append(src)
+        if first:
+            out.append(src)
         for cell in (getattr(f, '__closure__', None) or ()):
             try:
                 v = cell.cell_contents
