@@ -726,3 +726,17 @@ def test_generic_connectors_and_request_endpoint_positive_and_negative(monkeypat
     _as_clerk(monkeypatch, None)
     assert c.post('/api/connect/v1/connectors/booking_calendar/request').status_code == 401
 
+
+
+def test_invite_sent_refused_locally_when_no_mesh_domain(monkeypatch, tmp_path):
+    omap = tmp_path / 'owner-map.json'
+    omap.write_text(json.dumps({'tenant-a': ['chA']}), encoding='utf-8')
+    dispatched = []
+    app = _make_app(monkeypatch, tenant='tenant-a', owner_map_path=omap,
+                    dispatcher=lambda **kw: dispatched.append(kw))
+    c = app.test_client()
+    monkeypatch.delenv('OVU_MESH_DOMAIN', raising=False)
+    _as_clerk(monkeypatch, OWNER_A)
+    r = c.post('/connect/v1/connectors/google_ads/invite-sent')
+    assert r.status_code == 503 and r.get_json()['code'] == 'mesh_not_configured'
+    assert dispatched == []

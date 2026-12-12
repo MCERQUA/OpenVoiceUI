@@ -80,7 +80,10 @@ def register(bp, api, ctx):
         store = ctx.store()
         try:
             to = lane_for(store.tenant)
-        except ValueError:
+        except ValueError as exc:
+            if str(exc) == 'no agent mesh configured':
+                return jsonify({'error': 'mesh_not_configured',
+                                'message': 'Asks are unavailable: OVU_MESH_DOMAIN is not set (or invalid) on this install'}), 503
             return jsonify({'error': 'tenant_unsafe', 'message': 'This business cannot send asks'}), 503
         with _ASK_LOCK:
             now = datetime.now(timezone.utc)

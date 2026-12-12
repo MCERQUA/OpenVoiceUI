@@ -96,3 +96,12 @@ def test_legacy_path_passes_the_lane_to_mesh_send(monkeypatch):
     for bad in ('x;rm -rf /@lanes.test', 'a b@lanes.test', 'nolane', '@lanes.test', ''):
         assert hb.queue_mesh_task_legacy('tenant-a', bad, 'subj', 'body') is False
     assert len(seen) == n  # nothing executed for an unsafe lane
+
+
+def test_no_mesh_domain_names_the_missing_config(world, sent, monkeypatch):
+    monkeypatch.delenv('OVU_MESH_DOMAIN', raising=False)
+    r = world['a'].owner('POST', f'{B}/hub-ask', json={'text': 'Please start my ads'})
+    assert r.status_code == 503
+    j = r.get_json()
+    assert j['error'] == 'mesh_not_configured' and 'OVU_MESH_DOMAIN' in j['message']
+    assert sent == []

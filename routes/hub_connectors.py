@@ -618,6 +618,10 @@ def invite_sent(connector_id: str):
         ),
     )
 
+    if not lane:
+        return _fail(503, 'mesh_not_configured',
+                     'Agent mesh is not configured on this install (OVU_MESH_DOMAIN); nothing was sent')
+
     dispatcher = current_app.config.get('HUB_CONNECTOR_DISPATCHER')
     if callable(dispatcher):
         dispatcher(
@@ -677,6 +681,10 @@ def request_connect(connector_id: str):
             'Please guide the owner through connecting this integration and confirm once active.'
         ),
     )
+
+    if not lane:
+        return _fail(503, 'mesh_not_configured',
+                     'Agent mesh is not configured on this install (OVU_MESH_DOMAIN); nothing was sent')
 
     dispatcher = current_app.config.get('HUB_CONNECTOR_DISPATCHER')
     if callable(dispatcher):
