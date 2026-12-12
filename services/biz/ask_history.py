@@ -31,20 +31,23 @@ MAX_TITLE_CHARS = 180
 MAX_PREVIEW_CHARS = 320
 MAX_TRANSCRIPT_DAYS = 90
 MAX_FILES_READ = 250
+MAX_TXT_BODY_BYTES = 65536
 
 _REDACT_PATTERNS: tuple[re.Pattern[str], ...] = (
-    # Bearer / Basic auth headers
-    re.compile(r'\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}', re.I),
+    # Explicit Authorization headers (Bearer / Basic / Token)
+    re.compile(r'\bAuthorization\s*:\s*(?:Bearer|Basic|Token)\s+\S+', re.I),
+    # Inline or JSON-style credential assignments FIRST (so OPENAI_API_KEY=sk-... redacts
+    # in one pass as OPENAI_API_KEY=[REDACTED] without double-matching [REDACTED])
+    re.compile(
+        r"""(["']?)([A-Za-z0-9_-]*(?:password|passwd|pwd|api[_-]?key|client[_-]?secret|secret|access[_-]?token|auth[_-]?token|private[_-]?key|token))\1(\s*[:=]\s*)(["']?)(?!\[REDACTED\])([^"'\s,;}\]]{3,})\4""",
+        re.I,
+    ),
+    # Bearer / Basic / Token auth values
+    re.compile(r'\b(Bearer|Basic|Token)\s+(?!\[REDACTED\])[A-Za-z0-9._~+/=-]{6,}', re.I),
     # Common provider key prefixes (built generically without concrete secret values)
     re.compile(r'\b(?:sk|pk|rk|ghp|gho|ghu|ghs|xoxb|xoxp|xoxa|xoxr|glpat|AIza|AKIA)[-_A-Za-z0-9]{12,}\b'),
     # JWTs (three base64url segments starting with eyJ)
     re.compile(r'\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{6,}\b'),
-    # Inline credential assignments (password=..., api_key: ..., secret=..., token=...)
-    re.compile(
-        r'\b(password|passwd|pwd|api[_-]?key|secret|access[_-]?token|auth[_-]?token|private[_-]?key)'
-        r'(\s*[:=]\s*)(\S{4,})',
-        re.I,
-    ),
     # US Social Security Number format
     re.compile(r'\b\d{3}-\d{2}-\d{4}\b'),
 )
@@ -63,8 +66,8 @@ def redact_sensitive_text(text: str, max_chars: int = MAX_PREVIEW_CHARS) -> str:
         return ''
     s = str(text).strip()
     for rx in _REDACT_PATTERNS:
-        if rx.groups >= 3:
-            s = rx.sub(r'\1\2[REDACTED]', s)
+        if rx.groups >= 5:
+            s = rx.sub(r'\1\2\1\3\4[REDACTED]\4', s)
         elif rx.groups == 1:
             s = rx.sub(r'\1 [REDACTED]', s)
         else:
@@ -164,6 +167,8 @@ def _read_transcripts(transcripts_dir: str, limit: int) -> list[dict[str, Any]]:
                 ts = ''
                 body_lines: list[str] = []
                 in_body = False
+                # Read full body up to safety byte limit, REDACT FIRST, then truncate
+                body_chars = 0
                 for line in raw_text.splitlines():
                     if not in_body:
                         if line.startswith('Title:'):
@@ -173,9 +178,9 @@ def _read_transcripts(transcripts_dir: str, limit: int) -> list[dict[str, Any]]:
                         elif line.strip() == '---':
                             in_body = True
                     else:
-                        body_lines.append(line)
-                        if len(' '.join(body_lines)) > MAX_PREVIEW_CHARS * 2:
-                            break
+                        if body_chars < MAX_TXT_BODY_BYTES:
+                            body_lines.append(line)
+                            body_chars += len(line) + 1
                 items.append({
                     'id': f'txt:{day_name}/{fname}',
                     'channel': 'transcript',
