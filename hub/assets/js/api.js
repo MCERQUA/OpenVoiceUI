@@ -147,6 +147,8 @@ export const SOURCES = {
   'website.sites':   { live:`${BASE}/websites/available`, fixture:null,                 ready:'live' },
   'ask.requests':    { live:[[`${BIZ_BASE}/task`, { where: JSON.stringify({ hub_ask: true }), limit: 50, sort: '-created_at' }]],
                        fixture:null,                      ready:'live' },
+  'ask.history':     { live:`${BIZ_BASE}/ask/history`,    fixture:null,                 ready:'live',
+                       note:'redacted tenant-scoped conversation transcripts and hub asks from /api/biz/v1/ask/history' },
   'calendar.items':  { live:null,                         fixture:'calendar.json',      ready:'none',
                        note:'NO calendar exists anywhere — zero future-dated items fleet-wide' },
   'jobs.list':       { live:[[`${BIZ_BASE}/job`, { limit: 200, sort: '-updated_at', include: 'contact' }]],
@@ -186,7 +188,8 @@ export const SOURCES = {
                         fixture:null, ready:'live', note:'recorded business expenses from /api/biz/v1/cost_entry' },
   'finance.vendors':  { live:[[`${BIZ_BASE}/contact`, { limit: 200, sort: 'name' }]],
                         fixture:null, ready:'live', note:'suppliers and vendors from /api/biz/v1/contact filtered strictly to type in (supplier, vendor)' },
-  'finance.tax':      { live:null, fixture:null, ready:'none', note:'no tax/compliance tracking exists' },
+  'finance.tax':      { live:[[`${BIZ_BASE}/tax_filing`, { limit: 200, sort: '-due_on' }], [`${BIZ_BASE}/invoice`, { limit: 500, sort: '-issued_on' }], [`${BIZ_BASE}/cost_entry`, { limit: 500, sort: '-date' }]],
+                        fixture:null, ready:'live', note:'tax tracking from /api/biz/v1/tax_filing, /invoice (tax_amount) and /cost_entry (tax_amount); tracking only, never files or pays' },
   'inventory.products':{ live:[[`${BIZ_BASE}/product`, { limit: 200, sort: 'name' }]], fixture:null, ready:'live',
                          note:'fixture mode: no product catalog in the demo; live: the business\'s own product records' },
   'inventory.stock':  { live:[[`${BIZ_BASE}/product`, { limit: 200, sort: 'name' }], [`${BIZ_BASE}/stock_move`, { limit: 500, sort: '-date' }]],
@@ -194,17 +197,18 @@ export const SOURCES = {
   'schedule.items':   { live:[[`${BIZ_BASE}/job`, { limit: 200, sort: '-updated_at' }], [`${BIZ_BASE}/event`, { limit: 200, sort: '-date' }]],
                         fixture:null, ready:'live', note:'scheduled jobs (scheduled_at) and calendar events from /api/biz/v1/job + /api/biz/v1/event' },
   'schedule.appointments': { live:null, fixture:null, ready:'none', note:'no booking/appointments system exists (distinct from Content > Calendar, which is the marketing content calendar)' },
-  'support.tickets':  { live:null, fixture:null, ready:'none', note:'a ticket system exists elsewhere in JamBot infra but is not wired into JamDash yet' },
+  'support.tickets':  { live:`${BIZ_BASE}/support/tickets`, fixture:null, ready:'live', note:'per-tenant support ticket slice from /api/biz/v1/support/tickets' },
   'account.staffSchedule': { live:[[`${BIZ_BASE}/time_entry`, { limit: 200, sort: '-date' }], [`${BIZ_BASE}/person`, { limit: 200 }], [`${BIZ_BASE}/job`, { limit: 200 }]],
                              fixture:null, ready:'live', note:'crew hours and logged shifts from /api/biz/v1/time_entry, /person and /job (payroll rates remain unbacked)' },
-  'account.locations':{ live:null, fixture:null, ready:'none', note:'business profile models exactly one location today; multi-location is not built' },
+  'account.locations':{ live:[[`${BIZ_BASE}/company`, { limit: 1 }]], fixture:null, ready:'live', note:'primary business location, service areas, ZIPs, hours and timezone from /api/biz/v1/company' },
+  'account.autonomy': { live:`${BIZ_BASE}/autonomy`, fixture:null, ready:'live', note:'per-tenant social approval rules, ads guard summary and hard-stop rails from /api/biz/v1/autonomy' },
 
   /* team comms (2026-09-30, Danielle's ask) — fixtures show the structure:
      roster, employer↔employee threads with attachments, shared-file index.
      A real build needs message persistence, file storage and an
      employee-facing surface (login or SMS/email bridge) — host wires it. */
   'team.roster':  { live:[[`${BIZ_BASE}/person`, { limit: 200 }]], fixture:'team.json', ready:'live' },
-  'team.threads': { live:null, fixture:'team.json', ready:'none', note:'no team messaging collection in the biz/v1 SDK; chat is an in-session demo until a messaging backend is wired' },
+  'team.threads': { live:[[`${BIZ_BASE}/team_message`, { limit: 200, sort: '-created_at' }], [`${BIZ_BASE}/person`, { limit: 200 }]], fixture:'team.json', ready:'live', note:'read-only Phase 1 team messages from /api/biz/v1/team_message + /person' },
   'team.files':   { live:[[`${BIZ_BASE}/files`, { limit: 200 }]], fixture:'team.json', ready:'live', note:'tenant-scoped stored files from /api/biz/v1/files' },
 
   /* payments (2026-09-30, Danielle's ask) — the "get paid" surface, distinct
