@@ -108,6 +108,8 @@
  "biz.feed_responses": "biz-read",
  "biz.fields_library": "biz-read",
  "biz.file_get": "biz-read",
+ "biz.files_list": "biz-read",
+ "biz.media_uploads_list": "biz-read",
  "biz.file_get_meta": "biz-read",
  "biz.file_upload": "biz-state",
  "biz.get_record": "biz-read",
