@@ -114,15 +114,43 @@ export async function pages({ api }) {
 }
 
 export async function blog({ api }) {
+  const head = pageHead({ eyebrow: 'Website', title: 'Blog engine',
+    sub: 'We research and publish articles that answer what your customers actually search for.' });
+  if (api.isLive) {
+    const sitesRes = await api.get('website.sites').catch(() => ({ ok: false }));
+    const firstSite = sitesRes.ok && Array.isArray(sitesRes.data?.sites) ? sitesRes.data.sites[0] : null;
+    const folder = firstSite && (firstSite.folder || firstSite.domain || firstSite.slug || null);
+    const artRes = (folder && typeof api.getWebsiteArticles === 'function')
+      ? await api.getWebsiteArticles(folder).catch(() => ({ ok: false, kind: 'not_connected' }))
+      : { ok: false, kind: 'not_connected' };
+    const articles = artRes.ok && Array.isArray(artRes.data?.articles) ? artRes.data.articles : [];
+    if (!articles.length) {
+      return `${head}<div data-website-blog="live">${block({ body: empty({ icon: 'article', title: 'No scheduled articles yet',
+        note: 'Published and queued articles for your site appear here and under Content › Articles once your article cadence is active.' }) })}</div>`;
+    }
+    const counts = artRes.data.counts || {};
+    return `
+    ${head}
+    <div data-website-blog="live">
+      ${tiles([
+        api.metric({ value: articles.length, display: String(articles.length), state: 'ok', icon: 'article', label: 'Articles on file' }),
+        api.metric({ value: counts.published || 0, display: String(counts.published || 0), state: 'ok', icon: 'check_circle', label: 'Published' }),
+        api.metric({ value: counts.in_progress || counts.queued || 0, display: String(counts.in_progress || counts.queued || 0), state: 'info', icon: 'schedule', label: 'In progress / queued' })
+      ])}
+      ${block({ title: 'Site articles', icon: 'article', flush: true, action: { label: 'Open Content › Articles', href: '#/content/articles' },
+        body: table({
+          cols: [
+            { label: 'Article', key: 'title', strong: true },
+            { label: 'Stage', html: true, get: r => pill(r.stage_label || r.stage || 'Draft', r.stage === 'published' ? 'ok' : 'info') },
+            { label: 'Updated', key: 'when', mute: true }
+          ],
+          rows: articles.slice(0, 25)
+        }) })}
+    </div>`;
+  }
   return `
-  ${pageHead({ eyebrow: 'Website', title: 'Blog engine',
-    sub: 'We research and publish articles that answer what your customers actually search for.' })}
-  ${api.isLive
-    // No blog-engine source is wired into /api/biz/v1 yet — this whole page was hardcoded
-    // sample content that would look like a real publishing schedule to a client (host-measured
-    // 2026-11-18). Show the honest "not connected" state instead; fixture mode is unchanged.
-    ? block({ body: empty({ icon: 'article', title: 'No scheduled articles yet', note: 'Published and queued articles for your site appear under Content › Articles.' }) })
-    : `${block({ title: 'How it works', icon: 'conveyor_belt', body:
+  ${head}
+  ${block({ title: 'How it works', icon: 'conveyor_belt', body:
     stepper(['Pick the topic', 'Research it', 'Write it', 'You review', 'Publish', 'Track it'], 3) })}
   ${note('Set to publish two articles a month. You can change the pace, or ask for a specific topic any time.')}
   ${grid(`
@@ -141,18 +169,90 @@ export async function blog({ api }) {
       { icon: 'edit_note', title: 'How much does attic insulation cost?', meta: 'Researching · due 2 Sept', side: pill('In progress', 'info') },
       { icon: 'schedule', title: 'Signs your insulation has failed', meta: 'Queued · due 16 Sept', side: pill('Queued', 'neutral') }
     ]) })}
-  `)}`}`;
+  `)}`;
 }
 
 export async function map({ api }) {
+  const head = pageHead({ eyebrow: 'Website', title: 'Topic map',
+    sub: 'The full set of questions your customers ask, and which ones your site already answers.' });
+  if (api.isLive) {
+    const sitesRes = await api.get('website.sites');
+    if (!sitesRes.ok) {
+      return `${head}<div data-website-map="live">${block({ body: liveBody(sitesRes, () => '', { what: 'your topic map', icon: 'account_tree' }) })}</div>`;
+    }
+    const d = sitesRes.data || {};
+    const sites = Array.isArray(d.sites) ? d.sites : [];
+    const mappedSites = sites.filter(s => s && s.has_topical_map === true);
+    const primaryMapped = mappedSites[0] || null;
+    const folder = primaryMapped && (primaryMapped.folder || primaryMapped.domain || primaryMapped.slug || null);
+    const artRes = (folder && typeof api.getWebsiteArticles === 'function')
+      ? await api.getWebsiteArticles(folder).catch(() => ({ ok: false }))
+      : { ok: false };
+    const articles = artRes.ok && Array.isArray(artRes.data?.articles) ? artRes.data.articles : [];
+
+    // Group measured site articles by category/topic cluster (never fabricated volumes)
+    const clusterMap = new Map();
+    for (const a of articles) {
+      const cluster = String(a.category || 'General').trim() || 'General';
+      const cur = clusterMap.get(cluster) || { cluster, total: 0, completed: 0, draft: 0 };
+      cur.total += 1;
+      if (a.bucket === 'completed' || a.stage === 'published') cur.completed += 1;
+      else cur.draft += 1;
+      clusterMap.set(cluster, cur);
+    }
+    const clusters = Array.from(clusterMap.values()).sort((a, b) => b.total - a.total);
+
+    if (!mappedSites.length) {
+      return `${head}
+      <div data-website-map="live">
+        ${sites.length ? tiles([
+          api.metric({ value: sites.length, display: String(sites.length), state: 'ok', icon: 'language', label: 'Websites on file' }),
+          api.metric({ value: 0, display: '0', state: 'neutral', icon: 'account_tree', label: 'With topical map', note: 'None published yet' })
+        ]) : ''}
+        ${block({ body: empty({ icon: 'account_tree', title: 'No topic map published here yet',
+          note: 'Websites with a published topical map appear here alongside your keyword research under Get Found › Reports.' }) })}
+      </div>`;
+    }
+
+    return `${head}
+    <div data-website-map="live">
+      ${tiles([
+        api.metric({ value: mappedSites.length, display: String(mappedSites.length), state: 'ok', icon: 'account_tree', label: 'Sites with topical map',
+          note: `of ${sites.length} website${sites.length === 1 ? '' : 's'} on file` }),
+        ...(clusters.length ? [
+          api.metric({ value: clusters.length, display: String(clusters.length), state: 'ok', icon: 'category', label: 'Topic clusters',
+            note: primaryMapped.title }),
+          api.metric({ value: articles.length, display: String(articles.length), state: 'ok', icon: 'article', label: 'Mapped articles',
+            link: { href: '#/content/articles', label: 'Articles' } })
+        ] : [])
+      ])}
+      ${clusters.length ? block({ title: `Topic clusters — ${primaryMapped.title}`, icon: 'account_tree', flush: true,
+        action: { label: 'Open Content › Articles', href: '#/content/articles' },
+        body: table({
+          cols: [
+            { label: 'Topic cluster', key: 'cluster', strong: true },
+            { label: 'Articles', key: 'total', num: true },
+            { label: 'Completed', key: 'completed', num: true },
+            { label: 'In progress / draft', key: 'draft', num: true, mute: true }
+          ],
+          rows: clusters
+        }) }) : ''}
+      ${block({ title: 'Websites with topical maps', icon: 'language', flush: true,
+        action: { label: 'Get Found › Reports', href: '#/found/reports' },
+        body: table({
+          cols: [
+            { label: 'Website', key: 'title', strong: true },
+            { label: 'Topical map', html: true, get: r => pill(r.has_topical_map ? 'Ready' : 'Not published', r.has_topical_map ? 'ok' : 'neutral') },
+            { label: 'AI content', html: true, get: r => pill(r.has_ai ? 'Enabled' : 'Off', r.has_ai ? 'ok' : 'neutral') },
+            { label: '', html: true, get: r => r.url ? btn({ label: 'Visit', small: true, href: r.url, target: '_blank' }) : '<span class="muted">—</span>' }
+          ],
+          rows: sites
+        }) })}
+    </div>`;
+  }
   return `
-  ${pageHead({ eyebrow: 'Website', title: 'Topic map',
-    sub: 'The full set of questions your customers ask, and which ones your site already answers.' })}
-  ${api.isLive
-    // Same reasoning as blog() above: no topic-map source is wired yet, and these were
-    // hardcoded sample topics/counts that would read as real client data.
-    ? block({ body: empty({ icon: 'account_tree', title: 'No topic map published here yet', note: 'Your SEO keyword and topic research lives under Get Found › Reports.' }) })
-    : `${tiles([
+  ${head}
+  ${tiles([
     api.metric({ value: 48, display: '48', state: 'ok', icon: 'account_tree', label: 'Topics identified' }),
     api.metric({ value: 19, display: '19', state: 'ok', icon: 'check_circle', label: 'Already covered' }),
     api.metric({ value: 29, display: '29', state: 'warn', icon: 'pending', label: 'Still to write' })
@@ -172,18 +272,48 @@ export async function map({ api }) {
       { topic: 'Crawl space insulation', cluster: 'Service', vol: 480, status: 'Live' },
       { topic: 'How long does insulation last', cluster: 'Education', vol: 320, status: 'Planned' }
     ]
-  }) })}`}`;
+  }) })}`;
 }
 
 export async function forms({ api }) {
+  const head = pageHead({ eyebrow: 'Website', title: 'Forms & enquiries',
+    sub: 'Enquiries received from your website forms and automated form-test status.' });
+  if (api.isLive) {
+    const leadsRes = await api.get('leads.list').catch(() => ({ ok: false }));
+    const leads = leadsRes.ok && Array.isArray(leadsRes.data?.leads) ? leadsRes.data.leads : [];
+    const bySite = new Map();
+    for (const l of leads) {
+      const site = l.site && l.site !== '—' ? l.site : 'Direct / unlabelled form';
+      const cur = bySite.get(site) || { site, total: 0, latest: l.when || '—' };
+      cur.total += 1;
+      bySite.set(site, cur);
+    }
+    const siteRows = Array.from(bySite.values()).sort((a, b) => b.total - a.total);
+    return `
+    ${head}
+    <div data-website-forms="live">
+      ${block({ title: 'Enquiries by website', icon: 'contact_page', flush: siteRows.length > 0,
+        action: { label: 'Open Customers › Leads', href: '#/customers/leads' },
+        body: liveBody(leadsRes, () => siteRows.length
+          ? table({
+              cols: [
+                { label: 'Website / form source', key: 'site', strong: true },
+                { label: 'Enquiries received', key: 'total', num: true },
+                { label: 'Most recent', key: 'latest', mute: true }
+              ],
+              rows: siteRows
+            })
+          : empty({ icon: 'contact_page', title: 'No website form enquiries recorded yet',
+              note: 'New enquiries from your website forms appear here and under Customers › Leads.' }),
+          { what: 'your website enquiries', icon: 'contact_page' }) })}
+      ${block({ title: 'Automated form test logs', icon: 'dynamic_form',
+        body: empty({ icon: 'dynamic_form', title: 'No form test logs yet',
+          note: 'Automated synthetic form-test results will appear here once form monitoring is enabled.' }) })}
+    </div>`;
+  }
   return `
-  ${pageHead({ eyebrow: 'Website', title: 'Forms & enquiries',
-    sub: 'Every contact form on your site, and proof that enquiries are actually reaching you.' })}
-  ${api.isLive
-    // Same reasoning again: no form-monitoring source is wired yet, and these were hardcoded
-    // "Working" rows that would falsely tell a client their forms were tested today.
-    ? block({ body: empty({ icon: 'dynamic_form', title: 'No form test logs yet', note: 'New enquiries from your website forms appear automatically under Customers › Leads.' }) })
-    : `${note('We test every form automatically. If one ever stops delivering, you get a text the same day — a silent broken form is the most expensive thing on a website.')}
+  ${head}
+  ${note('We test every form automatically. If one ever stops delivering, you get a text the same day — a silent broken form is the most expensive thing on a website.')}
   ${block({ flush: true, body: table({
     cols: [
       { label: 'Form', key: 'form', strong: true },
@@ -197,5 +327,5 @@ export async function forms({ api }) {
       { form: 'Free estimate', page: '/', to: 'you + your phone', tested: 'today', ok: true },
       { form: 'Book a callback', page: '/services', to: 'you', tested: 'today', ok: true }
     ]
-  }) })}`}`;
+  }) })}`;
 }

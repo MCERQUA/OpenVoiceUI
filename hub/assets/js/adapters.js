@@ -1951,6 +1951,265 @@ function contentCalendar(raws) {
   return { items, has_data: items.length > 0 };
 }
 
+/* ---------- Finances (payment + cost_entry + invoice) & Staff Schedule (time_entry) ---------- */
+
+function _isoDay(val) {
+  if (typeof val !== 'string') return null;
+  const m = val.trim().match(/^(\d{4}-\d{2}-\d{2})/);
+  return m ? m[1] : null;
+}
+
+function _monthKey(day) {
+  return day && day.length >= 7 ? day.slice(0, 7) : null;
+}
+
+function _parseExpenses(K, raw) {
+  return bizRecords(K, raw).map(r => {
+    const d = bizData(r);
+    const amt = finiteNum(firstOf(d, ['amount']));
+    if (amt === null) throw new ShapeError(K, 'data.amount');
+    const day = _isoDay(firstOf(d, ['date'])) || _isoDay(r.created_at) || null;
+    const kind = String(firstOf(d, ['kind']) || 'other').toLowerCase();
+    return {
+      id: r.id != null ? String(r.id) : '',
+      date: day,
+      when: day ? when(day) : '—',
+      kind,
+      kind_label: cap(kind),
+      description: String(firstOf(d, ['description']) || cap(kind)),
+      amount: amt,
+      qty: finiteNum(firstOf(d, ['qty'])),
+      unit: firstOf(d, ['unit']) || null,
+      job_id: firstOf(d, ['job_id']) || null
+    };
+  }).sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+}
+
+function _parsePayments(K, raw) {
+  return bizRecords(K, raw).map(r => {
+    const d = bizData(r);
+    const amt = finiteNum(firstOf(d, ['amount']));
+    if (amt === null) throw new ShapeError(K, 'data.amount');
+    const rawDt = firstOf(d, ['paid_at', 'date']) || r.created_at || null;
+    const day = _isoDay(rawDt);
+    const method = String(firstOf(d, ['method']) || 'other').toLowerCase();
+    return {
+      id: r.id != null ? String(r.id) : '',
+      date: day,
+      when: rawDt ? when(rawDt) : '—',
+      method,
+      method_label: cap(method),
+      amount: amt,
+      reference: firstOf(d, ['reference']) || null,
+      notes: firstOf(d, ['notes']) || null,
+      invoice_id: firstOf(d, ['invoice_id']) || null,
+      job_id: firstOf(d, ['job_id']) || null
+    };
+  }).sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+}
+
+function financeExpenses(raw, ctx = {}) {
+  const K = 'finance.expenses';
+  const now = ctx.now || new Date();
+  const thisMonth = now.toISOString().slice(0, 7);
+  const items = _parseExpenses(K, raw);
+  const byKind = {};
+  let total = 0;
+  let mtd = 0;
+  for (const it of items) {
+    total += it.amount;
+    if (_monthKey(it.date) === thisMonth) mtd += it.amount;
+    byKind[it.kind] = (byKind[it.kind] || 0) + it.amount;
+  }
+  const categories = Object.entries(byKind)
+    .map(([kind, amount]) => ({ kind, label: cap(kind), amount: Math.round(amount * 100) / 100 }))
+    .sort((a, b) => b.amount - a.amount);
+  return {
+    has_data: items.length > 0,
+    month: thisMonth,
+    count: items.length,
+    total: items.length ? Math.round(total * 100) / 100 : null,
+    mtd: items.length ? Math.round(mtd * 100) / 100 : null,
+    categories,
+    expenses: items
+  };
+}
+
+function financePnl(raws) {
+  const K = 'finance.pnl';
+  if (!Array.isArray(raws) || raws.length < 2) throw new ShapeError(K, 'pair [payment, cost_entry]');
+  const payments = _parsePayments(K, raws[0]);
+  const expenses = _parseExpenses(K, raws[1]);
+  const byMonth = new Map();
+  const touch = m => {
+    if (!byMonth.has(m)) byMonth.set(m, { month: m, revenue: 0, expenses: 0, net: 0, payment_count: 0, expense_count: 0 });
+    return byMonth.get(m);
+  };
+  let revTotal = 0;
+  let expTotal = 0;
+  for (const p of payments) {
+    revTotal += p.amount;
+    const row = touch(_monthKey(p.date) || 'Undated');
+    row.revenue += p.amount;
+    row.payment_count += 1;
+  }
+  for (const e of expenses) {
+    expTotal += e.amount;
+    const row = touch(_monthKey(e.date) || 'Undated');
+    row.expenses += e.amount;
+    row.expense_count += 1;
+  }
+  const months = Array.from(byMonth.values()).map(m => ({
+    month: m.month,
+    revenue: Math.round(m.revenue * 100) / 100,
+    expenses: Math.round(m.expenses * 100) / 100,
+    net: Math.round((m.revenue - m.expenses) * 100) / 100,
+    entries: m.payment_count + m.expense_count
+  })).sort((a, b) => String(b.month).localeCompare(String(a.month)));
+  const has_data = payments.length > 0 || expenses.length > 0;
+  return {
+    has_data,
+    months,
+    totals: {
+      revenue: payments.length ? Math.round(revTotal * 100) / 100 : null,
+      expenses: expenses.length ? Math.round(expTotal * 100) / 100 : null,
+      net: has_data ? Math.round((revTotal - expTotal) * 100) / 100 : null,
+      payment_count: payments.length,
+      expense_count: expenses.length
+    }
+  };
+}
+
+function financeOverview(raws, ctx = {}) {
+  const K = 'finance.overview';
+  if (!Array.isArray(raws) || raws.length < 3) throw new ShapeError(K, 'triple [payment, cost_entry, invoice]');
+  const now = ctx.now || new Date();
+  const thisMonth = now.toISOString().slice(0, 7);
+  const payments = _parsePayments(K, raws[0]);
+  const expenses = _parseExpenses(K, raws[1]);
+  const invoices = bizRecords(K, raws[2]).map(r => {
+    const d = bizData(r);
+    return {
+      id: r.id != null ? String(r.id) : '',
+      amount: finiteNum(firstOf(d, ['amount'])),
+      status: String(firstOf(d, ['status']) || '').toLowerCase()
+    };
+  });
+  let mtdRev = 0;
+  let mtdExp = 0;
+  let totalRev = 0;
+  let totalExp = 0;
+  for (const p of payments) {
+    totalRev += p.amount;
+    if (_monthKey(p.date) === thisMonth) mtdRev += p.amount;
+  }
+  for (const e of expenses) {
+    totalExp += e.amount;
+    if (_monthKey(e.date) === thisMonth) mtdExp += e.amount;
+  }
+  const unpaidInvoices = invoices.filter(i => ['sent', 'partial', 'overdue'].includes(i.status) && i.amount !== null);
+  const awaitingTotal = unpaidInvoices.reduce((s, i) => s + i.amount, 0);
+  const transactions = [
+    ...payments.map(p => ({
+      id: `pay:${p.id}`,
+      kind: 'payment',
+      date: p.date || '',
+      when: p.when,
+      title: p.reference ? `Payment (${p.method_label} · ${p.reference})` : `Payment (${p.method_label})`,
+      category: 'Income',
+      amount: p.amount,
+      signed: p.amount
+    })),
+    ...expenses.map(e => ({
+      id: `exp:${e.id}`,
+      kind: 'expense',
+      date: e.date || '',
+      when: e.when,
+      title: e.description,
+      category: e.kind_label,
+      amount: e.amount,
+      signed: -e.amount
+    }))
+  ].sort((a, b) => String(b.date).localeCompare(String(a.date)));
+
+  const has_data = payments.length > 0 || expenses.length > 0;
+  return {
+    has_data,
+    month: thisMonth,
+    has_payments: payments.length > 0,
+    has_expenses: expenses.length > 0,
+    has_invoices: invoices.length > 0,
+    revenue_mtd: payments.length ? Math.round(mtdRev * 100) / 100 : null,
+    expenses_mtd: expenses.length ? Math.round(mtdExp * 100) / 100 : null,
+    net_mtd: has_data ? Math.round((mtdRev - mtdExp) * 100) / 100 : null,
+    net_recorded: has_data ? Math.round((totalRev - totalExp) * 100) / 100 : null,
+    awaiting_invoices: unpaidInvoices.length ? Math.round(awaitingTotal * 100) / 100 : null,
+    counts: { payments: payments.length, expenses: expenses.length, invoices: invoices.length },
+    transactions: transactions.slice(0, 50)
+  };
+}
+
+function accountStaffSchedule(raws, ctx = {}) {
+  const K = 'account.staffSchedule';
+  if (!Array.isArray(raws) || raws.length < 3) throw new ShapeError(K, 'triple [time_entry, person, job]');
+  const now = ctx.now || new Date();
+  const today = now.toISOString().slice(0, 10);
+  const weekCutoff = new Date(now.getTime() - 7 * 86400 * 1000).toISOString().slice(0, 10);
+
+  const personById = new Map();
+  for (const r of bizRecords(K, raws[1])) {
+    const d = bizData(r);
+    personById.set(String(r.id), String(firstOf(d, ['name', 'full_name']) || `Person #${r.id}`));
+  }
+  const jobById = new Map();
+  for (const r of bizRecords(K, raws[2])) {
+    const d = bizData(r);
+    jobById.set(String(r.id), String(firstOf(d, ['title', 'name', 'service_type']) || `Job #${r.id}`));
+  }
+
+  const entries = bizRecords(K, raws[0]).map(r => {
+    const d = bizData(r);
+    const day = _isoDay(firstOf(d, ['date', 'start'])) || _isoDay(r.created_at) || null;
+    const pid = firstOf(d, ['person_id']);
+    const jid = firstOf(d, ['job_id']);
+    const hours = finiteNum(firstOf(d, ['hours']));
+    const crew = finiteNum(firstOf(d, ['crew_count']));
+    return {
+      id: r.id != null ? String(r.id) : '',
+      date: day,
+      when: day ? when(day) : '—',
+      person_id: pid != null ? String(pid) : null,
+      person: pid != null ? (personById.get(String(pid)) || `Person #${pid}`) : 'Unassigned',
+      job_id: jid != null ? String(jid) : null,
+      job: jid != null ? (jobById.get(String(jid)) || `Job #${jid}`) : '—',
+      hours,
+      crew_count: crew,
+      notes: firstOf(d, ['notes']) || ''
+    };
+  }).sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+
+  const todayEntries = entries.filter(e => e.date === today);
+  const todayPeople = new Set(todayEntries.map(e => e.person_id || e.id)).size;
+  const weekHours = entries
+    .filter(e => e.date && e.date >= weekCutoff && e.hours !== null)
+    .reduce((s, e) => s + e.hours, 0);
+  const totalHours = entries
+    .filter(e => e.hours !== null)
+    .reduce((s, e) => s + e.hours, 0);
+
+  return {
+    has_data: entries.length > 0,
+    today,
+    summary: {
+      total_entries: entries.length,
+      on_today: entries.length ? todayPeople : null,
+      hours_7d: entries.length ? Math.round(weekHours * 100) / 100 : null,
+      hours_total: entries.length ? Math.round(totalHours * 100) / 100 : null
+    },
+    entries
+  };
+}
+
 /* ---------- registry ---------- */
 
 /* spam.checklist: GET /api/biz/v1/spam/checklist -> {source, items[]}. Without this adapter getLive()
@@ -1966,6 +2225,144 @@ function spamChecklist(raw) {
              title: s(i.title), why: s(i.why), how: s(i.how), who: s(i.who), state, note: s(i.note) };
   });
   return { source: typeof raw.source === 'string' ? raw.source : '', items };
+}
+
+function fmtByteSize(n) {
+  if (typeof n !== 'number' || !Number.isFinite(n) || n < 0) return null;
+  if (n >= 1048576) return `${(n / 1048576).toFixed(1)} MB`;
+  if (n >= 1024) return `${Math.max(1, Math.round(n / 1024))} KB`;
+  return `${n} B`;
+}
+
+function safeSameOriginFileUrl(url, prefix) {
+  if (typeof url !== 'string') return '';
+  const u = url.trim();
+  if (!u.startsWith(prefix) || u.includes('..') || /[\r\n]/.test(u)) return '';
+  return u;
+}
+
+/** team.files: GET /api/biz/v1/files -> {files[], total, limit, offset}. Strict tenant-scoped store. */
+function teamFiles(raw, ctx = {}) {
+  const K = 'team.files';
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new ShapeError(K, 'root');
+  const list = needArray(K, raw, 'files');
+  const now = ctx.now || new Date();
+  const files = list.map((f, n) => {
+    if (!f || typeof f !== 'object') throw new ShapeError(K, `files[${n}]`);
+    const id = typeof f.id === 'string' ? f.id : '';
+    const name = String(f.name || id || 'Stored file');
+    const mime = String(f.content_type || 'application/octet-stream');
+    const size = typeof f.size === 'number' && Number.isFinite(f.size) ? f.size : null;
+    const kind = mime.startsWith('image/') ? 'image'
+      : mime.startsWith('audio/') ? 'audio'
+      : mime.startsWith('video/') ? 'video'
+      : /pdf|word|sheet|excel|csv|text|markdown|document/i.test(mime) ? 'doc'
+      : 'other';
+    const rawUrl = typeof f.url === 'string' && f.url ? f.url : (id ? `/api/biz/v1/files/${id}` : '');
+    return {
+      id,
+      name,
+      url: safeSameOriginFileUrl(rawUrl, '/api/biz/v1/files/'),
+      content_type: mime,
+      kind,
+      size,
+      size_label: fmtByteSize(size),
+      created_at: typeof f.created_at === 'string' ? f.created_at : null,
+      when: f.created_at ? when(f.created_at, now) : '—',
+      created_by: typeof f.created_by === 'string' && f.created_by ? f.created_by : null
+    };
+  });
+  const total = typeof raw.total === 'number' && Number.isFinite(raw.total) ? raw.total : files.length;
+  return {
+    has_data: files.length > 0,
+    total,
+    files
+  };
+}
+
+/** media.state: GET /api/biz/v1/media/uploads -> {items[], total, empty, counts}. */
+function mediaState(raw, ctx = {}) {
+  const K = 'media.state';
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new ShapeError(K, 'root');
+  const list = needArray(K, raw, 'items');
+  const now = ctx.now || new Date();
+  const counts = { image: 0, audio: 0, video: 0, doc: 0, other: 0 };
+  const items = list.map((it, n) => {
+    if (!it || typeof it !== 'object') throw new ShapeError(K, `items[${n}]`);
+    const kind = ['image', 'audio', 'video', 'doc', 'other'].includes(it.kind) ? it.kind : 'other';
+    counts[kind] += 1;
+    const size = typeof it.size === 'number' && Number.isFinite(it.size) ? it.size : null;
+    const sizeLabel = fmtByteSize(size);
+    const ext = typeof it.ext === 'string' ? it.ext.toUpperCase() : '';
+    const iconName = kind === 'image' ? 'image'
+      : kind === 'video' ? 'movie'
+      : kind === 'audio' ? 'graphic_eq'
+      : kind === 'doc' ? 'description'
+      : 'perm_media';
+    return {
+      name: String(it.name || it.rel_path || 'Uploaded file'),
+      rel_path: String(it.rel_path || ''),
+      url: safeSameOriginFileUrl(it.url, '/uploads/'),
+      kind,
+      ext: typeof it.ext === 'string' ? it.ext : '',
+      icon: iconName,
+      size,
+      size_label: sizeLabel,
+      meta: [ext || cap(kind), sizeLabel].filter(Boolean).join(' · '),
+      modified_at: typeof it.modified_at === 'string' ? it.modified_at : null,
+      when: it.modified_at ? when(it.modified_at, now) : '—'
+    };
+  });
+  const total = typeof raw.total === 'number' && Number.isFinite(raw.total) ? raw.total : items.length;
+  return {
+    total,
+    empty: items.length === 0,
+    counts,
+    items,
+    images: items.filter(x => x.kind === 'image'),
+    videos: items.filter(x => x.kind === 'video'),
+    audio: items.filter(x => x.kind === 'audio'),
+    docs: items.filter(x => x.kind === 'doc'),
+    other: items.filter(x => x.kind === 'other'),
+    songs: []
+  };
+}
+
+/** finance.vendors: GET /api/biz/v1/contact filtered strictly to type in ('supplier','vendor'). */
+function financeVendors(raw, ctx = {}) {
+  const K = 'finance.vendors';
+  const now = ctx.now || new Date();
+  const recs = bizRecords(K, raw);
+  const vendors = [];
+  let suppliersCount = 0;
+  let vendorsCount = 0;
+  for (const r of recs) {
+    const d = bizData(r);
+    const rawType = String(firstOf(d, ['type']) || '').trim().toLowerCase();
+    if (rawType !== 'supplier' && rawType !== 'vendor') continue;
+    if (rawType === 'supplier') suppliersCount += 1;
+    else vendorsCount += 1;
+    vendors.push({
+      id: r.id != null ? String(r.id) : '',
+      name: String(firstOf(d, ['name', 'full_name', 'company']) || '—'),
+      company: String(firstOf(d, ['company']) || '—'),
+      type: rawType,
+      type_label: cap(rawType),
+      phone: String(firstOf(d, ['phone']) || '—'),
+      email: String(firstOf(d, ['email']) || '—'),
+      address: String(firstOf(d, ['address']) || '—'),
+      notes: String(firstOf(d, ['notes']) || ''),
+      updated: when(r.updated_at || r.created_at, now)
+    });
+  }
+  vendors.sort((a, b) => a.name.localeCompare(b.name));
+  return {
+    has_data: vendors.length > 0,
+    count: vendors.length,
+    suppliers_count: suppliersCount,
+    vendors_count: vendorsCount,
+    vendors
+  };
 }
 
 export const ADAPTERS = {
@@ -2018,6 +2415,13 @@ export const ADAPTERS = {
   'content.articles':   { fn: contentArticles,   provides: ['domain','articles','counts','completion_pct','stages','has_data'], unbacked: [] },
   'content.qc':         { fn: contentQc,         provides: ['total','complete','score_pct','has_data','items'], unbacked: [] },
   'content.calendar':   { fn: contentCalendar,   provides: ['items','has_data'], unbacked: [] },
+  'finance.overview':   { fn: financeOverview,   provides: ['has_data','month','has_payments','has_expenses','has_invoices','revenue_mtd','expenses_mtd','net_mtd','net_recorded','awaiting_invoices','counts','transactions'], unbacked: ['cash_balance'] },
+  'finance.expenses':   { fn: financeExpenses,   provides: ['has_data','month','count','total','mtd','categories','expenses'], unbacked: [] },
+  'finance.pnl':        { fn: financePnl,        provides: ['has_data','months','totals'], unbacked: ['accounting_sync'] },
+  'finance.vendors':    { fn: financeVendors,    provides: ['has_data','count','suppliers_count','vendors_count','vendors'], unbacked: [] },
+  'account.staffSchedule': { fn: accountStaffSchedule, provides: ['has_data','today','summary','entries'], unbacked: ['payroll'] },
+  'team.files':         { fn: teamFiles,         provides: ['has_data','total','files'], unbacked: [] },
+  'media.state':        { fn: mediaState,        provides: ['total','empty','counts','items','images','videos','audio','docs','other'], unbacked: ['songs'] },
   'spam.checklist':     { fn: spamChecklist,     provides: ['source','items'], unbacked: [] }
 };
 
