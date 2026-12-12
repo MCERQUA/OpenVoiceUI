@@ -126,7 +126,7 @@ export const VIEWS = {
 import { isLive } from '../api.js';
 import * as live from './live-sections.js';
 if (isLive) {
-  for (const [section, impl] of Object.entries({ customers: live.customers, payments: live.payments, team: live.team, account: live.account, ask: live.ask, inventory: live.inventory, website: live.website })) {
+  for (const [section, impl] of Object.entries({ customers: live.customers, payments: live.payments, team: live.team, account: live.account, ask: live.ask, inventory: live.inventory })) {
     for (const [page, fn] of Object.entries(impl)) {
       const key = `${section}.${page}`;
       if (key in VIEWS) VIEWS[key] = fn;

@@ -128,8 +128,8 @@ export const SOURCES = {
                         note:'Connected social accounts via Clerk-authenticated /api/biz/v1/soc/integrations' },
   'soc.settings':     { live:`${BIZ_BASE}/soc/settings`,     fixture:null, ready:'live',
                         note:'Social settings via Clerk-authenticated /api/biz/v1/soc/settings' },
-  'media.state':     { live:null,                         fixture:'media.json',         ready:'partial',
-                       note:'media-studio/state.json per tenant; 9 of 18 have a manifest' },
+  'media.state':     { live:`${BIZ_BASE}/media/uploads`,  fixture:'media.json',         ready:'live',
+                       note:'Per-tenant uploaded media index (images, audio, video, docs) from /api/biz/v1/media/uploads' },
   'brand.kit':       { live:`${BIZ_BASE}/brand-kit`,      fixture:'brand.json',         ready:'live',
                        note:'Per-tenant brand kit from server-side uploads/ (/api/biz/v1/brand-kit)' },
   'brand.vision':    { live:`${BIZ_BASE}/brand/vision`,   fixture:null,                 ready:'live',
@@ -177,10 +177,15 @@ export const SOURCES = {
   'ads.updates':   { live:[[`${BIZ_BASE}/ads_update`, { limit: 200, sort: '-created_at' }]], fixture:null, ready:'live' },
   'ads.tests':     { live:[[`${BIZ_BASE}/ads_experiment`, { limit: 200, sort: '-updated_at' }]], fixture:null, ready:'live' },
   'ads.golive':    { live:[[`${BIZ_BASE}/ads_go_live_step`, { limit: 200, sort: 'n' }]], fixture:null, ready:'live' },
-  'finance.pnl':      { live:null, fixture:null, ready:'none', note:'no accounting/POS integration exists' },
+  'finance.overview': { live:[[`${BIZ_BASE}/payment`, { limit: 500, sort: '-paid_at' }], [`${BIZ_BASE}/cost_entry`, { limit: 500, sort: '-date' }], [`${BIZ_BASE}/invoice`, { limit: 200, sort: '-updated_at' }]],
+                        fixture:null, ready:'live', note:'revenue, expenses, net and recent transactions computed from /api/biz/v1/payment, /cost_entry and /invoice' },
+  'finance.pnl':      { live:[[`${BIZ_BASE}/payment`, { limit: 500, sort: '-paid_at' }], [`${BIZ_BASE}/cost_entry`, { limit: 500, sort: '-date' }]],
+                        fixture:null, ready:'live', note:'month-by-month revenue, expenses and net computed from /api/biz/v1/payment + /cost_entry (accounting import remains separate)' },
   'finance.invoices': { live:null, fixture:null, ready:'none', note:'no client-side invoicing system exists (distinct from Account > Billing, which is JamBot billing the client)' },
-  'finance.expenses': { live:null, fixture:null, ready:'none', note:'no expense tracking system exists' },
-  'finance.vendors':  { live:null, fixture:null, ready:'none', note:'no vendor/supplier system exists' },
+  'finance.expenses': { live:[[`${BIZ_BASE}/cost_entry`, { limit: 500, sort: '-date' }]],
+                        fixture:null, ready:'live', note:'recorded business expenses from /api/biz/v1/cost_entry' },
+  'finance.vendors':  { live:[[`${BIZ_BASE}/contact`, { limit: 200, sort: 'name' }]],
+                        fixture:null, ready:'live', note:'suppliers and vendors from /api/biz/v1/contact filtered strictly to type in (supplier, vendor)' },
   'finance.tax':      { live:null, fixture:null, ready:'none', note:'no tax/compliance tracking exists' },
   'inventory.products':{ live:[[`${BIZ_BASE}/product`, { limit: 200, sort: 'name' }]], fixture:null, ready:'live',
                          note:'fixture mode: no product catalog in the demo; live: the business\'s own product records' },
@@ -190,7 +195,8 @@ export const SOURCES = {
                         fixture:null, ready:'live', note:'scheduled jobs (scheduled_at) and calendar events from /api/biz/v1/job + /api/biz/v1/event' },
   'schedule.appointments': { live:null, fixture:null, ready:'none', note:'no booking/appointments system exists (distinct from Content > Calendar, which is the marketing content calendar)' },
   'support.tickets':  { live:null, fixture:null, ready:'none', note:'a ticket system exists elsewhere in JamBot infra but is not wired into JamDash yet' },
-  'account.staffSchedule': { live:null, fixture:null, ready:'none', note:'no staff scheduling/payroll system exists' },
+  'account.staffSchedule': { live:[[`${BIZ_BASE}/time_entry`, { limit: 200, sort: '-date' }], [`${BIZ_BASE}/person`, { limit: 200 }], [`${BIZ_BASE}/job`, { limit: 200 }]],
+                             fixture:null, ready:'live', note:'crew hours and logged shifts from /api/biz/v1/time_entry, /person and /job (payroll rates remain unbacked)' },
   'account.locations':{ live:null, fixture:null, ready:'none', note:'business profile models exactly one location today; multi-location is not built' },
 
   /* team comms (2026-09-30, Danielle's ask) — fixtures show the structure:
@@ -199,7 +205,7 @@ export const SOURCES = {
      employee-facing surface (login or SMS/email bridge) — host wires it. */
   'team.roster':  { live:[[`${BIZ_BASE}/person`, { limit: 200 }]], fixture:'team.json', ready:'live' },
   'team.threads': { live:null, fixture:'team.json', ready:'none', note:'no team messaging collection in the biz/v1 SDK; chat is an in-session demo until a messaging backend is wired' },
-  'team.files':   { live:null, fixture:'team.json', ready:'none', note:'no shared file-store collection in the biz/v1 SDK (document exists but is not a chat-attachment store); uploads are local-preview only until wired' },
+  'team.files':   { live:[[`${BIZ_BASE}/files`, { limit: 200 }]], fixture:'team.json', ready:'live', note:'tenant-scoped stored files from /api/biz/v1/files' },
 
   /* payments (2026-09-30, Danielle's ask) — the "get paid" surface, distinct
      from Finances (the accounting view). A Stripe-class processor is the
