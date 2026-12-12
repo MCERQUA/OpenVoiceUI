@@ -3,7 +3,7 @@
  * Handles install/activate lifecycle. No offline caching (the app needs live network).
  */
 
-const VERSION = 'v2';
+const VERSION = 'v3';
 
 self.addEventListener('install', (event) => {
     console.log('[SW] Installing', VERSION);
