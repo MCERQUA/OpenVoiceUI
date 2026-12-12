@@ -349,3 +349,102 @@ def test_p3_start_ingest_heartbeat_fresh_vs_stale_or_absent(world):
     assert rs2.status_code == 202
     assert rs2.get_json()['start_state'] == 'queued'
 
+
+def test_p3_stale_lane_index_not_refreshed_by_create_or_start(world):
+    """#707 R2 Blocking: index.json with 2h-old lane stamp -> create -> start stays accepted_not_processing & preserves generated_at."""
+    a = world['a']
+    root = a.db_dir / 'takeoff'
+    root.mkdir(parents=True, exist_ok=True)
+    stale_ts = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+    (root / 'index.json').write_text(json.dumps({
+        'schema_version': 'jamdash_takeoff_index_v1',
+        'tenant': a.tenant,
+        'publisher': 'takeoff-lane',
+        'lane_paused': False,
+        'generated_at': stale_ts,
+        'is_sample_fixture': False,
+        'jobs': [],
+    }), encoding='utf-8')
+
+    rc = a.owner('POST', f'{B}/takeoff/jobs', json={'job': 'stale-idx-job-1', 'title': 'Stale Lane Stamp'})
+    assert rc.status_code == 201
+    idx_after_create = json.loads((root / 'index.json').read_text(encoding='utf-8'))
+    assert idx_after_create['generated_at'] == stale_ts
+    assert 'server_updated_at' in idx_after_create
+
+    pdf = b'%PDF-1.4\n% stale lane stamp test\n' + b'X' * 128
+    _, _, rcomp = _upload_file(a, 'stale-idx-job-1', 'plan.pdf', pdf, chunk_bytes=1024)
+    assert rcomp.status_code == 201
+
+    rs = a.owner('POST', f'{B}/takeoff/jobs/stale-idx-job-1/start', json={'owner_words': 'Measure walls.'})
+    assert rs.status_code == 202
+    assert rs.get_json()['start_state'] == 'accepted_not_processing'
+    idx_after_start = json.loads((root / 'index.json').read_text(encoding='utf-8'))
+    assert idx_after_start['generated_at'] == stale_ts
+
+    # Second create+start ALSO stays accepted_not_processing
+    assert a.owner('POST', f'{B}/takeoff/jobs', json={'job': 'stale-idx-job-2', 'title': 'Second Job'}).status_code == 201
+    _, _, rcomp2 = _upload_file(a, 'stale-idx-job-2', 'plan2.pdf', pdf + b'2', chunk_bytes=1024)
+    assert rcomp2.status_code == 201
+    rs2 = a.owner('POST', f'{B}/takeoff/jobs/stale-idx-job-2/start', json={'owner_words': 'Measure roof.'})
+    assert rs2.status_code == 202
+    assert rs2.get_json()['start_state'] == 'accepted_not_processing'
+
+
+def test_p3_failed_complete_and_expired_uploads_release_slots_and_cap(world):
+    """#707 non-blocking #1: bad-sha complete marks upload failed (releasing slot+cap); stale >6h open uploads expire."""
+    a = world['a']
+    root = a.db_dir / 'takeoff'
+    assert a.owner('POST', f'{B}/takeoff/jobs', json={'job': 'reap-job-1', 'title': 'Reap Test'}).status_code == 201
+    a.app.config['TAKEOFF_MAX_OPEN_UPLOADS_PER_JOB'] = 1
+    a.app.config['TAKEOFF_MAX_JOB_BYTES'] = 1000
+
+    # Init with wrong sha, upload part, fail complete -> status becomes 'failed', slot & cap released
+    pdf = b'%PDF-1.4\n% bad sha\n' + b'Z' * 100
+    r_init = a.owner('POST', f'{B}/takeoff/jobs/reap-job-1/files/init', json={
+        'filename': 'bad.pdf', 'total_bytes': len(pdf), 'sha256': '0' * 64, 'chunk_bytes': 1024,
+    })
+    assert r_init.status_code == 201
+    uid = r_init.get_json()['upload_id']
+    r_put = a.owner('PUT', f'{B}/takeoff/jobs/reap-job-1/files/{uid}/part/1', data=pdf,
+                    headers={'Content-Type': 'application/octet-stream'})
+    assert r_put.status_code == 200
+    r_comp = a.owner('POST', f'{B}/takeoff/jobs/reap-job-1/files/{uid}/complete', json={})
+    assert r_comp.status_code == 422 and r_comp.get_json()['error'] == 'sha256_mismatch'
+
+    # New upload immediately succeeds (slot + cap were released)
+    r_init2 = a.owner('POST', f'{B}/takeoff/jobs/reap-job-1/files/init', json={
+        'filename': 'good.pdf', 'total_bytes': len(pdf), 'sha256': hashlib.sha256(pdf).hexdigest(), 'chunk_bytes': 1024,
+    })
+    assert r_init2.status_code == 201
+    uid2 = r_init2.get_json()['upload_id']
+
+    # Backdate uid2 meta by 8 hours -> next init reaps it as expired and succeeds
+    meta_p = root / 'jobs' / 'reap-job-1' / 'files' / '.uploads' / uid2 / 'meta.json'
+    meta = json.loads(meta_p.read_text(encoding='utf-8'))
+    meta['created_at'] = (datetime.now(timezone.utc) - timedelta(hours=8)).isoformat().replace('+00:00', 'Z')
+    meta_p.write_text(json.dumps(meta), encoding='utf-8')
+    r_init3 = a.owner('POST', f'{B}/takeoff/jobs/reap-job-1/files/init', json={
+        'filename': 'fresh.pdf', 'total_bytes': len(pdf), 'sha256': hashlib.sha256(pdf).hexdigest(), 'chunk_bytes': 1024,
+    })
+    assert r_init3.status_code == 201
+    assert json.loads(meta_p.read_text(encoding='utf-8'))['status'] == 'expired'
+
+
+def test_p3_non_string_via_and_deep_payload_return_422_not_500(world):
+    """#706 non-blocking #1 & #2: unhashable via -> 422 invalid_via; deeply nested JSON -> 422 payload_too_deep."""
+    a = world['a']
+    assert a.owner('POST', f'{B}/takeoff/jobs', json={'job': 'edge-422-job', 'title': 'Edge 422'}).status_code == 201
+    for bad_via in (['touch'], {'v': 'touch'}, 123):
+        r = a.owner('POST', f'{B}/takeoff/jobs/edge-422-job/state', json={
+            'kind': 'answer', 'target_id': 'q1', 'value': 'yes', 'via': bad_via,
+        })
+        assert r.status_code == 422 and r.get_json()['error'] == 'invalid_via'
+
+    deep: dict = {'leaf': 'ok'}
+    for _ in range(80):
+        deep = {'nested': deep}
+    r_deep = a.owner('POST', f'{B}/takeoff/view-state', json={'view': 'overview', 'ui': deep})
+    assert r_deep.status_code == 422 and r_deep.get_json()['error'] == 'payload_too_deep'
+
+

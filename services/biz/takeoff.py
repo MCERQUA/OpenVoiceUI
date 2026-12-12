@@ -272,12 +272,22 @@ def _atomic_write_json(root: Path, target: Path, data: dict[str, Any]) -> None:
         raise
 
 
-def scrub_prices(obj: Any, *, path: str = '$') -> Any:
+MAX_SCRUB_DEPTH = 64
+
+
+def scrub_prices(obj: Any, *, path: str = '$', _depth: int = 0) -> Any:
     """Fail-closed recursive price scrubber (G10/N6, Host Ruling 468).
 
     Rejects any forbidden pricing key or any string containing '$' or currency amounts.
     Allowlists ONLY `quote_handoff_url` and `quote_engine_configured`.
     """
+    if _depth > MAX_SCRUB_DEPTH:
+        raise TakeoffError(
+            422,
+            'payload_too_deep',
+            'Request payload exceeds maximum nesting depth.',
+            offending_path=path,
+        )
     if isinstance(obj, dict):
         for k, v in obj.items():
             kl = str(k).strip().lower()
@@ -298,10 +308,10 @@ def scrub_prices(obj: Any, *, path: str = '$') -> Any:
                     'This takeoff contains pricing data, which is not allowed.',
                     offending_path=f'{path}.{k}',
                 )
-            scrub_prices(v, path=f'{path}.{k}')
+            scrub_prices(v, path=f'{path}.{k}', _depth=_depth + 1)
     elif isinstance(obj, list):
         for idx, item in enumerate(obj):
-            scrub_prices(item, path=f'{path}[{idx}]')
+            scrub_prices(item, path=f'{path}[{idx}]', _depth=_depth + 1)
     elif isinstance(obj, str):
         if _CURRENCY_RE.search(obj):
             raise TakeoffError(
@@ -774,7 +784,7 @@ def save_job_state(
         raise TakeoffError(422, 'missing_value', 'value is required')
 
     via = payload.get('via')
-    if via not in ALLOWED_VIA:
+    if not isinstance(via, str) or via not in ALLOWED_VIA:
         raise TakeoffError(422, 'invalid_via', 'via must be one of: touch, voice, agent')
 
     voice_turn_id = payload.get('voice_turn_id')
@@ -937,10 +947,16 @@ def _parse_iso_utc(raw: Any) -> datetime | None:
     return dt.astimezone(timezone.utc)
 
 
+OPEN_UPLOAD_TTL_S = 6 * 3600  # 6 hours before an abandoned open upload stops holding a slot/cap
+
+
 def _has_fresh_ingest_signal(root: Path, *, max_age_s: int = INGEST_HEARTBEAT_TTL_S) -> bool:
-    """Return True ONLY when a positive, fresh lane ingest signal exists inside `<TAKEOFF_ROOT>`."""
+    """Return True ONLY when a positive, fresh lane `ingest-heartbeat.json` exists inside `<TAKEOFF_ROOT>`.
+
+    Server API routes can never write `ingest-heartbeat.json`, so an owner create/start can never
+    refresh or spoof lane liveness (fixes #707 R2 review finding).
+    """
     now = datetime.now(timezone.utc)
-    # 1. Explicit ingest heartbeat file touched by the lane's intake task
     hb_path = _safe_path_under(root, 'ingest-heartbeat.json', must_exist=False)
     if hb_path.exists() and hb_path.is_file() and not hb_path.is_symlink():
         try:
@@ -953,27 +969,15 @@ def _has_fresh_ingest_signal(root: Path, *, max_age_s: int = INGEST_HEARTBEAT_TT
                         return True
         except TakeoffError:
             pass
-    # 2. index.json written by the lane's own publisher with lane_paused=False and fresh generated_at
-    idx_path = _safe_path_under(root, 'index.json', must_exist=False)
-    if idx_path.exists() and idx_path.is_file() and not idx_path.is_symlink():
-        try:
-            idx = _read_json_file(root, idx_path)
-            if idx.get('publisher') == 'takeoff-lane' and idx.get('lane_paused') is False:
-                dt = _parse_iso_utc(idx.get('generated_at'))
-                if dt is not None:
-                    age = (now - dt).total_seconds()
-                    if -60 <= age <= max_age_s:
-                        return True
-        except TakeoffError:
-            pass
     return False
 
 
 def _scan_open_uploads(root: Path, tenant: str, job_id: str) -> list[dict[str, Any]]:
-    """Return all currently open upload metadata dicts for `job_id`."""
+    """Return currently active open upload metadata dicts for `job_id`, expiring stale ones (>6h)."""
     up_root = _safe_path_under(root, 'jobs', job_id, 'files', '.uploads', must_exist=False)
     if not up_root.exists() or not up_root.is_dir():
         return []
+    now = datetime.now(timezone.utc)
     open_list: list[dict[str, Any]] = []
     for entry in sorted(up_root.iterdir()):
         if entry.is_symlink() or not entry.is_dir():
@@ -986,6 +990,15 @@ def _scan_open_uploads(root: Path, tenant: str, job_id: str) -> list[dict[str, A
         except TakeoffError:
             continue
         if meta.get('tenant') == tenant and meta.get('status') == 'open':
+            created_dt = _parse_iso_utc(meta.get('created_at'))
+            if created_dt is not None and (now - created_dt).total_seconds() > OPEN_UPLOAD_TTL_S:
+                meta['status'] = 'expired'
+                meta['expired_at'] = utcnow()
+                try:
+                    _atomic_write_json(root, meta_p, meta)
+                except TakeoffError:
+                    pass
+                continue
             open_list.append(meta)
     return open_list
 
@@ -1027,7 +1040,7 @@ def _validate_upload_filename(raw_name: Any) -> tuple[str, str]:
 
 
 def _upsert_index_row(root: Path, tenant: str, row: dict[str, Any]) -> None:
-    """Upsert one job row into `index.json` under an exclusive lock without fabricating `lane_paused`."""
+    """Upsert one job row into `index.json` under an exclusive lock without fabricating `lane_paused` or touching lane `generated_at`."""
     with _index_lock(root):
         idx_path = _safe_path_under(root, 'index.json', must_exist=False)
         if idx_path.exists():
@@ -1044,7 +1057,7 @@ def _upsert_index_row(root: Path, tenant: str, row: dict[str, Any]) -> None:
         jobs = [r for r in (idx.get('jobs') or []) if isinstance(r, dict) and r.get('job') != row['job']]
         jobs.insert(0, row)
         idx['jobs'] = jobs
-        idx['generated_at'] = utcnow()
+        idx['server_updated_at'] = utcnow()
         idx['tenant'] = tenant
         _atomic_write_json(root, idx_path, idx)
 
@@ -1418,6 +1431,21 @@ def complete_chunked_upload(
             )
         os.chmod(tmp_name, 0o640)
         os.replace(tmp_name, str(target_path))
+    except TakeoffError as exc:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        if exc.code in ('size_mismatch', 'magic_bytes_mismatch', 'sha256_mismatch'):
+            with _job_files_lock(root, job_id):
+                meta['status'] = 'failed'
+                meta['failed_at'] = utcnow()
+                meta['failed_reason'] = exc.code
+                try:
+                    _atomic_write_json(root, meta_path, meta)
+                except TakeoffError:
+                    pass
+        raise
     except Exception:
         try:
             os.unlink(tmp_name)
