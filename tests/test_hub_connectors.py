@@ -656,3 +656,67 @@ def test_social_connector_agrees_with_feed_inbound_slice_positive_and_negative(m
     assert r_bad.status_code == 403
     assert r_bad.get_json()['status'] == 'refused'
 
+
+def test_generic_connectors_and_request_endpoint_positive_and_negative(monkeypatch, tmp_path):
+    """Host 481 Batch 1 PR 1: 4 new generic connectors + owner-only POST /request."""
+    omap = tmp_path / 'owner-map.json'
+    omap.write_text(json.dumps({'tenant-a': ['chA']}), encoding='utf-8')
+    dispatched = []
+    monkeypatch.setenv('HUB_META_ADS_CONNECT_URL', 'https://meta.example/connect/start')
+    monkeypatch.setenv('HUB_ACCOUNTING_CONNECT_URL', 'javascript:alert(1)')  # negative control: non-https dropped
+
+    app = _make_app(
+        monkeypatch,
+        tenant='tenant-a',
+        owner_map_path=omap,
+        invite_email='ops@example.invalid',
+        dispatcher=lambda **kw: dispatched.append(kw),
+    )
+    _as_clerk(monkeypatch, OWNER_A)
+    c = app.test_client()
+
+    r_list = c.get('/api/connect/v1/connectors')
+    assert r_list.status_code == 200
+    cards = _by_id(r_list.get_json())
+    for cid in ('meta_ads', 'payments_processor', 'accounting', 'booking_calendar'):
+        assert cid in cards
+        assert cards[cid]['connected'] is False
+        assert cards[cid]['status'] == 'not_connected'
+        assert 'invite_address' not in cards[cid]
+    assert cards['meta_ads']['connect_url'] == 'https://meta.example/connect/start'
+    assert 'connect_url' not in cards['accounting']  # non-https dropped
+
+    # Single-connector GET works for generic connectors
+    r_one = c.get('/api/connect/v1/connectors/payments_processor')
+    assert r_one.status_code == 200
+    assert r_one.get_json()['id'] == 'payments_processor'
+
+    # Positive: owner POST /request delivers structured task ONLY to tenant-a-sms@mesh
+    r_req = c.post('/api/connect/v1/connectors/payments_processor/request')
+    assert r_req.status_code == 200
+    j_req = r_req.get_json()
+    assert j_req['ok'] is True and j_req['connector_id'] == 'payments_processor'
+    assert j_req['event_id'].startswith('req-tenant-a-payments_processor-')
+    assert len(dispatched) == 1
+    assert dispatched[0]['lane'] == 'tenant-a-sms@mesh'
+    assert 'connector-request-payments_processor' in dispatched[0]['subject']
+
+    # Negative: agent key refused (403 owner_only)
+    r_agent = c.post('/api/connect/v1/connectors/meta_ads/request', headers={'X-Agent-Key': KEY_A})
+    assert r_agent.status_code == 403
+    assert r_agent.get_json()['code'] == 'owner_only'
+
+    # Negative: tenant param refused (403 tenant_param_refused)
+    r_tparam = c.post('/api/connect/v1/connectors/meta_ads/request?tenant=tenant-b')
+    assert r_tparam.status_code == 403
+    assert r_tparam.get_json()['code'] == 'tenant_param_refused'
+
+    # Negative: unknown connector id + path traversal refused
+    for bad in ('nope', '../x', 'meta_ads/../../social', '%2e%2e'):
+        r_bad = c.post(f'/api/connect/v1/connectors/{bad}/request')
+        assert r_bad.status_code >= 400, bad
+
+    # Negative: unauthenticated refused (401)
+    _as_clerk(monkeypatch, None)
+    assert c.post('/api/connect/v1/connectors/booking_calendar/request').status_code == 401
+
