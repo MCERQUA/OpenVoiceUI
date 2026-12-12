@@ -598,10 +598,21 @@ def _authenticate():
         return _fail(400, 'tenant_param_refused',
                      'The business backend serves only this container\'s tenant; it never takes a tenant parameter')
     is_upload = request.method == 'POST' and request.path == API + '/files'
-    cap = FILE_MAX_BYTES + 64 * 1024 if is_upload else MAX_BODY_BYTES
+    is_takeoff_part = (
+        request.method == 'PUT'
+        and request.path.startswith(API + '/takeoff/jobs/')
+        and '/files/' in request.path
+        and '/part/' in request.path
+    )
+    if is_upload:
+        cap = FILE_MAX_BYTES + 64 * 1024
+    elif is_takeoff_part:
+        cap = 16 * 1024 * 1024 + 64 * 1024
+    else:
+        cap = MAX_BODY_BYTES
     if request.content_length and request.content_length > cap:
         return _fail(413, 'body_too_large', 'Request body is larger than '
-                     + ('the file store limit' if is_upload else '1 MB'))
+                     + ('the chunk limit (16 MB)' if is_takeoff_part else ('the file store limit' if is_upload else '1 MB')))
 
     presented = request.headers.get('X-Agent-Key')
     expected = os.getenv('AGENT_API_KEY', '').strip()
@@ -708,6 +719,9 @@ def _authenticate():
         if 'tenant' in request.form:
             return _fail(400, 'tenant_param_refused',
                          'The business backend serves only this container\'s tenant; never send a tenant')
+    elif is_takeoff_part:
+        # Raw binary chunk upload (<=16 MB); query/header tenant checks already ran above.
+        return None
     elif request.method in ('POST', 'PATCH', 'PUT'):
         body = request.get_json(silent=True)
         if request.content_length and body is None:
