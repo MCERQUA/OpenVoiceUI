@@ -923,6 +923,103 @@ def import_sources():
 
 
 # ── backend-private file store (design amendment 2026-11-17) ──────────────
+@biz_bp.get(f'{API}/files')
+def files_list():
+    """Read-only tenant-scoped listing of stored files in this tenant's biz store (Batch 2B #12)."""
+    try:
+        limit = int(request.args.get('limit', 200))
+        offset = int(request.args.get('offset', 0))
+    except ValueError:
+        raise SchemaError(422, 'bad_request', 'limit and offset must be integers')
+    return jsonify(g.biz_store.list_files(limit=limit, offset=offset))
+
+
+@biz_bp.get(f'{API}/media/uploads')
+def media_uploads_list():
+    """Read-only tenant-scoped listing of non-secret regular files in this tenant's uploads/ dir (Batch 2B #19)."""
+    from datetime import datetime, timezone
+    from pathlib import Path
+    from urllib.parse import quote
+    from services.biz import brand_kit as _bk
+
+    uploads_root = current_app.config.get('BRAND_KIT_UPLOADS_DIR') or os.path.join(
+        current_app.root_path, 'runtime', 'uploads'
+    )
+    root_path = Path(uploads_root)
+    if not root_path.is_dir():
+        return jsonify({'items': [], 'total': 0, 'empty': True,
+                        'counts': {'image': 0, 'audio': 0, 'video': 0, 'doc': 0, 'other': 0}})
+
+    root_real = os.path.realpath(str(root_path))
+    img_exts = {'.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg', '.avif'}
+    aud_exts = {'.mp3', '.wav', '.m4a', '.ogg', '.flac', '.aac'}
+    vid_exts = {'.mp4', '.mov', '.webm', '.m4v'}
+    doc_exts = {'.pdf', '.doc', '.docx', '.xls', '.xlsx', '.csv', '.txt', '.md', '.ppt', '.pptx'}
+
+    items = []
+    counts = {'image': 0, 'audio': 0, 'video': 0, 'doc': 0, 'other': 0}
+    for dirpath, dirnames, filenames in os.walk(root_real, followlinks=False):
+        rel_dir = os.path.relpath(dirpath, root_real)
+        depth = 0 if rel_dir == '.' else len(Path(rel_dir).parts)
+        if depth >= _bk.MAX_WALK_DEPTH:
+            dirnames[:] = []
+        else:
+            dirnames[:] = [
+                d for d in sorted(dirnames)
+                if not d.startswith('.') and not os.path.islink(os.path.join(dirpath, d))
+            ]
+        for fn in sorted(filenames):
+            if fn.startswith('.'):
+                continue
+            low = fn.lower()
+            if low in _bk._BLOCKED_FILENAMES or _bk._SECRET_NAME_RE.search(low):
+                continue
+            full = os.path.join(dirpath, fn)
+            if os.path.islink(full):
+                continue
+            ok, real = _bk._is_within_root(root_real, full)
+            if not ok or not os.path.isfile(real):
+                continue
+            try:
+                st = os.stat(real)
+            except OSError:
+                continue
+            ext = os.path.splitext(low)[1]
+            if ext in img_exts:
+                kind = 'image'
+            elif ext in aud_exts:
+                kind = 'audio'
+            elif ext in vid_exts:
+                kind = 'video'
+            elif ext in doc_exts:
+                kind = 'doc'
+            else:
+                kind = 'other'
+            rel_posix = Path(os.path.relpath(real, root_real)).as_posix()
+            items.append({
+                'name': fn,
+                'rel_path': rel_posix,
+                'url': '/uploads/' + '/'.join(quote(seg) for seg in rel_posix.split('/')),
+                'kind': kind,
+                'ext': ext.lstrip('.'),
+                'size': int(st.st_size),
+                'modified_at': datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+            })
+            counts[kind] += 1
+            if len(items) >= _bk.MAX_FILES_SCANNED:
+                break
+        if len(items) >= _bk.MAX_FILES_SCANNED:
+            break
+
+    items.sort(key=lambda x: x['modified_at'], reverse=True)
+    return jsonify({
+        'items': items[:200],
+        'total': len(items),
+        'empty': len(items) == 0,
+        'counts': counts,
+    })
+
+
 @biz_bp.post(f'{API}/files')
 def file_upload():
     up = request.files.get('file')
