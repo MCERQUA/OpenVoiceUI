@@ -241,7 +241,7 @@ export function liveBody(res, render, { what = 'this', icon: ic } = {}) {
     return empty({
       icon: ic || 'inbox',
       title: 'Nothing here yet',
-      note: `No ${what} recorded yet.`
+      note: `Nothing recorded yet for ${what}.`
     });
   }
   return empty({

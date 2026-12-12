@@ -182,7 +182,10 @@ export const SOURCES = {
   'finance.tax':      { live:null, fixture:null, ready:'none', note:'no tax/compliance tracking exists' },
   'inventory.products':{ live:[[`${BIZ_BASE}/product`, { limit: 200, sort: 'name' }]], fixture:null, ready:'live',
                          note:'fixture mode: no product catalog in the demo; live: the business\'s own product records' },
-  'inventory.stock':  { live:null, fixture:null, ready:'none', note:'no stock-level tracking exists' },
+  'inventory.stock':  { live:[[`${BIZ_BASE}/product`, { limit: 200, sort: 'name' }], [`${BIZ_BASE}/stock_move`, { limit: 500, sort: '-date' }]],
+                        fixture:null, ready:'live', note:'computed stock levels and low-stock alerts from /api/biz/v1/product + /api/biz/v1/stock_move' },
+  'schedule.items':   { live:[[`${BIZ_BASE}/job`, { limit: 200, sort: '-updated_at' }], [`${BIZ_BASE}/event`, { limit: 200, sort: '-date' }]],
+                        fixture:null, ready:'live', note:'scheduled jobs (scheduled_at) and calendar events from /api/biz/v1/job + /api/biz/v1/event' },
   'schedule.appointments': { live:null, fixture:null, ready:'none', note:'no booking/appointments system exists (distinct from Content > Calendar, which is the marketing content calendar)' },
   'support.tickets':  { live:null, fixture:null, ready:'none', note:'a ticket system exists elsewhere in JamBot infra but is not wired into JamDash yet' },
   'account.staffSchedule': { live:null, fixture:null, ready:'none', note:'no staff scheduling/payroll system exists' },
@@ -514,6 +517,25 @@ export async function inviteSent(id, fetchImpl = globalThis.fetch) {
     if (!res.ok) return { ok: false, error: plainHttp(res.status), status: res.status };
     const j = await res.json().catch(() => null);
     if (!j || j.ok !== true) return { ok: false, error: 'the server did not confirm it was passed on' };
+    clearCache();
+    return { ok: true, event_id: j.event_id || null };
+  } catch (e) { return { ok: false, error: 'the server could not be reached', status: 0 }; }
+}
+
+/** Generic Connect request: POST /api/connect/v1/connectors/<id>/request -> structured task to THIS business's own agent.
+    Owner-only server gate; empty body, zero tenant parameter. */
+export async function requestConnect(id, fetchImpl = globalThis.fetch) {
+  if (MODE !== 'live') return { ok: false, error: 'connect requests are sent only from a live business hub' };
+  if (!/^[a-z0-9_]{1,32}$/.test(String(id))) return { ok: false, error: 'not a known connection' };
+  try {
+    const res = await fetchImpl(`${CONNECT_BASE}/connectors/${id}/request`, { method: 'POST', credentials: 'same-origin', headers: { Accept: 'application/json' } });
+    const j = await res.json().catch(() => null);
+    if (res.status === 202 && j) {
+      clearCache();
+      return { ok: false, delivered: null, status: 202, event_id: j.event_id || null, error: 'your request was recorded, but we could not confirm delivery to your assistant yet' };
+    }
+    if (!res.ok) return { ok: false, error: (j && j.error) || plainHttp(res.status), status: res.status };
+    if (!j || j.ok !== true) return { ok: false, error: 'the server did not confirm your request was sent' };
     clearCache();
     return { ok: true, event_id: j.event_id || null };
   } catch (e) { return { ok: false, error: 'the server could not be reached', status: 0 }; }

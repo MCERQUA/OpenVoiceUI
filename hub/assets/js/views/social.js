@@ -14,6 +14,7 @@ import {
   pageHead, tiles, block, table, rows, pill, note, empty, esc, icon,
   safeGauge, safeDonut, safeSpark, safeHbar, notConnectedChart
 } from '../ui.js';
+import { connectorCard, resolveConnectorState } from '../connector-card.js';
 
 const SUB_TABS = [
   { id: 'overview',  label: 'Overview',         href: '#/social' },
@@ -256,28 +257,32 @@ export async function accounts({ api }) {
   });
   if (!gate.enabled) return gate.html;
 
-  const res = await api.get('soc.integrations');
+  const [res, connRes] = await Promise.all([
+    api.get('soc.integrations'),
+    api && api.isLive && typeof api.connectorStates === 'function'
+      ? api.connectorStates()
+      : Promise.resolve({ ok: true, byId: { social: { id: 'social', connected: false } } })
+  ]);
   const ok = Boolean(res.ok && res.data);
   const d = ok ? res.data : null;
+  const hasLinked = Boolean(ok && d.connected && d.accounts.length);
+  const cardHtml = connectorCard('social', resolveConnectorState(connRes, 'social', false));
 
-  const body = (!ok || !d.connected || !d.accounts.length)
-    ? notConnectedChart({
-        label: 'Connected social accounts',
-        note: !ok
-          ? 'Could not read connected social accounts right now'
-          : 'No social accounts linked yet — link Facebook or Instagram anytime when ready.',
-        icon: 'hub'
+  const channelsBlock = hasLinked
+    ? block({
+        title: 'Connected channels', icon: 'hub', flush: true,
+        body: table({
+          cols: [
+            { label: 'Account', key: 'name', strong: true },
+            { label: 'Platform', key: 'platform' },
+            { label: 'Handle', key: 'handle', mute: true },
+            { label: 'Status', html: true, get: r => pill(r.connected ? 'Connected' : r.status, r.connected ? 'ok' : 'warn') },
+            { label: 'Last sync', key: 'synced_label', mute: true }
+          ],
+          rows: d.accounts
+        })
       })
-    : table({
-        cols: [
-          { label: 'Account', key: 'name', strong: true },
-          { label: 'Platform', key: 'platform' },
-          { label: 'Handle', key: 'handle', mute: true },
-          { label: 'Status', html: true, get: r => pill(r.connected ? 'Connected' : r.status, r.connected ? 'ok' : 'warn') },
-          { label: 'Last sync', key: 'synced_label', mute: true }
-        ],
-        rows: d.accounts
-      });
+    : '';
 
   return `
     ${pageHead({
@@ -286,7 +291,8 @@ export async function accounts({ api }) {
       sub: 'Channels connected for this business through your signed-in workspace.'
     })}
     ${subTabBar('accounts')}
-    ${block({ title: 'Connected channels', icon: 'hub', flush: Boolean(ok && d.connected && d.accounts.length), body })}`;
+    ${cardHtml}
+    ${channelsBlock}`;
 }
 
 /* ============================== CALENDAR & QUEUE ============================== */
