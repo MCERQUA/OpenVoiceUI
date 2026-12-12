@@ -88,6 +88,7 @@ from pathlib import Path
 from flask import Blueprint, Response, current_app, g, jsonify, redirect, request, send_file
 
 from services.biz import brand_kit as _brand_kit
+from services.biz import brand_vision as _brand_vision
 from services.biz import leads as _leads
 from services.biz import sandbox as _sandbox
 from services.biz import hub as _hub
@@ -752,6 +753,36 @@ def spam_checklist():
     if status == 'refused':
         return _fail(403, 'spam_checklist_refused', err or 'Spam checklist refused')
     return jsonify(payload)
+
+
+@biz_bp.get(f'{API}/brand/vision')
+def brand_vision():
+    """Read-only JamBot internal brand/vision/journey view (Step 1, host 494, test-dev only).
+
+    Tenant comes strictly from g.biz_store.tenant (server-side JAMBOT_TENANT; any caller
+    tenant query/header/form/JSON param is refused with 400). Reads ONLY this container's
+    Anchored db/feed-inbound/brand-vision-internal.json slice and returns 403 unless BOTH
+    store.tenant == 'test-dev' AND raw['tenant'] == 'test-dev'.
+    """
+    has_tenant_param = any(k.lower() == 'tenant' for k in request.args.keys())
+    if not has_tenant_param and request.form:
+        has_tenant_param = any(k.lower() == 'tenant' for k in request.form.keys())
+    if not has_tenant_param and request.data:
+        body_json = request.get_json(silent=True)
+        if isinstance(body_json, dict):
+            has_tenant_param = any(str(k).lower() == 'tenant' for k in body_json.keys())
+    if has_tenant_param:
+        return _fail(400, 'tenant_param_refused',
+                     'The business backend serves only this container\'s tenant; it never takes a tenant parameter')
+
+    status, payload, err = _brand_vision.read_internal_brand_vision(g.biz_store)
+    if status == 'not_enabled':
+        return _fail(403, 'brand_vision_not_enabled', err or 'Brand vision is not enabled for this business')
+    if status == 'refused':
+        return _fail(403, 'brand_vision_refused', err or 'Brand vision slice refused')
+    if status == 'missing':
+        return _fail(404, 'brand_vision_not_ready', err or 'Brand vision snapshot not exported yet')
+    return jsonify(payload), 200
 
 
 @biz_bp.get(f'{API}/brand-kit')

@@ -113,6 +113,7 @@
  "biz.get_record": "biz-read",
  "biz.health": "biz-read",
  "biz.brand_kit": "biz-read",
+ "biz.brand_vision": "biz-read",
  "biz.hub_summary": "biz-read",
  "biz.hub_ask": "biz-state",
  "biz.import_sources": "biz-state",

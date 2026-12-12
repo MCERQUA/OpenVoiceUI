@@ -9,6 +9,7 @@ import * as content from './content.js';
 import * as social from './social.js';
 import * as website from './website.js';
 import * as brand from './brand.js';
+import * as brandVision from './brand-vision.js';
 import * as ask from './ask.js';
 import * as account from './account.js';
 import * as ads from './ads.js';
@@ -65,6 +66,7 @@ export const VIEWS = {
   'brand.colors':   brand.colors,
   'brand.voice':    brand.voice,
   'brand.photos':   brand.photos,
+  'brand.vision':   brandVision.vision,
 
   'tools.index':  tools.index,
   'tools.page':   tools.page,

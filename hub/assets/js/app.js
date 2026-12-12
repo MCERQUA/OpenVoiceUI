@@ -460,6 +460,54 @@ document.addEventListener('click', e => {
 document.addEventListener('input', e => {
   if (e.target.closest('[data-rankings-search]')) applyRankingsFilter();
   if (e.target.closest('[data-articles-search]')) applyArticlesFilter();
+  if (e.target.closest('[data-bv-search]')) applyBrandVisionEvidenceFilter();
+});
+
+/* Brand > Story & direction: 5-tab switcher + evidence tag/text filter (pure DOM, zero storage) */
+function applyBrandVisionEvidenceFilter() {
+  const list = document.getElementById('bvEvidenceList');
+  if (!list) return;
+  const activeChip = document.querySelector('[data-filter-group="bv-evidence"] .chip.is-active');
+  const tag = activeChip ? (activeChip.dataset.filterVal || 'all') : 'all';
+  const searchEl = document.querySelector('[data-bv-search]');
+  const q = searchEl ? searchEl.value.trim().toLowerCase() : '';
+  for (const card of list.querySelectorAll('[data-bv-ev-row]')) {
+    const rowTag = card.dataset.bvTag || '';
+    const rowText = card.dataset.bvText || '';
+    const matchTag = tag === 'all' || rowTag === tag;
+    const matchText = !q || rowText.includes(q);
+    card.hidden = !(matchTag && matchText);
+  }
+}
+
+document.addEventListener('click', e => {
+  const tabBtn = e.target.closest('[data-bv-tab]');
+  if (tabBtn) {
+    const root = tabBtn.closest('[data-bv-root]');
+    if (!root) return;
+    const target = tabBtn.dataset.bvTab;
+    for (const b of root.querySelectorAll('[data-bv-tab]')) {
+      const on = b === tabBtn;
+      b.classList.toggle('is-active', on);
+      b.setAttribute('aria-selected', String(on));
+    }
+    for (const p of root.querySelectorAll('[data-bv-panel]')) {
+      p.hidden = p.dataset.bvPanel !== target;
+    }
+    return;
+  }
+  const evChip = e.target.closest('[data-filter-group="bv-evidence"] .chip');
+  if (evChip) {
+    const group = evChip.closest('[data-filter-group="bv-evidence"]');
+    if (group) {
+      for (const b of group.querySelectorAll('.chip')) {
+        const on = b === evChip;
+        b.classList.toggle('is-active', on);
+        b.setAttribute('aria-pressed', String(on));
+      }
+    }
+    applyBrandVisionEvidenceFilter();
+  }
 });
 
 /* Content > Articles: client-side filterbar + search + escaped Article Preview Drawer (zero storage) */

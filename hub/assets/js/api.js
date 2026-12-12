@@ -132,6 +132,8 @@ export const SOURCES = {
                        note:'media-studio/state.json per tenant; 9 of 18 have a manifest' },
   'brand.kit':       { live:`${BIZ_BASE}/brand-kit`,      fixture:'brand.json',         ready:'live',
                        note:'Per-tenant brand kit from server-side uploads/ (/api/biz/v1/brand-kit)' },
+  'brand.vision':    { live:`${BIZ_BASE}/brand/vision`,   fixture:null,                 ready:'live',
+                       note:'JamBot internal brand/vision/journey view (Step 1, test-dev only, /api/biz/v1/brand/vision)' },
   'content.articles':{ live:null,                         fixture:null,                 ready:'live',
                        note:'Tenant website articles via api.getWebsiteArticles(domainFolder)' },
   'content.qc':      { live:null,                         fixture:null,                 ready:'live',
