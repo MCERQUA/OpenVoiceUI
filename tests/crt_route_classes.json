@@ -304,6 +304,7 @@
  "hub_connectors.get_connector": "biz-read-helper",
  "hub_connectors.invite_sent": "exec",
  "hub_connectors.list_connectors": "biz-read-helper",
+ "hub_connectors.request_connect": "exec",
  "icons.generate_icon": "fs-caller-path",
  "icons.global_library": "fs-caller-path",
  "icons.list_generated": "fs-fixed",
