@@ -300,6 +300,102 @@ def register(bp, api, ctx):
         except _takeoff.TakeoffError as exc:
             return _handle_error(tool, tenant, t0, exc)
 
+    # ── P3 routes: draft job creation, chunked upload (N3), and intake/start (G12, N7) ──
+
+    @bp.post(f'{api}/takeoff/jobs')
+    def takeoff_create():
+        tool = f'POST {api}/takeoff/jobs'
+        t0, tenant, root, body, err = _preflight(tool, owner_only=True, read_body=True)
+        if err:
+            return err
+        if not isinstance(body, dict):
+            _meter(tool, tenant=tenant, outcome='denied', rc=400, t0=t0)
+            return jsonify({'error': 'bad_body', 'message': 'JSON object body required'}), 400
+        actor = _actor_id(ctx)
+        try:
+            data = _takeoff.create_draft_job(root, tenant, payload=body, author=actor)
+            _meter(tool, tenant=tenant, outcome='ok', rc=201, t0=t0)
+            return jsonify(data), 201
+        except _takeoff.TakeoffError as exc:
+            return _handle_error(tool, tenant, t0, exc)
+
+    @bp.post(f'{api}/takeoff/jobs/<job>/files/init')
+    def takeoff_upload_init(job):
+        tool = f'POST {api}/takeoff/jobs/<job>/files/init'
+        t0, tenant, root, body, err = _preflight(tool, owner_only=True, read_body=True)
+        if err:
+            return err
+        if not isinstance(body, dict):
+            _meter(tool, tenant=tenant, outcome='denied', rc=400, t0=t0)
+            return jsonify({'error': 'bad_body', 'message': 'JSON object body required'}), 400
+        actor = _actor_id(ctx)
+        max_file = int(current_app.config.get('TAKEOFF_MAX_FILE_BYTES', _takeoff.DEFAULT_MAX_FILE_BYTES))
+        max_job = int(current_app.config.get('TAKEOFF_MAX_JOB_BYTES', _takeoff.DEFAULT_MAX_JOB_BYTES))
+        max_open = int(current_app.config.get('TAKEOFF_MAX_OPEN_UPLOADS_PER_JOB', _takeoff.DEFAULT_MAX_OPEN_UPLOADS_PER_JOB))
+        try:
+            data = _takeoff.init_chunked_upload(
+                root, tenant, job, payload=body, author=actor,
+                max_file_bytes=max_file, max_job_bytes=max_job, max_open_uploads=max_open,
+            )
+            _meter(tool, tenant=tenant, outcome='ok', rc=201, t0=t0)
+            return jsonify(data), 201
+        except _takeoff.TakeoffError as exc:
+            return _handle_error(tool, tenant, t0, exc)
+
+    @bp.put(f'{api}/takeoff/jobs/<job>/files/<upload_id>/part/<int:part_num>')
+    def takeoff_upload_part(job, upload_id, part_num):
+        tool = f'PUT {api}/takeoff/jobs/<job>/files/<upload_id>/part/<n>'
+        t0, tenant, root, _, err = _preflight(tool, owner_only=True, read_body=False)
+        if err:
+            return err
+        chunk_data = request.get_data(cache=False, as_text=False)
+        part_sha = request.headers.get('X-Part-Sha256')
+        try:
+            data = _takeoff.upload_chunk_part(
+                root, tenant, job, upload_id, part_num,
+                chunk_data=chunk_data, part_sha256=part_sha,
+            )
+            _meter(tool, tenant=tenant, outcome='ok', rc=200, t0=t0)
+            return jsonify(data), 200
+        except _takeoff.TakeoffError as exc:
+            return _handle_error(tool, tenant, t0, exc)
+
+    @bp.post(f'{api}/takeoff/jobs/<job>/files/<upload_id>/complete')
+    def takeoff_upload_complete(job, upload_id):
+        tool = f'POST {api}/takeoff/jobs/<job>/files/<upload_id>/complete'
+        t0, tenant, root, _, err = _preflight(tool, owner_only=True, read_body=False)
+        if err:
+            return err
+        actor = _actor_id(ctx)
+        try:
+            data = _takeoff.complete_chunked_upload(root, tenant, job, upload_id, author=actor)
+            rc = 200 if data.get('already_completed') else 201
+            _meter(tool, tenant=tenant, outcome='ok', rc=rc, t0=t0)
+            return jsonify(data), rc
+        except _takeoff.TakeoffError as exc:
+            return _handle_error(tool, tenant, t0, exc)
+
+    @bp.post(f'{api}/takeoff/jobs/<job>/start')
+    def takeoff_start(job):
+        tool = f'POST {api}/takeoff/jobs/<job>/start'
+        t0, tenant, root, body, err = _preflight(tool, owner_only=True, read_body=True)
+        if err:
+            return err
+        if not isinstance(body, dict):
+            _meter(tool, tenant=tenant, outcome='denied', rc=400, t0=t0)
+            return jsonify({'error': 'bad_body', 'message': 'JSON object body required'}), 400
+        actor = _actor_id(ctx)
+        paused_cfg = current_app.config.get('TAKEOFF_LANE_PAUSED')
+        try:
+            data, rc = _takeoff.start_job(
+                root, tenant, job, payload=body, author=actor,
+                lane_paused=paused_cfg,
+            )
+            _meter(tool, tenant=tenant, outcome='ok', rc=rc, t0=t0)
+            return jsonify(data), rc
+        except _takeoff.TakeoffError as exc:
+            return _handle_error(tool, tenant, t0, exc)
+
     return [
         'takeoff_list',
         'takeoff_get',
@@ -312,4 +408,9 @@ def register(bp, api, ctx):
         'takeoff_view_state_post',
         'takeoff_state_get',
         'takeoff_state_post',
+        'takeoff_create',
+        'takeoff_upload_init',
+        'takeoff_upload_part',
+        'takeoff_upload_complete',
+        'takeoff_start',
     ]

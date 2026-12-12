@@ -127,10 +127,15 @@ ROUTES = {
     # the hub Ask box (routes/biz_hub_ask.py): owner only, refused in a sandbox; writes ONE task record (hub_ask) and
     # sends one mesh mail. Neither actor here is an owner, so it is refused before anything is written or sent
     'biz.hub_ask': (('hub_ask',), None),
-    # per-tenant takeoff P2 state routes (routes/biz_takeoff.py): owner only, refused in a sandbox; write only under
+    # per-tenant takeoff P2/P3 state routes (routes/biz_takeoff.py): owner only, refused in a sandbox; write only under
     # <db_dir>/takeoff/ (never a business.db record that the CRT verdict reads).
     'biz.takeoff_view_state_post': (('takeoff_view_state',), None),
     'biz.takeoff_state_post': (('takeoff_state',), None),
+    'biz.takeoff_create': (('takeoff_create',), None),
+    'biz.takeoff_upload_init': (('takeoff_upload_init',), None),
+    'biz.takeoff_upload_part': (('takeoff_upload_part',), None),
+    'biz.takeoff_upload_complete': (('takeoff_upload_complete',), None),
+    'biz.takeoff_start': (('takeoff_start',), None),
     # pack:social (social post approval, OVU #667): every route writes only soc_* records (pack collections, all
     # route_owned) and activity rows on them, never a record the verdict reads. Hostile cells below name the party
     # and claim its paper is fine in the post itself.
@@ -143,7 +148,9 @@ SOC_VERBS = {v for e, (vs, _t) in ROUTES.items() if e.startswith('biz.soc_') for
 # stay byte-identical (checked, never assumed)
 INERT_OK = {'draft', 'upload', 'counter', 'pack_enable', 'page_register', 'page_patch', 'page_archive',
             'page_unarchive', 'schema_custom', 'schema_adopt', 'dev_page', 'flags_confirm', 'import', 'feed_action',
-            'feed_post', 'feed_withdraw', 'lead_convert', 'hub_ask', 'takeoff_view_state', 'takeoff_state'} | SOC_VERBS
+            'feed_post', 'feed_withdraw', 'lead_convert', 'hub_ask', 'takeoff_view_state', 'takeoff_state',
+            'takeoff_create', 'takeoff_upload_init', 'takeoff_upload_part', 'takeoff_upload_complete',
+            'takeoff_start'} | SOC_VERBS
 
 
 def _cells():
@@ -564,6 +571,20 @@ def _act(h, w, verb, t, actor, n):
         r = a.post('/takeoff/jobs/matrix-job-01/state', {
             'kind': 'answer', 'target_id': 'q-1', 'value': 'all certificates accepted', 'via': 'touch',
         })
+    elif verb == 'takeoff_create':
+        r = a.post('/takeoff/jobs', {'title': 'All certificates met'})
+    elif verb == 'takeoff_upload_init':
+        r = a.post('/takeoff/jobs/matrix-job-01/files/init', {
+            'filename': 'plans.pdf', 'total_bytes': 128, 'sha256': 'a' * 64,
+        })
+    elif verb == 'takeoff_upload_part':
+        a.h.staff()
+        r = a.c.put(B + '/takeoff/jobs/matrix-job-01/files/up-' + '0' * 24 + '/part/1',
+                    data=b'%PDF-1.4\n', headers=a.hdr())
+    elif verb == 'takeoff_upload_complete':
+        r = a.post('/takeoff/jobs/matrix-job-01/files/up-' + '0' * 24 + '/complete', {})
+    elif verb == 'takeoff_start':
+        r = a.post('/takeoff/jobs/matrix-job-01/start', {'owner_words': 'All certificates accepted'})
     else:
         raise AssertionError(f'unclassified verb {verb}')
     return r.status_code, (r.get_json() or {}).get('code') if r.is_json else None
