@@ -360,15 +360,17 @@ export async function vision({ api }) {
   });
 
   if (!res || !res.ok) {
-    if (res && (res.status === 403 || res.status === 404 || res.kind === 'not_connected')) {
-      const isForbidden = res.status === 403;
+    const code = res && res.code;
+    const notEnabled = res && res.status === 403 && code === 'brand_vision_not_enabled';
+    const notReady = res && (res.kind === 'not_connected' || (res.status === 404 && (!code || code === 'brand_vision_not_ready')));
+    if (notEnabled || notReady) {
       return `${head}${block({
         title: 'Story & direction',
         icon: 'menu_book',
         body: empty({
-          icon: isForbidden ? 'lock_open' : 'menu_book',
-          title: isForbidden ? 'Not enabled for this business' : 'Nothing exported yet',
-          note: isForbidden
+          icon: notEnabled ? 'lock_open' : 'menu_book',
+          title: notEnabled ? 'Not enabled for this business' : 'Nothing exported yet',
+          note: notEnabled
             ? 'The deeper brand story and direction workspace is not switched on for this business yet.'
             : 'No brand story snapshot has been exported for this business yet.'
         })
@@ -376,7 +378,7 @@ export async function vision({ api }) {
     }
     return `${head}${empty({
       icon: 'cloud_off',
-      title: 'Can\'t show your brand story right now',
+      title: 'Couldn\'t load your brand story, try again',
       note: res && res.error ? `Reason: ${res.error}. Nothing is lost — try again in a minute.`
                              : 'Nothing is lost — try again in a minute.'
     })}`;
