@@ -2650,6 +2650,231 @@ function teamThreads(raws, { now = new Date() } = {}) {
   };
 }
 
+/* ---------- Takeoffs (JamDash x Takeoff P0 rev4 contract, /api/biz/v1/takeoff/...) ----------
+   Binding status vocabulary (Host Ruling 463 + host 409):
+     - queued / accepted_not_processing / no projection yet -> label "Received" (NEVER "Measuring")
+     - processing -> "Processing"
+     - needs_review (including internal "foggy", never leaked) -> "Needs review"
+     - done -> "Done"
+     - failed -> "Failed"
+     - unknown -> "Checking" (neutral, never green)
+   Zero prices/dollar keys anywhere; open-first ordering. */
+const TAKEOFF_STATUS_MAP = {
+  queued: 'queued',
+  draft: 'queued',
+  submitted: 'queued',
+  accepted_not_processing: 'queued',
+  processing: 'processing',
+  intake: 'processing',
+  scale_lock: 'processing',
+  measuring: 'processing',
+  validating: 'processing',
+  witness: 'processing',
+  needs_review: 'needs_review',
+  needs_answer: 'needs_review',
+  review: 'needs_review',
+  ready_for_review: 'needs_review',
+  foggy: 'needs_review',
+  done: 'done',
+  delivered: 'done',
+  approved: 'done',
+  complete: 'done',
+  failed: 'failed',
+  blocked: 'failed',
+  error: 'failed'
+};
+
+const TAKEOFF_STATUS_LABELS = {
+  queued: 'Received',
+  processing: 'Processing',
+  needs_review: 'Needs review',
+  done: 'Done',
+  failed: 'Failed',
+  unknown: 'Checking'
+};
+
+const TAKEOFF_PRIORITY = {
+  needs_review: 0,
+  failed: 0,
+  processing: 1,
+  queued: 2,
+  unknown: 2,
+  done: 3
+};
+
+const TAKEOFF_PRICE_KEY_RE = /^(price|unit_price|cost|total_cost|quote|estimate_dollars|total_price|line_price|extended_price|subtotal|grand_total_dollars|dollar_amount|usd|price_usd|cost_usd)$/i;
+
+function normTakeoffStatus(rawStatus, { lanePaused = false, startState = null, noProjection = false } = {}) {
+  const key = typeof rawStatus === 'string' ? rawStatus.trim().toLowerCase() : '';
+  const canon = TAKEOFF_STATUS_MAP[key] || 'unknown';
+  if (noProjection || startState === 'accepted_not_processing' || canon === 'queued' || (lanePaused && canon === 'processing')) {
+    return {
+      status: canon === 'done' || canon === 'failed' || canon === 'needs_review' ? canon : 'queued',
+      status_label: (canon === 'done' || canon === 'failed' || canon === 'needs_review') ? TAKEOFF_STATUS_LABELS[canon] : 'Received',
+      no_projection: canon === 'queued' || noProjection || startState === 'accepted_not_processing' || (lanePaused && canon === 'processing')
+    };
+  }
+  return {
+    status: canon,
+    status_label: TAKEOFF_STATUS_LABELS[canon] || 'Checking',
+    no_projection: false
+  };
+}
+
+function stripPriceFields(obj) {
+  if (!obj || typeof obj !== 'object') return obj;
+  if (Array.isArray(obj)) return obj.map(stripPriceFields);
+  const out = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (TAKEOFF_PRICE_KEY_RE.test(k)) continue;
+    out[k] = typeof v === 'string' && v.includes('$') ? '' : stripPriceFields(v);
+  }
+  return out;
+}
+
+function normTrustSummary(ts) {
+  if (!ts || typeof ts !== 'object') return { verified: 0, needs_review: 0, total: 0 };
+  const verified = finiteNum(ts.verified) ?? 0;
+  const needs_review = finiteNum(ts.needs_review) ?? 0;
+  const total = finiteNum(ts.total) ?? (verified + needs_review);
+  return { verified, needs_review, total };
+}
+
+function takeoffList(raw) {
+  const K = 'takeoff.list';
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new ShapeError(K, 'expected object payload from /api/biz/v1/takeoff/jobs');
+  }
+  if (!Array.isArray(raw.jobs)) {
+    throw new ShapeError(K, 'jobs (array)');
+  }
+  const lanePaused = Boolean(raw.lane_paused);
+  const isFixture = Boolean(raw.is_sample_fixture);
+  const jobs = raw.jobs
+    .filter(j => j && typeof j === 'object' && typeof j.job === 'string' && j.job.trim())
+    .map(rawRow => {
+      const j = stripPriceFields(rawRow);
+      const rev = typeof j.rev === 'string' ? j.rev.trim() : '';
+      const hasProj = j.projection_exists !== false && (
+        Boolean(j.revision_hash) || (rev && rev !== 'rev-0') || j.status === 'done' || j.status === 'needs_review' || j.status === 'failed'
+      );
+      const st = normTakeoffStatus(j.status, {
+        lanePaused,
+        startState: typeof j.start_state === 'string' ? j.start_state : null,
+        noProjection: !hasProj
+      });
+      const fallbackNext = st.status === 'failed'
+        ? 'We hit a problem — your agent has been told.'
+        : st.no_projection
+          ? "Received — we'll start as soon as we can."
+          : '';
+      const rawNext = typeof j.next_step_plain === 'string' ? j.next_step_plain.trim() : '';
+      // Never show "Measuring" while no projection exists
+      const safeNext = st.no_projection && /\bmeasuring\b/i.test(rawNext)
+        ? "Received — we'll start as soon as we can."
+        : (rawNext || fallbackNext);
+      return {
+        job: j.job.trim(),
+        title: typeof j.title === 'string' && j.title.trim() ? j.title.trim() : j.job.trim(),
+        created: typeof j.created === 'string' ? j.created : null,
+        updated: typeof j.updated === 'string' ? j.updated : null,
+        status: st.status,
+        status_label: st.status_label,
+        no_projection: st.no_projection,
+        has_projection: !st.no_projection,
+        next_step_plain: safeNext,
+        rev: rev || 'rev-0',
+        revision_hash: typeof j.revision_hash === 'string' ? j.revision_hash : null,
+        parent_revision_hashes: Array.isArray(j.parent_revision_hashes) ? j.parent_revision_hashes : [],
+        trust_summary: normTrustSummary(j.trust_summary),
+        test_data: Boolean(j.test_data)
+      };
+    });
+
+  // Stable open-first partition: needs_review & failed -> processing -> queued/unknown -> done
+  jobs.sort((a, b) => (TAKEOFF_PRIORITY[a.status] ?? 2) - (TAKEOFF_PRIORITY[b.status] ?? 2));
+
+  return {
+    schema_version: typeof raw.schema_version === 'string' ? raw.schema_version : 'jamdash_takeoff_index_v1',
+    tenant: typeof raw.tenant === 'string' ? raw.tenant : null,
+    generated_at: typeof raw.generated_at === 'string' ? raw.generated_at : null,
+    lane_paused: lanePaused,
+    is_sample_fixture: isFixture,
+    sample_label: typeof raw.sample_label === 'string' ? raw.sample_label : (isFixture ? 'Sample data' : null),
+    jobs,
+    counts: {
+      total: jobs.length,
+      needs_review: jobs.filter(j => j.status === 'needs_review').length,
+      failed: jobs.filter(j => j.status === 'failed').length,
+      processing: jobs.filter(j => j.status === 'processing').length,
+      queued: jobs.filter(j => j.status === 'queued').length,
+      done: jobs.filter(j => j.status === 'done').length
+    }
+  };
+}
+
+function takeoffJob(raw) {
+  const K = 'takeoff.get';
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new ShapeError(K, 'expected object payload from /api/biz/v1/takeoff/jobs/<job>');
+  }
+  if (typeof raw.job !== 'string' || !raw.job.trim()) {
+    throw new ShapeError(K, 'job');
+  }
+  const clean = stripPriceFields(raw);
+  const rev = typeof clean.rev === 'string' ? clean.rev.trim() : '';
+  const hasProj = clean.projection_exists !== false && (
+    Boolean(clean.revision_hash) || (rev && rev !== 'rev-0') || Boolean(clean.detail) ||
+    clean.status === 'done' || clean.status === 'needs_review' || clean.status === 'failed'
+  );
+  const st = normTakeoffStatus(clean.status, {
+    lanePaused: Boolean(clean.lane_paused),
+    startState: typeof clean.start_state === 'string' ? clean.start_state : null,
+    noProjection: !hasProj
+  });
+  const fallbackNext = st.status === 'failed'
+    ? 'We hit a problem — your agent has been told.'
+    : st.no_projection
+      ? "Received — we'll start as soon as we can."
+      : '';
+  const rawNext = typeof clean.next_step_plain === 'string' ? clean.next_step_plain.trim() : '';
+  const safeNext = st.no_projection && /\bmeasuring\b/i.test(rawNext)
+    ? "Received — we'll start as soon as we can."
+    : (rawNext || fallbackNext);
+
+  return {
+    schema_version: typeof clean.schema_version === 'string' ? clean.schema_version : 'jamdash_takeoff_public_v1',
+    tenant: typeof clean.tenant === 'string' ? clean.tenant : null,
+    is_sample_fixture: Boolean(clean.is_sample_fixture),
+    sample_label: typeof clean.sample_label === 'string' ? clean.sample_label : (clean.is_sample_fixture ? 'Sample data' : null),
+    job: clean.job.trim(),
+    title: typeof clean.title === 'string' && clean.title.trim() ? clean.title.trim() : clean.job.trim(),
+    created: typeof clean.created === 'string' ? clean.created : null,
+    updated: typeof clean.updated === 'string' ? clean.updated : null,
+    status: st.status,
+    status_label: st.status_label,
+    no_projection: st.no_projection,
+    has_projection: !st.no_projection,
+    next_step_plain: safeNext,
+    rev: rev || 'rev-0',
+    revision_hash: typeof clean.revision_hash === 'string' ? clean.revision_hash : null,
+    parent_revision_hashes: Array.isArray(clean.parent_revision_hashes) ? clean.parent_revision_hashes : [],
+    revisions: Array.isArray(clean.revisions) ? clean.revisions : [],
+    stages: Array.isArray(clean.stages) ? clean.stages : [],
+    viewer_canvas_id: typeof clean.viewer_canvas_id === 'string' && clean.viewer_canvas_id.trim()
+      ? clean.viewer_canvas_id.trim() : 'takeoff-viewer',
+    questions: Array.isArray(clean.questions) ? clean.questions : [],
+    assumptions: Array.isArray(clean.assumptions) ? clean.assumptions : [],
+    options: Array.isArray(clean.options) ? clean.options : [],
+    pending_changes: Array.isArray(clean.pending_changes) ? clean.pending_changes : [],
+    feedback_items: Array.isArray(clean.feedback_items) ? clean.feedback_items : [],
+    trust_summary: normTrustSummary(clean.trust_summary),
+    checks: Array.isArray(clean.checks) ? clean.checks : [],
+    detail: clean.detail && typeof clean.detail === 'object' ? clean.detail : null,
+    test_data: Boolean(clean.test_data)
+  };
+}
+
 export const ADAPTERS = {
   'course.state':      { fn: courseState,      provides: ['progress_pct','done','total','awaiting_client','brand_score','module_no','module_index','module_title','modules','in_flight','recent_done','wins','era2'], unbacked: [] },
   'course.next':        { fn: courseNext,       provides: ['awaiting_client','progress_pct','module_no','module_title','client_actions','recent'], unbacked: ['module_note','upcoming'] },
@@ -2713,7 +2938,9 @@ export const ADAPTERS = {
   'support.tickets':    { fn: supportTickets,    provides: ['source','as_of','capped','has_data','counts','items'], unbacked: [] },
   'team.files':         { fn: teamFiles,         provides: ['has_data','total','files'], unbacked: [] },
   'media.state':        { fn: mediaState,        provides: ['total','empty','counts','items','images','videos','audio','docs','other'], unbacked: ['songs'] },
-  'spam.checklist':     { fn: spamChecklist,     provides: ['source','items'], unbacked: [] }
+  'spam.checklist':     { fn: spamChecklist,     provides: ['source','items'], unbacked: [] },
+  'takeoff.list':       { fn: takeoffList,       provides: ['schema_version','tenant','generated_at','lane_paused','is_sample_fixture','sample_label','jobs','counts'], unbacked: [] },
+  'takeoff.get':        { fn: takeoffJob,        provides: ['schema_version','tenant','is_sample_fixture','job','title','status','status_label','no_projection','has_projection','next_step_plain','rev','revision_hash','revisions','stages','viewer_canvas_id','questions','assumptions','options','pending_changes','feedback_items','trust_summary','checks','detail','test_data'], unbacked: [] }
 };
 
 /** normalize(key, raw|raws, ctx) -> view model. Throws ShapeError / Error('no adapter'). */

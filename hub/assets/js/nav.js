@@ -60,6 +60,13 @@ export const NAV = [
     ]
   },
   {
+    id: 'takeoffs', label: 'Takeoffs', icon: 'architecture', group: 'ops',
+    pages: [
+      { id: '',    label: 'My takeoffs', view: 'takeoffs.list' },
+      { id: 'new', label: 'New takeoff', view: 'takeoffs.new' }
+    ]
+  },
+  {
     id: 'content', label: 'Content', icon: 'auto_awesome', badge: 'approvals', tab: true, group: 'growth',
     pages: [
       { id: '',          label: 'Overview',   view: 'content.overview' },

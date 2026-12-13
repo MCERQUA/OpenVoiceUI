@@ -228,7 +228,19 @@ export const SOURCES = {
                        note:'no payment-link collection in the biz/v1 SDK (company/contact/lead/job/estimate/line_item/' +
                             'invoice/payment/cost_entry/time_entry/product/stock_move/document/event/task/person)' },
   'payments.payouts':  { live:null, fixture:'payments.json', ready:'none',
-                       note:'no payout/banking collection in the biz/v1 SDK — payment records exist but nothing models a bank deposit batch' }
+                       note:'no payout/banking collection in the biz/v1 SDK — payment records exist but nothing models a bank deposit batch' },
+
+  /* Takeoffs (JamDash x Takeoff P0 rev4 contract, /api/biz/v1/takeoff/...).
+     Live mode reads OpenVoiceUI routes/biz_takeoff.py and NEVER falls back to fixtures.
+     Fixture mode reads public/data/takeoffs.json + takeoff-job.json (all marked test_data: true). */
+  'takeoff.list':      { live:`${BIZ_BASE}/takeoff/jobs`, fixture:'takeoffs.json', ready:'live',
+                         note:'Per-tenant takeoff job list from /api/biz/v1/takeoff/jobs' },
+  'takeoff.get':       { live:`${BIZ_BASE}/takeoff/jobs/:job`, fixture:'takeoff-job.json', ready:'live',
+                         note:'Single takeoff job detail via api.getTakeoffJob(jobId) -> /api/biz/v1/takeoff/jobs/<job>' },
+  'takeoff.revDetail': { live:`${BIZ_BASE}/takeoff/jobs/:job/rev/:rev`, fixture:null, ready:'live',
+                         note:'Per-revision detail via api.getTakeoffRevDetail(jobId, rev) -> /api/biz/v1/takeoff/jobs/<job>/rev/<rev>' },
+  'takeoff.status':    { live:`${BIZ_BASE}/takeoff/jobs/:job/status`, fixture:null, ready:'live',
+                         note:'Server-reported job progress via api.getTakeoffStatus(jobId) -> /api/biz/v1/takeoff/jobs/<job>/status' }
 };
 
 const cache = new Map();
@@ -766,6 +778,208 @@ export async function getWebsiteCalendar(domainFolder) {
     return { ok: true, data: normalize('content.calendar', [autoRes, sessRes]), kind: 'live' };
   } catch (err) {
     return { ok: false, data: null, kind: 'unreachable', status: err.status ?? null, error: String(err.message || err) };
+  }
+}
+
+/* ---------- Takeoffs (/api/biz/v1/takeoff/...) ----------
+   Same-origin Clerk-session auth; server derives tenant from container.
+   Live mode NEVER reads public/data/takeoff*.json fixtures (G7). */
+const TAKEOFF_JOB_ID_RE = /^[a-z0-9][a-z0-9-]{2,63}$/;
+const TAKEOFF_REV_RE = /^(?:rev-)?[a-z0-9][a-z0-9._-]{0,31}$/;
+const TAKEOFF_CHUNK_BYTES = 16 * 1024 * 1024; // <= 16 MB per part (Cloudflare 100 MB ceiling, N3)
+
+export function validateTakeoffJobId(jobId) {
+  const clean = String(jobId ?? '').trim();
+  return TAKEOFF_JOB_ID_RE.test(clean) ? clean : null;
+}
+
+export async function getTakeoffJob(jobId) {
+  const id = validateTakeoffJobId(jobId);
+  if (!id) return { ok: false, data: null, status: 400, kind: 'unreachable', error: 'invalid takeoff job id' };
+  if (MODE !== 'live') {
+    // Fixture mode only: match takeoff-job.json first, else synthesize summary from takeoffs.json (test_data: true).
+    try {
+      const res = await fetch(`${FIXTURES}/takeoff-job.json`, { credentials: 'omit' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const raw = await res.json();
+      if (raw && raw.job === id) {
+        return { ok: true, data: normalize('takeoff.get', raw), kind: 'fixture' };
+      }
+      const listRes = await get('takeoff.list');
+      const hit = listRes.ok && listRes.data && Array.isArray(listRes.data.jobs)
+        ? listRes.data.jobs.find(j => j.job === id)
+        : null;
+      if (hit) {
+        return {
+          ok: true,
+          data: normalize('takeoff.get', { ...hit, is_sample_fixture: true, sample_label: 'Sample data', test_data: true }),
+          kind: 'fixture'
+        };
+      }
+      return { ok: false, data: null, status: 404, kind: 'not_connected', error: 'sample takeoff not found' };
+    } catch (err) {
+      return { ok: false, data: null, status: 0, kind: 'unreachable', error: String(err.message || err) };
+    }
+  }
+  try {
+    const raw = await liveJson(`${BIZ_BASE}/takeoff/jobs/${encodeURIComponent(id)}`);
+    return { ok: true, data: normalize('takeoff.get', raw), kind: 'live' };
+  } catch (err) {
+    return {
+      ok: false,
+      data: null,
+      status: err.status ?? null,
+      kind: err.status === 404 ? 'not_connected' : 'unreachable',
+      error: String(err.message || err)
+    };
+  }
+}
+
+export async function getTakeoffRevDetail(jobId, rev, expectedRevisionHash = null) {
+  const id = validateTakeoffJobId(jobId);
+  const r = String(rev ?? '').trim();
+  if (!id || !TAKEOFF_REV_RE.test(r)) {
+    return { ok: false, data: null, status: 400, kind: 'unreachable', error: 'invalid takeoff revision reference' };
+  }
+  if (MODE !== 'live') return { ok: false, data: null, status: 404, kind: 'not_connected', error: 'live-only' };
+  try {
+    const params = expectedRevisionHash ? { expected_revision_hash: expectedRevisionHash } : {};
+    const raw = await liveJson(`${BIZ_BASE}/takeoff/jobs/${encodeURIComponent(id)}/rev/${encodeURIComponent(r)}`, params);
+    return { ok: true, data: raw, kind: 'live' };
+  } catch (err) {
+    return {
+      ok: false,
+      data: null,
+      status: err.status ?? null,
+      kind: err.status === 404 ? 'not_connected' : 'unreachable',
+      error: String(err.message || err)
+    };
+  }
+}
+
+export async function getTakeoffStatus(jobId) {
+  const id = validateTakeoffJobId(jobId);
+  if (!id) return { ok: false, data: null, status: 400, kind: 'unreachable', error: 'invalid takeoff job id' };
+  if (MODE !== 'live') return { ok: false, data: null, status: 404, kind: 'not_connected', error: 'live-only' };
+  try {
+    const raw = await liveJson(`${BIZ_BASE}/takeoff/jobs/${encodeURIComponent(id)}/status`);
+    return { ok: true, data: raw, kind: 'live' };
+  } catch (err) {
+    return {
+      ok: false,
+      data: null,
+      status: err.status ?? null,
+      kind: err.status === 404 ? 'not_connected' : 'unreachable',
+      error: String(err.message || err)
+    };
+  }
+}
+
+async function sha256Hex(buffer) {
+  const digest = await crypto.subtle.digest('SHA-256', buffer);
+  return Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+export async function createTakeoffDraft(title, ownerWords = '', fetchImpl = globalThis.fetch) {
+  if (MODE !== 'live') return { ok: false, status: 0, error: 'new takeoffs submit only on a live business hub' };
+  const cleanTitle = String(title ?? '').trim();
+  if (!cleanTitle) return { ok: false, status: 400, error: 'enter a job name first' };
+  try {
+    const res = await fetchImpl(`${BIZ_BASE}/takeoff/jobs`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: cleanTitle, owner_words: String(ownerWords ?? '').trim() })
+    });
+    const j = await res.json().catch(() => null);
+    if (!res.ok) return { ok: false, status: res.status, error: (j && (j.message || j.error)) || plainHttp(res.status) };
+    return { ok: true, status: res.status, job: j && j.job, data: j };
+  } catch (_) {
+    return { ok: false, status: 0, error: 'the server could not be reached' };
+  }
+}
+
+export async function uploadTakeoffFile(jobId, file, fetchImpl = globalThis.fetch) {
+  if (MODE !== 'live') return { ok: false, status: 0, error: 'uploads run only on a live business hub' };
+  const id = validateTakeoffJobId(jobId);
+  if (!id || !file) return { ok: false, status: 400, error: 'missing job id or file' };
+  try {
+    const buf = await file.arrayBuffer();
+    const sha256 = await sha256Hex(buf);
+    const totalBytes = buf.byteLength;
+    const chunkBytes = Math.min(TAKEOFF_CHUNK_BYTES, Math.max(1, totalBytes));
+    const initRes = await fetchImpl(`${BIZ_BASE}/takeoff/jobs/${encodeURIComponent(id)}/files/init`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        filename: file.name,
+        total_bytes: totalBytes,
+        chunk_bytes: chunkBytes,
+        sha256,
+        mime: file.type || 'application/octet-stream'
+      })
+    });
+    const initJson = await initRes.json().catch(() => null);
+    if (!initRes.ok || !initJson || !initJson.upload_id) {
+      return { ok: false, status: initRes.status, error: (initJson && (initJson.message || initJson.error)) || plainHttp(initRes.status) };
+    }
+    const uploadId = initJson.upload_id;
+    const totalParts = Math.max(1, Math.ceil(totalBytes / chunkBytes));
+    for (let partNum = 1; partNum <= totalParts; partNum++) {
+      const start = (partNum - 1) * chunkBytes;
+      const slice = buf.slice(start, Math.min(totalBytes, start + chunkBytes));
+      const partSha = await sha256Hex(slice);
+      const partRes = await fetchImpl(
+        `${BIZ_BASE}/takeoff/jobs/${encodeURIComponent(id)}/files/${encodeURIComponent(uploadId)}/part/${partNum}`,
+        {
+          method: 'PUT',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/octet-stream', 'X-Part-Sha256': partSha },
+          body: slice
+        }
+      );
+      if (!partRes.ok) {
+        const pj = await partRes.json().catch(() => null);
+        return { ok: false, status: partRes.status, error: (pj && (pj.message || pj.error)) || plainHttp(partRes.status) };
+      }
+    }
+    const compRes = await fetchImpl(
+      `${BIZ_BASE}/takeoff/jobs/${encodeURIComponent(id)}/files/${encodeURIComponent(uploadId)}/complete`,
+      {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        body: JSON.stringify({})
+      }
+    );
+    const compJson = await compRes.json().catch(() => null);
+    if (!compRes.ok) {
+      return { ok: false, status: compRes.status, error: (compJson && (compJson.message || compJson.error)) || plainHttp(compRes.status) };
+    }
+    return { ok: true, status: compRes.status, data: compJson };
+  } catch (_) {
+    return { ok: false, status: 0, error: 'upload could not complete' };
+  }
+}
+
+export async function startTakeoffJob(jobId, ownerWords = '', fetchImpl = globalThis.fetch) {
+  if (MODE !== 'live') return { ok: false, status: 0, error: 'takeoffs start only on a live business hub' };
+  const id = validateTakeoffJobId(jobId);
+  if (!id) return { ok: false, status: 400, error: 'invalid takeoff job id' };
+  try {
+    const res = await fetchImpl(`${BIZ_BASE}/takeoff/jobs/${encodeURIComponent(id)}/start`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ owner_words: String(ownerWords ?? '').trim() })
+    });
+    const j = await res.json().catch(() => null);
+    if (!res.ok) return { ok: false, status: res.status, error: (j && (j.message || j.error)) || plainHttp(res.status) };
+    clearCache();
+    return { ok: true, status: res.status, data: j };
+  } catch (_) {
+    return { ok: false, status: 0, error: 'the server could not be reached' };
   }
 }
 

@@ -20,6 +20,7 @@ import * as support from './support.js';
 import * as team from './team.js';
 import * as payments from './payments.js';
 import * as tools from './tools.js';
+import * as takeoffs from './takeoffs.js';
 
 export const VIEWS = {
   'home': home,
@@ -118,7 +119,10 @@ export const VIEWS = {
   'payments.overview': payments.overview,
   'payments.invoices': payments.invoices,
   'payments.links':    payments.links,
-  'payments.payouts':  payments.payouts
+  'payments.payouts':  payments.payouts,
+
+  'takeoffs.list': takeoffs.list,
+  'takeoffs.new':  takeoffs.newTakeoff
 };
 
 /* LIVE MODE (a tenant's own /hub/): Customers, Payments and Team swap to the live-sections
