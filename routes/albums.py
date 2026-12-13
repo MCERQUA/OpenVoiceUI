@@ -269,10 +269,12 @@ def serve_album_photo(album_id: str, filename: str):
     safe_file = Path(filename).name
     dest = ALBUMS_DIR / safe_id / safe_file
     exists = dest.exists() and dest.is_file()
-    # Always-private areas are judged on the RESOLVED path too: a symlink in an album that points
-    # into uploads/field-dock/ must not serve the photo publicly (2026-11-09).
-    private = _upload_is_private(_upload_rel(dest))
-    denied = _upload_access_denied(f'albums/{album_id}/{filename}', exists, private=private)
+    # Always-private areas and document extensions are judged on the RESOLVED path too: a symlink
+    # in an album that points into uploads/field-dock/ or a .pdf must not serve publicly.
+    resolved_rel = _upload_rel(dest)
+    private = _upload_is_private(resolved_rel)
+    denied = _upload_access_denied(f'albums/{album_id}/{filename}', exists, private=private,
+                                   resolved_rel=resolved_rel)
     if denied is not None:
         return denied
     if not exists:
