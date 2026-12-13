@@ -388,6 +388,22 @@ def test_always_private_docs_denied_in_every_auth_mode_even_if_public_page_or_pu
     assert rows and rows[-1]["file"] == doc_name and rows[-1]["mode"] == "always-enforce"
 
 
+@pytest.mark.parametrize("mode", ["shadow", "off", "enforce"])
+@pytest.mark.parametrize("raw_name,url_path", [
+    ("x.pdf.", "/uploads/x.pdf."),
+    ("x.pdf ", "/uploads/x.pdf%20"),
+])
+def test_always_private_docs_trailing_dot_and_space_denied_in_every_auth_mode(
+    client, env, monkeypatch, mode, raw_name, url_path
+):
+    (env.UPLOADS_DIR / raw_name).write_bytes(b"%PDF-1.4 trailing-char-doc")
+    monkeypatch.setattr(env, "UPLOADS_AUTH_MODE", mode)
+    r = client.get(url_path)
+    assert r.status_code == 401, (mode, raw_name, r.status_code)
+    rows = _shadow_rows(env)
+    assert rows and rows[-1]["file"] == raw_name and rows[-1]["mode"] == "always-enforce"
+
+
 def test_always_private_docs_reject_owner_media_cookie_and_disguised_symlink(client, env, clerk, monkeypatch):
     monkeypatch.setattr(env, "UPLOADS_AUTH_MODE", "shadow")
     # Owner opens private page, receives ovu_upload_assets cookie, then Clerk session expires
