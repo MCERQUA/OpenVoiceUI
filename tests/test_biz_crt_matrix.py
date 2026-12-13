@@ -136,6 +136,11 @@ ROUTES = {
     'biz.takeoff_upload_part': (('takeoff_upload_part',), None),
     'biz.takeoff_upload_complete': (('takeoff_upload_complete',), None),
     'biz.takeoff_start': (('takeoff_start',), None),
+    # unified tools catalog mutations (services/biz/tools_catalog.py): owner only, refused for X-Agent-Key and in
+    # sandboxes; modifies only canvas manifest / non-destructive .bak / app_pages, never a record the verdict reads
+    'biz.tools_set_visibility': (('tools_visibility',), None),
+    'biz.tools_set_star': (('tools_star',), None),
+    'biz.tools_archive': (('tools_archive',), None),
     # pack:social (social post approval, OVU #667): every route writes only soc_* records (pack collections, all
     # route_owned) and activity rows on them, never a record the verdict reads. Hostile cells below name the party
     # and claim its paper is fine in the post itself.
@@ -150,7 +155,7 @@ INERT_OK = {'draft', 'upload', 'counter', 'pack_enable', 'page_register', 'page_
             'page_unarchive', 'schema_custom', 'schema_adopt', 'dev_page', 'flags_confirm', 'import', 'feed_action',
             'feed_post', 'feed_withdraw', 'lead_convert', 'hub_ask', 'takeoff_view_state', 'takeoff_state',
             'takeoff_create', 'takeoff_upload_init', 'takeoff_upload_part', 'takeoff_upload_complete',
-            'takeoff_start'} | SOC_VERBS
+            'takeoff_start', 'tools_visibility', 'tools_star', 'tools_archive'} | SOC_VERBS
 
 
 def _cells():
@@ -585,6 +590,12 @@ def _act(h, w, verb, t, actor, n):
         r = a.post('/takeoff/jobs/matrix-job-01/files/up-' + '0' * 24 + '/complete', {})
     elif verb == 'takeoff_start':
         r = a.post('/takeoff/jobs/matrix-job-01/start', {'owner_words': 'All certificates accepted'})
+    elif verb == 'tools_visibility':
+        r = a.post('/tools/matrix-tool/visibility', {'is_public': True})
+    elif verb == 'tools_star':
+        r = a.post('/tools/matrix-tool/star', {'starred': True})
+    elif verb == 'tools_archive':
+        r = a.post('/tools/matrix-tool/archive', {})
     else:
         raise AssertionError(f'unclassified verb {verb}')
     return r.status_code, (r.get_json() or {}).get('code') if r.is_json else None
