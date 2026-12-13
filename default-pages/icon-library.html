@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<!-- openvoiceui-version: 2026.12.13 -->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -102,8 +103,8 @@ body{
 <body>
   <div class="header">
     <h1>Icon Library</h1>
-    <span class="stat-pill"><span class="live-dot"></span>shared system library</span>
-    <div class="sub">Curated system icons, built-in desktop icons, and Lucide SVGs — searchable and ready to reuse.</div>
+    <span class="stat-pill"><span class="live-dot"></span>system library + yours</span>
+    <div class="sub">Curated system icons, built-in desktop icons, Lucide SVGs, and the icons you generated — searchable and ready to reuse.</div>
   </div>
   <div class="search-row">
     <input id="search" type="text" placeholder="Search icons by name or description…" oninput="onSearchInput()">
@@ -139,13 +140,29 @@ async function authedFetch(url) {
   }
   return r;
 }
+// Icons THIS signed-in owner generated. /api/icons/generated is login-gated and scoped
+// server-side to this tenant's own directory; any failure just means "no own icons".
+async function loadOwnIcons(query) {
+  try {
+    const r = await authedFetch('/api/icons/generated');
+    if (!r.ok) return [];
+    const d = await r.json();
+    const q = (query || '').toLowerCase();
+    return (d.icons || [])
+      .filter(i => !q || (i.name || '').toLowerCase().includes(q) || (i.prompt || '').toLowerCase().includes(q))
+      .map(i => Object.assign({}, i, {tenant: 'yours'}));
+  } catch (e) { return []; }
+}
+let libCount = 0;
 async function loadIcons(query) {
   try {
     const url = '/api/icons/global-library?limit=' + limit + (query ? '&q=' + encodeURIComponent(query) : '');
-    const resp = await authedFetch(url);
-    if (!resp.ok) { if (!allIcons.length) setStatus('Could not load the icon library (HTTP ' + resp.status + ').', true); return; }
-    const data = await resp.json();
-    allIcons = data.icons || [];
+    const [resp, own] = await Promise.all([authedFetch(url), loadOwnIcons(query)]);
+    if (!resp.ok && !own.length) { if (!allIcons.length) setStatus('Could not load the icon library (HTTP ' + resp.status + ').', true); return; }
+    const data = resp.ok ? await resp.json() : {};
+    const lib = data.icons || [];
+    libCount = lib.length;
+    allIcons = own.concat(lib);
     setStatus('');
     render();
   } catch (e) {
@@ -158,7 +175,7 @@ function render() {
   const grid = document.getElementById('grid');
   const empty = document.getElementById('empty');
   document.getElementById('count').textContent = allIcons.length;
-  document.getElementById('more').style.display = (allIcons.length >= limit && limit < 200) ? 'inline-block' : 'none';
+  document.getElementById('more').style.display = (libCount >= limit && limit < 200) ? 'inline-block' : 'none';
   if (!allIcons.length) {
     grid.innerHTML = '';
     empty.style.display = 'block';
