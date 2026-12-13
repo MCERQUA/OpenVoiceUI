@@ -323,7 +323,7 @@ export async function help() {
     ${block({ title: 'Talk to us', icon: 'support_agent',
       body: `<p style="margin:0 0 14px;color:var(--on-surface-variant);font-size:14.5px">
         Text or call — we answer during business hours and read everything overnight.</p>
-        ${btn({ label: 'Send a message', icon: 'sms' })}` })}
+        ${btn({ label: 'Send a message', icon: 'sms', href: '#/ask' })}` })}
   `)}
   ${block({ title: 'Common questions', icon: 'help', flush: true, body: rows([
     { icon: 'help', title: 'How do I approve something?', meta: 'Anything waiting shows on Home under "Your turn"' },

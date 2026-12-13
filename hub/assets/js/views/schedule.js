@@ -59,8 +59,9 @@ export async function overview({ api }) {
     .filter(it => it.date.startsWith(monthPrefix))
     .map(it => ({
       day: Number(it.date.slice(8, 10)),
-      title: it.time ? `${it.time} ${it.title}` : it.title,
-      kind: it.kind
+      label: it.time ? `${it.time} ${it.title}` : it.title,
+      kind: it.kind,
+      icon: it.source === 'job' ? 'construction' : 'event'
     }));
 
   const listBody = allItems.length

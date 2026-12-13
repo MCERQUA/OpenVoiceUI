@@ -19,6 +19,7 @@ import * as schedule from './schedule.js';
 import * as support from './support.js';
 import * as team from './team.js';
 import * as payments from './payments.js';
+import * as quotes from './quotes.js';
 import * as tools from './tools.js';
 import * as takeoffs from './takeoffs.js';
 
@@ -43,6 +44,9 @@ export const VIEWS = {
   'customers.contacts': customers.contacts,
   'customers.pipeline': customers.pipeline,
   'customers.jobs':     customers.jobs,
+
+  'quotes.index':       quotes.index,
+  'quotes.detail':      quotes.detail,
 
   'content.overview':  content.overview,
   'content.calendar':  content.calendar,
@@ -69,8 +73,10 @@ export const VIEWS = {
   'brand.photos':   brand.photos,
   'brand.vision':   brandVision.vision,
 
-  'tools.index':  tools.index,
-  'tools.page':   tools.page,
+  'tools.index':   tools.index,
+  'tools.starred': tools.starred,
+  'tools.all':     tools.all,
+  'tools.page':    tools.page,
 
   'ask.chat':     ask.chat,
   'ask.requests': ask.requests,

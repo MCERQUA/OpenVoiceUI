@@ -4,13 +4,17 @@
    one menu definition and one mount point.
    ========================================================================== */
 
-import { NAV, NAV_GROUPS, TABS, resolve, setTools } from './nav.js';
+import { NAV, NAV_GROUPS, TABS, resolve, setTools, setBrandVisionVisible } from './nav.js';
 import * as api from './api.js';
+import { isDefaultVisibleTool } from './adapters.js';
 import { icon, esc } from './ui.js';
 import { initTheme, syncControls } from './theme.js';
 import { VIEWS } from './views/index.js';
+import { renderToolDetailPanel } from './views/tools.js';
 import { isAdminHost, adminView, adminShell, loadAdminFeed } from './views/fleet.js';
+import { isBrandVisionEnabledResponse } from './views/brand-vision.js';
 import { buildSearchIndex, filterSearchItems } from './search.js';
+import { applyEmbedMode, buildFullHubUrl } from './embed.js';
 
 // jamdash.jam-bot.com shows the REAL client list (views/fleet.js); every other host is unchanged.
 const ADMIN = !api.isLive && isAdminHost();
@@ -18,6 +22,8 @@ const ADMIN = !api.isLive && isAdminHost();
 const $ = s => document.querySelector(s);
 const railNav = $('#railNav'), viewEl = $('#view'), tabbar = $('#tabbar');
 const crumbsEl = $('#topbarBreadcrumbs');
+const embedTitleEl = $('#embedTitle'), embedOpenFullEl = $('#embedOpenFull');
+let embedState = { embedded: false, viaQuery: false, viaFrame: false, reason: 'none' };
 let badges = {};
 // Strictly in-memory nav expand/collapse state (zero browser storage)
 const collapsedGroups = new Set();
@@ -38,8 +44,9 @@ function renderRail(activeSection, activePath) {
     if (!secs.length) return '';
     const isCollapsed = collapsedGroups.has(g.id);
     const itemsHtml = secs.map(s => {
+      const visiblePages = s.pages.filter(p => !p.hidden);
       const isActive = s.id === activeSection.id;
-      const multi = s.pages.length > 1;
+      const multi = visiblePages.length > 1;
       const isOpen = multi && (isActive || expandedSections.has(s.id));
       const count = s.badge ? badges[s.badge] : null;
       const head = `<div class="navitem">
@@ -51,7 +58,7 @@ function renderRail(activeSection, activePath) {
         ${multi ? `<button type="button" class="navlink__toggle${isOpen ? ' is-open' : ''}" data-section-toggle="${s.id}" aria-label="Toggle ${esc(s.label)} pages" aria-expanded="${isOpen}"><span class="material-symbols-outlined">expand_more</span></button>` : ''}
       </div>`;
       const sub = multi ? `<div class="subnav${isOpen ? ' is-open' : ''}">
-          ${s.pages.map(p => {
+          ${visiblePages.map(p => {
             const path = p.id ? `${s.id}/${p.id}` : s.id;
             return `<a class="sublink${path === activePath ? ' is-active' : ''}" href="#/${path}">
               <span class="sublink__dot"></span>${esc(p.label)}</a>`;
@@ -126,12 +133,24 @@ railNav.addEventListener('click', e => {
   }
 });
 
+function syncEmbedHeader(r) {
+  if (!embedState.embedded) return;
+  if (embedTitleEl) {
+    const isSub = Boolean(r.page && r.page.id);
+    embedTitleEl.textContent = isSub ? `${r.section.label} › ${r.page.label}` : r.section.label;
+  }
+  if (embedOpenFullEl) {
+    embedOpenFullEl.setAttribute('href', buildFullHubUrl(window.location.href));
+  }
+}
+
 /* ---------- router ---------- */
 async function route() {
   const r = resolve(location.hash);
   renderRail(r.section, r.path);
   renderBreadcrumbs(r);
   renderTabs(r.section);
+  syncEmbedHeader(r);
   closeDrawer();
 
   const render = ADMIN ? adminView : VIEWS[r.view];
@@ -150,7 +169,11 @@ async function route() {
     <div class="empty__title">Loading ${esc(r.page.label)}…</div></div></div>`;
 
   try {
-    viewEl.innerHTML = await render({ api, section: r.section, page: r.page, path: r.path, hash: location.hash });
+    viewEl.innerHTML = await render({ api, section: r.section, page: r.page, path: r.path, hash: location.hash, params: r.params });
+    if (r.section.id === 'tools') {
+      await hydrateToolsCatalogCache();
+      bindToolIframeEvents(viewEl);
+    }
   } catch (err) {
     // A view that throws shows an honest failure, not a white screen.
     viewEl.innerHTML = `<div class="card"><div class="empty">${icon('error')}
@@ -461,6 +484,39 @@ document.addEventListener('input', e => {
   if (e.target.closest('[data-rankings-search]')) applyRankingsFilter();
   if (e.target.closest('[data-articles-search]')) applyArticlesFilter();
   if (e.target.closest('[data-bv-search]')) applyBrandVisionEvidenceFilter();
+  if (e.target.closest('[data-tools-search]')) applyToolsFilter();
+  if (e.target.closest('[data-quotes-search]')) applyQuotesFilter();
+});
+
+/* Quotes & estimates: pure in-DOM status filterbar + search input (zero browser storage) */
+function applyQuotesFilter() {
+  const tbl = document.getElementById('quotesTable');
+  if (!tbl) return;
+  const activeBtn = document.querySelector('[data-filter-group="quotes"] .chip.is-active');
+  const mode = activeBtn ? (activeBtn.dataset.quotesFilter || 'all') : 'all';
+  const searchEl = document.querySelector('[data-quotes-search]');
+  const q = searchEl ? searchEl.value.trim().toLowerCase() : '';
+  for (const tr of tbl.querySelectorAll('tbody tr')) {
+    const st = tr.dataset.quoteStatus || '';
+    const hay = tr.dataset.quoteSearch || '';
+    const matchMode = mode === 'all' || st === mode;
+    const matchText = !q || hay.includes(q);
+    tr.hidden = !(matchMode && matchText);
+  }
+}
+
+document.addEventListener('click', e => {
+  const qChip = e.target.closest('[data-quotes-filter]');
+  if (!qChip) return;
+  const group = qChip.closest('[data-filter-group="quotes"]');
+  if (group) {
+    for (const b of group.querySelectorAll('.chip')) {
+      const on = b === qChip;
+      b.classList.toggle('is-active', on);
+      b.setAttribute('aria-pressed', String(on));
+    }
+  }
+  applyQuotesFilter();
 });
 
 /* Brand > Story & direction: 5-tab switcher + evidence tag/text filter (pure DOM, zero storage) */
@@ -507,6 +563,52 @@ document.addEventListener('click', e => {
       }
     }
     applyBrandVisionEvidenceFilter();
+    return;
+  }
+
+  /* Brand > Logos & assets: pure in-DOM section filter (zero storage) */
+  const brandChip = e.target.closest('[data-brand-assets-filter]');
+  if (brandChip) {
+    const group = brandChip.closest('[data-filter-group="brand-assets"]');
+    if (group) {
+      for (const b of group.querySelectorAll('.chip')) {
+        const on = b === brandChip;
+        b.classList.toggle('is-active', on);
+        b.setAttribute('aria-pressed', String(on));
+      }
+    }
+    const mode = brandChip.dataset.brandAssetsFilter || 'all';
+    for (const sec of document.querySelectorAll('[data-brand-asset-sec]')) {
+      sec.hidden = !(mode === 'all' || sec.dataset.brandAssetSec === mode);
+    }
+    return;
+  }
+
+  /* Brand > Voice & Colours: copy-to-clipboard buttons & swatches (pure DOM, zero storage) */
+  const copyEl = e.target.closest('[data-copy-text]');
+  if (copyEl) {
+    e.preventDefault();
+    const text = copyEl.dataset.copyText || '';
+    if (!text) return;
+    const markCopied = () => {
+      copyEl.dataset.copied = '1';
+      const labelEl = copyEl.querySelector('[data-copy-label]');
+      if (labelEl) {
+        const orig = labelEl.dataset.origLabel || labelEl.textContent;
+        labelEl.dataset.origLabel = orig;
+        labelEl.textContent = 'Copied';
+        setTimeout(() => {
+          labelEl.textContent = orig;
+          delete copyEl.dataset.copied;
+        }, 1800);
+      } else {
+        setTimeout(() => { delete copyEl.dataset.copied; }, 1800);
+      }
+    };
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      navigator.clipboard.writeText(text).catch(() => {});
+    }
+    markCopied();
   }
 });
 
@@ -750,6 +852,390 @@ document.addEventListener('submit', async e => {
   }
 });
 
+/* ---------- Your Tools (P0-B): catalog filter, live iframe preview, owner actions, archive modal ----------
+   Strictly in-memory state (zero browser storage). Writes are NEVER optimistic: UI updates only after
+   server confirms; 403 locked / 429 cooldown / 5xx render honest inline feedback. */
+let toolsCatalogPages = [];
+let toolsCatalogDegraded = false;
+
+async function hydrateToolsCatalogCache() {
+  try {
+    const res = await api.getToolsCatalog();
+    if (res && res.ok && res.data && Array.isArray(res.data.pages)) {
+      toolsCatalogPages = res.data.pages.slice();
+      toolsCatalogDegraded = Boolean(res.data.degraded);
+      setTools(toolsCatalogPages);
+    }
+  } catch (_) { /* view already rendered honest error state */ }
+}
+
+function findToolBySlug(slug) {
+  const s = String(slug || '').trim();
+  return toolsCatalogPages.find(t => t.slug === s || t.id === s) || null;
+}
+
+function setToolStatus(container, message, kind = '') {
+  const el = container?.querySelector?.('[data-tool-action-status]') || document.querySelector('[data-tool-action-status]');
+  if (!el) return;
+  el.className = `tool-detail__status${kind ? ` tool-detail__status--${kind}` : ''}`;
+  el.textContent = message || '';
+}
+
+function updateToolsFilterCounts() {
+  const gridEl = document.getElementById('toolsGrid');
+  if (!gridEl) return;
+  const cards = [...gridEl.querySelectorAll('[data-tool-card]')];
+  let featured = 0, starred = 0, total = 0, scratchCount = 0;
+  const catCounts = new Map();
+  for (const c of cards) {
+    total++;
+    const isStar = c.dataset.toolStarred === '1';
+    const isDef = c.dataset.toolDefault === '1';
+    const isScr = c.dataset.toolScratch === '1';
+    if (isStar) starred++;
+    if (isDef || isStar) featured++;
+    if (isScr) scratchCount++;
+    else {
+      const cat = c.dataset.toolCategory || '';
+      if (cat) catCounts.set(cat, (catCounts.get(cat) || 0) + 1);
+    }
+  }
+  const group = document.querySelector('[data-filter-group="tools"]');
+  if (group) {
+    for (const chip of group.querySelectorAll('[data-tools-filter]')) {
+      const mode = chip.dataset.toolsFilter;
+      const cntEl = chip.querySelector('.chip__count');
+      if (!cntEl) continue;
+      if (mode === 'featured') cntEl.textContent = String(featured);
+      else if (mode === 'starred') cntEl.textContent = String(starred);
+      else if (mode === 'all') cntEl.textContent = String(total);
+      else cntEl.textContent = String(catCounts.get(mode) || 0);
+    }
+  }
+  const hintText = document.getElementById('toolsScratchHintText');
+  if (hintText) {
+    hintText.innerHTML = `Showing starred and categorized tools. ${esc(scratchCount)} scratch ${scratchCount === 1 ? 'page is' : 'pages are'} hidden — search or click <strong>All</strong> to view them.`;
+  }
+}
+
+function applyToolsFilter() {
+  const gridEl = document.getElementById('toolsGrid');
+  if (!gridEl) return;
+  const activeChip = document.querySelector('[data-filter-group="tools"] .chip.is-active');
+  const mode = activeChip ? (activeChip.dataset.toolsFilter || 'featured') : 'featured';
+  const searchEl = document.querySelector('[data-tools-search]');
+  const q = searchEl ? searchEl.value.trim().toLowerCase() : '';
+  const tokens = q ? q.split(/\s+/).filter(Boolean) : [];
+  let visibleCount = 0;
+  let scratchHiddenCount = 0;
+  for (const card of gridEl.querySelectorAll('[data-tool-card]')) {
+    const isStar = card.dataset.toolStarred === '1';
+    const isDef = card.dataset.toolDefault === '1';
+    const isScr = card.dataset.toolScratch === '1';
+    const cat = card.dataset.toolCategory || '';
+    const hay = card.dataset.toolSearch || '';
+    let show = false;
+    if (tokens.length) {
+      show = tokens.every(tok => hay.includes(tok));
+    } else if (mode === 'all') {
+      show = true;
+    } else if (mode === 'starred') {
+      show = isStar;
+    } else if (mode === 'featured') {
+      show = isDef || isStar;
+    } else {
+      show = cat === mode;
+    }
+    card.hidden = !show;
+    if (show) visibleCount++;
+    else if (!tokens.length && mode === 'featured' && isScr) scratchHiddenCount++;
+  }
+  const hint = document.getElementById('toolsScratchHint');
+  if (hint) hint.hidden = !(mode === 'featured' && !tokens.length && scratchHiddenCount > 0);
+  const emptyBox = document.getElementById('toolsFilterEmpty');
+  if (emptyBox) emptyBox.hidden = visibleCount > 0;
+}
+
+function bindToolIframeEvents(scopeEl) {
+  if (!scopeEl) return;
+  for (const iframe of scopeEl.querySelectorAll('[data-tool-iframe]')) {
+    if (iframe.dataset.bound === '1') continue;
+    iframe.dataset.bound = '1';
+    const wrap = iframe.closest('.tool-preview__wrap');
+    const loading = wrap?.querySelector('[data-tool-iframe-loading]');
+    const fallback = wrap?.querySelector('[data-tool-iframe-fallback]');
+    const fallbackNote = wrap?.querySelector('[data-tool-iframe-fallback-note]');
+    let settled = false;
+    const showFallback = (reason) => {
+      settled = true;
+      if (loading) loading.hidden = true;
+      iframe.hidden = true;
+      if (fallback) fallback.hidden = false;
+      if (fallbackNote && reason) fallbackNote.textContent = reason;
+    };
+    const onLoad = () => {
+      settled = true;
+      if (loading) loading.hidden = true;
+      try {
+        const doc = iframe.contentDocument;
+        if (!doc) {
+          showFallback('This page could not be previewed inside the frame. Use Open in new tab.');
+          return;
+        }
+        const txt = (doc.body?.textContent || '').trim();
+        const hasChildren = (doc.body?.children?.length || 0) > 0;
+        const title = String(doc.title || '').toLowerCase();
+        if ((!hasChildren && !txt) || /\b(404 not found|500 internal server error|bad gateway)\b/.test(title)) {
+          showFallback('The page preview returned an empty or error response. Try Open in new tab.');
+          return;
+        }
+      } catch (_) {
+        showFallback('Preview blocked by browser frame policy. Use Open in new tab.');
+        return;
+      }
+      iframe.dataset.loaded = '1';
+    };
+    iframe.addEventListener('load', onLoad);
+    iframe.addEventListener('error', () => showFallback('Preview failed to load. Try Open in new tab.'));
+    setTimeout(() => {
+      if (!settled && loading && !loading.hidden) {
+        showFallback('Preview took too long to respond. Try Open in new tab.');
+      }
+    }, 12000);
+  }
+}
+
+function syncToolStarDom(slug, starred) {
+  const tool = findToolBySlug(slug);
+  if (tool) {
+    tool.starred = starred;
+    tool.default_visible = isDefaultVisibleTool(tool);
+  }
+  const card = document.querySelector(`[data-tool-card="${CSS.escape(slug)}"]`);
+  if (card) {
+    card.dataset.toolStarred = starred ? '1' : '0';
+    if (tool) card.dataset.toolDefault = tool.default_visible ? '1' : '0';
+  }
+  for (const btn of document.querySelectorAll(`[data-tool-star="${CSS.escape(slug)}"]`)) {
+    btn.dataset.starred = starred ? '1' : '0';
+    btn.setAttribute('aria-pressed', String(starred));
+    if (btn.classList.contains('tool-card__star')) {
+      btn.classList.toggle('is-starred', starred);
+      btn.innerHTML = icon(starred ? 'star' : 'star_outline');
+      btn.title = starred ? 'Unstar' : 'Star';
+    } else {
+      btn.classList.toggle('is-active-action', starred);
+      btn.innerHTML = `${icon(starred ? 'star' : 'star_outline')}<span>${starred ? 'Unstar' : 'Star'}</span>`;
+    }
+  }
+  updateToolsFilterCounts();
+  applyToolsFilter();
+}
+
+function syncToolVisibilityDom(slug, isPublic, isLocked = false) {
+  const tool = findToolBySlug(slug);
+  if (tool) {
+    tool.is_public = isPublic;
+    if (isLocked) tool.is_locked = true;
+  }
+  const card = document.querySelector(`[data-tool-card="${CSS.escape(slug)}"]`);
+  if (card) {
+    card.dataset.toolPublic = isPublic ? '1' : '0';
+    if (isLocked) card.dataset.toolLocked = '1';
+  }
+  for (const pillEl of document.querySelectorAll(`[data-tool-vis-pill="${CSS.escape(slug)}"]`)) {
+    pillEl.className = `pill ${isPublic ? 'pill--ok' : 'pill--neutral'}`;
+    pillEl.innerHTML = isPublic ? `${icon('public')}Public` : `${icon('visibility_off')}Private`;
+  }
+  for (const btn of document.querySelectorAll(`[data-tool-visibility="${CSS.escape(slug)}"]`)) {
+    btn.dataset.isPublic = isPublic ? '1' : '0';
+    btn.setAttribute('aria-pressed', String(isPublic));
+    if (isLocked) {
+      btn.dataset.isLocked = '1';
+      btn.disabled = true;
+      btn.innerHTML = `${icon('lock')}<span>Visibility locked</span>`;
+    } else {
+      btn.innerHTML = `${icon(isPublic ? 'visibility_off' : 'public')}<span>${isPublic ? 'Make Private' : 'Make Public'}</span>`;
+    }
+  }
+}
+
+function closeToolArchiveModal() {
+  const modal = document.getElementById('toolArchiveModal');
+  if (modal) modal.hidden = true;
+  const st = document.getElementById('toolArchiveModalStatus');
+  if (st) st.textContent = '';
+}
+
+document.addEventListener('click', async e => {
+  const filterChip = e.target.closest('[data-tools-filter]');
+  if (filterChip) {
+    const group = filterChip.closest('[data-filter-group="tools"]');
+    if (group) {
+      for (const b of group.querySelectorAll('.chip')) {
+        const on = b === filterChip;
+        b.classList.toggle('is-active', on);
+        b.setAttribute('aria-pressed', String(on));
+      }
+    }
+    applyToolsFilter();
+    return;
+  }
+
+  const openPrev = e.target.closest('[data-tool-open-preview]');
+  if (openPrev) {
+    e.preventDefault();
+    const slug = openPrev.dataset.toolOpenPreview;
+    if (!toolsCatalogPages.length) await hydrateToolsCatalogCache();
+    const tool = findToolBySlug(slug);
+    const drawer = document.getElementById('toolPreviewDrawer');
+    if (!tool || !drawer) return;
+    drawer.innerHTML = renderToolDetailPanel(tool, {
+      standalone: false,
+      degraded: toolsCatalogDegraded,
+      isLive: api.isLive
+    });
+    drawer.hidden = false;
+    bindToolIframeEvents(drawer);
+    drawer.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+    return;
+  }
+
+  if (e.target.closest('[data-tool-preview-close]')) {
+    const drawer = document.getElementById('toolPreviewDrawer');
+    if (drawer) {
+      drawer.hidden = true;
+      drawer.innerHTML = '';
+    }
+    return;
+  }
+
+  const expandBtn = e.target.closest('[data-tool-iframe-expand]');
+  if (expandBtn) {
+    const stage = expandBtn.closest('[data-tool-preview-stage]');
+    if (!stage) return;
+    const expanded = stage.classList.toggle('is-expanded');
+    expandBtn.setAttribute('aria-pressed', String(expanded));
+    expandBtn.innerHTML = `${icon(expanded ? 'close_fullscreen' : 'open_in_full')}${expanded ? 'Compact' : 'Expand'}`;
+    return;
+  }
+
+  const starBtn = e.target.closest('[data-tool-star]');
+  if (starBtn) {
+    e.preventDefault();
+    e.stopPropagation();
+    const slug = starBtn.dataset.toolStar;
+    const nextStarred = starBtn.dataset.starred !== '1';
+    const detailWrap = starBtn.closest('[data-tool-detail]');
+    if (!api.isLive) {
+      setToolStatus(detailWrap, 'Sample data mode — star changes save only on a live business hub.', 'warn');
+      return;
+    }
+    starBtn.disabled = true;
+    setToolStatus(detailWrap, nextStarred ? 'Starring…' : 'Removing star…', '');
+    const r = await api.setToolStar(slug, nextStarred);
+    starBtn.disabled = false;
+    if (r.ok) {
+      syncToolStarDom(slug, r.starred);
+      setToolStatus(detailWrap, r.starred ? 'Starred and pinned to Featured tools.' : 'Removed from Starred tools.', 'ok');
+    } else {
+      setToolStatus(detailWrap, `Could not update star: ${r.error}`, 'err');
+    }
+    return;
+  }
+
+  const visBtn = e.target.closest('[data-tool-visibility]');
+  if (visBtn) {
+    e.preventDefault();
+    if (visBtn.disabled || visBtn.dataset.isLocked === '1') return;
+    const slug = visBtn.dataset.toolVisibility;
+    const nextPublic = visBtn.dataset.isPublic !== '1';
+    const detailWrap = visBtn.closest('[data-tool-detail]');
+    if (!api.isLive) {
+      setToolStatus(detailWrap, 'Sample data mode — visibility changes save only on a live business hub.', 'warn');
+      return;
+    }
+    visBtn.disabled = true;
+    setToolStatus(detailWrap, nextPublic ? 'Making public…' : 'Making private…', '');
+    const r = await api.setToolVisibility(slug, nextPublic);
+    if (r.ok) {
+      visBtn.disabled = false;
+      syncToolVisibilityDom(slug, r.is_public, r.is_locked);
+      setToolStatus(detailWrap, r.is_public ? 'Page is now Public.' : 'Page is now Private.', 'ok');
+    } else if (r.status === 403 && r.locked) {
+      syncToolVisibilityDom(slug, visBtn.dataset.isPublic === '1', true);
+      const archBtn = detailWrap?.querySelector('[data-tool-archive-open]');
+      if (archBtn) archBtn.disabled = true;
+      setToolStatus(detailWrap, r.error, 'err');
+    } else {
+      visBtn.disabled = false;
+      setToolStatus(detailWrap, r.error, 'err');
+    }
+    return;
+  }
+
+  const archOpenBtn = e.target.closest('[data-tool-archive-open]');
+  if (archOpenBtn) {
+    e.preventDefault();
+    if (archOpenBtn.disabled) return;
+    const slug = archOpenBtn.dataset.toolArchiveOpen;
+    const name = archOpenBtn.dataset.toolArchiveName || slug;
+    const modal = document.getElementById('toolArchiveModal');
+    const targetName = document.getElementById('toolArchiveTargetName');
+    const confirmBtn = document.getElementById('toolArchiveConfirmBtn');
+    const statusEl = document.getElementById('toolArchiveModalStatus');
+    if (!modal || !confirmBtn) return;
+    if (targetName) targetName.textContent = name;
+    confirmBtn.dataset.toolArchiveConfirm = slug;
+    confirmBtn.disabled = false;
+    if (statusEl) statusEl.textContent = '';
+    modal.hidden = false;
+    return;
+  }
+
+  if (e.target.closest('[data-tool-archive-cancel]')) {
+    e.preventDefault();
+    closeToolArchiveModal();
+    return;
+  }
+
+  const archConfirmBtn = e.target.closest('[data-tool-archive-confirm]');
+  if (archConfirmBtn) {
+    e.preventDefault();
+    const slug = archConfirmBtn.dataset.toolArchiveConfirm;
+    const statusEl = document.getElementById('toolArchiveModalStatus');
+    if (!slug) return;
+    if (!api.isLive) {
+      if (statusEl) statusEl.textContent = 'Sample data mode — archiving runs only on a live business hub.';
+      return;
+    }
+    archConfirmBtn.disabled = true;
+    if (statusEl) statusEl.textContent = 'Archiving page (.html to .bak)…';
+    const r = await api.archiveTool(slug);
+    if (!r.ok) {
+      archConfirmBtn.disabled = false;
+      if (statusEl) statusEl.textContent = `Could not archive: ${r.error}`;
+      return;
+    }
+    closeToolArchiveModal();
+    toolsCatalogPages = toolsCatalogPages.filter(t => t.slug !== slug && t.id !== slug);
+    setTools(toolsCatalogPages);
+    const card = document.querySelector(`[data-tool-card="${CSS.escape(slug)}"]`);
+    if (card) card.remove();
+    const drawer = document.getElementById('toolPreviewDrawer');
+    if (drawer) {
+      drawer.hidden = false;
+      drawer.innerHTML = `<div class="note">${icon('archive')}<span>${esc(r.message || 'Page archived — file moved to .bak on disk (not deleted).')}</span></div>`;
+    }
+    const standaloneRoot = document.querySelector('[data-tools-standalone="1"]');
+    if (standaloneRoot) {
+      standaloneRoot.innerHTML = `<div class="card"><div class="empty">${icon('archive')}<div class="empty__title">Page archived</div><div class="empty__note">${esc(r.message || 'File moved from .html to .bak on disk and hidden from Your Tools.')}</div><a class="btn btn--ghost" href="#/tools" style="margin-top:12px">${icon('arrow_back')}Back to Your Tools</a></div></div>`;
+    }
+    updateToolsFilterCounts();
+    applyToolsFilter();
+  }
+});
+
 /* ---------- Global Find-My-Stuff Search Palette (STRICTLY in-memory; ZERO storage/history) ---------- */
 const cmdkEl = $('#searchPalette');
 const cmdkInput = $('#cmdkInput');
@@ -807,7 +1293,7 @@ async function hydrateCmdkData() {
     const safeGet = async key => {
       try { const r = await api.get(key); return r.ok ? r.data : null; } catch (_) { return null; }
     };
-    const [course, seoKeywords, seoReports, brandKit, leads, crm, sites, packs] = await Promise.all([
+    const [course, seoKeywords, seoReports, brandKit, leads, crm, sites, packs, toolsCatalog] = await Promise.all([
       safeGet('course.state'),
       safeGet('seo.keywords'),
       safeGet('seo.reports'),
@@ -815,7 +1301,8 @@ async function hydrateCmdkData() {
       safeGet('leads.list'),
       safeGet('crm.pipeline'),
       api.isLive ? safeGet('website.sites') : Promise.resolve(null),
-      api.isLive ? safeGet('biz.packs') : Promise.resolve(null)
+      api.isLive ? safeGet('biz.packs') : Promise.resolve(null),
+      api.getToolsCatalog().then(r => (r.ok ? r.data : null)).catch(() => null)
     ]);
     if (course) data.course = course;
     if (seoKeywords) data.seoKeywords = seoKeywords;
@@ -823,6 +1310,7 @@ async function hydrateCmdkData() {
     if (brandKit) data.brandKit = brandKit;
     if (leads) data.leads = leads;
     if (crm) data.crm = crm;
+    if (toolsCatalog) data.toolsCatalog = toolsCatalog;
 
     const folder = sites && Array.isArray(sites.sites) && sites.sites[0] ? sites.sites[0].folder : null;
     const followUps = [];
@@ -892,6 +1380,14 @@ cmdkInput?.addEventListener('input', () => {
 });
 
 document.addEventListener('keydown', e => {
+  if (e.key === 'Escape') {
+    const toolModal = document.getElementById('toolArchiveModal');
+    if (toolModal && !toolModal.hidden) {
+      e.preventDefault();
+      closeToolArchiveModal();
+      return;
+    }
+  }
   if ((e.metaKey || e.ctrlKey) && String(e.key || '').toLowerCase() === 'k') {
     e.preventDefault();
     if (cmdkEl && !cmdkEl.hidden) closeSearchPalette();
@@ -934,6 +1430,7 @@ async function liveShell() {
 
 (async function boot() {
   initTheme();
+  embedState = applyEmbedMode(document, window);
   if (ADMIN) {
     // real client list: no demo business, no demo badge counts (badges stays {})
     document.documentElement.dataset.mode = 'admin';
@@ -956,7 +1453,13 @@ async function liveShell() {
   const bp = api.badges().then(b => { badges = b; });
   if (api.isLive) { liveShell().catch(() => {}); }
   else await bp;
-  if (api.isLive) { const t = await api.get('tools.pages'); if (t.ok) setTools(t.data.pages); }
+  if (api.isLive) {
+    const [, bv] = await Promise.all([
+      hydrateToolsCatalogCache(),
+      api.get('brand.vision')
+    ]);
+    setBrandVisionVisible(isBrandVisionEnabledResponse(bv));
+  }
   await route();
   if (api.isLive) { await bp.catch(() => {}); const r = resolve(location.hash); renderRail(r.section, r.path); }
 })();

@@ -953,6 +953,7 @@ function jobsList(raw) {
       const legacyName = jd.contact && jd.contact.data && firstOf(jd.contact.data, ['name']);
       const status = firstOf(jd, ['status', 'stage']);
       return {
+        record_id: j.id ? String(j.id) : null,
         id: firstOf(jd, ['job_number', 'number']) || '—',
         title: firstOf(jd, ['title', 'service_type']) || '—',
         customer: includedName(j) || legacyName || firstOf(jd, ['customer_name']) || '—',
@@ -962,6 +963,204 @@ function jobsList(raw) {
         status: status ? stageLabel(String(status)) : '—'
       };
     })
+  };
+}
+
+/** estimates.list: raw = [estimate list, line_item list] (or single estimate list).
+    Accepts OVU { records: [{ id, data, included }] } AND flat { items: [...] } envelopes;
+    throws ShapeError when neither records[] nor items[] is present. Empty list returns
+    honest empty model (quotes: [], has_data: false, test_data: false) — never fake rows. */
+const EST_STATUS_LABEL = {
+  draft: 'Draft',
+  issued: 'Issued',
+  sent: 'Sent',
+  accepted: 'Accepted',
+  declined: 'Declined',
+  superseded: 'Superseded',
+  expired: 'Expired'
+};
+const EST_OPEN_STATUSES = new Set(['issued', 'sent']);
+const ESTIMATE_PAGE_LIMIT = 200;
+const ESTIMATE_LINE_ITEM_PAGE_LIMIT = 500;
+
+function detectListCap(raw, rows, pageLimit) {
+  const loaded = Array.isArray(rows) ? rows.length : 0;
+  if (!raw || typeof raw !== 'object') {
+    return { truncated: false, loaded, total: null, limit: pageLimit };
+  }
+  const nextCursor = raw.next_cursor;
+  const hasNextCursor = nextCursor !== null && nextCursor !== undefined && String(nextCursor).trim() !== '';
+  const hasMore = raw.has_more === true;
+  const totalNum = finiteNum(firstOf(raw, ['total', 'total_count', 'count']));
+  const totalExceeds = totalNum !== null && totalNum > loaded;
+  const explicitLimit = finiteNum(raw.limit);
+  const cap = explicitLimit !== null && explicitLimit > 0 ? explicitLimit : pageLimit;
+  const truncated = hasNextCursor || hasMore || totalExceeds || (cap > 0 && loaded >= cap);
+  return {
+    truncated,
+    loaded,
+    total: totalExceeds ? totalNum : null,
+    limit: cap
+  };
+}
+
+function extractListRows(key, raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new ShapeError(key, 'root');
+  if ('records' in raw) {
+    if (!Array.isArray(raw.records)) throw new ShapeError(key, 'records (array)');
+    return raw.records;
+  }
+  if ('items' in raw) {
+    if (!Array.isArray(raw.items)) throw new ShapeError(key, 'items (array)');
+    return raw.items;
+  }
+  throw new ShapeError(key, 'records|items');
+}
+
+function recordFields(rec) {
+  if (rec && rec.data && typeof rec.data === 'object' && !Array.isArray(rec.data)) return rec.data;
+  return (rec && typeof rec === 'object') ? rec : {};
+}
+
+function moneyField(obj, dollarKeys, centKeys) {
+  const d = finiteNum(firstOf(obj, dollarKeys));
+  if (d !== null) return Math.round(d * 100) / 100;
+  const c = finiteNum(firstOf(obj, centKeys));
+  if (c !== null) return Math.round(c) / 100;
+  return null;
+}
+
+function normLineItem(rec, idx, fallbackEstimateId = null) {
+  const d = recordFields(rec);
+  const parentCol = d.parent_collection ? String(d.parent_collection).trim().toLowerCase() : null;
+  const hasExplicitEstId = firstOf(d, ['estimate_id', 'quote_id']) !== null;
+  if (parentCol && parentCol !== 'estimate' && !hasExplicitEstId) return null;
+  const estId = firstOf(d, ['parent_id', 'estimate_id', 'quote_id']) || fallbackEstimateId;
+  if (!estId) return null;
+  const qty = finiteNum(firstOf(d, ['qty', 'quantity']));
+  const rate = moneyField(d, ['rate', 'unit_price', 'price'], ['unit_price_cents', 'rate_cents', 'price_cents']);
+  let amount = moneyField(d, ['amount', 'total', 'line_total'], ['amount_cents', 'total_cents', 'line_total_cents']);
+  if (amount === null && qty !== null && rate !== null) {
+    amount = Math.round(qty * rate * 100) / 100;
+  }
+  const order = finiteNum(firstOf(d, ['order', 'sort_order', 'position']));
+  return {
+    id: String((rec && rec.id) || d.id || `li-${idx + 1}`),
+    estimate_id: String(estId),
+    description: String(firstOf(d, ['description', 'name', 'title', 'label']) || 'Line item'),
+    qty,
+    unit: String(firstOf(d, ['unit']) || ''),
+    rate,
+    amount,
+    order: order !== null ? order : idx + 1
+  };
+}
+
+function estimatesList(raws, ctx = {}) {
+  const K = 'estimates.list';
+  const now = ctx.now || new Date();
+  const [estRaw, lineRaw] = Array.isArray(raws) ? raws : [raws, null];
+  const estRecs = extractListRows(`${K}:estimate`, estRaw);
+  const lineRecs = lineRaw ? extractListRows(`${K}:line_item`, lineRaw) : [];
+  const estCap = detectListCap(estRaw, estRecs, ESTIMATE_PAGE_LIMIT);
+  const lineCap = detectListCap(lineRaw, lineRecs, ESTIMATE_LINE_ITEM_PAGE_LIMIT);
+
+  const byEstimate = new Map();
+  lineRecs.forEach((r, idx) => {
+    const li = normLineItem(r, idx, null);
+    if (!li) return;
+    if (!byEstimate.has(li.estimate_id)) byEstimate.set(li.estimate_id, []);
+    byEstimate.get(li.estimate_id).push(li);
+  });
+  for (const list of byEstimate.values()) {
+    list.sort((a, b) => a.order - b.order);
+  }
+
+  const quotes = estRecs.map((rec, idx) => {
+    const d = recordFields(rec);
+    const id = String((rec && rec.id) || d.id || `est-${idx + 1}`);
+    const number = String(firstOf(d, ['version_label', 'estimate_number', 'quote_number', 'number']) || '');
+    const title = String(firstOf(d, ['title', 'name', 'subject']) || (number ? `Quote ${number}` : 'Untitled quote'));
+    const legacyContact = d.contact && d.contact.data && firstOf(d.contact.data, ['name', 'company_name']);
+    const customer = includedName(rec, 'contact_id')
+      || legacyContact
+      || firstOf(d, ['customer_name', 'client_name', 'contact_name'])
+      || '—';
+    const rawStatus = String(firstOf(d, ['status']) || '').trim().toLowerCase();
+    const status = rawStatus === 'approved' ? 'accepted'
+      : rawStatus === 'rejected' ? 'declined'
+      : (rawStatus || 'unrecorded');
+    const status_label = EST_STATUS_LABEL[status]
+      || (status === 'unrecorded' ? 'Status not recorded' : cap(status.replace(/_/g, ' ')));
+    const is_open = EST_OPEN_STATUSES.has(status);
+    const subtotal = moneyField(d, ['subtotal'], ['subtotal_cents']);
+    const tax = moneyField(d, ['tax', 'tax_amount'], ['tax_cents', 'tax_amount_cents']);
+    const total = moneyField(d, ['total', 'total_amount', 'amount'], ['total_cents', 'amount_cents']);
+    const validRaw = firstOf(d, ['valid_until', 'expires_at', 'expiry_date']);
+    const sentRaw = firstOf(d, ['sent_at']);
+    const acceptedRaw = firstOf(d, ['accepted_at']);
+    const updatedRaw = (rec && rec.updated_at) || d.updated_at || (rec && rec.created_at) || d.created_at || null;
+
+    const linkedItems = byEstimate.get(id) || [];
+    const embeddedItems = !linkedItems.length && Array.isArray(d.lines)
+      ? d.lines.map((l, i) => normLineItem(l, i, id)).filter(Boolean)
+      : [];
+    const line_items = (linkedItems.length ? linkedItems : embeddedItems).map(({ estimate_id, ...rest }) => rest);
+
+    return {
+      id,
+      number,
+      title,
+      customer,
+      job_id: firstOf(d, ['job_id']) ? String(firstOf(d, ['job_id'])) : null,
+      status,
+      status_label,
+      is_open,
+      subtotal,
+      tax,
+      total,
+      valid_until: validRaw ? dateLabel(validRaw) : '—',
+      valid_until_raw: validRaw ? String(validRaw) : null,
+      sent_at: sentRaw ? dateLabel(sentRaw) : null,
+      accepted_at: acceptedRaw ? dateLabel(acceptedRaw) : null,
+      updated_at: updatedRaw ? String(updatedRaw) : null,
+      when: updatedRaw ? when(updatedRaw, now) : '—',
+      notes: typeof d.notes === 'string' ? d.notes.trim() : '',
+      frozen: flagOrNull(d.frozen),
+      line_items
+    };
+  });
+
+  const counts = {
+    total: quotes.length,
+    open: quotes.filter(q => q.is_open).length,
+    draft: quotes.filter(q => q.status === 'draft').length,
+    issued: quotes.filter(q => q.status === 'issued').length,
+    sent: quotes.filter(q => q.status === 'sent').length,
+    accepted: quotes.filter(q => q.status === 'accepted').length,
+    declined: quotes.filter(q => q.status === 'declined').length,
+    superseded: quotes.filter(q => q.status === 'superseded').length,
+    expired: quotes.filter(q => q.status === 'expired').length
+  };
+
+  const openTotals = quotes.filter(q => q.is_open && q.total !== null).map(q => q.total);
+  const accTotals = quotes.filter(q => q.status === 'accepted' && q.total !== null).map(q => q.total);
+  const open_value = openTotals.length ? Math.round(openTotals.reduce((a, b) => a + b, 0) * 100) / 100 : null;
+  const accepted_value = accTotals.length ? Math.round(accTotals.reduce((a, b) => a + b, 0) * 100) / 100 : null;
+
+  return {
+    test_data: false,
+    has_data: quotes.length > 0,
+    counts,
+    open_value,
+    accepted_value,
+    line_items_truncated: lineCap.truncated,
+    line_items_loaded: lineCap.loaded,
+    line_items_total: lineCap.total,
+    estimates_truncated: estCap.truncated,
+    estimates_loaded: estCap.loaded,
+    estimates_total: estCap.total,
+    quotes
   };
 }
 
@@ -1431,16 +1630,190 @@ function adsRecords(key) {
   });
 }
 
-/* ---------- Your Tools (GET /api/biz/v1/registry/pages) ----------
-   The business's own registered canvas pages. A link is ONLY ever built from the validated bare page file name,
-   as /pages/<file> on this business's own host: the registry's own url-ish text is never used, so a row can never
-   point at claude.ai / claude.site / another business (mac 375 hard rule). Archived rows and bad names are dropped. */
-const TOOL_FILE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,80}\.html$/;
+/* ---------- Your Tools (GET /api/biz/v1/tools/catalog & legacy /api/biz/v1/registry/pages) ----------
+   The business's own canvas pages & tools. Every link is built ONLY from a validated bare .html file name
+   as /pages/<file> on this business's own host (no external hosts, no path traversal, no javascript: URLs).
+   Dot-filenames (e.g. report.v2.html) are allowed as long as they contain no '..' segment. */
+const TOOL_FILE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,154}\.html$/;
+const TOOL_SLUG = /^[A-Za-z0-9][A-Za-z0-9._-]{0,154}$/;
+export const SCRATCH_CATEGORIES = new Set([
+  'uncategorized', 'tasks', 'task', 'weather', 'scratch', 'scratchpad',
+  'entertainment', 'misc', 'temp', 'tmp', 'notes', 'general', 'other'
+]);
+
+function isSafeToolFile(file) {
+  return typeof file === 'string' && TOOL_FILE.test(file) && !file.includes('..');
+}
+
+function normalizeCategory(rawCat) {
+  const s = String(rawCat || '').trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '');
+  return s || 'uncategorized';
+}
+
+function humanizeCategory(cat) {
+  const c = normalizeCategory(cat);
+  const KNOWN = {
+    estimators: 'Estimators',
+    quoting: 'Quoting',
+    quotes: 'Quotes',
+    calculators: 'Calculators',
+    operations: 'Operations',
+    reports: 'Reports',
+    dashboards: 'Dashboards',
+    marketing: 'Marketing',
+    sales: 'Sales',
+    crm: 'Customers',
+    jobs: 'Jobs',
+    finance: 'Finances',
+    checklists: 'Checklists',
+    tools: 'Business Tools',
+    uncategorized: 'Uncategorized',
+    tasks: 'Tasks',
+    weather: 'Weather',
+    scratch: 'Scratch',
+    scratchpad: 'Scratchpad',
+    entertainment: 'Entertainment',
+    notes: 'Notes',
+    misc: 'Misc'
+  };
+  if (KNOWN[c]) return KNOWN[c];
+  return c.split(/[-_]+/).filter(Boolean).map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ') || 'Uncategorized';
+}
+
+export function isScratchTool(tool) {
+  if (!tool || typeof tool !== 'object') return true;
+  const cat = normalizeCategory(tool.category || tool.section);
+  return SCRATCH_CATEGORIES.has(cat);
+}
+
+/** Default view visibility rule: starred pages + named, categorized (non-scratch) pages ONLY.
+    Scratch categories (uncategorized, tasks, weather, etc.) appear ONLY when searching or clicking "All". */
+export function isDefaultVisibleTool(tool) {
+  if (!tool || typeof tool !== 'object') return false;
+  if (tool.starred === true) return true;
+  if (isScratchTool(tool)) return false;
+  const hasName = typeof tool.display_name === 'string' && tool.display_name.trim().length > 0;
+  const hasExplicitName = tool.has_display_name !== false;
+  return hasName && hasExplicitName;
+}
+
+function cleanToolEntry(p) {
+  if (!p || typeof p !== 'object') return null;
+  if (p.archived_at || p.archived === true || p.exists === false) return null;
+  let file = typeof p.file === 'string' ? p.file.trim() : '';
+  if (!file && typeof p.filename === 'string') file = p.filename.trim();
+  if (!file && typeof p.slug === 'string' && TOOL_SLUG.test(p.slug.trim()) && !p.slug.includes('..')) {
+    file = p.slug.trim().endsWith('.html') ? p.slug.trim() : `${p.slug.trim()}.html`;
+  }
+  if (!isSafeToolFile(file)) return null;
+  const baseSlug = file.slice(0, -5);
+  const rawSlug = typeof p.slug === 'string' ? p.slug.trim()
+    : (typeof p.id === 'string' ? p.id.trim() : baseSlug);
+  const slug = (TOOL_SLUG.test(rawSlug) && !rawSlug.includes('..')) ? rawSlug : baseSlug;
+  const rawDisplay = typeof p.display_name === 'string' ? p.display_name.trim()
+    : (typeof p.label === 'string' ? p.label.trim()
+    : (typeof p.title === 'string' ? p.title.trim() : ''));
+  const hasDisplayName = rawDisplay.length > 0;
+  const displayName = (rawDisplay || baseSlug.replace(/[-_]+/g, ' ')).slice(0, 100);
+  const category = normalizeCategory(p.category || p.section || 'uncategorized');
+  const categoryLabel = humanizeCategory(category);
+  const tags = Array.isArray(p.tags)
+    ? p.tags.map(t => String(t ?? '').trim()).filter(Boolean).slice(0, 12)
+    : [];
+  const starred = p.starred === true;
+  const isPublic = p.is_public === true;
+  const isLocked = p.is_locked === true;
+  const entry = {
+    id: slug,
+    slug,
+    file,
+    url: `/pages/${file}`,
+    preview_url: `/pages/${file}?embed=1`,
+    display_name: displayName,
+    label: displayName.slice(0, 60),
+    has_display_name: hasDisplayName,
+    description: typeof p.description === 'string' ? p.description.trim().slice(0, 280) : '',
+    category,
+    category_label: categoryLabel,
+    section: String(p.section || category || ''),
+    kind: String(p.kind || 'tool'),
+    tags,
+    starred,
+    is_public: isPublic,
+    is_locked: isLocked,
+    is_scratch: SCRATCH_CATEGORIES.has(category),
+    modified: typeof p.modified === 'string' ? p.modified : (typeof p.updated_at === 'string' ? p.updated_at : null),
+    created: typeof p.created === 'string' ? p.created : (typeof p.created_at === 'string' ? p.created_at : null),
+    access_count: Number.isFinite(Number(p.access_count)) ? Math.max(0, Math.round(Number(p.access_count))) : null,
+    icon: typeof p.icon === 'string' && /^[a-z0-9_-]{1,30}$/.test(p.icon) ? p.icon : null,
+    order: Number.isInteger(p.order) ? p.order : 100
+  };
+  entry.default_visible = isDefaultVisibleTool(entry);
+  return entry;
+}
+
+export function buildCatalogSummary(pages, { test_data = false, degraded = false, degraded_reason = null } = {}) {
+  const list = Array.isArray(pages) ? pages.slice() : [];
+  list.sort((a, b) =>
+    Number(b.starred) - Number(a.starred)
+    || Number(b.default_visible) - Number(a.default_visible)
+    || a.order - b.order
+    || a.display_name.localeCompare(b.display_name)
+  );
+  const catMap = new Map();
+  let featured = 0, starred = 0, publicCount = 0, scratchCount = 0;
+  for (const p of list) {
+    if (p.default_visible) featured++;
+    if (p.starred) starred++;
+    if (p.is_public) publicCount++;
+    if (p.is_scratch) scratchCount++;
+    if (!p.is_scratch) {
+      const prev = catMap.get(p.category) || { id: p.category, label: p.category_label, count: 0 };
+      prev.count++;
+      catMap.set(p.category, prev);
+    }
+  }
+  const categories = [...catMap.values()].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label));
+  return {
+    pages: list,
+    categories,
+    counts: {
+      total: list.length,
+      featured,
+      starred,
+      public_count: publicCount,
+      scratch_count: scratchCount
+    },
+    test_data: Boolean(test_data),
+    degraded: Boolean(degraded),
+    degraded_reason: degraded_reason || null
+  };
+}
+
+function toolsCatalog(raw) {
+  const K = 'tools.catalog';
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new ShapeError(K, 'expected object payload from /api/biz/v1/tools/catalog');
+  }
+  const rawList = Array.isArray(raw.pages) ? raw.pages
+    : (Array.isArray(raw.tools) ? raw.tools : null);
+  if (!rawList) throw new ShapeError(K, 'pages');
+  const seen = new Set();
+  const pages = [];
+  for (const item of rawList) {
+    const clean = cleanToolEntry(item);
+    if (!clean || seen.has(clean.slug)) continue;
+    seen.add(clean.slug);
+    pages.push(clean);
+  }
+  return buildCatalogSummary(pages, { test_data: raw.test_data === true });
+}
+
 function toolsPages(raw) {
   const list = need('tools.pages', raw, 'pages');
   if (!Array.isArray(list)) throw new ShapeError('tools.pages', 'pages');
   const pages = list
-    .filter(p => p && typeof p === 'object' && typeof p.file === 'string' && TOOL_FILE.test(p.file)
+    .filter(p => p && typeof p === 'object' && isSafeToolFile(p.file)
                  && !p.archived_at && p.exists !== false)
     .map(p => ({
       id: p.file.slice(0, -5), file: p.file, url: `/pages/${p.file}`,
@@ -2897,6 +3270,7 @@ export const ADAPTERS = {
   'leads.list':         { fn: leadsList,        provides: ['leads'], unbacked: [] },
   'crm.pipeline':       { fn: crmPipeline,      provides: ['contacts','deals','contacts_list','stages'], unbacked: ['value','value_display','stale'] },
   'jobs.list':          { fn: jobsList,         provides: ['jobs'], unbacked: [] },
+  'estimates.list':     { fn: estimatesList,    provides: ['test_data','has_data','counts','open_value','accepted_value','line_items_truncated','line_items_loaded','line_items_total','estimates_truncated','estimates_loaded','estimates_total','quotes'], unbacked: [] },
   'payments.invoices':  { fn: paymentsInvoices, provides: ['invoices'], unbacked: [] },
   'payments.summary':   { fn: paymentsSummary,  provides: ['summary'], unbacked: ['recent','links'] },
   'payments.recent':    { fn: paymentsRecent,   provides: ['recent'], unbacked: [] },
@@ -2909,6 +3283,7 @@ export const ADAPTERS = {
   'ads.terms':          { fn: adsTerms,         provides: ['complete','rows','terms','remainder'], unbacked: [] },
   'ads.adtext':         { fn: adsAdText,        provides: ['ads'], unbacked: [] },
   'ads.requests':       { fn: adsRecords('ads.requests'), provides: ['records','more'], unbacked: [] },
+  'tools.catalog':      { fn: toolsCatalog,     provides: ['pages','categories','counts','test_data','degraded','degraded_reason'], unbacked: [] },
   'tools.pages':        { fn: toolsPages,       provides: ['pages'], unbacked: [] },
   'ads.updates':        { fn: adsRecords('ads.updates'),  provides: ['records','more'], unbacked: [] },
   'ads.tests':          { fn: adsRecords('ads.tests'),    provides: ['records','more'], unbacked: [] },

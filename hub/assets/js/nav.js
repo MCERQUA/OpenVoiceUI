@@ -60,6 +60,12 @@ export const NAV = [
     ]
   },
   {
+    id: 'quotes', label: 'Quotes & estimates', icon: 'request_quote', group: 'ops',
+    pages: [
+      { id: '', label: 'Quotes & estimates', view: 'quotes.index' }
+    ]
+  },
+  {
     id: 'takeoffs', label: 'Takeoffs', icon: 'architecture', group: 'ops',
     pages: [
       { id: '',    label: 'My takeoffs', view: 'takeoffs.list' },
@@ -180,6 +186,14 @@ export const NAV = [
     ]
   },
   {
+    id: 'tools', label: 'Your Tools', icon: 'apps', group: 'tools',
+    pages: [
+      { id: '',        label: 'Featured tools', view: 'tools.index' },
+      { id: 'starred', label: 'Starred',        view: 'tools.starred' },
+      { id: 'all',     label: 'All pages',      view: 'tools.all' }
+    ]
+  },
+  {
     id: 'account', label: 'Account', icon: 'settings', group: 'tools',
     pages: [
       { id: '',          label: 'Business profile', view: 'account.business' },
@@ -208,27 +222,79 @@ export function routes() {
   return out;
 }
 
+/* In-memory lookup for deep-linked tool pages (#/tools/<slug>) so the sidebar stays fixed at 3 items
+   and never dumps hundreds of canvas pages into the left rail. Zero browser storage. */
+const toolLookup = new Map();
+
 export function resolve(path) {
   const clean = String(path || '').replace(/^#?\/?/, '').replace(/\/$/, '');
   const all = routes();
-  return all.find(r => r.path === clean)
-      || all.find(r => r.path === clean.split('/')[0])
+  const exact = all.find(r => r.path === clean);
+  if (exact) return exact;
+  if (clean.startsWith('tools/')) {
+    const rawSlug = clean.slice('tools/'.length);
+    let slug = rawSlug;
+    try { slug = decodeURIComponent(rawSlug); } catch (_) { /* keep raw */ }
+    const toolsSec = NAV.find(s => s.id === 'tools');
+    if (toolsSec && slug && !slug.includes('/')) {
+      const matched = toolLookup.get(slug) || toolLookup.get(rawSlug) || null;
+      const label = (matched && (matched.display_name || matched.label)) || slug;
+      return {
+        path: `tools/${slug}`,
+        section: toolsSec,
+        page: { id: slug, label, view: 'tools.page', toolSlug: slug, tool: matched },
+        view: 'tools.page'
+      };
+    }
+  }
+  if (clean.startsWith('quotes/')) {
+    const rawId = clean.slice('quotes/'.length);
+    if (rawId && !rawId.includes('/')) {
+      const sec = NAV.find(s => s.id === 'quotes');
+      if (sec) {
+        let quoteId = rawId;
+        try { quoteId = decodeURIComponent(rawId); } catch (_) { /* keep raw */ }
+        return {
+          path: clean,
+          section: sec,
+          page: { id: rawId, label: 'Quote detail', view: 'quotes.detail', quoteId },
+          view: 'quotes.detail',
+          params: { id: quoteId }
+        };
+      }
+    }
+  }
+  return all.find(r => r.path === clean.split('/')[0])
       || all[0];
 }
 
 export const TABS = NAV.filter(s => s.tab).slice(0, 4);
 
-/* "Your Tools": the business's own registered canvas pages (api 'tools.pages'), appended after the fixed sections.
-   Absent when the business has none (nothing to show is not an error). Links are built only by the adapter. */
+/* "Your Tools": register the business's tool metadata in memory for breadcrumbs and deep-links (#/tools/<slug>).
+   NEVER mutates NAV[tools].pages — the sidebar entry stays fixed at 3 items regardless of catalog size. */
 export function setTools(pages) {
-  const i = NAV.findIndex(s => s.id === 'tools');
-  if (i >= 0) NAV.splice(i, 1);
-  if (!pages || !pages.length) return;
-  const acct = NAV.findIndex(s => s.id === 'account');
-  const sec = {
-    id: 'tools', label: 'Your Tools', icon: 'apps', group: 'tools',
-    pages: [{ id: '', label: 'All your tools', view: 'tools.index' },
-            ...pages.map(p => ({ id: p.id, label: p.label, view: 'tools.page', tool: p }))]
-  };
-  NAV.splice(acct >= 0 ? acct : NAV.length, 0, sec);
+  toolLookup.clear();
+  if (!Array.isArray(pages)) return;
+  for (const p of pages) {
+    if (!p || typeof p !== 'object') continue;
+    const key = String(p.slug || p.id || '').trim();
+    if (key) toolLookup.set(key, p);
+    if (p.id && String(p.id) !== key) toolLookup.set(String(p.id), p);
+  }
+}
+
+export function getRegisteredTool(slug) {
+  const key = String(slug || '').trim();
+  return key ? (toolLookup.get(key) || null) : null;
+}
+
+/* Server-driven visibility for Brand > Story & direction (brand.vision):
+   hidden when /api/biz/v1/brand/vision answers 403 brand_vision_not_enabled or 200 enabled:false;
+   kept visible when enabled (200) or not-yet-exported (404 brand_vision_not_ready) so the page
+   can show its own honest "Nothing exported yet" state. Never keys on tenant names. */
+export function setBrandVisionVisible(visible) {
+  const brandSec = NAV.find(s => s.id === 'brand');
+  if (!brandSec || !Array.isArray(brandSec.pages)) return;
+  const page = brandSec.pages.find(p => p.id === 'vision' || p.view === 'brand.vision');
+  if (page) page.hidden = !visible;
 }

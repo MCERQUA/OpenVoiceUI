@@ -11,7 +11,7 @@
    docs/jambot/client-dashboard-architecture.md for the evidence behind each.
    ========================================================================== */
 
-import { normalize, ADAPTERS } from './adapters.js';
+import { normalize, ADAPTERS, buildCatalogSummary } from './adapters.js';
 
 /* MODE — 'fixture' | 'live', decided ONCE at load from where the app is served:
      - live    on a tenant's own address under /hub/ (https://<tenant>.jam-bot.com/hub/), where the
@@ -153,6 +153,10 @@ export const SOURCES = {
                        note:'NO calendar exists anywhere — zero future-dated items fleet-wide' },
   'jobs.list':       { live:[[`${BIZ_BASE}/job`, { limit: 200, sort: '-updated_at', include: 'contact' }]],
                                                           fixture:'jobs.json',          ready:'live' },
+  'estimates.list':  { live:[[`${BIZ_BASE}/estimate`, { limit: 200, sort: '-updated_at', include: 'contact' }],
+                             [`${BIZ_BASE}/line_item`, { where: JSON.stringify({ parent_collection: 'estimate' }), limit: 500 }]],
+                                                          fixture:'quotes.json',        ready:'live',
+                       note:'Quotes/estimates and estimate line items from /api/biz/v1/estimate + /line_item (server-filtered parent_collection=estimate)' },
   'billing.summary': { live:null,                         fixture:null,                 ready:'none',
                        note:'no client billing system exists' },
   'traffic.gsc':     { live:null,                         fixture:null,                 ready:'none',
@@ -174,7 +178,10 @@ export const SOURCES = {
   'ads.adtext':    { live:[[`${ADS_BASE}/tables/ads`, { limit: 200 }]], fixture:null, ready:'live' },
   'ads.requests':  { live:[[`${BIZ_BASE}/task`, { where: JSON.stringify({ ads_request: true }), limit: 200, sort: '-updated_at' }]],
                      fixture:null, ready:'live' },
-  // the business's own registered canvas pages -> the "Your Tools" menu (live only; no demo equivalent)
+  // Your Tools catalog (primary live endpoint: merged canvas-manifest + app_pages; fixture has test_data:true)
+  'tools.catalog': { live:`${BIZ_BASE}/tools/catalog`, fixture:'tools-catalog.json', ready:'live',
+                     note:'Unified tenant canvas & business tools catalog from /api/biz/v1/tools/catalog' },
+  // legacy registry/pages fallback for older backends (live only; no demo equivalent)
   'tools.pages':   { live:`${BIZ_BASE}/registry/pages`, fixture:null, ready:'live' },
   'ads.updates':   { live:[[`${BIZ_BASE}/ads_update`, { limit: 200, sort: '-created_at' }]], fixture:null, ready:'live' },
   'ads.tests':     { live:[[`${BIZ_BASE}/ads_experiment`, { limit: 200, sort: '-updated_at' }]], fixture:null, ready:'live' },
@@ -978,6 +985,194 @@ export async function startTakeoffJob(jobId, ownerWords = '', fetchImpl = global
     if (!res.ok) return { ok: false, status: res.status, error: (j && (j.message || j.error)) || plainHttp(res.status) };
     clearCache();
     return { ok: true, status: res.status, data: j };
+  } catch (_) {
+    return { ok: false, status: 0, error: 'the server could not be reached' };
+  }
+}
+
+/* ---------- Your Tools Catalog & Owner Actions (/api/biz/v1/tools/*) ----------
+   Primary read: GET /api/biz/v1/tools/catalog.
+   Graceful fallback: if an older backend returns 404/501 on /tools/catalog in live mode,
+   reads legacy /api/biz/v1/registry/pages and marks data.degraded = true with an honest banner.
+   NEVER falls back to fixtures in live mode; NEVER optimistic on writes. */
+const TOOL_ACTION_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,154}$/;
+function validToolSlug(slug) {
+  const s = String(slug ?? '').trim();
+  if (!s || s.includes('..') || !TOOL_ACTION_SLUG_RE.test(s)) return null;
+  return s;
+}
+
+export async function getToolsCatalog() {
+  const primary = await get('tools.catalog');
+  if (primary.ok) return primary;
+  if (MODE === 'live' && (primary.status === 404 || primary.status === 501)) {
+    const legacy = await get('tools.pages');
+    if (legacy.ok) {
+      const normalized = normalize('tools.catalog', { pages: legacy.data.pages || [] });
+      const degraded = buildCatalogSummary(normalized.pages, {
+        test_data: false,
+        degraded: true,
+        degraded_reason: 'Basic catalog mode — visibility, star, and archive controls activate once the updated Tools catalog API is rolled to this workspace.'
+      });
+      return { ok: true, data: degraded, ready: 'partial', kind: 'live', degraded: true };
+    }
+    return legacy;
+  }
+  return primary;
+}
+
+export async function setToolVisibility(slug, isPublic, fetchImpl = globalThis.fetch) {
+  if (MODE !== 'live') {
+    return { ok: false, status: 0, error: 'Visibility changes are saved only on a live business hub' };
+  }
+  const clean = validToolSlug(slug);
+  if (!clean) return { ok: false, status: 400, error: 'invalid tool identifier' };
+  try {
+    const res = await fetchImpl(`${BIZ_BASE}/tools/${encodeURIComponent(clean)}/visibility`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ is_public: Boolean(isPublic) })
+    });
+    const j = await res.json().catch(() => null);
+    if (res.status === 401) {
+      return { ok: false, status: 401, authError: true, error: (j && (j.message || j.error)) || 'You are signed out — sign in again to change visibility.' };
+    }
+    if (res.status === 403) {
+      const code = String((j && (j.code || j.error)) || '').toLowerCase();
+      const locked = Boolean((j && j.is_locked === true) || /lock/.test(code));
+      return {
+        ok: false,
+        status: 403,
+        locked,
+        authError: !locked,
+        code: (j && j.code) || (locked ? 'page_locked' : 'forbidden'),
+        error: (j && j.message) || (locked
+          ? 'This page is locked by your administrator and cannot change visibility.'
+          : 'Only the business owner can change page visibility.')
+      };
+    }
+    if (res.status === 429) {
+      const hdrRetry = Number(res.headers?.get?.('Retry-After'));
+      const bodyRetry = Number(j && (j.retry_after ?? j.retry_after_seconds));
+      const retryAfter = Number.isFinite(bodyRetry) && bodyRetry > 0 ? Math.ceil(bodyRetry)
+        : (Number.isFinite(hdrRetry) && hdrRetry > 0 ? Math.ceil(hdrRetry) : 30);
+      return {
+        ok: false,
+        status: 429,
+        cooldown: true,
+        retry_after: retryAfter,
+        error: (j && j.message) || `Visibility cooldown active — please wait ${retryAfter}s before toggling again.`
+      };
+    }
+    if (!res.ok) {
+      return { ok: false, status: res.status, error: (j && (j.message || j.error)) || plainHttp(res.status) };
+    }
+    if (!j || typeof j !== 'object' || (j.ok !== true && typeof j.is_public !== 'boolean')) {
+      return { ok: false, status: res.status, error: 'The server returned unexpected data — visibility change was not confirmed.' };
+    }
+    clearCache();
+    return {
+      ok: true,
+      status: res.status,
+      slug: clean,
+      is_public: typeof j.is_public === 'boolean' ? j.is_public : Boolean(isPublic),
+      is_locked: Boolean(j.is_locked)
+    };
+  } catch (_) {
+    return { ok: false, status: 0, error: 'the server could not be reached' };
+  }
+}
+
+export async function setToolStar(slug, starred, fetchImpl = globalThis.fetch) {
+  if (MODE !== 'live') {
+    return { ok: false, status: 0, error: 'Star changes are saved only on a live business hub' };
+  }
+  const clean = validToolSlug(slug);
+  if (!clean) return { ok: false, status: 400, error: 'invalid tool identifier' };
+  try {
+    const res = await fetchImpl(`${BIZ_BASE}/tools/${encodeURIComponent(clean)}/star`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ starred: Boolean(starred) })
+    });
+    const j = await res.json().catch(() => null);
+    if (res.status === 401 || res.status === 403) {
+      return { ok: false, status: res.status, authError: true, error: (j && (j.message || j.error)) || plainHttp(res.status) };
+    }
+    if (res.status === 429) {
+      return { ok: false, status: 429, cooldown: true, error: (j && j.message) || 'Please wait a moment before updating stars again.' };
+    }
+    if (!res.ok) {
+      return { ok: false, status: res.status, error: (j && (j.message || j.error)) || plainHttp(res.status) };
+    }
+    if (!j || typeof j !== 'object' || (j.ok !== true && typeof j.starred !== 'boolean')) {
+      return { ok: false, status: res.status, error: 'The server returned unexpected data — star change was not confirmed.' };
+    }
+    clearCache();
+    return {
+      ok: true,
+      status: res.status,
+      slug: clean,
+      starred: typeof j.starred === 'boolean' ? j.starred : Boolean(starred)
+    };
+  } catch (_) {
+    return { ok: false, status: 0, error: 'the server could not be reached' };
+  }
+}
+
+export async function archiveTool(slug, fetchImpl = globalThis.fetch) {
+  if (MODE !== 'live') {
+    return { ok: false, status: 0, error: 'Archiving is available only on a live business hub' };
+  }
+  const clean = validToolSlug(slug);
+  if (!clean) return { ok: false, status: 400, error: 'invalid tool identifier' };
+  try {
+    const res = await fetchImpl(`${BIZ_BASE}/tools/${encodeURIComponent(clean)}/archive`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: '{}'
+    });
+    const j = res.status === 204 ? { ok: true, archived: true } : await res.json().catch(() => null);
+    if (res.status === 401) {
+      return { ok: false, status: 401, authError: true, error: (j && (j.message || j.error)) || 'You are signed out — sign in again to archive pages.' };
+    }
+    if (res.status === 403) {
+      const code = String((j && (j.code || j.error)) || '').toLowerCase();
+      const locked = Boolean((j && j.is_locked === true) || /lock/.test(code));
+      return {
+        ok: false,
+        status: 403,
+        locked,
+        authError: !locked,
+        error: (j && j.message) || (locked
+          ? 'This page is locked by your administrator and cannot be archived.'
+          : 'Only the business owner can archive pages.')
+      };
+    }
+    if (res.status === 429) {
+      return { ok: false, status: 429, cooldown: true, error: (j && j.message) || 'Too many requests — please wait a moment and try again.' };
+    }
+    if (!res.ok) {
+      return { ok: false, status: res.status, error: (j && (j.message || j.error)) || plainHttp(res.status) };
+    }
+    if (!j || typeof j !== 'object' || (j.ok !== true && j.archived !== true && !j.archived_as && !j.backup_file)) {
+      return { ok: false, status: res.status, error: 'The server returned unexpected data — archive was not confirmed.' };
+    }
+    clearCache();
+    const backupFile = typeof j.archived_as === 'string'
+      ? j.archived_as
+      : (typeof j.backup_file === 'string' ? j.backup_file : null);
+    return {
+      ok: true,
+      status: res.status,
+      slug: clean,
+      archived: true,
+      backup_file: backupFile,
+      message: (j && (j.message || j.note)) || 'Page archived — file moved to .bak on disk (not deleted).'
+    };
   } catch (_) {
     return { ok: false, status: 0, error: 'the server could not be reached' };
   }
