@@ -350,6 +350,29 @@ function renderEvidenceTab(d) {
   })}`;
 }
 
+/** Strictly server-driven visibility check for Brand > Story & direction.
+    - Returns true on 200 with enabled !== false AND on 404 / brand_vision_not_ready
+      (enabled tenant whose snapshot is not exported yet — keep the nav link so clicking it
+      shows the page's own honest "Nothing exported yet" state).
+    - Hides on 403 / brand_vision_not_enabled, 200 { enabled: false }, or server/network errors
+      (fail-closed so unenabled tenants never see the link). */
+export function isBrandVisionEnabledResponse(res) {
+  if (!res || typeof res !== 'object') return false;
+  if (res.ok === true) {
+    if (!res.data || typeof res.data !== 'object') return false;
+    return res.data.enabled !== false;
+  }
+  const code = res.code || res.error;
+  if (res.status === 403 || code === 'brand_vision_not_enabled' || code === 'brand_vision_refused') {
+    return false;
+  }
+  if (res.status === 404 && (!res.code || res.code === 'brand_vision_not_ready')) {
+    return true;
+  }
+  if (code === 'brand_vision_not_ready') return true;
+  return false;
+}
+
 export async function vision({ api }) {
   const res = await api.get('brand.vision');
 
@@ -361,7 +384,9 @@ export async function vision({ api }) {
 
   if (!res || !res.ok) {
     const code = res && res.code;
-    const notEnabled = res && res.status === 403 && code === 'brand_vision_not_enabled';
+    const errText = res && res.error;
+    const notEnabled = res && res.status === 403
+      && (code === 'brand_vision_not_enabled' || errText === 'brand_vision_not_enabled');
     const notReady = res && (res.kind === 'not_connected' || (res.status === 404 && (!code || code === 'brand_vision_not_ready')));
     if (notEnabled || notReady) {
       return `${head}${block({

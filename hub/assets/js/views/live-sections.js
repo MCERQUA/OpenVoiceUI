@@ -10,7 +10,8 @@
    reads; changes are made through the business's agent until write flows are built. */
 
 import { pageHead, tiles, block, table, rows, pill, filterbar, note, esc, grid, icon,
-         notConnected, empty, liveBody, outcomeButtons, btn } from '../ui.js';
+         notConnected, empty, liveBody, outcomeButtons, btn, themePicker } from '../ui.js';
+import { getTheme } from '../theme.js';
 import { sectionTile, money } from './home-live.js';
 import { connectorCard, connectorCards, resolveConnectorState, ALL_CONNECTOR_IDS } from '../connector-card.js';
 
@@ -35,7 +36,8 @@ export const customers = {
       sectionTile(api, S.jobs, { label: 'Open jobs', icon: 'handshake', value: S.jobs?.counts?.open,
         link: { href: '#/customers/jobs', label: 'Open' } }),
       sectionTile(api, S.money, { label: 'Open estimates', icon: 'request_quote',
-        value: mc.estimates_open_value, display: money(mc.estimates_open_value) })
+        value: mc.estimates_open_value, display: money(mc.estimates_open_value),
+        link: { href: '#/quotes', label: 'Quotes' } })
     ]) : block({ body: liveBody(hub, () => '', { what: 'your customer numbers' }) })}
     ${block({ title: 'Recently updated customers', icon: 'groups', flush: true,
       action: { label: 'All contacts', href: '#/customers/contacts' },
@@ -108,16 +110,32 @@ export const customers = {
   },
 
   async jobs({ api }) {
-    const res = await api.get('jobs.list');
+    const [res, estRes] = await Promise.all([
+      api.get('jobs.list'),
+      api.get('estimates.list').catch(() => ({ ok: false }))
+    ]);
+    const estByJob = new Map();
+    const quotesList = estRes && estRes.ok && Array.isArray(estRes.data?.quotes) ? estRes.data.quotes : [];
+    for (const q of quotesList) {
+      if (q && q.job_id && !estByJob.has(q.job_id)) estByJob.set(q.job_id, q);
+    }
     return `
     ${pageHead({ eyebrow: 'Customers', title: 'Jobs & quotes',
-      sub: 'Every job, who it is for, where, and what stage it is at.' })}
+      sub: 'Every job, who it is for, where, and what stage it is at.',
+      actions: [{ label: 'Quotes & estimates', kind: 'primary', icon: 'request_quote', href: '#/quotes' }] })}
     ${block({ flush: true, body: liveBody(res, d => table({
       cols: [
         { label: 'Job', key: 'id', strong: true },
         { label: 'What', key: 'title' },
         { label: 'Customer', key: 'customer' },
         { label: 'Site', key: 'site', mute: true },
+        { label: 'Quoted', num: true, html: true, get: r => {
+          const linked = r.record_id ? estByJob.get(r.record_id) : null;
+          if (linked) {
+            return `<a class="quote-link" href="#/quotes/${encodeURIComponent(linked.id)}">${esc(linked.total !== null ? money(linked.total) : (linked.number || 'View quote'))}</a>`;
+          }
+          return r.quoted !== null && r.quoted !== undefined ? esc(money(r.quoted)) : '<span class="muted">—</span>';
+        } },
         { label: 'Scheduled', key: 'when', mute: true },
         { label: 'Stage', html: true, get: r => pill(r.status, 'info') }
       ], rows: d.jobs,
@@ -390,6 +408,14 @@ export const account = {
     return `
     ${pageHead({ eyebrow: 'Account', title: 'Your business',
       sub: 'What your system knows about your business. Ask your agent to change anything here.' })}
+    ${block({ title: 'Appearance', icon: 'contrast', body: `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:16px;flex-wrap:wrap">
+        <div>
+          <div style="font-weight:600;color:var(--primary);font-size:14.5px">Theme</div>
+          <div style="font-size:13px;color:var(--outline);margin-top:2px">Follow your device setting, or lock JamDash to Light or Dark mode.</div>
+        </div>
+        ${themePicker(getTheme())}
+      </div>` })}
     ${block({ title: 'The basics', icon: 'storefront', flush: true, body: liveBody(res, d => d.name === null && !d.phone && !d.email
       ? empty({ icon: 'storefront', title: 'Nothing here yet', note: 'Your business details have not been filled in yet. Your agent can do it from a quick chat.' })
       : [kv('Business name', d.name), kv('Phone', d.phone), kv('Email', d.email), kv('Address', d.address),

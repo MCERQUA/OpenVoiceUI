@@ -32,7 +32,15 @@ function safeDownloadBtn(url, label = 'Download', ic = 'download') {
   if (typeof url === 'string' && url.startsWith('/uploads/')) {
     return `<a class="btn btn--sm" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${icon(ic)}<span>${esc(label)}</span></a>`;
   }
-  return btn({ label, small: true, icon: ic });
+  return pill('On file', 'neutral');
+}
+
+function copySwatch(s) {
+  const hex = s && s.hex ? String(s.hex) : '';
+  return `<button type="button" class="swatch" data-copy-text="${esc(hex)}" aria-label="Copy ${esc(s.name || hex)} (${esc(hex)})" style="text-align:left;cursor:pointer;border:1px solid var(--outline-variant);background:var(--surface)">
+    <div class="swatch__chip" style="background:${esc(hex)}"></div>
+    <div class="swatch__body"><div class="swatch__name">${esc(s.name)}</div>
+    <div class="swatch__hex" data-copy-label>${esc(hex)}</div></div></button>`;
 }
 
 export async function overview({ api }) {
@@ -40,7 +48,7 @@ export async function overview({ api }) {
   return `
   ${pageHead({ eyebrow: 'Brand', title: 'Your brand',
     sub: 'Everything that makes you look and sound like you — in one place, so every post, page and advert matches.',
-    actions: [{ label: 'Upload an asset', kind: 'primary', icon: 'upload' }] })}
+    actions: [{ label: 'Upload an asset', kind: 'primary', icon: 'upload', href: '#/ask' }] })}
   ${liveBody(res, b => {
     if (b && b.empty) return emptyKitCard(b);
     const colorsList = b.colors || b.palette || [];
@@ -104,35 +112,46 @@ export async function logos({ api }) {
   return `
   ${pageHead({ eyebrow: 'Brand', title: 'Logos & assets',
     sub: 'Download-ready in every format you will be asked for.',
-    actions: [{ label: 'Upload', kind: 'primary', icon: 'upload' }] })}
-  ${filterbar([{ label: 'All' }, { label: 'Logos' }, { label: 'Documents' }, { label: 'Other' }])}
+    actions: [{ label: 'Upload', kind: 'primary', icon: 'upload', href: '#/ask' }] })}
+  ${filterbar([
+    { label: 'All', val: 'all' },
+    { label: 'Logos', val: 'logos' },
+    { label: 'Documents', val: 'docs' },
+    { label: 'Other', val: 'other' }
+  ], 0, { group: 'brand-assets' })}
   ${liveBody(res, data => {
     if (data && data.empty) return emptyKitCard(data);
     return `
-    ${block({ title: 'Logos', icon: 'diamond', flush: true, body: (data?.logos || []).length
-      ? rows((data.logos || []).map(l => ({
-          icon: 'diamond',
-          title: l.name,
-          meta: [...(l.formats || []), l.size_label, l.note].filter(Boolean).join(' · '),
-          side: safeDownloadBtn(l.url, 'Download', 'download')
-        })))
-      : empty({ icon: 'diamond', title: 'No logos uploaded yet' }) })}
-    ${block({ title: 'Documents', icon: 'folder', flush: true, body: (data?.docs || []).length
-      ? rows((data.docs || []).map(d => ({
-          icon: d.icon || 'description',
-          title: d.name,
-          meta: [d.kind, d.size_label || d.size].filter(Boolean).join(' · '),
-          side: safeDownloadBtn(d.url, 'Open', 'open_in_new')
-        })))
-      : empty({ icon: 'folder', title: 'No documents uploaded yet' }) })}
-    ${block({ title: 'Other assets', icon: 'perm_media', flush: true, body: (data?.other || []).length
-      ? rows((data.other || []).map(o => ({
-          icon: o.kind === 'image' ? 'image' : o.kind === 'video' ? 'movie' : 'draft',
-          title: o.name,
-          meta: [o.kind, o.size_label].filter(Boolean).join(' · '),
-          side: safeDownloadBtn(o.url, 'Open', 'open_in_new')
-        })))
-      : empty({ icon: 'perm_media', title: 'No other assets yet' }) })}`;
+    <div data-brand-asset-sec="logos">
+      ${block({ title: 'Logos', icon: 'diamond', flush: true, body: (data?.logos || []).length
+        ? rows((data.logos || []).map(l => ({
+            icon: 'diamond',
+            title: l.name,
+            meta: [...(l.formats || []), l.size_label, l.note].filter(Boolean).join(' · '),
+            side: safeDownloadBtn(l.url, 'Download', 'download')
+          })))
+        : empty({ icon: 'diamond', title: 'No logos uploaded yet' }) })}
+    </div>
+    <div data-brand-asset-sec="docs">
+      ${block({ title: 'Documents', icon: 'folder', flush: true, body: (data?.docs || []).length
+        ? rows((data.docs || []).map(d => ({
+            icon: d.icon || 'description',
+            title: d.name,
+            meta: [d.kind, d.size_label || d.size].filter(Boolean).join(' · '),
+            side: safeDownloadBtn(d.url, 'Open', 'open_in_new')
+          })))
+        : empty({ icon: 'folder', title: 'No documents uploaded yet' }) })}
+    </div>
+    <div data-brand-asset-sec="other">
+      ${block({ title: 'Other assets', icon: 'perm_media', flush: true, body: (data?.other || []).length
+        ? rows((data.other || []).map(o => ({
+            icon: o.kind === 'image' ? 'image' : o.kind === 'video' ? 'movie' : 'draft',
+            title: o.name,
+            meta: [o.kind, o.size_label].filter(Boolean).join(' · '),
+            side: safeDownloadBtn(o.url, 'Open', 'open_in_new')
+          })))
+        : empty({ icon: 'perm_media', title: 'No other assets yet' }) })}
+    </div>`;
   }, { what: 'your logos and documents', icon: 'diamond' })}`;
 }
 
@@ -148,7 +167,7 @@ export async function colors({ api }) {
     return `
     ${block({ title: 'Your palette', icon: 'palette',
       body: palette.length
-        ? `<div class="swatches">${palette.map(swatch).join('')}</div>`
+        ? `<div class="swatches">${palette.map(copySwatch).join('')}</div>`
         : empty({ icon: 'palette', title: 'No colours defined yet', note: 'Add colors to brand-kit.json or palette.json in uploads/.' }) })}
     ${block({ title: 'Your typefaces', icon: 'match_case', body: fonts.length
       ? fonts.map(f => `<div style="margin-bottom:22px">
@@ -190,7 +209,7 @@ export async function voice({ api }) {
             color:var(--bad);margin-bottom:8px">We never sound like</div>
           <p style="margin:0;font-size:15px;color:var(--on-surface-variant)">${esc(v.avoid || '')}</p></div>
       </div>
-      <div style="margin-top:16px">${btn({ label: 'Change how we sound', icon: 'edit', small: true })}</div>` })}
+      <div style="margin-top:16px">${btn({ label: 'Change how we sound', icon: 'edit', small: true, href: '#/ask' })}</div>` })}
     ${block({ title: 'Approved wording', icon: 'format_quote', body:
       (v.messaging || []).map(m => `<div style="margin-bottom:18px">
         <div style="display:flex;align-items:center;gap:8px;margin-bottom:7px">
@@ -198,7 +217,7 @@ export async function voice({ api }) {
             color:var(--outline)">${esc(m.label)}</span>${pill('Approved', 'ok')}</div>
         <p style="margin:0 0 8px;font-size:14.5px;color:var(--on-surface-variant);max-width:74ch">
           ${esc(m.text)}</p>
-        ${btn({ label: 'Copy', small: true, icon: 'content_copy' })}
+        <button type="button" class="btn btn--ghost btn--sm" data-copy-text="${esc(m.text || '')}">${icon('content_copy')}<span data-copy-label>Copy</span></button>
       </div>`).join('') })}`;
   }, { what: 'your brand voice', icon: 'record_voice_over' })}`;
 }
@@ -208,7 +227,7 @@ export async function photos({ api }) {
   return `
   ${pageHead({ eyebrow: 'Brand', title: 'Photography',
     sub: 'Your own job photos beat stock every time — they are the single easiest thing you can send us.',
-    actions: [{ label: 'Upload photos', kind: 'primary', icon: 'add_a_photo' }] })}
+    actions: [{ label: 'Upload photos', kind: 'primary', icon: 'add_a_photo', href: '#/ask' }] })}
   ${note('Snap before-and-after shots on any job and text them to us. We handle the cropping, captions and where they go.')}
   ${liveBody(res, data => {
     const list = (data?.photos && data.photos.length)

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex, nofollow">
 <meta name="theme-color" content="#f6f1ea">
-<script>(function(){try{var d=window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches;var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute('content',d?'#0a0a0c':'#f6f1ea');}catch(_){}})();</script>
+<script>(function(){try{var d=window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches;var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute('content',d?'#0a0a0c':'#f6f1ea');var q=new URLSearchParams(location.search).get('embed');var f=false;try{f=window.self!==window.top;}catch(_){f=true;}if(q==='1'||q==='true'||f)document.documentElement.setAttribute('data-embed','1');}catch(_){}})();</script>
 <title>JamDash — your business, one place</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -61,6 +61,18 @@
       <span class="material-symbols-outlined">notifications</span><span class="iconbtn__dot"></span>
     </button>
     <div class="avatar">AD</div>
+  </header>
+
+  <!-- ===== compact embedded header (shown ONLY when ?embed=1 or inside an iframe) ===== -->
+  <header class="embedbar" id="embedBar" aria-label="Embedded Hub header">
+    <div class="embedbar__left">
+      <span class="embedbar__mark" aria-hidden="true">J</span>
+      <span class="embedbar__title" id="embedTitle">Home</span>
+    </div>
+    <a class="btn btn--primary btn--sm embedbar__open" id="embedOpenFull" href="#/home" target="_top" rel="noopener">
+      <span class="material-symbols-outlined">open_in_new</span>
+      <span>Open full Hub</span>
+    </a>
   </header>
 
   <!-- ===== the one mount point ===== -->
