@@ -3077,6 +3077,17 @@ const TAKEOFF_PRIORITY = {
 
 const TAKEOFF_PRICE_KEY_RE = /^(price|unit_price|cost|total_cost|quote|estimate_dollars|total_price|line_price|extended_price|subtotal|grand_total_dollars|dollar_amount|usd|price_usd|cost_usd)$/i;
 
+// A published sentence is shown as-is unless the job has no projection yet AND the sentence
+// claims measuring is under way (e.g. "Measuring walls now"). Sentences that merely mention
+// measuring as a future step ("waiting on answers before measuring") are truthful and kept.
+const TAKEOFF_ACTIVE_MEASURING_RE = /^\s*measuring\b|\b(?:is|are|now|currently|been)\s+measuring\b/i;
+function takeoffNextStep(rawNext, noProjection, fallbackNext) {
+  if (rawNext && noProjection && TAKEOFF_ACTIVE_MEASURING_RE.test(rawNext)) {
+    return "Received — we'll start as soon as we can.";
+  }
+  return rawNext || fallbackNext;
+}
+
 function normTakeoffStatus(rawStatus, { lanePaused = false, startState = null, noProjection = false } = {}) {
   const key = typeof rawStatus === 'string' ? rawStatus.trim().toLowerCase() : '';
   const canon = TAKEOFF_STATUS_MAP[key] || 'unknown';
@@ -3143,9 +3154,7 @@ function takeoffList(raw) {
           : '';
       const rawNext = typeof j.next_step_plain === 'string' ? j.next_step_plain.trim() : '';
       // Never show "Measuring" while no projection exists
-      const safeNext = st.no_projection && /\bmeasuring\b/i.test(rawNext)
-        ? "Received — we'll start as soon as we can."
-        : (rawNext || fallbackNext);
+      const safeNext = takeoffNextStep(rawNext, st.no_projection, fallbackNext);
       return {
         job: j.job.trim(),
         title: typeof j.title === 'string' && j.title.trim() ? j.title.trim() : j.job.trim(),
@@ -3211,9 +3220,7 @@ function takeoffJob(raw) {
       ? "Received — we'll start as soon as we can."
       : '';
   const rawNext = typeof clean.next_step_plain === 'string' ? clean.next_step_plain.trim() : '';
-  const safeNext = st.no_projection && /\bmeasuring\b/i.test(rawNext)
-    ? "Received — we'll start as soon as we can."
-    : (rawNext || fallbackNext);
+  const safeNext = takeoffNextStep(rawNext, st.no_projection, fallbackNext);
 
   return {
     schema_version: typeof clean.schema_version === 'string' ? clean.schema_version : 'jamdash_takeoff_public_v1',
