@@ -21,6 +21,9 @@ Auth (in addition to app.py require_auth):
 
 GET    /api/biz/v1/health
 GET    /api/biz/v1/hub/summary             the JamBot Hub overview: per-section counts + verdicts (read-only)
+GET    /api/biz/v1/brand-kit               the business's Brand Kit from uploads/ (read-only, metered)
+GET    /api/biz/v1/feed                    the client feed (routes/biz_feed.py): ?view=needs|recent|favorites|done|all
+GET    /api/biz/v1/feed/<card>             one card;  POST /api/biz/v1/feed/<card>/actions  If-Match; owner only
 GET    /api/biz/v1/schema                  merged registry (core + library adoptions + tenant overlay)
 GET    /api/biz/v1/schema/<collection>
 POST   /api/biz/v1/schema/custom           additive only; new fields filed as library candidates
@@ -31,6 +34,9 @@ GET    /api/biz/v1/<collection>            ?where=<json>&sort=-field&limit=&curs
 POST   /api/biz/v1/<collection>            {data, source}
 GET    /api/biz/v1/<collection>/<id>
 PATCH  /api/biz/v1/<collection>/<id>       If-Match: <version>; {data, clear, source}
+       lead (read-through, services/biz/leads.py): the four record routes above are served from the platform
+       lead system for this container's tenant only, never stored here; PATCH edits status and notes only
+POST   /api/biz/v1/lead/<id>/convert       {contact_id?, contact?, job?, lead_status?, source} -> contact + job here
 GET    /api/biz/v1/<collection>/<id>/timeline
 POST   /api/biz/v1/<collection>/<id>/archive | /unarchive
 POST   /api/biz/v1/counters/<name>/next    {prefix, pad} (used on first call only)
@@ -60,7 +66,7 @@ PUT    /api/biz/v1/dev/pages/<file>        {html} publish a page into the sandbo
 GET    /api/biz/v1/dev/pages/<file>        the file + the shell tags the server would inject
 
 Static, served from the image (public assets; the data behind them is gated):
-GET    /jb/v1/jb.js  /jb/v1/shell.js  /jb/v1/shell.css  /jb/v1/sdk.md (also /jb/v1/)
+GET    /jb/v1/jb.js  /jb/v1/shell.js  /jb/v1/shell.css  /jb/v1/feed.js  /jb/v1/sdk.md (also /jb/v1/)
 """
 from __future__ import annotations
 
@@ -81,8 +87,16 @@ from pathlib import Path
 
 from flask import Blueprint, Response, current_app, g, jsonify, redirect, request, send_file
 
+from services.biz import ask_history as _ask_history
+from services.biz import autonomy as _autonomy
+from services.biz import brand_kit as _brand_kit
+from services.biz import brand_vision as _brand_vision
+from services.biz import leads as _leads
 from services.biz import sandbox as _sandbox
 from services.biz import hub as _hub
+from services.biz import spam_checklist as _spam_checklist
+from services.biz import support_tickets as _support_tickets
+from services.biz import tools_catalog as _tools_catalog
 from services.biz.pages import FILE_RE, RECORD_PARAM, build_theme, check_file, page_for_record, shell_model
 from services.biz.schema import SchemaError
 from services.biz.store import FILE_ID_RE, FILE_MAX_BYTES, BizStore, resolve_location
@@ -559,13 +573,47 @@ def _authenticate():
         return None
     # The tenant is fixed by the container. A request that tries to name one is refused outright.
     if 'tenant' in request.args or request.headers.get('X-Tenant') or request.headers.get('X-Jambot-Tenant'):
+        if request.path == API + '/brand-kit':
+            _brand_kit.record_brand_kit_usage(
+                tenant=_brand_kit.resolve_server_tenant(),
+                caller='rejected_tenant_param',
+                outcome='denied',
+                rc=400,
+                dur_ms=0,
+                uploads_dir=current_app.config.get('BRAND_KIT_UPLOADS_DIR'),
+                usage_log_path=current_app.config.get('BRAND_KIT_USAGE_LOG'),
+            )
+        elif request.path.startswith(API + '/takeoff'):
+            from services.biz import metering as _metering
+            _metering.record_api_usage(
+                api='takeoff',
+                tool=f'{request.method} {request.path}',
+                tenant=_brand_kit.resolve_server_tenant(),
+                caller='rejected_tenant_param',
+                outcome='denied',
+                rc=400,
+                dur_ms=0,
+                uploads_dir=current_app.config.get('TAKEOFF_UPLOADS_DIR') or current_app.config.get('BRAND_KIT_UPLOADS_DIR'),
+                usage_log_path=current_app.config.get('TAKEOFF_USAGE_LOG') or current_app.config.get('BRAND_KIT_USAGE_LOG'),
+            )
         return _fail(400, 'tenant_param_refused',
                      'The business backend serves only this container\'s tenant; it never takes a tenant parameter')
     is_upload = request.method == 'POST' and request.path == API + '/files'
-    cap = FILE_MAX_BYTES + 64 * 1024 if is_upload else MAX_BODY_BYTES
+    is_takeoff_part = (
+        request.method == 'PUT'
+        and request.path.startswith(API + '/takeoff/jobs/')
+        and '/files/' in request.path
+        and '/part/' in request.path
+    )
+    if is_upload:
+        cap = FILE_MAX_BYTES + 64 * 1024
+    elif is_takeoff_part:
+        cap = 16 * 1024 * 1024 + 64 * 1024
+    else:
+        cap = MAX_BODY_BYTES
     if request.content_length and request.content_length > cap:
         return _fail(413, 'body_too_large', 'Request body is larger than '
-                     + ('the file store limit' if is_upload else '1 MB'))
+                     + ('the chunk limit (16 MB)' if is_takeoff_part else ('the file store limit' if is_upload else '1 MB')))
 
     presented = request.headers.get('X-Agent-Key')
     expected = os.getenv('AGENT_API_KEY', '').strip()
@@ -601,15 +649,28 @@ def _authenticate():
             from services import auth
             token = auth.get_token_from_request()
             uid = auth.verify_clerk_token(token) if token else None
+            if not uid and token and auth.token_failure_reason(token) == auth.TOKEN_NOT_ALLOWED:
+                # a real session of another business's user: forbidden here, not "sign in" (app.py does the same)
+                return _fail(403, 'not_this_business',
+                             'This session belongs to someone who is not a user of this business')
         if not uid:
             return _fail(401, 'auth_required', 'Unauthorized')
         g.biz_role = 'owner'
         g.biz_by = f'clerk:{uid}'
+        from services import auth as _auth
+        # The platform operator's session may READ any business's feed; it never acts on a card
+        # (routes/biz_feed.py: 403 admin_read_only, and each read is recorded as feed_admin_read).
+        g.biz_admin = _auth.is_platform_admin(uid)
     else:
         if os.getenv('CANVAS_REQUIRE_AUTH', '').strip().lower() == 'true':
             return _fail(401, 'auth_required', 'Unauthorized')
         g.biz_role = 'owner'          # single-user local install (no Clerk configured)
         g.biz_by = 'local:owner'
+
+    if getattr(g, 'biz_admin', False) and request.method not in ('GET', 'HEAD', 'OPTIONS') \
+            and '/feed' in request.path:
+        # includes the generic /feed_state collection routes: an admin never writes a client's feed state
+        return _fail(403, 'admin_read_only', 'An admin session may read a business feed, never act on it')
 
     if g.biz_role == 'owner' and asked_sandbox:
         # The dev server's own owner may open a sandbox to look at it (jb.js sends this header
@@ -659,6 +720,9 @@ def _authenticate():
         if 'tenant' in request.form:
             return _fail(400, 'tenant_param_refused',
                          'The business backend serves only this container\'s tenant; never send a tenant')
+    elif is_takeoff_part:
+        # Raw binary chunk upload (<=16 MB); query/header tenant checks already ran above.
+        return None
     elif request.method in ('POST', 'PATCH', 'PUT'):
         body = request.get_json(silent=True)
         if request.content_length and body is None:
@@ -704,6 +768,158 @@ def hub_summary():
     read-through sections say they are not shown. Contract: services/biz/hub.py docstring.
     """
     return jsonify(_hub.summary(g.biz_store, sandbox=g.biz_sandbox))
+
+
+@biz_bp.get(f'{API}/spam/checklist')
+def spam_checklist():
+    """Per-business, tenant-scoped spam-reduction checklist status (read-only, host 444).
+
+    Tenant comes strictly from g.biz_store.tenant (server-side JAMBOT_TENANT; any tenant
+    query/header param is already refused 400 by _authenticate). Reads ONLY this tenant's
+    Anchored db/feed-inbound/spam-checklist.json slice.
+    """
+    status, payload, err = _spam_checklist.read_spam_checklist(g.biz_store)
+    if status == 'missing':
+        return _fail(404, 'spam_checklist_not_ready', err or 'Spam checklist not published yet')
+    if status == 'refused':
+        return _fail(403, 'spam_checklist_refused', err or 'Spam checklist refused')
+    return jsonify(payload)
+
+
+def _has_tenant_param() -> bool:
+    if any(k.lower() == 'tenant' for k in request.args.keys()):
+        return True
+    if request.form and any(k.lower() == 'tenant' for k in request.form.keys()):
+        return True
+    if request.data:
+        body_json = request.get_json(silent=True)
+        if isinstance(body_json, dict) and any(str(k).lower() == 'tenant' for k in body_json.keys()):
+            return True
+    return False
+
+
+@biz_bp.get(f'{API}/ask/history')
+def ask_history():
+    """Read-only tenant-scoped Ask history (transcripts + hub_ask tasks, redacted & capped; Batch 2)."""
+    if _has_tenant_param():
+        return _fail(400, 'tenant_param_refused',
+                     'The business backend serves only this container\'s tenant; it never takes a tenant parameter')
+    try:
+        limit = int(request.args.get('limit', _ask_history.DEFAULT_LIMIT))
+    except ValueError:
+        raise SchemaError(422, 'bad_request', 'limit must be an integer')
+    from services.paths import TRANSCRIPTS_DIR as _DEFAULT_TX_DIR
+    tx_dir = str(current_app.config.get('ASK_HISTORY_TRANSCRIPTS_DIR') or _DEFAULT_TX_DIR)
+    return jsonify(_ask_history.build_ask_history(g.biz_store, tx_dir, limit=limit))
+
+
+@biz_bp.get(f'{API}/support/tickets')
+def support_tickets():
+    """Read-only per-tenant support tickets slice (Batch 2, host 223).
+
+    Reads ONLY this tenant's Anchored db/feed-inbound/support-tickets.json slice.
+    Refuses caller tenant parameters, symlinks, and any cross-tenant slice.
+    """
+    if _has_tenant_param():
+        return _fail(400, 'tenant_param_refused',
+                     'The business backend serves only this container\'s tenant; it never takes a tenant parameter')
+    status, payload, err = _support_tickets.read_support_tickets(g.biz_store)
+    if status == 'missing':
+        return _fail(404, 'support_tickets_not_ready', err or 'Support tickets not published yet')
+    if status == 'refused':
+        return _fail(403, 'support_tickets_refused', err or 'Support tickets slice refused')
+    return jsonify(payload)
+
+
+@biz_bp.get(f'{API}/autonomy')
+def autonomy_status():
+    """Read-only per-tenant autonomy & approval policy (soc_settings + ads_config + hard stops; Batch 2)."""
+    if _has_tenant_param():
+        return _fail(400, 'tenant_param_refused',
+                     'The business backend serves only this container\'s tenant; it never takes a tenant parameter')
+    return jsonify(_autonomy.build_autonomy_status(g.biz_store))
+
+
+@biz_bp.get(f'{API}/brand/vision')
+def brand_vision():
+    """Read-only JamBot internal brand/vision/journey view (Step 1, host 494, test-dev only).
+
+    Tenant comes strictly from g.biz_store.tenant (server-side JAMBOT_TENANT; any caller
+    tenant query/header/form/JSON param is refused with 400). Reads ONLY this container's
+    Anchored db/feed-inbound/brand-vision-internal.json slice and returns 403 unless BOTH
+    store.tenant == 'test-dev' AND raw['tenant'] == 'test-dev'.
+    """
+    has_tenant_param = any(k.lower() == 'tenant' for k in request.args.keys())
+    if not has_tenant_param and request.form:
+        has_tenant_param = any(k.lower() == 'tenant' for k in request.form.keys())
+    if not has_tenant_param and request.data:
+        body_json = request.get_json(silent=True)
+        if isinstance(body_json, dict):
+            has_tenant_param = any(str(k).lower() == 'tenant' for k in body_json.keys())
+    if has_tenant_param:
+        return _fail(400, 'tenant_param_refused',
+                     'The business backend serves only this container\'s tenant; it never takes a tenant parameter')
+
+    status, payload, err = _brand_vision.read_internal_brand_vision(g.biz_store)
+    if status == 'not_enabled':
+        return _fail(403, 'brand_vision_not_enabled', err or 'Brand vision is not enabled for this business')
+    if status == 'refused':
+        return _fail(403, 'brand_vision_refused', err or 'Brand vision slice refused')
+    if status == 'missing':
+        return _fail(404, 'brand_vision_not_ready', err or 'Brand vision snapshot not exported yet')
+    return jsonify(payload), 200
+
+
+@biz_bp.get(f'{API}/brand-kit')
+def brand_kit():
+    """Read-only per-tenant Brand Kit from this container's uploads/ root.
+
+    Tenant comes ONLY from server-side JAMBOT_TENANT; any tenant parameter in query,
+    headers, form, or JSON body is refused with 400. All classification (logos,
+    colors/palette, docs, other, completeness, empty state) runs server-side.
+    Metered per tenant to .api-usage.jsonl (api-menu-catalog.md contract).
+    """
+    t0 = time.monotonic()
+    uploads_dir = current_app.config.get('BRAND_KIT_UPLOADS_DIR')
+    usage_log = current_app.config.get('BRAND_KIT_USAGE_LOG')
+    caller = getattr(g, 'biz_role', None) or 'unknown'
+    tenant = _brand_kit.resolve_server_tenant()
+
+    # Defense in depth: also reject case-insensitive tenant in query/form/JSON body.
+    has_tenant_param = any(k.lower() == 'tenant' for k in request.args.keys())
+    if not has_tenant_param and request.form:
+        has_tenant_param = any(k.lower() == 'tenant' for k in request.form.keys())
+    if not has_tenant_param and request.data:
+        body_json = request.get_json(silent=True)
+        if isinstance(body_json, dict):
+            has_tenant_param = any(str(k).lower() == 'tenant' for k in body_json.keys())
+    if has_tenant_param:
+        dur_ms = int((time.monotonic() - t0) * 1000)
+        _brand_kit.record_brand_kit_usage(
+            tenant=tenant, caller=caller, outcome='denied', rc=400, dur_ms=dur_ms,
+            uploads_dir=uploads_dir, usage_log_path=usage_log,
+        )
+        return _fail(400, 'tenant_param_refused',
+                     'The business backend serves only this container\'s tenant; it never takes a tenant parameter')
+
+    if not tenant:
+        dur_ms = int((time.monotonic() - t0) * 1000)
+        _brand_kit.record_brand_kit_usage(
+            tenant=None, caller=caller, outcome='error', rc=503, dur_ms=dur_ms,
+            uploads_dir=uploads_dir, usage_log_path=usage_log,
+        )
+        return _fail(503, 'tenant_unconfigured',
+                     'Server-side JAMBOT_TENANT is not configured for this container')
+
+    payload = _brand_kit.build_brand_kit(
+        tenant, uploads_dir=uploads_dir, store=getattr(g, 'biz_store', None)
+    )
+    dur_ms = int((time.monotonic() - t0) * 1000)
+    _brand_kit.record_brand_kit_usage(
+        tenant=tenant, caller=caller, outcome='ok', rc=200, dur_ms=dur_ms,
+        uploads_dir=uploads_dir, usage_log_path=usage_log,
+    )
+    return jsonify(payload), 200
 
 
 @biz_bp.get(f'{API}/schema')
@@ -773,6 +989,9 @@ def import_sources():
 
     Body: {"sources": {"<path relative to the tenant root>": <parsed JSON>, ...}}. The tenant is this
     container's (env), never the request's; the body cannot name one (the gate refuses a "tenant" key).
+    Legacy canvas stores (openvoiceui/canvas-pages/_data/<store>.json) go in with ONE mapping document
+    (openclaw/workspace/.../import-mapping.json, services/biz/importer_canvas.py); a mapping that does not
+    fit this business's schema is refused whole (409 mapping_invalid + "problems").
     """
     from services.biz import importer as _importer
     if _agent():
@@ -784,11 +1003,108 @@ def import_sources():
     try:
         rep = _importer.run(g.biz_store, sources, dry_run=dry, run_by=g.biz_by)
     except _importer.ImportRefused as exc:
-        return _fail(409, exc.code, exc.message)
+        return _fail(409, exc.code, exc.message, **(exc.detail or {}))
     return jsonify(rep)
 
 
 # ── backend-private file store (design amendment 2026-11-17) ──────────────
+@biz_bp.get(f'{API}/files')
+def files_list():
+    """Read-only tenant-scoped listing of stored files in this tenant's biz store (Batch 2B #12)."""
+    try:
+        limit = int(request.args.get('limit', 200))
+        offset = int(request.args.get('offset', 0))
+    except ValueError:
+        raise SchemaError(422, 'bad_request', 'limit and offset must be integers')
+    return jsonify(g.biz_store.list_files(limit=limit, offset=offset))
+
+
+@biz_bp.get(f'{API}/media/uploads')
+def media_uploads_list():
+    """Read-only tenant-scoped listing of non-secret regular files in this tenant's uploads/ dir (Batch 2B #19)."""
+    from datetime import datetime, timezone
+    from pathlib import Path
+    from urllib.parse import quote
+    from services.biz import brand_kit as _bk
+
+    uploads_root = current_app.config.get('BRAND_KIT_UPLOADS_DIR') or os.path.join(
+        current_app.root_path, 'runtime', 'uploads'
+    )
+    root_path = Path(uploads_root)
+    if not root_path.is_dir():
+        return jsonify({'items': [], 'total': 0, 'empty': True,
+                        'counts': {'image': 0, 'audio': 0, 'video': 0, 'doc': 0, 'other': 0}})
+
+    root_real = os.path.realpath(str(root_path))
+    img_exts = {'.png', '.jpg', '.jpeg', '.webp', '.gif', '.svg', '.avif'}
+    aud_exts = {'.mp3', '.wav', '.m4a', '.ogg', '.flac', '.aac'}
+    vid_exts = {'.mp4', '.mov', '.webm', '.m4v'}
+    doc_exts = {'.pdf', '.doc', '.docx', '.xls', '.xlsx', '.csv', '.txt', '.md', '.ppt', '.pptx'}
+
+    items = []
+    counts = {'image': 0, 'audio': 0, 'video': 0, 'doc': 0, 'other': 0}
+    for dirpath, dirnames, filenames in os.walk(root_real, followlinks=False):
+        rel_dir = os.path.relpath(dirpath, root_real)
+        depth = 0 if rel_dir == '.' else len(Path(rel_dir).parts)
+        if depth >= _bk.MAX_WALK_DEPTH:
+            dirnames[:] = []
+        else:
+            dirnames[:] = [
+                d for d in sorted(dirnames)
+                if not d.startswith('.') and not os.path.islink(os.path.join(dirpath, d))
+            ]
+        for fn in sorted(filenames):
+            if fn.startswith('.'):
+                continue
+            low = fn.lower()
+            if low in _bk._BLOCKED_FILENAMES or _bk._SECRET_NAME_RE.search(low):
+                continue
+            full = os.path.join(dirpath, fn)
+            if os.path.islink(full):
+                continue
+            ok, real = _bk._is_within_root(root_real, full)
+            if not ok or not os.path.isfile(real):
+                continue
+            try:
+                st = os.stat(real)
+            except OSError:
+                continue
+            ext = os.path.splitext(low)[1]
+            if ext in img_exts:
+                kind = 'image'
+            elif ext in aud_exts:
+                kind = 'audio'
+            elif ext in vid_exts:
+                kind = 'video'
+            elif ext in doc_exts:
+                kind = 'doc'
+            else:
+                kind = 'other'
+            rel_posix = Path(os.path.relpath(real, root_real)).as_posix()
+            items.append({
+                'name': fn,
+                'rel_path': rel_posix,
+                'url': '/uploads/' + '/'.join(quote(seg) for seg in rel_posix.split('/')),
+                'kind': kind,
+                'ext': ext.lstrip('.'),
+                'size': int(st.st_size),
+                'modified_at': datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
+            })
+            counts[kind] += 1
+            if len(items) >= _bk.MAX_FILES_SCANNED:
+                break
+        if len(items) >= _bk.MAX_FILES_SCANNED:
+            break
+
+    items.sort(key=lambda x: x['modified_at'], reverse=True)
+    return jsonify({
+        'items': items[:200],
+        'total': len(items),
+        'empty': len(items) == 0,
+        'counts': counts,
+    })
+
+
 @biz_bp.post(f'{API}/files')
 def file_upload():
     up = request.files.get('file')
@@ -941,6 +1257,78 @@ def registry_unarchive(pid):
     return jsonify(g.biz_store.page_set_archived(pid, False, source=_body().get('source'), **_w()))
 
 
+# ── unified tools & canvas pages catalog + owner-only safe mutations ────────
+def _require_tools_owner():
+    if _agent() or g.biz_role != 'owner':
+        return _fail(
+            403,
+            'owner_only',
+            'Only the signed-in business owner may change tool visibility, stars, or archive tools; '
+            'an agent key cannot',
+        )
+    if getattr(g, 'biz_sandbox', None):
+        return _fail(400, 'sandbox_refused', 'Tool catalog mutations are not allowed in a dev sandbox')
+    return None
+
+
+@biz_bp.get(f'{API}/tools/catalog')
+def tools_catalog():
+    """Live per-tenant Tools & Canvas Pages catalog (manifest + app_pages + live disk scan)."""
+    import routes.canvas as canvas
+    payload = _tools_catalog.build_catalog(
+        g.biz_store,
+        canvas_dir=Path(canvas.CANVAS_PAGES_DIR),
+        manifest_path=Path(canvas.CANVAS_MANIFEST_PATH),
+        sandbox=g.biz_sandbox,
+    )
+    return jsonify(payload)
+
+
+@biz_bp.post(f'{API}/tools/<slug>/visibility')
+def tools_set_visibility(slug):
+    """Owner-only public/private toggle with lock guard and 30s cooldown (never X-Agent-Key)."""
+    refused = _require_tools_owner()
+    if refused is not None:
+        return refused
+    body = _body()
+    extra = sorted(set(body) - {'is_public'})
+    if extra:
+        return _fail(400, 'unknown_fields', 'Only is_public is accepted', keys=extra)
+    if 'is_public' not in body:
+        return _fail(400, 'missing_field', 'is_public (boolean) is required', field='is_public')
+    payload, status, headers = _tools_catalog.set_tool_visibility(
+        g.biz_store, slug, body['is_public'], by=g.biz_by
+    )
+    resp = jsonify(payload)
+    for k, v in headers.items():
+        resp.headers[k] = v
+    return resp, status
+
+
+@biz_bp.post(f'{API}/tools/<slug>/star')
+def tools_set_star(slug):
+    """Owner-only star/pin toggle (never X-Agent-Key)."""
+    refused = _require_tools_owner()
+    if refused is not None:
+        return refused
+    body = _body()
+    extra = sorted(set(body) - {'starred'})
+    if extra:
+        return _fail(400, 'unknown_fields', 'Only starred is accepted', keys=extra)
+    if 'starred' not in body:
+        return _fail(400, 'missing_field', 'starred (boolean) is required', field='starred')
+    return jsonify(_tools_catalog.set_tool_star(g.biz_store, slug, body['starred'], by=g.biz_by))
+
+
+@biz_bp.post(f'{API}/tools/<slug>/archive')
+def tools_archive(slug):
+    """Owner-only non-destructive archive (renames .html to .bak[.N] on disk; no hard delete, no in-app restore route, never X-Agent-Key)."""
+    refused = _require_tools_owner()
+    if refused is not None:
+        return refused
+    return jsonify(_tools_catalog.archive_tool(g.biz_store, slug, by=g.biz_by))
+
+
 def _style_tokens(page_id=None) -> dict:
     """The page's own canvas style, else the tenant's active style (tokens only)."""
     try:
@@ -988,7 +1376,8 @@ def registry_resolve():
         rid = hits[0]['id']
     if not rid:
         raise SchemaError(400, 'bad_query', 'Send id=<record id> (or job_number= for a job)')
-    rec = store.get(collection, rid)
+    rec = (_leads.get_lead(store, rid, sandbox=g.biz_sandbox) if store.registry.require(collection).get('read_through')
+           else store.get(collection, rid))
     page = page_for_record(store.pages_list(), collection)
     if page is None:
         raise SchemaError(404, 'no_page_for_collection',
@@ -1116,6 +1505,11 @@ def confirm_record_flags(collection, rid):
     return jsonify(g.biz_store.confirm_flags(collection, rid, body.get('fields'), by=g.biz_by, note=body.get('note')))
 
 
+def _read_through(collection) -> bool:
+    """True for a collection served from the platform (lead): its records go through services/biz/leads.py."""
+    return bool(g.biz_store.registry.require(collection).get('read_through'))
+
+
 @biz_bp.get(f'{API}/<collection>')
 def list_records(collection):
     where = request.args.get('where')
@@ -1126,6 +1520,11 @@ def list_records(collection):
             return _fail(400, 'bad_query', 'where must be JSON, e.g. {"status":"open"}')
         if not isinstance(where, dict):
             return _fail(400, 'bad_query', 'where must be a JSON object')
+    if _read_through(collection):
+        return jsonify(_leads.list_leads(g.biz_store, sandbox=g.biz_sandbox, where=where or None,
+                                         sort=request.args.get('sort'), limit=request.args.get('limit', 50),
+                                         cursor=request.args.get('cursor'),
+                                         flagged=request.args.get('flagged') == '1'))
     include = [c.strip() for c in request.args.get('include', '').split(',') if c.strip()]
     return jsonify(g.biz_store.list(collection, where=where or None, sort=request.args.get('sort'),
                                     limit=request.args.get('limit', 50), cursor=request.args.get('cursor'),
@@ -1136,12 +1535,18 @@ def list_records(collection):
 @biz_bp.post(f'{API}/<collection>')
 def create_record(collection):
     body = _body()
+    if _read_through(collection):
+        rec = _leads.create_lead(g.biz_store, body.get('data'), source=body.get('source'), by=g.biz_by,
+                                 agent=_agent(), sandbox=g.biz_sandbox)
+        return jsonify(rec), 201
     rec = g.biz_store.create(collection, body.get('data'), source=body.get('source'), **_ws())
     return jsonify(rec), 201
 
 
 @biz_bp.get(f'{API}/<collection>/<rid>')
 def get_record(collection, rid):
+    if _read_through(collection):
+        return jsonify(_leads.get_lead(g.biz_store, rid, sandbox=g.biz_sandbox))
     return jsonify(g.biz_store.get(collection, rid))
 
 
@@ -1159,9 +1564,26 @@ def _if_match():
 @biz_bp.patch(f'{API}/<collection>/<rid>')
 def patch_record(collection, rid):
     body = _body()
+    if _read_through(collection):
+        return jsonify(_leads.update_lead(g.biz_store, rid, body.get('data'), expected_version=_if_match(),
+                                          clear=body.get('clear'), source=body.get('source'), by=g.biz_by,
+                                          agent=_agent(), sandbox=g.biz_sandbox))
     rec = g.biz_store.update(collection, rid, body.get('data'), expected_version=_if_match(),
                              clear=body.get('clear'), source=body.get('source'), **_ws())
     return jsonify(rec)
+
+
+@biz_bp.post(f'{API}/lead/<rid>/convert')
+def convert_lead(rid):
+    """A lead becomes a contact + job in this business's own store; the lead is marked in the lead system.
+
+    Body: {contact_id?, contact?: {fields}, job?: {fields}, lead_status?, source}. Idempotent: a second call
+    returns the job the first made (200, already=true) and only finishes the upstream mark.
+    """
+    body = _body()
+    status, out = _leads.convert_lead(g.biz_store, rid, body, source=body.get('source'), sandbox=g.biz_sandbox,
+                                      **_ws())
+    return jsonify(out), status
 
 
 @biz_bp.get(f'{API}/<collection>/<rid>/timeline')
@@ -1183,6 +1605,7 @@ def unarchive_record(collection, rid):
 _JB_ASSETS = {
     'jb.js': 'application/javascript',
     'shell.js': 'application/javascript',
+    'feed.js': 'application/javascript',       # the card feed renderer (feed app phase 2 step 3)
     'shell.css': 'text/css',
     'sdk.md': 'text/markdown; charset=utf-8',
 }
@@ -1220,11 +1643,17 @@ def shell_injection(rel_path: str, content: bytes) -> bytes:
     """Tags that put the shared menu on a served canvas page, or b''.
 
     Only for pages registered in this business's company system with shell != off.
+    Suppressed automatically for embedded/preview serves (?embed=1 or ?preview=1).
     Never creates a database (a business that has none has no registered pages), never
     raises (a broken registry must not take the page down), and leaves the page file
     on disk untouched: removing the registry row gives the page back exactly as it was.
     """
     try:
+        from flask import has_request_context
+        if has_request_context():
+            if str(request.args.get('embed', '')).strip().lower() in ('1', 'true') or \
+               str(request.args.get('preview', '')).strip().lower() in ('1', 'true'):
+                return b''
         if b'/jb/v1/shell.js' in content:          # the page includes the shell itself
             return b''
         sandbox = None
@@ -1252,6 +1681,57 @@ def shell_injection(rel_path: str, content: bytes) -> bytes:
         return b''
 
 
+def active_company_sections() -> list[str]:
+    """Return active company-system section slugs for THIS container's tenant only.
+
+    Read-only helper for routes/conversation.py ([COMPANY_SYSTEM: ...] context tag).
+    Never creates a database if absent, never reads another tenant's DB, and restricts
+    output strictly to the fixed SECTION_IDS allowlist (zero PII / free text).
+    """
+    try:
+        from flask import has_app_context
+        from services.biz.pages import SECTION_IDS
+        if not has_app_context():
+            return []
+        ext = current_app.extensions.setdefault('biz', {})
+        if ext.get('store') is None:
+            _tenant, db_dir = resolve_location(hosted=_hosted())
+            if not (Path(db_dir) / 'business.db').is_file():
+                return []
+        pages = get_store(None).pages_list(archived=False)
+        active = {p.get('section') for p in (pages or []) if isinstance(p, dict)}
+        return [s for s in SECTION_IDS if s in active]
+    except Exception:
+        return []
+
+
+def social_channels_slice(tenant: str):
+    """Read-only helper for routes/hub_connectors.py: read THIS tenant's Anchored social-channels.json slice.
+
+    Resolves the tenant's db_dir from current_app.config['BIZ_DB_DIR'] / resolve_location() without
+    creating any database or writing anything, and enforces fail-closed O_NOFOLLOW + tenant matching.
+    """
+    from flask import has_app_context
+    from services.postiz_proxy import load_social_channels_slice
+
+    if not has_app_context():
+        return 'missing', None, None
+    raw_db_dir = (
+        current_app.config.get('BIZ_DB_DIR')
+        or os.getenv('BIZ_DB_DIR')
+        or ''
+    ).strip()
+    if raw_db_dir:
+        db_dir = raw_db_dir
+    else:
+        try:
+            _t, resolved = resolve_location(hosted=_hosted())
+            db_dir = str(resolved)
+        except Exception:
+            return 'missing', None, None
+    return load_social_channels_slice(db_dir, tenant)
+
+
 # ── pack routes: added once at import, before the blueprint is registered ──
 def _register_pack_routes():
     from services.biz import packs as _packs
@@ -1264,3 +1744,16 @@ def _register_pack_routes():
 
 
 PACK_ROUTES = _register_pack_routes()
+
+
+# ── the client feed (feed app phase 2): routes/biz_feed.py, on this blueprint so this gate runs first ──
+from routes.biz_feed import register as _register_feed  # noqa: E402  (needs PackContext, defined above)
+FEED_ROUTES = _register_feed(biz_bp, API, PackContext)
+
+# ── the hub Ask box (jamhub-ops): POST /hub-ask, lane derived from this container's tenant ──
+from routes.biz_hub_ask import register as _register_hub_ask  # noqa: E402
+HUB_ASK_ROUTES = _register_hub_ask(biz_bp, API, PackContext)
+
+# ── per-tenant takeoff API (P2 read + view-state + state routes): /api/biz/v1/takeoff/... ──
+from routes.biz_takeoff import register as _register_takeoff  # noqa: E402
+TAKEOFF_ROUTES = _register_takeoff(biz_bp, API, PackContext)

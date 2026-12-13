@@ -44,6 +44,12 @@ menu lowercased the id, missed the manifest key and loaded a lowercased filename
 809 mixed-case page files on the fleet). Ids keep their case; a case-insensitive match is used only when it is
 unique. The test fails on an app.js without the change.
 
+tests/js/transcript-attach-flow.test.js covers attaching a photo to a chat message on a phone (test-dev
+2026-12-05): the photo went up only on Send with nothing on screen, the text vanished, a second line went
+out first without the photo, and the photo message then hit /interject mid-reply and was dropped. The photo
+now uploads on attach with progress on a thumbnail chip, text and chip stay until it was handed over, and a
+mid-reply photo message goes as its own turn. The test fails on an app.js without the change.
+
 Skips only when node is absent, and the skip is visible in pytest output. CI (ubuntu-latest)
 always has node.
 """
@@ -68,6 +74,7 @@ JS_TESTS = Path(__file__).resolve().parent / "js"
     "hold-speech-while-thinking.test.js",
     "proactive-canvas-url.test.js",
     "canvas-page-case.test.js",
+    "transcript-attach-flow.test.js",
 ])
 def test_js_regression_suite(name: str) -> None:
     node = shutil.which("node")

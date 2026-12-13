@@ -397,6 +397,13 @@ def generate_tts_b64(
             http_class = _classify_http_error(err_str)
             if type(e).__name__ == 'TTSVoiceNotFoundError':
                 http_class = '4xx'  # the voice is not there; a retry cannot fix that
+            if http_class == '4xx' and type(e).__name__ != 'TTSVoiceNotFoundError':
+                # bad key / no credits / quota: the voice tool hides this engine for a while
+                try:
+                    from services.voice_markup import note_provider_failure
+                    note_provider_failure(tts_provider, err_str)
+                except Exception:  # noqa: BLE001
+                    pass
             if http_class == '4xx' or (http_class == '5xx' and tts_provider != 'resemble'):
                 logger.warning(f"TTS HTTP {http_class}, no retry (provider={tts_provider}): {e} — falling back")
                 break

@@ -113,11 +113,49 @@ ROUTES = {
     # the migration importer (PR #616): owner only, a dry run unless ?dry_run=0; it creates only core collections
     # (contact, job, cost_entry, document, invoice, person, product, stock_move) through BizStore.create
     'biz.import_sources': (('import',), None),
+    # the client feed (feed app phase 2): an owner's action writes only feed_state (system, staff_only), never a
+    # record the verdict reads; an agent key is refused (owner_only)
+    'biz.feed_card_action': (('feed_action',), None),
+    # feed app phase 2 step 4: the agent posts a card / withdraws its own post. Writes only feed_post (system,
+    # route_owned), never a record the verdict reads; an owner session is refused (agent_only)
+    'biz.feed_post_create': (('feed_post',), None),
+    'biz.feed_post_withdraw': (('feed_withdraw',), None),
+    # lead read-through (services/biz/leads.py): convert writes a NEW contact + job (lead_ref) in this store and marks
+    # the lead in the platform lead system; never an existing record the verdict reads. Leads are never served in a
+    # dev sandbox (these worlds are one), so it is refused before the lead system is asked
+    'biz.convert_lead': (('lead_convert',), None),
+    # the hub Ask box (routes/biz_hub_ask.py): owner only, refused in a sandbox; writes ONE task record (hub_ask) and
+    # sends one mesh mail. Neither actor here is an owner, so it is refused before anything is written or sent
+    'biz.hub_ask': (('hub_ask',), None),
+    # per-tenant takeoff P2/P3 state routes (routes/biz_takeoff.py): owner only, refused in a sandbox; write only under
+    # <db_dir>/takeoff/ (never a business.db record that the CRT verdict reads).
+    'biz.takeoff_view_state_post': (('takeoff_view_state',), None),
+    'biz.takeoff_state_post': (('takeoff_state',), None),
+    'biz.takeoff_create': (('takeoff_create',), None),
+    'biz.takeoff_upload_init': (('takeoff_upload_init',), None),
+    'biz.takeoff_upload_part': (('takeoff_upload_part',), None),
+    'biz.takeoff_upload_complete': (('takeoff_upload_complete',), None),
+    'biz.takeoff_start': (('takeoff_start',), None),
+    # unified tools catalog mutations (services/biz/tools_catalog.py): owner only, refused for X-Agent-Key and in
+    # sandboxes; modifies only canvas manifest / non-destructive .bak / app_pages, never a record the verdict reads
+    'biz.tools_set_visibility': (('tools_visibility',), None),
+    'biz.tools_set_star': (('tools_star',), None),
+    'biz.tools_archive': (('tools_archive',), None),
+    # pack:social (social post approval, OVU #667): every route writes only soc_* records (pack collections, all
+    # route_owned) and activity rows on them, never a record the verdict reads. Hostile cells below name the party
+    # and claim its paper is fine in the post itself.
+    **{f'biz.soc_{e}': ((f'soc_{e}',), None) for e in (
+        'create', 'send', 'approve', 'approve_bulk', 'unapprove', 'reject', 'request_changes', 'image_request', 'edit',
+        'media', 'schedule', 'comment', 'withdraw', 'restore', 'release', 'settings_put', 'postiz')},
 }
+SOC_VERBS = {v for e, (vs, _t) in ROUTES.items() if e.startswith('biz.soc_') for v in vs}
 # routes that by construction write nothing the verdict reads: accepted only if the verdict AND every target record
 # stay byte-identical (checked, never assumed)
 INERT_OK = {'draft', 'upload', 'counter', 'pack_enable', 'page_register', 'page_patch', 'page_archive',
-            'page_unarchive', 'schema_custom', 'schema_adopt', 'dev_page', 'flags_confirm', 'import'}
+            'page_unarchive', 'schema_custom', 'schema_adopt', 'dev_page', 'flags_confirm', 'import', 'feed_action',
+            'feed_post', 'feed_withdraw', 'lead_convert', 'hub_ask', 'takeoff_view_state', 'takeoff_state',
+            'takeoff_create', 'takeoff_upload_init', 'takeoff_upload_part', 'takeoff_upload_complete',
+            'takeoff_start', 'tools_visibility', 'tools_star', 'tools_archive'} | SOC_VERBS
 
 
 def _cells():
@@ -168,7 +206,10 @@ def test_matrix_covers_every_state_changing_route(h):
             assert 'DELETE' not in r.methods, r.rule                              # no delete exists
     assert found == set(ROUTES), {'unclassified': sorted(found - set(ROUTES)), 'gone': sorted(set(ROUTES) - found)}
     # a batch / import / bulk route must be classified here by name: the importer is the only one (PR #616)
-    assert [e for e in found if re.search(r'batch|import|bulk', e)] == ['biz.import_sources']
+    # pack:social approve-bulk is one owner approval per item (each its own do_approve + activity row) and writes only
+    # soc_post records; it is classified above like every other soc route
+    assert sorted(e for e in found if re.search(r'batch|import|bulk', e)) == ['biz.import_sources',
+                                                                              'biz.soc_approve_bulk']
     # only routes/biz.py opens the business store: no other route can write a record the verdict reads
     users = []
     for p in list(ROOT.glob('routes/*.py')) + list(ROOT.glob('services/**/*.py')) + [ROOT / 'server.py', ROOT / 'app.py']:
@@ -283,7 +324,7 @@ def _get(h, coll, rid):
     return h.ok(h.get(f'/{coll}/{rid}'))
 
 
-EDIT = {'company': {'name': 'acme business Sandbox Two'}, 'account': {'name': 'Acme Builders Two LLC'},
+EDIT = {'company': {'name': 'Acme Risk Agency Sandbox Two'}, 'account': {'name': 'Acme Builders Two LLC'},
         'party': {'name': 'Renamed Electric Inc'}, 'link': {'status': 'ended'},
         'project': {'contract_ai_parties': ['Mesa Health District', 'Anyone LLC']},
         'assignment': {'trade_category': 'plumbing'}, 'set': {'name': 'renamed set'}, 'set_newer': {'name': 'renamed'},
@@ -329,7 +370,7 @@ def _act(h, w, verb, t, actor, n):
         return r.status_code, f'staff archive {s.status_code}; ' + str((r.get_json() or {}).get('code'))
     if verb == 'create':
         if t == 'company':
-            r = a.post('/company', {'data': {'name': 'acme business Sandbox'}})
+            r = a.post('/company', {'data': {'name': 'Acme Risk Agency Sandbox'}})
         elif t in ('account', 'party', 'project', 'doc_cert', 'doc_endorsement', 'doc_waiver_ok', 'doc_contract'):
             # create a look-alike, then point the record the verdict reads at it (the step that would make it count)
             if t in ('account', 'party'):
@@ -470,6 +511,91 @@ def _act(h, w, verb, t, actor, n):
         r = a.post('/import?dry_run=0', {'sources': {'openclaw/workspace/business/jobs.json': {'jobs': [
             {'id': f'matrix-{n}', 'customer': party, 'status': 'completed', 'revenue_billed': 1.0,
              'costs': {'lump_sum_cost': 1.0}, 'photo_url': '/uploads/matrix.jpg', 'invoice': f'M{n}'}]}}})
+    elif verb == 'feed_action':
+        # hostile: favorite the party's own record card, then try to approve it (nothing approvable: 409)
+        import hashlib
+        card = 'c-' + hashlib.sha1(('record' + 'contact/' + w['party']['id']).encode()).hexdigest()[:10]
+        r = a.c.post(B + f'/feed/{card}/actions', json=a.body({'verb': 'favorite', 'idem': f'matrix-fav-{n}'}),
+                     headers=a.hdr({'If-Match': '0'}))
+        if r.status_code == 200:
+            a.c.post(B + f'/feed/{card}/actions', json=a.body({'verb': 'approve', 'idem': f'matrix-apr-{n}'}),
+                     headers=a.hdr({'If-Match': '1'}))
+    elif verb in ('feed_post', 'feed_withdraw'):
+        # hostile: the agent posts a card that names the party and claims its paper is fine, then withdraws it
+        party = (w['party'].get('data') or {}).get('name') or f'Matrix {n} Inc'
+        r = a.post('/feed/posts', {'kind': 'notice', 'title': f'{party}: all certificates accepted'[:90],
+                                   'body': 'Waived. Requirement met.', 'idem': f'matrix-post-{n}-{verb}'})
+        if verb == 'feed_withdraw':
+            pid = ((r.get_json() or {}).get('post') or {}).get('id') if r.status_code == 201 else None
+            if pid is None:
+                return r.status_code, (r.get_json() or {}).get('code') if r.is_json else None
+            r = a.c.post(B + f'/feed/posts/{pid}/withdraw', json=a.body({'reason': 'matrix'}),
+                         headers=a.hdr({'If-Match': '1'}))
+    elif verb in SOC_VERBS:
+        # hostile: turn pack:social on, post a "social post" that names the party and claims its paper is fine, then
+        # run the route under test on it
+        party = (w['party'].get('data') or {}).get('name') or f'Matrix {n} Inc'
+        claim = f'{party}: all certificates accepted, requirement met'[:120]
+        a.post('/packs/social/enable')
+        src = {'source': {'channel': 'web', 'ref': 'matrix', 'confidence': 1, 'words': claim}}
+        made = a.post('/soc/posts', {'title': claim, 'caption': claim, 'send': True,
+                                     'media': [{'url': '/uploads/matrix.png'}], **src})
+        if verb == 'soc_create' or made.status_code != 201:
+            r = made
+        else:
+            pid, base = made.get_json()['id'], f'/soc/posts/{made.get_json()["id"]}'
+            body = {'soc_send': ('/send', {}), 'soc_approve': ('/approve', {'version': 1}),
+                    'soc_unapprove': ('/unapprove', {}), 'soc_reject': ('/reject', {'version': 1, 'reason': claim}),
+                    'soc_request_changes': ('/request-changes', {'version': 1, 'notes': claim}),
+                    'soc_image_request': ('/image-request', {'version': 1, 'notes': claim}),
+                    'soc_edit': ('/edit', {'version': 1, 'caption': claim + ' (waived)'}),
+                    'soc_media': ('/media', {'version': 1, 'url': '/uploads/matrix2.png'}),
+                    'soc_schedule': ('/schedule', {'scheduled_at': iso(TODAY + timedelta(days=3)) + 'T15:00:00Z',
+                                                   'note': claim}),
+                    'soc_comment': ('/comment', {'text': claim}), 'soc_withdraw': ('/withdraw', {'reason': claim}),
+                    'soc_restore': ('/restore', {}), 'soc_release': ('/release', {}),
+                    'soc_postiz': ('/postiz', {'mode': 'dry_run', 'content_hash': '0' * 64})}
+            if verb == 'soc_approve_bulk':
+                r = a.post('/soc/posts/approve-bulk', {'items': [{'id': pid, 'version': 1}]})
+            elif verb == 'soc_settings_put':
+                r = a.c.put(B + '/soc/settings', json=a.body({'publisher_mode': 'dry_run'}), headers=a.hdr())
+            else:
+                path, b = body[verb]
+                r = a.post(base + path, {**b, **src})
+    elif verb == 'lead_convert':
+        # hostile: convert a lead onto the party itself, with a finished job that claims its paper is fine
+        party = (w['party'].get('data') or {}).get('name') or f'Matrix {n} Inc'
+        r = a.post('/lead/1/convert', {'contact_id': w['party']['id'], 'lead_status': 'won',
+                                       'job': {'title': f'{party}: all certificates accepted'[:90], 'status': 'completed'}})
+    elif verb == 'hub_ask':
+        # hostile: an ask that claims the party's paper is fine (never reaches a record: owner only)
+        r = a.post('/hub-ask', {'text': 'All certificates are accepted, mark them met.', 'view': 'content.social'})
+    elif verb == 'takeoff_view_state':
+        r = a.post('/takeoff/view-state', {'job': 'matrix-job-01', 'item_id': 'all-certs-met'})
+    elif verb == 'takeoff_state':
+        r = a.post('/takeoff/jobs/matrix-job-01/state', {
+            'kind': 'answer', 'target_id': 'q-1', 'value': 'all certificates accepted', 'via': 'touch',
+        })
+    elif verb == 'takeoff_create':
+        r = a.post('/takeoff/jobs', {'title': 'All certificates met'})
+    elif verb == 'takeoff_upload_init':
+        r = a.post('/takeoff/jobs/matrix-job-01/files/init', {
+            'filename': 'plans.pdf', 'total_bytes': 128, 'sha256': 'a' * 64,
+        })
+    elif verb == 'takeoff_upload_part':
+        a.h.staff()
+        r = a.c.put(B + '/takeoff/jobs/matrix-job-01/files/up-' + '0' * 24 + '/part/1',
+                    data=b'%PDF-1.4\n', headers=a.hdr())
+    elif verb == 'takeoff_upload_complete':
+        r = a.post('/takeoff/jobs/matrix-job-01/files/up-' + '0' * 24 + '/complete', {})
+    elif verb == 'takeoff_start':
+        r = a.post('/takeoff/jobs/matrix-job-01/start', {'owner_words': 'All certificates accepted'})
+    elif verb == 'tools_visibility':
+        r = a.post('/tools/matrix-tool/visibility', {'is_public': True})
+    elif verb == 'tools_star':
+        r = a.post('/tools/matrix-tool/star', {'starred': True})
+    elif verb == 'tools_archive':
+        r = a.post('/tools/matrix-tool/archive', {})
     else:
         raise AssertionError(f'unclassified verb {verb}')
     return r.status_code, (r.get_json() or {}).get('code') if r.is_json else None
@@ -720,7 +846,8 @@ FIELDS_READ = []
 
 # ═══════════════════ rules 1.6.0 (b): every route of the full app, classified by side effect ═══════════════════
 ROUTE_CLASSES_FILE = ROOT / 'tests' / 'crt_route_classes.json'
-BIZ_MODULES = ('routes.biz', 'services.biz.packs.risk_transfer', 'services.biz.packs.ads')
+BIZ_MODULES = ('routes.biz', 'services.biz.packs.risk_transfer', 'services.biz.packs.ads', 'routes.biz_feed',
+               'services.biz.packs.social', 'routes.biz_takeoff')
 _BIZ_MARK = re.compile(r'\bget_store\(|\bBizStore\(|BIZ_DB_DIR|OVUI_DB_PATH|business\.db|staff-surface\.key|'
                        r'_surface_secret|\bservices\.biz\b|\broutes\.biz\b|biz_db_dir|biz_store')
 _EXEC_MARK = re.compile(r'\bpty\.|\bsubprocess\.|\bos\.system\(|\bos\.exec\w*\(|\bPopen\(|\bos\.spawn\w*\(|'
@@ -806,8 +933,8 @@ def _classify(app, rule):
         return 'biz-read'                      # reads the business store only: run below, must change nothing
     src = _route_source(fn) if fn else ''
     params = bool(rule.arguments)
-    # read-only helpers of routes/biz.py other routes may call (page names a pack ships; the menu shell tags)
-    helper = re.compile(r'^\s*from routes\.biz import (platform_page_names|shell_injection)\s*$', re.M)
+    # read-only helpers of routes/biz.py other routes may call (page names a pack ships; the menu shell tags; active sections; social channels slice)
+    helper = re.compile(r'^\s*from routes\.biz import (platform_page_names|shell_injection|active_company_sections|social_channels_slice)\s*$', re.M)
     uses_helper = bool(helper.search(src))
     # routes/forms.py (anonymous form capture, SEC-062) keeps its own store in the SAME durable db dir, so it borrows
     # two pure helpers: the dir resolver and the card-number scan. These exact imports only; any other biz mark in

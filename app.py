@@ -263,7 +263,9 @@ def create_app(config_override: dict = None):
             '/api/music',     # GET track list — upload/delete gated
             '/api/faces',     # GET face list — enrollment writes gated
             '/api/custom-faces',  # GET manifest — HTML-face writes gated (SEC-3 stored XSS)
-            '/api/icons/',    # GET icon library — generate/upload gated (SEC-9)
+            '/api/icons/library',        # GET Lucide shared icon library — curated system icons only
+            '/api/icons/global-library', # GET curated shared system icon library — zero tenant data;
+                                         # /api/icons/generated* and /api/icons/generate stay gated (host 465)
             '/api/suno',      # GET read actions only (status/list/...) — see _PUBLIC_READ_ACTIONS;
                               # every generation action is gated on GET and POST (SEC-9)
             '/api/profiles',  # GET profile config — activate/save writes gated (SEC-10)
@@ -386,6 +388,17 @@ def create_app(config_override: dict = None):
                 if request.args.get('action', _default_action) in _allowed:
                     return
                 # A paid/state-changing action on a public-read path: fall through.
+            # Legacy tenant desktop manifests reference curated shared system icons as
+            # /api/icons/generated/curated-<slug>.svg (host 466). Pass through ONLY when
+            # the filename is verified in the read-only curated shared system set;
+            # serve_generated() serves those strictly from curated dirs (never tenant
+            # GENERATED_DIR). Every non-curated /api/icons/generated* path stays gated.
+            if request.method in ('GET', 'HEAD', 'OPTIONS') and path.startswith('/api/icons/generated/'):
+                _icon_name = path[len('/api/icons/generated/'):]
+                if '/' not in _icon_name:
+                    from routes.icons import is_curated_system_icon
+                    if is_curated_system_icon(_icon_name):
+                        return
             # Canvas pages and images have their own auth logic (public flag)
             # handled inside canvas_bp — let them through here
             if path.startswith('/pages/') or path.startswith('/canvas-proxy') or path.startswith('/website-dev'):
@@ -393,6 +406,10 @@ def create_app(config_override: dict = None):
             # The JamBot Hub (routes/hub.py) gates itself with the SAME grants (this business's Clerk users or its
             # own agent key) and sends a page navigation to /?redirect=/hub/ so sign-in comes back to the Hub.
             if path == '/hub' or path.startswith('/hub/'):
+                return
+            # Hub Connector Card endpoints (routes/hub_connectors.py) gate themselves with the same grants and
+            # always answer JSON 401/403 (never a 302 HTML redirect).
+            if path.startswith('/connect/v1/'):
                 return
 
             # Admin-only surfaces are NEVER reachable with the internal agent key.
@@ -430,6 +447,15 @@ def create_app(config_override: dict = None):
             user_id = verify_clerk_token(token) if token else None
 
             if not user_id:
+                # Business backend: a real, current session of someone who is not a user of THIS business
+                # (another business's owner) is 403 not_this_business, not 401: signing in again cannot
+                # help, and the jail-cell rule reads "another business's data is forbidden". Expired,
+                # forged and absent tokens stay 401 (token_failure_reason is a classifier, never a grant).
+                if path.startswith('/api/biz/') and token:
+                    from services.auth import token_failure_reason, TOKEN_NOT_ALLOWED
+                    if token_failure_reason(token) == TOKEN_NOT_ALLOWED:
+                        return jsonify({'error': 'This session belongs to someone who is not a user of this '
+                                                 'business', 'code': 'not_this_business'}), 403
                 # For API calls return JSON 401; for page navigations redirect to /
                 if path.startswith('/api/') or request.headers.get('X-Requested-With'):
                     # Name what IS accepted (#477): an agent that got here spent hours
