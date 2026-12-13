@@ -37,14 +37,60 @@ export function sectionPill(sec) {
 }
 
 export async function liveHome({ api }) {
-  const [hub, course, profile] = await Promise.all([
-    api.get('hub.summary'), api.get('course.next'), api.get('business.profile')
+  const [hub, course, profile, schedRes, supportRes] = await Promise.all([
+    api.get('hub.summary'),
+    api.get('course.next'),
+    api.get('business.profile'),
+    api.get('schedule.items').catch(() => ({ ok: false, kind: 'not_connected' })),
+    api.get('support.tickets').catch(() => ({ ok: false, kind: 'not_connected' }))
   ]);
   const now = new Date();
   const todayStr = `${DOW_NAMES[now.getDay()]}, ${now.getDate()} ${MONTH_NAMES[now.getMonth()]}`;
   const name = profile.ok ? profile.data.name : null;
   const S = hub.ok ? hub.data.sections : {};
   const c = course.ok ? course.data : null;
+
+  let supportSec = null;
+  if (supportRes && supportRes.ok && supportRes.data) {
+    const sc = supportRes.data.counts || {};
+    const openN = Number(sc.open) || 0;
+    const closedN = Number(sc.closed) || 0;
+    const urgentN = Number(sc.urgent) || 0;
+    const totalN = Number(sc.total) || (openN + closedN);
+    if (totalN === 0) {
+      supportSec = { state: 'empty', verdict: 'unknown', reason: 'No support tickets yet' };
+    } else if (urgentN > 0) {
+      supportSec = { state: 'live', verdict: 'warn', reason: `${openN} open (${urgentN} urgent), ${closedN} closed` };
+    } else if (openN > 0) {
+      supportSec = { state: 'live', verdict: 'ok', reason: `${openN} open ticket${openN === 1 ? '' : 's'}, ${closedN} closed` };
+    } else {
+      supportSec = { state: 'live', verdict: 'ok', reason: `All ${closedN} ticket${closedN === 1 ? '' : 's'} resolved` };
+    }
+  } else if (supportRes && (supportRes.status === 404 || supportRes.kind === 'not_connected')) {
+    supportSec = { state: 'empty', verdict: 'unknown', reason: 'No support tickets yet' };
+  } else if (supportRes && !supportRes.ok) {
+    supportSec = { state: 'unreachable', verdict: 'unknown', reason: 'Can’t read support tickets right now' };
+  }
+
+  const monthPrefix = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-`;
+  const schedItems = (schedRes && schedRes.ok && Array.isArray(schedRes.data?.items))
+    ? schedRes.data.items
+    : [];
+  const monthCalItems = schedItems
+    .filter(it => typeof it.date === 'string' && it.date.startsWith(monthPrefix))
+    .map(it => ({
+      day: Number(it.date.slice(8, 10)),
+      label: it.time ? `${it.time} ${it.title}` : it.title,
+      kind: it.kind || 'sched',
+      icon: it.source === 'job' ? 'construction' : 'event'
+    }));
+  const schedNotReady = !schedRes || (!schedRes.ok && (schedRes.status === 404 || schedRes.kind === 'not_connected'));
+  const schedBody = (!schedRes || schedRes.ok || schedNotReady)
+    ? `${monthCalItems.length
+        ? note(`${monthCalItems.length} scheduled item${monthCalItems.length === 1 ? '' : 's'} in ${MONTH_NAMES[now.getMonth()]}.`, 'info')
+        : note(`Nothing scheduled in ${MONTH_NAMES[now.getMonth()]} yet. Scheduled jobs and events appear here automatically.`, 'info')}
+      ${calGrid({ year: now.getFullYear(), month: now.getMonth(), today: now.getDate(), items: monthCalItems, clickable: false })}`
+    : liveBody(schedRes, () => '', { what: 'your schedule', icon: 'calendar_month' });
 
   const m = S.money, mc = (m && m.counts) || {};
   const kpis = hub.ok ? [
@@ -73,7 +119,7 @@ export async function liveHome({ api }) {
     { href: '#/inventory', icn: 'inventory_2',     title: 'Inventory',   sec: S.inventory, hub: true },
     { href: '#/website',   icn: 'language',        title: 'Website',     sec: S.site, hub: true },
     { href: '#/ads',       icn: 'campaign',        title: 'Advertising', sec: S.ads, hub: true, meta: 'Ads and results' },
-    { href: '#/support',   icn: 'support_agent',   title: 'Support',     sec: null, meta: 'Open tickets' }
+    { href: '#/support',   icn: 'support_agent',   title: 'Support',     sec: supportSec, meta: 'Open tickets' }
   ];
 
   return `
@@ -141,11 +187,12 @@ export async function liveHome({ api }) {
     </div>
   </div>
 
-  ${block({
-    title: 'Your schedule', icon: 'calendar_month',
-    action: { label: 'Open Calendar', href: '#/schedule' },
-    body: `${note('Your calendar is ready for bookings. Ask your agent to connect your booking system so appointments appear here automatically.', 'info')}
-      ${calGrid({ year: now.getFullYear(), month: now.getMonth(), today: now.getDate(), items: [], clickable: false })}`
-  })}
+  <div data-home-schedule="live">
+    ${block({
+      title: 'Your schedule', icon: 'calendar_month',
+      action: { label: 'Open Calendar', href: '#/schedule' },
+      body: schedBody
+    })}
+  </div>
   `;
 }

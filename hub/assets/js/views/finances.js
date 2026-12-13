@@ -123,17 +123,63 @@ export async function pnl({ api } = {}) {
   </div>`;
 }
 
+const invStatusPill = s =>
+  s === 'paid' ? pill('Paid', 'ok')
+  : s === 'overdue' ? pill('Overdue', 'bad')
+  : s === 'sent' || s === 'partial' ? pill(s === 'partial' ? 'Part paid' : 'Awaiting payment', 'warn')
+  : s === 'draft' ? pill('Draft', 'neutral')
+  : s === 'void' ? pill('Void', 'neutral')
+  : pill(s || 'Status not recorded', 'neutral');
+
 export async function invoices({ api } = {}) {
-  const live = api?.MODE === 'live' || api?.isLive;
-  return `
-  ${pageHead({ eyebrow: 'Finances', title: 'Invoices',
-    sub: 'Send invoices, track who has paid, and chase who hasn’t.',
-    actions: live ? [] : [{ label: 'New invoice', kind: 'primary', icon: 'add' }] })}
-  ${block({ body: `${empty({ icon: 'receipt_long', title: 'Your invoices live under Payments',
-          note: 'Send, track and get paid from Payments › Invoices.' })}
-       <div style="text-align:center;padding-bottom:4px">
-         <a href="#/payments/invoices" class="btn btn--primary">${icon('open_in_new')}Open Payments › Invoices</a>
-       </div>` })}`;
+  const live = Boolean(api && (api.MODE === 'live' || api.isLive));
+  const head = pageHead({
+    eyebrow: 'Finances',
+    title: 'Invoices',
+    sub: 'Every invoice you have sent, what is paid, and what is still awaiting payment.',
+    actions: [{ label: 'Payments › Invoices', icon: 'payments', href: '#/payments/invoices' }]
+  });
+  const res = api ? await api.get('payments.invoices') : { ok: false, kind: 'not_connected' };
+  const notReady = !res || (!res.ok && (res.status === 404 || res.kind === 'not_connected'));
+  if (!live && (!res || !res.ok)) {
+    return `${head}${block({ body: empty({ icon: 'receipt_long', title: 'No invoices recorded yet',
+      note: 'Invoices you or your agent create will appear here and under Payments › Invoices.' }) })}`;
+  }
+  if (notReady) {
+    return `${head}<div data-finances-invoices="live">${block({ body: empty({
+      icon: 'receipt_long',
+      title: 'No invoices recorded yet',
+      note: 'Invoices you or your agent create will appear here.'
+    }) })}</div>`;
+  }
+  const invList = res.ok && Array.isArray(res.data?.invoices) ? res.data.invoices : [];
+  return `${head}
+  <div data-finances-invoices="live">
+    ${block({
+      title: 'Recorded invoices',
+      icon: 'receipt_long',
+      flush: invList.length > 0,
+      action: { label: 'Payments › Invoices', href: '#/payments/invoices' },
+      body: liveBody(res, d => (Array.isArray(d.invoices) && d.invoices.length)
+        ? table({
+            cols: [
+              { label: 'Invoice', key: 'number', strong: true },
+              { label: 'Customer', key: 'to' },
+              { label: 'Notes', key: 'for', mute: true },
+              { label: 'Amount', num: true, get: r => fmtMoney(r.amount) },
+              { label: 'Status', html: true, get: r => invStatusPill(r.status) },
+              { label: 'Due / paid', key: 'due', mute: true }
+            ],
+            rows: d.invoices
+          })
+        : empty({
+            icon: 'receipt_long',
+            title: 'No invoices recorded yet',
+            note: 'Invoices you or your agent create will appear here.'
+          }),
+        { what: 'your invoices', icon: 'receipt_long' })
+    })}
+  </div>`;
 }
 
 export async function expenses({ api } = {}) {

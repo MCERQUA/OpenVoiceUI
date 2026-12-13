@@ -23,7 +23,8 @@ export async function overview({ api }) {
     api.metric({ value: c.deals, display: String(c.deals ?? ''), state: 'ok',
       icon: 'handshake', label: 'Open jobs' }),
     api.metric({ value: c.value, display: c.value_display, state: 'ok',
-      icon: 'payments', label: 'Work in the pipeline' })
+      icon: 'request_quote', label: 'Open estimates',
+      link: { href: '#/quotes', label: 'Quotes' } })
   ])}
   ${grid(`
     ${block({ title: 'Latest enquiries', icon: 'inbox', flush: true,
@@ -104,14 +105,15 @@ export async function jobs({ api }) {
   const res = await api.get('jobs.list');
   if (!res.ok || !res.data?.jobs?.length) {
     return `${pageHead({ eyebrow: 'Customers', title: 'Jobs & quotes',
-      sub: 'Estimates, job costing and quotes.' })}
+      sub: 'Estimates, job costing and quotes.',
+      actions: [{ label: 'Quotes & estimates', kind: 'primary', icon: 'request_quote', href: '#/quotes' }] })}
       ${block({ body: empty({ icon: 'construction', title: 'No jobs or quotes recorded yet',
         note: 'Estimates and jobs you or your agent create will appear here.' }) })}`;
   }
   return `
   ${pageHead({ eyebrow: 'Customers', title: 'Jobs & quotes',
     sub: 'Every estimate and job, with what it costs you and what you charged.',
-    actions: [{ label: 'New quote', kind: 'primary', icon: 'add' }] })}
+    actions: [{ label: 'Quotes & estimates', kind: 'primary', icon: 'request_quote', href: '#/quotes' }] })}
   ${block({ flush: true, body: table({
     cols: [
       { label: 'Job', key: 'id', strong: true },
