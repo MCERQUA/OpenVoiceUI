@@ -203,7 +203,7 @@ export const SOURCES = {
   'account.locations':{ live:[[`${BIZ_BASE}/company`, { limit: 1 }]], fixture:null, ready:'live', note:'primary business location, service areas, ZIPs, hours and timezone from /api/biz/v1/company' },
   'account.autonomy': { live:`${BIZ_BASE}/autonomy`, fixture:null, ready:'live', note:'per-tenant social approval rules, ads guard summary and hard-stop rails from /api/biz/v1/autonomy' },
 
-  /* team comms (2026-09-30, design ask) — fixtures show the structure:
+  /* team comms (2026-09-30, acme's ask) — fixtures show the structure:
      roster, employer↔employee threads with attachments, shared-file index.
      A real build needs message persistence, file storage and an
      employee-facing surface (login or SMS/email bridge) — host wires it. */
@@ -211,7 +211,7 @@ export const SOURCES = {
   'team.threads': { live:[[`${BIZ_BASE}/team_message`, { limit: 200, sort: '-created_at' }], [`${BIZ_BASE}/person`, { limit: 200 }]], fixture:'team.json', ready:'live', note:'read-only Phase 1 team messages from /api/biz/v1/team_message + /person' },
   'team.files':   { live:[[`${BIZ_BASE}/files`, { limit: 200 }]], fixture:'team.json', ready:'live', note:'tenant-scoped stored files from /api/biz/v1/files' },
 
-  /* payments (2026-09-30, design ask) — the "get paid" surface, distinct
+  /* payments (2026-09-30, acme's ask) — the "get paid" surface, distinct
      from Finances (the accounting view). A Stripe-class processor is the
      intended backing: links charge cards, invoices carry Pay Now, payouts
      batch to the bank. Host wires it when the client picks a processor. */
@@ -241,7 +241,7 @@ const rawCache = new Map();   // one network read per URL+params per page load (
      the hostname (a mismatch is refused there, so it is never a trust token).
    Errors carry a plain reason the views can show; HTTP status is kept on err.status. */
 export class LiveError extends Error {
-  constructor(message, status) { super(message); this.name = 'LiveError'; this.status = status; }
+  constructor(message, status, code) { super(message); this.name = 'LiveError'; this.status = status; if (code) this.code = code; }
 }
 function plainHttp(status) {
   if (status === 401) return 'you are signed out — sign in again to see this';
@@ -286,7 +286,13 @@ async function liveJson(url, params = {}) {
       let t = ''; try { t = await res.text(); } catch (_) { /* no body */ }
       if (/Unknown field in query/i.test(t)) throw new LiveError(plainHttp(404), 404);
     }
-    throw new LiveError(plainHttp(res.status), res.status);
+    // Keep the backend's distinct JSON `code` (e.g. brand_vision_not_enabled) so a view can tell
+    // "intentionally not enabled" from a real auth failure; the plain reason text is unchanged.
+    let code = null;
+    if (res.status === 403 || res.status === 404) {
+      try { const b = await res.json(); if (b && typeof b.code === 'string') code = b.code.slice(0, 64); } catch (_) { /* no JSON body */ }
+    }
+    throw new LiveError(plainHttp(res.status), res.status, code);
   }
   try { return await res.json(); }
   catch (e) { throw new LiveError('the server answered with something that is not data', res.status); }
@@ -304,6 +310,7 @@ let selectedDomain = null;
 export function tenantDomains() {
   if (!domainListP) domainListP = (async () => {
     const out = { primary: null, domains: [] };
+    let projErr = null, repErr = null;
     if (MODE !== 'live') return { primary: null, selected: null, domains: [] };
     try {
       const p = await liveJson(`${BASE}/seo/projects`);
@@ -321,7 +328,7 @@ export function tenantDomains() {
       for (const x of projects) if (x && x.domain) add(x.domain);
       out.primary = (prim ? String(prim).trim().toLowerCase() : null) || list[0] || null;
       out.domains = list;
-    } catch (_) { /* fall through to the report index */ }
+    } catch (e) { projErr = e; /* fall through to the report index */ }
     if (!out.primary) {
       try {
         const r = await liveJson(`${BASE}/seo/reports`);
@@ -332,11 +339,15 @@ export function tenantDomains() {
           out.primary = clean;
           if (!out.domains.includes(clean)) out.domains.push(clean);
         }
-      } catch (_) { /* unknown */ }
+      } catch (e) { repErr = e; }
     }
     knownTenantDomains = new Set(out.domains);
     if (selectedDomain && !knownTenantDomains.has(selectedDomain)) selectedDomain = null;
-    return { primary: out.primary, selected: selectedDomain || out.primary, domains: out.domains };
+    // A failed lookup that found no domain is CANNOT-TELL, not "no site" (and is never cached).
+    const lookupError = !out.primary && (projErr || repErr)
+      ? String(((repErr || projErr).message) || (repErr || projErr)) : null;
+    if (lookupError) { domainListP = null; domainP = null; }
+    return { primary: out.primary, selected: selectedDomain || out.primary, domains: out.domains, lookupError };
   })();
   return domainListP;
 }
@@ -357,8 +368,10 @@ export function tenantDomain() {
   if (selectedDomain && knownTenantDomains.has(selectedDomain)) return Promise.resolve(selectedDomain);
   if (!domainP) domainP = (async () => {
     const info = await tenantDomains();
+    if (info.lookupError && !(info.selected || info.primary)) throw new LiveError(`couldn't check your website right now (${info.lookupError})`, 0);
     return info.selected || info.primary || null;
   })();
+  domainP.catch(() => { domainP = null; });
   return domainP;
 }
 
@@ -399,7 +412,7 @@ async function getLive(key, src, params) {
   } catch (err) {
     // HTTP failure or a ShapeError from the adapter: UNKNOWN with the reason, never a wrong number.
     return { ok:false, data:null, ready:src.ready, note:src.note, kind:'unreachable',
-             status: err.status ?? null, error:String(err.message || err) };
+             status: err.status ?? null, code: err.code ?? null, error:String(err.message || err) };
   }
 }
 
@@ -457,14 +470,14 @@ export function metric({ value, display, state, label, note, delta, source, link
 /** Build an unknown metric straight from a failed/absent source.
     A get() result's res.note is an internal SOURCES engineering note (e.g. "only 2 tenants have build
     state"), never client copy: never show it, same reasoning as liveBody()'s not_connected branch
-    (a81053c + 96f9116). A hand-written { note: '...' } object (no `kind`, e.g.
+    (acme a81053c + host 96f9116). A hand-written { note: '...' } object (no `kind`, e.g.
     'Analytics isn't connected yet' or a hub summary section's reason) is client copy and keeps its words. */
 export function unknownMetric(label, res, extra = {}) {
   const fromSource = !!res && typeof res === 'object' && 'kind' in res;
   const isNotSwitchedOn = !!res && typeof res === 'object' && (res.kind === 'not_connected' || res.status === 404);
   return metric({
     value: null, state: 'unknown', label,
-    note: isNotSwitchedOn ? 'Nothing recorded yet'
+    note: isNotSwitchedOn ? 'Isn\'t connected yet'
       : (res?.error ? `Can't read this right now: ${res.error}`
         : (fromSource ? 'Not recorded yet' : (res?.note || 'Not recorded yet'))),
     ...extra

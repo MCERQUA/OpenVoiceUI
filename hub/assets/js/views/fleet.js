@@ -1,9 +1,9 @@
 /* ==========================================================================
    fleet.js — JamDash on its OWN hostname (jamdash.jam-bot.com): the REAL client list.
    Added by the platform host 2026-12-07 on Mike's order ("this has mockup stuff still and not the real
-   companies and info"). Composes only from ui.js, so it inherits the Hub design as-is.
+   companies and info"). Composes only from ui.js, so it inherits acme's design as-is.
 
-   When it is on: only on jamdash.jam-bot.com (behind the operator login gate). Everywhere else
+   When it is on: only on jamdash.jam-bot.com (behind the acme + Mike login gate). Everywhere else
    nothing changes: localhost previews and browser-check stay on the fixture demo, and a business's own
    /hub/ stays live mode. globalThis.JAMDASH_ADMIN (true|false) exists ONLY so tests can drive it.
 
