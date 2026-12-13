@@ -235,13 +235,13 @@ export const grid = (html, kind = '2') => `<div class="grid grid--${kind}">${htm
    never a confident zero for something that was not measured. */
 export function liveBody(res, render, { what = 'this', icon: ic } = {}) {
   if (res && res.ok) return render(res.data);
-  // Not-switched-on (404) or not_connected is NOT a transient failure: render a finished,
-  // honest empty state (no "not connected" / "Set up" CTA outside the 3 Google scopes; host 183).
+  // Not-switched-on (404) or not_connected is NOT a transient failure and NOT "you have none": say plainly the
+  // source isn't connected (no "Set up" CTA; host 183 / host 561), so an owner never reads it as zero records.
   if (res && (res.kind === 'not_connected' || res.status === 404)) {
     return empty({
       icon: ic || 'inbox',
-      title: 'Nothing here yet',
-      note: `Nothing recorded yet for ${what}.`
+      title: `${cap1(what)} isn't connected yet`,
+      note: `${cap1(what)} will show here once it is switched on for your business. Nothing is wrong on your side.`
     });
   }
   return empty({
