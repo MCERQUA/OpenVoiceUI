@@ -32,7 +32,7 @@ def _sha(b: bytes) -> str:
 
 @pytest.fixture
 def cells(tmp_path):
-    """Two fake tenant roots laid out like /mnt/clients/<t>/: acme and acme2 (shares a prefix)."""
+    """Two fake tenant roots laid out like a tenant root: acme and acme2 (shares a prefix)."""
     out = {}
     for t in ('acme', 'acme2'):
         base = tmp_path / t
