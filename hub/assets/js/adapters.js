@@ -3158,15 +3158,18 @@ function normTakeoffFiles(files) {
 }
 
 // Only the one start path the backend exposes is accepted: POST jobs/<job>/start (no host paths, no other verbs).
+// The lane publishes the full API form (/api/biz/v1/takeoff/jobs/<job>/start); both exact forms are
+// accepted and normalised to the short one.
 function normProcessAction(pa, job) {
   if (!pa || typeof pa !== 'object') return null;
   if (String(pa.method || 'POST').toUpperCase() !== 'POST') return null;
-  if (pa.path !== `jobs/${job}/start`) return null;
+  const short = `jobs/${job}/start`;
+  if (pa.path !== short && pa.path !== `/api/biz/v1/takeoff/${short}`) return null;
   return {
     id: 'process',
     label: typeof pa.label === 'string' && pa.label.trim() && pa.label.length <= 60 ? pa.label.trim() : 'Process with the new system',
     method: 'POST',
-    path: pa.path
+    path: short
   };
 }
 

@@ -52,6 +52,18 @@ const stubApi = (rows, extra = {}) => ({
     assert.strictEqual(d.jobs[0].process_action, null);
   });
 
+  await t('adapter accepts the lane full API start path and normalises it', () => {
+    const full = { ...ROW.process_action, path: `/api/biz/v1/takeoff/jobs/${ROW.job}/start` };
+    const d = normalize('takeoff.list', { jobs: [{ ...ROW, process_action: full }] });
+    assert.ok(d.jobs[0].process_action, 'full API path dropped');
+    assert.strictEqual(d.jobs[0].process_action.path, `jobs/${ROW.job}/start`);
+    for (const bad of ['/api/biz/v1/takeoff/jobs/other-job/start', `/api/biz/v1/takeoff/jobs/${ROW.job}/start/x`,
+      `https://elsewhere.example/api/biz/v1/takeoff/jobs/${ROW.job}/start`, `../jobs/${ROW.job}/start`]) {
+      const d2 = normalize('takeoff.list', { jobs: [{ ...ROW, process_action: { ...full, path: bad } }] });
+      assert.strictEqual(d2.jobs[0].process_action, null, 'accepted ' + bad);
+    }
+  });
+
   await t('adapter carries "Waiting on your answers" label', () => {
     const d = normalize('takeoff.list', { jobs: [{ job: 'sample-wait-job', status: 'needs_answer', status_label: 'Waiting on your answers' }] });
     assert.strictEqual(d.jobs[0].status_label, 'Waiting on your answers');

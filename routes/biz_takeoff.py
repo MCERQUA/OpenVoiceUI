@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import logging
 import time
+from pathlib import Path
 from typing import Any
 
 from flask import current_app, g, jsonify, request, send_file
@@ -386,10 +387,16 @@ def register(bp, api, ctx):
             return jsonify({'error': 'bad_body', 'message': 'JSON object body required'}), 400
         actor = _actor_id(ctx)
         paused_cfg = current_app.config.get('TAKEOFF_LANE_PAUSED')
+        # This container's own uploads dir: only used to resolve a `previous` job's listed sources.
+        uploads_cfg = current_app.config.get('TAKEOFF_UPLOADS_ROOT')
+        if uploads_cfg:
+            uploads_root = Path(str(uploads_cfg))
+        else:
+            from services.paths import UPLOADS_DIR as uploads_root
         try:
             data, rc = _takeoff.start_job(
                 root, tenant, job, payload=body, author=actor,
-                lane_paused=paused_cfg,
+                lane_paused=paused_cfg, uploads_root=uploads_root,
             )
             _meter(tool, tenant=tenant, outcome='ok', rc=rc, t0=t0)
             return jsonify(data), rc
