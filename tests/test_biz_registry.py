@@ -304,7 +304,7 @@ def _md5(p):
 
 def test_registered_page_is_served_with_the_shell_and_file_is_unchanged(client, owner, dirs):
     before = _md5(dirs['pages_a'] / 'quote-tool.html')
-    _reg(client, legacy_nav='#old-nav')
+    _reg(client, shell='office', legacy_nav='#old-nav')
     html = client.get('/pages/quote-tool.html').get_data(as_text=True)
     assert 'src="/jb/v1/shell.js"' in html and 'data-page="quote-tool"' in html
     assert 'data-variant="office"' in html and 'data-legacy-nav="#old-nav"' in html
@@ -339,7 +339,7 @@ def test_serving_a_page_never_creates_a_database(client, owner, dirs):
 
 
 def test_injection_escapes_selector_attribute(client, owner, dirs):
-    _reg(client, legacy_nav='div[data-x="1"]')
+    _reg(client, shell='office', legacy_nav='div[data-x="1"]')
     html = client.get('/pages/quote-tool.html').get_data(as_text=True)
     assert 'data-legacy-nav="div[data-x=&quot;1&quot;]"' in html
 
@@ -423,7 +423,7 @@ def test_sandbox_page_publish_register_and_serve(sbx, dirs, monkeypatch):
     assert r.get_json()['previous_kept_as'].startswith('quote-tool.html.')
     assert len(list((dirs['pages_a'] / 'sandbox' / 'one' / '.history').iterdir())) == 1
     r = sbx.post(f'{B}/registry/pages', headers=S1, json={'file': 'quote-tool.html', 'label': 'Quotes',
-                                                          'section': 'sales', 'source': SRC})
+                                                          'section': 'sales', 'shell': 'office', 'source': SRC})
     assert r.status_code == 201 and r.get_json()['first_of_system'] is True
     assert r.get_json()['url'] == '/pages/sandbox/one/quote-tool.html'
     got = sbx.get(f'{B}/dev/pages/quote-tool.html', headers=S1).get_json()

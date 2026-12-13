@@ -3574,6 +3574,9 @@ connectAiradio();
                             </div>
 
                             <div class="udm-section-label">Platform</div>
+                            <div class="user-dropdown-item" onclick="AuthModule.openBusinessHub()">
+                                <span class="udi-icon" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg></span> Business Hub ↗
+                            </div>
                             <div class="user-dropdown-item" onclick="AuthModule.openAdmin()">
                                 <span class="udi-icon">⚡</span> Admin Dashboard
                             </div>
@@ -3638,6 +3641,9 @@ connectAiradio();
                             </div>
 
                             <div class="udm-section-label">Platform</div>
+                            <div class="user-dropdown-item" onclick="AuthModule.openBusinessHub()">
+                                <span class="udi-icon" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg></span> Business Hub ↗
+                            </div>
                             <div class="user-dropdown-item" onclick="AuthModule.openAdmin()">
                                 <span class="udi-icon">⚡</span> Admin Dashboard
                             </div>
@@ -3722,6 +3728,11 @@ connectAiradio();
                 this.closeDropdown();
                 const url = '/admin' + (panel ? '#' + panel : '');
                 window.open(url, '_blank');
+            },
+
+            openBusinessHub() {
+                this.closeDropdown();
+                window.open('/hub/', '_blank', 'noopener');
             },
 
             openCanvas(page) {

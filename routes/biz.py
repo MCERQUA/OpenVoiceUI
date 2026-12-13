@@ -96,6 +96,7 @@ from services.biz import sandbox as _sandbox
 from services.biz import hub as _hub
 from services.biz import spam_checklist as _spam_checklist
 from services.biz import support_tickets as _support_tickets
+from services.biz import tools_catalog as _tools_catalog
 from services.biz.pages import FILE_RE, RECORD_PARAM, build_theme, check_file, page_for_record, shell_model
 from services.biz.schema import SchemaError
 from services.biz.store import FILE_ID_RE, FILE_MAX_BYTES, BizStore, resolve_location
@@ -1256,6 +1257,78 @@ def registry_unarchive(pid):
     return jsonify(g.biz_store.page_set_archived(pid, False, source=_body().get('source'), **_w()))
 
 
+# ── unified tools & canvas pages catalog + owner-only safe mutations ────────
+def _require_tools_owner():
+    if _agent() or g.biz_role != 'owner':
+        return _fail(
+            403,
+            'owner_only',
+            'Only the signed-in business owner may change tool visibility, stars, or archive tools; '
+            'an agent key cannot',
+        )
+    if getattr(g, 'biz_sandbox', None):
+        return _fail(400, 'sandbox_refused', 'Tool catalog mutations are not allowed in a dev sandbox')
+    return None
+
+
+@biz_bp.get(f'{API}/tools/catalog')
+def tools_catalog():
+    """Live per-tenant Tools & Canvas Pages catalog (manifest + app_pages + live disk scan)."""
+    import routes.canvas as canvas
+    payload = _tools_catalog.build_catalog(
+        g.biz_store,
+        canvas_dir=Path(canvas.CANVAS_PAGES_DIR),
+        manifest_path=Path(canvas.CANVAS_MANIFEST_PATH),
+        sandbox=g.biz_sandbox,
+    )
+    return jsonify(payload)
+
+
+@biz_bp.post(f'{API}/tools/<slug>/visibility')
+def tools_set_visibility(slug):
+    """Owner-only public/private toggle with lock guard and 30s cooldown (never X-Agent-Key)."""
+    refused = _require_tools_owner()
+    if refused is not None:
+        return refused
+    body = _body()
+    extra = sorted(set(body) - {'is_public'})
+    if extra:
+        return _fail(400, 'unknown_fields', 'Only is_public is accepted', keys=extra)
+    if 'is_public' not in body:
+        return _fail(400, 'missing_field', 'is_public (boolean) is required', field='is_public')
+    payload, status, headers = _tools_catalog.set_tool_visibility(
+        g.biz_store, slug, body['is_public'], by=g.biz_by
+    )
+    resp = jsonify(payload)
+    for k, v in headers.items():
+        resp.headers[k] = v
+    return resp, status
+
+
+@biz_bp.post(f'{API}/tools/<slug>/star')
+def tools_set_star(slug):
+    """Owner-only star/pin toggle (never X-Agent-Key)."""
+    refused = _require_tools_owner()
+    if refused is not None:
+        return refused
+    body = _body()
+    extra = sorted(set(body) - {'starred'})
+    if extra:
+        return _fail(400, 'unknown_fields', 'Only starred is accepted', keys=extra)
+    if 'starred' not in body:
+        return _fail(400, 'missing_field', 'starred (boolean) is required', field='starred')
+    return jsonify(_tools_catalog.set_tool_star(g.biz_store, slug, body['starred'], by=g.biz_by))
+
+
+@biz_bp.post(f'{API}/tools/<slug>/archive')
+def tools_archive(slug):
+    """Owner-only non-destructive archive (renames .html to .bak[.N] on disk; no hard delete, no in-app restore route, never X-Agent-Key)."""
+    refused = _require_tools_owner()
+    if refused is not None:
+        return refused
+    return jsonify(_tools_catalog.archive_tool(g.biz_store, slug, by=g.biz_by))
+
+
 def _style_tokens(page_id=None) -> dict:
     """The page's own canvas style, else the tenant's active style (tokens only)."""
     try:
@@ -1570,11 +1643,17 @@ def shell_injection(rel_path: str, content: bytes) -> bytes:
     """Tags that put the shared menu on a served canvas page, or b''.
 
     Only for pages registered in this business's company system with shell != off.
+    Suppressed automatically for embedded/preview serves (?embed=1 or ?preview=1).
     Never creates a database (a business that has none has no registered pages), never
     raises (a broken registry must not take the page down), and leaves the page file
     on disk untouched: removing the registry row gives the page back exactly as it was.
     """
     try:
+        from flask import has_request_context
+        if has_request_context():
+            if str(request.args.get('embed', '')).strip().lower() in ('1', 'true') or \
+               str(request.args.get('preview', '')).strip().lower() in ('1', 'true'):
+                return b''
         if b'/jb/v1/shell.js' in content:          # the page includes the shell itself
             return b''
         sandbox = None

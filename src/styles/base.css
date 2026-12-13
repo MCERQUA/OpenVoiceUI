@@ -1873,6 +1873,28 @@
             border-top: 1px solid var(--neutral-700);
         }
 
+        .settings-hub-link {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            width: 100%;
+            padding: 8px 12px;
+            border-radius: var(--radius-sm);
+            background: rgba(59, 130, 246, 0.16);
+            border: 1px solid rgba(59, 130, 246, 0.45);
+            color: #93c5fd;
+            font-size: 13px;
+            font-weight: 600;
+            text-decoration: none;
+            transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+        }
+
+        .settings-hub-link:hover {
+            background: rgba(59, 130, 246, 0.28);
+            border-color: #3b82f6;
+            color: #ffffff;
+        }
+
         .settings-version {
             font-size: 10px;
             color: var(--text-dim);
@@ -2536,6 +2558,26 @@
             background: rgba(74, 158, 255, 0.2);
             border-color: rgba(74, 158, 255, 0.5);
             color: var(--text-primary);
+        }
+
+        .cmm-hub-link {
+            margin-left: auto;
+            padding: 6px 12px;
+            background: rgba(59, 130, 246, 0.18);
+            border: 1px solid rgba(59, 130, 246, 0.5);
+            border-radius: var(--radius-md);
+            color: #93c5fd;
+            font-size: 12px;
+            font-weight: 600;
+            text-decoration: none;
+            white-space: nowrap;
+            transition: all 0.2s;
+        }
+
+        .cmm-hub-link:hover {
+            background: rgba(59, 130, 246, 0.32);
+            border-color: #3b82f6;
+            color: #ffffff;
         }
 
         .cmm-categories {
