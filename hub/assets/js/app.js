@@ -150,7 +150,7 @@ async function route() {
     <div class="empty__title">Loading ${esc(r.page.label)}…</div></div></div>`;
 
   try {
-    viewEl.innerHTML = await render({ api, section: r.section, page: r.page, path: r.path });
+    viewEl.innerHTML = await render({ api, section: r.section, page: r.page, path: r.path, hash: location.hash });
   } catch (err) {
     // A view that throws shows an honest failure, not a white screen.
     viewEl.innerHTML = `<div class="card"><div class="empty">${icon('error')}
@@ -599,6 +599,154 @@ document.addEventListener('click', async e => {
   if (e.target.closest('[data-article-drawer-close]')) {
     const drawer = document.getElementById('articleDrawer');
     if (drawer) drawer.hidden = true;
+    return;
+  }
+
+  /* Takeoffs: client-side status filterbar + 409 refresh (strictly in-memory, zero storage) */
+  const toChip = e.target.closest('[data-takeoffs-filter]');
+  if (toChip) {
+    const group = toChip.closest('[data-filter-group="takeoffs"]');
+    if (group) {
+      for (const b of group.querySelectorAll('.chip')) {
+        const on = b === toChip;
+        b.classList.toggle('is-active', on);
+        b.setAttribute('aria-pressed', String(on));
+      }
+    }
+    const mode = toChip.dataset.takeoffsFilter || 'all';
+    const listEl = document.getElementById('takeoffsList');
+    if (listEl) {
+      for (const row of listEl.querySelectorAll('[data-takeoff-row]')) {
+        row.hidden = !(mode === 'all' || row.dataset.takeoffBucket === mode);
+      }
+    }
+    return;
+  }
+
+  if (e.target.closest('[data-takeoff-refresh]')) {
+    e.preventDefault();
+    api.clearCache();
+    route();
+    return;
+  }
+});
+
+/* Takeoffs > New takeoff: client validation (N3 caps/extensions) + chunked submit (zero storage) */
+const TAKEOFF_ALLOWED_EXT = new Set(['pdf', 'png', 'jpg', 'jpeg']);
+const TAKEOFF_MAX_FILE_BYTES = 500 * 1024 * 1024;
+
+function validateTakeoffFiles(fileList) {
+  const valid = [];
+  const errors = [];
+  for (const f of Array.from(fileList || [])) {
+    const name = String(f.name || '');
+    const parts = name.split('.');
+    const ext = parts.length > 1 ? parts[parts.length - 1].toLowerCase() : '';
+    if (ext === 'dwg' || ext === 'dxf') {
+      errors.push(`${name}: We can't read DWG/DXF files directly yet — please export a PDF sheet set.`);
+      continue;
+    }
+    if (parts.length > 2) {
+      errors.push(`${name}: Double file extensions are not allowed. Rename to a single .pdf, .png, or .jpg extension.`);
+      continue;
+    }
+    if (!TAKEOFF_ALLOWED_EXT.has(ext)) {
+      errors.push(`${name}: Unsupported file type. Upload PDF, PNG, or JPG plan files.`);
+      continue;
+    }
+    if (!f.size || f.size <= 0) {
+      errors.push(`${name}: File is empty (0 bytes).`);
+      continue;
+    }
+    if (f.size > TAKEOFF_MAX_FILE_BYTES) {
+      errors.push(`${name}: This file is over our 500 MB limit — split the plan set into two PDFs (for example Architectural and Structural) and upload both.`);
+      continue;
+    }
+    valid.push(f);
+  }
+  return { valid, errors };
+}
+
+document.addEventListener('change', e => {
+  const inp = e.target.closest('[data-takeoff-new-form] input[type="file"]');
+  if (!inp) return;
+  const form = inp.closest('[data-takeoff-new-form]');
+  const listEl = form?.querySelector('[data-takeoff-filelist]');
+  const submitBtn = form?.querySelector('[data-takeoff-submit]');
+  const statusEl = form?.querySelector('[data-takeoff-form-status]');
+  const { valid, errors } = validateTakeoffFiles(inp.files);
+  if (listEl) {
+    const items = [
+      ...valid.map(f => `<div class="takeoff-fileitem takeoff-fileitem--ok">${icon('description')}<span>${esc(f.name)} (${Math.max(1, Math.round(f.size / 1024))} KB)</span></div>`),
+      ...errors.map(msg => `<div class="takeoff-fileitem takeoff-fileitem--err">${icon('error')}<span>${esc(msg)}</span></div>`)
+    ];
+    listEl.innerHTML = items.join('');
+  }
+  if (submitBtn) submitBtn.disabled = valid.length === 0 || errors.length > 0;
+  if (statusEl) statusEl.textContent = '';
+});
+
+document.addEventListener('submit', async e => {
+  const form = e.target.closest('[data-takeoff-new-form]');
+  if (!form) return;
+  e.preventDefault();
+  const titleEl = form.querySelector('input[name="title"]');
+  const notesEl = form.querySelector('textarea[name="owner_words"]');
+  const fileEl = form.querySelector('input[type="file"]');
+  const submitBtn = form.querySelector('[data-takeoff-submit]');
+  const statusEl = form.querySelector('[data-takeoff-form-status]');
+  const title = (titleEl ? titleEl.value : '').trim();
+  const notes = (notesEl ? notesEl.value : '').trim();
+  const { valid, errors } = validateTakeoffFiles(fileEl ? fileEl.files : []);
+
+  if (!title) {
+    if (statusEl) statusEl.textContent = 'Enter a job name first.';
+    return;
+  }
+  if (!valid.length || errors.length) {
+    if (statusEl) statusEl.textContent = errors[0] || 'Attach at least one valid plan file (PDF, PNG, or JPG).';
+    return;
+  }
+  if (!api.isLive) {
+    if (statusEl) statusEl.textContent = 'Sample data — uploads submit only on your live business hub.';
+    return;
+  }
+
+  if (submitBtn) submitBtn.disabled = true;
+  if (statusEl) statusEl.textContent = 'Creating draft takeoff…';
+  const created = await api.createTakeoffDraft(title, notes);
+  if (!created.ok || !created.job) {
+    if (submitBtn) submitBtn.disabled = false;
+    if (statusEl) {
+      statusEl.textContent = created.status === 404
+        ? 'Plan upload is not active on this server yet — you can send your plans to your agent in Ask.'
+        : `Could not create takeoff: ${created.error}`;
+    }
+    return;
+  }
+  for (let i = 0; i < valid.length; i++) {
+    if (statusEl) statusEl.textContent = `Uploading ${valid[i].name} (${i + 1} of ${valid.length})…`;
+    const up = await api.uploadTakeoffFile(created.job, valid[i]);
+    if (!up.ok) {
+      if (submitBtn) submitBtn.disabled = false;
+      if (statusEl) statusEl.textContent = `Upload failed for ${valid[i].name}: ${up.error}`;
+      return;
+    }
+  }
+  if (statusEl) statusEl.textContent = 'Submitting takeoff…';
+  const started = await api.startTakeoffJob(created.job, notes);
+  if (submitBtn) submitBtn.disabled = false;
+  if (!started.ok) {
+    if (statusEl) statusEl.textContent = `Could not start takeoff: ${started.error}`;
+    return;
+  }
+  const msg = started.data && started.data.next_step_plain
+    ? started.data.next_step_plain
+    : "Received — we'll start as soon as we can.";
+  if (statusEl) statusEl.textContent = msg;
+  const targetJob = (started.data && started.data.job) || created.job;
+  if (api.validateTakeoffJobId(targetJob)) {
+    location.hash = `#/takeoffs/${encodeURIComponent(targetJob)}`;
   }
 });
 

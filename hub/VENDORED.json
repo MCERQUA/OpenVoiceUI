@@ -1,17 +1,17 @@
 {
- "commit": "12975194c27331607824d74ab2f7495318033b3a",
- "file_count": 35,
+ "commit": "41f344c7488fdbe7ef86c8e713edfc770fcebbbe",
+ "file_count": 36,
  "fixtures_dropped": true,
  "repo": "MCERQUA/jamdash",
  "sha256": {
-  "assets/css/app.css": "6e3b22c3b93ebdb05574527506eb9ef4caa1da8da301332aadf44cb23f154dd7",
+  "assets/css/app.css": "664fe7d78c64120ac7a99bc1787af2f17b923df02175bbea9a40a31c346e588e",
   "assets/css/tokens.css": "b78ee80f7ce04f530a77d9af56130ac77942a6bd4def5b397df9a66bde1b1bc3",
   "assets/img/jambot-mark.jpg": "69919988bc830ea9c39c73d581f54a9c59476601556d1b3ef6242196f61ce5a0",
-  "assets/js/adapters.js": "bf37feaf65104257a87ec2135c33298ebba7154e348cd2372b0828db4a540d03",
-  "assets/js/api.js": "03f38244a1f46b865af747e6c21238aa046fe1ff1585b626234ff5c83a2a5a1c",
-  "assets/js/app.js": "5d7a0b8c9aadae501165ce04584c889f3e17813f30f430aa30f4f6dbffbce990",
+  "assets/js/adapters.js": "886b5c2b0e235737d03c4dc62fac0abb6c7600faf57eed2647c52aa8aedb3f3f",
+  "assets/js/api.js": "474c2516f7acdeb849ab64305b1dd6be1ce2a371639ec3fe834570a6233c07f6",
+  "assets/js/app.js": "f833c582f2561d5f254810a703560ec502a171356806e4e52566b0f282794485",
   "assets/js/connector-card.js": "0b9a32df0c48fccdeffb546b891483ced625a8dd871158b55bd997226ff0c460",
-  "assets/js/nav.js": "be45cf5201f23f3ab9877c152d2e663c690dac539135144c4ddbfc6b0542f860",
+  "assets/js/nav.js": "1351d81a25943591450004691a77c45bbe25d9c984bc7a52861602c5a3b8f20e",
   "assets/js/search.js": "63501bf7663bb8c254d5d72d2bd87a496114c83194f068f877bc5f2168e2b00b",
   "assets/js/theme.js": "1046c9f443e02ea7ac64dc9084d6848d3eceb67a1427d6c9022cf54c125d292f",
   "assets/js/ui.js": "b165d7a8853d53cb9dd32e54537a4223f4026750d3e6c6a45d9fbc36e8802dd2",
@@ -27,7 +27,7 @@
   "assets/js/views/found.js": "abebcd21552b8bfb41f361af8e4cd1803898e3866f7777d2120fa4c7c8d24c5b",
   "assets/js/views/home-live.js": "2933221c72d2a43afe82d9bf92fcf45bac821bbf1ed7f4ec05427ba60e7d2946",
   "assets/js/views/home.js": "3e90312057b43bacb005bbd27d1dbc5a4358230fd97e1a48c28c56142b253558",
-  "assets/js/views/index.js": "8d9a1e5890ae5c6372578409f70f9737f360054a3cc00dc673077a9e4705653c",
+  "assets/js/views/index.js": "8406ab8e2fc20663f63dde7b10fcc4ef26e465b7aa3c9e6a065e9f326be066cd",
   "assets/js/views/inventory.js": "36179c1e18c3acbd1fdcaa8fe50676e547038177323363468b08b6f3cb7bd4ac",
   "assets/js/views/live-sections.js": "a471d1c2eddc5cf73403e5fe81ff6462d7886d48c9594cd3a0b50eb831f07311",
   "assets/js/views/payments.js": "6282674bb9bc374161bd9728718d9ef38bc37eed4f671cc3034c842b0608ebf8",
@@ -35,10 +35,11 @@
   "assets/js/views/schedule.js": "aba7bd9fb34ac367a95f10a3913640d817ed4fed291a5fe82e13c5c8348cc27f",
   "assets/js/views/social.js": "35478cab1921c9fd5fd0eab4bf368fff5f8b7bfd963a35143ea970b457e2f47a",
   "assets/js/views/support.js": "a1d6fb14ed1c3f44f55eb0a0be95ba53f3d17c07f340d7d1eb23cc092166144b",
+  "assets/js/views/takeoffs.js": "265d4ee7c1fec22d4872ffe44a64bcdf9803f2f220af5e21abcc071c143de463",
   "assets/js/views/team.js": "4b094759bc5b195d5e30872a2173a45db916013a08b6d87c5260aa4f4bffc182",
   "assets/js/views/tools.js": "4620ab8e5ef3500ac95ee2e4d256ad46535bd73efab4b622028f5ecc91288804",
   "assets/js/views/website.js": "15056ea05bb4f8e777f24b2ba0de7886995dc8889e6ca758885f11a3f06a5d7d",
   "index.html": "ec4624627a4b95b7dbcfe81182fb3901c08b7d4723a63c2efb3c130fa5365fb0"
  },
- "vendored_at": "2026-12-13T00:49:06Z"
+ "vendored_at": "2026-12-13T02:09:09Z"
 }
