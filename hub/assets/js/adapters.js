@@ -3054,7 +3054,8 @@ const TAKEOFF_STATUS_MAP = {
   complete: 'done',
   failed: 'failed',
   blocked: 'failed',
-  error: 'failed'
+  error: 'failed',
+  previous: 'previous'
 };
 
 const TAKEOFF_STATUS_LABELS = {
@@ -3063,6 +3064,7 @@ const TAKEOFF_STATUS_LABELS = {
   needs_review: 'Needs review',
   done: 'Done',
   failed: 'Failed',
+  previous: 'Previous - ready to process',
   unknown: 'Checking'
 };
 
@@ -3071,6 +3073,7 @@ const TAKEOFF_PRIORITY = {
   failed: 0,
   processing: 1,
   queued: 2,
+  previous: 2,
   unknown: 2,
   done: 3
 };
@@ -3088,9 +3091,23 @@ function takeoffNextStep(rawNext, noProjection, fallbackNext) {
   return rawNext || fallbackNext;
 }
 
-function normTakeoffStatus(rawStatus, { lanePaused = false, startState = null, noProjection = false } = {}) {
+const TAKEOFF_WAITING_LABEL = 'Waiting on your answers';
+
+function normTakeoffStatus(rawStatus, { lanePaused = false, startState = null, noProjection = false, rowLabel = null } = {}) {
   const key = typeof rawStatus === 'string' ? rawStatus.trim().toLowerCase() : '';
   const canon = TAKEOFF_STATUS_MAP[key] || 'unknown';
+  const label = typeof rowLabel === 'string' ? rowLabel.trim() : '';
+  if (canon === 'previous') {
+    // Earlier job kept on file, not yet run through the new system: never "Received"/"Checking".
+    return {
+      status: 'previous',
+      status_label: label && label.length <= 60 ? label : TAKEOFF_STATUS_LABELS.previous,
+      no_projection: true
+    };
+  }
+  if (label === TAKEOFF_WAITING_LABEL && canon !== 'done' && canon !== 'failed') {
+    return { status: canon === 'unknown' ? 'needs_review' : canon, status_label: TAKEOFF_WAITING_LABEL, no_projection: noProjection };
+  }
   if (noProjection || startState === 'accepted_not_processing' || canon === 'queued' || (lanePaused && canon === 'processing')) {
     return {
       status: canon === 'done' || canon === 'failed' || canon === 'needs_review' ? canon : 'queued',
@@ -3124,6 +3141,35 @@ function normTrustSummary(ts) {
   return { verified, needs_review, total };
 }
 
+function normTakeoffFiles(files) {
+  if (!Array.isArray(files)) return [];
+  return files
+    .filter(f => f && typeof f === 'object')
+    .map(f => {
+      const name = typeof f.name === 'string' ? f.name.split(/[\\/]/).pop().trim() : '';
+      const bytes = finiteNum(f.bytes ?? f.size);
+      return {
+        name,
+        kind: typeof f.kind === 'string' && f.kind.trim() ? f.kind.trim() : null,
+        bytes: bytes !== null && bytes >= 0 ? bytes : null
+      };
+    })
+    .filter(f => f.name);
+}
+
+// Only the one start path the backend exposes is accepted: POST jobs/<job>/start (no host paths, no other verbs).
+function normProcessAction(pa, job) {
+  if (!pa || typeof pa !== 'object') return null;
+  if (String(pa.method || 'POST').toUpperCase() !== 'POST') return null;
+  if (pa.path !== `jobs/${job}/start`) return null;
+  return {
+    id: 'process',
+    label: typeof pa.label === 'string' && pa.label.trim() && pa.label.length <= 60 ? pa.label.trim() : 'Process with the new system',
+    method: 'POST',
+    path: pa.path
+  };
+}
+
 function takeoffList(raw) {
   const K = 'takeoff.list';
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -3145,7 +3191,8 @@ function takeoffList(raw) {
       const st = normTakeoffStatus(j.status, {
         lanePaused,
         startState: typeof j.start_state === 'string' ? j.start_state : null,
-        noProjection: !hasProj
+        noProjection: !hasProj,
+        rowLabel: j.status_label
       });
       const fallbackNext = st.status === 'failed'
         ? 'We hit a problem — your agent has been told.'
@@ -3169,7 +3216,10 @@ function takeoffList(raw) {
         revision_hash: typeof j.revision_hash === 'string' ? j.revision_hash : null,
         parent_revision_hashes: Array.isArray(j.parent_revision_hashes) ? j.parent_revision_hashes : [],
         trust_summary: normTrustSummary(j.trust_summary),
-        test_data: Boolean(j.test_data)
+        test_data: Boolean(j.test_data),
+        files: normTakeoffFiles(j.files),
+        file_count: finiteNum(j.file_count) ?? (Array.isArray(j.files) ? j.files.length : null),
+        process_action: st.status === 'previous' ? normProcessAction(j.process_action, j.job.trim()) : null
       };
     });
 
@@ -3190,7 +3240,8 @@ function takeoffList(raw) {
       failed: jobs.filter(j => j.status === 'failed').length,
       processing: jobs.filter(j => j.status === 'processing').length,
       queued: jobs.filter(j => j.status === 'queued').length,
-      done: jobs.filter(j => j.status === 'done').length
+      done: jobs.filter(j => j.status === 'done').length,
+      previous: jobs.filter(j => j.status === 'previous').length
     }
   };
 }
@@ -3212,7 +3263,8 @@ function takeoffJob(raw) {
   const st = normTakeoffStatus(clean.status, {
     lanePaused: Boolean(clean.lane_paused),
     startState: typeof clean.start_state === 'string' ? clean.start_state : null,
-    noProjection: !hasProj
+    noProjection: !hasProj,
+    rowLabel: clean.status_label
   });
   const fallbackNext = st.status === 'failed'
     ? 'We hit a problem — your agent has been told.'
@@ -3223,6 +3275,8 @@ function takeoffJob(raw) {
   const safeNext = takeoffNextStep(rawNext, st.no_projection, fallbackNext);
 
   return {
+    files: normTakeoffFiles(clean.files),
+    process_action: st.status === 'previous' ? normProcessAction(clean.process_action, clean.job.trim()) : null,
     schema_version: typeof clean.schema_version === 'string' ? clean.schema_version : 'jamdash_takeoff_public_v1',
     tenant: typeof clean.tenant === 'string' ? clean.tenant : null,
     is_sample_fixture: Boolean(clean.is_sample_fixture),
