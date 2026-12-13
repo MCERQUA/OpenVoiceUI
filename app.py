@@ -263,7 +263,9 @@ def create_app(config_override: dict = None):
             '/api/music',     # GET track list — upload/delete gated
             '/api/faces',     # GET face list — enrollment writes gated
             '/api/custom-faces',  # GET manifest — HTML-face writes gated (SEC-3 stored XSS)
-            '/api/icons/',    # GET icon library — generate/upload gated (SEC-9)
+            '/api/icons/library',        # GET Lucide shared icon library — curated system icons only
+            '/api/icons/global-library', # GET curated shared system icon library — zero tenant data;
+                                         # /api/icons/generated* and /api/icons/generate stay gated (host 465)
             '/api/suno',      # GET read actions only (status/list/...) — see _PUBLIC_READ_ACTIONS;
                               # every generation action is gated on GET and POST (SEC-9)
             '/api/profiles',  # GET profile config — activate/save writes gated (SEC-10)
@@ -386,6 +388,17 @@ def create_app(config_override: dict = None):
                 if request.args.get('action', _default_action) in _allowed:
                     return
                 # A paid/state-changing action on a public-read path: fall through.
+            # Legacy tenant desktop manifests reference curated shared system icons as
+            # /api/icons/generated/curated-<slug>.svg (host 466). Pass through ONLY when
+            # the filename is verified in the read-only curated shared system set;
+            # serve_generated() serves those strictly from curated dirs (never tenant
+            # GENERATED_DIR). Every non-curated /api/icons/generated* path stays gated.
+            if request.method in ('GET', 'HEAD', 'OPTIONS') and path.startswith('/api/icons/generated/'):
+                _icon_name = path[len('/api/icons/generated/'):]
+                if '/' not in _icon_name:
+                    from routes.icons import is_curated_system_icon
+                    if is_curated_system_icon(_icon_name):
+                        return
             # Canvas pages and images have their own auth logic (public flag)
             # handled inside canvas_bp — let them through here
             if path.startswith('/pages/') or path.startswith('/canvas-proxy') or path.startswith('/website-dev'):

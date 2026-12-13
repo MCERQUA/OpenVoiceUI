@@ -1,21 +1,21 @@
 """
 Icon library & AI icon generation.
 
-Static icons:
-  GET /api/icons/library                        → list all icon names
-  GET /api/icons/library/search?q=<term>        → search icons by name
+Static icons (shared system set — public read):
+  GET /api/icons/library                        → list all Lucide icon names
+  GET /api/icons/library/search?q=<term>        → search Lucide icons by name
   GET /api/icons/library/<name>.svg             → serve a Lucide SVG icon
 
-Generated icons:
-  POST /api/icons/generate                      → generate icon via Gemini
-  GET  /api/icons/generated                     → list user's generated icons
-  GET  /api/icons/generated/<filename>          → serve a generated icon
+Curated global icon library (shared system set ONLY — zero tenant data):
+  GET /api/icons/global-library                 → list/search curated system icons,
+                                                  built-in bare-key desktop icons, and Lucide SVGs
+  GET /api/icons/global-library/image/<file>    → serve a curated or bare-key system SVG
+                                                  (refuses per-tenant paths & traversals)
 
-Global generated-icon library (cross-tenant reuse):
-  GET /api/icons/global-library                  → list/search every tenant's generated icons
-  GET /api/icons/global-library/image/<tenant>/<filename> → serve any tenant's generated icon
-  See _search_global_icons() — generate_icon_image() checks this BEFORE calling
-  Gemini so a close-enough existing icon gets reused instead of a fresh API call.
+Generated icons (per-tenant, behind this tenant's own auth):
+  POST /api/icons/generate                      → generate icon via Gemini
+  GET  /api/icons/generated                     → list this tenant's generated icons
+  GET  /api/icons/generated/<filename>          → serve this tenant's generated icon
 """
 
 import os
@@ -24,16 +24,21 @@ import io
 import json
 import base64
 import hashlib
+import mimetypes
+import stat
 import time
 from pathlib import Path
 
 import requests
-from flask import Blueprint, jsonify, request, send_file, Response
+from flask import Blueprint, jsonify, request, Response
 from PIL import Image
 
 from services.paths import RUNTIME_DIR
+from services.safe_open import UnsafePath, read_beneath, open_beneath, write_beneath, lstat_beneath
 
 icons_bp = Blueprint('icons', __name__)
+
+_REPO_ROOT = Path(__file__).resolve().parent.parent
 
 # ── Static icon library (Lucide SVGs, shared across all clients) ──
 # LUCIDE_ICONS_DIR overrides; else <PLATFORM_CONFIG_DIR>/icons/lucide; unset = no library.
@@ -48,69 +53,208 @@ def _lucide_dir():
 
 LUCIDE_DIR = _lucide_dir()
 
-# ── Per-user generated icons ──
+# ── Curated shared system icon set (NEVER scans the clients root or tenant dirs) ──
+# Operator master copy (CURATED_ICONS_DIR env, else <PLATFORM_CONFIG_DIR>/templates/canvas-icons,
+# used only when that dir is mounted) plus the copy bundled inside the OpenVoiceUI image, so
+# every container serves the same curated set with no extra mount.
+def _curated_master_dir():
+    v = os.getenv('CURATED_ICONS_DIR', '').strip()
+    if v:
+        return Path(v)
+    from services.paths import platform_root
+    root = platform_root()
+    return (root / 'templates' / 'canvas-icons') if root else Path('/nonexistent-ovu-curated-icons')
+
+
+CURATED_ICONS_DIR = _curated_master_dir()
+BUNDLED_CURATED_ICONS_DIR = _REPO_ROOT / 'static' / 'curated-icons'
+DEFAULT_DESKTOP_HTML = _REPO_ROOT / 'default-pages' / 'desktop.html'
+
+# ── Per-tenant generated icons (scoped strictly to THIS tenant's RUNTIME_DIR) ──
 GENERATED_DIR = RUNTIME_DIR / 'icons' / 'generated'
 
-# ── Global cross-tenant icon library ──
-# Every tenant's OpenVoiceUI container already mounts the clients root :ro (used
-# elsewhere for cross-tenant workspace browsing) — so a live glob over every
-# tenant's own generated-icons dir gives us a real-time shared library with
-# NO new volume mounts, no fleet redeploy, and no copy/migration step: the
-# existing icons already on disk for every tenant are searchable the moment
-# this ships.
-GLOBAL_ICONS_ROOT = Path(os.getenv('OVU_CLIENTS_ROOT', '').strip() or '/nonexistent-ovu-clients-root')
-THIS_TENANT = os.getenv('JAMBOT_TENANT', 'unknown')
-_TENANT_NAME_RE = re.compile(r'^[a-z0-9][a-z0-9-]{0,63}$')
-_ICON_FILENAME_RE = re.compile(r'^[A-Za-z0-9_.-]+\.(png|jpg|jpeg|webp)$')
+_CURATED_FILENAME_RE = re.compile(r'^curated-[a-z0-9][a-z0-9-]{0,80}\.svg$')
+_BARE_KEY_RE = re.compile(r'^[a-z0-9][a-z0-9-]{0,63}$')
+_LUCIDE_NAME_RE = re.compile(r'^[a-z0-9][a-z0-9-]{0,80}$')
+_GLOBAL_IMAGE_FILENAME_RE = re.compile(r'^[a-z0-9][a-z0-9-]{0,80}\.svg$')
+_GENERATED_FILENAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\.(png|jpg|jpeg|webp|svg)$')
+_DESKTOP_ICONS_BLOCK_RE = re.compile(r'const\s+ICONS\s*=\s*\{(.*?)\n\};', re.S)
+_DESKTOP_ICON_ENTRY_RE = re.compile(
+    r"^\s*(?:'([a-z0-9][a-z0-9-]{0,63})'|([a-z0-9][a-z0-9-]{0,63}))\s*:\s*`(<svg\b.*?</svg>)`",
+    re.M,
+)
 
 _global_icon_cache = {'built_at': 0.0, 'items': []}
-_GLOBAL_ICON_CACHE_TTL = 60  # seconds — matches the manifest sync throttle pattern elsewhere
+_GLOBAL_ICON_CACHE_TTL = 60  # seconds
+_bare_key_svg_cache = None
+
+
+def _invalidate_icon_caches():
+    """Clear in-memory icon caches (primarily for tests)."""
+    global _icon_list_cache, _bare_key_svg_cache
+    _icon_list_cache = None
+    _bare_key_svg_cache = None
+    _global_icon_cache['built_at'] = 0.0
+    _global_icon_cache['items'] = []
+
+
+def _curated_icon_dirs():
+    """Return existing, non-symlink curated shared system icon directories in priority order."""
+    dirs = []
+    for d in (CURATED_ICONS_DIR, BUNDLED_CURATED_ICONS_DIR):
+        try:
+            if d and d.exists() and d.is_dir() and not d.is_symlink():
+                dirs.append(d)
+        except OSError:
+            continue
+    return dirs
+
+
+def _read_curated_system_svg(filename: str):
+    """Read a curated shared system SVG strictly from _curated_icon_dirs() (no-follow).
+
+    Returns bytes if `filename` exists in the curated shared system set, None if absent.
+    Raises UnsafePath if a symlink or non-regular file is encountered.
+    Never touches any tenant's GENERATED_DIR.
+    """
+    if not filename or not _CURATED_FILENAME_RE.match(filename):
+        return None
+    for cdir in _curated_icon_dirs():
+        try:
+            return read_beneath(cdir, filename)
+        except FileNotFoundError:
+            continue
+    return None
+
+
+def is_curated_system_icon(filename: str) -> bool:
+    """True iff `filename` is a regular non-symlink SVG in the curated shared system set."""
+    if not filename or not _CURATED_FILENAME_RE.match(filename):
+        return False
+    for cdir in _curated_icon_dirs():
+        st = lstat_beneath(cdir, filename)
+        if st is not None and stat.S_ISREG(st.st_mode):
+            return True
+    return False
+
+
+def _ensure_svg_xmlns(svg_text: str) -> str:
+    """Standalone SVG files served as image/svg+xml need the SVG XML namespace."""
+    if 'xmlns=' in svg_text[:120]:
+        return svg_text
+    return svg_text.replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg"', 1)
+
+
+def _load_bare_key_svgs():
+    """Parse built-in bare-key SVGs from the read-only image copy of default-pages/desktop.html.
+
+    Never reads any tenant's runtime canvas-pages/desktop.html.
+    """
+    global _bare_key_svg_cache
+    if _bare_key_svg_cache is not None:
+        return _bare_key_svg_cache
+
+    svgs = {}
+    try:
+        if DEFAULT_DESKTOP_HTML.exists() and DEFAULT_DESKTOP_HTML.is_file() and not DEFAULT_DESKTOP_HTML.is_symlink():
+            html = DEFAULT_DESKTOP_HTML.read_text(encoding='utf-8')
+            block = _DESKTOP_ICONS_BLOCK_RE.search(html)
+            if block:
+                for m in _DESKTOP_ICON_ENTRY_RE.finditer(block.group(1)):
+                    key = m.group(1) or m.group(2)
+                    svg = m.group(3)
+                    if key and _BARE_KEY_RE.match(key) and svg:
+                        svgs[key] = _ensure_svg_xmlns(svg)
+    except OSError:
+        pass
+
+    _bare_key_svg_cache = svgs
+    return svgs
 
 
 def _scan_global_icons():
-    """Glob every tenant's generated-icons dir and load each icon's metadata.
-    Cached for _GLOBAL_ICON_CACHE_TTL so repeated searches don't re-stat
-    hundreds of files across every tenant on each call."""
+    """Build the curated shared system icon catalog:
+    1. Curated canvas-icons SVGs (CURATED_ICONS_DIR / bundled static/curated-icons)
+    2. Built-in bare-key desktop SVGs (default-pages/desktop.html ICONS map)
+    3. Shared Lucide SVGs (LUCIDE_DIR)
+
+    NEVER scans the clients root or any tenant's generated-icons directory.
+    """
     now = time.time()
     if now - _global_icon_cache['built_at'] < _GLOBAL_ICON_CACHE_TTL and _global_icon_cache['items']:
         return _global_icon_cache['items']
 
-    items = []
-    if GLOBAL_ICONS_ROOT.exists():
-        for png_path in GLOBAL_ICONS_ROOT.glob('*/openvoiceui/icons/generated/*.png'):
-            try:
-                tenant = png_path.parts[len(GLOBAL_ICONS_ROOT.parts)]
-                if not _TENANT_NAME_RE.match(tenant):
-                    continue
-                meta_path = png_path.with_name(png_path.name + '.meta.json')
-                prompt, generated_at = '', ''
-                if meta_path.exists():
-                    try:
-                        meta = json.loads(meta_path.read_text())
-                        prompt = meta.get('prompt', '')
-                        generated_at = meta.get('generated_at', '')
-                    except Exception:
-                        pass
-                name = png_path.stem
-                items.append({
-                    'tenant': tenant,
-                    'filename': png_path.name,
-                    'name': name,
-                    'prompt': prompt,
-                    'generated_at': generated_at,
-                    'url': f'/api/icons/global-library/image/{tenant}/{png_path.name}',
-                })
-            except Exception:
+    curated_items = []
+    seen_curated_keys = set()
+    for cdir in _curated_icon_dirs():
+        try:
+            entries = sorted(cdir.iterdir(), key=lambda p: p.name)
+        except OSError:
+            continue
+        for svg_path in entries:
+            fname = svg_path.name
+            if not _CURATED_FILENAME_RE.match(fname):
                 continue
+            try:
+                if svg_path.is_symlink() or not svg_path.is_file():
+                    continue
+            except OSError:
+                continue
+            key = fname[len('curated-'):-len('.svg')]
+            if key in seen_curated_keys:
+                continue
+            seen_curated_keys.add(key)
+            label = key.replace('-', ' ')
+            curated_items.append({
+                'tenant': 'system',
+                'source': 'curated',
+                'bare_key': key,
+                'filename': fname,
+                'name': key,
+                'prompt': f'Curated system icon: {label}',
+                'generated_at': '',
+                'url': f'/api/icons/global-library/image/{fname}',
+            })
+    curated_items.sort(key=lambda i: i['name'])
 
+    bare_items = []
+    for key in sorted(_load_bare_key_svgs().keys()):
+        if key in seen_curated_keys:
+            continue
+        label = key.replace('-', ' ')
+        bare_items.append({
+            'tenant': 'system',
+            'source': 'bare',
+            'bare_key': key,
+            'filename': f'{key}.svg',
+            'name': key,
+            'prompt': f'Built-in desktop icon: {label}',
+            'generated_at': '',
+            'url': f'/api/icons/global-library/image/{key}.svg',
+        })
+
+    lucide_items = []
+    for stem in _get_icon_list():
+        label = stem.replace('-', ' ')
+        lucide_items.append({
+            'tenant': 'lucide',
+            'source': 'lucide',
+            'bare_key': '',
+            'filename': f'{stem}.svg',
+            'name': stem,
+            'prompt': f'Lucide icon: {label}',
+            'generated_at': '',
+            'url': f'/api/icons/library/{stem}.svg',
+        })
+
+    items = curated_items + bare_items + lucide_items
     _global_icon_cache['items'] = items
     _global_icon_cache['built_at'] = now
     return items
 
 
 def _score_icon_match(query, item):
-    """Same lightweight substring/word scoring style as the desktop's
-    findPageByName — no embeddings/vector DB needed for icon-prompt text."""
+    """Lightweight substring/word scoring over shared system icon names and descriptions."""
     q = query.lower().strip()
     name = (item.get('name') or '').lower().replace('-', ' ').replace('_', ' ')
     prompt = (item.get('prompt') or '').lower()
@@ -118,29 +262,35 @@ def _score_icon_match(query, item):
     if q == name or q == prompt:
         return 100
     score = 0
-    if prompt and (q in prompt or prompt in q):
-        score = max(score, 70 + min(len(prompt), 25))
     if name and (q in name or name in q):
-        score = max(score, 65 + min(len(name), 25))
+        score = max(score, 70 + min(len(name), 25))
+    if prompt and (q in prompt or prompt in q):
+        score = max(score, 65 + min(len(prompt), 25))
     for word in q.split():
-        if len(word) > 3 and (word in prompt or word in name):
+        if len(word) > 3 and (word in name or word in prompt):
             score = max(score, 45 + len(word))
     return score
 
 
-def search_global_icons(query, limit=10, min_score=0):
-    """Search every tenant's generated icons by prompt/name. Returns a
-    score-sorted list, highest first. min_score=0 returns everything scored
-    (list view); callers wanting "close enough to reuse" pass a real threshold."""
+_SOURCE_PRIORITY = {'curated': 0, 'bare': 1, 'lucide': 2}
+
+
+def search_global_icons(query, limit=10, min_score=0, source=None):
+    """Search the curated shared system icon library (curated + bare keys + Lucide).
+
+    Never reads or returns per-tenant generated icons.
+    """
     items = _scan_global_icons()
+    if source in _SOURCE_PRIORITY:
+        items = [i for i in items if i.get('source') == source]
     if not query:
-        return sorted(items, key=lambda i: i.get('generated_at', ''), reverse=True)[:limit]
+        return items[:limit]
     scored = []
     for item in items:
         s = _score_icon_match(query, item)
-        if s >= min_score:
+        if s >= min_score and (min_score > 0 or s > 0):
             scored.append({**item, 'score': s})
-    scored.sort(key=lambda i: i['score'], reverse=True)
+    scored.sort(key=lambda i: (-i['score'], _SOURCE_PRIORITY.get(i.get('source'), 9), i.get('name', '')))
     return scored[:limit]
 
 # ── Gemini config ──
@@ -153,13 +303,18 @@ _icon_list_cache = None
 
 
 def _get_icon_list():
-    """Get sorted list of all Lucide icon names."""
+    """Get sorted list of all Lucide icon names (regular non-symlink SVGs only)."""
     global _icon_list_cache
     if _icon_list_cache is None:
-        if LUCIDE_DIR.exists():
-            _icon_list_cache = sorted(
-                p.stem for p in LUCIDE_DIR.glob('*.svg')
-            )
+        if LUCIDE_DIR.exists() and LUCIDE_DIR.is_dir() and not LUCIDE_DIR.is_symlink():
+            names = []
+            for p in LUCIDE_DIR.glob('*.svg'):
+                try:
+                    if not p.is_symlink() and p.is_file() and _LUCIDE_NAME_RE.match(p.stem):
+                        names.append(p.stem)
+                except OSError:
+                    continue
+            _icon_list_cache = sorted(names)
         else:
             _icon_list_cache = []
     return _icon_list_cache
@@ -277,14 +432,18 @@ def serve_icon(name):
     surfaces that agents may swap or redirect. No browser cache anywhere on
     icons in this system, even for the "static" Lucide set.
     """
-    # Sanitize name
-    safe = re.sub(r'[^a-z0-9\-]', '', name.lower())
-    path = LUCIDE_DIR / f'{safe}.svg'
-
-    if not path.exists():
+    safe = (name or '').lower()
+    if not _LUCIDE_NAME_RE.match(safe):
         return Response('<!-- icon not found -->', status=404, mimetype='image/svg+xml')
 
-    resp = send_file(str(path), mimetype='image/svg+xml')
+    try:
+        svg_bytes = read_beneath(LUCIDE_DIR, f'{safe}.svg')
+    except UnsafePath:
+        return Response('<!-- icon forbidden -->', status=403, mimetype='image/svg+xml')
+    except FileNotFoundError:
+        return Response('<!-- icon not found -->', status=404, mimetype='image/svg+xml')
+
+    resp = Response(svg_bytes, mimetype='image/svg+xml')
     resp.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
     resp.headers['Pragma'] = 'no-cache'
     resp.headers['Expires'] = '0'
@@ -326,10 +485,11 @@ def generate_icon_image(prompt, name=None, style=None, allow_reuse=True):
     Core icon-generation logic — callable directly (used by the auto-gen
     hook in routes/canvas.py) or via the /api/icons/generate HTTP route.
 
-    Checks the global cross-tenant icon library for a close-enough existing
+    Checks the curated shared system icon library for a close-enough existing
     match BEFORE calling Gemini (see ICON_REUSE_MIN_SCORE) unless
-    allow_reuse=False. Returns a dict: {url, name, filename, prompt, size,
-    reused (bool), source_tenant (if reused)}.
+    allow_reuse=False. Never reads or reuses another tenant's generated icons.
+    Returns a dict: {url, name, filename, prompt, size, reused (bool),
+    source_tenant (if reused)}.
     Raises IconGenerationError on any failure.
     """
     user_prompt = (prompt or '').strip()
@@ -499,7 +659,9 @@ def list_generated():
     """List user's generated icons."""
     out_dir = _ensure_generated_dir()
     icons = []
-    for p in sorted(out_dir.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True):
+    for p in sorted(out_dir.iterdir(), key=lambda x: x.lstat().st_mtime, reverse=True):
+        if p.is_symlink() or not p.is_file():
+            continue
         if p.suffix in ('.png', '.jpg', '.jpeg', '.webp') and not p.name.endswith('.meta.json'):
             meta = {}
             meta_path = out_dir / f'{p.name}.meta.json'
@@ -521,38 +683,72 @@ def list_generated():
 
 @icons_bp.route('/api/icons/generated/<filename>')
 def serve_generated(filename):
-    """Serve a generated icon — desktop-size THUMBNAIL by default.
+    """Serve one of THIS tenant's generated icons — desktop-size THUMBNAIL by default.
 
-    NO-CACHE stays (see docs/jambot/no-cache-policy.md: agents regenerate
-    icons; live updates win) — but the policy's own instruction is
-    "optimize the source images for size instead", which was never done:
-    Gemini originals run 0.5-1.7MB while the desktop renders icons at
-    <=96px, so a desktop load pulled hundreds of MB uncached (the
-    slow-desktop report, 2026-07-12). We now serve a 192px derivative
-    (~15KB) regenerated whenever the source is newer; the ORIGINAL is
-    never modified (paid AI content is permanent). ?full=1 → original.
+    Behind this tenant's own auth (not in _PUBLIC_READ_PREFIXES). Strictly confined
+    to GENERATED_DIR via no-follow safe_open (refuses symlinks, '..' and non-regular
+    files). NO-CACHE stays (see docs/jambot/no-cache-policy.md). ?full=1 → original.
     """
-    safe = re.sub(r'[^\w.\-]', '', filename)
-    gen_dir = _ensure_generated_dir()
-    path = gen_dir / safe
-    if not path.exists():
+    if (
+        not filename
+        or '..' in filename
+        or '/' in filename
+        or '\\' in filename
+        or not _GENERATED_FILENAME_RE.match(filename)
+    ):
         return jsonify({'error': 'Not found'}), 404
-    if request.args.get('full') not in ('1', 'true'):
+
+    # Legacy tenant desktop manifests reference curated shared system icons as
+    # /api/icons/generated/curated-<slug>.svg. Serve verified curated system icons
+    # strictly from _curated_icon_dirs() (never tenant GENERATED_DIR).
+    if _CURATED_FILENAME_RE.match(filename):
         try:
-            thumb_dir = gen_dir / '.thumbs'
-            thumb_dir.mkdir(exist_ok=True)
-            thumb = thumb_dir / safe
-            if (not thumb.exists()
-                    or thumb.stat().st_mtime < path.stat().st_mtime):
-                img = Image.open(path)
+            curated_bytes = _read_curated_system_svg(filename)
+        except UnsafePath:
+            return jsonify({'error': 'Forbidden'}), 403
+        if curated_bytes is not None:
+            resp = Response(curated_bytes, mimetype='image/svg+xml')
+            resp.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
+            resp.headers['Pragma'] = 'no-cache'
+            resp.headers['Expires'] = '0'
+            return resp
+
+    gen_dir = _ensure_generated_dir()
+    try:
+        src_fd = open_beneath(gen_dir, filename)
+    except UnsafePath:
+        return jsonify({'error': 'Forbidden'}), 403
+    except FileNotFoundError:
+        return jsonify({'error': 'Not found'}), 404
+
+    try:
+        src_stat = os.fstat(src_fd)
+        with os.fdopen(src_fd, 'rb') as fh:
+            data = fh.read()
+    except OSError:
+        return jsonify({'error': 'Not found'}), 404
+
+    ext = os.path.splitext(filename)[1].lower()
+    if ext != '.svg' and request.args.get('full') not in ('1', 'true'):
+        try:
+            thumb_rel = f'.thumbs/{filename}'
+            thumb_st = lstat_beneath(gen_dir, thumb_rel)
+            if thumb_st is None or thumb_st.st_mtime < src_stat.st_mtime:
+                img = Image.open(io.BytesIO(data))
                 img.thumbnail((192, 192))
-                img.save(thumb, optimize=True)
-            if thumb.exists() and thumb.stat().st_size > 0:
-                path = thumb
+                fmt = img.format or {'png': 'PNG', 'jpg': 'JPEG', 'jpeg': 'JPEG', 'webp': 'WEBP'}.get(ext.lstrip('.'), 'PNG')
+                buf = io.BytesIO()
+                img.save(buf, format=fmt, optimize=True)
+                write_beneath(gen_dir, thumb_rel, buf.getvalue(), create_dirs=True)
+            thumb_bytes = read_beneath(gen_dir, thumb_rel)
+            if thumb_bytes:
+                data = thumb_bytes
         except Exception:
-            # fail-soft: SVGs / odd formats / PIL errors → serve the original
+            # fail-soft: SVGs / odd formats / PIL errors → serve the original bytes
             pass
-    resp = send_file(str(path))
+
+    mime = 'image/svg+xml' if ext == '.svg' else (mimetypes.guess_type(filename)[0] or 'application/octet-stream')
+    resp = Response(data, mimetype=mime)
     resp.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
     resp.headers['Pragma'] = 'no-cache'
     resp.headers['Expires'] = '0'
@@ -560,44 +756,66 @@ def serve_generated(filename):
 
 
 # ══════════════════════════════════════════════════════════════
-#  GLOBAL CROSS-TENANT ICON LIBRARY
+#  CURATED SHARED SYSTEM ICON LIBRARY (ZERO TENANT DATA)
 # ══════════════════════════════════════════════════════════════
 
 @icons_bp.route('/api/icons/global-library')
 def global_library():
-    """List/search every tenant's generated icons. ?q=<term>&limit=60
+    """List/search the curated shared system icon library. ?q=<term>&limit=60&source=curated|bare|lucide
 
-    This is what the icon-library canvas page calls, and what makes the
-    library "live" for every client — it's a real-time glob over the
-    already-shared <clients-root>:ro mount, not a copied/synced snapshot, so
-    an icon generated by any tenant a moment ago shows up immediately
-    (bounded only by the _GLOBAL_ICON_CACHE_TTL, 60s)."""
+    Exposes ONLY curated shared system icons (canvas-icons + built-in bare-key
+    desktop SVGs + Lucide SVGs). Never scans the clients root or exposes any
+    per-tenant generated icons, tenant slugs, or tenant prompts.
+    """
     q = request.args.get('q', '').strip()
-    limit = min(int(request.args.get('limit', 60)), 200)
-    results = search_global_icons(q, limit=limit, min_score=0)
+    source = request.args.get('source', '').strip().lower() or None
+    try:
+        limit = max(1, min(int(request.args.get('limit', 60)), 200))
+    except (TypeError, ValueError):
+        limit = 60
+    results = search_global_icons(q, limit=limit, min_score=0, source=source)
     return jsonify({
         'query': q,
         'count': len(results),
-        'this_tenant': THIS_TENANT,
         'icons': results,
     })
 
 
-@icons_bp.route('/api/icons/global-library/image/<tenant>/<filename>')
-def serve_global_library_image(tenant, filename):
-    """Serve a generated icon from ANY tenant's workspace (via the existing
-    <clients-root>:ro mount). Both path segments are strictly validated against
-    fixed charsets before touching the filesystem, and the resolved path is
-    verified to still be under that tenant's own generated-icons directory —
-    cross-tenant read access here is intentional (that's the whole feature),
-    but must not become a path-traversal hole into unrelated tenant data."""
-    if not _TENANT_NAME_RE.match(tenant) or not _ICON_FILENAME_RE.match(filename):
-        return jsonify({'error': 'Invalid path'}), 400
-    base = (GLOBAL_ICONS_ROOT / tenant / 'openvoiceui' / 'icons' / 'generated').resolve()
-    path = (base / filename).resolve()
-    if not str(path).startswith(str(base) + os.sep) or not path.exists():
+@icons_bp.route('/api/icons/global-library/image/<path:icon_path>')
+def serve_global_library_image(icon_path):
+    """Serve ONLY curated shared system icons (curated-*.svg) or built-in bare-key SVGs.
+
+    Refuses any per-tenant path (e.g. /api/icons/global-library/image/<tenant>/<filename>),
+    any path traversal ('..', '/', '\\'), and any symlink escape.
+    """
+    if (
+        not icon_path
+        or '/' in icon_path
+        or '\\' in icon_path
+        or '..' in icon_path
+        or '\x00' in icon_path
+    ):
+        return jsonify({'error': 'Per-tenant icons are not served by the global library'}), 403
+
+    if not _GLOBAL_IMAGE_FILENAME_RE.match(icon_path):
         return jsonify({'error': 'Not found'}), 404
-    resp = send_file(str(path))
+
+    svg_bytes = None
+    if icon_path.startswith('curated-'):
+        try:
+            svg_bytes = _read_curated_system_svg(icon_path)
+        except UnsafePath:
+            return jsonify({'error': 'Forbidden'}), 403
+    else:
+        bare_key = icon_path[:-4]
+        svg_text = _load_bare_key_svgs().get(bare_key)
+        if svg_text is not None:
+            svg_bytes = svg_text.encode('utf-8')
+
+    if svg_bytes is None:
+        return jsonify({'error': 'Not found'}), 404
+
+    resp = Response(svg_bytes, mimetype='image/svg+xml')
     resp.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
     resp.headers['Pragma'] = 'no-cache'
     resp.headers['Expires'] = '0'
