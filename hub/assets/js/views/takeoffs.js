@@ -504,15 +504,8 @@ export async function detail({ api, jobId } = {}) {
       </div>`;
   }
   const isFixture = !api.isLive || Boolean(job.is_sample_fixture);
-  const viewerId = /^[a-z0-9][a-z0-9-]{1,63}$/.test(String(job.viewer_canvas_id || ''))
-    ? job.viewer_canvas_id
-    : 'takeoff-viewer';
-  const viewerHref = `/pages/${viewerId}.html?job=${encodeURIComponent(job.job)}`;
-
+  // Mike 2026-12-14: no standalone takeoff canvas page; the whole job is shown in this detail view.
   const actions = [backAction];
-  if (api.isLive && job.has_projection !== false && !job.no_projection) {
-    actions.push({ label: 'Open full takeoff', kind: 'primary', icon: 'open_in_new', href: viewerHref });
-  }
 
   // Optionally fetch separate detail tier in live mode when not embedded
   let detailData = job.detail || null;
@@ -591,6 +584,22 @@ export async function detail({ api, jobId } = {}) {
             body: empty({ icon: 'straighten', title: 'No measured line items published yet', note: 'Items will appear here once measurement finishes.' })
           });
 
+  const reg = job.sheet_register;
+  const sheetsBlock = reg
+    ? block({
+        title: 'Sheets read',
+        icon: 'description',
+        body: `<div class="takeoff-detail-meta" data-takeoff-sheets>
+            ${pill(reg.status === 'COMPLETE' ? 'Full set' : 'Partial set', reg.status === 'COMPLETE' ? 'ok' : 'warn')}
+            <span class="muted">${esc(String(reg.received ?? '?'))} received${reg.declared != null ? ` of ${esc(String(reg.declared))} listed` : ''}</span>
+          </div>
+          ${reg.missing.length ? `<div class="takeoff-q__ref">Missing: ${esc(reg.missing.join(', '))}</div>` : ''}`
+      })
+    : '';
+  const filesBlock = (job.files && job.files.length)
+    ? block({ title: 'Files', icon: 'folder', body: renderPreviousFiles(job.files) })
+    : '';
+
   const checksBlock = checks.length
     ? block({
         title: 'Quality checks',
@@ -641,6 +650,8 @@ export async function detail({ api, jobId } = {}) {
       ${questionsBlock}
       ${assumptionsBlock}
       ${itemsBlock}
+      ${sheetsBlock}
+      ${filesBlock}
       ${checksBlock}
       ${feedbackBlock}
     </div>`;
