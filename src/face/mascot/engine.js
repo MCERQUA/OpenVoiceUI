@@ -30,7 +30,8 @@ import {
   Box3, Vector3, Quaternion, Matrix4, MeshLambertMaterial, MeshBasicMaterial, Color, SRGBColorSpace, NoToneMapping,
   Group, Mesh, PlaneGeometry, CanvasTexture, BufferAttribute, TextureLoader, GLTFLoader, MeshoptDecoder,
 } from './three-lite.min.js';
-import { MusicDance } from './music-dance.js';
+import { MusicDance } from './music-dance.js?v=2';
+import { CaptureLayer } from './capture-layer.js?v=1';
 
 const DEG = Math.PI / 180;
 const TIE_SATIN_GAIN = 2;
@@ -148,6 +149,9 @@ const TIMING = { gap: R(1.6, 3.0), stillAfter: R(24, 32), dozeAfter: R(52, 66), 
 /** every clip a beat can play (the reach of these sets the framing) */
 const PLAYED = new Set(['idle_breathe']);
 for (const steps of Object.values(BEATS)) for (const s of steps) if (s.clip) PLAYED.add(s.clip);
+/** motion-captured dances (src/face/mascot/music-dance.js picks one per song style); their reach sets the framing like any clip */
+export const CAPTURED = ['dance_groove', 'dance_hiphop', 'dance_goofy'];
+for (const n of CAPTURED) PLAYED.add(n);
 
 /** behaviour.ts clipStepLen */
 function clipStepLen(clip, st, len) {
@@ -263,6 +267,7 @@ class Rig {
     this.fx = { m: new Matrix4(), mi: new Matrix4(), v: new Vector3(), u: new Vector3(), w: new Vector3(), e: new Vector3(), s: new Vector3(), q: new Quaternion(), q2: new Quaternion(), pts: [] };
     this.quad = new Float32Array(8);
     this.fixStats = { frames: 0, headBefore: 0, headAfter: 0, liftMaxMm: 0 };
+    this.cap = null;      // CaptureLayer, made in load() once the idle loop exists
   }
 
   async load(url) {
@@ -345,6 +350,10 @@ class Rig {
     this.measureReach();
     this.loop = this.action('idle_breathe', true);
     this.loop.play();
+    this.cap = new CaptureLayer({
+      action: (n) => this.action(n, true), has: (n) => this.has(n), fits: (n) => this.fits(n), loop: this.loop,
+      onAction: (a) => { if (!this.authored.has(a)) { this.authored.add(a); this.authoredList.push(a); } },
+    });
     this.mixer.update(0);
     const touched = ['Hips', 'Spine', 'Spine1', 'Spine2', 'Neck', 'Head'];
     for (const side of ['Left', 'Right']) {
@@ -553,6 +562,20 @@ class Rig {
     this.lastOut = { name: a.getClip().name, a, t: this.time };
     this.oneShot = null;
   }
+  // ── captured-dance layer (capture-layer.js) ───────────────────────────────────────────────────────────────────
+  /** the dance layer wants clip `name` at playback `rate` ('' = let it go); true = it will play, false = keep the procedural fallback */
+  setCapture(name, rate) { return this.cap ? this.cap.setCapture(name, rate) : false; }
+  /** weights of idle / dance this frame, and the dolly to the dance's own frame (a wide dance on a narrow frame is skipped by fits()) */
+  driveCapture(dt) {
+    const c = this.cap;
+    if (!c) return;
+    c.drive(dt, this.oneShot);
+    if (c.want && c.cur && !this.oneShot && this.cam.dur === 0 && this.time > this.pendingUntil) {
+      const need = this.sNeed[c.name];
+      if (need && Math.abs(need - this.cam.s) > 0.5) this.zoomTo(Math.min(this.sIdle || need, need));
+    }
+  }
+  get capActive() { return !!this.cap && this.cap.active; }
   setLookMode(m) { if (m === 'side' && this.lookMode !== 'side') this.side = Math.random() < 0.5 ? -1 : 1; this.lookMode = m; }
 
   /** Size + frame. obs = app chrome rects in canvas CSS px ({l,t,r,b}) that sit over the canvas. Every sampled
@@ -826,11 +849,12 @@ class Rig {
       const u = Math.min(1, (t - c.t0) / c.dur), e = u * u * (3 - 2 * u);
       this.applyCam(c.from + (c.to - c.from) * e);
       if (u >= 1) c.dur = 0;
-    } else if (this.sIdle && c.s < this.sIdle - 0.5 && !this.oneShot && t > this.pendingUntil
+    } else if (this.sIdle && c.s < this.sIdle - 0.5 && !this.oneShot && !this.capActive && t > this.pendingUntil
       && t - this.lastOut.t > ((CLIP_PLAY[this.lastOut.name] || {}).fadeOut ?? 0.2) + 0.15) this.zoomTo(this.sIdle);
     // 1. joints this layer writes back to last frame's clip pose, 2. the clip
     const cp = this.clipPose;
     for (let i = 0; i < cp.length; i++) cp[i][0].quaternion.copy(cp[i][1]);
+    if (!still) this.driveCapture(dt);
     this.mixer.update(still ? 0 : dt);
     for (let i = 0; i < cp.length; i++) cp[i][1].copy(cp[i][0].quaternion);
     this.bones.Head && this.bones.Head.scale.setScalar(HEAD_SCALE);
@@ -1260,6 +1284,27 @@ export async function mount(opts) {
     /** test / demo hook: play a beat now (as if its reaction fired) */
     beat(name) { if (!BEATS[name]) return false; interrupt(); startBeat('click', sched.resolve(name)); return true; },
     musicState() { return dance.state(); },
+    /** test hook (never called by the app): advance the rig `frames` steps of `dt` s without rendering, `hook(k)` may set
+     *  window.__musicTelemetry first, and return each named bone's model-space position (metres, y above the floor) per step */
+    probe(names, frames, dt, hook) {
+      const out = { clip: [], danceW: [] }, v = new Vector3();
+      for (const n of names) out[n] = [];
+      for (let k = 0; k < frames; k++) {
+        if (hook) hook(k);
+        dance.step(dt, false, rig);
+        rig.update(dt, false, dance);
+        rig.refreshModelInv();
+        for (const n of names) {
+          const b = rig.bones[n];
+          if (!b) { out[n].push([0, 0, 0]); continue; }
+          rig.mpos(b, v);
+          out[n].push([+v.x.toFixed(5), +(v.y + rig.lift).toFixed(5), +v.z.toFixed(5)]);
+        }
+        out.clip.push(rig.oneShot ? rig.oneShot.getClip().name : '');
+        out.danceW.push(+dance.danceW.toFixed(3));
+      }
+      return out;
+    },
     setDanceStyle(style) { return dance.setStyleOverride(style); },
     state() {
       const os = rig.oneShot;
