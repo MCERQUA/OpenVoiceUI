@@ -340,7 +340,13 @@ function sortItemsCheckFirst(items) {
   return [...items].sort((a, b) => rank(a) - rank(b));
 }
 
-function renderItemRow(it) {
+function proofImg(ctx, proofId, caption) {
+  if (!ctx || !ctx.job || !ctx.rev || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(String(proofId || ''))) return '';
+  const src = `/api/biz/v1/takeoff/jobs/${encodeURIComponent(ctx.job)}/rev/${encodeURIComponent(ctx.rev)}/proof/${encodeURIComponent(proofId)}`;
+  return `<a class="takeoff-proof" href="${esc(src)}" target="_blank" rel="noopener"><img class="takeoff-proof__img" data-takeoff-proof loading="lazy" alt="${esc(caption || 'Plan crop showing how this was measured')}" src="${esc(src)}" style="max-width:100%;height:auto;border-radius:6px"></a>`;
+}
+
+function renderItemRow(it, ctx) {
   const aspects = Array.isArray(it.aspects) ? it.aspects : [];
   const qtyText = (it.quantity !== null && it.quantity !== undefined && it.quantity !== '')
     ? `${it.quantity}${it.unit ? ' ' + it.unit : ''}`
@@ -356,6 +362,7 @@ function renderItemRow(it) {
       return `<div class="takeoff-evidence">
         ${sheet ? `<span class="takeoff-evidence__sheet">${esc(sheet)}</span>` : ''}
         ${ev.as_printed ? `<span class="takeoff-evidence__quote">${esc(ev.as_printed)}</span>` : ''}
+        ${ev.proof_id ? proofImg(ctx, ev.proof_id, ev.as_printed) : ''}
       </div>`;
     }).join('');
     return `<div class="takeoff-aspect">
@@ -373,6 +380,7 @@ function renderItemRow(it) {
       <div class="takeoff-item__label">${esc(it.label || it.item_id || 'Line item')}</div>
       <div class="takeoff-item__qty">${esc(qtyText)}</div>
     </div>
+    ${(Array.isArray(it.proofs) ? it.proofs : []).map(p => proofImg(ctx, p && p.proof_id, p && p.caption)).join('')}
     ${aspectHtml}
   </div>`;
 }
@@ -532,13 +540,25 @@ export async function detail({ api, jobId } = {}) {
         pill(r.rev || 'rev', r.rev === job.rev ? 'info' : 'neutral')).join(' ')}</div>`
     : '';
 
+  let savedAnswers = {};
+  if (api.isLive && typeof api.getTakeoffJobState === 'function') {
+    const st = await api.getTakeoffJobState(job.job);
+    if (st && st.ok && st.data && Array.isArray(st.data.answers)) {
+      for (const a of st.data.answers) if (a && a.target_id) savedAnswers[a.target_id] = a.value;
+    }
+  }
   const questionsBlock = questions.length
     ? block({
         title: `Open questions (${questions.length})`,
         icon: 'help',
         body: `<div class="takeoff-qlist">${questions.map(q => `<div class="takeoff-q">
-          <div class="takeoff-q__prompt">${esc(q.prompt || q.question || '')}</div>
+          <div class="takeoff-q__prompt">${esc(q.prompt || q.question || q.text || '')}</div>
           ${q.sheet_ref ? `<div class="takeoff-q__ref">Sheet ${esc(q.sheet_ref)}</div>` : ''}
+          ${api.isLive && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(String(q.question_id || q.id || '')) ? `<div class="takeoff-answer" data-takeoff-question="${esc(q.question_id || q.id)}">
+            <input type="text" class="input" maxlength="1000" data-takeoff-answer-input aria-label="Your answer" placeholder="Your answer" value="${esc(savedAnswers[q.question_id || q.id] || '')}">
+            <button type="button" class="btn btn--primary" data-takeoff-answer-save="${esc(q.question_id || q.id)}" data-takeoff-job="${esc(job.job)}" data-takeoff-revhash="${esc(job.revision_hash || '')}">Save answer</button>
+            <span class="muted" data-takeoff-answer-status role="status" aria-live="polite">${savedAnswers[q.question_id || q.id] ? 'Saved.' : ''}</span>
+          </div>` : ''}
         </div>`).join('')}</div>`
       })
     : '';
@@ -574,7 +594,7 @@ export async function detail({ api, jobId } = {}) {
           title: `Measured items (${items.length})`,
           icon: 'straighten',
           flush: true,
-          body: `<div class="takeoff-items">${items.map(renderItemRow).join('')}</div>`
+          body: `<div class="takeoff-items">${items.map(it => renderItemRow(it, { job: job.job, rev: job.rev })).join('')}</div>`
         })
       : (job.no_projection || job.status === 'queued')
         ? ''

@@ -54,6 +54,7 @@ ID_TOKEN_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$')
 
 MAX_JSON_BYTES = 16 * 1024 * 1024  # 16 MB upper bound for detail.json (with optional additive viewer data)
 MAX_STATE_BODY_BYTES = 256 * 1024
+MAX_ANSWER_VALUE_CHARS = 1000  # owner free-text answer; mirrors the hub client's slice(0, 1000)
 
 # Proof image types allowed from rev-<rev>/proofs/
 PROOF_MIME_BY_EXT = {
@@ -787,6 +788,8 @@ def save_job_state(
 
     if 'value' not in payload or payload['value'] is None:
         raise TakeoffError(422, 'missing_value', 'value is required')
+    if kind == 'answer' and isinstance(payload['value'], str) and len(payload['value']) > MAX_ANSWER_VALUE_CHARS:
+        raise TakeoffError(422, 'value_too_long', f'answer value must be at most {MAX_ANSWER_VALUE_CHARS} characters')
 
     via = payload.get('via')
     if not isinstance(via, str) or via not in ALLOWED_VIA:

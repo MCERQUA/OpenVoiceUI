@@ -990,6 +990,46 @@ export async function startTakeoffJob(jobId, ownerWords = '', fetchImpl = global
   }
 }
 
+/* Takeoff owner answers: saved server-side via the existing /takeoff/jobs/<job>/state (kind=answer, via=touch). */
+export async function getTakeoffJobState(jobId, fetchImpl = globalThis.fetch) {
+  if (MODE !== 'live') return { ok: false, status: 0, error: 'live hub only' };
+  const id = validateTakeoffJobId(jobId);
+  if (!id) return { ok: false, status: 400, error: 'invalid takeoff job id' };
+  try {
+    const res = await fetchImpl(`${BIZ_BASE}/takeoff/jobs/${encodeURIComponent(id)}/state`, {
+      credentials: 'same-origin', headers: { Accept: 'application/json' }
+    });
+    const j = await res.json().catch(() => null);
+    if (!res.ok) return { ok: false, status: res.status, error: (j && (j.message || j.error)) || plainHttp(res.status) };
+    return { ok: true, status: res.status, data: j };
+  } catch (_) {
+    return { ok: false, status: 0, error: 'the server could not be reached' };
+  }
+}
+
+export async function saveTakeoffAnswer(jobId, questionId, value, revisionHash = null, fetchImpl = globalThis.fetch) {
+  if (MODE !== 'live') return { ok: false, status: 0, error: 'answers can only be saved on a live business hub' };
+  const id = validateTakeoffJobId(jobId);
+  if (!id) return { ok: false, status: 400, error: 'invalid takeoff job id' };
+  const text = String(value ?? '').trim();
+  if (!text) return { ok: false, status: 422, error: 'type an answer first' };
+  const body = { kind: 'answer', target_id: String(questionId || ''), value: text.slice(0, 1000), via: 'touch' };
+  if (revisionHash) body.revision_hash = revisionHash;
+  try {
+    const res = await fetchImpl(`${BIZ_BASE}/takeoff/jobs/${encodeURIComponent(id)}/state`, {
+      method: 'POST', credentials: 'same-origin',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const j = await res.json().catch(() => null);
+    if (!res.ok) return { ok: false, status: res.status, error: (j && (j.message || j.error)) || plainHttp(res.status) };
+    clearCache();
+    return { ok: true, status: res.status, data: j };
+  } catch (_) {
+    return { ok: false, status: 0, error: 'the server could not be reached' };
+  }
+}
+
 /* ---------- Your Tools Catalog & Owner Actions (/api/biz/v1/tools/*) ----------
    Primary read: GET /api/biz/v1/tools/catalog.
    Graceful fallback: if an older backend returns 404/501 on /tools/catalog in live mode,
