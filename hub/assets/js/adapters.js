@@ -1621,6 +1621,86 @@ function adsAdText(raws) {
   return { ads };
 }
 
+/* ---------- Ads hub phase A (store-backed insight pages). Same rules: money in micros -> units, unknown stays null,
+   `complete` false when the store holds more rows than were read. Nothing here names a business. ---------- */
+const avgKnown = vals => { const v = vals.filter(x => finiteNum(x) !== null); return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null; };
+
+/** ads.share: raw = [impression_share_by_date]. Campaign-level rows only (ad_group_id ''). Shares are 0..1; a share Google
+    omits stays null and is left out of an average, never counted as zero. */
+function adsShare(raws) {
+  const K = 'ads.share';
+  const t = Array.isArray(raws) ? raws[0] : raws;
+  const rows = needArray(K, t, 'rows'), total = need(K, t, 'total');
+  const camp = rows.filter(r => r.ad_group_id === '' || r.ad_group_id === null || r.ad_group_id === undefined);
+  const pick = r => ({ share: finiteNum(r.search_impression_share), top: finiteNum(r.search_top_impression_share),
+    abs_top: finiteNum(r.search_absolute_top_impression_share), lost_budget: finiteNum(r.search_budget_lost_impression_share),
+    lost_rank: finiteNum(r.search_rank_lost_impression_share) });
+  const agg = list => { const p = list.map(pick); return { share: avgKnown(p.map(x => x.share)), top: avgKnown(p.map(x => x.top)),
+    abs_top: avgKnown(p.map(x => x.abs_top)), lost_budget: avgKnown(p.map(x => x.lost_budget)), lost_rank: avgKnown(p.map(x => x.lost_rank)) }; };
+  const group = keyFn => { const m = new Map(); for (const r of camp) { const k = String(keyFn(r)); (m.get(k) || m.set(k, []).get(k)).push(r); } return m; };
+  const daily = [...group(r => r.date).entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([date, l]) => ({ date, ...agg(l) }));
+  const campaigns = [...group(r => r.campaign_id).entries()].map(([id, l]) => ({ id, days: l.length, ...agg(l) }));
+  return { complete: Number.isInteger(total) && total === rows.length, rows: camp.length, daily, campaigns, overall: agg(camp),
+    window: t.window && t.window.from && t.window.to ? { from: t.window.from, to: t.window.to } : null };
+}
+
+/** ads.segments: raw = [segment_by_date]. Grouped per segment kind (hour / day_of_week / device / geo_city). */
+function adsSegments(raws) {
+  const K = 'ads.segments';
+  const t = Array.isArray(raws) ? raws[0] : raws;
+  const rows = needArray(K, t, 'rows'), total = need(K, t, 'total');
+  const by = {};
+  for (const r of rows) {
+    const seg = String(r.segment || ''); if (!seg) continue;
+    const val = String(r.segment_value ?? '');
+    const m = by[seg] || (by[seg] = new Map());
+    (m.get(val) || m.set(val, { value: val, label: null, rows: [] }).get(val)).rows.push(r);
+    if (seg === 'geo_city' && typeof r._geo_city_name === 'string' && r._geo_city_name.trim()) m.get(val).label = r._geo_city_name.trim();
+  }
+  const out = {};
+  for (const [seg, m] of Object.entries(by)) {
+    out[seg] = [...m.values()].map(g => ({ value: g.value, label: g.label, spend: micros(sumKnown(g.rows, 'cost_micros')),
+      clicks: sumKnown(g.rows, 'clicks'), impressions: sumKnown(g.rows, 'impressions'), conversions: sumKnown(g.rows, 'conversions') }));
+  }
+  return { complete: Number.isInteger(total) && total === rows.length, rows: rows.length, segments: out };
+}
+
+/** ads.keywords: raw = [keywords state table] (impressions/clicks/cost are the store's trailing-30-day sums). */
+function adsKeywords(raws) {
+  const K = 'ads.keywords';
+  const t = Array.isArray(raws) ? raws[0] : raws;
+  const rows = needArray(K, t, 'rows'), total = need(K, t, 'total');
+  const keywords = rows.map(r => ({ id: `${r.ad_group_id}~${r.criterion_id}`, text: String(r.text || '—'), match: r.match_type || null,
+    status: r.status || null, negative: r.negative === true, group: r.ad_group_name || null, campaign_id: r.campaign_id == null ? null : String(r.campaign_id),
+    impressions: finiteNum(r.impressions), clicks: finiteNum(r.clicks), spend: micros(r.cost_micros), bid: micros(r.cpc_bid_micros),
+    quality: finiteNum(r.quality_score) }));
+  return { complete: Number.isInteger(total) && total === rows.length, keywords };
+}
+
+/** ads.adquality: raw = [ads state table]. Review state of each ad, plus its text (JSON-encoded in the store). */
+function adsAdQuality(raws) {
+  const K = 'ads.adquality';
+  const t = Array.isArray(raws) ? raws[0] : raws;
+  const rows = needArray(K, t, 'rows');
+  return { ads: rows.map(a => ({ id: String(a.ad_id), type: a.type || null, status: a.status || null, approval: a.approval_status || null,
+    review: a.review_status || null, headlines: jsonList(a.headlines).length, descriptions: jsonList(a.descriptions).length, final_url: a.final_url || null })) };
+}
+
+/** ads.tracking: raw = [conversion_actions state table, conversion_by_date]. Counts per action over the window. */
+function adsTracking(raws) {
+  const K = 'ads.tracking';
+  if (!Array.isArray(raws) || raws.length < 2) throw new ShapeError(K, 'two tables');
+  const [acts, days] = raws;
+  const arows = needArray(K, acts, 'rows'), drows = needArray(K, days, 'rows'), dtotal = need(K, days, 'total');
+  const byAct = new Map();
+  for (const d of drows) { const k = String(d.conversion_action_id); (byAct.get(k) || byAct.set(k, []).get(k)).push(d); }
+  const actions = arows.map(a => { const l = byAct.get(String(a.conversion_action_id)) || [];
+    return { id: String(a.conversion_action_id), name: a.name || '—', status: a.status || null, category: a.category || null, origin: a.origin || null,
+      primary: a.primary === true, counting: a.counting_type || null, last_conversion: a.last_conversion_date || null,
+      conversions: sumKnown(l, 'conversions'), all_conversions: sumKnown(l, '_all_conversions'), days: l.length }; });
+  return { complete: Number.isInteger(dtotal) && dtotal === drows.length, window: days.window && days.window.from && days.window.to ? { from: days.window.from, to: days.window.to } : null, actions };
+}
+
 /** ads.requests / updates / tests / golive: raw = a record list. The record's own fields are carried as they are:
     open text stays text. `more` = the list had another page that was not read. */
 function adsRecords(key) {
@@ -3363,6 +3443,11 @@ export const ADAPTERS = {
   'ads.results':        { fn: adsResults,       provides: ['complete','window','newest_as_of','campaigns','daily','totals'], unbacked: [] },
   'ads.terms':          { fn: adsTerms,         provides: ['complete','rows','terms','remainder'], unbacked: [] },
   'ads.adtext':         { fn: adsAdText,        provides: ['ads'], unbacked: [] },
+  'ads.share':          { fn: adsShare,         provides: ['complete','rows','daily','campaigns','overall','window'], unbacked: [] },
+  'ads.segments':       { fn: adsSegments,      provides: ['complete','rows','segments'], unbacked: [] },
+  'ads.keywords':       { fn: adsKeywords,      provides: ['complete','keywords'], unbacked: [] },
+  'ads.adquality':      { fn: adsAdQuality,     provides: ['ads'], unbacked: [] },
+  'ads.tracking':       { fn: adsTracking,      provides: ['complete','window','actions'], unbacked: [] },
   'ads.requests':       { fn: adsRecords('ads.requests'), provides: ['records','more'], unbacked: [] },
   'tools.catalog':      { fn: toolsCatalog,     provides: ['pages','categories','counts','test_data','degraded','degraded_reason'], unbacked: [] },
   'tools.pages':        { fn: toolsPages,       provides: ['pages'], unbacked: [] },

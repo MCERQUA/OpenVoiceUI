@@ -365,3 +365,6 @@ async function metaPage(api, what) {
 }
 export const facebook = ({ api }) => metaPage(api, 'Facebook');
 export const instagram = ({ api }) => metaPage(api, 'Instagram');
+
+/* shared with the insight pages (views/ads-insights.js): the same gate, formatting and freshness lines */
+export const shared = { loadSummary, gateSection, fmt, freshness, currencyNote, platformLabel, dayLabel, humanize, div, isNum, statusPill };
