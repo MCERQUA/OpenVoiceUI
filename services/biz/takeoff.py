@@ -566,14 +566,38 @@ def _latest_active_view_state(root: Path, tenant: str) -> tuple[str | None, dict
     return best_hash, best_state, count
 
 
-def get_view_state(root: Path, tenant: str, *, own_session_hash: str | None = None) -> dict[str, Any]:
-    """GET /api/biz/v1/takeoff/view-state — returns active session state & active_session_hash."""
+def get_view_state(
+    root: Path,
+    tenant: str,
+    *,
+    own_session_hash: str | None = None,
+    strict_own: bool = False,
+) -> dict[str, Any]:
+    """GET /api/biz/v1/takeoff/view-state — returns per-user state for owners; newest active session for agents."""
     active_hash, active_state, count = _latest_active_view_state(root, tenant)
+    if strict_own:
+        chosen_hash = own_session_hash if (own_session_hash and SHA256_RE.fullmatch(own_session_hash)) else None
+        chosen_state = None
+        if chosen_hash:
+            own_path = _safe_path_under(root, 'view-state', f'{chosen_hash}.json', must_exist=False)
+            if own_path.exists() and own_path.is_file() and not own_path.is_symlink():
+                doc = _read_json_file(root, own_path)
+                _verify_tenant(doc, tenant, where='view-state')
+                scrub_prices(doc)
+                chosen_state = doc
+        return {
+            'tenant': tenant,
+            'active_session_hash': chosen_hash if chosen_state is not None else None,
+            'session_hash': chosen_hash,
+            'sessions_count': count,
+            'state': chosen_state or {},
+        }
+
     chosen_hash = active_hash
     chosen_state = active_state
     if own_session_hash and SHA256_RE.fullmatch(own_session_hash):
         own_path = _safe_path_under(root, 'view-state', f'{own_session_hash}.json', must_exist=False)
-        if own_path.exists() and own_path.is_file():
+        if own_path.exists() and own_path.is_file() and not own_path.is_symlink():
             doc = _read_json_file(root, own_path)
             _verify_tenant(doc, tenant, where='view-state')
             scrub_prices(doc)
@@ -631,6 +655,18 @@ def save_view_state(
         raise TakeoffError(422, 'invalid_revision_hash', 'revision_hash must be 64 lowercase hex characters')
 
     now = utcnow()
+    root.mkdir(parents=True, exist_ok=True)
+    target = _safe_path_under(root, 'view-state', f'{session_hash}.json', must_exist=False)
+
+    existing: dict[str, Any] = {}
+    if target.exists() and target.is_file() and not target.is_symlink():
+        try:
+            prev = _read_json_file(root, target)
+            _verify_tenant(prev, tenant, where='view-state')
+            existing = prev
+        except TakeoffError:
+            existing = {}
+
     record: dict[str, Any] = {
         'schema_version': 'jamdash_takeoff_view_state_v1',
         'tenant': tenant,
@@ -638,16 +674,41 @@ def save_view_state(
         'last_seen_at': now,
         'updated_by': author,
     }
-    for k in ('job', 'view', 'item_id', 'node_id', 'line_anchor', 'proof_id', 'filter_status', 'tv_mode', 'last_action_result', 'ui'):
-        if k in payload:
-            record[k] = payload[k]
-    if rev is not None:
-        record['rev'] = rev
-    if rev_hash is not None:
-        record['revision_hash'] = rev_hash
+    merge_keys = (
+        'job', 'rev', 'revision_hash', 'view', 'item_id', 'node_id',
+        'line_anchor', 'proof_id', 'filter_status', 'tv_mode',
+        'last_action_result', 'ui',
+    )
+    for k in merge_keys:
+        if k in existing and existing[k] is not None:
+            record[k] = existing[k]
 
-    root.mkdir(parents=True, exist_ok=True)
-    target = _safe_path_under(root, 'view-state', f'{session_hash}.json', must_exist=False)
+    for k in ('job', 'view', 'item_id', 'node_id', 'line_anchor', 'proof_id', 'filter_status', 'tv_mode', 'last_action_result'):
+        if k in payload:
+            if payload[k] is None:
+                record.pop(k, None)
+            else:
+                record[k] = payload[k]
+    if 'ui' in payload:
+        if payload['ui'] is None:
+            record.pop('ui', None)
+        else:
+            prev_ui = record.get('ui') if isinstance(record.get('ui'), dict) else {}
+            merged_ui = {**prev_ui, **payload['ui']}
+            if len(json.dumps(merged_ui, separators=(',', ':')).encode('utf-8')) > MAX_VIEW_STATE_UI_BYTES:
+                raise TakeoffError(422, 'ui_too_large', f'ui object must be at most {MAX_VIEW_STATE_UI_BYTES} bytes')
+            record['ui'] = merged_ui
+    if 'rev' in payload:
+        if rev is None:
+            record.pop('rev', None)
+        else:
+            record['rev'] = rev
+    if 'revision_hash' in payload:
+        if rev_hash is None:
+            record.pop('revision_hash', None)
+        else:
+            record['revision_hash'] = rev_hash
+
     _atomic_write_json(root, target, record)
     return {
         'tenant': tenant,

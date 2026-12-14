@@ -66,10 +66,15 @@ export const NAV = [
     ]
   },
   {
-    id: 'takeoffs', label: 'Takeoffs', icon: 'architecture', group: 'ops',
+    id: 'takeoffs', label: 'Takeoffs', icon: 'architecture', group: 'ops', collapsible: true,
     pages: [
-      { id: '',    label: 'My takeoffs', view: 'takeoffs.list' },
-      { id: 'new', label: 'New takeoff', view: 'takeoffs.new' }
+      { id: '',             label: 'Jobs',         view: 'takeoffs.list' },
+      { id: 'measurements', label: 'Measurements', view: 'takeoffs.measurements' },
+      { id: 'plans',        label: 'Plans',        view: 'takeoffs.plans' },
+      { id: 'questions',    label: 'Questions',    view: 'takeoffs.questions' },
+      { id: 'revisions',    label: 'Revisions',    view: 'takeoffs.revisions' },
+      { id: 'export',       label: 'Export',       view: 'takeoffs.export' },
+      { id: 'new',          label: 'New takeoff',  view: 'takeoffs.new' }
     ]
   },
   {
@@ -227,10 +232,28 @@ export function routes() {
 const toolLookup = new Map();
 
 export function resolve(path) {
-  const clean = String(path || '').replace(/^#?\/?/, '').replace(/\/$/, '');
+  const clean = String(path || '').replace(/^#?\/?/, '').split('?')[0].replace(/\/$/, '');
   const all = routes();
   const exact = all.find(r => r.path === clean);
   if (exact) return exact;
+  if (clean.startsWith('takeoffs/')) {
+    const parts = clean.split('/').filter(Boolean);
+    const sec = NAV.find(s => s.id === 'takeoffs');
+    const TAKEOFF_TABS = new Set(['measurements', 'plans', 'questions', 'revisions', 'export']);
+    if (sec && parts.length >= 2 && parts[1] !== 'new' && !TAKEOFF_TABS.has(parts[1])) {
+      let jobId = parts[1];
+      try { jobId = decodeURIComponent(parts[1]); } catch (_) { /* keep raw */ }
+      const tab = parts[2] && TAKEOFF_TABS.has(parts[2]) ? parts[2] : 'measurements';
+      const tabPage = sec.pages.find(p => p.id === tab);
+      return {
+        path: parts.length >= 3 && TAKEOFF_TABS.has(parts[2]) ? `takeoffs/${parts[1]}/${tab}` : `takeoffs/${parts[1]}`,
+        section: sec,
+        page: { id: parts[1], label: tabPage ? `${jobId} · ${tabPage.label}` : jobId, view: 'takeoffs.list', jobId, tab },
+        view: 'takeoffs.list',
+        params: { jobId, tab }
+      };
+    }
+  }
   if (clean.startsWith('tools/')) {
     const rawSlug = clean.slice('tools/'.length);
     let slug = rawSlug;

@@ -990,14 +990,53 @@ export async function startTakeoffJob(jobId, ownerWords = '', fetchImpl = global
   }
 }
 
-/* Takeoff owner answers: saved server-side via the existing /takeoff/jobs/<job>/state (kind=answer, via=touch). */
+/* Takeoff server-persisted view state (collapsible nav open/closed + active job; zero browser storage). */
+export async function getTakeoffViewState(fetchImpl = globalThis.fetch) {
+  if (MODE !== 'live') return { ok: false, status: 0, state: {} };
+  try {
+    const res = await fetchImpl(`${BIZ_BASE}/takeoff/view-state`, {
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' }
+    });
+    const j = await res.json().catch(() => null);
+    if (!res.ok) return { ok: false, status: res.status, state: {} };
+    const st = j && j.state && typeof j.state === 'object' ? j.state : (j && typeof j === 'object' ? j : {});
+    return { ok: true, status: res.status, state: st };
+  } catch (_) {
+    return { ok: false, status: 0, state: {} };
+  }
+}
+
+export async function saveTakeoffViewState(patch, fetchImpl = globalThis.fetch) {
+  if (MODE !== 'live') return { ok: false, status: 0, error: 'live hub only' };
+  if (!patch || typeof patch !== 'object') return { ok: false, status: 400, error: 'invalid state patch' };
+  const body = {};
+  if (patch.job && validateTakeoffJobId(patch.job)) body.job = validateTakeoffJobId(patch.job);
+  if (patch.ui && typeof patch.ui === 'object') body.ui = patch.ui;
+  try {
+    const res = await fetchImpl(`${BIZ_BASE}/takeoff/view-state`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const j = await res.json().catch(() => null);
+    if (!res.ok) return { ok: false, status: res.status, error: (j && (j.message || j.error)) || plainHttp(res.status) };
+    return { ok: true, status: res.status, state: (j && j.state) || body };
+  } catch (_) {
+    return { ok: false, status: 0, error: 'the server could not be reached' };
+  }
+}
+
+/* Takeoff owner answers & human feedback: saved server-side via /takeoff/jobs/<job>/state (via=touch). */
 export async function getTakeoffJobState(jobId, fetchImpl = globalThis.fetch) {
   if (MODE !== 'live') return { ok: false, status: 0, error: 'live hub only' };
   const id = validateTakeoffJobId(jobId);
   if (!id) return { ok: false, status: 400, error: 'invalid takeoff job id' };
   try {
     const res = await fetchImpl(`${BIZ_BASE}/takeoff/jobs/${encodeURIComponent(id)}/state`, {
-      credentials: 'same-origin', headers: { Accept: 'application/json' }
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' }
     });
     const j = await res.json().catch(() => null);
     if (!res.ok) return { ok: false, status: res.status, error: (j && (j.message || j.error)) || plainHttp(res.status) };
@@ -1017,7 +1056,37 @@ export async function saveTakeoffAnswer(jobId, questionId, value, revisionHash =
   if (revisionHash) body.revision_hash = revisionHash;
   try {
     const res = await fetchImpl(`${BIZ_BASE}/takeoff/jobs/${encodeURIComponent(id)}/state`, {
-      method: 'POST', credentials: 'same-origin',
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const j = await res.json().catch(() => null);
+    if (!res.ok) return { ok: false, status: res.status, error: (j && (j.message || j.error)) || plainHttp(res.status) };
+    clearCache();
+    return { ok: true, status: res.status, data: j };
+  } catch (_) {
+    return { ok: false, status: 0, error: 'the server could not be reached' };
+  }
+}
+
+export async function saveTakeoffFeedback(jobId, targetId, verdict, revisionHash = null, fetchImpl = globalThis.fetch) {
+  if (MODE !== 'live') return { ok: false, status: 0, error: 'feedback saves only on a live business hub' };
+  const id = validateTakeoffJobId(jobId);
+  if (!id) return { ok: false, status: 400, error: 'invalid takeoff job id' };
+  const cleanVerdict = verdict === 'verified' || verdict === 'flagged' ? verdict : null;
+  if (!cleanVerdict) return { ok: false, status: 422, error: 'invalid feedback verdict' };
+  const body = {
+    kind: 'correction',
+    target_id: String(targetId || ''),
+    value: { item_id: String(targetId || ''), verdict: cleanVerdict },
+    via: 'touch'
+  };
+  if (revisionHash) body.revision_hash = revisionHash;
+  try {
+    const res = await fetchImpl(`${BIZ_BASE}/takeoff/jobs/${encodeURIComponent(id)}/state`, {
+      method: 'POST',
+      credentials: 'same-origin',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
     });

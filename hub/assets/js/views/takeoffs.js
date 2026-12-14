@@ -1,35 +1,67 @@
 /* ==========================================================================
-   TAKEOFFS — JamDash x Takeoff P1 Hub views (#/takeoffs, #/takeoffs/<job>,
+   TAKEOFFS — JamDash native Phase-1 Takeoff Dashboard (#/takeoffs,
+   #/takeoffs/<job>/<tab>, #/takeoffs/measurements|plans|questions|revisions|export,
    #/takeoffs/new).
 
-   Follows docs/jambot/jamdash-takeoff-integration-plan.md &
-   docs/jambot/jamdash-takeoff-contract.md (P0 rev4):
-     - Fixture mode renders public/data/takeoffs*.json with an explicit
-       "Sample data" banner (G7).
-     - Live mode reads /api/biz/v1/takeoff/... and NEVER falls back to
-       fixtures (G7).
-     - Truthful status (host 409 / §9.5): while no projection exists, or
-       when queued / accepted_not_processing / lane paused, UI shows
-       "Received" — NEVER "Measuring" and never fake progress/timers.
-     - Unknown lane states render "Checking" (neutral, never green).
-     - Internal "foggy" never appears; mapped to "Needs review".
-     - Zero prices / dollar figures anywhere (G10/N6).
-     - Zero raw login IDs on screen (verified_display only, N1).
-     - Zero browser storage, zero emojis, brand tokens only, zero "not connected".
+   Follows Mike's 2026-12-14 GO + Addenda 1-3 (host 037, 039, 040, 041) and
+   JamDash x Takeoff contract (PR #165/#166):
+     - Lives natively INSIDE JamDash using tokens.css + ui.js components only
+       (zero redesign-v3 blue overrides, zero off-palette hues, zero standalone canvas links).
+     - Collapsible Takeoffs sub-menu (<= 2 levels deep, 44px+ targets, server-persisted).
+     - Real measurements front & center (sq ft totals, items, confidence popup,
+       scope rows, openings, plans/proofs, revisions, quantities-only export);
+       owner questions sit as ONE tab/panel, never the whole page.
+     - Fixture mode renders public/data/takeoffs*.json with "Sample data" banner;
+       live mode reads /api/biz/v1/takeoff/... and NEVER falls back to fixtures.
+     - Truthful status: Received (never Measuring) when no projection exists / paused;
+       Checking for unknown; internal word never leaked ("Needs review" shown instead).
+     - Zero prices / dollar figures anywhere. Zero browser storage.
    ========================================================================== */
 
 import { pageHead, tiles, block, empty, pill, filterbar, demobar, note, stepper, esc, icon } from '../ui.js';
 import { normalize } from '../adapters.js';
 
 const JOB_ID_RE = /^[a-z0-9][a-z0-9-]{2,63}$/;
+const TAKEOFF_TABS = new Set(['measurements', 'plans', 'questions', 'revisions', 'export']);
+const COMP_LABELS = {
+  S: 'Source legibility',
+  K: 'Scale certainty',
+  A: 'Method agreement',
+  R: 'Scope rules',
+  O: 'Owner figure',
+  H: 'History'
+};
 
 export function parseTakeoffHashJob(hashStr = '') {
   const raw = String(hashStr || '').replace(/^#?\/?/, '').split('?')[0].replace(/\/$/, '');
-  const parts = raw.split('/');
-  if (parts.length === 2 && parts[0] === 'takeoffs' && parts[1] && parts[1] !== 'new') {
+  const parts = raw.split('/').filter(Boolean);
+  if (parts.length >= 2 && parts[0] === 'takeoffs' && parts[1] && parts[1] !== 'new' && !TAKEOFF_TABS.has(parts[1])) {
     return parts[1];
   }
   return null;
+}
+
+export function parseTakeoffHashTab(hashStr = '') {
+  const raw = String(hashStr || '').replace(/^#?\/?/, '').split('?')[0].replace(/\/$/, '');
+  const parts = raw.split('/').filter(Boolean);
+  if (parts.length >= 3 && parts[0] === 'takeoffs' && TAKEOFF_TABS.has(parts[2])) {
+    return parts[2];
+  }
+  if (parts.length === 2 && parts[0] === 'takeoffs' && TAKEOFF_TABS.has(parts[1])) {
+    return parts[1];
+  }
+  return 'measurements';
+}
+
+function parseHashRev(hashStr = '') {
+  const q = String(hashStr || '').split('?')[1] || '';
+  if (!q) return null;
+  try {
+    const rev = new URLSearchParams(q).get('rev');
+    return rev && /^rev-[a-z0-9-]+$/i.test(rev) ? rev : null;
+  } catch (_) {
+    return null;
+  }
 }
 
 function showTestJobsEnabled() {
@@ -49,19 +81,45 @@ function statusPillKind(status) {
   if (status === 'needs_review') return 'warn';
   if (status === 'failed') return 'bad';
   if (status === 'processing') return 'info';
-  return 'neutral'; // queued ("Received") & unknown ("Checking") stay neutral, never green
+  return 'neutral';
 }
 
-function bandPillKind(band) {
-  if (band === 'green') return 'ok';
-  if (band === 'amber') return 'warn';
-  if (band === 'red') return 'bad';
+function bandPillKind(band, pct = null) {
+  const b = String(band || '').toLowerCase();
+  if (b === 'green') return 'ok';
+  if (b === 'amber') return 'warn';
+  if (b === 'red') return 'bad';
+  if (Number.isFinite(pct)) return pct >= 85 ? 'ok' : pct >= 60 ? 'warn' : 'bad';
   return 'neutral';
 }
 
 function bandLabel(band, pct) {
-  const b = band === 'green' ? 'High' : band === 'amber' ? 'Medium' : band === 'red' ? 'Low' : 'Checking';
+  const b = band === 'green' ? 'High' : band === 'amber' ? 'Medium' : band === 'red' ? 'Low' : (Number.isFinite(pct) ? (pct >= 85 ? 'High' : pct >= 60 ? 'Medium' : 'Low') : 'Checking');
   return Number.isFinite(pct) ? `${b} (${Math.round(pct)}%)` : b;
+}
+
+export function jobPhaseInfo(obj, detailData = null) {
+  const raw = (detailData && detailData.phase) || (obj && obj.phase);
+  const norm = raw != null ? String(raw).trim().toLowerCase() : '';
+  if (norm === '3' || norm === 'phase_3' || norm === 'phase3' || norm === 'polish') {
+    return { num: 3, label: 'Phase 3 · Polish', kind: 'info' };
+  }
+  if (norm === '2' || norm === 'phase_2' || norm === 'phase2' || norm === '3d') {
+    return { num: 2, label: 'Phase 2 · 3D visual', kind: 'info' };
+  }
+  if (norm === '1' || norm === 'phase_1' || norm === 'phase1' || norm === 'accurate') {
+    return { num: 1, label: 'Phase 1 · Accurate takeoff', kind: 'ok' };
+  }
+  const has3d = Boolean((detailData && detailData.has_model === true) || (obj && obj.has_model === true));
+  if (has3d) return { num: 2, label: 'Phase 2 · 3D visual', kind: 'info' };
+  const hasRev = Boolean((obj && obj.rev && obj.rev !== 'rev-0') || (detailData && Array.isArray(detailData.items) && detailData.items.length));
+  if (hasRev) return { num: 1, label: 'Phase 1 · Accurate takeoff', kind: 'ok' };
+  return { num: 1, label: 'Phase 1 · Received', kind: 'neutral' };
+}
+
+function phasePill(obj, detailData = null) {
+  const p = jobPhaseInfo(obj, detailData);
+  return `<span data-takeoff-phase="${p.num}">${pill(p.label, p.kind)}</span>`;
 }
 
 function formatShortDate(iso) {
@@ -70,11 +128,26 @@ function formatShortDate(iso) {
   return m ? m[1] : iso.slice(0, 16);
 }
 
+function formatNumber(n) {
+  if (!Number.isFinite(n)) return '0';
+  return Number(n).toLocaleString('en-US', { maximumFractionDigits: 1 });
+}
+
+function proofSrc(ctx, proofId) {
+  if (!ctx || !ctx.job || !ctx.rev || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(String(proofId || ''))) return '';
+  return `/api/biz/v1/takeoff/jobs/${encodeURIComponent(ctx.job)}/rev/${encodeURIComponent(ctx.rev)}/proof/${encodeURIComponent(proofId)}`;
+}
+
+function proofImg(ctx, proofId, caption) {
+  const src = proofSrc(ctx, proofId);
+  if (!src) return '';
+  return `<a class="takeoff-proof" href="${esc(src)}" target="_blank" rel="noopener"><img class="takeoff-proof__img" data-takeoff-proof loading="lazy" alt="${esc(caption || 'Plan crop showing how this was measured')}" src="${esc(src)}"></a>`;
+}
+
 function renderStages(job) {
   const hasProjection = job.has_projection !== false;
   const noActiveMeasure = !hasProjection || job.status === 'queued' || job.no_projection === true;
   if (noActiveMeasure) {
-    // Truthful progress: only "Received" is active; never mark "Measuring" while no projection exists.
     return `
       <div class="takeoff-stages" data-takeoff-stages="received-only">
         ${stepper(['Received', 'Sheet check', 'Review', 'Done'], 0)}
@@ -108,7 +181,6 @@ function formatFileSize(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-// Source files by name / kind / size only (adapter already dropped paths and hashes).
 function renderPreviousFiles(files) {
   const list = Array.isArray(files) ? files : [];
   if (!list.length) return '';
@@ -118,7 +190,6 @@ function renderPreviousFiles(files) {
   }).join('')}</ul>`;
 }
 
-// Process starts a new-system job through the existing POST takeoff/jobs/<job>/start; click handled in app.js.
 function renderProcessControl(j) {
   if (!j.process_action) return '';
   return `<div class="takeoff-process">
@@ -137,6 +208,7 @@ function renderPreviousRow(j) {
       <div class="takeoff-row__top">
         <a class="takeoff-row__title" href="#/takeoffs/${encodeURIComponent(j.job)}">${esc(j.title || j.job)}</a>
         ${pill(j.status_label, 'neutral')}
+        ${phasePill(j)}
       </div>
       ${j.next_step_plain ? `<div class="takeoff-row__next">${esc(j.next_step_plain)}</div>` : ''}
       ${metaParts.length ? `<div class="takeoff-row__meta">${esc(metaParts.join(' · '))}</div>` : ''}
@@ -168,12 +240,13 @@ function renderJobRow(j) {
     j.test_data ? 'Sample' : null
   ].filter(Boolean);
 
-  return `<a class="takeoff-row${j.status === 'done' ? ' takeoff-row--done' : ''}" href="#/takeoffs/${encodeURIComponent(j.job)}" data-takeoff-row="${esc(j.job)}" data-takeoff-bucket="${esc(bucket)}" data-takeoff-status="${esc(j.status)}">
+  return `<a class="takeoff-row${j.status === 'done' ? ' takeoff-row--done' : ''}" href="#/takeoffs/${encodeURIComponent(j.job)}/measurements" data-takeoff-row="${esc(j.job)}" data-takeoff-bucket="${esc(bucket)}" data-takeoff-status="${esc(j.status)}">
     <div class="takeoff-row__icon">${icon(j.status === 'done' ? 'check_circle' : j.status === 'failed' ? 'error' : j.status === 'needs_review' ? 'fact_check' : 'architecture')}</div>
     <div class="takeoff-row__main">
       <div class="takeoff-row__top">
         <span class="takeoff-row__title">${esc(j.title || j.job)}</span>
         ${pill(j.status_label, statusPillKind(j.status))}
+        ${phasePill(j)}
       </div>
       ${j.next_step_plain ? `<div class="takeoff-row__next">${esc(j.next_step_plain)}</div>` : ''}
       ${metaParts.length ? `<div class="takeoff-row__meta">${esc(metaParts.join(' · '))}</div>` : ''}
@@ -182,20 +255,24 @@ function renderJobRow(j) {
   </a>`;
 }
 
-/* ---------- #/takeoffs (list, or #/takeoffs/<job> detail dispatch) ---------- */
-export async function list({ api, hash } = {}) {
+/* ---------- #/takeoffs (list, or #/takeoffs/<job>/<tab> detail dispatch) ---------- */
+export async function list({ api, hash, params } = {}) {
   const currentHash = hash != null ? hash : (typeof location !== 'undefined' ? location.hash : '');
-  const jobId = parseTakeoffHashJob(currentHash);
+  const jobId = (params && params.jobId) || parseTakeoffHashJob(currentHash);
   if (jobId) {
-    return detail({ api, jobId });
+    const tab = (params && params.tab) || parseTakeoffHashTab(currentHash);
+    return detail({ api, jobId, tab, hash: currentHash });
   }
 
   const live = Boolean(api && api.isLive);
   const head = pageHead({
     eyebrow: 'Takeoffs',
     title: 'My takeoffs',
-    sub: 'Plan measurements, review items, and job progress for your business.',
-    actions: [{ label: 'New takeoff', kind: 'primary', icon: 'upload_file', href: '#/takeoffs/new' }]
+    sub: 'Plan measurements, confidence checks, and job progress for your business.',
+    actions: [
+      { label: 'JamDash overview', kind: 'ghost', icon: 'space_dashboard', href: '#/home' },
+      { label: 'New takeoff', kind: 'primary', icon: 'upload_file', href: '#/takeoffs/new' }
+    ]
   });
 
   const res = await api.get('takeoff.list');
@@ -210,7 +287,7 @@ export async function list({ api, hash } = {}) {
             ${empty({
               icon: 'architecture',
               title: 'No takeoffs yet',
-              note: 'Upload a plan set to start your first takeoff. Each completed job will appear here with its status and verification summary.'
+              note: 'Upload a plan set to start your first takeoff. Each completed job will appear here with its measured quantities and confidence breakdown.'
             })}
             <div class="takeoff-empty-actions">
               <a class="btn btn--primary" href="#/takeoffs/new">${icon('upload_file')}New takeoff</a>
@@ -329,7 +406,32 @@ export async function list({ api, hash } = {}) {
     </div>`;
 }
 
-/* ---------- #/takeoffs/<job> (open one) ---------- */
+/* ---------- Collapsible sidebar section routes (#/takeoffs/measurements|plans|questions|revisions|export) ---------- */
+async function openActiveJobOnTab({ api, params, hash }, tab) {
+  const activeId = params && params.activeTakeoffJob;
+  if (activeId && JOB_ID_RE.test(activeId)) {
+    return detail({ api, jobId: activeId, tab, hash });
+  }
+  const listRes = await api.get('takeoff.list').catch(() => null);
+  if (listRes && listRes.ok && listRes.data) {
+    const d = listRes.data.counts ? listRes.data : normalize('takeoff.list', listRes.data);
+    const allowTest = !api.isLive || Boolean(d.is_sample_fixture) || showTestJobsEnabled();
+    const visible = (d.jobs || []).filter(j => allowTest || !j.test_data);
+    const firstMeasurable = visible.find(j => j.status !== 'previous' && j.has_projection !== false) || visible[0];
+    if (firstMeasurable && firstMeasurable.job) {
+      return detail({ api, jobId: firstMeasurable.job, tab, hash });
+    }
+  }
+  return list({ api, hash, params: {} });
+}
+
+export const sectionMeasurements = ctx => openActiveJobOnTab(ctx, 'measurements');
+export const sectionPlans = ctx => openActiveJobOnTab(ctx, 'plans');
+export const sectionQuestions = ctx => openActiveJobOnTab(ctx, 'questions');
+export const sectionRevisions = ctx => openActiveJobOnTab(ctx, 'revisions');
+export const sectionExport = ctx => openActiveJobOnTab(ctx, 'export');
+
+/* ---------- Helpers for Phase-1 Job Dashboard ---------- */
 function sortItemsCheckFirst(items) {
   const rank = it => {
     const aspects = Array.isArray(it.aspects) ? it.aspects : [];
@@ -340,23 +442,85 @@ function sortItemsCheckFirst(items) {
   return [...items].sort((a, b) => rank(a) - rank(b));
 }
 
-function proofImg(ctx, proofId, caption) {
-  if (!ctx || !ctx.job || !ctx.rev || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(String(proofId || ''))) return '';
-  const src = `/api/biz/v1/takeoff/jobs/${encodeURIComponent(ctx.job)}/rev/${encodeURIComponent(ctx.rev)}/proof/${encodeURIComponent(proofId)}`;
-  return `<a class="takeoff-proof" href="${esc(src)}" target="_blank" rel="noopener"><img class="takeoff-proof__img" data-takeoff-proof loading="lazy" alt="${esc(caption || 'Plan crop showing how this was measured')}" src="${esc(src)}" style="max-width:100%;height:auto;border-radius:6px"></a>`;
+function sameAsAspectLabel(aspects, nodeId) {
+  const target = (aspects || []).find(a => a && a.node_id === nodeId);
+  if (!target) return String(nodeId);
+  const k = target.aspect_group || target.aspect_kind || nodeId;
+  const map = { qty: 'Quantity', spec: 'Depth or spec', scope: 'Scope', overall: 'Overall' };
+  return map[k] || String(k).replace(/_/g, ' ');
 }
 
-function renderItemRow(it, ctx) {
+function normReviewNotes(it) {
+  const raw = it && it.foggy;
+  if (Array.isArray(raw)) return raw.filter(Boolean).map(String);
+  if (typeof raw === 'string' && raw.trim()) return [raw.trim()];
+  return [];
+}
+
+function totalMeasuredSqFt(items) {
+  let sum = 0;
+  for (const it of items) {
+    const u = String(it.unit || '').toLowerCase();
+    const q = Number(it.quantity);
+    if (Number.isFinite(q) && q > 0 && (u === 'sq ft' || u === 'sqft' || u === 'sf' || u === 'sq_ft')) {
+      sum += q;
+    }
+  }
+  return sum;
+}
+
+function renderWholeConfidence(whole) {
+  if (!whole || typeof whole !== 'object') return '';
+  const sc = Number.isFinite(whole.confidence_pct) ? whole.confidence_pct : (Number.isFinite(whole.score) ? whole.score : null);
+  const redEnv = whole.red_envelope === true || String(whole.band || '').toLowerCase() === 'red' || (typeof whole.rule === 'string' && /red/i.test(whole.rule));
+  if (sc == null && !whole.band && !whole.rule && !whole.reason && !redEnv) return '';
+  const ruleText = whole.rule || whole.reason || (redEnv ? 'Red-envelope rule active: confirm low-confidence items before quoting.' : '');
+  return `<div class="takeoff-whole-box${redEnv ? ' takeoff-whole-box--red' : ''}" data-takeoff-whole="1">
+    <div>
+      <strong>Whole-takeoff confidence</strong>
+      ${ruleText ? `<div class="muted" style="font-size:13px;margin-top:2px">${esc(ruleText)}</div>` : ''}
+    </div>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      ${sc != null ? pill(bandLabel(whole.band, sc), bandPillKind(whole.band, sc)) : (whole.band ? pill(bandLabel(whole.band, null), bandPillKind(whole.band)) : '')}
+      ${redEnv ? pill('Red-envelope rule', 'bad') : ''}
+    </div>
+  </div>`;
+}
+
+function renderItemRow(it, ctx, savedFeedback = {}) {
   const aspects = Array.isArray(it.aspects) ? it.aspects : [];
+  const comps = Array.isArray(it.components) ? it.components : [];
+  const reviewNotes = normReviewNotes(it);
   const qtyText = (it.quantity !== null && it.quantity !== undefined && it.quantity !== '')
-    ? `${it.quantity}${it.unit ? ' ' + it.unit : ''}`
+    ? `${formatNumber(Number(it.quantity))}${it.unit ? ' ' + it.unit : ''}`
     : '—';
+
+  const lowAspect = aspects.reduce((m, a) => {
+    const p = Number(a && a.confidence_pct);
+    if (!Number.isFinite(p)) return m;
+    return (!m || p < Number(m.confidence_pct)) ? a : m;
+  }, null);
+  const topPct = lowAspect ? Number(lowAspect.confidence_pct) : null;
+  const topBand = lowAspect ? lowAspect.band : null;
+
+  // Optional foam trade metadata — render ONLY where present, never invented, zero prices.
+  const tradeMeta = [
+    it.surface ? `Surface: ${it.surface}` : null,
+    it.basis ? `Basis: ${it.basis}` : null,
+    it.thickness_in != null ? `Depth: ${it.thickness_in} in` : null,
+    it.board_feet != null ? `Board ft: ${formatNumber(Number(it.board_feet))}` : null,
+    it.waste_pct != null ? `Waste: ${it.waste_pct}%` : null,
+    it.sets != null ? `Sets: ${it.sets}` : null
+  ].filter(Boolean);
 
   const aspectHtml = aspects.map(a => {
     const evList = Array.isArray(a.evidence) ? a.evidence : [];
     const verifiedText = a.mark_status === 'verified'
       ? (a.verified_display || 'Verified')
       : (a.mark_status === 'flagged' ? 'Needs review' : (a.mark_status || 'Unreviewed'));
+    const sameAsHtml = (a.evidence_same_as && !evList.length)
+      ? `<div class="takeoff-evidence" data-evidence-same-as="${esc(a.evidence_same_as)}"><span class="takeoff-evidence__quote">Same evidence as ${esc(sameAsAspectLabel(aspects, a.evidence_same_as))}</span></div>`
+      : '';
     const evHtml = evList.map(ev => {
       const sheet = [ev.sheet_id ? `Sheet ${ev.sheet_id}` : null, ev.page ? `p.${ev.page}` : null].filter(Boolean).join(' · ');
       return `<div class="takeoff-evidence">
@@ -367,31 +531,106 @@ function renderItemRow(it, ctx) {
     }).join('');
     return `<div class="takeoff-aspect">
       <div class="takeoff-aspect__pills">
-        ${pill(bandLabel(a.band, a.confidence_pct), bandPillKind(a.band))}
+        ${pill(bandLabel(a.band, a.confidence_pct), bandPillKind(a.band, a.confidence_pct))}
         ${pill(verifiedText, a.mark_status === 'verified' ? 'ok' : 'warn')}
-        ${a.aspect_kind ? `<span class="takeoff-aspect__kind">${esc(a.aspect_kind.replace(/_/g, ' '))}</span>` : ''}
+        ${a.aspect_kind || a.aspect_group ? `<span class="takeoff-aspect__kind">${esc(String(a.aspect_kind || a.aspect_group).replace(/_/g, ' '))}</span>` : ''}
       </div>
+      ${a.why ? `<div class="takeoff-comp__why">${esc(a.why)}</div>` : ''}
       ${evHtml}
+      ${sameAsHtml}
     </div>`;
   }).join('');
 
-  return `<div class="takeoff-item" data-line-anchor="${esc(it.line_anchor || it.item_id || '')}">
+  const compsHtml = comps.length
+    ? `<div class="takeoff-comps" data-takeoff-components="1">${comps.map(c => {
+        const pct = Number.isFinite(Number(c.v)) ? `${Math.round(Number(c.v) * 100)}%` : '—';
+        const lbl = c.name || COMP_LABELS[c.k] || c.k || 'Factor';
+        return `<div class="takeoff-comp">
+          <div class="takeoff-comp__top"><span>${esc(c.k || '')} · ${esc(lbl)}</span><span>${esc(pct)}</span></div>
+          ${c.why ? `<div class="takeoff-comp__why">${esc(c.why)}</div>` : ''}
+        </div>`;
+      }).join('')}</div>`
+    : '';
+
+  const notesHtml = reviewNotes.length
+    ? `<div data-takeoff-review-notes="1"><strong>Needs review</strong>${reviewNotes.map(n => `<div class="takeoff-comp__why">${esc(n)}</div>`).join('')}</div>`
+    : '';
+
+  const curFb = savedFeedback[it.item_id] || null;
+  const feedbackBar = `<div class="takeoff-feedback-bar" data-takeoff-item-feedback="${esc(it.item_id)}">
+    <button type="button" class="btn btn--ghost" data-takeoff-feedback="verified" data-takeoff-job="${esc(ctx.job)}" data-takeoff-target="${esc(it.item_id)}" data-takeoff-revhash="${esc(ctx.revHash || '')}" aria-pressed="${curFb === 'verified'}">${icon('check_circle')}Looks right</button>
+    <button type="button" class="btn btn--ghost" data-takeoff-feedback="flagged" data-takeoff-job="${esc(ctx.job)}" data-takeoff-target="${esc(it.item_id)}" data-takeoff-revhash="${esc(ctx.revHash || '')}" aria-pressed="${curFb === 'flagged'}">${icon('flag')}Flag wrong</button>
+    <span class="muted" style="font-size:12.5px" data-takeoff-feedback-status role="status" aria-live="polite"></span>
+  </div>`;
+
+  const hasPopup = aspects.length || comps.length || reviewNotes.length;
+  return `<div class="takeoff-item" data-line-anchor="${esc(it.line_anchor || it.item_id || '')}" data-takeoff-item="${esc(it.item_id || '')}">
     <div class="takeoff-item__head">
       <div class="takeoff-item__label">${esc(it.label || it.item_id || 'Line item')}</div>
-      <div class="takeoff-item__qty">${esc(qtyText)}</div>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+        <div class="takeoff-item__qty">${esc(qtyText)}</div>
+        ${topPct != null ? pill(bandLabel(topBand, topPct), bandPillKind(topBand, topPct)) : ''}
+      </div>
     </div>
+    ${tradeMeta.length ? `<div class="takeoff-row__meta">${esc(tradeMeta.join(' · '))}</div>` : ''}
     ${(Array.isArray(it.proofs) ? it.proofs : []).map(p => proofImg(ctx, p && p.proof_id, p && p.caption)).join('')}
-    ${aspectHtml}
+    ${hasPopup ? `<details class="takeoff-conf-pop" data-takeoff-conf-popup="1">
+      <summary><span>Confidence &amp; evidence breakdown</span><span class="muted" style="font-size:12.5px">${aspects.length} aspect${aspects.length === 1 ? '' : 's'}${comps.length ? ` · ${comps.length} factors` : ''}${reviewNotes.length ? ` · ${reviewNotes.length} note${reviewNotes.length === 1 ? '' : 's'}` : ''}</span></summary>
+      <div class="takeoff-conf-pop__body">
+        ${notesHtml}
+        ${aspectHtml}
+        ${compsHtml}
+      </div>
+    </details>` : ''}
+    ${feedbackBar}
   </div>`;
 }
 
-export async function detail({ api, jobId } = {}) {
+function buildQuantitiesExport(job, detailData, items, openings, assumptions, scopeRows) {
+  const cleanItems = items.map(it => {
+    const out = {
+      item_id: it.item_id || null,
+      label: it.label || it.item_id || '',
+      quantity: it.quantity != null ? it.quantity : null,
+      unit: it.unit || null,
+      surface: it.surface || null,
+      basis: it.basis || null,
+      confidence_pct: Array.isArray(it.aspects) && it.aspects.length
+        ? Math.min(...it.aspects.map(a => Number(a.confidence_pct)).filter(Number.isFinite))
+        : null
+    };
+    if (it.thickness_in != null) out.thickness_in = it.thickness_in;
+    if (it.board_feet != null) out.board_feet = it.board_feet;
+    if (it.waste_pct != null) out.waste_pct = it.waste_pct;
+    if (it.sets != null) out.sets = it.sets;
+    return out;
+  });
+  return {
+    schema: 'takeoff_quantities_export_v1',
+    quantities_only: true,
+    job: job.job,
+    title: job.title || job.job,
+    rev: (detailData && detailData.rev) || job.rev || null,
+    phase: jobPhaseInfo(job, detailData).num,
+    total_sqft: totalMeasuredSqFt(items),
+    items: cleanItems,
+    openings,
+    assumptions,
+    scope_rows: scopeRows
+  };
+}
+
+/* ---------- #/takeoffs/<job>/<tab> (full Phase-1 Job Dashboard) ---------- */
+export async function detail({ api, jobId, tab = 'measurements', hash = '' } = {}) {
   const id = String(jobId || '').trim();
+  const activeTab = TAKEOFF_TABS.has(tab) ? tab : 'measurements';
+  const requestedRev = parseHashRev(hash);
   const backAction = { label: 'All takeoffs', kind: 'ghost', icon: 'arrow_back', href: '#/takeoffs' };
+  const homeAction = { label: 'JamDash overview', kind: 'ghost', icon: 'space_dashboard', href: '#/home' };
 
   if (!JOB_ID_RE.test(id)) {
     return `
-      ${pageHead({ eyebrow: 'Takeoffs', title: 'Invalid takeoff link', actions: [backAction] })}
+      ${pageHead({ eyebrow: 'Takeoffs', title: 'Invalid takeoff link', actions: [backAction, homeAction] })}
       ${block({ body: empty({ icon: 'error_outline', title: 'Invalid takeoff ID', note: 'Choose a takeoff from your list to view its details.' }) })}`;
   }
 
@@ -419,7 +658,6 @@ export async function detail({ api, jobId } = {}) {
   }
 
   if (!res.ok && (res.status === 404 || res.kind === 'not_connected')) {
-    // Check if the job exists in takeoff.list with no detail projection yet -> truthful "Received" state!
     const listRes = await api.get('takeoff.list').catch(() => null);
     const listed = listRes && listRes.ok && listRes.data && Array.isArray(listRes.data.jobs)
       ? listRes.data.jobs.find(j => j.job === id)
@@ -432,7 +670,7 @@ export async function detail({ api, jobId } = {}) {
           ${block({
             title: 'Earlier takeoff',
             icon: 'history',
-            body: `<div class="takeoff-detail-meta">${pill(listed.status_label, 'neutral')}</div>
+            body: `<div class="takeoff-detail-meta">${pill(listed.status_label, 'neutral')}${phasePill(listed)}</div>
               ${renderPreviousFiles(listed.files)}
               ${renderProcessControl(listed)}`
           })}
@@ -449,17 +687,12 @@ export async function detail({ api, jobId } = {}) {
         next_step_plain: "Received — we'll start as soon as we can."
       };
       return `
-        ${pageHead({
-          eyebrow: 'Takeoffs',
-          title: receivedJob.title || id,
-          sub: receivedJob.next_step_plain,
-          actions: [backAction]
-        })}
+        ${pageHead({ eyebrow: 'Takeoffs', title: receivedJob.title || id, sub: receivedJob.next_step_plain, actions: [backAction] })}
         <div data-takeoffs-view="detail" data-takeoffs-state="received">
           ${block({
             title: 'Status',
             icon: 'schedule',
-            body: `<div class="takeoff-received-head">${pill('Received', 'neutral')} <span class="muted">Job ${esc(id)}</span></div>
+            body: `<div class="takeoff-received-head">${pill('Received', 'neutral')} ${phasePill(receivedJob)} <span class="muted">Job ${esc(id)}</span></div>
               ${renderStages(receivedJob)}`
           })}
         </div>`;
@@ -504,6 +737,7 @@ export async function detail({ api, jobId } = {}) {
           icon: 'history',
           body: `<div class="takeoff-detail-meta">
               ${pill(job.status_label, 'neutral')}
+              ${phasePill(job)}
               ${job.updated ? `<span class="muted">Updated ${esc(formatShortDate(job.updated))}</span>` : ''}
             </div>
             ${renderPreviousFiles(job.files)}
@@ -511,15 +745,15 @@ export async function detail({ api, jobId } = {}) {
         })}
       </div>`;
   }
-  const isFixture = !api.isLive || Boolean(job.is_sample_fixture);
-  // Mike 2026-12-14: no standalone takeoff canvas page; the whole job is shown in this detail view.
-  const actions = [backAction];
 
-  // Optionally fetch separate detail tier in live mode when not embedded
-  let detailData = job.detail || null;
+  const isFixture = !api.isLive || Boolean(job.is_sample_fixture);
+  const activeRev = requestedRev || job.rev || 'rev-0';
+  const isCurrentRev = !job.rev || activeRev === job.rev;
+
+  let detailData = (isCurrentRev && job.detail) ? job.detail : null;
   let detailMismatch = false;
-  if (api.isLive && !detailData && job.rev && job.has_projection !== false && !job.no_projection && typeof api.getTakeoffRevDetail === 'function') {
-    const detRes = await api.getTakeoffRevDetail(job.job, job.rev, job.revision_hash);
+  if (api.isLive && !detailData && activeRev && activeRev !== 'rev-0' && job.has_projection !== false && !job.no_projection && typeof api.getTakeoffRevDetail === 'function') {
+    const detRes = await api.getTakeoffRevDetail(job.job, activeRev, isCurrentRev ? job.revision_hash : null);
     if (detRes && detRes.ok && detRes.data) {
       detailData = detRes.data;
     } else if (detRes && detRes.status === 409) {
@@ -527,59 +761,98 @@ export async function detail({ api, jobId } = {}) {
     }
   }
 
+  let savedAnswers = {};
+  let savedFeedback = {};
+  if (api.isLive && typeof api.getTakeoffJobState === 'function') {
+    const st = await api.getTakeoffJobState(job.job);
+    if (st && st.ok && st.data) {
+      if (Array.isArray(st.data.answers)) {
+        for (const a of st.data.answers) if (a && a.target_id) savedAnswers[a.target_id] = a.value;
+      }
+      if (Array.isArray(st.data.pending_changes)) {
+        for (const c of st.data.pending_changes) {
+          if (c && c.kind === 'correction' && c.target_id && c.value && typeof c.value === 'object' && c.value.verdict) {
+            savedFeedback[c.target_id] = c.value.verdict;
+          }
+        }
+      }
+    }
+  }
+
   const items = detailData && Array.isArray(detailData.items) ? sortItemsCheckFirst(detailData.items) : [];
+  const totalSqft = totalMeasuredSqFt(items);
+  const whole = (detailData && detailData.whole) || job.whole || null;
+  const scopeRows = (detailData && Array.isArray(detailData.scope_rows) && detailData.scope_rows.length)
+    ? detailData.scope_rows
+    : (Array.isArray(job.scope_rows) ? job.scope_rows : []);
+  const openings = (detailData && Array.isArray(detailData.openings) && detailData.openings.length)
+    ? detailData.openings
+    : (Array.isArray(job.openings) ? job.openings : []);
+  const detailAssumptions = (detailData && Array.isArray(detailData.assumptions)) ? detailData.assumptions : [];
+  const pubAssumptions = Array.isArray(job.assumptions) ? job.assumptions : [];
+  const assumptions = detailAssumptions.length ? detailAssumptions : pubAssumptions;
+  const revisionList = (detailData && Array.isArray(detailData.revision_list) && detailData.revision_list.length)
+    ? detailData.revision_list
+    : (Array.isArray(job.revision_list) && job.revision_list.length ? job.revision_list : (Array.isArray(job.revisions) ? job.revisions : []));
   const questions = Array.isArray(job.questions) ? job.questions : [];
-  const assumptions = Array.isArray(job.assumptions) ? job.assumptions : [];
   const options = Array.isArray(job.options) ? job.options : [];
   const checks = Array.isArray(job.checks) ? job.checks : [];
   const feedbackItems = Array.isArray(job.feedback_items) ? job.feedback_items : [];
-  const revisions = Array.isArray(job.revisions) ? job.revisions : [];
+  const proofCtx = { job: job.job, rev: activeRev, revHash: (detailData && detailData.revision_hash) || job.revision_hash || '' };
 
-  const revStrip = revisions.length
-    ? `<div class="takeoff-revs"><span class="takeoff-revs__label">Revisions:</span> ${revisions.map(r =>
-        pill(r.rev || 'rev', r.rev === job.rev ? 'info' : 'neutral')).join(' ')}</div>`
+  const isSuperseded = Boolean(!isCurrentRev || revisionList.some(r => r && r.rev === activeRev && r.superseded === true));
+  const supersededBanner = isSuperseded && job.rev && job.rev !== activeRev
+    ? `<div class="takeoff-superseded" data-takeoff-superseded="1">
+        <span>Viewing superseded revision ${esc(activeRev)}. Current revision is ${esc(job.rev)}.</span>
+        <a class="btn btn--primary" href="#/takeoffs/${encodeURIComponent(job.job)}/measurements">Open current (${esc(job.rev)})</a>
+      </div>`
     : '';
 
-  let savedAnswers = {};
-  if (api.isLive && typeof api.getTakeoffJobState === 'function') {
-    const st = await api.getTakeoffJobState(job.job);
-    if (st && st.ok && st.data && Array.isArray(st.data.answers)) {
-      for (const a of st.data.answers) if (a && a.target_id) savedAnswers[a.target_id] = a.value;
-    }
-  }
-  const questionsBlock = questions.length
-    ? block({
-        title: `Open questions (${questions.length})`,
-        icon: 'help',
-        body: `<div class="takeoff-qlist">${questions.map(q => `<div class="takeoff-q">
-          <div class="takeoff-q__prompt">${esc(q.prompt || q.question || q.text || '')}</div>
-          ${q.sheet_ref ? `<div class="takeoff-q__ref">Sheet ${esc(q.sheet_ref)}</div>` : ''}
-          ${api.isLive && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(String(q.question_id || q.id || '')) ? `<div class="takeoff-answer" data-takeoff-question="${esc(q.question_id || q.id)}">
-            <input type="text" class="input" maxlength="1000" data-takeoff-answer-input aria-label="Your answer" placeholder="Your answer" value="${esc(savedAnswers[q.question_id || q.id] || '')}">
-            <button type="button" class="btn btn--primary" data-takeoff-answer-save="${esc(q.question_id || q.id)}" data-takeoff-job="${esc(job.job)}" data-takeoff-revhash="${esc(job.revision_hash || '')}">Save answer</button>
-            <span class="muted" data-takeoff-answer-status role="status" aria-live="polite">${savedAnswers[q.question_id || q.id] ? 'Saved.' : ''}</span>
-          </div>` : ''}
-        </div>`).join('')}</div>`
-      })
-    : '';
+  const tabHref = t => `#/takeoffs/${encodeURIComponent(job.job)}/${t}${!isCurrentRev ? `?rev=${encodeURIComponent(activeRev)}` : ''}`;
+  const jobTabs = `<nav class="takeoff-tabs" aria-label="Takeoff sections" data-takeoff-tabs="1">
+    <a class="takeoff-tab${activeTab === 'measurements' ? ' is-active' : ''}" href="${tabHref('measurements')}">${icon('straighten')}Measurements <span class="takeoff-tab__n">${items.length}</span></a>
+    <a class="takeoff-tab${activeTab === 'plans' ? ' is-active' : ''}" href="${tabHref('plans')}">${icon('map')}Plans &amp; proofs</a>
+    <a class="takeoff-tab${activeTab === 'questions' ? ' is-active' : ''}" href="${tabHref('questions')}">${icon('help')}Questions &amp; assumptions <span class="takeoff-tab__n">${questions.length + assumptions.length}</span></a>
+    <a class="takeoff-tab${activeTab === 'revisions' ? ' is-active' : ''}" href="${tabHref('revisions')}">${icon('history')}Revisions <span class="takeoff-tab__n">${revisionList.length}</span></a>
+    <a class="takeoff-tab${activeTab === 'export' ? ' is-active' : ''}" href="${tabHref('export')}">${icon('download')}Export</a>
+  </nav>`;
 
-  const assumptionsBlock = (assumptions.length || options.length)
-    ? block({
-        title: 'Assumptions & scope options',
-        icon: 'tune',
-        body: `<div class="takeoff-qlist">
-          ${assumptions.map(a => `<div class="takeoff-q">
-            <div class="takeoff-q__prompt">${esc(a.statement || '')}</div>
-            <div class="takeoff-q__ref">${pill(a.status || 'pending', a.status === 'accepted' ? 'ok' : 'warn')}</div>
-          </div>`).join('')}
-          ${options.map(o => `<div class="takeoff-q">
-            <div class="takeoff-q__prompt">${esc(o.label || o.id || '')}</div>
-            <div class="takeoff-q__ref">${o.selected ? pill(o.selected, 'ok') : pill('Needs choice', 'warn')}</div>
-          </div>`).join('')}
-        </div>`
-      })
-    : '';
+  const kpiStrip = tiles([
+    api.metric({
+      value: totalSqft,
+      display: `${formatNumber(totalSqft)} sq ft`,
+      state: totalSqft > 0 ? 'ok' : 'warn',
+      icon: 'square_foot',
+      label: 'Measured area',
+      note: totalSqft > 0 ? `${items.length} measured line item${items.length === 1 ? '' : 's'}` : 'No non-zero sq ft published yet'
+    }),
+    api.metric({
+      value: scopeRows.length,
+      display: String(scopeRows.length),
+      state: scopeRows.length > 0 ? 'ok' : 'info',
+      icon: 'checklist',
+      label: 'Scope rows',
+      note: 'Locations walked'
+    }),
+    api.metric({
+      value: openings.length,
+      display: String(openings.length),
+      state: 'info',
+      icon: 'door_front',
+      label: 'Openings',
+      note: 'Doors & windows deducted'
+    }),
+    api.metric({
+      value: questions.length,
+      display: String(questions.length),
+      state: questions.length > 0 ? 'warn' : 'ok',
+      icon: 'help',
+      label: 'Open questions',
+      note: questions.length > 0 ? 'Owner confirmations' : 'All clear'
+    })
+  ]);
 
+  /* --- Tab 1: Measurements (default — real numbers + confidence popup + scope rows + openings) --- */
   const itemsBlock = detailMismatch
     ? block({
         title: 'Measured items',
@@ -594,15 +867,53 @@ export async function detail({ api, jobId } = {}) {
           title: `Measured items (${items.length})`,
           icon: 'straighten',
           flush: true,
-          body: `<div class="takeoff-items">${items.map(it => renderItemRow(it, { job: job.job, rev: job.rev })).join('')}</div>`
+          body: `<div class="takeoff-items">${items.map(it => renderItemRow(it, proofCtx, savedFeedback)).join('')}</div>`
         })
-      : (job.no_projection || job.status === 'queued')
-        ? ''
-        : block({
-            title: 'Measured items',
-            icon: 'straighten',
-            body: empty({ icon: 'straighten', title: 'No measured line items published yet', note: 'Items will appear here once measurement finishes.' })
-          });
+      : block({
+          title: 'Measured items',
+          icon: 'straighten',
+          body: empty({ icon: 'straighten', title: 'No measured line items published yet', note: 'Items will appear here once measurement finishes.' })
+        });
+
+  const scopeBlock = scopeRows.length
+    ? block({
+        title: `Scope rows & locations (${scopeRows.length})`,
+        icon: 'checklist',
+        flush: true,
+        body: `<div class="takeoff-table-wrap"><table class="takeoff-table" data-takeoff-scope-rows="1">
+          <thead><tr><th>#</th><th>Location / Scope</th><th>Status</th><th>Confidence</th><th>Note</th></tr></thead>
+          <tbody>${scopeRows.map((r, idx) => {
+            const pct = Number.isFinite(Number(r.confidence_pct)) ? Number(r.confidence_pct) : null;
+            const stText = String(r.status || 'Checked');
+            return `<tr>
+              <td>${esc(r.n != null ? r.n : idx + 1)}</td>
+              <td><strong>${esc(r.location || r.name || r.label || r.area || '—')}</strong></td>
+              <td>${pill(stText, /spec/i.test(stText) ? 'ok' : /assum/i.test(stText) ? 'warn' : 'neutral')}</td>
+              <td>${pct != null ? pill(bandLabel(r.band, pct), bandPillKind(r.band, pct)) : '<span class="muted">—</span>'}</td>
+              <td class="muted">${esc(r.note || r.reason || '')}</td>
+            </tr>`;
+          }).join('')}</tbody>
+        </table></div>`
+      })
+    : '';
+
+  const openingsBlock = openings.length
+    ? block({
+        title: `Openings deducted (${openings.length})`,
+        icon: 'door_front',
+        flush: true,
+        body: `<div class="takeoff-table-wrap"><table class="takeoff-table" data-takeoff-openings="1">
+          <thead><tr><th>Tag</th><th>Type</th><th>Size</th><th>Area</th><th>Wall</th></tr></thead>
+          <tbody>${openings.map(o => `<tr>
+            <td><strong>${esc(o.tag || o.id || '—')}</strong></td>
+            <td>${esc(o.type || o.kind || '—')}</td>
+            <td>${o.w_ft != null && o.h_ft != null ? `${esc(o.w_ft)}' × ${esc(o.h_ft)}'` : '—'}</td>
+            <td>${o.area_sqft != null ? `${formatNumber(Number(o.area_sqft))} sq ft` : '—'}</td>
+            <td>${esc(o.wall || o.location || '—')}</td>
+          </tr>`).join('')}</tbody>
+        </table></div>`
+      })
+    : '';
 
   const reg = job.sheet_register;
   const sheetsBlock = reg
@@ -613,7 +924,7 @@ export async function detail({ api, jobId } = {}) {
             ${pill(reg.status === 'COMPLETE' ? 'Full set' : 'Partial set', reg.status === 'COMPLETE' ? 'ok' : 'warn')}
             <span class="muted">${esc(String(reg.received ?? '?'))} received${reg.declared != null ? ` of ${esc(String(reg.declared))} listed` : ''}</span>
           </div>
-          ${reg.missing.length ? `<div class="takeoff-q__ref">Missing: ${esc(reg.missing.join(', '))}</div>` : ''}`
+          ${Array.isArray(reg.missing) && reg.missing.length ? `<div class="takeoff-q__ref">Missing: ${esc(reg.missing.join(', '))}</div>` : ''}`
       })
     : '';
   const filesBlock = (job.files && job.files.length)
@@ -625,11 +936,150 @@ export async function detail({ api, jobId } = {}) {
         title: 'Quality checks',
         icon: 'verified',
         body: `<div class="takeoff-checks">${checks.map(c => `<div class="takeoff-check">
-          ${pill(c.state === 'pass' ? 'Passed' : c.state === 'fail' ? 'Attention' : 'Checking', c.state === 'pass' ? 'ok' : c.state === 'fail' ? 'bad' : 'neutral')}
-          <span>${esc(c.label || c.id || '')}</span>
+          ${pill(c.state === 'pass' || c.verdict === 'PASS' ? 'Passed' : c.state === 'fail' || c.verdict === 'FAIL' ? 'Attention' : 'Checking', c.state === 'pass' || c.verdict === 'PASS' ? 'ok' : c.state === 'fail' || c.verdict === 'FAIL' ? 'bad' : 'neutral')}
+          <span>${esc(c.label || c.title || c.id || '')}</span>
         </div>`).join('')}</div>`
       })
     : '';
+
+  /* --- Tab 2: Plans & proofs --- */
+  const allProofs = [];
+  const seenProofs = new Set();
+  for (const it of items) {
+    for (const p of (Array.isArray(it.proofs) ? it.proofs : [])) {
+      if (p && p.proof_id && !seenProofs.has(p.proof_id)) {
+        seenProofs.add(p.proof_id);
+        allProofs.push({ proof_id: p.proof_id, label: it.label || it.item_id, caption: p.caption || '' });
+      }
+    }
+    for (const a of (Array.isArray(it.aspects) ? it.aspects : [])) {
+      for (const ev of (Array.isArray(a.evidence) ? a.evidence : [])) {
+        if (ev && ev.proof_id && !seenProofs.has(ev.proof_id)) {
+          seenProofs.add(ev.proof_id);
+          allProofs.push({ proof_id: ev.proof_id, label: `${it.label || it.item_id}${ev.sheet_id ? ` · Sheet ${ev.sheet_id}` : ''}`, caption: ev.as_printed || '' });
+        }
+      }
+    }
+  }
+  for (const pid of (detailData && Array.isArray(detailData.proof_ids) ? detailData.proof_ids : [])) {
+    if (pid && !seenProofs.has(pid)) {
+      seenProofs.add(pid);
+      allProofs.push({ proof_id: pid, label: `Proof ${pid}`, caption: '' });
+    }
+  }
+  const plansPanel = `
+    ${sheetsBlock}
+    ${block({
+      title: `Plan sheets & files (${(job.files || []).length})`,
+      icon: 'description',
+      body: (job.files || []).length
+        ? renderPreviousFiles(job.files)
+        : empty({ icon: 'description', title: 'No plan files listed', note: 'Uploaded plan sheets appear here once attached to this job.' })
+    })}
+    ${block({
+      title: `Proof crops & regions (${allProofs.length})`,
+      icon: 'crop',
+      body: allProofs.length
+        ? `<div class="takeoff-proof-grid" data-takeoff-proof-grid="1">${allProofs.map(pr => `<div class="takeoff-proof-card">
+            <strong>${esc(pr.label)}</strong>
+            ${proofImg(proofCtx, pr.proof_id, pr.caption || pr.label)}
+            ${pr.caption ? `<div class="muted" style="font-size:12.5px">${esc(pr.caption)}</div>` : ''}
+          </div>`).join('')}</div>`
+        : empty({ icon: 'crop', title: 'No proof crops published yet', note: 'Measured sheet crops appear here as soon as the publisher attaches proof regions.' })
+    })}`;
+
+  /* --- Tab 3: Questions & assumptions (ONE panel inside the job — never the whole page) --- */
+  const questionsBlock = questions.length
+    ? block({
+        title: `Questions for you (${questions.length})`,
+        icon: 'help',
+        body: `<div class="takeoff-qlist">${questions.map((q, idx) => {
+            const rawQid = String(q.question_id || q.id || '');
+            const validQid = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(rawQid);
+            const qid = validQid ? rawQid : `Q${idx + 1}`;
+            const curAns = validQid && savedAnswers[rawQid] != null ? savedAnswers[rawQid] : (q.answer || '');
+            const answerForm = api && api.isLive && validQid
+              ? `<div class="takeoff-answer-form">
+                  <input type="text" class="takeoff-input" data-takeoff-answer-input maxlength="1000" placeholder="Type your answer..." value="${esc(curAns)}" aria-label="Answer to ${esc(rawQid)}">
+                  <button type="button" class="btn btn--primary" data-takeoff-answer-save="${esc(rawQid)}" data-takeoff-job="${esc(job.job)}" data-takeoff-revhash="${esc(proofCtx.revHash)}">Save answer</button>
+                </div>
+                <span class="muted" style="font-size:12.5px" data-takeoff-answer-status role="status" aria-live="polite">${curAns ? 'Saved.' : ''}</span>`
+              : '';
+            return `<div class="takeoff-q" data-takeoff-question="${esc(qid)}">
+              <div class="takeoff-q__prompt">${esc(q.prompt || q.question || q.text || '')}</div>
+              ${q.sheet_ref ? `<div class="takeoff-q__ref">Sheet ${esc(q.sheet_ref)}</div>` : ''}
+              ${answerForm}
+            </div>`;
+          }).join('')}</div>`
+      })
+    : '';
+  const questionsPanel = `
+    ${questionsBlock || block({
+      title: 'Questions for you (0)',
+      icon: 'help',
+      body: empty({ icon: 'check_circle', title: 'No open questions', note: 'Nothing is waiting on an answer for this takeoff.' })
+    })}
+    ${block({
+      title: `Assumptions & scope options (${assumptions.length + options.length})`,
+      icon: 'tune',
+      body: (assumptions.length || options.length)
+        ? `<div class="takeoff-qlist" data-takeoff-assumptions="1">
+            ${assumptions.map(a => {
+              const txt = typeof a === 'string' ? a : (a.text || a.statement || '');
+              const pct = a && typeof a === 'object' && Number.isFinite(Number(a.confidence_pct)) ? Number(a.confidence_pct) : null;
+              const meta = a && typeof a === 'object' ? [a.item_id ? `Item ${a.item_id}` : 'Whole job', a.source, a.reason].filter(Boolean).join(' · ') : '';
+              return `<div class="takeoff-q">
+                <div class="takeoff-q__prompt">${esc(txt)}</div>
+                <div class="takeoff-q__ref">
+                  ${pct != null ? pill(bandLabel(a.band, pct), bandPillKind(a.band, pct)) : pill((a && a.status) || 'Assumed', (a && a.status) === 'accepted' ? 'ok' : 'warn')}
+                  ${meta ? `<span>${esc(meta)}</span>` : ''}
+                </div>
+              </div>`;
+            }).join('')}
+            ${options.map(o => `<div class="takeoff-q">
+              <div class="takeoff-q__prompt">${esc(o.label || o.id || '')}</div>
+              <div class="takeoff-q__ref">${o.selected ? pill(o.selected, 'ok') : pill('Needs choice', 'warn')}</div>
+            </div>`).join('')}
+          </div>`
+        : empty({ icon: 'tune', title: 'No assumptions recorded', note: 'Nothing in this takeoff required an unverified assumption.' })
+    })}`;
+
+  /* --- Tab 4: Revisions (current vs superseded) --- */
+  const revisionsPanel = block({
+    title: `Revision history (${revisionList.length})`,
+    icon: 'history',
+    flush: true,
+    body: revisionList.length
+      ? `<div class="takeoff-table-wrap"><table class="takeoff-table" data-takeoff-revisions="1">
+          <thead><tr><th>Revision</th><th>State</th><th>Saved</th><th>Hash</th><th></th></tr></thead>
+          <tbody>${revisionList.map(r => {
+            const isCur = r.current === true || r.rev === job.rev;
+            const isSup = r.superseded === true || (job.rev && r.rev !== job.rev);
+            return `<tr>
+              <td><strong>${esc(r.rev || 'rev')}</strong></td>
+              <td>${isCur ? pill('Current', 'ok') : isSup ? pill('Superseded', 'warn') : pill('Saved', 'neutral')}</td>
+              <td>${esc(formatShortDate(r.created))}</td>
+              <td class="muted">${r.revision_hash ? esc(String(r.revision_hash).slice(0, 10)) : '—'}</td>
+              <td><a class="btn btn--ghost" href="#/takeoffs/${encodeURIComponent(job.job)}/measurements${isCur ? '' : `?rev=${encodeURIComponent(r.rev)}`}">${r.rev === activeRev ? 'Viewing' : 'Open'}</a></td>
+            </tr>`;
+          }).join('')}</tbody>
+        </table></div>`
+      : empty({ icon: 'history', title: 'No revisions published yet', note: 'Each new measurement pass adds an immutable revision here.' })
+  });
+
+  /* --- Tab 5: Export (quantities-only CSV & JSON — strictly zero prices) --- */
+  const exportObj = buildQuantitiesExport(job, detailData, items, openings, assumptions, scopeRows);
+  const exportPanel = block({
+    title: 'Quantities-only export',
+    icon: 'download',
+    body: `<p style="margin:0 0 8px">Export verified quantities for your quoting engine. <strong>Zero prices or dollar amounts</strong> appear in any takeoff export.</p>
+      <div class="takeoff-export-actions">
+        <button type="button" class="btn btn--primary" data-takeoff-export="csv">${icon('download')}Download CSV</button>
+        <button type="button" class="btn btn--ghost" data-takeoff-export="json">${icon('data_object')}Download JSON (quantities)</button>
+        <button type="button" class="btn btn--ghost" data-takeoff-export="print">${icon('print')}Print summary</button>
+      </div>
+      <script type="application/json" id="takeoffExportData">${JSON.stringify(exportObj).replace(/</g, '\\u003c')}</script>`
+  });
 
   const feedbackBlock = feedbackItems.length
     ? block({
@@ -645,36 +1095,39 @@ export async function detail({ api, jobId } = {}) {
       })
     : '';
 
-  return `
-    ${isFixture ? demobar('Sample data — example takeoff showing status, review items, and proof references.') : ''}
+  const tabBody = activeTab === 'plans'
+    ? plansPanel
+    : activeTab === 'questions'
+      ? questionsPanel
+      : activeTab === 'revisions'
+        ? revisionsPanel
+        : activeTab === 'export'
+          ? exportPanel
+          : `${renderWholeConfidence(whole)}${itemsBlock}${scopeBlock}${openingsBlock}${questionsBlock}${sheetsBlock}${filesBlock}${checksBlock}${feedbackBlock}`;
+
+  return `<div class="takeoffs-page">
+    ${isFixture ? demobar('Sample data — example takeoff showing status, measurements, confidence breakdown, and proof references.') : ''}
     ${pageHead({
-      eyebrow: `Takeoffs · ${job.rev || 'rev-0'}`,
+      eyebrow: `Takeoffs · ${activeRev}`,
       title: job.title || job.job,
       sub: job.next_step_plain || '',
-      actions
+      actions: [backAction, homeAction]
     })}
-    <div data-takeoffs-view="detail" data-takeoff-job="${esc(job.job)}" data-takeoff-status="${esc(job.status)}">
-      ${block({
-        title: 'Progress',
-        icon: 'timeline',
-        body: `<div class="takeoff-detail-meta">
-            ${pill(job.status_label, statusPillKind(job.status))}
-            ${job.trust_summary && job.trust_summary.total > 0
-              ? pill(`${job.trust_summary.verified}/${job.trust_summary.total} verified`, job.trust_summary.needs_review > 0 ? 'warn' : 'ok')
-              : ''}
-            ${job.updated ? `<span class="muted">Updated ${esc(formatShortDate(job.updated))}</span>` : ''}
-          </div>
-          ${revStrip}
-          ${renderStages(job)}`
-      })}
-      ${questionsBlock}
-      ${assumptionsBlock}
-      ${itemsBlock}
-      ${sheetsBlock}
-      ${filesBlock}
-      ${checksBlock}
-      ${feedbackBlock}
-    </div>`;
+    <div data-takeoffs-view="detail" data-takeoff-job="${esc(job.job)}" data-takeoff-tab="${esc(activeTab)}" data-takeoff-status="${esc(job.status)}">
+      ${supersededBanner}
+      <div class="takeoff-detail-meta">
+        ${pill(job.status_label, statusPillKind(job.status))}
+        ${phasePill(job, detailData)}
+        ${job.trust_summary && job.trust_summary.total > 0
+          ? pill(`${job.trust_summary.verified}/${job.trust_summary.total} verified`, job.trust_summary.needs_review > 0 ? 'warn' : 'ok')
+          : ''}
+        ${job.updated ? `<span class="muted">Updated ${esc(formatShortDate(job.updated))}</span>` : ''}
+      </div>
+      ${kpiStrip}
+      ${jobTabs}
+      ${tabBody}
+    </div>
+  </div>`;
 }
 
 /* ---------- #/takeoffs/new (start a new takeoff) ---------- */
@@ -684,10 +1137,13 @@ export async function newTakeoff({ api } = {}) {
     eyebrow: 'Takeoffs',
     title: 'New takeoff',
     sub: 'Name your project, attach plan PDFs or images, and submit them for measurement.',
-    actions: [{ label: 'All takeoffs', kind: 'ghost', icon: 'arrow_back', href: '#/takeoffs' }]
+    actions: [
+      { label: 'All takeoffs', kind: 'ghost', icon: 'arrow_back', href: '#/takeoffs' },
+      { label: 'JamDash overview', kind: 'ghost', icon: 'space_dashboard', href: '#/home' }
+    ]
   });
 
-  return `
+  return `<div class="takeoffs-page">
     ${!live ? demobar('Sample data — file uploads submit only on your live business hub.') : ''}
     ${head}
     <div data-takeoffs-view="new">
@@ -718,5 +1174,6 @@ export async function newTakeoff({ api } = {}) {
           <div class="takeoff-form-status" data-takeoff-form-status role="status" aria-live="polite"></div>
         </form>`
       })}
-    </div>`;
+    </div>
+  </div>`;
 }

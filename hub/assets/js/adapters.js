@@ -3222,7 +3222,9 @@ function takeoffList(raw) {
         test_data: Boolean(j.test_data),
         files: normTakeoffFiles(j.files),
         file_count: finiteNum(j.file_count) ?? (Array.isArray(j.files) ? j.files.length : null),
-        process_action: st.status === 'previous' ? normProcessAction(j.process_action, j.job.trim()) : null
+        process_action: st.status === 'previous' ? normProcessAction(j.process_action, j.job.trim()) : null,
+        phase: typeof j.phase === 'string' || typeof j.phase === 'number' ? String(j.phase) : null,
+        has_model: Boolean(j.has_model)
       };
     });
 
@@ -3309,6 +3311,12 @@ function takeoffJob(raw) {
     checks: Array.isArray(clean.checks) ? clean.checks : [],
     sheet_register: normSheetRegister(clean.sheet_register || (clean.checks && !Array.isArray(clean.checks) ? clean.checks.sheet_register : null)),
     detail: clean.detail && typeof clean.detail === 'object' ? clean.detail : null,
+    phase: typeof clean.phase === 'string' || typeof clean.phase === 'number' ? String(clean.phase) : null,
+    has_model: Boolean(clean.has_model),
+    whole: clean.whole && typeof clean.whole === 'object' ? clean.whole : null,
+    scope_rows: Array.isArray(clean.scope_rows) ? clean.scope_rows : (Array.isArray(clean.locations_checklist) ? clean.locations_checklist : []),
+    openings: Array.isArray(clean.openings) ? clean.openings : [],
+    revision_list: Array.isArray(clean.revision_list) ? clean.revision_list : [],
     test_data: Boolean(clean.test_data)
   };
 }

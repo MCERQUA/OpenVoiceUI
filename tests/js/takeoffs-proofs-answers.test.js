@@ -43,6 +43,22 @@ const api = (extra = {}) => ({
     assert.ok(html.includes('value="saved text"'));
     assert.ok(!html.includes('Open full takeoff') && !html.includes('/pages/'));
   });
+  await t('sheets read / missing block renders from sheet_register (OVU#733 regression check)', async () => {
+    const html = await view.detail({ api: a, jobId: 'sample-job' });
+    assert.ok(html.includes('data-takeoff-sheets'), 'data-takeoff-sheets missing from detail view');
+    assert.ok(html.includes('Sheets read'), 'Sheets read block title missing');
+    assert.ok(html.includes('Full set') && html.includes('3 received of 3 listed'), 'Full set counts missing');
+    const partialPub = { ...PUB, checks: { sheet_register: { status: 'PARTIAL', received: 2, declared: 3, missing: ['S1.2'] } } };
+    const partialNorm = { ...normalize('takeoff.get', partialPub) };
+    const htmlPartial = await view.detail({ api: api({ getTakeoffJob: async () => ({ ok: true, data: partialNorm }) }), jobId: 'sample-job' });
+    assert.ok(htmlPartial.includes('Partial set') && htmlPartial.includes('Missing: S1.2'), 'Partial set / missing sheet ids missing');
+  });
+  await t('invalid question_id rejected by strict regex (OVU#733)', async () => {
+    const badPub = { ...PUB, questions: [{ question_id: '../evil', text: 'Bad id question' }] };
+    const badNorm = { ...normalize('takeoff.get', badPub) };
+    const html = await view.detail({ api: api({ getTakeoffJob: async () => ({ ok: true, data: badNorm }) }), jobId: 'sample-job' });
+    assert.ok(!html.includes('data-takeoff-answer-save="../evil"'), 'invalid question_id must not render save button');
+  });
   await t('no answer box in fixture (non-live) mode', async () => {
     const html = await view.detail({ api: api({ isLive: false, getTakeoffJobState: undefined }), jobId: 'sample-job' });
     assert.ok(!html.includes('data-takeoff-answer-save'));

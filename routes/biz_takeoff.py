@@ -238,12 +238,14 @@ def register(bp, api, ctx):
         if err:
             return err
         own_hash = None
+        strict_own = False
         if getattr(g, 'biz_role', None) == 'owner':
-            skey = _session_key_from_request()
-            if skey is not None:
-                own_hash = _takeoff.session_hash_for(_actor_id(ctx), skey)
+            strict_own = True
+            own_hash = _takeoff.session_hash_for(_actor_id(ctx), _session_key_from_request())
         try:
-            data = _takeoff.get_view_state(root, tenant, own_session_hash=own_hash)
+            data = _takeoff.get_view_state(
+                root, tenant, own_session_hash=own_hash, strict_own=strict_own
+            )
             _meter(tool, tenant=tenant, outcome='ok', rc=200, t0=t0)
             return jsonify(data), 200
         except _takeoff.TakeoffError as exc:
