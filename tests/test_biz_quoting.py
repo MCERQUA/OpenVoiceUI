@@ -316,6 +316,19 @@ def test_no_quoting_workspace_is_unknown_and_empty_not_an_error(qworld, tmp_path
                             'reason': 'no quoting workspace in this container'}
 
 
+def test_an_empty_jobs_template_without_a_quoting_engine_is_unknown_not_ok(qworld, tmp_path):
+    a = qworld['a']
+    bare = tmp_path / 'bare-workspace'
+    (bare / 'business').mkdir(parents=True)
+    (bare / 'business' / 'jobs.json').write_text('{"jobs": []}')       # the template every workspace starts with
+    a.env['BIZ_QUOTING_WORKSPACE'] = str(bare)
+    j = a.owner('GET', f'{Q}/jobs').get_json()
+    assert j['items'] == [] and j['status'] == 'unknown' and 'quoting/ not found' in j['reason']
+    os.symlink(qworld['b'].ws / 'quoting', bare / 'quoting')          # a symlinked engine dir is not one
+    j = a.owner('GET', f'{Q}/jobs').get_json()
+    assert j['status'] == 'unknown' and j['items'] == []
+
+
 def test_a_symlinked_jobs_file_is_refused(qworld, tmp_path):
     a, b = qworld['a'], qworld['b']
     jobs = a.ws / 'business' / 'jobs.json'

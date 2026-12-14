@@ -27,6 +27,7 @@ import io
 import json
 import os
 import re
+import stat
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -127,6 +128,16 @@ class Sources:
         s = cls(root)
         if not root.is_dir():
             s.jobs_reason = 'no quoting workspace in this container'
+            s.ratecard_reason = s.projection_reason = s.jobs_reason
+            return s
+        try:
+            qst = os.lstat(root / 'quoting')
+        except OSError:
+            qst = None
+        if qst is None or not stat.S_ISDIR(qst.st_mode):
+            # every workspace starts with an empty business/jobs.json template; without the engine's own
+            # quoting/ dir there is no quoting system here, so "no jobs" would be a false "ok".
+            s.jobs_reason = 'no quoting engine in this workspace (quoting/ not found)'
             s.ratecard_reason = s.projection_reason = s.jobs_reason
             return s
         data, why = _read_json(root, JOBS_REL, MAX_JOBS_BYTES)
