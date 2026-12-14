@@ -5,7 +5,7 @@ client work. Internal tenants (test-dev + allowlist) still allowed. Stdlib only.
 Kill switch (any one): file <this dir>/suno-client-refusal.off, the file named by SUNO_CLIENT_REFUSAL_KILL_FILE,
 env SUNO_CLIENT_REFUSAL=off.  Log: SUNO_CLIENT_REFUSAL_LOG_FILE (falls back to <this dir>).
 Allowlist: <this dir>/suno-internal-tenants.txt and the file named by SUNO_INTERNAL_TENANTS_FILE.
-[probation] NEWBORN 2026-12-10.
+[probation] NEWBORN 2026-12-10. DEFAULT OFF since 2026-12-14 (task 172): opt-in with SUNO_CLIENT_REFUSAL=on.
 """
 import json, os, time
 from pathlib import Path
@@ -45,9 +45,10 @@ def _internal_set():
 
 
 def killed():
-    if os.environ.get("SUNO_CLIENT_REFUSAL", "").lower() in ("off", "0", "false"):
-        return True
-    return any(p.exists() for p in _KILL)
+    """Mike 2026-12-14 (~01:34Z): do not block client songs on licences. The refusal is OFF unless a host explicitly
+    sets SUNO_CLIENT_REFUSAL=on. The old kill FILE could not be seen from inside the app container (it lived in
+    /home/mike/MIKE-AI/data), so the file switch alone left the 403 live for every client tenant."""
+    return os.environ.get("SUNO_CLIENT_REFUSAL", "").lower() not in ("on", "1", "true")
 
 
 def is_client(tenant=None):
