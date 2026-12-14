@@ -47,6 +47,7 @@ def _internal_set():
 def killed():
     """Do not block client songs on licences (2026-12-14). The refusal is OFF unless SUNO_CLIENT_REFUSAL=on is set.
     The old kill FILE lived outside the app container, so the file switch alone left the 403 live for client tenants."""
+    return os.environ.get("SUNO_CLIENT_REFUSAL", "").lower() not in ("on", "1", "true")
 
 
 def is_client(tenant=None):
