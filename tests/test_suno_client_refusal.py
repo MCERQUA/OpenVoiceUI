@@ -37,7 +37,15 @@ def _gen(client):
         return resp, req
 
 
+def test_default_off_client_not_refused(client, monkeypatch):
+    monkeypatch.setenv('JAMBOT_TENANT', 'acme-client')
+    resp, req = _gen(client)
+    assert resp.status_code != 403
+    assert guard.check('generate', tenant='acme-client') is None
+
+
 def test_client_tenant_refused_on_route(client, monkeypatch, _isolate):
+    monkeypatch.setenv('SUNO_CLIENT_REFUSAL', 'on')
     monkeypatch.setenv('JAMBOT_TENANT', 'acme-client')
     resp, req = _gen(client)
     assert resp.status_code == 403
@@ -81,6 +89,7 @@ def test_read_only_action_not_refused(client, monkeypatch):
 
 
 def test_story_sound_refused_for_client(monkeypatch, tmp_path):
+    monkeypatch.setenv('SUNO_CLIENT_REFUSAL', 'on')
     monkeypatch.setenv('JAMBOT_TENANT', 'acme-client')
     with patch('routes.story.httpx') as h:
         ok = story.gen_suno_sound('p', False, 'Any', tmp_path / 'o.mp3')
