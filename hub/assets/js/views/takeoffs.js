@@ -101,14 +101,60 @@ function renderStages(job) {
     </div>`;
 }
 
+function formatFileSize(bytes) {
+  if (!Number.isFinite(bytes) || bytes < 0) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+// Source files by name / kind / size only (adapter already dropped paths and hashes).
+function renderPreviousFiles(files) {
+  const list = Array.isArray(files) ? files : [];
+  if (!list.length) return '';
+  return `<ul class="takeoff-prevfiles" data-takeoff-prevfiles>${list.map(f => {
+    const meta = [f.kind, formatFileSize(f.bytes)].filter(Boolean).join(' · ');
+    return `<li class="takeoff-prevfile">${icon('description')}<span class="takeoff-prevfile__name">${esc(f.name)}</span>${meta ? `<span class="takeoff-prevfile__meta">${esc(meta)}</span>` : ''}</li>`;
+  }).join('')}</ul>`;
+}
+
+// Process starts a new-system job through the existing POST takeoff/jobs/<job>/start; click handled in app.js.
+function renderProcessControl(j) {
+  if (!j.process_action) return '';
+  return `<div class="takeoff-process">
+    <button type="button" class="btn btn--primary takeoff-process__btn" data-takeoff-process="${esc(j.job)}">${esc(j.process_action.label)}</button>
+    <span class="takeoff-process__status" data-takeoff-process-status role="status" aria-live="polite"></span>
+  </div>`;
+}
+
+function renderPreviousRow(j) {
+  const dateText = j.updated ? `Updated ${formatShortDate(j.updated)}` : (j.created ? `Created ${formatShortDate(j.created)}` : '');
+  const count = Number.isFinite(j.file_count) ? j.file_count : (j.files || []).length;
+  const metaParts = [dateText, count ? `${count} file${count === 1 ? '' : 's'}` : ''].filter(Boolean);
+  return `<div class="takeoff-row takeoff-row--previous" data-takeoff-row="${esc(j.job)}" data-takeoff-bucket="active" data-takeoff-status="previous">
+    <div class="takeoff-row__icon">${icon('history')}</div>
+    <div class="takeoff-row__main">
+      <div class="takeoff-row__top">
+        <a class="takeoff-row__title" href="#/takeoffs/${encodeURIComponent(j.job)}">${esc(j.title || j.job)}</a>
+        ${pill(j.status_label, 'neutral')}
+      </div>
+      ${j.next_step_plain ? `<div class="takeoff-row__next">${esc(j.next_step_plain)}</div>` : ''}
+      ${metaParts.length ? `<div class="takeoff-row__meta">${esc(metaParts.join(' · '))}</div>` : ''}
+      ${renderPreviousFiles(j.files)}
+      ${renderProcessControl(j)}
+    </div>
+  </div>`;
+}
+
 function filterBucketFor(status) {
   if (status === 'needs_review' || status === 'failed') return 'attention';
-  if (status === 'processing' || status === 'queued' || status === 'unknown') return 'active';
+  if (status === 'processing' || status === 'queued' || status === 'unknown' || status === 'previous') return 'active';
   if (status === 'done') return 'done';
   return 'active';
 }
 
 function renderJobRow(j) {
+  if (j.status === 'previous') return renderPreviousRow(j);
   const bucket = filterBucketFor(j.status);
   const trust = j.trust_summary && j.trust_summary.total > 0
     ? `${j.trust_summary.verified}/${j.trust_summary.total} verified`
@@ -196,7 +242,7 @@ export async function list({ api, hash } = {}) {
   const visibleJobs = (d.jobs || []).filter(j => allowTest || !j.test_data);
 
   const attentionCount = visibleJobs.filter(j => j.status === 'needs_review' || j.status === 'failed').length;
-  const activeCount = visibleJobs.filter(j => j.status === 'processing' || j.status === 'queued' || j.status === 'unknown').length;
+  const activeCount = visibleJobs.filter(j => j.status === 'processing' || j.status === 'queued' || j.status === 'unknown' || j.status === 'previous').length;
   const doneCount = visibleJobs.filter(j => j.status === 'done').length;
 
   const sampleBanner = isFixture
@@ -371,6 +417,20 @@ export async function detail({ api, jobId } = {}) {
       ? listRes.data.jobs.find(j => j.job === id)
       : null;
 
+    if (listed && listed.status === 'previous') {
+      return `
+        ${pageHead({ eyebrow: 'Takeoffs', title: listed.title || id, sub: listed.next_step_plain, actions: [backAction] })}
+        <div data-takeoffs-view="detail" data-takeoffs-state="previous" data-takeoff-job="${esc(id)}" data-takeoff-status="previous">
+          ${block({
+            title: 'Earlier takeoff',
+            icon: 'history',
+            body: `<div class="takeoff-detail-meta">${pill(listed.status_label, 'neutral')}</div>
+              ${renderPreviousFiles(listed.files)}
+              ${renderProcessControl(listed)}`
+          })}
+        </div>`;
+    }
+
     if (listed) {
       const receivedJob = {
         ...listed,
@@ -427,6 +487,22 @@ export async function detail({ api, jobId } = {}) {
   }
 
   const job = res.data;
+  if (job.status === 'previous') {
+    return `
+      ${pageHead({ eyebrow: 'Takeoffs', title: job.title || job.job, sub: job.next_step_plain || '', actions: [backAction] })}
+      <div data-takeoffs-view="detail" data-takeoffs-state="previous" data-takeoff-job="${esc(job.job)}" data-takeoff-status="previous">
+        ${block({
+          title: 'Earlier takeoff',
+          icon: 'history',
+          body: `<div class="takeoff-detail-meta">
+              ${pill(job.status_label, 'neutral')}
+              ${job.updated ? `<span class="muted">Updated ${esc(formatShortDate(job.updated))}</span>` : ''}
+            </div>
+            ${renderPreviousFiles(job.files)}
+            ${renderProcessControl(job)}`
+        })}
+      </div>`;
+  }
   const isFixture = !api.isLive || Boolean(job.is_sample_fixture);
   const viewerId = /^[a-z0-9][a-z0-9-]{1,63}$/.test(String(job.viewer_canvas_id || ''))
     ? job.viewer_canvas_id

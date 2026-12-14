@@ -15,7 +15,8 @@ Security & honesty guarantees:
   * Multi-tier revision_hash consistency (host-clone 464 #3): public.json and rev-<rev>/detail.json
     (or brief.json) with mismatched revision_hash return HTTP 409 revision_hash_mismatch.
   * Owner-facing status vocabulary (host ruling 463): only queued, processing, needs_review,
-    done, failed, or honest unknown ("Checking") — internal lane states like "foggy" never leak.
+    done, failed, previous ("Previous - ready to process": an earlier job kept on file), or
+    honest unknown ("Checking") — internal lane states like "foggy" never leak.
   * View-state filenames are ALWAYS sha256(session_key).json — never raw session/user IDs (G6/N5).
   * R1 provenance on state.json writes: via in {'touch', 'voice', 'agent'}; agent-entered writes
     without an owner voice_turn_id are forced confirmed=False ("entered by your assistant, not
@@ -89,6 +90,9 @@ _LANE_TO_CANONICAL_STATUS = {
     'complete': 'done',
     'blocked': 'failed',
     'error': 'failed',
+    # Earlier job kept on file by the lane (never run through the new system yet). The owner
+    # can press Process, which starts it from that job's own listed source files.
+    'previous': 'previous',
 }
 
 STATUS_LABELS = {
@@ -97,6 +101,7 @@ STATUS_LABELS = {
     'needs_review': 'Needs review',
     'done': 'Done',
     'failed': 'Failed',
+    'previous': 'Previous - ready to process',
     'unknown': 'Checking',
 }
 
@@ -1511,6 +1516,181 @@ def _scan_existing_requests(root: Path, tenant: str) -> list[dict[str, Any]]:
     return out
 
 
+# ---------------------------------------------------------------------------------------------
+# "previous" jobs: earlier work the lane kept on file. Process builds the start manifest from the
+# job's OWN listed sources. Sources are named relative to the TENANT ROOT (never a host path):
+#   openvoiceui/uploads/<...>                    -> this tenant's uploads dir (uploads_root)
+#   openvoiceui/db/takeoff/jobs/<job>/<...>      -> this job's own dir in this tenant's takeoff root
+#   jobs/<job>/<...>                             -> same, takeoff-root relative
+#   (old shape, no rel_path)  name               -> jobs/<job>/files/<name>
+# Anything else, any '..', any symlink on the way, or anything resolving outside its base (or into
+# another job's dir) is refused 422. Only this container's own tenant dirs are ever consulted.
+# ---------------------------------------------------------------------------------------------
+PREVIOUS_RECORD_KINDS = frozenset({'job_record'})  # metadata only, never an uploadable file
+MAX_PREVIOUS_SOURCES = 50
+_PREV_UPLOADS_PREFIX = ['openvoiceui', 'uploads']
+_PREV_TAKEOFF_PREFIX = ['openvoiceui', 'db', 'takeoff']
+
+
+def _prev_refuse(code: str, message: str, name: str | None = None) -> TakeoffError:
+    extra: dict[str, Any] = {}
+    if name:
+        extra['file'] = os.path.basename(str(name))[:200]
+    return TakeoffError(422, code, message, **extra)
+
+
+def _split_prev_rel(rel: Any, name: str | None) -> list[str]:
+    if (not isinstance(rel, str) or not rel or len(rel) > 1024 or '\x00' in rel or '\\' in rel
+            or rel.startswith('/')):
+        raise _prev_refuse('previous_file_outside', 'A listed file is not inside this business\'s own files', name)
+    parts = rel.split('/')
+    for p in parts:
+        if not p or p in ('.', '..'):
+            raise _prev_refuse('previous_file_outside', 'A listed file is not inside this business\'s own files', name)
+    return parts
+
+
+def _resolve_prev_inside(base: Path, parts: list[str], name: str | None) -> tuple[str, str]:
+    """Return (base_real, cand_real) with no symlink on the way and cand strictly below base."""
+    base_real = os.path.realpath(str(base))
+    cur = Path(base_real)
+    for p in parts:
+        cur = cur / p
+        if cur.is_symlink():
+            raise _prev_refuse('previous_file_outside', 'A listed file is a link, which is refused', name)
+    cand_real = os.path.realpath(str(cur))
+    if not cand_real.startswith(base_real + os.sep):
+        raise _prev_refuse('previous_file_outside', 'A listed file is not inside this business\'s own files', name)
+    return base_real, cand_real
+
+
+def _locate_previous_source(
+    root: Path, job_id: str, entry: dict[str, Any], uploads_root: Path | None
+) -> tuple[str, str, str, str | None]:
+    """Return (anchor_base_real, file_real, rel_path_for_request, rel_base)."""
+    name = entry.get('name') if isinstance(entry.get('name'), str) else None
+    rel = entry.get('rel_path')
+    job_dir_real = os.path.realpath(str(root / 'jobs' / job_id))
+    rel_base: str | None = None
+    if rel is None:
+        # Old public.json shape: name only -> this job's own files/ dir.
+        if not name or '/' in name or '\\' in name or '\x00' in name or name in ('.', '..'):
+            raise _prev_refuse('previous_file_outside', 'A listed file has no usable location', name)
+        parts = ['jobs', job_id, 'files', name]
+    else:
+        parts = _split_prev_rel(rel, name)
+        if parts[:2] == _PREV_UPLOADS_PREFIX and len(parts) > 2:
+            if uploads_root is None:
+                raise _prev_refuse('previous_file_outside', 'This business\'s uploads are not available here', name)
+            base_real, real = _resolve_prev_inside(uploads_root, parts[2:], name)
+            return base_real, real, '/'.join(parts), 'tenant_root'
+        if parts[:3] == _PREV_TAKEOFF_PREFIX:
+            parts = parts[3:]
+        if len(parts) < 3 or parts[0] != 'jobs':
+            raise _prev_refuse('previous_file_outside', 'A listed file is not inside this business\'s own files', name)
+    base_real, real = _resolve_prev_inside(root, parts, name)
+    # Separator-aware: jobs/<job>2/... must never pass as jobs/<job>/...
+    if not real.startswith(job_dir_real + os.sep):
+        raise _prev_refuse('previous_file_outside', 'A listed file belongs to a different job', name)
+    return base_real, real, '/'.join(parts), rel_base
+
+
+def _hash_previous_source(base_real: str, real: str, name: str) -> tuple[str, int, str]:
+    ext = os.path.splitext(name)[1].lower()
+    if ext not in UPLOAD_ALLOWED_TYPES:
+        raise _prev_refuse('previous_file_type_refused', 'Only PDF, PNG and JPG files can be processed', name)
+    magic, mime = UPLOAD_ALLOWED_TYPES[ext]
+    if not os.path.isfile(real) or os.path.islink(real):
+        raise _prev_refuse('previous_file_missing', 'A file listed for this earlier job is missing', name)
+    hasher = hashlib.sha256()
+    total = 0
+    header = b''
+    try:
+        with Anchored(base_real, real).open('rb') as fh:
+            while True:
+                block = fh.read(1024 * 1024)
+                if not block:
+                    break
+                if len(header) < 16:
+                    header += block[:16 - len(header)]
+                hasher.update(block)
+                total += len(block)
+                if total > DEFAULT_MAX_FILE_BYTES:
+                    raise _prev_refuse('previous_file_too_large', 'A file listed for this earlier job is too large', name)
+    except TakeoffError:
+        raise
+    except OSError:
+        raise _prev_refuse('previous_file_missing', 'A file listed for this earlier job could not be read', name)
+    if total == 0 or not header.startswith(magic):
+        raise _prev_refuse('previous_file_type_mismatch', 'A listed file is not the type its name says', name)
+    return hasher.hexdigest(), total, mime
+
+
+def _previous_source_entries(root: Path, tenant: str, job_id: str, pub: dict[str, Any]) -> list[Any]:
+    files = pub.get('files')
+    if isinstance(files, list) and files:
+        return files
+    jj_path = _safe_path_under(root, 'jobs', job_id, 'job.json', must_exist=False)
+    if jj_path.exists():
+        jj = _read_json_file(root, jj_path)
+        _verify_tenant(jj, tenant, where=f'jobs/{job_id}/job.json')
+        if isinstance(jj.get('sources'), list):
+            return jj['sources']
+    return []
+
+
+def _build_previous_manifest(
+    root: Path, tenant: str, job_id: str, pub: dict[str, Any], *, uploads_root: Path | None, author: str
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Build manifest file records for a `previous` job from its own listed sources (see block above)."""
+    entries = [e for e in _previous_source_entries(root, tenant, job_id, pub) if isinstance(e, dict)]
+    if len(entries) > MAX_PREVIOUS_SOURCES:
+        raise _prev_refuse('previous_too_many_files', 'This earlier job lists too many files to process at once')
+    now = utcnow()
+    files: list[dict[str, Any]] = []
+    records: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for e in entries:
+        kind = e.get('kind') if isinstance(e.get('kind'), str) else None
+        if kind in PREVIOUS_RECORD_KINDS:
+            rec = {'kind': kind}
+            for k in ('name', 'record_id', 'sha256'):
+                if isinstance(e.get(k), str) and e[k].strip():
+                    rec[k] = e[k].strip()[:200]
+            records.append(rec)
+            continue
+        base_real, real, rel_out, rel_base = _locate_previous_source(root, job_id, e, uploads_root)
+        name = os.path.basename(rel_out)
+        sha, nbytes, mime = _hash_previous_source(base_real, real, name)
+        declared_sha = e.get('sha256')
+        declared_bytes = e.get('bytes')
+        if (isinstance(declared_sha, str) and declared_sha and declared_sha.lower() != sha) or (
+            isinstance(declared_bytes, int) and not isinstance(declared_bytes, bool) and declared_bytes != nbytes
+        ):
+            raise _prev_refuse('previous_file_changed', 'A file listed for this earlier job has changed since it was filed', name)
+        if sha in seen:
+            continue
+        seen.add(sha)
+        rec_f: dict[str, Any] = {
+            'name': name,
+            'rel_path': rel_out,
+            'sha256': sha,
+            'bytes': nbytes,
+            'mime': mime,
+            'uploaded_at': now,
+            'uploaded_by': author,
+            'source': 'previous',
+        }
+        if kind:
+            rec_f['source_kind'] = kind[:40]
+        if rel_base:
+            rec_f['rel_base'] = rel_base
+        files.append(rec_f)
+    if not files:
+        raise _prev_refuse('previous_no_files', 'This earlier job has no plan or image files to process')
+    return files, records
+
+
 def start_job(
     root: Path,
     tenant: str,
@@ -1519,8 +1699,13 @@ def start_job(
     payload: dict[str, Any],
     author: str,
     lane_paused: bool | None = None,
+    uploads_root: Path | None = None,
 ) -> tuple[dict[str, Any], int]:
-    """POST /api/biz/v1/takeoff/jobs/<job>/start — write requests/<job>.json with N7 dedupe & new-rev rule."""
+    """POST /api/biz/v1/takeoff/jobs/<job>/start — write requests/<job>.json with N7 dedupe & new-rev rule.
+
+    `uploads_root` is this tenant's own uploads dir (only used to resolve the source files of a
+    `previous` job whose public.json lists `openvoiceui/uploads/...` paths).
+    """
     job_id = validate_job_id(job_id)
     pub = _read_public(root, tenant, job_id)
     if not isinstance(payload, dict):
@@ -1544,9 +1729,23 @@ def start_job(
     else:
         title = str(pub.get('title') or job_id)
 
+    previous_records: list[dict[str, Any]] = []
     with _job_files_lock(root, job_id):
         manifest = _load_files_manifest(root, tenant, job_id)
         files = [f for f in manifest.get('files', []) if isinstance(f, dict) and f.get('sha256')]
+        if not files and pub.get('status') == 'previous':
+            # An earlier job kept on file: build the start manifest from that job's OWN listed
+            # sources (public.json files[] / job.json sources[]), each resolved inside this
+            # tenant's own cell, hashed from the real bytes. Persist it so a repeat Process
+            # dedupes instead of failing.
+            files, previous_records = _build_previous_manifest(
+                root, tenant, job_id, pub, uploads_root=uploads_root, author=author
+            )
+            manifest['tenant'] = tenant
+            manifest['job'] = job_id
+            manifest['files'] = files
+            man_path = _safe_path_under(root, 'jobs', job_id, 'files', 'manifest.json', must_exist=False)
+            _atomic_write_json(root, man_path, manifest)
     if not files:
         raise TakeoffError(422, 'no_files_uploaded', 'Upload at least one plan file before starting a takeoff')
 
@@ -1596,16 +1795,18 @@ def start_job(
         target_job = job_id
         request_kind = 'new_job'
 
-    req_files = [
-        {
+    req_files = []
+    for f in files:
+        rf = {
             'name': f['name'],
             'rel_path': f['rel_path'],
             'sha256': f['sha256'],
             'bytes': f['bytes'],
             'mime': f['mime'],
         }
-        for f in files
-    ]
+        if f.get('rel_base') == 'tenant_root':
+            rf['rel_base'] = 'tenant_root'
+        req_files.append(rf)
     req_doc = {
         'schema_version': 'jamdash_takeoff_request_v1',
         'tenant': tenant,
@@ -1619,6 +1820,10 @@ def start_job(
         'files': req_files,
         'files_bundle_sha256': bundle_sha,
     }
+    if previous_records or any(f.get('source') == 'previous' for f in files):
+        req_doc['source'] = 'previous'
+    if previous_records:
+        req_doc['previous_records'] = previous_records
     req_path = _safe_path_under(root, 'requests', f'{target_job}.json', must_exist=False)
     _atomic_write_json(root, req_path, req_doc)
 

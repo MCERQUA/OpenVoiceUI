@@ -731,6 +731,29 @@ document.addEventListener('click', async e => {
     route();
     return;
   }
+
+  /* Takeoffs: "Process" on a previous takeoff -> existing POST takeoff/jobs/<job>/start (never optimistic) */
+  const procBtn = e.target.closest('[data-takeoff-process]');
+  if (procBtn) {
+    e.preventDefault();
+    if (procBtn.disabled) return;
+    const jobId = procBtn.dataset.takeoffProcess;
+    const statusEl = procBtn.parentElement && procBtn.parentElement.querySelector('[data-takeoff-process-status]');
+    const idleLabel = procBtn.textContent;
+    procBtn.disabled = true;
+    procBtn.textContent = 'Starting...';
+    if (statusEl) statusEl.textContent = '';
+    const started = await api.startTakeoffJob(jobId, 'Process this earlier takeoff with the new system.');
+    if (!started.ok) {
+      procBtn.disabled = false;
+      procBtn.textContent = idleLabel;
+      if (statusEl) statusEl.textContent = `Could not start: ${started.error || 'please try again'}`;
+      return;
+    }
+    api.clearCache();
+    route();
+    return;
+  }
 });
 
 /* Takeoffs > New takeoff: client validation (N3 caps/extensions) + chunked submit (zero storage) */
