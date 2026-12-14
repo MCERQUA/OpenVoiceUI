@@ -75,6 +75,7 @@ JS_TESTS = Path(__file__).resolve().parent / "js"
     "proactive-canvas-url.test.js",
     "canvas-page-case.test.js",
     "transcript-attach-flow.test.js",
+    "takeoffs-previous.test.js",
 ])
 def test_js_regression_suite(name: str) -> None:
     node = shutil.which("node")

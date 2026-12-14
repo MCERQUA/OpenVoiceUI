@@ -1528,6 +1528,8 @@ def _scan_existing_requests(root: Path, tenant: str) -> list[dict[str, Any]]:
 # ---------------------------------------------------------------------------------------------
 PREVIOUS_RECORD_KINDS = frozenset({'job_record'})  # metadata only, never an uploadable file
 MAX_PREVIOUS_SOURCES = 50
+MAX_PREVIOUS_TOTAL_BYTES = 2 * 1024 * 1024 * 1024  # all listed files of one start, checked by stat before any hashing
+PREV_NAME_MAX_BYTES = 255  # NAME_MAX: a longer path component can never exist on disk
 _PREV_UPLOADS_PREFIX = ['openvoiceui', 'uploads']
 _PREV_TAKEOFF_PREFIX = ['openvoiceui', 'db', 'takeoff']
 
@@ -1545,20 +1547,23 @@ def _split_prev_rel(rel: Any, name: str | None) -> list[str]:
         raise _prev_refuse('previous_file_outside', 'A listed file is not inside this business\'s own files', name)
     parts = rel.split('/')
     for p in parts:
-        if not p or p in ('.', '..'):
+        if not p or p in ('.', '..') or len(p.encode('utf-8', 'surrogatepass')) > PREV_NAME_MAX_BYTES:
             raise _prev_refuse('previous_file_outside', 'A listed file is not inside this business\'s own files', name)
     return parts
 
 
 def _resolve_prev_inside(base: Path, parts: list[str], name: str | None) -> tuple[str, str]:
     """Return (base_real, cand_real) with no symlink on the way and cand strictly below base."""
-    base_real = os.path.realpath(str(base))
-    cur = Path(base_real)
-    for p in parts:
-        cur = cur / p
-        if cur.is_symlink():
-            raise _prev_refuse('previous_file_outside', 'A listed file is a link, which is refused', name)
-    cand_real = os.path.realpath(str(cur))
+    try:
+        base_real = os.path.realpath(str(base))
+        cur = Path(base_real)
+        for p in parts:
+            cur = cur / p
+            if cur.is_symlink():
+                raise _prev_refuse('previous_file_outside', 'A listed file is a link, which is refused', name)
+        cand_real = os.path.realpath(str(cur))
+    except OSError:
+        raise _prev_refuse('previous_file_missing', 'A file listed for this earlier job is missing', name)
     if not cand_real.startswith(base_real + os.sep):
         raise _prev_refuse('previous_file_outside', 'A listed file is not inside this business\'s own files', name)
     return base_real, cand_real
@@ -1574,7 +1579,8 @@ def _locate_previous_source(
     rel_base: str | None = None
     if rel is None:
         # Old public.json shape: name only -> this job's own files/ dir.
-        if not name or '/' in name or '\\' in name or '\x00' in name or name in ('.', '..'):
+        if (not name or '/' in name or '\\' in name or '\x00' in name or name in ('.', '..')
+                or len(name.encode('utf-8', 'surrogatepass')) > PREV_NAME_MAX_BYTES):
             raise _prev_refuse('previous_file_outside', 'A listed file has no usable location', name)
         parts = ['jobs', job_id, 'files', name]
     else:
@@ -1650,6 +1656,8 @@ def _build_previous_manifest(
     files: list[dict[str, Any]] = []
     records: list[dict[str, Any]] = []
     seen: set[str] = set()
+    located: list[tuple[dict[str, Any], str | None, str, str, str, str | None]] = []
+    stat_total = 0
     for e in entries:
         kind = e.get('kind') if isinstance(e.get('kind'), str) else None
         if kind in PREVIOUS_RECORD_KINDS:
@@ -1660,6 +1668,18 @@ def _build_previous_manifest(
             records.append(rec)
             continue
         base_real, real, rel_out, rel_base = _locate_previous_source(root, job_id, e, uploads_root)
+        # Size by stat only, before anything is read or hashed (the job lock is held by the caller).
+        try:
+            size = os.stat(real).st_size if os.path.isfile(real) else 0
+        except OSError:
+            size = 0
+        if size > DEFAULT_MAX_FILE_BYTES:
+            raise _prev_refuse('previous_file_too_large', 'A file listed for this earlier job is too large', os.path.basename(rel_out))
+        stat_total += size
+        if stat_total > MAX_PREVIOUS_TOTAL_BYTES:
+            raise _prev_refuse('previous_files_too_large', 'The files listed for this earlier job are too large to process together')
+        located.append((e, kind, base_real, real, rel_out, rel_base))
+    for e, kind, base_real, real, rel_out, rel_base in located:
         name = os.path.basename(rel_out)
         sha, nbytes, mime = _hash_previous_source(base_real, real, name)
         declared_sha = e.get('sha256')
