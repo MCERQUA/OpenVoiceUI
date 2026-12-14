@@ -703,6 +703,83 @@ def mint_upload_grant_for_shell():
     return set_upload_asset_cookie(resp)
 
 
+@static_files_bp.route('/api/uploads/sign', methods=['POST'])
+def sign_upload_url():
+    """Mint a signed /uploads/<rel> URL for an existing file under UPLOADS_DIR (SEC-062).
+
+    Strictly X-Agent-Key only: anonymous callers and browser sessions (even a signed-in owner
+    without a valid X-Agent-Key) are refused with 401. Fail-closed when AGENT_API_KEY is unset.
+    """
+    if _upload_agent_key_state() != 'ok':
+        return jsonify({'ok': False, 'error': 'Unauthorized', 'code': 'agent_key_required'}), 401
+
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({'ok': False, 'error': 'JSON object body required'}), 400
+
+    raw_path = body.get('path') if 'path' in body else body.get('file')
+    if not isinstance(raw_path, str):
+        return jsonify({'ok': False, 'error': 'path must be a non-empty string'}), 400
+    s = raw_path.strip()
+    if not s or '\x00' in s or '\\' in s or _CHUNK_CTRL_RE.search(s):
+        return jsonify({'ok': False, 'error': 'Invalid path'}), 400
+    if s.startswith('/uploads/'):
+        rel_raw = s[len('/uploads/'):]
+    else:
+        rel_raw = s.lstrip('/')
+    if not rel_raw or rel_raw.endswith('/'):
+        return jsonify({'ok': False, 'error': 'Invalid path'}), 400
+    parts = rel_raw.split('/')
+    if any(not p or p.startswith('.') or p in ('.', '..') for p in parts):
+        return jsonify({'ok': False, 'error': 'Invalid path'}), 400
+    rel_path = '/'.join(parts)
+
+    from services import upload_links
+
+    raw_ttl = body.get('ttl_s') if 'ttl_s' in body else body.get('ttl')
+    if raw_ttl is None:
+        ttl_s = upload_links.DEFAULT_TTL_SECONDS
+    else:
+        if isinstance(raw_ttl, bool) or not isinstance(raw_ttl, int):
+            return jsonify({'ok': False, 'error': 'ttl_s must be an integer'}), 400
+        if raw_ttl < 1 or raw_ttl > upload_links.MAX_TTL_SECONDS:
+            return jsonify({
+                'ok': False,
+                'error': f'ttl_s must be between 1 and {upload_links.MAX_TTL_SECONDS}',
+            }), 400
+        ttl_s = raw_ttl
+
+    if not upload_links.signing_configured():
+        return jsonify({'ok': False, 'error': 'uploads signing key not configured'}), 503
+
+    uploads_root = os.path.realpath(str(UPLOADS_DIR))
+    candidate_abs = os.path.join(uploads_root, *parts)
+    resolved_abs = os.path.realpath(candidate_abs)
+    if not (resolved_abs == uploads_root or resolved_abs.startswith(uploads_root + os.sep)):
+        return jsonify({'ok': False, 'error': 'Invalid path'}), 400
+    if resolved_abs == uploads_root or not os.path.isfile(resolved_abs):
+        return jsonify({'ok': False, 'error': 'File not found'}), 404
+
+    try:
+        signed = upload_links.sign(rel_path, ttl_s)
+    except upload_links.UploadLinkError as exc:
+        return jsonify({'ok': False, 'error': str(exc)}), 400
+
+    base = public_base_url().rstrip('/')
+    signed_url = base + signed['url']
+    query = signed['url'].split('?', 1)[1]
+    resp = jsonify({
+        'ok': True,
+        'path': rel_path,
+        'url': signed_url,
+        'query': query,
+        'exp': signed['exp'],
+        'ttl_s': ttl_s,
+    })
+    resp.headers['Cache-Control'] = 'no-store'
+    return resp
+
+
 def _clerk_configured() -> bool:
     return bool((os.getenv('CLERK_PUBLISHABLE_KEY') or os.getenv('VITE_CLERK_PUBLISHABLE_KEY', '')).strip())
 
@@ -813,7 +890,7 @@ def agent_upload_url(rel_path: str, *, ttl=None, always_sign: bool = False, base
     bare = f"{base}/uploads/{rel_path}"
     if not UPLOADS_REQUIRE_AUTH:
         return bare
-    if not (always_sign or UPLOADS_AUTH_MODE == 'enforce'):
+    if not (always_sign or UPLOADS_AUTH_MODE == 'enforce' or _is_always_private_doc(rel_path)):
         return bare
     try:
         from services import upload_links
@@ -1100,7 +1177,11 @@ def serve_emulator(filepath):
 #                 The one exception is uploads/sms/ (inbound MMS): upload_cookie and public_page apply there too
 #                 (_upload_is_sms_only), so a canvas page's MMS photos load for the signed-in owner (the 60 s Clerk
 #                 token never refreshes inside an <img>) and for a public page's own embeds. field-dock/,
-#                 voice-clips/ and instance prefixes stay session / signed link / agent key only.
+#                 voice-clips/, always-private document extensions and instance prefixes stay session / signed link /
+#                 agent key only.
+#   public_file — exact relative path allowlisted in UPLOADS_PUBLIC_FILES (image extensions only; no wildcards, no
+#                 directories, no dotfiles/traversal, never private areas or always-private documents). Single files
+#                 only when not private.
 # Each would-deny row records the state of all three grants, so enforcement can be decided per consumer.
 # The would-deny log is a dotfile, so serve_upload never exposes it.
 # ---------------------------------------------------------------------------
@@ -1139,12 +1220,60 @@ def _private_prefixes():
 
 _PROVENANCE_SIDECAR_SUFFIXES = ('.meta.json', '.social.json')
 
+# Always-private document/archive extensions (SEC-062 defense-in-depth): enforced as always-private
+# whenever CANVAS_REQUIRE_AUTH is on, regardless of UPLOADS_AUTH_MODE (shadow, off, or enforce).
+_ALWAYS_PRIVATE_DOC_EXTS = frozenset({'.pdf', '.docx', '.xlsx', '.csv', '.zip'})
+
+# Strict image-only extensions eligible for exact-file UPLOADS_PUBLIC_FILES allowlisting.
+# Explicitly excludes executable/active types (.svg, .html, .js) and all document/archive formats.
+_PUBLIC_FILE_IMAGE_EXTS = frozenset({'.jpg', '.jpeg', '.png', '.gif', '.webp', '.avif'})
+
 
 def _is_provenance_sidecar(filename):
     """True for a provenance record beside a media file (<name>.meta.json / <name>.social.json). Case-folded, judged
     on the last path part, so 'x.PNG.Meta.JSON' and 'sub/x.png.meta.json' are caught too."""
     name = Path(str(filename)).name.lower().rstrip('. ')
     return name.endswith(_PROVENANCE_SIDECAR_SUFFIXES)
+
+
+def _is_always_private_doc(filename) -> bool:
+    """True for sensitive document/archive extensions (.pdf, .docx, .xlsx, .csv, .zip), case-folded."""
+    if not filename:
+        return False
+    norm = str(filename).replace('\\', '/').strip().rstrip('. ')
+    return os.path.splitext(norm)[1].lower() in _ALWAYS_PRIVATE_DOC_EXTS
+
+
+def _normalize_public_file_entry(entry: str) -> str | None:
+    """Validate and normalize one UPLOADS_PUBLIC_FILES entry, returning exact rel path or None."""
+    s = (entry or '').strip()
+    if not s or s.endswith('/') or '\\' in s or '*' in s or '?' in s or '\x00' in s or _CHUNK_CTRL_RE.search(s):
+        return None
+    s = s.lstrip('/')
+    if not s:
+        return None
+    parts = s.split('/')
+    if any(not p or p.startswith('.') or p in ('.', '..') for p in parts):
+        return None
+    rel = '/'.join(parts)
+    if os.path.splitext(rel)[1].lower() not in _PUBLIC_FILE_IMAGE_EXTS:
+        return None
+    if _upload_is_private(rel) or _is_always_private_doc(rel) or _is_provenance_sidecar(rel):
+        return None
+    return rel
+
+
+def _uploads_public_files() -> frozenset[str]:
+    """Read UPLOADS_PUBLIC_FILES dynamically: exact image-only relative paths under uploads/."""
+    raw = os.getenv('UPLOADS_PUBLIC_FILES', '')
+    if not raw.strip():
+        return frozenset()
+    out = set()
+    for tok in re.split(r'[\s,;]+', raw):
+        norm = _normalize_public_file_entry(tok)
+        if norm:
+            out.add(norm)
+    return frozenset(out)
 
 
 def _upload_is_private(rel_path):
@@ -1226,6 +1355,18 @@ def _upload_public_page_state(filename):
         return 'absent'
 
 
+def _upload_public_file_state(filename):
+    """'ok' when filename matches an exact image-only entry in UPLOADS_PUBLIC_FILES, else 'absent'."""
+    try:
+        rel = _normalize_public_file_entry(str(filename or ''))
+        if not rel:
+            return 'absent'
+        return 'ok' if rel in _uploads_public_files() else 'absent'
+    except Exception as exc:                            # noqa: BLE001 -- fail closed
+        logger.warning('[uploads-auth] public-file check failed: %s', exc)
+        return 'absent'
+
+
 def _upload_is_sms_only(filename, resolved_rel=None):
     """True when the ONLY always-private area this request touches is the built-in uploads/sms/ (inbound MMS).
     Judged on the path as requested AND the resolved path (a top-level symlink into sms/ counts). Any other
@@ -1260,6 +1401,8 @@ def _upload_grants(filename, listing=False, private=False, owner_media=False):
     if not listing and (not private or owner_media):
         checks.append(('upload_cookie', _upload_asset_cookie_state))
         checks.append(('public_page', lambda: _upload_public_page_state(filename)))
+    if not listing and not private:
+        checks.append(('public_file', lambda: _upload_public_file_state(filename)))
     checks.append(('session', _upload_session_state))
     for name, check in checks:
         states[name] = check()
@@ -1349,13 +1492,17 @@ def _upload_access_denied(filename, exists, listing=False, private=False, resolv
     not a would-deny)."""
     if not UPLOADS_REQUIRE_AUTH:
         return None
-    # Every caller gets the private-area rule on the path as requested; callers that know the
-    # RESOLVED path (serve_upload, albums) also pass private= for it.
-    private = private or (not listing and _upload_is_private(filename))
+    # Every caller gets the private-area and always-private-doc rules on the path as requested;
+    # callers that know the RESOLVED path (serve_upload, albums) also pass resolved_rel= / private=.
+    private_doc = not listing and (
+        _is_always_private_doc(filename)
+        or (bool(resolved_rel) and _is_always_private_doc(resolved_rel))
+    )
+    private = private or (not listing and _upload_is_private(filename)) or private_doc
     always = listing or private
     if not always and UPLOADS_AUTH_MODE not in ('shadow', 'enforce'):
         return None
-    owner_media = bool(private and not listing and _upload_is_sms_only(filename, resolved_rel))
+    owner_media = bool(private and not listing and not private_doc and _upload_is_sms_only(filename, resolved_rel))
     granted_by, states = _upload_grants(filename, listing=listing, private=private, owner_media=owner_media)
     if granted_by:
         return None
@@ -1438,10 +1585,17 @@ def serve_upload(filename):
     if upload_path is None:
         return jsonify({"error": "Invalid path"}), 400
     # Uploads auth: decide access BEFORE answering whether the file exists (no 401/404 existence oracle).
-    # Private areas are judged on the RESOLVED path, so './', '//', '../' and symlinks cannot dodge them.
-    private = _upload_is_private(_upload_rel(upload_path)) or _upload_is_private(filename)
+    # Private areas and always-private doc extensions are judged on the RESOLVED path, so './', '//',
+    # '../' and symlinks cannot dodge them.
+    resolved_rel = _upload_rel(upload_path)
+    private = (
+        _upload_is_private(resolved_rel)
+        or _upload_is_private(filename)
+        or _is_always_private_doc(resolved_rel)
+        or _is_always_private_doc(filename)
+    )
     denied = _upload_access_denied(filename, upload_path.exists(), private=private,
-                                   resolved_rel=_upload_rel(upload_path))
+                                   resolved_rel=resolved_rel)
     if denied is not None:
         return denied
     if not upload_path.exists():

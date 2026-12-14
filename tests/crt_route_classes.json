@@ -421,6 +421,7 @@
  "static_files.serve_src": "fs-caller-path",
  "static_files.serve_sw": "fs-fixed",
  "static_files.serve_upload": "fs-caller-path",
+ "static_files.sign_upload_url": "no-fs",
  "static_files.upload_file": "fs-caller-path",
  "static_files.upload_file_chunk": "fs-caller-path",
  "static_files.upload_file_chunk_start": "fs-caller-path",
