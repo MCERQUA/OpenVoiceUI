@@ -6,7 +6,7 @@
    Follows Mike's 2026-12-14 GO + Addenda 1-3 (host 037, 039, 040, 041) and
    JamDash x Takeoff contract (PR #165/#166):
      - Lives natively INSIDE JamDash using tokens.css + ui.js components only
-       (zero redesign-v3 blue overrides, zero purple, zero standalone canvas links).
+       (zero redesign-v3 blue overrides, zero off-palette hues, zero standalone canvas links).
      - Collapsible Takeoffs sub-menu (<= 2 levels deep, 44px+ targets, server-persisted).
      - Real measurements front & center (sq ft totals, items, confidence popup,
        scope rows, openings, plans/proofs, revisions, quantities-only export);
@@ -915,6 +915,22 @@ export async function detail({ api, jobId, tab = 'measurements', hash = '' } = {
       })
     : '';
 
+  const reg = job.sheet_register;
+  const sheetsBlock = reg
+    ? block({
+        title: 'Sheets read',
+        icon: 'description',
+        body: `<div class="takeoff-detail-meta" data-takeoff-sheets>
+            ${pill(reg.status === 'COMPLETE' ? 'Full set' : 'Partial set', reg.status === 'COMPLETE' ? 'ok' : 'warn')}
+            <span class="muted">${esc(String(reg.received ?? '?'))} received${reg.declared != null ? ` of ${esc(String(reg.declared))} listed` : ''}</span>
+          </div>
+          ${Array.isArray(reg.missing) && reg.missing.length ? `<div class="takeoff-q__ref">Missing: ${esc(reg.missing.join(', '))}</div>` : ''}`
+      })
+    : '';
+  const filesBlock = (job.files && job.files.length)
+    ? block({ title: 'Files', icon: 'folder', body: renderPreviousFiles(job.files) })
+    : '';
+
   const checksBlock = checks.length
     ? block({
         title: 'Quality checks',
@@ -952,6 +968,7 @@ export async function detail({ api, jobId, tab = 'measurements', hash = '' } = {
     }
   }
   const plansPanel = `
+    ${sheetsBlock}
     ${block({
       title: `Plan sheets & files (${(job.files || []).length})`,
       icon: 'description',
@@ -977,14 +994,16 @@ export async function detail({ api, jobId, tab = 'measurements', hash = '' } = {
         title: `Questions for you (${questions.length})`,
         icon: 'help',
         body: `<div class="takeoff-qlist">${questions.map((q, idx) => {
-            const qid = q.question_id || q.id || `Q${idx + 1}`;
-            const curAns = savedAnswers[qid] != null ? savedAnswers[qid] : (q.answer || '');
-            const answerForm = api && api.isLive
+            const rawQid = String(q.question_id || q.id || '');
+            const validQid = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(rawQid);
+            const qid = validQid ? rawQid : `Q${idx + 1}`;
+            const curAns = validQid && savedAnswers[rawQid] != null ? savedAnswers[rawQid] : (q.answer || '');
+            const answerForm = api && api.isLive && validQid
               ? `<div class="takeoff-answer-form">
-                  <input type="text" class="takeoff-input" data-takeoff-answer-input maxlength="1000" placeholder="Type your answer..." value="${esc(curAns)}" aria-label="Answer to ${esc(qid)}">
-                  <button type="button" class="btn btn--primary" data-takeoff-answer-save="${esc(qid)}" data-takeoff-job="${esc(job.job)}" data-takeoff-revhash="${esc(proofCtx.revHash)}">Save answer</button>
+                  <input type="text" class="takeoff-input" data-takeoff-answer-input maxlength="1000" placeholder="Type your answer..." value="${esc(curAns)}" aria-label="Answer to ${esc(rawQid)}">
+                  <button type="button" class="btn btn--primary" data-takeoff-answer-save="${esc(rawQid)}" data-takeoff-job="${esc(job.job)}" data-takeoff-revhash="${esc(proofCtx.revHash)}">Save answer</button>
                 </div>
-                <span class="muted" style="font-size:12.5px" data-takeoff-answer-status role="status" aria-live="polite"></span>`
+                <span class="muted" style="font-size:12.5px" data-takeoff-answer-status role="status" aria-live="polite">${curAns ? 'Saved.' : ''}</span>`
               : '';
             return `<div class="takeoff-q" data-takeoff-question="${esc(qid)}">
               <div class="takeoff-q__prompt">${esc(q.prompt || q.question || q.text || '')}</div>
@@ -1084,9 +1103,9 @@ export async function detail({ api, jobId, tab = 'measurements', hash = '' } = {
         ? revisionsPanel
         : activeTab === 'export'
           ? exportPanel
-          : `${renderWholeConfidence(whole)}${itemsBlock}${scopeBlock}${openingsBlock}${questionsBlock}${checksBlock}${feedbackBlock}`;
+          : `${renderWholeConfidence(whole)}${itemsBlock}${scopeBlock}${openingsBlock}${questionsBlock}${sheetsBlock}${filesBlock}${checksBlock}${feedbackBlock}`;
 
-  return `
+  return `<div class="takeoffs-page">
     ${isFixture ? demobar('Sample data — example takeoff showing status, measurements, confidence breakdown, and proof references.') : ''}
     ${pageHead({
       eyebrow: `Takeoffs · ${activeRev}`,
@@ -1107,7 +1126,8 @@ export async function detail({ api, jobId, tab = 'measurements', hash = '' } = {
       ${kpiStrip}
       ${jobTabs}
       ${tabBody}
-    </div>`;
+    </div>
+  </div>`;
 }
 
 /* ---------- #/takeoffs/new (start a new takeoff) ---------- */
@@ -1123,7 +1143,7 @@ export async function newTakeoff({ api } = {}) {
     ]
   });
 
-  return `
+  return `<div class="takeoffs-page">
     ${!live ? demobar('Sample data — file uploads submit only on your live business hub.') : ''}
     ${head}
     <div data-takeoffs-view="new">
@@ -1154,5 +1174,6 @@ export async function newTakeoff({ api } = {}) {
           <div class="takeoff-form-status" data-takeoff-form-status role="status" aria-live="polite"></div>
         </form>`
       })}
-    </div>`;
+    </div>
+  </div>`;
 }

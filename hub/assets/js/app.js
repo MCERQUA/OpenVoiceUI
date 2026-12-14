@@ -39,7 +39,6 @@ function persistNavState() {
       nav_collapsed_sections: [...collapsedSections]
     }
   };
-  if (activeTakeoffJob) patch.job = activeTakeoffJob;
   api.saveTakeoffViewState(patch).catch(() => {});
 }
 
@@ -50,10 +49,14 @@ async function hydrateNavState() {
   if (!st) return;
   const ui = st.ui && typeof st.ui === 'object' ? st.ui : st;
   if (Array.isArray(ui.nav_expanded_sections)) {
-    for (const id of ui.nav_expanded_sections) if (typeof id === 'string') expandedSections.add(id);
+    for (const id of ui.nav_expanded_sections) {
+      if (typeof id === 'string') { expandedSections.add(id); collapsedSections.delete(id); }
+    }
   }
   if (Array.isArray(ui.nav_collapsed_sections)) {
-    for (const id of ui.nav_collapsed_sections) if (typeof id === 'string') collapsedSections.add(id);
+    for (const id of ui.nav_collapsed_sections) {
+      if (typeof id === 'string') { collapsedSections.add(id); expandedSections.delete(id); }
+    }
   }
   if (typeof st.job === 'string' && st.job) {
     activeTakeoffJob = st.job;
@@ -91,7 +94,16 @@ function renderRail(activeSection, activePath) {
       const sub = multi ? `<div class="subnav${isOpen ? ' is-open' : ''}">
           ${visiblePages.map(p => {
             const path = p.id ? `${s.id}/${p.id}` : s.id;
-            return `<a class="sublink${path === activePath ? ' is-active' : ''}" href="#/${path}">
+            let effActive = activePath;
+            if (s.id === 'takeoffs' && activePath.startsWith('takeoffs/')) {
+              const segs = activePath.split('/');
+              const TABS_SET = new Set(['measurements', 'plans', 'questions', 'revisions', 'export']);
+              if (segs[1] && segs[1] !== 'new' && !TABS_SET.has(segs[1])) {
+                const subTab = segs[2] && TABS_SET.has(segs[2]) ? segs[2] : 'measurements';
+                effActive = `takeoffs/${subTab}`;
+              }
+            }
+            return `<a class="sublink${path === effActive ? ' is-active' : ''}" href="#/${path}">
               <span class="sublink__dot"></span>${esc(p.label)}</a>`;
           }).join('')}
         </div>` : '';

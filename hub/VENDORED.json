@@ -1,15 +1,15 @@
 {
- "commit": "ace1a1bcb08ce3e0e43857752ca2edc9a4e2c3b5",
+ "commit": "82e118efec25db49cfdcb8b935d7e7514cb8d863",
  "file_count": 38,
  "fixtures_dropped": true,
  "repo": "MCERQUA/jamdash",
  "sha256": {
-  "assets/css/app.css": "75f3785ae1b94e6ba22cff635c935d4fb0cb8d00be7e440b58018110e023eca3",
+  "assets/css/app.css": "f1f5c285608deff98998ecb158bd6e343490ebb55437fa131a84e2cb4404714a",
   "assets/css/tokens.css": "b78ee80f7ce04f530a77d9af56130ac77942a6bd4def5b397df9a66bde1b1bc3",
   "assets/img/jambot-mark.jpg": "69919988bc830ea9c39c73d581f54a9c59476601556d1b3ef6242196f61ce5a0",
-  "assets/js/adapters.js": "bb9e73f9d0f4173b1dd33f26c2307c2db2c74cc9b35f44387f474a0dec0e2779",
+  "assets/js/adapters.js": "597fb1c360204a17ff529bc9526865aad501a33d66a97bc28f48d3d777fd474b",
   "assets/js/api.js": "f36368953b5a76e3cfe127f0e293ec34d5f51a4037ad3e8fbb4fcd6777acc08e",
-  "assets/js/app.js": "b48fc17e3f88ae73af6d1dbdee609f3dbc2072672ae72fb84ddda1abc5f456d3",
+  "assets/js/app.js": "e9ee930d50f5eda848aa7d7720b0c40a106780a626e1b807bb7404f87258acb7",
   "assets/js/connector-card.js": "0b9a32df0c48fccdeffb546b891483ced625a8dd871158b55bd997226ff0c460",
   "assets/js/embed.js": "15c337dcacef7b9eff296dcd3c985ffaed2620f1a0da60e9e5cb8e34780528fb",
   "assets/js/nav.js": "23b5cbdaafbf215b0a395f18c5017ba405162d8a86bf07090bcedca13af41fea",
@@ -37,11 +37,11 @@
   "assets/js/views/schedule.js": "b9c39fd5451210e1dc12f30dc4174a7362486178e2e0b50249858c3e0cdb24ed",
   "assets/js/views/social.js": "35478cab1921c9fd5fd0eab4bf368fff5f8b7bfd963a35143ea970b457e2f47a",
   "assets/js/views/support.js": "a1d6fb14ed1c3f44f55eb0a0be95ba53f3d17c07f340d7d1eb23cc092166144b",
-  "assets/js/views/takeoffs.js": "b72f3067b973857641bcb41b6699cad135adf276dd4d6d9d17c9ccb189d4d9f4",
+  "assets/js/views/takeoffs.js": "a51821b73442f16b398ce2a12feb59e4e5ac8b22b4ebb228d1e43446ec1de54a",
   "assets/js/views/team.js": "4b094759bc5b195d5e30872a2173a45db916013a08b6d87c5260aa4f4bffc182",
   "assets/js/views/tools.js": "04c23a1a02e538578034cc1fe4a6d5349fa1cc449668cd1fbacc46ce05e84d99",
   "assets/js/views/website.js": "15056ea05bb4f8e777f24b2ba0de7886995dc8889e6ca758885f11a3f06a5d7d",
   "index.html": "fdfe8b9a2edb9ceb4b669b3b8e906f9f7af389b9baf76929621580de07ebec3e"
  },
- "vendored_at": "2026-12-14T03:08:18Z"
+ "vendored_at": "2026-12-14T03:27:00Z"
 }
