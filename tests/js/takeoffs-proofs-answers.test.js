@@ -53,6 +53,21 @@ const api = (extra = {}) => ({
     const r = await apiMod.saveTakeoffAnswer('sample-job', 'q1', 'x', null, async () => { throw new Error('no network'); });
     assert.strictEqual(r.ok, false);
   });
+  await t('api.saveTakeoffAnswer posts kind=answer via=touch, 1000-char slice, to the state URL', async () => {
+    globalThis.JAMDASH_MODE = 'live';
+    const live = await import(pathToFileURL(path.join(ROOT, 'api.js')).href + '?live-mode');
+    delete globalThis.JAMDASH_MODE;
+    assert.strictEqual(live.MODE, 'live', 'harness must load api.js in live mode or this test proves nothing');
+    let cap = null;
+    const fake = async (url, init) => { cap = { url, init }; return { ok: true, status: 201, json: async () => ({ ok: true }) }; };
+    await live.saveTakeoffAnswer('sample-job', 'q1', 'y'.repeat(1500), 'a'.repeat(64), fake);
+    assert.ok(cap, 'fetch was never called');
+    assert.ok(/\/takeoff\/jobs\/sample-job\/state$/.test(cap.url), 'url ' + cap.url);
+    assert.strictEqual(cap.init.method, 'POST');
+    const b = JSON.parse(cap.init.body);
+    assert.strictEqual(b.kind, 'answer'); assert.strictEqual(b.via, 'touch'); assert.strictEqual(b.target_id, 'q1');
+    assert.strictEqual(b.value.length, 1000); assert.strictEqual(b.revision_hash, 'a'.repeat(64));
+  });
   console.log(failures ? `\n${failures} failed` : '\nall passed');
   process.exit(failures ? 1 : 0);
 })();
