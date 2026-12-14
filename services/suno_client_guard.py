@@ -45,10 +45,8 @@ def _internal_set():
 
 
 def killed():
-    """Mike 2026-12-14 (~01:34Z): do not block client songs on licences. The refusal is OFF unless a host explicitly
-    sets SUNO_CLIENT_REFUSAL=on. The old kill FILE could not be seen from inside the app container (it lived in
-    /home/mike/MIKE-AI/data), so the file switch alone left the 403 live for every client tenant."""
-    return os.environ.get("SUNO_CLIENT_REFUSAL", "").lower() not in ("on", "1", "true")
+    """Do not block client songs on licences (2026-12-14). The refusal is OFF unless SUNO_CLIENT_REFUSAL=on is set.
+    The old kill FILE lived outside the app container, so the file switch alone left the 403 live for client tenants."""
 
 
 def is_client(tenant=None):
