@@ -86,7 +86,7 @@ a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,te
 .navlink__chev{margin-left:auto;font-size:18px;transition:transform .2s;opacity:.65}
 .navlink.is-open .navlink__chev{transform:rotate(180deg)}
 .navlink__badge{
-  margin-left:auto;background:var(--accent-deep);color:var(--on-accent);font-size:11px;font-weight:700;
+  margin-left:auto;background:var(--primary);color:var(--on-primary);font-size:11px;font-weight:700;
   min-width:20px;height:20px;padding:0 6px;border-radius:var(--radius-pill);display:grid;place-items:center;
   font-variant-numeric:tabular-nums;
 }

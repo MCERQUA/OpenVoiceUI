@@ -279,7 +279,7 @@ export async function list({ api, hash, params } = {}) {
   const isNotFound = !res.ok && (res.status === 404 || res.kind === 'not_connected');
 
   if (isNotFound) {
-    return `
+    return `<div class="takeoffs-page">
       ${head}
       <div data-takeoffs-view="list" data-takeoffs-state="empty">
         ${block({
@@ -294,11 +294,12 @@ export async function list({ api, hash, params } = {}) {
             </div>
           </div>`
         })}
-      </div>`;
+      </div>
+    </div>`;
   }
 
   if (!res.ok || !res.data) {
-    return `
+    return `<div class="takeoffs-page">
       ${head}
       <div data-takeoffs-view="list" data-takeoffs-state="error">
         ${block({
@@ -310,7 +311,8 @@ export async function list({ api, hash, params } = {}) {
               : 'Nothing is lost — try again in a minute.'
           })
         })}
-      </div>`;
+      </div>
+    </div>`;
   }
 
   const d = res.data && res.data.counts ? res.data : normalize('takeoff.list', res.data);
@@ -330,7 +332,7 @@ export async function list({ api, hash, params } = {}) {
     : '';
 
   if (!visibleJobs.length) {
-    return `
+    return `<div class="takeoffs-page">
       ${sampleBanner}
       ${head}
       ${pausedNote}
@@ -349,10 +351,11 @@ export async function list({ api, hash, params } = {}) {
             </div>
           </div>`
         })}
-      </div>`;
+      </div>
+    </div>`;
   }
 
-  return `
+  return `<div class="takeoffs-page">
     ${sampleBanner}
     ${head}
     ${pausedNote}
@@ -403,7 +406,8 @@ export async function list({ api, hash, params } = {}) {
         flush: true,
         body: `<div class="takeoff-list" id="takeoffsList">${visibleJobs.map(renderJobRow).join('')}</div>`
       })}
-    </div>`;
+    </div>
+  </div>`;
 }
 
 /* ---------- Collapsible sidebar section routes (#/takeoffs/measurements|plans|questions|revisions|export) ---------- */
@@ -629,9 +633,10 @@ export async function detail({ api, jobId, tab = 'measurements', hash = '' } = {
   const homeAction = { label: 'JamDash overview', kind: 'ghost', icon: 'space_dashboard', href: '#/home' };
 
   if (!JOB_ID_RE.test(id)) {
-    return `
+    return `<div class="takeoffs-page">
       ${pageHead({ eyebrow: 'Takeoffs', title: 'Invalid takeoff link', actions: [backAction, homeAction] })}
-      ${block({ body: empty({ icon: 'error_outline', title: 'Invalid takeoff ID', note: 'Choose a takeoff from your list to view its details.' }) })}`;
+      ${block({ body: empty({ icon: 'error_outline', title: 'Invalid takeoff ID', note: 'Choose a takeoff from your list to view its details.' }) })}
+    </div>`;
   }
 
   const res = typeof api.getTakeoffJob === 'function'
@@ -639,7 +644,7 @@ export async function detail({ api, jobId, tab = 'measurements', hash = '' } = {
     : { ok: false, status: 404, kind: 'not_connected', error: 'takeoff detail helper unavailable' };
 
   if (!res.ok && res.status === 409) {
-    return `
+    return `<div class="takeoffs-page">
       ${pageHead({ eyebrow: 'Takeoffs', title: 'Takeoff updated', actions: [backAction] })}
       <div data-takeoffs-view="detail" data-takeoffs-state="stale">
         ${block({
@@ -654,7 +659,8 @@ export async function detail({ api, jobId, tab = 'measurements', hash = '' } = {
             </div>
           </div>`
         })}
-      </div>`;
+      </div>
+    </div>`;
   }
 
   if (!res.ok && (res.status === 404 || res.kind === 'not_connected')) {
@@ -664,7 +670,7 @@ export async function detail({ api, jobId, tab = 'measurements', hash = '' } = {
       : null;
 
     if (listed && listed.status === 'previous') {
-      return `
+      return `<div class="takeoffs-page">
         ${pageHead({ eyebrow: 'Takeoffs', title: listed.title || id, sub: listed.next_step_plain, actions: [backAction] })}
         <div data-takeoffs-view="detail" data-takeoffs-state="previous" data-takeoff-job="${esc(id)}" data-takeoff-status="previous">
           ${block({
@@ -674,7 +680,8 @@ export async function detail({ api, jobId, tab = 'measurements', hash = '' } = {
               ${renderPreviousFiles(listed.files)}
               ${renderProcessControl(listed)}`
           })}
-        </div>`;
+        </div>
+      </div>`;
     }
 
     if (listed) {
@@ -686,7 +693,7 @@ export async function detail({ api, jobId, tab = 'measurements', hash = '' } = {
         no_projection: true,
         next_step_plain: "Received — we'll start as soon as we can."
       };
-      return `
+      return `<div class="takeoffs-page">
         ${pageHead({ eyebrow: 'Takeoffs', title: receivedJob.title || id, sub: receivedJob.next_step_plain, actions: [backAction] })}
         <div data-takeoffs-view="detail" data-takeoffs-state="received">
           ${block({
@@ -695,10 +702,11 @@ export async function detail({ api, jobId, tab = 'measurements', hash = '' } = {
             body: `<div class="takeoff-received-head">${pill('Received', 'neutral')} ${phasePill(receivedJob)} <span class="muted">Job ${esc(id)}</span></div>
               ${renderStages(receivedJob)}`
           })}
-        </div>`;
+        </div>
+      </div>`;
     }
 
-    return `
+    return `<div class="takeoffs-page">
       ${pageHead({ eyebrow: 'Takeoffs', title: 'Takeoff not found', actions: [backAction] })}
       <div data-takeoffs-view="detail" data-takeoffs-state="empty">
         ${block({
@@ -708,11 +716,12 @@ export async function detail({ api, jobId, tab = 'measurements', hash = '' } = {
             note: 'This takeoff has not been published yet or does not belong to this business.'
           })
         })}
-      </div>`;
+      </div>
+    </div>`;
   }
 
   if (!res.ok || !res.data) {
-    return `
+    return `<div class="takeoffs-page">
       ${pageHead({ eyebrow: 'Takeoffs', title: 'Takeoff', actions: [backAction] })}
       <div data-takeoffs-view="detail" data-takeoffs-state="error">
         ${block({
@@ -724,12 +733,13 @@ export async function detail({ api, jobId, tab = 'measurements', hash = '' } = {
               : 'Nothing is lost — try again in a minute.'
           })
         })}
-      </div>`;
+      </div>
+    </div>`;
   }
 
   const job = res.data;
   if (job.status === 'previous') {
-    return `
+    return `<div class="takeoffs-page">
       ${pageHead({ eyebrow: 'Takeoffs', title: job.title || job.job, sub: job.next_step_plain || '', actions: [backAction] })}
       <div data-takeoffs-view="detail" data-takeoffs-state="previous" data-takeoff-job="${esc(job.job)}" data-takeoff-status="previous">
         ${block({
@@ -743,7 +753,8 @@ export async function detail({ api, jobId, tab = 'measurements', hash = '' } = {
             ${renderPreviousFiles(job.files)}
             ${renderProcessControl(job)}`
         })}
-      </div>`;
+      </div>
+    </div>`;
   }
 
   const isFixture = !api.isLive || Boolean(job.is_sample_fixture);

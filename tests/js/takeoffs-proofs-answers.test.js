@@ -84,6 +84,47 @@ const api = (extra = {}) => ({
     assert.strictEqual(b.kind, 'answer'); assert.strictEqual(b.via, 'touch'); assert.strictEqual(b.target_id, 'q1');
     assert.strictEqual(b.value.length, 1000); assert.strictEqual(b.revision_hash, 'a'.repeat(64));
   });
+  await t('takeoffs list and menu badge use neutral tokens with no blue or hue-200..290 hex (host 049)', async () => {
+    const fs = require('fs');
+    const css = fs.readFileSync(path.resolve(ROOT, '..', 'css', 'app.css'), 'utf8');
+    const tokensCss = fs.readFileSync(path.resolve(ROOT, '..', 'css', 'tokens.css'), 'utf8');
+    function hexHueSat(hex) {
+      const h = hex.replace('#', '');
+      const full = h.length === 3 ? h.split('').map(c => c + c).join('') : h;
+      const r = parseInt(full.slice(0, 2), 16) / 255;
+      const g = parseInt(full.slice(2, 4), 16) / 255;
+      const b = parseInt(full.slice(4, 6), 16) / 255;
+      const max = Math.max(r, g, b), min = Math.min(r, g, b), d = max - min;
+      const sat = max === 0 ? 0 : d / max;
+      if (d === 0) return { hue: 0, sat: 0 };
+      let hue = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4;
+      hue = Math.round(hue * 60);
+      if (hue < 0) hue += 360;
+      return { hue, sat };
+    }
+    function assertNoForbiddenHue(text, label) {
+      for (const m of text.matchAll(/#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})\b/g)) {
+        const { hue, sat } = hexHueSat(m[0]);
+        assert.ok(!(sat > 0.25 && hue >= 200 && hue <= 290), `${label} has forbidden hex ${m[0]} (hue=${hue})`);
+      }
+    }
+    const badgeRule = css.match(/\.navlink__badge\{[^}]+\}/);
+    assert.ok(badgeRule, '.navlink__badge rule missing');
+    assert.ok(!/--accent|0055aa|006fd6|3b82f6|0088ff/i.test(badgeRule[0]), `blue token/hex in .navlink__badge: ${badgeRule[0]}`);
+    assertNoForbiddenHue(badgeRule[0], '.navlink__badge');
+    const lightRoot = tokensCss.split(':root[data-theme="dark"]')[0];
+    for (const tok of ['--primary', '--on-primary', '--on-surface-variant', '--surface-container-high']) {
+      const m = lightRoot.match(new RegExp(`${tok}:\\s*(#[0-9a-fA-F]{3,6})`));
+      assert.ok(m, `missing ${tok}`);
+      assertNoForbiddenHue(m[1], tok);
+    }
+    const listHtml = await view.list({
+      api: { ...a, get: async () => ({ ok: true, data: { schema_version: 'jamdash_takeoff_index_v1', tenant: 'test-dev', is_sample_fixture: false, jobs: [PUB], counts: { total: 1 } } }) },
+      hash: '#/takeoffs'
+    });
+    assert.ok(listHtml.includes('class="takeoffs-page"'), 'list() must wrap in .takeoffs-page');
+    assertNoForbiddenHue(listHtml, 'takeoffs list html');
+  });
   console.log(failures ? `\n${failures} failed` : '\nall passed');
   process.exit(failures ? 1 : 0);
 })();
