@@ -308,6 +308,11 @@ def scrub_prices(obj: Any, *, path: str = '$', _depth: int = 0) -> Any:
                     )
                 continue
             if kl in FORBIDDEN_PRICE_KEYS:
+                # Citation excerpt `source.quote` (e.g. scope_rows[].source.quote) quotes printed
+                # drawing text, not a dollar quote; allow string values only and still scan for currency.
+                if kl == 'quote' and isinstance(v, str) and (path.endswith('.source') or path.endswith('].source')):
+                    scrub_prices(v, path=f'{path}.{k}', _depth=_depth + 1)
+                    continue
                 raise TakeoffError(
                     422,
                     'price_content_refused',

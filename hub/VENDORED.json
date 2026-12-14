@@ -1,5 +1,5 @@
 {
- "commit": "d392a13617c2478ab62aed7af549af726f69ffe7",
+ "commit": "2630a41962888dcef3b93ee81f9bd7d7dc384b7a",
  "file_count": 38,
  "fixtures_dropped": true,
  "repo": "MCERQUA/jamdash",
@@ -9,7 +9,7 @@
   "assets/img/jambot-mark.jpg": "69919988bc830ea9c39c73d581f54a9c59476601556d1b3ef6242196f61ce5a0",
   "assets/js/adapters.js": "597fb1c360204a17ff529bc9526865aad501a33d66a97bc28f48d3d777fd474b",
   "assets/js/api.js": "f36368953b5a76e3cfe127f0e293ec34d5f51a4037ad3e8fbb4fcd6777acc08e",
-  "assets/js/app.js": "e9ee930d50f5eda848aa7d7720b0c40a106780a626e1b807bb7404f87258acb7",
+  "assets/js/app.js": "5c9dca41a1a54431a605f922573d4bb085e51db53c901a443546e6181afd2e21",
   "assets/js/connector-card.js": "0b9a32df0c48fccdeffb546b891483ced625a8dd871158b55bd997226ff0c460",
   "assets/js/embed.js": "15c337dcacef7b9eff296dcd3c985ffaed2620f1a0da60e9e5cb8e34780528fb",
   "assets/js/nav.js": "23b5cbdaafbf215b0a395f18c5017ba405162d8a86bf07090bcedca13af41fea",
@@ -19,7 +19,7 @@
   "assets/js/views/account.js": "6865ef36023ab992740f26ebcff92ef3230783b97209053d8b486bf63cbf3319",
   "assets/js/views/ads.js": "8821014e10b157a46097d9b555212b940cd61c486bd029eb9c2a82ffcd1d0551",
   "assets/js/views/ask.js": "1ac5ca63512899543f2a2c4c12261467dc6fb8b870a87cd71f2835e60c2f55c6",
-  "assets/js/views/brand-vision.js": "168733b84db584bdc261ec618f442759ffe11b72c6e66c5a454d66fe36f0fb44",
+  "assets/js/views/brand-vision.js": "b5d0790d85aa023b3c602af6e7a7b036430db515fd50efea5bdd3b0a71271163",
   "assets/js/views/brand.js": "ae0880b6dad3a6d0e80a2ff315a527c69a7ce766a3b8d9e462b837b08bae3594",
   "assets/js/views/content.js": "36d166e3195281f8a1edce5c5978d1475870736b94914bb2b0e4d2283f596824",
   "assets/js/views/customers.js": "fa14cd3d45b4e7504fe74eedc51a39124011aa43ec415c2850b6c7ebc50f2f65",
@@ -43,5 +43,5 @@
   "assets/js/views/website.js": "15056ea05bb4f8e777f24b2ba0de7886995dc8889e6ca758885f11a3f06a5d7d",
   "index.html": "fdfe8b9a2edb9ceb4b669b3b8e906f9f7af389b9baf76929621580de07ebec3e"
  },
- "vendored_at": "2026-12-14T08:47:43Z"
+ "vendored_at": "2026-12-14T09:06:46Z"
 }
