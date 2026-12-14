@@ -125,6 +125,20 @@ const api = (extra = {}) => ({
     assert.ok(listHtml.includes('class="takeoffs-page"'), 'list() must wrap in .takeoffs-page');
     assertNoForbiddenHue(listHtml, 'takeoffs list html');
   });
+  await t('item proof thumbnails render inside .takeoff-item-proofs strip with captions, reject traversal proof_id, and use neutral CSS (host 076)', async () => {
+    const fs = require('fs');
+    const html = await view.detail({ api: a, jobId: 'sample-job', tab: 'measurements' });
+    assert.ok(html.includes('data-takeoff-item-proofs="x-walls"'), 'missing .takeoff-item-proofs wrapper');
+    assert.ok(html.includes('takeoff-proof--thumb'), 'missing .takeoff-proof--thumb class');
+    assert.ok(html.includes('<span class="takeoff-proof__cap">outline</span>'), 'missing visible caption');
+    const badDetail = { items: [{ item_id: 'bad-item', label: 'Bad', quantity: 10, unit: 'sqft', proofs: [{ proof_id: '../etc/passwd', caption: 'bad' }], aspects: [] }] };
+    const badHtml = await view.detail({ api: api({ getTakeoffJob: async () => ({ ok: true, data: norm }), getTakeoffRevDetail: async () => ({ ok: true, data: badDetail }) }), jobId: 'sample-job', tab: 'measurements' });
+    assert.ok(!badHtml.includes('data-takeoff-item-proofs="bad-item"') && !badHtml.includes('passwd'), 'traversal proof_id must be rejected');
+    const css = fs.readFileSync(path.resolve(ROOT, '..', 'css', 'app.css'), 'utf8');
+    const thumbCss = css.slice(css.indexOf('.takeoff-item-proofs'), css.indexOf('.takeoff-answer-form'));
+    assert.ok(thumbCss.includes('.takeoff-proof--thumb') && thumbCss.includes('height:96px') && thumbCss.includes('object-fit:cover'), 'thumbnail CSS missing');
+    assert.ok(!/--accent|#0055aa|#006fd6|#0088ff|purple|violet/i.test(thumbCss), 'blue/purple token in thumbnail CSS');
+  });
   console.log(failures ? `\n${failures} failed` : '\nall passed');
   process.exit(failures ? 1 : 0);
 })();
