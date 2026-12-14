@@ -3222,7 +3222,9 @@ function takeoffList(raw) {
         test_data: Boolean(j.test_data),
         files: normTakeoffFiles(j.files),
         file_count: finiteNum(j.file_count) ?? (Array.isArray(j.files) ? j.files.length : null),
-        process_action: st.status === 'previous' ? normProcessAction(j.process_action, j.job.trim()) : null
+        process_action: st.status === 'previous' ? normProcessAction(j.process_action, j.job.trim()) : null,
+        phase: typeof j.phase === 'string' || typeof j.phase === 'number' ? String(j.phase) : null,
+        has_model: Boolean(j.has_model)
       };
     });
 
@@ -3307,18 +3309,15 @@ function takeoffJob(raw) {
     feedback_items: Array.isArray(clean.feedback_items) ? clean.feedback_items : [],
     trust_summary: normTrustSummary(clean.trust_summary),
     checks: Array.isArray(clean.checks) ? clean.checks : [],
-    sheet_register: normSheetRegister(clean.sheet_register || (clean.checks && !Array.isArray(clean.checks) ? clean.checks.sheet_register : null)),
     detail: clean.detail && typeof clean.detail === 'object' ? clean.detail : null,
+    phase: typeof clean.phase === 'string' || typeof clean.phase === 'number' ? String(clean.phase) : null,
+    has_model: Boolean(clean.has_model),
+    whole: clean.whole && typeof clean.whole === 'object' ? clean.whole : null,
+    scope_rows: Array.isArray(clean.scope_rows) ? clean.scope_rows : (Array.isArray(clean.locations_checklist) ? clean.locations_checklist : []),
+    openings: Array.isArray(clean.openings) ? clean.openings : [],
+    revision_list: Array.isArray(clean.revision_list) ? clean.revision_list : [],
     test_data: Boolean(clean.test_data)
   };
-}
-
-// Sheets read / missing for the detail view: counts + sheet ids only (no paths).
-function normSheetRegister(r) {
-  if (!r || typeof r !== 'object') return null;
-  const ids = (a) => Array.isArray(a) ? a.filter(x => typeof x === 'string' && x.trim()).map(x => x.trim()) : [];
-  const num = (n) => Number.isFinite(Number(n)) ? Number(n) : null;
-  return { status: typeof r.status === 'string' ? r.status : null, received: num(r.received), declared: num(r.declared), missing: ids(r.missing) };
 }
 
 export const ADAPTERS = {
@@ -3388,7 +3387,7 @@ export const ADAPTERS = {
   'media.state':        { fn: mediaState,        provides: ['total','empty','counts','items','images','videos','audio','docs','other'], unbacked: ['songs'] },
   'spam.checklist':     { fn: spamChecklist,     provides: ['source','items'], unbacked: [] },
   'takeoff.list':       { fn: takeoffList,       provides: ['schema_version','tenant','generated_at','lane_paused','is_sample_fixture','sample_label','jobs','counts'], unbacked: [] },
-  'takeoff.get':        { fn: takeoffJob,        provides: ['schema_version','tenant','is_sample_fixture','job','title','status','status_label','no_projection','has_projection','next_step_plain','rev','revision_hash','revisions','stages','viewer_canvas_id','questions','assumptions','options','pending_changes','feedback_items','trust_summary','checks','sheet_register','files','detail','test_data'], unbacked: [] }
+  'takeoff.get':        { fn: takeoffJob,        provides: ['schema_version','tenant','is_sample_fixture','job','title','status','status_label','no_projection','has_projection','next_step_plain','rev','revision_hash','revisions','stages','viewer_canvas_id','questions','assumptions','options','pending_changes','feedback_items','trust_summary','checks','detail','test_data'], unbacked: [] }
 };
 
 /** normalize(key, raw|raws, ctx) -> view model. Throws ShapeError / Error('no adapter'). */

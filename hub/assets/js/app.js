@@ -25,9 +25,40 @@ const crumbsEl = $('#topbarBreadcrumbs');
 const embedTitleEl = $('#embedTitle'), embedOpenFullEl = $('#embedOpenFull');
 let embedState = { embedded: false, viaQuery: false, viaFrame: false, reason: 'none' };
 let badges = {};
-// Strictly in-memory nav expand/collapse state (zero browser storage)
+// Strictly in-memory nav expand/collapse state, hydrated/saved server-side via /api/biz/v1/takeoff/view-state (zero browser storage)
 const collapsedGroups = new Set();
 const expandedSections = new Set();
+const collapsedSections = new Set();
+let activeTakeoffJob = null;
+
+function persistNavState() {
+  if (!api.isLive || typeof api.saveTakeoffViewState !== 'function') return;
+  const patch = {
+    ui: {
+      nav_expanded_sections: [...expandedSections],
+      nav_collapsed_sections: [...collapsedSections]
+    }
+  };
+  if (activeTakeoffJob) patch.job = activeTakeoffJob;
+  api.saveTakeoffViewState(patch).catch(() => {});
+}
+
+async function hydrateNavState() {
+  if (!api.isLive || typeof api.getTakeoffViewState !== 'function') return;
+  const r = await api.getTakeoffViewState().catch(() => null);
+  const st = r && r.ok && r.state && typeof r.state === 'object' ? r.state : null;
+  if (!st) return;
+  const ui = st.ui && typeof st.ui === 'object' ? st.ui : st;
+  if (Array.isArray(ui.nav_expanded_sections)) {
+    for (const id of ui.nav_expanded_sections) if (typeof id === 'string') expandedSections.add(id);
+  }
+  if (Array.isArray(ui.nav_collapsed_sections)) {
+    for (const id of ui.nav_collapsed_sections) if (typeof id === 'string') collapsedSections.add(id);
+  }
+  if (typeof st.job === 'string' && st.job) {
+    activeTakeoffJob = st.job;
+  }
+}
 
 /* ---------- rail (grouped, collapsible, cobalt active state) ---------- */
 function renderRail(activeSection, activePath) {
@@ -47,7 +78,7 @@ function renderRail(activeSection, activePath) {
       const visiblePages = s.pages.filter(p => !p.hidden);
       const isActive = s.id === activeSection.id;
       const multi = visiblePages.length > 1;
-      const isOpen = multi && (isActive || expandedSections.has(s.id));
+      const isOpen = multi && (isActive ? !collapsedSections.has(s.id) : expandedSections.has(s.id));
       const count = s.badge ? badges[s.badge] : null;
       const head = `<div class="navitem">
         <a class="navlink${isActive && !multi ? ' is-active' : ''}${isActive && multi ? ' is-active-sec' : ''}${isOpen ? ' is-open' : ''}"
@@ -127,9 +158,18 @@ railNav.addEventListener('click', e => {
   if (sBtn) {
     e.preventDefault();
     const sid = sBtn.dataset.sectionToggle;
-    if (expandedSections.has(sid)) expandedSections.delete(sid); else expandedSections.add(sid);
     const r = resolve(location.hash);
+    const isActive = r.section && r.section.id === sid;
+    const currentlyOpen = isActive ? !collapsedSections.has(sid) : expandedSections.has(sid);
+    if (currentlyOpen) {
+      expandedSections.delete(sid);
+      collapsedSections.add(sid);
+    } else {
+      collapsedSections.delete(sid);
+      expandedSections.add(sid);
+    }
     renderRail(r.section, r.path);
+    persistNavState();
   }
 });
 
@@ -169,7 +209,13 @@ async function route() {
     <div class="empty__title">Loading ${esc(r.page.label)}…</div></div></div>`;
 
   try {
-    viewEl.innerHTML = await render({ api, section: r.section, page: r.page, path: r.path, hash: location.hash, params: r.params });
+    if (r.section.id === 'takeoffs' && r.params && r.params.jobId) {
+      if (activeTakeoffJob !== r.params.jobId) {
+        activeTakeoffJob = r.params.jobId;
+        persistNavState();
+      }
+    }
+    viewEl.innerHTML = await render({ api, section: r.section, page: r.page, path: r.path, hash: location.hash, params: Object.assign({}, r.params || {}, { activeTakeoffJob }) });
     if (r.section.id === 'tools') {
       await hydrateToolsCatalogCache();
       bindToolIframeEvents(viewEl);
@@ -744,6 +790,60 @@ document.addEventListener('click', async e => {
     const saved = await api.saveTakeoffAnswer(ansBtn.dataset.takeoffJob, ansBtn.dataset.takeoffAnswerSave, input ? input.value : '', ansBtn.dataset.takeoffRevhash || null);
     ansBtn.disabled = false;
     if (statusEl) statusEl.textContent = saved.ok ? 'Saved. Your estimator will see this.' : `Not saved: ${saved.error || 'please try again'}`;
+    return;
+  }
+
+  /* Takeoffs: per-item human feedback (Looks right / Flag wrong) — requires real human tap (isTrusted) */
+  const fbBtn = e.target.closest('[data-takeoff-feedback]');
+  if (fbBtn) {
+    e.preventDefault();
+    if (!e.isTrusted) return;
+    if (fbBtn.disabled) return;
+    const wrap = fbBtn.closest('[data-takeoff-item-feedback]');
+    const statusEl = wrap && wrap.querySelector('[data-takeoff-feedback-status]');
+    const verdict = fbBtn.dataset.takeoffFeedback;
+    fbBtn.disabled = true;
+    const saved = await api.saveTakeoffFeedback(fbBtn.dataset.takeoffJob, fbBtn.dataset.takeoffTarget, verdict, fbBtn.dataset.takeoffRevhash || null);
+    fbBtn.disabled = false;
+    if (saved.ok) {
+      for (const b of (wrap ? wrap.querySelectorAll('[data-takeoff-feedback]') : [])) {
+        b.setAttribute('aria-pressed', String(b === fbBtn));
+      }
+      if (statusEl) statusEl.textContent = verdict === 'verified' ? 'Marked Looks right.' : 'Flagged for review.';
+    } else if (statusEl) {
+      statusEl.textContent = `Not saved: ${saved.error || 'saving feedback is not switched on yet'}`;
+    }
+    return;
+  }
+
+  /* Takeoffs: quantities-only CSV / JSON export & print (zero prices) */
+  const expBtn = e.target.closest('[data-takeoff-export]');
+  if (expBtn) {
+    e.preventDefault();
+    const kind = expBtn.dataset.takeoffExport;
+    const dataEl = document.getElementById('takeoffExportData');
+    if (kind === 'print') { window.print(); return; }
+    if (!dataEl) return;
+    let payload = null;
+    try { payload = JSON.parse(dataEl.textContent || '{}'); } catch (_) { return; }
+    const jobSlug = String(payload.job || 'takeoff').replace(/[^a-z0-9_-]/gi, '');
+    const revSlug = String(payload.rev || 'rev').replace(/[^a-z0-9_-]/gi, '');
+    const dl = (text, fname, mime) => {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([text], { type: mime }));
+      a.download = fname;
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+    };
+    if (kind === 'json') {
+      dl(JSON.stringify(payload, null, 2) + '\n', `takeoff-${jobSlug}-${revSlug}-quantities.json`, 'application/json');
+    } else if (kind === 'csv') {
+      const cell = v => { let s = v == null ? '' : String(v); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; };
+      const head = ['item_id', 'label', 'quantity', 'unit', 'surface', 'basis', 'thickness_in', 'board_feet', 'waste_pct', 'sets', 'confidence_pct'];
+      const rows = [head].concat((payload.items || []).map(x => head.map(k => x[k] == null ? '' : x[k])));
+      dl(rows.map(r => r.map(cell).join(',')).join('\n') + '\n', `takeoff-${jobSlug}-${revSlug}-quantities.csv`, 'text/csv');
+    }
     return;
   }
 
@@ -1494,7 +1594,8 @@ async function liveShell() {
   if (api.isLive) {
     const [, bv] = await Promise.all([
       hydrateToolsCatalogCache(),
-      api.get('brand.vision')
+      api.get('brand.vision'),
+      hydrateNavState()
     ]);
     setBrandVisionVisible(isBrandVisionEnabledResponse(bv));
   }

@@ -127,8 +127,13 @@ export const VIEWS = {
   'payments.links':    payments.links,
   'payments.payouts':  payments.payouts,
 
-  'takeoffs.list': takeoffs.list,
-  'takeoffs.new':  takeoffs.newTakeoff
+  'takeoffs.list':         takeoffs.list,
+  'takeoffs.measurements': takeoffs.sectionMeasurements,
+  'takeoffs.plans':        takeoffs.sectionPlans,
+  'takeoffs.questions':    takeoffs.sectionQuestions,
+  'takeoffs.revisions':    takeoffs.sectionRevisions,
+  'takeoffs.export':       takeoffs.sectionExport,
+  'takeoffs.new':          takeoffs.newTakeoff
 };
 
 /* LIVE MODE (a tenant's own /hub/): Customers, Payments and Team swap to the live-sections
