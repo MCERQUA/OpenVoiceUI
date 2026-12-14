@@ -732,6 +732,21 @@ document.addEventListener('click', async e => {
     return;
   }
 
+  /* Takeoffs: owner answer to one open question -> POST takeoff/jobs/<job>/state kind=answer (saved server-side) */
+  const ansBtn = e.target.closest('[data-takeoff-answer-save]');
+  if (ansBtn) {
+    e.preventDefault();
+    if (ansBtn.disabled) return;
+    const box = ansBtn.closest('[data-takeoff-question]');
+    const input = box && box.querySelector('[data-takeoff-answer-input]');
+    const statusEl = box && box.querySelector('[data-takeoff-answer-status]');
+    ansBtn.disabled = true;
+    const saved = await api.saveTakeoffAnswer(ansBtn.dataset.takeoffJob, ansBtn.dataset.takeoffAnswerSave, input ? input.value : '', ansBtn.dataset.takeoffRevhash || null);
+    ansBtn.disabled = false;
+    if (statusEl) statusEl.textContent = saved.ok ? 'Saved. Your estimator will see this.' : `Not saved: ${saved.error || 'please try again'}`;
+    return;
+  }
+
   /* Takeoffs: "Process" on a previous takeoff -> existing POST takeoff/jobs/<job>/start (never optimistic) */
   const procBtn = e.target.closest('[data-takeoff-process]');
   if (procBtn) {

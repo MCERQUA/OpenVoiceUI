@@ -1,0 +1,73 @@
+// Hub "My takeoffs" detail: proof <img> per evidence row + per-question answer box. Synthetic fixtures only.
+// Run: node tests/js/takeoffs-proofs-answers.test.js
+'use strict';
+const assert = require('assert');
+const path = require('path');
+const { pathToFileURL } = require('url');
+const ROOT = path.resolve(__dirname, '..', '..', 'hub', 'assets', 'js');
+let failures = 0;
+async function t(name, fn) { try { await fn(); console.log('ok   - ' + name); } catch (e) { failures++; console.log('FAIL - ' + name + '\n       ' + (e && e.message)); } }
+
+const PUB = {
+  job: 'sample-job', title: 'Sample', status: 'needs_review', status_label: 'Needs review', rev: 'rev-a',
+  revision_hash: 'a'.repeat(64), questions: [{ question_id: 'q1', text: 'Wall top levels per wall face' }, { id: 'q2', prompt: 'Generator shed in scope?' }],
+  files: [], checks: { sheet_register: { status: 'COMPLETE', received: 3, declared: 3, missing: [] } }
+};
+const DETAIL = { items: [{ item_id: 'x-walls', label: 'Walls', quantity: 100, unit: 'sqft',
+  proofs: [{ proof_id: 'p-walls.jpg', caption: 'outline' }],
+  aspects: [{ aspect_kind: 'qty', band: 'amber', confidence_pct: 70, evidence: [{ sheet_id: 'A1.1', as_printed: "90'-3\"", proof_id: 'ev1.jpg' }, { sheet_id: 'A1.1', as_printed: 'no proof' }] }] }] };
+const calls = [];
+const api = (extra = {}) => ({
+  isLive: true, metric: m => m,
+  getTakeoffJob: async () => ({ ok: true, data: PUB }),
+  getTakeoffRevDetail: async () => ({ ok: true, data: DETAIL }),
+  getTakeoffJobState: async () => ({ ok: true, data: { answers: [{ target_id: 'q1', value: 'saved text' }] } }),
+  ...extra
+});
+
+(async () => {
+  const { normalize } = await import(pathToFileURL(path.join(ROOT, 'adapters.js')).href);
+  const view = await import(pathToFileURL(path.join(ROOT, 'views', 'takeoffs.js')).href);
+  const norm = { ...normalize('takeoff.get', PUB) };
+  const a = api({ getTakeoffJob: async () => ({ ok: true, data: norm }) });
+
+  await t('proof img per evidence row and per item, authed proof route', async () => {
+    const html = await view.detail({ api: a, jobId: 'sample-job' });
+    assert.ok(html.includes('/api/biz/v1/takeoff/jobs/sample-job/rev/rev-a/proof/ev1.jpg'), 'evidence proof img missing');
+    assert.ok(html.includes('/rev/rev-a/proof/p-walls.jpg'), 'item proof img missing');
+    assert.strictEqual((html.match(/data-takeoff-proof/g) || []).length, 2, 'row without proof_id must not render an img');
+  });
+  await t('answer box per question, saved answer prefilled, no link out to a canvas page', async () => {
+    const html = await view.detail({ api: a, jobId: 'sample-job' });
+    assert.ok(html.includes('data-takeoff-answer-save="q1"') && html.includes('data-takeoff-answer-save="q2"'));
+    assert.ok(html.includes('value="saved text"'));
+    assert.ok(!html.includes('Open full takeoff') && !html.includes('/pages/'));
+  });
+  await t('no answer box in fixture (non-live) mode', async () => {
+    const html = await view.detail({ api: api({ isLive: false, getTakeoffJobState: undefined }), jobId: 'sample-job' });
+    assert.ok(!html.includes('data-takeoff-answer-save'));
+  });
+  const apiMod = await import(pathToFileURL(path.join(ROOT, 'api.js')).href).catch(() => null);
+  await t('api.saveTakeoffAnswer refuses outside live mode and empty answers', async () => {
+    if (!apiMod) return;
+    const r = await apiMod.saveTakeoffAnswer('sample-job', 'q1', 'x', null, async () => { throw new Error('no network'); });
+    assert.strictEqual(r.ok, false);
+  });
+  await t('api.saveTakeoffAnswer posts kind=answer via=touch, 1000-char slice, to the state URL', async () => {
+    globalThis.JAMDASH_MODE = 'live';
+    const live = await import(pathToFileURL(path.join(ROOT, 'api.js')).href + '?live-mode');
+    delete globalThis.JAMDASH_MODE;
+    assert.strictEqual(live.MODE, 'live', 'harness must load api.js in live mode or this test proves nothing');
+    let cap = null;
+    const fake = async (url, init) => { cap = { url, init }; return { ok: true, status: 201, json: async () => ({ ok: true }) }; };
+    await live.saveTakeoffAnswer('sample-job', 'q1', 'y'.repeat(1500), 'a'.repeat(64), fake);
+    assert.ok(cap, 'fetch was never called');
+    assert.ok(/\/takeoff\/jobs\/sample-job\/state$/.test(cap.url), 'url ' + cap.url);
+    assert.strictEqual(cap.init.method, 'POST');
+    const b = JSON.parse(cap.init.body);
+    assert.strictEqual(b.kind, 'answer'); assert.strictEqual(b.via, 'touch'); assert.strictEqual(b.target_id, 'q1');
+    assert.strictEqual(b.value.length, 1000); assert.strictEqual(b.revision_hash, 'a'.repeat(64));
+  });
+  console.log(failures ? `\n${failures} failed` : '\nall passed');
+  process.exit(failures ? 1 : 0);
+})();

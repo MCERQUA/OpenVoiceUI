@@ -448,3 +448,13 @@ def test_p3_non_string_via_and_deep_payload_return_422_not_500(world):
     assert r_deep.status_code == 422 and r_deep.get_json()['error'] == 'payload_too_deep'
 
 
+
+
+def test_answer_value_length_cap_server_side(world):
+    """PR734: the 1000-char cap on an answer must hold on the server, not only in the hub client slice."""
+    a = world['a']
+    assert a.owner('POST', f'{B}/takeoff/jobs', json={'job': 'cap-job', 'title': 'Cap'}).status_code == 201
+    ok = a.owner('POST', f'{B}/takeoff/jobs/cap-job/state', json={'kind': 'answer', 'target_id': 'q1', 'value': 'x' * 1000, 'via': 'touch'})
+    assert ok.status_code in (200, 201)
+    r = a.owner('POST', f'{B}/takeoff/jobs/cap-job/state', json={'kind': 'answer', 'target_id': 'q1', 'value': 'x' * 1001, 'via': 'touch'})
+    assert r.status_code == 422 and r.get_json()['error'] == 'value_too_long'
