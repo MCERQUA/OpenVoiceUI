@@ -138,9 +138,13 @@ function proofSrc(ctx, proofId) {
   return `/api/biz/v1/takeoff/jobs/${encodeURIComponent(ctx.job)}/rev/${encodeURIComponent(ctx.rev)}/proof/${encodeURIComponent(proofId)}`;
 }
 
-function proofImg(ctx, proofId, caption) {
+function proofImg(ctx, proofId, caption, opts = {}) {
   const src = proofSrc(ctx, proofId);
   if (!src) return '';
+  if (opts.thumb) {
+    const capText = caption ? String(caption) : '';
+    return `<a class="takeoff-proof takeoff-proof--thumb" href="${esc(src)}" target="_blank" rel="noopener" title="${esc(capText || 'Open full-size plan proof')}"><img class="takeoff-proof__img" data-takeoff-proof loading="lazy" alt="${esc(capText || 'Plan crop showing how this was measured')}" src="${esc(src)}">${capText ? `<span class="takeoff-proof__cap">${esc(capText)}</span>` : ''}</a>`;
+  }
   return `<a class="takeoff-proof" href="${esc(src)}" target="_blank" rel="noopener"><img class="takeoff-proof__img" data-takeoff-proof loading="lazy" alt="${esc(caption || 'Plan crop showing how this was measured')}" src="${esc(src)}"></a>`;
 }
 
@@ -567,6 +571,12 @@ function renderItemRow(it, ctx, savedFeedback = {}) {
     <span class="muted" style="font-size:12.5px" data-takeoff-feedback-status role="status" aria-live="polite"></span>
   </div>`;
 
+  const itemProofs = (Array.isArray(it.proofs) ? it.proofs : [])
+    .map(p => proofImg(ctx, p && p.proof_id, p && p.caption, { thumb: true }))
+    .filter(Boolean);
+  const itemProofsHtml = itemProofs.length
+    ? `<div class="takeoff-item-proofs" data-takeoff-item-proofs="${esc(it.item_id || '')}">${itemProofs.join('')}</div>`
+    : '';
   const hasPopup = aspects.length || comps.length || reviewNotes.length;
   return `<div class="takeoff-item" data-line-anchor="${esc(it.line_anchor || it.item_id || '')}" data-takeoff-item="${esc(it.item_id || '')}">
     <div class="takeoff-item__head">
@@ -577,7 +587,7 @@ function renderItemRow(it, ctx, savedFeedback = {}) {
       </div>
     </div>
     ${tradeMeta.length ? `<div class="takeoff-row__meta">${esc(tradeMeta.join(' · '))}</div>` : ''}
-    ${(Array.isArray(it.proofs) ? it.proofs : []).map(p => proofImg(ctx, p && p.proof_id, p && p.caption)).join('')}
+    ${itemProofsHtml}
     ${hasPopup ? `<details class="takeoff-conf-pop" data-takeoff-conf-popup="1">
       <summary><span>Confidence &amp; evidence breakdown</span><span class="muted" style="font-size:12.5px">${aspects.length} aspect${aspects.length === 1 ? '' : 's'}${comps.length ? ` · ${comps.length} factors` : ''}${reviewNotes.length ? ` · ${reviewNotes.length} note${reviewNotes.length === 1 ? '' : 's'}` : ''}</span></summary>
       <div class="takeoff-conf-pop__body">
