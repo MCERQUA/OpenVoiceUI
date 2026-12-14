@@ -12,7 +12,7 @@ import { initTheme, syncControls } from './theme.js';
 import { VIEWS } from './views/index.js';
 import { renderToolDetailPanel } from './views/tools.js';
 import { isAdminHost, adminView, adminShell, loadAdminFeed } from './views/fleet.js';
-import { isBrandVisionEnabledResponse } from './views/brand-vision.js';
+import { isBrandVisionEnabledResponse, shouldProbeBrandVision } from './views/brand-vision.js';
 import { buildSearchIndex, filterSearchItems } from './search.js';
 import { applyEmbedMode, buildFullHubUrl } from './embed.js';
 
@@ -1604,9 +1604,12 @@ async function liveShell() {
   if (api.isLive) { liveShell().catch(() => {}); }
   else await bp;
   if (api.isLive) {
+    const bvPromise = shouldProbeBrandVision(api.tenant())
+      ? api.get('brand.vision')
+      : Promise.resolve({ ok: false, status: 403, code: 'brand_vision_not_enabled' });
     const [, bv] = await Promise.all([
       hydrateToolsCatalogCache(),
-      api.get('brand.vision'),
+      bvPromise,
       hydrateNavState()
     ]);
     setBrandVisionVisible(isBrandVisionEnabledResponse(bv));
