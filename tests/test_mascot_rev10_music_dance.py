@@ -1,4 +1,7 @@
-"""Tests for 3D JamBot rev10 (fixed-UV unfused-armpit GLB) and MusicDance choreography + sing-along lyric sync."""
+"""Tests for 3D JamBot rev10 (fixed-UV unfused-armpit GLB) and MusicDance choreography + sing-along lyric sync.
+
+rev11 added the three motion-captured dance clips to the GLB (43 -> 46 clips); the rev10 meshes, textures and skeleton are
+unchanged and the rev11 specifics are in tests/test_mascot_rev11_mocap_dance.py."""
 
 import hashlib
 import json
@@ -15,8 +18,8 @@ APP_JS = REPO_ROOT / "src" / "app.js"
 INDEX_HTML = REPO_ROOT / "index.html"
 SW_JS = REPO_ROOT / "static" / "sw.js"
 
-EXPECTED_REV10_SHA256 = "94d5943a57a2fdd0180f9f63a4cf8da51f30c06b727df7797e28582c4c40172b"
-EXPECTED_REV10_SIZE = 1653208
+EXPECTED_REV10_SHA256 = "741759e9bd1d5ad04a08352ce87e9ceb127192fc8be265bfd3fc75ccddb300ff"   # rev10 GLB + 3 captured dance clips (rev11)
+EXPECTED_REV10_SIZE = 1875480
 ALLOWED_IMAGE_MIMES = {"image/webp", "image/png"}
 
 
@@ -48,9 +51,9 @@ def _validate_no_ktx2_runtime_crash(g: dict) -> list[str]:
 def test_rev10_glb_integrity_and_armpit_rig():
     assert GLB_PATH.exists(), "jambot-mascot.glb missing"
     raw = GLB_PATH.read_bytes()
-    assert len(raw) == EXPECTED_REV10_SIZE, f"Expected rev10 WebP GLB size {EXPECTED_REV10_SIZE}, got {len(raw)}"
+    assert len(raw) == EXPECTED_REV10_SIZE, f"Expected rev11 WebP GLB size {EXPECTED_REV10_SIZE}, got {len(raw)}"
     digest = hashlib.sha256(raw).hexdigest()
-    assert digest == EXPECTED_REV10_SHA256, f"Expected rev10 GLB sha256 {EXPECTED_REV10_SHA256}, got {digest}"
+    assert digest == EXPECTED_REV10_SHA256, f"Expected rev11 GLB sha256 {EXPECTED_REV10_SHA256}, got {digest}"
 
     g = _parse_glb_json(GLB_PATH)
     # Positive check: production GLB has zero KTX2 / BasisU references and only WebP/PNG images
@@ -86,22 +89,23 @@ def test_rev10_glb_integrity_and_armpit_rig():
     assert all(img.get("mimeType") == "image/webp" for img in images)
 
     clips = {a.get("name") for a in g.get("animations", [])}
-    assert len(clips) == 43, f"Expected all 43 rev10 animation clips, got {len(clips)}"
-    for required in ("idle_breathe", "air_guitar", "spin", "finger_guns", "proud", "tie_flip", "weight_shift"):
+    assert len(clips) == 46, f"Expected the 43 rev10 clips + 3 captured dances, got {len(clips)}"
+    for required in ("idle_breathe", "air_guitar", "spin", "finger_guns", "proud", "tie_flip", "weight_shift",
+                     "dance_hiphop", "dance_groove", "dance_goofy"):
         assert required in clips, f"Missing required clip {required}"
 
 
 def test_cache_busters_and_hooks_wired():
     idx = INDEX_HTML.read_text(encoding="utf-8")
-    assert "src/face/MascotFullFace.js?v=3" in idx
+    assert "src/face/MascotFullFace.js?v=4" in idx
     assert "src/app.js?v=36" in idx
 
     sw_src = SW_JS.read_text(encoding="utf-8")
-    assert "const VERSION = 'v3';" in sw_src
+    assert "const VERSION = 'v4';" in sw_src
 
     face_src = FACE_JS.read_text(encoding="utf-8")
-    assert "/src/face/mascot/engine.js?v=4" in face_src
-    assert "/src/face/mascot/jambot-mascot.glb?v=3" in face_src
+    assert "/src/face/mascot/engine.js?v=5" in face_src
+    assert "/src/face/mascot/jambot-mascot.glb?v=4" in face_src
     assert "musicState" in face_src
     assert "setDanceStyle" in face_src
 

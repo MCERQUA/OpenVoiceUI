@@ -9,6 +9,11 @@
  *     falls back to estimated timings from track metadata lyrics; never calls paid /api/suno endpoints)
  *
  * Drives:
+ *   - Motion-captured full-body dances (clips dance_hiphop / dance_groove / dance_goofy in jambot-mascot.glb, see
+ *     NOTICE-mocap.md): the song style picks the clip, the detected tempo sets its playback speed inside a natural range,
+ *     and the layer blends in and out of the idle pose, between dances and across the loop point. While one plays the
+ *     procedural body layers below are faded out, so the captured movement is never overlaid with a second pelvis sway.
+ *     When the clip is missing or does not fit the frame the procedural layers below run exactly as before.
  *   - Tempo- and style-matched procedural dance & performance layers (hip-hop intro head-bob + foot-tap,
  *     slow/mid guitar playing + singing, energetic dance grooves, chill sway) plus authored flourishes
  *     (air_guitar, spin, finger_guns, proud, tie_flip, juggle, weight_shift).
@@ -26,6 +31,31 @@ const STYLE_PATTERNS = {
 };
 
 const SLOW_HINTS = /\b(slow|ballad|acoustic|soft|gentle|tender|mellow|quiet|unplugged|soulful|lullaby|chill|downtempo)\b/i;
+
+/** Which captured dance(s) a song style uses (guitar keeps the air_guitar clip + strumming layer; no captured dance). */
+const CAPTURE_BY_STYLE = { hiphop: ['dance_hiphop'], dance: ['dance_groove', 'dance_goofy'], chill: ['dance_groove'], guitar: [] };
+/** Step cadence of each recording, steps per minute (counted from the foot lifts of the clip). The takes are free dances with no
+ *  beat grid, so this is the speed at which they read as natural, not a tempo they were played at. */
+const CAPTURE_BPM = { dance_groove: 100, dance_hiphop: 100, dance_goofy: 110 };
+/** natural playback range: faster looks frantic, slower looks like slow motion */
+const CAPTURE_RATE = { min: 0.8, max: 1.3 };
+const CAPTURE_RATE_CHILL = { min: 0.75, max: 1.0 };
+
+/**
+ * Playback speed of a captured dance for a song at `bpm`: the song's tempo is folded to the octave (x0.5, x1, x2) whose speed
+ * is closest to the recording's own cadence, then kept inside the natural range.
+ */
+export function captureRate(clip, bpm, style) {
+  const nominal = CAPTURE_BPM[clip] || 100;
+  const b = clamp(Number(bpm) || nominal, 50, 200);
+  let best = 1, bestErr = Infinity;
+  for (const m of [0.5, 1, 2]) {
+    const err = Math.abs(Math.log((b * m) / nominal));
+    if (err < bestErr) { bestErr = err; best = (b * m) / nominal; }
+  }
+  const r = style === 'chill' ? CAPTURE_RATE_CHILL : CAPTURE_RATE;
+  return clamp(best, r.min, r.max);
+}
 
 /** Exact same slug rule as default-pages/sing-along.html */
 export function slugifyTrack(filename) {
@@ -308,6 +338,8 @@ export class MusicDance {
     this.lastTrackTime = 0;
     this.lastFlair = '';
     this.time = 0;
+    this.capture = '';         // captured dance clip the layer currently asks for ('' = none)
+    this.captureRate = 1;
   }
 
   setStyleOverride(style) {
@@ -429,6 +461,7 @@ export class MusicDance {
     if (this.danceW < 0.004 && !wantActive) this.danceW = 0;
 
     if (!tel || !tel.active) {
+      this._driveCapture(rig, null);
       this.phase = 'idle';
       this.singAmp = 0;
       this.currentWord = '';
@@ -446,6 +479,7 @@ export class MusicDance {
 
     // Smooth audio feature averages for unknown-genre classification
     const a = this.audioAvg;
+    if (a.samples === 0) { a.energy = tel.energy; a.bpm = clamp(tel.bpm || 104, 65, 175); }   // start from the first reading, not from zero
     const k = Math.min(1, dt * 1.4);
     a.samples++;
     a.subBass += (tel.subBass - a.subBass) * k;
@@ -524,10 +558,34 @@ export class MusicDance {
       this._publishMouth(this.singAmp > 0.03 ? this.singAmp : 0);
     }
 
+    // Captured full-body dance (released while the voice is busy)
+    this._driveCapture(rig, wantActive ? tel : null);
+
     // Authored clip orchestration (only when dance is active and voice is idle)
     if (wantActive && rig) {
       this._driveClips(rig, tel);
     }
+  }
+
+  /** Ask the rig for the captured dance that fits this song, or release the layer (tel null). */
+  _driveCapture(rig, tel) {
+    if (!rig || typeof rig.setCapture !== 'function') { this.capture = ''; return; }
+    let want = '';
+    if (tel) {
+      const list = CAPTURE_BY_STYLE[this.style] || [];
+      want = list[0] || '';
+      if (list.length > 1) {
+        // pop / EDM: the playful dance when the track is fast and loud, the groove otherwise (sticks until the song changes pace)
+        const hot = this.bpm >= 112 && (this.audioAvg.energy || 0) >= 0.5;
+        const cold = this.bpm < 104 || (this.audioAvg.energy || 0) < 0.4;
+        if (hot) this.captureHot = true; else if (cold) this.captureHot = false;
+        want = this.captureHot ? list[1] : list[0];
+      }
+    }
+    const rate = want ? captureRate(want, this.bpm, this.style) : 1;
+    // no captured dance for this style, a missing clip, or a frame it does not fit: the procedural layers carry the dance
+    this.capture = rig.setCapture(want, rate) ? want : '';
+    this.captureRate = rate;
   }
 
   _publishMouth(val) {
@@ -561,6 +619,10 @@ export class MusicDance {
     } else {
       this.guitarClipActive = false;
     }
+
+    // A captured dance already fills the body with movement; a flourish would cross-fade the planted feet into another stance
+    // (foot skating), so none start by themselves while it plays (a click or a voice turn still plays its own clip).
+    if (this.capture) return;
 
     // Occasional high-energy / chorus flourishes (never during intro head-bob!)
     if (this.phase === 'intro' || os || this.time < this.nextFlairAt) return;
@@ -596,8 +658,17 @@ export class MusicDance {
     // Reduce procedural arm/torso override slightly while an authored flourish clip is playing
     const osName = rig.oneShot ? rig.oneShot.getClip().name : '';
     const authoredArms = osName && osName !== 'idle_breathe' && osName !== 'talk_idle' && osName !== 'weight_shift';
-    const armW = authoredArms ? w * 0.18 : w;
-    const bodyW = authoredArms && osName === 'spin' ? w * 0.2 : w;
+    let armW = authoredArms ? w * 0.18 : w;
+    let bodyW = authoredArms && osName === 'spin' ? w * 0.2 : w;
+    // A captured dance owns the whole body: fade the procedural body / arm layers out with it (no second pelvis sway on top);
+    // only the singing head lift below stays. It fades back in as the layer is released (style change, voice turn, music stopped).
+    const capW = clamp(rig.cap ? rig.cap.e : 0, 0, 1);     // follows the layer's own fade, also while it is being released
+    if (capW > 0) {
+      armW *= 1 - capW; bodyW *= 1 - capW;
+      const sing = this.phase === 'singing' && this.singAmp > 0.06 ? (0.35 + this.singAmp * 0.65) : 0;
+      if (sing > 0) rig.rot(B.Head, X, -sing * 3.5 * DEG * w * capW);
+      if (capW >= 0.999) return;
+    }
 
     const p = this.beatPhase;
     const beatSin = Math.sin(p * Math.PI * 2);
@@ -799,6 +870,8 @@ export class MusicDance {
       word: this.currentWord,
       line: this.currentLine,
       track: this.trackKey,
+      capture: this.capture,
+      captureRate: +this.captureRate.toFixed(2),
     };
   }
 }
