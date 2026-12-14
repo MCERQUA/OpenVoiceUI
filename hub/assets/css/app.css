@@ -1109,6 +1109,21 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:now
   display:flex;flex-direction:column;gap:8px;
 }
 .takeoff-proof__img{max-width:100%;height:auto;border-radius:6px;border:1px solid var(--outline-variant)}
+.takeoff-item-proofs{
+  display:grid;grid-template-columns:repeat(auto-fill,minmax(148px,1fr));gap:10px;margin-top:4px;
+}
+.takeoff-proof--thumb{
+  display:flex;flex-direction:column;gap:6px;padding:6px;text-decoration:none;color:var(--on-surface);
+  border-radius:var(--radius-control);background:var(--surface-container-low);border:1px solid var(--outline-variant);
+  min-width:0;transition:border-color .15s,background .15s;
+}
+.takeoff-proof--thumb:hover{border-color:var(--primary);background:var(--surface-container)}
+.takeoff-proof--thumb .takeoff-proof__img{width:100%;height:96px;object-fit:cover;display:block}
+.takeoff-proof__cap{
+  font-size:11.5px;line-height:1.35;color:var(--on-surface-variant);
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;
+}
+.takeoff-evidence .takeoff-proof__img{max-width:180px;max-height:112px;width:auto;height:auto;object-fit:cover;display:block}
 .takeoff-answer-form{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:6px}
 .takeoff-answer-form .takeoff-input{flex:1;min-width:200px;min-height:44px}
 .takeoff-answer-form .btn{min-height:44px}
