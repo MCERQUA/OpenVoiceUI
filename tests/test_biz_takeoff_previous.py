@@ -405,3 +405,61 @@ def test_resolve_inside_is_separator_aware(tmp_path):
     with pytest.raises(_takeoff.TakeoffError) as ei:
         _takeoff._resolve_prev_inside(base, ['..', 'uploads2', 'x.pdf'], 'x.pdf')
     assert ei.value.code == 'previous_file_outside'
+
+
+# ---------------------------------------------------------------- hardening: long names, total size cap
+
+@pytest.mark.parametrize('shape', ['rel', 'name_only'])
+def test_previous_overlong_name_component_is_422_not_500(cells, shape):
+    c = cells['acme']
+    long = 'a' * 300 + '.pdf'
+    e = ({'name': long, 'rel_path': 'openvoiceui/uploads/estimates/' + long} if shape == 'rel'
+         else {'name': long})
+    _make_job(c['root'], 'acme', 'old-long-20261125', [e])
+    _refused(c, 'old-long-20261125', 'previous_file_outside')
+
+
+def test_previous_oserror_while_resolving_is_422(cells, monkeypatch):
+    c = cells['acme']
+    _write(c['uploads'] / 'estimates' / 'x.pdf', PDF)
+    _make_job(c['root'], 'acme', 'old-oserr-20261125',
+              [{'name': 'x.pdf', 'rel_path': 'openvoiceui/uploads/estimates/x.pdf'}])
+
+    real_is_symlink = Path.is_symlink
+
+    def boom(self):
+        if self.name == 'x.pdf':
+            raise OSError(36, 'File name too long')
+        return real_is_symlink(self)
+    monkeypatch.setattr(Path, 'is_symlink', boom)
+    _refused(c, 'old-oserr-20261125', 'previous_file_missing')
+
+
+def test_previous_total_size_cap_refused_before_any_hashing(cells, monkeypatch):
+    c = cells['acme']
+    _write(c['uploads'] / 'estimates' / 'a.pdf', PDF)
+    _write(c['uploads'] / 'estimates' / 'b.pdf', PDF + b'b')
+    monkeypatch.setattr(_takeoff, 'MAX_PREVIOUS_TOTAL_BYTES', len(PDF) + 1)
+
+    def no_hash(*a, **k):
+        raise AssertionError('hashed before the size cap was checked')
+    monkeypatch.setattr(_takeoff, '_hash_previous_source', no_hash)
+    _make_job(c['root'], 'acme', 'old-cap-20261125', [
+        {'name': 'a.pdf', 'rel_path': 'openvoiceui/uploads/estimates/a.pdf'},
+        {'name': 'b.pdf', 'rel_path': 'openvoiceui/uploads/estimates/b.pdf'}])
+    _refused(c, 'old-cap-20261125', 'previous_files_too_large')
+
+
+def test_route_overlong_name_is_422(world, tmp_path):
+    a = world['a']
+    up = tmp_path / 'uploads-a'
+    (up / 'estimates').mkdir(parents=True)
+    a.app.config['TAKEOFF_UPLOADS_ROOT'] = str(up)
+    a.app.config['PROPAGATE_EXCEPTIONS'] = False
+    a.app.testing = False
+    long = 'a' * 300 + '.pdf'
+    _make_job(a.db_dir / 'takeoff', a.tenant, 'old-rlong-20261130',
+              [{'name': long, 'rel_path': 'openvoiceui/uploads/estimates/' + long}])
+    r = a.owner('POST', f'{B}/takeoff/jobs/old-rlong-20261130/start', json={'owner_words': WORDS})
+    assert r.status_code == 422, r.data[:200]
+    assert r.get_json()['error'] == 'previous_file_outside'
