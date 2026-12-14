@@ -13,6 +13,7 @@ import * as brandVision from './brand-vision.js';
 import * as ask from './ask.js';
 import * as account from './account.js';
 import * as ads from './ads.js';
+import * as adsx from './ads-insights.js';
 import * as finances from './finances.js';
 import * as inventory from './inventory.js';
 import * as schedule from './schedule.js';
@@ -94,6 +95,12 @@ export const VIEWS = {
   'ads.overview':  ads.overview,
   'ads.results':   ads.results,
   'ads.terms':     ads.terms,
+  'ads.funnel':    adsx.funnel,
+  'ads.whenwhere': adsx.whenWhere,
+  'ads.bids':      adsx.bids,
+  'ads.adquality': adsx.adQuality,
+  'ads.keywords':  adsx.keywords,
+  'ads.tracking':  adsx.tracking,
   'ads.requests':  ads.requests,
   'ads.updates':   ads.updates,
   'ads.tests':     ads.tests,

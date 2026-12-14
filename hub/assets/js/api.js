@@ -176,6 +176,12 @@ export const SOURCES = {
                            [`${ADS_BASE}/tables/campaign_by_date`, { limit: 5000 }]], fixture:null, ready:'live' },
   'ads.terms':     { live:[[`${ADS_BASE}/tables/search_terms`, { limit: 5000 }]], fixture:null, ready:'live' },
   'ads.adtext':    { live:[[`${ADS_BASE}/tables/ads`, { limit: 200 }]], fixture:null, ready:'live' },
+  'ads.share':     { live:[[`${ADS_BASE}/tables/impression_share_by_date`, { limit: 5000 }]], fixture:null, ready:'live' },
+  'ads.segments':  { live:[[`${ADS_BASE}/tables/segment_by_date`, { limit: 5000 }]], fixture:null, ready:'live' },
+  'ads.keywords':  { live:[[`${ADS_BASE}/tables/keywords`, { limit: 2000 }]], fixture:null, ready:'live' },
+  'ads.adquality': { live:[[`${ADS_BASE}/tables/ads`, { limit: 200 }]], fixture:null, ready:'live' },
+  'ads.tracking':  { live:[[`${ADS_BASE}/tables/conversion_actions`, { limit: 200 }],
+                           [`${ADS_BASE}/tables/conversion_by_date`, { limit: 5000 }]], fixture:null, ready:'live' },
   'ads.requests':  { live:[[`${BIZ_BASE}/task`, { where: JSON.stringify({ ads_request: true }), limit: 200, sort: '-updated_at' }]],
                      fixture:null, ready:'live' },
   // Your Tools catalog (primary live endpoint: merged canvas-manifest + app_pages; fixture has test_data:true)
