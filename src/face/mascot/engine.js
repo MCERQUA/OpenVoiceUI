@@ -1234,7 +1234,7 @@ export async function mount(opts) {
     last = now;
     if (st.frames % 30 === 29 && freeRect().key !== chromeKey) { layout(); crect = canvas.getBoundingClientRect(); st.lastQuad = ''; }
     behave();
-    dance.step(dt, appState !== 'idle', rig);
+    dance.step(dt, appState === 'speaking' || appState === 'thinking', rig);   // 'listening' (open call, mic hot) is passive: music keeps dancing; only a voice turn yields
     rig.update(dt, false, dance);
     rig.render();
     placeFace();
