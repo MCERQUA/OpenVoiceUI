@@ -1,12 +1,12 @@
 {
- "commit": "6761dd8444a57bfafd1313913d91319845ce3850",
+ "commit": "da8057baae7b4b6a9089e58872ccb868cbb02e2b",
  "file_count": 40,
  "fixtures_dropped": true,
  "repo": "MCERQUA/jamdash",
  "sha256": {
-  "assets/css/app.css": "1fc646ec17029c6a444976a088571a821ab68e873972f30fbdfa5e69a2225b42",
-  "assets/css/jamdash.css": "a830becfb81c5de8366937dd6a135b898974c4311fabec08b98f7b8ae26d53eb",
-  "assets/css/tokens.css": "f7d4b27431abf8577e06be33b3eb8498006546d38e097749499126f35bd08cd3",
+  "assets/css/app.css": "6a03ad4198411cc48d14528328a080994b0a69382c1c42439e745e95aee3b95d",
+  "assets/css/jamdash.css": "a93242218477e99ff93d55a16bf535a6731a166fd3e791344609226e0395307e",
+  "assets/css/tokens.css": "b89964068f8397fc811651b7a01e229839bfebdea4eef800a8dc0e93c8608397",
   "assets/img/jambot-mark.jpg": "69919988bc830ea9c39c73d581f54a9c59476601556d1b3ef6242196f61ce5a0",
   "assets/js/adapters.js": "75b09a757de990d88142956d0e5257072c0fd03b17b58b44e0617d343cce8ad4",
   "assets/js/api.js": "5d2847fbbcddbd1425cb4f0eee1604bbc467668aee420a232e8fbc673f608407",
@@ -43,7 +43,7 @@
   "assets/js/views/team.js": "4b094759bc5b195d5e30872a2173a45db916013a08b6d87c5260aa4f4bffc182",
   "assets/js/views/tools.js": "04c23a1a02e538578034cc1fe4a6d5349fa1cc449668cd1fbacc46ce05e84d99",
   "assets/js/views/website.js": "15056ea05bb4f8e777f24b2ba0de7886995dc8889e6ca758885f11a3f06a5d7d",
-  "index.html": "fdfe8b9a2edb9ceb4b669b3b8e906f9f7af389b9baf76929621580de07ebec3e"
+  "index.html": "84ed1e245e229effbf9752300812c26e08a0036806f33ea9578a89ce2fa5277b"
  },
- "vendored_at": "2026-12-15T05:40:22Z"
+ "vendored_at": "2026-12-15T05:45:56Z"
 }

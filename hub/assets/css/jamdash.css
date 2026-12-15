@@ -1,4 +1,4 @@
-/* jamdash.css f7d4b27431ab 2026-12-15 */
+/* jamdash.css b89964068f83 2026-12-15 */
 /* ==========================================================================
    JamDash — SINGLE SOURCE OF TRUTH Design Tokens (Admin + Client Hub)
    Shared by BOTH admin JamDash (jamdash.jam-bot.com) and client JamDash hub
@@ -114,14 +114,14 @@
   color-scheme:dark;
 
   --ground:#0a0a0c;                     /* ink */
-  --surface:#19171a;                    /* panel */
-  --surface-container-low:#121114;      /* coal */
-  --surface-container:#221f22;          /* panel-2 */
+  --surface:#181818;                    /* neutral dark panel (0 violet) */
+  --surface-container-low:#121212;      /* neutral coal (0 violet) */
+  --surface-container:#202020;          /* neutral panel-2 (0 violet) */
   --surface-container-high:#2a2325;     /* line-soft */
   --surface-topbar:rgba(10,10,12,.90);
-  --surface-rail:rgba(18,17,20,.96);
+  --surface-rail:rgba(18,18,18,.96);    /* neutral dark rail (0 violet) */
   --surface-scrim:rgba(0,0,0,.68);
-  --surface-table-head:#121114;
+  --surface-table-head:#121212;
   --surface-row-hover:rgba(0,136,255,.08);
 
   --ink:#f6f1ea;                        /* bone */
@@ -185,14 +185,14 @@
     color-scheme:dark;
 
     --ground:#0a0a0c;
-    --surface:#19171a;
-    --surface-container-low:#121114;
-    --surface-container:#221f22;
+    --surface:#181818;
+    --surface-container-low:#121212;
+    --surface-container:#202020;
     --surface-container-high:#2a2325;
     --surface-topbar:rgba(10,10,12,.90);
-    --surface-rail:rgba(18,17,20,.96);
+    --surface-rail:rgba(18,18,18,.96);
     --surface-scrim:rgba(0,0,0,.68);
-    --surface-table-head:#121114;
+    --surface-table-head:#121212;
     --surface-row-hover:rgba(0,136,255,.08);
 
     --ink:#f6f1ea;
