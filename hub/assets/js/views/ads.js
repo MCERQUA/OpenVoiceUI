@@ -65,7 +65,7 @@ async function gateSection(api, sum, ads) {
   if (!sum.ok) {
     if (sum.kind === 'not_connected') return block({ body: notConnected('Advertising numbers', 'This demo workspace has no ad account behind it.') });
     return block({ body: empty({ icon: 'cloud_off', title: "Can't show your ad numbers right now",
-      note: sum.error ? `Reason: ${sum.error}. Nothing is lost, try again in a minute.` : 'Nothing is lost, try again in a minute.' }) });
+      note: 'Nothing is lost — try again in a minute.' }) });
   }
   if (!ads) return block({ body: notConnected('Advertising', 'This server does not report ad numbers yet.') });
   if (ads.state === 'live') return null;
@@ -179,7 +179,7 @@ export async function results({ api }) {
   const f = fmt(cfg);
   const [res, leadsBlock] = await Promise.all([api.get('ads.results'), recentLeads(api)]);
   if (!res.ok) return `${head}${block({ body: empty({ icon: 'cloud_off', title: "Can't show campaign numbers right now",
-    note: res.error ? `Reason: ${res.error}.` : '' }) })}${leadsBlock}`;
+    note: 'Nothing is lost — try again in a minute.' }) })}${leadsBlock}`;
   const r = res.data;
   const whole = r.complete;
   const rows = r.campaigns.map(x => ({ ...x, cpc: div(x.spend, x.conversions) }));
@@ -228,7 +228,7 @@ export async function terms({ api }) {
   if (gate) return `${head}${gate}`;
   const f = fmt(cfg);
   const res = await api.get('ads.terms');
-  if (!res.ok) return `${head}${block({ body: empty({ icon: 'cloud_off', title: "Can't show search terms right now", note: res.error ? `Reason: ${res.error}.` : '' }) })}`;
+  if (!res.ok) return `${head}${block({ body: empty({ icon: 'cloud_off', title: "Can't show search terms right now", note: 'Nothing is lost — try again in a minute.' }) })}`;
   const d = res.data;
   if (!d.rows) return `${head}${freshness(ads, f)}${block({ body: empty({ icon: 'search', title: 'No search terms recorded yet',
     note: 'They appear after the ad account reports them. Nothing is estimated in the meantime.' }) })}`;
@@ -264,7 +264,7 @@ async function loadRecords(api, key) {
     if (res.kind === 'not_connected') return { html: notConnected('Advertising work', 'This demo workspace has no ad work behind it.'), cfg };
     const packOff = res.status === 404 || (res.status === 400 && !cfgRes.ok && cfgRes.status === 404);
     if (packOff) return { html: adsPackSwitchOnCard(key), rawCard: true, cfg };
-    return { html: empty({ icon: 'cloud_off', title: "Can't show this right now", note: res.error ? `Reason: ${res.error}. Nothing is lost, try again in a minute.` : 'Nothing is lost, try again in a minute.' }), cfg };
+    return { html: empty({ icon: 'cloud_off', title: "Can't show this right now", note: 'Nothing is lost — try again in a minute.' }), cfg };
   }
   return { cfg, data: res.data };
 }

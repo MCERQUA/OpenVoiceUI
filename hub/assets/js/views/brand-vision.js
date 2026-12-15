@@ -408,8 +408,7 @@ export async function vision({ api }) {
     return `${head}${empty({
       icon: 'cloud_off',
       title: 'Couldn\'t load your brand story, try again',
-      note: res && res.error ? `Reason: ${res.error}. Nothing is lost — try again in a minute.`
-                             : 'Nothing is lost — try again in a minute.'
+      note: 'Nothing is lost — try again in a minute.'
     })}`;
   }
 

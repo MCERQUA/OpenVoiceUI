@@ -330,7 +330,7 @@ export async function articles({ api }) {
       ${subTabBar('articles')}
       ${block({ body: notConnectedChart({
         label: 'Website articles',
-        note: artRes.ok ? `No articles have been created for ${folder} yet` : (artRes.error || 'No articles recorded yet'),
+        note: artRes.ok ? `No articles have been created for ${folder} yet` : 'Nothing is lost — try again in a minute.',
         icon: 'article'
       }) })}`;
   }

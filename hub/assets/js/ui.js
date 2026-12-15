@@ -247,8 +247,7 @@ export function liveBody(res, render, { what = 'this', icon: ic } = {}) {
   return empty({
     icon: ic || 'cloud_off',
     title: `Can't show ${what} right now`,
-    note: res && res.error ? `Reason: ${res.error}. Nothing is lost — try again in a minute.`
-                           : 'Nothing is lost — try again in a minute.'
+    note: 'Nothing is lost — try again in a minute.'
   });
 }
 const cap1 = s => String(s).charAt(0).toUpperCase() + String(s).slice(1);

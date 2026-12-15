@@ -8,8 +8,8 @@ import { shared } from './ads.js';
 
 const { loadSummary, gateSection, fmt, freshness, currencyNote, platformLabel, dayLabel, humanize, div, isNum, statusPill } = shared;
 
-const cantShow = (what, res) => block({ body: empty({ icon: 'cloud_off', title: `Can't show ${what} right now`,
-  note: res && res.error ? `Reason: ${res.error}. Nothing is lost, try again in a minute.` : 'Nothing is lost, try again in a minute.' }) });
+const cantShow = (what) => block({ body: empty({ icon: 'cloud_off', title: `Can't show ${what} right now`,
+  note: 'Nothing is lost — try again in a minute.' }) });
 const noneYet = (icon, title, noteText) => block({ body: empty({ icon, title, note: noteText }) });
 const partial = d => (d.complete ? '' : note('Only part of the rows could be read, so these are not shown as the whole picture.', 'warn'));
 const pctOf = v => (isNum(v) ? `${(v * 100).toFixed(1)}%` : '—');

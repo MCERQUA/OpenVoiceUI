@@ -322,9 +322,7 @@ export async function list({ api, hash, params } = {}) {
           body: empty({
             icon: 'cloud_off',
             title: "Can't show your takeoffs right now",
-            note: res && res.error
-              ? `Reason: ${res.error}. Nothing is lost — try again in a minute.`
-              : 'Nothing is lost — try again in a minute.'
+            note: 'Nothing is lost — try again in a minute.'
           })
         })}
       </div>
@@ -674,7 +672,7 @@ export async function detail({ api, jobId, tab = 'measurements', hash = '' } = {
             ${empty({
               icon: 'sync',
               title: 'This takeoff was just updated',
-              note: res.error || 'Refresh to load the latest matching revision so numbers stay consistent.'
+              note: 'Refresh to load the latest matching revision so numbers stay consistent.'
             })}
             <div class="takeoff-empty-actions">
               <button type="button" class="btn btn--primary" data-takeoff-refresh>${icon('refresh')}Refresh takeoff</button>
@@ -750,9 +748,7 @@ export async function detail({ api, jobId, tab = 'measurements', hash = '' } = {
           body: empty({
             icon: 'cloud_off',
             title: "Can't load this takeoff right now",
-            note: res && res.error
-              ? `Reason: ${res.error}. Nothing is lost — try again in a minute.`
-              : 'Nothing is lost — try again in a minute.'
+            note: 'Nothing is lost — try again in a minute.'
           })
         })}
       </div>

@@ -64,7 +64,7 @@ async function checkSocialPack(api, { title, sub }) {
   const socialEnabled = Boolean(packsRes.ok && packsRes.data && packsRes.data.social_enabled === true);
   if (!socialEnabled) {
     const reason = !packsRes.ok && packsRes.status && packsRes.status !== 404
-      ? `Social Media is not enabled for this business right now (${packsRes.error || 'pack check unavailable'}).`
+      ? 'Social Media is not enabled for this business right now.'
       : 'Social Media (pack:social) is not enabled for this business yet. Ask your team when you are ready to turn it on.';
     return {
       enabled: false,
