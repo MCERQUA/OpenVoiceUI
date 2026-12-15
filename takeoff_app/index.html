@@ -1,58 +1,123 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Takeoff System</title>
+  <title>Takeoff System — JamBot</title>
   <link rel="stylesheet" href="/hub/assets/css/tokens.css">
-  <style>
-    body {
-      margin: 0;
-      background: var(--ground, #f6f1ea);
-      color: var(--on-surface, #1d1810);
-      font-family: var(--font-body, system-ui, -apple-system, sans-serif);
-      min-height: 100vh;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: 24px;
+  <link rel="stylesheet" href="/takeoff/assets/css/takeoff.css">
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "/takeoff/assets/vendor/three/three.module.min.js",
+      "three/addons/": "/takeoff/assets/vendor/three/addons/"
     }
-    .shell {
-      max-width: 560px;
-      width: 100%;
-      background: var(--surface, #ffffff);
-      border: 1px solid var(--outline-variant, #d9cbb0);
-      border-radius: var(--radius, 12px);
-      padding: 24px;
-    }
-    h1 {
-      margin: 0 0 8px;
-      font-family: var(--font-display, system-ui, sans-serif);
-      font-size: 1.35rem;
-    }
-    p {
-      margin: 0 0 16px;
-      color: var(--on-surface-variant, #5a5046);
-      line-height: 1.5;
-    }
-    a.btn {
-      display: inline-flex;
-      align-items: center;
-      min-height: 44px;
-      padding: 0 16px;
-      border-radius: var(--radius-control, 8px);
-      background: var(--primary, #1d1810);
-      color: var(--on-primary, #f6f1ea);
-      text-decoration: none;
-      font-weight: 600;
-    }
-  </style>
+  }
+  </script>
 </head>
 <body>
-  <main class="shell" data-takeoff-shell="pr1-boot">
-    <h1>Takeoff System</h1>
-    <p>Standalone takeoff route and backend API are active. Full workspace UI ships in PR #2.</p>
-    <a class="btn" href="/hub/#/takeoffs">Back to JamDash</a>
-  </main>
+  <div class="tk-app" id="tkApp" data-nav-collapsed="0" data-tv="0">
+    <!-- Top Bar -->
+    <header class="tk-topbar" role="banner">
+      <div class="tk-topbar__left">
+        <button type="button" class="tk-btn tk-btn--icon tk-mobile-menu-btn" id="tkMenuToggle" aria-label="Toggle navigation" aria-expanded="false">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+        </button>
+        <div class="tk-brand">
+          <span class="tk-brand__title">Takeoff System</span>
+          <span class="tk-brand__tenant" id="tkTenantLabel"></span>
+        </div>
+        <div class="tk-job-picker">
+          <label class="sr-only" for="tkJobSelect">Active takeoff job</label>
+          <select id="tkJobSelect" class="tk-select" aria-label="Select takeoff job"></select>
+          <label class="sr-only" for="tkRevSelect">Active revision</label>
+          <select id="tkRevSelect" class="tk-select tk-select--rev" aria-label="Select revision" hidden></select>
+          <span id="tkStatusPill" class="tk-pill tk-pill--neutral" hidden></span>
+        </div>
+      </div>
+      <div class="tk-topbar__right">
+        <button type="button" class="tk-btn tk-btn--ghost" id="tkTvToggle" aria-pressed="false" title="Toggle TV review mode">TV Mode</button>
+        <button type="button" class="tk-btn tk-btn--ghost" id="tkThemeToggle" aria-pressed="false" title="Switch light and dark theme">Dark</button>
+        <button type="button" class="tk-btn tk-btn--primary" id="tkNewBtn" data-view="new">+ New Takeoff</button>
+        <a class="tk-btn tk-btn--outline" id="tkBackHub" href="/hub/#/takeoffs">Back to JamDash</a>
+      </div>
+    </header>
+
+    <!-- Banners: sample data, stale revision 409, offline, voice proposal -->
+    <div id="tkBanners" class="tk-banners" aria-live="polite"></div>
+
+    <!-- Workspace body -->
+    <div class="tk-body">
+      <aside class="tk-rail" id="tkRail" aria-label="Takeoff system sections">
+        <nav class="tk-nav" id="tkNav"></nav>
+        <div class="tk-rail__foot">
+          <button type="button" class="tk-btn tk-btn--ghost tk-btn--full" id="tkCollapseNav">Collapse menu</button>
+        </div>
+      </aside>
+      <div class="tk-scrim" id="tkScrim" hidden></div>
+
+      <main class="tk-main" id="tkMain" tabindex="-1">
+        <div class="tk-loading" id="tkLoading">Loading takeoff workspace...</div>
+      </main>
+    </div>
+
+    <!-- Mobile bottom tab bar -->
+    <nav class="tk-tabbar" id="tkTabbar" aria-label="Quick navigation"></nav>
+
+    <!-- TV Mode persistent voice hints bar -->
+    <div class="tk-tv-bar" id="tkTvBar" hidden>
+      <strong>What you can say:</strong>
+      <span>"Open plans"</span>
+      <span>"Next check"</span>
+      <span>"Show proof"</span>
+      <span>"Confirm" / "Looks right"</span>
+      <span>"Flag this line"</span>
+    </div>
+
+    <!-- Bottom-right Jambot Corner Character & Assistant Drawer -->
+    <div class="tk-jambot" id="tkJambot">
+      <div class="tk-jambot__panel" id="tkJambotPanel" role="dialog" aria-label="Jambot Takeoff Assistant" hidden>
+        <div class="tk-jambot__head">
+          <div class="tk-jambot__head-id">
+            <img src="/takeoff/assets/img/jambot-eyes-bust.webp" alt="JamBot" width="36" height="36">
+            <div>
+              <strong>JamBot Assistant</strong>
+              <span class="tk-muted" id="tkJambotCtx">Ready to review</span>
+            </div>
+          </div>
+          <button type="button" class="tk-btn tk-btn--icon" id="tkJambotClose" aria-label="Close assistant">x</button>
+        </div>
+        <div class="tk-jambot__body" id="tkJambotBody">
+          <p class="tk-muted">Every takeoff action works by hand or by voice. Confirming marks is always human-only.</p>
+          <div class="tk-jambot__actions">
+            <button type="button" class="tk-btn tk-btn--outline tk-btn--sm" data-jb-act="next-check">Check next flagged line</button>
+            <button type="button" class="tk-btn tk-btn--outline tk-btn--sm" data-jb-act="open-plans">Open Plans &amp; Measure</button>
+            <button type="button" class="tk-btn tk-btn--outline tk-btn--sm" data-jb-act="refresh">Refresh latest revision</button>
+          </div>
+          <div class="tk-jambot__hints">
+            <div class="tk-label">What you can say</div>
+            <ul>
+              <li>"Show proof for this line"</li>
+              <li>"Answer question one..."</li>
+              <li>"Propose mark verified" then "Looks right"</li>
+              <li>"Open 3D view" or "Open handoff"</li>
+            </ul>
+          </div>
+          <div id="tkJambotLastAction" class="tk-jambot__last" hidden></div>
+        </div>
+      </div>
+      <button type="button" class="tk-jambot__fab" id="tkJambotFab" aria-expanded="false" aria-controls="tkJambotPanel" title="JamBot Takeoff Assistant">
+        <img src="/takeoff/assets/img/jambot-eyes-bust.webp" alt="JamBot character" width="56" height="56">
+        <span class="tk-jambot__badge" id="tkJambotBadge" hidden>0</span>
+      </button>
+    </div>
+
+    <!-- Modal container (proof lightbox, correction dialog) -->
+    <div class="tk-modal-backdrop" id="tkModalBackdrop" hidden>
+      <div class="tk-modal" id="tkModal" role="dialog" aria-modal="true"></div>
+    </div>
+  </div>
+
+  <script type="module" src="/takeoff/assets/js/app.js"></script>
 </body>
 </html>
