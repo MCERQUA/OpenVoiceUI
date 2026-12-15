@@ -18,7 +18,7 @@
 window.MascotFullFace = (function () {
     'use strict';
 
-    const ENGINE = '/src/face/mascot/engine.js?v=5';
+    const ENGINE = '/src/face/mascot/engine.js?v=6';
     const GLB = '/src/face/mascot/jambot-mascot.glb?v=4';
 
     let _run = null, _token = 0, _status = 'idle', _error = '';

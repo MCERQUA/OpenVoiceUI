@@ -104,7 +104,7 @@ def test_cache_busters_and_hooks_wired():
     assert "const VERSION = 'v4';" in sw_src
 
     face_src = FACE_JS.read_text(encoding="utf-8")
-    assert "/src/face/mascot/engine.js?v=5" in face_src
+    assert "/src/face/mascot/engine.js?v=6" in face_src
     assert "/src/face/mascot/jambot-mascot.glb?v=4" in face_src
     assert "musicState" in face_src
     assert "setDanceStyle" in face_src
