@@ -135,6 +135,25 @@ def register(bp, api, ctx):
         except _takeoff.TakeoffError as exc:
             return _handle_error(tool, tenant, t0, exc)
 
+    @bp.get(f'{api}/takeoff/archive')
+    def takeoff_archive():
+        tool = f'GET {api}/takeoff/archive'
+        t0, tenant, root, _, err = _preflight(tool)
+        if err:
+            return err
+        from services.biz import quoting_view as _qv
+        from services.paths import CANVAS_PAGES_DIR as _DEFAULT_CANVAS_DIR
+        ws_cfg = current_app.config.get('TAKEOFF_QUOTING_WORKSPACE')
+        ws_dir = Path(ws_cfg) if ws_cfg else _qv.resolve_workspace()
+        cv_cfg = current_app.config.get('TAKEOFF_CANVAS_PAGES_DIR')
+        cv_dir = Path(cv_cfg) if cv_cfg else Path(_DEFAULT_CANVAS_DIR)
+        try:
+            data = _takeoff.list_archive(root, tenant, workspace_dir=ws_dir, canvas_pages_dir=cv_dir)
+            _meter(tool, tenant=tenant, outcome='ok', rc=200, t0=t0)
+            return jsonify(data), 200
+        except _takeoff.TakeoffError as exc:
+            return _handle_error(tool, tenant, t0, exc)
+
     @bp.get(f'{api}/takeoff/jobs/<job>')
     def takeoff_get(job):
         tool = f'GET {api}/takeoff/jobs/<job>'

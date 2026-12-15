@@ -27,12 +27,15 @@ Security & honesty guarantees:
 from __future__ import annotations
 
 import fcntl
+import fnmatch
 import hashlib
+import html as _html
 import json
 import logging
 import math
 import os
 import re
+import stat
 import tempfile
 import uuid
 from contextlib import contextmanager
@@ -40,6 +43,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
+from services import safe_open as _safe_open
 from services.safe_open import Anchored
 
 logger = logging.getLogger(__name__)
@@ -373,6 +377,374 @@ def _find_declared_rev_hash(public_doc: dict[str, Any], rev_dir: str) -> str | N
                 if isinstance(h, str) and h.strip():
                     return h.strip()
     return None
+
+
+_SOURCE_REF_KINDS = frozenset({'business_job', 'canvas_takeoff', 'previous_takeoff'})
+_SOURCE_REF_ID_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$')
+_HTML_TITLE_RE = re.compile(r'<title[^>]*>(.*?)</title>', re.IGNORECASE | re.DOTALL)
+_HTML_H1_RE = re.compile(r'<h1[^>]*>(.*?)</h1>', re.IGNORECASE | re.DOTALL)
+_HTML_META_DESC_RE = re.compile(
+    r'<meta[^>]+name=["\']description["\'][^>]+content=["\']([^"\']{1,300})["\']',
+    re.IGNORECASE,
+)
+_HTML_TAG_RE = re.compile(r'<[^>]+>')
+_CANVAS_HEAD_MAX_BYTES = 32 * 1024
+_ARCHIVE_JOBS_MAX_BYTES = 16 * 1024 * 1024
+
+
+def _clean_archive_str(val: Any, max_len: int = 240) -> str | None:
+    if not isinstance(val, str):
+        return None
+    s = re.sub(r'\s+', ' ', val).strip()
+    return s[:max_len] if s else None
+
+
+def _clean_archive_num(val: Any) -> int | float | None:
+    if isinstance(val, bool):
+        return None
+    if isinstance(val, (int, float)) and math.isfinite(val):
+        return val
+    return None
+
+
+def _humanize_canvas_stem(stem: str) -> str:
+    s = re.sub(r'[-_]+', ' ', str(stem or '')).strip()
+    return s[:160] if s else str(stem or 'Takeoff page')
+
+
+def _extract_canvas_meta(raw: bytes, stem: str) -> tuple[str, str | None]:
+    text = raw.decode('utf-8', errors='replace')
+    title = None
+    for pat in (_HTML_TITLE_RE, _HTML_H1_RE):
+        m = pat.search(text)
+        if m:
+            cleaned = _HTML_TAG_RE.sub(' ', _html.unescape(m.group(1)))
+            cleaned = re.sub(r'\s+', ' ', cleaned).strip()
+            if cleaned:
+                title = cleaned[:160]
+                break
+    desc = None
+    dm = _HTML_META_DESC_RE.search(text)
+    if dm:
+        cleaned = re.sub(r'\s+', ' ', _html.unescape(dm.group(1))).strip()
+        if cleaned:
+            desc = cleaned[:240]
+    return title or _humanize_canvas_stem(stem), desc
+
+
+def _validate_source_ref(raw: Any) -> dict[str, Any]:
+    if not isinstance(raw, dict):
+        raise TakeoffError(422, 'invalid_source_ref', 'source_ref must be an object')
+    extra = set(raw.keys()) - {'kind', 'id', 'title', 'url'}
+    if extra:
+        raise TakeoffError(422, 'invalid_source_ref', 'Unexpected fields in source_ref', keys=sorted(extra))
+    kind = str(raw.get('kind') or '').strip()
+    if kind not in _SOURCE_REF_KINDS:
+        raise TakeoffError(422, 'invalid_source_ref', 'source_ref.kind must be business_job, canvas_takeoff, or previous_takeoff')
+    rid = str(raw.get('id') or '').strip()
+    if not _SOURCE_REF_ID_RE.match(rid) or '..' in rid:
+        raise TakeoffError(422, 'invalid_source_ref', 'source_ref.id is invalid')
+    out: dict[str, Any] = {'kind': kind, 'id': rid}
+    if raw.get('title') is not None:
+        t = _clean_archive_str(raw.get('title'), 160)
+        if t:
+            out['title'] = t
+    if raw.get('url') is not None:
+        u = str(raw.get('url') or '').strip()
+        if u:
+            if not (u.startswith('/canvas/') or u.startswith('#/')) or '..' in u or '\n' in u or '\r' in u:
+                raise TakeoffError(422, 'invalid_source_ref', 'source_ref.url must be a safe same-origin path')
+            out['url'] = u[:240]
+    return out
+
+
+def _read_archive_business_jobs(workspace_dir: Path | None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Read old-format business/jobs.json safely beneath this container's workspace.
+
+    Dollar figures are copied VERBATIM from issued quote snapshots ONLY when the tenant's own
+    quoting/ engine directory exists. Never calculates, adds, or invents prices.
+    """
+    if workspace_dir is None or not workspace_dir.is_dir():
+        return [], {'status': 'missing', 'count': 0, 'has_quote_engine': False, 'is_sample_fixture': False}
+
+    try:
+        qst = os.lstat(workspace_dir / 'quoting')
+        has_engine = stat.S_ISDIR(qst.st_mode)
+    except OSError:
+        has_engine = False
+
+    currency: str | None = None
+    if has_engine:
+        try:
+            rc_raw = _safe_open.read_beneath(workspace_dir, 'quoting/ratecard.json', max_bytes=2 * 1024 * 1024)
+            rc_doc = json.loads(rc_raw.decode('utf-8'))
+            if isinstance(rc_doc, dict):
+                currency = _clean_archive_str(rc_doc.get('currency'), 12)
+        except Exception:
+            currency = None
+
+    try:
+        raw = _safe_open.read_beneath(workspace_dir, 'business/jobs.json', max_bytes=_ARCHIVE_JOBS_MAX_BYTES)
+        doc = json.loads(raw.decode('utf-8'))
+    except FileNotFoundError:
+        return [], {'status': 'missing', 'count': 0, 'has_quote_engine': has_engine, 'is_sample_fixture': False}
+    except Exception as exc:
+        logger.warning('takeoff archive: business/jobs.json unreadable: %s', exc)
+        return [], {'status': 'missing', 'count': 0, 'has_quote_engine': has_engine, 'is_sample_fixture': False}
+
+    is_fixture = bool(isinstance(doc, dict) and doc.get('is_sample_fixture') is True)
+    raw_jobs = doc.get('jobs') if isinstance(doc, dict) else (doc if isinstance(doc, list) else [])
+    if not isinstance(raw_jobs, list):
+        raw_jobs = []
+
+    items: list[dict[str, Any]] = []
+    for j in raw_jobs:
+        if not isinstance(j, dict):
+            continue
+        jid = _clean_archive_str(j.get('id'), 128)
+        if not jid:
+            continue
+        cust_raw = j.get('customer')
+        if isinstance(cust_raw, dict):
+            customer = _clean_archive_str(cust_raw.get('name') or cust_raw.get('company'), 160)
+        else:
+            customer = _clean_archive_str(cust_raw, 160)
+        proj_raw = j.get('project')
+        if isinstance(proj_raw, dict):
+            project = _clean_archive_str(proj_raw.get('name') or proj_raw.get('title') or proj_raw.get('summary'), 160)
+            address = _clean_archive_str(proj_raw.get('address') or j.get('address'), 200)
+        else:
+            project = _clean_archive_str(proj_raw or j.get('title') or j.get('name'), 160)
+            address = _clean_archive_str(j.get('address'), 200)
+
+        sections = j.get('sections') if isinstance(j.get('sections'), list) else []
+        sec_summary: list[dict[str, Any]] = []
+        for s in sections[:25]:
+            if not isinstance(s, dict):
+                continue
+            sname = _clean_archive_str(s.get('name') or s.get('label') or s.get('id'), 100)
+            if not sname:
+                continue
+            sec_entry: dict[str, Any] = {'name': sname}
+            area = _clean_archive_num(s.get('area_sqft') if s.get('area_sqft') is not None else s.get('sqft'))
+            if area is not None:
+                sec_entry['area_sqft'] = area
+            prod = _clean_archive_str(s.get('product') or s.get('material'), 80)
+            if prod:
+                sec_entry['product'] = prod
+            sec_summary.append(sec_entry)
+
+        quotes_raw = j.get('quotes') if isinstance(j.get('quotes'), list) else []
+        latest_quote = None
+        if has_engine and quotes_raw:
+            valid_q = [q for q in quotes_raw if isinstance(q, dict) and _clean_archive_num(q.get('total')) is not None]
+            if valid_q:
+                q = valid_q[-1]
+                q_lines = []
+                for ln in (q.get('lines') if isinstance(q.get('lines'), list) else [])[:40]:
+                    if not isinstance(ln, dict):
+                        continue
+                    q_lines.append({
+                        'name': _clean_archive_str(ln.get('name') or ln.get('label'), 120) or 'Line item',
+                        'product': _clean_archive_str(ln.get('product'), 80),
+                        'quantity': _clean_archive_num(ln.get('quantity')),
+                        'unit': _clean_archive_str(ln.get('unit'), 24),
+                        'rate': _clean_archive_num(ln.get('rate')),
+                        'amount': _clean_archive_num(ln.get('amount')),
+                    })
+                q_adders = []
+                for ad in (q.get('adders') if isinstance(q.get('adders'), list) else [])[:20]:
+                    if not isinstance(ad, dict):
+                        continue
+                    q_adders.append({
+                        'label': _clean_archive_str(ad.get('label') or ad.get('name'), 120) or 'Adder',
+                        'amount': _clean_archive_num(ad.get('amount')),
+                    })
+                latest_quote = {
+                    'no': _clean_archive_str(q.get('no'), 32),
+                    'issued_at': _clean_archive_str(q.get('issued_at'), 64),
+                    'label': _clean_archive_str(q.get('label'), 120),
+                    'subtotal': _clean_archive_num(q.get('subtotal')),
+                    'adders_total': _clean_archive_num(q.get('adders_total')),
+                    'total': _clean_archive_num(q.get('total')),
+                    'currency': _clean_archive_str(q.get('currency'), 12) or currency,
+                    'lines': q_lines,
+                    'adders': q_adders,
+                }
+
+        takeoff_link = _clean_archive_str(j.get('takeoff_job_id') or j.get('takeoff_job'), 64)
+        src_field = j.get('source')
+        if not takeoff_link and isinstance(src_field, dict):
+            takeoff_link = _clean_archive_str(
+                src_field.get('takeoff_job_id') or src_field.get('takeoff_job') or src_field.get('job'), 64
+            )
+        source_text = _clean_archive_str(src_field, 240) if isinstance(src_field, str) else None
+
+        title = project or customer or jid
+        items.append({
+            'id': jid,
+            'title': title,
+            'customer': customer,
+            'project': project,
+            'address': address,
+            'stage': _clean_archive_str(j.get('stage') or j.get('status'), 48),
+            'created_at': _clean_archive_str(j.get('created_at') or j.get('created'), 64),
+            'updated_at': _clean_archive_str(j.get('updated_at') or j.get('updated'), 64),
+            'notes': _clean_archive_str(j.get('notes') or j.get('summary') or j.get('scope'), 400),
+            'sections_count': len(sections),
+            'sections_summary': sec_summary,
+            'quotes_count': len(quotes_raw),
+            'latest_quote': latest_quote,
+            'takeoff_job_id': takeoff_link,
+            'source_text': source_text,
+            'source_kind': 'business_job',
+            'is_sample_fixture': is_fixture,
+        })
+
+    items.sort(key=lambda r: (r.get('updated_at') or r.get('created_at') or '', r['id']), reverse=True)
+    meta = {
+        'status': 'ok' if items else 'empty',
+        'count': len(items),
+        'has_quote_engine': has_engine,
+        'is_sample_fixture': is_fixture,
+    }
+    return items, meta
+
+
+def _read_archive_canvas_takeoffs(canvas_pages_dir: Path | None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Read old-format standalone canvas-pages/*takeoff*.html files (no-follow, regular files only)."""
+    if canvas_pages_dir is None or not canvas_pages_dir.is_dir():
+        return [], {'status': 'missing', 'count': 0}
+
+    items: list[dict[str, Any]] = []
+    try:
+        entries = sorted(os.listdir(canvas_pages_dir))
+    except OSError as exc:
+        logger.warning('takeoff archive: canvas-pages unreadable: %s', exc)
+        return [], {'status': 'missing', 'count': 0}
+
+    for name in entries:
+        if name.startswith('.') or not fnmatch.fnmatch(name.lower(), '*takeoff*.html'):
+            continue
+        p = canvas_pages_dir / name
+        try:
+            st = os.lstat(p)
+        except OSError:
+            continue
+        if not stat.S_ISREG(st.st_mode):
+            continue
+        stem = name[:-5] if name.lower().endswith('.html') else Path(name).stem
+        try:
+            with Anchored(canvas_pages_dir, name).open('rb') as fh:
+                head = fh.read(_CANVAS_HEAD_MAX_BYTES)
+        except Exception:
+            continue
+        title, summary = _extract_canvas_meta(head, stem)
+        mtime_iso = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+        items.append({
+            'id': stem,
+            'filename': name,
+            'title': title,
+            'summary': summary,
+            'updated_at': mtime_iso,
+            'size_bytes': int(st.st_size),
+            'open_url': f'/canvas/{stem}',
+            'source_kind': 'canvas_takeoff',
+        })
+
+    items.sort(key=lambda r: (r['updated_at'], r['filename']), reverse=True)
+    return items, {'status': 'ok' if items else 'empty', 'count': len(items)}
+
+
+def list_archive(
+    root: Path,
+    tenant: str,
+    *,
+    workspace_dir: Path | None = None,
+    canvas_pages_dir: Path | None = None,
+) -> dict[str, Any]:
+    """GET /api/biz/v1/takeoff/archive — unified per-tenant Takeoffs & Quotes archive.
+
+    Combines this container's three sources without crossing tenants:
+      1. new_system_takeoffs: <db_dir>/takeoff/index.json (zero prices, scrubbed)
+      2. business_jobs: <workspace>/business/jobs.json (dollar figures ONLY from tenant quote engine)
+      3. canvas_takeoffs: <canvas-pages>/*takeoff*.html (preserved standalone pages, read-only)
+    """
+    idx = list_jobs(root, tenant)
+    new_jobs = list(idx.get('jobs') or [])
+    biz_jobs, biz_meta = _read_archive_business_jobs(workspace_dir)
+    canvas_items, canvas_meta = _read_archive_canvas_takeoffs(canvas_pages_dir)
+
+    # Index explicit quote links from business_jobs (by takeoff_job_id or exact job id match; never guessed)
+    biz_by_takeoff: dict[str, dict[str, Any]] = {}
+    biz_by_id: dict[str, dict[str, Any]] = {}
+    for bj in biz_jobs:
+        biz_by_id[bj['id']] = bj
+        if bj.get('takeoff_job_id'):
+            biz_by_takeoff[bj['takeoff_job_id']] = bj
+
+    enriched_new: list[dict[str, Any]] = []
+    for row in new_jobs:
+        item = dict(row)
+        jid = str(item.get('job') or '')
+        rev = item.get('rev')
+        measured = item.get('measured') if isinstance(item.get('measured'), dict) else {}
+        trust = item.get('trust_summary') if isinstance(item.get('trust_summary'), dict) else {}
+        has_plan = bool(rev and rev != 'rev-0')
+        has_takeoff = bool((measured.get('items_measured') or 0) > 0 or (measured.get('total_sqft') or 0) > 0)
+        has_verified_marks = bool((trust.get('verified') or 0) > 0)
+        if not has_verified_marks and jid and root.is_dir():
+            try:
+                mp = _safe_path_under(root, 'jobs', jid, 'marks.jsonl', must_exist=False)
+                if mp.is_file() and mp.stat().st_size > 0:
+                    has_verified_marks = True
+            except Exception:
+                pass
+        linked = biz_by_takeoff.get(jid) or biz_by_id.get(jid)
+        if linked is None and jid:
+            for bj in biz_jobs:
+                stxt = bj.get('source_text') or ''
+                if stxt and jid in stxt:
+                    linked = bj
+                    break
+        has_engine_record = bool(linked and linked.get('latest_quote') is not None)
+        item['viewer_url'] = f'/takeoff/?job={jid}' if jid else '/takeoff/'
+        item['linked_business_job_id'] = linked['id'] if linked else None
+        item['chain'] = {
+            'plan': has_plan,
+            'takeoff': has_takeoff,
+            'verified_marks': has_verified_marks,
+            'engine_record': has_engine_record,
+            'complete': bool(has_plan and has_takeoff and has_verified_marks and has_engine_record),
+            'verified_ready': bool(has_plan and has_takeoff and (has_verified_marks or item.get('status') == 'done')),
+        }
+        enriched_new.append(item)
+
+    # Guarantee zero prices inside new_system_takeoffs
+    scrub_prices(enriched_new)
+
+    counts = {
+        'new_system': len(enriched_new),
+        'business_jobs': len(biz_jobs),
+        'canvas_takeoffs': len(canvas_items),
+        'total': len(enriched_new) + len(biz_jobs) + len(canvas_items),
+    }
+    return {
+        'schema_version': 'jamdash_takeoff_archive_v1',
+        'tenant': tenant,
+        'generated_at': idx.get('generated_at'),
+        'lane_paused': bool(idx.get('lane_paused', False)),
+        'is_sample_fixture': bool(idx.get('is_sample_fixture', False)),
+        'counts': counts,
+        'sources': {
+            'new_system': {'status': 'ok' if enriched_new else 'empty', 'count': len(enriched_new)},
+            'business_jobs': biz_meta,
+            'canvas_takeoffs': canvas_meta,
+        },
+        'new_system_takeoffs': enriched_new,
+        'business_jobs': biz_jobs,
+        'canvas_takeoffs': canvas_items,
+    }
 
 
 def list_jobs(root: Path, tenant: str) -> dict[str, Any]:
@@ -1193,9 +1565,11 @@ def create_draft_job(
     if not isinstance(payload, dict):
         raise TakeoffError(400, 'bad_body', 'Expected JSON object')
     scrub_prices(payload)
-    extra = set(payload.keys()) - {'title', 'job'}
+    extra = set(payload.keys()) - {'title', 'job', 'source_ref', 'owner_words'}
     if extra:
-        raise TakeoffError(400, 'unknown_fields', 'Only title and optional job are accepted', keys=sorted(extra))
+        raise TakeoffError(400, 'unknown_fields', 'Only title, optional job, optional owner_words, and optional source_ref are accepted', keys=sorted(extra))
+
+    source_ref = _validate_source_ref(payload['source_ref']) if payload.get('source_ref') is not None else None
 
     title = payload.get('title')
     if not isinstance(title, str) or not title.strip() or len(title.strip()) > 160:
@@ -1239,8 +1613,10 @@ def create_draft_job(
         'checks': [],
         'test_data': False,
     }
+    if source_ref is not None:
+        pub['source_ref'] = source_ref
     _atomic_write_json(root, pub_path, pub)
-    _upsert_index_row(root, tenant, {
+    idx_row = {
         'tenant': tenant,
         'job': job_id,
         'title': title,
@@ -1254,7 +1630,10 @@ def create_draft_job(
         'parent_revision_hashes': [],
         'trust_summary': pub['trust_summary'],
         'test_data': False,
-    })
+    }
+    if source_ref is not None:
+        idx_row['source_ref'] = source_ref
+    _upsert_index_row(root, tenant, idx_row)
     return pub
 
 
