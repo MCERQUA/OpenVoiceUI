@@ -335,6 +335,7 @@
  "health_live": "no-fs",
  "health_ready": "no-fs",
  "hub.hub_bare": "no-fs",
+ "hub.hub_client_log": "no-fs",
  "hub.hub_file": "fs-caller-path",
  "hub.hub_index": "fs-caller-path",
  "hub.hub_version": "fs-caller-path",
