@@ -237,223 +237,292 @@ def _start_local_server(tmp_dir: Path) -> tuple[str, object]:
     return f'http://127.0.0.1:{port}', srv
 
 
-def run_verification(base_url: str, job_id: str | None, out_dir: Path, session_cookie: str | None = None, self_test: bool = False) -> dict:
+def run_verification(
+    base_url: str,
+    job_id: str | None,
+    out_dir: Path,
+    session_cookie: str | None = None,
+    self_test: bool = False,
+    read_only: bool = False,
+) -> dict:
     out_dir.mkdir(parents=True, exist_ok=True)
     parsed = urlparse(base_url)
     origin = f'{parsed.scheme}://{parsed.netloc}'
     results: dict[str, dict] = {}
+    expected_checks = [
+        'nonzero_measurements_displayed',
+        'back_to_jamdash_link',
+        'jambot_corner_character',
+        'zero_browser_storage',
+        'zero_dollar_figures',
+        'zero_console_errors',
+        'negative_other_tenant_job_404',
+        'negative_forbidden_verb_confirm_mark',
+        'phone_375_no_horizontal_overflow',
+        'zero_third_party_requests',
+    ]
+    if not read_only:
+        expected_checks.extend([
+            'dark_theme_persists_server_side',
+            'negative_price_scrubber_422',
+        ])
 
     def record(name: str, passed: bool, detail: str):
         results[name] = {'status': 'PASS' if passed else 'FAIL', 'detail': detail}
         print(f"[{'PASS' if passed else 'FAIL'}] {name}: {detail}")
 
+    fatal_error: str | None = None
     with sync_playwright() as p:
         browser = p.chromium.launch()
-        context = browser.new_context(viewport={'width': 1280, 'height': 800})
-        if session_cookie:
-            context.add_cookies([{
-                'name': '__session',
-                'value': session_cookie,
-                'domain': parsed.hostname,
-                'path': '/',
-                'secure': parsed.scheme == 'https',
-            }])
+        try:
+            context = browser.new_context(viewport={'width': 1280, 'height': 800})
+            if session_cookie:
+                context.add_cookies([{
+                    'name': '__session',
+                    'value': session_cookie,
+                    'domain': parsed.hostname,
+                    'path': '/',
+                    'secure': parsed.scheme == 'https',
+                }])
 
-        page = context.new_page()
-        console_errors: list[str] = []
-        external_requests: list[str] = []
-        page.on('pageerror', lambda e: console_errors.append(str(e)))
-        page.on('console', lambda m: console_errors.append(m.text) if m.type == 'error' else None)
+            page = context.new_page()
+            console_errors: list[str] = []
+            external_requests: list[str] = []
+            page.on('pageerror', lambda e: console_errors.append(str(e)))
+            page.on('console', lambda m: console_errors.append(m.text) if m.type == 'error' else None)
 
-        def on_req(req):
-            u = req.url
-            if u.startswith('http://') or u.startswith('https://'):
-                if not u.startswith(origin) and 'clerk' not in u:
-                    external_requests.append(u)
+            def on_req(req):
+                u = req.url
+                if u.startswith('http://') or u.startswith('https://'):
+                    if not u.startswith(origin) and 'clerk' not in u:
+                        external_requests.append(u)
 
-        page.on('request', on_req)
+            page.on('request', on_req)
+            if read_only:
+                # Guarantee zero server-side state mutations (including view-state persistence) on live client tenants.
+                def _block_view_state_post(route):
+                    if route.request.method.upper() == 'POST':
+                        route.fulfill(status=200, content_type='application/json', body='{"ok":true,"read_only_intercept":true}')
+                    else:
+                        route.continue_()
+                page.route('**/api/biz/v1/takeoff/view-state', _block_view_state_post)
 
-        # 1. Open standalone /takeoff/ (with job if specified)
-        target_url = f'{base_url}/takeoff/?from=hub' + (f'&job={job_id}' if job_id else '')
-        page.goto(target_url, wait_until='networkidle')
-        page.wait_for_selector('[data-total-sqft], #tkJobSelect', timeout=10000)
-        page.wait_for_timeout(400)
+            # 1. Open standalone /takeoff/ (with job if specified)
+            target_url = f'{base_url}/takeoff/?from=hub' + (f'&job={job_id}' if job_id else '')
+            page.goto(target_url, wait_until='networkidle')
+            page.wait_for_selector('[data-total-sqft], #tkJobSelect', timeout=10000)
+            page.wait_for_timeout(400)
 
-        # Verify non-zero measurements shown
-        sqft_text = page.locator('[data-total-sqft]').inner_text() if page.locator('[data-total-sqft]').count() else ''
-        record('nonzero_measurements_displayed', bool(sqft_text and 'sq ft' in sqft_text and not sqft_text.startswith('0 ')), f'displayed={sqft_text!r}')
+            # Safety gate: in non-self-test mutating mode, REFUSE any job that is not marked test_data=true
+            # so this verifier can NEVER mutate a live client tenant's job state.
+            if not self_test and not read_only:
+                safety_probe = page.evaluate("""async () => {
+                    const curJob = globalThis.__TAKEOFF_APP__ && globalThis.__TAKEOFF_APP__.state.job;
+                    if (!curJob) return { ok: false, reason: 'no_active_job' };
+                    const r = await fetch(`/api/biz/v1/takeoff/jobs/${encodeURIComponent(curJob)}`, { credentials: 'same-origin' });
+                    if (!r.ok) return { ok: false, reason: `job_fetch_http_${r.status}`, job: curJob };
+                    const j = await r.json();
+                    return { ok: Boolean(j && j.test_data === true), test_data: Boolean(j && j.test_data), job: curJob };
+                }""")
+                if not safety_probe.get('ok'):
+                    raise RuntimeError(
+                        f"Refused mutating run against non-test job ({safety_probe}); "
+                        "re-run with --read-only / --live-tenant for real client tenants"
+                    )
 
-        # Verify Back to JamDash link
-        back_href = page.locator('#tkBackHub').get_attribute('href') or ''
-        record('back_to_jamdash_link', back_href == '/hub/#/takeoffs', f'href={back_href!r}')
+            # Verify non-zero measurements shown
+            sqft_text = page.locator('[data-total-sqft]').inner_text() if page.locator('[data-total-sqft]').count() else ''
+            record('nonzero_measurements_displayed', bool(sqft_text and 'sq ft' in sqft_text and not sqft_text.startswith('0 ')), f'displayed={sqft_text!r}')
 
-        # Verify Jambot corner character loaded (live -eyes art, naturalWidth > 0)
-        jb_info = page.evaluate("""() => {
-            const img = document.querySelector('#tkJambotFab img');
-            if (!img) return null;
-            const r = img.getBoundingClientRect();
-            return { src: img.getAttribute('src'), complete: img.complete, nw: img.naturalWidth, nh: img.naturalHeight, w: r.width, h: r.height };
-        }""")
-        record('jambot_corner_character', bool(jb_info and jb_info['complete'] and jb_info['nw'] > 0 and 'jambot-eyes-bust' in jb_info['src']), str(jb_info))
+            # Verify Back to JamDash link
+            back_href = page.locator('#tkBackHub').get_attribute('href') or ''
+            record('back_to_jamdash_link', back_href == '/hub/#/takeoffs', f'href={back_href!r}')
 
-        # Verify zero browser storage
-        storage_counts = page.evaluate("() => ({ ls: localStorage.length, ss: sessionStorage.length })")
-        record('zero_browser_storage', storage_counts['ls'] == 0 and storage_counts['ss'] == 0, str(storage_counts))
+            # Verify Jambot corner character loaded (live -eyes art, naturalWidth > 0)
+            jb_info = page.evaluate("""() => {
+                const img = document.querySelector('#tkJambotFab img');
+                if (!img) return null;
+                const r = img.getBoundingClientRect();
+                return { src: img.getAttribute('src'), complete: img.complete, nw: img.naturalWidth, nh: img.naturalHeight, w: r.width, h: r.height };
+            }""")
+            record('jambot_corner_character', bool(jb_info and jb_info['complete'] and jb_info['nw'] > 0 and 'jambot-eyes-bust' in jb_info['src']), str(jb_info))
 
-        # Verify zero dollar signs in rendered body text
-        body_text = page.locator('body').inner_text()
-        record('zero_dollar_figures', '$' not in body_text, f'dollar_count={body_text.count("$")}')
+            # Verify zero browser storage
+            storage_counts = page.evaluate("() => ({ ls: localStorage.length, ss: sessionStorage.length })")
+            record('zero_browser_storage', storage_counts['ls'] == 0 and storage_counts['ss'] == 0, str(storage_counts))
 
-        page.screenshot(path=str(out_dir / '01-overview-light.png'), full_page=False)
+            # Verify zero dollar signs in rendered body text
+            body_text = page.locator('body').inner_text()
+            record('zero_dollar_figures', '$' not in body_text, f'dollar_count={body_text.count("$")}')
 
-        # 2. Switch to Dark theme -> reload -> verify server-persisted theme via /view-state
-        page.click('#tkThemeToggle')
-        page.wait_for_timeout(300)
-        theme_after = page.evaluate("() => document.documentElement.getAttribute('data-theme')")
-        page.screenshot(path=str(out_dir / '02-overview-dark.png'), full_page=False)
-        page.reload(wait_until='networkidle')
-        page.wait_for_timeout(300)
-        theme_reloaded = page.evaluate("() => document.documentElement.getAttribute('data-theme')")
-        record('dark_theme_persists_server_side', theme_after == 'dark' and theme_reloaded == 'dark', f'after={theme_after} reloaded={theme_reloaded}')
-        # Switch back to light for crisp plan screenshots
-        page.click('#tkThemeToggle')
-        page.wait_for_timeout(200)
+            page.screenshot(path=str(out_dir / '01-overview-light.png'), full_page=False)
 
-        # 3. Plans & Measure end-to-end (if job has sheets)
-        page.click('[data-view="plans"]')
-        page.wait_for_timeout(500)
-        has_svg = page.locator('#tkPlanSvg').count() > 0
-        if has_svg:
-            tap_js = """([x, y]) => {
-                const s = document.querySelector('#tkPlanSvg');
-                const p = s.createSVGPoint(); p.x = x; p.y = y;
-                const q = p.matrixTransform(s.getScreenCTM());
-                return [q.x, q.y];
-            }"""
-            page.locator('#tkPlanSvg').scroll_into_view_if_needed()
-            page.wait_for_timeout(150)
-            def tap(pt):
-                cx, cy = page.evaluate(tap_js, pt)
-                page.mouse.click(cx, cy)
-                page.wait_for_timeout(120)
+            # 2. Switch to Dark theme -> reload -> verify server-persisted theme via /view-state (mutating; skipped in --read-only)
+            if not read_only:
+                page.click('#tkThemeToggle')
+                page.wait_for_timeout(300)
+                theme_after = page.evaluate("() => document.documentElement.getAttribute('data-theme')")
+                page.screenshot(path=str(out_dir / '02-overview-dark.png'), full_page=False)
+                page.reload(wait_until='networkidle')
+                page.wait_for_timeout(300)
+                theme_reloaded = page.evaluate("() => document.documentElement.getAttribute('data-theme')")
+                record('dark_theme_persists_server_side', theme_after == 'dark' and theme_reloaded == 'dark', f'after={theme_after} reloaded={theme_reloaded}')
+                # Switch back to light for crisp plan screenshots
+                page.click('#tkThemeToggle')
+                page.wait_for_timeout(200)
 
-            # Set Scale explicitly from (200, 180) to (680, 180) = 480 px = 40 ft -> 12 px/ft
-            page.click('button[data-tool="cal"]')
-            page.wait_for_timeout(150)
-            tap([200, 180])
-            tap([680, 180])
-            page.fill('#tkCalForm input[name="ft"]', '40')
-            page.click('#tkCalForm button[type="submit"]')
-            page.wait_for_timeout(350)
-            scale_lbl = page.locator('[data-scale-label]').inner_text()
+            # 3. Plans & Measure end-to-end (if job has sheets)
+            page.click('[data-view="plans"]')
+            page.wait_for_timeout(500)
+            has_svg = page.locator('#tkPlanSvg').count() > 0
+            if has_svg and not read_only:
+                tap_js = """([x, y]) => {
+                    const s = document.querySelector('#tkPlanSvg');
+                    const p = s.createSVGPoint(); p.x = x; p.y = y;
+                    const q = p.matrixTransform(s.getScreenCTM());
+                    return [q.x, q.y];
+                }"""
+                page.locator('#tkPlanSvg').scroll_into_view_if_needed()
+                page.wait_for_timeout(150)
+                def tap(pt):
+                    cx, cy = page.evaluate(tap_js, pt)
+                    page.mouse.click(cx, cy)
+                    page.wait_for_timeout(120)
 
-            # Measure Line from (200, 180) to (200, 540) = 360 px => expect ~30.0 ft (within 0.3 ft mouse-px quantization)
-            page.fill('#tkMeasLabel', 'West Wall')
-            tap([200, 180])
-            tap([200, 540])
-            page.wait_for_timeout(350)
-            line_read = page.locator('[data-measure-last]').inner_text()
-            line_ft = page.evaluate("() => globalThis.__TAKEOFF_APP__.state.planUi.lastResult && globalThis.__TAKEOFF_APP__.state.planUi.lastResult.ft")
-            record('measure_line_positive', line_ft is not None and abs(float(line_ft) - 30.0) <= 0.35, f'scale={scale_lbl!r} reading={line_read!r} ft={line_ft}')
+                # Set Scale explicitly from (200, 180) to (680, 180) = 480 px = 40 ft -> 12 px/ft
+                page.click('button[data-tool="cal"]')
+                page.wait_for_timeout(150)
+                tap([200, 180])
+                tap([680, 180])
+                page.fill('#tkCalForm input[name="ft"]', '40')
+                page.click('#tkCalForm button[type="submit"]')
+                page.wait_for_timeout(350)
+                scale_lbl = page.locator('[data-scale-label]').inner_text()
 
-            # Measure Area of 40x30 box (480x360 px) => expect ~1200 sq ft (within 20 sq ft mouse-px quantization)
-            page.click('button[data-tool="area"]')
-            page.wait_for_timeout(150)
-            page.fill('#tkMeasLabel', 'Shop Footprint')
-            for pt in ([200, 180], [680, 180], [680, 540], [200, 540]):
-                tap(pt)
-            page.click('#tkClosePoly')
-            page.wait_for_timeout(350)
-            area_read = page.locator('[data-measure-last]').inner_text()
-            area_sqft = page.evaluate("() => globalThis.__TAKEOFF_APP__.state.planUi.lastResult && globalThis.__TAKEOFF_APP__.state.planUi.lastResult.sqft")
-            record('measure_area_positive', area_sqft is not None and abs(float(area_sqft) - 1200.0) <= 25.0, f'reading={area_read!r} sqft={area_sqft}')
+                # Measure Line from (200, 180) to (200, 540) = 360 px => expect ~30.0 ft (within 0.3 ft mouse-px quantization)
+                page.fill('#tkMeasLabel', 'West Wall')
+                tap([200, 180])
+                tap([200, 540])
+                page.wait_for_timeout(350)
+                line_read = page.locator('[data-measure-last]').inner_text()
+                line_ft = page.evaluate("() => globalThis.__TAKEOFF_APP__.state.planUi.lastResult && globalThis.__TAKEOFF_APP__.state.planUi.lastResult.ft")
+                record('measure_line_positive', line_ft is not None and abs(float(line_ft) - 30.0) <= 0.35, f'scale={scale_lbl!r} reading={line_read!r} ft={line_ft}')
 
-            page.screenshot(path=str(out_dir / '03-plans-measured.png'), full_page=False)
+                # Measure Area of 40x30 box (480x360 px) => expect ~1200 sq ft (within 20 sq ft mouse-px quantization)
+                page.click('button[data-tool="area"]')
+                page.wait_for_timeout(150)
+                page.fill('#tkMeasLabel', 'Shop Footprint')
+                for pt in ([200, 180], [680, 180], [680, 540], [200, 540]):
+                    tap(pt)
+                page.click('#tkClosePoly')
+                page.wait_for_timeout(350)
+                area_read = page.locator('[data-measure-last]').inner_text()
+                area_sqft = page.evaluate("() => globalThis.__TAKEOFF_APP__.state.planUi.lastResult && globalThis.__TAKEOFF_APP__.state.planUi.lastResult.sqft")
+                record('measure_area_positive', area_sqft is not None and abs(float(area_sqft) - 1200.0) <= 25.0, f'reading={area_read!r} sqft={area_sqft}')
 
-            # NEGATIVE CONTROL: bad calibration (enter 20 ft instead of 40 ft -> 24 px/ft) MUST cut 360 px wall reading in half to ~15.0 ft!
-            page.click('button[data-tool="cal"]')
-            page.wait_for_timeout(150)
-            tap([200, 180])
-            tap([680, 180])
-            page.fill('#tkCalForm input[name="ft"]', '20')
-            page.click('#tkCalForm button[type="submit"]')
-            page.wait_for_timeout(350)
-            tap([200, 180])
-            tap([200, 540])
-            page.wait_for_timeout(350)
-            neg_read = page.locator('[data-measure-last]').inner_text()
-            neg_ft = page.evaluate("() => globalThis.__TAKEOFF_APP__.state.planUi.lastResult && globalThis.__TAKEOFF_APP__.state.planUi.lastResult.ft")
-            record('measure_bad_scale_negative_control', neg_ft is not None and abs(float(neg_ft) - 15.0) <= 0.35, f'neg_reading={neg_read!r} ft={neg_ft} (expected ~15.0 ft)')
+                page.screenshot(path=str(out_dir / '03-plans-measured.png'), full_page=False)
 
-            # Restore accurate 40 ft calibration so saved job state stays clean
-            page.click('button[data-tool="cal"]')
-            page.wait_for_timeout(150)
-            tap([200, 180])
-            tap([680, 180])
-            page.fill('#tkCalForm input[name="ft"]', '40')
-            page.click('#tkCalForm button[type="submit"]')
+                # NEGATIVE CONTROL: bad calibration (enter 20 ft instead of 40 ft -> 24 px/ft) MUST cut 360 px wall reading in half to ~15.0 ft!
+                page.click('button[data-tool="cal"]')
+                page.wait_for_timeout(150)
+                tap([200, 180])
+                tap([680, 180])
+                page.fill('#tkCalForm input[name="ft"]', '20')
+                page.click('#tkCalForm button[type="submit"]')
+                page.wait_for_timeout(350)
+                tap([200, 180])
+                tap([200, 540])
+                page.wait_for_timeout(350)
+                neg_read = page.locator('[data-measure-last]').inner_text()
+                neg_ft = page.evaluate("() => globalThis.__TAKEOFF_APP__.state.planUi.lastResult && globalThis.__TAKEOFF_APP__.state.planUi.lastResult.ft")
+                record('measure_bad_scale_negative_control', neg_ft is not None and abs(float(neg_ft) - 15.0) <= 0.35, f'neg_reading={neg_read!r} ft={neg_ft} (expected ~15.0 ft)')
+
+                # Restore accurate 40 ft calibration so saved job state stays clean
+                page.click('button[data-tool="cal"]')
+                page.wait_for_timeout(150)
+                tap([200, 180])
+                tap([680, 180])
+                page.fill('#tkCalForm input[name="ft"]', '40')
+                page.click('#tkCalForm button[type="submit"]')
+                page.wait_for_timeout(250)
+            elif has_svg and read_only:
+                record('plans_svg_rendered_read_only', True, 'plan SVG rendered (calibration/measure writes skipped in --read-only)')
+                page.screenshot(path=str(out_dir / '03-plans-readonly.png'), full_page=False)
+            else:
+                record('plans_honest_empty_sheets', 'No plan PDF sheets' in page.locator('#tkMain').inner_text(), 'no sheets on job (photo-only job)')
+                page.screenshot(path=str(out_dir / '03-plans-no-sheets.png'), full_page=False)
+
+            # 4. Areas & Assemblies + Checklist + Revisions + Quote Handoff navigation
+            page.click('[data-view="items"]')
             page.wait_for_timeout(250)
-        else:
-            record('plans_honest_empty_sheets', 'No plan PDF sheets' in page.locator('#tkMain').inner_text(), 'no sheets on job (photo-only job)')
-            page.screenshot(path=str(out_dir / '03-plans-no-sheets.png'), full_page=False)
+            page.screenshot(path=str(out_dir / '04-areas-assemblies.png'), full_page=False)
 
-        # 4. Areas & Assemblies + Checklist + Revisions + Quote Handoff navigation
-        page.click('[data-view="items"]')
-        page.wait_for_timeout(250)
-        page.screenshot(path=str(out_dir / '04-areas-assemblies.png'), full_page=False)
+            page.click('[data-view="checklist"]')
+            page.wait_for_timeout(250)
+            if self_test and not read_only and page.locator('[data-mark-verdict="verified"]').count() > 0:
+                page.locator('[data-mark-verdict="verified"]').first.click()
+                page.wait_for_timeout(350)
+                record('human_touch_mark_verified', 'Verified by You' in page.locator('#tkMain').inner_text(), 'touch mark stamped')
 
-        page.click('[data-view="checklist"]')
-        page.wait_for_timeout(250)
-        if self_test and page.locator('[data-mark-verdict="verified"]').count() > 0:
-            page.locator('[data-mark-verdict="verified"]').first.click()
-            page.wait_for_timeout(350)
-            record('human_touch_mark_verified', 'Verified by You' in page.locator('#tkMain').inner_text(), 'touch mark stamped')
+            # Assert zero console errors BEFORE intentional 404/422 negative-control API probes
+            record('zero_console_errors', len(console_errors) == 0, f'errors={console_errors}')
 
-        # Assert zero console errors BEFORE intentional 404/422 negative-control API probes
-        record('zero_console_errors', len(console_errors) == 0, f'errors={console_errors}')
-
-        # 5. Negative controls via API: other-tenant job ID -> 404, price scrubber -> 422
-        neg_api = page.evaluate("""async () => {
-            const r404 = await fetch('/api/biz/v1/takeoff/jobs/nonexistent-other-tenant-999', { credentials: 'same-origin' });
-            const curJob = globalThis.__TAKEOFF_APP__ && globalThis.__TAKEOFF_APP__.state.job;
-            let r422 = { status: 0 };
-            if (curJob) {
-                r422 = await fetch(`/api/biz/v1/takeoff/jobs/${encodeURIComponent(curJob)}/state`, {
-                    method: 'POST', credentials: 'same-origin',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ kind: 'answer', target_id: 'q-neg', value: '$5,000 total', via: 'touch' })
-                });
-            }
-            return { otherJobStatus: r404.status, priceScrubStatus: r422.status };
-        }""")
-        record('negative_other_tenant_job_404', neg_api['otherJobStatus'] in (403, 404), str(neg_api))
-        record('negative_price_scrubber_422', neg_api['priceScrubStatus'] == 422, str(neg_api))
-
-        # 6. Negative control: forbidden agent verb confirm_mark refused
-        verb_res = page.evaluate("""() => new Promise((resolve) => {
-            window.addEventListener('message', function h(ev) {
-                if (ev.data && ev.data.type === 'canvas-action-result' && ev.data.action === 'confirm_mark') {
-                    window.removeEventListener('message', h);
-                    resolve(ev.data);
+            # 5. Negative controls via API: other-tenant job ID -> 404 (always safe GET); price scrubber -> 422 (mutating POST; skipped in --read-only)
+            neg_api = page.evaluate("""async (doWrite) => {
+                const r404 = await fetch('/api/biz/v1/takeoff/jobs/nonexistent-other-tenant-999', { credentials: 'same-origin' });
+                const curJob = globalThis.__TAKEOFF_APP__ && globalThis.__TAKEOFF_APP__.state.job;
+                let r422 = { status: 0 };
+                if (doWrite && curJob) {
+                    r422 = await fetch(`/api/biz/v1/takeoff/jobs/${encodeURIComponent(curJob)}/state`, {
+                        method: 'POST', credentials: 'same-origin',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ kind: 'answer', target_id: 'q-neg', value: '$5,000 total', via: 'touch' })
+                    });
                 }
-            });
-            window.postMessage({ type: 'canvas-action', action: 'confirm_mark', payload: {} }, window.location.origin);
-        })""")
-        record('negative_forbidden_verb_confirm_mark', verb_res.get('ok') is False, str(verb_res))
+                return { otherJobStatus: r404.status, priceScrubStatus: r422.status };
+            }""", not read_only)
+            record('negative_other_tenant_job_404', neg_api['otherJobStatus'] in (403, 404), str(neg_api))
+            if not read_only:
+                record('negative_price_scrubber_422', neg_api['priceScrubStatus'] == 422, str(neg_api))
 
-        # 7. Phone viewport 375x812 check (zero horizontal overflow)
-        page.set_viewport_size({'width': 375, 'height': 812})
-        page.wait_for_timeout(300)
-        overflow = page.evaluate("() => document.documentElement.scrollWidth - document.documentElement.clientWidth")
-        record('phone_375_no_horizontal_overflow', overflow <= 1, f'overflow_px={overflow}')
-        page.screenshot(path=str(out_dir / '05-mobile-375.png'), full_page=False)
+            # 6. Negative control: forbidden agent verb confirm_mark refused
+            verb_res = page.evaluate("""() => new Promise((resolve) => {
+                window.addEventListener('message', function h(ev) {
+                    if (ev.data && ev.data.type === 'canvas-action-result' && ev.data.action === 'confirm_mark') {
+                        window.removeEventListener('message', h);
+                        resolve(ev.data);
+                    }
+                });
+                window.postMessage({ type: 'canvas-action', action: 'confirm_mark', payload: {} }, window.location.origin);
+            })""")
+            record('negative_forbidden_verb_confirm_mark', verb_res.get('ok') is False, str(verb_res))
 
-        record('zero_third_party_requests', len(external_requests) == 0, f'external={external_requests}')
+            # 7. Phone viewport 375x812 check (zero horizontal overflow)
+            page.set_viewport_size({'width': 375, 'height': 812})
+            page.wait_for_timeout(300)
+            overflow = page.evaluate("() => document.documentElement.scrollWidth - document.documentElement.clientWidth")
+            record('phone_375_no_horizontal_overflow', overflow <= 1, f'overflow_px={overflow}')
+            page.screenshot(path=str(out_dir / '05-mobile-375.png'), full_page=False)
 
-        browser.close()
+            record('zero_third_party_requests', len(external_requests) == 0, f'external={external_requests}')
+        except Exception as exc:
+            fatal_error = f'{type(exc).__name__}: {exc}'
+            print(f'[FAIL] verifier_aborted: {fatal_error}')
+            for chk in expected_checks:
+                if chk not in results:
+                    results[chk] = {'status': 'FAIL', 'detail': f'aborted: {fatal_error}'}
+        finally:
+            browser.close()
 
-    overall = all(v['status'] == 'PASS' for v in results.values())
-    report = {'overall': 'PASS' if overall else 'FAIL', 'base_url': base_url, 'job': job_id, 'checks': results}
+    overall = bool(results) and all(v['status'] == 'PASS' for v in results.values()) and fatal_error is None
+    report = {
+        'overall': 'PASS' if overall else 'FAIL',
+        'base_url': base_url,
+        'job': job_id,
+        'read_only': read_only,
+        'fatal_error': fatal_error,
+        'checks': results,
+    }
     (out_dir / 'report.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
     return report
 
@@ -461,9 +530,11 @@ def run_verification(base_url: str, job_id: str | None, out_dir: Path, session_c
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--self-test', action='store_true', help='Run against local seeded OpenVoiceUI server')
-    ap.add_argument('--base-url', default='', help='Live tenant base URL (e.g. https://test-dev.jam-bot.com)')
+    ap.add_argument('--base-url', default='', help='Live tenant base URL (e.g. https://acme.example.com)')
     ap.add_argument('--job', default='', help='Target job ID')
     ap.add_argument('--cookie-env', default='TAKEOFF_SESSION_COOKIE', help='Env var holding Clerk __session JWT')
+    ap.add_argument('--read-only', '--live-tenant', dest='read_only', action='store_true',
+                    help='Read-only acceptance mode: skip theme/calibration/measure/state writes (safe for live client tenants)')
     ap.add_argument('--out-dir', default='/tmp/neon-takeoff-e2e-proof', help='Output directory for screenshots and report')
     args = ap.parse_args()
 
@@ -474,14 +545,21 @@ def main():
             job_id, _ = _seed_self_test_world(tmp_dir)
             base_url, srv = _start_local_server(tmp_dir)
             try:
-                report = run_verification(base_url, job_id, out_dir, self_test=True)
+                report = run_verification(base_url, job_id, out_dir, self_test=True, read_only=args.read_only)
             finally:
                 srv.shutdown()
     else:
         if not args.base_url:
             ap.error('Provide --base-url or --self-test')
         cookie = os.environ.get(args.cookie_env) or None
-        report = run_verification(args.base_url.rstrip('/'), args.job or None, out_dir, session_cookie=cookie, self_test=False)
+        report = run_verification(
+            args.base_url.rstrip('/'),
+            args.job or None,
+            out_dir,
+            session_cookie=cookie,
+            self_test=False,
+            read_only=args.read_only,
+        )
 
     print(f"OVERALL: {report['overall']} (report: {out_dir / 'report.json'})")
     sys.exit(0 if report['overall'] == 'PASS' else 1)
