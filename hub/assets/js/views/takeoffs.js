@@ -22,6 +22,21 @@ import { pageHead, tiles, block, empty, pill, filterbar, demobar, note, stepper,
 import { normalize } from '../adapters.js';
 
 const JOB_ID_RE = /^[a-z0-9][a-z0-9-]{2,63}$/;
+/* An assumption's source/reason can be a string or a structured object (e.g. {sheet, note}); never print [object Object]. */
+function plainRef(v) {
+  if (v == null || v === '') return '';
+  if (typeof v === 'string' || typeof v === 'number') return String(v);
+  if (Array.isArray(v)) return v.map(plainRef).filter(Boolean).join(', ');
+  if (typeof v === 'object') {
+    const t = v.text || v.note || v.label || v.title || v.name || v.statement || v.reason;
+    if (t) return plainRef(t);
+    const sheet = v.sheet || v.sheet_ref || v.sheet_id;
+    const doc = v.doc || v.document || v.file || v.page;
+    return [sheet ? `Sheet ${plainRef(sheet)}` : '', doc ? plainRef(doc) : ''].filter(Boolean).join(' ');
+  }
+  return '';
+}
+
 const TAKEOFF_TABS = new Set(['measurements', 'plans', 'questions', 'revisions', 'export']);
 const COMP_LABELS = {
   S: 'Source legibility',
@@ -1056,7 +1071,7 @@ export async function detail({ api, jobId, tab = 'measurements', hash = '' } = {
             ${assumptions.map(a => {
               const txt = typeof a === 'string' ? a : (a.text || a.statement || '');
               const pct = a && typeof a === 'object' && Number.isFinite(Number(a.confidence_pct)) ? Number(a.confidence_pct) : null;
-              const meta = a && typeof a === 'object' ? [a.item_id ? `Item ${a.item_id}` : 'Whole job', a.source, a.reason].filter(Boolean).join(' · ') : '';
+              const meta = a && typeof a === 'object' ? [a.item_id ? `Item ${a.item_id}` : 'Whole job', plainRef(a.source), plainRef(a.reason)].filter(Boolean).join(' · ') : '';
               return `<div class="takeoff-q">
                 <div class="takeoff-q__prompt">${esc(txt)}</div>
                 <div class="takeoff-q__ref">

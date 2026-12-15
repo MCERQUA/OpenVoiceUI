@@ -1,5 +1,5 @@
 {
- "commit": "14ae46b4222af06e6e6675a69abcb7826f651a25",
+ "commit": "96050e6606e0e521dd049a18e35e430f12dd0385",
  "file_count": 40,
  "fixtures_dropped": true,
  "repo": "MCERQUA/jamdash",
@@ -39,11 +39,11 @@
   "assets/js/views/schedule.js": "b9c39fd5451210e1dc12f30dc4174a7362486178e2e0b50249858c3e0cdb24ed",
   "assets/js/views/social.js": "6d6d185319c71256ebf3fa321d55048fdc9fa7da993e8b47ef280baa85305048",
   "assets/js/views/support.js": "a1d6fb14ed1c3f44f55eb0a0be95ba53f3d17c07f340d7d1eb23cc092166144b",
-  "assets/js/views/takeoffs.js": "ff9f1adfb95137700122ae025fb4d81c943e00a013a10f4b33cba675dc75fdb0",
+  "assets/js/views/takeoffs.js": "83a478ca38830114578b799320988aa5944d365729fdd5c57a1ba6fb07e23fcd",
   "assets/js/views/team.js": "4b094759bc5b195d5e30872a2173a45db916013a08b6d87c5260aa4f4bffc182",
   "assets/js/views/tools.js": "d9fabff0d30161ccd8127a38c6e760bd0ed49231ccae351ce8850d6ceefb2c55",
   "assets/js/views/website.js": "15056ea05bb4f8e777f24b2ba0de7886995dc8889e6ca758885f11a3f06a5d7d",
   "index.html": "84ed1e245e229effbf9752300812c26e08a0036806f33ea9578a89ce2fa5277b"
  },
- "vendored_at": "2026-12-15T06:30:13Z"
+ "vendored_at": "2026-12-15T07:15:33Z"
 }
