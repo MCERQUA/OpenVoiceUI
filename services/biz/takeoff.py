@@ -452,7 +452,7 @@ def _validate_source_ref(raw: Any) -> dict[str, Any]:
     if raw.get('url') is not None:
         u = str(raw.get('url') or '').strip()
         if u:
-            if not (u.startswith('/canvas/') or u.startswith('#/')) or '..' in u or '\n' in u or '\r' in u:
+            if not (u.startswith('/pages/') or u.startswith('#/')) or '..' in u or '\n' in u or '\r' in u:
                 raise TakeoffError(422, 'invalid_source_ref', 'source_ref.url must be a safe same-origin path')
             out['url'] = u[:240]
     return out
@@ -648,7 +648,7 @@ def _read_archive_canvas_takeoffs(canvas_pages_dir: Path | None) -> tuple[list[d
             'summary': summary,
             'updated_at': mtime_iso,
             'size_bytes': int(st.st_size),
-            'open_url': f'/canvas/{stem}',
+            'open_url': f'/pages/{name}',
             'source_kind': 'canvas_takeoff',
         })
 

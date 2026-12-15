@@ -168,8 +168,42 @@ def test_archive_exact_counts_three_sources_and_full_chain(monkeypatch, tmp_path
     assert set(by_cv.keys()) == {'takeoff-blue-ridge-rev-b', 'plan-takeoff-20261019'}
     assert by_cv['takeoff-blue-ridge-rev-b']['title'] == 'Blue Ridge Takeoff Rev B'
     assert by_cv['takeoff-blue-ridge-rev-b']['summary'] == 'Legacy standalone spray foam takeoff'
-    assert by_cv['takeoff-blue-ridge-rev-b']['open_url'] == '/canvas/takeoff-blue-ridge-rev-b'
+    assert by_cv['takeoff-blue-ridge-rev-b']['open_url'] == '/pages/takeoff-blue-ridge-rev-b.html'
     assert by_cv['plan-takeoff-20261019']['title'] == 'October Plan Takeoff'
+    assert by_cv['plan-takeoff-20261019']['open_url'] == '/pages/plan-takeoff-20261019.html'
+
+
+def test_archive_canvas_open_url_resolves_through_canvas_blueprint(monkeypatch, tmp_path):
+    """Positive + negative control: archive canvas open_url resolves 200 via /pages/<file>; missing is 404."""
+    import routes.canvas as canvas_mod
+
+    app, _, _, canvas_dir = _make_app(monkeypatch, tmp_path)
+    monkeypatch.setattr(canvas_mod, 'CANVAS_PAGES_DIR', canvas_dir, raising=False)
+    monkeypatch.setattr(canvas_mod, 'CANVAS_REQUIRE_AUTH', False, raising=False)
+    if canvas_mod.canvas_bp.name not in app.blueprints:
+        app.register_blueprint(canvas_mod.canvas_bp)
+
+    (canvas_dir / 'takeoff-redesign-v4.html').write_text(
+        '<!doctype html><html><head><title>Redesign V4 Takeoff</title></head><body><h1>Redesign V4</h1></body></html>',
+        encoding='utf-8',
+    )
+
+    client = app.test_client()
+    r = client.get('/api/biz/v1/takeoff/archive')
+    assert r.status_code == 200
+    cv_rows = r.get_json()['canvas_takeoffs']
+    assert len(cv_rows) == 1
+    open_url = cv_rows[0]['open_url']
+    assert open_url == '/pages/takeoff-redesign-v4.html'
+
+    # Positive control: real canvas blueprint serves 200 for the archive row's open_url
+    rp = client.get(open_url)
+    assert rp.status_code == 200, rp.get_data(as_text=True)[:200]
+    assert b'Redesign V4' in rp.get_data()
+
+    # Negative control: missing canvas page returns 404
+    rm = client.get('/pages/missing-takeoff-record.html')
+    assert rm.status_code == 404
 
 
 def test_archive_empty_tenant_and_no_engine_hides_prices(monkeypatch, tmp_path):
@@ -230,21 +264,22 @@ def test_create_draft_with_source_ref_additive_and_validated(monkeypatch, tmp_pa
     # Original jobs.json untouched
     assert (ws_dir / 'business' / 'jobs.json').read_text(encoding='utf-8') == orig_jobs_text
 
-    # Positive control: valid canvas_takeoff source_ref with safe /canvas/ url
+    # Positive control: valid canvas_takeoff source_ref with safe /pages/ url
     r2 = client.post('/api/biz/v1/takeoff/jobs', json={
         'title': 'Valley Canvas Resume',
         'source_ref': {
             'kind': 'canvas_takeoff',
             'id': 'takeoff-valley',
             'title': 'Valley Takeoff',
-            'url': '/canvas/takeoff-valley',
+            'url': '/pages/takeoff-valley.html',
         },
     })
     assert r2.status_code == 201
-    assert r2.get_json()['source_ref']['url'] == '/canvas/takeoff-valley'
+    assert r2.get_json()['source_ref']['url'] == '/pages/takeoff-valley.html'
 
-    # Negative controls: javascript: url, traversal id, unknown kind
+    # Negative controls: dead /canvas/ url, javascript: url, traversal id, unknown kind
     for bad_ref in (
+        {'kind': 'canvas_takeoff', 'id': 'takeoff-valley', 'url': '/canvas/takeoff-valley'},
         {'kind': 'canvas_takeoff', 'id': 'x', 'url': 'javascript:alert(1)'},
         {'kind': 'business_job', 'id': '../etc/passwd'},
         {'kind': 'external_evil', 'id': 'job-1'},
