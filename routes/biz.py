@@ -46,6 +46,8 @@ POST   /api/biz/v1/files                   multipart "file" (+ "source" JSON, "n
 GET    /api/biz/v1/files/<id>              the bytes, as an attachment (a person's session only)
 GET    /api/biz/v1/files/<id>/meta         {id, sha256, url: biz-file:<id>, content_type, size, name}
 GET    /api/biz/v1/packs                   the packs this engine ships + the ones this business turned on
+GET    /api/biz/v1/quoting/jobs            read-only quoting board, /jobs/<id>, /jobs/<id>/estimate.png
+       (routes/biz_quoting.py; owner + own agent only; every other verb 405)
 POST   /api/biz/v1/packs/<name>/enable     turn a pack on (additive, permanent; agent writes need a source)
        /api/biz/v1/<prefix>/...            a turned-on pack's own routes (contract: services/biz/packs)
 
@@ -1757,3 +1759,7 @@ HUB_ASK_ROUTES = _register_hub_ask(biz_bp, API, PackContext)
 # ── per-tenant takeoff API (P2 read + view-state + state routes): /api/biz/v1/takeoff/... ──
 from routes.biz_takeoff import register as _register_takeoff  # noqa: E402
 TAKEOFF_ROUTES = _register_takeoff(biz_bp, API, PackContext)
+
+# ── per-tenant quoting API (read-only job board, job detail, estimate image): /api/biz/v1/quoting/... ──
+from routes.biz_quoting import register as _register_quoting  # noqa: E402
+QUOTING_ROUTES = _register_quoting(biz_bp, API, PackContext)
