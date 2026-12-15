@@ -66,15 +66,10 @@ export const NAV = [
     ]
   },
   {
-    id: 'takeoffs', label: 'Takeoffs', icon: 'architecture', group: 'ops', collapsible: true,
+    id: 'takeoffs', label: 'Takeoffs', icon: 'architecture', group: 'ops',
     pages: [
-      { id: '',             label: 'Jobs',         view: 'takeoffs.list' },
-      { id: 'measurements', label: 'Measurements', view: 'takeoffs.measurements' },
-      { id: 'plans',        label: 'Plans',        view: 'takeoffs.plans' },
-      { id: 'questions',    label: 'Questions',    view: 'takeoffs.questions' },
-      { id: 'revisions',    label: 'Revisions',    view: 'takeoffs.revisions' },
-      { id: 'export',       label: 'Export',       view: 'takeoffs.export' },
-      { id: 'new',          label: 'New takeoff',  view: 'takeoffs.new' }
+      { id: '',    label: 'Overview',    view: 'takeoffs.list' },
+      { id: 'new', label: 'New takeoff', view: 'takeoffs.new' }
     ]
   },
   {
