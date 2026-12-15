@@ -131,3 +131,18 @@ def test_security_refusals_and_redirects(client, monkeypatch):
 def test_repo_takeoff_app_ships_without_fixtures():
     assert (REPO_TAKEOFF_APP / 'index.html').is_file()
     assert not (REPO_TAKEOFF_APP / 'data').exists()
+    # Full standalone system assets present, live Jambot -eyes art present, zero purple/blue chrome overrides
+    for rel in (
+        'takeoff-auth.js',
+        'assets/img/jambot-eyes-bust.webp',
+        'assets/css/takeoff.css',
+        'assets/js/app.js',
+        'assets/js/api.js',
+        'assets/js/plans.js',
+        'assets/js/verbs.js',
+        'assets/vendor/three/three.module.min.js',
+    ):
+        assert (REPO_TAKEOFF_APP / rel).is_file(), f'missing {rel}'
+    css = (REPO_TAKEOFF_APP / 'assets/css/takeoff.css').read_text(encoding='utf-8').lower()
+    for banned in ('purple', 'violet', 'indigo', '#6d4c9f', '#9d7cd8', '#1d4ed8', '#006fd6', '#0088ff'):
+        assert banned not in css, f'forbidden color token in takeoff.css: {banned}'
