@@ -298,6 +298,9 @@ def test_shared_jamdash_css_public_under_clerk_auth(monkeypatch):
     r = client.get('/shared/jamdash.css')
     assert r.status_code == 200, f'Expected 200, got {r.status_code} (Location={r.headers.get("Location")})'
     assert r.mimetype == 'text/css'
+    ct = r.headers.get('Content-Type', '')
+    assert ct.lower() == 'text/css; charset=utf-8', f'Unexpected Content-Type (duplicated charset?): {ct!r}'
+    assert ct.lower().count('charset') == 1
     assert _STAMP_RE.match(r.data.decode('utf-8'))
 
     # Negative control 1: /hub/assets/css/tokens.css stays gated (401)
