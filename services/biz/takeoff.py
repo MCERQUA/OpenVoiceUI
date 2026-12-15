@@ -36,7 +36,7 @@ import re
 import tempfile
 import uuid
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -521,6 +521,32 @@ def resolve_proof_file(root: Path, tenant: str, job_id: str, rev: str, proof_id:
     raise TakeoffError(404, 'proof_not_found', 'Proof image was not found for this revision')
 
 
+def resolve_sheet_file(root: Path, tenant: str, job_id: str, rev: str, sheet_id: str) -> tuple[Path, str]:
+    """GET /api/biz/v1/takeoff/jobs/<job>/rev/<rev>/sheet/<sheet_id> — authenticated plan sheet render."""
+    job_id = validate_job_id(job_id)
+    rev_dir, _ = normalize_rev_dir(rev)
+    sheet_id = validate_proof_id(sheet_id)
+    # Verify job belongs to this tenant before streaming any binary sheet render
+    _read_public(root, tenant, job_id)
+
+    ext = Path(sheet_id).suffix.lower()
+    candidates: list[tuple[str, str]] = []
+    if ext in PROOF_MIME_BY_EXT:
+        candidates.append((sheet_id, PROOF_MIME_BY_EXT[ext]))
+    elif ext and re.fullmatch(r'\.[a-z][a-z0-9]{0,7}', ext):
+        raise TakeoffError(400, 'unsupported_sheet_type', 'Plan sheet image type is not supported')
+    else:
+        # Extensionless or architectural sheet IDs with numeric dots (e.g. A1.1, A0.1)
+        for e in PROOF_FALLBACK_EXTS:
+            candidates.append((f'{sheet_id}{e}', PROOF_MIME_BY_EXT[e]))
+
+    for filename, mime in candidates:
+        cand = _safe_path_under(root, 'jobs', job_id, rev_dir, 'sheets', filename, must_exist=False)
+        if cand.exists() and cand.is_file() and not cand.is_symlink():
+            return cand, mime
+    raise TakeoffError(404, 'sheet_not_found', 'Plan sheet image was not found for this revision')
+
+
 def resolve_model_file(root: Path, tenant: str, job_id: str, rev: str | None = None) -> Path:
     """GET /api/biz/v1/takeoff/jobs/<job>/model — authenticated 3D GLB model."""
     job_id = validate_job_id(job_id)
@@ -797,6 +823,8 @@ def get_job_state(root: Path, tenant: str, job_id: str) -> dict[str, Any]:
             'answers': [],
             'assumptions': [],
             'options': {},
+            'calibrations': {},
+            'measurements': [],
             'pending_changes': [],
         }
     doc = _read_json_file(root, st_path)
@@ -808,6 +836,8 @@ def get_job_state(root: Path, tenant: str, job_id: str) -> dict[str, Any]:
     out.setdefault('answers', [])
     out.setdefault('assumptions', [])
     out.setdefault('options', {})
+    out.setdefault('calibrations', {})
+    out.setdefault('measurements', [])
     out.setdefault('pending_changes', [])
     return out
 
@@ -845,8 +875,12 @@ def save_job_state(
         raise TakeoffError(400, 'unknown_fields', 'Unexpected fields in state update', keys=sorted(extra))
 
     kind = payload.get('kind')
-    if kind not in ('answer', 'assumption', 'option', 'correction'):
-        raise TakeoffError(422, 'invalid_kind', 'kind must be one of: answer, assumption, option, correction')
+    if kind not in ('answer', 'assumption', 'option', 'correction', 'calibration', 'measurement'):
+        raise TakeoffError(
+            422,
+            'invalid_kind',
+            'kind must be one of: answer, assumption, option, correction, calibration, measurement',
+        )
 
     target_id = payload.get('target_id')
     if not isinstance(target_id, str) or not ID_TOKEN_RE.fullmatch(target_id):
@@ -939,6 +973,18 @@ def save_job_state(
             opts = {}
             current['options'] = opts
         opts[target_id] = entry
+    elif kind == 'calibration':
+        cals = current.setdefault('calibrations', {})
+        if not isinstance(cals, dict):
+            cals = {}
+            current['calibrations'] = cals
+        cals[target_id] = entry
+    elif kind == 'measurement':
+        meas = current.setdefault('measurements', [])
+        if not isinstance(meas, list):
+            meas = []
+            current['measurements'] = meas
+        meas.append(entry)
 
     st_path = _safe_path_under(root, 'jobs', job_id, 'state.json', must_exist=False)
     _atomic_write_json(root, st_path, current)
@@ -1956,3 +2002,781 @@ def start_job(
         },
         202,
     )
+
+
+# ── P4: Server-stamped marks, proposals, feedback closure, two-step quote handoff ──
+
+ASPECT_GROUPS = frozenset({'qty', 'spec', 'scope', 'overall'})
+ASPECT_KINDS = frozenset({
+    'scale_lock', 'opening_tag', 'wall_trace', 'plate_height', 'pitch',
+    'spec', 'scope', 'classification', 'sheet_read', 'arithmetic', 'other',
+})
+USER_VERDICTS = frozenset({'verified', 'overridden', 'not_true', 'flagged'})
+VOICE_CONFIRM_PHRASES = frozenset({
+    'confirm', 'yes confirm', 'confirmed', 'verify', 'verify that',
+    'looks right', 'mark verified', 'yes that is right', 'approve',
+})
+PROPOSAL_TTL_S = 120
+QUOTE_CONFIRM_TTL_S = 600
+QUOTE_TOKEN_RE = re.compile(r'^qht-[0-9a-f]{32}$')
+PROPOSAL_ID_RE = re.compile(r'^prop-[0-9a-f]{24}$')
+ALLOWED_MARK_REFERER_PREFIXES = ('/takeoff/', '/pages/takeoff-viewer.html')
+
+
+def _normalize_utterance(text: Any) -> str:
+    if not isinstance(text, str):
+        return ''
+    s = ' '.join(text.strip().lower().split())
+    return s.rstrip('.!?,;:')
+
+
+@contextmanager
+def _p4_lock(root: Path, *parts: str):
+    root.mkdir(parents=True, exist_ok=True)
+    lock_path = _safe_path_under(root, *parts, must_exist=False)
+    with _file_lock(root, lock_path):
+        yield
+
+
+def _append_jsonl_locked(root: Path, target: Path, rows: list[dict[str, Any]]) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    root_real = os.path.realpath(str(root))
+    parent_real = os.path.realpath(str(target.parent))
+    if os.path.commonpath([root_real, parent_real]) != root_real:
+        raise TakeoffError(403, 'path_refused', 'Write target escapes takeoff root')
+    if target.is_symlink():
+        raise TakeoffError(403, 'path_refused', 'Refusing to write through symlink')
+    lines = ''.join(json.dumps(r, sort_keys=True) + '\n' for r in rows)
+    with open(target, 'a', encoding='utf-8') as fh:
+        fh.write(lines)
+        fh.flush()
+        os.fsync(fh.fileno())
+    try:
+        os.chmod(target, 0o640)
+    except OSError:
+        pass
+
+
+def _read_jsonl_rows(root: Path, target: Path) -> list[dict[str, Any]]:
+    if not target.exists() or not target.is_file() or target.is_symlink():
+        return []
+    out: list[dict[str, Any]] = []
+    with Anchored(root, target).open('r', encoding='utf-8') as fh:
+        for line in fh:
+            s = line.strip()
+            if not s:
+                continue
+            try:
+                obj = json.loads(s)
+            except ValueError:
+                continue
+            if isinstance(obj, dict):
+                out.append(obj)
+    return out
+
+
+def _validate_mark_item(item: dict[str, Any], *, require_verdict_key: str = 'user_verdict') -> dict[str, Any]:
+    if not isinstance(item, dict):
+        raise TakeoffError(422, 'invalid_mark_item', 'Each mark entry must be a JSON object')
+    item_id = item.get('item_id')
+    if not isinstance(item_id, str) or not ID_TOKEN_RE.fullmatch(item_id):
+        raise TakeoffError(422, 'invalid_item_id', 'item_id is required and must be a valid identifier')
+    node_id = item.get('node_id')
+    if not isinstance(node_id, str) or not ID_TOKEN_RE.fullmatch(node_id):
+        raise TakeoffError(422, 'invalid_node_id', 'node_id is required and must be a valid identifier')
+    aspect_group = item.get('aspect_group')
+    if not isinstance(aspect_group, str) or aspect_group not in ASPECT_GROUPS:
+        raise TakeoffError(422, 'invalid_aspect_group', 'aspect_group must be one of: qty, spec, scope, overall')
+    aspect_kind = item.get('aspect_kind')
+    if not isinstance(aspect_kind, str) or aspect_kind not in ASPECT_KINDS:
+        raise TakeoffError(422, 'invalid_aspect_kind', 'aspect_kind is not a recognized takeoff aspect kind')
+    verdict = item.get(require_verdict_key)
+    if not isinstance(verdict, str) or verdict not in USER_VERDICTS:
+        raise TakeoffError(422, 'invalid_verdict', f'{require_verdict_key} must be one of: verified, overridden, not_true, flagged')
+    corrected_value = item.get('corrected_value')
+    error_reason = item.get('error_reason')
+    if verdict == 'overridden':
+        if corrected_value is None or (isinstance(corrected_value, str) and not corrected_value.strip()):
+            raise TakeoffError(422, 'missing_corrected_value', 'overridden verdict requires corrected_value')
+        if not isinstance(error_reason, str) or not error_reason.strip():
+            raise TakeoffError(422, 'missing_error_reason', 'overridden verdict requires error_reason')
+    pred = item.get('predicted_confidence')
+    if pred is not None:
+        if isinstance(pred, bool) or not isinstance(pred, (int, float)) or not math.isfinite(pred) or pred < 0 or pred > 100:
+            raise TakeoffError(422, 'invalid_predicted_confidence', 'predicted_confidence must be between 0 and 100')
+    return {
+        'item_id': item_id,
+        'node_id': node_id,
+        'aspect_group': aspect_group,
+        'aspect_kind': aspect_kind,
+        'verdict': verdict,
+        'predicted_confidence': pred,
+        'corrected_value': corrected_value,
+        'error_reason': str(error_reason).strip()[:120] if isinstance(error_reason, str) and error_reason.strip() else None,
+        'note': str(item.get('note') or '')[:1000],
+    }
+
+
+def _check_revision_hash_allowed(pub: dict[str, Any], req_hash: Any, *, required: bool = True) -> str:
+    pub_hash = pub.get('revision_hash')
+    allowed = {h for h in [pub_hash, *(pub.get('parent_revision_hashes') or [])] if isinstance(h, str) and SHA256_RE.fullmatch(h)}
+    if req_hash is None:
+        if required and not pub_hash:
+            raise TakeoffError(409, 'missing_revision_hash', 'No published revision hash exists for this takeoff yet')
+        return str(pub_hash or '')
+    if not isinstance(req_hash, str) or not SHA256_RE.fullmatch(req_hash):
+        raise TakeoffError(422, 'invalid_revision_hash', 'revision_hash must be 64 lowercase hex characters')
+    if allowed and req_hash not in allowed:
+        raise TakeoffError(
+            409,
+            'revision_hash_mismatch',
+            'This takeoff revision changed — refresh before confirming marks.',
+            public_revision_hash=pub_hash,
+            requested_revision_hash=req_hash,
+        )
+    return req_hash
+
+
+def get_proposal(root: Path, tenant: str, job_id: str, *, session_hash: str) -> dict[str, Any]:
+    """GET /api/biz/v1/takeoff/jobs/<job>/proposals — current pending proposal for session."""
+    job_id = validate_job_id(job_id)
+    _read_public(root, tenant, job_id)
+    if not SHA256_RE.fullmatch(session_hash):
+        raise TakeoffError(400, 'invalid_session', 'Invalid session hash')
+    p_path = _safe_path_under(root, 'proposals', f'{session_hash}.json', must_exist=False)
+    if not p_path.exists() or p_path.is_symlink():
+        return {'tenant': tenant, 'job': job_id, 'proposal': None}
+    doc = _read_json_file(root, p_path)
+    _verify_tenant(doc, tenant, where='proposals')
+    if doc.get('job_id') != job_id:
+        return {'tenant': tenant, 'job': job_id, 'proposal': None}
+    exp = _parse_iso_utc(doc.get('expires_at'))
+    if exp is not None and datetime.now(timezone.utc) > exp:
+        return {'tenant': tenant, 'job': job_id, 'proposal': None, 'expired': True}
+    scrub_prices(doc)
+    return {'tenant': tenant, 'job': job_id, 'proposal': doc}
+
+
+def create_proposal(
+    root: Path,
+    tenant: str,
+    job_id: str,
+    *,
+    session_hash: str,
+    payload: dict[str, Any],
+    author: str,
+) -> dict[str, Any]:
+    """POST /api/biz/v1/takeoff/jobs/<job>/proposals — store strictly one pending proposal per session (N2/R4)."""
+    job_id = validate_job_id(job_id)
+    pub = _read_public(root, tenant, job_id)
+    if not SHA256_RE.fullmatch(session_hash):
+        raise TakeoffError(400, 'invalid_session', 'Invalid session hash')
+    if not isinstance(payload, dict):
+        raise TakeoffError(400, 'bad_body', 'Expected JSON object')
+    scrub_prices(payload)
+
+    req_hash = _check_revision_hash_allowed(pub, payload.get('revision_hash'), required=True)
+    raw_items = payload.get('items')
+    if raw_items is None and 'item_id' in payload:
+        raw_items = [payload]
+    if not isinstance(raw_items, list) or not raw_items or len(raw_items) > 50:
+        raise TakeoffError(422, 'invalid_items', 'Proposal must include between 1 and 50 items')
+
+    norm_items: list[dict[str, Any]] = []
+    for raw in raw_items:
+        v = _validate_mark_item(raw, require_verdict_key='proposed_verdict')
+        norm_items.append({
+            'item_id': v['item_id'],
+            'node_id': v['node_id'],
+            'aspect_group': v['aspect_group'],
+            'aspect_kind': v['aspect_kind'],
+            'proposed_verdict': v['verdict'],
+            'predicted_confidence': v['predicted_confidence'],
+            'corrected_value': v['corrected_value'],
+            'error_reason': v['error_reason'],
+            'note': v['note'],
+        })
+
+    now_dt = datetime.now(timezone.utc)
+    shown_at = now_dt.isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+    expires_at = (now_dt + timedelta(seconds=PROPOSAL_TTL_S)).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+    proposal_id = f'prop-{uuid.uuid4().hex[:24]}'
+
+    p_path = _safe_path_under(root, 'proposals', f'{session_hash}.json', must_exist=False)
+    replaced_previous = False
+    previous_proposal_id = None
+    if p_path.exists() and p_path.is_file() and not p_path.is_symlink():
+        try:
+            prev = _read_json_file(root, p_path)
+            prev_exp = _parse_iso_utc(prev.get('expires_at'))
+            if prev.get('proposal_id') and (prev_exp is None or now_dt <= prev_exp):
+                replaced_previous = True
+                previous_proposal_id = prev.get('proposal_id')
+        except TakeoffError:
+            pass
+
+    doc = {
+        'schema_version': 'jamdash_takeoff_proposal_v1',
+        'proposal_id': proposal_id,
+        'tenant': tenant,
+        'job_id': job_id,
+        'items': norm_items,
+        'revision_hash': req_hash,
+        'shown_at': shown_at,
+        'expires_at': expires_at,
+        'session_hash': session_hash,
+        'author': author,
+        'replaced_previous': replaced_previous,
+        'previous_proposal_id': previous_proposal_id,
+        'confirm_prompt': "Say 'confirm' or 'looks right' to verify",
+    }
+    _atomic_write_json(root, p_path, doc)
+    return {
+        'proposal': doc,
+        'replaced_previous': replaced_previous,
+        'notice': 'Replaced previous pending mark' if replaced_previous else None,
+    }
+
+
+def list_marks(root: Path, tenant: str, job_id: str) -> dict[str, Any]:
+    """GET /api/biz/v1/takeoff/jobs/<job>/marks — append-only marks history + effective latest per aspect."""
+    job_id = validate_job_id(job_id)
+    pub = _read_public(root, tenant, job_id)
+    marks_path = _safe_path_under(root, 'jobs', job_id, 'marks.jsonl', must_exist=False)
+    rows = _read_jsonl_rows(root, marks_path)
+    valid_hashes = {h for h in [pub.get('revision_hash'), *(pub.get('parent_revision_hashes') or [])] if isinstance(h, str)}
+    filtered: list[dict[str, Any]] = []
+    effective: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        if r.get('tenant') not in (None, tenant) or r.get('job_id') != job_id:
+            continue
+        r.pop('author_email', None)
+        filtered.append(r)
+        if not valid_hashes or r.get('revision_hash') in valid_hashes:
+            key = f"{r.get('item_id')}:{r.get('node_id')}:{r.get('aspect_group')}"
+            effective[key] = r
+    return {
+        'tenant': tenant,
+        'job': job_id,
+        'revision_hash': pub.get('revision_hash'),
+        'marks': filtered,
+        'effective': effective,
+    }
+
+
+def _check_mark_origin_headers(sec_fetch_site: str | None, referer_path: str | None) -> str:
+    """Enforce R2a: Sec-Fetch-Site == same-origin and takeoff-page Referer."""
+    sfs = (sec_fetch_site or '').strip().lower()
+    if sfs != 'same-origin':
+        raise TakeoffError(
+            403,
+            'origin_check_failed',
+            'Marks require a same-origin request from the takeoff screen',
+        )
+    ref = (referer_path or '').strip()
+    if not any(ref.startswith(p) for p in ALLOWED_MARK_REFERER_PREFIXES):
+        raise TakeoffError(
+            403,
+            'referer_check_failed',
+            'Marks must originate from the takeoff screen',
+        )
+    return ref
+
+
+def record_mark(
+    root: Path,
+    tenant: str,
+    job_id: str,
+    *,
+    session_hash: str,
+    payload: dict[str, Any],
+    author: str,
+    sec_fetch_site: str | None,
+    referer_path: str | None,
+) -> dict[str, Any]:
+    """POST /api/biz/v1/takeoff/jobs/<job>/marks — server-stamped human-only mark writer (G4/N1/N2/R2/R4)."""
+    job_id = validate_job_id(job_id)
+    pub = _read_public(root, tenant, job_id)
+    if not SHA256_RE.fullmatch(session_hash):
+        raise TakeoffError(400, 'invalid_session', 'Invalid session hash')
+    if not isinstance(payload, dict):
+        raise TakeoffError(400, 'bad_body', 'Expected JSON object')
+    scrub_prices(payload)
+    if 'author_email' in payload:
+        raise TakeoffError(422, 'pii_refused', 'author_email must never be sent or stored in marks')
+
+    referrer_page = _check_mark_origin_headers(sec_fetch_site, referer_path)
+
+    via = payload.get('via')
+    if via not in ('touch', 'voice'):
+        raise TakeoffError(422, 'invalid_via', 'Marks require via=touch or via=voice (agent cannot confirm marks)')
+
+    # Snapshot server-held view-state for this session (R2b audit trail)
+    vs_info = get_view_state(root, tenant, own_session_hash=session_hash, strict_own=True)
+    vs_state = vs_info.get('state') if isinstance(vs_info.get('state'), dict) else {}
+    view_state_snapshot = {
+        k: vs_state.get(k)
+        for k in ('job', 'rev', 'item_id', 'node_id', 'line_anchor')
+        if vs_state.get(k) is not None
+    }
+
+    now_dt = datetime.now(timezone.utc)
+    now = now_dt.isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+    marks_path = _safe_path_under(root, 'jobs', job_id, 'marks.jsonl', must_exist=False)
+
+    if via == 'touch':
+        req_hash = _check_revision_hash_allowed(pub, payload.get('revision_hash'), required=True)
+        v = _validate_mark_item(payload, require_verdict_key='user_verdict')
+        mark_row = {
+            'mark_id': f'mk-{now_dt.strftime("%Y%m%dT%H%M%SZ")}-{uuid.uuid4().hex[:8]}',
+            'at': now,
+            'tenant': tenant,
+            'job_id': job_id,
+            'item_id': v['item_id'],
+            'node_id': v['node_id'],
+            'aspect_group': v['aspect_group'],
+            'aspect_kind': v['aspect_kind'],
+            'predicted_confidence': v['predicted_confidence'],
+            'user_verdict': v['verdict'],
+            'corrected_value': v['corrected_value'],
+            'error_reason': v['error_reason'],
+            'note': v['note'],
+            'author': author,
+            'via': 'touch',
+            'voice_turn_id': None,
+            'proposal_id': None,
+            'referrer_page': referrer_page,
+            'view_state_snapshot': view_state_snapshot,
+            'revision_hash': req_hash,
+        }
+        with _p4_lock(root, 'jobs', job_id, '.marks.lock'):
+            _append_jsonl_locked(root, marks_path, [mark_row])
+        return {'saved': [mark_row], 'mark': mark_row}
+
+    # via == 'voice': deterministic N2/R4 spoken confirmation state machine
+    proposal_id = payload.get('proposal_id')
+    if not isinstance(proposal_id, str) or not PROPOSAL_ID_RE.fullmatch(proposal_id):
+        raise TakeoffError(422, 'invalid_proposal_id', 'Spoken confirmation requires a valid pending proposal_id')
+    voice_turn_id = payload.get('voice_turn_id')
+    if not isinstance(voice_turn_id, str) or not ID_TOKEN_RE.fullmatch(voice_turn_id):
+        raise TakeoffError(422, 'invalid_voice_turn_id', 'Spoken confirmation requires a valid voice_turn_id')
+    utterance = _normalize_utterance(payload.get('utterance'))
+    if utterance not in VOICE_CONFIRM_PHRASES:
+        raise TakeoffError(
+            422,
+            'utterance_not_confirmed',
+            'Spoken confirmation requires an exact confirmation phrase (e.g. "confirm" or "looks right")',
+        )
+    started_at = _parse_iso_utc(payload.get('voice_turn_started_at'))
+    if started_at is None:
+        raise TakeoffError(422, 'invalid_voice_turn_started_at', 'voice_turn_started_at must be an ISO-8601 UTC timestamp')
+
+    p_path = _safe_path_under(root, 'proposals', f'{session_hash}.json', must_exist=False)
+    used_turns_path = _safe_path_under(root, 'used-voice-turns.jsonl', must_exist=False)
+
+    with _p4_lock(root, '.voice-marks.lock'):
+        if not p_path.exists() or p_path.is_symlink():
+            raise TakeoffError(409, 'no_pending_proposal', 'There is no pending mark proposal to confirm')
+        prop = _read_json_file(root, p_path)
+        _verify_tenant(prop, tenant, where='proposals')
+        if prop.get('job_id') != job_id or prop.get('proposal_id') != proposal_id:
+            raise TakeoffError(409, 'proposal_superseded', 'That proposal was replaced by a newer proposal')
+
+        shown_dt = _parse_iso_utc(prop.get('shown_at'))
+        exp_dt = _parse_iso_utc(prop.get('expires_at'))
+        if shown_dt is None or exp_dt is None:
+            raise TakeoffError(409, 'proposal_corrupt', 'Pending proposal timestamps are invalid')
+        if started_at <= shown_dt:
+            raise TakeoffError(409, 'turn_before_proposal', 'Voice turn started before the proposal was shown')
+        if started_at > exp_dt or now_dt > exp_dt:
+            raise TakeoffError(409, 'proposal_expired', 'Pending mark proposal expired — propose it again to confirm')
+
+        prop_hash = _check_revision_hash_allowed(pub, prop.get('revision_hash'), required=True)
+        if payload.get('revision_hash') is not None and payload.get('revision_hash') != prop_hash:
+            raise TakeoffError(409, 'revision_hash_mismatch', 'Proposal revision_hash does not match request')
+
+        # Check voice_turn_id not already consumed
+        used_rows = _read_jsonl_rows(root, used_turns_path)
+        if any(r.get('voice_turn_id') == voice_turn_id for r in used_rows):
+            raise TakeoffError(409, 'voice_turn_already_used', 'This voice turn was already used to confirm a proposal')
+
+        prop_items = prop.get('items') if isinstance(prop.get('items'), list) else []
+        if not prop_items:
+            raise TakeoffError(409, 'empty_proposal', 'Pending proposal has no items')
+
+        # Consume voice turn and clear pending proposal atomically before returning
+        _append_jsonl_locked(root, used_turns_path, [{
+            'at': now,
+            'tenant': tenant,
+            'voice_turn_id': voice_turn_id,
+            'proposal_id': proposal_id,
+            'session_hash': session_hash,
+            'job_id': job_id,
+        }])
+
+        saved_rows: list[dict[str, Any]] = []
+        for it in prop_items:
+            saved_rows.append({
+                'mark_id': f'mk-{now_dt.strftime("%Y%m%dT%H%M%SZ")}-{uuid.uuid4().hex[:8]}',
+                'at': now,
+                'tenant': tenant,
+                'job_id': job_id,
+                'item_id': it['item_id'],
+                'node_id': it['node_id'],
+                'aspect_group': it['aspect_group'],
+                'aspect_kind': it['aspect_kind'],
+                'predicted_confidence': it.get('predicted_confidence'),
+                'user_verdict': it['proposed_verdict'],
+                'corrected_value': it.get('corrected_value'),
+                'error_reason': it.get('error_reason'),
+                'note': it.get('note') or '',
+                'author': author,
+                'via': 'voice',
+                'voice_turn_id': voice_turn_id,
+                'proposal_id': proposal_id,
+                'referrer_page': referrer_page,
+                'view_state_snapshot': view_state_snapshot,
+                'revision_hash': prop_hash,
+            })
+
+        _append_jsonl_locked(root, marks_path, saved_rows)
+        # Mark proposal consumed (never delete files — overwrite with consumed state)
+        prop['consumed_at'] = now
+        prop['consumed_by_voice_turn_id'] = voice_turn_id
+        prop['expires_at'] = '1970-01-01T00:00:00.000Z'
+        _atomic_write_json(root, p_path, prop)
+
+    return {'saved': saved_rows, 'mark': saved_rows[0], 'proposal_id': proposal_id}
+
+
+def submit_feedback(
+    root: Path,
+    tenant: str,
+    job_id: str,
+    *,
+    payload: dict[str, Any],
+    author: str,
+) -> dict[str, Any]:
+    """POST /api/biz/v1/takeoff/jobs/<job>/feedback — record stamped correction + feedback-status loop (C3/C4)."""
+    job_id = validate_job_id(job_id)
+    pub = _read_public(root, tenant, job_id)
+    if not isinstance(payload, dict):
+        raise TakeoffError(400, 'bad_body', 'Expected JSON object')
+    scrub_prices(payload)
+
+    item_id = payload.get('item_id')
+    if not isinstance(item_id, str) or not ID_TOKEN_RE.fullmatch(item_id):
+        raise TakeoffError(422, 'invalid_item_id', 'item_id is required and must be a valid identifier')
+    aspect_group = payload.get('aspect_group') or 'qty'
+    if aspect_group not in ASPECT_GROUPS:
+        raise TakeoffError(422, 'invalid_aspect_group', 'aspect_group must be one of: qty, spec, scope, overall')
+    corrected_value = payload.get('corrected_value')
+    if corrected_value is None or (isinstance(corrected_value, str) and not corrected_value.strip()):
+        raise TakeoffError(422, 'missing_corrected_value', 'corrected_value is required')
+    error_reason = payload.get('error_reason')
+    if not isinstance(error_reason, str) or not error_reason.strip():
+        raise TakeoffError(422, 'missing_error_reason', 'error_reason is required')
+
+    via = payload.get('via') or 'touch'
+    if via not in ALLOWED_VIA:
+        raise TakeoffError(422, 'invalid_via', 'via must be one of: touch, voice, agent')
+
+    state_payload: dict[str, Any] = {
+        'kind': 'correction',
+        'target_id': item_id,
+        'value': {
+            'item_id': item_id,
+            'node_id': payload.get('node_id'),
+            'aspect_group': aspect_group,
+            'aspect_kind': payload.get('aspect_kind') or 'other',
+            'corrected_value': corrected_value,
+            'error_reason': error_reason.strip()[:120],
+        },
+        'note': str(payload.get('note') or '')[:1000],
+        'via': via,
+        'voice_turn_id': payload.get('voice_turn_id'),
+        'agent_action_id': payload.get('agent_action_id'),
+        'revision_hash': payload.get('revision_hash') or pub.get('revision_hash'),
+    }
+    res = save_job_state(root, tenant, job_id, payload=state_payload, author=author)
+    entry = res['saved']
+
+    fb_path = _safe_path_under(root, 'jobs', job_id, 'feedback-status.json', must_exist=False)
+    fb_doc: dict[str, Any] = {'tenant': tenant, 'job': job_id, 'feedback_items': []}
+    if fb_path.exists() and fb_path.is_file() and not fb_path.is_symlink():
+        try:
+            existing = _read_json_file(root, fb_path)
+            _verify_tenant(existing, tenant, where='feedback-status.json')
+            if isinstance(existing.get('feedback_items'), list):
+                fb_doc = existing
+        except TakeoffError:
+            pass
+    fb_item = {
+        'feedback_id': entry['id'],
+        'at': entry['at'],
+        'item_id': item_id,
+        'aspect_group': aspect_group,
+        'error_reason': error_reason.strip()[:120],
+        'status': 'received',
+        'applied_in_rev': None,
+        'reason': None,
+        'confirmed': entry['confirmed'],
+        'via': entry['via'],
+        'revision_hash': entry['revision_hash'],
+    }
+    fb_doc.setdefault('feedback_items', []).append(fb_item)
+    _atomic_write_json(root, fb_path, fb_doc)
+    return {'feedback': fb_item, 'saved': entry, 'feedback_items': fb_doc['feedback_items']}
+
+
+def _quote_engine_is_configured(app_config: dict[str, Any] | None = None) -> bool:
+    cfg = app_config or {}
+    if cfg.get('TAKEOFF_QUOTE_HANDOFF_HANDLER') is not None:
+        return True
+    explicit = cfg.get('TAKEOFF_QUOTE_ENGINE_CONFIGURED')
+    if explicit is not None:
+        return bool(explicit)
+    # Check container's own quoting workspace for ratecard.json (matching services/biz/quoting_view.py)
+    ws = cfg.get('BIZ_QUOTING_WORKSPACE') or os.environ.get('BIZ_QUOTING_WORKSPACE')
+    if not ws:
+        ws_root = os.environ.get('WORKSPACE_DIR') or ''
+        if ws_root:
+            ws = str(Path(ws_root) / 'Agent')
+    if ws:
+        rc_path = Path(str(ws)) / 'quoting' / 'ratecard.json'
+        if rc_path.is_file() and not rc_path.is_symlink():
+            return True
+    return False
+
+
+def prepare_quote_handoff(
+    root: Path,
+    tenant: str,
+    job_id: str,
+    *,
+    session_hash: str,
+    payload: dict[str, Any],
+    author: str,
+    app_config: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """POST /api/biz/v1/takeoff/jobs/<job>/quote-handoff/prepare — two-step handoff step 1 (G10/N6 §5.2)."""
+    job_id = validate_job_id(job_id)
+    pub = _read_public(root, tenant, job_id)
+    if not SHA256_RE.fullmatch(session_hash):
+        raise TakeoffError(400, 'invalid_session', 'Invalid session hash')
+    if not isinstance(payload, dict):
+        raise TakeoffError(400, 'bad_body', 'Expected JSON object')
+    scrub_prices(payload)
+
+    configured = _quote_engine_is_configured(app_config)
+    rev_raw = payload.get('rev') or pub.get('rev')
+    if not rev_raw:
+        raise TakeoffError(409, 'no_revision', 'This takeoff does not have measured items yet')
+    detail = get_revision_detail(
+        root, tenant, job_id, str(rev_raw),
+        expected_revision_hash=payload.get('revision_hash'),
+    )
+    rev_hash = str(detail.get('revision_hash') or pub.get('revision_hash') or '')
+    if not SHA256_RE.fullmatch(rev_hash):
+        raise TakeoffError(409, 'missing_revision_hash', 'Revision hash is missing for this takeoff')
+
+    marks_info = list_marks(root, tenant, job_id)
+    effective_marks = marks_info.get('effective') or {}
+    verified_items: set[str] = set()
+    for mk in effective_marks.values():
+        if mk.get('user_verdict') in ('verified', 'overridden') and mk.get('item_id'):
+            verified_items.add(str(mk['item_id']))
+
+    requested_ids = payload.get('item_ids')
+    requested_set = {str(x) for x in requested_ids} if isinstance(requested_ids, list) and requested_ids else None
+
+    included_item_ids: list[str] = []
+    excluded: list[dict[str, Any]] = []
+    for it in detail.get('items') or []:
+        if not isinstance(it, dict) or not it.get('item_id'):
+            continue
+        iid = str(it['item_id'])
+        label = str(it.get('label') or iid)
+        if requested_set is not None and iid not in requested_set:
+            excluded.append({'item_id': iid, 'label': label, 'reason': 'Unchecked by you before quoting'})
+            continue
+        qty = it.get('quantity')
+        if not isinstance(qty, (int, float)) or not math.isfinite(qty) or qty <= 0:
+            excluded.append({'item_id': iid, 'label': label, 'reason': 'No measured quantity yet'})
+            continue
+        aspects = [a for a in (it.get('aspects') or []) if isinstance(a, dict)]
+        has_red_unverified = any(
+            a.get('band') == 'red' and a.get('mark_status') != 'verified' and iid not in verified_items
+            for a in aspects
+        )
+        if has_red_unverified:
+            excluded.append({
+                'item_id': iid,
+                'label': label,
+                'reason': 'Still needs review — verify this line first to include it in the quote',
+            })
+            continue
+        included_item_ids.append(iid)
+
+    for pend in detail.get('pending') or []:
+        if isinstance(pend, dict) and pend.get('item_id'):
+            excluded.append({
+                'item_id': str(pend['item_id']),
+                'label': str(pend.get('label') or pend['item_id']),
+                'reason': str(pend.get('reason') or 'Pending owner answer before quoting'),
+            })
+
+    if not configured:
+        out = {
+            'tenant': tenant,
+            'job': job_id,
+            'rev': detail.get('rev'),
+            'revision_hash': rev_hash,
+            'quote_engine_configured': False,
+            'message': 'Quoting is not set up for this account yet.',
+            'confirm_token': None,
+            'included_item_ids': included_item_ids,
+            'excluded': excluded,
+        }
+        scrub_prices(out)
+        return out
+
+    now_dt = datetime.now(timezone.utc)
+    now = now_dt.isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+    expires_at = (now_dt + timedelta(seconds=QUOTE_CONFIRM_TTL_S)).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+    token = f'qht-{uuid.uuid4().hex}'
+    included_sorted = sorted(included_item_ids)
+
+    tok_doc = {
+        'schema_version': 'jamdash_takeoff_quote_token_v1',
+        'confirm_token': token,
+        'tenant': tenant,
+        'job_id': job_id,
+        'rev': detail.get('rev'),
+        'revision_hash': rev_hash,
+        'session_hash': session_hash,
+        'author': author,
+        'included_item_ids': included_sorted,
+        'excluded_count': len(excluded),
+        'created_at': now,
+        'expires_at': expires_at,
+        'consumed_at': None,
+    }
+    tok_path = _safe_path_under(root, 'quote-handoffs', f'{token}.json', must_exist=False)
+    _atomic_write_json(root, tok_path, tok_doc)
+
+    out = {
+        'tenant': tenant,
+        'job': job_id,
+        'rev': detail.get('rev'),
+        'revision_hash': rev_hash,
+        'quote_engine_configured': True,
+        'confirm_token': token,
+        'expires_at': expires_at,
+        'included_item_ids': included_sorted,
+        'excluded': excluded,
+    }
+    scrub_prices(out)
+    return out
+
+
+def commit_quote_handoff(
+    root: Path,
+    tenant: str,
+    job_id: str,
+    *,
+    session_hash: str,
+    payload: dict[str, Any],
+    author: str,
+    app_config: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """POST /api/biz/v1/takeoff/jobs/<job>/quote-handoff/commit — single-use token commit (G10/N6 §5.2)."""
+    job_id = validate_job_id(job_id)
+    pub = _read_public(root, tenant, job_id)
+    if not SHA256_RE.fullmatch(session_hash):
+        raise TakeoffError(400, 'invalid_session', 'Invalid session hash')
+    if not isinstance(payload, dict):
+        raise TakeoffError(400, 'bad_body', 'Expected JSON object')
+    scrub_prices(payload)
+
+    if not _quote_engine_is_configured(app_config):
+        raise TakeoffError(409, 'quote_engine_not_configured', 'Quoting is not set up for this account yet.')
+
+    token = payload.get('confirm_token')
+    if not isinstance(token, str) or not QUOTE_TOKEN_RE.fullmatch(token):
+        raise TakeoffError(422, 'invalid_confirm_token', 'A valid confirm_token from prepare is required')
+
+    tok_path = _safe_path_under(root, 'quote-handoffs', f'{token}.json', must_exist=False)
+    now_dt = datetime.now(timezone.utc)
+    now = now_dt.isoformat(timespec='milliseconds').replace('+00:00', 'Z')
+
+    with _p4_lock(root, '.quote-handoff.lock'):
+        if not tok_path.exists() or tok_path.is_symlink():
+            raise TakeoffError(404, 'confirm_token_not_found', 'Quote handoff confirmation token was not found')
+        tok_doc = _read_json_file(root, tok_path)
+        _verify_tenant(tok_doc, tenant, where='quote-handoffs')
+        if tok_doc.get('consumed_at'):
+            raise TakeoffError(409, 'confirm_token_used', 'This quote handoff confirmation was already used')
+        if tok_doc.get('job_id') != job_id:
+            raise TakeoffError(409, 'confirm_token_job_mismatch', 'Confirmation token does not match this job')
+        if tok_doc.get('session_hash') != session_hash:
+            raise TakeoffError(403, 'confirm_token_session_mismatch', 'Confirmation token belongs to another session')
+        exp_dt = _parse_iso_utc(tok_doc.get('expires_at'))
+        if exp_dt is not None and now_dt > exp_dt:
+            raise TakeoffError(409, 'confirm_token_expired', 'Quote handoff confirmation expired — prepare again')
+
+        req_hash = payload.get('revision_hash')
+        if req_hash and req_hash != tok_doc.get('revision_hash'):
+            raise TakeoffError(409, 'revision_hash_mismatch', 'Takeoff changed since prepare — prepare again')
+        if pub.get('revision_hash') and pub.get('revision_hash') != tok_doc.get('revision_hash'):
+            raise TakeoffError(409, 'revision_hash_mismatch', 'Takeoff changed since prepare — prepare again')
+
+        req_ids = payload.get('included_item_ids')
+        if req_ids is not None:
+            if not isinstance(req_ids, list) or sorted(str(x) for x in req_ids) != tok_doc.get('included_item_ids'):
+                raise TakeoffError(
+                    409,
+                    'included_items_mismatch',
+                    'Selected items changed since prepare — prepare again to confirm',
+                )
+        if not tok_doc.get('included_item_ids'):
+            raise TakeoffError(422, 'no_included_items', 'At least one verified item is required to send to quoting')
+
+        tok_doc['consumed_at'] = now
+        tok_doc['committed_by'] = author
+        _atomic_write_json(root, tok_path, tok_doc)
+
+    handoff_id = f'qh-{now_dt.strftime("%Y%m%dT%H%M%SZ")}-{uuid.uuid4().hex[:8]}'
+    handoff_doc = {
+        'schema_version': 'jamdash_takeoff_quote_handoff_v1',
+        'handoff_id': handoff_id,
+        'at': now,
+        'tenant': tenant,
+        'job_id': job_id,
+        'rev': tok_doc.get('rev'),
+        'revision_hash': tok_doc.get('revision_hash'),
+        'included_item_ids': tok_doc.get('included_item_ids'),
+        'author': author,
+    }
+    handoff_path = _safe_path_under(root, 'quote-handoffs', f'{handoff_id}.committed.json', must_exist=False)
+    _atomic_write_json(root, handoff_path, handoff_doc)
+
+    cfg = app_config or {}
+    handler = cfg.get('TAKEOFF_QUOTE_HANDOFF_HANDLER')
+    if callable(handler):
+        handoff_url = str(handler(handoff_doc) or '')
+    else:
+        handoff_url = f'/hub/#/quotes?from_takeoff={job_id}&handoff={handoff_id}'
+
+    out = {
+        'ok': True,
+        'tenant': tenant,
+        'job': job_id,
+        'handoff_id': handoff_id,
+        'revision_hash': tok_doc.get('revision_hash'),
+        'included_item_ids': tok_doc.get('included_item_ids'),
+        'quote_engine_configured': True,
+        'quote_handoff_url': handoff_url,
+    }
+    scrub_prices(out)
+    return out

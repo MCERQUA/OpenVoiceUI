@@ -1,0 +1,133 @@
+"""Tests for the standalone Takeoff System route served at /takeoff/ (routes/takeoff_app.py)."""
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+OWNER = 'user_owner_a'
+KEY_A = 'agent-key-tenant-a'
+SBX_KEY = 'sbx-one-' + 'k' * 40
+REPO_TAKEOFF_APP = Path(__file__).resolve().parent.parent / 'takeoff_app'
+HTML = {'Accept': 'text/html,application/xhtml+xml'}
+
+
+@pytest.fixture()
+def appdir(tmp_path):
+    d = tmp_path / 'takeoff_app'
+    (d / 'assets' / 'js').mkdir(parents=True)
+    (d / 'data').mkdir()
+    (d / 'index.html').write_text('<!DOCTYPE html><html><head><title>Takeoff</title></head><body>ok</body></html>')
+    (d / 'assets' / 'js' / 'app.js').write_text('export const v = 1;')
+    (d / 'data' / 'fixture.json').write_text('{"jobs":[]}')
+    (d / 'notes.txt').write_text('disallowed')
+    outside = tmp_path / 'secret.js'
+    outside.write_text('secret')
+    (d / 'assets' / 'js' / 'link.js').symlink_to(outside)
+    (d / 'linkdir').symlink_to(tmp_path)
+    return d
+
+
+def _make(monkeypatch, appdir, clerk=True):
+    import routes.takeoff_app as ta
+    monkeypatch.setattr(ta, 'TAKEOFF_APP_DIR', appdir)
+    if clerk:
+        monkeypatch.setenv('CLERK_PUBLISHABLE_KEY', 'pk_test_ZXhhbXBsZS5jbGVyay5hY2NvdW50cy5kZXYk')
+    else:
+        monkeypatch.delenv('CLERK_PUBLISHABLE_KEY', raising=False)
+        monkeypatch.delenv('VITE_CLERK_PUBLISHABLE_KEY', raising=False)
+        monkeypatch.delenv('CANVAS_REQUIRE_AUTH', raising=False)
+    monkeypatch.setenv('AGENT_API_KEY', KEY_A)
+    monkeypatch.setenv('JAMBOT_TENANT', 'tenant-a')
+    monkeypatch.setenv('BIZ_SANDBOXES', 'one')
+    monkeypatch.setenv('BIZ_SANDBOX_KEY_ONE', SBX_KEY)
+    from app import create_app
+    app, _ = create_app(config_override={'TESTING': True, 'RATELIMIT_ENABLED': False})
+    if ta.takeoff_app_bp.name not in app.blueprints:
+        app.register_blueprint(ta.takeoff_app_bp)
+    return app.test_client()
+
+
+def _as(monkeypatch, user):
+    import services.auth as auth
+    monkeypatch.setattr(auth, 'get_token_from_request', lambda: 'tok' if user else None)
+    monkeypatch.setattr(auth, 'verify_clerk_token', lambda t: user)
+
+
+@pytest.fixture()
+def client(monkeypatch, appdir):
+    return _make(monkeypatch, appdir)
+
+
+def test_owner_session_gets_live_takeoff_page_and_csp(client, monkeypatch):
+    _as(monkeypatch, OWNER)
+    r = client.get('/takeoff/', headers=HTML)
+    assert r.status_code == 200
+    body = r.get_data(as_text=True)
+    assert "globalThis.JAMDASH_MODE='live'" in body
+    assert 'globalThis.JAMBOT_TAKEOFF=' in body
+    assert '"tenant": "tenant-a"' in body
+    assert '/takeoff/takeoff-auth.js' in body
+    assert body.index('jambot-takeoff-boot') < body.index('<title>')
+    assert 'no-store' in r.headers['Cache-Control'] and 'no-transform' in r.headers['Cache-Control']
+    csp = r.headers['Content-Security-Policy']
+    assert "default-src 'self'" in csp
+    assert "object-src 'none'" in csp
+    assert 'tailwindcss' not in csp and 'googleapis' not in csp
+
+
+def test_no_session_html_redirects_preserving_safe_query_only(client, monkeypatch):
+    _as(monkeypatch, None)
+    r = client.get('/takeoff/?job=smith-shop-01&from=hub&evil=http://bad.example', headers=HTML)
+    assert r.status_code == 302
+    loc = r.headers['Location']
+    assert loc.startswith('/?redirect=/takeoff/')
+    assert 'job=smith-shop-01' in loc
+    assert 'from=hub' in loc
+    assert 'evil' not in loc
+
+
+def test_no_session_non_html_is_401(client, monkeypatch):
+    _as(monkeypatch, None)
+    for path in ('/takeoff/', '/takeoff/assets/js/app.js', '/takeoff/version.json'):
+        r = client.get(path, headers={'Accept': 'application/json'})
+        assert r.status_code == 401, path
+        assert r.get_json()['code'] == 'auth_required'
+
+
+def test_agent_key_and_sandbox_gate(client, monkeypatch):
+    _as(monkeypatch, None)
+    assert client.get('/takeoff/', headers={'X-Agent-Key': KEY_A}).status_code == 200
+    assert client.get('/takeoff/assets/js/app.js', headers={'X-Agent-Key': KEY_A}).status_code == 200
+    assert client.get('/takeoff/', headers={'X-Agent-Key': SBX_KEY}).status_code == 403
+    _as(monkeypatch, OWNER)
+    r = client.get('/takeoff/', headers={'X-Agent-Key': 'wrong-key'})
+    assert r.status_code == 403 and r.get_json()['code'] == 'agent_key_invalid'
+
+
+def test_local_without_clerk_is_open(monkeypatch, appdir):
+    c = _make(monkeypatch, appdir, clerk=False)
+    r = c.get('/takeoff/')
+    assert r.status_code == 200
+    assert '"auth": false' in r.get_data(as_text=True)
+    csp = r.headers['Content-Security-Policy']
+    assert 'http://' not in csp and 'https://' not in csp
+
+
+def test_security_refusals_and_redirects(client, monkeypatch):
+    _as(monkeypatch, OWNER)
+    assert client.get('/takeoff?job=abc-123').status_code == 308
+    assert client.get('/takeoff?job=abc-123').headers['Location'].endswith('/takeoff/?job=abc-123')
+    assert client.get('/takeoff/index.html').status_code == 302
+    assert client.get('/takeoff/data/fixture.json').status_code == 404
+    assert client.get('/takeoff/assets/js/link.js').status_code == 404
+    assert client.get('/takeoff/linkdir/secret.js').status_code == 404
+    assert client.get('/takeoff/notes.txt').status_code == 404
+    assert client.get('/takeoff/../app.py').status_code == 404
+    v = client.get('/takeoff/version.json')
+    assert v.status_code == 200 and v.get_json()['mode'] == 'live' and v.get_json()['tenant'] == 'tenant-a'
+
+
+def test_repo_takeoff_app_ships_without_fixtures():
+    assert (REPO_TAKEOFF_APP / 'index.html').is_file()
+    assert not (REPO_TAKEOFF_APP / 'data').exists()

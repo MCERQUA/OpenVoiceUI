@@ -319,6 +319,8 @@ app.register_blueprint(biz_bp)
 app.register_blueprint(jb_sdk_bp)
 from routes.hub import hub_bp
 app.register_blueprint(hub_bp)
+from routes.takeoff_app import takeoff_app_bp
+app.register_blueprint(takeoff_app_bp)
 from routes.hub_connectors import hub_connectors_bp
 app.register_blueprint(hub_connectors_bp)
 

@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Takeoff System</title>
+  <link rel="stylesheet" href="/hub/assets/css/tokens.css">
+  <style>
+    body {
+      margin: 0;
+      background: var(--ground, #f6f1ea);
+      color: var(--on-surface, #1d1810);
+      font-family: var(--font-body, system-ui, -apple-system, sans-serif);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+    }
+    .shell {
+      max-width: 560px;
+      width: 100%;
+      background: var(--surface, #ffffff);
+      border: 1px solid var(--outline-variant, #d9cbb0);
+      border-radius: var(--radius, 12px);
+      padding: 24px;
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-family: var(--font-display, system-ui, sans-serif);
+      font-size: 1.35rem;
+    }
+    p {
+      margin: 0 0 16px;
+      color: var(--on-surface-variant, #5a5046);
+      line-height: 1.5;
+    }
+    a.btn {
+      display: inline-flex;
+      align-items: center;
+      min-height: 44px;
+      padding: 0 16px;
+      border-radius: var(--radius-control, 8px);
+      background: var(--primary, #1d1810);
+      color: var(--on-primary, #f6f1ea);
+      text-decoration: none;
+      font-weight: 600;
+    }
+  </style>
+</head>
+<body>
+  <main class="shell" data-takeoff-shell="pr1-boot">
+    <h1>Takeoff System</h1>
+    <p>Standalone takeoff route and backend API are active. Full workspace UI ships in PR #2.</p>
+    <a class="btn" href="/hub/#/takeoffs">Back to JamDash</a>
+  </main>
+</body>
+</html>
