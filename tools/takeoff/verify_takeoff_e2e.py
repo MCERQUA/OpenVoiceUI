@@ -347,9 +347,14 @@ def run_verification(
             }""")
             record('jambot_corner_character', bool(jb_info and jb_info['complete'] and jb_info['nw'] > 0 and 'jambot-eyes-bust' in jb_info['src']), str(jb_info))
 
-            # Verify zero browser storage
-            storage_counts = page.evaluate("() => ({ ls: localStorage.length, ss: sessionStorage.length })")
-            record('zero_browser_storage', storage_counts['ls'] == 0 and storage_counts['ss'] == 0, str(storage_counts))
+            # Verify zero browser storage written by the app. Keys owned by the Clerk SDK itself (`__clerk*`, e.g. its
+            # environment cache, written once clerk-js reaches the Frontend API on a signed-in page) are not app state
+            # and are reported separately; any other localStorage/sessionStorage key fails the check.
+            storage = page.evaluate("""() => ({
+                ls: Object.keys(localStorage), ss: Object.keys(sessionStorage) })""")
+            app_keys = [k for k in storage['ls'] + storage['ss'] if not k.startswith('__clerk')]
+            sdk_keys = [k for k in storage['ls'] + storage['ss'] if k.startswith('__clerk')]
+            record('zero_browser_storage', not app_keys, f'app_keys={app_keys} clerk_sdk_keys={sdk_keys}')
 
             # Verify zero dollar signs in rendered body text
             body_text = page.locator('body').inner_text()
