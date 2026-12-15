@@ -146,3 +146,40 @@ def test_repo_takeoff_app_ships_without_fixtures():
     css = (REPO_TAKEOFF_APP / 'assets/css/takeoff.css').read_text(encoding='utf-8').lower()
     for banned in ('purple', 'violet', 'indigo', '#6d4c9f', '#9d7cd8', '#1d4ed8', '#006fd6', '#0088ff'):
         assert banned not in css, f'forbidden color token in takeoff.css: {banned}'
+
+
+def test_pk_live_derives_clerk_fapi_origin_into_csp_directives(monkeypatch, appdir):
+    import base64
+    import routes.takeoff_app as ta
+
+    fapi_host = 'clerk.acme.example.com'
+    pk_live = 'pk_live_' + base64.b64encode(f'{fapi_host}$'.encode('utf-8')).decode('ascii').rstrip('=')
+    monkeypatch.setattr(ta, 'TAKEOFF_APP_DIR', appdir)
+    monkeypatch.setenv('CLERK_PUBLISHABLE_KEY', pk_live)
+    monkeypatch.setenv('AGENT_API_KEY', KEY_A)
+    monkeypatch.setenv('JAMBOT_TENANT', 'tenant-a')
+
+    from app import create_app
+    app, _ = create_app(config_override={'TESTING': True, 'RATELIMIT_ENABLED': False})
+    if ta.takeoff_app_bp.name not in app.blueprints:
+        app.register_blueprint(ta.takeoff_app_bp)
+    c = app.test_client()
+    _as(monkeypatch, OWNER)
+    r = c.get('/takeoff/', headers=HTML)
+    assert r.status_code == 200
+    csp = r.headers['Content-Security-Policy']
+    directives = {
+        part.strip().split(' ', 1)[0]: part.strip().split(' ', 1)[1]
+        for part in csp.split(';')
+        if ' ' in part.strip()
+    }
+    expected_origin = f'https://{fapi_host}'
+    for name in ('connect-src', 'script-src', 'frame-src'):
+        assert expected_origin in directives[name], f'{expected_origin} missing from {name}: {directives[name]}'
+        assert 'https://*.clerk.accounts.dev' in directives[name]
+
+    # Negative controls: malformed/injection pk values fail closed (return None)
+    assert ta._clerk_fapi_origin('not-a-key') is None
+    bad_inj = 'pk_live_' + base64.b64encode(b'evil.example; script-src *$').decode('ascii')
+    assert ta._clerk_fapi_origin(bad_inj) is None
+    assert ta._clerk_fapi_origin('pk_live_!!!invalid-base64!!!') is None

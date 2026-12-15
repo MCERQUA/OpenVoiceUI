@@ -16,6 +16,7 @@ Routes:
 """
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import os
@@ -52,14 +53,56 @@ _REFUSED_TOP = ('data',)
 _SAFE_JOB_RE = re.compile(r'^[a-z0-9][a-z0-9-]{2,63}$')
 _SAFE_REV_RE = re.compile(r'^(?:rev-)?[a-z0-9][a-z0-9._-]{0,31}$')
 _SAFE_VIEW_RE = re.compile(r'^[a-z0-9_-]{1,32}$')
+_SAFE_HOST_RE = re.compile(
+    r'^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$'
+)
+
+
+def _clerk_fapi_origin(publishable_key: str | None = None) -> str | None:
+    """Derive https://<fapi-host> from a Clerk publishable key (pk_live_ / pk_test_).
+
+    Clerk encodes its Frontend API domain as base64 after the prefix, terminated by '$'.
+    Never hardcode a tenant or platform domain in this public repository; return None on
+    missing, malformed, or non-hostname values so CSP stays fail-closed.
+    """
+    raw = (
+        publishable_key
+        if publishable_key is not None
+        else (os.getenv('CLERK_PUBLISHABLE_KEY') or os.getenv('VITE_CLERK_PUBLISHABLE_KEY') or '')
+    ).strip()
+    if raw.startswith('pk_live_'):
+        encoded = raw[len('pk_live_'):]
+    elif raw.startswith('pk_test_'):
+        encoded = raw[len('pk_test_'):]
+    else:
+        return None
+    if not encoded:
+        return None
+    pad = '=' * (-len(encoded) % 4)
+    try:
+        decoded = base64.b64decode(encoded + pad, validate=True).decode('utf-8')
+    except Exception:                              # noqa: BLE001 -- fail closed
+        return None
+    host = decoded.rstrip('$').strip().lower()
+    if not host or len(host) > 253 or not _SAFE_HOST_RE.fullmatch(host):
+        return None
+    return f'https://{host}'
+
 
 def _csp_header() -> str:
     # Strict self-only CSP for the Takeoff app. When Clerk session auth is enabled,
     # permit ONLY Clerk's SDK/API origins (matching /hub/_ovu/hub-auth.js) so the
     # 60s __session cookie stays fresh; the takeoff app itself loads zero external assets.
-    clerk_script = ' https://cdn.jsdelivr.net https://*.clerk.accounts.dev' if _auth_enabled() else ''
-    clerk_connect = ' https://*.clerk.accounts.dev' if _auth_enabled() else ''
-    clerk_frame = ' https://*.clerk.accounts.dev' if _auth_enabled() else ''
+    if _auth_enabled():
+        fapi = _clerk_fapi_origin()
+        extra = f' {fapi}' if fapi else ''
+        clerk_script = f' https://cdn.jsdelivr.net https://*.clerk.accounts.dev{extra}'
+        clerk_connect = f' https://*.clerk.accounts.dev{extra}'
+        clerk_frame = f' https://*.clerk.accounts.dev{extra}'
+    else:
+        clerk_script = ''
+        clerk_connect = ''
+        clerk_frame = ''
     return (
         "default-src 'self'; "
         f"script-src 'self' 'unsafe-inline'{clerk_script}; "
