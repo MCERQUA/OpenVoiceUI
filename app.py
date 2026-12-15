@@ -407,6 +407,9 @@ def create_app(config_override: dict = None):
             # own agent key) and sends a page navigation to /?redirect=/hub/ so sign-in comes back to the Hub.
             if path == '/hub' or path.startswith('/hub/'):
                 return
+            # The standalone Takeoff System (routes/takeoff_app.py) uses the exact same self-gate as /hub/.
+            if path == '/takeoff' or path.startswith('/takeoff/'):
+                return
             # Hub Connector Card endpoints (routes/hub_connectors.py) gate themselves with the same grants and
             # always answer JSON 401/403 (never a 302 HTML redirect).
             if path.startswith('/connect/v1/'):
