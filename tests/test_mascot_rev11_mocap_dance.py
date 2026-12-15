@@ -316,7 +316,7 @@ def test_blends_in_and_out_switches_at_the_loop_and_never_pops():
 # ── wiring: cache busters, versions, credit ─────────────────────────────────────────────────────────────────────────────
 def test_every_changed_file_has_a_fresh_version_in_its_url():
     face = (REPO_ROOT / "src" / "face" / "MascotFullFace.js").read_text()
-    assert "/src/face/mascot/engine.js?v=5" in face and "/src/face/mascot/jambot-mascot.glb?v=4" in face
+    assert "/src/face/mascot/engine.js?v=6" in face and "/src/face/mascot/jambot-mascot.glb?v=4" in face
     assert 'src/face/MascotFullFace.js?v=4' in (REPO_ROOT / "index.html").read_text()
     assert "const VERSION = 'v4';" in (REPO_ROOT / "static" / "sw.js").read_text()
     eng = ENGINE_JS.read_text()
