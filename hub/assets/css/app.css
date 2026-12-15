@@ -1004,7 +1004,7 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:now
 /* Takeoffs section (P1 Hub views — uses shared brand tokens only, >= 44px targets) */
 .takeoff-list{display:flex;flex-direction:column}
 .takeoff-row{
-  display:flex;align-items:center;gap:12px;min-height:60px;padding:14px 16px;
+  display:flex;align-items:center;gap:12px;min-height:60px;padding:14px 16px;flex-wrap:wrap;
   text-decoration:none;color:var(--on-surface);
   border-bottom:1px solid var(--outline-variant);transition:background .12s var(--ease-ui);
 }
@@ -1015,9 +1015,11 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:now
   width:38px;height:38px;flex:none;display:grid;place-items:center;
   border-radius:var(--radius-control);background:var(--surface-container-high);color:var(--primary);
 }
-.takeoff-row__main{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
+.takeoff-row__main{flex:1;min-width:200px;display:flex;flex-direction:column;gap:4px}
 .takeoff-row__top{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.takeoff-row__title{font-weight:700;font-size:15px;overflow-wrap:anywhere}
+.takeoff-row__title{font-weight:700;font-size:15px;overflow-wrap:anywhere;color:inherit;text-decoration:none}
+.takeoff-row__title:hover{text-decoration:underline}
+.takeoff-row__actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex:none}
 .takeoff-row__next{font-size:13.5px;color:var(--on-surface-variant);overflow-wrap:anywhere}
 .takeoff-row__meta{font-size:12.5px;color:var(--outline);overflow-wrap:anywhere}
 .takeoff-row__go{color:var(--outline);flex:none}

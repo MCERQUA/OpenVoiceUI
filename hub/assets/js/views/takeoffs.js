@@ -229,6 +229,14 @@ function filterBucketFor(status) {
   return 'active';
 }
 
+function takeoffSystemHref(jobId = null, rev = null) {
+  const params = new URLSearchParams();
+  if (jobId) params.set('job', String(jobId));
+  if (rev && rev !== 'rev-0') params.set('rev', String(rev));
+  params.set('from', 'hub');
+  return `/takeoff/?${params.toString()}`;
+}
+
 function renderJobRow(j) {
   if (j.status === 'previous') return renderPreviousRow(j);
   const bucket = filterBucketFor(j.status);
@@ -244,19 +252,22 @@ function renderJobRow(j) {
     j.test_data ? 'Sample' : null
   ].filter(Boolean);
 
-  return `<a class="takeoff-row${j.status === 'done' ? ' takeoff-row--done' : ''}" href="#/takeoffs/${encodeURIComponent(j.job)}/measurements" data-takeoff-row="${esc(j.job)}" data-takeoff-bucket="${esc(bucket)}" data-takeoff-status="${esc(j.status)}">
+  return `<div class="takeoff-row${j.status === 'done' ? ' takeoff-row--done' : ''}" data-takeoff-row="${esc(j.job)}" data-takeoff-bucket="${esc(bucket)}" data-takeoff-status="${esc(j.status)}">
     <div class="takeoff-row__icon">${icon(j.status === 'done' ? 'check_circle' : j.status === 'failed' ? 'error' : j.status === 'needs_review' ? 'fact_check' : 'architecture')}</div>
     <div class="takeoff-row__main">
       <div class="takeoff-row__top">
-        <span class="takeoff-row__title">${esc(j.title || j.job)}</span>
+        <a class="takeoff-row__title" href="#/takeoffs/${encodeURIComponent(j.job)}/measurements">${esc(j.title || j.job)}</a>
         ${pill(j.status_label, statusPillKind(j.status))}
         ${phasePill(j)}
       </div>
       ${j.next_step_plain ? `<div class="takeoff-row__next">${esc(j.next_step_plain)}</div>` : ''}
       ${metaParts.length ? `<div class="takeoff-row__meta">${esc(metaParts.join(' · '))}</div>` : ''}
     </div>
-    <span class="material-symbols-outlined takeoff-row__go" aria-hidden="true">chevron_right</span>
-  </a>`;
+    <div class="takeoff-row__actions">
+      <a class="btn btn--ghost" href="#/takeoffs/${encodeURIComponent(j.job)}/measurements">Summary</a>
+      <a class="btn btn--primary" href="${esc(takeoffSystemHref(j.job, j.rev))}" data-open-takeoff-system="${esc(j.job)}">${icon('open_in_new')}Open takeoff system</a>
+    </div>
+  </div>`;
 }
 
 /* ---------- #/takeoffs (list, or #/takeoffs/<job>/<tab> detail dispatch) ---------- */
@@ -275,7 +286,8 @@ export async function list({ api, hash, params } = {}) {
     sub: 'Plan measurements, confidence checks, and job progress for your business.',
     actions: [
       { label: 'JamDash overview', kind: 'ghost', icon: 'space_dashboard', href: '#/home' },
-      { label: 'New takeoff', kind: 'primary', icon: 'upload_file', href: '#/takeoffs/new' }
+      { label: 'New takeoff', kind: 'ghost', icon: 'upload_file', href: '#/takeoffs/new' },
+      { label: 'Open takeoff system', kind: 'primary', icon: 'open_in_new', href: takeoffSystemHref() }
     ]
   });
 
@@ -1132,7 +1144,11 @@ export async function detail({ api, jobId, tab = 'measurements', hash = '' } = {
       eyebrow: `Takeoffs · ${activeRev}`,
       title: job.title || job.job,
       sub: job.next_step_plain || '',
-      actions: [backAction, homeAction]
+      actions: [
+        backAction,
+        homeAction,
+        { label: 'Open takeoff system', kind: 'primary', icon: 'open_in_new', href: takeoffSystemHref(job.job, !isCurrentRev ? activeRev : null) }
+      ]
     })}
     <div data-takeoffs-view="detail" data-takeoff-job="${esc(job.job)}" data-takeoff-tab="${esc(activeTab)}" data-takeoff-status="${esc(job.status)}">
       ${supersededBanner}
