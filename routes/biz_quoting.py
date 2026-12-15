@@ -8,7 +8,8 @@ Clerk allowlist, agent key).
   GET /api/biz/v1/quoting/jobs/<id>                        one job: stages, gaps, lines, totals, crew
   GET /api/biz/v1/quoting/jobs/<id>/estimate.png?w=&h=&mono=   B&W estimate image of the ISSUED quote
 
-READ-ONLY: every other verb on /quoting/... is 405. Nothing here prices, issues, writes or sends.
+READ-ONLY: only GET routes are registered (a write verb on these paths is 405 from the router, or 404 where
+the generic collection routes catch the shape; neither writes). Nothing here prices, issues, writes or sends.
 Who may read: the business OWNER (a signed-in login in the owner set: BIZ_OWNER_CLERK_IDS, else the
 allowlist minus platform operators) and this business's own agent key. A platform operator or admin
 login that is on the allowlist but is not an owner gets 403: estimates are owner-only.
@@ -154,11 +155,4 @@ def register(bp, api, ctx):
         resp.headers['Content-Disposition'] = f'inline; filename="estimate-{job["id"]}.png"'
         return resp
 
-    @bp.route(base, methods=['POST', 'PUT', 'PATCH', 'DELETE'], endpoint='quoting_read_only_root')
-    @bp.route(f'{base}/<path:rest>', methods=['POST', 'PUT', 'PATCH', 'DELETE'])
-    def quoting_read_only(rest=''):
-        return jsonify({'error': 'read_only',
-                        'message': 'The quoting API is read-only: no create, edit, delete or send'}), 405, \
-            {'Allow': 'GET, HEAD, OPTIONS'}
-
-    return ['quoting_jobs', 'quoting_job', 'quoting_estimate_png', 'quoting_read_only']
+    return ['quoting_jobs', 'quoting_job', 'quoting_estimate_png']

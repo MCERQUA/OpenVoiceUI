@@ -86,12 +86,14 @@ def _read_json(root: Path, rel: str, cap: int):
 def _parse_at(value) -> datetime | None:
     if not isinstance(value, str) or not value.strip():
         return None
-    v = value.strip().replace('Z', '+00:00')
+    v = value.strip()
+    if v.endswith('Z'):
+        v = v[:-1] + '+00:00'
     try:
         d = datetime.fromisoformat(v)
     except ValueError:
         return None
-    return d if d.tzinfo else d.replace(tzinfo=timezone.utc)
+    return d if d.tzinfo else datetime.combine(d.date(), d.time(), tzinfo=timezone.utc)
 
 
 def _clean_str(v) -> str | None:

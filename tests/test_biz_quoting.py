@@ -6,7 +6,7 @@ What must hold:
     tenant parameter is 400;
   * a field with no real source is null + a reason (never 0), and status flips to "unknown";
   * dollar figures are the issued quote snapshot's own numbers, never recomputed;
-  * every write verb is 405; nothing is written to the workspace;
+  * no write verb does anything (405 on the quoting routes, 404 where generic shapes catch it);
   * the estimate image is a real PNG of the requested size, and a job with no issued quote gets 409.
 """
 from __future__ import annotations
@@ -206,21 +206,26 @@ def test_a_job_id_from_the_other_business_is_not_found_here(qworld):
 
 # ── read-only ───────────────────────────────────────────────────────────────────────────────────────
 
-@pytest.mark.parametrize('method,path', [
-    ('POST', f'{Q}/jobs'), ('PUT', f'{Q}/jobs'), ('PATCH', f'{Q}/jobs'), ('DELETE', f'{Q}/jobs'),
-    ('POST', f'{Q}/jobs/JOB-TENANT-A-0001'), ('PATCH', f'{Q}/jobs/JOB-TENANT-A-0001'),
-    ('DELETE', f'{Q}/jobs/JOB-TENANT-A-0001'), ('POST', f'{Q}/jobs/JOB-TENANT-A-0001/estimate.png'),
-    ('POST', f'{Q}/jobs/JOB-TENANT-A-0001/send'), ('POST', f'{Q}/jobs/JOB-TENANT-A-0001/archive'),
-    ('POST', Q), ('PATCH', Q),
+# Only GET routes exist under /quoting. A write verb on a registered path is 405 from the router; a shape the
+# generic collection routes catch (/<collection>/<rid>[/archive]) is 404 "No such collection" because "quoting" is
+# not a collection. Either way nothing is written: not the workspace, not the business store.
+@pytest.mark.parametrize('method,path,code', [
+    ('POST', f'{Q}/jobs', 405), ('PUT', f'{Q}/jobs', 405), ('DELETE', f'{Q}/jobs', 405),
+    ('POST', f'{Q}/jobs/JOB-TENANT-A-0001', 405), ('PUT', f'{Q}/jobs/JOB-TENANT-A-0001', 405),
+    ('DELETE', f'{Q}/jobs/JOB-TENANT-A-0001', 405), ('POST', f'{Q}/jobs/JOB-TENANT-A-0001/estimate.png', 405),
+    ('PATCH', f'{Q}/jobs', 404), ('PATCH', f'{Q}/jobs/JOB-TENANT-A-0001', 405),
+    ('POST', f'{Q}/jobs/JOB-TENANT-A-0001/send', 404), ('POST', f'{Q}/jobs/JOB-TENANT-A-0001/archive', 404),
+    ('POST', Q, 404),
 ])
-def test_every_write_verb_is_405_and_nothing_is_written(qworld, method, path):
+def test_no_write_verb_does_anything(qworld, method, path, code):
     a = qworld['a']
     before = _snapshot(a.ws)
     r = a.owner(method, path, json={})
-    assert r.status_code == 405, (method, path, r.status_code, r.get_data(as_text=True)[:200])
+    assert r.status_code == code, (method, path, r.status_code, r.get_data(as_text=True)[:200])
     r2 = a.agent(method, path, json={})
-    assert r2.status_code == 405
+    assert r2.status_code == code
     assert _snapshot(a.ws) == before
+    assert a.owner('GET', f'{B}/quoting').status_code == 404            # "quoting" never became a collection
 
 
 # ── honest values ───────────────────────────────────────────────────────────────────────────────────
