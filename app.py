@@ -190,7 +190,7 @@ def create_app(config_override: dict = None):
             # emergency degraded posture; the real fix is restoring the Clerk key.
             _UNCONF_PUBLIC_EXACT = {
                 '/', '/pi', '/health', '/health/live', '/health/ready',
-                '/favicon.ico', '/sw.js', '/manifest.json',
+                '/favicon.ico', '/sw.js', '/manifest.json', '/shared/jamdash.css',
                 '/api/config', '/api/version', '/api/auth/check',
             }
             _UNCONF_PUBLIC_PREFIXES = ('/src/', '/static/', '/images/', '/plugins/')
@@ -312,6 +312,7 @@ def create_app(config_override: dict = None):
             '/sw.js',           # PWA service worker — browser fetches this before auth
             '/manifest.json',   # PWA manifest — browser fetches this before auth
             '/favicon.ico',     # Browser favicon request — before auth
+            '/shared/jamdash.css',  # Public static JamDash design-token CSS (zero tenant data); exact path only
             '/ws/clawdbot',     # WebSocket — browsers can't send Clerk token in WS headers;
                                 # handler secures itself via CLAWDBOT_AUTH_TOKEN to the gateway
             '/ws/terminal',     # Terminal PTY WebSocket — handler self-authenticates via

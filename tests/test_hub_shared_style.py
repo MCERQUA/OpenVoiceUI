@@ -279,23 +279,33 @@ def test_light_mode_zero_white_surfaces_and_negative_control(monkeypatch):
 
 
 def test_shared_jamdash_css_public_under_clerk_auth(monkeypatch):
-    """Static /shared/jamdash.css stays readable even when Clerk auth is enabled (zero tenant data)."""
-    from flask import Flask
+    """Real create_app() with Clerk auth enabled: /shared/jamdash.css is 200 text/css anon,
+    while /hub/assets/css/tokens.css stays 401 and /shared/* is NOT widened to a prefix."""
     import routes.hub as hub
+    from app import create_app
 
     monkeypatch.setattr(hub, 'HUB_DIR', HUB_DIR)
-    app = Flask(__name__)
-    app.config['TESTING'] = True
-    app.config['CLERK_AUTH_ENABLED'] = True
-    app.register_blueprint(hub.hub_bp)
+    monkeypatch.setenv('CLERK_PUBLISHABLE_KEY', 'pk_test_ZXhhbXBsZS5jbGVyay5hY2NvdW50cy5kZXYk')
+    monkeypatch.setenv('AGENT_API_KEY', 'test-agent-key-shared-css')
+    monkeypatch.setenv('JAMBOT_TENANT', 'tenant-a')
+
+    app, _ = create_app(config_override={'TESTING': True, 'RATELIMIT_ENABLED': False})
+    if hub.hub_bp.name not in app.blueprints:
+        app.register_blueprint(hub.hub_bp)
     client = app.test_client()
 
-    # /hub/assets/css/tokens.css stays gated (401), while /shared/jamdash.css is static public CSS (200)
-    assert client.get('/hub/assets/css/tokens.css').status_code == 401
+    # Positive control: exact path /shared/jamdash.css serves 200 text/css anonymously through require_auth
     r = client.get('/shared/jamdash.css')
-    assert r.status_code == 200
+    assert r.status_code == 200, f'Expected 200, got {r.status_code} (Location={r.headers.get("Location")})'
     assert r.mimetype == 'text/css'
     assert _STAMP_RE.match(r.data.decode('utf-8'))
+
+    # Negative control 1: /hub/assets/css/tokens.css stays gated (401)
+    assert client.get('/hub/assets/css/tokens.css').status_code == 401
+
+    # Negative control 2: exact path only — other /shared/* paths are NOT bypassed by require_auth
+    r_other = client.get('/shared/other.css')
+    assert r_other.status_code in (302, 401, 403), f'Unexpected status for /shared/other.css: {r_other.status_code}'
 
 
 def test_shared_jamdash_css_drift_and_propagation_control(monkeypatch, tmp_path):

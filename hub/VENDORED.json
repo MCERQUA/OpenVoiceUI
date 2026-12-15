@@ -1,5 +1,5 @@
 {
- "commit": "da8057baae7b4b6a9089e58872ccb868cbb02e2b",
+ "commit": "f442824558e4a34301e2bc6fcbcbe22f362f54b0",
  "file_count": 40,
  "fixtures_dropped": true,
  "repo": "MCERQUA/jamdash",
@@ -45,5 +45,5 @@
   "assets/js/views/website.js": "15056ea05bb4f8e777f24b2ba0de7886995dc8889e6ca758885f11a3f06a5d7d",
   "index.html": "84ed1e245e229effbf9752300812c26e08a0036806f33ea9578a89ce2fa5277b"
  },
- "vendored_at": "2026-12-15T05:45:56Z"
+ "vendored_at": "2026-12-15T06:08:34Z"
 }
