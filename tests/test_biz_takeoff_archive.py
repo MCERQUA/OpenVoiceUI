@@ -119,16 +119,18 @@ def test_archive_exact_counts_three_sources_and_full_chain(monkeypatch, tmp_path
         ],
     }), encoding='utf-8')
 
-    # 3. Old-format standalone canvas-pages/*takeoff*.html (2 real + 1 non-takeoff + 1 dotfile + 1 symlink ignored)
-    (canvas_dir / 'takeoff-blue-ridge-rev-b.html').write_text(
-        '<!doctype html><html><head><title>Blue Ridge Takeoff Rev B</title>'
+    # 3. Old-format standalone canvas-pages/*takeoff*.html (2 real + excluded viewer/backup/non-takeoff/dotfile/symlink)
+    (canvas_dir / 'takeoff-oak-creek-rev-b.html').write_text(
+        '<!doctype html><html><head><title>Oak Creek Takeoff Rev B</title>'
         '<meta name="description" content="Legacy standalone spray foam takeoff"></head><body></body></html>',
         encoding='utf-8',
     )
-    (canvas_dir / 'plan-takeoff-20261019.html').write_text(
-        '<!doctype html><html><body><h1>October Plan Takeoff</h1></body></html>',
+    (canvas_dir / 'north-shed-takeoff-20260115.html').write_text(
+        '<!doctype html><html><body><h1>North Shed Takeoff</h1></body></html>',
         encoding='utf-8',
     )
+    (canvas_dir / 'takeoff-viewer.html').write_text('<html><title>Viewer Loop</title></html>', encoding='utf-8')
+    (canvas_dir / 'takeoff-oak-creek.prev-20261214-served.html').write_text('<html><title>Backup</title></html>', encoding='utf-8')
     (canvas_dir / 'other-dashboard.html').write_text('<html><title>Not a takeoff</title></html>', encoding='utf-8')
     (canvas_dir / '.hidden-takeoff.html').write_text('<html><title>Hidden</title></html>', encoding='utf-8')
     outside = tmp_path / 'outside-takeoff.html'
@@ -163,14 +165,101 @@ def test_archive_exact_counts_three_sources_and_full_chain(monkeypatch, tmp_path
     assert by_biz['job-002']['latest_quote'] is None
     assert by_biz['job-003']['latest_quote']['total'] == 3200.0
 
-    # Canvas takeoffs: only the 2 safe regular *takeoff*.html files
+    # Canvas takeoffs: only the 2 safe regular *takeoff*.html files (takeoff-viewer.html and *.prev-*-served.html excluded)
     by_cv = {c['id']: c for c in d['canvas_takeoffs']}
-    assert set(by_cv.keys()) == {'takeoff-blue-ridge-rev-b', 'plan-takeoff-20261019'}
-    assert by_cv['takeoff-blue-ridge-rev-b']['title'] == 'Blue Ridge Takeoff Rev B'
-    assert by_cv['takeoff-blue-ridge-rev-b']['summary'] == 'Legacy standalone spray foam takeoff'
-    assert by_cv['takeoff-blue-ridge-rev-b']['open_url'] == '/pages/takeoff-blue-ridge-rev-b.html'
-    assert by_cv['plan-takeoff-20261019']['title'] == 'October Plan Takeoff'
-    assert by_cv['plan-takeoff-20261019']['open_url'] == '/pages/plan-takeoff-20261019.html'
+    assert set(by_cv.keys()) == {'takeoff-oak-creek-rev-b', 'north-shed-takeoff-20260115'}
+    assert by_cv['takeoff-oak-creek-rev-b']['title'] == 'Oak Creek Takeoff Rev B'
+    assert by_cv['takeoff-oak-creek-rev-b']['summary'] == 'Legacy standalone spray foam takeoff'
+    assert by_cv['takeoff-oak-creek-rev-b']['open_url'] == '/pages/takeoff-oak-creek-rev-b.html'
+    assert by_cv['north-shed-takeoff-20260115']['title'] == 'North Shed Takeoff'
+    assert by_cv['north-shed-takeoff-20260115']['open_url'] == '/pages/north-shed-takeoff-20260115.html'
+
+
+def test_archive_verified_marks_requires_human_verified_true_verdict(monkeypatch, tmp_path):
+    """Negative + positive controls: marks.jsonl with not_true/flagged/superseded/agent rows gives verified_marks=False."""
+    app, takeoff_dir, _, _ = _make_app(monkeypatch, tmp_path)
+    (takeoff_dir / 'index.json').write_text(json.dumps({
+        'schema_version': 'jamdash_takeoff_index_v1',
+        'tenant': 'tenant-a',
+        'generated_at': '2026-12-15T10:00:00Z',
+        'lane_paused': False,
+        'is_sample_fixture': False,
+        'jobs': [
+            {
+                'job': 'job-not-true-only',
+                'title': 'Rejected Marks Only',
+                'tenant': 'tenant-a',
+                'status': 'needs_review',
+                'rev': 'rev-a',
+                'measured': {'items_measured': 2, 'total_sqft': 1200},
+                'trust_summary': {'verified': 0, 'needs_review': 2, 'total': 2},
+                'test_data': False,
+            },
+            {
+                'job': 'job-superseded',
+                'title': 'Superseded Mark',
+                'tenant': 'tenant-a',
+                'status': 'needs_review',
+                'rev': 'rev-a',
+                'measured': {'items_measured': 2, 'total_sqft': 1200},
+                'trust_summary': {'verified': 0, 'needs_review': 2, 'total': 2},
+                'test_data': False,
+            },
+            {
+                'job': 'job-agent-only',
+                'title': 'Agent Mark Refused',
+                'tenant': 'tenant-a',
+                'status': 'needs_review',
+                'rev': 'rev-a',
+                'measured': {'items_measured': 2, 'total_sqft': 1200},
+                'trust_summary': {'verified': 0, 'needs_review': 2, 'total': 2},
+                'test_data': False,
+            },
+            {
+                'job': 'job-human-verified',
+                'title': 'Human Verified Mark',
+                'tenant': 'tenant-a',
+                'status': 'done',
+                'rev': 'rev-a',
+                'measured': {'items_measured': 2, 'total_sqft': 1200},
+                'trust_summary': {'verified': 0, 'needs_review': 1, 'total': 2},
+                'test_data': False,
+            },
+        ],
+    }), encoding='utf-8')
+
+    def _write_marks(jid: str, rows: list[dict]):
+        jd = takeoff_dir / 'jobs' / jid
+        jd.mkdir(parents=True, exist_ok=True)
+        (jd / 'marks.jsonl').write_text('\n'.join(json.dumps(r) for r in rows) + '\n', encoding='utf-8')
+
+    # Negative control 1: not_true + flagged rows only -> False
+    _write_marks('job-not-true-only', [
+        {'tenant': 'tenant-a', 'job_id': 'job-not-true-only', 'item_id': 'w1', 'node_id': 'n1', 'aspect_group': 'qty', 'user_verdict': 'not_true', 'author': 'user_owner1', 'via': 'touch'},
+        {'tenant': 'tenant-a', 'job_id': 'job-not-true-only', 'item_id': 'w2', 'node_id': 'n2', 'aspect_group': 'qty', 'user_verdict': 'flagged', 'author': 'user_owner1', 'via': 'touch'},
+    ])
+    # Negative control 2: verified row later superseded by not_true on same aspect -> False
+    _write_marks('job-superseded', [
+        {'tenant': 'tenant-a', 'job_id': 'job-superseded', 'item_id': 'w1', 'node_id': 'n1', 'aspect_group': 'qty', 'user_verdict': 'verified', 'author': 'user_owner1', 'via': 'touch'},
+        {'tenant': 'tenant-a', 'job_id': 'job-superseded', 'item_id': 'w1', 'node_id': 'n1', 'aspect_group': 'qty', 'user_verdict': 'not_true', 'author': 'user_owner1', 'via': 'touch'},
+    ])
+    # Negative control 3: agent-authored verified row -> False
+    _write_marks('job-agent-only', [
+        {'tenant': 'tenant-a', 'job_id': 'job-agent-only', 'item_id': 'w1', 'node_id': 'n1', 'aspect_group': 'qty', 'user_verdict': 'verified', 'author': 'agent:bot', 'via': 'agent'},
+    ])
+    # Positive control: human-stamped verified row -> True
+    _write_marks('job-human-verified', [
+        {'tenant': 'tenant-a', 'job_id': 'job-human-verified', 'item_id': 'w1', 'node_id': 'n1', 'aspect_group': 'qty', 'user_verdict': 'verified', 'author': 'user_owner1', 'via': 'touch'},
+    ])
+
+    client = app.test_client()
+    r = client.get('/api/biz/v1/takeoff/archive')
+    assert r.status_code == 200
+    by_job = {j['job']: j for j in r.get_json()['new_system_takeoffs']}
+    assert by_job['job-not-true-only']['chain']['verified_marks'] is False
+    assert by_job['job-superseded']['chain']['verified_marks'] is False
+    assert by_job['job-agent-only']['chain']['verified_marks'] is False
+    assert by_job['job-human-verified']['chain']['verified_marks'] is True
 
 
 def test_archive_canvas_open_url_resolves_through_canvas_blueprint(monkeypatch, tmp_path):

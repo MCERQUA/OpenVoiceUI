@@ -624,7 +624,13 @@ def _read_archive_canvas_takeoffs(canvas_pages_dir: Path | None) -> tuple[list[d
         return [], {'status': 'missing', 'count': 0}
 
     for name in entries:
-        if name.startswith('.') or not fnmatch.fnmatch(name.lower(), '*takeoff*.html'):
+        low = name.lower()
+        if (
+            name.startswith('.')
+            or low == 'takeoff-viewer.html'
+            or fnmatch.fnmatch(low, '*.prev-*-served.html')
+            or not fnmatch.fnmatch(low, '*takeoff*.html')
+        ):
             continue
         p = canvas_pages_dir / name
         try:
@@ -654,6 +660,53 @@ def _read_archive_canvas_takeoffs(canvas_pages_dir: Path | None) -> tuple[list[d
 
     items.sort(key=lambda r: (r['updated_at'], r['filename']), reverse=True)
     return items, {'status': 'ok' if items else 'empty', 'count': len(items)}
+
+
+def _is_human_verified_mark(row: dict[str, Any]) -> bool:
+    """Return True iff row is a human-stamped verified-true mark (never not_true/flagged/overridden or agent)."""
+    if not isinstance(row, dict):
+        return False
+    verdict = str(row.get('user_verdict') or '').strip().lower()
+    if verdict != 'verified':
+        return False
+    via = str(row.get('via') or '').strip().lower()
+    if via == 'agent':
+        return False
+    author = str(row.get('author') or '').strip()
+    if not author:
+        return False
+    low_author = author.lower()
+    if low_author in ('agent', 'assistant', 'bot', 'system', 'llm') or low_author.startswith(('agent:', 'bot:', 'system:')):
+        return False
+    return True
+
+
+def _has_human_verified_marks(root: Path, tenant: str, job_id: str, valid_hashes: set[str]) -> bool:
+    """Inspect jobs/<job_id>/marks.jsonl using append-only superseding semantics."""
+    try:
+        mp = _safe_path_under(root, 'jobs', job_id, 'marks.jsonl', must_exist=False)
+        rows = _read_jsonl_rows(root, mp)
+    except Exception:
+        return False
+    if not rows:
+        return False
+    effective: dict[str, dict[str, Any]] = {}
+    for idx_i, r in enumerate(rows):
+        if r.get('tenant') not in (None, tenant):
+            continue
+        r_job = r.get('job_id')
+        if r_job is not None and r_job != job_id:
+            continue
+        if valid_hashes:
+            r_hash = r.get('revision_hash')
+            if isinstance(r_hash, str) and r_hash and r_hash not in valid_hashes:
+                continue
+        iid = r.get('item_id')
+        nid = r.get('node_id')
+        ag = r.get('aspect_group')
+        key = f'{iid}:{nid}:{ag}' if any(v is not None for v in (iid, nid, ag)) else f'_row:{idx_i}'
+        effective[key] = r
+    return any(_is_human_verified_mark(r) for r in effective.values())
 
 
 def list_archive(
@@ -694,12 +747,11 @@ def list_archive(
         has_takeoff = bool((measured.get('items_measured') or 0) > 0 or (measured.get('total_sqft') or 0) > 0)
         has_verified_marks = bool((trust.get('verified') or 0) > 0)
         if not has_verified_marks and jid and root.is_dir():
-            try:
-                mp = _safe_path_under(root, 'jobs', jid, 'marks.jsonl', must_exist=False)
-                if mp.is_file() and mp.stat().st_size > 0:
-                    has_verified_marks = True
-            except Exception:
-                pass
+            valid_hashes = {
+                h for h in [item.get('revision_hash'), *(item.get('parent_revision_hashes') or [])]
+                if isinstance(h, str) and h
+            }
+            has_verified_marks = _has_human_verified_marks(root, tenant, jid, valid_hashes)
         linked = biz_by_takeoff.get(jid) or biz_by_id.get(jid)
         if linked is None and jid:
             for bj in biz_jobs:

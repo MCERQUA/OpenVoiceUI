@@ -252,9 +252,50 @@ function takeoffSystemHref(jobId = null, rev = null) {
   return `/takeoff/?${params.toString()}`;
 }
 
-function renderJobRow(j) {
+function fmtEngineMoney(n, currency = 'USD') {
+  if (n === null || n === undefined || n === '' || typeof n === 'boolean') return null;
+  const v = Number(n);
+  if (!Number.isFinite(v)) return null;
+  const hasCents = Math.abs(v - Math.round(v)) > 0.004;
+  const sym = currency && currency !== 'USD' ? `${currency} ` : '$';
+  return `${sym}${v.toLocaleString('en-US', {
+    minimumFractionDigits: hasCents ? 2 : 0,
+    maximumFractionDigits: 2
+  })}`;
+}
+
+function stagePill(stage) {
+  const s = String(stage || '').toLowerCase();
+  if (!s) return pill('Earlier record', 'neutral');
+  const label = s.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+  if (s === 'accepted' || s === 'approved' || s === 'completed' || s === 'paid') return pill(label, 'ok');
+  if (s === 'preliminary_sent' || s === 'hcp_estimate' || s === 'sent') return pill(label, 'info');
+  if (s === 'lost' || s === 'declined') return pill(label, 'bad');
+  return pill(label, 'neutral');
+}
+
+function renderChainSteps(j, linkedBiz) {
+  const ch = j && j.chain;
+  if (!ch) return '';
+  const step = (ok, label) => `<span class="takeoff-chain__step${ok ? ' is-done' : ''}">${icon(ok ? 'check_circle' : 'radio_button_unchecked')}<span>${esc(label)}</span></span>`;
+  const quoteLabel = ch.engine_record && linkedBiz && linkedBiz.latest_quote && fmtEngineMoney(linkedBiz.latest_quote.total, linkedBiz.latest_quote.currency)
+    ? `Quote ${fmtEngineMoney(linkedBiz.latest_quote.total, linkedBiz.latest_quote.currency)}`
+    : 'Quote';
+  return `<div class="takeoff-chain" data-takeoff-chain="${esc(j.job)}" data-chain-complete="${ch.complete ? 'true' : 'false'}">
+    ${step(ch.plan, 'Plan')}
+    <span class="takeoff-chain__sep" aria-hidden="true">→</span>
+    ${step(ch.takeoff, 'Takeoff')}
+    <span class="takeoff-chain__sep" aria-hidden="true">→</span>
+    ${step(ch.verified_marks, 'Verified marks')}
+    <span class="takeoff-chain__sep" aria-hidden="true">→</span>
+    ${step(ch.engine_record, quoteLabel)}
+  </div>`;
+}
+
+function renderJobRow(j, bizById = null) {
   if (j.status === 'previous') return renderPreviousRow(j);
   const bucket = filterBucketFor(j.status);
+  const linkedBiz = (bizById && j.linked_business_job_id) ? bizById.get(j.linked_business_job_id) : null;
   const trust = j.trust_summary && j.trust_summary.total > 0
     ? `${j.trust_summary.verified}/${j.trust_summary.total} verified`
     : (j.trust_summary && j.trust_summary.needs_review > 0
@@ -264,23 +305,114 @@ function renderJobRow(j) {
     j.rev ? j.rev : null,
     j.updated ? `Updated ${formatShortDate(j.updated)}` : (j.created ? `Created ${formatShortDate(j.created)}` : null),
     trust,
+    j.source_ref && j.source_ref.title ? `Started from ${j.source_ref.title}` : null,
     j.test_data ? 'Sample' : null
   ].filter(Boolean);
 
-  return `<div class="takeoff-row${j.status === 'done' ? ' takeoff-row--done' : ''}" data-takeoff-row="${esc(j.job)}" data-takeoff-bucket="${esc(bucket)}" data-takeoff-status="${esc(j.status)}">
+  return `<div class="takeoff-row${j.status === 'done' ? ' takeoff-row--done' : ''}${j.chain && j.chain.complete ? ' takeoff-row--complete' : ''}" data-takeoff-row="${esc(j.job)}" data-takeoff-bucket="${esc(bucket)}" data-takeoff-status="${esc(j.status)}">
     <div class="takeoff-row__icon">${icon(j.status === 'done' ? 'check_circle' : j.status === 'failed' ? 'error' : j.status === 'needs_review' ? 'fact_check' : 'architecture')}</div>
     <div class="takeoff-row__main">
       <div class="takeoff-row__top">
         <a class="takeoff-row__title" href="#/takeoffs/${encodeURIComponent(j.job)}/measurements">${esc(j.title || j.job)}</a>
         ${pill(j.status_label, statusPillKind(j.status))}
+        ${j.chain && j.chain.complete ? pill('Complete in new system', 'ok') : ''}
         ${phasePill(j)}
       </div>
       ${j.next_step_plain ? `<div class="takeoff-row__next">${esc(j.next_step_plain)}</div>` : ''}
+      ${renderChainSteps(j, linkedBiz)}
       ${metaParts.length ? `<div class="takeoff-row__meta">${esc(metaParts.join(' · '))}</div>` : ''}
     </div>
     <div class="takeoff-row__actions">
       <a class="btn btn--ghost" href="#/takeoffs/${encodeURIComponent(j.job)}/measurements">Summary</a>
       <a class="btn btn--primary" href="${esc(takeoffSystemHref(j.job, j.rev))}" data-open-takeoff-system="${esc(j.job)}">${icon('open_in_new')}Open takeoff system</a>
+    </div>
+  </div>`;
+}
+
+function renderBusinessJobRow(bj) {
+  const q = bj.latest_quote;
+  const totalStr = q ? fmtEngineMoney(q.total, q.currency) : null;
+  const metaParts = [
+    bj.customer && bj.customer !== bj.title ? bj.customer : null,
+    bj.address || null,
+    bj.updated_at ? `Updated ${formatShortDate(bj.updated_at)}` : (bj.created_at ? `Created ${formatShortDate(bj.created_at)}` : null),
+    bj.sections_count ? `${bj.sections_count} section${bj.sections_count === 1 ? '' : 's'}` : null,
+    bj.quotes_count ? `${bj.quotes_count} quote${bj.quotes_count === 1 ? '' : 's'}` : null
+  ].filter(Boolean);
+
+  const startHref = `#/takeoffs/new?from_kind=business_job&from_id=${encodeURIComponent(bj.id)}`;
+  const quoteLinesHtml = q && Array.isArray(q.lines) && q.lines.length
+    ? `<div class="takeoff-archive-lines">
+        <div class="takeoff-archive-subhead">Issued quote ${esc(q.no || '')}${q.issued_at ? ` · ${esc(formatShortDate(q.issued_at))}` : ''} (from tenant quote engine)</div>
+        <ul class="takeoff-archive-list">${q.lines.map(ln => {
+          const qty = ln.quantity !== null && ln.quantity !== undefined ? `${formatNumber(ln.quantity)}${ln.unit ? ` ${ln.unit}` : ''}` : '';
+          const amt = fmtEngineMoney(ln.amount, q.currency);
+          return `<li><span>${esc(ln.name)}${qty ? ` · ${esc(qty)}` : ''}</span><strong>${esc(amt || '—')}</strong></li>`;
+        }).join('')}${(Array.isArray(q.adders) ? q.adders : []).map(ad => {
+          const amt = fmtEngineMoney(ad.amount, q.currency);
+          return `<li><span>${esc(ad.label)}</span><strong>${esc(amt || '—')}</strong></li>`;
+        }).join('')}</ul>
+      </div>`
+    : '';
+  const sectionsHtml = Array.isArray(bj.sections_summary) && bj.sections_summary.length
+    ? `<div class="takeoff-archive-sections">
+        <div class="takeoff-archive-subhead">Earlier scope sections</div>
+        <ul class="takeoff-archive-list">${bj.sections_summary.map(s =>
+          `<li><span>${esc(s.name)}${s.product ? ` · ${esc(s.product.replace(/_/g, ' '))}` : ''}</span><strong>${s.area_sqft !== undefined ? `${esc(formatNumber(s.area_sqft))} sq ft` : '—'}</strong></li>`
+        ).join('')}</ul>
+      </div>`
+    : '';
+
+  return `<div class="takeoff-row takeoff-archive-row" data-archive-row="business_job:${esc(bj.id)}" data-takeoff-bucket="business_jobs">
+    <div class="takeoff-row__icon">${icon('request_quote')}</div>
+    <div class="takeoff-row__main">
+      <div class="takeoff-row__top">
+        <span class="takeoff-row__title">${esc(bj.title)}</span>
+        ${stagePill(bj.stage)}
+        ${totalStr ? pill(totalStr, 'ok') : pill('Not quoted yet', 'neutral')}
+        ${bj.is_sample_fixture ? pill('Sample', 'neutral') : ''}
+      </div>
+      ${metaParts.length ? `<div class="takeoff-row__meta">${esc(metaParts.join(' · '))}</div>` : ''}
+      <details class="takeoff-archive-details">
+        <summary>View original details</summary>
+        <div class="takeoff-archive-details__body">
+          <div class="takeoff-archive-kv">
+            <span><strong>Record ID:</strong> ${esc(bj.id)}</span>
+            ${bj.customer ? `<span><strong>Customer:</strong> ${esc(bj.customer)}</span>` : ''}
+            ${bj.address ? `<span><strong>Address:</strong> ${esc(bj.address)}</span>` : ''}
+          </div>
+          ${bj.notes ? `<p class="takeoff-archive-notes">${esc(bj.notes)}</p>` : ''}
+          ${sectionsHtml}
+          ${quoteLinesHtml}
+        </div>
+      </details>
+    </div>
+    <div class="takeoff-row__actions">
+      <a class="btn btn--primary" href="${esc(startHref)}" data-start-from-record="business_job:${esc(bj.id)}">${icon('play_arrow')}Start from this</a>
+    </div>
+  </div>`;
+}
+
+function renderCanvasTakeoffRow(cv) {
+  const metaParts = [
+    cv.filename,
+    cv.updated_at ? `Saved ${formatShortDate(cv.updated_at)}` : null,
+    cv.size_bytes ? formatFileSize(cv.size_bytes) : null
+  ].filter(Boolean);
+  const startHref = `#/takeoffs/new?from_kind=canvas_takeoff&from_id=${encodeURIComponent(cv.id)}`;
+  return `<div class="takeoff-row takeoff-archive-row" data-archive-row="canvas_takeoff:${esc(cv.id)}" data-takeoff-bucket="canvas_takeoffs">
+    <div class="takeoff-row__icon">${icon('history_edu')}</div>
+    <div class="takeoff-row__main">
+      <div class="takeoff-row__top">
+        <a class="takeoff-row__title" href="${esc(cv.open_url)}" target="_blank" rel="noopener">${esc(cv.title)}</a>
+        ${pill('Earlier page', 'neutral')}
+      </div>
+      ${cv.summary ? `<div class="takeoff-row__next">${esc(cv.summary)}</div>` : ''}
+      ${metaParts.length ? `<div class="takeoff-row__meta">${esc(metaParts.join(' · '))}</div>` : ''}
+    </div>
+    <div class="takeoff-row__actions">
+      <a class="btn btn--ghost" href="${esc(cv.open_url)}" target="_blank" rel="noopener" data-open-canvas-takeoff="${esc(cv.id)}">${icon('open_in_new')}View original</a>
+      <a class="btn btn--primary" href="${esc(startHref)}" data-start-from-record="canvas_takeoff:${esc(cv.id)}">${icon('play_arrow')}Start from this</a>
     </div>
   </div>`;
 }
@@ -296,9 +428,9 @@ export async function list({ api, hash, params } = {}) {
 
   const live = Boolean(api && api.isLive);
   const head = pageHead({
-    eyebrow: 'Takeoffs',
-    title: 'My takeoffs',
-    sub: 'Plan measurements, confidence checks, and job progress for your business.',
+    eyebrow: 'Takeoffs & quotes',
+    title: 'My takeoffs & quotes',
+    sub: 'New-system takeoffs, earlier business quotes, and saved takeoff pages for your business — nothing lost.',
     actions: [
       { label: 'JamDash overview', kind: 'ghost', icon: 'space_dashboard', href: '#/home' },
       { label: 'New takeoff', kind: 'ghost', icon: 'upload_file', href: '#/takeoffs/new' },
@@ -306,7 +438,30 @@ export async function list({ api, hash, params } = {}) {
     ]
   });
 
-  const res = await api.get('takeoff.list');
+  // Prefer unified /api/biz/v1/takeoff/archive when available in live mode; gracefully fall back to takeoff.list
+  let archive = null;
+  let res = null;
+  if (live) {
+    const archRes = await api.get('takeoff.archive').catch(() => null);
+    if (archRes && archRes.ok && archRes.data && Array.isArray(archRes.data.new_system_takeoffs)) {
+      archive = archRes.data;
+      res = {
+        ok: true,
+        data: {
+          schema_version: 'jamdash_takeoff_index_v1',
+          tenant: archive.tenant,
+          generated_at: archive.generated_at,
+          lane_paused: archive.lane_paused,
+          is_sample_fixture: archive.is_sample_fixture,
+          jobs: archive.new_system_takeoffs,
+          counts: archive.list_counts
+        }
+      };
+    }
+  }
+  if (!res) {
+    res = await api.get('takeoff.list');
+  }
   const isNotFound = !res.ok && (res.status === 404 || res.kind === 'not_connected');
 
   if (isNotFound) {
@@ -348,6 +503,10 @@ export async function list({ api, hash, params } = {}) {
   const isFixture = !live || Boolean(d.is_sample_fixture);
   const allowTest = isFixture || showTestJobsEnabled();
   const visibleJobs = (d.jobs || []).filter(j => allowTest || !j.test_data);
+  const businessJobs = archive ? (archive.business_jobs || []) : [];
+  const canvasTakeoffs = archive ? (archive.canvas_takeoffs || []) : [];
+  const bizById = new Map(businessJobs.map(b => [b.id, b]));
+  const totalAll = visibleJobs.length + businessJobs.length + canvasTakeoffs.length;
 
   const attentionCount = visibleJobs.filter(j => j.status === 'needs_review' || j.status === 'failed').length;
   const activeCount = visibleJobs.filter(j => j.status === 'processing' || j.status === 'queued' || j.status === 'unknown' || j.status === 'previous').length;
@@ -360,7 +519,7 @@ export async function list({ api, hash, params } = {}) {
     ? note("Takeoff processing is currently paused. New uploads stay marked Received and will start as soon as processing resumes.", 'warn')
     : '';
 
-  if (!visibleJobs.length) {
+  if (!totalAll) {
     return `<div class="takeoffs-page">
       ${sampleBanner}
       ${head}
@@ -384,57 +543,129 @@ export async function list({ api, hash, params } = {}) {
     </div>`;
   }
 
+  const hasArchiveExtras = businessJobs.length > 0 || canvasTakeoffs.length > 0;
+  const quotedBizCount = businessJobs.filter(b => b && b.latest_quote != null).length;
+  const kpiTiles = hasArchiveExtras ? [
+    api.metric({
+      value: totalAll,
+      display: String(totalAll),
+      state: 'ok',
+      icon: 'inventory_2',
+      label: 'All takeoffs & quotes',
+      note: 'Every record on file'
+    }),
+    api.metric({
+      value: visibleJobs.length,
+      display: String(visibleJobs.length),
+      state: attentionCount > 0 ? 'warn' : 'ok',
+      icon: 'architecture',
+      label: 'New-system takeoffs',
+      note: attentionCount > 0 ? `${attentionCount} needing review` : `${doneCount} done`
+    }),
+    api.metric({
+      value: businessJobs.length,
+      display: String(businessJobs.length),
+      state: businessJobs.length > 0 ? 'info' : 'ok',
+      icon: 'request_quote',
+      label: 'Earlier quotes & jobs',
+      note: businessJobs.length > 0
+        ? `Earlier jobs, ${quotedBizCount} quoted`
+        : 'Saved job records'
+    }),
+    api.metric({
+      value: canvasTakeoffs.length,
+      display: String(canvasTakeoffs.length),
+      state: canvasTakeoffs.length > 0 ? 'info' : 'ok',
+      icon: 'history_edu',
+      label: 'Earlier takeoff pages',
+      note: 'Saved standalone pages'
+    })
+  ] : [
+    api.metric({
+      value: visibleJobs.length,
+      display: String(visibleJobs.length),
+      state: 'ok',
+      icon: 'architecture',
+      label: 'Total takeoffs',
+      note: isFixture ? 'Sample data' : 'For your business'
+    }),
+    api.metric({
+      value: attentionCount,
+      display: String(attentionCount),
+      state: attentionCount > 0 ? 'warn' : 'ok',
+      icon: 'fact_check',
+      label: 'Needs review',
+      note: attentionCount > 0 ? 'Open items first' : 'Nothing waiting on you'
+    }),
+    api.metric({
+      value: activeCount,
+      display: String(activeCount),
+      state: activeCount > 0 ? 'info' : 'ok',
+      icon: 'hourglass_top',
+      label: 'In progress',
+      note: d.lane_paused ? 'Received — awaiting start' : 'Received or running'
+    }),
+    api.metric({
+      value: doneCount,
+      display: String(doneCount),
+      state: 'ok',
+      icon: 'check_circle',
+      label: 'Done',
+      note: 'Verified and ready'
+    })
+  ];
+
+  const filterChips = hasArchiveExtras ? [
+    { label: 'All', val: 'all', count: totalAll },
+    { label: 'New system', val: 'new_system', count: visibleJobs.length },
+    { label: 'Earlier quotes', val: 'business_jobs', count: businessJobs.length },
+    { label: 'Earlier pages', val: 'canvas_takeoffs', count: canvasTakeoffs.length },
+    ...(attentionCount > 0 ? [{ label: 'Needs review', val: 'attention', count: attentionCount }] : []),
+    ...(doneCount > 0 ? [{ label: 'Done', val: 'done', count: doneCount }] : [])
+  ] : [
+    { label: 'All', val: 'all', count: visibleJobs.length },
+    { label: 'Needs review', val: 'attention', count: attentionCount },
+    { label: 'In progress', val: 'active', count: activeCount },
+    { label: 'Done', val: 'done', count: doneCount }
+  ];
+
+  const newSystemBlock = visibleJobs.length ? `<div data-takeoff-archive-section="new_system">
+    ${block({
+      title: isFixture ? 'Takeoffs (Sample data)' : `New-system takeoffs (${visibleJobs.length})`,
+      icon: 'architecture',
+      flush: true,
+      body: `<div class="takeoff-list" id="takeoffsList">${visibleJobs.map(j => renderJobRow(j, bizById)).join('')}</div>`
+    })}
+  </div>` : '';
+
+  const businessJobsBlock = businessJobs.length ? `<div data-takeoff-archive-section="business_jobs">
+    ${block({
+      title: `Earlier quotes & jobs (${businessJobs.length})`,
+      icon: 'request_quote',
+      flush: true,
+      body: `<div class="takeoff-list" id="takeoffsBusinessJobs">${businessJobs.map(renderBusinessJobRow).join('')}</div>`
+    })}
+  </div>` : '';
+
+  const canvasTakeoffsBlock = canvasTakeoffs.length ? `<div data-takeoff-archive-section="canvas_takeoffs">
+    ${block({
+      title: `Earlier takeoff pages (${canvasTakeoffs.length})`,
+      icon: 'history_edu',
+      flush: true,
+      body: `<div class="takeoff-list" id="takeoffsCanvasPages">${canvasTakeoffs.map(renderCanvasTakeoffRow).join('')}</div>`
+    })}
+  </div>` : '';
+
   return `<div class="takeoffs-page">
     ${sampleBanner}
     ${head}
     ${pausedNote}
-    <div data-takeoffs-view="list" data-takeoffs-state="${isFixture ? 'fixture' : 'live'}">
-      ${tiles([
-        api.metric({
-          value: visibleJobs.length,
-          display: String(visibleJobs.length),
-          state: 'ok',
-          icon: 'architecture',
-          label: 'Total takeoffs',
-          note: isFixture ? 'Sample data' : 'For your business'
-        }),
-        api.metric({
-          value: attentionCount,
-          display: String(attentionCount),
-          state: attentionCount > 0 ? 'warn' : 'ok',
-          icon: 'fact_check',
-          label: 'Needs review',
-          note: attentionCount > 0 ? 'Open items first' : 'Nothing waiting on you'
-        }),
-        api.metric({
-          value: activeCount,
-          display: String(activeCount),
-          state: activeCount > 0 ? 'info' : 'ok',
-          icon: 'hourglass_top',
-          label: 'In progress',
-          note: d.lane_paused ? 'Received — awaiting start' : 'Received or running'
-        }),
-        api.metric({
-          value: doneCount,
-          display: String(doneCount),
-          state: 'ok',
-          icon: 'check_circle',
-          label: 'Done',
-          note: 'Verified and ready'
-        })
-      ])}
-      ${filterbar([
-        { label: 'All', val: 'all', count: visibleJobs.length },
-        { label: 'Needs review', val: 'attention', count: attentionCount },
-        { label: 'In progress', val: 'active', count: activeCount },
-        { label: 'Done', val: 'done', count: doneCount }
-      ], 0, { group: 'takeoffs' })}
-      ${block({
-        title: isFixture ? 'Takeoffs (Sample data)' : 'Your takeoffs',
-        icon: 'architecture',
-        flush: true,
-        body: `<div class="takeoff-list" id="takeoffsList">${visibleJobs.map(renderJobRow).join('')}</div>`
-      })}
+    <div data-takeoffs-view="list" data-takeoffs-state="${isFixture ? 'fixture' : 'live'}" data-archive-total="${totalAll}">
+      ${tiles(kpiTiles)}
+      ${filterbar(filterChips, 0, { group: 'takeoffs' })}
+      ${newSystemBlock}
+      ${businessJobsBlock}
+      ${canvasTakeoffsBlock}
     </div>
   </div>`;
 }
@@ -1179,12 +1410,77 @@ export async function detail({ api, jobId, tab = 'measurements', hash = '' } = {
 }
 
 /* ---------- #/takeoffs/new (start a new takeoff) ---------- */
-export async function newTakeoff({ api } = {}) {
+function parseNewFromHash(hash) {
+  const raw = String(hash || '');
+  const qIdx = raw.indexOf('?');
+  if (qIdx < 0) return { fromKind: '', fromId: '' };
+  const qs = new URLSearchParams(raw.slice(qIdx + 1));
+  const fromKind = String(qs.get('from_kind') || '').trim();
+  const fromId = String(qs.get('from_id') || '').trim();
+  return { fromKind, fromId };
+}
+
+function buildSourceNotes(kind, rec) {
+  if (!rec) return '';
+  if (kind === 'business_job') {
+    const lines = [`Continued from earlier job record (${rec.id})`];
+    if (rec.customer) lines.push(`Customer: ${rec.customer}`);
+    if (rec.address) lines.push(`Address: ${rec.address}`);
+    if (rec.stage) lines.push(`Earlier stage: ${rec.stage.replace(/_/g, ' ')}`);
+    if (Array.isArray(rec.sections_summary) && rec.sections_summary.length) {
+      const secs = rec.sections_summary.map(s => `${s.name}${s.area_sqft !== undefined ? ` (${s.area_sqft} sq ft)` : ''}`).join(', ');
+      lines.push(`Earlier scope: ${secs}`);
+    }
+    if (rec.notes) lines.push(`Notes: ${rec.notes}`);
+    return lines.join('\n').slice(0, 1800);
+  }
+  if (kind === 'canvas_takeoff') {
+    const lines = [`Continued from earlier takeoff page: ${rec.title} (${rec.filename})`];
+    if (rec.summary) lines.push(`Summary: ${rec.summary}`);
+    return lines.join('\n').slice(0, 1800);
+  }
+  return '';
+}
+
+export async function newTakeoff({ api, hash } = {}) {
   const live = Boolean(api && api.isLive);
+  const currentHash = hash != null ? hash : (typeof location !== 'undefined' ? location.hash : '');
+  const { fromKind, fromId } = parseNewFromHash(currentHash);
+
+  let sourceRec = null;
+  if (live && fromKind && fromId && (fromKind === 'business_job' || fromKind === 'canvas_takeoff')) {
+    const archRes = await api.get('takeoff.archive').catch(() => null);
+    if (archRes && archRes.ok && archRes.data) {
+      if (fromKind === 'business_job') {
+        sourceRec = (archRes.data.business_jobs || []).find(b => b.id === fromId) || null;
+      } else {
+        sourceRec = (archRes.data.canvas_takeoffs || []).find(c => c.id === fromId) || null;
+      }
+    }
+  }
+
+  const prefillTitle = sourceRec ? String(sourceRec.title || '').slice(0, 120) : '';
+  const prefillNotes = sourceRec ? buildSourceNotes(fromKind, sourceRec) : '';
+  const sourceAttrs = sourceRec
+    ? ` data-source-ref-kind="${esc(fromKind)}" data-source-ref-id="${esc(sourceRec.id)}" data-source-ref-title="${esc(sourceRec.title || sourceRec.id)}"${sourceRec.open_url ? ` data-source-ref-url="${esc(sourceRec.open_url)}"` : ''}`
+    : '';
+
+  const sourceBanner = sourceRec ? `<div class="takeoff-source-banner" data-takeoff-source-banner="${esc(fromKind)}:${esc(sourceRec.id)}">
+    <div class="takeoff-source-banner__head">
+      ${icon(fromKind === 'business_job' ? 'request_quote' : 'history_edu')}
+      <strong>Starting from earlier record: ${esc(sourceRec.title || sourceRec.id)}</strong>
+      ${pill(fromKind === 'business_job' ? 'Earlier quote / job' : 'Earlier takeoff page', 'info')}
+    </div>
+    <p class="takeoff-source-banner__note">Your earlier record stays untouched on file. Attach plan PDFs or images below to measure and quote it in the new system.</p>
+    ${sourceRec.open_url ? `<a class="btn btn--ghost btn--sm" href="${esc(sourceRec.open_url)}" target="_blank" rel="noopener">${icon('open_in_new')}View original page</a>` : ''}
+  </div>` : '';
+
   const head = pageHead({
-    eyebrow: 'Takeoffs',
-    title: 'New takeoff',
-    sub: 'Name your project, attach plan PDFs or images, and submit them for measurement.',
+    eyebrow: 'Takeoffs & quotes',
+    title: sourceRec ? `Start from: ${sourceRec.title || sourceRec.id}` : 'New takeoff',
+    sub: sourceRec
+      ? 'Review the prefilled project details, attach plan PDFs or images, and run this job in the new takeoff system.'
+      : 'Name your project, attach plan PDFs or images, and submit them for measurement.',
     actions: [
       { label: 'All takeoffs', kind: 'ghost', icon: 'arrow_back', href: '#/takeoffs' },
       { label: 'JamDash overview', kind: 'ghost', icon: 'space_dashboard', href: '#/home' }
@@ -1195,19 +1491,20 @@ export async function newTakeoff({ api } = {}) {
     ${!live ? demobar('Sample data — file uploads submit only on your live business hub.') : ''}
     ${head}
     <div data-takeoffs-view="new">
+      ${sourceBanner}
       ${block({
         title: 'Project details & plans',
         icon: 'upload_file',
-        body: `<form class="takeoff-form" data-takeoff-new-form novalidate>
+        body: `<form class="takeoff-form" data-takeoff-new-form${sourceAttrs} novalidate>
           <div class="takeoff-field">
             <label class="takeoff-label" for="takeoffTitle">Job name</label>
             <input id="takeoffTitle" name="title" type="text" class="takeoff-input" maxlength="120" required
-              placeholder="e.g. Maple Road Pole Barn" autocomplete="off">
+              value="${esc(prefillTitle)}" placeholder="e.g. Maple Road Pole Barn" autocomplete="off">
           </div>
           <div class="takeoff-field">
             <label class="takeoff-label" for="takeoffNotes">Scope notes (optional)</label>
-            <textarea id="takeoffNotes" name="owner_words" rows="3" class="takeoff-textarea" maxlength="2000"
-              placeholder="e.g. Measure exterior walls and main roof deck; exclude covered porch."></textarea>
+            <textarea id="takeoffNotes" name="owner_words" rows="4" class="takeoff-textarea" maxlength="2000"
+              placeholder="e.g. Measure exterior walls and main roof deck; exclude covered porch.">${esc(prefillNotes)}</textarea>
           </div>
           <div class="takeoff-field">
             <label class="takeoff-label" for="takeoffFiles">Plan files (PDF, PNG, or JPG)</label>
