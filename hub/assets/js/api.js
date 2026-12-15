@@ -248,6 +248,8 @@ export const SOURCES = {
      Fixture mode reads public/data/takeoffs.json + takeoff-job.json (all marked test_data: true). */
   'takeoff.list':      { live:`${BIZ_BASE}/takeoff/jobs`, fixture:'takeoffs.json', ready:'live',
                          note:'Per-tenant takeoff job list from /api/biz/v1/takeoff/jobs' },
+  'takeoff.archive':   { live:`${BIZ_BASE}/takeoff/archive`, fixture:null, ready:'live',
+                         note:'Unified per-tenant Takeoffs & Quotes archive (new system, business/jobs.json, canvas-pages/*takeoff*.html)' },
   'takeoff.get':       { live:`${BIZ_BASE}/takeoff/jobs/:job`, fixture:'takeoff-job.json', ready:'live',
                          note:'Single takeoff job detail via api.getTakeoffJob(jobId) -> /api/biz/v1/takeoff/jobs/<job>' },
   'takeoff.revDetail': { live:`${BIZ_BASE}/takeoff/jobs/:job/rev/:rev`, fixture:null, ready:'live',
@@ -941,16 +943,22 @@ async function sha256Hex(buffer) {
   return Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
-export async function createTakeoffDraft(title, ownerWords = '', fetchImpl = globalThis.fetch) {
+export async function createTakeoffDraft(title, ownerWords = '', fetchImpl = globalThis.fetch, opts = {}) {
   if (MODE !== 'live') return { ok: false, status: 0, error: 'new takeoffs submit only on a live business hub' };
   const cleanTitle = String(title ?? '').trim();
   if (!cleanTitle) return { ok: false, status: 400, error: 'enter a job name first' };
+  const body = { title: cleanTitle };
+  const cleanNotes = String(ownerWords ?? '').trim();
+  if (cleanNotes) body.owner_words = cleanNotes;
+  if (opts && opts.sourceRef && typeof opts.sourceRef === 'object' && opts.sourceRef.kind && opts.sourceRef.id) {
+    body.source_ref = opts.sourceRef;
+  }
   try {
     const res = await fetchImpl(`${BIZ_BASE}/takeoff/jobs`, {
       method: 'POST',
       credentials: 'same-origin',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title: cleanTitle, owner_words: String(ownerWords ?? '').trim() })
+      body: JSON.stringify(body)
     });
     const j = await res.json().catch(() => null);
     if (!res.ok) return { ok: false, status: res.status, error: (j && (j.message || j.error)) || plainHttp(res.status) };

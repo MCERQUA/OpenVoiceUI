@@ -172,6 +172,7 @@
  "biz.quoting_estimate_png": "biz-read",
  "biz.quoting_job": "biz-read",
  "biz.quoting_jobs": "biz-read",
+ "biz.takeoff_archive": "biz-read",
  "biz.takeoff_brief": "biz-read",
  "biz.takeoff_create": "biz-state",
  "biz.takeoff_feedback_post": "biz-state",

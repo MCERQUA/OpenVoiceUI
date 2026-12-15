@@ -3331,6 +3331,102 @@ function takeoffList(raw) {
   };
 }
 
+function takeoffArchive(raw) {
+  const K = 'takeoff.archive';
+  const cleanStr = v => (typeof v === 'string' && v.trim() ? v.trim() : null);
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new ShapeError(K, 'expected object payload from /api/biz/v1/takeoff/archive');
+  }
+  const newRaw = Array.isArray(raw.new_system_takeoffs) ? raw.new_system_takeoffs : null;
+  const bizRaw = Array.isArray(raw.business_jobs) ? raw.business_jobs : null;
+  const cvRaw = Array.isArray(raw.canvas_takeoffs) ? raw.canvas_takeoffs : null;
+  if (!newRaw || !bizRaw || !cvRaw) {
+    throw new ShapeError(K, 'new_system_takeoffs, business_jobs, and canvas_takeoffs arrays');
+  }
+  const listNorm = takeoffList({
+    schema_version: raw.schema_version || 'jamdash_takeoff_index_v1',
+    tenant: raw.tenant || null,
+    generated_at: raw.generated_at || null,
+    lane_paused: Boolean(raw.lane_paused),
+    is_sample_fixture: Boolean(raw.is_sample_fixture),
+    jobs: newRaw
+  });
+  const metaByJob = new Map();
+  for (const r of newRaw) {
+    if (r && typeof r === 'object' && r.job) metaByJob.set(String(r.job), r);
+  }
+  const newJobs = listNorm.jobs.map(j => {
+    const src = metaByJob.get(j.job) || {};
+    return {
+      ...j,
+      viewer_url: typeof src.viewer_url === 'string' ? src.viewer_url : `/takeoff/?job=${encodeURIComponent(j.job)}`,
+      linked_business_job_id: typeof src.linked_business_job_id === 'string' ? src.linked_business_job_id : null,
+      source_ref: src.source_ref && typeof src.source_ref === 'object' ? src.source_ref : null,
+      chain: src.chain && typeof src.chain === 'object' ? {
+        plan: Boolean(src.chain.plan),
+        takeoff: Boolean(src.chain.takeoff),
+        verified_marks: Boolean(src.chain.verified_marks),
+        engine_record: Boolean(src.chain.engine_record),
+        complete: Boolean(src.chain.complete),
+        verified_ready: Boolean(src.chain.verified_ready)
+      } : null
+    };
+  });
+  const businessJobs = bizRaw.filter(r => r && typeof r === 'object' && r.id).map(r => ({
+    id: String(r.id),
+    title: cleanStr(r.title) || cleanStr(r.project) || cleanStr(r.customer) || String(r.id),
+    customer: cleanStr(r.customer),
+    project: cleanStr(r.project),
+    address: cleanStr(r.address),
+    stage: cleanStr(r.stage),
+    created_at: cleanStr(r.created_at),
+    updated_at: cleanStr(r.updated_at),
+    notes: cleanStr(r.notes),
+    sections_count: Number.isFinite(Number(r.sections_count)) ? Number(r.sections_count) : 0,
+    sections_summary: Array.isArray(r.sections_summary) ? r.sections_summary : [],
+    quotes_count: Number.isFinite(Number(r.quotes_count)) ? Number(r.quotes_count) : 0,
+    latest_quote: r.latest_quote && typeof r.latest_quote === 'object' ? r.latest_quote : null,
+    takeoff_job_id: cleanStr(r.takeoff_job_id),
+    source_kind: 'business_job',
+    is_sample_fixture: Boolean(r.is_sample_fixture)
+  }));
+  const canvasTakeoffs = cvRaw.filter(r => r && typeof r === 'object' && r.id).map(r => {
+    const filename = cleanStr(r.filename) || `${r.id}.html`;
+    const safeOpen = typeof r.open_url === 'string' && r.open_url.startsWith('/pages/')
+      ? r.open_url
+      : `/pages/${encodeURIComponent(filename)}`;
+    return {
+      id: String(r.id),
+      filename,
+      title: cleanStr(r.title) || String(r.id),
+      summary: cleanStr(r.summary),
+      updated_at: cleanStr(r.updated_at),
+      size_bytes: Number.isFinite(Number(r.size_bytes)) ? Number(r.size_bytes) : null,
+      open_url: safeOpen,
+      source_kind: 'canvas_takeoff'
+    };
+  });
+  const counts = {
+    new_system: newJobs.length,
+    business_jobs: businessJobs.length,
+    canvas_takeoffs: canvasTakeoffs.length,
+    total: newJobs.length + businessJobs.length + canvasTakeoffs.length
+  };
+  return {
+    schema_version: cleanStr(raw.schema_version) || 'jamdash_takeoff_archive_v1',
+    tenant: cleanStr(raw.tenant),
+    generated_at: cleanStr(raw.generated_at),
+    lane_paused: Boolean(raw.lane_paused),
+    is_sample_fixture: Boolean(raw.is_sample_fixture),
+    counts,
+    sources: raw.sources && typeof raw.sources === 'object' ? raw.sources : {},
+    new_system_takeoffs: newJobs,
+    business_jobs: businessJobs,
+    canvas_takeoffs: canvasTakeoffs,
+    list_counts: listNorm.counts
+  };
+}
+
 function takeoffJob(raw) {
   const K = 'takeoff.get';
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -3481,6 +3577,7 @@ export const ADAPTERS = {
   'media.state':        { fn: mediaState,        provides: ['total','empty','counts','items','images','videos','audio','docs','other'], unbacked: ['songs'] },
   'spam.checklist':     { fn: spamChecklist,     provides: ['source','items'], unbacked: [] },
   'takeoff.list':       { fn: takeoffList,       provides: ['schema_version','tenant','generated_at','lane_paused','is_sample_fixture','sample_label','jobs','counts'], unbacked: [] },
+  'takeoff.archive':    { fn: takeoffArchive,    provides: ['schema_version','tenant','generated_at','lane_paused','is_sample_fixture','counts','sources','new_system_takeoffs','business_jobs','canvas_takeoffs','list_counts'], unbacked: [] },
   'takeoff.get':        { fn: takeoffJob,        provides: ['schema_version','tenant','is_sample_fixture','job','title','status','status_label','no_projection','has_projection','next_step_plain','rev','revision_hash','revisions','stages','viewer_canvas_id','questions','assumptions','options','pending_changes','feedback_items','trust_summary','checks','sheet_register','files','detail','test_data'], unbacked: [] }
 };
 

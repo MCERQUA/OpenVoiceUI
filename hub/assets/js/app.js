@@ -780,9 +780,28 @@ document.addEventListener('click', async e => {
     }
     const mode = toChip.dataset.takeoffsFilter || 'all';
     const listEl = document.getElementById('takeoffsList');
+    const bizEl = document.getElementById('takeoffsBusinessJobs');
+    const cvEl = document.getElementById('takeoffsCanvasPages');
+    const isArchiveSectionMode = mode === 'new_system' || mode === 'business_jobs' || mode === 'canvas_takeoffs';
+    const secNew = document.querySelector('[data-takeoff-archive-section="new_system"]');
+    const secBiz = document.querySelector('[data-takeoff-archive-section="business_jobs"]');
+    const secCv = document.querySelector('[data-takeoff-archive-section="canvas_takeoffs"]');
+    if (secNew) secNew.hidden = isArchiveSectionMode && mode !== 'new_system';
+    if (secBiz) secBiz.hidden = mode !== 'all' && mode !== 'business_jobs';
+    if (secCv) secCv.hidden = mode !== 'all' && mode !== 'canvas_takeoffs';
     if (listEl) {
       for (const row of listEl.querySelectorAll('[data-takeoff-row]')) {
-        row.hidden = !(mode === 'all' || row.dataset.takeoffBucket === mode);
+        row.hidden = !(mode === 'all' || mode === 'new_system' || row.dataset.takeoffBucket === mode);
+      }
+    }
+    if (bizEl) {
+      for (const row of bizEl.querySelectorAll('[data-archive-row]')) {
+        row.hidden = !(mode === 'all' || mode === 'business_jobs');
+      }
+    }
+    if (cvEl) {
+      for (const row of cvEl.querySelectorAll('[data-archive-row]')) {
+        row.hidden = !(mode === 'all' || mode === 'canvas_takeoffs');
       }
     }
     return;
@@ -971,7 +990,13 @@ document.addEventListener('submit', async e => {
 
   if (submitBtn) submitBtn.disabled = true;
   if (statusEl) statusEl.textContent = 'Creating draft takeoff…';
-  const created = await api.createTakeoffDraft(title, notes);
+  const sourceRef = form.dataset.sourceRefKind && form.dataset.sourceRefId ? {
+    kind: form.dataset.sourceRefKind,
+    id: form.dataset.sourceRefId,
+    ...(form.dataset.sourceRefTitle ? { title: form.dataset.sourceRefTitle } : {}),
+    ...(form.dataset.sourceRefUrl ? { url: form.dataset.sourceRefUrl } : {})
+  } : null;
+  const created = await api.createTakeoffDraft(title, notes, globalThis.fetch, sourceRef ? { sourceRef } : {});
   if (!created.ok || !created.job) {
     if (submitBtn) submitBtn.disabled = false;
     if (statusEl) {
