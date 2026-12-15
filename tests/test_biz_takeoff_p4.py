@@ -389,7 +389,25 @@ def test_takeoff_feedback_and_two_step_quote_handoff(world):
         'confirm_token': tok, 'session_key': 'sess-1',
     }).status_code == 409
 
-    # Negative: price scrubber blocks any handler emitting a '$' in quote_handoff_url
+    # Negative: price scrubber blocks any handler emitting a '$' in quote_handoff_url,
+    # leaving ZERO new committed records on disk and keeping the confirm_token usable for retry.
+    qh_dir = a.db_dir / 'takeoff' / 'quote-handoffs'
+    committed_before = sorted(p.name for p in qh_dir.glob('*.committed.json'))
     a.app.config['TAKEOFF_QUOTE_HANDOFF_HANDLER'] = lambda doc: '/hub/#/quotes?total=$999'
     tok2 = a.owner('POST', f'{B}/takeoff/jobs/shop-quote/quote-handoff/prepare', json={}).get_json()['confirm_token']
     assert a.owner('POST', f'{B}/takeoff/jobs/shop-quote/quote-handoff/commit', json={'confirm_token': tok2}).status_code == 422
+    assert sorted(p.name for p in qh_dir.glob('*.committed.json')) == committed_before
+
+    # Negative: handler exception also leaves tok2 unconsumed and writes no committed record
+    def _boom(_doc):
+        raise RuntimeError('quote backend unreachable')
+    a.app.config['TAKEOFF_QUOTE_HANDOFF_HANDLER'] = _boom
+    assert a.owner('POST', f'{B}/takeoff/jobs/shop-quote/quote-handoff/commit', json={'confirm_token': tok2}).status_code == 502
+    assert sorted(p.name for p in qh_dir.glob('*.committed.json')) == committed_before
+
+    # Positive: clean retry with the SAME tok2 succeeds 200, writes committed record, and burns tok2
+    a.app.config.pop('TAKEOFF_QUOTE_HANDOFF_HANDLER', None)
+    r_retry = a.owner('POST', f'{B}/takeoff/jobs/shop-quote/quote-handoff/commit', json={'confirm_token': tok2})
+    assert r_retry.status_code == 200 and r_retry.get_json()['ok'] is True
+    assert len(list(qh_dir.glob('*.committed.json'))) == len(committed_before) + 1
+    assert a.owner('POST', f'{B}/takeoff/jobs/shop-quote/quote-handoff/commit', json={'confirm_token': tok2}).status_code == 409

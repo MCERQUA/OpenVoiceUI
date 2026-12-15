@@ -2742,41 +2742,50 @@ def commit_quote_handoff(
         if not tok_doc.get('included_item_ids'):
             raise TakeoffError(422, 'no_included_items', 'At least one verified item is required to send to quoting')
 
+        handoff_id = f'qh-{now_dt.strftime("%Y%m%dT%H%M%SZ")}-{uuid.uuid4().hex[:8]}'
+        handoff_doc = {
+            'schema_version': 'jamdash_takeoff_quote_handoff_v1',
+            'handoff_id': handoff_id,
+            'at': now,
+            'tenant': tenant,
+            'job_id': job_id,
+            'rev': tok_doc.get('rev'),
+            'revision_hash': tok_doc.get('revision_hash'),
+            'included_item_ids': tok_doc.get('included_item_ids'),
+            'author': author,
+        }
+
+        # Run handler and price scrubber BEFORE consuming the token or persisting any committed record,
+        # so a 422 refusal or handler error never burns the token or leaves an orphan committed file.
+        cfg = app_config or {}
+        handler = cfg.get('TAKEOFF_QUOTE_HANDOFF_HANDLER')
+        if callable(handler):
+            try:
+                handoff_url = str(handler(dict(handoff_doc)) or '')
+            except TakeoffError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.warning('takeoff: quote handoff handler failed: %s', exc)
+                raise TakeoffError(502, 'quote_handoff_failed', 'Quote handoff failed — please try again.')
+        else:
+            handoff_url = f'/hub/#/quotes?from_takeoff={job_id}&handoff={handoff_id}'
+
+        out = {
+            'ok': True,
+            'tenant': tenant,
+            'job': job_id,
+            'handoff_id': handoff_id,
+            'revision_hash': tok_doc.get('revision_hash'),
+            'included_item_ids': tok_doc.get('included_item_ids'),
+            'quote_engine_configured': True,
+            'quote_handoff_url': handoff_url,
+        }
+        scrub_prices(out)
+
+        handoff_path = _safe_path_under(root, 'quote-handoffs', f'{handoff_id}.committed.json', must_exist=False)
+        _atomic_write_json(root, handoff_path, handoff_doc)
         tok_doc['consumed_at'] = now
         tok_doc['committed_by'] = author
         _atomic_write_json(root, tok_path, tok_doc)
 
-    handoff_id = f'qh-{now_dt.strftime("%Y%m%dT%H%M%SZ")}-{uuid.uuid4().hex[:8]}'
-    handoff_doc = {
-        'schema_version': 'jamdash_takeoff_quote_handoff_v1',
-        'handoff_id': handoff_id,
-        'at': now,
-        'tenant': tenant,
-        'job_id': job_id,
-        'rev': tok_doc.get('rev'),
-        'revision_hash': tok_doc.get('revision_hash'),
-        'included_item_ids': tok_doc.get('included_item_ids'),
-        'author': author,
-    }
-    handoff_path = _safe_path_under(root, 'quote-handoffs', f'{handoff_id}.committed.json', must_exist=False)
-    _atomic_write_json(root, handoff_path, handoff_doc)
-
-    cfg = app_config or {}
-    handler = cfg.get('TAKEOFF_QUOTE_HANDOFF_HANDLER')
-    if callable(handler):
-        handoff_url = str(handler(handoff_doc) or '')
-    else:
-        handoff_url = f'/hub/#/quotes?from_takeoff={job_id}&handoff={handoff_id}'
-
-    out = {
-        'ok': True,
-        'tenant': tenant,
-        'job': job_id,
-        'handoff_id': handoff_id,
-        'revision_hash': tok_doc.get('revision_hash'),
-        'included_item_ids': tok_doc.get('included_item_ids'),
-        'quote_engine_configured': True,
-        'quote_handoff_url': handoff_url,
-    }
-    scrub_prices(out)
     return out
