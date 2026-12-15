@@ -435,9 +435,57 @@ async function getLive(key, src, params) {
     const data = normalize(key, raws.length === 1 ? raws[0] : raws, ctx);
     return { ok:true, data, ready:src.ready, note:src.note, kind:'live' };
   } catch (err) {
-    // HTTP failure or a ShapeError from the adapter: UNKNOWN with the reason, never a wrong number.
+    // HTTP failure or a ShapeError from the adapter: UNKNOWN, never a wrong number.
+    // Technical reason stays off the client UI and is reported server-side only.
+    const reason = String(err.message || err);
+    reportClientError({
+      key,
+      kind: err && err.name === 'ShapeError' ? 'shape' : 'unreachable',
+      status: err.status ?? null,
+      code: err.code ?? null,
+      reason
+    });
     return { ok:false, data:null, ready:src.ready, note:src.note, kind:'unreachable',
-             status: err.status ?? null, code: err.code ?? null, error:String(err.message || err) };
+             status: err.status ?? null, code: err.code ?? null, error:reason };
+  }
+}
+
+const _reportedErrors = new Set();
+
+export function _resetReportedErrors() {
+  _reportedErrors.clear();
+}
+
+/** Report a technical fetch/shape/view failure server-side only (never shown to clients).
+    Best-effort, session-deduplicated, fail-silent so older hosts without /hub/client-log never break. */
+export function reportClientError({ key = '', kind = 'error', status = null, code = null, view = '', reason = '' } = {}, fetchImpl) {
+  const fn = fetchImpl || (MODE === 'live' && typeof fetch === 'function' && typeof globalThis.location === 'object' ? fetch : null);
+  if (!fn) return false;
+  const cleanKey = String(key || '').slice(0, 80);
+  const cleanReason = String(reason || '').slice(0, 240);
+  const sig = `${cleanKey}|${status ?? ''}|${cleanReason}`;
+  if (_reportedErrors.has(sig)) return false;
+  if (_reportedErrors.size >= 100) return false;
+  _reportedErrors.add(sig);
+  try {
+    const p = fn('/hub/client-log', {
+      method: 'POST',
+      credentials: 'same-origin',
+      keepalive: true,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        key: cleanKey,
+        kind: String(kind || 'error').slice(0, 32),
+        status: Number.isInteger(status) ? status : null,
+        code: code ? String(code).slice(0, 64) : null,
+        view: String(view || '').slice(0, 80),
+        reason: cleanReason
+      })
+    });
+    if (p && typeof p.catch === 'function') p.catch(() => {});
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -503,7 +551,7 @@ export function unknownMetric(label, res, extra = {}) {
   return metric({
     value: null, state: 'unknown', label,
     note: isNotSwitchedOn ? 'Isn\'t connected yet'
-      : (res?.error ? `Can't read this right now: ${res.error}`
+      : (res?.error ? 'Unable to load right now — try again in a minute.'
         : (fromSource ? 'Not recorded yet' : (res?.note || 'Not recorded yet'))),
     ...extra
   });

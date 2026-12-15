@@ -18,23 +18,29 @@
 :root{
   color-scheme:light;
 
-  /* brand & semantic tokens — light mode (derived from bone #f6f1ea / beige / beige-ink) */
-  --ground:#f6f1ea;                     /* bone */
-  --surface:#ffffff;                    /* cards */
-  --surface-container-low:#faf7f2;
-  --surface-container:#f1ebe1;
-  --surface-container-high:#e8dcc4;     /* beige */
-  --surface-topbar:rgba(246,241,234,.92);
-  --surface-rail:rgba(255,255,255,.96);
+  /* 4-tier sand palette — light mode (ZERO white surfaces, all L <= 97%, host 289/291) */
+  --sand-very-light:#f6f1ea;            /* tier 1: cards, inputs, modals, popovers (L=94.1%) */
+  --sand-light:#f1ebe1;                 /* tier 2: page ground (L=91.4%) */
+  --sand-darker:#e8dcc4;                /* tier 3: recessed containers, table head/hover (L=83.9%) */
+  --sand-dark:#dfd0b4;                  /* tier 4: menus, sidebar rail, topbar, tabbar (L=79.0%) */
+
+  /* brand & semantic tokens — light mode (4 sand tiers + charcoal ink + JamBot blue) */
+  --ground:#f1ebe1;                     /* tier 2: light sand page ground */
+  --surface:#f6f1ea;                    /* tier 1: very light sand — cards, inputs, modals */
+  --surface-container-low:#f6f1ea;      /* tier 1: very light sand */
+  --surface-container:#e8dcc4;          /* tier 3: darker sand — recessed containers */
+  --surface-container-high:#e8dcc4;     /* tier 3: darker sand */
+  --surface-topbar:rgba(223,208,180,.94); /* tier 4: dark sand #dfd0b4 header */
+  --surface-rail:rgba(223,208,180,.96);   /* tier 4: dark sand #dfd0b4 sidebar/tabbar */
   --surface-scrim:rgba(10,10,12,.45);
-  --surface-table-head:#faf7f2;
-  --surface-row-hover:rgba(0,111,214,.04);
+  --surface-table-head:#e8dcc4;         /* tier 3: darker sand */
+  --surface-row-hover:#e8dcc4;          /* tier 3: darker sand */
 
   --ink:#1d1810;                        /* beige-ink */
   --on-surface:#1d1810;                 /* beige-ink */
   --on-surface-variant:#5a5046;
-  --outline:#6d6258;                    /* lightness-adjusted mute-2 for >= 4.5:1 AA on white & bone */
-  --outline-variant:#d9cbb0;            /* beige-2 hairline */
+  --outline:#6d6258;                    /* lightness-adjusted mute-2 for >= 4.5:1 AA on sand */
+  --outline-variant:#c8b493;            /* dark sand border hairline */
   --border-control:#8a7d72;             /* mute-2 — >= 3:1 UI control border contrast */
 
   --primary:#1d1810;                    /* beige-ink — headings, primary actions */
@@ -80,8 +86,18 @@
   --chart-7:#c2512d;
   --chart-8:#4f6d7a;
 
-  /* layout, radii, shadows, typography */
+  /* layout, gutter, card padding, tab bar, radii, shadows, typography */
   --rail:16rem;
+  --page-gutter-desktop:32px;           /* desktop page horizontal gutter */
+  --page-gutter-mobile:16px;            /* phone (<=860px) page horizontal gutter */
+  --card-pad:20px;                      /* standard card/block interior padding */
+  --card-pad-sm:16px;                   /* compact / header card padding */
+  --tabbar-height:60px;                 /* bottom tab bar height (excl. safe-area inset) */
+  --tabbar-label-size:11px;             /* bottom tab bar label font size */
+  --tabbar-active:var(--accent-deep);   /* active tab colour (>= 7.4:1 on light surface) */
+  --tabbar-inactive:var(--on-surface-variant);
+  --tabbar-bg:var(--surface-rail);
+  --tabbar-border:var(--outline-variant);
   --radius:12px;                        /* cards & blocks */
   --radius-control:8px;                 /* buttons, inputs, nav items, chips */
   --radius-pill:999px;                  /* status pills & badges only */
@@ -97,14 +113,14 @@
   color-scheme:dark;
 
   --ground:#0a0a0c;                     /* ink */
-  --surface:#19171a;                    /* panel */
-  --surface-container-low:#121114;      /* coal */
-  --surface-container:#221f22;          /* panel-2 */
+  --surface:#181818;                    /* neutral dark panel (0 violet) */
+  --surface-container-low:#121212;      /* neutral coal (0 violet) */
+  --surface-container:#202020;          /* neutral panel-2 (0 violet) */
   --surface-container-high:#2a2325;     /* line-soft */
   --surface-topbar:rgba(10,10,12,.90);
-  --surface-rail:rgba(18,17,20,.96);
+  --surface-rail:rgba(18,18,18,.96);    /* neutral dark rail (0 violet) */
   --surface-scrim:rgba(0,0,0,.68);
-  --surface-table-head:#121114;
+  --surface-table-head:#121212;
   --surface-row-hover:rgba(0,136,255,.08);
 
   --ink:#f6f1ea;                        /* bone */
@@ -153,6 +169,11 @@
   --chart-7:#e58560;
   --chart-8:#8aa5b5;
 
+  --tabbar-active:var(--accent);        /* active tab colour (>= 5.3:1 on dark surface) */
+  --tabbar-inactive:var(--on-surface-variant);
+  --tabbar-bg:var(--surface-rail);
+  --tabbar-border:var(--outline-variant);
+
   --shadow-card:none;
   --shadow-lift:none;
 }
@@ -163,14 +184,14 @@
     color-scheme:dark;
 
     --ground:#0a0a0c;
-    --surface:#19171a;
-    --surface-container-low:#121114;
-    --surface-container:#221f22;
+    --surface:#181818;
+    --surface-container-low:#121212;
+    --surface-container:#202020;
     --surface-container-high:#2a2325;
     --surface-topbar:rgba(10,10,12,.90);
-    --surface-rail:rgba(18,17,20,.96);
+    --surface-rail:rgba(18,18,18,.96);
     --surface-scrim:rgba(0,0,0,.68);
-    --surface-table-head:#121114;
+    --surface-table-head:#121212;
     --surface-row-hover:rgba(0,136,255,.08);
 
     --ink:#f6f1ea;
@@ -218,6 +239,11 @@
     --chart-6:#38a3d1;
     --chart-7:#e58560;
     --chart-8:#8aa5b5;
+
+    --tabbar-active:var(--accent);
+    --tabbar-inactive:var(--on-surface-variant);
+    --tabbar-bg:var(--surface-rail);
+    --tabbar-border:var(--outline-variant);
 
     --shadow-card:none;
     --shadow-lift:none;

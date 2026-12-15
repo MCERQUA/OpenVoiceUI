@@ -23,9 +23,11 @@ GET /hub                 -> 308 /hub/
 GET /hub/                index.html + the live-mode boot block + /hub/_ovu/hub-auth.js
 GET /hub/version.json    {hub: 'jamdash', repo, commit, vendored_at, files} (the vendored pin)
 GET /hub/<path>          a static file of the vendored app
+GET /shared/jamdash.css  stamped JamDash design tokens stylesheet served same-origin (public static CSS, zero tenant data)
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -195,4 +197,25 @@ def hub_file(rel):
     if f is None:
         return jsonify({'error': 'Not found', 'code': 'not_found'}), 404
     resp = Response(f.read_bytes(), mimetype=_TYPES[f.suffix.lower()])
+    return _no_store(resp)
+
+
+@hub_bp.get('/shared/jamdash.css')
+def shared_jamdash_css():
+    """Serve the vendored stamped JamDash token stylesheet same-origin on every tenant.
+
+    Public static CSS design tokens only (zero tenant data), so Hub, Takeoff,
+    and canvas pages can all link /shared/jamdash.css under strict style-src 'self'
+    CSP without cross-origin exceptions.
+    """
+    f = _safe_file('assets/css/jamdash.css')
+    if f is None:
+        return jsonify({'error': 'Shared JamDash stylesheet is not installed in this image',
+                        'code': 'shared_css_not_installed'}), 404
+    data = f.read_bytes()
+    resp = Response(data, mimetype='text/css; charset=utf-8')
+    pin = _pin()
+    if pin.get('commit'):
+        resp.headers['X-JamDash-Commit'] = str(pin['commit'])[:40]
+    resp.headers['X-JamDash-CSS-Sha256'] = hashlib.sha256(data).hexdigest()
     return _no_store(resp)

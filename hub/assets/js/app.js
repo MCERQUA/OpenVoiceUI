@@ -233,11 +233,16 @@ async function route() {
       bindToolIframeEvents(viewEl);
     }
   } catch (err) {
-    // A view that throws shows an honest failure, not a white screen.
+    // A view that throws shows plain client wording; technical reason is logged server-side only.
     viewEl.innerHTML = `<div class="card"><div class="empty">${icon('error')}
       <div class="empty__title">This screen couldn't load</div>
-      <div class="empty__note">${esc(err.message || err)}</div></div></div>`;
-    console.error('[jamdash] view failed:', r.view, err);
+      <div class="empty__note">Nothing is lost — try again in a minute.</div></div></div>`;
+    api.reportClientError?.({
+      key: 'view.render',
+      kind: 'render_error',
+      view: r.view,
+      reason: String(err && err.message ? err.message : err)
+    });
   }
   document.querySelector('.main').scrollTo?.(0, 0);
   window.scrollTo(0, 0);

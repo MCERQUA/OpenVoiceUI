@@ -338,6 +338,7 @@
  "hub.hub_file": "fs-caller-path",
  "hub.hub_index": "fs-caller-path",
  "hub.hub_version": "fs-caller-path",
+ "hub.shared_jamdash_css": "fs-fixed",
  "takeoff_app.takeoff_bare": "no-fs",
  "takeoff_app.takeoff_file": "fs-caller-path",
  "takeoff_app.takeoff_index": "fs-caller-path",

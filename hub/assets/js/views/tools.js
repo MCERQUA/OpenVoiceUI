@@ -230,9 +230,7 @@ function renderCatalogError(res) {
   return empty({
     icon: 'cloud_off',
     title: "Can't show your tools right now",
-    note: res && res.error
-      ? `Reason: ${res.error}. Nothing is lost — try again in a minute.`
-      : 'Nothing is lost — try again in a minute.'
+    note: 'Nothing is lost — try again in a minute.'
   });
 }
 
