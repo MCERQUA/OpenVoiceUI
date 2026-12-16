@@ -703,16 +703,8 @@ def mint_upload_grant_for_shell():
     return set_upload_asset_cookie(resp)
 
 
-@static_files_bp.route('/api/uploads/sign', methods=['POST'])
-def sign_upload_url():
-    """Mint a signed /uploads/<rel> URL for an existing file under UPLOADS_DIR (SEC-062).
-
-    Strictly X-Agent-Key only: anonymous callers and browser sessions (even a signed-in owner
-    without a valid X-Agent-Key) are refused with 401. Fail-closed when AGENT_API_KEY is unset.
-    """
-    if _upload_agent_key_state() != 'ok':
-        return jsonify({'ok': False, 'error': 'Unauthorized', 'code': 'agent_key_required'}), 401
-
+def _mint_signed_upload_response():
+    """Shared path/TTL validation + HMAC-SHA256 signing helper for upload sign endpoints."""
     body = request.get_json(silent=True)
     if not isinstance(body, dict):
         return jsonify({'ok': False, 'error': 'JSON object body required'}), 400
@@ -752,6 +744,9 @@ def sign_upload_url():
     if not upload_links.signing_configured():
         return jsonify({'ok': False, 'error': 'uploads signing key not configured'}), 503
 
+    if _is_provenance_sidecar(rel_path):
+        return jsonify({'ok': False, 'error': 'File not found'}), 404
+
     uploads_root = os.path.realpath(str(UPLOADS_DIR))
     candidate_abs = os.path.join(uploads_root, *parts)
     resolved_abs = os.path.realpath(candidate_abs)
@@ -778,6 +773,36 @@ def sign_upload_url():
     })
     resp.headers['Cache-Control'] = 'no-store'
     return resp
+
+
+@static_files_bp.route('/api/uploads/sign', methods=['POST'])
+def sign_upload_url():
+    """Mint a signed /uploads/<rel> URL for an existing file under UPLOADS_DIR (SEC-062).
+
+    Strictly X-Agent-Key only: anonymous callers and browser sessions (even a signed-in owner
+    without a valid X-Agent-Key) are refused with 401. Fail-closed when AGENT_API_KEY is unset.
+    """
+    if _upload_agent_key_state() != 'ok':
+        return jsonify({'ok': False, 'error': 'Unauthorized', 'code': 'agent_key_required'}), 401
+    return _mint_signed_upload_response()
+
+
+@static_files_bp.route('/api/uploads/share-link', methods=['POST'])
+def sign_upload_share_link():
+    """Mint a time-limited signed /uploads/<rel> URL for an authenticated browser session (SEC-062).
+
+    Used by Upload Center (bulk-image-uploader.html) Copy buttons so links pasted into external
+    tools verify via services/upload_links.py without opening /uploads/ publicly.
+    Requires a verified Clerk session (Bearer token or __session cookie) or valid X-Agent-Key.
+    Never accepts anonymous callers, expired/invalid tokens, or the upload-asset media cookie.
+    In open self-hosted mode (UPLOADS_REQUIRE_AUTH off and Clerk unconfigured), returns 204
+    like /api/uploads/grant so the UI knows uploads are not gated.
+    """
+    if not UPLOADS_REQUIRE_AUTH and not _clerk_configured():
+        return '', 204
+    if not (_upload_has_session() or _upload_agent_key_state() == 'ok'):
+        return jsonify({'ok': False, 'error': 'Unauthorized', 'code': 'auth_required'}), 401
+    return _mint_signed_upload_response()
 
 
 def _clerk_configured() -> bool:
