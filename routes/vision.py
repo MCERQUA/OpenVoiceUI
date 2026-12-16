@@ -128,14 +128,23 @@ def _call_vision_via_claude(container_img_path: str, prompt: str) -> str:
     if not tenant:
         raise ValueError('CLIENT_NAME env not set — cannot derive host image path')
 
+    from services.paths import clients_root, platform_root
+    croot = clients_root()
+    if croot is None:
+        raise ValueError('OVU_CLIENTS_ROOT not set — cannot derive host image path')
     filename = Path(container_img_path).name
-    host_img_path = f'<clients-root>/{tenant}/openvoiceui/uploads/{filename}'
+    host_img_path = f'{croot}/{tenant}/openvoiceui/uploads/{filename}'
+    # Key file the headless run sources for its subscription token (operator deployments).
+    keys_file = (os.environ.get('VISION_KEYS_ENV_FILE') or '').strip()
+    if not keys_file and platform_root() is not None:
+        keys_file = str(platform_root() / '.platform-keys.env')
+    import shlex
 
     vision_prompt = f'Read the image file at {host_img_path} and then: {prompt}'
 
     # Source platform keys to get CLAUDE_CODE_OAUTH_TOKEN, then run claude with full path
     bash_cmd = (
-        'set -a; source <platform-dir>/.platform-keys.env 2>/dev/null; set +a; '
+        f'set -a; source {shlex.quote(keys_file or "/dev/null")} 2>/dev/null; set +a; '
         'PATH="/home/node/.local/bin:$PATH" '
         'claude -p --model claude-sonnet-5 '
         '--allowedTools Read --output-format text "$VISION_PROMPT"'

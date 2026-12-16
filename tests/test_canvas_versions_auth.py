@@ -185,7 +185,8 @@ def test_build_log_bad_project_name_still_400_for_signed_in(client, build_log, m
 
 # ── The 7 remaining private reads under app.py's public-read prefixes (2026-11-27 sweep) ─────────────────────────
 # app.py lets every GET under _PUBLIC_READ_PREFIXES skip its global check, so each of these routes must gate itself.
-# Measured logged-out on test-dev: the icon global library (other tenants' icon prompts + images), /api/suno list
+# Measured logged-out on test-dev: the icon global library (other tenants' icon prompts + images; since #725 it
+# serves only the curated shared system set, zero tenant data, so it is public again by design), /api/suno list
 # (lyrics) and status, /api/canvas/context (current page summary), /api/profiles/active + /<id> (system_prompt),
 # /api/faces (enrolled names). All now take _private_canvas_api_denied: auth off -> open (as /pages/), else the
 # tenant's own agent key or a verified Clerk session. Callers: the signed-in app / private canvas pages (cookie or
@@ -196,20 +197,9 @@ PRIV = "private-marker-7f3a"
 
 @pytest.fixture()
 def private_reads(canvas, tmp_path, monkeypatch):
-    import routes.icons as icons
     import routes.suno as suno
     import routes.profiles as profiles
     import routes.vision as vision
-    # icons: two tenants' generated icons on the shared root
-    root = tmp_path / "clients"
-    for tenant in ("tenant-a", "tenant-b"):
-        gen = root / tenant / "openvoiceui" / "icons" / "generated"
-        gen.mkdir(parents=True)
-        (gen / "logo.png").write_bytes(b"\x89PNG-" + tenant.encode())
-        (gen / "logo.png.meta.json").write_text('{"prompt": "%s %s"}' % (PRIV, tenant))
-    monkeypatch.setattr(icons, "GLOBAL_ICONS_ROOT", root)
-    monkeypatch.setitem(icons._global_icon_cache, "built_at", 0.0)
-    monkeypatch.setitem(icons._global_icon_cache, "items", [])
     # suno: one song with lyrics, one finished job
     music = tmp_path / "music"
     music.mkdir()
@@ -256,8 +246,6 @@ def pclient(private_reads):
 
 
 PRIVATE_READS = [
-    "/api/icons/global-library",
-    "/api/icons/global-library/image/tenant-b/logo.png",
     "/api/suno",                          # default action=list
     "/api/suno?action=list",
     "/api/suno?action=list_jingles",
@@ -275,7 +263,7 @@ def test_anonymous_private_read_denied(pclient, monkeypatch, url):
     for accept in ("application/json", "text/html"):
         r = pclient.get(url, headers={"Accept": accept})
         assert r.status_code == 401, (url, accept)
-        assert PRIV.encode() not in r.data and b"PNG-tenant" not in r.data
+        assert PRIV.encode() not in r.data
 
 
 @pytest.mark.parametrize("url", PRIVATE_READS)
@@ -283,7 +271,7 @@ def test_signed_in_user_gets_private_read(pclient, monkeypatch, url):
     _as(monkeypatch, "user_123")
     r = pclient.get(url)
     assert r.status_code == 200, url
-    assert PRIV.encode() in r.data or b"PNG-tenant-b" in r.data, url
+    assert PRIV.encode() in r.data, url
 
 
 @pytest.mark.parametrize("url", PRIVATE_READS)
@@ -302,7 +290,8 @@ def test_private_read_auth_off_default_unchanged(pclient, private_reads, monkeyp
     assert pclient.get(url).status_code == 200, url
 
 
-@pytest.mark.parametrize("url", ["/api/suno?action=jingle_styles", "/api/profiles", "/api/icons/library"])
+@pytest.mark.parametrize("url", ["/api/suno?action=jingle_styles", "/api/profiles", "/api/icons/library",
+                                 "/api/icons/global-library"])
 def test_harmless_neighbours_stay_open(pclient, monkeypatch, url):
     """Regression guard: the gate is per private read, not the whole prefix."""
     _as(monkeypatch, None)

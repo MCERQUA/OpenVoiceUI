@@ -6,12 +6,12 @@ holding the host's docker.sock (root-equivalent on the host):
 
   1. recreate its own openclaw-<t> / openvoiceui-<t> after a credential save so the new
      env_file values load (services/vault.py);
-  2. exec into openclaw-<t> to queue an uploaded image to vision@<mesh-domain>
+  2. exec into openclaw-<t> to queue an uploaded image to the vision lane
      (routes/conversation.py).
 
 Both are now requests to the host broker, which binds the CALLER to the tenant two ways
 (source address inside the tenant's docker network, and the per-tenant token at
-<clients-root>/<t>/vault/.sec059-broker-token, visible in-container at /app/runtime/vault).
+<clients root>/<t>/vault/.sec059-broker-token, visible in-container at /app/runtime/vault).
 The broker runs exactly the commands the container used to run; the container holds no
 docker capability at all.
 
@@ -22,6 +22,8 @@ Flags (read per call, so a recreate with a new env_file flips them):
   neither                     legacy docker subprocess path, with a loud log line naming
                               both flags — today's behaviour, never a silent change at a
                               fleet roll. See restart_mode().
+  OVU_MESH_DOMAIN=<domain>    the agent-mesh address domain: lanes are <name>@<domain>.
+                              Unset = no agent mesh; every mesh send refuses honestly.
 
 Nothing here fails silently: an unreachable broker, a 403, a 503 all log at ERROR and
 return False / raise BrokerError to the caller, who must report that the action did not
@@ -38,10 +40,39 @@ import requests
 
 logger = logging.getLogger(__name__)
 
-_CLIENTS_DIR = Path(os.getenv("JAMBOT_CLIENTS_DIR", "<clients-root>"))
+_CLIENTS_DIR = Path(os.getenv("JAMBOT_CLIENTS_DIR", "").strip()
+                    or os.getenv("OVU_CLIENTS_ROOT", "").strip()
+                    or "/nonexistent-ovu-clients-root")
 TOKEN_NAME = ".sec059-broker-token"
 DEFAULT_PORT = "5200"
-MESH_TASK_TO = "vision@<mesh-domain>"
+VISION_LANE_NAME = "vision"
+
+
+_MESH_DOMAIN_RE = re.compile(r"[a-z0-9.-]+")
+
+
+def mesh_domain() -> str:
+    """The agent-mesh address domain (OVU_MESH_DOMAIN), '' when this install has no mesh.
+
+    The value reaches a shell command string (queue_mesh_task_legacy), so anything outside
+    [a-z0-9.-] is refused: it is treated as 'no mesh configured' and logged."""
+    d = os.getenv("OVU_MESH_DOMAIN", "").strip()
+    if d and not _MESH_DOMAIN_RE.fullmatch(d):
+        logger.error("[host-broker] OVU_MESH_DOMAIN refused: only [a-z0-9.-] is allowed")
+        return ""
+    return d
+
+
+def lane_uri(name: str) -> str:
+    """'<name>@<mesh domain>', or '' when no mesh is configured. Read per call."""
+    d = mesh_domain()
+    return f"{name}@{d}" if d else ""
+
+
+def is_lane_uri(uri: str) -> bool:
+    """True only for '<[a-z0-9-]{1,64}>@<the configured mesh domain>'."""
+    d = mesh_domain()
+    return bool(d) and bool(re.fullmatch(r"[a-z0-9-]{1,64}@" + re.escape(d), uri or ""))
 SUBJECT_MAX = 120
 BODY_MAX = 4000
 
@@ -106,7 +137,7 @@ _RUNTIME_VAULT_DIR = Path(os.getenv("SEC059_RUNTIME_VAULT_DIR", "/app/runtime/va
 
 
 def tenant_token_path(tenant: str) -> Path:
-    """The tenant's broker token lives in its VAULT dir (host <clients-root>/<t>/vault, mounted
+    """The tenant's broker token lives in its VAULT dir (host <clients root>/<t>/vault, mounted
     at /app/runtime/vault in the tenant's own OVU container). Measured 2026-10-14: the vault
     mount is present in 23/24 OVU containers and in 0/25 openclaw containers, so the tenant's
     agent cannot read it; the compose dir (the first design) was visible to only 12 OVUs."""
@@ -185,15 +216,31 @@ def safe_subject(stem: str, prefix: str = "analyze-", limit: int = 40) -> str:
 
 
 def queue_vision_task(tenant: str, subject: str, body: str) -> dict:
-    """POST /mesh-task/<tenant> for vision@<mesh-domain>. Success comes from the broker's
+    """POST /mesh-task/<tenant> for the vision lane. Success comes from the broker's
     response (mesh-send exit 0 + delivered path), never from having reached the call."""
+    to = lane_uri(VISION_LANE_NAME)
+    if not to:
+        raise BrokerError("no agent mesh configured (OVU_MESH_DOMAIN unset)", status=503)
     if len(body) > BODY_MAX:
         body = body[:BODY_MAX]
     return _post(tenant, f"/mesh-task/{tenant}",
-                 {"to": MESH_TASK_TO, "subject": subject, "body": body}, timeout=20)
+                 {"to": to, "subject": subject, "body": body}, timeout=20)
 
 
-def queue_vision_task_legacy(tenant: str, subject: str, body: str) -> bool:
+def queue_mesh_task(tenant: str, to: str, subject: str, body: str) -> dict:
+    """POST /mesh-task/<tenant> for an explicit lane. The broker binds the CALLER to <tenant> and keeps its own
+    allow-list of `to` per tenant; callers must derive `to` from the container's own tenant, never from a request."""
+    if len(body) > BODY_MAX:
+        body = body[:BODY_MAX]
+    return _post(tenant, f"/mesh-task/{tenant}", {"to": to, "subject": subject, "body": body}, timeout=20)
+
+
+def queue_mesh_task_legacy(tenant: str, to: str, subject: str, body: str) -> bool:
+    """Legacy (docker exec) twin of queue_mesh_task; same rules as queue_vision_task_legacy."""
+    return queue_vision_task_legacy(tenant, subject, body, to=to)
+
+
+def queue_vision_task_legacy(tenant: str, subject: str, body: str, to: str | None = None) -> bool:
     """Pre-SEC-059 path: exec into the sibling openclaw-<tenant> container (which has
     mesh-send + the mesh mount) through a docker socket mounted into THIS container.
     Used only when restart_mode() is not 'broker'. Lives here, not in
@@ -203,11 +250,18 @@ def queue_vision_task_legacy(tenant: str, subject: str, body: str) -> bool:
     CHECK THE RETURN CODE: a mesh-send that exited non-zero queued nothing, and the user
     must not be told an analysis is coming."""
     import subprocess
+    if to is None:  # default = the vision lane; an explicit empty/unsafe `to` is refused below
+        to = lane_uri(VISION_LANE_NAME)
     # the subject travels as a positional argument ("$1"), never spliced into the shell
     # text; it is also pre-sanitised to [A-Za-z0-9._-] (safe_subject)
-    cmd = (f"AGENT_URI=openvoiceui@<mesh-domain> /mnt/shared-skills/agent-mesh/bin/mesh-send "
-           f"--to {MESH_TASK_TO} --kind task --subject \"$1\"")
-    if not re.fullmatch(r"[A-Za-z0-9._-]{1,120}", subject or "") or not re.fullmatch(r"[a-z0-9-]{1,64}", tenant or ""):
+    from_lane = lane_uri('openvoiceui')
+    if not from_lane:
+        logger.error("[host-broker] legacy vision queue refused: no valid OVU_MESH_DOMAIN")
+        return False
+    cmd = (f"AGENT_URI={from_lane} /mnt/shared-skills/agent-mesh/bin/mesh-send "
+           f"--to {to} --kind task --subject \"$1\"")
+    if not is_lane_uri(to) or \
+            not re.fullmatch(r"[A-Za-z0-9._-]{1,120}", subject or "") or not re.fullmatch(r"[a-z0-9-]{1,64}", tenant or ""):
         logger.error("[host-broker] legacy vision queue refused: unsafe subject/tenant")
         return False
     from services.safe_proc import minimal_env

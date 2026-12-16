@@ -52,11 +52,13 @@ def _shadow_rows(up):
 
 def test_shadow_anonymous_still_served_and_logged(client, up, monkeypatch):
     _as(monkeypatch, None)
-    r = client.get("/uploads/dump.zip", headers={"User-Agent": "Apache-HttpClient/4.5.14 (Java/17)"})
+    r = client.get("/uploads/logo.png", headers={"User-Agent": "Apache-HttpClient/4.5.14 (Java/17)"})
     assert r.status_code == 200
     rows = _shadow_rows(up)
-    assert len(rows) == 1 and rows[0]["file"] == "dump.zip" and rows[0]["exists"] is True
+    assert len(rows) == 1 and rows[0]["file"] == "logo.png" and rows[0]["exists"] is True
     assert rows[0]["ua"].startswith("Apache-HttpClient") and rows[0]["mode"] == "shadow"
+    # Always-private document/archive extensions (e.g. .zip) are enforced even in shadow mode.
+    assert client.get("/uploads/dump.zip").status_code == 401
 
 
 def test_shadow_signed_in_not_logged(client, up, monkeypatch):
@@ -96,8 +98,11 @@ def test_off_or_auth_disabled_unchanged(client, up, monkeypatch, mode, require):
     monkeypatch.setattr(up, "UPLOADS_AUTH_MODE", mode)
     monkeypatch.setattr(up, "UPLOADS_REQUIRE_AUTH", require)
     _as(monkeypatch, None)
-    assert client.get("/uploads/dump.zip").status_code == 200
+    assert client.get("/uploads/logo.png").status_code == 200
     assert _shadow_rows(up) == []
+    # Always-private documents (.zip) remain enforced when auth is required (even in off mode),
+    # and stay open when auth is disabled (self-hosted).
+    assert client.get("/uploads/dump.zip").status_code == (401 if require else 200)
 
 
 def test_noindex_header_on_served_upload(client, up, monkeypatch):
@@ -246,7 +251,8 @@ def test_shadow_records_which_grant_was_missing(client, enforce, monkeypatch):
     rows = _shadow_rows(enforce)
     assert [r["reason"] for r in rows] == [
         "signature-expired", "signature-invalid", "agent_key-invalid", "no-credential"]
-    assert rows[-1]["grants"] == {"agent_key": "absent", "signature": "absent", "session": "absent"}
+    assert rows[-1]["grants"] == {"agent_key": "absent", "signature": "absent", "upload_cookie": "absent",
+                                  "public_page": "absent", "public_file": "absent", "session": "absent"}
     assert rows[0]["grants"]["signature"] == "expired"
     # a granted request leaves no row
     assert client.get("/uploads/logo.png", headers={"X-Agent-Key": AGENT}).status_code == 200

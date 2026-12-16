@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 80" width="120" height="80">
+  <rect width="120" height="80" fill="#060610"/>
+  <ellipse cx="60" cy="77" rx="16" ry="2.2" fill="#000" opacity="0.6"/>
+  <!-- legs + shoes -->
+  <path d="M53 58 L52 74 L57 74 L59 58 Z M61 58 L63 74 L68 74 L67 58 Z" fill="#2b3140"/>
+  <path d="M50 74 h8 v2.4 h-9 Z M62 74 h8 l1 2.4 h-9 Z" fill="#14161c"/>
+  <!-- suit jacket, shirt, tie -->
+  <path d="M48 36 Q60 33 72 36 L74 60 L46 60 Z" fill="#323a4c"/>
+  <path d="M56 35 L60 44 L64 35 Z" fill="#e8ebf0"/>
+  <path d="M59 37 L61 37 L62 52 L60 55 L58 52 Z" fill="#1877bf"/>
+  <!-- arms: one hand on the hip, one waving -->
+  <path d="M48 37 L42 47 L46 55 L49 54 L46 47 L50 41 Z" fill="#2b3244"/>
+  <path d="M72 37 L80 31 L84 22 L81 21 L77 29 L70 33 Z" fill="#2b3244"/>
+  <circle cx="83" cy="20" r="2.6" fill="#c98a5e"/>
+  <circle cx="47" cy="55" r="2.3" fill="#c98a5e"/>
+  <!-- neck post -->
+  <rect x="57" y="30" width="6" height="5" fill="#26262b"/>
+  <!-- monitor head -->
+  <rect x="44" y="6" width="32" height="26" rx="4.5" fill="#d8ccb2"/>
+  <rect x="47.5" y="9" width="25" height="18" rx="2.5" fill="#0a0d16"/>
+  <circle cx="70" cy="29.5" r="0.9" fill="#5df07a"/>
+  <!-- the classic eyes + thin waveform mouth on the screen -->
+  <ellipse cx="55.5" cy="16" rx="3.2" ry="3.7" fill="#f2f4f8"/>
+  <ellipse cx="64.5" cy="16" rx="3.2" ry="3.7" fill="#f2f4f8"/>
+  <circle cx="56" cy="16.5" r="1.4" fill="#000"/>
+  <circle cx="65" cy="16.5" r="1.4" fill="#000"/>
+  <path d="M53 23 Q56 22 59 23 T67 23" fill="none" stroke="#00ffff" stroke-width="0.8" opacity="0.85"/>
+</svg>

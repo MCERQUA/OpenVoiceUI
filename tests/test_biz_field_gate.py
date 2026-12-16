@@ -18,8 +18,8 @@ from services.biz import field_gate
 from services.biz.schema import LIBRARY_PATH, CORE_DIR, Registry, load_library
 
 ROOT = Path(__file__).resolve().parent.parent
-TERMS = field_gate.brand_terms_for('tenant-a', {'name': 'mesa ridge Insulation LLC',
-                                                'website': 'https://www.acme.com'})
+TERMS = field_gate.brand_terms_for('tenant-a', {'name': 'Mesa Ridge Insulation LLC',
+                                                'website': 'https://www.mesaridgefoam.com'})
 NAMES = ['Bartholomew Quist', 'Maria Delgado-Ruiz', 'Attic Pros LLC']
 
 
@@ -77,8 +77,8 @@ def test_every_shipped_library_field_passes_the_gate(vocab):
     ({'key': 'set_cost', 'type': 'number', 'label': 'Set cost 1850 dollars'}, 'contains a price'),
     ({'key': 'rate', 'type': 'number', 'label': 'Rate', 'unit': 'per sqft at 1.35'}, 'contains a price'),
     ({'key': 'mesaridge_rating', 'type': 'integer', 'label': 'Rating'}, "contains the tenant's own brand term"),
-    ({'key': 'rating', 'type': 'integer', 'label': 'mesa ridge rating'}, "contains the tenant's own brand term"),
-    ({'key': 'promo', 'type': 'string', 'label': 'Promo', 'description': 'from acme ads'},
+    ({'key': 'rating', 'type': 'integer', 'label': 'Mesa Ridge rating'}, "contains the tenant's own brand term"),
+    ({'key': 'promo', 'type': 'string', 'label': 'Promo', 'description': 'from mesaridgefoam ads'},
      "contains the tenant's own brand term"),
     ({'key': 'quist_notes', 'type': 'text', 'label': 'Notes'}, 'contains a customer name'),
     ({'key': 'notes', 'type': 'text', 'label': 'Notes for Bartholomew Quist'}, 'contains a customer name'),
@@ -103,15 +103,15 @@ def test_trade_word_in_a_customer_name_does_not_block_generic_fields(vocab):
 
 def test_refusal_reasons_never_echo_the_matched_text(vocab):
     v = vet({'key': 'quist', 'type': 'string', 'label': 'Quist at 4417 E Camelback Road, (602) 555-0144',
-             'description': 'mesa ridge, $45'}, vocab)
+             'description': 'Mesa Ridge, $45'}, vocab)
     blob = json.dumps(v).lower()
     for leaked in ('quist', 'camelback', '555', 'desert', '45'):
         assert leaked not in blob
 
 
 def test_brand_terms_derive_from_company_record():
-    assert 'tenant-a' in TERMS and 'mesa ridge Insulation LLC' in TERMS
-    assert 'mesa ridge insulation' in TERMS and 'acme' in TERMS
+    assert 'tenant-a' in TERMS and 'Mesa Ridge Insulation LLC' in TERMS
+    assert 'mesa ridge insulation' in TERMS and 'mesaridgefoam' in TERMS
 
 
 # ── library integrity ───────────────────────────────────────────────────────
@@ -145,7 +145,7 @@ def test_library_covers_the_requested_spray_foam_set():
 def test_promotion_review_across_tenants(tmp_path):
     from services.biz.store import BizStore
     dbs = []
-    for tenant, company, customer in (('tenant-a', 'mesa ridge Insulation', 'Bartholomew Quist'),
+    for tenant, company, customer in (('tenant-a', 'Mesa Ridge Insulation', 'Bartholomew Quist'),
                                       ('tenant-b', 'Northwind Foam Co', 'Ingrid Vasquez')):
         d = tmp_path / tenant / 'db'
         s = BizStore(d, tenant)

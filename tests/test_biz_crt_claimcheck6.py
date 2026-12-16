@@ -1,4 +1,4 @@
-"""Rules 1.6.0 regression set: gate-4 re-check #6 (docs/jambot/acme risk-claimcheck6-20261117.md) under
+"""Rules 1.6.0 regression set: gate-4 re-check #6 (docs/jambot/risk-transfer-claimcheck6-20261117.md) under
 host rulings D, M, U, G, W, K and X4. Each case is written to FAIL on 9ba90ea (rules 1.5.0) and pass here; positive
 controls say so in their name. The verbatim re-checker probes are tests/test_claimcheck6_probes{,_b}.py. Fake data only.
 

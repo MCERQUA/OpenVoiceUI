@@ -404,6 +404,11 @@ def _guess_genre(text: str) -> str:
 
 _PRIVATE_READ_ACTIONS = frozenset({'list', 'list_jingles', 'status'})   # jingle_styles, credits: not tenant data
 
+_CLIENT_REFUSED_ACTIONS = frozenset({
+    'generate', 'jingle', 'sfx', 'extend', 'cover', 'add_vocals', 'add_instrumental', 'replace_section',
+    'stem_separate', 'wav_convert', 'music_video', 'generate_persona', 'voice_generate',
+})
+
 
 @suno_bp.route('/api/suno', methods=['GET', 'POST'])
 def handle_suno():
@@ -433,6 +438,17 @@ def handle_suno():
         denied = _private_canvas_api_denied('suno?action=' + action)
         if denied:
             return denied
+
+    # Host ruling 2026-12-10: reseller-Suno music is not cleared for client use. Refuse audio-producing actions
+    # for client tenants (JAMBOT_TENANT not internal). Kill switch + log: services/suno_client_guard.py.
+    if action in _CLIENT_REFUSED_ACTIONS:
+        try:
+            from services.suno_client_guard import check as _client_guard_check
+            _refusal = _client_guard_check(action)
+        except Exception:
+            _refusal = None
+        if _refusal:
+            return jsonify({'action': 'error', 'response': _refusal, 'refused': True}), 403
 
     if not SUNO_API_KEY:
         return jsonify({'action': 'error', 'response': 'SUNO_API_KEY not configured — add it to .env'})
