@@ -387,7 +387,347 @@ def test_empty_sole_prompt_in_auto_mode_uses_clean_fallback(client, _isolate_sun
 
 
 # ---------------------------------------------------------------------------
-# Negative control: proves _action_generate actually invokes the guard
+# Host 080 fixes: Unicode obfuscation, multi-space, quoted-title debris, drake duck
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "dirty_style,expected_style,forbidden_tokens",
+    [
+        ("Bri\u200btney Spears, bubblegum pop", "bubblegum pop", ("britney", "spears")),
+        ("Bri\u200dtney\u00ad Spears, dance pop", "dance pop", ("britney", "spears")),
+        ("Ｂｒｉｔｎｅｙ Ｓｐｅａｒｓ, bubblegum pop", "bubblegum pop", ("britney", "spears", "ｂｒｉｔｎｅｙ")),
+        (
+            "in the style of Ｂｒｉｔｎｅｙ\u200b Ｓｐｅａｒｓ, dance-pop",
+            "dance-pop",
+            ("britney", "spears", "style of"),
+        ),
+        ("B r i t n e y S p e a r s, bubblegum pop", "bubblegum pop", ("britney", "spears")),
+        ("like B r i t n e y S p e a r s, bubblegum pop", "bubblegum pop", ("britney", "spears", "like")),
+        ("Britney  Spears, bubblegum pop", "bubblegum pop", ("britney", "spears")),
+        ("Taylor   Swift, acoustic pop", "acoustic pop", ("taylor", "swift")),
+        ("Enter  Sandman, heavy metal", "heavy metal", ("enter", "sandman")),
+        ('"Enter Sandman" parody', "parody", ("enter", "sandman", '"')),
+        ("'Enter Sandman' parody", "parody", ("enter", "sandman", "'")),
+        ("“Bohemian Rhapsody” rock opera", "rock opera", ("bohemian", "rhapsody", "“", "”")),
+    ],
+)
+def test_unicode_multispace_and_quoted_title_fixes(
+    client, _isolate_suno, dirty_style, expected_style, forbidden_tokens
+):
+    data, status, upstream = _submit(
+        client,
+        {
+            "style": dirty_style,
+            "lyrics": "[Verse 1]\nOriginal foam lyrics here",
+            "title": "Clean Track",
+        },
+    )
+    assert status == 200
+    assert data["action"] == "generating"
+    assert data["prompt_sanitized"] is True
+    assert upstream["style"] == expected_style
+    for tok in forbidden_tokens:
+        assert tok not in upstream["style"].lower()
+
+
+def test_drake_waterfowl_context_not_falsely_stripped_while_artist_still_stripped(client, _isolate_suno):
+    # Waterfowl references stay untouched.
+    for safe_prompt in (
+        "a song about Drake the duck swimming in the pond",
+        "mallard drake on the lake at sunrise",
+    ):
+        data, status, upstream = _submit(client, {"prompt": safe_prompt})
+        assert status == 200
+        assert data["prompt_sanitized"] is False
+        assert upstream["prompt"] == safe_prompt
+
+    # Alphabet run stays untouched.
+    alpha_data, _, alpha_upstream = _submit(
+        client, {"style": "A B C D E F, kids alphabet song", "lyrics": "[Verse 1]\nSing along"}
+    )
+    assert alpha_data["prompt_sanitized"] is False
+    assert alpha_upstream["style"] == "A B C D E F, kids alphabet song"
+
+    # Artist references still stripped.
+    for dirty_style in ("sounds like Drake", "Drake type beat, moody 808s", "Hotline by Drake, R&B"):
+        data, _, upstream = _submit(
+            client, {"style": dirty_style, "lyrics": "[Verse 1]\nLate night city lights"}
+        )
+        assert data["prompt_sanitized"] is True
+        assert "drake" not in upstream["style"].lower()
+
+
+def test_generate_explicit_lyrics_field_is_also_sanitized(client, _isolate_suno):
+    data, status, upstream = _submit(
+        client,
+        {
+            "style": "upbeat pop",
+            "title": "Original Track",
+            "lyrics": "parody of Baby One More Time by Britney Spears\n[Verse 1]\nFoam it up tonight",
+        },
+    )
+    assert status == 200
+    assert data["prompt_sanitized"] is True
+    assert "britney" not in upstream["prompt"].lower()
+    assert "[Verse 1]\nFoam it up tonight" in upstream["prompt"]
+
+
+# ---------------------------------------------------------------------------
+# Host 080 fix 1: ALL Suno submit paths guarded (mocked transport, zero spend)
+# ---------------------------------------------------------------------------
+
+
+def _post_action(client, payload: dict, resp_payload: dict | None = None):
+    if resp_payload is None:
+        resp_payload = {"code": 200, "msg": "success", "data": {"taskId": "task-mock-other"}}
+    mock_resp = MagicMock()
+    mock_resp.status_code = 200
+    mock_resp.json.return_value = resp_payload
+    mock_resp.text = json.dumps(resp_payload)
+    with patch.object(suno.http_requests, "post", return_value=mock_resp) as mock_post:
+        resp = client.post("/api/suno", json=payload)
+    assert mock_post.call_count == 1, f"Expected 1 mocked Suno POST, got {mock_post.call_count}"
+    return resp.get_json(), resp.status_code, mock_post.call_args.kwargs["json"]
+
+
+def test_action_extend_sanitizes_via_submit_suno_job_chokepoint(client, _isolate_suno):
+    data, status, upstream = _post_action(
+        client,
+        {
+            "action": "extend",
+            "audio_id": "aud-1",
+            "task_id": "tsk-1",
+            "continue_at": 30,
+            "style": "parody of Baby One More Time by Britney Spears, synth pop",
+            "prompt": "sounds like Taylor Swift, soaring chorus",
+            "title": "Drake Diss Track",
+        },
+    )
+    assert status == 200
+    assert data["action"] == "generating"
+    assert data["prompt_sanitized"] is True
+    assert data.get("sanitized_note")
+    assert upstream["style"] == "synth pop"
+    assert upstream["prompt"] == "soaring chorus"
+    assert upstream["title"] == "Diss Track"
+    for field_val in (upstream["style"], upstream["prompt"], upstream["title"]):
+        for bad in ("britney", "taylor", "drake"):
+            assert bad not in field_val.lower()
+    rows = _read_task_log(_isolate_suno)
+    assert rows[0]["op"] == "extend"
+    assert rows[0]["prompt_sanitized"] is True
+    assert rows[0]["sanitized_fields"] == ["prompt", "style", "title"]
+
+
+def test_action_cover_sanitizes_via_submit_suno_job_chokepoint(client, _isolate_suno):
+    data, status, upstream = _post_action(
+        client,
+        {
+            "action": "cover",
+            "song_url": "https://example.com/song.mp3",
+            "style": "in the style of Britney  Spears, disco funk",
+            "prompt": "inspired by Pink Floyd, shimmering guitar",
+            "title": "Drake Remix",
+        },
+    )
+    assert status == 200
+    assert data["action"] == "generating"
+    assert data["prompt_sanitized"] is True
+    assert upstream["style"] == "disco funk"
+    assert upstream["prompt"] == "shimmering guitar"
+    assert upstream["title"] == "Remix"
+    rows = _read_task_log(_isolate_suno)
+    assert rows[0]["op"] == "cover"
+    assert rows[0]["prompt_sanitized"] is True
+
+
+def test_action_add_vocals_and_add_instrumental_sanitized(client, _isolate_suno):
+    data_v, status_v, up_v = _post_action(
+        client,
+        {
+            "action": "add_vocals",
+            "song_url": "https://example.com/inst.mp3",
+            "style": "like Eminem",
+            "prompt": "vocals in the style of Adele, emotional ballad",
+            "title": "Taylor Swift Ballad",
+        },
+    )
+    assert status_v == 200
+    assert data_v["prompt_sanitized"] is True
+    assert up_v["style"] == DEFAULT_STYLE_FALLBACK
+    assert "adele" not in up_v["prompt"].lower()
+    assert "taylor" not in up_v["title"].lower()
+
+    data_i, status_i, up_i = _post_action(
+        client,
+        {
+            "action": "add_instrumental",
+            "song_url": "https://example.com/vox.mp3",
+            "tags": "Bohemian Rhapsody by Queen, arena guitars",
+            "title": "Nirvana Backing",
+        },
+    )
+    assert status_i == 200
+    assert data_i["prompt_sanitized"] is True
+    assert up_i["tags"] == "arena guitars"
+    assert "queen" not in up_i["tags"].lower()
+    assert "nirvana" not in up_i["title"].lower()
+
+
+def test_action_replace_section_sanitizes_prompt_tags_title_and_full_lyrics(client, _isolate_suno):
+    data, status, upstream = _post_action(
+        client,
+        {
+            "action": "replace_section",
+            "task_id": "tsk-2",
+            "audio_id": "aud-2",
+            "start_time": 10,
+            "end_time": 25,
+            "prompt": "rap like Eminem, tight double-time flow",
+            "tags": "in the style of Tupac, west coast g-funk",
+            "title": "Drake Edit",
+            "full_lyrics": "parody of Enter Sandman by Metallica\n[Verse 1]\nOriginal verse here",
+        },
+    )
+    assert status == 200
+    assert data["prompt_sanitized"] is True
+    assert "eminem" not in upstream["prompt"].lower()
+    assert "tupac" not in upstream["tags"].lower()
+    assert "drake" not in upstream["title"].lower()
+    assert "metallica" not in upstream["fullLyrics"].lower()
+    assert "enter sandman" not in upstream["fullLyrics"].lower()
+    assert "[Verse 1]\nOriginal verse here" in upstream["fullLyrics"]
+    rows = _read_task_log(_isolate_suno)
+    assert rows[0]["op"] == "replace_section"
+    assert rows[0]["prompt_sanitized"] is True
+
+
+def test_action_jingle_sanitizes_style_and_preserves_intro_recipe(client, _isolate_suno):
+    data, status, upstream = _post_action(
+        client,
+        {
+            "action": "jingle",
+            "brand": "Acme Foam",
+            "style": "in the style of Taylor Swift, upbeat pop",
+        },
+    )
+    assert status == 200
+    assert data["action"] == "generating"
+    assert data["prompt_sanitized"] is True
+    assert "taylor" not in upstream["prompt"].lower()
+    assert "upbeat pop" in upstream["prompt"]
+    assert upstream["prompt"].endswith(", [Intro")
+    rows = _read_task_log(_isolate_suno)
+    assert rows[0]["op"] == "jingle"
+    assert rows[0]["prompt_sanitized"] is True
+
+    # Empty-after-strip style still submits cleanly with short fallback keyword.
+    data2, status2, up2 = _post_action(
+        client,
+        {"action": "jingle", "brand": "Acme Foam", "style": "like Eminem"},
+    )
+    assert status2 == 200
+    assert data2["prompt_sanitized"] is True
+    assert "eminem" not in up2["prompt"].lower()
+    assert up2["prompt"].endswith(", [Intro")
+
+
+def test_action_sfx_and_generate_lyrics_sanitized(client, _isolate_suno):
+    data_sfx, status_sfx, up_sfx = _post_action(
+        client,
+        {
+            "action": "sfx",
+            "prompt": "synth stinger like Daft Punk, retro arcade sweep",
+            "title": "Daft Punk Blip",
+        },
+    )
+    assert status_sfx == 200
+    assert data_sfx["prompt_sanitized"] is True
+    assert "daft punk" not in up_sfx["prompt"].lower()
+    assert "retro arcade sweep" in up_sfx["prompt"]
+
+    data_lyr, status_lyr, up_lyr = _post_action(
+        client,
+        {
+            "action": "generate_lyrics",
+            "prompt": "write lyrics in the style of Taylor Swift about spray foam",
+        },
+    )
+    assert status_lyr == 200
+    assert data_lyr["prompt_sanitized"] is True
+    assert "taylor" not in up_lyr["prompt"].lower()
+    assert "about spray foam" in up_lyr["prompt"]
+
+
+def test_action_style_boost_sanitized_and_logged(client, _isolate_suno):
+    data, status, upstream = _post_action(
+        client,
+        {
+            "action": "style_boost",
+            "content": "parody of Baby One More Time by Britney Spears, bubblegum dance-pop",
+        },
+        resp_payload={"code": 200, "msg": "success", "data": {"result": "sparkling 90s dance-pop"}},
+    )
+    assert status == 200
+    assert data["action"] == "style_boost"
+    assert data["prompt_sanitized"] is True
+    assert upstream["content"] == "bubblegum dance-pop"
+    assert "britney" not in upstream["content"].lower()
+    rows = _read_task_log(_isolate_suno)
+    assert rows[-1]["event"] == "sanitized"
+    assert rows[-1]["op"] == "style_boost"
+    assert rows[-1]["prompt_sanitized"] is True
+
+
+def test_action_generate_persona_and_voice_generate_sanitized_and_logged(client, _isolate_suno):
+    data_p, status_p, up_p = _post_action(
+        client,
+        {
+            "action": "generate_persona",
+            "task_id": "tsk-p",
+            "audio_id": "aud-p",
+            "name": "Britney Spears Clone",
+            "description": "sounds like Britney Spears, breathy pop vocal",
+            "style": "in the style of Madonna, 90s club pop",
+        },
+        resp_payload={"code": 200, "msg": "success", "data": {"personaId": "pers-1"}},
+    )
+    assert status_p == 200
+    assert data_p["prompt_sanitized"] is True
+    assert "britney" not in up_p["name"].lower()
+    assert "britney" not in up_p["description"].lower()
+    assert "madonna" not in up_p["style"].lower()
+    assert up_p["style"] == "90s club pop"
+
+    data_v, status_v, up_v = _post_action(
+        client,
+        {
+            "action": "voice_generate",
+            "task_id": "tsk-v",
+            "verify_url": "https://example.com/verify.mp3",
+            "voice_name": "Drake Studio Voice",
+            "description": "sounds like Drake, warm baritone",
+            "style": "like The Weeknd, moody synth R&B",
+        },
+        resp_payload={"code": 200, "msg": "success", "data": {"taskId": "vg-1"}},
+    )
+    assert status_v == 200
+    assert data_v["prompt_sanitized"] is True
+    assert up_v["voiceName"] == "Studio Voice"
+    assert "drake" not in up_v["voiceName"].lower()
+    assert "drake" not in up_v["description"].lower()
+    assert "weeknd" not in up_v["style"].lower()
+    assert up_v["style"] == "moody synth R&B"
+
+    rows = _read_task_log(_isolate_suno)
+    ops = [r["op"] for r in rows if r["event"] == "sanitized"]
+    assert "generate_persona" in ops
+    assert "voice_generate" in ops
+
+
+# ---------------------------------------------------------------------------
+# Negative controls: prove _action_generate & _submit_suno_job invoke the guard
 # ---------------------------------------------------------------------------
 
 
@@ -395,8 +735,10 @@ def test_negative_control_bypassing_sanitizer_leaks_artist_name(client, _isolate
     """If the guard is removed/bypassed in routes.suno, the raw artist string
     reaches upstream — proving the positive tests genuinely exercise the route guard."""
 
-    def _noop_sanitizer(*, style="", prompt="", title="", has_lyrics_field=False):
-        return SanitizationResult(style=style, prompt=prompt, title=title, removed=[], sanitized=False, note="")
+    def _noop_sanitizer(*, style="", prompt="", title="", lyrics="", has_lyrics_field=False):
+        return SanitizationResult(
+            style=style, prompt=prompt, title=title, lyrics=lyrics, removed=[], sanitized=False, note=""
+        )
 
     monkeypatch.setattr(suno, "sanitize_suno_inputs", _noop_sanitizer)
     data, status, upstream = _submit(
@@ -409,4 +751,26 @@ def test_negative_control_bypassing_sanitizer_leaks_artist_name(client, _isolate
     )
     assert status == 200
     assert "Britney Spears" in upstream["style"]
+    assert data["prompt_sanitized"] is False
+
+
+def test_negative_control_bypassing_payload_chokepoint_leaks_on_cover(client, _isolate_suno, monkeypatch):
+    """If sanitize_suno_payload is bypassed in _submit_suno_job, cover/extend leak upstream."""
+
+    def _noop_payload(fields, *, fallback_fields=(), fallback_values=None):
+        return dict(fields), SanitizationResult(removed=[], sanitized=False, note="", fields=dict(fields))
+
+    monkeypatch.setattr(suno, "sanitize_suno_payload", _noop_payload)
+    data, status, upstream = _post_action(
+        client,
+        {
+            "action": "cover",
+            "song_url": "https://example.com/song.mp3",
+            "style": "in the style of Britney Spears, disco funk",
+            "title": "Drake Remix",
+        },
+    )
+    assert status == 200
+    assert "Britney Spears" in upstream["style"]
+    assert "Drake" in upstream["title"]
     assert data["prompt_sanitized"] is False

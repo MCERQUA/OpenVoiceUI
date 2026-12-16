@@ -1,4 +1,4 @@
-"""Suno prompt/style/title artist & real-song-name rewrite guard (host 074).
+"""Suno prompt/style/title artist & real-song-name rewrite guard (host 074 / 080).
 
 Policy (`songs-never-blocked-on-licences`, Mike 2026-12-14):
 - NEVER refuse or block a song request.
@@ -7,11 +7,12 @@ Policy (`songs-never-blocked-on-licences`, Mike 2026-12-14):
   (they cause upstream Suno generation failures). Describe genre, era,
   tempo, instruments, vocal style, and mood instead.
 
-This module is pure Python (stdlib only). It rewrites `style`, `prompt`, and
-`title` in place, cleans up orphan punctuation/commas, falls back to a safe
-default style description if stripping empties a non-empty style (or sole
-prompt), and returns structured removal records plus a human/agent-readable
-note so callers see exactly what was stripped.
+This module is pure Python (stdlib only). It normalizes Unicode obfuscation
+(NFKC fullwidth/compatibility forms, zero-width / Unicode `Cf` format chars,
+and spaced-out single-letter artist/song evasions), rewrites fields in place,
+cleans up orphan punctuation/commas/empty quote pairs, falls back to a safe
+default description if stripping empties a non-empty style or sole prompt, and
+returns structured removal records plus an agent-readable note.
 
 Scope note: this is a curated partial heuristic guard (framing phrases +
 "X by Y" attribution pattern + curated artist/band list + curated unmistakable
@@ -24,6 +25,7 @@ and descriptions.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 
 DEFAULT_STYLE_FALLBACK = "upbeat original production"
@@ -314,18 +316,59 @@ _REAL_SONG_TITLES: tuple[str, ...] = (
     "lose yourself",
 )
 
+
+def _escape_phrase(phrase: str) -> str:
+    """Escape a curated phrase while matching arbitrary multi-space runs (`\\s+`)
+    between words so e.g. 'Britney  Spears' strips completely without leaving 'Spears'."""
+    parts = phrase.split()
+    return r"\s+".join(re.escape(p) for p in parts)
+
+
 _ALL_KNOWN_ARTISTS_ALT = "|".join(
-    re.escape(n)
+    _escape_phrase(n)
     for n in sorted(set(_DIRECT_ARTIST_NAMES) | set(_CONTEXTUAL_ARTIST_WORDS), key=len, reverse=True)
 )
 _DIRECT_ARTISTS_ALT = "|".join(
-    re.escape(n) for n in sorted(_DIRECT_ARTIST_NAMES, key=len, reverse=True)
+    _escape_phrase(n) for n in sorted(_DIRECT_ARTIST_NAMES, key=len, reverse=True)
 )
 _CONTEXTUAL_ARTISTS_ALT = "|".join(
-    re.escape(n) for n in sorted(_CONTEXTUAL_ARTIST_WORDS, key=len, reverse=True)
+    _escape_phrase(n) for n in sorted(_CONTEXTUAL_ARTIST_WORDS, key=len, reverse=True)
 )
 _SONG_TITLES_ALT = "|".join(
-    re.escape(t) for t in sorted(_REAL_SONG_TITLES, key=len, reverse=True)
+    _escape_phrase(t) for t in sorted(_REAL_SONG_TITLES, key=len, reverse=True)
+)
+
+# Precomputed spaceless lookup (longest-first) for spaced-out single-letter evasion
+# such as "B r i t n e y S p e a r s" or "E n t e r S a n d m a n".
+# Only entries with >= 5 alnum chars are included here so short words cannot match
+# accidental letter runs.
+_SPACELESS_TARGETS: tuple[tuple[str, str], ...] = tuple(
+    sorted(
+        {
+            (re.sub(r"[^a-z0-9]", "", name.lower()), name)
+            for name in (*_DIRECT_ARTIST_NAMES, *_REAL_SONG_TITLES)
+            if len(re.sub(r"[^a-z0-9]", "", name.lower())) >= 5
+        },
+        key=lambda item: len(item[0]),
+        reverse=True,
+    )
+)
+
+# Matches runs of >= 5 single letters separated by horizontal spaces (e.g.
+# "B r i t n e y S p e a r s" or "D r a k e"). Only rewritten when the collapsed
+# run matches an entry in _SPACELESS_TARGETS.
+_SPACED_LETTERS_RUN_RE = re.compile(
+    r"(?<![A-Za-z])[A-Za-z](?:[ \t]+[A-Za-z]){4,}(?![A-Za-z])"
+)
+
+# Waterfowl context guard for "drake" (host 080 note 5): avoid false-positive strip
+# on explicit duck/bird references while keeping "Drake Diss Track", "sounds like Drake",
+# "by Drake", "Drake type beat", etc. fully caught.
+_DRAKE_DUCK_BEFORE_RE = re.compile(
+    r"\b(?:male|mallard|wild|pond|little|baby|mr\.?)\s+$", re.IGNORECASE
+)
+_DRAKE_DUCK_AFTER_RE = re.compile(
+    r"^\s+(?:the\s+)?(?:duck|mallard|waterfowl|bird|duckling|pond)\b", re.IGNORECASE
 )
 
 # Clause-safe fragment: accepts abbreviations like "Mr.", "Dr.", "B.I.G.", "J."
@@ -433,17 +476,9 @@ _QUOTED_BY_ARTIST_RE = re.compile(
     re.IGNORECASE,
 )
 
-# 2b. `<SongPhrase> by <KnownArtist>` (e.g. `Bohemian Rhapsody by Queen`,
-# `Baby One More Time by Britney Spears`, `toxic by britney spears`).
-_SONG_BY_KNOWN_ARTIST_RE = re.compile(
-    rf"(?:^|(?<=[,;\n|()\[\]:]))\s*"
-    rf"(?P<song>[A-Za-z0-9'\"&/.-]+(?:\s+[A-Za-z0-9'\"&/.-]+){{0,7}})\s+by\s+"
-    rf"(?P<artist>{_ALL_KNOWN_ARTISTS_ALT})(?!\w)",
-    re.IGNORECASE,
-)
-
-# Also catch mid-sentence Title-Case `<Song Title> by <KnownArtist>` even without
-# a leading comma (e.g. `make a song about Bohemian Rhapsody by Queen`).
+# 2b. Mid-sentence Title-Case `<Song Title> by <KnownArtist>` (e.g.
+# `make a song about Bohemian Rhapsody by Queen`) checked before clause-start
+# fallback so leading lowercase words are preserved.
 _TITLE_WORD = r"(?:[A-Z][A-Za-z0-9'&.-]*)"
 _TITLE_CONNECTOR = r"(?:of|the|in|on|to|a|an|my|me|you|for|and|or|o'|no|is|it|at|up|out|more|one)"
 _TITLE_PHRASE = rf"{_TITLE_WORD}(?:\s+(?:{_TITLE_WORD}|{_TITLE_CONNECTOR})){{0,6}}"
@@ -451,7 +486,16 @@ _MID_TITLE_BY_KNOWN_ARTIST_RE = re.compile(
     rf"(?<!\w)(?P<song>{_TITLE_PHRASE})\s+[Bb]y\s+(?P<artist>{_ALL_KNOWN_ARTISTS_ALT})(?!\w)",
 )
 
-# 2c. Generic Title-Case `<Song Title> by <Title-Case Artist>` for unknown songs
+# 2c. Clause-start `<SongPhrase> by <KnownArtist>` (catches lowercase e.g.
+# `toxic by britney spears`, `bohemian rhapsody by queen`).
+_SONG_BY_KNOWN_ARTIST_RE = re.compile(
+    rf"(?:^|(?<=[,;\n|()\[\]:]))\s*"
+    rf"(?P<song>[A-Za-z0-9'\"&/.-]+(?:\s+[A-Za-z0-9'\"&/.-]+){{0,7}})\s+by\s+"
+    rf"(?P<artist>{_ALL_KNOWN_ARTISTS_ALT})(?!\w)",
+    re.IGNORECASE,
+)
+
+# 2d. Generic Title-Case `<Song Title> by <Title-Case Artist>` for unknown songs
 # and unknown artists (e.g. `Take On Me by A-Ha, 80s synth pop`), guarded against
 # normal English ("Side by Side", "Powered by Foam", "Standing by the River").
 _GENERIC_TITLE_BY_ARTIST_RE = re.compile(
@@ -481,25 +525,62 @@ _DIRECT_SONG_TITLE_RE = re.compile(
 
 @dataclass
 class SanitizationResult:
-    """Result of sanitizing Suno generate inputs."""
+    """Result of sanitizing Suno submit inputs."""
 
-    style: str
-    prompt: str
-    title: str
+    style: str = ""
+    prompt: str = ""
+    title: str = ""
+    lyrics: str = ""
     removed: list[dict[str, str]] = field(default_factory=list)
     sanitized: bool = False
     note: str = ""
     style_fallback_used: bool = False
     prompt_fallback_used: bool = False
+    fields: dict[str, str] = field(default_factory=dict)
+
+
+def _normalize_unicode_obfuscation(text: str) -> str:
+    """NFKC-normalize fullwidth/compatibility glyphs and strip Unicode Cf format
+    characters (ZWSP \\u200b, ZWNJ, ZWJ, BOM, soft hyphen, bidi marks, etc.)."""
+    nfkc = unicodedata.normalize("NFKC", text)
+    return "".join(ch for ch in nfkc if unicodedata.category(ch) != "Cf")
+
+
+def _decode_spaced_letter_evasions(text: str) -> str:
+    """Replace spaced-out single-letter obfuscations of curated artists/songs
+    (e.g. 'B r i t n e y S p e a r s' -> 'britney spears') before regex matching,
+    leaving unrelated single-letter sequences completely untouched."""
+
+    def _repl(match: re.Match[str]) -> str:
+        raw = match.group(0)
+        letter_spans = [(m.group(0).lower(), m.start(), m.end()) for m in re.finditer(r"[A-Za-z]", raw)]
+        joined = "".join(ch for ch, _, _ in letter_spans)
+        for spaceless, canonical in _SPACELESS_TARGETS:
+            idx = joined.find(spaceless)
+            if idx != -1:
+                end_idx = idx + len(spaceless)
+                start_pos = letter_spans[idx][1]
+                end_pos = letter_spans[end_idx - 1][2]
+                prefix = raw[:start_pos]
+                suffix = raw[end_pos:]
+                return f"{prefix}{canonical}{suffix}"
+        return raw
+
+    return _SPACED_LETTERS_RUN_RE.sub(_repl, text)
 
 
 def _cleanup_text(text: str) -> str:
-    """Clean orphan punctuation/commas/empty parens left after stripping matches,
-    while preserving intentional multi-line structure (e.g. verse/chorus lyrics)."""
+    """Clean orphan punctuation, commas, empty parens, and empty quote pairs left
+    after stripping matches, while preserving intentional multi-line structure."""
     lines = text.splitlines()
     cleaned_lines: list[str] = []
     for line in lines:
         s = line
+        # Remove empty/whitespace/punctuation-only quote pairs (e.g. '" " parody' -> 'parody').
+        s = re.sub(r'"[\s,;:\-/–—]*"', " ", s)
+        s = re.sub(r"“[\s,;:\-/–—]*”", " ", s)
+        s = re.sub(r"‘[\s,;:\-/–—]*’", " ", s)
+        s = re.sub(r"(?<!\w)'[\s,;:\-/–—]*'(?!\w)", " ", s)
         # Remove empty parentheses/brackets left behind when stripping inner text.
         s = re.sub(r"\(\s*[,;:\-/–—]*\s*\)", " ", s)
         s = re.sub(r"\[\s*[,;:\-/–—]*\s*\]", " ", s)
@@ -515,13 +596,12 @@ def _cleanup_text(text: str) -> str:
         s = re.sub(r"^[\s,;:|/–—-]+", "", s)
         s = re.sub(r"[\s,;:|/–—-]+$", "", s)
         # If only punctuation remains on the line, clear it.
-        if re.fullmatch(r"[\s.,;:|/–—\-!?\"'()\[\]]*", s):
+        if re.fullmatch(r"[\s.,;:|/–—\-!?\"'()\[\]“”‘’]*", s):
             s = ""
         cleaned_lines.append(s)
 
     if len(cleaned_lines) == 1:
         return cleaned_lines[0]
-    # Preserve multi-line lyrics while trimming leading/trailing blank lines caused by stripping.
     while cleaned_lines and not cleaned_lines[0]:
         cleaned_lines.pop(0)
     while cleaned_lines and not cleaned_lines[-1]:
@@ -566,10 +646,8 @@ def _generic_by_predicate(match: re.Match[str]) -> bool:
     artist_words = [w.strip(".,'\"-").lower() for w in artist.split() if w.strip(".,'\"-")]
     if not song_words or not artist_words:
         return False
-    # Exclude reduplicated idioms ("Side by Side", "Day by Day", "Step by Step").
     if song_words == artist_words:
         return False
-    # Exclude passive/action phrases ("Powered by Foam", "Standing by the River").
     if song_words[-1] in _NON_SONG_BEFORE_BY:
         return False
     if len(artist_words) == 1 and artist_words[0] in _NON_ARTIST_AFTER_BY:
@@ -579,12 +657,25 @@ def _generic_by_predicate(match: re.Match[str]) -> bool:
     return True
 
 
+def _direct_artist_predicate(match: re.Match[str]) -> bool:
+    if match.group(0).strip().lower() == "drake":
+        full = match.string
+        before = full[: match.start()]
+        after = full[match.end() :]
+        if _DRAKE_DUCK_BEFORE_RE.search(before) or _DRAKE_DUCK_AFTER_RE.search(after):
+            return False
+    return True
+
+
 def _sanitize_field(value: str, *, field_name: str) -> tuple[str, list[dict[str, str]]]:
     if not value or not isinstance(value, str):
         return value or "", []
 
     removed: list[dict[str, str]] = []
-    text = value
+    # Normalize Unicode obfuscation (NFKC fullwidth + Cf zero-width strip) and
+    # spaced single-letter evasions on the working copy before pattern passes.
+    text = _normalize_unicode_obfuscation(value)
+    text = _decode_spaced_letter_evasions(text)
 
     # Pass 1: Whole framing phrases first so we don't leave dangling stubs like
     # "parody of  by " or "in the style of ".
@@ -643,7 +734,12 @@ def _sanitize_field(value: str, *, field_name: str) -> tuple[str, list[dict[str,
         text, _CONTEXTUAL_ARTIST_RE, field_name=field_name, rule="known_artist", removed=removed
     )
     text = _strip_regex(
-        text, _DIRECT_ARTIST_RE, field_name=field_name, rule="known_artist", removed=removed
+        text,
+        _DIRECT_ARTIST_RE,
+        field_name=field_name,
+        rule="known_artist",
+        removed=removed,
+        predicate=_direct_artist_predicate,
     )
     text = _strip_regex(
         text, _DIRECT_SONG_TITLE_RE, field_name=field_name, rule="known_song_title", removed=removed
@@ -656,14 +752,76 @@ def _sanitize_field(value: str, *, field_name: str) -> tuple[str, list[dict[str,
     return _cleanup_text(text), removed
 
 
+def _build_note(removed: list[dict[str, str]], fallbacks_applied: list[tuple[str, str]]) -> str:
+    if not removed:
+        return ""
+    parts = [f'{r["field"]}: "{r["matched"]}"' for r in removed]
+    note = (
+        f"Removed artist/song reference(s) before Suno submit ({'; '.join(parts)}). "
+        "Describe genre, era, tempo, instruments, and vocal style instead of artist or song names."
+    )
+    for field_name, fallback_val in fallbacks_applied:
+        note += f' Replaced empty {field_name} with "{fallback_val}".'
+    return note
+
+
+def sanitize_suno_payload(
+    fields: dict[str, str],
+    *,
+    fallback_fields: tuple[str, ...] = (),
+    fallback_values: dict[str, str] | None = None,
+) -> tuple[dict[str, str], SanitizationResult]:
+    """Sanitize an arbitrary mapping of Suno text fields (e.g. style, tags,
+    prompt, title, fullLyrics, content, description, name, voiceName).
+
+    Never refuses or raises on artist/song matches. For any field listed in
+    `fallback_fields` that was non-empty before sanitization and becomes empty
+    after stripping, substitutes `fallback_values.get(k, DEFAULT_STYLE_FALLBACK)`.
+    """
+    cleaned: dict[str, str] = {}
+    removed: list[dict[str, str]] = []
+    fallbacks_applied: list[tuple[str, str]] = []
+    fb_map = fallback_values or {}
+
+    for key, raw_val in fields.items():
+        if not isinstance(raw_val, str):
+            cleaned[key] = raw_val
+            continue
+        new_val, rem = _sanitize_field(raw_val, field_name=key)
+        removed.extend(rem)
+        if key in fallback_fields and raw_val.strip() and not new_val.strip():
+            fb = fb_map.get(key, DEFAULT_STYLE_FALLBACK)
+            new_val = fb
+            fallbacks_applied.append((key, fb))
+        cleaned[key] = new_val
+
+    sanitized = bool(removed)
+    note = _build_note(removed, fallbacks_applied)
+    res = SanitizationResult(
+        style=cleaned.get("style", "") or cleaned.get("tags", ""),
+        prompt=cleaned.get("prompt", "") or cleaned.get("content", ""),
+        title=cleaned.get("title", ""),
+        lyrics=cleaned.get("lyrics", "") or cleaned.get("fullLyrics", ""),
+        removed=removed,
+        sanitized=sanitized,
+        note=note,
+        style_fallback_used=any(k in ("style", "tags", "content") for k, _ in fallbacks_applied),
+        prompt_fallback_used=any(k == "prompt" for k, _ in fallbacks_applied),
+        fields=cleaned,
+    )
+    return cleaned, res
+
+
 def sanitize_suno_inputs(
     *,
     style: str = "",
     prompt: str = "",
     title: str = "",
+    lyrics: str = "",
     has_lyrics_field: bool = False,
 ) -> SanitizationResult:
-    """Rewrite `style`, `prompt`, and `title` to strip artist/song references.
+    """Rewrite `style`, `prompt`, `title`, and optional `lyrics` to strip
+    artist/song references.
 
     Never refuses or raises on artist/song matches. If stripping empties a
     non-empty `style`, substitutes `DEFAULT_STYLE_FALLBACK`. If stripping
@@ -674,48 +832,50 @@ def sanitize_suno_inputs(
     orig_style = style or ""
     orig_prompt = prompt or ""
     orig_title = title or ""
+    orig_lyrics = lyrics or ""
 
     new_style, rem_style = _sanitize_field(orig_style, field_name="style")
     new_prompt, rem_prompt = _sanitize_field(orig_prompt, field_name="prompt")
     new_title, rem_title = _sanitize_field(orig_title, field_name="title")
+    new_lyrics, rem_lyrics = _sanitize_field(orig_lyrics, field_name="lyrics")
 
-    removed = rem_style + rem_prompt + rem_title
+    removed = rem_style + rem_prompt + rem_title + rem_lyrics
+    fallbacks_applied: list[tuple[str, str]] = []
     style_fallback_used = False
     prompt_fallback_used = False
 
     if orig_style.strip() and not new_style.strip():
         new_style = DEFAULT_STYLE_FALLBACK
         style_fallback_used = True
+        fallbacks_applied.append(("style", DEFAULT_STYLE_FALLBACK))
 
     if (
         orig_prompt.strip()
         and not new_prompt.strip()
         and not new_style.strip()
-        and not has_lyrics_field
+        and not (has_lyrics_field or orig_lyrics.strip())
     ):
         new_prompt = DEFAULT_STYLE_FALLBACK
         prompt_fallback_used = True
+        fallbacks_applied.append(("prompt", DEFAULT_STYLE_FALLBACK))
 
     sanitized = bool(removed)
-    note = ""
-    if sanitized:
-        parts = [f'{r["field"]}: "{r["matched"]}"' for r in removed]
-        note = (
-            f"Removed artist/song reference(s) before Suno submit ({'; '.join(parts)}). "
-            "Describe genre, era, tempo, instruments, and vocal style instead of artist or song names."
-        )
-        if style_fallback_used:
-            note += f' Replaced empty style with "{DEFAULT_STYLE_FALLBACK}".'
-        if prompt_fallback_used:
-            note += f' Replaced empty prompt with "{DEFAULT_STYLE_FALLBACK}".'
+    note = _build_note(removed, fallbacks_applied)
 
     return SanitizationResult(
         style=new_style,
         prompt=new_prompt,
         title=new_title,
+        lyrics=new_lyrics,
         removed=removed,
         sanitized=sanitized,
         note=note,
         style_fallback_used=style_fallback_used,
         prompt_fallback_used=prompt_fallback_used,
+        fields={
+            "style": new_style,
+            "prompt": new_prompt,
+            "title": new_title,
+            "lyrics": new_lyrics,
+        },
     )
