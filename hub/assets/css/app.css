@@ -310,6 +310,9 @@ a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,te
 .row:hover{background:var(--surface-row-hover)}
 .row__icon{width:40px;height:40px;border-radius:var(--radius-control);display:grid;place-items:center;flex:none;
   background:var(--surface-container);color:var(--on-surface-variant)}
+.row__thumb{width:40px;height:40px;border-radius:var(--radius-control);overflow:hidden;flex:none;
+  background:var(--surface-container);border:1px solid var(--outline-variant);display:grid;place-items:center}
+.row__thumb img{width:100%;height:100%;object-fit:cover;display:block}
 .row__main{flex:1 1 110px;min-width:0}
 .row__title{font-weight:600;font-size:14.5px;color:var(--primary);
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}

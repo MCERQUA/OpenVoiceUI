@@ -1910,16 +1910,112 @@ function toolsPages(raw) {
    Pure pass-through normalizer: all classification (logos, colors/palette, docs,
    other, completeness, checklist, empty state) lives in the OVU backend
    (services/biz/brand_kit.py). The adapter and UI only render. */
+const _INTERNAL_BACKUP_RE = /(?:\.original|\.bak(?:[-_.][a-z0-9]+)?|\.old(?:[-_.][a-z0-9]+)?|\.tmp|\.swp)$/i;
+const _RAW_UUID_RE = /^[0-9a-f]{8}[\s_-]?[0-9a-f]{4}[\s_-]?[0-9a-f]{4}[\s_-]?[0-9a-f]{4}[\s_-]?[0-9a-f]{12}(?:[\s_-]+[0-9a-f]{6,12})?$/i;
+const _RAW_HEX_RE = /^[0-9a-f]{16,64}$/i;
+const _RAW_NUMERIC_OR_TS_RE = /^(?:\d+(?:[\s_t:-]+\d+)*(?:[\s_-]+[a-z])?|20\d{6}t\d{6}|(?:img|dsc|pxl|vid|mov)[\s_-]*\d+)$/i;
+const _LEADING_UUID_RE = /^[0-9a-f]{8}[\s_-]?[0-9a-f]{4}[\s_-]?[0-9a-f]{4}[\s_-]?[0-9a-f]{4}[\s_-]?[0-9a-f]{12}[\s_-]*/i;
+const _MEDIA_EXT_STRIP_RE = /\.(?:png|jpe?g|webp|gif|svg|avif|ico|heic|heif|mov|mp4|webm|m4v|avi|mkv|mp3|wav|m4a|pdf|docx?|txt|md|original)$/i;
+
+export function isInternalBackupAsset(item) {
+  if (!item || typeof item !== 'object') return false;
+  const raw = String(item.filename || item.path || item.name || '').trim();
+  return Boolean(raw && _INTERNAL_BACKUP_RE.test(raw));
+}
+
+export function isRawHashName(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return true;
+  const noExt = s.replace(_MEDIA_EXT_STRIP_RE, '').replace(_MEDIA_EXT_STRIP_RE, '').trim();
+  if (!noExt) return true;
+  const compact = noExt.replace(/[\s_-]+/g, '');
+  if (_RAW_HEX_RE.test(compact)) return true;
+  if (_RAW_UUID_RE.test(noExt)) return true;
+  if (_RAW_NUMERIC_OR_TS_RE.test(noExt)) return true;
+  const tokens = noExt.split(/[\s_-]+/).filter(Boolean);
+  if (tokens.length >= 2) {
+    const hexTokens = tokens.filter(t => /^[0-9a-f]{4,}$/i.test(t));
+    const totalHexChars = hexTokens.reduce((sum, t) => sum + t.length, 0);
+    if (hexTokens.length === tokens.length && totalHexChars >= 16) return true;
+  }
+  return false;
+}
+
+export function cleanMediaTitle(item, category = 'Media') {
+  if (!item || typeof item !== 'object') return 'Uploaded file';
+  const explicit = [item.display_name, item.title, item.label].find(
+    v => typeof v === 'string' && v.trim() && !isRawHashName(v)
+  );
+  if (explicit) return explicit.trim();
+
+  const rawSource = String(item.name || item.filename || '').trim();
+  let cleaned = rawSource
+    .replace(_MEDIA_EXT_STRIP_RE, '')
+    .replace(_MEDIA_EXT_STRIP_RE, '')
+    .replace(/__[0-9a-f]{6,12}$/i, '')
+    .replace(/[\s_-]+[0-9a-f]{8}$/i, '')
+    .replace(_LEADING_UUID_RE, '')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (cleaned && !isRawHashName(cleaned)) {
+    return cleaned;
+  }
+
+  const ext = String(item.ext || '').toLowerCase();
+  const kind = String(item.kind || '').toLowerCase();
+  const cat = String(category || '').toLowerCase();
+  let baseLabel = 'Uploaded file';
+  if (cat.includes('logo')) baseLabel = 'Brand logo';
+  else if (kind === 'video' || /\.(?:mov|mp4|webm|m4v|avi|mkv)$/i.test(ext || rawSource)) baseLabel = 'Uploaded video';
+  else if (kind === 'image' || /\.(?:png|jpe?g|webp|gif|svg|avif|heic|heif)$/i.test(ext || rawSource)) baseLabel = 'Uploaded photo';
+  else if (kind === 'audio' || /\.(?:mp3|wav|ogg|m4a|flac)$/i.test(ext || rawSource)) baseLabel = 'Audio track';
+  else if (cat.includes('doc') || kind === 'pdf' || ext === '.pdf') baseLabel = 'Uploaded document';
+
+  const dt = item.modified_at || item.updated_at || item.created_at || null;
+  const dl = dt ? dateLabel(dt) : null;
+  return dl && dl !== '—' ? `${baseLabel} · ${dl}` : baseLabel;
+}
+
+export function prioritizeMediaAssets(list) {
+  if (!Array.isArray(list)) return [];
+  const named = [];
+  const unnamed = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const isNamed = typeof item.has_human_name === 'boolean'
+      ? item.has_human_name
+      : !isRawHashName(String(item.name || item.filename || '').replace(/__[0-9a-f]{6,12}(?=\.[^.]+$|$)/i, ''));
+    if (isNamed) named.push(item);
+    else unnamed.push(item);
+  }
+  return [...named, ...unnamed];
+}
+
+function decorateBrandBucket(arr, category) {
+  const out = [];
+  for (const rawItem of (Array.isArray(arr) ? arr : [])) {
+    if (!rawItem || typeof rawItem !== 'object' || isInternalBackupAsset(rawItem)) continue;
+    const display_name = cleanMediaTitle(rawItem, category);
+    const has_human_name = typeof rawItem.has_human_name === 'boolean'
+      ? rawItem.has_human_name
+      : !isRawHashName(String(rawItem.name || rawItem.filename || '').replace(/__[0-9a-f]{6,12}(?=\.[^.]+$|$)/i, ''));
+    out.push({ ...rawItem, display_name, has_human_name });
+  }
+  return prioritizeMediaAssets(out);
+}
+
 function brandKit(raw) {
   const K = 'brand.kit';
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new ShapeError(K, 'expected object payload from /api/biz/v1/brand-kit');
   }
-  const logos = Array.isArray(raw.logos) ? raw.logos : [];
+  const logos = decorateBrandBucket(raw.logos, 'Logos');
   const colors = Array.isArray(raw.colors) ? raw.colors
     : (Array.isArray(raw.palette) ? raw.palette : []);
-  const docs = Array.isArray(raw.docs) ? raw.docs : [];
-  const other = Array.isArray(raw.other) ? raw.other : [];
+  const docs = decorateBrandBucket(raw.docs, 'Documents');
+  const other = decorateBrandBucket(raw.other, 'Media');
   const fonts = Array.isArray(raw.fonts) ? raw.fonts : [];
   const voice = raw.voice && typeof raw.voice === 'object' && !Array.isArray(raw.voice) ? raw.voice : {};
   const checklist = Array.isArray(raw.checklist) ? raw.checklist : [];
@@ -2106,9 +2202,13 @@ function socPosts(raw) {
   });
 
   const numOr = (v, fallback) => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : fallback);
+  const needs_me = numOr(rawCounts.needs_me ?? rawCounts.needs_you, posts.filter(p => p.needs_approval).length);
+  const waiting = numOr(rawCounts.waiting, posts.filter(p => p.view === 'waiting').length);
   const counts = {
-    needs_me: numOr(rawCounts.needs_me ?? rawCounts.needs_you, posts.filter(p => p.needs_approval).length),
-    waiting: numOr(rawCounts.waiting, posts.filter(p => p.view === 'waiting').length),
+    needs_me,
+    waiting,
+    // Each awaiting_approval post is placed in EITHER needs_me (owner) OR waiting (team/agent) by social.py, never both.
+    awaiting_approval: numOr(rawCounts.awaiting_approval, needs_me + waiting),
     changes: numOr(rawCounts.changes, posts.filter(p => p.state === 'changes_requested').length),
     approved: numOr(rawCounts.approved, posts.filter(p => p.is_approved).length),
     scheduled: numOr(rawCounts.scheduled, posts.filter(p => p.is_scheduled).length),
