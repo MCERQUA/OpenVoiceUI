@@ -38,6 +38,7 @@ from flask import Blueprint, jsonify, request
 
 from services.paths import GENERATED_MUSIC_DIR
 from services import suno_lyrics
+from services.suno_prompt_sanitizer import sanitize_suno_inputs
 from services.safe_open import Anchored  # no-follow I/O under agent-writable roots
 from services.paths import CANVAS_PAGES_DIR as _CANVAS_ROOT  # stems live in canvas-pages/_data
 
@@ -628,6 +629,22 @@ def _action_generate(_q, body: dict):
     if not prompt and not lyrics and not style:
         return jsonify({'action': 'error', 'response': 'Need a prompt, lyrics, or style — tell me what kind of song to make.'})
 
+    # Artist/song-name rewrite guard (host 074 / songs-never-blocked-on-licences):
+    # never block a song, but strip real artist names, real song titles, and
+    # "like / parody of / in the style of" framing before submitting to Suno.
+    sanitized = sanitize_suno_inputs(
+        style=style, prompt=prompt, title=title, has_lyrics_field=bool(lyrics)
+    )
+    style = sanitized.style
+    prompt = sanitized.prompt
+    title = sanitized.title
+    if sanitized.sanitized:
+        logger.info(
+            'Suno generate: sanitized artist/song reference(s) from %s: %s',
+            ','.join(sorted({r['field'] for r in sanitized.removed})),
+            sanitized.note,
+        )
+
     # Determine mode: custom (explicit lyrics) vs description (Suno writes lyrics)
     if lyrics:
         song_prompt = lyrics
@@ -699,7 +716,7 @@ def _action_generate(_q, body: dict):
             if data.get('code') == 200 and data.get('data', {}).get('taskId'):
                 task_id = data['data']['taskId']
                 job_id = str(uuid.uuid4())
-                suno_jobs[job_id] = {
+                job_record = {
                     'status': 'generating',
                     'prompt': prompt,
                     'title': title,
@@ -709,16 +726,33 @@ def _action_generate(_q, body: dict):
                     # Read at completion: an instrumental gets NO paid lyrics call.
                     'instrumental': instrumental,
                 }
+                if sanitized.sanitized:
+                    job_record['prompt_sanitized'] = True
+                    job_record['sanitized_removals'] = sanitized.removed
+                suno_jobs[job_id] = job_record
                 _provider_receipt('song')   # live Watch pulse — task accepted, credits committed
-                _task_log('submitted', op='song', task_id=task_id, title=title,
-                          style=style, prompt=(prompt or '')[:300])
-                return jsonify({
+                task_log_fields = dict(
+                    op='song', task_id=task_id, title=title,
+                    style=style, prompt=(prompt or '')[:300],
+                )
+                if sanitized.sanitized:
+                    task_log_fields['prompt_sanitized'] = True
+                    task_log_fields['sanitized_fields'] = sorted({r['field'] for r in sanitized.removed})
+                    task_log_fields['sanitized_removals'] = sanitized.removed
+                _task_log('submitted', **task_log_fields)
+                response_payload = {
                     'action': 'generating',
                     'job_id': job_id,
                     'task_id': task_id,
                     'response': f"Cooking! '{title or 'your track'}' is being generated — check back in 30-60 seconds.",
                     'estimated_seconds': 45,
-                })
+                    'prompt_sanitized': sanitized.sanitized,
+                    'sanitized_removals': sanitized.removed,
+                }
+                if sanitized.sanitized:
+                    response_payload['sanitized_note'] = sanitized.note
+                    response_payload['response'] = f"{response_payload['response']} Note: {sanitized.note}"
+                return jsonify(response_payload)
             else:
                 return jsonify({'action': 'error', 'response': f"Suno API error: {data.get('msg', 'Unknown error')}"})
         else:

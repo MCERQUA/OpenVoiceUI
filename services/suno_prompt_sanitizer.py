@@ -1,0 +1,721 @@
+"""Suno prompt/style/title artist & real-song-name rewrite guard (host 074).
+
+Policy (`songs-never-blocked-on-licences`, Mike 2026-12-14):
+- NEVER refuse or block a song request.
+- NEVER submit real artist/band names, unmistakable real song titles, or
+  "like / parody of / in the style of <name>" attribution phrases to Suno
+  (they cause upstream Suno generation failures). Describe genre, era,
+  tempo, instruments, vocal style, and mood instead.
+
+This module is pure Python (stdlib only). It rewrites `style`, `prompt`, and
+`title` in place, cleans up orphan punctuation/commas, falls back to a safe
+default style description if stripping empties a non-empty style (or sole
+prompt), and returns structured removal records plus a human/agent-readable
+note so callers see exactly what was stripped.
+
+Scope note: this is a curated partial heuristic guard (framing phrases +
+"X by Y" attribution pattern + curated artist/band list + curated unmistakable
+song-title list), NOT an exhaustive global music-catalog detector. Everyday
+English phrases ("in the end", "let it be", "one more time", "country roads",
+etc.) are intentionally excluded to avoid false positives on original lyrics
+and descriptions.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+DEFAULT_STYLE_FALLBACK = "upbeat original production"
+
+# Curated unambiguous real artist / band names (case-insensitive word-boundary match).
+# Single ordinary English words that happen to be artist names ("queen", "future",
+# "prince", "journey", "oasis", "blur", "pink", "rush", "kiss", "tool", "muse",
+# "beck", "cher", "sting", "seal", "slayer") are intentionally kept out of this
+# direct list and handled in _CONTEXTUAL_ARTIST_WORDS below.
+_DIRECT_ARTIST_NAMES: tuple[str, ...] = (
+    # Pop / R&B / Soul icons
+    "britney spears",
+    "britney",
+    "taylor swift",
+    "beyonce",
+    "beyoncé",
+    "rihanna",
+    "adele",
+    "madonna",
+    "lady gaga",
+    "ariana grande",
+    "justin bieber",
+    "justin timberlake",
+    "katy perry",
+    "miley cyrus",
+    "selena gomez",
+    "demi lovato",
+    "christina aguilera",
+    "jennifer lopez",
+    "shakira",
+    "celine dion",
+    "mariah carey",
+    "whitney houston",
+    "janet jackson",
+    "michael jackson",
+    "elvis presley",
+    "frank sinatra",
+    "stevie wonder",
+    "aretha franklin",
+    "marvin gaye",
+    "ray charles",
+    "james brown",
+    "the weeknd",
+    "bruno mars",
+    "ed sheeran",
+    "billie eilish",
+    "dua lipa",
+    "olivia rodrigo",
+    "sabrina carpenter",
+    "chappell roan",
+    "lana del rey",
+    "harry styles",
+    "shawn mendes",
+    "charlie puth",
+    "sam smith",
+    "the chainsmokers",
+    "backstreet boys",
+    "nsync",
+    "*nsync",
+    "spice girls",
+    "destiny's child",
+    "one direction",
+    "bts",
+    "blackpink",
+    "frank ocean",
+    "sza",
+    # Hip-hop / Rap / Latin
+    "drake",
+    "eminem",
+    "kanye west",
+    "kanye",
+    "kendrick lamar",
+    "kendrick",
+    "snoop dogg",
+    "dr. dre",
+    "dr dre",
+    "jay-z",
+    "jay z",
+    "tupac",
+    "2pac",
+    "notorious b.i.g.",
+    "notorious big",
+    "biggie smalls",
+    "50 cent",
+    "lil wayne",
+    "lil uzi vert",
+    "lil nas x",
+    "nicki minaj",
+    "cardi b",
+    "megan thee stallion",
+    "doja cat",
+    "travis scott",
+    "post malone",
+    "playboi carti",
+    "j. cole",
+    "j cole",
+    "asap rocky",
+    "a$ap rocky",
+    "tyler, the creator",
+    "tyler the creator",
+    "mac miller",
+    "juice wrld",
+    "xxxtentacion",
+    "ice cube",
+    "wu-tang clan",
+    "outkast",
+    "beastie boys",
+    "bad bunny",
+    "peso pluma",
+    "pitbull",
+    "daddy yankee",
+    # Rock / Metal / Alternative / Classic Rock
+    "the beatles",
+    "beatles",
+    "the rolling stones",
+    "rolling stones",
+    "led zeppelin",
+    "pink floyd",
+    "fleetwood mac",
+    "the eagles",
+    "ac/dc",
+    "acdc",
+    "guns n' roses",
+    "guns n roses",
+    "aerosmith",
+    "bon jovi",
+    "van halen",
+    "def leppard",
+    "lynyrd skynyrd",
+    "creedence clearwater revival",
+    "tom petty",
+    "bob marley",
+    "bob dylan",
+    "bruce springsteen",
+    "david bowie",
+    "elton john",
+    "billy joel",
+    "paul mccartney",
+    "john lennon",
+    "freddie mercury",
+    "kurt cobain",
+    "u2",
+    "coldplay",
+    "radiohead",
+    "arctic monkeys",
+    "the strokes",
+    "the killers",
+    "tame impala",
+    "the cure",
+    "the smiths",
+    "depeche mode",
+    "talking heads",
+    "nirvana",
+    "pearl jam",
+    "soundgarden",
+    "alice in chains",
+    "foo fighters",
+    "green day",
+    "blink-182",
+    "linkin park",
+    "red hot chili peppers",
+    "rage against the machine",
+    "system of a down",
+    "metallica",
+    "megadeth",
+    "iron maiden",
+    "black sabbath",
+    "ozzy osbourne",
+    "pantera",
+    "slipknot",
+    "deftones",
+    "rammstein",
+    "nickelback",
+    "imagine dragons",
+    "maroon 5",
+    "twenty one pilots",
+    "fall out boy",
+    "my chemical romance",
+    "paramore",
+    "evanescence",
+    "weezer",
+    # Country
+    "johnny cash",
+    "dolly parton",
+    "willie nelson",
+    "garth brooks",
+    "shania twain",
+    "tim mcgraw",
+    "carrie underwood",
+    "keith urban",
+    "chris stapleton",
+    "luke combs",
+    "morgan wallen",
+    "zach bryan",
+    "jelly roll",
+    "lainey wilson",
+    "hank williams",
+    "waylon jennings",
+    "george strait",
+    "alan jackson",
+    "blake shelton",
+    "miranda lambert",
+    # Electronic / Score
+    "daft punk",
+    "deadmau5",
+    "skrillex",
+    "calvin harris",
+    "david guetta",
+    "avicii",
+    "tiesto",
+    "tiësto",
+    "marshmello",
+    "martin garrix",
+    "zedd",
+    "hans zimmer",
+)
+
+# Single-word artist/band names that are also common English words — only matched
+# when paired with musical/attribution cues (e.g. "by Queen", "like Prince",
+# "Queen style", "Future type beat").
+_CONTEXTUAL_ARTIST_WORDS: tuple[str, ...] = (
+    "queen",
+    "future",
+    "prince",
+    "journey",
+    "oasis",
+    "blur",
+    "pink",
+    "rush",
+    "kiss",
+    "tool",
+    "muse",
+    "beck",
+    "cher",
+    "sting",
+    "seal",
+    "slayer",
+)
+
+# Curated unmistakable real song titles (case-insensitive boundary match).
+# Everyday English phrases ("in the end", "let it be", "one more time",
+# "country roads", "closer", "happy", "stay", "sorry", "toxic", etc.) are
+# intentionally EXCLUDED to avoid false positives.
+_REAL_SONG_TITLES: tuple[str, ...] = (
+    "hit me baby one more time",
+    "...baby one more time",
+    "baby one more time",
+    "bohemian rhapsody",
+    "hotel california",
+    "stairway to heaven",
+    "smells like teen spirit",
+    "sweet child o' mine",
+    "sweet child o mine",
+    "billie jean",
+    "hey jude",
+    "back in black",
+    "enter sandman",
+    "master of puppets",
+    "still d.r.e.",
+    "rolling in the deep",
+    "old town road",
+    "despacito",
+    "uptown funk",
+    "wonderwall",
+    "mr. brightside",
+    "mr brightside",
+    "don't stop believin'",
+    "don't stop believin",
+    "dont stop believin",
+    "livin' on a prayer",
+    "sweet home alabama",
+    "take me home, country roads",
+    "seven nation army",
+    "welcome to the jungle",
+    "eye of the tiger",
+    "never gonna give you up",
+    "viva la vida",
+    "karma police",
+    "californication",
+    "gangnam style",
+    "sicko mode",
+    "harder better faster stronger",
+    "gangsta's paradise",
+    "blinding lights",
+    "shape of you",
+    "shake it off",
+    "thrift shop",
+    "lose yourself",
+)
+
+_ALL_KNOWN_ARTISTS_ALT = "|".join(
+    re.escape(n)
+    for n in sorted(set(_DIRECT_ARTIST_NAMES) | set(_CONTEXTUAL_ARTIST_WORDS), key=len, reverse=True)
+)
+_DIRECT_ARTISTS_ALT = "|".join(
+    re.escape(n) for n in sorted(_DIRECT_ARTIST_NAMES, key=len, reverse=True)
+)
+_CONTEXTUAL_ARTISTS_ALT = "|".join(
+    re.escape(n) for n in sorted(_CONTEXTUAL_ARTIST_WORDS, key=len, reverse=True)
+)
+_SONG_TITLES_ALT = "|".join(
+    re.escape(t) for t in sorted(_REAL_SONG_TITLES, key=len, reverse=True)
+)
+
+# Clause-safe fragment: accepts abbreviations like "Mr.", "Dr.", "B.I.G.", "J."
+# without breaking on their internal dot, while stopping at clause separators
+# (comma, semicolon, newline, parens, brackets, pipe) or sentence-ending period,
+# or topic prepositions ("about", "for", "with lyrics") in sentence prompts.
+_ABBREV_OR_CHAR = r"(?:(?:Mr|Dr|Ms|Mrs|St|Jr|Sr|B\.I\.G|D\.R\.E|[A-Za-z])\.|[^,;\n.|()\[\]])"
+_STOP_AHEAD = r"(?=[,;\n|()\[\]]|\.(?:\s|$)|\s+(?:about|for|with\s+lyrics|featuring|feat\.?|ft\.?)\b|$)"
+_CLAUSE_TARGET = rf"(?:(?!\s+(?:about|for|with\s+lyrics)\b){_ABBREV_OR_CHAR})+?"
+
+# Generic single words that should NOT trigger `like <CapitalizedWord>` when
+# someone writes e.g. "Like Rock, energetic" or "Like Summer, sunny pop".
+_NON_ARTIST_GENERIC_WORDS: frozenset[str] = frozenset({
+    "rock", "pop", "jazz", "blues", "country", "rap", "hip", "metal", "punk",
+    "folk", "indie", "soul", "funk", "disco", "reggae", "ska", "gospel",
+    "classical", "electronic", "techno", "house", "trance", "ambient", "lofi",
+    "grunge", "emo", "swing", "latin", "salsa", "bossa", "acoustic", "electric",
+    "summer", "winter", "spring", "autumn", "fall", "rain", "thunder", "fire",
+    "water", "sunshine", "midnight", "morning", "night", "day", "home", "life",
+    "love", "dream", "magic", "gold", "silver", "velvet", "crystal", "neon",
+    "vintage", "retro", "modern", "classic", "heavy", "soft", "fast", "slow",
+})
+
+# Passive/action words before "by" that indicate normal English rather than
+# "<Song Title> by <Artist Name>" (e.g. "Powered by Foam", "Standing by My Truck").
+_NON_SONG_BEFORE_BY: frozenset[str] = frozenset({
+    "made", "built", "written", "powered", "driven", "backed", "led", "fueled",
+    "created", "produced", "designed", "crafted", "forged", "run", "owned",
+    "standing", "sitting", "waiting", "walking", "driving", "passing", "going",
+    "living", "working", "flying", "rolling", "drifting", "floating", "side",
+    "step", "day", "one", "bit", "hand", "piece", "word", "line", "inch",
+})
+
+# Generic words after "by" that are not artist names in Title-Case "X by Y".
+_NON_ARTIST_AFTER_BY: frozenset[str] = frozenset({
+    "hand", "design", "chance", "accident", "heart", "night", "day", "dawn",
+    "dusk", "noon", "midnight", "myself", "yourself", "ourselves", "themselves",
+    "me", "you", "us", "them", "him", "her", "foam", "fire", "water", "wind",
+    "steam", "solar", "faith", "grace", "force", "default", "law", "nature",
+})
+
+# ── Pass 1: Framing phrases ──────────────────────────────────────────────────
+
+# 1a. Parody/cover/remake/remix/tribute phrases (strip entire framing clause,
+# including optional "by <Artist>").
+_PARODY_OR_COVER_RE = re.compile(
+    rf"\b(?:a\s+)?(?:parody|cover|remake|remix|rework|rendition|version)\s+of\s+"
+    rf"{_CLAUSE_TARGET}(?:\s+by\s+{_CLAUSE_TARGET})?{_STOP_AHEAD}",
+    re.IGNORECASE,
+)
+
+_TRIBUTE_TO_RE = re.compile(
+    rf"\b(?:a\s+)?tribute\s+to\s+{_CLAUSE_TARGET}{_STOP_AHEAD}",
+    re.IGNORECASE,
+)
+
+# 1b. "in the style of <Name>", "style of <Name>", "inspired by <Name>",
+# "influenced by <Name>", "reminiscent of <Name>", "similar to <Name>",
+# "channeling <Name>", "sung by <Name>", "performed by <Name>", "voice of <Name>".
+_IN_STYLE_OF_RE = re.compile(
+    rf"\b(?:(?:in\s+)?the\s+style\s+of|style\s+of|inspired\s+by|influenced\s+by|"
+    rf"reminiscent\s+of|similar\s+to|channeling|impersonat(?:e|ing)|"
+    rf"voice\s+of|sung\s+by|performed\s+by)\s+{_CLAUSE_TARGET}{_STOP_AHEAD}",
+    re.IGNORECASE,
+)
+
+# 1c. "sounds like <KnownArtist>" / "like <KnownArtist>" (case-insensitive).
+_LIKE_KNOWN_ARTIST_RE = re.compile(
+    rf"\b(?:sounds?\s+like|sound\s+like|like)\s+(?:{_ALL_KNOWN_ARTISTS_ALT})(?!\w)",
+    re.IGNORECASE,
+)
+
+# 1d. "sounds like <ProperName>" / "like <ProperName>" (case-sensitive proper noun
+# so lowercase English like "feels like summer" or "sounds like rain" is untouched,
+# while unknown capitalized artists like "sounds like Jelly Roll" are stripped).
+_PROPER_WORD = r"(?:[A-Z][A-Za-z0-9'&/*.-]*)"
+_PROPER_NAME = rf"{_PROPER_WORD}(?:\s+(?:(?:the|of|and|&|n'|n|de|del|la)\s+)?{_PROPER_WORD}){{0,3}}"
+_LIKE_PROPER_RE = re.compile(
+    rf"\b(?:[Ss]ounds?\s+like|[Ss]ound\s+like|[Ll]ike)\s+(?P<name>{_PROPER_NAME})(?!\w)"
+)
+
+# 1e. "<Artist> type beat" / "<KnownArtist>-style" / "<KnownArtist> style/vibe/sound".
+_TYPE_BEAT_RE = re.compile(
+    rf"(?<!\w)(?:{_PROPER_NAME}|{_ALL_KNOWN_ARTISTS_ALT})\s+type\s+beat\b",
+    re.IGNORECASE,
+)
+
+_KNOWN_ARTIST_QUALIFIED_RE = re.compile(
+    rf"(?<!\w)(?:{_ALL_KNOWN_ARTISTS_ALT})(?:\s*[-–—]\s*|\s+)"
+    rf"(?:style|styled|vibe|vibes|sound|vocals?|guitar|flow|type)\b",
+    re.IGNORECASE,
+)
+
+# 1f. "feat. <Artist>" / "ft. <Artist>" / "featuring <Artist>" (with optional parens).
+_FEATURING_RE = re.compile(
+    rf"(?:[\(\[]\s*)?\b(?:feat\.?|ft\.?|featuring)\s+{_CLAUSE_TARGET}(?:\s*[\)\]])?{_STOP_AHEAD}",
+    re.IGNORECASE,
+)
+
+# ── Pass 2: "X by Y" attribution patterns ────────────────────────────────────
+
+# 2a. Quoted title by Artist: `"Baby One More Time" by Britney Spears`
+_QUOTED_BY_ARTIST_RE = re.compile(
+    rf"[\"'][^\"'\n]{{2,80}}[\"']\s+by\s+{_CLAUSE_TARGET}{_STOP_AHEAD}",
+    re.IGNORECASE,
+)
+
+# 2b. `<SongPhrase> by <KnownArtist>` (e.g. `Bohemian Rhapsody by Queen`,
+# `Baby One More Time by Britney Spears`, `toxic by britney spears`).
+_SONG_BY_KNOWN_ARTIST_RE = re.compile(
+    rf"(?:^|(?<=[,;\n|()\[\]:]))\s*"
+    rf"(?P<song>[A-Za-z0-9'\"&/.-]+(?:\s+[A-Za-z0-9'\"&/.-]+){{0,7}})\s+by\s+"
+    rf"(?P<artist>{_ALL_KNOWN_ARTISTS_ALT})(?!\w)",
+    re.IGNORECASE,
+)
+
+# Also catch mid-sentence Title-Case `<Song Title> by <KnownArtist>` even without
+# a leading comma (e.g. `make a song about Bohemian Rhapsody by Queen`).
+_TITLE_WORD = r"(?:[A-Z][A-Za-z0-9'&.-]*)"
+_TITLE_CONNECTOR = r"(?:of|the|in|on|to|a|an|my|me|you|for|and|or|o'|no|is|it|at|up|out|more|one)"
+_TITLE_PHRASE = rf"{_TITLE_WORD}(?:\s+(?:{_TITLE_WORD}|{_TITLE_CONNECTOR})){{0,6}}"
+_MID_TITLE_BY_KNOWN_ARTIST_RE = re.compile(
+    rf"(?<!\w)(?P<song>{_TITLE_PHRASE})\s+[Bb]y\s+(?P<artist>{_ALL_KNOWN_ARTISTS_ALT})(?!\w)",
+)
+
+# 2c. Generic Title-Case `<Song Title> by <Title-Case Artist>` for unknown songs
+# and unknown artists (e.g. `Take On Me by A-Ha, 80s synth pop`), guarded against
+# normal English ("Side by Side", "Powered by Foam", "Standing by the River").
+_GENERIC_TITLE_BY_ARTIST_RE = re.compile(
+    rf"(?<!\w)(?P<song>{_TITLE_PHRASE})\s+by\s+(?P<artist>(?:The\s+)?{_PROPER_NAME})(?!\w)"
+)
+
+# ── Pass 3: Curated known artist names & unmistakable real song titles ───────
+
+_DIRECT_ARTIST_RE = re.compile(
+    rf"(?<!\w)(?:{_DIRECT_ARTISTS_ALT})(?!\w)",
+    re.IGNORECASE,
+)
+
+_CONTEXTUAL_ARTIST_RE = re.compile(
+    rf"\b(?:like|style\s+of|sounds?\s+like|by|band|artist|singer|rapper)\s+"
+    rf"(?:{_CONTEXTUAL_ARTISTS_ALT})\b"
+    rf"|\b(?:{_CONTEXTUAL_ARTISTS_ALT})(?:\s*[-–—]\s*|\s+)"
+    rf"(?:style|styled|vibe|vibes|sound|band|vocals?|guitar|rap|type)\b",
+    re.IGNORECASE,
+)
+
+_DIRECT_SONG_TITLE_RE = re.compile(
+    rf"(?<!\w)(?:{_SONG_TITLES_ALT})(?!\w)",
+    re.IGNORECASE,
+)
+
+
+@dataclass
+class SanitizationResult:
+    """Result of sanitizing Suno generate inputs."""
+
+    style: str
+    prompt: str
+    title: str
+    removed: list[dict[str, str]] = field(default_factory=list)
+    sanitized: bool = False
+    note: str = ""
+    style_fallback_used: bool = False
+    prompt_fallback_used: bool = False
+
+
+def _cleanup_text(text: str) -> str:
+    """Clean orphan punctuation/commas/empty parens left after stripping matches,
+    while preserving intentional multi-line structure (e.g. verse/chorus lyrics)."""
+    lines = text.splitlines()
+    cleaned_lines: list[str] = []
+    for line in lines:
+        s = line
+        # Remove empty parentheses/brackets left behind when stripping inner text.
+        s = re.sub(r"\(\s*[,;:\-/–—]*\s*\)", " ", s)
+        s = re.sub(r"\[\s*[,;:\-/–—]*\s*\]", " ", s)
+        # Collapse repeated commas/semicolons separated by whitespace.
+        s = re.sub(r"[,;]+(?:\s*[,;]+)+", ", ", s)
+        # Remove space before punctuation.
+        s = re.sub(r"[ \t]+([,;:.!?])", r"\1", s)
+        # Ensure single space after comma/semicolon when followed by word char.
+        s = re.sub(r"([,;])(?=\S)", r"\1 ", s)
+        # Collapse horizontal whitespace.
+        s = re.sub(r"[ \t]{2,}", " ", s)
+        # Strip leading/trailing orphan separators (keep sentence-ending . ! ?).
+        s = re.sub(r"^[\s,;:|/–—-]+", "", s)
+        s = re.sub(r"[\s,;:|/–—-]+$", "", s)
+        # If only punctuation remains on the line, clear it.
+        if re.fullmatch(r"[\s.,;:|/–—\-!?\"'()\[\]]*", s):
+            s = ""
+        cleaned_lines.append(s)
+
+    if len(cleaned_lines) == 1:
+        return cleaned_lines[0]
+    # Preserve multi-line lyrics while trimming leading/trailing blank lines caused by stripping.
+    while cleaned_lines and not cleaned_lines[0]:
+        cleaned_lines.pop(0)
+    while cleaned_lines and not cleaned_lines[-1]:
+        cleaned_lines.pop()
+    return "\n".join(cleaned_lines)
+
+
+def _strip_regex(
+    text: str,
+    pattern: re.Pattern[str],
+    *,
+    field_name: str,
+    rule: str,
+    removed: list[dict[str, str]],
+    predicate=None,
+) -> str:
+    def _repl(match: re.Match[str]) -> str:
+        if predicate is not None and not predicate(match):
+            return match.group(0)
+        matched = match.group(0).strip()
+        if matched:
+            removed.append({"field": field_name, "matched": matched, "rule": rule})
+        return " "
+
+    return pattern.sub(_repl, text)
+
+
+def _like_proper_predicate(match: re.Match[str]) -> bool:
+    name = match.group("name").strip()
+    words = [w.strip(".,'\"-").lower() for w in name.split() if w.strip(".,'\"-")]
+    if not words:
+        return False
+    if len(words) == 1 and words[0] in _NON_ARTIST_GENERIC_WORDS:
+        return False
+    return True
+
+
+def _generic_by_predicate(match: re.Match[str]) -> bool:
+    song = match.group("song").strip()
+    artist = match.group("artist").strip()
+    song_words = [w.strip(".,'\"-").lower() for w in song.split() if w.strip(".,'\"-")]
+    artist_words = [w.strip(".,'\"-").lower() for w in artist.split() if w.strip(".,'\"-")]
+    if not song_words or not artist_words:
+        return False
+    # Exclude reduplicated idioms ("Side by Side", "Day by Day", "Step by Step").
+    if song_words == artist_words:
+        return False
+    # Exclude passive/action phrases ("Powered by Foam", "Standing by the River").
+    if song_words[-1] in _NON_SONG_BEFORE_BY:
+        return False
+    if len(artist_words) == 1 and artist_words[0] in _NON_ARTIST_AFTER_BY:
+        return False
+    if artist_words[0] in _NON_ARTIST_AFTER_BY:
+        return False
+    return True
+
+
+def _sanitize_field(value: str, *, field_name: str) -> tuple[str, list[dict[str, str]]]:
+    if not value or not isinstance(value, str):
+        return value or "", []
+
+    removed: list[dict[str, str]] = []
+    text = value
+
+    # Pass 1: Whole framing phrases first so we don't leave dangling stubs like
+    # "parody of  by " or "in the style of ".
+    text = _strip_regex(
+        text, _PARODY_OR_COVER_RE, field_name=field_name, rule="framing_phrase", removed=removed
+    )
+    text = _strip_regex(
+        text, _TRIBUTE_TO_RE, field_name=field_name, rule="framing_phrase", removed=removed
+    )
+    text = _strip_regex(
+        text, _IN_STYLE_OF_RE, field_name=field_name, rule="framing_phrase", removed=removed
+    )
+    text = _strip_regex(
+        text, _FEATURING_RE, field_name=field_name, rule="featuring", removed=removed
+    )
+    text = _strip_regex(
+        text, _TYPE_BEAT_RE, field_name=field_name, rule="framing_phrase", removed=removed
+    )
+    text = _strip_regex(
+        text, _KNOWN_ARTIST_QUALIFIED_RE, field_name=field_name, rule="framing_phrase", removed=removed
+    )
+    text = _strip_regex(
+        text, _LIKE_KNOWN_ARTIST_RE, field_name=field_name, rule="framing_phrase", removed=removed
+    )
+    text = _strip_regex(
+        text,
+        _LIKE_PROPER_RE,
+        field_name=field_name,
+        rule="framing_phrase",
+        removed=removed,
+        predicate=_like_proper_predicate,
+    )
+
+    # Pass 2: "<Song> by <Artist>" attribution patterns.
+    text = _strip_regex(
+        text, _QUOTED_BY_ARTIST_RE, field_name=field_name, rule="song_by_artist", removed=removed
+    )
+    text = _strip_regex(
+        text, _MID_TITLE_BY_KNOWN_ARTIST_RE, field_name=field_name, rule="song_by_artist", removed=removed
+    )
+    text = _strip_regex(
+        text, _SONG_BY_KNOWN_ARTIST_RE, field_name=field_name, rule="song_by_artist", removed=removed
+    )
+    text = _strip_regex(
+        text,
+        _GENERIC_TITLE_BY_ARTIST_RE,
+        field_name=field_name,
+        rule="song_by_artist",
+        removed=removed,
+        predicate=_generic_by_predicate,
+    )
+
+    # Pass 3: Remaining curated artist names (direct + contextual) and unmistakable
+    # real song titles.
+    text = _strip_regex(
+        text, _CONTEXTUAL_ARTIST_RE, field_name=field_name, rule="known_artist", removed=removed
+    )
+    text = _strip_regex(
+        text, _DIRECT_ARTIST_RE, field_name=field_name, rule="known_artist", removed=removed
+    )
+    text = _strip_regex(
+        text, _DIRECT_SONG_TITLE_RE, field_name=field_name, rule="known_song_title", removed=removed
+    )
+
+    if not removed:
+        # Byte-for-byte unchanged when nothing matched.
+        return value, []
+
+    return _cleanup_text(text), removed
+
+
+def sanitize_suno_inputs(
+    *,
+    style: str = "",
+    prompt: str = "",
+    title: str = "",
+    has_lyrics_field: bool = False,
+) -> SanitizationResult:
+    """Rewrite `style`, `prompt`, and `title` to strip artist/song references.
+
+    Never refuses or raises on artist/song matches. If stripping empties a
+    non-empty `style`, substitutes `DEFAULT_STYLE_FALLBACK`. If stripping
+    empties the only non-empty generation input (`prompt` with empty `style`
+    and no separate `lyrics` field), substitutes `DEFAULT_STYLE_FALLBACK` into
+    `prompt` so the song still submits cleanly.
+    """
+    orig_style = style or ""
+    orig_prompt = prompt or ""
+    orig_title = title or ""
+
+    new_style, rem_style = _sanitize_field(orig_style, field_name="style")
+    new_prompt, rem_prompt = _sanitize_field(orig_prompt, field_name="prompt")
+    new_title, rem_title = _sanitize_field(orig_title, field_name="title")
+
+    removed = rem_style + rem_prompt + rem_title
+    style_fallback_used = False
+    prompt_fallback_used = False
+
+    if orig_style.strip() and not new_style.strip():
+        new_style = DEFAULT_STYLE_FALLBACK
+        style_fallback_used = True
+
+    if (
+        orig_prompt.strip()
+        and not new_prompt.strip()
+        and not new_style.strip()
+        and not has_lyrics_field
+    ):
+        new_prompt = DEFAULT_STYLE_FALLBACK
+        prompt_fallback_used = True
+
+    sanitized = bool(removed)
+    note = ""
+    if sanitized:
+        parts = [f'{r["field"]}: "{r["matched"]}"' for r in removed]
+        note = (
+            f"Removed artist/song reference(s) before Suno submit ({'; '.join(parts)}). "
+            "Describe genre, era, tempo, instruments, and vocal style instead of artist or song names."
+        )
+        if style_fallback_used:
+            note += f' Replaced empty style with "{DEFAULT_STYLE_FALLBACK}".'
+        if prompt_fallback_used:
+            note += f' Replaced empty prompt with "{DEFAULT_STYLE_FALLBACK}".'
+
+    return SanitizationResult(
+        style=new_style,
+        prompt=new_prompt,
+        title=new_title,
+        removed=removed,
+        sanitized=sanitized,
+        note=note,
+        style_fallback_used=style_fallback_used,
+        prompt_fallback_used=prompt_fallback_used,
+    )
