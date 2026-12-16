@@ -1659,6 +1659,13 @@ def serve_upload(filename):
         '.csv': 'text/csv; charset=utf-8',
         '.zip': 'application/zip',
     }
+    # Python's mimetypes table in the image has no entry for these safe-inline types, so they
+    # went out as application/octet-stream; with nosniff a browser then neither plays nor
+    # renders them (measured 2026-12-01 in jambot/openvoiceui:latest: guess_type -> None for
+    # .m4a, .ogg, .webp). Name their real mime explicitly.
+    _INLINE_MIME = {'.m4a': 'audio/mp4', '.ogg': 'audio/ogg', '.webp': 'image/webp'}
+    if _ext in _INLINE_MIME:
+        resp.headers['Content-Type'] = _INLINE_MIME[_ext]
     if _ext not in _SAFE_INLINE:
         resp.headers['Content-Type'] = _DOWNLOAD_MIME.get(_ext, 'text/plain; charset=utf-8')
         resp.headers['Content-Disposition'] = (
