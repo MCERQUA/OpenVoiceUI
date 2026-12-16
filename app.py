@@ -138,6 +138,19 @@ def create_app(config_override: dict = None):
             return jsonify({'error': 'Cross-origin WebSocket blocked',
                             'code': 'ws_origin_blocked'}), 403
 
+    @app.before_request
+    def extension_body_limit_guard():
+        # /api/biz/v1/* enforces its own default 1 MB cap + extension overrides inside routes/biz.py.
+        if request.path.startswith('/api/biz/v1'):
+            return None
+        from services import extensions as _extensions
+        limit = _extensions.match_body_limit(request.method, request.path)
+        if limit is not None and request.content_length and request.content_length > limit.max_bytes:
+            return jsonify({
+                'error': f'Request body is larger than {limit.label}',
+                'code': 'body_too_large',
+            }), 413
+
     # ── Clerk auth gate ────────────────────────────────────────────────────────
     # Auth is only active when CLERK_PUBLISHABLE_KEY is set in .env.
     # Without it, the app runs fully open (single-user / local mode).
@@ -414,6 +427,11 @@ def create_app(config_override: dict = None):
             # Hub Connector Card endpoints (routes/hub_connectors.py) gate themselves with the same grants and
             # always answer JSON 401/403 (never a 302 HTML redirect).
             if path.startswith('/connect/v1/'):
+                return
+            # Loaded external extensions (OVU_EXT_DIR) may declare self-gated prefixes whose blueprints
+            # enforce Clerk / agent-key auth themselves.
+            from services import extensions as _extensions
+            if _extensions.is_self_gated_path(path):
                 return
 
             # Admin-only surfaces are NEVER reachable with the internal agent key.

@@ -314,7 +314,8 @@ from routes.maps import maps_bp
 app.register_blueprint(maps_bp)
 
 # JamBot client backend — /api/biz/v1 (per-tenant business.db) + the /jb/v1/jb.js page SDK
-from routes.biz import biz_bp, jb_sdk_bp
+from routes.biz import biz_bp, jb_sdk_bp, register_ext_biz_routes
+register_ext_biz_routes()
 app.register_blueprint(biz_bp)
 app.register_blueprint(jb_sdk_bp)
 from routes.hub import hub_bp
@@ -344,6 +345,10 @@ except Exception as _e:
 
 from services.plugins import load_plugins
 load_plugins(app)
+
+# External extensions (OVU_EXT_DIR) — strict no-op when unset
+from services.extensions import load_extensions
+load_extensions(app)
 
 # Auto-sync canvas manifest on startup so any pages written outside the API
 # are picked up immediately without a restart.

@@ -1261,6 +1261,10 @@ def canvas_pages_proxy(path):
         # A file the agent dropped under a platform staff page's name is never served as a canvas page
         # (review M4): the real one lives on the staff origin only.
         return jsonify({'error': 'Not found', 'code': 'platform_page_reserved'}), 404
+    from services import extensions as _extensions
+    _ext_redirect = _extensions.match_legacy_redirect('/pages/' + path, request.args)
+    if _ext_redirect is not None:
+        return redirect(_ext_redirect[0], code=_ext_redirect[1])
     try:
         # Auth check — only when explicitly enabled (opt-in for self-hosted deployments)
         # Non-HTML assets (images, icons, CSS) are open ONLY when a public/OS page references them (below)

@@ -215,6 +215,21 @@ def hub_file(rel):
     refused = _gate()
     if refused is not None:
         return refused
+    if rel == 'ext/manifest.json':
+        from services import extensions as _extensions
+        return _no_store(jsonify(_extensions.get_hub_ext_manifest(current_app)))
+    if rel.startswith('ext/assets/'):
+        from services import extensions as _extensions
+        rest = rel[len('ext/assets/'):]
+        ext_name, sep, asset_rel = rest.partition('/')
+        if not sep or not ext_name or not asset_rel:
+            return jsonify({'error': 'Not found', 'code': 'not_found'}), 404
+        status, asset_path, mime = _extensions.resolve_hub_ext_asset(ext_name, asset_rel, current_app)
+        if status == 'forbidden':
+            return jsonify({'error': 'Forbidden', 'code': 'forbidden'}), 403
+        if status != 'ok' or asset_path is None or mime is None:
+            return jsonify({'error': 'Not found', 'code': 'not_found'}), 404
+        return _no_store(Response(asset_path.read_bytes(), mimetype=mime))
     if rel == PIN_FILE or rel.rstrip('/') == 'index.html':
         return redirect('/hub/', code=302) if rel.rstrip('/') == 'index.html' else (
             jsonify({'error': 'Not found', 'code': 'not_found'}), 404)
