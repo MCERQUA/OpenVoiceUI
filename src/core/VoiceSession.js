@@ -437,6 +437,7 @@ export class VoiceSession {
             .replace(/\[MUSIC_PLAY(?::[^\]]*)?\]/gi, '')
             .replace(/\[MUSIC_STOP\]/gi, '')
             .replace(/\[MUSIC_NEXT\]/gi, '')
+            .replace(/\[MUSIC_(?:MINIMIZE|EXPAND)\]/gi, '')
             .replace(/\[SESSION_RESET\]/gi, '')
             .replace(/\[SUNO_GENERATE:[^\]]*\]/gi, '')
             .replace(/\[JINGLE_GENERATE:[^\]]*\]/gi, '')
@@ -445,6 +446,7 @@ export class VoiceSession {
             .replace(/\[REGISTER_FACE:[^\]]*\]/gi, '')
             .replace(/\[SOUND:[^\]]*\]/gi, '')
             .replace(/\[CANVAS_SCREENSHOT\]/gi, '')
+            .replace(/\[\s*\/?\s*voice\s*(?::[^\]\[]*)?\]/gi, '')  // voice-tool markup
             .trim();
     }
 

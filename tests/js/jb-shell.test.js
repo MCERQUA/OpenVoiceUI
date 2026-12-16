@@ -114,6 +114,24 @@ test('jb.pages.update refuses without a version', async () => {
     await assert.rejects(jb.pages.update('x', { label: 'y' }), e => e.code === 'if_match_required');
 });
 
+test('jbShell.shouldSuppress suppresses inside iframes and on ?embed=1', () => {
+    const sh = loadShell();
+    const topWin = { location: { search: '' } };
+    topWin.self = topWin;
+    topWin.top = topWin;
+    topWin.parent = topWin;
+    assert.strictEqual(sh.shouldSuppress(topWin), false);
+
+    const embedWin = { location: { search: '?embed=1' } };
+    embedWin.self = embedWin;
+    embedWin.top = embedWin;
+    embedWin.parent = embedWin;
+    assert.strictEqual(sh.shouldSuppress(embedWin), true);
+
+    const iframeWin = { self: {}, top: {}, parent: {}, location: { search: '' } };
+    assert.strictEqual(sh.shouldSuppress(iframeWin), true);
+});
+
 (async () => {
     for (const [name, fn] of queue) {
         await fn();

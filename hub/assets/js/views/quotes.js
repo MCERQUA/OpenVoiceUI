@@ -1,0 +1,341 @@
+/* QUOTES & ESTIMATES — tenant-scoped read view for GET /api/biz/v1/estimate + /api/biz/v1/line_item.
+   Honesty contract:
+     - Live mode NEVER reads fixture data and NEVER shows sample rows.
+     - Empty tenant (0 estimates) renders an honest empty state ("No quotes or estimates yet").
+     - Server/parse errors render an honest error state via liveBody(), never fallback rows.
+     - Fixture mode renders data/quotes.json (test_data: true) with an explicit "Sample data" banner.
+     - Pure in-DOM filtering/search; zero browser storage; brand-blue token palette only. */
+
+import { pageHead, tiles, block, table, rows, pill, filterbar, empty, demobar, note,
+         liveBody, openText, esc, icon } from '../ui.js';
+
+function fmtMoney(n) {
+  if (n === null || n === undefined || n === '' || typeof n === 'boolean') return '—';
+  const v = Number(n);
+  if (!Number.isFinite(v)) return '—';
+  const hasCents = Math.abs(v - Math.round(v)) > 0.004;
+  return `$${v.toLocaleString('en-US', {
+    minimumFractionDigits: hasCents ? 2 : 0,
+    maximumFractionDigits: 2
+  })}`;
+}
+
+function quoteStatusPill(status, label) {
+  const s = String(status || '').toLowerCase();
+  const text = label || (s ? s.charAt(0).toUpperCase() + s.slice(1) : 'Status not recorded');
+  if (s === 'accepted') return pill(text, 'ok');
+  if (s === 'sent' || s === 'issued') return pill(text, 'info');
+  if (s === 'declined' || s === 'expired') return pill(text, 'bad');
+  if (s === 'draft') return pill(text, 'warn');
+  return pill(text, 'neutral');
+}
+
+function statusBucket(status) {
+  const s = String(status || '').toLowerCase();
+  if (s === 'issued' || s === 'sent') return 'sent';
+  if (s === 'accepted') return 'accepted';
+  if (s === 'declined' || s === 'expired') return 'declined';
+  if (s === 'draft') return 'draft';
+  return 'other';
+}
+
+function sampleBanner(api, data) {
+  if (api && api.isLive) return '';
+  if (!data || data.test_data !== true) return '';
+  return `<div data-sample-banner="true">${demobar('Sample data — preview quotes only. Live business hubs show only your own recorded estimates.')}</div>`;
+}
+
+function truncationNotice(data) {
+  if (!data || typeof data !== 'object') return '';
+  const parts = [];
+  if (data.estimates_truncated) {
+    const loaded = Number.isFinite(data.estimates_loaded)
+      ? data.estimates_loaded
+      : (Array.isArray(data.quotes) ? data.quotes.length : 0);
+    const ofTotal = Number.isFinite(data.estimates_total) ? ` of ${data.estimates_total}` : '';
+    parts.push(`Showing first ${loaded}${ofTotal} quotes`);
+  }
+  if (data.line_items_truncated) {
+    const loaded = Number.isFinite(data.line_items_loaded) ? data.line_items_loaded : 500;
+    const ofTotal = Number.isFinite(data.line_items_total) ? ` of ${data.line_items_total}` : '';
+    parts.push(`Showing first ${loaded}${ofTotal} estimate line items — some quotes may have additional line items not loaded yet`);
+  }
+  if (!parts.length) return '';
+  return `<div data-quotes-truncated="true">${note(`${parts.join('. ')}.`, 'warn')}</div>`;
+}
+
+function emptyQuotesState() {
+  return empty({
+    icon: 'request_quote',
+    title: 'No quotes or estimates yet',
+    note: 'Quotes and estimates you or your agent create will appear here with line items, totals, and status.'
+  });
+}
+
+function quotesErrorOrEmpty(res) {
+  if (!res || !res.ok) {
+    if (res && (res.kind === 'not_connected' || res.status === 404)) {
+      return emptyQuotesState();
+    }
+    return liveBody(res, () => '', { what: 'your quotes and estimates', icon: 'request_quote' });
+  }
+  return '';
+}
+
+export async function index({ api }) {
+  const res = await api.get('estimates.list');
+  const head = pageHead({
+    eyebrow: 'Quotes & estimates',
+    title: 'Quotes & estimates',
+    sub: 'Every estimate you have drafted, sent, or won — open any quote to review its line items.',
+    actions: [
+      { label: 'Jobs & quotes', icon: 'construction', href: '#/customers/jobs' },
+      { label: 'Customers', icon: 'groups', href: '#/customers' }
+    ]
+  });
+
+  if (!res || !res.ok) {
+    return `${head}<div data-quotes-view="list">${block({ body: quotesErrorOrEmpty(res) })}</div>`;
+  }
+
+  const d = res.data || {};
+  const quotes = Array.isArray(d.quotes) ? d.quotes : [];
+  const counts = d.counts || {};
+  const banner = sampleBanner(api, d);
+
+  if (!quotes.length) {
+    return `${head}
+    ${banner}
+    <div data-quotes-view="list" data-quotes-empty="true">
+      ${tiles([
+        api.unknownMetric('Open quotes', { note: 'No quotes or estimates yet' }, { icon: 'request_quote' }),
+        api.unknownMetric('Accepted value', { note: 'No accepted quotes yet' }, { icon: 'check_circle' }),
+        api.unknownMetric('Drafts', { note: 'No drafts on file yet' }, { icon: 'edit_note' }),
+        api.unknownMetric('Total quotes', { note: 'No quotes or estimates yet' }, { icon: 'description' })
+      ])}
+      ${block({ title: 'All quotes & estimates', icon: 'request_quote', body: emptyQuotesState() })}
+    </div>`;
+  }
+
+  const openCount = Number.isFinite(counts.open)
+    ? counts.open
+    : quotes.filter(q => q.is_open).length;
+  const draftCount = Number.isFinite(counts.draft)
+    ? counts.draft
+    : quotes.filter(q => statusBucket(q.status) === 'draft').length;
+  const sentCount = quotes.filter(q => statusBucket(q.status) === 'sent').length;
+  const acceptedCount = Number.isFinite(counts.accepted)
+    ? counts.accepted
+    : quotes.filter(q => statusBucket(q.status) === 'accepted').length;
+  const declinedCount = quotes.filter(q => statusBucket(q.status) === 'declined').length;
+
+  const tileList = [
+    openCount > 0 || d.open_value !== null
+      ? api.metric({
+          value: d.open_value !== null && d.open_value !== undefined ? d.open_value : openCount,
+          display: d.open_value !== null && d.open_value !== undefined ? fmtMoney(d.open_value) : String(openCount),
+          state: 'ok',
+          icon: 'request_quote',
+          label: 'Open quotes',
+          note: `${openCount} quote${openCount === 1 ? '' : 's'} sent or issued`
+        })
+      : api.unknownMetric('Open quotes', { note: 'No open quotes right now' }, { icon: 'request_quote' }),
+    acceptedCount > 0 && d.accepted_value !== null && d.accepted_value !== undefined
+      ? api.metric({
+          value: d.accepted_value,
+          display: fmtMoney(d.accepted_value),
+          state: 'ok',
+          icon: 'check_circle',
+          label: 'Accepted value',
+          note: `${acceptedCount} accepted quote${acceptedCount === 1 ? '' : 's'}`
+        })
+      : api.unknownMetric('Accepted value', { note: acceptedCount > 0 ? `${acceptedCount} accepted (total not recorded)` : 'No accepted quotes yet' }, { icon: 'check_circle' }),
+    api.metric({
+      value: draftCount,
+      display: String(draftCount),
+      state: draftCount > 0 ? 'warn' : 'ok',
+      icon: 'edit_note',
+      label: 'Drafts',
+      note: draftCount > 0 ? 'Waiting to be sent' : 'No unsent drafts'
+    }),
+    api.metric({
+      value: quotes.length,
+      display: String(quotes.length),
+      state: 'ok',
+      icon: 'description',
+      label: 'Total quotes',
+      note: `${acceptedCount} accepted · ${declinedCount} declined`
+    })
+  ];
+
+  const filterItems = [
+    { label: 'All', val: 'all', count: quotes.length },
+    { label: 'Sent', val: 'sent', count: sentCount },
+    { label: 'Draft', val: 'draft', count: draftCount },
+    { label: 'Accepted', val: 'accepted', count: acceptedCount },
+    { label: 'Declined', val: 'declined', count: declinedCount }
+  ];
+
+  const rowsHtml = quotes.map(q => {
+    const bucket = statusBucket(q.status);
+    const href = `#/quotes/${encodeURIComponent(q.id)}`;
+    const lineCount = Array.isArray(q.line_items) ? q.line_items.length : 0;
+    const searchBlob = `${q.number || ''} ${q.title || ''} ${q.customer || ''} ${q.status_label || q.status || ''}`.toLowerCase();
+    return `<tr data-quote-status="${esc(bucket)}" data-quote-search="${esc(searchBlob)}">
+      <td class="cell-strong">
+        <a class="quote-link" href="${esc(href)}">${esc(q.title || 'Untitled quote')}</a>
+        ${q.number ? `<div class="cell-mute" style="font-size:12px;margin-top:2px">${esc(q.number)}</div>` : ''}
+      </td>
+      <td>${esc(q.customer || '—')}</td>
+      <td class="num cell-mute">${lineCount ? `${lineCount} item${lineCount === 1 ? '' : 's'}` : '—'}</td>
+      <td class="num cell-strong">${esc(fmtMoney(q.total))}</td>
+      <td>${quoteStatusPill(q.status, q.status_label)}</td>
+      <td class="cell-mute">${esc(q.valid_until && q.valid_until !== '—' ? q.valid_until : (q.when || '—'))}</td>
+      <td class="num"><a class="btn btn--ghost btn--sm quote-open-btn" href="${esc(href)}">View</a></td>
+    </tr>`;
+  }).join('');
+
+  return `${head}
+  ${banner}
+  ${truncationNotice(d)}
+  <div data-quotes-view="list">
+    ${tiles(tileList)}
+    <div class="content-toolbar">
+      ${filterbar(filterItems, 0, { group: 'quotes' })}
+      <label class="content-search">
+        ${icon('search')}
+        <input type="search" data-quotes-search placeholder="Search quotes or customers…" aria-label="Search quotes and estimates">
+      </label>
+    </div>
+    ${block({
+      title: 'All quotes & estimates',
+      icon: 'request_quote',
+      flush: true,
+      body: `<div class="tablewrap"><table id="quotesTable">
+        <thead><tr>
+          <th>Quote</th>
+          <th>Customer</th>
+          <th class="num">Line items</th>
+          <th class="num">Total</th>
+          <th>Status</th>
+          <th>Valid until / Updated</th>
+          <th class="num">Details</th>
+        </tr></thead>
+        <tbody>${rowsHtml}</tbody>
+      </table></div>`
+    })}
+  </div>`;
+}
+
+export async function detail({ api, page, params } = {}) {
+  const targetId = String((params && params.id) || (page && page.quoteId) || '').trim();
+  const res = await api.get('estimates.list');
+
+  if (!res || !res.ok) {
+    return `${pageHead({
+      eyebrow: 'Quotes & estimates',
+      title: 'Quote detail',
+      actions: [{ label: 'All quotes', icon: 'arrow_back', href: '#/quotes' }]
+    })}
+    <div data-quotes-view="detail">${block({ body: quotesErrorOrEmpty(res) })}</div>`;
+  }
+
+  const d = res.data || {};
+  const banner = sampleBanner(api, d);
+  const quotes = Array.isArray(d.quotes) ? d.quotes : [];
+  const q = quotes.find(item => String(item.id) === targetId);
+
+  if (!q) {
+    return `${pageHead({
+      eyebrow: 'Quotes & estimates',
+      title: 'Quote not found',
+      sub: 'This quote could not be found in your current records.',
+      actions: [{ label: 'All quotes', kind: 'primary', icon: 'arrow_back', href: '#/quotes' }]
+    })}
+    ${banner}
+    <div data-quotes-view="detail" data-quote-missing="true">
+      ${block({ body: empty({
+        icon: 'request_quote',
+        title: 'Quote not found',
+        note: 'It may have been archived or belongs to a different record. Return to Quotes & estimates to see all active quotes.'
+      }) })}
+    </div>`;
+  }
+
+  const lineItems = Array.isArray(q.line_items) ? q.line_items : [];
+  const subParts = [
+    q.customer && q.customer !== '—' ? q.customer : null,
+    q.number || null,
+    q.status_label || null
+  ].filter(Boolean);
+
+  const summaryTiles = [
+    q.total !== null && q.total !== undefined
+      ? api.metric({ value: q.total, display: fmtMoney(q.total), state: 'ok', icon: 'payments', label: 'Total', note: q.frozen === true ? 'Issued (frozen)' : 'Quote total' })
+      : api.unknownMetric('Total', { note: 'Total not recorded' }, { icon: 'payments' }),
+    q.subtotal !== null && q.subtotal !== undefined
+      ? api.metric({ value: q.subtotal, display: fmtMoney(q.subtotal), state: 'ok', icon: 'calculate', label: 'Subtotal', note: `${lineItems.length} line item${lineItems.length === 1 ? '' : 's'}` })
+      : api.unknownMetric('Subtotal', { note: 'Subtotal not recorded' }, { icon: 'calculate' }),
+    q.tax !== null && q.tax !== undefined
+      ? api.metric({ value: q.tax, display: fmtMoney(q.tax), state: 'ok', icon: 'receipt_long', label: 'Tax', note: 'Recorded tax' })
+      : api.unknownMetric('Tax', { note: 'Tax not recorded' }, { icon: 'receipt_long' }),
+    q.valid_until && q.valid_until !== '—'
+      ? api.metric({ value: q.valid_until, display: q.valid_until, state: 'ok', icon: 'event', label: 'Valid until', note: q.when && q.when !== '—' ? `Updated ${q.when}` : 'Expiry date' })
+      : api.unknownMetric('Valid until', { note: q.when && q.when !== '—' ? `Updated ${q.when}` : 'No expiry date set' }, { icon: 'event' })
+  ];
+
+  const lineItemsBody = lineItems.length
+    ? `${table({
+        cols: [
+          { label: 'Description', key: 'description', strong: true },
+          { label: 'Qty', num: true, get: r => (r.qty === null || r.qty === undefined ? '—' : `${r.qty}${r.unit ? ` ${r.unit}` : ''}`) },
+          { label: 'Unit price', num: true, get: r => fmtMoney(r.rate) },
+          { label: 'Amount', num: true, strong: true, get: r => fmtMoney(r.amount) }
+        ],
+        rows: lineItems
+      })}
+      <div class="quote-totals" data-quote-totals>
+        <div class="quote-totals__row"><span>Subtotal</span><strong>${esc(fmtMoney(q.subtotal))}</strong></div>
+        <div class="quote-totals__row"><span>Tax</span><strong>${esc(fmtMoney(q.tax))}</strong></div>
+        <div class="quote-totals__row quote-totals__row--grand"><span>Total</span><strong>${esc(fmtMoney(q.total))}</strong></div>
+      </div>`
+    : empty({
+        icon: 'receipt_long',
+        title: 'No line items recorded',
+        note: 'Line items attached to this estimate will appear here.'
+      });
+
+  const metaRows = [
+    { icon: 'person', title: 'Customer', meta: q.customer || '—', side: quoteStatusPill(q.status, q.status_label) },
+    ...(q.number ? [{ icon: 'tag', title: 'Quote version', meta: q.number }] : []),
+    ...(q.sent_at ? [{ icon: 'send', title: 'Sent', meta: q.sent_at }] : []),
+    ...(q.accepted_at ? [{ icon: 'check_circle', title: 'Accepted', meta: q.accepted_at }] : []),
+    ...(q.valid_until && q.valid_until !== '—' ? [{ icon: 'event', title: 'Valid until', meta: q.valid_until }] : []),
+    ...(q.when && q.when !== '—' ? [{ icon: 'schedule', title: 'Last updated', meta: q.when }] : [])
+  ];
+
+  return `${pageHead({
+    eyebrow: 'Quotes & estimates',
+    title: q.title || 'Quote detail',
+    sub: subParts.join(' · ') || 'Estimate details and line items.',
+    actions: [
+      { label: 'All quotes', icon: 'arrow_back', href: '#/quotes' },
+      { label: 'Jobs & quotes', icon: 'construction', href: '#/customers/jobs' }
+    ]
+  })}
+  ${banner}
+  ${truncationNotice(d)}
+  <div data-quotes-view="detail" data-quote-id="${esc(q.id)}">
+    ${tiles(summaryTiles)}
+    <div data-quote-line-items>
+      ${block({
+        title: `Line items (${lineItems.length})`,
+        icon: 'receipt_long',
+        flush: lineItems.length > 0,
+        body: lineItemsBody
+      })}
+    </div>
+    ${block({ title: 'Quote details', icon: 'info', flush: true, body: rows(metaRows) })}
+    ${q.notes ? block({ title: 'Notes', icon: 'notes', body: openText(q.notes) }) : ''}
+  </div>`;
+}

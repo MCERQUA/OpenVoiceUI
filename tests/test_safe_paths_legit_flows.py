@@ -178,6 +178,23 @@ def test_uploads_serve_regular_file_with_ranges(monkeypatch, tmp_path):
     assert r.status_code == 206 and r.get_data() == b"234"
 
 
+def test_uploads_download_param_forces_attachment(monkeypatch, tmp_path):
+    import routes.static_files as sf
+    up = tmp_path / "up"
+    up.mkdir()
+    monkeypatch.setattr(sf, "UPLOADS_DIR", up)
+    monkeypatch.setattr(sf, "UPLOADS_REQUIRE_AUTH", False, raising=False)
+    (up / "my song.mp3").write_bytes(b"ID3audio")
+    c = _client(sf.static_files_bp)
+    plain = c.get("/uploads/my song.mp3")
+    assert plain.status_code == 200 and "attachment" not in plain.headers.get("Content-Disposition", "")
+    dl = c.get("/uploads/my song.mp3?download=1")
+    assert dl.status_code == 200 and dl.get_data() == b"ID3audio"
+    assert dl.headers["Content-Disposition"] == 'attachment; filename="my song.mp3"'
+    # traversal handling unchanged: still refused with the flag set
+    assert c.get("/uploads/../etc/passwd?download=1").status_code in (400, 404)
+
+
 def test_private_dir_is_0700_and_tempdir_points_there(monkeypatch, tmp_path):
     import tempfile
     import services.private_dir as pd
