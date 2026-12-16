@@ -18,6 +18,7 @@ import json
 import os
 import re
 import threading
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -26,6 +27,12 @@ from werkzeug.serving import make_server
 
 from app import create_app
 from routes.hub_connectors import CONNECTOR_IDS, hub_connectors_bp
+
+
+@pytest.fixture(autouse=True)
+def _mesh_domain(monkeypatch):
+    """Lane addresses come from OVU_MESH_DOMAIN (no deployment's domain in code); a fake one here."""
+    monkeypatch.setenv('OVU_MESH_DOMAIN', 'lanes.test')
 
 OWNER_A = 'user_owner_a'
 OWNER_B = 'user_owner_b'
@@ -411,7 +418,7 @@ def test_auth_gates_and_invite_sent_isolation_and_path_tricks(monkeypatch, tmp_p
     assert c.get('/connect/v1/connectors', headers={'X-Agent-Key': KEY_A}).status_code == 200
     assert c.post('/connect/v1/connectors/google_ads/invite-sent', headers={'X-Agent-Key': KEY_A}).status_code == 403
 
-    # Owner session -> valid invite-sent delivers ONLY to tenant-a-sms@<mesh-domain>
+    # Owner session -> valid invite-sent delivers ONLY to tenant-a-sms@lanes.test
     _as_clerk(monkeypatch, OWNER_A)
     r_ok = c.post('/connect/v1/connectors/google_ads/invite-sent')
     assert r_ok.status_code == 200
@@ -419,7 +426,7 @@ def test_auth_gates_and_invite_sent_isolation_and_path_tricks(monkeypatch, tmp_p
     assert j_ok['ok'] is True and isinstance(j_ok['event_id'], str)
     assert len(dispatched) == 1
     assert dispatched[0]['tenant'] == 'tenant-a'
-    assert dispatched[0]['lane'] == 'tenant-a-sms@<mesh-domain>'
+    assert dispatched[0]['lane'] == 'tenant-a-sms@lanes.test'
     assert dispatched[0]['connector_id'] == 'google_ads'
 
     # Unknown connector and path tricks refused (>= 400)
@@ -536,7 +543,7 @@ def test_contract_13_checks_live_http(monkeypatch, tmp_path):
         assert s_inv == 200 and j_inv and j_inv.get('ok') is True and isinstance(j_inv.get('event_id'), str)
         # T9: invite event lands ONLY in A's own agent inbox
         assert len(inboxes['tenant-a']) == 1 and len(inboxes['tenant-b']) == 0
-        assert inboxes['tenant-a'][0]['lane'] == 'tenant-a-sms@<mesh-domain>'
+        assert inboxes['tenant-a'][0]['lane'] == 'tenant-a-sms@lanes.test'
         # T10 (3 checks): path tricks refused (>=400)
         for bad in ('../x', 'google_ads/../../social', '%2e%2e'):
             assert call(ck_a, 'POST', f'/connect/v1/connectors/{bad}/invite-sent')[0] >= 400, bad
@@ -545,3 +552,191 @@ def test_contract_13_checks_live_http(monkeypatch, tmp_path):
             assert all(('invite_address' not in c) or isinstance(c['invite_address'], str) for c in j['connectors'])
     finally:
         srv.shutdown()
+
+
+def test_api_prefix_mount_returns_200_for_connector_card(monkeypatch, tmp_path):
+    """Host 769 follow-up: connector-card.js calls /api/connect/v1/connectors — must return 200, not 404."""
+    omap = tmp_path / 'owner-map.json'
+    omap.write_text(json.dumps({'tenant-a': ['chA']}), encoding='utf-8')
+    dispatched = []
+    app = _make_app(
+        monkeypatch,
+        tenant='tenant-a',
+        owner_map_path=omap,
+        invite_email='ops@example.invalid',
+        dispatcher=lambda **kw: dispatched.append(kw),
+    )
+    _as_clerk(monkeypatch, OWNER_A)
+    c = app.test_client()
+
+    r_list = c.get('/api/connect/v1/connectors')
+    assert r_list.status_code == 200
+    cards = _by_id(r_list.get_json())
+    assert set(cards.keys()) == set(CONNECTOR_IDS)
+
+    # Tenant parameter is still refused on /api/connect/v1/*
+    r_refused = c.get('/api/connect/v1/connectors?tenant=tenant-b')
+    assert r_refused.status_code == 403
+    assert r_refused.get_json()['code'] == 'tenant_param_refused'
+
+    # Single-connector & invite-sent also work under /api/connect/v1/*
+    assert c.get('/api/connect/v1/connectors/google_ads').status_code == 200
+    r_inv = c.post('/api/connect/v1/connectors/google_ads/invite-sent')
+    assert r_inv.status_code == 200
+    assert r_inv.get_json()['ok'] is True
+    assert len(dispatched) == 1 and dispatched[0]['lane'] == 'tenant-a-sms@lanes.test'
+
+
+def test_social_connector_agrees_with_feed_inbound_slice_positive_and_negative(monkeypatch, tmp_path):
+    """Host 481 Batch 1 PR 2: in a tenant container (POSTIZ_OWNER_MAP unset), absent or empty
+    feed-inbound/social-channels.json slice returns not_connected (agreeing with /soc/integrations),
+    while malformed / cross-tenant / stale slices still fail closed as refused (403)."""
+    db_dir = tmp_path / 'tenant_db'
+    db_dir.mkdir()
+    monkeypatch.delenv('POSTIZ_OWNER_MAP', raising=False)
+    monkeypatch.setenv('HUB_SOCIAL_CONNECT_URL', 'https://connect.social.example/start')
+
+    app = _make_app(
+        monkeypatch,
+        tenant='tenant-a',
+        owner_map_path=None,
+    )
+    app.config['POSTIZ_OWNER_MAP'] = None
+    app.config['BIZ_DB_DIR'] = str(db_dir)
+    _as_clerk(monkeypatch, OWNER_A)
+    c = app.test_client()
+
+    # Positive 1: absent slice file -> not_connected (+ connect_url), HTTP 200 (never refused)
+    r_absent = c.get('/api/connect/v1/connectors/social')
+    assert r_absent.status_code == 200
+    j_absent = r_absent.get_json()
+    assert j_absent['connected'] is False
+    assert j_absent['status'] == 'not_connected'
+    assert j_absent['connect_url'] == 'https://connect.social.example/start'
+
+    # Positive 2: valid fresh empty slice (exact test-dev shape) -> not_connected, HTTP 200
+    slice_path = db_dir / 'feed-inbound' / 'social-channels.json'
+    slice_path.parent.mkdir(parents=True, exist_ok=True)
+    now_iso = datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
+    slice_path.write_text(json.dumps({
+        'schema': 'feed-inbound/1',
+        'tenant': 'tenant-a',
+        'as_of': now_iso,
+        'source': 'host:postiz-owner-map',
+        'channels': [],
+    }), encoding='utf-8')
+    r_empty = c.get('/api/connect/v1/connectors/social')
+    assert r_empty.status_code == 200
+    assert r_empty.get_json()['status'] == 'not_connected'
+    assert r_empty.get_json()['connected'] is False
+
+    # Positive 3: valid fresh populated slice -> connected, HTTP 200
+    slice_path.write_text(json.dumps({
+        'schema': 'feed-inbound/1',
+        'tenant': 'tenant-a',
+        'as_of': now_iso,
+        'source': 'host:postiz-owner-map',
+        'channels': [{'id': 'ch1', 'name': 'Tenant A FB', 'platform': 'facebook'}],
+    }), encoding='utf-8')
+    r_conn = c.get('/api/connect/v1/connectors/social')
+    assert r_conn.status_code == 200
+    j_conn = r_conn.get_json()
+    assert j_conn['connected'] is True and j_conn['status'] == 'connected'
+    assert j_conn['account'] == 'Tenant A FB'
+
+    # Negative 1: cross-tenant slice mismatch -> MUST fail closed (refused, HTTP 403)
+    slice_path.write_text(json.dumps({
+        'schema': 'feed-inbound/1',
+        'tenant': 'tenant-b',
+        'as_of': now_iso,
+        'channels': [{'id': 'chB', 'name': 'Tenant B FB', 'platform': 'facebook'}],
+    }), encoding='utf-8')
+    r_xtenant = c.get('/api/connect/v1/connectors/social')
+    assert r_xtenant.status_code == 403
+    assert r_xtenant.get_json()['status'] == 'refused'
+    assert 'Tenant B FB' not in json.dumps(r_xtenant.get_json())
+
+    # Negative 2: malformed JSON slice -> MUST fail closed (refused, HTTP 403)
+    slice_path.write_text('{not-json', encoding='utf-8')
+    r_bad = c.get('/api/connect/v1/connectors/social')
+    assert r_bad.status_code == 403
+    assert r_bad.get_json()['status'] == 'refused'
+
+
+def test_generic_connectors_and_request_endpoint_positive_and_negative(monkeypatch, tmp_path):
+    """Host 481 Batch 1 PR 1: 4 new generic connectors + owner-only POST /request."""
+    omap = tmp_path / 'owner-map.json'
+    omap.write_text(json.dumps({'tenant-a': ['chA']}), encoding='utf-8')
+    dispatched = []
+    monkeypatch.setenv('HUB_META_ADS_CONNECT_URL', 'https://meta.example/connect/start')
+    monkeypatch.setenv('HUB_ACCOUNTING_CONNECT_URL', 'javascript:alert(1)')  # negative control: non-https dropped
+
+    app = _make_app(
+        monkeypatch,
+        tenant='tenant-a',
+        owner_map_path=omap,
+        invite_email='ops@example.invalid',
+        dispatcher=lambda **kw: dispatched.append(kw),
+    )
+    _as_clerk(monkeypatch, OWNER_A)
+    c = app.test_client()
+
+    r_list = c.get('/api/connect/v1/connectors')
+    assert r_list.status_code == 200
+    cards = _by_id(r_list.get_json())
+    for cid in ('meta_ads', 'payments_processor', 'accounting', 'booking_calendar'):
+        assert cid in cards
+        assert cards[cid]['connected'] is False
+        assert cards[cid]['status'] == 'not_connected'
+        assert 'invite_address' not in cards[cid]
+    assert cards['meta_ads']['connect_url'] == 'https://meta.example/connect/start'
+    assert 'connect_url' not in cards['accounting']  # non-https dropped
+
+    # Single-connector GET works for generic connectors
+    r_one = c.get('/api/connect/v1/connectors/payments_processor')
+    assert r_one.status_code == 200
+    assert r_one.get_json()['id'] == 'payments_processor'
+
+    # Positive: owner POST /request delivers structured task ONLY to tenant-a-sms@lanes.test
+    r_req = c.post('/api/connect/v1/connectors/payments_processor/request')
+    assert r_req.status_code == 200
+    j_req = r_req.get_json()
+    assert j_req['ok'] is True and j_req['connector_id'] == 'payments_processor'
+    assert j_req['event_id'].startswith('req-tenant-a-payments_processor-')
+    assert len(dispatched) == 1
+    assert dispatched[0]['lane'] == 'tenant-a-sms@lanes.test'
+    assert 'connector-request-payments_processor' in dispatched[0]['subject']
+
+    # Negative: agent key refused (403 owner_only)
+    r_agent = c.post('/api/connect/v1/connectors/meta_ads/request', headers={'X-Agent-Key': KEY_A})
+    assert r_agent.status_code == 403
+    assert r_agent.get_json()['code'] == 'owner_only'
+
+    # Negative: tenant param refused (403 tenant_param_refused)
+    r_tparam = c.post('/api/connect/v1/connectors/meta_ads/request?tenant=tenant-b')
+    assert r_tparam.status_code == 403
+    assert r_tparam.get_json()['code'] == 'tenant_param_refused'
+
+    # Negative: unknown connector id + path traversal refused
+    for bad in ('nope', '../x', 'meta_ads/../../social', '%2e%2e'):
+        r_bad = c.post(f'/api/connect/v1/connectors/{bad}/request')
+        assert r_bad.status_code >= 400, bad
+
+    # Negative: unauthenticated refused (401)
+    _as_clerk(monkeypatch, None)
+    assert c.post('/api/connect/v1/connectors/booking_calendar/request').status_code == 401
+
+
+
+def test_invite_sent_refused_locally_when_no_mesh_domain(monkeypatch, tmp_path):
+    omap = tmp_path / 'owner-map.json'
+    omap.write_text(json.dumps({'tenant-a': ['chA']}), encoding='utf-8')
+    dispatched = []
+    app = _make_app(monkeypatch, tenant='tenant-a', owner_map_path=omap,
+                    dispatcher=lambda **kw: dispatched.append(kw))
+    c = app.test_client()
+    monkeypatch.delenv('OVU_MESH_DOMAIN', raising=False)
+    _as_clerk(monkeypatch, OWNER_A)
+    r = c.post('/connect/v1/connectors/google_ads/invite-sent')
+    assert r.status_code == 503 and r.get_json()['code'] == 'mesh_not_configured'
+    assert dispatched == []

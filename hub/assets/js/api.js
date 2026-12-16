@@ -11,7 +11,7 @@
    docs/jambot/client-dashboard-architecture.md for the evidence behind each.
    ========================================================================== */
 
-import { normalize, ADAPTERS } from './adapters.js';
+import { normalize, ADAPTERS, buildCatalogSummary } from './adapters.js';
 
 /* MODE — 'fixture' | 'live', decided ONCE at load from where the app is served:
      - live    on a tenant's own address under /hub/ (https://<tenant>.jam-bot.com/hub/), where the
@@ -73,6 +73,9 @@ export const SOURCES = {
   'account.state':   { live:null,                         fixture:'account-state.json', ready:'partial',
                        note:'ACCOUNT-STATE.md is markdown; needs a JSON emitter (Phase 0)' },
   'course.state':    { live:`${BASE}/course/state`,       fixture:'course.json',        ready:'live' },
+  // spam checklist: per-business tenant-scoped endpoint (GET /api/biz/v1/spam/checklist),
+  // fed from docs/jambot/client-spam-reduction-checklist.md + each tenant's own measured audit state.
+  'spam.checklist':  { live:`${BIZ_BASE}/spam/checklist`, fixture:'spam-checklist.json', ready:'live' },
   'course.next':     { live:`${BASE}/course/next`,        fixture:'course-next.json',   ready:'live' },
   'seo.snapshots':   { live:`${BASE}/seo/snapshots`,      fixture:'seo.json',           ready:'live',
                        needsDomain:true },
@@ -82,9 +85,24 @@ export const SOURCES = {
   // accumulated keyword ranks (newest first as served; each row carries its own queriedAt, so it can be stale)
   'seo.keywords':    { live:`${BASE}/seo/accumulated/keywords`, fixture:null,          ready:'live',
                        needsDomain:true },
-  'seo.local':       { live:`${BASE}/seo/accumulated/local`, fixture:null,             ready:'live' },
-  'seo.backlinks':   { live:`${BASE}/seo/accumulated/backlinks`, fixture:null,         ready:'live' },
+  'seo.local':       { live:`${BASE}/seo/accumulated/local`, fixture:null,             ready:'live',
+                       needsDomain:true },
+  'seo.backlinks':   { live:`${BASE}/seo/accumulated/backlinks`, fixture:null,         ready:'live',
+                       needsDomain:true },
   'seo.reports':     { live:`${BASE}/seo/reports`,        fixture:'seo-reports.json',   ready:'live' },
+  'seo.audits':      { live:`${BASE}/seo/accumulated/audits`, fixture:null,            ready:'live',
+                       needsDomain:true },
+  'seo.competitors': { live:`${BASE}/seo/accumulated/competitors`, fixture:null,       ready:'live',
+                       needsDomain:true },
+  'seo.alerts':      { live:`${BASE}/seo/alerts`,         fixture:null,                ready:'live',
+                       needsDomain:true },
+  'seo.tracked':     { live:`${BASE}/seo/tracked-keywords`, fixture:null,              ready:'live',
+                       needsDomain:true },
+  'seo.ai':          { live:[`${BASE}/seo/accumulated/content-monitor`, [`${BASE}/seo/history`, { tool: 'ai_visibility' }]],
+                                                          fixture:null,                ready:'live',
+                       needsDomain:true },
+  'seo.localGrid':   { live:`${BASE}/seo/local-grid/runs`, fixture:null,               ready:'live',
+                       needsDomain:true },
   // leads.stats = stats + the newest 4 rows (the view's "recent" list); two real endpoints, one view model
   'leads.stats':     { live:[`${BASE}/leads/stats`, [`${BASE}/leads`, { limit: 4 }]],
                                                           fixture:'leads.json',         ready:'live' },
@@ -97,10 +115,31 @@ export const SOURCES = {
                                                           fixture:'crm.json',         ready:'live' },
   'social.pending':  { live:null,                         fixture:'social.json',        ready:'partial',
                        note:'OneUp retired; social connects via Postiz proxy and pack:social' },
-  'media.state':     { live:null,                         fixture:'media.json',         ready:'partial',
-                       note:'media-studio/state.json per tenant; 9 of 18 have a manifest' },
-  'brand.kit':       { live:null,                         fixture:'brand.json',         ready:'partial',
-                       note:'4 fragmented stores; needs a unifier' },
+  /* Top-level Social Media section (Wave-1 PR3): strictly Clerk-authenticated same-origin
+     /api/biz/v1/packs + /api/biz/v1/soc/* per caller tenant. Zero :6350 /social-api/api/social/*
+     calls, zero unauthenticated feeds, zero fixtures in live mode. */
+  'biz.packs':        { live:`${BIZ_BASE}/packs`,            fixture:null, ready:'live',
+                        note:'Enabled biz/v1 packs for this business' },
+  'soc.posts':        { live:[[`${BIZ_BASE}/soc/posts`, { view: 'all' }]], fixture:null, ready:'live',
+                        note:'Social posts via Clerk-authenticated /api/biz/v1/soc/posts' },
+  'soc.calendar':     { live:`${BIZ_BASE}/soc/calendar`,     fixture:null, ready:'live',
+                        note:'Social calendar via Clerk-authenticated /api/biz/v1/soc/calendar' },
+  'soc.integrations': { live:`${BIZ_BASE}/soc/integrations`, fixture:null, ready:'live',
+                        note:'Connected social accounts via Clerk-authenticated /api/biz/v1/soc/integrations' },
+  'soc.settings':     { live:`${BIZ_BASE}/soc/settings`,     fixture:null, ready:'live',
+                        note:'Social settings via Clerk-authenticated /api/biz/v1/soc/settings' },
+  'media.state':     { live:`${BIZ_BASE}/media/uploads`,  fixture:'media.json',         ready:'live',
+                       note:'Per-tenant uploaded media index (images, audio, video, docs) from /api/biz/v1/media/uploads' },
+  'brand.kit':       { live:`${BIZ_BASE}/brand-kit`,      fixture:'brand.json',         ready:'live',
+                       note:'Per-tenant brand kit from server-side uploads/ (/api/biz/v1/brand-kit)' },
+  'brand.vision':    { live:`${BIZ_BASE}/brand/vision`,   fixture:null,                 ready:'live',
+                       note:'JamBot internal brand/vision/journey view (Step 1, test-dev only, /api/biz/v1/brand/vision)' },
+  'content.articles':{ live:null,                         fixture:null,                 ready:'live',
+                       note:'Tenant website articles via api.getWebsiteArticles(domainFolder)' },
+  'content.qc':      { live:null,                         fixture:null,                 ready:'live',
+                       note:'Tenant website article QC via api.getWebsiteQc(domainFolder)' },
+  'content.calendar':{ live:null,                         fixture:null,                 ready:'live',
+                       note:'Tenant website content automation & sessions via api.getWebsiteCalendar(domainFolder)' },
   'articles.index':  { live:null,                         fixture:'articles.json',      ready:'none',
                        note:'~92 files on disk, no index exists' },
   'website.builds':  { live:null,                         fixture:'website.json',       ready:'partial',
@@ -108,10 +147,16 @@ export const SOURCES = {
   'website.sites':   { live:`${BASE}/websites/available`, fixture:null,                 ready:'live' },
   'ask.requests':    { live:[[`${BIZ_BASE}/task`, { where: JSON.stringify({ hub_ask: true }), limit: 50, sort: '-created_at' }]],
                        fixture:null,                      ready:'live' },
+  'ask.history':     { live:`${BIZ_BASE}/ask/history`,    fixture:null,                 ready:'live',
+                       note:'redacted tenant-scoped conversation transcripts and hub asks from /api/biz/v1/ask/history' },
   'calendar.items':  { live:null,                         fixture:'calendar.json',      ready:'none',
                        note:'NO calendar exists anywhere — zero future-dated items fleet-wide' },
   'jobs.list':       { live:[[`${BIZ_BASE}/job`, { limit: 200, sort: '-updated_at', include: 'contact' }]],
                                                           fixture:'jobs.json',          ready:'live' },
+  'estimates.list':  { live:[[`${BIZ_BASE}/estimate`, { limit: 200, sort: '-updated_at', include: 'contact' }],
+                             [`${BIZ_BASE}/line_item`, { where: JSON.stringify({ parent_collection: 'estimate' }), limit: 500 }]],
+                                                          fixture:'quotes.json',        ready:'live',
+                       note:'Quotes/estimates and estimate line items from /api/biz/v1/estimate + /line_item (server-filtered parent_collection=estimate)' },
   'billing.summary': { live:null,                         fixture:null,                 ready:'none',
                        note:'no client billing system exists' },
   'traffic.gsc':     { live:null,                         fixture:null,                 ready:'none',
@@ -131,35 +176,55 @@ export const SOURCES = {
                            [`${ADS_BASE}/tables/campaign_by_date`, { limit: 5000 }]], fixture:null, ready:'live' },
   'ads.terms':     { live:[[`${ADS_BASE}/tables/search_terms`, { limit: 5000 }]], fixture:null, ready:'live' },
   'ads.adtext':    { live:[[`${ADS_BASE}/tables/ads`, { limit: 200 }]], fixture:null, ready:'live' },
+  'ads.share':     { live:[[`${ADS_BASE}/tables/impression_share_by_date`, { limit: 5000 }]], fixture:null, ready:'live' },
+  'ads.segments':  { live:[[`${ADS_BASE}/tables/segment_by_date`, { limit: 5000 }]], fixture:null, ready:'live' },
+  'ads.keywords':  { live:[[`${ADS_BASE}/tables/keywords`, { limit: 2000 }]], fixture:null, ready:'live' },
+  'ads.adquality': { live:[[`${ADS_BASE}/tables/ads`, { limit: 200 }]], fixture:null, ready:'live' },
+  'ads.tracking':  { live:[[`${ADS_BASE}/tables/conversion_actions`, { limit: 200 }],
+                           [`${ADS_BASE}/tables/conversion_by_date`, { limit: 5000 }]], fixture:null, ready:'live' },
   'ads.requests':  { live:[[`${BIZ_BASE}/task`, { where: JSON.stringify({ ads_request: true }), limit: 200, sort: '-updated_at' }]],
                      fixture:null, ready:'live' },
-  // the business's own registered canvas pages -> the "Your Tools" menu (live only; no demo equivalent)
+  // Your Tools catalog (primary live endpoint: merged canvas-manifest + app_pages; fixture has test_data:true)
+  'tools.catalog': { live:`${BIZ_BASE}/tools/catalog`, fixture:'tools-catalog.json', ready:'live',
+                     note:'Unified tenant canvas & business tools catalog from /api/biz/v1/tools/catalog' },
+  // legacy registry/pages fallback for older backends (live only; no demo equivalent)
   'tools.pages':   { live:`${BIZ_BASE}/registry/pages`, fixture:null, ready:'live' },
   'ads.updates':   { live:[[`${BIZ_BASE}/ads_update`, { limit: 200, sort: '-created_at' }]], fixture:null, ready:'live' },
   'ads.tests':     { live:[[`${BIZ_BASE}/ads_experiment`, { limit: 200, sort: '-updated_at' }]], fixture:null, ready:'live' },
   'ads.golive':    { live:[[`${BIZ_BASE}/ads_go_live_step`, { limit: 200, sort: 'n' }]], fixture:null, ready:'live' },
-  'finance.pnl':      { live:null, fixture:null, ready:'none', note:'no accounting/POS integration exists' },
+  'finance.overview': { live:[[`${BIZ_BASE}/payment`, { limit: 500, sort: '-paid_at' }], [`${BIZ_BASE}/cost_entry`, { limit: 500, sort: '-date' }], [`${BIZ_BASE}/invoice`, { limit: 200, sort: '-updated_at' }]],
+                        fixture:null, ready:'live', note:'revenue, expenses, net and recent transactions computed from /api/biz/v1/payment, /cost_entry and /invoice' },
+  'finance.pnl':      { live:[[`${BIZ_BASE}/payment`, { limit: 500, sort: '-paid_at' }], [`${BIZ_BASE}/cost_entry`, { limit: 500, sort: '-date' }]],
+                        fixture:null, ready:'live', note:'month-by-month revenue, expenses and net computed from /api/biz/v1/payment + /cost_entry (accounting import remains separate)' },
   'finance.invoices': { live:null, fixture:null, ready:'none', note:'no client-side invoicing system exists (distinct from Account > Billing, which is JamBot billing the client)' },
-  'finance.expenses': { live:null, fixture:null, ready:'none', note:'no expense tracking system exists' },
-  'finance.vendors':  { live:null, fixture:null, ready:'none', note:'no vendor/supplier system exists' },
-  'finance.tax':      { live:null, fixture:null, ready:'none', note:'no tax/compliance tracking exists' },
+  'finance.expenses': { live:[[`${BIZ_BASE}/cost_entry`, { limit: 500, sort: '-date' }]],
+                        fixture:null, ready:'live', note:'recorded business expenses from /api/biz/v1/cost_entry' },
+  'finance.vendors':  { live:[[`${BIZ_BASE}/contact`, { limit: 200, sort: 'name' }]],
+                        fixture:null, ready:'live', note:'suppliers and vendors from /api/biz/v1/contact filtered strictly to type in (supplier, vendor)' },
+  'finance.tax':      { live:[[`${BIZ_BASE}/tax_filing`, { limit: 200, sort: '-due_on' }], [`${BIZ_BASE}/invoice`, { limit: 500, sort: '-issued_on' }], [`${BIZ_BASE}/cost_entry`, { limit: 500, sort: '-date' }]],
+                        fixture:null, ready:'live', note:'tax tracking from /api/biz/v1/tax_filing, /invoice (tax_amount) and /cost_entry (tax_amount); tracking only, never files or pays' },
   'inventory.products':{ live:[[`${BIZ_BASE}/product`, { limit: 200, sort: 'name' }]], fixture:null, ready:'live',
                          note:'fixture mode: no product catalog in the demo; live: the business\'s own product records' },
-  'inventory.stock':  { live:null, fixture:null, ready:'none', note:'no stock-level tracking exists' },
+  'inventory.stock':  { live:[[`${BIZ_BASE}/product`, { limit: 200, sort: 'name' }], [`${BIZ_BASE}/stock_move`, { limit: 500, sort: '-date' }]],
+                        fixture:null, ready:'live', note:'computed stock levels and low-stock alerts from /api/biz/v1/product + /api/biz/v1/stock_move' },
+  'schedule.items':   { live:[[`${BIZ_BASE}/job`, { limit: 200, sort: '-updated_at' }], [`${BIZ_BASE}/event`, { limit: 200, sort: '-date' }]],
+                        fixture:null, ready:'live', note:'scheduled jobs (scheduled_at) and calendar events from /api/biz/v1/job + /api/biz/v1/event' },
   'schedule.appointments': { live:null, fixture:null, ready:'none', note:'no booking/appointments system exists (distinct from Content > Calendar, which is the marketing content calendar)' },
-  'support.tickets':  { live:null, fixture:null, ready:'none', note:'a ticket system exists elsewhere in JamBot infra but is not wired into JamDash yet' },
-  'account.staffSchedule': { live:null, fixture:null, ready:'none', note:'no staff scheduling/payroll system exists' },
-  'account.locations':{ live:null, fixture:null, ready:'none', note:'business profile models exactly one location today; multi-location is not built' },
+  'support.tickets':  { live:`${BIZ_BASE}/support/tickets`, fixture:null, ready:'live', note:'per-tenant support ticket slice from /api/biz/v1/support/tickets' },
+  'account.staffSchedule': { live:[[`${BIZ_BASE}/time_entry`, { limit: 200, sort: '-date' }], [`${BIZ_BASE}/person`, { limit: 200 }], [`${BIZ_BASE}/job`, { limit: 200 }]],
+                             fixture:null, ready:'live', note:'crew hours and logged shifts from /api/biz/v1/time_entry, /person and /job (payroll rates remain unbacked)' },
+  'account.locations':{ live:[[`${BIZ_BASE}/company`, { limit: 1 }]], fixture:null, ready:'live', note:'primary business location, service areas, ZIPs, hours and timezone from /api/biz/v1/company' },
+  'account.autonomy': { live:`${BIZ_BASE}/autonomy`, fixture:null, ready:'live', note:'per-tenant social approval rules, ads guard summary and hard-stop rails from /api/biz/v1/autonomy' },
 
-  /* team comms (2026-09-30, acme's ask) — fixtures show the structure:
+  /* team comms (2026-09-30, design brief) — fixtures show the structure:
      roster, employer↔employee threads with attachments, shared-file index.
      A real build needs message persistence, file storage and an
      employee-facing surface (login or SMS/email bridge) — host wires it. */
   'team.roster':  { live:[[`${BIZ_BASE}/person`, { limit: 200 }]], fixture:'team.json', ready:'live' },
-  'team.threads': { live:null, fixture:'team.json', ready:'none', note:'no team messaging collection in the biz/v1 SDK; chat is an in-session demo until a messaging backend is wired' },
-  'team.files':   { live:null, fixture:'team.json', ready:'none', note:'no shared file-store collection in the biz/v1 SDK (document exists but is not a chat-attachment store); uploads are local-preview only until wired' },
+  'team.threads': { live:[[`${BIZ_BASE}/team_message`, { limit: 200, sort: '-created_at' }], [`${BIZ_BASE}/person`, { limit: 200 }]], fixture:'team.json', ready:'live', note:'read-only Phase 1 team messages from /api/biz/v1/team_message + /person' },
+  'team.files':   { live:[[`${BIZ_BASE}/files`, { limit: 200 }]], fixture:'team.json', ready:'live', note:'tenant-scoped stored files from /api/biz/v1/files' },
 
-  /* payments (2026-09-30, acme's ask) — the "get paid" surface, distinct
+  /* payments (2026-09-30, design brief) — the "get paid" surface, distinct
      from Finances (the accounting view). A Stripe-class processor is the
      intended backing: links charge cards, invoices carry Pay Now, payouts
      batch to the bank. Host wires it when the client picks a processor. */
@@ -168,7 +233,7 @@ export const SOURCES = {
      (no payout/banking collection) and come back null -> rendered "not connected". */
   'payments.summary':  { live:`${BIZ_BASE}/hub/summary`, fixture:'payments.json', ready:'partial',
                        note:'collected/awaiting/overdue come from your invoices and payments; payouts and ' +
-                            'card share need a payment processor, which is not connected yet' },
+                            'card share are ready once a payment processor is linked' },
   'payments.recent':   { live:[[`${BIZ_BASE}/payment`, { limit: 6, sort: '-paid_at' }]], fixture:null, ready:'live' },
   'payments.invoices': { live:[[`${BIZ_BASE}/invoice`, { limit: 200, sort: '-updated_at', include: 'contact' }]],
                        fixture:'payments.json', ready:'live' },
@@ -176,7 +241,21 @@ export const SOURCES = {
                        note:'no payment-link collection in the biz/v1 SDK (company/contact/lead/job/estimate/line_item/' +
                             'invoice/payment/cost_entry/time_entry/product/stock_move/document/event/task/person)' },
   'payments.payouts':  { live:null, fixture:'payments.json', ready:'none',
-                       note:'no payout/banking collection in the biz/v1 SDK — payment records exist but nothing models a bank deposit batch' }
+                       note:'no payout/banking collection in the biz/v1 SDK — payment records exist but nothing models a bank deposit batch' },
+
+  /* Takeoffs (JamDash x Takeoff P0 rev4 contract, /api/biz/v1/takeoff/...).
+     Live mode reads OpenVoiceUI routes/biz_takeoff.py and NEVER falls back to fixtures.
+     Fixture mode reads public/data/takeoffs.json + takeoff-job.json (all marked test_data: true). */
+  'takeoff.list':      { live:`${BIZ_BASE}/takeoff/jobs`, fixture:'takeoffs.json', ready:'live',
+                         note:'Per-tenant takeoff job list from /api/biz/v1/takeoff/jobs' },
+  'takeoff.archive':   { live:`${BIZ_BASE}/takeoff/archive`, fixture:null, ready:'live',
+                         note:'Unified per-tenant Takeoffs & Quotes archive (new system, business/jobs.json, canvas-pages/*takeoff*.html)' },
+  'takeoff.get':       { live:`${BIZ_BASE}/takeoff/jobs/:job`, fixture:'takeoff-job.json', ready:'live',
+                         note:'Single takeoff job detail via api.getTakeoffJob(jobId) -> /api/biz/v1/takeoff/jobs/<job>' },
+  'takeoff.revDetail': { live:`${BIZ_BASE}/takeoff/jobs/:job/rev/:rev`, fixture:null, ready:'live',
+                         note:'Per-revision detail via api.getTakeoffRevDetail(jobId, rev) -> /api/biz/v1/takeoff/jobs/<job>/rev/<rev>' },
+  'takeoff.status':    { live:`${BIZ_BASE}/takeoff/jobs/:job/status`, fixture:null, ready:'live',
+                         note:'Server-reported job progress via api.getTakeoffStatus(jobId) -> /api/biz/v1/takeoff/jobs/<job>/status' }
 };
 
 const cache = new Map();
@@ -189,7 +268,7 @@ const rawCache = new Map();   // one network read per URL+params per page load (
      the hostname (a mismatch is refused there, so it is never a trust token).
    Errors carry a plain reason the views can show; HTTP status is kept on err.status. */
 export class LiveError extends Error {
-  constructor(message, status) { super(message); this.name = 'LiveError'; this.status = status; }
+  constructor(message, status, code) { super(message); this.name = 'LiveError'; this.status = status; if (code) this.code = code; }
 }
 function plainHttp(status) {
   if (status === 401) return 'you are signed out — sign in again to see this';
@@ -199,15 +278,32 @@ function plainHttp(status) {
   if (status >= 500) return 'the server had a problem answering';
   return `the server answered ${status}`;
 }
+const NETWORK_RETRY_DELAY_MS = 400;
+// Cloudflare origin-edge transient statuses (520-525) + status 0 (network/transport drop).
+// Only liveJson (GETs) retries these once; normal 4xx/5xx (401/500/502/503) never retry.
+const TRANSIENT_EDGE_STATUSES = new Set([0, 520, 521, 522, 523, 524, 525]);
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 async function liveJson(url, params = {}) {
   const q = { ...params };
   if (url.startsWith(BIZ_BASE)) delete q.tenant; else q.tenant = tenant();
   for (const k of Object.keys(q)) if (q[k] === undefined || q[k] === null || q[k] === '') delete q[k];
   const qs = new URLSearchParams(q).toString();
+  const fullUrl = qs ? `${url}?${qs}` : url;
+  const init = { credentials: 'same-origin', headers: { Accept: 'application/json' } };
   let res;
-  try {
-    res = await fetch(qs ? `${url}?${qs}` : url, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
-  } catch (e) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      res = await fetch(fullUrl, init);
+    } catch (e) {
+      res = null;
+    }
+    // Retry ONCE after ~400ms only on status === 0 or Cloudflare 520-525 (GETs only).
+    // Real HTTP errors (4xx/5xx such as 401/500/502/503) must surface immediately and never retry.
+    if (res && !TRANSIENT_EDGE_STATUSES.has(res.status)) break;
+    if (attempt === 0) await sleep(NETWORK_RETRY_DELAY_MS);
+  }
+  if (!res || res.status === 0) {
     throw new LiveError('the server could not be reached', 0);
   }
   if (!res.ok) {
@@ -217,34 +313,92 @@ async function liveJson(url, params = {}) {
       let t = ''; try { t = await res.text(); } catch (_) { /* no body */ }
       if (/Unknown field in query/i.test(t)) throw new LiveError(plainHttp(404), 404);
     }
-    throw new LiveError(plainHttp(res.status), res.status);
+    // Keep the backend's distinct JSON `code` (e.g. brand_vision_not_enabled) so a view can tell
+    // "intentionally not enabled" from a real auth failure; the plain reason text is unchanged.
+    let code = null;
+    if (res.status === 403 || res.status === 404) {
+      try { const b = await res.json(); if (b && typeof b.code === 'string') code = b.code.slice(0, 64); } catch (_) { /* no JSON body */ }
+    }
+    throw new LiveError(plainHttp(res.status), res.status, code);
   }
   try { return await res.json(); }
   catch (e) { throw new LiveError('the server answered with something that is not data', res.status); }
 }
 
-/* The tenant's site domain (seo.snapshots requires ?domain=). Same answer a real client gets:
-   its active SEO project first, else the newest brand-report index entry. null = unknown. */
+/* The tenant's site domains (seo.snapshots requires ?domain=). Same answer a real client gets:
+   its active SEO project primary domain first, else the newest brand-report index entry.
+   Multi-domain tenants (e.g. city domains) always default to their primary domain and can switch
+   strictly among THIS tenant's own domains — never another tenant's. In-memory only (zero storage). */
 let domainP = null;
-export function tenantDomain() {
-  if (!domainP) domainP = (async () => {
+let domainListP = null;
+let knownTenantDomains = new Set();
+let selectedDomain = null;
+
+export function tenantDomains() {
+  if (!domainListP) domainListP = (async () => {
+    const out = { primary: null, domains: [] };
+    let projErr = null, repErr = null;
+    if (MODE !== 'live') return { primary: null, selected: null, domains: [] };
     try {
       const p = await liveJson(`${BASE}/seo/projects`);
-      // The business's own primary domain wins when the record names one (top-level primary_domain, or a
-      // project flagged primary); otherwise the first project's domain, as before.
+      const projects = Array.isArray(p.projects) ? p.projects : [];
+      const seen = new Set();
+      const list = [];
+      const add = d => {
+        const clean = typeof d === 'string' ? d.trim().toLowerCase() : '';
+        if (clean && !seen.has(clean)) { seen.add(clean); list.push(clean); }
+      };
       const prim = p.primary_domain || p.primaryDomain
-        || (p.projects || []).find(x => x && (x.primary === true || x.is_primary === true || x.isPrimary === true) && x.domain)?.domain;
-      const d = prim || (p.projects || []).map(x => x.domain).find(Boolean);
-      if (d) return d;
-    } catch (_) { /* fall through to the report index */ }
-    try {
-      const r = await liveJson(`${BASE}/seo/reports`);
-      const d = (r.reports || []).slice().sort((a, b) =>
-        String(b.generatedAt || '').localeCompare(String(a.generatedAt || ''))).map(x => x.domain).find(Boolean);
-      if (d) return d;
-    } catch (_) { /* unknown */ }
-    return null;
+        || projects.find(x => x && (x.primary === true || x.is_primary === true || x.isPrimary === true) && x.domain)?.domain
+        || null;
+      if (prim) add(prim);
+      for (const x of projects) if (x && x.domain) add(x.domain);
+      out.primary = (prim ? String(prim).trim().toLowerCase() : null) || list[0] || null;
+      out.domains = list;
+    } catch (e) { projErr = e; /* fall through to the report index */ }
+    if (!out.primary) {
+      try {
+        const r = await liveJson(`${BASE}/seo/reports`);
+        const d = (r.reports || []).slice().sort((a, b) =>
+          String(b.generatedAt || '').localeCompare(String(a.generatedAt || ''))).map(x => x.domain).find(Boolean);
+        if (d) {
+          const clean = String(d).trim().toLowerCase();
+          out.primary = clean;
+          if (!out.domains.includes(clean)) out.domains.push(clean);
+        }
+      } catch (e) { repErr = e; }
+    }
+    knownTenantDomains = new Set(out.domains);
+    if (selectedDomain && !knownTenantDomains.has(selectedDomain)) selectedDomain = null;
+    // A failed lookup that found no domain is CANNOT-TELL, not "no site" (and is never cached).
+    const lookupError = !out.primary && (projErr || repErr)
+      ? String(((repErr || projErr).message) || (repErr || projErr)) : null;
+    if (lookupError) { domainListP = null; domainP = null; }
+    return { primary: out.primary, selected: selectedDomain || out.primary, domains: out.domains, lookupError };
   })();
+  return domainListP;
+}
+
+export function getSelectedDomain() { return selectedDomain; }
+
+export function setSelectedDomain(d) {
+  const clean = typeof d === 'string' ? d.trim().toLowerCase() : '';
+  if (!clean || !knownTenantDomains.has(clean)) return false;
+  selectedDomain = clean;
+  domainP = Promise.resolve(clean);
+  cache.clear();
+  rawCache.clear();
+  return true;
+}
+
+export function tenantDomain() {
+  if (selectedDomain && knownTenantDomains.has(selectedDomain)) return Promise.resolve(selectedDomain);
+  if (!domainP) domainP = (async () => {
+    const info = await tenantDomains();
+    if (info.lookupError && !(info.selected || info.primary)) throw new LiveError(`couldn't check your website right now (${info.lookupError})`, 0);
+    return info.selected || info.primary || null;
+  })();
+  domainP.catch(() => { domainP = null; });
   return domainP;
 }
 
@@ -252,9 +406,9 @@ export function tenantDomain() {
    adapter renders unknown with its note, so a real client never sees the demo's hand-made data. */
 async function getLive(key, src, params) {
   if (!src.live) {
-    // live:null = nothing behind this key for a real business yet: "not connected", never fixture data
+    // live:null = nothing behind this key for a real business yet: honest empty state, never fixture data
     return { ok:false, data:null, ready:'none', kind:'not_connected',
-             note: src.note || 'Not connected yet' };
+             note: src.note || 'No data recorded yet' };
   }
   if (!ADAPTERS[key]) {
     return { ok:false, data:null, ready:src.ready, kind:'not_connected',
@@ -275,12 +429,65 @@ async function getLive(key, src, params) {
       if (!rawCache.has(rk)) rawCache.set(rk, liveJson(u, q).catch(e => { rawCache.delete(rk); throw e; }));
       return rawCache.get(rk);
     }));
-    const data = normalize(key, raws.length === 1 ? raws[0] : raws);
+    let ctx = undefined;
+    if (key === 'course.state') {
+      const domInfo = await tenantDomains().catch(() => ({ domains: [] }));
+      ctx = { allowedDomains: Array.isArray(domInfo?.domains) ? domInfo.domains : [], tenant: tenant(), enforceDomainGuard: true };
+    }
+    const data = normalize(key, raws.length === 1 ? raws[0] : raws, ctx);
     return { ok:true, data, ready:src.ready, note:src.note, kind:'live' };
   } catch (err) {
-    // HTTP failure or a ShapeError from the adapter: UNKNOWN with the reason, never a wrong number.
+    // HTTP failure or a ShapeError from the adapter: UNKNOWN, never a wrong number.
+    // Technical reason stays off the client UI and is reported server-side only.
+    const reason = String(err.message || err);
+    reportClientError({
+      key,
+      kind: err && err.name === 'ShapeError' ? 'shape' : 'unreachable',
+      status: err.status ?? null,
+      code: err.code ?? null,
+      reason
+    });
     return { ok:false, data:null, ready:src.ready, note:src.note, kind:'unreachable',
-             status: err.status ?? null, error:String(err.message || err) };
+             status: err.status ?? null, code: err.code ?? null, error:reason };
+  }
+}
+
+const _reportedErrors = new Set();
+
+export function _resetReportedErrors() {
+  _reportedErrors.clear();
+}
+
+/** Report a technical fetch/shape/view failure server-side only (never shown to clients).
+    Best-effort, session-deduplicated, fail-silent so older hosts without /hub/client-log never break. */
+export function reportClientError({ key = '', kind = 'error', status = null, code = null, view = '', reason = '' } = {}, fetchImpl) {
+  const fn = fetchImpl || (MODE === 'live' && typeof fetch === 'function' && typeof globalThis.location === 'object' ? fetch : null);
+  if (!fn) return false;
+  const cleanKey = String(key || '').slice(0, 80);
+  const cleanReason = String(reason || '').slice(0, 240);
+  const sig = `${cleanKey}|${status ?? ''}|${cleanReason}`;
+  if (_reportedErrors.has(sig)) return false;
+  if (_reportedErrors.size >= 100) return false;
+  _reportedErrors.add(sig);
+  try {
+    const p = fn('/hub/client-log', {
+      method: 'POST',
+      credentials: 'same-origin',
+      keepalive: true,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        key: cleanKey,
+        kind: String(kind || 'error').slice(0, 32),
+        status: Number.isInteger(status) ? status : null,
+        code: code ? String(code).slice(0, 64) : null,
+        view: String(view || '').slice(0, 80),
+        reason: cleanReason
+      })
+    });
+    if (p && typeof p.catch === 'function') p.catch(() => {});
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -308,7 +515,7 @@ export async function get(key, params = {}) {
       result = { ok:false, data:null, ready:src.ready, note:src.note, error:String(err.message || err) };
     }
   }
-  cache.set(ck, result);
+  if (!(!result.ok && result.kind === 'unreachable')) cache.set(ck, result);
   return result;
 }
 
@@ -330,7 +537,7 @@ export function metric({ value, display, state, label, note, delta, source, link
     display: known ? (display ?? String(value)) : '—',
     state: known ? (state || 'ok') : 'unknown',
     label, icon, delta: showDelta ? delta : null, link,
-    note: known ? note : (note || 'No data source connected yet'),
+    note: known ? note : (note || 'Not recorded yet'),
     source
   };
 }
@@ -338,14 +545,16 @@ export function metric({ value, display, state, label, note, delta, source, link
 /** Build an unknown metric straight from a failed/absent source.
     A get() result's res.note is an internal SOURCES engineering note (e.g. "only 2 tenants have build
     state"), never client copy: never show it, same reasoning as liveBody()'s not_connected branch
-    (acme a81053c + host 96f9116). A hand-written { note: '...' } object (no `kind`, e.g.
+    (earlier hub commits). A hand-written { note: '...' } object (no `kind`, e.g.
     'Analytics isn't connected yet' or a hub summary section's reason) is client copy and keeps its words. */
 export function unknownMetric(label, res, extra = {}) {
   const fromSource = !!res && typeof res === 'object' && 'kind' in res;
+  const isNotSwitchedOn = !!res && typeof res === 'object' && (res.kind === 'not_connected' || res.status === 404);
   return metric({
     value: null, state: 'unknown', label,
-    note: res?.error ? `Can't read this right now: ${res.error}`
-      : (fromSource ? 'Not connected yet' : (res?.note || 'Not connected yet')),
+    note: isNotSwitchedOn ? 'Isn\'t connected yet'
+      : (res?.error ? 'Unable to load right now — try again in a minute.'
+        : (fromSource ? 'Not recorded yet' : (res?.note || 'Not recorded yet'))),
     ...extra
   });
 }
@@ -413,6 +622,25 @@ export async function inviteSent(id, fetchImpl = globalThis.fetch) {
   } catch (e) { return { ok: false, error: 'the server could not be reached', status: 0 }; }
 }
 
+/** Generic Connect request: POST /api/connect/v1/connectors/<id>/request -> structured task to THIS business's own agent.
+    Owner-only server gate; empty body, zero tenant parameter. */
+export async function requestConnect(id, fetchImpl = globalThis.fetch) {
+  if (MODE !== 'live') return { ok: false, error: 'connect requests are sent only from a live business hub' };
+  if (!/^[a-z0-9_]{1,32}$/.test(String(id))) return { ok: false, error: 'not a known connection' };
+  try {
+    const res = await fetchImpl(`${CONNECT_BASE}/connectors/${id}/request`, { method: 'POST', credentials: 'same-origin', headers: { Accept: 'application/json' } });
+    const j = await res.json().catch(() => null);
+    if (res.status === 202 && j) {
+      clearCache();
+      return { ok: false, delivered: null, status: 202, event_id: j.event_id || null, error: 'your request was recorded, but we could not confirm delivery to your assistant yet' };
+    }
+    if (!res.ok) return { ok: false, error: (j && j.error) || plainHttp(res.status), status: res.status };
+    if (!j || j.ok !== true) return { ok: false, error: 'the server did not confirm your request was sent' };
+    clearCache();
+    return { ok: true, event_id: j.event_id || null };
+  } catch (e) { return { ok: false, error: 'the server could not be reached', status: 0 }; }
+}
+
 /** Ask your agent: POST /api/biz/v1/hub-ask ({text, view?}). No tenant is ever sent — server derives this business
     from its container. Owner session only. Never throws: {ok, id, delivered, status, message, error}. */
 const ASK_VIEW_RE = /^[a-z0-9][a-z0-9._-]{0,39}$/;
@@ -450,4 +678,683 @@ export async function sendHubAsk(text, view = 'ask.chat', fetchImpl = globalThis
   } catch (e) { return { ok: false, status: 0, error: 'the server could not be reached' }; }
 }
 
-export function clearCache() { cache.clear(); rawCache.clear(); domainP = null; connectorsP = null; }
+export async function confirmCourseItem(itemId, fetchImpl = globalThis.fetch) {
+  if (MODE !== 'live') {
+    return { ok: false, status: 0, authError: false, error: 'confirmations are saved only on a live business hub' };
+  }
+  const cleanId = String(itemId ?? '').trim();
+  if (!cleanId) return { ok: false, status: 400, authError: false, error: 'missing item id' };
+  try {
+    const res = await fetchImpl(`${BASE}/course/confirm?tenant=${encodeURIComponent(tenant())}`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ item_id: cleanId })
+    });
+    const j = await res.json().catch(() => null);
+    if (res.status === 401 || res.status === 403) {
+      return { ok: false, status: res.status, authError: true, error: 'sign in again' };
+    }
+    if (res.status === 200 && j && j.ok === true) {
+      clearCache();
+      return {
+        ok: true,
+        status: res.status,
+        item_id: j.item_id || cleanId,
+        item_status: j.status || 'done',
+        changed: Boolean(j.changed),
+        unlocked: Array.isArray(j.unlocked) ? j.unlocked : [],
+        achievements: Array.isArray(j.achievements) ? j.achievements : []
+      };
+    }
+    return {
+      ok: false,
+      status: res.status,
+      authError: false,
+      error: (j && (j.message || j.error)) || plainHttp(res.status)
+    };
+  } catch (_) {
+    return { ok: false, status: 0, authError: false, error: 'the server could not be reached' };
+  }
+}
+
+export async function getCourseArtifact(src, fetchImpl = globalThis.fetch) {
+  if (MODE !== 'live') {
+    return { ok: false, status: 0, authError: false, error: 'artifacts are loaded only on a live business hub' };
+  }
+  const cleanSrc = String(src ?? '').trim();
+  if (!cleanSrc) return { ok: false, status: 400, authError: false, error: 'missing artifact path' };
+  try {
+    const qs = `tenant=${encodeURIComponent(tenant())}&src=${encodeURIComponent(cleanSrc)}`;
+    const res = await fetchImpl(`${BASE}/course/artifact?${qs}`, {
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' }
+    });
+    const j = await res.json().catch(() => null);
+    if (res.status === 401 || res.status === 403) {
+      return { ok: false, status: res.status, authError: true, error: 'sign in again' };
+    }
+    if (res.ok && j) {
+      return { ok: true, status: res.status, artifact: j };
+    }
+    return {
+      ok: false,
+      status: res.status,
+      authError: false,
+      error: (j && (j.message || j.error)) || plainHttp(res.status)
+    };
+  } catch (_) {
+    return { ok: false, status: 0, authError: false, error: 'the server could not be reached' };
+  }
+}
+
+const LOCAL_GRID_RUN_RE = /^[A-Za-z0-9_-]{4,80}$/;
+export async function getLocalGridRun(runId, fetchImpl = globalThis.fetch) {
+  if (MODE !== 'live') return { ok: false, data: null, error: 'local grid runs are live-only' };
+  const clean = String(runId ?? '').trim();
+  if (!LOCAL_GRID_RUN_RE.test(clean)) return { ok: false, data: null, error: 'invalid run id' };
+  try {
+    const res = await fetchImpl(`${BASE}/seo/local-grid/run/${encodeURIComponent(clean)}?tenant=${encodeURIComponent(tenant())}`, {
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' }
+    });
+    if (!res.ok) return { ok: false, data: null, status: res.status, error: plainHttp(res.status) };
+    const j = await res.json().catch(() => null);
+    if (!j || typeof j !== 'object') return { ok: false, data: null, error: 'invalid grid payload' };
+    return { ok: true, data: j };
+  } catch (_) {
+    return { ok: false, data: null, status: 0, error: 'the server could not be reached' };
+  }
+}
+
+/* ---------- Website Content (/social-api/api/website-content/:domainFolder/*) ----------
+   Verified tenant-scoped endpoints (requireTenant + Clerk). Strictly in-memory cache via rawCache.
+   NEVER reads fixtures in live mode; NEVER calls :6350 /api/social/*. */
+const DOMAIN_FOLDER_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/;
+const ARTICLE_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,159}$/;
+
+function safeFolder(folder) {
+  const s = String(folder ?? '').trim();
+  if (!s || s.includes('..') || !DOMAIN_FOLDER_RE.test(s)) return null;
+  return s;
+}
+
+async function cachedWebsiteJson(path) {
+  const rk = `wc:${path}`;
+  if (!rawCache.has(rk)) {
+    rawCache.set(rk, liveJson(`${BASE}/website-content/${path}`).catch(e => { rawCache.delete(rk); throw e; }));
+  }
+  return rawCache.get(rk);
+}
+
+export async function getWebsiteArticles(domainFolder) {
+  if (MODE !== 'live') return { ok: false, data: null, kind: 'not_connected', error: 'live-only' };
+  const f = safeFolder(domainFolder);
+  if (!f) return { ok: false, data: null, kind: 'not_connected', error: 'no website folder on file' };
+  try {
+    const raw = await cachedWebsiteJson(`${encodeURIComponent(f)}/articles`);
+    return { ok: true, data: normalize('content.articles', raw), kind: 'live' };
+  } catch (err) {
+    return { ok: false, data: null, kind: 'unreachable', status: err.status ?? null, error: String(err.message || err) };
+  }
+}
+
+export async function getWebsiteQc(domainFolder) {
+  if (MODE !== 'live') return { ok: false, data: null, kind: 'not_connected', error: 'live-only' };
+  const f = safeFolder(domainFolder);
+  if (!f) return { ok: false, data: null, kind: 'not_connected', error: 'no website folder on file' };
+  try {
+    const raw = await cachedWebsiteJson(`${encodeURIComponent(f)}/qc`);
+    return { ok: true, data: normalize('content.qc', raw), kind: 'live' };
+  } catch (err) {
+    return { ok: false, data: null, kind: 'unreachable', status: err.status ?? null, error: String(err.message || err) };
+  }
+}
+
+export async function getWebsiteArticleDetail(domainFolder, slug) {
+  if (MODE !== 'live') return { ok: false, data: null, kind: 'not_connected', error: 'live-only' };
+  const f = safeFolder(domainFolder);
+  const s = String(slug ?? '').trim();
+  if (!f || !s || s.includes('..') || !ARTICLE_SLUG_RE.test(s)) {
+    return { ok: false, data: null, kind: 'not_connected', error: 'invalid article reference' };
+  }
+  try {
+    const raw = await cachedWebsiteJson(`${encodeURIComponent(f)}/articles/${encodeURIComponent(s)}`);
+    return { ok: true, data: raw, kind: 'live' };
+  } catch (err) {
+    return { ok: false, data: null, kind: 'unreachable', status: err.status ?? null, error: String(err.message || err) };
+  }
+}
+
+export async function getWebsiteCalendar(domainFolder) {
+  if (MODE !== 'live') return { ok: false, data: null, kind: 'not_connected', error: 'live-only' };
+  const f = safeFolder(domainFolder);
+  if (!f) return { ok: false, data: null, kind: 'not_connected', error: 'no website folder on file' };
+  const [autoRes, sessRes] = await Promise.all([
+    cachedWebsiteJson(`${encodeURIComponent(f)}/automation`).catch(() => null),
+    cachedWebsiteJson(`${encodeURIComponent(f)}/sessions`).catch(() => null)
+  ]);
+  if (!autoRes && !sessRes) {
+    return { ok: false, data: null, kind: 'not_connected', error: 'no website content schedule on file' };
+  }
+  try {
+    return { ok: true, data: normalize('content.calendar', [autoRes, sessRes]), kind: 'live' };
+  } catch (err) {
+    return { ok: false, data: null, kind: 'unreachable', status: err.status ?? null, error: String(err.message || err) };
+  }
+}
+
+/* ---------- Takeoffs (/api/biz/v1/takeoff/...) ----------
+   Same-origin Clerk-session auth; server derives tenant from container.
+   Live mode NEVER reads public/data/takeoff*.json fixtures (G7). */
+const TAKEOFF_JOB_ID_RE = /^[a-z0-9][a-z0-9-]{2,63}$/;
+const TAKEOFF_REV_RE = /^(?:rev-)?[a-z0-9][a-z0-9._-]{0,31}$/;
+const TAKEOFF_CHUNK_BYTES = 16 * 1024 * 1024; // <= 16 MB per part (Cloudflare 100 MB ceiling, N3)
+
+export function validateTakeoffJobId(jobId) {
+  const clean = String(jobId ?? '').trim();
+  return TAKEOFF_JOB_ID_RE.test(clean) ? clean : null;
+}
+
+export async function getTakeoffJob(jobId) {
+  const id = validateTakeoffJobId(jobId);
+  if (!id) return { ok: false, data: null, status: 400, kind: 'unreachable', error: 'invalid takeoff job id' };
+  if (MODE !== 'live') {
+    // Fixture mode only: match takeoff-job.json first, else synthesize summary from takeoffs.json (test_data: true).
+    try {
+      const res = await fetch(`${FIXTURES}/takeoff-job.json`, { credentials: 'omit' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const raw = await res.json();
+      if (raw && raw.job === id) {
+        return { ok: true, data: normalize('takeoff.get', raw), kind: 'fixture' };
+      }
+      const listRes = await get('takeoff.list');
+      const hit = listRes.ok && listRes.data && Array.isArray(listRes.data.jobs)
+        ? listRes.data.jobs.find(j => j.job === id)
+        : null;
+      if (hit) {
+        return {
+          ok: true,
+          data: normalize('takeoff.get', { ...hit, is_sample_fixture: true, sample_label: 'Sample data', test_data: true }),
+          kind: 'fixture'
+        };
+      }
+      return { ok: false, data: null, status: 404, kind: 'not_connected', error: 'sample takeoff not found' };
+    } catch (err) {
+      return { ok: false, data: null, status: 0, kind: 'unreachable', error: String(err.message || err) };
+    }
+  }
+  try {
+    const raw = await liveJson(`${BIZ_BASE}/takeoff/jobs/${encodeURIComponent(id)}`);
+    return { ok: true, data: normalize('takeoff.get', raw), kind: 'live' };
+  } catch (err) {
+    return {
+      ok: false,
+      data: null,
+      status: err.status ?? null,
+      kind: err.status === 404 ? 'not_connected' : 'unreachable',
+      error: String(err.message || err)
+    };
+  }
+}
+
+export async function getTakeoffRevDetail(jobId, rev, expectedRevisionHash = null) {
+  const id = validateTakeoffJobId(jobId);
+  const r = String(rev ?? '').trim();
+  if (!id || !TAKEOFF_REV_RE.test(r)) {
+    return { ok: false, data: null, status: 400, kind: 'unreachable', error: 'invalid takeoff revision reference' };
+  }
+  if (MODE !== 'live') return { ok: false, data: null, status: 404, kind: 'not_connected', error: 'live-only' };
+  try {
+    const params = expectedRevisionHash ? { expected_revision_hash: expectedRevisionHash } : {};
+    const raw = await liveJson(`${BIZ_BASE}/takeoff/jobs/${encodeURIComponent(id)}/rev/${encodeURIComponent(r)}`, params);
+    return { ok: true, data: raw, kind: 'live' };
+  } catch (err) {
+    return {
+      ok: false,
+      data: null,
+      status: err.status ?? null,
+      kind: err.status === 404 ? 'not_connected' : 'unreachable',
+      error: String(err.message || err)
+    };
+  }
+}
+
+export async function getTakeoffStatus(jobId) {
+  const id = validateTakeoffJobId(jobId);
+  if (!id) return { ok: false, data: null, status: 400, kind: 'unreachable', error: 'invalid takeoff job id' };
+  if (MODE !== 'live') return { ok: false, data: null, status: 404, kind: 'not_connected', error: 'live-only' };
+  try {
+    const raw = await liveJson(`${BIZ_BASE}/takeoff/jobs/${encodeURIComponent(id)}/status`);
+    return { ok: true, data: raw, kind: 'live' };
+  } catch (err) {
+    return {
+      ok: false,
+      data: null,
+      status: err.status ?? null,
+      kind: err.status === 404 ? 'not_connected' : 'unreachable',
+      error: String(err.message || err)
+    };
+  }
+}
+
+async function sha256Hex(buffer) {
+  const digest = await crypto.subtle.digest('SHA-256', buffer);
+  return Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+export async function createTakeoffDraft(title, ownerWords = '', fetchImpl = globalThis.fetch, opts = {}) {
+  if (MODE !== 'live') return { ok: false, status: 0, error: 'new takeoffs submit only on a live business hub' };
+  const cleanTitle = String(title ?? '').trim();
+  if (!cleanTitle) return { ok: false, status: 400, error: 'enter a job name first' };
+  const body = { title: cleanTitle };
+  const cleanNotes = String(ownerWords ?? '').trim();
+  if (cleanNotes) body.owner_words = cleanNotes;
+  if (opts && opts.sourceRef && typeof opts.sourceRef === 'object' && opts.sourceRef.kind && opts.sourceRef.id) {
+    body.source_ref = opts.sourceRef;
+  }
+  try {
+    const res = await fetchImpl(`${BIZ_BASE}/takeoff/jobs`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const j = await res.json().catch(() => null);
+    if (!res.ok) return { ok: false, status: res.status, error: (j && (j.message || j.error)) || plainHttp(res.status) };
+    return { ok: true, status: res.status, job: j && j.job, data: j };
+  } catch (_) {
+    return { ok: false, status: 0, error: 'the server could not be reached' };
+  }
+}
+
+export async function uploadTakeoffFile(jobId, file, fetchImpl = globalThis.fetch) {
+  if (MODE !== 'live') return { ok: false, status: 0, error: 'uploads run only on a live business hub' };
+  const id = validateTakeoffJobId(jobId);
+  if (!id || !file) return { ok: false, status: 400, error: 'missing job id or file' };
+  try {
+    const buf = await file.arrayBuffer();
+    const sha256 = await sha256Hex(buf);
+    const totalBytes = buf.byteLength;
+    const chunkBytes = Math.min(TAKEOFF_CHUNK_BYTES, Math.max(1, totalBytes));
+    const initRes = await fetchImpl(`${BIZ_BASE}/takeoff/jobs/${encodeURIComponent(id)}/files/init`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        filename: file.name,
+        total_bytes: totalBytes,
+        chunk_bytes: chunkBytes,
+        sha256,
+        mime: file.type || 'application/octet-stream'
+      })
+    });
+    const initJson = await initRes.json().catch(() => null);
+    if (!initRes.ok || !initJson || !initJson.upload_id) {
+      return { ok: false, status: initRes.status, error: (initJson && (initJson.message || initJson.error)) || plainHttp(initRes.status) };
+    }
+    const uploadId = initJson.upload_id;
+    const totalParts = Math.max(1, Math.ceil(totalBytes / chunkBytes));
+    for (let partNum = 1; partNum <= totalParts; partNum++) {
+      const start = (partNum - 1) * chunkBytes;
+      const slice = buf.slice(start, Math.min(totalBytes, start + chunkBytes));
+      const partSha = await sha256Hex(slice);
+      const partRes = await fetchImpl(
+        `${BIZ_BASE}/takeoff/jobs/${encodeURIComponent(id)}/files/${encodeURIComponent(uploadId)}/part/${partNum}`,
+        {
+          method: 'PUT',
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/octet-stream', 'X-Part-Sha256': partSha },
+          body: slice
+        }
+      );
+      if (!partRes.ok) {
+        const pj = await partRes.json().catch(() => null);
+        return { ok: false, status: partRes.status, error: (pj && (pj.message || pj.error)) || plainHttp(partRes.status) };
+      }
+    }
+    const compRes = await fetchImpl(
+      `${BIZ_BASE}/takeoff/jobs/${encodeURIComponent(id)}/files/${encodeURIComponent(uploadId)}/complete`,
+      {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        body: JSON.stringify({})
+      }
+    );
+    const compJson = await compRes.json().catch(() => null);
+    if (!compRes.ok) {
+      return { ok: false, status: compRes.status, error: (compJson && (compJson.message || compJson.error)) || plainHttp(compRes.status) };
+    }
+    return { ok: true, status: compRes.status, data: compJson };
+  } catch (_) {
+    return { ok: false, status: 0, error: 'upload could not complete' };
+  }
+}
+
+export async function startTakeoffJob(jobId, ownerWords = '', fetchImpl = globalThis.fetch) {
+  if (MODE !== 'live') return { ok: false, status: 0, error: 'takeoffs start only on a live business hub' };
+  const id = validateTakeoffJobId(jobId);
+  if (!id) return { ok: false, status: 400, error: 'invalid takeoff job id' };
+  try {
+    const res = await fetchImpl(`${BIZ_BASE}/takeoff/jobs/${encodeURIComponent(id)}/start`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ owner_words: String(ownerWords ?? '').trim() })
+    });
+    const j = await res.json().catch(() => null);
+    if (!res.ok) return { ok: false, status: res.status, error: (j && (j.message || j.error)) || plainHttp(res.status) };
+    clearCache();
+    return { ok: true, status: res.status, data: j };
+  } catch (_) {
+    return { ok: false, status: 0, error: 'the server could not be reached' };
+  }
+}
+
+/* Takeoff server-persisted view state (collapsible nav open/closed + active job; zero browser storage). */
+export async function getTakeoffViewState(fetchImpl = globalThis.fetch) {
+  if (MODE !== 'live') return { ok: false, status: 0, state: {} };
+  try {
+    const res = await fetchImpl(`${BIZ_BASE}/takeoff/view-state`, {
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' }
+    });
+    const j = await res.json().catch(() => null);
+    if (!res.ok) return { ok: false, status: res.status, state: {} };
+    const st = j && j.state && typeof j.state === 'object' ? j.state : (j && typeof j === 'object' ? j : {});
+    return { ok: true, status: res.status, state: st };
+  } catch (_) {
+    return { ok: false, status: 0, state: {} };
+  }
+}
+
+export async function saveTakeoffViewState(patch, fetchImpl = globalThis.fetch) {
+  if (MODE !== 'live') return { ok: false, status: 0, error: 'live hub only' };
+  if (!patch || typeof patch !== 'object') return { ok: false, status: 400, error: 'invalid state patch' };
+  const body = {};
+  if (patch.job && validateTakeoffJobId(patch.job)) body.job = validateTakeoffJobId(patch.job);
+  if (patch.ui && typeof patch.ui === 'object') body.ui = patch.ui;
+  try {
+    const res = await fetchImpl(`${BIZ_BASE}/takeoff/view-state`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const j = await res.json().catch(() => null);
+    if (!res.ok) return { ok: false, status: res.status, error: (j && (j.message || j.error)) || plainHttp(res.status) };
+    return { ok: true, status: res.status, state: (j && j.state) || body };
+  } catch (_) {
+    return { ok: false, status: 0, error: 'the server could not be reached' };
+  }
+}
+
+/* Takeoff owner answers & human feedback: saved server-side via /takeoff/jobs/<job>/state (via=touch). */
+export async function getTakeoffJobState(jobId, fetchImpl = globalThis.fetch) {
+  if (MODE !== 'live') return { ok: false, status: 0, error: 'live hub only' };
+  const id = validateTakeoffJobId(jobId);
+  if (!id) return { ok: false, status: 400, error: 'invalid takeoff job id' };
+  try {
+    const res = await fetchImpl(`${BIZ_BASE}/takeoff/jobs/${encodeURIComponent(id)}/state`, {
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json' }
+    });
+    const j = await res.json().catch(() => null);
+    if (!res.ok) return { ok: false, status: res.status, error: (j && (j.message || j.error)) || plainHttp(res.status) };
+    return { ok: true, status: res.status, data: j };
+  } catch (_) {
+    return { ok: false, status: 0, error: 'the server could not be reached' };
+  }
+}
+
+export async function saveTakeoffAnswer(jobId, questionId, value, revisionHash = null, fetchImpl = globalThis.fetch) {
+  if (MODE !== 'live') return { ok: false, status: 0, error: 'answers can only be saved on a live business hub' };
+  const id = validateTakeoffJobId(jobId);
+  if (!id) return { ok: false, status: 400, error: 'invalid takeoff job id' };
+  const text = String(value ?? '').trim();
+  if (!text) return { ok: false, status: 422, error: 'type an answer first' };
+  const body = { kind: 'answer', target_id: String(questionId || ''), value: text.slice(0, 1000), via: 'touch' };
+  if (revisionHash) body.revision_hash = revisionHash;
+  try {
+    const res = await fetchImpl(`${BIZ_BASE}/takeoff/jobs/${encodeURIComponent(id)}/state`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const j = await res.json().catch(() => null);
+    if (!res.ok) return { ok: false, status: res.status, error: (j && (j.message || j.error)) || plainHttp(res.status) };
+    clearCache();
+    return { ok: true, status: res.status, data: j };
+  } catch (_) {
+    return { ok: false, status: 0, error: 'the server could not be reached' };
+  }
+}
+
+export async function saveTakeoffFeedback(jobId, targetId, verdict, revisionHash = null, fetchImpl = globalThis.fetch) {
+  if (MODE !== 'live') return { ok: false, status: 0, error: 'feedback saves only on a live business hub' };
+  const id = validateTakeoffJobId(jobId);
+  if (!id) return { ok: false, status: 400, error: 'invalid takeoff job id' };
+  const cleanVerdict = verdict === 'verified' || verdict === 'flagged' ? verdict : null;
+  if (!cleanVerdict) return { ok: false, status: 422, error: 'invalid feedback verdict' };
+  const body = {
+    kind: 'correction',
+    target_id: String(targetId || ''),
+    value: { item_id: String(targetId || ''), verdict: cleanVerdict },
+    via: 'touch'
+  };
+  if (revisionHash) body.revision_hash = revisionHash;
+  try {
+    const res = await fetchImpl(`${BIZ_BASE}/takeoff/jobs/${encodeURIComponent(id)}/state`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const j = await res.json().catch(() => null);
+    if (!res.ok) return { ok: false, status: res.status, error: (j && (j.message || j.error)) || plainHttp(res.status) };
+    clearCache();
+    return { ok: true, status: res.status, data: j };
+  } catch (_) {
+    return { ok: false, status: 0, error: 'the server could not be reached' };
+  }
+}
+
+/* ---------- Your Tools Catalog & Owner Actions (/api/biz/v1/tools/*) ----------
+   Primary read: GET /api/biz/v1/tools/catalog.
+   Graceful fallback: if an older backend returns 404/501 on /tools/catalog in live mode,
+   reads legacy /api/biz/v1/registry/pages and marks data.degraded = true with an honest banner.
+   NEVER falls back to fixtures in live mode; NEVER optimistic on writes. */
+const TOOL_ACTION_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,154}$/;
+function validToolSlug(slug) {
+  const s = String(slug ?? '').trim();
+  if (!s || s.includes('..') || !TOOL_ACTION_SLUG_RE.test(s)) return null;
+  return s;
+}
+
+export async function getToolsCatalog() {
+  const primary = await get('tools.catalog');
+  if (primary.ok) return primary;
+  if (MODE === 'live' && (primary.status === 404 || primary.status === 501)) {
+    const legacy = await get('tools.pages');
+    if (legacy.ok) {
+      const normalized = normalize('tools.catalog', { pages: legacy.data.pages || [] });
+      const degraded = buildCatalogSummary(normalized.pages, {
+        test_data: false,
+        degraded: true,
+        degraded_reason: 'Basic catalog mode — visibility, star, and archive controls activate once the updated Tools catalog API is rolled to this workspace.'
+      });
+      return { ok: true, data: degraded, ready: 'partial', kind: 'live', degraded: true };
+    }
+    return legacy;
+  }
+  return primary;
+}
+
+export async function setToolVisibility(slug, isPublic, fetchImpl = globalThis.fetch) {
+  if (MODE !== 'live') {
+    return { ok: false, status: 0, error: 'Visibility changes are saved only on a live business hub' };
+  }
+  const clean = validToolSlug(slug);
+  if (!clean) return { ok: false, status: 400, error: 'invalid tool identifier' };
+  try {
+    const res = await fetchImpl(`${BIZ_BASE}/tools/${encodeURIComponent(clean)}/visibility`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ is_public: Boolean(isPublic) })
+    });
+    const j = await res.json().catch(() => null);
+    if (res.status === 401) {
+      return { ok: false, status: 401, authError: true, error: (j && (j.message || j.error)) || 'You are signed out — sign in again to change visibility.' };
+    }
+    if (res.status === 403) {
+      const code = String((j && (j.code || j.error)) || '').toLowerCase();
+      const locked = Boolean((j && j.is_locked === true) || /lock/.test(code));
+      return {
+        ok: false,
+        status: 403,
+        locked,
+        authError: !locked,
+        code: (j && j.code) || (locked ? 'page_locked' : 'forbidden'),
+        error: (j && j.message) || (locked
+          ? 'This page is locked by your administrator and cannot change visibility.'
+          : 'Only the business owner can change page visibility.')
+      };
+    }
+    if (res.status === 429) {
+      const hdrRetry = Number(res.headers?.get?.('Retry-After'));
+      const bodyRetry = Number(j && (j.retry_after ?? j.retry_after_seconds));
+      const retryAfter = Number.isFinite(bodyRetry) && bodyRetry > 0 ? Math.ceil(bodyRetry)
+        : (Number.isFinite(hdrRetry) && hdrRetry > 0 ? Math.ceil(hdrRetry) : 30);
+      return {
+        ok: false,
+        status: 429,
+        cooldown: true,
+        retry_after: retryAfter,
+        error: (j && j.message) || `Visibility cooldown active — please wait ${retryAfter}s before toggling again.`
+      };
+    }
+    if (!res.ok) {
+      return { ok: false, status: res.status, error: (j && (j.message || j.error)) || plainHttp(res.status) };
+    }
+    if (!j || typeof j !== 'object' || (j.ok !== true && typeof j.is_public !== 'boolean')) {
+      return { ok: false, status: res.status, error: 'The server returned unexpected data — visibility change was not confirmed.' };
+    }
+    clearCache();
+    return {
+      ok: true,
+      status: res.status,
+      slug: clean,
+      is_public: typeof j.is_public === 'boolean' ? j.is_public : Boolean(isPublic),
+      is_locked: Boolean(j.is_locked)
+    };
+  } catch (_) {
+    return { ok: false, status: 0, error: 'the server could not be reached' };
+  }
+}
+
+export async function setToolStar(slug, starred, fetchImpl = globalThis.fetch) {
+  if (MODE !== 'live') {
+    return { ok: false, status: 0, error: 'Star changes are saved only on a live business hub' };
+  }
+  const clean = validToolSlug(slug);
+  if (!clean) return { ok: false, status: 400, error: 'invalid tool identifier' };
+  try {
+    const res = await fetchImpl(`${BIZ_BASE}/tools/${encodeURIComponent(clean)}/star`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ starred: Boolean(starred) })
+    });
+    const j = await res.json().catch(() => null);
+    if (res.status === 401 || res.status === 403) {
+      return { ok: false, status: res.status, authError: true, error: (j && (j.message || j.error)) || plainHttp(res.status) };
+    }
+    if (res.status === 429) {
+      return { ok: false, status: 429, cooldown: true, error: (j && j.message) || 'Please wait a moment before updating stars again.' };
+    }
+    if (!res.ok) {
+      return { ok: false, status: res.status, error: (j && (j.message || j.error)) || plainHttp(res.status) };
+    }
+    if (!j || typeof j !== 'object' || (j.ok !== true && typeof j.starred !== 'boolean')) {
+      return { ok: false, status: res.status, error: 'The server returned unexpected data — star change was not confirmed.' };
+    }
+    clearCache();
+    return {
+      ok: true,
+      status: res.status,
+      slug: clean,
+      starred: typeof j.starred === 'boolean' ? j.starred : Boolean(starred)
+    };
+  } catch (_) {
+    return { ok: false, status: 0, error: 'the server could not be reached' };
+  }
+}
+
+export async function archiveTool(slug, fetchImpl = globalThis.fetch) {
+  if (MODE !== 'live') {
+    return { ok: false, status: 0, error: 'Archiving is available only on a live business hub' };
+  }
+  const clean = validToolSlug(slug);
+  if (!clean) return { ok: false, status: 400, error: 'invalid tool identifier' };
+  try {
+    const res = await fetchImpl(`${BIZ_BASE}/tools/${encodeURIComponent(clean)}/archive`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: '{}'
+    });
+    const j = res.status === 204 ? { ok: true, archived: true } : await res.json().catch(() => null);
+    if (res.status === 401) {
+      return { ok: false, status: 401, authError: true, error: (j && (j.message || j.error)) || 'You are signed out — sign in again to archive pages.' };
+    }
+    if (res.status === 403) {
+      const code = String((j && (j.code || j.error)) || '').toLowerCase();
+      const locked = Boolean((j && j.is_locked === true) || /lock/.test(code));
+      return {
+        ok: false,
+        status: 403,
+        locked,
+        authError: !locked,
+        error: (j && j.message) || (locked
+          ? 'This page is locked by your administrator and cannot be archived.'
+          : 'Only the business owner can archive pages.')
+      };
+    }
+    if (res.status === 429) {
+      return { ok: false, status: 429, cooldown: true, error: (j && j.message) || 'Too many requests — please wait a moment and try again.' };
+    }
+    if (!res.ok) {
+      return { ok: false, status: res.status, error: (j && (j.message || j.error)) || plainHttp(res.status) };
+    }
+    if (!j || typeof j !== 'object' || (j.ok !== true && j.archived !== true && !j.archived_as && !j.backup_file)) {
+      return { ok: false, status: res.status, error: 'The server returned unexpected data — archive was not confirmed.' };
+    }
+    clearCache();
+    const backupFile = typeof j.archived_as === 'string'
+      ? j.archived_as
+      : (typeof j.backup_file === 'string' ? j.backup_file : null);
+    return {
+      ok: true,
+      status: res.status,
+      slug: clean,
+      archived: true,
+      backup_file: backupFile,
+      message: (j && (j.message || j.note)) || 'Page archived — file moved to .bak on disk (not deleted).'
+    };
+  } catch (_) {
+    return { ok: false, status: 0, error: 'the server could not be reached' };
+  }
+}
+
+export function clearCache() {
+  cache.clear();
+  rawCache.clear();
+  domainP = null;
+  domainListP = null;
+  knownTenantDomains = new Set();
+  selectedDomain = null;
+  connectorsP = null;
+}

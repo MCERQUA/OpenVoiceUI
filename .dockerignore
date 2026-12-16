@@ -65,3 +65,6 @@ plugins/bhb-animated-characters/
 # Repository-only material: never needed at runtime
 archive/
 docs/plans/
+
+# Local runtime files (uploads, plugins, state) must never be baked into an image.
+runtime/

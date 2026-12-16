@@ -43,6 +43,7 @@
         "commercial",
         "gc",
         "supplier",
+        "vendor",
         "other"
       ]
     },
@@ -72,5 +73,5 @@
       "label": "Notes"
     }
   },
-  "description": "A customer, company, general contractor or supplier."
+  "description": "A customer, company, general contractor, supplier or vendor."
 }

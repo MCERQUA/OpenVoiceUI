@@ -116,7 +116,7 @@ _PCM_TYPES = ("audio/pcm", "audio/l16", "audio/raw", "application/octet-stream")
 _HEALTH: Dict[str, Dict[str, Any]] = {}
 _HEALTH_LOCK = threading.Lock()
 # Measured first-byte latency per host (EWMA, ms) — orders healthy hosts fastest first, so
-# a slow primary yields to the fallback host (acme <-> acme) by measurement, not by
+# a slow primary yields to the fallback host (primary node <-> fallback node) by measurement, not by
 # list position alone. A host failure counts as its full first-byte timeout.
 _LAT: Dict[str, float] = {}
 _LAT_ALPHA = 0.3
@@ -149,8 +149,8 @@ def last_host_on_thread() -> Optional[str]:
 
 class _HostSlots:
     """In-flight requests per process, capped at ONE PER STREAM HOST (re-read from env on
-    every acquire). One host = the old single lock, unchanged. Two hosts (acme +
-    acme) = two requests at once, and the ranking below sends the second one to the
+    every acquire). One host = the old single lock, unchanged. Two hosts (node A +
+    node B) = two requests at once, and the ranking below sends the second one to the
     host that is not already rendering, so parallel voice segments really run in parallel."""
 
     def __init__(self) -> None:
@@ -586,7 +586,7 @@ def _stream_once(base: str, sentence: str, voice: str, first_byte_ms: int,
 
         buf = bytearray()
         first_ms: Optional[int] = None
-        # Runaway guard (2026-12-08: a 194-char line streamed 163.8 s of audio on acme, no end
+        # Runaway guard (2026-12-08: a 194-char line streamed 163.8 s of audio on one node, no end
         # token, and blocked the node's serialized queue for ~2.5 min). Speech runs ~10-15 chars/s;
         # more than chars*0.1 s + 5 s of audio means the model never stopped: close the stream
         # (frees the node) and fail the sentence so the caller falls back.
@@ -917,7 +917,7 @@ class Qwen3MlxProvider(TTSProvider):
         self._status = status
         errors = [f"{b}: {s.get('error')}" for b, s in states.items() if s.get("error")]
         return {
-            "name": "Qwen3-TTS (tailnet stream)",
+            "name": "Qwen3-TTS (Local)",
             "provider_id": PROVIDER_ID,
             "status": status,
             "description": ("Qwen3-TTS on tailnet stream hosts (MLX node / GPU box) over HTTP. "

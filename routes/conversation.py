@@ -44,6 +44,8 @@ from services.voice_markup import (
     VoiceMarkupState as _VoiceMarkupState, has_markup as _has_voice_markup,
     render_segments as _render_voice_segments, strip_markup as _strip_voice_markup,
     log_timing as _log_voice_timing, _host_of as _voice_host_of,
+    save_generated_audio as _save_generated_audio,
+    resolve_voice as _resolve_voice_spec,
 )
 from tts_providers import get_provider, list_providers, invalidate as _tts_invalidate
 
@@ -1722,6 +1724,27 @@ def _conversation_inner():
     user_message = data.get('message', '').strip()
     tts_provider = data.get('tts_provider') or os.getenv('DEFAULT_TTS_PROVIDER', 'groq')
     voice = data.get('voice', 'M1')
+    # Agent/API per-utterance override (optional): {"provider": "...", "voice": "..."}
+    # or "provider/voice" or voice/cast name — overrides UI selection for this turn.
+    _tts_override = data.get('tts_override')
+    if _tts_override:
+        try:
+            _spec = None
+            if isinstance(_tts_override, str):
+                _spec = _tts_override.strip()
+            elif isinstance(_tts_override, dict):
+                _ov_p = (_tts_override.get('provider') or _tts_override.get('tts_provider') or '').strip()
+                _ov_v = (_tts_override.get('voice') or _tts_override.get('voice_id') or '').strip()
+                _spec = f'{_ov_p}/{_ov_v}' if (_ov_p and _ov_v) else (_ov_v or _ov_p)
+            if _spec:
+                _op, _ov, _oreason = _resolve_voice_spec(_spec, prefer_provider=tts_provider)
+                if _op and _ov:
+                    logger.info(f'### TTS OVERRIDE (API): {_spec!r} -> {_op}/{_ov} (was {tts_provider}/{voice})')
+                    tts_provider, voice = _op, _ov
+                else:
+                    logger.warning(f'### TTS OVERRIDE (API) ignored ({_spec!r}): {_oreason}')
+        except Exception as _oe:
+            logger.warning(f'### TTS OVERRIDE (API) error: {_oe}')
     # Voice tool STICK (services/voice_tool_state.py): the owner asked the agent to
     # speak in another voice from now on. The browser still sends the voice it read
     # at page load, so the server-side choice wins while it matches the profile.
@@ -1939,9 +1962,9 @@ def _conversation_inner():
                                     logger.debug('Could not write gemini-sync sidecar: %s', _we)
                         except Exception as _ge:
                             logger.warning('Sync Gemini vision failed (%s) — falling back to '
-                                           'vision@<mesh-domain> queue for %s', _ge, _img_file.name)
+                                           'vision lane queue for %s', _ge, _img_file.name)
                 if _upload_desc is None:
-                    # No cache yet — queue a vision@<mesh-domain> task for this tenant.
+                    # No cache yet — queue a vision lane task for this tenant.
                     # Non-blocking: mesh task, vision agent writes .image-intel sidecar async.
                     # SEC-059: with RESTART_VIA_BROKER=1 this is POST /mesh-task/<tenant> on the
                     # host broker (mesh-send runs on the host side, bound to this tenant); the
@@ -1953,9 +1976,11 @@ def _conversation_inner():
                     # either, so the user must not be told an analysis is coming.
                     _queued = False
                     _tenant = os.getenv('JAMBOT_TENANT', '')
-                    if _tenant:
-                        # Build the HOST path (vision agent runs on host, needs <clients-root>/ path)
-                        _host_img_path = f'<clients-root>/{_tenant}/openvoiceui/uploads/{_img_file.name}'
+                    from services.paths import clients_root as _clients_root
+                    _croot = _clients_root()
+                    if _tenant and _croot is not None:
+                        # Build the HOST path (vision agent runs on host, needs the clients-root path)
+                        _host_img_path = f'{_croot}/{_tenant}/openvoiceui/uploads/{_img_file.name}'
                         _msg_body = (
                             f'image_path: {_host_img_path}\n'
                             f'tenant: {_tenant}\n'
@@ -1974,19 +1999,19 @@ def _conversation_inner():
                             if _hb.via_broker():
                                 _res = _hb.queue_vision_task(_tenant, _subject, _msg_body)
                                 _queued = True
-                                logger.info('Image analysis queued to vision@<mesh-domain> via host broker '
+                                logger.info('Image analysis queued to vision lane via host broker '
                                             'for %s: %s (%s)', _tenant, _img_file.name,
                                             _res.get('delivered', ''))
                             else:
                                 _queued = _hb.queue_vision_task_legacy(_tenant, _subject, _msg_body)
                                 if _queued:
-                                    logger.info('Image analysis queued to vision@<mesh-domain> via openclaw-%s: %s',
+                                    logger.info('Image analysis queued to vision lane via openclaw-%s: %s',
                                                 _tenant, _img_file.name)
                         except _hb.BrokerError as _be:
-                            logger.error('vision@<mesh-domain> queue FAILED via host broker tenant=%s file=%s: %s',
+                            logger.error('vision lane queue FAILED via host broker tenant=%s file=%s: %s',
                                          _tenant, _img_file.name, _be)
                         except Exception as _se:
-                            logger.warning('Failed to queue vision task to vision@<mesh-domain>: %s', _se)
+                            logger.warning('Failed to queue vision task to vision lane: %s', _se)
                     # Do not promise an analysis that was never queued.
                     # The path matters as much as the status: without it, agents guess
                     # (/app/runtime/uploads/ is readable by exec/read but REJECTED by the
@@ -2004,7 +2029,7 @@ def _conversation_inner():
                             'need the image tool on an upload, it only accepts workspace paths like '
                             'the above — it rejects /app/runtime/uploads/.'
                         )
-                        logger.info('Image routed to vision@<mesh-domain>: %s', _img_file.name)
+                        logger.info('Image routed to vision lane: %s', _img_file.name)
                     else:
                         _upload_desc = (
                             f'Image saved in your workspace uploads folder: uploads/{_img_file.name} '
@@ -2321,7 +2346,7 @@ def _conversation_inner():
     except Exception:
         pass  # Profile system not available — skip gracefully
 
-    # Unprompted-speech switch (2026-11-24, globex: "Don't talk to me on the Mac mini").
+    # Unprompted-speech switch (2026-11-24, an owner: "Don't talk to me on the Mac mini").
     # A profile with conversation.speak_unprompted = false gets its session-start
     # greeting, and any turn the browser marks unprompted (an untagged canvas
     # auto-speak), as TEXT ONLY: no TTS is generated and the stream ends with
@@ -2901,10 +2926,18 @@ def _conversation_inner():
                                 'kind': 'turn', 'ttfa_ms': int((time.time() - t_request_start) * 1000),
                                 'provider': tts_provider, 'used': voice,
                                 'markup': _voice_turn_marked['v']})
+                        _fmt = fmt or _detect_audio_fmt(audio_b64)
+                        _saved_url = _save_generated_audio(
+                            audio_b64,
+                            provider=tts_provider,
+                            voice=voice or 'default',
+                            audio_format=_fmt,
+                            tag='multi' if _voice_turn_marked['v'] else 'live',
+                        )
                         evt = {
                             'type': 'audio',
                             'audio': audio_b64,
-                            'audio_format': fmt or _detect_audio_fmt(audio_b64),
+                            'audio_format': _fmt,
                             'chunk': chunk_idx,
                             'total_chunks': None,
                             'timing': {
@@ -2912,6 +2945,8 @@ def _conversation_inner():
                                 'total_ms': int((time.time() - t_request_start) * 1000),
                             },
                         }
+                        if _saved_url:
+                            evt['audio_url'] = _saved_url
                         if _inter_sentence_gap_ms:
                             evt['gap_ms'] = _inter_sentence_gap_ms
                         return json.dumps(evt) + '\n'

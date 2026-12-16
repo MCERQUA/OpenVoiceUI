@@ -2,8 +2,8 @@
 
 Body {text, view?}.  text 1..2000 chars; view = the hub section it came from ([a-z0-9._-], <= 40, optional).
 
-Rules (the platform host ruling 2026-12-08, jamhub-ops PR B):
-  * The lane that receives it is derived SERVER-SIDE from this container's own tenant (<tenant>-sms@<mesh-domain>, tenant =
+Rules (platform ruling 2026-12-08, jamhub-ops PR B):
+  * The lane that receives it is derived SERVER-SIDE from this container's own tenant (<tenant>-sms@<OVU_MESH_DOMAIN>, tenant =
     the store's, verified against the container env when the store opened). No request field names a lane or a
     tenant (the blueprint gate already refuses `tenant` anywhere). One tenant can never mail another.
   * Owner only (Clerk session / local owner). An agent key is refused: an agent does not ask itself.
@@ -40,7 +40,11 @@ def lane_for(tenant: str) -> str:
     """The one lane a tenant's asks go to. Pure function of the tenant; nothing from a request."""
     if not _TENANT_RE.match(tenant or ''):
         raise ValueError('unsafe tenant')
-    return f'{tenant}-sms@<mesh-domain>'
+    from services.host_broker import lane_uri
+    lane = lane_uri(f'{tenant}-sms')
+    if not lane:
+        raise ValueError('no agent mesh configured')
+    return lane
 
 
 def _iso(dt):
@@ -76,7 +80,10 @@ def register(bp, api, ctx):
         store = ctx.store()
         try:
             to = lane_for(store.tenant)
-        except ValueError:
+        except ValueError as exc:
+            if str(exc) == 'no agent mesh configured':
+                return jsonify({'error': 'mesh_not_configured',
+                                'message': 'Asks are unavailable: OVU_MESH_DOMAIN is not set (or invalid) on this install'}), 503
             return jsonify({'error': 'tenant_unsafe', 'message': 'This business cannot send asks'}), 503
         with _ASK_LOCK:
             now = datetime.now(timezone.utc)

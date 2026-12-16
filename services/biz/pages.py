@@ -6,7 +6,7 @@ its business data. Each one is registered here once, and the shared menu shell
 
   section  fixed taxonomy, the same words for every client, so menus stay consistent
   kind     tool | dashboard | list | form | report
-  shell    office (left rail + bottom bar) | field (slim top bar, for crews) | off
+  shell    off (default) | office (left rail + bottom bar, opt-in) | field (slim top bar, opt-in)
   id       the canvas page id = the file name without .html (the canvas serve rule)
 
 Only sections with at least one registered page render, so the menu grows as the
@@ -194,7 +194,7 @@ def clean_page(payload, *, partial: bool, known_collection) -> dict:
         else:
             out['verb_href'] = href
     if has('shell'):
-        shell = payload.get('shell', 'office') if not partial else payload.get('shell')
+        shell = payload.get('shell', 'off') if not partial else payload.get('shell')
         if shell not in SHELLS:
             raise _bad('shell', 'shell must be one of: ' + ', '.join(SHELLS))
         out['shell'] = shell
@@ -291,7 +291,7 @@ class PageRegistryMixin:
                 (pid, self.tenant, clean['file'], clean['label'], clean['section'], clean.get('kind', 'tool'),
                  json.dumps(clean.get('collections') or []), clean.get('icon'), clean.get('order', 100),
                  int(clean.get('tab', False)), clean.get('verb'), clean.get('verb_href'),
-                 clean.get('shell', 'office'), clean.get('legacy_nav'), int(first), now, by, now, by,
+                 clean.get('shell', 'off'), clean.get('legacy_nav'), int(first), now, by, now, by,
                  json.dumps(source) if source else None))
             self._activity(conn, collection='app_pages', record_id=pid, type_='page_registered', by=by,
                            source=source, diff={'set': clean, 'first_of_system': first})

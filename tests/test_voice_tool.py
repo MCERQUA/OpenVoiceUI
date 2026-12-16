@@ -153,16 +153,16 @@ def test_mlx_owner_grant_extends_allow_list_but_never_a_deny(monkeypatch, tmp_pa
     import services.voice_tool_state as vts
     monkeypatch.setattr(vts, '_state_path', lambda: tmp_path / 'state.json')
     monkeypatch.setenv('QWEN_MLX_TTS_VOICES', 'el-chadwitch')
-    monkeypatch.setenv('QWEN_MLX_TTS_DENY_PREFIXES', 'el-mike,acme')
+    monkeypatch.setenv('QWEN_MLX_TTS_DENY_PREFIXES', 'el-mike,initech')
     assert mlx.voice_allowed('el-chadwitch')
     assert not mlx.voice_allowed('el-cowboy-bob')
     vts._save_state({'sticky': None, 'history': [], 'mlx_granted': ['el-cowboy-bob', 'el-mike-x']})
     assert mlx.voice_allowed('el-cowboy-bob')
     assert not mlx.voice_allowed('el-mike-x')          # deny wins over a grant
-    monkeypatch.setattr(mlx, 'served_voices', lambda: ['el-timmy', 'bob-local-mc', 'acme-chloe'])
+    monkeypatch.setattr(mlx, 'served_voices', lambda: ['el-timmy', 'bob-local-mc', 'initech-chloe'])
     assert mlx.tool_voice_ok('el-timmy')                # stock voice, served
     assert not mlx.tool_voice_ok('bob-local-mc')        # personal clone, not a tool voice
-    assert not mlx.tool_voice_ok('acme-chloe')      # denied
+    assert not mlx.tool_voice_ok('initech-chloe')      # denied
 
 
 def test_slow_voice_misses_live_budget_and_falls_back_in_order(monkeypatch):
@@ -292,3 +292,44 @@ def test_slots_are_fifo(monkeypatch):
     for t in ts:
         t.join()
     assert got == [0, 1, 2, 3]
+
+
+def test_resolve_voice_provider_plus_cast_alias_and_active_override(monkeypatch):
+    import services.voice_markup as vm
+    fake_cat = [
+        {'provider': 'qwen3-mlx', 'free': True, 'usable': True, 'reason': '',
+         'voices': [{'id': 'el-cowboy-bob', 'name': 'el-cowboy-bob', 'cloned': False}]},
+        {'provider': 'supertonic', 'free': True, 'usable': True, 'reason': '',
+         'voices': [{'id': 'F2', 'name': 'F2', 'cloned': False}]},
+        {'provider': 'groq', 'free': False, 'usable': False, 'reason': 'paid',
+         'voices': [{'id': 'troy', 'name': 'troy', 'cloned': False}]},
+    ]
+    monkeypatch.setattr(vm, 'agent_voice_catalog', lambda refresh=False: fake_cat)
+    # Provider + cast alias resolves cleanly even when UI selected groq
+    assert vm.resolve_voice('qwen3-mlx/cowboy', prefer_provider='groq') == ('qwen3-mlx', 'el-cowboy-bob', '')
+    assert vm.resolve_voice('supertonic/F2', prefer_provider='groq') == ('supertonic', 'F2', '')
+    # Active profile provider is also usable when pinned
+    assert vm.resolve_voice('groq/troy', prefer_provider='groq') == ('groq', 'troy', '')
+
+
+def test_save_generated_audio_persists_immediately(monkeypatch, tmp_path):
+    import base64
+    import services.paths as sp
+    import services.voice_markup as vm
+    monkeypatch.setattr(sp, 'UPLOADS_DIR', tmp_path)
+    wav = vm._make_wav(b'\x00\x00' * 240)
+    b64 = base64.b64encode(wav).decode()
+    url = vm.save_generated_audio(b64, provider='qwen3-mlx', voice='el-cowboy-bob', audio_format='wav', tag='multi')
+    assert url and url.startswith('/uploads/voice-clips/') and url.endswith('.wav')
+    saved = tmp_path / 'voice-clips' / url.rsplit('/', 1)[-1]
+    assert saved.is_file() and saved.read_bytes() == wav
+
+
+def test_local_qwen_display_name_and_private_voice_clips():
+    import json
+    from pathlib import Path
+    import routes.static_files as sf
+    cfg = json.loads((Path(__file__).resolve().parents[1] / 'tts_providers' / 'providers_config.json').read_text())
+    assert cfg['providers']['qwen3-mlx']['name'] == 'Qwen3-TTS (Local)'
+    assert 'voice-clips/' in sf._BUILTIN_PRIVATE_PREFIXES
+

@@ -21,7 +21,7 @@ Security & honesty guarantees:
     unset -> ``null`` (card shows not-configured); zero hardcoded addresses.
   * Honest ``not_connected``: never invents fake LIVE numbers when unconnected.
   * ``invite-sent`` delivers a structured task ONLY to this tenant's own agent
-    lane (``<tenant>-sms@<mesh-domain>``) via ``services/host_broker.py``.
+    lane (``<tenant>-sms@<OVU_MESH_DOMAIN>``) via ``services/host_broker.py``.
 """
 from __future__ import annotations
 
@@ -46,7 +46,30 @@ logger = logging.getLogger(__name__)
 
 hub_connectors_bp = Blueprint('hub_connectors', __name__)
 
-CONNECTOR_IDS = ('google_business', 'google_ads', 'ga4_gsc', 'social')
+CONNECTOR_IDS = (
+    'google_business',
+    'google_ads',
+    'ga4_gsc',
+    'social',
+    'meta_ads',
+    'payments_processor',
+    'accounting',
+    'booking_calendar',
+)
+GOOGLE_INVITE_CONNECTORS = frozenset({'google_business', 'google_ads', 'ga4_gsc'})
+GENERIC_CONNECTOR_META: dict[str, dict[str, str]] = {
+    'meta_ads': {'label': 'Meta Ads (Facebook & Instagram)', 'url_env': 'HUB_META_ADS_CONNECT_URL'},
+    'payments_processor': {'label': 'Payment processor', 'url_env': 'HUB_PAYMENTS_PROCESSOR_CONNECT_URL'},
+    'accounting': {'label': 'Accounting', 'url_env': 'HUB_ACCOUNTING_CONNECT_URL'},
+    'booking_calendar': {'label': 'Booking calendar', 'url_env': 'HUB_BOOKING_CALENDAR_CONNECT_URL'},
+}
+CONNECTOR_LABELS: dict[str, str] = {
+    'google_business': 'Google Business Profile',
+    'google_ads': 'Google Ads',
+    'ga4_gsc': 'Website traffic and Google Search',
+    'social': 'Social accounts',
+    **{cid: meta['label'] for cid, meta in GENERIC_CONNECTOR_META.items()},
+}
 _TENANT_RE = re.compile(r'^[a-z0-9][a-z0-9-]{0,62}$')
 _CONNECTOR_RE = re.compile(r'^[a-z0-9_]{1,32}$')
 _PLATFORM_PORT = 6350
@@ -376,11 +399,56 @@ def _state_ga4_gsc(tenant: str, invite_email: str | None) -> dict[str, Any]:
 
 
 def _state_social(tenant: str) -> dict[str, Any]:
-    """Postiz/social connector state: STRICTLY fail-closed on missing/malformed owner map."""
+    """Postiz/social connector state: STRICTLY fail-closed on missing/malformed/stale owner map.
+
+    Inside a tenant container (where POSTIZ_OWNER_MAP and platform keys never live),
+    reads the tenant's own Anchored ``db/feed-inbound/social-channels.json`` slice via
+    the read-only ``social_channels_slice`` helper.
+    """
+    from routes.biz import social_channels_slice
+
     map_path = current_app.config.get('POSTIZ_OWNER_MAP') or os.getenv('POSTIZ_OWNER_MAP') or None
+    connect_url = _safe_https_url(os.getenv('HUB_SOCIAL_CONNECT_URL'))
     try:
         owner_map = load_owner_map(map_path)
     except Refused as exc:
+        if map_path is None:
+            slice_status, slice_channels, slice_err = social_channels_slice(tenant)
+            if slice_status == 'ok':
+                if not slice_channels:
+                    entry: dict[str, Any] = {
+                        'id': 'social',
+                        'connected': False,
+                        'status': 'not_connected',
+                    }
+                    if connect_url:
+                        entry['connect_url'] = connect_url
+                    return entry
+                names = [str(c.get('name') or 'Social account') for c in slice_channels]
+                return {
+                    'id': 'social',
+                    'connected': True,
+                    'status': 'connected',
+                    'account': ', '.join(names[:3]) + (f' (+{len(names) - 3})' if len(names) > 3 else ''),
+                    'stats': [{'label': 'Connected channels', 'value': len(slice_channels)}],
+                }
+            if slice_status == 'missing':
+                entry = {
+                    'id': 'social',
+                    'connected': False,
+                    'status': 'not_connected',
+                }
+                if connect_url:
+                    entry['connect_url'] = connect_url
+                return entry
+            if slice_status == 'refused':
+                return {
+                    'id': 'social',
+                    'connected': False,
+                    'status': 'refused',
+                    'code': 'postiz_owner_map_refused',
+                    'error': slice_err or str(exc),
+                }
         return {
             'id': 'social',
             'connected': False,
@@ -390,7 +458,6 @@ def _state_social(tenant: str) -> dict[str, Any]:
         }
 
     chans = owner_map.get(tenant)
-    connect_url = _safe_https_url(os.getenv('HUB_SOCIAL_CONNECT_URL'))
     if not chans:
         entry: dict[str, Any] = {
             'id': 'social',
@@ -446,13 +513,32 @@ def _state_social(tenant: str) -> dict[str, Any]:
     }
 
 
+def _state_generic(cid: str, tenant: str) -> dict[str, Any]:
+    """Honest server-measured state for owner-Connect integrations without a live provider store yet.
+
+    Returns not_connected (+ safe https connect_url only if configured via env). Never invents
+    connected numbers, never includes invite_address, never leaks platform keys.
+    """
+    _ = tenant  # reserved for future per-tenant provider store lookups
+    meta = GENERIC_CONNECTOR_META[cid]
+    connect_url = _safe_https_url(os.getenv(meta['url_env']))
+    entry: dict[str, Any] = {
+        'id': cid,
+        'connected': False,
+        'status': 'not_connected',
+    }
+    if connect_url:
+        entry['connect_url'] = connect_url
+    return entry
+
+
 def _connector_state(cid: str, tenant: str, invite_email: str | None) -> dict[str, Any]:
     providers = current_app.config.get('HUB_CONNECTOR_PROVIDERS')
     if isinstance(providers, dict) and callable(providers.get(cid)):
         res = providers[cid](tenant)
         out = dict(res)
         out['id'] = cid
-        if cid != 'social' and 'invite_address' not in out:
+        if cid in GOOGLE_INVITE_CONNECTORS and 'invite_address' not in out:
             out['invite_address'] = invite_email
         return out
     if cid == 'google_business':
@@ -463,10 +549,13 @@ def _connector_state(cid: str, tenant: str, invite_email: str | None) -> dict[st
         return _state_ga4_gsc(tenant, invite_email)
     if cid == 'social':
         return _state_social(tenant)
+    if cid in GENERIC_CONNECTOR_META:
+        return _state_generic(cid, tenant)
     raise ValueError(f'unknown connector: {cid}')
 
 
 @hub_connectors_bp.get('/connect/v1/connectors')
+@hub_connectors_bp.get('/api/connect/v1/connectors')
 def list_connectors():
     tenant = g.hub_connector_tenant
     invite_email = _invite_address()
@@ -478,6 +567,7 @@ def list_connectors():
 
 
 @hub_connectors_bp.get('/connect/v1/connectors/<connector_id>')
+@hub_connectors_bp.get('/api/connect/v1/connectors/<connector_id>')
 def get_connector(connector_id: str):
     if not _CONNECTOR_RE.fullmatch(connector_id or '') or connector_id not in CONNECTOR_IDS:
         return _fail(404, 'unknown_connector', 'Unknown connector id')
@@ -489,25 +579,48 @@ def get_connector(connector_id: str):
     return jsonify(state), 200
 
 
+def _build_connector_mail(
+    *,
+    connector_id: str,
+    prefix: str,
+    subject_slug: str,
+    body_note: str,
+) -> tuple[str, str, str, str, str]:
+    tenant = g.hub_connector_tenant
+    lane = _hb.lane_uri(f'{tenant}-sms')
+    event_id = f'{prefix}-{tenant}-{connector_id}-{secrets.token_hex(6)}'
+    subject = _hb.safe_subject(subject_slug, prefix='')
+    ts = datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
+    mail = (
+        f'event_id: {event_id}\n'
+        f'connector_id: {connector_id}\n'
+        f'reported_at: {ts}\n\n'
+        f'{body_note}'
+    )
+    return tenant, lane, event_id, subject, mail
+
+
 @hub_connectors_bp.post('/connect/v1/connectors/<connector_id>/invite-sent')
+@hub_connectors_bp.post('/api/connect/v1/connectors/<connector_id>/invite-sent')
 def invite_sent(connector_id: str):
     if g.hub_connector_role not in ('owner', 'local'):
         return _fail(403, 'owner_only', 'Only the business owner can report an invite sent')
     if not _CONNECTOR_RE.fullmatch(connector_id or '') or connector_id not in CONNECTOR_IDS:
         return _fail(400, 'invalid_connector', 'Unknown connector id')
 
-    tenant = g.hub_connector_tenant
-    lane = f'{tenant}-sms@<mesh-domain>'
-    event_id = f'inv-{tenant}-{connector_id}-{secrets.token_hex(6)}'
-    subject = _hb.safe_subject(f'connector-invite-{connector_id}', prefix='')
-    ts = datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z')
-    mail = (
-        f'event_id: {event_id}\n'
-        f'connector_id: {connector_id}\n'
-        f'reported_at: {ts}\n\n'
-        f'The business owner clicked "I sent the invite" for connector "{connector_id}" in JamBot Hub.\n'
-        'Please verify access and confirm in the Hub.'
+    tenant, lane, event_id, subject, mail = _build_connector_mail(
+        connector_id=connector_id,
+        prefix='inv',
+        subject_slug=f'connector-invite-{connector_id}',
+        body_note=(
+            f'The business owner clicked "I sent the invite" for connector "{connector_id}" in JamBot Hub.\n'
+            'Please verify access and confirm in the Hub.'
+        ),
     )
+
+    if not lane:
+        return _fail(503, 'mesh_not_configured',
+                     'Agent mesh is not configured on this install (OVU_MESH_DOMAIN); nothing was sent')
 
     dispatcher = current_app.config.get('HUB_CONNECTOR_DISPATCHER')
     if callable(dispatcher):
@@ -529,6 +642,70 @@ def invite_sent(connector_id: str):
             delivered = _hb.queue_mesh_task_legacy(tenant, lane, subject, mail)
     except _hb.BrokerError as exc:
         logger.error('hub_connectors invite-sent: tenant=%s id=%s err=%s', tenant, event_id, exc)
+        if exc.outcome_unknown:
+            return jsonify({
+                'ok': False,
+                'delivered': None,
+                'event_id': event_id,
+                'error': 'delivery_unknown',
+            }), 202
+        delivered = False
+
+    if not delivered:
+        return jsonify({
+            'ok': False,
+            'delivered': False,
+            'event_id': event_id,
+            'error': 'not_delivered',
+        }), 502
+
+    return jsonify({'ok': True, 'event_id': event_id, 'connector_id': connector_id}), 200
+
+
+@hub_connectors_bp.post('/connect/v1/connectors/<connector_id>/request')
+@hub_connectors_bp.post('/api/connect/v1/connectors/<connector_id>/request')
+def request_connect(connector_id: str):
+    """Generic owner Connect request: hands a structured setup task to THIS business's own agent."""
+    if g.hub_connector_role not in ('owner', 'local'):
+        return _fail(403, 'owner_only', 'Only the business owner can request a connection')
+    if not _CONNECTOR_RE.fullmatch(connector_id or '') or connector_id not in CONNECTOR_IDS:
+        return _fail(400, 'invalid_connector', 'Unknown connector id')
+
+    label = CONNECTOR_LABELS.get(connector_id, connector_id)
+    tenant, lane, event_id, subject, mail = _build_connector_mail(
+        connector_id=connector_id,
+        prefix='req',
+        subject_slug=f'connector-request-{connector_id}',
+        body_note=(
+            f'The business owner clicked "Connect" for "{label}" (connector_id: {connector_id}) in JamBot Hub.\n'
+            'Please guide the owner through connecting this integration and confirm once active.'
+        ),
+    )
+
+    if not lane:
+        return _fail(503, 'mesh_not_configured',
+                     'Agent mesh is not configured on this install (OVU_MESH_DOMAIN); nothing was sent')
+
+    dispatcher = current_app.config.get('HUB_CONNECTOR_DISPATCHER')
+    if callable(dispatcher):
+        dispatcher(
+            tenant=tenant,
+            lane=lane,
+            connector_id=connector_id,
+            event_id=event_id,
+            subject=subject,
+            body=mail,
+        )
+        return jsonify({'ok': True, 'event_id': event_id, 'connector_id': connector_id}), 200
+
+    try:
+        if _hb.via_broker():
+            _hb.queue_mesh_task(tenant, lane, subject, mail)
+            delivered = True
+        else:
+            delivered = _hb.queue_mesh_task_legacy(tenant, lane, subject, mail)
+    except _hb.BrokerError as exc:
+        logger.error('hub_connectors request: tenant=%s id=%s err=%s', tenant, event_id, exc)
         if exc.outcome_unknown:
             return jsonify({
                 'ok': False,
