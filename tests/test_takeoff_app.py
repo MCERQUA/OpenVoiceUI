@@ -183,3 +183,54 @@ def test_pk_live_derives_clerk_fapi_origin_into_csp_directives(monkeypatch, appd
     bad_inj = 'pk_live_' + base64.b64encode(b'evil.example; script-src *$').decode('ascii')
     assert ta._clerk_fapi_origin(bad_inj) is None
     assert ta._clerk_fapi_origin('pk_live_!!!invalid-base64!!!') is None
+
+
+def test_probation_readonly_for_owner_and_writable_for_platform_admin(monkeypatch, appdir):
+    import json
+    import re
+    import services.auth as auth
+
+    ADMIN_UID = 'user_platform_admin_test'
+    c = _make(monkeypatch, appdir, clerk=True)
+    monkeypatch.setenv('TAKEOFF_PROBATION', '1')
+    monkeypatch.setattr(auth, 'is_platform_admin', lambda uid: uid == ADMIN_UID)
+
+    def _boot_cfg(resp):
+        m = re.search(r'globalThis\.JAMBOT_TAKEOFF=(\{.*?\});', resp.get_data(as_text=True))
+        assert m, 'missing JAMBOT_TAKEOFF boot JSON'
+        return json.loads(m.group(1))
+
+    # 1. Tenant owner (not platform admin): probation=True, is_admin=False, readonly=True
+    _as(monkeypatch, OWNER)
+    r_owner = c.get('/takeoff/', headers=HTML)
+    assert r_owner.status_code == 200
+    cfg_owner = _boot_cfg(r_owner)
+    assert cfg_owner['probation'] is True
+    assert cfg_owner['is_admin'] is False
+    assert cfg_owner['readonly'] is True
+    v_owner = c.get('/takeoff/version.json').get_json()
+    assert v_owner['probation'] is True and v_owner['is_admin'] is False and v_owner['readonly'] is True
+
+    # 2. Platform admin: probation=True, is_admin=True, readonly=False (keeps write controls)
+    _as(monkeypatch, ADMIN_UID)
+    r_admin = c.get('/takeoff/', headers=HTML)
+    assert r_admin.status_code == 200
+    cfg_admin = _boot_cfg(r_admin)
+    assert cfg_admin['probation'] is True
+    assert cfg_admin['is_admin'] is True
+    assert cfg_admin['readonly'] is False
+    v_admin = c.get('/takeoff/version.json').get_json()
+    assert v_admin['probation'] is True and v_admin['is_admin'] is True and v_admin['readonly'] is False
+
+    # 3. Agent key: fail-closed non-admin (readonly=True during probation)
+    _as(monkeypatch, None)
+    r_agent = c.get('/takeoff/', headers={'X-Agent-Key': KEY_A})
+    assert r_agent.status_code == 200
+    cfg_agent = _boot_cfg(r_agent)
+    assert cfg_agent['probation'] is True and cfg_agent['is_admin'] is False and cfg_agent['readonly'] is True
+
+    # 4. TAKEOFF_PROBATION=0 lifts read-only for owner
+    monkeypatch.setenv('TAKEOFF_PROBATION', '0')
+    _as(monkeypatch, OWNER)
+    cfg_off = _boot_cfg(c.get('/takeoff/', headers=HTML))
+    assert cfg_off['probation'] is False and cfg_off['is_admin'] is False and cfg_off['readonly'] is False
