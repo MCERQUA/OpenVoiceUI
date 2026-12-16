@@ -7,6 +7,9 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 ## [Unreleased]
 
+- Parakeet STT image now bakes the idle-memory fix: `MALLOC_MMAP_THRESHOLD_`/`MALLOC_TRIM_THRESHOLD_` pinned at 128 KiB so the
+  model is really returned to the OS after the idle unload, and `PARAKEET_WARM_ON_START=0` so a restart no longer loads ~2 GB
+  before anyone asks (first request loads it).
 - 3D JamBot ("AI Eyes Character") dances with real full-body movement: three motion-captured dances (hip-hop, groove, goofy;
   see `src/face/mascot/NOTICE-mocap.md` for the credit) are chosen by the song style, played at a speed matched to the detected
   tempo and blended in and out of idle, between dances and at the loop point. The procedural layers no longer sway the pelvis on
