@@ -15,6 +15,7 @@ import {
   approval, calendar as calGrid, mediaCard, notConnected, esc, grid, icon, liveBody,
   safeGauge, safeDonut, safeHbar, notConnectedChart
 } from '../ui.js';
+import { cleanMediaTitle, prioritizeMediaAssets } from '../adapters.js';
 
 const SUB_TABS = [
   { id: 'overview',  label: 'Overview',  href: '#/content' },
@@ -54,16 +55,37 @@ function isSafeUploadUrl(url) {
 }
 
 function isImageFile(item) {
-  const name = String(item?.name || item?.filename || item?.url || '').toLowerCase();
+  const kind = String(item?.kind || '').toLowerCase();
+  const ext = String(item?.ext || '').toLowerCase();
   const mime = String(item?.mime || item?.content_type || '').toLowerCase();
-  return mime.startsWith('image/') || /\.(png|jpe?g|webp|gif|svg|avif)(\?|$)/.test(name);
+  const candidates = [item?.filename, item?.url, item?.path, item?.name]
+    .filter(v => typeof v === 'string' && v.trim())
+    .map(v => v.toLowerCase());
+  return kind === 'image'
+    || mime.startsWith('image/')
+    || /^\.(png|jpe?g|webp|gif|svg|avif)$/.test(ext)
+    || candidates.some(c => /\.(png|jpe?g|webp|gif|svg|avif)(\?|$)/.test(c));
+}
+
+function isVideoFile(item) {
+  const kind = String(item?.kind || '').toLowerCase();
+  const ext = String(item?.ext || '').toLowerCase();
+  const mime = String(item?.mime || item?.content_type || '').toLowerCase();
+  const candidates = [item?.filename, item?.url, item?.path, item?.name]
+    .filter(v => typeof v === 'string' && v.trim())
+    .map(v => v.toLowerCase());
+  return kind === 'video'
+    || mime.startsWith('video/')
+    || /^\.(mp4|mov|webm|m4v|avi|mkv)$/.test(ext)
+    || candidates.some(c => /\.(mp4|mov|webm|m4v|avi|mkv)(\?|$)/.test(c));
 }
 
 function mediaAssetCard(item, category) {
-  const name = item.name || item.filename || item.label || 'Untitled asset';
+  const name = cleanMediaTitle(item, category);
   const rawUrl = item.url || item.web_path || item.path || '';
   const safeUrl = isSafeUploadUrl(rawUrl) ? rawUrl : null;
   const isImg = safeUrl && isImageFile(item);
+  const isVid = isVideoFile(item);
   const metaParts = [category];
   if (item.size_label) metaParts.push(item.size_label);
   else if (typeof item.size === 'number' && Number.isFinite(item.size) && item.size > 0) {
@@ -73,7 +95,7 @@ function mediaAssetCard(item, category) {
     <div class="mediacard__thumb">
       ${isImg
         ? `<img src="${esc(safeUrl)}" alt="${esc(name)}" loading="lazy" class="mediacard__img">`
-        : icon(category === 'Documents' ? 'description' : category === 'Logos' ? 'palette' : 'perm_media')}
+        : icon(category === 'Documents' ? 'description' : category === 'Logos' ? 'palette' : isVid ? 'videocam' : 'perm_media')}
     </div>
     <div class="mediacard__body">
       <div class="mediacard__name" title="${esc(name)}">${esc(name)}</div>
@@ -169,12 +191,15 @@ export async function overview({ api }) {
         })
       : api.unknownMetric('Brand & media assets', brandRes, { icon: 'perm_media' }),
     socOk
-      ? api.metric({
-          value: soc.counts.needs_me, display: String(soc.counts.needs_me),
-          state: soc.counts.needs_me > 0 ? 'warn' : 'ok',
-          icon: 'rate_review', label: 'Waiting for approval',
-          link: { href: '#/content/approvals', label: 'Review' }
-        })
+      ? (() => {
+          const awaitingCount = soc.counts.awaiting_approval ?? ((soc.counts.needs_me || 0) + (soc.counts.waiting || 0));
+          return api.metric({
+            value: awaitingCount, display: String(awaitingCount),
+            state: awaitingCount > 0 ? 'warn' : 'ok',
+            icon: 'rate_review', label: 'Waiting for approval',
+            link: { href: '#/content/approvals', label: 'Review' }
+          });
+        })()
       : api.unknownMetric('Waiting for approval', { note: 'No posts waiting for approval yet' }, { icon: 'rate_review' }),
     socOk
       ? api.metric({
@@ -243,9 +268,9 @@ export async function overview({ api }) {
       });
 
   const recentAssets = brandOk ? [
-    ...brand.logos.map(x => ({ ...x, _cat: 'Logos' })),
-    ...brand.other.map(x => ({ ...x, _cat: 'Media' })),
-    ...brand.docs.map(x => ({ ...x, _cat: 'Documents' }))
+    ...prioritizeMediaAssets(brand.logos).map(x => ({ ...x, _cat: 'Logos' })),
+    ...prioritizeMediaAssets(brand.other).map(x => ({ ...x, _cat: 'Media' })),
+    ...prioritizeMediaAssets(brand.docs).map(x => ({ ...x, _cat: 'Documents' }))
   ].slice(0, 5) : [];
 
   const recentMediaBlock = !brandOk || !recentAssets.length
@@ -257,12 +282,26 @@ export async function overview({ api }) {
     : block({
         title: 'Brand & media library', icon: 'perm_media', flush: true,
         action: { label: 'Open library', href: '#/content/media' },
-        body: rows(recentAssets.map(a => ({
-          icon: a._cat === 'Logos' ? 'palette' : a._cat === 'Documents' ? 'description' : 'perm_media',
-          title: a.name || a.filename || 'Asset',
-          meta: a._cat,
-          side: pill(a._cat, 'blue')
-        })))
+        body: rows(recentAssets.map(a => {
+          const rawUrl = a.url || a.web_path || '';
+          const safeUrl = isSafeUploadUrl(rawUrl) ? rawUrl : null;
+          const isImg = Boolean(safeUrl && isImageFile(a));
+          const isVid = isVideoFile(a);
+          const kindLabel = a._cat === 'Logos' ? 'Logo'
+            : a._cat === 'Documents' ? (a.kind || 'Document')
+            : isVid ? 'Video' : (isImg ? 'Photo' : 'Media');
+          const metaParts = [kindLabel];
+          if (a.size_label) metaParts.push(a.size_label);
+          return {
+            thumb: isImg ? safeUrl : null,
+            icon: a._cat === 'Logos' ? 'palette'
+              : a._cat === 'Documents' ? (a.icon || 'description')
+              : isVid ? 'videocam' : 'image',
+            title: cleanMediaTitle(a, a._cat),
+            meta: metaParts.join(' · '),
+            side: pill(a._cat, 'blue')
+          };
+        }))
       });
 
   return `
@@ -776,7 +815,7 @@ export async function social({ api }) {
 
   const d = res.data;
   const stageParts = [
-    { label: 'Needs approval', value: d.counts.needs_me },
+    { label: 'Needs approval', value: d.counts.awaiting_approval ?? ((d.counts.needs_me || 0) + (d.counts.waiting || 0)) },
     { label: 'Approved', value: d.counts.approved },
     { label: 'Scheduled', value: d.counts.scheduled },
     { label: 'Published', value: d.counts.published },
