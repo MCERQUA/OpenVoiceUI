@@ -202,7 +202,7 @@ https://<your-domain>/generated_music/<filename>?download=1
   context, or `GET /api/music?action=latest`.
 - **A song by name:** look it up, never guess:
   ```bash
-  curl -s "http://localhost:5001/api/suno?action=list" \
+  curl -s "http://localhost:5001/api/suno?action=list" -H "X-Agent-Key: ${AGENT_API_KEY:-}" \
     | python3 -c "import sys,json; [print(s['filename'],'::',s['title']) for s in json.load(sys.stdin)['songs']]"
   ```
   If several match (e.g. `-2` variants), ask which one or offer the newest; give one link.

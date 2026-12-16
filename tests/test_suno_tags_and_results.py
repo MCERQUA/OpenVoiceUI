@@ -251,6 +251,7 @@ def test_wav_callback_saves_the_file_and_completes_the_job(env):
 
 
 def test_video_callback_saves_the_file(env):
+    suno._task_log('submitted', op='music_video', task_id='mp4-task-9')   # only submitted tasks complete
     cb = {'code': 200, 'msg': 'MP4 generated successfully.',
           'data': {'task_id': 'mp4-task-9', 'video_url': 'https://cdn.example/v.mp4'}}
     assert env.client.post('/api/suno/callback', json=cb).status_code == 200
@@ -258,6 +259,7 @@ def test_video_callback_saves_the_file(env):
 
 
 def test_lyrics_callback_saves_the_lyrics(env):
+    suno._task_log('submitted', op='generate_lyrics', task_id='lyr-task-7')
     cb = {'code': 200, 'msg': 'All generated successfully.',
           'data': {'callbackType': 'complete', 'taskId': 'lyr-task-7',
                    'data': [{'text': '[Chorus]\nHey', 'title': 'Hey', 'status': 'complete',
@@ -279,6 +281,7 @@ def test_failed_wav_callback_marks_the_job_failed(env):
 
 def test_song_callbacks_are_not_mistaken_for_process_results(env):
     # A normal song "complete" callback still goes down the song path (audio saved to the root).
+    suno._task_log('submitted', op='song', task_id='gen-9')
     cb = {'code': 200, 'msg': 'ok', 'data': {'callbackType': 'complete', 'task_id': 'gen-9', 'data': [
         {'id': 'aud-9', 'audio_url': 'https://cdn.example/s.mp3', 'title': 'Song Nine',
          'prompt': '[Verse]\nla', 'duration': 30}]}}
