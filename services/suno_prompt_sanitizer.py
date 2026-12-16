@@ -221,7 +221,6 @@ _DIRECT_ARTIST_NAMES: tuple[str, ...] = (
     "morgan wallen",
     "zach bryan",
     "jelly roll",
-    "lainey wilson",
     "hank williams",
     "waylon jennings",
     "george strait",
@@ -318,19 +317,40 @@ _REAL_SONG_TITLES: tuple[str, ...] = (
 
 
 def _escape_phrase(phrase: str) -> str:
-    """Escape a curated phrase while matching arbitrary multi-space runs (`\\s+`)
-    between words so e.g. 'Britney  Spears' strips completely without leaving 'Spears'."""
+    """Escape a curated phrase while matching horizontal whitespace runs, hyphens,
+    or underscores between words (within a single line) so e.g. 'Britney  Spears',
+    'Britney-Spears', and 'britney_spears' strip completely without leaving 'Spears'."""
     parts = phrase.split()
-    return r"\s+".join(re.escape(p) for p in parts)
+    return r"(?:[ \t]+|[-_]+)".join(re.escape(p) for p in parts)
 
 
+def _reversed_last_first_patterns(names: tuple[str, ...]) -> list[str]:
+    """Generate 'Last, First' regex fragments for 2-word artist names (e.g.
+    'Spears, Britney', 'Swift, Taylor') so inverted catalog ordering strips cleanly."""
+    out: list[str] = []
+    for name in names:
+        parts = name.split()
+        if len(parts) == 2 and parts[0].lower() != "the":
+            first, last = parts
+            out.append(rf"{re.escape(last)}[ \t]*,[ \t]*{re.escape(first)}")
+    return out
+
+
+_DIRECT_ARTIST_PATTERNS: list[str] = sorted(
+    [_escape_phrase(n) for n in _DIRECT_ARTIST_NAMES]
+    + _reversed_last_first_patterns(_DIRECT_ARTIST_NAMES),
+    key=len,
+    reverse=True,
+)
 _ALL_KNOWN_ARTISTS_ALT = "|".join(
-    _escape_phrase(n)
-    for n in sorted(set(_DIRECT_ARTIST_NAMES) | set(_CONTEXTUAL_ARTIST_WORDS), key=len, reverse=True)
+    sorted(
+        [_escape_phrase(n) for n in (set(_DIRECT_ARTIST_NAMES) | set(_CONTEXTUAL_ARTIST_WORDS))]
+        + _reversed_last_first_patterns(_DIRECT_ARTIST_NAMES),
+        key=len,
+        reverse=True,
+    )
 )
-_DIRECT_ARTISTS_ALT = "|".join(
-    _escape_phrase(n) for n in sorted(_DIRECT_ARTIST_NAMES, key=len, reverse=True)
-)
+_DIRECT_ARTISTS_ALT = "|".join(_DIRECT_ARTIST_PATTERNS)
 _CONTEXTUAL_ARTISTS_ALT = "|".join(
     _escape_phrase(n) for n in sorted(_CONTEXTUAL_ARTIST_WORDS, key=len, reverse=True)
 )
@@ -375,9 +395,10 @@ _DRAKE_DUCK_AFTER_RE = re.compile(
 # without breaking on their internal dot, while stopping at clause separators
 # (comma, semicolon, newline, parens, brackets, pipe) or sentence-ending period,
 # or topic prepositions ("about", "for", "with lyrics") in sentence prompts.
-_ABBREV_OR_CHAR = r"(?:(?:Mr|Dr|Ms|Mrs|St|Jr|Sr|B\.I\.G|D\.R\.E|[A-Za-z])\.|[^,;\n.|()\[\]])"
-_STOP_AHEAD = r"(?=[,;\n|()\[\]]|\.(?:\s|$)|\s+(?:about|for|with\s+lyrics|featuring|feat\.?|ft\.?)\b|$)"
-_CLAUSE_TARGET = rf"(?:(?!\s+(?:about|for|with\s+lyrics)\b){_ABBREV_OR_CHAR})+?"
+# All whitespace matching stays within a single line (`[ \t]`, never across `\n`).
+_ABBREV_OR_CHAR = r"(?:(?:Mr|Dr|Ms|Mrs|St|Jr|Sr|B\.I\.G|D\.R\.E|[A-Za-z])\.|[^,;\r\n.|()\[\]])"
+_STOP_AHEAD = r"(?=[,;\r\n|()\[\]]|\.(?:[ \t]|$)|[ \t]+(?:about|for|with[ \t]+lyrics|featuring|feat\.?|ft\.?)\b|$)"
+_CLAUSE_TARGET = rf"(?:(?![ \t]+(?:about|for|with[ \t]+lyrics)\b){_ABBREV_OR_CHAR})+?"
 
 # Generic single words that should NOT trigger `like <CapitalizedWord>` when
 # someone writes e.g. "Like Rock, energetic" or "Like Summer, sunny pop".
@@ -410,115 +431,115 @@ _NON_ARTIST_AFTER_BY: frozenset[str] = frozenset({
     "steam", "solar", "faith", "grace", "force", "default", "law", "nature",
 })
 
-# ── Pass 1: Framing phrases ──────────────────────────────────────────────────
+# ── Pass 1: Framing phrases (strictly single-line via [ \t]) ─────────────────
 
 # 1a. Parody/cover/remake/remix/tribute phrases (strip entire framing clause,
 # including optional "by <Artist>").
 _PARODY_OR_COVER_RE = re.compile(
-    rf"\b(?:a\s+)?(?:parody|cover|remake|remix|rework|rendition|version)\s+of\s+"
-    rf"{_CLAUSE_TARGET}(?:\s+by\s+{_CLAUSE_TARGET})?{_STOP_AHEAD}",
-    re.IGNORECASE,
+    rf"\b(?:a[ \t]+)?(?:parody|cover|remake|remix|rework|rendition|version)[ \t]+of[ \t]+"
+    rf"{_CLAUSE_TARGET}(?:[ \t]+by[ \t]+{_CLAUSE_TARGET})?{_STOP_AHEAD}",
+    re.IGNORECASE | re.MULTILINE,
 )
 
 _TRIBUTE_TO_RE = re.compile(
-    rf"\b(?:a\s+)?tribute\s+to\s+{_CLAUSE_TARGET}{_STOP_AHEAD}",
-    re.IGNORECASE,
+    rf"\b(?:a[ \t]+)?tribute[ \t]+to[ \t]+{_CLAUSE_TARGET}{_STOP_AHEAD}",
+    re.IGNORECASE | re.MULTILINE,
 )
 
 # 1b. "in the style of <Name>", "style of <Name>", "inspired by <Name>",
 # "influenced by <Name>", "reminiscent of <Name>", "similar to <Name>",
 # "channeling <Name>", "sung by <Name>", "performed by <Name>", "voice of <Name>".
 _IN_STYLE_OF_RE = re.compile(
-    rf"\b(?:(?:in\s+)?the\s+style\s+of|style\s+of|inspired\s+by|influenced\s+by|"
-    rf"reminiscent\s+of|similar\s+to|channeling|impersonat(?:e|ing)|"
-    rf"voice\s+of|sung\s+by|performed\s+by)\s+{_CLAUSE_TARGET}{_STOP_AHEAD}",
-    re.IGNORECASE,
+    rf"\b(?:(?:in[ \t]+)?the[ \t]+style[ \t]+of|style[ \t]+of|inspired[ \t]+by|influenced[ \t]+by|"
+    rf"reminiscent[ \t]+of|similar[ \t]+to|channeling|impersonat(?:e|ing)|"
+    rf"voice[ \t]+of|sung[ \t]+by|performed[ \t]+by)[ \t]+{_CLAUSE_TARGET}{_STOP_AHEAD}",
+    re.IGNORECASE | re.MULTILINE,
 )
 
-# 1c. "sounds like <KnownArtist>" / "like <KnownArtist>" (case-insensitive).
+# 1c. "sounds like <KnownArtist>" / "like <KnownArtist>" (case-insensitive, single-line).
 _LIKE_KNOWN_ARTIST_RE = re.compile(
-    rf"\b(?:sounds?\s+like|sound\s+like|like)\s+(?:{_ALL_KNOWN_ARTISTS_ALT})(?!\w)",
+    rf"\b(?:sounds?[ \t]+like|sound[ \t]+like|like)[ \t]+(?:{_ALL_KNOWN_ARTISTS_ALT})(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
 
-# 1d. "sounds like <ProperName>" / "like <ProperName>" (case-sensitive proper noun
-# so lowercase English like "feels like summer" or "sounds like rain" is untouched,
-# while unknown capitalized artists like "sounds like Jelly Roll" are stripped).
+# 1d. "sounds like <ProperName>" / "like <ProperName>" (case-sensitive proper noun,
+# single-line so lowercase English like "feels like summer" is untouched, while
+# unknown capitalized artists like "sounds like Jelly Roll" are stripped).
 _PROPER_WORD = r"(?:[A-Z][A-Za-z0-9'&/*.-]*)"
-_PROPER_NAME = rf"{_PROPER_WORD}(?:\s+(?:(?:the|of|and|&|n'|n|de|del|la)\s+)?{_PROPER_WORD}){{0,3}}"
+_PROPER_NAME = rf"{_PROPER_WORD}(?:[ \t]+(?:(?:the|of|and|&|n'|n|de|del|la)[ \t]+)?{_PROPER_WORD}){{0,3}}"
 _LIKE_PROPER_RE = re.compile(
-    rf"\b(?:[Ss]ounds?\s+like|[Ss]ound\s+like|[Ll]ike)\s+(?P<name>{_PROPER_NAME})(?!\w)"
+    rf"\b(?:[Ss]ounds?[ \t]+like|[Ss]ound[ \t]+like|[Ll]ike)[ \t]+(?P<name>{_PROPER_NAME})(?![A-Za-z0-9])"
 )
 
 # 1e. "<Artist> type beat" / "<KnownArtist>-style" / "<KnownArtist> style/vibe/sound".
 _TYPE_BEAT_RE = re.compile(
-    rf"(?<!\w)(?:{_PROPER_NAME}|{_ALL_KNOWN_ARTISTS_ALT})\s+type\s+beat\b",
+    rf"(?<![A-Za-z0-9])(?:{_PROPER_NAME}|{_ALL_KNOWN_ARTISTS_ALT})[ \t]+type[ \t]+beat\b",
     re.IGNORECASE,
 )
 
 _KNOWN_ARTIST_QUALIFIED_RE = re.compile(
-    rf"(?<!\w)(?:{_ALL_KNOWN_ARTISTS_ALT})(?:\s*[-–—]\s*|\s+)"
-    rf"(?:style|styled|vibe|vibes|sound|vocals?|guitar|flow|type)\b",
+    rf"(?<![A-Za-z0-9])(?:{_ALL_KNOWN_ARTISTS_ALT})(?:[ \t]*[-–—_][ \t]*|[ \t]+)"
+    rf"(?:style|styled|vibe|vibes|sound|vocals?|guitar|flow|type)(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
 
 # 1f. "feat. <Artist>" / "ft. <Artist>" / "featuring <Artist>" (with optional parens).
 _FEATURING_RE = re.compile(
-    rf"(?:[\(\[]\s*)?\b(?:feat\.?|ft\.?|featuring)\s+{_CLAUSE_TARGET}(?:\s*[\)\]])?{_STOP_AHEAD}",
-    re.IGNORECASE,
+    rf"(?:[\(\[][ \t]*)?\b(?:feat\.?|ft\.?|featuring)[ \t]+{_CLAUSE_TARGET}(?:[ \t]*[\)\]])?{_STOP_AHEAD}",
+    re.IGNORECASE | re.MULTILINE,
 )
 
-# ── Pass 2: "X by Y" attribution patterns ────────────────────────────────────
+# ── Pass 2: "X by Y" attribution patterns (strictly single-line via [ \t]) ───
 
 # 2a. Quoted title by Artist: `"Baby One More Time" by Britney Spears`
 _QUOTED_BY_ARTIST_RE = re.compile(
-    rf"[\"'][^\"'\n]{{2,80}}[\"']\s+by\s+{_CLAUSE_TARGET}{_STOP_AHEAD}",
-    re.IGNORECASE,
+    rf"[\"'][^\"'\r\n]{{2,80}}[\"'][ \t]+by[ \t]+{_CLAUSE_TARGET}{_STOP_AHEAD}",
+    re.IGNORECASE | re.MULTILINE,
 )
 
-# 2b. Mid-sentence Title-Case `<Song Title> by <KnownArtist>` (e.g.
-# `make a song about Bohemian Rhapsody by Queen`) checked before clause-start
-# fallback so leading lowercase words are preserved.
+# 2b. Mid-sentence Title-Case `<Song Title> by <KnownArtist>` (single-line only so
+# a preceding lyric line in `fullLyrics` is NEVER swallowed).
 _TITLE_WORD = r"(?:[A-Z][A-Za-z0-9'&.-]*)"
 _TITLE_CONNECTOR = r"(?:of|the|in|on|to|a|an|my|me|you|for|and|or|o'|no|is|it|at|up|out|more|one)"
-_TITLE_PHRASE = rf"{_TITLE_WORD}(?:\s+(?:{_TITLE_WORD}|{_TITLE_CONNECTOR})){{0,6}}"
+_TITLE_PHRASE = rf"{_TITLE_WORD}(?:[ \t]+(?:{_TITLE_WORD}|{_TITLE_CONNECTOR})){{0,6}}"
 _MID_TITLE_BY_KNOWN_ARTIST_RE = re.compile(
-    rf"(?<!\w)(?P<song>{_TITLE_PHRASE})\s+[Bb]y\s+(?P<artist>{_ALL_KNOWN_ARTISTS_ALT})(?!\w)",
+    rf"(?<![A-Za-z0-9])(?P<song>{_TITLE_PHRASE})[ \t]+[Bb]y[ \t]+(?P<artist>{_ALL_KNOWN_ARTISTS_ALT})(?![A-Za-z0-9])",
 )
 
-# 2c. Clause-start `<SongPhrase> by <KnownArtist>` (catches lowercase e.g.
-# `toxic by britney spears`, `bohemian rhapsody by queen`).
+# 2c. Clause/line-start `<SongPhrase> by <KnownArtist>` (single-line only: `re.MULTILINE`
+# anchors `^` to each line start and `[ \t]+` never crosses `\n`, preserving preceding
+# lines in `fullLyrics`).
 _SONG_BY_KNOWN_ARTIST_RE = re.compile(
-    rf"(?:^|(?<=[,;\n|()\[\]:]))\s*"
-    rf"(?P<song>[A-Za-z0-9'\"&/.-]+(?:\s+[A-Za-z0-9'\"&/.-]+){{0,7}})\s+by\s+"
-    rf"(?P<artist>{_ALL_KNOWN_ARTISTS_ALT})(?!\w)",
-    re.IGNORECASE,
+    rf"(?:^|(?<=[,;|()\[\]:]))[ \t]*"
+    rf"(?P<song>[A-Za-z0-9'\"&/.-]+(?:[ \t]+[A-Za-z0-9'\"&/.-]+){{0,7}})[ \t]+by[ \t]+"
+    rf"(?P<artist>{_ALL_KNOWN_ARTISTS_ALT})(?![A-Za-z0-9])",
+    re.IGNORECASE | re.MULTILINE,
 )
 
 # 2d. Generic Title-Case `<Song Title> by <Title-Case Artist>` for unknown songs
-# and unknown artists (e.g. `Take On Me by A-Ha, 80s synth pop`), guarded against
-# normal English ("Side by Side", "Powered by Foam", "Standing by the River").
+# and unknown artists (e.g. `Take On Me by A-Ha, 80s synth pop`), single-line only,
+# guarded against normal English ("Side by Side", "Powered by Foam", "Standing by the River").
 _GENERIC_TITLE_BY_ARTIST_RE = re.compile(
-    rf"(?<!\w)(?P<song>{_TITLE_PHRASE})\s+by\s+(?P<artist>(?:The\s+)?{_PROPER_NAME})(?!\w)"
+    rf"(?<![A-Za-z0-9])(?P<song>{_TITLE_PHRASE})[ \t]+by[ \t]+(?P<artist>(?:The[ \t]+)?{_PROPER_NAME})(?![A-Za-z0-9])"
 )
 
 # ── Pass 3: Curated known artist names & unmistakable real song titles ───────
 
 _DIRECT_ARTIST_RE = re.compile(
-    rf"(?<!\w)(?:{_DIRECT_ARTISTS_ALT})(?!\w)",
+    rf"(?<![A-Za-z0-9])(?:{_DIRECT_ARTISTS_ALT})(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
 
 _CONTEXTUAL_ARTIST_RE = re.compile(
-    rf"\b(?:like|style\s+of|sounds?\s+like|by|band|artist|singer|rapper)\s+"
-    rf"(?:{_CONTEXTUAL_ARTISTS_ALT})\b"
-    rf"|\b(?:{_CONTEXTUAL_ARTISTS_ALT})(?:\s*[-–—]\s*|\s+)"
-    rf"(?:style|styled|vibe|vibes|sound|band|vocals?|guitar|rap|type)\b",
+    rf"\b(?:like|style[ \t]+of|sounds?[ \t]+like|by|band|artist|singer|rapper)[ \t]+"
+    rf"(?:{_CONTEXTUAL_ARTISTS_ALT})(?![A-Za-z0-9])"
+    rf"|(?<![A-Za-z0-9])(?:{_CONTEXTUAL_ARTISTS_ALT})(?:[ \t]*[-–—_][ \t]*|[ \t]+)"
+    rf"(?:style|styled|vibe|vibes|sound|band|vocals?|guitar|rap|type)(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
 
 _DIRECT_SONG_TITLE_RE = re.compile(
-    rf"(?<!\w)(?:{_SONG_TITLES_ALT})(?!\w)",
+    rf"(?<![A-Za-z0-9])(?:{_SONG_TITLES_ALT})(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
 

@@ -727,6 +727,116 @@ def test_action_generate_persona_and_voice_generate_sanitized_and_logged(client,
 
 
 # ---------------------------------------------------------------------------
+# Host 091/093 r3 fixes: hyphen, underscore, Last-First, single-line fullLyrics
+# ---------------------------------------------------------------------------
+
+
+def test_hyphen_separated_artist_britney_spears_leaves_no_tail(client, _isolate_suno):
+    data, status, upstream = _submit(
+        client,
+        {"style": "Britney-Spears, bubblegum pop", "lyrics": "[Verse 1]\nOriginal hook"},
+    )
+    assert status == 200
+    assert data["prompt_sanitized"] is True
+    assert upstream["style"] == "bubblegum pop"
+    assert "britney" not in upstream["style"].lower()
+    assert "spears" not in upstream["style"].lower()
+
+    data_solo, _, up_solo = _submit(
+        client,
+        {"style": "Britney-Spears", "lyrics": "[Verse 1]\nOriginal hook"},
+    )
+    assert data_solo["prompt_sanitized"] is True
+    assert up_solo["style"] == DEFAULT_STYLE_FALLBACK
+    assert "spears" not in up_solo["style"].lower()
+
+
+def test_underscore_separated_artist_britney_spears_stripped_cleanly(client, _isolate_suno):
+    data, status, upstream = _submit(
+        client,
+        {"style": "britney_spears, bubblegum pop", "lyrics": "[Verse 1]\nOriginal hook"},
+    )
+    assert status == 200
+    assert data["prompt_sanitized"] is True
+    assert upstream["style"] == "bubblegum pop"
+    assert "britney" not in upstream["style"].lower()
+    assert "spears" not in upstream["style"].lower()
+
+    data_solo, _, up_solo = _submit(
+        client,
+        {"style": "britney_spears", "lyrics": "[Verse 1]\nOriginal hook"},
+    )
+    assert data_solo["prompt_sanitized"] is True
+    assert up_solo["style"] == DEFAULT_STYLE_FALLBACK
+
+
+def test_inverted_last_first_artist_spears_britney_leaves_no_tail(client, _isolate_suno):
+    data, status, upstream = _submit(
+        client,
+        {"style": "Spears, Britney, bubblegum pop", "lyrics": "[Verse 1]\nOriginal hook"},
+    )
+    assert status == 200
+    assert data["prompt_sanitized"] is True
+    assert upstream["style"] == "bubblegum pop"
+    assert "spears" not in upstream["style"].lower()
+    assert "britney" not in upstream["style"].lower()
+
+    data_solo, _, up_solo = _submit(
+        client,
+        {"style": "Spears, Britney", "lyrics": "[Verse 1]\nOriginal hook"},
+    )
+    assert data_solo["prompt_sanitized"] is True
+    assert up_solo["style"] == DEFAULT_STYLE_FALLBACK
+    assert "spears" not in up_solo["style"].lower()
+
+    data_ts, _, up_ts = _submit(
+        client,
+        {"style": "Swift, Taylor, acoustic pop", "lyrics": "[Verse 1]\nOriginal hook"},
+    )
+    assert data_ts["prompt_sanitized"] is True
+    assert up_ts["style"] == "acoustic pop"
+    assert "swift" not in up_ts["style"].lower()
+
+
+def test_full_lyrics_song_by_artist_stays_single_line_and_preserves_preceding_line(client, _isolate_suno):
+    """'song by X' on a lyric line must NOT swallow the preceding lyric line in fullLyrics."""
+    for preceding_line, artist_line in (
+        ("Hold the beat steady tonight", "song by Britney Spears"),
+        ("Keeping the Attic Warm Tonight", "Song by Britney Spears"),
+    ):
+        full_lyrics = (
+            "[Verse 1]\n"
+            f"{preceding_line}\n"
+            f"{artist_line}\n"
+            "[Chorus]\n"
+            "Spray foam keeps it warm"
+        )
+        data, status, upstream = _post_action(
+            client,
+            {
+                "action": "replace_section",
+                "task_id": "tsk-line",
+                "audio_id": "aud-line",
+                "start_time": 5,
+                "end_time": 15,
+                "prompt": "upbeat pop chorus",
+                "tags": "upbeat pop",
+                "title": "Clean Chorus",
+                "full_lyrics": full_lyrics,
+            },
+        )
+        assert status == 200
+        assert data["prompt_sanitized"] is True
+        sent_lyrics = upstream["fullLyrics"]
+        assert preceding_line in sent_lyrics, f"Preceding lyric line swallowed: {sent_lyrics!r}"
+        assert "[Verse 1]" in sent_lyrics
+        assert "[Chorus]" in sent_lyrics
+        assert "Spray foam keeps it warm" in sent_lyrics
+        assert "britney" not in sent_lyrics.lower()
+        assert "spears" not in sent_lyrics.lower()
+
+
+# ---------------------------------------------------------------------------
 # Negative controls: prove _action_generate & _submit_suno_job invoke the guard
 # ---------------------------------------------------------------------------
 
