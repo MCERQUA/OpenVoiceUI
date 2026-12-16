@@ -1,8 +1,8 @@
 """
 Per-tenant switch: profile conversation.speak_unprompted = false (2026-11-24).
 
-Measured 2026-11-24 00:00:02Z (globex): opening the app on a Mac mini fired __session_start__
-and the browser spoke "Hi globex." plus a status line. The owner: "Don't talk to me on the
+Measured 2026-11-24 00:00:02Z (one tenant): opening the app on a Mac mini fired __session_start__
+and the browser spoke "Hi Alex." plus a status line. The owner: "Don't talk to me on the
 Mac mini". There was no per-tenant switch: conversation.greeting is only a style hint and the
 in-app text-mode toggle resets every time the app opens.
 
@@ -123,7 +123,7 @@ def _types(events):
     return [e.get('type') for e in events]
 
 
-GREETING = 'Hi globex. Two leads came in overnight and the acme page is live.'
+GREETING = 'Hi Alex. Two leads came in overnight and the Acme page is live.'
 
 
 def test_quiet_profile_greeting_is_text_only_and_reopens_the_mic(app_client, monkeypatch, tts_calls):

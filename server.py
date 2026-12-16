@@ -256,6 +256,8 @@ app.register_blueprint(transcripts_bp)
 
 from routes.audio_clips import audio_clips_bp
 app.register_blueprint(audio_clips_bp)
+from routes.voice_tool import voice_tool_bp  # voices as an agent tool (2026-12-08)
+app.register_blueprint(voice_tool_bp)
 
 from routes.pi import pi_bp
 app.register_blueprint(pi_bp)
@@ -312,11 +314,16 @@ from routes.maps import maps_bp
 app.register_blueprint(maps_bp)
 
 # JamBot client backend — /api/biz/v1 (per-tenant business.db) + the /jb/v1/jb.js page SDK
-from routes.biz import biz_bp, jb_sdk_bp
+from routes.biz import biz_bp, jb_sdk_bp, register_ext_biz_routes
+register_ext_biz_routes()
 app.register_blueprint(biz_bp)
 app.register_blueprint(jb_sdk_bp)
 from routes.hub import hub_bp
 app.register_blueprint(hub_bp)
+from routes.takeoff_app import takeoff_app_bp
+app.register_blueprint(takeoff_app_bp)
+from routes.hub_connectors import hub_connectors_bp
+app.register_blueprint(hub_connectors_bp)
 
 # Camera Capture — flagship photo/album system (CompanyCam competitor)
 from routes.capture import capture_bp
@@ -338,6 +345,10 @@ except Exception as _e:
 
 from services.plugins import load_plugins
 load_plugins(app)
+
+# External extensions (OVU_EXT_DIR) — strict no-op when unset
+from services.extensions import load_extensions
+load_extensions(app)
 
 # Auto-sync canvas manifest on startup so any pages written outside the API
 # are picked up immediately without a restart.
@@ -803,7 +814,10 @@ def trigger_update():
 # Routes — health probes
 # ---------------------------------------------------------------------------
 
-from services.health import health_checker as _health_checker
+from services.health import (
+    health_checker as _health_checker,
+    readiness_http_response as _readiness_http_response,
+)
 
 
 @app.route("/health/live", methods=["GET"])
@@ -815,10 +829,10 @@ def health_live():
 
 @app.route("/health/ready", methods=["GET"])
 def health_ready():
-    """Readiness probe — 200 only when Gateway and TTS are available."""
+    """Readiness probe — 200 when healthy or degraded (gateway down), 503 on core failure."""
     result = _health_checker.readiness()
-    code = 200 if result.healthy else 503
-    return jsonify({"healthy": result.healthy, "message": result.message, "details": result.details}), code
+    payload, code = _readiness_http_response(result)
+    return jsonify(payload), code
 
 
 @app.route("/api/memory-status", methods=["GET"])
@@ -1707,7 +1721,7 @@ def _push_tts_args() -> dict:
 
     These paths used to call _generate_tts_b64(text, voice="M1") with no provider: groq (the default
     engine) + "M1" (a supertonic MALE voice) -> the speak-time mismatch map -> groq/troy. Every push
-    came out in a male voice whatever the profile said (acme 2026-11-15: profile groq/autumn,
+    came out in a male voice whatever the profile said (one tenant 2026-11-15: profile groq/autumn,
     owner on a live call: "You are a male's voice I want Chloe's voice back"). It went unheard until
     #585 opened the push socket in every voice mode. The browser's own turns already send the profile
     voice; this makes server-initiated audio match. No profile -> the old call, unchanged.
@@ -2086,6 +2100,10 @@ def _warm_gateway_connection():
     loop's next pass is a cheap no-op and simply returns.
     """
     try:
+        from services.gateways.openclaw import is_openclaw_gateway_disabled
+        if is_openclaw_gateway_disabled():
+            logger.info("Gateway boot warm-up skipped (OPENCLAW_GATEWAY disabled)")
+            return
         from services.gateway_manager import gateway_manager as _gm
         from services.warmup_retry import retry_until_success
         _gw = _gm.get('openclaw')
@@ -2108,8 +2126,17 @@ def _warm_gateway_connection():
         logger.warning(f"Gateway boot warm-up failed permanently (will connect lazily): {e}")
 
 
-threading.Thread(target=_warm_gateway_connection,
-                 name='gateway-warmup', daemon=True).start()
+try:
+    from services.gateways.openclaw import is_openclaw_gateway_disabled as _gw_disabled
+    _should_warm = not _gw_disabled()
+except Exception:
+    _should_warm = True
+
+if _should_warm:
+    threading.Thread(target=_warm_gateway_connection,
+                     name='gateway-warmup', daemon=True).start()
+else:
+    logger.info("Gateway boot warm-up thread not started (OPENCLAW_GATEWAY disabled)")
 
 
 @sock.route("/ws/push")
@@ -2147,6 +2174,13 @@ def clawdbot_websocket(ws):
         ws.close()
         return
     logger.info(f"WebSocket authenticated: user_id={user_id}")
+
+    from services.gateways.openclaw import is_openclaw_gateway_disabled
+    if is_openclaw_gateway_disabled():
+        logger.info("OpenClaw UI WebSocket skipped — OPENCLAW_GATEWAY is disabled")
+        ws.send(json.dumps({"type": "error", "message": "OpenClaw gateway is disabled"}))
+        ws.close()
+        return
 
     gateway_url = os.getenv("CLAWDBOT_GATEWAY_URL", "ws://127.0.0.1:18791")
     auth_token = os.getenv("CLAWDBOT_AUTH_TOKEN")
@@ -2394,6 +2428,13 @@ def openclaw_ui_websocket(ws):
     # not be reachable here. `connect` is permitted (handshake).
     from routes.admin import ALLOWED_RPC_METHODS
     _allowed_ws_methods = set(ALLOWED_RPC_METHODS) | {"connect"}
+
+    from services.gateways.openclaw import is_openclaw_gateway_disabled
+    if is_openclaw_gateway_disabled():
+        logger.info("OpenClaw UI WebSocket skipped — OPENCLAW_GATEWAY is disabled")
+        ws.send(json.dumps({"type": "error", "message": "OpenClaw gateway is disabled"}))
+        ws.close()
+        return
 
     gateway_url = os.getenv("CLAWDBOT_GATEWAY_URL", "ws://127.0.0.1:18791")
     auth_token = os.getenv("CLAWDBOT_AUTH_TOKEN")

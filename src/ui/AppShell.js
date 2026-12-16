@@ -42,6 +42,7 @@ return `
                 <button class="cmm-qa active" data-filter="all" title="Show all pages">All</button>
                 <button class="cmm-qa" data-filter="recent" title="Recently viewed">🕐 Recent</button>
                 <button class="cmm-qa" data-filter="starred" title="Starred pages">⭐ Starred</button>
+                <a id="cmm-business-hub-link" class="cmm-hub-link" href="/hub/" target="_blank" rel="noopener" title="Open Business Hub in a new tab">Business Hub ↗</a>
             </div>
             <div class="cmm-categories" id="canvas-categories">
                 <div class="cmm-loading">Loading canvas pages...</div>
@@ -185,6 +186,10 @@ return `
                     <button class="ptt-hotkey-btn ptt-hotkey-clear" id="ptt-hotkey-clear" onclick="window.PTTHotkey?.clear()" title="Remove PTT hotkey">✕</button>
                 </div>
                 <div class="provider-status" id="ptt-hotkey-status">Hold hotkey = hold PTT button</div>
+            </div>
+            <div class="settings-divider"></div>
+            <div class="settings-group">
+                <a id="settings-business-hub-link" class="settings-hub-link" href="/hub/" target="_blank" rel="noopener" title="Open Business Hub in a new tab">Business Hub ↗</a>
             </div>
             <div class="settings-divider"></div>
             <div class="settings-version" id="settings-version"></div>

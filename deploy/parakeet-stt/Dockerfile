@@ -47,6 +47,9 @@ USER appuser
 # runtime. Without this the first request after every recreate pays a ~680MB
 # download, which reads to the caller as "the service is broken".
 ENV HF_HOME=/home/appuser/.cache/huggingface
+# Cap glibc malloc arenas: threaded onnxruntime otherwise spawns many arenas that fragment and are never
+# returned to the OS after the idle unload (see malloc_trim in server.py _unload_if_idle).
+ENV MALLOC_ARENA_MAX=2
 RUN python3 -c "import onnx_asr; onnx_asr.load_model('istupakov/parakeet-tdt-0.6b-v3-onnx')" \
     && du -sh /home/appuser/.cache/huggingface || true
 

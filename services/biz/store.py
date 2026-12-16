@@ -152,6 +152,15 @@ class BizStore(PageRegistryMixin):
             raise
         self._migrate()
         self.registry.set_packs(self.packs_enabled())
+        # Default-on social pack for hub tenants (host 015 / Mike 2026-12-11 ruling):
+        # additive, idempotent, and only activates when the social pack ships in packs_dir.
+        if (not self.read_only
+                and 'social' in self.registry.available_packs
+                and 'social' not in self.registry.enabled_packs):
+            try:
+                self.enable_pack('social', by='system:default', agent=False)
+            except Exception:
+                logger.warning('biz: failed to auto-enable default social pack for %s', self.tenant, exc_info=True)
 
     # ── plumbing ─────────────────────────────────────────────────────────
     @contextmanager
@@ -884,10 +893,27 @@ class BizStore(PageRegistryMixin):
         if not isinstance(fid, str) or not FILE_ID_RE.match(fid):
             raise _err(404, 'not_found', 'No such file')
         with self._read() as conn:
-            row = conn.execute('SELECT * FROM files WHERE id = ?', (fid,)).fetchone()
+            row = conn.execute('SELECT * FROM files WHERE id = ? AND tenant = ?', (fid, self.tenant)).fetchone()
         if row is None:
             raise _err(404, 'not_found', 'No such file')
         return self._file_row(row)
+
+    def list_files(self, *, limit: int = 200, offset: int = 0) -> dict:
+        """Return newest-first stored file metadata strictly for this tenant."""
+        lim = max(1, min(int(limit), 200))
+        off = max(0, int(offset))
+        with self._read() as conn:
+            total_row = conn.execute('SELECT COUNT(*) AS n FROM files WHERE tenant = ?', (self.tenant,)).fetchone()
+            rows = conn.execute(
+                'SELECT * FROM files WHERE tenant = ? ORDER BY created_at DESC LIMIT ? OFFSET ?',
+                (self.tenant, lim, off),
+            ).fetchall()
+        return {
+            'files': [self._file_row(r) for r in rows],
+            'total': int(total_row['n']) if total_row else 0,
+            'limit': lim,
+            'offset': off,
+        }
 
     def file_verified(self, fid) -> bool:
         """True when the file is indexed AND its bytes on disk still hash to its id."""
