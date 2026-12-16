@@ -5,19 +5,39 @@
 # openvoiceui can otherwise come up before openclaw is listening — the
 # boot warm-up thread in server.py now retries indefinitely, but starting
 # the app only after the port answers avoids the failed-attempt noise in
-# the common case. Bounded: proceeds after 120s regardless, since
-# server.py's warm-up and per-request lazy connect are the real fallback
-# and must never be blocked forever by this wait.
+# the common case. Bounded: proceeds after GATEWAY_WAIT_MAX_SECONDS (default
+# 10s) regardless, since server.py's warm-up and per-request lazy connect are
+# the real fallback and must never be blocked for minutes by this wait
+# (especially on gateway-off tenants where openclaw intentionally sleeps).
 #
 # Reads CLAWDBOT_GATEWAY_URL (ws://host:port[/path]) — the same env var
-# server.py and services/gateways/openclaw.py read. If unset, skips the
-# wait entirely.
+# server.py and services/gateways/openclaw.py read. Skips the wait immediately
+# if CLAWDBOT_GATEWAY_URL is unset, OPENCLAW_GATEWAY is off/false/0/disabled,
+# or SKIP_GATEWAY_WAIT is 1/true/yes.
 
 set -e
 
 GATEWAY_URL="${CLAWDBOT_GATEWAY_URL:-}"
+GW_FLAG=$(printf '%s' "${OPENCLAW_GATEWAY:-}" | tr '[:upper:]' '[:lower:]')
+SKIP_FLAG=$(printf '%s' "${SKIP_GATEWAY_WAIT:-}" | tr '[:upper:]' '[:lower:]')
 
-if [ -n "$GATEWAY_URL" ]; then
+SKIP_WAIT_REASON=""
+case "$GW_FLAG" in
+    off|false|0|disabled)
+        SKIP_WAIT_REASON="OPENCLAW_GATEWAY=${OPENCLAW_GATEWAY}"
+        ;;
+esac
+if [ -z "$SKIP_WAIT_REASON" ]; then
+    case "$SKIP_FLAG" in
+        1|true|yes)
+            SKIP_WAIT_REASON="SKIP_GATEWAY_WAIT=${SKIP_GATEWAY_WAIT}"
+            ;;
+    esac
+fi
+
+if [ -n "$SKIP_WAIT_REASON" ]; then
+    echo "entrypoint: ${SKIP_WAIT_REASON} — skipping gateway wait"
+elif [ -n "$GATEWAY_URL" ]; then
     # Strip scheme, then trailing path, then split host:port.
     HOSTPORT=$(echo "$GATEWAY_URL" | sed -E 's#^wss?://##' | cut -d/ -f1)
     GW_HOST=$(echo "$HOSTPORT" | cut -d: -f1)
@@ -25,7 +45,10 @@ if [ -n "$GATEWAY_URL" ]; then
 
     if [ -n "$GW_HOST" ] && [ -n "$GW_PORT" ]; then
         WAITED=0
-        MAX_WAIT=120
+        MAX_WAIT="${GATEWAY_WAIT_MAX_SECONDS:-10}"
+        case "$MAX_WAIT" in
+            ''|*[!0-9]*) MAX_WAIT=10 ;;
+        esac
         LAST_LOG=-10
         while ! python3 -c "
 import socket, sys

@@ -75,6 +75,7 @@
     "default-schemas/",
     "jb/",
     "hub/",
+    "takeoff_app/",
     "canvas-shared/",
     "skills/",
     "install-skills.js",

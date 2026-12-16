@@ -146,6 +146,14 @@ def gen_image(prompt: str, out_path: Path) -> bool:
 
 
 def gen_suno_sound(prompt: str, loop: bool, key: str, out_path: Path) -> bool:
+    # Host ruling 2026-12-10: reseller-Suno audio is not cleared for client tenants (kill switch in the guard).
+    try:
+        from services.suno_client_guard import check as _client_guard_check
+        if _client_guard_check('story_sound'):
+            logger.warning('[story] suno sound refused for client tenant')
+            return False
+    except Exception:
+        pass
     try:
         r = httpx.post(
             'https://api.sunoapi.org/api/v1/generate/sounds',

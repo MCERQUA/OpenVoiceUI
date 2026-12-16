@@ -1,6 +1,6 @@
 /* PAYMENTS — the "get paid" surface: money in, invoices people can pay,
-   payment links, payouts to the bank. The Stripe-shaped section (acme's
-   ask 2026-09-30). Distinct from Finances, which is the accounting view —
+   payment links, payouts to the bank. The Stripe-shaped section (design
+   brief 2026-09-30). Distinct from Finances, which is the accounting view —
    this is the money-moving side. Fixture data until a processor is wired. */
 
 import { pageHead, block, rows, pill, btn, table, note, filterbar,

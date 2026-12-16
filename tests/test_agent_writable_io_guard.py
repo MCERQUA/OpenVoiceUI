@@ -399,6 +399,14 @@ SPAWN_ALLOWLIST = {
     'tts_providers/qwen3_provider.py::Qwen3Provider._ffmpeg_speed::subprocess.run':
         '(a) agent (TTS with qwen3): fixed ffmpeg atempo argv over stdin bytes; speed is a float '
         'from the active profile (not a string the caller splices); env=minimal_env()',
+    # voices tool (PR #674)
+    'services/voice_markup.py::_to_pcm::subprocess.run':
+        '(a) agent ([voice:x] markup in a reply / POST /api/tts/story): fixed ffmpeg decode argv; '
+        'src/dst are server-made temp files holding TTS provider output, never a caller path; '
+        'no shell; env=minimal_env()',
+    'routes/voice_tool.py::_encode_mp3::subprocess.run':
+        '(a) agent (POST /api/tts/story): fixed ffmpeg libmp3lame argv; src is a server-made temp '
+        'WAV, dst a server-generated name under uploads/voice-stories; no shell; env=minimal_env()',
 }
 
 

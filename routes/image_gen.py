@@ -23,6 +23,7 @@ import threading
 import time
 import requests as http
 from flask import Blueprint, jsonify, request
+from pathlib import Path
 from services.paths import UPLOADS_DIR
 from services.metered_spend import log_spend
 from services.safe_open import Anchored  # no-follow I/O (agent-writable dirs)
@@ -257,11 +258,7 @@ def _enhance_prompt(idea: str, quality: str = 'standard', style: str = '') -> st
         "- Bold clean outlines on every element. No fine detail that disappears at shirt scale.\n"
         "- If there is a character, they should look like a mascot or graphic illustration — "
         "detailed face, gear, and posture — NOT a silhouette, NOT an outline-only figure.\n\n"
-        "SPRAY FOAM EQUIPMENT — strictly enforced:\n"
-        "- Professional spray foam guns ONLY: hose-connected industrial guns (Graco Fusion, PMC, Graco Reactor) "
-        "with a thick heated hose trailing back to equipment. Substantial pistol-grip with hose at the rear.\n"
-        "- NEVER a consumer canned foam gun (the orange/yellow Great Stuff gun from Home Depot). "
-        "If a gun appears in the design, it is always the professional contractor type.\n\n"
+        f"{_niche_rules_block()}"
         "PROMPT FORMAT — write the prompt to include:\n"
         "1. Subject description (character/object/logo with specific details)\n"
         f"2. {style_instruction}\n"
@@ -439,9 +436,25 @@ def generate_image():
         return jsonify({'error': str(e)}), 500
 
 
+def _niche_rules_block() -> str:
+    """Optional trade/niche rules appended to the merch art-director prompt.
+
+    IMAGE_GEN_NICHE_RULES (one line; a literal backslash-n becomes a newline) or
+    IMAGE_GEN_NICHE_RULES_FILE (a UTF-8 text file). Unset = no niche rules, so a plain
+    install never forces one trade's equipment into every design."""
+    text = (os.getenv('IMAGE_GEN_NICHE_RULES') or '').replace('\\n', '\n').strip()
+    path = (os.getenv('IMAGE_GEN_NICHE_RULES_FILE') or '').strip()
+    if not text and path:
+        try:
+            text = Path(path).read_text(encoding='utf-8').strip()
+        except OSError as exc:
+            logger.warning('image-gen: niche rules file unreadable (%s): %s', path, exc)
+    return f"{text}\n\n" if text else ""
+
+
 @image_gen_bp.route('/api/image-gen/enhance', methods=['POST'])
 def enhance_prompt_route():
-    """Enhance a rough idea into a detailed sprayfoam merch image prompt using Gemini."""
+    """Enhance a rough idea into a detailed merch image prompt using Gemini."""
     refused = agent_image_refusal('/api/image-gen/enhance')   # only feeds image generation
     if refused:
         return refused

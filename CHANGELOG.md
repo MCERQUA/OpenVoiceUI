@@ -7,6 +7,10 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 ## [Unreleased]
 
+- 3D JamBot ("AI Eyes Character") dances with real full-body movement: three motion-captured dances (hip-hop, groove, goofy;
+  see `src/face/mascot/NOTICE-mocap.md` for the credit) are chosen by the song style, played at a speed matched to the detected
+  tempo and blended in and out of idle, between dances and at the loop point. The procedural layers no longer sway the pelvis on
+  top of them and still run as the fallback (guitar style, narrow frames, no clip).
 - Repository organization pass: root docs moved into `docs/`, stale duplicates moved into
   `archive/`, README rewritten, community files added (Code of Conduct, this changelog,
   `.editorconfig`, issue-template config). See [docs/REPO-ORGANIZATION.md](docs/REPO-ORGANIZATION.md).

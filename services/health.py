@@ -19,6 +19,7 @@ class CheckResult:
     healthy: bool
     message: str
     details: Optional[Dict] = field(default=None)
+    degraded: bool = False
 
 
 class HealthChecker:
@@ -36,35 +37,95 @@ class HealthChecker:
         )
 
     def readiness(self) -> CheckResult:
-        """Readiness probe — 200 only when Gateway configured + TTS loaded."""
-        checks: Dict[str, Dict] = {}
-        all_ok = True
+        """Readiness probe.
 
-        # --- Gateway check ---
+        Core (non-gateway) checks (TTS) are hard readiness requirements: a
+        failure returns healthy=False, degraded=False (HTTP 503).
+
+        The OpenClaw gateway is a soft dependency: when core checks pass but
+        the gateway is unreachable/asleep/down (including when OPENCLAW_GATEWAY
+        is unset), readiness returns healthy=False, degraded=True so
+        /health/ready serves HTTP 200 with a degraded status.
+        """
+        checks: Dict[str, Dict] = {}
+        gateway_healthy = True
+        core_ok = True
+
+        # --- Gateway check (soft dependency -> degraded 200 when down) ---
         try:
             gateway_ok = _check_gateway()
             checks["gateway"] = gateway_ok.__dict__
             if not gateway_ok.healthy:
-                all_ok = False
+                gateway_healthy = False
         except Exception as exc:
             checks["gateway"] = {"healthy": False, "message": str(exc)}
-            all_ok = False
+            gateway_healthy = False
 
-        # --- TTS providers check ---
+        # --- TTS providers check (core readiness requirement -> 503 when down) ---
         try:
             tts_ok = _check_tts()
             checks["tts"] = tts_ok.__dict__
             if not tts_ok.healthy:
-                all_ok = False
+                core_ok = False
         except Exception as exc:
             checks["tts"] = {"healthy": False, "message": str(exc)}
-            all_ok = False
+            core_ok = False
+
+        if core_ok and gateway_healthy:
+            return CheckResult(
+                healthy=True,
+                degraded=False,
+                message="All checks passed",
+                details=checks,
+            )
+
+        if core_ok and not gateway_healthy:
+            return CheckResult(
+                healthy=False,
+                degraded=True,
+                message="Degraded: gateway unreachable",
+                details=checks,
+            )
 
         return CheckResult(
-            healthy=all_ok,
-            message="All checks passed" if all_ok else "One or more checks failed",
+            healthy=False,
+            degraded=False,
+            message="One or more checks failed",
             details=checks,
         )
+
+
+def readiness_http_response(result: CheckResult):
+    """Build (payload_dict, http_status_code) for GET /health/ready.
+
+    - Healthy (core + gateway ok): HTTP 200, status="ok", degraded=False, gateway="up".
+    - Degraded (core ok, gateway down/unreachable/asleep): HTTP 200,
+      status="degraded", degraded=True, gateway="down".
+    - Unhealthy (core/non-gateway failure): HTTP 503, status="unhealthy",
+      degraded=False, gateway="up"|"down".
+    """
+    gw_info = (result.details or {}).get("gateway") or {}
+    gw_state = "up" if gw_info.get("healthy") else "down"
+
+    if result.healthy:
+        status = "ok"
+        code = 200
+    elif result.degraded:
+        status = "degraded"
+        code = 200
+    else:
+        status = "unhealthy"
+        code = 503
+
+    payload = {
+        "healthy": result.healthy,
+        "degraded": result.degraded,
+        "status": status,
+        "gateway": gw_state,
+        "message": result.message,
+        "details": result.details,
+    }
+    return payload, code
 
 
 # ---------------------------------------------------------------------------

@@ -14,7 +14,7 @@ against a live server it runs ONLY on dev sandboxes: a target whose /health does
 sandbox is refused (CANNOT-TELL), and nothing is written to it. It never prints a key.
 
   Live (dev server sandboxes; keys from env, never argv):
-    BIZ_PROBE_KEY_globex=... BIZ_PROBE_KEY_FOAM=... \\
+    BIZ_PROBE_KEY_GLOBEX=... BIZ_PROBE_KEY_FOAM=... \\
       tools/biz/isolation-probe.py --url https://test-dev.jam-bot.com --target globex --target foam
   Controls (in-process, a throwaway app + temp dirs; run from the OVU repo root or the image):
     tools/biz/isolation-probe.py --self-test positive     # expect PASS
@@ -313,7 +313,7 @@ def self_test(control):
     os.environ.update({'CLERK_PUBLISHABLE_KEY': 'pk_test_ZXhhbXBsZS5jbGVyay5hY2NvdW50cy5kZXYk',
                        'AGENT_API_KEY': 'probe-main-' + secrets.token_hex(20), 'JAMBOT_TENANT': 'probe-dev',
                        'BIZ_DB_DIR': os.path.join(tmp, 'db'), 'BIZ_SANDBOXES': 'globex,foam',
-                       'BIZ_SANDBOX_KEY_globex': keys['globex'], 'BIZ_SANDBOX_KEY_FOAM': keys['foam']})
+                       'BIZ_SANDBOX_KEY_GLOBEX': keys['globex'], 'BIZ_SANDBOX_KEY_FOAM': keys['foam']})
     os.environ.pop('OVUI_DB_PATH', None)
     os.environ.pop('CANVAS_REQUIRE_AUTH', None)
     from app import create_app

@@ -23,7 +23,9 @@ WHAT THIS CANNOT TELL (stated, not hidden)
     owner's session; its fetch looks like a person. That path needs a page-level control.
 
 `IMAGE_GEN_ALLOW_AGENT=1` turns the refusal off for an install that wants agents to generate
-(default OFF). `IMAGE_GEN_AGENT_ROUTE` replaces the "send it here instead" hint in the refusal.
+(default OFF). `IMAGE_GEN_AGENT_ROUTE` replaces the "send it here instead" hint in the refusal,
+and `IMAGE_GEN_AGENT_SEND_TO` (optional) adds a structured `send_to` target to the 403 body
+(e.g. the address of the lane that makes images on an operator's deployment).
 """
 import logging
 import os
@@ -33,9 +35,8 @@ from flask import g, jsonify, request
 logger = logging.getLogger(__name__)
 
 DEFAULT_ROUTE_HINT = (
-    'Images are made on the Mac lane, not by agents: send a mesh task to mac-claude@<mesh-domain> '
-    '(skill mac-image-gen: mesh-send --to mac-claude@<mesh-domain> --kind task --subject '
-    '"image-gen: ..."). The finished file lands in this tenant\'s uploads/.'
+    'Agents do not generate images on this server: ask the person you work for to generate '
+    'it in the UI, or set IMAGE_GEN_AGENT_ROUTE to name the workflow that makes images here.'
 )
 
 _TRUTHY = ('1', 'true', 'yes', 'on')
@@ -59,6 +60,7 @@ def agent_image_refusal(route: str):
     if _agents_allowed() or not is_agent_caller():
         return None
     custom = (os.getenv('IMAGE_GEN_AGENT_ROUTE') or '').strip()
+    send_to = (os.getenv('IMAGE_GEN_AGENT_SEND_TO') or '').strip()
     logger.warning('image generation refused for an agent caller: route=%s user=%s',
                    route, g.get('clerk_user_id'))
     body = {
@@ -67,6 +69,6 @@ def agent_image_refusal(route: str):
         'route': route,
         'how': custom or DEFAULT_ROUTE_HINT,
     }
-    if not custom:
-        body['send_to'] = 'mac-claude@<mesh-domain>'
+    if send_to:
+        body['send_to'] = send_to
     return jsonify(body), 403

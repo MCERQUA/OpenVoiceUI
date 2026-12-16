@@ -33,6 +33,7 @@
       ]
     },
     "openai": {
+      "disabled": true,
       "name": "OpenAI",
       "envKey": "OPENAI_API_KEY",
       "baseUrl": "https://api.openai.com/v1",

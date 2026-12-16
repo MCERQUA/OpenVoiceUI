@@ -25,8 +25,17 @@
       "values": [
         "open",
         "done",
-        "cancelled"
+        "cancelled",
+        "asked"
       ]
+    },
+    "hub_ask": {
+      "type": "boolean",
+      "label": "Asked from the hub (POST /api/biz/v1/hub-ask)"
+    },
+    "hub_view": {
+      "type": "string",
+      "label": "Hub section the ask came from"
     },
     "job_id": {
       "type": "ref",
