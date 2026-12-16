@@ -27,6 +27,8 @@ Agent tags are part of the OpenVoiceUI frontend — the agent learns about them 
 | `[MUSIC_PLAY:track name]` | Play a specific track by name |
 | `[MUSIC_STOP]` | Stop music playback |
 | `[MUSIC_NEXT]` | Skip to the next track |
+| `[MUSIC_MINIMIZE]` | Shrink the music player to the mini bar |
+| `[MUSIC_EXPAND]` | Restore the full music player |
 | `[SUNO_GENERATE:description]` | Generate an AI song via Suno (~45 seconds) |
 | `[SPOTIFY:song name]` | Play from Spotify |
 | `[SPOTIFY:song name\|artist]` | Play from Spotify with artist filter |
