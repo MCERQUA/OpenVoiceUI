@@ -11,6 +11,7 @@ MODEL LICENCE: CC-BY-4.0. Commercial use is allowed WITH ATTRIBUTION.
 See ATTRIBUTION.md beside this file.
 """
 import asyncio
+import ctypes
 import gc
 import logging
 import os
@@ -92,6 +93,12 @@ def _unload_if_idle():
                 return
         _model = None
         gc.collect()
+        # gc.collect() frees the Python objects but glibc keeps the ONNX/arena heap mapped, so ~2 GB stayed
+        # resident (then swapped) for days after an unload. Hand freed arena pages back to the OS.
+        try:
+            ctypes.CDLL("libc.so.6").malloc_trim(0)
+        except Exception:
+            logger.debug("malloc_trim unavailable", exc_info=True)
     logger.info("model unloaded after %.0fs idle — memory released, next request reloads", idle)
 
 
