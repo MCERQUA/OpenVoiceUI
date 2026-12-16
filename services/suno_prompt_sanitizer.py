@@ -1,4 +1,4 @@
-"""Suno prompt/style/title artist & real-song-name rewrite guard (host 074 / 080).
+"""Suno prompt/style/title artist & real-song-name rewrite guard (host 074 / 080 / 093 / 096).
 
 Policy (`songs-never-blocked-on-licences`, Mike 2026-12-14):
 - NEVER refuse or block a song request.
@@ -7,10 +7,11 @@ Policy (`songs-never-blocked-on-licences`, Mike 2026-12-14):
   (they cause upstream Suno generation failures). Describe genre, era,
   tempo, instruments, vocal style, and mood instead.
 
-This module is pure Python (stdlib only). It normalizes Unicode obfuscation
-(NFKC fullwidth/compatibility forms, zero-width / Unicode `Cf` format chars,
-and spaced-out single-letter artist/song evasions), rewrites fields in place,
-cleans up orphan punctuation/commas/empty quote pairs, falls back to a safe
+This module is pure Python (stdlib only). It decodes HTML entities, normalizes
+Unicode obfuscation (NFKC fullwidth/compatibility forms, NFKD accent folding,
+zero-width / Unicode `Cf` format chars, and spaced-out single-letter artist/song
+evasions), rewrites fields in place within single-line scope, cleans up orphan
+punctuation/commas/empty quote pairs/dangling conjunctions, falls back to a safe
 default description if stripping empties a non-empty style or sole prompt, and
 returns structured removal records plus an agent-readable note.
 
@@ -18,19 +19,20 @@ Scope note: this is a curated partial heuristic guard (framing phrases +
 "X by Y" attribution pattern + curated artist/band list + curated unmistakable
 song-title list), NOT an exhaustive global music-catalog detector. Everyday
 English phrases ("in the end", "let it be", "one more time", "country roads",
-etc.) are intentionally excluded to avoid false positives on original lyrics
-and descriptions.
+"queen size bed", "a drake duck", "swift river current", etc.) are intentionally
+excluded to avoid false positives on original lyrics and descriptions.
 """
 
 from __future__ import annotations
 
+import html
 import re
 import unicodedata
 from dataclasses import dataclass, field
 
 DEFAULT_STYLE_FALLBACK = "upbeat original production"
 
-# Curated unambiguous real artist / band names (case-insensitive word-boundary match).
+# Curated unambiguous real artist / band names (case-insensitive boundary match).
 # Single ordinary English words that happen to be artist names ("queen", "future",
 # "prince", "journey", "oasis", "blur", "pink", "rush", "kiss", "tool", "muse",
 # "beck", "cher", "sting", "seal", "slayer") are intentionally kept out of this
@@ -41,7 +43,6 @@ _DIRECT_ARTIST_NAMES: tuple[str, ...] = (
     "britney",
     "taylor swift",
     "beyonce",
-    "beyoncé",
     "rihanna",
     "adele",
     "madonna",
@@ -235,7 +236,6 @@ _DIRECT_ARTIST_NAMES: tuple[str, ...] = (
     "david guetta",
     "avicii",
     "tiesto",
-    "tiësto",
     "marshmello",
     "martin garrix",
     "zedd",
@@ -315,37 +315,94 @@ _REAL_SONG_TITLES: tuple[str, ...] = (
     "lose yourself",
 )
 
+# Horizontal non-alphanumeric separator between words of a curated artist/song
+# name (strictly single-line: never crosses \n). Matches spaces/tabs, Unicode
+# dashes (- – — ‑), underscores, slashes, dots, parens/brackets, and an
+# optional possessive 's between words (e.g. "Britney – Spears", "Britney—Spears",
+# "Britney/Spears", "Britney.Spears", "(Britney) Spears", "Britney's Spears",
+# "Britney-Spears", "britney_spears").
+_WORD_SEP = r"(?:(?:['’]s)?[ \t\-\u2010-\u2015_/.()\[\]]+)"
+
+# First tokens of 2-word band/stage names that should NOT be inverted without a
+# comma (avoids accidental English pairs like "day green" or "jam pearl").
+_NON_PERSON_REVERSAL_PREFIXES: frozenset[str] = frozenset({
+    "the", "green", "black", "iron", "led", "pink", "pearl", "foo", "ice",
+    "bad", "daft", "talking", "rolling", "arctic", "imagine", "tame", "maroon",
+    "backstreet", "spice", "one", "beastie", "50", "dr.", "dr", "j.", "j",
+    "lil", "asap", "a$ap", "peso", "daddy", "van", "def", "bon", "jelly",
+    "depeche", "linkin", "destiny's", "notorious", "biggie", "juice", "playboi",
+    "doja", "cardi", "jay", "snoop", "lynyrd", "fleetwood",
+})
+
 
 def _escape_phrase(phrase: str) -> str:
-    """Escape a curated phrase while matching horizontal whitespace runs, hyphens,
-    or underscores between words (within a single line) so e.g. 'Britney  Spears',
-    'Britney-Spears', and 'britney_spears' strip completely without leaving 'Spears'."""
+    """Escape a curated phrase while matching horizontal non-alphanumeric
+    separators (spaces, dashes, underscores, slashes, dots, parens, possessive)
+    within a single line."""
     parts = phrase.split()
-    return r"(?:[ \t]+|[-_]+)".join(re.escape(p) for p in parts)
+    return _WORD_SEP.join(re.escape(p) for p in parts)
 
 
-def _reversed_last_first_patterns(names: tuple[str, ...]) -> list[str]:
-    """Generate 'Last, First' regex fragments for 2-word artist names (e.g.
-    'Spears, Britney', 'Swift, Taylor') so inverted catalog ordering strips cleanly."""
+def _concatenated_multiword_patterns(phrases: tuple[str, ...]) -> list[str]:
+    """Generate spaceless forms of multi-word curated artist/song names (e.g.
+    'britneyspears', 'taylorswift', 'entersandman') so zero-width chars placed
+    BETWEEN words ('Britney\\u200bSpears' -> 'BritneySpears') and deliberate
+    concatenated spellings strip cleanly."""
     out: list[str] = []
-    for name in names:
-        parts = name.split()
-        if len(parts) == 2 and parts[0].lower() != "the":
-            first, last = parts
-            out.append(rf"{re.escape(last)}[ \t]*,[ \t]*{re.escape(first)}")
+    seen: set[str] = set()
+    for phrase in phrases:
+        parts = phrase.split()
+        if len(parts) < 2:
+            continue
+        compact = re.sub(r"[^a-z0-9]", "", phrase.lower())
+        if len(compact) >= 6 and compact not in seen:
+            seen.add(compact)
+            out.append(re.escape(compact))
     return out
 
 
+def _reversed_last_first_patterns(names: tuple[str, ...]) -> list[str]:
+    """Generate 'Last, First' (and comma-less 'Last First' for person names)
+    regex fragments for 2-word artist names (e.g. 'Spears, Britney',
+    'Spears Britney', 'Swift, Taylor', 'Swift Taylor')."""
+    out: list[str] = []
+    for name in names:
+        parts = name.split()
+        if len(parts) != 2:
+            continue
+        first, last = parts
+        if first.lower() == "the":
+            continue
+        if first.lower() in _NON_PERSON_REVERSAL_PREFIXES:
+            out.append(rf"{re.escape(last)}[ \t]*,[ \t]*{re.escape(first)}")
+        else:
+            out.append(rf"{re.escape(last)}(?:[ \t]*,[ \t]*|{_WORD_SEP}){re.escape(first)}")
+    return out
+
+
+# Map of single-token known artist first names -> known surnames (e.g.
+# "britney" -> {"spears"}, "kanye" -> {"west"}) so if a lone surname sits
+# immediately adjacent to a stripped first name across arbitrary punctuation
+# (e.g. "(Britney) Spears", "Britney's Spears", "Britney!!! Spears"), the
+# trailing surname token is consumed along with it.
+_FIRST_TO_SURNAMES: dict[str, set[str]] = {}
+for _artist_name in _DIRECT_ARTIST_NAMES:
+    _parts = _artist_name.split()
+    if len(_parts) == 2 and _parts[0].lower() not in _NON_PERSON_REVERSAL_PREFIXES:
+        _FIRST_TO_SURNAMES.setdefault(_parts[0].lower(), set()).add(_parts[1].lower())
+
 _DIRECT_ARTIST_PATTERNS: list[str] = sorted(
     [_escape_phrase(n) for n in _DIRECT_ARTIST_NAMES]
-    + _reversed_last_first_patterns(_DIRECT_ARTIST_NAMES),
+    + _reversed_last_first_patterns(_DIRECT_ARTIST_NAMES)
+    + _concatenated_multiword_patterns(_DIRECT_ARTIST_NAMES),
     key=len,
     reverse=True,
 )
 _ALL_KNOWN_ARTISTS_ALT = "|".join(
     sorted(
         [_escape_phrase(n) for n in (set(_DIRECT_ARTIST_NAMES) | set(_CONTEXTUAL_ARTIST_WORDS))]
-        + _reversed_last_first_patterns(_DIRECT_ARTIST_NAMES),
+        + _reversed_last_first_patterns(_DIRECT_ARTIST_NAMES)
+        + _concatenated_multiword_patterns(_DIRECT_ARTIST_NAMES),
         key=len,
         reverse=True,
     )
@@ -355,7 +412,12 @@ _CONTEXTUAL_ARTISTS_ALT = "|".join(
     _escape_phrase(n) for n in sorted(_CONTEXTUAL_ARTIST_WORDS, key=len, reverse=True)
 )
 _SONG_TITLES_ALT = "|".join(
-    _escape_phrase(t) for t in sorted(_REAL_SONG_TITLES, key=len, reverse=True)
+    sorted(
+        [_escape_phrase(t) for t in _REAL_SONG_TITLES]
+        + _concatenated_multiword_patterns(_REAL_SONG_TITLES),
+        key=len,
+        reverse=True,
+    )
 )
 
 # Precomputed spaceless lookup (longest-first) for spaced-out single-letter evasion
@@ -381,14 +443,13 @@ _SPACED_LETTERS_RUN_RE = re.compile(
     r"(?<![A-Za-z])[A-Za-z](?:[ \t]+[A-Za-z]){4,}(?![A-Za-z])"
 )
 
-# Waterfowl context guard for "drake" (host 080 note 5): avoid false-positive strip
-# on explicit duck/bird references while keeping "Drake Diss Track", "sounds like Drake",
-# "by Drake", "Drake type beat", etc. fully caught.
-_DRAKE_DUCK_BEFORE_RE = re.compile(
-    r"\b(?:male|mallard|wild|pond|little|baby|mr\.?)\s+$", re.IGNORECASE
-)
-_DRAKE_DUCK_AFTER_RE = re.compile(
-    r"^\s+(?:the\s+)?(?:duck|mallard|waterfowl|bird|duckling|pond)\b", re.IGNORECASE
+# Waterfowl context guard for direct "drake" matches (host 080 / 096):
+# keeps "drake the duck", "a drake duck", "drake and duck pond", and
+# "mallard drake" intact while "Drake Diss Track", "sounds like Drake",
+# "Hotline by Drake", and "Drake type beat" remain fully caught.
+_WATERFOWL_CONTEXT_RE = re.compile(
+    r"\b(?:duck|ducks|duckling|ducklings|mallard|mallards|waterfowl|bird|birds|pond|geese|goose|swan|quack|feathers)\b",
+    re.IGNORECASE,
 )
 
 # Clause-safe fragment: accepts abbreviations like "Mr.", "Dr.", "B.I.G.", "J."
@@ -457,8 +518,16 @@ _IN_STYLE_OF_RE = re.compile(
 )
 
 # 1c. "sounds like <KnownArtist>" / "like <KnownArtist>" (case-insensitive, single-line).
+# Chained artists ("sounds like Eminem and Beyonce") are consumed cleanly in _strip_regex
+# via consume_chained_artists=True so the regex stays compact and fast to compile.
 _LIKE_KNOWN_ARTIST_RE = re.compile(
-    rf"\b(?:sounds?[ \t]+like|sound[ \t]+like|like)[ \t]+(?:{_ALL_KNOWN_ARTISTS_ALT})(?![A-Za-z0-9])",
+    rf"\b(?:sounds?[ \t]+like|sound[ \t]+like|like)[ \t]+"
+    rf"(?:{_ALL_KNOWN_ARTISTS_ALT})(?:['’]s)?(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+_CHAINED_ARTIST_CONT_RE = re.compile(
+    rf"(?:[ \t]*,[ \t]*(?:and|or)?[ \t]*|[ \t]+(?:and|or|&)[ \t]+)"
+    rf"(?:{_ALL_KNOWN_ARTISTS_ALT})(?:['’]s)?(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
 
@@ -503,7 +572,7 @@ _TITLE_WORD = r"(?:[A-Z][A-Za-z0-9'&.-]*)"
 _TITLE_CONNECTOR = r"(?:of|the|in|on|to|a|an|my|me|you|for|and|or|o'|no|is|it|at|up|out|more|one)"
 _TITLE_PHRASE = rf"{_TITLE_WORD}(?:[ \t]+(?:{_TITLE_WORD}|{_TITLE_CONNECTOR})){{0,6}}"
 _MID_TITLE_BY_KNOWN_ARTIST_RE = re.compile(
-    rf"(?<![A-Za-z0-9])(?P<song>{_TITLE_PHRASE})[ \t]+[Bb]y[ \t]+(?P<artist>{_ALL_KNOWN_ARTISTS_ALT})(?![A-Za-z0-9])",
+    rf"(?<![A-Za-z0-9])(?P<song>{_TITLE_PHRASE})[ \t]+[Bb]y[ \t]+(?P<artist>{_ALL_KNOWN_ARTISTS_ALT})(?:['’]s)?(?![A-Za-z0-9])",
 )
 
 # 2c. Clause/line-start `<SongPhrase> by <KnownArtist>` (single-line only: `re.MULTILINE`
@@ -512,7 +581,7 @@ _MID_TITLE_BY_KNOWN_ARTIST_RE = re.compile(
 _SONG_BY_KNOWN_ARTIST_RE = re.compile(
     rf"(?:^|(?<=[,;|()\[\]:]))[ \t]*"
     rf"(?P<song>[A-Za-z0-9'\"&/.-]+(?:[ \t]+[A-Za-z0-9'\"&/.-]+){{0,7}})[ \t]+by[ \t]+"
-    rf"(?P<artist>{_ALL_KNOWN_ARTISTS_ALT})(?![A-Za-z0-9])",
+    rf"(?P<artist>{_ALL_KNOWN_ARTISTS_ALT})(?:['’]s)?(?![A-Za-z0-9])",
     re.IGNORECASE | re.MULTILINE,
 )
 
@@ -526,13 +595,13 @@ _GENERIC_TITLE_BY_ARTIST_RE = re.compile(
 # ── Pass 3: Curated known artist names & unmistakable real song titles ───────
 
 _DIRECT_ARTIST_RE = re.compile(
-    rf"(?<![A-Za-z0-9])(?:{_DIRECT_ARTISTS_ALT})(?![A-Za-z0-9])",
+    rf"(?<![A-Za-z0-9])(?:{_DIRECT_ARTISTS_ALT})(?:['’]s)?(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
 
 _CONTEXTUAL_ARTIST_RE = re.compile(
     rf"\b(?:like|style[ \t]+of|sounds?[ \t]+like|by|band|artist|singer|rapper)[ \t]+"
-    rf"(?:{_CONTEXTUAL_ARTISTS_ALT})(?![A-Za-z0-9])"
+    rf"(?:{_CONTEXTUAL_ARTISTS_ALT})(?:['’]s)?(?![A-Za-z0-9])"
     rf"|(?<![A-Za-z0-9])(?:{_CONTEXTUAL_ARTISTS_ALT})(?:[ \t]*[-–—_][ \t]*|[ \t]+)"
     rf"(?:style|styled|vibe|vibes|sound|band|vocals?|guitar|rap|type)(?![A-Za-z0-9])",
     re.IGNORECASE,
@@ -561,10 +630,16 @@ class SanitizationResult:
 
 
 def _normalize_unicode_obfuscation(text: str) -> str:
-    """NFKC-normalize fullwidth/compatibility glyphs and strip Unicode Cf format
-    characters (ZWSP \\u200b, ZWNJ, ZWJ, BOM, soft hyphen, bidi marks, etc.)."""
-    nfkc = unicodedata.normalize("NFKC", text)
-    return "".join(ch for ch in nfkc if unicodedata.category(ch) != "Cf")
+    """Decode HTML entities (&nbsp; etc.), NFKC-normalize fullwidth/compatibility
+    glyphs, strip Unicode Cf format chars (ZWSP \\u200b, ZWNJ, ZWJ, BOM, soft
+    hyphen, bidi marks), and fold combining accent marks (NFKD minus Mn) so
+    'Britney Spéars', 'Britney&nbsp;Spears', 'Bri\\u200btney Spears', and
+    'Britney\\u200bSpears' all normalize cleanly for matching."""
+    unescaped = html.unescape(text)
+    nfkc = unicodedata.normalize("NFKC", unescaped)
+    no_cf = "".join(ch for ch in nfkc if unicodedata.category(ch) != "Cf")
+    nfkd = unicodedata.normalize("NFKD", no_cf)
+    return "".join(ch for ch in nfkd if unicodedata.category(ch) != "Mn")
 
 
 def _decode_spaced_letter_evasions(text: str) -> str:
@@ -591,8 +666,9 @@ def _decode_spaced_letter_evasions(text: str) -> str:
 
 
 def _cleanup_text(text: str) -> str:
-    """Clean orphan punctuation, commas, empty parens, and empty quote pairs left
-    after stripping matches, while preserving intentional multi-line structure."""
+    """Clean orphan punctuation, commas, empty parens, empty quote pairs, and
+    dangling bare conjunctions left behind after stripping matches, while
+    preserving intentional multi-line structure."""
     lines = text.splitlines()
     cleaned_lines: list[str] = []
     for line in lines:
@@ -605,6 +681,12 @@ def _cleanup_text(text: str) -> str:
         # Remove empty parentheses/brackets left behind when stripping inner text.
         s = re.sub(r"\(\s*[,;:\-/–—]*\s*\)", " ", s)
         s = re.sub(r"\[\s*[,;:\-/–—]*\s*\]", " ", s)
+        # Strip orphan leading/trailing dangling conjunctions left by stripping
+        # adjacent artists (e.g. "Eminem and Beyonce" -> " and " -> "",
+        # "fast rap, Eminem and Beyonce" -> "fast rap, and" -> "fast rap").
+        s = re.sub(r"^[ \t,;:\-/–—]*(?:and|or|&|vs\.?)[ \t]*(?:[,;]|$)", " ", s, flags=re.IGNORECASE)
+        s = re.sub(r"(?:^|[,;])[ \t]*(?:and|or|&|vs\.?)[ \t,;:\-/–—]*$", " ", s, flags=re.IGNORECASE)
+        s = re.sub(r"[,;][ \t]*(?:and|or|&|vs\.?)[ \t]*[,;]", ", ", s, flags=re.IGNORECASE)
         # Collapse repeated commas/semicolons separated by whitespace.
         s = re.sub(r"[,;]+(?:\s*[,;]+)+", ", ", s)
         # Remove space before punctuation.
@@ -614,10 +696,13 @@ def _cleanup_text(text: str) -> str:
         # Collapse horizontal whitespace.
         s = re.sub(r"[ \t]{2,}", " ", s)
         # Strip leading/trailing orphan separators (keep sentence-ending . ! ?).
-        s = re.sub(r"^[\s,;:|/–—-]+", "", s)
-        s = re.sub(r"[\s,;:|/–—-]+$", "", s)
+        s = re.sub(r"^[\s,;:|/–—\-_]+", "", s)
+        s = re.sub(r"[\s,;:|/–—\-_]+$", "", s)
+        # Strip standalone bare conjunction if that is all that remains on the line.
+        if re.fullmatch(r"(?:and|or|&|vs\.?)", s, flags=re.IGNORECASE):
+            s = ""
         # If only punctuation remains on the line, clear it.
-        if re.fullmatch(r"[\s.,;:|/–—\-!?\"'()\[\]“”‘’]*", s):
+        if re.fullmatch(r"[\s.,;:|/–—\-_!?\"'()\[\]“”‘’]*", s):
             s = ""
         cleaned_lines.append(s)
 
@@ -638,16 +723,80 @@ def _strip_regex(
     rule: str,
     removed: list[dict[str, str]],
     predicate=None,
+    consume_adjacent_surname: bool = False,
+    consume_chained_artists: bool = False,
 ) -> str:
-    def _repl(match: re.Match[str]) -> str:
+    matches = list(pattern.finditer(text))
+    if not matches:
+        return text
+
+    out_parts: list[str] = []
+    cursor = 0
+    for match in matches:
+        start, end = match.start(), match.end()
+        if start < cursor:
+            continue
         if predicate is not None and not predicate(match):
-            return match.group(0)
-        matched = match.group(0).strip()
+            continue
+
+        matched_raw = text[start:end]
+
+        if consume_chained_artists:
+            while True:
+                cont = _CHAINED_ARTIST_CONT_RE.match(text, end)
+                if not cont:
+                    break
+                end = cont.end()
+            matched_raw = text[start:end]
+
+        # If the match consumed a closing ')' without its opening '(' (e.g.
+        # '(Britney) Spears' matching 'Britney) Spears'), consume the matching
+        # opening '(' immediately before start so no orphan '(' remains.
+        if ")" in matched_raw and "(" not in matched_raw and start > cursor and text[start - 1] == "(":
+            start -= 1
+            matched_raw = text[start:end]
+
+        # If a known artist first name was matched alone (e.g. 'Britney' in
+        # '(Britney)!!! Spears'), also consume an immediately adjacent matching
+        # surname token within a small punctuation/space gap on the same line.
+        if consume_adjacent_surname:
+            base_token = re.sub(r"['’]s$", "", matched_raw.strip().lower())
+            surnames = _FIRST_TO_SURNAMES.get(base_token)
+            if surnames:
+                sur_alt = "|".join(re.escape(s) for s in sorted(surnames, key=len, reverse=True))
+                after_m = re.match(
+                    rf"[ \t\-\u2010-\u2015_/.()\[\],;:!?]{{0,6}}(?:{sur_alt})(?:['’]s)?(?![A-Za-z0-9])",
+                    text[end:],
+                    flags=re.IGNORECASE,
+                )
+                if after_m:
+                    end += after_m.end()
+                    matched_raw = text[start:end]
+                    if ")" in matched_raw and "(" not in matched_raw and start > cursor and text[start - 1] == "(":
+                        start -= 1
+                        matched_raw = text[start:end]
+                else:
+                    before_slice = text[cursor:start]
+                    before_m = re.search(
+                        rf"(?<![A-Za-z0-9])(?:{sur_alt})(?:['’]s)?[ \t\-\u2010-\u2015_/.()\[\],;:!?]{{0,6}}$",
+                        before_slice,
+                        flags=re.IGNORECASE,
+                    )
+                    if before_m:
+                        start = cursor + before_m.start()
+                        matched_raw = text[start:end]
+
+        matched = matched_raw.strip()
         if matched:
             removed.append({"field": field_name, "matched": matched, "rule": rule})
-        return " "
+        out_parts.append(text[cursor:start])
+        out_parts.append(" ")
+        cursor = end
 
-    return pattern.sub(_repl, text)
+    if cursor == 0 and not out_parts:
+        return text
+    out_parts.append(text[cursor:])
+    return "".join(out_parts)
 
 
 def _like_proper_predicate(match: re.Match[str]) -> bool:
@@ -679,11 +828,17 @@ def _generic_by_predicate(match: re.Match[str]) -> bool:
 
 
 def _direct_artist_predicate(match: re.Match[str]) -> bool:
-    if match.group(0).strip().lower() == "drake":
+    token = re.sub(r"['’]s$", "", match.group(0).strip().lower())
+    if token == "drake":
         full = match.string
-        before = full[: match.start()]
-        after = full[match.end() :]
-        if _DRAKE_DUCK_BEFORE_RE.search(before) or _DRAKE_DUCK_AFTER_RE.search(after):
+        line_start = full.rfind("\n", 0, match.start()) + 1
+        line_end = full.find("\n", match.end())
+        if line_end == -1:
+            line_end = len(full)
+        win_start = max(line_start, match.start() - 40)
+        win_end = min(line_end, match.end() + 40)
+        window = full[win_start:win_end]
+        if _WATERFOWL_CONTEXT_RE.search(window):
             return False
     return True
 
@@ -693,8 +848,9 @@ def _sanitize_field(value: str, *, field_name: str) -> tuple[str, list[dict[str,
         return value or "", []
 
     removed: list[dict[str, str]] = []
-    # Normalize Unicode obfuscation (NFKC fullwidth + Cf zero-width strip) and
-    # spaced single-letter evasions on the working copy before pattern passes.
+    # Decode HTML entities + normalize Unicode obfuscation (NFKC fullwidth,
+    # Cf zero-width strip, NFKD accent folding) and spaced single-letter evasions
+    # on the working copy before pattern passes.
     text = _normalize_unicode_obfuscation(value)
     text = _decode_spaced_letter_evasions(text)
 
@@ -719,7 +875,12 @@ def _sanitize_field(value: str, *, field_name: str) -> tuple[str, list[dict[str,
         text, _KNOWN_ARTIST_QUALIFIED_RE, field_name=field_name, rule="framing_phrase", removed=removed
     )
     text = _strip_regex(
-        text, _LIKE_KNOWN_ARTIST_RE, field_name=field_name, rule="framing_phrase", removed=removed
+        text,
+        _LIKE_KNOWN_ARTIST_RE,
+        field_name=field_name,
+        rule="framing_phrase",
+        removed=removed,
+        consume_chained_artists=True,
     )
     text = _strip_regex(
         text,
@@ -730,7 +891,7 @@ def _sanitize_field(value: str, *, field_name: str) -> tuple[str, list[dict[str,
         predicate=_like_proper_predicate,
     )
 
-    # Pass 2: "<Song> by <Artist>" attribution patterns.
+    # Pass 2: "<Song> by <Artist>" attribution patterns (strictly single-line).
     text = _strip_regex(
         text, _QUOTED_BY_ARTIST_RE, field_name=field_name, rule="song_by_artist", removed=removed
     )
@@ -761,6 +922,7 @@ def _sanitize_field(value: str, *, field_name: str) -> tuple[str, list[dict[str,
         rule="known_artist",
         removed=removed,
         predicate=_direct_artist_predicate,
+        consume_adjacent_surname=True,
     )
     text = _strip_regex(
         text, _DIRECT_SONG_TITLE_RE, field_name=field_name, rule="known_song_title", removed=removed

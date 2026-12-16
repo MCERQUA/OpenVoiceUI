@@ -837,6 +837,79 @@ def test_full_lyrics_song_by_artist_stays_single_line_and_preserves_preceding_li
 
 
 # ---------------------------------------------------------------------------
+# Host 096 r4 fixes: hostile spellings, entities, accents, ZWSP-between-words,
+# Last-First without comma, possessive, surname-tail, dangling "and", drake duck
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "hostile_style,expected_style,forbidden_tokens",
+    [
+        ("Britney \u2013 Spears", DEFAULT_STYLE_FALLBACK, ("britney", "spears")),
+        ("Britney \u2013 Spears, bubblegum pop", "bubblegum pop", ("britney", "spears")),
+        ("Britney\u2014Spears", DEFAULT_STYLE_FALLBACK, ("britney", "spears")),
+        ("Britney/Spears", DEFAULT_STYLE_FALLBACK, ("britney", "spears")),
+        ("Britney.Spears", DEFAULT_STYLE_FALLBACK, ("britney", "spears", ".")),
+        ("(Britney) Spears", DEFAULT_STYLE_FALLBACK, ("britney", "spears")),
+        ("(Britney) Spears, bubblegum pop", "bubblegum pop", ("britney", "spears", "(")),
+        ("(Britney)!!! Spears, pop", "pop", ("britney", "spears", "(")),
+        ("Spears Britney", DEFAULT_STYLE_FALLBACK, ("britney", "spears")),
+        ("Spears Britney, bubblegum pop", "bubblegum pop", ("britney", "spears")),
+        ("Britney's Spears", DEFAULT_STYLE_FALLBACK, ("britney", "spears", "'s")),
+        ("Britney's Spears, pop", "pop", ("britney", "spears", "'s")),
+        ("Britney  Spears's vibe", "vibe", ("britney", "spears", "'s")),
+        ("Britney Sp\u00e9ars", DEFAULT_STYLE_FALLBACK, ("britney", "spears", "sp\u00e9ars")),
+        ("Britney Sp\u00e9ars, pop", "pop", ("britney", "spears", "sp\u00e9ars")),
+        ("Britney\u200bSpears", DEFAULT_STYLE_FALLBACK, ("britney", "spears")),
+        ("Britney\u200bSpears, pop", "pop", ("britney", "spears")),
+        ("Britney&nbsp;Spears", DEFAULT_STYLE_FALLBACK, ("britney", "spears", "&nbsp;")),
+        ("Britney&nbsp;Spears, pop", "pop", ("britney", "spears", "&nbsp;")),
+        ("sounds like Eminem and Beyonce", DEFAULT_STYLE_FALLBACK, ("eminem", "beyonce", "and")),
+        ("Eminem and Beyonce", DEFAULT_STYLE_FALLBACK, ("eminem", "beyonce", "and")),
+        ("fast rap, Eminem and Beyonce", "fast rap", ("eminem", "beyonce", "and")),
+        ("Eminem and Beyonce, fast rap", "fast rap", ("eminem", "beyonce", "and")),
+    ],
+)
+def test_r4_hostile_spellings_and_dangling_conjunctions_stripped_cleanly(
+    client, _isolate_suno, hostile_style, expected_style, forbidden_tokens
+):
+    data, status, upstream = _submit(
+        client,
+        {"style": hostile_style, "lyrics": "[Verse 1]\nOriginal foam lyrics"},
+    )
+    assert status == 200
+    assert data["action"] == "generating"
+    assert data["prompt_sanitized"] is True
+    assert upstream["style"] == expected_style
+    for tok in forbidden_tokens:
+        assert tok not in upstream["style"].lower(), (
+            f"Leaked {tok!r} in upstream style {upstream['style']!r} from {hostile_style!r}"
+        )
+
+
+@pytest.mark.parametrize(
+    "benign_text",
+    [
+        "drake and duck pond",
+        "a drake duck",
+        "queen size bed",
+        "rock",
+        "swift river current",
+        "A B C D E F, kids alphabet song",
+    ],
+)
+def test_r4_benign_phrases_untouched(client, _isolate_suno, benign_text):
+    data, status, upstream = _submit(
+        client,
+        {"style": benign_text, "lyrics": "[Verse 1]\nOriginal song lyrics"},
+    )
+    assert status == 200
+    assert data["prompt_sanitized"] is False
+    assert data["sanitized_removals"] == []
+    assert upstream["style"] == benign_text
+
+
+# ---------------------------------------------------------------------------
 # Negative controls: prove _action_generate & _submit_suno_job invoke the guard
 # ---------------------------------------------------------------------------
 
