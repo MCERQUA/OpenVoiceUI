@@ -220,6 +220,7 @@ class ExtensionRegistry:
     body_limits: tuple[BodyLimitRule, ...] = ()
     hub_views: tuple[HubViewDescriptor, ...] = ()
     hub_asset_roots: dict[str, tuple[Path, frozenset[Path], tuple[Path, ...]]] = field(default_factory=dict)
+    hub_admin_only_assets: dict[str, tuple[frozenset[Path], tuple[Path, ...]]] = field(default_factory=dict)
     legacy_redirects: dict[str, LegacyRedirectRule] = field(default_factory=dict)
     added_sys_paths: tuple[str, ...] = ()
 
@@ -1161,23 +1162,54 @@ def load_extensions(
                 )
             staged_dynamic_biz.append((m.name, unbound_regs))
 
-    # Build Hub asset allowlist per extension
+    # Build Hub asset allowlist per extension (plus admin-only asset guards)
     hub_asset_roots: dict[str, tuple[Path, frozenset[Path], tuple[Path, ...]]] = {}
+    hub_admin_only_assets: dict[str, tuple[frozenset[Path], tuple[Path, ...]]] = {}
     for m in manifests:
         explicit_files: set[Path] = set()
         allowed_subdirs: list[Path] = []
+        public_files: set[Path] = set()
+        admin_files: set[Path] = set()
+        public_subdirs: set[Path] = set()
+        admin_subdirs: set[Path] = set()
         if m.hub_assets_dir is not None:
             allowed_subdirs.append(m.hub_assets_dir)
+            public_subdirs.add(m.hub_assets_dir)
         for v in m.hub_views:
             explicit_files.add(v.module_path)
-            if v.module_path.parent != m.root_dir and v.module_path.parent not in allowed_subdirs:
-                allowed_subdirs.append(v.module_path.parent)
+            if v.admin_only:
+                admin_files.add(v.module_path)
+            else:
+                public_files.add(v.module_path)
+            if v.module_path.parent != m.root_dir:
+                if v.module_path.parent not in allowed_subdirs:
+                    allowed_subdirs.append(v.module_path.parent)
+                if v.admin_only:
+                    admin_subdirs.add(v.module_path.parent)
+                else:
+                    public_subdirs.add(v.module_path.parent)
             if v.css_path is not None:
                 explicit_files.add(v.css_path)
-                if v.css_path.parent != m.root_dir and v.css_path.parent not in allowed_subdirs:
-                    allowed_subdirs.append(v.css_path.parent)
+                if v.admin_only:
+                    admin_files.add(v.css_path)
+                else:
+                    public_files.add(v.css_path)
+                if v.css_path.parent != m.root_dir:
+                    if v.css_path.parent not in allowed_subdirs:
+                        allowed_subdirs.append(v.css_path.parent)
+                    if v.admin_only:
+                        admin_subdirs.add(v.css_path.parent)
+                    else:
+                        public_subdirs.add(v.css_path.parent)
         if explicit_files or allowed_subdirs:
             hub_asset_roots[m.name] = (m.root_dir, frozenset(explicit_files), tuple(allowed_subdirs))
+        excl_admin_files = frozenset(admin_files - public_files)
+        excl_admin_subdirs = tuple(
+            sub for sub in sorted(admin_subdirs)
+            if sub not in public_subdirs and not any(sub.is_relative_to(ps) for ps in public_subdirs)
+        )
+        if excl_admin_files or excl_admin_subdirs:
+            hub_admin_only_assets[m.name] = (excl_admin_files, excl_admin_subdirs)
 
     # Validate dynamic biz registrars for route collisions before registering on app
     for ext_name, reg_fns in staged_dynamic_biz:
@@ -1212,6 +1244,7 @@ def load_extensions(
         body_limits=tuple(r for m in manifests for r in m.body_limits),
         hub_views=tuple(all_views),
         hub_asset_roots=hub_asset_roots,
+        hub_admin_only_assets=hub_admin_only_assets,
         legacy_redirects=dict(seen_redirects),
         added_sys_paths=tuple(added_sys_paths),
     )
@@ -1261,11 +1294,18 @@ def match_legacy_redirect(path: str, args: Any = None, app: Flask | None = None)
     return rule.resolve(args)
 
 
-def get_hub_ext_manifest(app: Flask | None = None) -> dict[str, Any]:
-    """Build the JSON payload served at GET /hub/ext/manifest.json."""
+def get_hub_ext_manifest(app: Flask | None = None, *, is_admin: bool = False) -> dict[str, Any]:
+    """Build the JSON payload served at GET /hub/ext/manifest.json.
+
+    Server-side fail-closed admin filter: views marked ``admin_only: true`` are
+    omitted unless ``is_admin`` is explicitly True, and the top-level ``"admin"``
+    flag reports the resolved admin status to the Hub shell.
+    """
     reg = get_registry(app)
+    admin_flag = bool(is_admin)
     return {
         'schema': HUB_MANIFEST_SCHEMA,
+        'admin': admin_flag,
         'extensions': [
             {
                 'name': m.name,
@@ -1274,7 +1314,11 @@ def get_hub_ext_manifest(app: Flask | None = None) -> dict[str, Any]:
             }
             for m in reg.extensions
         ],
-        'views': [v.to_manifest_dict() for v in reg.hub_views],
+        'views': [
+            v.to_manifest_dict()
+            for v in reg.hub_views
+            if admin_flag or not v.admin_only
+        ],
     }
 
 
@@ -1282,15 +1326,19 @@ def resolve_hub_ext_asset(
     ext_name: str,
     rel_path: str,
     app: Flask | None = None,
+    *,
+    is_admin: bool = False,
 ) -> tuple[str, Path | None, str | None]:
     """Resolve a hub extension asset safely beneath the extension's hub asset roots.
 
     Returns ``(status, path, mimetype)`` where status is ``'ok'``, ``'forbidden'``,
-    or ``'not_found'``.
+    or ``'not_found'``. Assets belonging exclusively to ``admin_only`` views are
+    refused (``'forbidden'``) when ``is_admin`` is False.
     """
     if not _SLUG_RE.match(ext_name):
         return 'not_found', None, None
-    entry = get_registry(app).hub_asset_roots.get(ext_name)
+    reg = get_registry(app)
+    entry = reg.hub_asset_roots.get(ext_name)
     if entry is None:
         return 'not_found', None, None
     ext_root, explicit_files, allowed_subdirs = entry
@@ -1326,4 +1374,14 @@ def resolve_hub_ext_asset(
     )
     if not allowed:
         return 'forbidden', None, None
+
+    if not is_admin:
+        admin_guard = reg.hub_admin_only_assets.get(ext_name)
+        if admin_guard is not None:
+            excl_admin_files, excl_admin_subdirs = admin_guard
+            if resolved in excl_admin_files or any(
+                resolved.is_relative_to(sub) for sub in excl_admin_subdirs
+            ):
+                return 'forbidden', None, None
+
     return 'ok', resolved, mime
