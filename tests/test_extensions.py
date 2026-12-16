@@ -247,6 +247,7 @@ def test_unset_ovu_ext_dir_is_strict_noop(monkeypatch, tmp_path):
     assert r.status_code == 200
     assert r.get_json() == {
         'schema': 'ovu-hub-ext/1',
+        'admin': False,
         'extensions': [],
         'views': [],
     }
@@ -353,6 +354,7 @@ def test_full_synthetic_extension_end_to_end(monkeypatch, tmp_path):
         assert r_man.status_code == 200
         man = r_man.get_json()
         assert man['schema'] == 'ovu-hub-ext/1'
+        assert man['admin'] is False
         assert man['extensions'] == [
             {'name': 'widget-ext', 'version': '1.2.3', 'min_public_commit': 'ef0013d1'}
         ]
@@ -441,7 +443,151 @@ def test_self_gated_prefix_and_hub_auth_under_clerk(monkeypatch, tmp_path):
         assert client.get('/hub/ext/manifest.json').status_code == 401
         r_ok = client.get('/hub/ext/manifest.json', headers={'X-Agent-Key': 'agent-secret-test-key'})
         assert r_ok.status_code == 200
+        assert r_ok.get_json()['admin'] is False
         assert len(r_ok.get_json()['views']) == 1
+    finally:
+        _cleanup_sys_modules((pkg,))
+        sys.path[:] = [p for p in sys.path if not str(p).startswith(str(ext_dir))]
+
+
+def test_hub_manifest_and_assets_enforce_server_side_admin_only_filter(monkeypatch, tmp_path):
+    pkg = 'widget_ext_admin_pkg'
+    ext_dir = _write_widget_extension(tmp_path, name='admin-ext', mod_prefix=pkg)
+    (ext_dir / 'hub' / 'admin-only.js').write_text(
+        'export function mount(el) { el.textContent = "admin view"; }\n',
+        encoding='utf-8',
+    )
+    (ext_dir / 'hub' / 'admin-only.css').write_text(
+        '.admin-panel { border-color: #3b82f6; }\n',
+        encoding='utf-8',
+    )
+    (ext_dir / 'hub_admin').mkdir(parents=True, exist_ok=True)
+    (ext_dir / 'hub_admin' / 'panel.js').write_text(
+        'export function mount(el) { el.textContent = "sub admin"; }\n',
+        encoding='utf-8',
+    )
+    manifest = json.loads((ext_dir / 'ext.json').read_text(encoding='utf-8'))
+    manifest['hub_views'].extend([
+        {
+            'id': 'admin-view',
+            'label': 'Admin Panel',
+            'icon': 'shield',
+            'route': '#/admin-ext-ops',
+            'module': 'hub/admin-only.js',
+            'css': 'hub/admin-only.css',
+            'section': 'admin',
+            'order': 90,
+            'admin_only': True,
+        },
+        {
+            'id': 'admin-sub-view',
+            'label': 'Admin Sub',
+            'icon': 'lock',
+            'route': '#/admin-ext-sub',
+            'module': 'hub_admin/panel.js',
+            'section': 'admin',
+            'order': 95,
+            'admin_only': True,
+        },
+    ])
+    (ext_dir / 'ext.json').write_text(json.dumps(manifest, indent=2), encoding='utf-8')
+
+    import services.auth as _auth
+
+    tokens = {
+        'tok-regular': 'user_regular',
+        'tok-admin': 'user_admin',
+    }
+    monkeypatch.setattr(_auth, 'verify_clerk_token', lambda tok: tokens.get(tok))
+    monkeypatch.setattr(_auth, '_ADMIN_USER_IDS', {'user_admin'})
+
+    app = _make_base_app(monkeypatch, tmp_path, clerk=True)
+    try:
+        # 1. OVU_EXT_DIR unset: admin flag reflects Clerk admin status, extensions/views stay empty
+        load_extensions(app)
+        client = app.test_client()
+        r_empty_reg = client.get('/hub/ext/manifest.json', headers={'Authorization': 'Bearer tok-regular'})
+        assert r_empty_reg.status_code == 200
+        assert r_empty_reg.get_json() == {
+            'schema': 'ovu-hub-ext/1',
+            'admin': False,
+            'extensions': [],
+            'views': [],
+        }
+        r_empty_adm = client.get('/hub/ext/manifest.json', headers={'Authorization': 'Bearer tok-admin'})
+        assert r_empty_adm.status_code == 200
+        assert r_empty_adm.get_json() == {
+            'schema': 'ovu-hub-ext/1',
+            'admin': True,
+            'extensions': [],
+            'views': [],
+        }
+
+        # 2. Extension loaded on a fresh app: non-admin Clerk user gets admin=False and admin_only views omitted
+        app_loaded = _make_base_app(monkeypatch, tmp_path, clerk=True)
+        load_extensions(app_loaded, ext_dir=ext_dir)
+        client = app_loaded.test_client()
+
+        r_reg = client.get('/hub/ext/manifest.json', headers={'Authorization': 'Bearer tok-regular'})
+        assert r_reg.status_code == 200
+        reg_body = r_reg.get_json()
+        assert reg_body['admin'] is False
+        assert [v['id'] for v in reg_body['views']] == ['admin-ext-view']
+
+        # Non-admin can fetch normal view module, but admin_only view assets return 403
+        assert client.get(
+            '/hub/ext/assets/admin-ext/hub/widgets.js',
+            headers={'Authorization': 'Bearer tok-regular'},
+        ).status_code == 200
+        assert client.get(
+            '/hub/ext/assets/admin-ext/hub/admin-only.js',
+            headers={'Authorization': 'Bearer tok-regular'},
+        ).status_code == 403
+        assert client.get(
+            '/hub/ext/assets/admin-ext/hub/admin-only.css',
+            headers={'Authorization': 'Bearer tok-regular'},
+        ).status_code == 403
+        assert client.get(
+            '/hub/ext/assets/admin-ext/hub_admin/panel.js',
+            headers={'Authorization': 'Bearer tok-regular'},
+        ).status_code == 403
+
+        # 3. Agent key is never admin (fail-closed)
+        r_agent = client.get('/hub/ext/manifest.json', headers={'X-Agent-Key': 'agent-secret-test-key'})
+        assert r_agent.status_code == 200
+        assert r_agent.get_json()['admin'] is False
+        assert [v['id'] for v in r_agent.get_json()['views']] == ['admin-ext-view']
+        assert client.get(
+            '/hub/ext/assets/admin-ext/hub/admin-only.js',
+            headers={'X-Agent-Key': 'agent-secret-test-key'},
+        ).status_code == 403
+
+        # 4. Admin Clerk user gets admin=True and sees both normal and admin_only views + assets
+        r_adm = client.get('/hub/ext/manifest.json', headers={'Authorization': 'Bearer tok-admin'})
+        assert r_adm.status_code == 200
+        adm_body = r_adm.get_json()
+        assert adm_body['admin'] is True
+        assert [v['id'] for v in adm_body['views']] == ['admin-ext-view', 'admin-view', 'admin-sub-view']
+
+        assert client.get(
+            '/hub/ext/assets/admin-ext/hub/admin-only.js',
+            headers={'Authorization': 'Bearer tok-admin'},
+        ).status_code == 200
+        assert client.get(
+            '/hub/ext/assets/admin-ext/hub/admin-only.css',
+            headers={'Authorization': 'Bearer tok-admin'},
+        ).status_code == 200
+        assert client.get(
+            '/hub/ext/assets/admin-ext/hub_admin/panel.js',
+            headers={'Authorization': 'Bearer tok-admin'},
+        ).status_code == 200
+
+        # 5. Admin check failure fails closed to admin=False
+        monkeypatch.setattr(_auth, 'is_admin_user', lambda _uid: (_ for _ in ()).throw(RuntimeError('boom')))
+        r_fail_closed = client.get('/hub/ext/manifest.json', headers={'Authorization': 'Bearer tok-admin'})
+        assert r_fail_closed.status_code == 200
+        assert r_fail_closed.get_json()['admin'] is False
+        assert [v['id'] for v in r_fail_closed.get_json()['views']] == ['admin-ext-view']
     finally:
         _cleanup_sys_modules((pkg,))
         sys.path[:] = [p for p in sys.path if not str(p).startswith(str(ext_dir))]
