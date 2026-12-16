@@ -167,7 +167,7 @@ def h(dirs, monkeypatch):
     monkeypatch.setenv('BIZ_DB_DIR', str(dirs['a']))
     monkeypatch.delenv('OVUI_DB_PATH', raising=False)
     monkeypatch.setenv('BIZ_SANDBOXES', 'globex,foam')
-    monkeypatch.setenv('BIZ_SANDBOX_KEY_globex', SBX_KEY)
+    monkeypatch.setenv('BIZ_SANDBOX_KEY_GLOBEX', SBX_KEY)
     monkeypatch.setenv('BIZ_SANDBOX_KEY_FOAM', SBX_KEY_OTHER)
     monkeypatch.setenv('BIZ_STAFF_ORIGIN', STAFF_ORIGIN)
     monkeypatch.setattr(canvas, 'CANVAS_PAGES_DIR', dirs['pages'])
@@ -219,7 +219,7 @@ def world(h, template='mep', trade='electrical', today=TODAY, policies=None, end
     w = {}
     h.staff()
     have = h.ok(h.get('/company'))['records']
-    w['company'] = have[0] if have else h.mk('company', {'name': 'acme business Sandbox'})
+    w['company'] = have[0] if have else h.mk('company', {'name': 'Acme Risk Agency Sandbox'})
     w['account'] = h.mk('contact', {'name': account_name, 'type': 'commercial'})
     w['party'] = h.mk('contact', {'name': party_name, 'type': 'subcontractor'})
     w['link'] = h.mk('crt_account_party', {'crt_account_id': w['account']['id'], 'party_contact_id': w['party']['id'],
@@ -875,7 +875,7 @@ def test_cca_as_producer_needs_a_second_different_staff_confirmer(h):
 
 
 def test_producer_named_like_our_agency_counts_as_us_even_unflagged(h):
-    pols = {'gl': {'line': 'gl', 'policy_number': 'GL-1', 'producer_name': 'acme business Sandbox',
+    pols = {'gl': {'line': 'gl', 'policy_number': 'GL-1', 'producer_name': 'Acme Risk Agency Sandbox',
                    'limits': {'each_occurrence': 2 * M, 'general_aggregate': 2 * M}},
             'umbrella': {'line': 'umbrella', 'policy_number': 'UM-1', 'limits': {'each_occurrence': 5 * M}}}
     w = world(h, policies=pols)
@@ -941,7 +941,8 @@ def test_pack_routes_404_until_the_pack_is_on(h, monkeypatch):
     r = h.c.get(f'{B}/crt/book')
     assert r.status_code == 404 and r.get_json()['code'] == 'pack_not_enabled'
     assert h.c.get(f'{B}/crt_policy').status_code == 404
-    assert h.c.get(f'{B}/health').get_json()['packs'] == []
+    # 'social' is default-on on fresh BizStore boot (Wave 1b); 'risk-transfer' remains off until enabled
+    assert h.c.get(f'{B}/health').get_json()['packs'] == ['social']
 
 
 # ── pages: UI only, no browser storage, published + registered in the sandbox ──

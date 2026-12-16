@@ -42,6 +42,7 @@ return `
                 <button class="cmm-qa active" data-filter="all" title="Show all pages">All</button>
                 <button class="cmm-qa" data-filter="recent" title="Recently viewed">🕐 Recent</button>
                 <button class="cmm-qa" data-filter="starred" title="Starred pages">⭐ Starred</button>
+                <a id="cmm-business-hub-link" class="cmm-hub-link" href="/hub/" target="_blank" rel="noopener" title="Open Business Hub in a new tab">Business Hub ↗</a>
             </div>
             <div class="cmm-categories" id="canvas-categories">
                 <div class="cmm-loading">Loading canvas pages...</div>
@@ -129,7 +130,8 @@ return `
                        onchange="TranscriptPanel.handleUpload(this)">
             </label>
             <div class="tp-file-preview" id="tp-file-preview" style="display:none">
-                <span id="tp-file-name"></span>
+                <img class="tp-file-thumb" id="tp-file-thumb" alt="" style="display:none">
+                <span class="tp-file-label"><span id="tp-file-name"></span><span class="tp-file-status" id="tp-file-status" aria-live="polite"></span></span>
                 <button type="button" class="tp-file-clear" onclick="TranscriptPanel.clearFile()" title="Remove attachment">✕</button>
             </div>
             <input type="text" class="tp-text-input" id="tp-text-input"
@@ -184,6 +186,10 @@ return `
                     <button class="ptt-hotkey-btn ptt-hotkey-clear" id="ptt-hotkey-clear" onclick="window.PTTHotkey?.clear()" title="Remove PTT hotkey">✕</button>
                 </div>
                 <div class="provider-status" id="ptt-hotkey-status">Hold hotkey = hold PTT button</div>
+            </div>
+            <div class="settings-divider"></div>
+            <div class="settings-group">
+                <a id="settings-business-hub-link" class="settings-hub-link" href="/hub/" target="_blank" rel="noopener" title="Open Business Hub in a new tab">Business Hub ↗</a>
             </div>
             <div class="settings-divider"></div>
             <div class="settings-version" id="settings-version"></div>
@@ -458,7 +464,8 @@ return `
                 <div class="bar" style="height:24px;--d:0.8s"></div><div class="bar" style="height:10px;--d:0.55s"></div>
                 <div class="bar" style="height:20px;--d:1.1s"></div><div class="bar" style="height:16px;--d:0.75s"></div>
             </div>
-            <button class="mp-collapse" onclick="window.musicPlayer?.collapsePanel()" title="Minimize">&#9660;</button>
+            <div class="mp-grip" id="mp-grip" title="Drag to move (double-tap to re-dock)" aria-label="Move player"><span></span></div>
+            <button class="mp-collapse" onclick="window.musicPlayer?.collapsePanel()" title="Minimize" aria-label="Minimize player">&#9660;</button>
             <div class="mp-info-row">
                 <div class="mp-track-info">
                     <span class="track-label">NOW PLAYING</span>
@@ -491,6 +498,7 @@ return `
         </div>
         <!-- MINI VIEW -->
         <div class="mp-mini" id="mp-mini" style="display:none">
+            <div class="mp-grip mp-grip-mini" id="mp-grip-mini" title="Drag to move" aria-label="Move player"><span></span></div>
             <button onclick="window.musicPlayer?.prev()" title="Previous track">&#9198;</button>
             <button class="mp-play" onclick="window.musicPlayer?.togglePlay()" id="play-pause-btn-mini" title="Play / Pause">&#9208;</button>
             <button onclick="window.musicPlayer?.next()" title="Next track">&#9197;</button>

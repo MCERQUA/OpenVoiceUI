@@ -255,7 +255,7 @@ class TestHandlePageMetadataManifestWrite:
 class TestPagesSlugBesideDirectory:
     """A directory named like a page (pages/foo/ beside foo.html) must not 500 the slug URL.
 
-    Measured on globex 2026-10-26: /pages/carrier-forms returned 500 'Is a directory' because the slug
+    Measured on one tenant 2026-10-26: /pages/carrier-forms returned 500 'Is a directory' because the slug
     redirect checked exists() (true for the dir) and the serve path then open()ed a directory.
     """
 

@@ -293,3 +293,15 @@ def test_token_file_wins_over_env(node, monkeypatch, tmp_path):
     monkeypatch.setenv("QWEN_MLX_TTS_TOKEN", "env-secret")
     _provider().generate_speech(_LONG, voice="char-a")
     assert _auth_of_last_post() == "Bearer file-secret"
+
+
+def test_sanitize_nonverbal_tags_kyle_example():
+    from tts_providers.qwen3_mlx_provider import sanitize_nonverbal_tags
+    src = ("Ohh, uh... Mike! Dude, perfect timing ... [breath] I was a delivery guy, but for... for *snores*. "
+           "... [pause] And the payment was... more sleep. ... [chuckle] ... [laugh] ...anyway. [exhale] Real talk though [sigh]")
+    out = sanitize_nonverbal_tags(src)
+    assert '[' not in out and ']' not in out and '*' not in out
+    for w in ("Mike", "perfect timing", "delivery guy", "payment", "more sleep", "anyway", "Real talk though"):
+        assert w in out
+    assert "snores" not in out and "breath" not in out and "chuckle" not in out
+    assert sanitize_nonverbal_tags("Hello [whatever] there") == "Hello there"

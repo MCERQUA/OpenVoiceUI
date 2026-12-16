@@ -120,6 +120,18 @@
     hub: {
       summary: function () { return call('GET', '/hub/summary'); }
     },
+    /**
+     * Leads are read through from the platform lead system (never stored in this business's database):
+     * jb.list('lead', {where: {status: 'new'}}), jb.get('lead', id), jb.create('lead', {lead_source: 'permit', ...}),
+     * jb.update('lead', id, {status, notes}, version) work as for any collection. convert turns one into a
+     * contact + job here. opts: { contact_id, contact: {fields}, job: {fields}, lead_status: 'won' }
+     *   -> { lead, contact, job, lead_marked, already }   (calling it twice creates nothing twice)
+     */
+    leads: {
+      convert: function (id, opts) {
+        return call('POST', '/lead/' + enc(id) + '/convert', opts || {});
+      }
+    },
     schema: function (collection) { return call('GET', '/schema' + (collection ? '/' + enc(collection) : '')); },
     library: function (trade) { return call('GET', '/fields/library' + qs({ trade: trade })); },
 
@@ -301,6 +313,38 @@
           if (!resp.ok) return resp.text().then(function (t) { var d = null; try { d = JSON.parse(t); } catch (e) { d = { error: t }; } throw new JbError(resp.status, d); });
           return resp.blob().then(function (b) { return global.URL.createObjectURL(b); });
         });
+      }
+    },
+
+    /**
+     * The business feed (what happened in this business, and what waits for the owner). Cards are rebuilt by the
+     * server on every call; only what the owner did to a card is kept (feed_state). /jb/v1/feed.js draws them.
+     *   const f = await jb.feed.list({ view: 'needs' });     // views: needs recent favorites done all
+     *   await jb.feed.act(card.id, 'favorite', card.state_version);
+     * act() needs the card's state_version (a stale one is JbError 'version_conflict'). opts.idem: send the SAME
+     * key again when retrying one tap (the server answers it once); a fresh key is made when none is given.
+     */
+    feed: {
+      list: function (opts) {
+        opts = opts || {};
+        return call('GET', '/feed' + qs({ view: opts.view, limit: opts.limit, cursor: opts.cursor }));
+      },
+      get: function (id) { return call('GET', '/feed/' + enc(id)); },
+      act: function (id, verb, version, opts) {
+        opts = opts || {};
+        if (version === undefined || version === null) {
+          return Promise.reject(new JbError(428, { code: 'if_match_required',
+            error: 'jb.feed.act needs the card\'s state_version' }));
+        }
+        var body = { verb: verb, idem: opts.idem || jb.feed.idem() };
+        if (opts.folders) body.folders = opts.folders;
+        if (opts.text) body.text = opts.text;                 // comment: the owner's words to the assistant
+        return call('POST', '/feed/' + enc(id) + '/actions', body, { 'If-Match': String(version) });
+      },
+      /** A fresh idempotency key (8-80 of A-Z a-z 0-9 _ . : -). */
+      idem: function () {
+        try { if (global.crypto && global.crypto.randomUUID) return 'f-' + global.crypto.randomUUID(); } catch (e) { /* old browser */ }
+        return 'f-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12);
       }
     },
 

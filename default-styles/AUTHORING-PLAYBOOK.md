@@ -63,7 +63,7 @@ System overview: `<ops-repo>/docs/jambot/canvas-style-system.md`.
 ## Validation snippet (step 3)
 
 ```bash
-cd <your OpenVoiceUI checkout> && python3 - <<'EOF'
+cd <your OpenVoiceUI checkout>/ && python3 - <<'EOF'
 import json, sys
 sys.path.insert(0, '.')
 from services.canvas_styles import _validate

@@ -64,11 +64,6 @@ ALLOWLIST = {
         'opens the uploads MOUNT POINT itself as a directory fd (only on an image without '
         'services/safe_open); every file below it is then opened no-follow relative to that fd. '
         'The mount point\'s own path is not agent-replaceable (same as safe_open.open_root)',
-    # ── review 4 of PR #597: the tenant-mounted wan-video-studio plugin, now in the repo ──
-    'plugins/wan-video-studio/routes/wan_video.py::_uploads_fd::os.open':
-        'opens the uploads MOUNT POINT itself as a directory fd (O_DIRECTORY|O_NOFOLLOW); '
-        '.wan-requests and every file in it are then opened no-follow relative to that fd, '
-        'modes set by fchmod on the fds. Same as booking::_root_fd / safe_open.open_root',
     'routes/canvas.py::openclaw_ui_proxy::<dynamic-call>':
         'getattr(requests, request.method.lower())(url, params=request.args, ...): an HTTP verb '
         'on the requests module (GET/POST/... to the internal openclaw UI), no file I/O; the '
@@ -252,8 +247,8 @@ def _unscanned_plugin_modules(root):
 
 def test_every_known_tenant_plugin_module_is_scanned():
     scanned = _scanned_plugin_modules(ROOT)
-    # the two plugins rolled to tenants by sha-gated scripts (booking, wan-video-studio)
-    assert {'booking/routes/booking.py', 'wan-video-studio/routes/wan_video.py'} <= scanned
+    # the plugin rolled to tenants by a sha-gated script (booking; wan-video-studio was removed 2026-12-04)
+    assert {'booking/routes/booking.py'} <= scanned
     unscanned = _unscanned_plugin_modules(ROOT)
     assert not unscanned, (
         'tenant-loadable plugin route module(s) the I/O guard never scans (their code is not '
@@ -404,6 +399,14 @@ SPAWN_ALLOWLIST = {
     'tts_providers/qwen3_provider.py::Qwen3Provider._ffmpeg_speed::subprocess.run':
         '(a) agent (TTS with qwen3): fixed ffmpeg atempo argv over stdin bytes; speed is a float '
         'from the active profile (not a string the caller splices); env=minimal_env()',
+    # voices tool (PR #674)
+    'services/voice_markup.py::_to_pcm::subprocess.run':
+        '(a) agent ([voice:x] markup in a reply / POST /api/tts/story): fixed ffmpeg decode argv; '
+        'src/dst are server-made temp files holding TTS provider output, never a caller path; '
+        'no shell; env=minimal_env()',
+    'routes/voice_tool.py::_encode_mp3::subprocess.run':
+        '(a) agent (POST /api/tts/story): fixed ffmpeg libmp3lame argv; src is a server-made temp '
+        'WAV, dst a server-generated name under uploads/voice-stories; no shell; env=minimal_env()',
 }
 
 

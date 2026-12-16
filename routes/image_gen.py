@@ -8,6 +8,9 @@ POST /api/image-gen
   NOTE: every generated image is saved to UPLOADS_DIR on the server immediately
         before the response is returned. `url` is the permanent server path.
 
+  AGENT CALLERS (X-Agent-Key) ARE REFUSED with 403 agent_image_gen_refused, here and on
+  /enhance: agents do not build images, the Mac lane does (services/agent_image_gate.py).
+
 GET  /api/image-gen/saved       — load AI designs manifest (server-side, cross-device)
 POST /api/image-gen/saved       — append or replace entry in manifest
 DELETE /api/image-gen/saved     — remove an entry by url
@@ -20,9 +23,11 @@ import threading
 import time
 import requests as http
 from flask import Blueprint, jsonify, request
+from pathlib import Path
 from services.paths import UPLOADS_DIR
 from services.metered_spend import log_spend
 from services.safe_open import Anchored  # no-follow I/O (agent-writable dirs)
+from services.agent_image_gate import agent_image_refusal  # agents never build images (Mike 2026-11-27)
 
 logger = logging.getLogger(__name__)
 image_gen_bp = Blueprint('image_gen', __name__)
@@ -253,11 +258,7 @@ def _enhance_prompt(idea: str, quality: str = 'standard', style: str = '') -> st
         "- Bold clean outlines on every element. No fine detail that disappears at shirt scale.\n"
         "- If there is a character, they should look like a mascot or graphic illustration — "
         "detailed face, gear, and posture — NOT a silhouette, NOT an outline-only figure.\n\n"
-        "SPRAY FOAM EQUIPMENT — strictly enforced:\n"
-        "- Professional spray foam guns ONLY: hose-connected industrial guns (Graco Fusion, PMC, Graco Reactor) "
-        "with a thick heated hose trailing back to equipment. Substantial pistol-grip with hose at the rear.\n"
-        "- NEVER a consumer canned foam gun (the orange/yellow Great Stuff gun from Home Depot). "
-        "If a gun appears in the design, it is always the professional contractor type.\n\n"
+        f"{_niche_rules_block()}"
         "PROMPT FORMAT — write the prompt to include:\n"
         "1. Subject description (character/object/logo with specific details)\n"
         f"2. {style_instruction}\n"
@@ -376,6 +377,11 @@ def _generate_imagen(model, prompt, aspect='1:1'):
 
 @image_gen_bp.route('/api/image-gen', methods=['POST'])
 def generate_image():
+    # Agents do not build images; a person in the UI still can. The refusal comes BEFORE any
+    # provider call, so an agent request spends nothing. See services/agent_image_gate.py.
+    refused = agent_image_refusal('/api/image-gen')
+    if refused:
+        return refused
     data = request.get_json(silent=True) or {}
     prompt = (data.get('prompt') or '').strip()
     images = data.get('images', [])
@@ -430,9 +436,28 @@ def generate_image():
         return jsonify({'error': str(e)}), 500
 
 
+def _niche_rules_block() -> str:
+    """Optional trade/niche rules appended to the merch art-director prompt.
+
+    IMAGE_GEN_NICHE_RULES (one line; a literal backslash-n becomes a newline) or
+    IMAGE_GEN_NICHE_RULES_FILE (a UTF-8 text file). Unset = no niche rules, so a plain
+    install never forces one trade's equipment into every design."""
+    text = (os.getenv('IMAGE_GEN_NICHE_RULES') or '').replace('\\n', '\n').strip()
+    path = (os.getenv('IMAGE_GEN_NICHE_RULES_FILE') or '').strip()
+    if not text and path:
+        try:
+            text = Path(path).read_text(encoding='utf-8').strip()
+        except OSError as exc:
+            logger.warning('image-gen: niche rules file unreadable (%s): %s', path, exc)
+    return f"{text}\n\n" if text else ""
+
+
 @image_gen_bp.route('/api/image-gen/enhance', methods=['POST'])
 def enhance_prompt_route():
-    """Enhance a rough idea into a detailed sprayfoam merch image prompt using Gemini."""
+    """Enhance a rough idea into a detailed merch image prompt using Gemini."""
+    refused = agent_image_refusal('/api/image-gen/enhance')   # only feeds image generation
+    if refused:
+        return refused
     if not GEMINI_KEY:
         return jsonify({'error': 'GEMINI_API_KEY not configured on server'}), 503
 

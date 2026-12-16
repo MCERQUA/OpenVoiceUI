@@ -98,10 +98,30 @@ A page that can show one record reads `jb.currentRecord()` on load and opens it.
 
 **Counts and money are never `0` on failure.** A failed call is "could not load", never an empty list.
 
-Core collections: `company` (one record), `contact`, `lead` (read-through, a later phase), `job`,
+Core collections: `company` (one record), `contact`, `lead` (read-through, see 3.0), `job`,
 `estimate`, `line_item`, `invoice`, `payment`, `cost_entry`, `time_entry`, `product`, `stock_move`
 (append-only: correct with a reversing entry), `document`, `event`, `task`, `person`.
 Custom fields are named `x_<name>`, custom collections `c_<name>`.
+
+### 3.0 Leads: read through from the platform lead system
+
+Leads live in the platform lead system (the one web forms already fill) and are never copied into this
+business's database. The usual calls work on `lead`, for this business only:
+
+```js
+const page = await jb.list('lead', { where: { status: 'new' }, limit: 50 });   // newest first; where: status, lead_source
+const one  = await jb.get('lead', page.records[0].id);
+await jb.create('lead', { lead_source: 'permit', name: 'Dan', address: '9 Oak Ave', description: 'Permit 2026-1234' });
+await jb.update('lead', one.id, { status: 'contacted', notes: 'Left a voicemail' }, one.version);  // status + notes only
+const r = await jb.leads.convert(one.id, { job: { status: 'quoted' }, lead_status: 'won' });
+// r.contact and r.job are now this business's own records (job.lead_ref = 'platform-leads:<id>');
+// the lead's notes say which job it became. Calling convert again returns the same job (r.already = true).
+```
+
+`lead_source` is required on create (a few lower-case words: `permit`, `phone call`); web-site leads arrive on
+their own. Leads have no archive: set `status` to `lost` or `spam`. `quoted` is the platform's `proposal` step.
+If the lead system cannot be reached the call fails with a 503 (`lead_system_unreachable` and friends): show
+"could not load", never an empty list. In a dev sandbox leads answer `read_through_not_in_sandbox` (409).
 
 ### 3.1 The Hub overview: `jb.hub.summary()`
 
@@ -128,6 +148,80 @@ const hub = await jb.hub.summary();          // GET /api/biz/v1/hub/summary
 
 The business is decided by the server (the page's own sign-in, or the agent's key). The call takes no
 parameters; a `?tenant=` is refused (400) like everywhere else in `/api/biz/v1`.
+
+### 3.2 The business feed: `jb.feed` and `/jb/v1/feed.js`
+
+One card per thing that happened in the business, and one per thing that waits for the owner (a course step
+to approve, a value an agent wrote that needs a person's check). The server builds the cards on every call
+from records that already exist; it keeps only what the owner did to a card (saved, folders, read, done,
+approved). **The owner's Home page shows it.** Put the feed on a Home page with two lines:
+
+```html
+<div data-jb-feed data-title="What's new"></div>
+<script src="/jb/v1/feed.js"></script>
+```
+
+Register that page in section `home` (section 4) and it is the company menu's Home. `feed.js` draws the cards,
+the tabs (Needs you, Recent, Saved, Done, All) and the buttons each card allows. It stores nothing in the browser.
+
+By hand:
+
+```js
+const f = await jb.feed.list({ view: 'needs' });     // needs | recent | favorites | done | all; limit, cursor
+// f.cards[i]   -> { id, kind, title, body, author, at, status, needs_you, verbs, mine, state_version, source, ... }
+// f.counts     -> { needs, all, done, favorites, needs_not_shown }
+// f.header     -> { logo, name, logo_height }  the business-logo header: logo is this business's own
+//                 /uploads/ or /pages/ path or null (null = draw no header); logo_height in px
+//                 (company brand.feed_logo_height, default 44, clamped 24-160)
+// f.sources    -> { records|course|canvas|social|promises|deliverables: { status, reason, cards } }
+//                 status: live | empty | unreachable | refused | not_connected | sandbox
+const r = await jb.feed.act(card.id, 'favorite', card.state_version);   // -> { card, state_version, receipt, replayed }
+```
+
+* Verbs: `favorite` `unfavorite` `read` `archive` (Done: hidden from the main views, kept) `unarchive`
+  `folder` (`{ folders: ['Jobs'] }`), `approve` (only on a card whose `verbs` has it) and `comment`
+  (`{ text }`, 1-2000 characters: the owner's words go to the business's own assistant). `edit` and `withdraw`
+  are not owner verbs here (501): the assistant changes or withdraws its own posts. There is no delete.
+* `act` needs the card's `state_version`. A stale one is 409 `version_conflict` (reload the card, never retry blindly).
+* Retrying one tap: pass the same `{ idem }` again and the server answers it once (`replayed: true`).
+* Only a person acts on a card. An agent key may read the feed; it gets 403 `owner_only` on actions.
+* A source that could not be read says so in `f.sources` (`unreachable` / `refused` with a reason). Show it;
+  never treat it as "nothing happened".
+* Another business's session gets 403 `not_this_business`; a card id that is not this business's is 404.
+
+### 3.3 For the assistant: post to your owner's feed (`jb-feed`)
+
+You (the business's agent, with this business's `X-Agent-Key`) put things in front of your owner by posting a
+card. Then tell your owner yourself, in your own words, from your own number or mailbox, with the link to the Home
+page. The platform never messages your owner for you.
+
+```
+jb-feed post --kind deliverable --title "Your new quote page" --url /pages/quote.html --why "owner asked by text"
+jb-feed post --kind approval --title "OK to post this picture?" --image /uploads/holiday.png --topic social --why "..."
+jb-feed responses --unanswered                    # what your owner said back: comments and approvals
+jb-feed post --kind notice --title "Logo is bigger now" --body "Have a look." --reply-to c-0123456789 --why "..."
+jb-feed withdraw <post id> --reason "wrong picture" --version 1 --why "..."
+```
+
+Same thing over HTTP: `POST /api/biz/v1/feed/posts` `{kind, title, body?, url?, media?, topic?, reply_to?,
+supersedes?, claim_check?, idem, source}` (201 `{post, card_id}`; the same `idem` again answers 200 `replayed`),
+`POST /api/biz/v1/feed/posts/<id>/withdraw` (`If-Match: <version>`, `{reason, source}`),
+`GET /api/biz/v1/feed/responses?unanswered=1&since=<iso>`.
+
+* `kind`: `deliverable` (something made for them), `notice`, `approval` (shows in "Needs you" with an Approve
+  button; their yes comes back in `responses`), `media`. Title: plain words, up to 90 characters.
+* Links and media are paths on this business's own site only: `/pages/<file>`, `/uploads/<file>`. Anything else
+  is 422 `bad_link`.
+* **A post that names money** (a $ figure, or a number with dollars / USD / CAD) is refused (422
+  `claim_check_required`) until a second reader, a sonnet or opus model, checked every figure against its source:
+  `claim_check = {by, model, verdict: "PASS", at}` (`--check-by --check-model --check-at`).
+* `reply_to: <card id>` answers a card (yours or any other in this feed): it shows as an update on that card.
+* `supersedes: <post id>` replaces an older post of yours; the old one shows as withdrawn. Nothing is deleted.
+* Only you post (an owner session gets 403 `agent_only`). The generic record routes refuse `feed_post`
+  (409 `use_feed_route`).
+
+Follow-ups you promised (the promise system) and social posts being prepared for the owner appear in the feed on
+their own (host snapshots, this business only). You do not post those.
 
 ## 4. The company system: register the page, get the menu
 
