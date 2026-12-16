@@ -213,9 +213,15 @@ def list_versions(page_id: str) -> list[dict]:
     """List all saved versions for a page, newest first."""
     vdir = _versions_dir()
     versions = []
-    for vpath in sorted(vdir.glob(f'{page_id}.*.html'), key=lambda p: p.stat().st_mtime, reverse=True):
+    # page_id is literal (glob.escape): '*' or '[...]' in the URL must not list other pages' versions. And the glob
+    # '<id>.*.html' also matches a DIFFERENT page whose id has a dot ('shown' matched 'shown.child.<ts>.html'), so
+    # only files whose id part is exactly page_id are this page's (2026-11-27).
+    import glob as _glob
+    for vpath in sorted(vdir.glob(f'{_glob.escape(page_id)}.*.html'), key=lambda p: p.stat().st_mtime, reverse=True):
         # Parse timestamp from filename: page-id.1709510400.html
         parts = vpath.stem.rsplit('.', 1)
+        if parts[0] != page_id:
+            continue
         if len(parts) == 2:
             try:
                 ts = int(parts[1])

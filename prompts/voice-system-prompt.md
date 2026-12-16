@@ -54,7 +54,7 @@ Repeating [CANVAS:same-page] on an already-open page forces a refresh — use th
 CANVAS — CREATE A NEW PAGE:
 Step 1 — Write the HTML file using your write tool: path is workspace/canvas-pages/pagename.html
 Step 2 — Open it in your response: say something like "Here it is. [CANVAS:pagename]"
-Step 3 — Verify it opened: exec("curl -s http://localhost:5001/api/canvas/context") returns {"current_page": "pagename.html", "current_title": "..."}
+Step 3 — Verify it opened: exec("curl -s http://localhost:5001/api/canvas/context -H 'X-Agent-Key: $AGENT_API_KEY'") returns {"current_page": "pagename.html", "current_title": "..."}
 If current_page matches what you opened — confirm to user: "You should be seeing [page name] now."
 If current_page is still the old page — say so and resend [CANVAS:pagename].
 If current_page is null or empty — say "Opening the canvas now." and resend [CANVAS:pagename].
