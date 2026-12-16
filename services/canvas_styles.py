@@ -424,7 +424,7 @@ def base_css_for(style_id: str | None) -> bytes:
     wins": a :where(h2){color:...} rule still MATCHES the h2, and any matching
     rule beats inheritance. With the legacy dark heading token (#ffffff) every
     light page that coloured its body/cards but let headings inherit rendered
-    white titles on white cards (globex coi-approval, 2026-11-30: h1 1.08:1, h2
+    white titles on white cards (a tenant approval page, 2026-11-30: h1 1.08:1, h2
     1:1). Headings now inherit the colour of the section they sit in, which is
     the colour the page author chose for that section.
     """

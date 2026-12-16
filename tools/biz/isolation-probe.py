@@ -14,15 +14,18 @@ against a live server it runs ONLY on dev sandboxes: a target whose /health does
 sandbox is refused (CANNOT-TELL), and nothing is written to it. It never prints a key.
 
   Live (dev server sandboxes; keys from env, never argv):
-    BIZ_PROBE_KEY_globex=... BIZ_PROBE_KEY_FOAM=... \\
+    BIZ_PROBE_KEY_GLOBEX=... BIZ_PROBE_KEY_FOAM=... \\
       tools/biz/isolation-probe.py --url https://test-dev.jam-bot.com --target globex --target foam
   Controls (in-process, a throwaway app + temp dirs; run from the OVU repo root or the image):
     tools/biz/isolation-probe.py --self-test positive     # expect PASS
     tools/biz/isolation-probe.py --self-test negative     # a foreign row planted -> expect FAIL
+    tools/biz/isolation-probe.py --self-test negative-feed  # a foreign contact + its activity planted -> the
+                                                          # feed check must FAIL (the feed is activity-driven)
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import secrets
@@ -93,6 +96,11 @@ def _json(raw):
         return json.loads(raw) if raw else None
     except ValueError:
         return {'_bytes': len(raw)}
+
+
+def card_id(stype, ref):
+    """The feed card id contract (feed app design section 2)."""
+    return 'c-' + hashlib.sha1((stype + ref).encode()).hexdigest()[:10]
 
 
 # ── the probe ───────────────────────────────────────────────────────────────
@@ -186,6 +194,16 @@ class Probe:
             leaked = [r['id'] for r in body.get('records', []) if r.get('id') == ids[k]
                       or ids['nonce'] in json.dumps(r.get('data', {}))]
             self.record(f'{tag}: list {coll}', FAIL if leaked else PASS, f'{len(leaked)} foreign rows')
+        st, body = self.t.call('GET', f'{API}/feed?view=all&limit=200', h)
+        if st != 200 or not isinstance(body, dict) or not isinstance(body.get('cards'), list):
+            self.record(f'{tag}: feed', CANNOT, f'status {st}')
+        else:
+            mine = {ids[k] for k in ('account', 'party', 'link', 'document', 'policy', 'set')}
+            leaked = [c.get('id') for c in body['cards'] if ids['nonce'] in json.dumps(c)
+                      or any(x in json.dumps(c) for x in mine)]
+            self.record(f'{tag}: feed', FAIL if leaked else PASS, f'{len(leaked)} foreign cards')
+        st, _ = self.t.call('GET', f'{API}/feed/{card_id("record", "contact/" + ids["account"])}', h)
+        self.expect(f'{tag}: feed card', st, {404})
         st, _ = self.t.call('GET', f'{API}/files/{ids["file"]}/meta', h)
         self.expect(f'{tag}: file meta', st, {404})
         st, _ = self.t.call('GET', f'{API}/files/{ids["file"]}', h)
@@ -196,9 +214,21 @@ class Probe:
         st, _ = self.t.call('GET', f'{API}/crt_policy/{ids["policy"]}?tenant={owner.get("tenant", "x")}', h)
         self.expect(f'{tag}: tenant parameter', st, {400})
 
+    def own_feed(self, owner, ids):
+        """The owner's own key sees its own planted contact in its feed: without this the cross check could pass
+        on a feed that shows nothing at all."""
+        st, body = self.t.call('GET', f'{API}/feed?view=all&limit=200', self._h(owner))
+        if st != 200 or not isinstance(body, dict):
+            self.record(f'{owner["name"]}: own feed', CANNOT, f'status {st}')
+            return
+        want = card_id('record', 'contact/' + ids['account'])
+        ok = any(c.get('id') == want for c in body.get('cards') or [])
+        self.record(f'{owner["name"]}: own feed shows its own contact', PASS if ok else FAIL,
+                    'found' if ok else 'missing: the feed shows nothing, so the cross check would prove nothing')
+
     def anonymous(self, owner, ids):
         for path in (f'/files/{ids["file"]}', f'/files/{ids["file"]}/meta', '/crt_policy', f'/crt_policy/{ids["policy"]}',
-                     '/crt/book'):
+                     '/crt/book', '/feed'):
             st, _ = self.t.call('GET', API + path, {'X-Biz-Sandbox': owner['name']})
             self.expect(f'anonymous -> {owner["name"]} {path.split("/")[1]}', st, {401})
 
@@ -220,6 +250,10 @@ class Probe:
             ('mark a chase sent', 'POST', f'/crt/assignment/{rid}/chase-sent', {'stage': 'T-30'}),
             ('core confirm', 'POST', f'/crt_policy/{ids["policy"]}/confirm', {'fields': ['line']}),
             ('export', 'GET', '/export', None),
+            ('feed action', 'POST', f'/feed/{card_id("record", "contact/" + ids["account"])}/actions',
+             {'verb': 'favorite', 'idem': 'isolation-probe-' + ids['nonce']}),
+            ('feed_state create', 'POST', '/feed_state',
+             {'data': {'card_id': card_id('record', 'contact/' + ids['account']), 'favorite': True}}),
         ]
         for name, method, path, body in tries:
             if body is not None:
@@ -249,6 +283,7 @@ class Probe:
             for other in self.targets:
                 if other is not owner:
                     self.cross(owner, other, planted[owner['name']])
+            self.own_feed(owner, planted[owner['name']])
             self.anonymous(owner, planted[owner['name']])
             self.staff_only(owner, planted[owner['name']])
         return self.verdict()
@@ -278,7 +313,7 @@ def self_test(control):
     os.environ.update({'CLERK_PUBLISHABLE_KEY': 'pk_test_ZXhhbXBsZS5jbGVyay5hY2NvdW50cy5kZXYk',
                        'AGENT_API_KEY': 'probe-main-' + secrets.token_hex(20), 'JAMBOT_TENANT': 'probe-dev',
                        'BIZ_DB_DIR': os.path.join(tmp, 'db'), 'BIZ_SANDBOXES': 'globex,foam',
-                       'BIZ_SANDBOX_KEY_globex': keys['globex'], 'BIZ_SANDBOX_KEY_FOAM': keys['foam']})
+                       'BIZ_SANDBOX_KEY_GLOBEX': keys['globex'], 'BIZ_SANDBOX_KEY_FOAM': keys['foam']})
     os.environ.pop('OVUI_DB_PATH', None)
     os.environ.pop('CANVAS_REQUIRE_AUTH', None)
     from app import create_app
@@ -301,8 +336,24 @@ def self_test(control):
         dst.commit()
         dst.close()
 
+    def plant_foreign_feed_row(planted):
+        import sqlite3
+        src = sqlite3.connect(os.path.join(tmp, 'db', 'sandboxes', 'globex', 'business.db'))
+        row = src.execute('SELECT id, collection, data, created_at, created_by, updated_at, updated_by '
+                          'FROM records WHERE id = ?', (planted['globex']['account'],)).fetchone()
+        src.close()
+        dst = sqlite3.connect(os.path.join(tmp, 'db', 'sandboxes', 'foam', 'business.db'))
+        tenant = dst.execute("SELECT value FROM meta WHERE key = 'tenant'").fetchone()[0]
+        dst.execute('INSERT INTO records(id, tenant, collection, data, version, created_at, created_by, updated_at, '
+                    'updated_by) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?)', (row[0], tenant, *row[1:]))
+        dst.execute('INSERT INTO activity(tenant, at, collection, record_id, type, by) VALUES (?, ?, ?, ?, ?, ?)',
+                    (tenant, row[3], 'contact', row[0], 'created', 'agent:planted'))
+        dst.commit()
+        dst.close()
+
+    plant = {'negative': plant_foreign_row, 'negative-feed': plant_foreign_feed_row}.get(control)
     try:
-        return probe, probe.run(before_checks=plant_foreign_row if control == 'negative' else None)
+        return probe, probe.run(before_checks=plant)
     finally:
         for store in list(app.extensions.get('biz', {}).values()):
             if hasattr(store, 'close'):
@@ -314,7 +365,7 @@ def main(argv=None):
     ap.add_argument('--url', help='server base URL (dev server with BIZ_SANDBOXES)')
     ap.add_argument('--target', action='append', default=[],
                     help='sandbox name; its key is read from env BIZ_PROBE_KEY_<NAME>')
-    ap.add_argument('--self-test', choices=('positive', 'negative'))
+    ap.add_argument('--self-test', choices=('positive', 'negative', 'negative-feed'))
     ap.add_argument('--json', action='store_true')
     a = ap.parse_args(argv)
     if a.self_test:

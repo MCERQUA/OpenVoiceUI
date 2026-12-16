@@ -93,6 +93,11 @@ _CACHE: Dict[str, Dict[str, Any]] | None = None
 _CACHE_MTIME: float = -1.0
 
 
+def _drop_disabled(providers: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """Providers marked "disabled": true stay in the file but are not offered."""
+    return {k: v for k, v in providers.items() if not (isinstance(v, dict) and v.get("disabled"))}
+
+
 def load_ai_providers() -> Dict[str, Dict[str, Any]]:
     """Return the LLM provider catalog dict {provider_id: descriptor}.
 
@@ -112,7 +117,7 @@ def load_ai_providers() -> Dict[str, Dict[str, Any]]:
         raw = json.loads(_CONFIG_PATH.read_text())
         providers = raw.get("providers") if isinstance(raw, dict) else None
         if isinstance(providers, dict) and providers:
-            _CACHE = providers
+            _CACHE = _drop_disabled(providers)
             _CACHE_MTIME = mtime
             return _CACHE
         logger.warning("ai-providers.json has no 'providers' object — using inline default")

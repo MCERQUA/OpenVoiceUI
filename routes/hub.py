@@ -1,6 +1,6 @@
 """routes/hub.py — the JamBot Hub (JamDash) served on the business's own hostname at /hub/.
 
-The Hub is a static app (MCERQUA/jamdash, built by acme's lane) that reads business data only
+The Hub is a static app (MCERQUA/jamdash) that reads business data only
 through the common backend (/api/biz/v1, routes/biz.py) and the existing per-tenant read-throughs.
 It ships INSIDE this image, vendored from a pinned jamdash commit into hub/ (tools/hub/vendor-hub.sh),
 so every business runs the same versioned Hub, exactly like the rest of OpenVoiceUI.
@@ -23,9 +23,12 @@ GET /hub                 -> 308 /hub/
 GET /hub/                index.html + the live-mode boot block + /hub/_ovu/hub-auth.js
 GET /hub/version.json    {hub: 'jamdash', repo, commit, vendored_at, files} (the vendored pin)
 GET /hub/<path>          a static file of the vendored app
+POST /hub/client-log     authenticated, size-capped, PII-scrubbed client error log (server log only, 204)
+GET /shared/jamdash.css  stamped JamDash design tokens stylesheet served same-origin (public static CSS, zero tenant data)
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -57,6 +60,30 @@ _TYPES = {
 _SEGMENT = re.compile(r'^[A-Za-z0-9_][A-Za-z0-9_.-]{0,100}$')
 _REFUSED_TOP = ('data',)          # the fixture folder: never served on a business's host
 
+_CLIENT_LOG_MAX_BYTES = 2048
+_CLIENT_LOG_KINDS = frozenset({'shape', 'unreachable', 'render_error', 'error', 'http', 'timeout'})
+_CLIENT_LOG_KEY_RE = re.compile(r'^[A-Za-z0-9._:-]{1,64}$')
+_CLIENT_LOG_VIEW_RE = re.compile(r'^[A-Za-z0-9._:/-]{1,64}$')
+_PII_EMAIL_RE = re.compile(r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}')
+_PII_PHONE_RE = re.compile(r'(?<!\w)(?:\+?\d[\d\s().-]{7,}\d)(?!\w)')
+_PII_QUERY_RE = re.compile(r'(https?://[^\s?#]+)\?[^\s#]*')
+_PII_TOKEN_RE = re.compile(r'(?i)(?:bearer\s+\S+|eyJ[A-Za-z0-9._-]{10,}|(?:sk|pk|ghp|xox|aia)[A-Za-z0-9_-]{8,})')
+_PII_LONG_DIGITS_RE = re.compile(r'\b\d{6,}\b')
+
+
+def _scrub_client_log_reason(raw) -> str:
+    """Sanitize a technical client error reason for server logs: single line, length-capped, zero client PII."""
+    s = re.sub(r'[\x00-\x1f\x7f]+', ' ', str(raw or '')).strip()
+    if not s:
+        return ''
+    s = _PII_QUERY_RE.sub(r'\1', s)
+    s = _PII_TOKEN_RE.sub('[redacted]', s)
+    s = _PII_EMAIL_RE.sub('[email]', s)
+    s = _PII_PHONE_RE.sub('[phone]', s)
+    s = _PII_LONG_DIGITS_RE.sub('[num]', s)
+    s = re.sub(r'\s+', ' ', s).strip()
+    return s[:160]
+
 
 def _auth_enabled() -> bool:
     return bool(current_app.config.get('CLERK_AUTH_ENABLED'))
@@ -82,19 +109,37 @@ def _who():
     return ('clerk', uid) if uid else (None, None)
 
 
-def _gate():
-    """None when the caller may read the Hub, else the response that refuses it."""
+def _is_clerk_admin(kind: str | None, detail: str | None) -> bool:
+    """Fail-closed Clerk admin check matching app.py (services.auth.is_admin_user)."""
+    if kind != 'clerk' or not detail:
+        return False
+    try:
+        from services.auth import is_admin_user
+        return bool(is_admin_user(detail))
+    except Exception as exc:                       # noqa: BLE001 -- fail closed
+        logger.warning('hub: admin check failed closed: %s', exc)
+        return False
+
+
+def _gate_actor():
+    """Return (refused_response_or_None, is_admin)."""
     kind, detail = _who()
     if kind in ('clerk', 'agent', 'local'):
-        return None
+        return None, _is_clerk_admin(kind, detail)
     if kind == 'refused':
-        return jsonify({'error': 'This agent key is not valid for this business', 'code': detail}), 403
+        return (jsonify({'error': 'This agent key is not valid for this business', 'code': detail}), 403), False
     accept = request.headers.get('Accept', '')
     if request.method == 'GET' and 'text/html' in accept and not request.headers.get('X-Requested-With'):
-        return redirect('/?redirect=/hub/', code=302)
-    return jsonify({'error': 'Unauthorized', 'code': 'auth_required',
-                    'accepted_credentials': ['Authorization: Bearer <Clerk session JWT>', '__session cookie (Clerk)',
-                                             'X-Agent-Key: <AGENT_API_KEY> (this business only)']}), 401
+        return redirect('/?redirect=/hub/', code=302), False
+    return (jsonify({'error': 'Unauthorized', 'code': 'auth_required',
+                     'accepted_credentials': ['Authorization: Bearer <Clerk session JWT>', '__session cookie (Clerk)',
+                                              'X-Agent-Key: <AGENT_API_KEY> (this business only)']}), 401), False
+
+
+def _gate():
+    """None when the caller may read the Hub, else the response that refuses it."""
+    refused, _ = _gate_actor()
+    return refused
 
 
 def _pin() -> dict:
@@ -185,9 +230,26 @@ def hub_version():
 
 @hub_bp.get('/hub/<path:rel>')
 def hub_file(rel):
-    refused = _gate()
+    refused, is_admin = _gate_actor()
     if refused is not None:
         return refused
+    if rel == 'ext/manifest.json':
+        from services import extensions as _extensions
+        return _no_store(jsonify(_extensions.get_hub_ext_manifest(current_app, is_admin=is_admin)))
+    if rel.startswith('ext/assets/'):
+        from services import extensions as _extensions
+        rest = rel[len('ext/assets/'):]
+        ext_name, sep, asset_rel = rest.partition('/')
+        if not sep or not ext_name or not asset_rel:
+            return jsonify({'error': 'Not found', 'code': 'not_found'}), 404
+        status, asset_path, mime = _extensions.resolve_hub_ext_asset(
+            ext_name, asset_rel, current_app, is_admin=is_admin
+        )
+        if status == 'forbidden':
+            return jsonify({'error': 'Forbidden', 'code': 'forbidden'}), 403
+        if status != 'ok' or asset_path is None or mime is None:
+            return jsonify({'error': 'Not found', 'code': 'not_found'}), 404
+        return _no_store(Response(asset_path.read_bytes(), mimetype=mime))
     if rel == PIN_FILE or rel.rstrip('/') == 'index.html':
         return redirect('/hub/', code=302) if rel.rstrip('/') == 'index.html' else (
             jsonify({'error': 'Not found', 'code': 'not_found'}), 404)
@@ -195,4 +257,63 @@ def hub_file(rel):
     if f is None:
         return jsonify({'error': 'Not found', 'code': 'not_found'}), 404
     resp = Response(f.read_bytes(), mimetype=_TYPES[f.suffix.lower()])
+    return _no_store(resp)
+
+
+@hub_bp.post('/hub/client-log')
+def hub_client_log():
+    """Accept authenticated, size-capped technical Hub client errors and write sanitized lines to server logs only."""
+    refused = _gate()
+    if refused is not None:
+        return refused
+    cl = request.content_length
+    if cl is not None and cl > _CLIENT_LOG_MAX_BYTES:
+        return _no_store(jsonify({'error': 'Payload too large', 'code': 'payload_too_large'})), 413
+    raw = request.get_data(cache=False, as_text=False)
+    if len(raw) > _CLIENT_LOG_MAX_BYTES:
+        return _no_store(jsonify({'error': 'Payload too large', 'code': 'payload_too_large'})), 413
+    try:
+        payload = json.loads(raw.decode('utf-8')) if raw else None
+    except (UnicodeDecodeError, ValueError):
+        return _no_store(jsonify({'error': 'Invalid JSON', 'code': 'invalid_json'})), 400
+    if not isinstance(payload, dict):
+        return _no_store(jsonify({'error': 'JSON object required', 'code': 'invalid_json'})), 400
+
+    raw_key = str(payload.get('key') or '').strip()
+    key = raw_key if _CLIENT_LOG_KEY_RE.match(raw_key) else 'invalid'
+    raw_kind = str(payload.get('kind') or 'error').strip().lower()
+    kind = raw_kind if raw_kind in _CLIENT_LOG_KINDS else 'other'
+    raw_status = payload.get('status')
+    status = raw_status if (isinstance(raw_status, int) and not isinstance(raw_status, bool) and 0 <= raw_status <= 599) else None
+    raw_code = str(payload.get('code') or '').strip()
+    code = raw_code if (raw_code and _CLIENT_LOG_KEY_RE.match(raw_code)) else ''
+    raw_view = str(payload.get('view') or '').strip()
+    view = raw_view if (raw_view and _CLIENT_LOG_VIEW_RE.match(raw_view)) else ''
+    reason = _scrub_client_log_reason(payload.get('reason'))
+
+    logger.warning(
+        'hub_client_error: key=%s kind=%s status=%s code=%s view=%s reason=%s',
+        key, kind, status, code or '-', view or '-', reason or '-',
+    )
+    return _no_store(Response('', status=204))
+
+
+@hub_bp.get('/shared/jamdash.css')
+def shared_jamdash_css():
+    """Serve the vendored stamped JamDash token stylesheet same-origin on every tenant.
+
+    Public static CSS design tokens only (zero tenant data), so Hub, Takeoff,
+    and canvas pages can all link /shared/jamdash.css under strict style-src 'self'
+    CSP without cross-origin exceptions.
+    """
+    f = _safe_file('assets/css/jamdash.css')
+    if f is None:
+        return jsonify({'error': 'Shared JamDash stylesheet is not installed in this image',
+                        'code': 'shared_css_not_installed'}), 404
+    data = f.read_bytes()
+    resp = Response(data, mimetype='text/css')
+    pin = _pin()
+    if pin.get('commit'):
+        resp.headers['X-JamDash-Commit'] = str(pin['commit'])[:40]
+    resp.headers['X-JamDash-CSS-Sha256'] = hashlib.sha256(data).hexdigest()
     return _no_store(resp)
