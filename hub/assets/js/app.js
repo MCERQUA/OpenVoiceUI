@@ -12,7 +12,7 @@ import { initTheme, syncControls } from './theme.js';
 import { VIEWS } from './views/index.js';
 import { renderToolDetailPanel } from './views/tools.js';
 import { isAdminHost, adminView, adminShell, loadAdminFeed } from './views/fleet.js';
-import { isBrandVisionEnabledResponse } from './views/brand-vision.js';
+import { isBrandVisionEnabledResponse, shouldProbeBrandVision } from './views/brand-vision.js';
 import { buildSearchIndex, filterSearchItems } from './search.js';
 import { applyEmbedMode, buildFullHubUrl } from './embed.js';
 
@@ -25,9 +25,43 @@ const crumbsEl = $('#topbarBreadcrumbs');
 const embedTitleEl = $('#embedTitle'), embedOpenFullEl = $('#embedOpenFull');
 let embedState = { embedded: false, viaQuery: false, viaFrame: false, reason: 'none' };
 let badges = {};
-// Strictly in-memory nav expand/collapse state (zero browser storage)
+// Strictly in-memory nav expand/collapse state, hydrated/saved server-side via /api/biz/v1/takeoff/view-state (zero browser storage)
 const collapsedGroups = new Set();
 const expandedSections = new Set();
+const collapsedSections = new Set();
+let activeTakeoffJob = null;
+
+function persistNavState() {
+  if (!api.isLive || typeof api.saveTakeoffViewState !== 'function') return;
+  const patch = {
+    ui: {
+      nav_expanded_sections: [...expandedSections],
+      nav_collapsed_sections: [...collapsedSections]
+    }
+  };
+  api.saveTakeoffViewState(patch).catch(() => {});
+}
+
+async function hydrateNavState() {
+  if (!api.isLive || typeof api.getTakeoffViewState !== 'function') return;
+  const r = await api.getTakeoffViewState().catch(() => null);
+  const st = r && r.ok && r.state && typeof r.state === 'object' ? r.state : null;
+  if (!st) return;
+  const ui = st.ui && typeof st.ui === 'object' ? st.ui : st;
+  if (Array.isArray(ui.nav_expanded_sections)) {
+    for (const id of ui.nav_expanded_sections) {
+      if (typeof id === 'string') { expandedSections.add(id); collapsedSections.delete(id); }
+    }
+  }
+  if (Array.isArray(ui.nav_collapsed_sections)) {
+    for (const id of ui.nav_collapsed_sections) {
+      if (typeof id === 'string') { collapsedSections.add(id); expandedSections.delete(id); }
+    }
+  }
+  if (typeof st.job === 'string' && st.job) {
+    activeTakeoffJob = st.job;
+  }
+}
 
 /* ---------- rail (grouped, collapsible, cobalt active state) ---------- */
 function renderRail(activeSection, activePath) {
@@ -47,7 +81,7 @@ function renderRail(activeSection, activePath) {
       const visiblePages = s.pages.filter(p => !p.hidden);
       const isActive = s.id === activeSection.id;
       const multi = visiblePages.length > 1;
-      const isOpen = multi && (isActive || expandedSections.has(s.id));
+      const isOpen = multi && (isActive ? !collapsedSections.has(s.id) : expandedSections.has(s.id));
       const count = s.badge ? badges[s.badge] : null;
       const head = `<div class="navitem">
         <a class="navlink${isActive && !multi ? ' is-active' : ''}${isActive && multi ? ' is-active-sec' : ''}${isOpen ? ' is-open' : ''}"
@@ -60,7 +94,16 @@ function renderRail(activeSection, activePath) {
       const sub = multi ? `<div class="subnav${isOpen ? ' is-open' : ''}">
           ${visiblePages.map(p => {
             const path = p.id ? `${s.id}/${p.id}` : s.id;
-            return `<a class="sublink${path === activePath ? ' is-active' : ''}" href="#/${path}">
+            let effActive = activePath;
+            if (s.id === 'takeoffs' && activePath.startsWith('takeoffs/')) {
+              const segs = activePath.split('/');
+              const TABS_SET = new Set(['measurements', 'plans', 'questions', 'revisions', 'export']);
+              if (segs[1] && segs[1] !== 'new' && !TABS_SET.has(segs[1])) {
+                const subTab = segs[2] && TABS_SET.has(segs[2]) ? segs[2] : 'measurements';
+                effActive = `takeoffs/${subTab}`;
+              }
+            }
+            return `<a class="sublink${path === effActive ? ' is-active' : ''}" href="#/${path}">
               <span class="sublink__dot"></span>${esc(p.label)}</a>`;
           }).join('')}
         </div>` : '';
@@ -127,9 +170,18 @@ railNav.addEventListener('click', e => {
   if (sBtn) {
     e.preventDefault();
     const sid = sBtn.dataset.sectionToggle;
-    if (expandedSections.has(sid)) expandedSections.delete(sid); else expandedSections.add(sid);
     const r = resolve(location.hash);
+    const isActive = r.section && r.section.id === sid;
+    const currentlyOpen = isActive ? !collapsedSections.has(sid) : expandedSections.has(sid);
+    if (currentlyOpen) {
+      expandedSections.delete(sid);
+      collapsedSections.add(sid);
+    } else {
+      collapsedSections.delete(sid);
+      expandedSections.add(sid);
+    }
     renderRail(r.section, r.path);
+    persistNavState();
   }
 });
 
@@ -169,17 +221,28 @@ async function route() {
     <div class="empty__title">Loading ${esc(r.page.label)}…</div></div></div>`;
 
   try {
-    viewEl.innerHTML = await render({ api, section: r.section, page: r.page, path: r.path, hash: location.hash, params: r.params });
+    if (r.section.id === 'takeoffs' && r.params && r.params.jobId) {
+      if (activeTakeoffJob !== r.params.jobId) {
+        activeTakeoffJob = r.params.jobId;
+        persistNavState();
+      }
+    }
+    viewEl.innerHTML = await render({ api, section: r.section, page: r.page, path: r.path, hash: location.hash, params: Object.assign({}, r.params || {}, { activeTakeoffJob }) });
     if (r.section.id === 'tools') {
       await hydrateToolsCatalogCache();
       bindToolIframeEvents(viewEl);
     }
   } catch (err) {
-    // A view that throws shows an honest failure, not a white screen.
+    // A view that throws shows plain client wording; technical reason is logged server-side only.
     viewEl.innerHTML = `<div class="card"><div class="empty">${icon('error')}
       <div class="empty__title">This screen couldn't load</div>
-      <div class="empty__note">${esc(err.message || err)}</div></div></div>`;
-    console.error('[jamdash] view failed:', r.view, err);
+      <div class="empty__note">Nothing is lost — try again in a minute.</div></div></div>`;
+    api.reportClientError?.({
+      key: 'view.render',
+      kind: 'render_error',
+      view: r.view,
+      reason: String(err && err.message ? err.message : err)
+    });
   }
   document.querySelector('.main').scrollTo?.(0, 0);
   window.scrollTo(0, 0);
@@ -717,9 +780,28 @@ document.addEventListener('click', async e => {
     }
     const mode = toChip.dataset.takeoffsFilter || 'all';
     const listEl = document.getElementById('takeoffsList');
+    const bizEl = document.getElementById('takeoffsBusinessJobs');
+    const cvEl = document.getElementById('takeoffsCanvasPages');
+    const isArchiveSectionMode = mode === 'new_system' || mode === 'business_jobs' || mode === 'canvas_takeoffs';
+    const secNew = document.querySelector('[data-takeoff-archive-section="new_system"]');
+    const secBiz = document.querySelector('[data-takeoff-archive-section="business_jobs"]');
+    const secCv = document.querySelector('[data-takeoff-archive-section="canvas_takeoffs"]');
+    if (secNew) secNew.hidden = isArchiveSectionMode && mode !== 'new_system';
+    if (secBiz) secBiz.hidden = mode !== 'all' && mode !== 'business_jobs';
+    if (secCv) secCv.hidden = mode !== 'all' && mode !== 'canvas_takeoffs';
     if (listEl) {
       for (const row of listEl.querySelectorAll('[data-takeoff-row]')) {
-        row.hidden = !(mode === 'all' || row.dataset.takeoffBucket === mode);
+        row.hidden = !(mode === 'all' || mode === 'new_system' || row.dataset.takeoffBucket === mode);
+      }
+    }
+    if (bizEl) {
+      for (const row of bizEl.querySelectorAll('[data-archive-row]')) {
+        row.hidden = !(mode === 'all' || mode === 'business_jobs');
+      }
+    }
+    if (cvEl) {
+      for (const row of cvEl.querySelectorAll('[data-archive-row]')) {
+        row.hidden = !(mode === 'all' || mode === 'canvas_takeoffs');
       }
     }
     return;
@@ -727,6 +809,98 @@ document.addEventListener('click', async e => {
 
   if (e.target.closest('[data-takeoff-refresh]')) {
     e.preventDefault();
+    api.clearCache();
+    route();
+    return;
+  }
+
+  /* Takeoffs: owner answer to one open question -> POST takeoff/jobs/<job>/state kind=answer (saved server-side) */
+  const ansBtn = e.target.closest('[data-takeoff-answer-save]');
+  if (ansBtn) {
+    e.preventDefault();
+    if (ansBtn.disabled) return;
+    const box = ansBtn.closest('[data-takeoff-question]');
+    const input = box && box.querySelector('[data-takeoff-answer-input]');
+    const statusEl = box && box.querySelector('[data-takeoff-answer-status]');
+    ansBtn.disabled = true;
+    const saved = await api.saveTakeoffAnswer(ansBtn.dataset.takeoffJob, ansBtn.dataset.takeoffAnswerSave, input ? input.value : '', ansBtn.dataset.takeoffRevhash || null);
+    ansBtn.disabled = false;
+    if (statusEl) statusEl.textContent = saved.ok ? 'Saved. Your estimator will see this.' : `Not saved: ${saved.error || 'please try again'}`;
+    return;
+  }
+
+  /* Takeoffs: per-item human feedback (Looks right / Flag wrong) — requires real human tap (isTrusted) */
+  const fbBtn = e.target.closest('[data-takeoff-feedback]');
+  if (fbBtn) {
+    e.preventDefault();
+    if (!e.isTrusted) return;
+    if (fbBtn.disabled) return;
+    const wrap = fbBtn.closest('[data-takeoff-item-feedback]');
+    const statusEl = wrap && wrap.querySelector('[data-takeoff-feedback-status]');
+    const verdict = fbBtn.dataset.takeoffFeedback;
+    fbBtn.disabled = true;
+    const saved = await api.saveTakeoffFeedback(fbBtn.dataset.takeoffJob, fbBtn.dataset.takeoffTarget, verdict, fbBtn.dataset.takeoffRevhash || null);
+    fbBtn.disabled = false;
+    if (saved.ok) {
+      for (const b of (wrap ? wrap.querySelectorAll('[data-takeoff-feedback]') : [])) {
+        b.setAttribute('aria-pressed', String(b === fbBtn));
+      }
+      if (statusEl) statusEl.textContent = verdict === 'verified' ? 'Marked Looks right.' : 'Flagged for review.';
+    } else if (statusEl) {
+      statusEl.textContent = `Not saved: ${saved.error || 'saving feedback is not switched on yet'}`;
+    }
+    return;
+  }
+
+  /* Takeoffs: quantities-only CSV / JSON export & print (zero prices) */
+  const expBtn = e.target.closest('[data-takeoff-export]');
+  if (expBtn) {
+    e.preventDefault();
+    const kind = expBtn.dataset.takeoffExport;
+    const dataEl = document.getElementById('takeoffExportData');
+    if (kind === 'print') { window.print(); return; }
+    if (!dataEl) return;
+    let payload = null;
+    try { payload = JSON.parse(dataEl.textContent || '{}'); } catch (_) { return; }
+    const jobSlug = String(payload.job || 'takeoff').replace(/[^a-z0-9_-]/gi, '');
+    const revSlug = String(payload.rev || 'rev').replace(/[^a-z0-9_-]/gi, '');
+    const dl = (text, fname, mime) => {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob([text], { type: mime }));
+      a.download = fname;
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+    };
+    if (kind === 'json') {
+      dl(JSON.stringify(payload, null, 2) + '\n', `takeoff-${jobSlug}-${revSlug}-quantities.json`, 'application/json');
+    } else if (kind === 'csv') {
+      const cell = v => { let s = v == null ? '' : String(v); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; };
+      const head = ['item_id', 'label', 'quantity', 'unit', 'surface', 'basis', 'thickness_in', 'board_feet', 'waste_pct', 'sets', 'confidence_pct'];
+      const rows = [head].concat((payload.items || []).map(x => head.map(k => x[k] == null ? '' : x[k])));
+      dl(rows.map(r => r.map(cell).join(',')).join('\n') + '\n', `takeoff-${jobSlug}-${revSlug}-quantities.csv`, 'text/csv');
+    }
+    return;
+  }
+
+  /* Takeoffs: "Process" on a previous takeoff -> existing POST takeoff/jobs/<job>/start (never optimistic) */
+  const procBtn = e.target.closest('[data-takeoff-process]');
+  if (procBtn) {
+    e.preventDefault();
+    if (procBtn.disabled) return;
+    const jobId = procBtn.dataset.takeoffProcess;
+    const statusEl = procBtn.parentElement && procBtn.parentElement.querySelector('[data-takeoff-process-status]');
+    const idleLabel = procBtn.textContent;
+    procBtn.disabled = true;
+    procBtn.textContent = 'Starting...';
+    if (statusEl) statusEl.textContent = '';
+    const started = await api.startTakeoffJob(jobId, 'Process this earlier takeoff with the new system.');
+    if (!started.ok) {
+      procBtn.disabled = false;
+      procBtn.textContent = idleLabel;
+      if (statusEl) statusEl.textContent = `Could not start: ${started.error || 'please try again'}`;
+      return;
+    }
     api.clearCache();
     route();
     return;
@@ -816,7 +990,13 @@ document.addEventListener('submit', async e => {
 
   if (submitBtn) submitBtn.disabled = true;
   if (statusEl) statusEl.textContent = 'Creating draft takeoff…';
-  const created = await api.createTakeoffDraft(title, notes);
+  const sourceRef = form.dataset.sourceRefKind && form.dataset.sourceRefId ? {
+    kind: form.dataset.sourceRefKind,
+    id: form.dataset.sourceRefId,
+    ...(form.dataset.sourceRefTitle ? { title: form.dataset.sourceRefTitle } : {}),
+    ...(form.dataset.sourceRefUrl ? { url: form.dataset.sourceRefUrl } : {})
+  } : null;
+  const created = await api.createTakeoffDraft(title, notes, globalThis.fetch, sourceRef ? { sourceRef } : {});
   if (!created.ok || !created.job) {
     if (submitBtn) submitBtn.disabled = false;
     if (statusEl) {
@@ -1454,9 +1634,13 @@ async function liveShell() {
   if (api.isLive) { liveShell().catch(() => {}); }
   else await bp;
   if (api.isLive) {
+    const bvPromise = shouldProbeBrandVision(api.tenant())
+      ? api.get('brand.vision')
+      : Promise.resolve({ ok: false, status: 403, code: 'brand_vision_not_enabled' });
     const [, bv] = await Promise.all([
       hydrateToolsCatalogCache(),
-      api.get('brand.vision')
+      bvPromise,
+      hydrateNavState()
     ]);
     setBrandVisionVisible(isBrandVisionEnabledResponse(bv));
   }

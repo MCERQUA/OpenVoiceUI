@@ -94,6 +94,17 @@ def create_app(config_override: dict = None):
     )
     app.limiter = limiter
 
+    # Canvas-page ASSET GETs the viewer may already load (grant cookie, public-page reference or a
+    # verified Clerk session) skip the default limit: every /pages/ file is ONE endpoint bucket, so a
+    # frame-image scroll animation 429'd its signed-in owner (2026-12-02). The canvas asset gate still
+    # runs in the view; HTML pages, _data/ and API routes stay limited. See routes/canvas.py.
+    @limiter.request_filter
+    def _canvas_asset_rate_exempt():
+        if not request.path.startswith('/pages/'):
+            return False
+        from routes.canvas import canvas_asset_rate_exempt
+        return canvas_asset_rate_exempt()
+
     # ── Staff origin (routes/biz.py, gate-4 R1) ─────────────────────────────────
     # BIZ_STAFF_ORIGIN names a SEPARATE origin for the business backend's platform staff pages. On that Host
     # this gate runs FIRST: it serves only the staff pages, their JSON API and /jb/v1/jb.js, authenticated only
@@ -137,6 +148,19 @@ def create_app(config_override: dict = None):
                            origin, request.host, request.path)
             return jsonify({'error': 'Cross-origin WebSocket blocked',
                             'code': 'ws_origin_blocked'}), 403
+
+    @app.before_request
+    def extension_body_limit_guard():
+        # /api/biz/v1/* enforces its own default 1 MB cap + extension overrides inside routes/biz.py.
+        if request.path.startswith('/api/biz/v1'):
+            return None
+        from services import extensions as _extensions
+        limit = _extensions.match_body_limit(request.method, request.path)
+        if limit is not None and request.content_length and request.content_length > limit.max_bytes:
+            return jsonify({
+                'error': f'Request body is larger than {limit.label}',
+                'code': 'body_too_large',
+            }), 413
 
     # ── Clerk auth gate ────────────────────────────────────────────────────────
     # Auth is only active when CLERK_PUBLISHABLE_KEY is set in .env.
@@ -190,7 +214,7 @@ def create_app(config_override: dict = None):
             # emergency degraded posture; the real fix is restoring the Clerk key.
             _UNCONF_PUBLIC_EXACT = {
                 '/', '/pi', '/health', '/health/live', '/health/ready',
-                '/favicon.ico', '/sw.js', '/manifest.json',
+                '/favicon.ico', '/sw.js', '/manifest.json', '/shared/jamdash.css',
                 '/api/config', '/api/version', '/api/auth/check',
             }
             _UNCONF_PUBLIC_PREFIXES = ('/src/', '/static/', '/images/', '/plugins/')
@@ -312,6 +336,7 @@ def create_app(config_override: dict = None):
             '/sw.js',           # PWA service worker — browser fetches this before auth
             '/manifest.json',   # PWA manifest — browser fetches this before auth
             '/favicon.ico',     # Browser favicon request — before auth
+            '/shared/jamdash.css',  # Public static JamDash design-token CSS (zero tenant data); exact path only
             '/ws/clawdbot',     # WebSocket — browsers can't send Clerk token in WS headers;
                                 # handler secures itself via CLAWDBOT_AUTH_TOKEN to the gateway
             '/ws/terminal',     # Terminal PTY WebSocket — handler self-authenticates via
@@ -407,9 +432,17 @@ def create_app(config_override: dict = None):
             # own agent key) and sends a page navigation to /?redirect=/hub/ so sign-in comes back to the Hub.
             if path == '/hub' or path.startswith('/hub/'):
                 return
+            # The standalone Takeoff System (routes/takeoff_app.py) uses the exact same self-gate as /hub/.
+            if path == '/takeoff' or path.startswith('/takeoff/'):
+                return
             # Hub Connector Card endpoints (routes/hub_connectors.py) gate themselves with the same grants and
             # always answer JSON 401/403 (never a 302 HTML redirect).
             if path.startswith('/connect/v1/'):
+                return
+            # Loaded external extensions (OVU_EXT_DIR) may declare self-gated prefixes whose blueprints
+            # enforce Clerk / agent-key auth themselves.
+            from services import extensions as _extensions
+            if _extensions.is_self_gated_path(path):
                 return
 
             # Admin-only surfaces are NEVER reachable with the internal agent key.

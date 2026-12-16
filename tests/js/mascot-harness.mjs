@@ -1,0 +1,138 @@
+// Headless harness for the 3D mascot: three-lite's GLTFLoader + AnimationMixer on the shipped GLB (textures stripped, no renderer),
+// the engine's own CaptureLayer, and the MusicDance module under test driving the pose layer through the same rotate-in-character
+// math as engine.js. Used by tests/test_mascot_rev11_mocap_dance.py; prints one JSON document.
+//   node mascot-harness.mjs <music-dance.js> <glb> <scenario-json>
+import * as T from '../../src/face/mascot/three-lite.min.js';
+import { CaptureLayer } from '../../src/face/mascot/capture-layer.js';
+import fs from 'node:fs';
+
+const [danceJs, glbPath, scenarioJson] = process.argv.slice(2);
+const sc = JSON.parse(scenarioJson);
+const { MusicDance } = await import(danceJs);
+const useCapture = sc.capture !== false;
+
+// strip the images (the loader needs a DOM for them; the pose does not)
+function stripImages(buf) {
+  const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+  const jl = dv.getUint32(12, true);
+  const json = JSON.parse(Buffer.from(buf.subarray(20, 20 + jl)).toString('utf8'));
+  delete json.images; delete json.textures;
+  for (const m of json.materials || []) {
+    for (const k of ['normalTexture', 'occlusionTexture', 'emissiveTexture']) delete m[k];
+    if (m.pbrMetallicRoughness) { delete m.pbrMetallicRoughness.baseColorTexture; delete m.pbrMetallicRoughness.metallicRoughnessTexture; }
+  }
+  let js = Buffer.from(JSON.stringify(json), 'utf8');
+  while (js.length % 4) js = Buffer.concat([js, Buffer.from(' ')]);
+  const rest = buf.subarray(20 + jl);
+  const out = Buffer.alloc(20 + js.length + rest.length);
+  out.write('glTF', 0); out.writeUInt32LE(2, 4); out.writeUInt32LE(out.length, 8); out.writeUInt32LE(js.length, 12); out.write('JSON', 16);
+  js.copy(out, 20); Buffer.from(rest).copy(out, 20 + js.length);
+  return out;
+}
+const raw = fs.readFileSync(glbPath);
+const buf = stripImages(raw);
+await T.MeshoptDecoder.ready;
+const loader = new T.GLTFLoader(); loader.setMeshoptDecoder(T.MeshoptDecoder);
+const gltf = await new Promise((res, rej) => loader.parse(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength), '', res, rej));
+const model = gltf.scene, bones = {};
+model.traverse((o) => { if (o.isBone) bones[o.name] = o; });
+const clips = new Map(gltf.animations.map((c) => [c.name, c]));
+const mixer = new T.AnimationMixer(model);
+const loop = mixer.clipAction(clips.get('idle_breathe')); loop.setLoop(T.LoopRepeat, Infinity); loop.play();
+mixer.update(0);
+
+const X = new T.Vector3(1, 0, 0), Y = new T.Vector3(0, 1, 0), Z = new T.Vector3(0, 0, 1);
+const tmp = { q: new T.Quaternion(), pq: new T.Quaternion(), d: new T.Quaternion(), m: new T.Matrix4(), s: new T.Vector3(), sc: new T.Vector3() };
+const modelInv = new T.Matrix4();
+const mquat = (b, out) => { tmp.m.multiplyMatrices(modelInv, b.matrixWorld).decompose(tmp.s, out, tmp.sc); return out; };
+// engine.js Rig.rotateInChar / rot, verbatim math
+const rig = {
+  bones, oneShot: null, cap: null,
+  has: (n) => clips.has(n) && !(sc.missing || []).includes(n), fits: () => sc.fits !== false,
+  play: () => 0,
+  rot(bone, axis, angle) {
+    if (!bone || angle === 0) return;
+    const q = tmp.q.setFromAxisAngle(axis, angle);
+    const pq = mquat(bone.parent, tmp.pq);
+    const d = tmp.d.copy(pq).invert().multiply(q).multiply(pq);
+    bone.quaternion.premultiply(d); bone.updateMatrixWorld(true);
+  },
+  setCapture(n, r) { return this.cap ? this.cap.setCapture(n, r) : false; },
+};
+if (useCapture) rig.cap = new CaptureLayer({ action: (n) => { const a = mixer.clipAction(clips.get(n)); a.setLoop(T.LoopRepeat, Infinity); return a; }, has: rig.has, fits: rig.fits, loop });
+else rig.setCapture = () => false;
+
+const dance = new MusicDance();
+const voiceAt = sc.voice || [];
+const tel = { active: true, track: 'sim.mp3', meta: sc.meta, bass: 0.55, subBass: 0.6, lowMid: 0.3, mid: 0.3, highMid: 0.2, treble: 0.2, fullBass: 0.55, energy: sc.energy, isBeat: false, beatCount: 0, bpm: sc.bpm, currentTime: 10, duration: 180 };
+globalThis.window = { __musicTelemetry: tel };
+let seed = 1234567; Math.random = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+
+const dt = 1 / 30, lead = sc.lead * 30, meas = sc.seconds * 30;
+const names = ['Hips', 'Spine', 'Spine1', 'Spine2', 'Neck', 'Head', 'LeftShoulder', 'RightShoulder', 'LeftArm', 'RightArm', 'LeftForeArm', 'RightForeArm', 'LeftHand', 'RightHand',
+  'LeftUpLeg', 'RightUpLeg', 'LeftLeg', 'RightLeg', 'LeftFoot', 'RightFoot', 'LeftToeBase', 'RightToeBase', 'LeftToe_End', 'RightToe_End'];
+const out = { pos: Object.fromEntries(names.map((n) => [n, []])), capture: [], weight: [], rate: [], loopw: [], active: [], headYaw: [], style: '' };
+const v = new T.Vector3(); let lastBeat = -1;
+const clipPose = [];
+for (const n of names) if (bones[n]) clipPose.push([bones[n], bones[n].quaternion.clone()]);
+const scaleToM = 1;   // the GLB is in metres
+model.updateMatrixWorld(true); modelInv.copy(model.matrixWorld).invert();
+for (let k = 0; k < lead + meas; k++) {
+  for (const ev of sc.events || []) if (ev.at === k) Object.assign(tel, ev.set);
+  const t = k * dt; tel.currentTime = 10 + t; const b = Math.floor(t * sc.bpm / 60); tel.isBeat = b !== lastBeat; if (tel.isBeat) { tel.beatCount = b + 1; lastBeat = b; }
+  dance.step(dt, voiceAt.some(([a, b]) => k >= a && k < b), rig);
+  if (rig.cap) rig.cap.drive(dt, rig.oneShot);
+  for (const [bn, q] of clipPose) bn.quaternion.copy(q);   // engine.js: the joints the pose layer writes go back to last frame's clip pose,
+  mixer.update(dt);                                        // then the clip, then the layer again
+  for (const [bn, q] of clipPose) q.copy(bn.quaternion);
+  model.updateMatrixWorld(true); modelInv.copy(model.matrixWorld).invert();
+  if (dance.danceW > 0.004) dance.applyPose(rig, X, Y, Z);
+  model.updateMatrixWorld(true);
+  {
+    for (const n of names) { v.setFromMatrixPosition(bones[n].matrixWorld).applyMatrix4(modelInv); out.pos[n].push([+v.x.toFixed(5), +v.y.toFixed(5), +v.z.toFixed(5)]); }
+    { const f = new T.Vector3(0, 0, 1).transformDirection(bones.Head.matrixWorld).transformDirection(modelInv); out.headYaw.push(Math.atan2(f.x, f.z) * 180 / Math.PI); }
+    out.capture.push(dance.capture); out.loopw.push(+loop.getEffectiveWeight().toFixed(3)); out.active.push(dance.active); out.weight.push(rig.cap ? +rig.cap.e.toFixed(3) : 0); out.rate.push(rig.cap ? +rig.cap.curRate.toFixed(3) : 1);
+  }
+}
+out.style = dance.style; out.state = dance.state();
+
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2], len = (a) => Math.hypot(a[0], a[1], a[2]);
+// ---- metrics (what a viewer sees: ranges of motion of the body while the song plays) ----
+// biggest single-frame jump of any tracked joint over the WHOLE run (fade-in, clip switches, loop points included), cm
+let maxStep = 0, maxStepAt = -1;
+for (const nm of names) for (let i = 1; i < out.pos[nm].length; i++) { const d = len(sub(out.pos[nm][i], out.pos[nm][i - 1])) * 100; if (d > maxStep) { maxStep = d; maxStepAt = i; } }
+out.max_step_cm = maxStep; out.max_step_frame = maxStepAt;
+const cut = (a) => a.slice(lead);
+for (const nm of names) out.pos[nm] = cut(out.pos[nm]);
+out.capture_all = out.capture; out.capture = cut(out.capture); out.weight_all = out.weight; out.weight = cut(out.weight); out.loopw_all = out.loopw; out.rate = cut(out.rate); out.headYaw = cut(out.headYaw);
+const P = out.pos, n = P.Hips.length, DEGR = 180 / Math.PI;
+const range = (arr) => Math.max(...arr) - Math.min(...arr);
+function unwrap(a) { const o = [a[0]]; for (let i = 1; i < a.length; i++) { let d = a[i] - a[i - 1]; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI; o.push(o[i - 1] + d); } return o; }
+const col = (nm, f) => P[nm].map((_, i) => f(i));
+const knee = (s) => col(s + 'Leg', (i) => 180 - Math.acos(Math.max(-1, Math.min(1, dot(sub(P[s + 'UpLeg'][i], P[s + 'Leg'][i]), sub(P[s + 'Foot'][i], P[s + 'Leg'][i])) / (len(sub(P[s + 'UpLeg'][i], P[s + 'Leg'][i])) * len(sub(P[s + 'Foot'][i], P[s + 'Leg'][i])))))) * DEGR);
+const hipLine = col('Hips', (i) => sub(P.LeftUpLeg[i], P.RightUpLeg[i]));
+const shLine = col('Hips', (i) => sub(P.LeftShoulder[i], P.RightShoulder[i]));
+const yawH = unwrap(hipLine.map((h) => Math.atan2(-h[2], h[0]))), yawS = unwrap(shLine.map((h) => Math.atan2(-h[2], h[0])));
+const spine = col('Hips', (i) => sub(P.Spine2[i], P.Spine[i]));
+const M = {};
+M.hips_range_cm = { x: range(P.Hips.map((p) => p[0])) * 100, y: range(P.Hips.map((p) => p[1])) * 100, z: range(P.Hips.map((p) => p[2])) * 100 };
+M.knee_flex_range_deg = Math.min(range(knee('Left')), range(knee('Right')));
+M.spine_bend_range_deg = range(spine.map((s) => Math.atan2(s[2], s[1]))) * DEGR;
+M.waist_twist_range_deg = range(yawS.map((y, i) => y - yawH[i])) * DEGR;
+M.pelvis_yaw_range_deg = range(yawH) * DEGR;
+M.pelvis_roll_range_deg = range(hipLine.map((h) => Math.atan2(h[1], h[0]))) * DEGR;
+const FL = 0.0315, THR = 0.02; let slide = [], drift = 0, down = 0;
+for (const s of ['Left', 'Right']) {
+  const g = P[s + 'ToeBase'].map((b, i) => Math.min(b[1], P[s + 'Toe_End'][i][1]) < FL + THR);
+  for (let i = 0; i < n - 1; i++) if (g[i] && g[i + 1]) slide.push(Math.hypot(P[s + 'ToeBase'][i + 1][0] - P[s + 'ToeBase'][i][0], P[s + 'ToeBase'][i + 1][2] - P[s + 'ToeBase'][i][2]) * 30);
+  for (let i = 0; i < n;) { if (!g[i]) { i++; continue; } let j = i; while (j + 1 < n && g[j + 1]) j++; let m = 0; for (let k = i; k <= j; k++) m = Math.max(m, Math.hypot(P[s + 'ToeBase'][k][0] - P[s + 'ToeBase'][i][0], P[s + 'ToeBase'][k][2] - P[s + 'ToeBase'][i][2])); drift = Math.max(drift, m); i = j + 1; }
+  down += g.filter(Boolean).length;
+}
+slide.sort((a, b) => a - b);
+M.foot_slide_p99_mps = slide.length ? slide[Math.floor(slide.length * 0.99)] : 0;
+M.planted_drift_max_cm = drift * 100;
+M.min_toe_height_cm = Math.min(...['Left', 'Right'].flatMap((s) => P[s + 'ToeBase'].map((b, i) => Math.min(b[1], P[s + 'Toe_End'][i][1])))) * 100;
+out.metrics = M;
+if (!sc.raw) delete out.pos;
+process.stdout.write(JSON.stringify(out));

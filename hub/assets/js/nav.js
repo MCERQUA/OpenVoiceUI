@@ -68,7 +68,7 @@ export const NAV = [
   {
     id: 'takeoffs', label: 'Takeoffs', icon: 'architecture', group: 'ops',
     pages: [
-      { id: '',    label: 'My takeoffs', view: 'takeoffs.list' },
+      { id: '',    label: 'Overview',    view: 'takeoffs.list' },
       { id: 'new', label: 'New takeoff', view: 'takeoffs.new' }
     ]
   },
@@ -98,6 +98,12 @@ export const NAV = [
       { id: '',           label: 'Overview',      view: 'ads.overview' },
       { id: 'results',    label: 'Leads & spend', view: 'ads.results' },
       { id: 'terms',      label: 'Search terms',  view: 'ads.terms' },
+      { id: 'funnel',     label: 'Funnel & share', view: 'ads.funnel' },
+      { id: 'whenwhere',  label: 'When & where',  view: 'ads.whenwhere' },
+      { id: 'keywords',   label: 'Keywords',      view: 'ads.keywords' },
+      { id: 'bids',       label: 'Bid ladder',    view: 'ads.bids' },
+      { id: 'adquality',  label: 'Ads & quality', view: 'ads.adquality' },
+      { id: 'tracking',   label: 'Tracking',      view: 'ads.tracking' },
       { id: 'requests',   label: 'Requests',      view: 'ads.requests' },
       { id: 'updates',    label: 'Updates',       view: 'ads.updates' },
       { id: 'tests',      label: 'Test board',    view: 'ads.tests' },
@@ -227,10 +233,28 @@ export function routes() {
 const toolLookup = new Map();
 
 export function resolve(path) {
-  const clean = String(path || '').replace(/^#?\/?/, '').replace(/\/$/, '');
+  const clean = String(path || '').replace(/^#?\/?/, '').split('?')[0].replace(/\/$/, '');
   const all = routes();
   const exact = all.find(r => r.path === clean);
   if (exact) return exact;
+  if (clean.startsWith('takeoffs/')) {
+    const parts = clean.split('/').filter(Boolean);
+    const sec = NAV.find(s => s.id === 'takeoffs');
+    const TAKEOFF_TABS = new Set(['measurements', 'plans', 'questions', 'revisions', 'export']);
+    if (sec && parts.length >= 2 && parts[1] !== 'new' && !TAKEOFF_TABS.has(parts[1])) {
+      let jobId = parts[1];
+      try { jobId = decodeURIComponent(parts[1]); } catch (_) { /* keep raw */ }
+      const tab = parts[2] && TAKEOFF_TABS.has(parts[2]) ? parts[2] : 'measurements';
+      const tabPage = sec.pages.find(p => p.id === tab);
+      return {
+        path: parts.length >= 3 && TAKEOFF_TABS.has(parts[2]) ? `takeoffs/${parts[1]}/${tab}` : `takeoffs/${parts[1]}`,
+        section: sec,
+        page: { id: parts[1], label: tabPage ? `${jobId} · ${tabPage.label}` : jobId, view: 'takeoffs.list', jobId, tab },
+        view: 'takeoffs.list',
+        params: { jobId, tab }
+      };
+    }
+  }
   if (clean.startsWith('tools/')) {
     const rawSlug = clean.slice('tools/'.length);
     let slug = rawSlug;

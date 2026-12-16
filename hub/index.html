@@ -30,6 +30,7 @@
     </div>
     <div class="rail__scroll" id="railNav"></div>
     <div class="rail__foot">
+      <a class="navlink rail__mobile-only" href="#/account/notifications"><span class="material-symbols-outlined">notifications</span>Notifications</a>
       <a class="navlink" href="#/account/help"><span class="material-symbols-outlined">help</span>Help</a>
     </div>
   </nav>
@@ -39,14 +40,18 @@
   <!-- ===== topbar ===== -->
   <header class="topbar">
     <button type="button" class="iconbtn" id="menuBtn" aria-label="Menu" aria-expanded="false" aria-controls="rail"><span class="material-symbols-outlined">menu</span></button>
-    <button type="button" class="iconbtn topbar__msearch" id="mobileSearchBtn" aria-label="Search everything" aria-haspopup="dialog" aria-controls="searchPalette"><span class="material-symbols-outlined">search</span></button>
+    <a class="topbar__brand" id="topbarBrand" href="#/home" aria-label="JamDash Home">
+      <img class="topbar__logo" src="assets/img/jambot-mark.jpg" alt="Jam-Bot" width="28" height="28">
+      <span class="topbar__brand-name">JamDash</span>
+    </a>
     <nav class="topbar__crumbs" id="topbarBreadcrumbs" aria-label="Breadcrumb"></nav>
     <div class="topbar__search" id="topbarSearchTrigger">
       <span class="material-symbols-outlined">search</span>
       <input type="search" id="globalSearchInput" placeholder="Find my stuff…" aria-label="Search everything" autocomplete="off" readonly>
       <kbd class="topbar__kbd" aria-hidden="true">⌘K</kbd>
     </div>
-    <div style="flex:1"></div>
+    <div class="topbar__spacer"></div>
+    <button type="button" class="iconbtn topbar__msearch" id="mobileSearchBtn" aria-label="Search everything" aria-haspopup="dialog" aria-controls="searchPalette"><span class="material-symbols-outlined">search</span></button>
     <div class="tenantchip">
       <span class="material-symbols-outlined" style="font-size:18px">storefront</span>
       <select id="tenantSel" aria-label="Workspace">
@@ -57,7 +62,7 @@
       <span class="material-symbols-outlined">contrast</span>
       <span class="themebtn__label">System</span>
     </button>
-    <button class="iconbtn" aria-label="Notifications">
+    <button type="button" class="iconbtn topbar__notif" aria-label="Notifications">
       <span class="material-symbols-outlined">notifications</span><span class="iconbtn__dot"></span>
     </button>
     <div class="avatar">AD</div>
@@ -66,7 +71,7 @@
   <!-- ===== compact embedded header (shown ONLY when ?embed=1 or inside an iframe) ===== -->
   <header class="embedbar" id="embedBar" aria-label="Embedded Hub header">
     <div class="embedbar__left">
-      <span class="embedbar__mark" aria-hidden="true">J</span>
+      <span class="embedbar__mark"><img class="embedbar__logo" src="assets/img/jambot-mark.jpg" alt="Jam-Bot" width="28" height="28"></span>
       <span class="embedbar__title" id="embedTitle">Home</span>
     </div>
     <a class="btn btn--primary btn--sm embedbar__open" id="embedOpenFull" href="#/home" target="_top" rel="noopener">

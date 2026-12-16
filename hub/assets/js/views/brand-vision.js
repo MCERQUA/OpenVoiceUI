@@ -356,6 +356,10 @@ function renderEvidenceTab(d) {
       shows the page's own honest "Nothing exported yet" state).
     - Hides on 403 / brand_vision_not_enabled, 200 { enabled: false }, or server/network errors
       (fail-closed so unenabled tenants never see the link). */
+export function shouldProbeBrandVision(tenant) {
+  return String(tenant || '').trim().toLowerCase() === 'test-dev';
+}
+
 export function isBrandVisionEnabledResponse(res) {
   if (!res || typeof res !== 'object') return false;
   if (res.ok === true) {
@@ -404,8 +408,7 @@ export async function vision({ api }) {
     return `${head}${empty({
       icon: 'cloud_off',
       title: 'Couldn\'t load your brand story, try again',
-      note: res && res.error ? `Reason: ${res.error}. Nothing is lost — try again in a minute.`
-                             : 'Nothing is lost — try again in a minute.'
+      note: 'Nothing is lost — try again in a minute.'
     })}`;
   }
 

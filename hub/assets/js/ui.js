@@ -78,8 +78,16 @@ export const filterbar = (items, active = 0, { group = '' } = {}) =>
 export const openFirst = (list, isDone) =>
   [...list.filter(x => !isDone(x)), ...list.filter(x => isDone(x))];
 
+function isSafeThumbUrl(url) {
+  if (typeof url !== 'string') return false;
+  const u = url.trim();
+  return (u.startsWith('/uploads/') || u.startsWith('/api/biz/v1/files/')) && !u.includes('..');
+}
+
 export const row = r => `<div class="row${r.done ? ' row--done' : ''}">
-  ${r.icon ? `<div class="row__icon">${icon(r.icon)}</div>` : ''}
+  ${isSafeThumbUrl(r.thumb)
+    ? `<div class="row__thumb"><img src="${esc(r.thumb)}" alt="" loading="lazy"></div>`
+    : (r.icon ? `<div class="row__icon">${icon(r.icon)}</div>` : '')}
   <div class="row__main">
     <div class="row__title">${esc(r.title)}</div>
     ${r.meta ? `<div class="row__meta">${esc(r.meta)}</div>` : ''}
@@ -247,8 +255,7 @@ export function liveBody(res, render, { what = 'this', icon: ic } = {}) {
   return empty({
     icon: ic || 'cloud_off',
     title: `Can't show ${what} right now`,
-    note: res && res.error ? `Reason: ${res.error}. Nothing is lost — try again in a minute.`
-                           : 'Nothing is lost — try again in a minute.'
+    note: 'Nothing is lost — try again in a minute.'
   });
 }
 const cap1 = s => String(s).charAt(0).toUpperCase() + String(s).slice(1);

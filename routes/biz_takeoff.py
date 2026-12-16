@@ -20,7 +20,9 @@ from __future__ import annotations
 
 import logging
 import time
+from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from flask import current_app, g, jsonify, request, send_file
 
@@ -133,6 +135,25 @@ def register(bp, api, ctx):
         except _takeoff.TakeoffError as exc:
             return _handle_error(tool, tenant, t0, exc)
 
+    @bp.get(f'{api}/takeoff/archive')
+    def takeoff_archive():
+        tool = f'GET {api}/takeoff/archive'
+        t0, tenant, root, _, err = _preflight(tool)
+        if err:
+            return err
+        from services.biz import quoting_view as _qv
+        from services.paths import CANVAS_PAGES_DIR as _DEFAULT_CANVAS_DIR
+        ws_cfg = current_app.config.get('TAKEOFF_QUOTING_WORKSPACE')
+        ws_dir = Path(ws_cfg) if ws_cfg else _qv.resolve_workspace()
+        cv_cfg = current_app.config.get('TAKEOFF_CANVAS_PAGES_DIR')
+        cv_dir = Path(cv_cfg) if cv_cfg else Path(_DEFAULT_CANVAS_DIR)
+        try:
+            data = _takeoff.list_archive(root, tenant, workspace_dir=ws_dir, canvas_pages_dir=cv_dir)
+            _meter(tool, tenant=tenant, outcome='ok', rc=200, t0=t0)
+            return jsonify(data), 200
+        except _takeoff.TakeoffError as exc:
+            return _handle_error(tool, tenant, t0, exc)
+
     @bp.get(f'{api}/takeoff/jobs/<job>')
     def takeoff_get(job):
         tool = f'GET {api}/takeoff/jobs/<job>'
@@ -177,6 +198,23 @@ def register(bp, api, ctx):
             return err
         try:
             path, mime = _takeoff.resolve_proof_file(root, tenant, job, rev, proof_id)
+            _meter(tool, tenant=tenant, outcome='ok', rc=200, t0=t0)
+            resp = send_file(path, mimetype=mime, max_age=0, conditional=False, etag=False)
+            resp.headers['X-Content-Type-Options'] = 'nosniff'
+            resp.headers['Cache-Control'] = 'private, no-store'
+            resp.headers['Content-Security-Policy'] = "default-src 'none'; sandbox"
+            return resp
+        except _takeoff.TakeoffError as exc:
+            return _handle_error(tool, tenant, t0, exc)
+
+    @bp.get(f'{api}/takeoff/jobs/<job>/rev/<rev>/sheet/<sheet_id>')
+    def takeoff_sheet(job, rev, sheet_id):
+        tool = f'GET {api}/takeoff/jobs/<job>/rev/<rev>/sheet/<sheet_id>'
+        t0, tenant, root, _, err = _preflight(tool)
+        if err:
+            return err
+        try:
+            path, mime = _takeoff.resolve_sheet_file(root, tenant, job, rev, sheet_id)
             _meter(tool, tenant=tenant, outcome='ok', rc=200, t0=t0)
             resp = send_file(path, mimetype=mime, max_age=0, conditional=False, etag=False)
             resp.headers['X-Content-Type-Options'] = 'nosniff'
@@ -237,12 +275,14 @@ def register(bp, api, ctx):
         if err:
             return err
         own_hash = None
+        strict_own = False
         if getattr(g, 'biz_role', None) == 'owner':
-            skey = _session_key_from_request()
-            if skey is not None:
-                own_hash = _takeoff.session_hash_for(_actor_id(ctx), skey)
+            strict_own = True
+            own_hash = _takeoff.session_hash_for(_actor_id(ctx), _session_key_from_request())
         try:
-            data = _takeoff.get_view_state(root, tenant, own_session_hash=own_hash)
+            data = _takeoff.get_view_state(
+                root, tenant, own_session_hash=own_hash, strict_own=strict_own
+            )
             _meter(tool, tenant=tenant, outcome='ok', rc=200, t0=t0)
             return jsonify(data), 200
         except _takeoff.TakeoffError as exc:
@@ -386,13 +426,159 @@ def register(bp, api, ctx):
             return jsonify({'error': 'bad_body', 'message': 'JSON object body required'}), 400
         actor = _actor_id(ctx)
         paused_cfg = current_app.config.get('TAKEOFF_LANE_PAUSED')
+        # This container's own uploads dir: only used to resolve a `previous` job's listed sources.
+        uploads_cfg = current_app.config.get('TAKEOFF_UPLOADS_ROOT')
+        if uploads_cfg:
+            uploads_root = Path(str(uploads_cfg))
+        else:
+            from services.paths import UPLOADS_DIR as uploads_root
         try:
             data, rc = _takeoff.start_job(
                 root, tenant, job, payload=body, author=actor,
-                lane_paused=paused_cfg,
+                lane_paused=paused_cfg, uploads_root=uploads_root,
             )
             _meter(tool, tenant=tenant, outcome='ok', rc=rc, t0=t0)
             return jsonify(data), rc
+        except _takeoff.TakeoffError as exc:
+            return _handle_error(tool, tenant, t0, exc)
+
+    # ── P4 routes: proposals (N2/R4), human-only marks (G4/N1/N2/R2), feedback (C3/C4), quote handoff (§5.2) ──
+
+    @bp.get(f'{api}/takeoff/jobs/<job>/proposals')
+    def takeoff_proposals_get(job):
+        tool = f'GET {api}/takeoff/jobs/<job>/proposals'
+        t0, tenant, root, _, err = _preflight(tool, owner_only=True)
+        if err:
+            return err
+        shash = _takeoff.session_hash_for(_actor_id(ctx), _session_key_from_request())
+        try:
+            data = _takeoff.get_proposal(root, tenant, job, session_hash=shash)
+            _meter(tool, tenant=tenant, outcome='ok', rc=200, t0=t0)
+            return jsonify(data), 200
+        except _takeoff.TakeoffError as exc:
+            return _handle_error(tool, tenant, t0, exc)
+
+    @bp.post(f'{api}/takeoff/jobs/<job>/proposals')
+    def takeoff_proposals_post(job):
+        tool = f'POST {api}/takeoff/jobs/<job>/proposals'
+        t0, tenant, root, body, err = _preflight(tool, owner_only=True, read_body=True)
+        if err:
+            return err
+        if not isinstance(body, dict):
+            _meter(tool, tenant=tenant, outcome='denied', rc=400, t0=t0)
+            return jsonify({'error': 'bad_body', 'message': 'JSON object body required'}), 400
+        actor = _actor_id(ctx)
+        shash = _takeoff.session_hash_for(actor, _session_key_from_request(body))
+        try:
+            data = _takeoff.create_proposal(
+                root, tenant, job, session_hash=shash, payload=body, author=actor,
+            )
+            _meter(tool, tenant=tenant, outcome='ok', rc=201, t0=t0)
+            return jsonify(data), 201
+        except _takeoff.TakeoffError as exc:
+            return _handle_error(tool, tenant, t0, exc)
+
+    @bp.get(f'{api}/takeoff/jobs/<job>/marks')
+    def takeoff_marks_get(job):
+        tool = f'GET {api}/takeoff/jobs/<job>/marks'
+        t0, tenant, root, _, err = _preflight(tool)
+        if err:
+            return err
+        try:
+            data = _takeoff.list_marks(root, tenant, job)
+            _meter(tool, tenant=tenant, outcome='ok', rc=200, t0=t0)
+            return jsonify(data), 200
+        except _takeoff.TakeoffError as exc:
+            return _handle_error(tool, tenant, t0, exc)
+
+    @bp.post(f'{api}/takeoff/jobs/<job>/marks')
+    def takeoff_marks_post(job):
+        tool = f'POST {api}/takeoff/jobs/<job>/marks'
+        t0, tenant, root, body, err = _preflight(tool, owner_only=True, read_body=True)
+        if err:
+            return err
+        if not isinstance(body, dict):
+            _meter(tool, tenant=tenant, outcome='denied', rc=400, t0=t0)
+            return jsonify({'error': 'bad_body', 'message': 'JSON object body required'}), 400
+        actor = _actor_id(ctx)
+        shash = _takeoff.session_hash_for(actor, _session_key_from_request(body))
+        ref_raw = request.headers.get('Referer') or ''
+        ref_path = urlparse(ref_raw).path if ref_raw else ''
+        try:
+            data = _takeoff.record_mark(
+                root, tenant, job,
+                session_hash=shash,
+                payload=body,
+                author=actor,
+                sec_fetch_site=request.headers.get('Sec-Fetch-Site'),
+                referer_path=ref_path,
+            )
+            _meter(tool, tenant=tenant, outcome='ok', rc=201, t0=t0)
+            return jsonify(data), 201
+        except _takeoff.TakeoffError as exc:
+            return _handle_error(tool, tenant, t0, exc)
+
+    @bp.post(f'{api}/takeoff/jobs/<job>/feedback')
+    def takeoff_feedback_post(job):
+        tool = f'POST {api}/takeoff/jobs/<job>/feedback'
+        t0, tenant, root, body, err = _preflight(tool, owner_only=True, read_body=True)
+        if err:
+            return err
+        if not isinstance(body, dict):
+            _meter(tool, tenant=tenant, outcome='denied', rc=400, t0=t0)
+            return jsonify({'error': 'bad_body', 'message': 'JSON object body required'}), 400
+        actor = _actor_id(ctx)
+        try:
+            data = _takeoff.submit_feedback(root, tenant, job, payload=body, author=actor)
+            _meter(tool, tenant=tenant, outcome='ok', rc=201, t0=t0)
+            return jsonify(data), 201
+        except _takeoff.TakeoffError as exc:
+            return _handle_error(tool, tenant, t0, exc)
+
+    @bp.post(f'{api}/takeoff/jobs/<job>/quote-handoff/prepare')
+    def takeoff_quote_prepare(job):
+        tool = f'POST {api}/takeoff/jobs/<job>/quote-handoff/prepare'
+        t0, tenant, root, body, err = _preflight(tool, owner_only=True, read_body=True)
+        if err:
+            return err
+        if not isinstance(body, dict):
+            body = {}
+        actor = _actor_id(ctx)
+        shash = _takeoff.session_hash_for(actor, _session_key_from_request(body))
+        try:
+            data = _takeoff.prepare_quote_handoff(
+                root, tenant, job,
+                session_hash=shash,
+                payload=body,
+                author=actor,
+                app_config=current_app.config,
+            )
+            _meter(tool, tenant=tenant, outcome='ok', rc=200, t0=t0)
+            return jsonify(data), 200
+        except _takeoff.TakeoffError as exc:
+            return _handle_error(tool, tenant, t0, exc)
+
+    @bp.post(f'{api}/takeoff/jobs/<job>/quote-handoff/commit')
+    def takeoff_quote_commit(job):
+        tool = f'POST {api}/takeoff/jobs/<job>/quote-handoff/commit'
+        t0, tenant, root, body, err = _preflight(tool, owner_only=True, read_body=True)
+        if err:
+            return err
+        if not isinstance(body, dict):
+            _meter(tool, tenant=tenant, outcome='denied', rc=400, t0=t0)
+            return jsonify({'error': 'bad_body', 'message': 'JSON object body required'}), 400
+        actor = _actor_id(ctx)
+        shash = _takeoff.session_hash_for(actor, _session_key_from_request(body))
+        try:
+            data = _takeoff.commit_quote_handoff(
+                root, tenant, job,
+                session_hash=shash,
+                payload=body,
+                author=actor,
+                app_config=current_app.config,
+            )
+            _meter(tool, tenant=tenant, outcome='ok', rc=200, t0=t0)
+            return jsonify(data), 200
         except _takeoff.TakeoffError as exc:
             return _handle_error(tool, tenant, t0, exc)
 
@@ -401,6 +587,7 @@ def register(bp, api, ctx):
         'takeoff_get',
         'takeoff_rev_detail',
         'takeoff_proof',
+        'takeoff_sheet',
         'takeoff_model',
         'takeoff_brief',
         'takeoff_status',
@@ -413,4 +600,11 @@ def register(bp, api, ctx):
         'takeoff_upload_part',
         'takeoff_upload_complete',
         'takeoff_start',
+        'takeoff_proposals_get',
+        'takeoff_proposals_post',
+        'takeoff_marks_get',
+        'takeoff_marks_post',
+        'takeoff_feedback_post',
+        'takeoff_quote_prepare',
+        'takeoff_quote_commit',
     ]

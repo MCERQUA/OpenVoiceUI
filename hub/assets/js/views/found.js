@@ -112,10 +112,23 @@ function parseReportScore(scoreStr) {
   return m ? Number(m[1]) : null;
 }
 
+/** Live tenant with no website/SEO project on file: say so plainly (never "Unable to load", never a generic empty).
+    Returns the page HTML, or null when a site exists or the lookup itself failed (CANNOT-TELL keeps the normal path). */
+async function seoNotConnectedPage(api, head) {
+  if (!api.isLive || typeof api.tenantDomains !== 'function') return null;
+  let info;
+  try { info = await api.tenantDomains(); } catch (e) { return null; }
+  if (!info || info.lookupError || (info.selected || info.primary) || (Array.isArray(info.domains) && info.domains.length)) return null;
+  return `${head}
+  ${notConnected('Search visibility', "Search tracking isn't connected yet for your business, so there are no search or AI numbers to show. Nothing is wrong with your account; this section fills in once search tracking is switched on.")}`;
+}
+
 /* ==========================================================================
    1. OVERVIEW (found.overview)
    ========================================================================== */
 export async function overview({ api }) {
+  const noSeo = await seoNotConnectedPage(api, pageHead({ eyebrow: 'Get found', title: 'Being found online', sub }));
+  if (noSeo) return noSeo;
   const [domBar, res, hist, auditsRes, compRes, alertsRes, localRes] = api.isLive
     ? await Promise.all([
         domainSelectorBar(api),
@@ -606,10 +619,11 @@ export async function ai({ api }) {
     'More people ask ChatGPT and Google\'s AI for recommendations every month. We track whether you get named.' });
 
   if (api.isLive) {
-    const [domBar, res, courseRes] = await Promise.all([
+    const [domBar, res, courseRes, noSeoPage] = await Promise.all([
       domainSelectorBar(api),
       api.get('seo.ai'),
-      api.get('course.state')
+      api.get('course.state'),
+      seoNotConnectedPage(api, head)
     ]);
     const d = res.ok && res.data ? res.data : null;
     const seoConnected = Boolean(d && d.has_data);
@@ -622,6 +636,7 @@ export async function ai({ api }) {
       ? cEra2.stats.llm_mentions
       : (llmSeries.length ? llmSeries[llmSeries.length - 1].y : null);
     const hasCourseLlm = llmSeries.length > 0 || llmLatest !== null;
+    if (noSeoPage && !hasCourseLlm) return noSeoPage;
 
     const connected = seoConnected || hasCourseLlm;
     const mentionCount = seoConnected && isNum(d.mention_count) ? d.mention_count : llmLatest;

@@ -46,6 +46,8 @@ POST   /api/biz/v1/files                   multipart "file" (+ "source" JSON, "n
 GET    /api/biz/v1/files/<id>              the bytes, as an attachment (a person's session only)
 GET    /api/biz/v1/files/<id>/meta         {id, sha256, url: biz-file:<id>, content_type, size, name}
 GET    /api/biz/v1/packs                   the packs this engine ships + the ones this business turned on
+GET    /api/biz/v1/quoting/jobs            read-only quoting board, /jobs/<id>, /jobs/<id>/estimate.png
+       (routes/biz_quoting.py; owner + own agent only; every other verb 405)
 POST   /api/biz/v1/packs/<name>/enable     turn a pack on (additive, permanent; agent writes need a source)
        /api/biz/v1/<prefix>/...            a turned-on pack's own routes (contract: services/biz/packs)
 
@@ -571,6 +573,7 @@ def _no_store(resp):
 def _authenticate():
     if not request.path.startswith(API + '/') and request.path != API:
         return None
+    ext_limit = None
     # The tenant is fixed by the container. A request that tries to name one is refused outright.
     if 'tenant' in request.args or request.headers.get('X-Tenant') or request.headers.get('X-Jambot-Tenant'):
         if request.path == API + '/brand-kit':
@@ -610,7 +613,14 @@ def _authenticate():
     elif is_takeoff_part:
         cap = 16 * 1024 * 1024 + 64 * 1024
     else:
-        cap = MAX_BODY_BYTES
+        from services import extensions as _extensions
+        ext_limit = _extensions.match_body_limit(request.method, request.path)
+        if ext_limit is not None:
+            if request.content_length and request.content_length > ext_limit.max_bytes:
+                return _fail(413, 'body_too_large', f'Request body is larger than {ext_limit.label}')
+            cap = ext_limit.max_bytes
+        else:
+            cap = MAX_BODY_BYTES
     if request.content_length and request.content_length > cap:
         return _fail(413, 'body_too_large', 'Request body is larger than '
                      + ('the chunk limit (16 MB)' if is_takeoff_part else ('the file store limit' if is_upload else '1 MB')))
@@ -724,6 +734,9 @@ def _authenticate():
         # Raw binary chunk upload (<=16 MB); query/header tenant checks already ran above.
         return None
     elif request.method in ('POST', 'PATCH', 'PUT'):
+        if ext_limit is not None and ext_limit.raw_body:
+            # Extension-declared raw/chunk upload; query/header tenant checks already ran above.
+            return None
         body = request.get_json(silent=True)
         if request.content_length and body is None:
             return _fail(400, 'bad_json', 'Body must be JSON')
@@ -1732,6 +1745,27 @@ def social_channels_slice(tenant: str):
     return load_social_channels_slice(db_dir, tenant)
 
 
+def _attach_ext_biz_blueprint(app, ext_name, registrars):
+    """Attach dynamically loaded extension biz registrars with the same gate & headers as biz_bp."""
+    ext_bp = Blueprint(f'biz_ext_{ext_name}', __name__)
+    ext_bp.before_request(_authenticate)
+    ext_bp.after_request(_no_store)
+    ext_bp.errorhandler(SchemaError)(_schema_error)
+    for fn in registrars:
+        fn(ext_bp, API, PackContext)
+    app.register_blueprint(ext_bp)
+
+
+def register_ext_biz_routes() -> list[str]:
+    """Bind OVU_EXT_DIR biz_registrars onto biz_bp before app.register_blueprint(biz_bp)."""
+    from services import extensions as _extensions
+    return _extensions.register_biz_registrars_on_blueprint(biz_bp, API, PackContext)
+
+
+from services import extensions as _extensions_hook  # noqa: E402
+_extensions_hook.set_biz_registrar_hook(_attach_ext_biz_blueprint)
+
+
 # ── pack routes: added once at import, before the blueprint is registered ──
 def _register_pack_routes():
     from services.biz import packs as _packs
@@ -1757,3 +1791,7 @@ HUB_ASK_ROUTES = _register_hub_ask(biz_bp, API, PackContext)
 # ── per-tenant takeoff API (P2 read + view-state + state routes): /api/biz/v1/takeoff/... ──
 from routes.biz_takeoff import register as _register_takeoff  # noqa: E402
 TAKEOFF_ROUTES = _register_takeoff(biz_bp, API, PackContext)
+
+# ── per-tenant quoting API (read-only job board, job detail, estimate image): /api/biz/v1/quoting/... ──
+from routes.biz_quoting import register as _register_quoting  # noqa: E402
+QUOTING_ROUTES = _register_quoting(biz_bp, API, PackContext)

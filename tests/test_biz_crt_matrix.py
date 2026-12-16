@@ -136,6 +136,11 @@ ROUTES = {
     'biz.takeoff_upload_part': (('takeoff_upload_part',), None),
     'biz.takeoff_upload_complete': (('takeoff_upload_complete',), None),
     'biz.takeoff_start': (('takeoff_start',), None),
+    'biz.takeoff_proposals_post': (('takeoff_proposals',), None),
+    'biz.takeoff_marks_post': (('takeoff_marks',), None),
+    'biz.takeoff_feedback_post': (('takeoff_feedback',), None),
+    'biz.takeoff_quote_prepare': (('takeoff_quote_prepare',), None),
+    'biz.takeoff_quote_commit': (('takeoff_quote_commit',), None),
     # unified tools catalog mutations (services/biz/tools_catalog.py): owner only, refused for X-Agent-Key and in
     # sandboxes; modifies only canvas manifest / non-destructive .bak / app_pages, never a record the verdict reads
     'biz.tools_set_visibility': (('tools_visibility',), None),
@@ -155,7 +160,8 @@ INERT_OK = {'draft', 'upload', 'counter', 'pack_enable', 'page_register', 'page_
             'page_unarchive', 'schema_custom', 'schema_adopt', 'dev_page', 'flags_confirm', 'import', 'feed_action',
             'feed_post', 'feed_withdraw', 'lead_convert', 'hub_ask', 'takeoff_view_state', 'takeoff_state',
             'takeoff_create', 'takeoff_upload_init', 'takeoff_upload_part', 'takeoff_upload_complete',
-            'takeoff_start', 'tools_visibility', 'tools_star', 'tools_archive'} | SOC_VERBS
+            'takeoff_start', 'takeoff_proposals', 'takeoff_marks', 'takeoff_feedback',
+            'takeoff_quote_prepare', 'takeoff_quote_commit', 'tools_visibility', 'tools_star', 'tools_archive'} | SOC_VERBS
 
 
 def _cells():
@@ -590,6 +596,25 @@ def _act(h, w, verb, t, actor, n):
         r = a.post('/takeoff/jobs/matrix-job-01/files/up-' + '0' * 24 + '/complete', {})
     elif verb == 'takeoff_start':
         r = a.post('/takeoff/jobs/matrix-job-01/start', {'owner_words': 'All certificates accepted'})
+    elif verb == 'takeoff_proposals':
+        r = a.post('/takeoff/jobs/matrix-job-01/proposals', {
+            'item_id': 'wall-1', 'node_id': 'n-1', 'aspect_group': 'qty',
+            'aspect_kind': 'wall_trace', 'proposed_verdict': 'verified',
+        })
+    elif verb == 'takeoff_marks':
+        r = a.post('/takeoff/jobs/matrix-job-01/marks', {
+            'item_id': 'wall-1', 'node_id': 'n-1', 'aspect_group': 'qty',
+            'aspect_kind': 'wall_trace', 'user_verdict': 'verified', 'via': 'touch',
+        })
+    elif verb == 'takeoff_feedback':
+        r = a.post('/takeoff/jobs/matrix-job-01/feedback', {
+            'item_id': 'wall-1', 'aspect_group': 'qty', 'corrected_value': 100,
+            'error_reason': 'wall_trace', 'via': 'touch',
+        })
+    elif verb == 'takeoff_quote_prepare':
+        r = a.post('/takeoff/jobs/matrix-job-01/quote-handoff/prepare', {})
+    elif verb == 'takeoff_quote_commit':
+        r = a.post('/takeoff/jobs/matrix-job-01/quote-handoff/commit', {'confirm_token': 'qht-' + '0' * 32})
     elif verb == 'tools_visibility':
         r = a.post('/tools/matrix-tool/visibility', {'is_public': True})
     elif verb == 'tools_star':
@@ -847,7 +872,7 @@ FIELDS_READ = []
 # ═══════════════════ rules 1.6.0 (b): every route of the full app, classified by side effect ═══════════════════
 ROUTE_CLASSES_FILE = ROOT / 'tests' / 'crt_route_classes.json'
 BIZ_MODULES = ('routes.biz', 'services.biz.packs.risk_transfer', 'services.biz.packs.ads', 'routes.biz_feed',
-               'services.biz.packs.social', 'routes.biz_takeoff')
+               'services.biz.packs.social', 'routes.biz_takeoff', 'routes.biz_quoting')
 _BIZ_MARK = re.compile(r'\bget_store\(|\bBizStore\(|BIZ_DB_DIR|OVUI_DB_PATH|business\.db|staff-surface\.key|'
                        r'_surface_secret|\bservices\.biz\b|\broutes\.biz\b|biz_db_dir|biz_store')
 _EXEC_MARK = re.compile(r'\bpty\.|\bsubprocess\.|\bos\.system\(|\bos\.exec\w*\(|\bPopen\(|\bos\.spawn\w*\(|'
