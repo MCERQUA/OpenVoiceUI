@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 80" width="120" height="80">
+  <rect width="120" height="80" fill="#060610"/>
+  <!-- tapered CRT housing (3/4 view) -->
+  <path d="M84 16 L104 24 L104 54 L84 62 Z" fill="#b3a78d"/>
+  <path d="M84 12 L96 20 L96 58 L84 66 Z" fill="#c4b89e"/>
+  <g stroke="#7a705c" stroke-width="1"><path d="M87 30 h6 M87 33 h6 M87 36 h6 M87 39 h6 M87 42 h6 M87 45 h6"/></g>
+  <!-- bezel -->
+  <rect x="24" y="8" width="62" height="66" rx="9" fill="#d8ccb2"/>
+  <rect x="30" y="13" width="50" height="46" rx="5" fill="#0a0d16"/>
+  <circle cx="70" cy="67" r="1.6" fill="#5df07a"/>
+  <rect x="74" y="66" width="8" height="2" rx="1" fill="#a99f88"/>
+  <!-- the classic eyes -->
+  <ellipse cx="46" cy="32" rx="7" ry="8" fill="#f2f4f8"/>
+  <ellipse cx="64" cy="32" rx="7" ry="8" fill="#f2f4f8"/>
+  <circle cx="47" cy="33" r="3" fill="#000"/>
+  <circle cx="65" cy="33" r="3" fill="#000"/>
+  <!-- waveform mouth -->
+  <path d="M42 49 Q48 46 55 49 T68 49" fill="none" stroke="#00ffff" stroke-width="1.6" opacity="0.8"/>
+</svg>

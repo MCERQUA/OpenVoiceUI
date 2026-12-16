@@ -13,6 +13,7 @@ import logging
 import os
 import re
 import shutil
+import stat
 import threading
 import time
 from datetime import datetime, timezone
@@ -44,21 +45,32 @@ from services.canvas_versioning import (
 # ---------------------------------------------------------------------------
 
 from services.paths import APP_ROOT as _APP_ROOT, CANVAS_MANIFEST_PATH, CANVAS_PAGES_DIR, WORKSPACE_DIR, CODE_WORKSPACE_DIR
+from services.safe_open import Anchored  # noqa: E402
+from services.safe_open import (
+    UnsafePath, open_beneath as safe_open_beneath, open_dir_beneath as safe_open_dir_beneath,
+    read_fd as safe_read_fd, split_rel as safe_split_rel, write_beneath as safe_write_beneath)
 CANVAS_SSE_PORT = int(os.getenv('CANVAS_SSE_PORT', '3030'))
 CANVAS_SESSION_PORT = int(os.getenv('CANVAS_SESSION_PORT', '3002'))
-BRAIN_EVENTS_PATH = Path('/tmp/openvoiceui-events.jsonl')
+from services.events_file import EVENTS_PATH as _EVENTS_PATH  # server-private, not /tmp
+BRAIN_EVENTS_PATH = Path(_EVENTS_PATH)
 # Self-hosted installs: auth is disabled by default. Set CANVAS_REQUIRE_AUTH=true to enable Clerk JWT checks.
 CANVAS_REQUIRE_AUTH = os.getenv('CANVAS_REQUIRE_AUTH', 'false').lower() == 'true'
 
-# Embedded-resource types /pages/ serves WITHOUT a session: public pages need their images, styles, scripts, fonts
-# and media. Every OTHER non-.html file under /pages/ (page backups, .htm, .json/.md/.txt/.pdf, no extension)
-# requires the same session as _data/ -- see canvas_pages_proxy. Add a type here only if a public page needs it.
+# Embedded-resource types under /pages/. DEFAULT-DENY (2026-11-21, mesh SEC-094): with CANVAS_REQUIRE_AUTH on, a file
+# of one of these types is served WITHOUT a session only when a PUBLIC page (or an OS page, which is served without
+# a session) references it -- the asset follows its page's is_public. Anything else needs the same session as a
+# private page. Until 2026-11-21 every file of these types was open to anyone with the URL, so a private page's
+# images were readable signed-out (measured: 200 for png/jpg/webp/svg/js/css/mp4 on test-dev and :latest).
+# Every OTHER non-.html file under /pages/ (page backups, .htm, .json/.md/.txt/.pdf, no extension) needs a session
+# even when a public page names it -- see canvas_pages_proxy.
 _CANVAS_OPEN_ASSET_EXTS = frozenset({
     'png', 'jpg', 'jpeg', 'gif', 'webp', 'avif', 'svg', 'ico', 'bmp',
     'css', 'js', 'mjs', 'woff', 'woff2', 'ttf', 'otf', 'eot',
     'mp3', 'wav', 'ogg', 'oga', 'm4a', 'aac', 'flac', 'opus', 'mp4', 'webm', 'mov', 'm4v', 'vtt',
     'glb', 'gltf', 'wasm', 'webmanifest',
 })
+# OS pages are served without a session (see canvas_pages_proxy), so the assets they name are open too.
+_CANVAS_OS_PAGES = frozenset({'desktop.html', 'file-explorer.html', 'terminal.html'})
 
 CATEGORY_KEYWORDS = {
     'dashboards': ['dashboard', 'monitor', 'status', 'overview', 'control panel', 'panel'],
@@ -134,8 +146,10 @@ def _notify_brain(event_type: str, **data) -> None:
     try:
         event = {'type': event_type, 'timestamp': datetime.now().isoformat()}
         event.update(data)
-        with open(BRAIN_EVENTS_PATH, 'a') as f:
-            f.write(json.dumps(event) + '\n')
+        # owner-checked, no-follow append (services/events_file.py): /tmp is
+        # shared with the terminal sandbox user
+        from services.events_file import append_event
+        append_event(event, BRAIN_EVENTS_PATH)
     except Exception as exc:
         logging.getLogger(__name__).debug(f'Brain notification failed (non-critical): {exc}')
 
@@ -162,7 +176,7 @@ def extract_page_icon(html_content: str) -> str | None:
 def extract_page_icon_from_file(filepath: Path) -> str | None:
     """Read a canvas page HTML file and extract its icon meta tag."""
     try:
-        with open(filepath, 'r', errors='ignore') as f:
+        with Anchored(CANVAS_PAGES_DIR, filepath).open('r', errors='ignore') as f:  # no-follow
             head = f.read(2048)
         return extract_page_icon(head)
     except Exception:
@@ -203,10 +217,10 @@ def extract_canvas_page_content(page_path: str, max_chars: int = 1000) -> str:
     try:
         if page_path.startswith('/pages/'):
             page_path = page_path[7:]
-        full_path = CANVAS_PAGES_DIR / page_path
-        if not full_path.exists():
+        full_path = Anchored(CANVAS_PAGES_DIR, page_path)   # no-follow (agent-writable dir)
+        if not full_path.is_file():
             return ''
-        html_raw = full_path.read_text(errors='ignore')
+        html_raw = full_path.read_text(errors='ignore', max_bytes=8 * 1024 * 1024)
         html_raw = re.sub(r'<script[^>]*>.*?</script>', '', html_raw, flags=re.DOTALL | re.IGNORECASE)
         html_raw = re.sub(r'<style[^>]*>.*?</style>', '', html_raw, flags=re.DOTALL | re.IGNORECASE)
         text = re.sub(r'<[^>]+>', ' ', html_raw)
@@ -583,7 +597,8 @@ def _sync_canvas_manifest_locked() -> dict:
         filepath = CANVAS_PAGES_DIR / filename
         title = existing.get('display_name') or existing.get('title') or page_id.replace('-', ' ').title()
         try:
-            content = filepath.read_text()[:1000]
+            content = Anchored(CANVAS_PAGES_DIR, filepath).read_text(
+                errors='ignore', max_bytes=8 * 1024 * 1024)[:1000]
         except Exception:
             content = ''
         category = existing.get('category') or suggest_category(title, content)
@@ -694,23 +709,20 @@ def _write_page_replacing(filepath: Path, html_content: str) -> None:
     EACCES for this container's uid and the agent sees a bare 500, so a page it
     made last week can no longer be refreshed. The canvas-pages dir is writable
     by every writer, so a rename succeeds whoever owns the old file. It is also
-    atomic: a reader never gets a half-written page. The new file is left
-    group/world-writable so the other writers can still update it in place.
+    atomic: a reader never gets a half-written page.
+
+    canvas-pages is agent-writable, so (review 2 of PR #597): the temp name is
+    random and created O_EXCL|O_NOFOLLOW in a no-follow-pinned dir (it used to be
+    a predictable `.<page>.<pid>.<tid>.tmp` the agent could pre-plant as a symlink
+    to /app/*.py). The page itself is 0666 (review 3 of PR #597, host ruling):
+    the openclaw agent (uid 1000, no group shared with this uid 1001) edits pages
+    IN PLACE with fs.writeFile (O_WRONLY|O_TRUNC), not by rename, so a 0644 page
+    the server wrote would be EACCES for it. The vulnerability was the
+    predictable temp name, never the mode; fchmod sets the exact mode on the
+    no-follow temp fd before the rename, whatever the umask.
     """
-    tmp = filepath.with_name(f'.{filepath.name}.{os.getpid()}.{threading.get_ident()}.tmp')
-    try:
-        tmp.write_text(html_content, encoding='utf-8')
-        try:
-            os.chmod(tmp, 0o666)
-        except OSError:
-            pass
-        os.replace(tmp, filepath)
-    except BaseException:
-        try:
-            tmp.unlink()
-        except OSError:
-            pass
-        raise
+    filepath = Path(filepath)   # always CANVAS_PAGES_DIR/<name>: anchored at that mount
+    Anchored(filepath.parent, filepath.name).atomic_write_text(html_content, mode=0o666)
 
 
 def add_page_to_manifest(filename: str, title: str, description: str = '', content: str = '') -> dict:
@@ -984,6 +996,154 @@ def _safe_canvas_path(base: str, user_path: str) -> Path | None:
     return None
 
 
+# ── Public-page asset references (default-deny for /pages/ assets) ──────────────────────────────────────────────
+# A token in page text that names a file of an embeddable type: src="a.png", url(./b.webp), srcset="c.png 2x",
+# content="https://x.jam-bot.com/pages/og.png", "/pages/sub/d.svg". Commas, quotes, parens, whitespace end a token.
+_ASSET_REF_RE = re.compile(
+    r'([^\s"\'()<>,`=]+?\.(?:' + '|'.join(sorted(_CANVAS_OPEN_ASSET_EXTS, key=len, reverse=True)) + r'))'
+    r'(?=[?#"\'()\s<>,`;]|$)', re.IGNORECASE)
+_ASSET_REF_SCAN_EXTS = frozenset({'html', 'css', 'svg', 'js', 'mjs', 'webmanifest'})   # text that can name more assets
+_ASSET_REF_MAX_BYTES = 4 * 1024 * 1024
+_ASSET_REF_MAX_DEPTH = 3
+_ASSET_REF_MAX_AGE_S = 30   # CSS/JS a public page pulls in are not in the signature: rescan at least this often
+_public_asset_cache = {'sig': None, 'refs': frozenset(), 'uploads': frozenset(), 'at': 0.0}
+_public_asset_lock = threading.Lock()
+
+
+def _resolve_upload_ref(token, base_dir):
+    """UPLOADS_DIR-relative path a reference points at, or None if it is not under /uploads/.
+
+    The /uploads/ sibling of _resolve_asset_ref: '/uploads/a.jpg', 'https://<any host>/uploads/a.jpg' (an og:image)
+    and a page-relative '../uploads/a.jpg' all name 'a.jpg'. The host of an absolute URL is not checked: the page is
+    this tenant's own content, and naming a file by host is no more a publication than naming it by path."""
+    from urllib.parse import unquote
+    import posixpath
+    t = unquote(token.strip())
+    m = re.match(r'^(?:[a-z][a-z0-9+.-]*:)?//[^/]+(/.*)$', t, re.IGNORECASE)   # absolute or protocol-relative URL
+    if m:
+        t = m.group(1)
+    elif re.match(r'^[a-z][a-z0-9+.-]*:', t, re.IGNORECASE):                  # data:, blob:, mailto: ...
+        return None
+    if not t.startswith('/'):
+        t = posixpath.join('/pages', base_dir, t) if base_dir else posixpath.join('/pages', t)
+    t = posixpath.normpath(t)
+    if not t.startswith('/uploads/'):
+        return None
+    rel = t[len('/uploads/'):]
+    if not rel or rel.startswith('.') or '/.' in rel or '..' in rel.split('/'):
+        return None
+    return rel
+
+
+def _resolve_asset_ref(token, base_dir):
+    """Canvas-pages-relative path a reference points at, or None if it is not under /pages/."""
+    from urllib.parse import unquote
+    import posixpath
+    t = unquote(token.strip())
+    m = re.match(r'^(?:[a-z][a-z0-9+.-]*:)?//[^/]+(/.*)$', t, re.IGNORECASE)   # absolute or protocol-relative URL
+    if m:
+        t = m.group(1)
+    elif re.match(r'^[a-z][a-z0-9+.-]*:', t, re.IGNORECASE):                  # data:, blob:, mailto: ...
+        return None
+    if t.startswith('/'):
+        if not t.startswith('/pages/'):
+            return None
+        rel = t[len('/pages/'):]
+    else:
+        rel = posixpath.join(base_dir, t) if base_dir else t
+    rel = posixpath.normpath(rel)
+    if rel in ('.', '') or rel.startswith('../') or rel == '..' or rel.startswith('/'):
+        return None
+    return rel
+
+
+def _public_page_files(manifest):
+    """Canvas-pages-relative filenames of pages served WITHOUT a session (is_public pages + OS pages).
+
+    Same rule as the page gate in canvas_pages_proxy, which decides by the URL's stem: the public file is
+    '<page_id>.html'. Never the manifest's 'filename' field -- the manifest is agent-writable, and a public entry
+    whose filename named a PRIVATE page would open that page's assets while the page itself stayed private.
+    """
+    names = set(_CANVAS_OS_PAGES)
+    for page_id, meta in (manifest.get('pages') or {}).items():
+        page_id = str(page_id)
+        if not page_id or '/' in page_id or '\\' in page_id or page_id.startswith('.'):
+            continue                                    # the gate's stem can never equal such an id
+        if isinstance(meta, dict) and meta.get('is_public') is True:
+            names.add(f'{page_id}.html')
+    return sorted(names)
+
+
+def _public_asset_refs():
+    """Set of canvas-pages-relative asset paths referenced by a page that is served without a session.
+
+    Recomputed whenever the manifest or any public page changes (and at least every _ASSET_REF_MAX_AGE_S, for the
+    CSS/JS those pages pull in); files are read
+    no-follow (canvas-pages is agent-writable). Fails CLOSED: an unreadable page contributes nothing.
+    """
+    manifest = load_canvas_manifest()
+    roots = _public_page_files(manifest)
+    sig_parts = []
+    try:
+        sig_parts.append(CANVAS_MANIFEST_PATH.stat().st_mtime_ns)
+    except OSError:
+        sig_parts.append(None)
+    for name in roots:
+        try:
+            st = Anchored(CANVAS_PAGES_DIR, name).lstat()
+            sig_parts.append((name, st.st_mtime_ns, st.st_size))
+        except (OSError, UnsafePath, ValueError):
+            sig_parts.append((name, None))
+    sig = (str(CANVAS_PAGES_DIR), tuple(sig_parts))
+    with _public_asset_lock:
+        if _public_asset_cache['sig'] == sig and time.monotonic() - _public_asset_cache['at'] < _ASSET_REF_MAX_AGE_S:
+            return _public_asset_cache['refs']
+    import posixpath
+    refs, uploads, seen = set(), set(), set()
+    frontier = [(name, 0) for name in roots]
+    while frontier:
+        name, depth = frontier.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        try:
+            text = Anchored(CANVAS_PAGES_DIR, name).read_bytes(max_bytes=_ASSET_REF_MAX_BYTES).decode('utf-8', 'replace')
+        except Exception:                               # noqa: BLE001 -- missing / symlink / too big: contributes nothing
+            continue
+        base_dir = posixpath.dirname(name)
+        for token in _ASSET_REF_RE.findall(text):
+            up = _resolve_upload_ref(token, base_dir)
+            if up:
+                uploads.add(up)
+                continue
+            rel = _resolve_asset_ref(token, base_dir)
+            if not rel:
+                continue
+            refs.add(rel)
+            ext = rel.rsplit('.', 1)[-1].lower()
+            if ext in _ASSET_REF_SCAN_EXTS and depth < _ASSET_REF_MAX_DEPTH:
+                frontier.append((rel, depth + 1))
+    frozen = frozenset(refs)
+    with _public_asset_lock:
+        _public_asset_cache['sig'] = sig
+        _public_asset_cache['refs'] = frozen
+        _public_asset_cache['uploads'] = frozenset(uploads)
+        _public_asset_cache['at'] = time.monotonic()
+    return frozen
+
+
+def public_upload_refs():
+    """Set of UPLOADS_DIR-relative files that a page served without a session embeds (<img>, <video>, poster,
+    og:image ...). routes/static_files.py serves exactly these single files to an anonymous viewer: /uploads/ media
+    follows its page's is_public, the same rule the /pages/ asset gate applies (SEC-094). Measured 2026-12-07 on
+    a tenant: a public page opened from a shared link, signed out, would get 401 on all 11 of its photos and videos
+    under UPLOADS_AUTH_MODE=enforce, and so would the link-preview fetchers reading its og:image.
+    Same scan and cache as _public_asset_refs; fails closed (an unreadable page names nothing)."""
+    _public_asset_refs()
+    with _public_asset_lock:
+        return _public_asset_cache['uploads']
+
+
 _TRAILING_PUNCT_PAGE_RE = re.compile('(.+\\.html)[.,;:!)\\]}>\'"\u2019\u201d\u2026]+')
 
 
@@ -1009,6 +1169,104 @@ def _upload_grant_for_viewer(viewer_id):
         return None
 
 
+# ── Asset grant for a private page opened top-level (follow-up to SEC-094) ─────────────────────────────────────────
+# A private page opened straight from a texted link runs top-level, outside the app shell. The shell rewrites the
+# 60 s Clerk __session cookie every 50 s (src/app.js _syncSessionCookie); a top-level canvas page has nothing that
+# does, so once the token it arrived with expires, every asset the browser fetches later (a lazy <img> below the
+# fold, a video seek = a new Range request) would 401 under the default-deny asset gate. Measured 2026-11-21: the
+# served page carries no Clerk script, and services/auth.verify_clerk_token has no leeway.
+# Fix: when the private-page gate has verified a viewer, it also sets this signed, tenant-bound, HttpOnly cookie,
+# scoped to /pages/. The asset-type gate accepts it; nothing else does (pages, _data/, json/pdf/md still need Clerk).
+_ASSET_GRANT_COOKIE = 'ovu_canvas_assets'
+_ASSET_GRANT_RE = re.compile(r'^a1\.([0-9]{1,12})\.([0-9a-f]{16})\.([0-9a-f]{64})$')
+
+
+def _asset_grant_ttl_s() -> int:
+    try:
+        return max(60, int(float(os.getenv('OVU_CANVAS_ASSET_GRANT_TTL_H', '12')) * 3600))
+    except ValueError:
+        return 12 * 3600
+
+
+def _mint_asset_grant() -> str:
+    """Grant to load /pages/ ASSETS (not pages), minted only for a viewer the page gate verified.
+
+    Same per-instance private key and tenant binding as the chunked-upload grant (routes/static_files.py),
+    under its own purpose label, so neither grant can stand in for the other or verify on another tenant."""
+    import secrets
+    from routes.static_files import _chunk_sig, _chunk_tenant
+    exp = int(time.time()) + _asset_grant_ttl_s()
+    nonce = secrets.token_hex(8)
+    return f'a1.{exp}.{nonce}.{_chunk_sig("canvas-assets", exp, nonce, _chunk_tenant())}'
+
+
+def _asset_grant_ok(token) -> bool:
+    """True only for an unexpired grant this instance minted for this tenant. Fails closed."""
+    try:
+        m = _ASSET_GRANT_RE.match((token or '').strip())
+        if not m:
+            return False
+        exp, now = int(m.group(1)), time.time()
+        if exp <= now or exp > now + _asset_grant_ttl_s() + 60:
+            return False
+        import hmac as _hmac
+        from routes.static_files import _chunk_sig, _chunk_tenant
+        return _hmac.compare_digest(_chunk_sig('canvas-assets', exp, m.group(2), _chunk_tenant()), m.group(3))
+    except Exception as exc:                            # noqa: BLE001 -- fail closed
+        logger.warning('[canvas] asset grant check failed: %s', exc)
+        return False
+
+
+def canvas_asset_rate_exempt() -> bool:
+    """True when this request is a canvas-page ASSET GET the viewer is already allowed to load.
+
+    app.py registers it as the Flask-Limiter request_filter. The 200/minute default limit is one
+    bucket per endpoint, and every /pages/ file is the same endpoint (canvas_pages_proxy): a
+    scroll animation built from frame images (acme-3d-demo: ~1072 files) 429'd its own signed-in
+    owner halfway through the first load (2026-12-02). Exempted ONLY when the asset gate in
+    canvas_pages_proxy would let the request through (grant cookie, public-page reference, or a
+    verified Clerk session), so an anonymous caller probing private assets keeps the limit, the
+    view still runs its own gate, and HTML pages, _data/ and every /api/ route keep their limits.
+    Fails closed (limited) on any error.
+    """
+    try:
+        if request.method not in ('GET', 'HEAD'):
+            return False
+        req_path = request.path
+        if not req_path.startswith('/pages/'):
+            return False
+        path = req_path[len('/pages/'):]
+        if not path or path.startswith('_data/') or '/_data/' in path:
+            return False
+        name = Path(path).name
+        ext = name.rsplit('.', 1)[-1].lower() if '.' in name else ''
+        if ext not in _CANVAS_OPEN_ASSET_EXTS:
+            return False
+        if not CANVAS_REQUIRE_AUTH:
+            return True                                  # self-hosted: every asset is open anyway
+        if _asset_grant_ok(request.cookies.get(_ASSET_GRANT_COOKIE)):
+            return True
+        import posixpath as _pp
+        if _pp.normpath(path) in _public_asset_refs():
+            return True
+        from services.auth import get_token_from_request, verify_clerk_token
+        token = get_token_from_request()
+        return bool(token and verify_clerk_token(token))
+    except Exception as exc:                            # noqa: BLE001 -- fail closed: keep the limit
+        logger.warning('[canvas] asset rate-limit exemption check failed: %s', exc)
+        return False
+
+
+def _platform_page_reserved(name) -> bool:
+    """True for a page file name a business-backend pack ships (served only from the image, on the staff origin)."""
+    try:
+        from routes.biz import platform_page_names
+        return Path(str(name)).name.lower() in {n.lower() for n in platform_page_names()}
+    except Exception:
+        logger.warning('[canvas] platform page names unavailable', exc_info=True)
+        return False
+
+
 @canvas_bp.route('/pages/<path:path>')
 def canvas_pages_proxy(path):
     """Serve files from Canvas pages directory.
@@ -1018,8 +1276,8 @@ def canvas_pages_proxy(path):
     - Default (self-hosted): all pages served without auth.
     """
     # Trailing punctuation glued to a page link (2026-11-07). Agents end sentences with the URL, so the
-    # owner copies "…/pages/x.html." and gets a 404 forever. Measured on acme 2026-11-03 22:00-22:04Z:
-    # three 404s on "acme-post-checklist.html." for a page that had served 200 since 21:42:33; the agent
+    # owner copies "…/pages/x.html." and gets a 404 forever. Measured on one tenant 2026-11-03 22:00-22:04Z:
+    # three 404s on "brand-post-checklist.html." for a page that had served 200 since 21:42:33; the agent
     # then invented an "index registration delay" to explain it. Normalise to the clean URL BEFORE any gate,
     # and unconditionally (not only when the page exists), so the redirect reveals nothing about which
     # pages exist; the clean URL then gets the normal auth / 404 handling.
@@ -1027,9 +1285,29 @@ def canvas_pages_proxy(path):
     if _m:
         _qs = request.query_string.decode('utf-8', errors='replace')
         return redirect('/pages/' + _m.group(1) + ('?' + _qs if _qs else ''), code=301)
+    # Addendum 4 (host 043/044, Mike 2026-12-14): legacy /pages/takeoff-viewer.html?job=<job>
+    # redirects cleanly into the native JamDash Takeoffs dashboard (/hub/#/takeoffs/<job>/measurements)
+    # on every tenant so owners never hit 404 when no standalone HTML file exists. /hub/ enforces Clerk auth.
+    if path == 'takeoff-viewer.html':
+        _job = str(request.args.get('job') or '').strip()
+        _rev = str(request.args.get('rev') or '').strip()
+        if re.fullmatch(r'[a-z0-9][a-z0-9-]{2,63}', _job):
+            _dest = f'/hub/#/takeoffs/{_job}/measurements'
+            if re.fullmatch(r'rev-[a-z0-9-]+', _rev, re.I):
+                _dest += f'?rev={_rev}'
+            return redirect(_dest, code=302)
+        return redirect('/hub/#/takeoffs', code=302)
+    if _platform_page_reserved(path):
+        # A file the agent dropped under a platform staff page's name is never served as a canvas page
+        # (review M4): the real one lives on the staff origin only.
+        return jsonify({'error': 'Not found', 'code': 'platform_page_reserved'}), 404
+    from services import extensions as _extensions
+    _ext_redirect = _extensions.match_legacy_redirect('/pages/' + path, request.args)
+    if _ext_redirect is not None:
+        return redirect(_ext_redirect[0], code=_ext_redirect[1])
     try:
         # Auth check — only when explicitly enabled (opt-in for self-hosted deployments)
-        # Skip auth for non-HTML assets (images, icons, CSS) — they're embedded resources
+        # Non-HTML assets (images, icons, CSS) are open ONLY when a public/OS page references them (below)
         # Skip auth for OS infrastructure pages (desktop, file-explorer) — they are loaded
         # inside the app's own iframe and the parent page already handled authentication.
         # The iframe may not have the Clerk __session cookie on cross-subdomain visits.
@@ -1038,7 +1316,7 @@ def canvas_pages_proxy(path):
         # default-pages/retired/). This set SKIPS AUTH, so a stale entry for a page we no
         # longer ship is a latent hole: anything later dropped at that filename in a
         # tenant's canvas-pages would serve unauthenticated.
-        _OS_PAGES = {'desktop.html', 'file-explorer.html', 'terminal.html'}
+        _OS_PAGES = _CANVAS_OS_PAGES
         _viewer_id = None   # set when the private-page gate below verified a session
         # _data/ under /pages/ bypasses the *.html gate entirely -- gate it here too.
         if CANVAS_REQUIRE_AUTH and (path.startswith('_data/') or '/_data/' in path):
@@ -1053,7 +1331,21 @@ def canvas_pages_proxy(path):
         if CANVAS_REQUIRE_AUTH and not _is_html and not (path.startswith('_data/') or '/_data/' in path):
             _name = Path(path).name
             _ext = _name.rsplit('.', 1)[-1].lower() if '.' in _name else ''
-            if _ext not in _CANVAS_OPEN_ASSET_EXTS:
+            if _ext in _CANVAS_OPEN_ASSET_EXTS:
+                # Embeddable asset: open only if a page served without a session references it (the asset
+                # follows its page's is_public); otherwise it needs a session, exactly like a private page.
+                # Nonexistent names get the same 401, so the gate does not reveal which assets exist.
+                import posixpath as _pp
+                if (_pp.normpath(path) not in _public_asset_refs()
+                        and not _asset_grant_ok(request.cookies.get(_ASSET_GRANT_COOKIE))):
+                    denied = _canvas_data_denied(path)
+                    if denied:
+                        # A texted direct link to an image is a browser navigation: send it to sign-in like a
+                        # private page does; an embedded <img>/<script> fetch gets the plain 401.
+                        if request.headers.get('Accept', '').startswith('text/html'):
+                            return redirect('/?redirect=/pages/' + path)
+                        return denied
+            else:
                 _target = _safe_canvas_path(str(CANVAS_PAGES_DIR), path)
                 # A slug-only URL that is not a file falls through to the .html redirect below, where the
                 # page's own is_public gate applies. Anything that IS a file needs a session.
@@ -1087,16 +1379,25 @@ def canvas_pages_proxy(path):
             return 'Invalid path', 400
         # Slug-only URLs (no extension): redirect to .html so shared client links work.
         # is_file(), not exists(): a DIRECTORY with the same name as a page (pages/foo/ beside foo.html) used to
-        # block this redirect and then 500 on open() ('Is a directory'). Measured on globex 2026-10-26.
+        # block this redirect and then 500 on open() ('Is a directory'). Measured on one tenant 2026-10-26.
         if not resolved.is_file() and not path.endswith('.html') and '.' not in Path(path).name:
             html_resolved = _safe_canvas_path(str(CANVAS_PAGES_DIR), path + '.html')
             if html_resolved and html_resolved.is_file():   # same rule as the outer checks (review, PR #561)
                 return redirect('/pages/' + path + '.html', code=301)
         if resolved.is_file():
             # HTML files need custom processing (script stripping, CSS/error injection)
+            # canvas-pages is agent-writable: read/serve from ONE no-follow open of
+            # the requested path (review 2 of PR #597, H-C); a symlink is a 404.
+            try:
+                _page = Anchored(CANVAS_PAGES_DIR, path)
+            except UnsafePath:
+                return 'Page not found', 404
             if path.endswith('.html'):
-                with open(resolved, 'rb') as f:
-                    content = f.read()
+                try:
+                    content = _page.read_bytes(max_bytes=32 * 1024 * 1024)
+                    _page_st = _page.lstat()
+                except (OSError, UnsafePath):
+                    return 'Page not found', 404
                 # Tailwind CDN is allowed through — CSP controls script loading.
                 import re as _re
                 content_str = content.decode('utf-8', errors='replace')
@@ -1180,11 +1481,37 @@ def canvas_pages_proxy(path):
                     content = _inject + content
                 # Inject nav/speak helpers + auth bridge before </body>
                 _body_inject = _nav_helpers + _auth_bridge
+                # Company-system menu shell (JamBot client backend, phase 2): only for pages the
+                # business registered (/api/biz/v1/registry/pages, shell != off). Injected here so
+                # the page file never changes; returns b'' for every other page and on any error.
+                try:
+                    from routes.biz import shell_injection
+                    _body_inject += shell_injection(path, content)
+                except Exception:
+                    logger.warning('[canvas] biz shell injection unavailable', exc_info=True)
                 if b'</body>' in content:
                     content = content.replace(b'</body>', _body_inject + b'</body>', 1)
                 else:
                     content += _body_inject
                 resp = Response(content, mimetype='text/html')
+                if _viewer_id:
+                    # Verified viewer of a private page: let its assets keep loading after the 60 s Clerk
+                    # token expires (see _ASSET_GRANT_COOKIE). Never set for an anonymous or public serve.
+                    try:
+                        resp.set_cookie(_ASSET_GRANT_COOKIE, _mint_asset_grant(), max_age=_asset_grant_ttl_s(),
+                                        path='/pages/', secure=True, httponly=True, samesite='Strict')
+                    except Exception as exc:  # never fail a page serve over the grant
+                        logger.warning('[canvas] could not mint asset grant: %s', exc)
+                    # Same, for the /uploads/ media the page embeds (SEC-062 owner-media grant, see
+                    # routes/static_files.py UPLOAD_ASSET_COOKIE): its own cookie, scoped to /uploads/.
+                    try:
+                        from routes.static_files import (UPLOAD_ASSET_COOKIE, mint_upload_asset_grant,
+                                                         upload_asset_grant_ttl_s)
+                        resp.set_cookie(UPLOAD_ASSET_COOKIE, mint_upload_asset_grant(),
+                                        max_age=upload_asset_grant_ttl_s(), path='/uploads/',
+                                        secure=True, httponly=True, samesite='Strict')
+                    except Exception as exc:  # never fail a page serve over the grant
+                        logger.warning('[canvas] could not mint upload asset grant: %s', exc)
                 resp.headers['Cache-Control'] = 'private, no-cache, no-store, must-revalidate, max-age=0'
                 resp.headers['Pragma'] = 'no-cache'
                 resp.headers['Expires'] = '0'
@@ -1192,7 +1519,7 @@ def canvas_pages_proxy(path):
                 resp.headers['Cloudflare-CDN-Cache-Control'] = 'no-store'
                 # ETag based on file mtime to force revalidation
                 import os as _os
-                _mtime = str(int(_os.path.getmtime(resolved)))
+                _mtime = str(int(_page_st.st_mtime))
                 resp.headers['ETag'] = '"canvas-' + _mtime + '"'
                 # Canvas-specific CSP: allow inline scripts (interactive pages)
                 # Canvas CSP: allow scripts and styles inline, allow API connections
@@ -1233,10 +1560,9 @@ def canvas_pages_proxy(path):
                 # See docs/jambot/no-cache-policy.md.
                 # NOTE: conditional=True is kept so range requests still work for
                 # audio/video streaming playback; only the cache headers change.
-                resp = send_file(
-                    resolved,
-                    conditional=True,
-                )
+                resp = _page.send(conditional=True)
+                if resp is None:
+                    return 'Page not found', 404
                 resp.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
                 resp.headers['Pragma'] = 'no-cache'
                 resp.headers['Expires'] = '0'
@@ -1699,7 +2025,7 @@ def handle_page_metadata(page_id):
                         while bak_path.exists():
                             bak_path = filepath.with_name(f'{filepath.stem}.bak.{counter}')
                             counter += 1
-                        filepath.rename(bak_path)
+                        Anchored(CANVAS_PAGES_DIR, filepath).rename(bak_path.name)  # no-follow
                         logger.info(f'Archived canvas page: {filename} -> {bak_path.name}')
                 except Exception as exc:
                     logger.warning(f'Failed to archive file {filename}: {exc}')
@@ -1902,6 +2228,61 @@ def track_access(page_id):
     return jsonify({'status': 'ok'})
 
 
+_BIZ_STORE_STORAGE_RE = re.compile(
+    r'\b(?:localStorage|sessionStorage)\s*\.\s*setItem\s*\(|\bindexedDB\s*\.\s*open\s*\(',
+    re.I,
+)
+_BIZ_STORE_CANVAS_DATA_RE = re.compile(r'/api/canvas/data\b', re.I)
+_BIZ_STORE_WORKSPACE_WRITE_RE = re.compile(
+    r'fetch\s*\([^)]*/api/workspace/file[^)]*\)|/api/workspace/file[^"\']*\.json',
+    re.I,
+)
+_BIZ_STORE_BIZ_FILENAME_RE = re.compile(
+    r'(?:estimat|invoice|inventor|job|customer|lead|crm|cost|profit|quote|takeoff|'
+    r'crew|material|payroll|expense|pipeline|intake|booking|calendar|schedule|order)',
+    re.I,
+)
+_BIZ_STORE_SDK_RE = re.compile(r'/jb/v1/jb\.js\b|/api/biz/v1\b', re.I)
+
+
+def lint_company_storage(html: str, filename: str = '', *, is_new_page: bool = True) -> list[str]:
+    """Advisory BIZ-STORE lint (client-backend-design.md §12, host 250).
+
+    Returns advisory warning strings ONLY; callers MUST NEVER block a canvas save on these.
+    - localStorage/sessionStorage/IndexedDB state: flagged (forbidden by platform rule).
+    - /api/canvas/data persistence: flagged on NEW pages only (existing pages are not warned).
+    - Business-shaped new page writing via /api/workspace/file or submitting data without
+      /jb/v1/jb.js: flagged on NEW pages only.
+    """
+    if not html:
+        return []
+    warnings: list[str] = []
+    if _BIZ_STORE_STORAGE_RE.search(html):
+        warnings.append(
+            'BIZ-STORE: browser storage (localStorage/sessionStorage/IndexedDB) is forbidden for state '
+            '— persist business data via /jb/v1/jb.js and /api/biz/v1 instead.'
+        )
+    if is_new_page and _BIZ_STORE_CANVAS_DATA_RE.search(html):
+        warnings.append(
+            'BIZ-STORE: new page references /api/canvas/data — new business/app pages should use '
+            '/jb/v1/jb.js + /api/biz/v1 instead of /api/canvas/data.'
+        )
+    if is_new_page and filename and _BIZ_STORE_BIZ_FILENAME_RE.search(filename):
+        if _BIZ_STORE_WORKSPACE_WRITE_RE.search(html):
+            warnings.append(
+                'BIZ-STORE: new business page references /api/workspace/file JSON — store records '
+                'in the company database via /jb/v1/jb.js + /api/biz/v1 instead.'
+            )
+        elif not _BIZ_STORE_SDK_RE.search(html) and (
+            '<form' in html.lower() or re.search(r"method\s*:\s*['\"](?:POST|PUT|PATCH)['\"]", html, re.I)
+        ):
+            warnings.append(
+                'BIZ-STORE: new business-shaped page submits data without /jb/v1/jb.js — load '
+                '/jb/v1/jb.js and persist through /api/biz/v1.'
+            )
+    return warnings
+
+
 @canvas_bp.route('/api/canvas/pages', methods=['POST'])
 def create_canvas_page():
     """
@@ -1939,8 +2320,27 @@ def create_canvas_page():
         if not filename.endswith('.html'):
             filename += '.html'
 
+        # Platform staff page names (business backend packs) are served only from the image on the staff
+        # origin; a canvas page under one of those names would be a look-alike staff page (review M4).
+        if _platform_page_reserved(filename):
+            return jsonify({
+                'error': f'{filename} is the name of a platform staff page; publish your view under another name',
+                'code': 'platform_page_reserved',
+            }), 409
+
+        # Canvas pages keep state on the server, never in the browser (CLAUDE.md rule; ~108
+        # tenant pages were found violating it). Refuse the write - new page or update - and tell
+        # the agent exactly what to use instead. Pages already on disk are still served.
+        if isinstance(html_content, str):
+            from services.canvas_storage_guard import find_browser_storage, rejection_payload
+            _storage = find_browser_storage(html_content)
+            if _storage:
+                logger.warning('Canvas page %s rejected: %d browser-storage use(s)', filename, len(_storage))
+                return jsonify(rejection_payload(_storage, filename)), 422
+
         CANVAS_PAGES_DIR.mkdir(parents=True, exist_ok=True)
         filepath = CANVAS_PAGES_DIR / filename
+        _is_new_page = not filepath.exists()
 
         _write_page_replacing(filepath, html_content)
         logger.info(f'Canvas page saved: {filename} ({len(html_content)} bytes)')
@@ -1951,9 +2351,15 @@ def create_canvas_page():
         # Deterministic QA — agents see warnings in the tool result and fix them.
         try:
             from services.canvas_styles import lint_page_html
-            _warnings = lint_page_html(html_content)
+            _warnings = list(lint_page_html(html_content))
         except Exception:
             _warnings = []
+        # Advisory BIZ-STORE lint (client-backend-design.md §12, host 250):
+        # warnings[] ONLY — NEVER blocks a canvas save.
+        try:
+            _warnings.extend(lint_company_storage(html_content, filename=filename, is_new_page=_is_new_page))
+        except Exception:
+            pass
 
         _resp = {
             'filename': filename,
@@ -2047,14 +2453,16 @@ def canvas_data(filename):
         return denied
     if not filename.endswith('.json'):
         return jsonify({'error': 'only .json files'}), 400
-    resolved = _safe_canvas_path(str(_CANVAS_DATA_DIR), filename)
-    if resolved and resolved.exists() and resolved.is_file():
-        try:
-            return Response(resolved.read_bytes(), mimetype='application/json',
+    try:
+        f = _canvas_data_file(filename)
+        if f.is_file():
+            return Response(f.read_bytes(max_bytes=32 * 1024 * 1024), mimetype='application/json',
                             headers={'Cache-Control': 'no-cache'})
-        except Exception as exc:
-            logger.error(f'canvas_data read error: {exc}')
-            return jsonify({}), 200
+    except UnsafePath:
+        return jsonify({}), 200
+    except Exception as exc:
+        logger.error(f'canvas_data read error: {exc}')
+        return jsonify({}), 200
     return jsonify({}), 200
 
 
@@ -2069,16 +2477,21 @@ def canvas_data_static(filename):
     denied = _canvas_data_denied(filename)
     if denied:
         return denied
-    resolved = _safe_canvas_path(str(_CANVAS_DATA_DIR), filename)
-    if resolved and resolved.exists() and resolved.is_file():
-        try:
-            return send_file(str(resolved), conditional=True,
-                             download_name=resolved.name,
-                             max_age=0)  # canvas no-cache rule
-        except Exception as exc:
-            logger.error(f'canvas_data_static read error: {exc}')
-            return jsonify({'error': 'read error'}), 500
-    return jsonify({'error': 'not found'}), 404
+    try:
+        resp = _canvas_data_file(filename).send(conditional=True, max_age=0)  # canvas no-cache rule
+    except UnsafePath:
+        resp = None
+    except Exception as exc:
+        logger.error(f'canvas_data_static read error: {exc}')
+        return jsonify({'error': 'read error'}), 500
+    if resp is None:
+        return jsonify({'error': 'not found'}), 404
+    return resp
+
+
+def _canvas_data_file(filename) -> Anchored:
+    """canvas-pages/_data/<filename>, anchored at the canvas-pages MOUNT (no-follow walk)."""
+    return Anchored(_CANVAS_DATA_DIR.parent, f'{_CANVAS_DATA_DIR.name}/{filename}')
 
 
 def _ovu_is_empty(v):
@@ -2108,38 +2521,54 @@ def canvas_data_write(filename):
     data = request.get_json(silent=True)
     if data is None:
         return jsonify({'error': 'invalid json'}), 400
-    resolved = _safe_canvas_path(str(_CANVAS_DATA_DIR), filename)
-    if resolved is None:
+    try:
+        target = _canvas_data_file(filename)
+    except UnsafePath:
         return jsonify({'error': 'invalid path'}), 400
     try:
-        resolved.parent.mkdir(parents=True, exist_ok=True)
+        # canvas-pages/_data is agent-writable: every read, backup copy and write is a
+        # no-follow walk from the canvas-pages mount (a `.backups -> /anywhere` or a
+        # swapped target symlink is refused; review 2 of PR #597, H-C).
+        parent_rel = target.rel.rsplit('/', 1)[0]
+        Anchored(target.root, parent_rel).mkdir(parents=True, exist_ok=True)
         # Scoped protection for the website-setup record: timestamped backup + a merge
         # that never blanks already-populated fields (prevents a full-record save from
         # wiping the stitch design block). All other canvas data keys keep replace.
-        if resolved.name in ('website-setup.json', 'website-creator.json'):
+        if target.name in ('website-setup.json', 'website-creator.json'):
             existing = {}
-            if resolved.exists():
+            if target.is_file():
                 try:
-                    existing = json.loads(resolved.read_text(encoding='utf-8'))
+                    raw_existing = target.read_bytes(max_bytes=32 * 1024 * 1024)
+                    existing = json.loads(raw_existing.decode('utf-8'))
                 except Exception:
-                    existing = {}
+                    raw_existing, existing = None, {}
                 try:
-                    bdir = resolved.parent / '.backups'
+                    bdir = Anchored(target.root, f'{parent_rel}/.backups')
                     bdir.mkdir(parents=True, exist_ok=True)
                     ts = datetime.now().strftime('%Y%m%dT%H%M%S')
-                    stem = resolved.stem  # website-setup | website-creator
-                    shutil.copy2(str(resolved), str(bdir / f'{stem}.{ts}.json'))
-                    baks = sorted(bdir.glob(f'{stem}.*.json'))
+                    stem = target.stem  # website-setup | website-creator
+                    if raw_existing is not None:
+                        bdir.child(f'{stem}.{ts}.json').atomic_write_bytes(raw_existing)
+                    baks = sorted((p for p in bdir.iterdir()
+                                   if p.name.startswith(f'{stem}.') and p.name.endswith('.json')),
+                                  key=lambda p: p.name)   # Anchored has no ordering of its own
                     for old in baks[:-30]:
                         try:
-                            old.unlink()
+                            from services.safe_open import open_dir_beneath as _odb
+                            _bfd = _odb(target.root, bdir.rel)
+                            try:
+                                os.unlink(old.name, dir_fd=_bfd)
+                            finally:
+                                os.close(_bfd)
                         except Exception:
                             pass
                 except Exception as bexc:
                     logger.warning(f'website-setup backup failed (non-fatal): {bexc}')
             if isinstance(existing, dict) and isinstance(data, dict):
                 data = _ovu_merge_preserve(existing, data)
-        resolved.write_text(json.dumps(data, indent=2), encoding='utf-8')
+        # in place (no-follow, O_TRUNC) like before: keeps the owner/mode of a file
+        # the agent created, so the agent can still edit it
+        target.write_text(json.dumps(data, indent=2))
         return jsonify({'ok': True})
     except Exception as exc:
         logger.error(f'canvas_data write error: {exc}')
@@ -2148,12 +2577,21 @@ def canvas_data_write(filename):
 
 # ---------------------------------------------------------------------------
 # Workspace file API — backs the Monaco code-editor canvas block.
-# Scoped to WORKSPACE_DIR (/app/runtime/workspace). NOT under the public
-# /api/canvas/ prefix, so the global Clerk before_request gate protects every
-# read/write when auth is enabled. _safe_canvas_path blocks traversal.
+# Scoped to CODE_WORKSPACE_DIR. NOT under the public /api/canvas/ prefix, so the
+# global Clerk before_request gate protects every read/write when auth is
+# enabled (it is in app.py _ADMIN_ONLY_PREFIXES).
+#
+# In the image this tree is shared with the terminal's `sandbox` user, who owns
+# it and can rename/symlink anything in it at any moment. So the server NEVER
+# resolves-then-opens by name here: every read, write, mkdir and listing walks
+# the path with no-follow fds (services/safe_open.py). A symlink anywhere in the
+# path is refused, and a directory swapped for a symlink mid-request cannot
+# redirect the I/O (review of PR #597, M1).
 # ---------------------------------------------------------------------------
 _WORKSPACE_MAX_BYTES = 5 * 1024 * 1024  # 5MB per-file ceiling for the editor
 _WORKSPACE_SKIP_SEGMENTS = {'.git', 'node_modules', '__pycache__', '.cache'}
+_WORKSPACE_DIR_MODE = 0o2770   # setgid: new entries stay in the sandbox group
+_WORKSPACE_FILE_MODE = 0o664   # editable from the terminal's sandbox user too
 
 
 def _workspace_root() -> Path:
@@ -2161,74 +2599,105 @@ def _workspace_root() -> Path:
     return CODE_WORKSPACE_DIR
 
 
+def _workspace_rel(raw) -> str | None:
+    """The caller's path as a plain relative path, or None (no '..', no absolute)."""
+    try:
+        return '/'.join(safe_split_rel((raw or '').strip()))
+    except UnsafePath:
+        return None
+
+
 @canvas_bp.route('/api/workspace/tree', methods=['GET'])
 def workspace_tree():
-    """Return the workspace file tree (relative paths, dirs + files)."""
+    """Return the workspace file tree (relative paths, dirs + files). Symlinks are not listed."""
     root = _workspace_root()
     entries = []
     try:
-        for p in sorted(root.rglob('*')):
-            rel = p.relative_to(root)
-            parts = rel.parts
-            if any(seg in _WORKSPACE_SKIP_SEGMENTS for seg in parts):
-                continue
-            if len(parts) > 12:  # avoid pathological deep trees
-                continue
-            try:
-                is_dir = p.is_dir()
-                entries.append({
-                    'path': str(rel),
-                    'name': p.name,
-                    'type': 'dir' if is_dir else 'file',
-                    'size': 0 if is_dir else p.stat().st_size,
-                })
-            except OSError:
-                continue
+        for dirpath, dirnames, filenames, dirfd in os.fwalk(str(root), follow_symlinks=False):
+            rel_dir = os.path.relpath(dirpath, str(root))
+            rel_parts = () if rel_dir == '.' else tuple(rel_dir.split('/'))
+            keep = []
+            for name in sorted(dirnames):
+                try:
+                    st = os.stat(name, dir_fd=dirfd, follow_symlinks=False)
+                except OSError:
+                    continue
+                if not stat.S_ISDIR(st.st_mode) or name in _WORKSPACE_SKIP_SEGMENTS:
+                    continue
+                if len(rel_parts) + 1 > 12:  # avoid pathological deep trees
+                    continue
+                keep.append(name)
+                entries.append({'path': '/'.join(rel_parts + (name,)), 'name': name,
+                                'type': 'dir', 'size': 0})
+            dirnames[:] = keep  # never descend into skipped dirs or symlinks
+            for name in sorted(filenames):
+                try:
+                    st = os.stat(name, dir_fd=dirfd, follow_symlinks=False)
+                except OSError:
+                    continue
+                if not stat.S_ISREG(st.st_mode) or len(rel_parts) + 1 > 12:
+                    continue  # symlinks / fifos / sockets are not listed (no lstat-of-target leak)
+                entries.append({'path': '/'.join(rel_parts + (name,)), 'name': name,
+                                'type': 'file', 'size': st.st_size})
     except Exception as exc:
         logger.error(f'workspace_tree error: {exc}')
         return jsonify({'error': str(exc)}), 500
+    entries.sort(key=lambda e: e['path'])
     return jsonify({'root': 'workspace', 'entries': entries})
 
 
 @canvas_bp.route('/api/workspace/file', methods=['GET'])
 def workspace_file_read():
     """Read a single workspace file as UTF-8 text for the editor."""
-    rel = request.args.get('path', '').strip()
-    if not rel:
+    raw = request.args.get('path', '').strip()
+    if not raw:
         return jsonify({'error': 'path required'}), 400
-    resolved = _safe_canvas_path(str(_workspace_root()), rel)
-    if resolved is None or not resolved.exists() or not resolved.is_file():
+    rel = _workspace_rel(raw)
+    if rel is None:
         return jsonify({'error': 'not found'}), 404
-    if resolved.stat().st_size > _WORKSPACE_MAX_BYTES:
-        return jsonify({'error': 'file too large to edit'}), 413
     try:
-        content = resolved.read_text(encoding='utf-8')
+        fd = safe_open_beneath(str(_workspace_root()), rel)
+    except (OSError, UnsafePath):
+        return jsonify({'error': 'not found'}), 404
+    try:
+        if os.fstat(fd).st_size > _WORKSPACE_MAX_BYTES:
+            return jsonify({'error': 'file too large to edit'}), 413
+        data = safe_read_fd(fd, _WORKSPACE_MAX_BYTES)
+    except (OSError, UnsafePath):
+        return jsonify({'error': 'file too large to edit'}), 413
+    finally:
+        os.close(fd)
+    try:
+        content = data.decode('utf-8')
     except UnicodeDecodeError:
         return jsonify({'error': 'binary file — not editable'}), 415
-    return jsonify({'path': rel, 'content': content})
+    return jsonify({'path': raw, 'content': content})
 
 
 @canvas_bp.route('/api/workspace/file', methods=['POST'])
 def workspace_file_write():
     """Create or overwrite a workspace file (also creates parent dirs)."""
     data = request.get_json(silent=True) or {}
-    rel = (data.get('path') or '').strip()
+    raw = (data.get('path') or '').strip()
     content = data.get('content')
-    if not rel or content is None:
+    if not raw or content is None:
         return jsonify({'error': 'path and content required'}), 400
     if not isinstance(content, str):
         return jsonify({'error': 'content must be a string'}), 400
-    if len(content.encode('utf-8')) > _WORKSPACE_MAX_BYTES:
+    encoded = content.encode('utf-8')
+    if len(encoded) > _WORKSPACE_MAX_BYTES:
         return jsonify({'error': 'content too large'}), 413
-    resolved = _safe_canvas_path(str(_workspace_root()), rel)
-    if resolved is None:
+    rel = _workspace_rel(raw)
+    if rel is None:
         return jsonify({'error': 'invalid path'}), 400
-    if resolved.exists() and resolved.is_dir():
-        return jsonify({'error': 'path is a directory'}), 400
     try:
-        resolved.parent.mkdir(parents=True, exist_ok=True)
-        resolved.write_text(content, encoding='utf-8')
-        return jsonify({'ok': True, 'path': rel, 'bytes': len(content.encode('utf-8'))})
+        safe_write_beneath(str(_workspace_root()), rel, encoded, mode=_WORKSPACE_FILE_MODE,
+                           create_dirs=True, dir_mode=_WORKSPACE_DIR_MODE)
+        return jsonify({'ok': True, 'path': raw, 'bytes': len(encoded)})
+    except IsADirectoryError:
+        return jsonify({'error': 'path is a directory'}), 400
+    except UnsafePath:
+        return jsonify({'error': 'invalid path'}), 400
     except Exception as exc:
         logger.error(f'workspace_file_write error: {exc}')
         return jsonify({'error': str(exc)}), 500
@@ -2238,15 +2707,18 @@ def workspace_file_write():
 def workspace_mkdir():
     """Create a directory inside the workspace."""
     data = request.get_json(silent=True) or {}
-    rel = (data.get('path') or '').strip()
-    if not rel:
+    raw = (data.get('path') or '').strip()
+    if not raw:
         return jsonify({'error': 'path required'}), 400
-    resolved = _safe_canvas_path(str(_workspace_root()), rel)
-    if resolved is None:
+    rel = _workspace_rel(raw)
+    if rel is None:
         return jsonify({'error': 'invalid path'}), 400
     try:
-        resolved.mkdir(parents=True, exist_ok=True)
-        return jsonify({'ok': True, 'path': rel})
+        os.close(safe_open_dir_beneath(str(_workspace_root()), rel, create=True,
+                                       dir_mode=_WORKSPACE_DIR_MODE))
+        return jsonify({'ok': True, 'path': raw})
+    except UnsafePath:
+        return jsonify({'error': 'invalid path'}), 400
     except Exception as exc:
         logger.error(f'workspace_mkdir error: {exc}')
         return jsonify({'error': str(exc)}), 500
@@ -2336,7 +2808,8 @@ def _parse_jsonl_to_lines(jsonl_path):
     import json as _json
     results = []
     try:
-        with open(jsonl_path, encoding='utf-8', errors='replace') as _f:
+        # the agent's own workspace: no-follow walk from the workspace mount
+        with Anchored(WORKSPACE_DIR, jsonl_path).open('r', errors='replace') as _f:
             for raw in _f:
                 raw = raw.strip()
                 if not raw:
@@ -2436,7 +2909,7 @@ def canvas_build_log(project):
         status_path = CANVAS_PAGES_DIR / '_data' / 'builds' / f'{project}-status.json'
         if status_path.exists():
             try:
-                with open(status_path) as _sf:
+                with Anchored(CANVAS_PAGES_DIR, status_path).open('r') as _sf:  # no-follow
                     _sd = _json.load(_sf)
                 build_start_ts = _sd.get('startedAt', '')
             except Exception:

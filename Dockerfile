@@ -1,11 +1,5 @@
 FROM python:3.12-slim
 
-# Source-commit provenance — readable via `docker inspect` so the drift detector
-# reads the baked commit directly instead of guessing (closes ovui_commit_drift).
-# Passed by jambot-build-images.sh as: --build-arg SOURCE_COMMIT=$(git rev-parse --short HEAD)
-ARG SOURCE_COMMIT=unknown
-LABEL com.jambot.source_commit=$SOURCE_COMMIT
-
 WORKDIR /app
 
 # System deps for cryptography, audio processing, vision, and canvas features
@@ -19,6 +13,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
+
+# Source-commit provenance — readable via `docker inspect` so the drift detector
+# reads the baked commit directly instead of guessing (closes ovui_commit_drift).
+# Passed by jambot-build-images.sh as: --build-arg SOURCE_COMMIT=$(git rev-parse --short HEAD)
+#
+# Declared AFTER the apt/pip layers on purpose: every RUN that follows an ARG
+# sees it as an env var, so a per-build value declared above them changes their
+# cache key and re-runs apt + pip on every candidate (~2.5 GB of new layers).
+# Nothing above this line may reference SOURCE_COMMIT.
+ARG SOURCE_COMMIT=unknown
+LABEL com.jambot.source_commit=$SOURCE_COMMIT
 
 COPY . .
 
@@ -36,6 +41,14 @@ RUN mkdir -p runtime/uploads runtime/canvas-pages runtime/known_faces runtime/mu
 
 # Run as non-root user
 RUN useradd -m -u 1001 appuser && chown -R appuser:appuser /app
+
+# Terminal sandbox: the terminal canvas block's shell runs as its own `sandbox`
+# user (uid 1500) through a setuid helper, never as appuser — so it cannot read
+# the server's env/secrets, /app (db, vault, uploads) or the /mnt key mounts.
+# See deploy/terminal-sandbox/install.sh.
+RUN sh /app/deploy/terminal-sandbox/install.sh
+ENV CODE_WORKSPACE_DIR=/srv/code-workspace
+
 USER appuser
 
 # Allow git operations in /app (owner may differ between build and runtime)
@@ -43,6 +56,10 @@ RUN git config --global --add safe.directory /app
 
 # Bind to all interfaces inside the container
 ENV HOST=0.0.0.0
+
+# Installed plugins + local catalog: the documented container mounts. A bare (non-Docker)
+# install defaults to runtime/plugins instead (services/paths.py).
+ENV PLUGIN_DIR=/app/plugins PLUGIN_CATALOG_DIR=/app/plugin-catalog
 
 EXPOSE 5001
 

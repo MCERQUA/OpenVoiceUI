@@ -140,9 +140,11 @@ from services.paths import DEFAULT_PAGES_DIR
 _VERSION_RE = re.compile(r'<!--\s*openvoiceui-version:\s*(\S+)\s*-->')
 
 def _extract_page_version(path, max_lines=5):
-    """Read version stamp from the first few lines of an HTML file."""
+    """Read version stamp from the first few lines of an HTML file (no-follow open:
+    the runtime copy lives in agent-writable canvas-pages)."""
+    from services.safe_open import Anchored as _Anchored
     try:
-        with open(path, 'r', encoding='utf-8') as f:
+        with _Anchored(Path(path).parent, Path(path).name).open('r', encoding='utf-8') as f:
             for _, line in zip(range(max_lines), f):
                 m = _VERSION_RE.search(line)
                 if m:
@@ -157,13 +159,15 @@ if DEFAULT_PAGES_DIR.is_dir():
         if not src.is_file():
             continue
         dest = CANVAS_PAGES_DIR / src.name
+        from services.safe_open import Anchored as _Anchored
+        _dest = _Anchored(CANVAS_PAGES_DIR, src.name)   # no-follow (canvas-pages is agent-writable)
         # A single non-writable tenant page (e.g. a canvas-pages copy owned by a
         # different uid with restrictive perms) must NOT crash the whole server boot.
         # Log-and-skip so seeding stays best-effort. (host 2026-06-28 — fleet-roll fix:
         # tenant-k crash-looped here when website-creator.html was uid-1000/664 vs appuser 1001.)
         try:
-            if not dest.exists():
-                shutil.copy2(src, dest)
+            if not _dest.exists():
+                _dest.write_bytes(src.read_bytes())
                 logger.info("Seeded default page: %s", src.name)
             else:
                 # Re-seed if the shipped version is newer than the runtime copy
@@ -171,7 +175,7 @@ if DEFAULT_PAGES_DIR.is_dir():
                 if src_ver is not None:
                     dest_ver = _extract_page_version(dest)
                     if dest_ver != src_ver:
-                        shutil.copy2(src, dest)
+                        _dest.write_bytes(src.read_bytes())
                         logger.info(
                             "Re-seeded default page %s (version %s -> %s)",
                             src.name, dest_ver, src_ver,
@@ -190,6 +194,9 @@ app.register_blueprint(static_files_bp)
 
 from routes.intake import intake_bp
 app.register_blueprint(intake_bp)
+
+from routes.forms import forms_bp   # anonymous canvas-page form capture -> private store (SEC-062)
+app.register_blueprint(forms_bp)
 
 from routes.albums import albums_bp
 app.register_blueprint(albums_bp)
@@ -249,6 +256,8 @@ app.register_blueprint(transcripts_bp)
 
 from routes.audio_clips import audio_clips_bp
 app.register_blueprint(audio_clips_bp)
+from routes.voice_tool import voice_tool_bp  # voices as an agent tool (2026-12-08)
+app.register_blueprint(voice_tool_bp)
 
 from routes.pi import pi_bp
 app.register_blueprint(pi_bp)
@@ -304,6 +313,18 @@ app.register_blueprint(services_bp)
 from routes.maps import maps_bp
 app.register_blueprint(maps_bp)
 
+# JamBot client backend — /api/biz/v1 (per-tenant business.db) + the /jb/v1/jb.js page SDK
+from routes.biz import biz_bp, jb_sdk_bp, register_ext_biz_routes
+register_ext_biz_routes()
+app.register_blueprint(biz_bp)
+app.register_blueprint(jb_sdk_bp)
+from routes.hub import hub_bp
+app.register_blueprint(hub_bp)
+from routes.takeoff_app import takeoff_app_bp
+app.register_blueprint(takeoff_app_bp)
+from routes.hub_connectors import hub_connectors_bp
+app.register_blueprint(hub_connectors_bp)
+
 # Camera Capture — flagship photo/album system (CompanyCam competitor)
 from routes.capture import capture_bp
 app.register_blueprint(capture_bp, url_prefix='/api/capture')
@@ -324,6 +345,10 @@ except Exception as _e:
 
 from services.plugins import load_plugins
 load_plugins(app)
+
+# External extensions (OVU_EXT_DIR) — strict no-op when unset
+from services.extensions import load_extensions
+load_extensions(app)
 
 # Auto-sync canvas manifest on startup so any pages written outside the API
 # are picked up immediately without a restart.
@@ -494,6 +519,17 @@ init_db()
 # ---------------------------------------------------------------------------
 
 UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+# /tmp is shared with the terminal sandbox user, so nothing of the server's
+# lives there: every tempfile.mkstemp/NamedTemporaryFile (and TMPDIR for child
+# processes) goes to the server-private 0700 dir, and the Brain events file
+# (conversation text) is created 0600 there, or a planted one is refused.
+from services.private_dir import set_process_tempdir as _set_private_tempdir
+try:
+    _set_private_tempdir()
+except Exception as _ptd_e:
+    logger.error(f'server-private tempdir unavailable ({_ptd_e}); temp files stay in the default dir')
+from services.events_file import ensure_private as _ensure_private_events
+_ensure_private_events()
 
 
 # ---------------------------------------------------------------------------
@@ -590,12 +626,14 @@ def get_version():
         data["update_available"] = False
         if current != "unknown" and latest.get("sha"):
             app_dir = Path(__file__).parent
-            if (app_dir / ".git").is_dir():
+            if (app_dir / ".git").is_dir() and re.fullmatch(r"[0-9a-f]{7,40}", latest["sha"] or ""):
                 try:
+                    # argv is fixed except a hex sha (validated: never an option); scrubbed env
+                    from services.safe_proc import minimal_env as _minimal_env
                     result = subprocess.run(
                         ["git", "merge-base", "--is-ancestor",
                          latest["sha"], "HEAD"],
-                        cwd=str(app_dir), capture_output=True, timeout=5,
+                        cwd=str(app_dir), capture_output=True, timeout=5, env=_minimal_env(),
                     )
                     # returncode 0 = release is ancestor of HEAD (up to date)
                     # returncode 1 = release is NOT ancestor (need update)
@@ -776,7 +814,10 @@ def trigger_update():
 # Routes — health probes
 # ---------------------------------------------------------------------------
 
-from services.health import health_checker as _health_checker
+from services.health import (
+    health_checker as _health_checker,
+    readiness_http_response as _readiness_http_response,
+)
 
 
 @app.route("/health/live", methods=["GET"])
@@ -788,10 +829,10 @@ def health_live():
 
 @app.route("/health/ready", methods=["GET"])
 def health_ready():
-    """Readiness probe — 200 only when Gateway and TTS are available."""
+    """Readiness probe — 200 when healthy or degraded (gateway down), 503 on core failure."""
     result = _health_checker.readiness()
-    code = 200 if result.healthy else 503
-    return jsonify({"healthy": result.healthy, "message": result.message, "details": result.details}), code
+    payload, code = _readiness_http_response(result)
+    return jsonify(payload), code
 
 
 @app.route("/api/memory-status", methods=["GET"])
@@ -1260,10 +1301,13 @@ def local_stt():
 
     try:
         wav_path = tmp_path.replace(".webm", ".wav")
+        # fixed argv over server-private temp files (tempfile -> private dir); scrubbed env
+        from services.safe_proc import minimal_env as _minimal_env
         result = subprocess.run(
             ["ffmpeg", "-y", "-i", tmp_path, "-ar", "16000", "-ac", "1", "-f", "wav", wav_path],
             capture_output=True,
             timeout=10,
+            env=_minimal_env(),
         )
         if result.returncode != 0:
             logger.warning(f"FFmpeg conversion failed, transcribing original: {result.stderr.decode()}")
@@ -1543,12 +1587,16 @@ def run_command():
 
     cmd_info = ALLOWED_COMMANDS[matched]
     try:
+        # fixed, whitelisted argv only (the caller picks a KEY, never text that reaches
+        # argv); no shell; and no server secrets in the child's environment
+        from services.safe_proc import minimal_env as _minimal_env
         result = subprocess.run(
             cmd_info["cmd"],
             capture_output=True,
             text=True,
             timeout=30,
             cwd=str(Path(__file__).parent),
+            env=_minimal_env(),
         )
         output = (result.stdout.strip() or result.stderr.strip())[:1500]
         return jsonify({
@@ -1598,7 +1646,9 @@ def upload_file():
     safe_name = re.sub(r"[^\w\-.]", "_", file.filename)[:80]
     save_name = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{safe_name}"
     save_path = UPLOADS_DIR / save_name
-    file.save(save_path)
+    from services.safe_open import Anchored as _Anchored
+    with _Anchored(UPLOADS_DIR, save_name).open('wb') as _out:   # no-follow (uploads/ is agent-writable)
+        file.save(_out)
 
     is_image = ext in {".png", ".jpg", ".jpeg", ".gif", ".webp"}
     result = {
@@ -1611,7 +1661,8 @@ def upload_file():
     }
     if not is_image and ext != ".pdf":
         try:
-            result["content_preview"] = save_path.read_text(encoding="utf-8", errors="replace")[:2000]
+            with _Anchored(UPLOADS_DIR, save_name).open('r', errors='replace') as _pf:
+                result["content_preview"] = _pf.read(2000)
         except Exception:
             pass
 
@@ -1670,7 +1721,7 @@ def _push_tts_args() -> dict:
 
     These paths used to call _generate_tts_b64(text, voice="M1") with no provider: groq (the default
     engine) + "M1" (a supertonic MALE voice) -> the speak-time mismatch map -> groq/troy. Every push
-    came out in a male voice whatever the profile said (acme 2026-11-15: profile groq/autumn,
+    came out in a male voice whatever the profile said (one tenant 2026-11-15: profile groq/autumn,
     owner on a live call: "You are a male's voice I want Chloe's voice back"). It went unheard until
     #585 opened the push socket in every voice mode. The browser's own turns already send the profile
     voice; this makes server-initiated audio match. No profile -> the old call, unchanged.
@@ -1868,19 +1919,41 @@ def _serve_push_socket(ws, keepalive_s=None, user_id=None):
             _unregister_push_client(ws)
 
     threading.Thread(target=_reader, name="push-socket-reader", daemon=True).start()
+    # A proactive push that arrives while this user's voice turn is open is
+    # held until the turn ends (services/push_turn_hold.py). Fail-open: no
+    # hold if the module cannot load.
+    try:
+        from services.push_turn_hold import SocketHold
+        hold = SocketHold(user_id, "ws/push")
+    except Exception as e:
+        logger.warning(f"Proactive push: turn hold unavailable ({e}) — pushes are not held")
+        hold = None
     try:
         ws.send(json.dumps({"type": "push_ready", "ts": time.time()}))
+        last_send = time.monotonic()
         while True:
             try:
-                frame = q.get(timeout=keepalive_s)
+                frame = q.get(timeout=hold.wait_s(keepalive_s) if hold else keepalive_s)
             except queue.Empty:
-                frame = json.dumps({"type": "keepalive", "ts": time.time()})
+                frame = False  # nothing new (False: the queue never carries it)
             if frame is None:  # unregistered: socket closed
                 break
-            ws.send(frame)
+            out = [frame] if frame is not False else []
+            if hold is not None:
+                try:
+                    out = hold.offer(frame) if frame is not False else hold.due()
+                except Exception as e:  # fail-open: write it now
+                    logger.warning(f"Proactive push: turn hold failed ({e}) — writing unheld")
+            if not out and frame is False and time.monotonic() - last_send >= keepalive_s:
+                out = [json.dumps({"type": "keepalive", "ts": time.time()})]
+            for f in out:
+                ws.send(f)
+                last_send = time.monotonic()
     except Exception:
         pass  # send failed: socket closed
     finally:
+        if hold is not None:
+            hold.lost_on_close()
         _unregister_push_client(ws)
         try:
             ws.close()
@@ -1917,6 +1990,15 @@ def push_proactive_message(text: str, session_key: str = None, run_id: str = Non
         return 0
     spoken = re.sub(r'\[[A-Z_]+(?::[^\]]*)?\]', '', text).strip()
     audio_b64 = None
+    # A push is unprompted speech: a profile with conversation.speak_unprompted=false
+    # gets it as text only (no TTS is paid for). Unreadable profile -> speak (default).
+    try:
+        from routes.profiles import speaks_unprompted
+        if spoken and not speaks_unprompted():
+            logger.info("Proactive push: text only (profile conversation.speak_unprompted=false)")
+            spoken = ""
+    except Exception:
+        pass
     if spoken:
         try:
             audio_b64 = _generate_tts_b64(spoken, **_push_tts_args())
@@ -1983,7 +2065,10 @@ def _write_push_receipt(text, session_key, delivered, clients, run_id=None, visi
             "text": text[:300],
         }) + "\n"
         with _push_receipt_lock:
-            with open(receipt_path, "a") as f:
+            # transcripts/ is agent-writable: append through a no-follow open of the
+            # receipt in its (mount-point) directory
+            from services.safe_open import Anchored as _Anchored
+            with _Anchored(Path(receipt_path).parent, Path(receipt_path).name).open("a") as f:
                 f.write(line)
     except Exception as e:
         logger.debug(f"Proactive push receipt write failed: {e}")
@@ -2015,6 +2100,10 @@ def _warm_gateway_connection():
     loop's next pass is a cheap no-op and simply returns.
     """
     try:
+        from services.gateways.openclaw import is_openclaw_gateway_disabled
+        if is_openclaw_gateway_disabled():
+            logger.info("Gateway boot warm-up skipped (OPENCLAW_GATEWAY disabled)")
+            return
         from services.gateway_manager import gateway_manager as _gm
         from services.warmup_retry import retry_until_success
         _gw = _gm.get('openclaw')
@@ -2037,8 +2126,17 @@ def _warm_gateway_connection():
         logger.warning(f"Gateway boot warm-up failed permanently (will connect lazily): {e}")
 
 
-threading.Thread(target=_warm_gateway_connection,
-                 name='gateway-warmup', daemon=True).start()
+try:
+    from services.gateways.openclaw import is_openclaw_gateway_disabled as _gw_disabled
+    _should_warm = not _gw_disabled()
+except Exception:
+    _should_warm = True
+
+if _should_warm:
+    threading.Thread(target=_warm_gateway_connection,
+                     name='gateway-warmup', daemon=True).start()
+else:
+    logger.info("Gateway boot warm-up thread not started (OPENCLAW_GATEWAY disabled)")
 
 
 @sock.route("/ws/push")
@@ -2076,6 +2174,13 @@ def clawdbot_websocket(ws):
         ws.close()
         return
     logger.info(f"WebSocket authenticated: user_id={user_id}")
+
+    from services.gateways.openclaw import is_openclaw_gateway_disabled
+    if is_openclaw_gateway_disabled():
+        logger.info("OpenClaw UI WebSocket skipped — OPENCLAW_GATEWAY is disabled")
+        ws.send(json.dumps({"type": "error", "message": "OpenClaw gateway is disabled"}))
+        ws.close()
+        return
 
     gateway_url = os.getenv("CLAWDBOT_GATEWAY_URL", "ws://127.0.0.1:18791")
     auth_token = os.getenv("CLAWDBOT_AUTH_TOKEN")
@@ -2145,15 +2250,43 @@ def clawdbot_websocket(ws):
                 async def _writer():
                     """The ONLY writer to ws. Drains the per-client outbound
                     queue so flask_sock's non-thread-safe send() is never
-                    called from two threads (WS-2)."""
-                    while True:
-                        frame = await loop.run_in_executor(None, out_q.get)
-                        if frame is None:  # shutdown sentinel
-                            break
-                        try:
-                            ws.send(frame)
-                        except Exception:
-                            break
+                    called from two threads (WS-2). Proactive pushes that
+                    arrive during this user's voice turn are held until it
+                    ends (services/push_turn_hold.py; fail-open)."""
+                    try:
+                        from services.push_turn_hold import SocketHold
+                        hold = SocketHold(user_id, "ws/clawdbot")
+                    except Exception as e:
+                        logger.warning(f"Proactive push: turn hold unavailable ({e}) — pushes are not held")
+                        hold = None
+
+                    def _next_frame():
+                        if hold is not None and hold.held:
+                            try:
+                                return out_q.get(timeout=hold.wait_s(25.0))
+                            except queue.Empty:
+                                return False  # nothing new: re-check the hold
+                        return out_q.get()
+
+                    try:
+                        while True:
+                            frame = await loop.run_in_executor(None, _next_frame)
+                            if frame is None:  # shutdown sentinel
+                                break
+                            out = [frame] if frame is not False else []
+                            if hold is not None:
+                                try:
+                                    out = hold.offer(frame) if frame is not False else hold.due()
+                                except Exception as e:  # fail-open: write it now
+                                    logger.warning(f"Proactive push: turn hold failed ({e}) — writing unheld")
+                            try:
+                                for f in out:
+                                    ws.send(f)
+                            except Exception:
+                                break
+                    finally:
+                        if hold is not None:
+                            hold.lost_on_close()
 
                 async def _from_client():
                     while True:
@@ -2295,6 +2428,13 @@ def openclaw_ui_websocket(ws):
     # not be reachable here. `connect` is permitted (handshake).
     from routes.admin import ALLOWED_RPC_METHODS
     _allowed_ws_methods = set(ALLOWED_RPC_METHODS) | {"connect"}
+
+    from services.gateways.openclaw import is_openclaw_gateway_disabled
+    if is_openclaw_gateway_disabled():
+        logger.info("OpenClaw UI WebSocket skipped — OPENCLAW_GATEWAY is disabled")
+        ws.send(json.dumps({"type": "error", "message": "OpenClaw gateway is disabled"}))
+        ws.close()
+        return
 
     gateway_url = os.getenv("CLAWDBOT_GATEWAY_URL", "ws://127.0.0.1:18791")
     auth_token = os.getenv("CLAWDBOT_AUTH_TOKEN")
@@ -2570,12 +2710,21 @@ def browse_stream_websocket(ws):
 # Spawns a login shell inside THIS container, cwd'd to the dedicated code
 # sandbox (CODE_WORKSPACE_DIR). Gated by the Clerk __session cookie (same as
 # /ws/clawdbot) OR the internal X-Agent-Key. Pure-Python pty — no node-pty.
+#
+# The shell is a SANDBOX, not the server's identity: in the image it runs as
+# the unprivileged `sandbox` user via deploy/terminal-sandbox/ovu-sandbox-shell
+# with no inherited environment, so it cannot read the server's secrets,
+# /proc/1/environ, /app (db, vault, code) or the /mnt key mounts. On a hosted
+# tenant a missing helper refuses the terminal (services/terminal_sandbox.py).
 
 @sock.route("/ws/terminal")
 def terminal_websocket(ws):
     import pty, select, struct, fcntl, termios, signal, threading
     from services.auth import verify_clerk_token, get_token_from_request
     from services.paths import CODE_WORKSPACE_DIR
+    from services.terminal_sandbox import (
+        TerminalSandboxUnavailable, exec_terminal_child, plan_terminal_child,
+        session_closed, session_opened)
 
     # --- auth: valid Clerk session OR internal agent key ---
     token = get_token_from_request()
@@ -2597,22 +2746,27 @@ def terminal_websocket(ws):
     except Exception:
         pass
 
-    pid, master_fd = pty.fork()
-    if pid == 0:
-        # --- child: become the login shell ---
-        os.environ["TERM"] = "xterm-256color"
+    # Everything the child execs is decided BEFORE fork (no work in the child).
+    try:
+        child_plan = plan_terminal_child(CODE_WORKSPACE_DIR)
+    except TerminalSandboxUnavailable as e:
+        logger.error(f"Terminal WS refused: {e}")
         try:
-            os.chdir(str(CODE_WORKSPACE_DIR))
+            ws.send(json.dumps({"type": "error", "message": "Terminal sandbox unavailable on this server"}))
+            ws.close()
         except Exception:
             pass
-        shell = os.environ.get("SHELL") or "/bin/bash"
-        try:
-            os.execvp(shell, [shell, "-l"])
-        except Exception:
-            try:
-                os.execvp("/bin/sh", ["/bin/sh"])
-            except Exception:
-                os._exit(1)
+        return
+
+    session_opened()
+    try:
+        pid, master_fd = pty.fork()
+    except Exception:
+        session_closed(child_plan)
+        raise
+    if pid == 0:
+        # --- child: become the sandboxed login shell (never returns) ---
+        exec_terminal_child(child_plan)
 
     # --- parent: bridge pty <-> websocket ---
     stop = threading.Event()
@@ -2666,6 +2820,9 @@ def terminal_websocket(ws):
         logger.error(f"Terminal WS error: {e}")
     finally:
         stop.set()
+        # A sandboxed shell runs as another uid, so this kill is refused
+        # (EPERM) there; closing the pty master hangs up the session instead
+        # (the kernel sends SIGHUP, the shell reads EIO and exits).
         try:
             os.kill(pid, signal.SIGKILL)
         except Exception:
@@ -2674,10 +2831,20 @@ def terminal_websocket(ws):
             os.close(master_fd)
         except Exception:
             pass
-        try:
-            os.waitpid(pid, 0)
-        except Exception:
-            pass
+
+        # When the last terminal session closes, the helper's --reap mode kills
+        # every sandbox process, including setsid/nohup survivors the hangup
+        # never reaches (review of PR #597, L1).
+        session_closed(child_plan)
+
+        # Reap off the handler thread: never block it on a child that is slow
+        # to die (a sandboxed one cannot be SIGKILLed from here).
+        def _reap(child=pid):
+            try:
+                os.waitpid(child, 0)
+            except Exception:
+                pass
+        threading.Thread(target=_reap, daemon=True).start()
 
 
 # ---------------------------------------------------------------------------
@@ -2689,12 +2856,21 @@ def terminal_websocket(ws):
 _GAME_CATALOG_PATH = os.getenv("GAME_CATALOG_PATH", "/app/runtime/game-catalog.json")
 _GAME_SERVER_URL = os.getenv("GAME_SERVER_URL", "http://172.19.0.1:6360")
 
+def _open_trusted_catalog(path):
+    """The mounted catalog file (a host bind mount, not agent-writable)."""
+    return open(path)
+
+
 def _load_game_catalog():
     """Load catalog from mounted file. Returns list or None on failure."""
     # Check primary path, then uploads fallback (uploads/ is always mounted)
+    from services.safe_open import Anchored as _Anchored
     for path in [_GAME_CATALOG_PATH, "/app/runtime/uploads/game-catalog.json"]:
         try:
-            with open(path) as f:
+            # the uploads fallback is agent-writable: no-follow open there
+            fh = (_Anchored("/app/runtime/uploads", path).open() if path.startswith("/app/runtime/uploads/")
+                  else _open_trusted_catalog(path))
+            with fh as f:
                 return json.load(f)
         except Exception:
             continue

@@ -15,6 +15,7 @@ server.py module-level decorators (@app.route, @sock.route) keep working.
 """
 import logging
 import os
+import re
 
 from flask import Flask, g, jsonify, redirect, request
 from flask_cors import CORS
@@ -93,6 +94,25 @@ def create_app(config_override: dict = None):
     )
     app.limiter = limiter
 
+    # Canvas-page ASSET GETs the viewer may already load (grant cookie, public-page reference or a
+    # verified Clerk session) skip the default limit: every /pages/ file is ONE endpoint bucket, so a
+    # frame-image scroll animation 429'd its signed-in owner (2026-12-02). The canvas asset gate still
+    # runs in the view; HTML pages, _data/ and API routes stay limited. See routes/canvas.py.
+    @limiter.request_filter
+    def _canvas_asset_rate_exempt():
+        if not request.path.startswith('/pages/'):
+            return False
+        from routes.canvas import canvas_asset_rate_exempt
+        return canvas_asset_rate_exempt()
+
+    # ── Staff origin (routes/biz.py, gate-4 R1) ─────────────────────────────────
+    # BIZ_STAFF_ORIGIN names a SEPARATE origin for the business backend's platform staff pages. On that Host
+    # this gate runs FIRST: it serves only the staff pages, their JSON API and /jb/v1/jb.js, authenticated only
+    # by the staff origin's own httpOnly cookie, and refuses everything else (canvas pages, /openclaw-ui/,
+    # uploads, websockets). Unset (every tenant today): it does nothing.
+    from routes.biz import staff_host_gate as _staff_host_gate
+    app.before_request(_staff_host_gate)
+
     # ── WebSocket Origin guard ────────────────────────────────────────────────
     # A WebSocket upgrade is a GET, so require_auth's CSRF guard (state-changing
     # methods only) never sees it, while the browser still attaches the
@@ -129,6 +149,19 @@ def create_app(config_override: dict = None):
             return jsonify({'error': 'Cross-origin WebSocket blocked',
                             'code': 'ws_origin_blocked'}), 403
 
+    @app.before_request
+    def extension_body_limit_guard():
+        # /api/biz/v1/* enforces its own default 1 MB cap + extension overrides inside routes/biz.py.
+        if request.path.startswith('/api/biz/v1'):
+            return None
+        from services import extensions as _extensions
+        limit = _extensions.match_body_limit(request.method, request.path)
+        if limit is not None and request.content_length and request.content_length > limit.max_bytes:
+            return jsonify({
+                'error': f'Request body is larger than {limit.label}',
+                'code': 'body_too_large',
+            }), 413
+
     # ── Clerk auth gate ────────────────────────────────────────────────────────
     # Auth is only active when CLERK_PUBLISHABLE_KEY is set in .env.
     # Without it, the app runs fully open (single-user / local mode).
@@ -154,6 +187,9 @@ def create_app(config_override: dict = None):
         '/api/services/',   # Service Catalog + per-service health (WO-1.2) — reads
                             # gateway/LLM/TTS/STT descriptors + vault cred status;
                             # admin-only, never public.
+        '/api/version/update',  # self-update: git pull + may spawn a CLI coding agent as the
+                                # server (PR #597 review 2: a process the agent key could
+                                # trigger). Hosted tenants update by fleet roll; admin only.
     )
 
     if not _auth_enabled:
@@ -178,7 +214,7 @@ def create_app(config_override: dict = None):
             # emergency degraded posture; the real fix is restoring the Clerk key.
             _UNCONF_PUBLIC_EXACT = {
                 '/', '/pi', '/health', '/health/live', '/health/ready',
-                '/favicon.ico', '/sw.js', '/manifest.json',
+                '/favicon.ico', '/sw.js', '/manifest.json', '/shared/jamdash.css',
                 '/api/config', '/api/version', '/api/auth/check',
             }
             _UNCONF_PUBLIC_PREFIXES = ('/src/', '/static/', '/images/', '/plugins/')
@@ -229,6 +265,8 @@ def create_app(config_override: dict = None):
             '/checkpoints/',  # Pinokio snapshot endpoint — called from /registry/checkin page JS
             '/openclaw-ui/',  # OpenClaw Control UI SPA + assets — proxied to internal gateway
             '/share/capture/', # Camera Capture share portal — token-gated public access for clients
+            '/jb/',        # JamBot client-backend page SDK (/jb/v1/jb.js): a fixed JS asset served from
+                           # the image (routes/biz.py). The data behind it (/api/biz/) is NOT public.
             '/u/',         # Signed one-time upload links (routes/intake.py) — the TOKEN is the
                            # gate, not Clerk; GET renders the form, POST accepts the upload. Never
                            # add '/api/intake/mint' here — minting stays behind require_auth below
@@ -249,7 +287,9 @@ def create_app(config_override: dict = None):
             '/api/music',     # GET track list — upload/delete gated
             '/api/faces',     # GET face list — enrollment writes gated
             '/api/custom-faces',  # GET manifest — HTML-face writes gated (SEC-3 stored XSS)
-            '/api/icons/',    # GET icon library — generate/upload gated (SEC-9)
+            '/api/icons/library',        # GET Lucide shared icon library — curated system icons only
+            '/api/icons/global-library', # GET curated shared system icon library — zero tenant data;
+                                         # /api/icons/generated* and /api/icons/generate stay gated (host 465)
             '/api/suno',      # GET read actions only (status/list/...) — see _PUBLIC_READ_ACTIONS;
                               # every generation action is gated on GET and POST (SEC-9)
             '/api/profiles',  # GET profile config — activate/save writes gated (SEC-10)
@@ -296,6 +336,7 @@ def create_app(config_override: dict = None):
             '/sw.js',           # PWA service worker — browser fetches this before auth
             '/manifest.json',   # PWA manifest — browser fetches this before auth
             '/favicon.ico',     # Browser favicon request — before auth
+            '/shared/jamdash.css',  # Public static JamDash design-token CSS (zero tenant data); exact path only
             '/ws/clawdbot',     # WebSocket — browsers can't send Clerk token in WS headers;
                                 # handler secures itself via CLAWDBOT_AUTH_TOKEN to the gateway
             '/ws/terminal',     # Terminal PTY WebSocket — handler self-authenticates via
@@ -304,6 +345,16 @@ def create_app(config_override: dict = None):
             '/ws/browse-stream', # WebSocket — co-browsing screencast (#154); handler self-auths
                                  # via Clerk token + injects the service key server-side
         }
+
+        # Public for ONE write method on ONE exact path shape. routes/forms.py: an anonymous
+        # visitor submits a canvas-page form (sign-ups) with POST /api/forms/<form_id>. The
+        # handler is the gate (definition must exist + be enabled, Origin/Referer = this host,
+        # per-IP + per-form rate limits, field allowlist, size cap). Every OTHER method and
+        # every deeper path (GET submissions, PUT .../def) falls through to the agent-key /
+        # Clerk check below. Never widen this to a prefix: that would open the reads (SEC-062).
+        _PUBLIC_WRITE_PATTERNS = (
+            ('POST', re.compile(r'^/api/forms/[^/]+$')),
+        )
 
         # Detect whether Clerk auth is configured at startup.
         # Auth is opt-in: when no key is set, all routes are accessible (README § Authentication).
@@ -322,6 +373,8 @@ def create_app(config_override: dict = None):
             """
             if not _clerk_key:
                 return  # No Clerk configured — open access (single-user / self-hosted)
+            if g.get('staff_host_ok'):
+                return  # the staff origin: routes/biz.py staff_host_gate authenticated it by its own cookie
 
             path = request.path
 
@@ -341,6 +394,8 @@ def create_app(config_override: dict = None):
             # Always allow health probes and static assets
             if path in _PUBLIC_EXACT:
                 return
+            if any(request.method == _m and _rx.match(path) for _m, _rx in _PUBLIC_WRITE_PATTERNS):
+                return
             # /src/ is public (login-screen assets) EXCEPT the admin shell itself —
             # /src/admin.html must go through the same admin gate as /admin.
             if path != '/src/admin.html' and any(path.startswith(p) for p in _PUBLIC_PREFIXES):
@@ -358,9 +413,36 @@ def create_app(config_override: dict = None):
                 if request.args.get('action', _default_action) in _allowed:
                     return
                 # A paid/state-changing action on a public-read path: fall through.
+            # Legacy tenant desktop manifests reference curated shared system icons as
+            # /api/icons/generated/curated-<slug>.svg (host 466). Pass through ONLY when
+            # the filename is verified in the read-only curated shared system set;
+            # serve_generated() serves those strictly from curated dirs (never tenant
+            # GENERATED_DIR). Every non-curated /api/icons/generated* path stays gated.
+            if request.method in ('GET', 'HEAD', 'OPTIONS') and path.startswith('/api/icons/generated/'):
+                _icon_name = path[len('/api/icons/generated/'):]
+                if '/' not in _icon_name:
+                    from routes.icons import is_curated_system_icon
+                    if is_curated_system_icon(_icon_name):
+                        return
             # Canvas pages and images have their own auth logic (public flag)
             # handled inside canvas_bp — let them through here
             if path.startswith('/pages/') or path.startswith('/canvas-proxy') or path.startswith('/website-dev'):
+                return
+            # The JamBot Hub (routes/hub.py) gates itself with the SAME grants (this business's Clerk users or its
+            # own agent key) and sends a page navigation to /?redirect=/hub/ so sign-in comes back to the Hub.
+            if path == '/hub' or path.startswith('/hub/'):
+                return
+            # The standalone Takeoff System (routes/takeoff_app.py) uses the exact same self-gate as /hub/.
+            if path == '/takeoff' or path.startswith('/takeoff/'):
+                return
+            # Hub Connector Card endpoints (routes/hub_connectors.py) gate themselves with the same grants and
+            # always answer JSON 401/403 (never a 302 HTML redirect).
+            if path.startswith('/connect/v1/'):
+                return
+            # Loaded external extensions (OVU_EXT_DIR) may declare self-gated prefixes whose blueprints
+            # enforce Clerk / agent-key auth themselves.
+            from services import extensions as _extensions
+            if _extensions.is_self_gated_path(path):
                 return
 
             # Admin-only surfaces are NEVER reachable with the internal agent key.
@@ -382,12 +464,31 @@ def create_app(config_override: dict = None):
             # from inside the Docker network.
             if not _is_admin_path and _agent_api_key and request.headers.get('X-Agent-Key') == _agent_api_key:
                 return
+            # Business backend: a presented but WRONG agent key is refused (403), never
+            # quietly retried as a Clerk session. routes/biz.py checks the same again.
+            if path.startswith('/api/biz/') and request.headers.get('X-Agent-Key') is not None:
+                # A dev-sandbox key (BIZ_SANDBOXES, dev server only) reaches /api/biz/ and nothing
+                # else; routes/biz.py binds it to that sandbox's own database.
+                from services.biz.sandbox import for_key as _biz_sandbox_for_key
+                if _biz_sandbox_for_key(request.headers.get('X-Agent-Key')):
+                    return
+                return jsonify({'error': 'This agent key is not valid for this business',
+                                'code': 'agent_key_invalid'}), 403
 
             from services.auth import get_token_from_request, verify_clerk_token
             token = get_token_from_request()
             user_id = verify_clerk_token(token) if token else None
 
             if not user_id:
+                # Business backend: a real, current session of someone who is not a user of THIS business
+                # (another business's owner) is 403 not_this_business, not 401: signing in again cannot
+                # help, and the jail-cell rule reads "another business's data is forbidden". Expired,
+                # forged and absent tokens stay 401 (token_failure_reason is a classifier, never a grant).
+                if path.startswith('/api/biz/') and token:
+                    from services.auth import token_failure_reason, TOKEN_NOT_ALLOWED
+                    if token_failure_reason(token) == TOKEN_NOT_ALLOWED:
+                        return jsonify({'error': 'This session belongs to someone who is not a user of this '
+                                                 'business', 'code': 'not_this_business'}), 403
                 # For API calls return JSON 401; for page navigations redirect to /
                 if path.startswith('/api/') or request.headers.get('X-Requested-With'):
                     # Name what IS accepted (#477): an agent that got here spent hours
@@ -496,5 +597,9 @@ def create_app(config_override: dict = None):
                 response.headers.pop(h, None)
         return response
     app.after_request_funcs.setdefault(None, []).insert(0, _strip_cdn_blocking_headers)
+    # The staff origin's response headers run LAST of all (after flask_cors and the security headers above):
+    # no CORS grant, never framed or sniffed, no COOP / Service-Worker-Allowed / foreign cookie from upstream.
+    from routes.biz import staff_host_headers as _staff_host_headers
+    app.after_request_funcs.setdefault(None, []).insert(0, _staff_host_headers)
 
     return app, sock

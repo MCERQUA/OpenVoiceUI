@@ -23,6 +23,7 @@ from flask import Blueprint, Response, g, jsonify, request
 
 from services import canvas_styles as store
 from services import tool_jobs
+from services.safe_open import Anchored  # no-follow I/O under agent-writable roots
 
 logger = logging.getLogger(__name__)
 
@@ -161,11 +162,20 @@ def lint_page(page_id):
     if not path.exists():
         return jsonify({'error': 'page not found'}), 404
     try:
-        issues = store.lint_page_html(path.read_text(encoding='utf-8', errors='replace'))
+        html_text = Anchored(CANVAS_PAGES_DIR, path).read_text(encoding='utf-8', errors='replace')
+        issues = store.lint_page_html(html_text)
     except Exception as exc:
         logger.error('lint failed for %s: %s', page_id, exc)
         return jsonify({'error': 'lint failed'}), 500
-    return jsonify({'page_id': safe, 'ok': not issues, 'issues': issues})
+    try:
+        from routes.canvas import lint_company_storage
+        warnings = lint_company_storage(html_text, filename=f'{safe}.html', is_new_page=True)
+    except Exception:
+        warnings = []
+    resp = {'page_id': safe, 'ok': not issues, 'issues': issues}
+    if warnings:
+        resp['warnings'] = warnings
+    return jsonify(resp)
 
 
 _URL_SHAPE_RE = re.compile(

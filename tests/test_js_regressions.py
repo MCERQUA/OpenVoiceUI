@@ -34,6 +34,22 @@ is deaf from the moment it hands over a transcript until the reply's TTS has pla
 opt-in conversation.hold_speech_while_thinking the words are held and sent once the reply is over. The test
 fails on an app.js without the change.
 
+tests/js/proactive-canvas-url.test.js covers a PUSHED [CANVAS_URL:...] (an agent the owner texted while the
+app was open on a TV pushes a YouTube embed). The push handler stripped the tag and never opened it while the
+reply path did (2026-11-24). All three paths now share one handler, openCanvasUrlTag, and the private-URL block
+still applies. The test fails on an app.js without the change.
+
+tests/js/canvas-page-case.test.js covers [CANVAS:<id>] for a mixed-case page (yt-EFdA5duvOas-b.html). The
+menu lowercased the id, missed the manifest key and loaded a lowercased filename that 404s (2026-11-24,
+809 mixed-case page files on the fleet). Ids keep their case; a case-insensitive match is used only when it is
+unique. The test fails on an app.js without the change.
+
+tests/js/transcript-attach-flow.test.js covers attaching a photo to a chat message on a phone (test-dev
+2026-12-05): the photo went up only on Send with nothing on screen, the text vanished, a second line went
+out first without the photo, and the photo message then hit /interject mid-reply and was dropped. The photo
+now uploads on attach with progress on a thumbnail chip, text and chip stay until it was handed over, and a
+mid-reply photo message goes as its own turn. The test fails on an app.js without the change.
+
 Skips only when node is absent, and the skip is visible in pytest output. CI (ubuntu-latest)
 always has node.
 """
@@ -56,6 +72,11 @@ JS_TESTS = Path(__file__).resolve().parent / "js"
     "safe-redirect.test.js",
     "push-channel.test.js",
     "hold-speech-while-thinking.test.js",
+    "proactive-canvas-url.test.js",
+    "canvas-page-case.test.js",
+    "transcript-attach-flow.test.js",
+    "takeoffs-previous.test.js",
+    "takeoffs-proofs-answers.test.js",
 ])
 def test_js_regression_suite(name: str) -> None:
     node = shutil.which("node")

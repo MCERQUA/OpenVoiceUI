@@ -1,8 +1,8 @@
 """
 qwen3-gpu: voice-clone client for the GPU lane's ``vcg`` endpoint.
 
-Spec: docs/jambot/ovu-voice-clone-seam-spec.md (operator repo) §2.1-2.6, §3, §4.
-Wire: BLACKBOARD/mac-claude/voice-clone-gpu-wire-v0.md, as BUILT in
+Spec: the operator's voice-clone seam spec §2.1-2.6, §3, §4.
+Wire: the GPU lane's vcg wire spec v0, as BUILT in
 vcg-build-v0.1.md (where the build differs from the draft, the build wins:
 port 61215, a clone never takes a card, the peer fence closes the socket).
 
@@ -51,6 +51,8 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import httpx
 
+from services.safe_proc import minimal_env  # spawned tools get no server secrets
+
 from .base_provider import (
     CLONE_ERROR_CODES, CloneCapableTTSProvider, CloneError, CloneInfo,
     CloneRequest, CloneResult, soft_retire_clone_dir,
@@ -60,9 +62,10 @@ logger = logging.getLogger(__name__)
 
 PROVIDER_ID = 'qwen3-gpu'
 
-#: vcg on acme, tailnet only (vcg-build-v0.1: 61215, not the
-#: drafted 61214). Overridable for a second box or for tests.
-DEFAULT_VCG_URL = 'http://<gpu-host>:61215'
+#: Base URL of the vcg endpoint (e.g. ``http://<gpu-host>:61215``), set per
+#: deployment with ``VCG_URL``. Empty by default: with no URL the provider is
+#: not configured and never guesses a host.
+DEFAULT_VCG_URL = ''
 DEFAULT_TOKEN_FILE = '/app/runtime/secrets/vcg.token'
 
 #: vcg1.<kid: 8 hex>.<secret: 32 bytes base64url, no padding = 43 chars>
@@ -200,7 +203,7 @@ def _measure_duration(path: Path) -> Optional[float]:
         out = subprocess.run(
             [exe, '-v', 'error', '-show_entries', 'format=duration',
              '-of', 'default=noprint_wrappers=1:nokey=1', str(path)],
-            capture_output=True, text=True, timeout=20, check=False,
+            capture_output=True, text=True, timeout=20, check=False, env=minimal_env(),
         )
         return float(out.stdout.strip())
     except (ValueError, OSError, subprocess.SubprocessError):
@@ -220,7 +223,7 @@ def _transcode_for_wire(src: Path) -> Optional[Path]:
         subprocess.run(
             [exe, '-nostdin', '-v', 'error', '-y', '-i', str(src),
              '-ac', '1', '-ar', '24000', '-c:a', 'flac', str(dst)],
-            capture_output=True, timeout=60, check=True,
+            capture_output=True, timeout=60, check=True, env=minimal_env(),
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -296,7 +299,8 @@ def _measure_loudness(wav: bytes) -> Optional[Tuple[float, float]]:
             [exe, '-hide_banner', '-nostats', '-f', 'wav', '-i', 'pipe:0',
              '-af', f'loudnorm=I={_LOUDNORM_I}:TP={_LOUDNORM_TP}:LRA=11:print_format=json',
              '-f', 'null', '-'],
-            input=wav, capture_output=True, timeout=_LOUDNORM_TIMEOUT_S, check=False)
+            input=wav, capture_output=True, timeout=_LOUDNORM_TIMEOUT_S, check=False,
+            env=minimal_env())
     except (OSError, subprocess.SubprocessError):
         return None
     err = out.stderr.decode('utf-8', 'replace')
@@ -354,7 +358,7 @@ def _normalise_loudness(wav: bytes) -> bytes:
 
 
 class Qwen3GpuProvider(CloneCapableTTSProvider):
-    """Qwen3-TTS-12Hz-1.7B-Base on the GPU lane (acme), via vcg.
+    """Qwen3-TTS-12Hz-1.7B-Base on the GPU lane, via vcg.
 
     Async on the wire (POST /v1/clones -> 202 + job_id); ``create_clone``
     polls the job for up to ``clone_deadline_s`` (spec §2.4: sync clone 120 s)
@@ -407,7 +411,7 @@ class Qwen3GpuProvider(CloneCapableTTSProvider):
         return token, tenant
 
     def _configured(self) -> bool:
-        return bool(_read_token()[0]) and bool(_tenant()[0])
+        return bool(_base_url()) and bool(_read_token()[0]) and bool(_tenant()[0])
 
     @property
     def _status(self) -> str:
@@ -433,7 +437,10 @@ class Qwen3GpuProvider(CloneCapableTTSProvider):
             json_body = {**json_body, 'tenant_id': tenant}
         elif files is None:
             params['tenant_id'] = tenant
-        url = f'{_base_url()}{route}'
+        base = _base_url()
+        if not base:
+            raise CloneError('unavailable', f'{PROVIDER_ID}: VCG_URL is not set')
+        url = f'{base}{route}'
         t0 = time.monotonic()
         try:
             with httpx.Client(timeout=self._timeout(timeout)) as c:

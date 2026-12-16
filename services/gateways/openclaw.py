@@ -48,6 +48,13 @@ from services.gateways.compat import (
 
 logger = logging.getLogger(__name__)
 
+_GATEWAY_OFF_VALUES = frozenset({"off", "0", "false", "disabled"})
+
+
+def is_openclaw_gateway_disabled() -> bool:
+    """Return True when OPENCLAW_GATEWAY is explicitly disabled (off/0/false/disabled)."""
+    return os.getenv("OPENCLAW_GATEWAY", "").strip().lower() in _GATEWAY_OFF_VALUES
+
 # Lightweight prompt armor prepended to every user message.
 # Voice instructions (action tags, style rules) now live in the OpenClaw workspace
 # TOOLS.md and are loaded once at session bootstrap — NOT repeated per-message.
@@ -77,16 +84,45 @@ def _load_device_identity() -> dict:
     """
     # Prefer a persistent mounted volume path so identity survives container
     # recreates.  The uploads dir is always bind-mounted from the host.
-    uploads_dir = os.path.join(os.path.dirname(__file__), '..', '..', 'runtime', 'uploads')
+    uploads_dir = os.path.normpath(
+        os.path.join(os.path.dirname(__file__), '..', '..', 'runtime', 'uploads'))
     if os.path.isdir(uploads_dir):
-        identity_file = os.path.join(uploads_dir, '.device-identity.json')
-    else:
-        identity_file = os.path.join(
-            os.path.dirname(__file__), '..', '..', '.device-identity.json'
-        )
-    if os.path.exists(identity_file):
-        with open(identity_file) as f:
+        # uploads/ is agent-writable: read and create the identity no-follow, beneath the
+        # mount (review 3 of PR #597; a planted `.device-identity.json` symlink used to be
+        # read by name)
+        from services.safe_open import Anchored, open_beneath
+        _ident = Anchored(uploads_dir, '.device-identity.json')
+        if _ident.is_file():
+            return json.loads(_ident.read_text(max_bytes=1024 * 1024))
+        identity = _new_device_identity()
+        try:
+            fd = open_beneath(uploads_dir, '.device-identity.json',
+                              os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+            with os.fdopen(fd, 'w') as f:
+                json.dump(identity, f)
+            logger.info(f"Generated new device identity: {identity['deviceId'][:16]}...")
+        except FileExistsError:
+            identity = json.loads(_ident.read_text(max_bytes=1024 * 1024))
+        return identity
+    # no uploads mount (self-hosted dev): the server's own app dir, nothing else writes it
+    app_identity_file = os.path.join(os.path.dirname(__file__), '..', '..', '.device-identity.json')
+    if os.path.exists(app_identity_file):
+        with open(app_identity_file) as f:
             return json.load(f)
+    identity = _new_device_identity()
+    # Use exclusive create (O_EXCL) to prevent race condition — if another thread
+    # wins and writes first, catch FileExistsError and return what they wrote.
+    try:
+        with open(app_identity_file, 'x') as f:
+            json.dump(identity, f)
+        logger.info(f"Generated new device identity: {identity['deviceId'][:16]}...")
+    except FileExistsError:
+        with open(app_identity_file) as f:
+            identity = json.load(f)
+    return identity
+
+
+def _new_device_identity() -> dict:
     private_key = Ed25519PrivateKey.generate()
     public_key = private_key.public_key()
     raw_pub = public_key.public_bytes(Encoding.Raw, PublicFormat.Raw)
@@ -95,17 +131,7 @@ def _load_device_identity() -> dict:
     priv_pem = private_key.private_bytes(
         Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()
     ).decode()
-    identity = {"deviceId": device_id, "publicKeyPem": pub_pem, "privateKeyPem": priv_pem}
-    # Use exclusive create (O_EXCL) to prevent race condition — if another thread
-    # wins and writes first, catch FileExistsError and return what they wrote.
-    try:
-        with open(identity_file, 'x') as f:
-            json.dump(identity, f)
-        logger.info(f"Generated new device identity: {device_id[:16]}...")
-    except FileExistsError:
-        with open(identity_file) as f:
-            identity = json.load(f)
-    return identity
+    return {"deviceId": device_id, "publicKeyPem": pub_pem, "privateKeyPem": priv_pem}
 
 
 def _sign_device_connect(identity: dict, client_id: str, client_mode: str,
@@ -187,6 +213,67 @@ def res_error_message(data: dict) -> str | None:
         return None
     msg = (err.get('message') or err.get('code')) if isinstance(err, dict) else err
     return str(msg) if msg else 'request rejected by gateway'
+
+
+# ── Provisional lifecycle errors (openclaw retries the SAME runId) ──────────
+# A main-session `lifecycle` `phase: "error"` is per ATTEMPT, not per run.
+# openclaw's embedded runner emits it at the end of every failed attempt
+# (handleAgentEnd: `livenessState` is "blocked" for EVERY errored attempt, so
+# it does not say whether a retry follows) and then may retry the same runId:
+# overload backoff, profile rotation, idle-timeout retry, model fallback. A
+# retry re-emits `lifecycle` `phase: "start"` for that runId and streams the
+# answer. openclaw's own gateway therefore treats the error as provisional:
+# server-chat AGENT_LIFECYCLE_ERROR_RETRY_GRACE_MS = 15 s ("do not finalize a
+# run before fallback or retry reuses the same runId"); any later event for
+# the run cancels it, otherwise it emits `chat` state=error when the grace ends.
+# Measured 2026-11-19 05:29Z on tenant mike: provider 503 "card busy" ->
+# lifecycle error -> openclaw retried -> the right answer 5.4 s later, after
+# OVU had already ended the turn with a filler line.
+#
+# OVU waits only for errors that look TRANSIENT (busy/overload/rate limit/
+# 5xx/timeout/network) and only when the failed attempt spoke nothing (a
+# retry restarts the text, so waiting after partial speech would repeat it).
+# Every other error ends the turn at once, exactly as before.
+LIFECYCLE_ERROR_RETRY_GRACE_S = 15.0
+_RETRYABLE_ERROR_RE = _re.compile(
+    r'\b(?:429|50\d|52\d)\b|overload|rate.?limit|too many requests|'
+    r'temporar|unavailable|\bbusy\b|timed? ?out|timeout|'
+    r'econnreset|econnrefused|socket hang up|network error|connection (?:reset|refused|closed)',
+    _re.IGNORECASE,
+)
+# A TERMINAL marker vetoes the hold even when a transient word also appears
+# ("403 Forbidden: model temporarily unavailable", "401 Unauthorized (upstream
+# 503)", "429 You exceeded your current quota", "blocked by content policy
+# (code 500)", "Authentication unavailable ... timed out"): auth, permission,
+# refusal/content policy, account, billing/quota and request-shape errors end
+# the turn at once, exactly as before the hold existed.
+_TERMINAL_ERROR_RE = _re.compile(
+    r'\b(?:400|401|402|403|404|413|422)\b|unauthori[sz]ed|forbidden|'
+    r'authenticat|\bauth\b|api.?key|credential|permission|access denied|'
+    r'refus|content.?(?:policy|filter|management)|safety|moderation|flagged|'
+    r'polic(?:y|ies)|violat|suspend|banned|'
+    r'billing|quota|insufficient|credits?\b|\bbalance\b|payment|'
+    r'context (?:overflow|length|window)|too large',
+    _re.IGNORECASE,
+)
+
+
+def is_retryable_lifecycle_error(data, spoken_text=''):
+    """True when a main-session lifecycle `error` should be held open for an
+    openclaw retry of the same run instead of ending the turn.
+
+    `data` is the lifecycle event's `data` dict; `spoken_text` is the text
+    already streamed for this attempt (non-empty -> never hold)."""
+    if spoken_text:
+        return False
+    if not isinstance(data, dict):
+        return False
+    err = data.get('error')
+    if not isinstance(err, str) or not err.strip():
+        return False
+    if _TERMINAL_ERROR_RE.search(err):
+        return False
+    return bool(_RETRYABLE_ERROR_RE.search(err))
 
 
 def is_subagent_agent_event(payload, subagent_run_ids=()):
@@ -298,6 +385,14 @@ class _ActivityQueue:
 # ---------------------------------------------------------------------------
 
 
+def _usable_orphan_reply(text):
+    """User-facing text from an orphan-continuation reply, or ''."""
+    text = _strip_internal_markers(text or '')
+    if not text or is_system_response(text):
+        return ''
+    return text
+
+
 def _strip_internal_markers(text):
     """Remove openclaw-internal reply markers (NO_REPLY / ANNOUNCE_SKIP /
     REPLY_SKIP) that can leak into the visible text of a COALESCED followup
@@ -352,6 +447,24 @@ _SUBAGENT_NUDGE_MSG = (
 # Nobody is waiting on this stream (the owner's request is already gone), so
 # a longer wait costs nothing user-visible.
 _ORPHAN_COLLECT_S = 600
+
+# OpenClaw runs its OWN completion turn in the parent session when a sub-agent
+# finishes: a run whose id starts `announce:` (announce:v1:<child>:<runId>).
+# Measured on two tenants 2026-11-16/17: it starts ~7 s after the
+# child ends and its final text IS the user-facing completion message. The
+# orphan nudge used to be sent ~8 s after the child ended, i.e. while that
+# announce run was busy in the same session: queue mode `collect` held the
+# nudge, nothing drained it until the owner's NEXT turn (7.5 and 38 min
+# later), and the announce text itself matched no subscription and was
+# dropped. The continuation then left on a no-receipt path (600 s with no
+# reply / NO_REPLY), so the completion reached nobody and left no trace.
+# Now the dispatcher captures the announce run for an orphaned parent and the
+# continuation delivers ITS text; the nudge is only the fallback when no
+# announce run shows up. This is how long the continuation waits for one to
+# START (counted from the hook, which already sits ORPHAN_DEBOUNCE_S after
+# the child's end).
+_ORPHAN_ANNOUNCE_PREFIX = 'announce:'
+_ORPHAN_ANNOUNCE_START_WAIT_S = 20
 
 # Offline relay — a subagent result that finished while no browser was
 # connected is handed to the tenant's OWN agent (default agent, in a session
@@ -435,6 +548,11 @@ class EventDispatcher:
         self._orphan_debounce: dict[str, asyncio.Task] = {}  # parent → pending task
         self._orphan_last_fired: dict[str, float] = {}       # parent → ts cooldown
         self._orphan_run_ids: dict[str, set] = {}     # parent → finished subagent runIds
+        # parent alias → capture of OpenClaw's own announce run in that
+        # session (see _ORPHAN_ANNOUNCE_PREFIX): {'since', 'started',
+        # 'ended', 'text'}. Filled by _capture_orphan_announce, read and
+        # dropped by GatewayConnection._run_orphan_continuation.
+        self._orphan_capture: dict[str, dict] = {}
         self._last_sub_alias: str | None = None       # newest subscribe() alias
 
     ORPHAN_DEBOUNCE_S = 5      # batch: wait for sibling subagents to finish
@@ -453,6 +571,9 @@ class EventDispatcher:
         for k in [k for k, t in self._orphan_debounce.items()
                   if t is None or t.done()]:
             self._orphan_debounce.pop(k, None)
+        for k in [k for k, c in self._orphan_capture.items()
+                  if c.get('since', 0) < cutoff]:
+            self._orphan_capture.pop(k, None)
 
     def _alias_for_canonical(self, canonical: str) -> str | None:
         """Best-effort map a canonical sessionKey (or spawnedBy value like
@@ -486,6 +607,12 @@ class EventDispatcher:
             return
         if payload.get('runId'):
             self._orphan_run_ids.setdefault(parent, set()).add(payload['runId'])
+        cap = self._orphan_capture.get(parent)
+        if cap is None or cap.get('ended'):
+            # Open a fresh capture BEFORE the debounce: OpenClaw's announce
+            # run can start inside the debounce window.
+            self._orphan_capture[parent] = {'since': now, 'started': False,
+                                            'ended': False, 'text': ''}
         pending = self._orphan_debounce.get(parent)
         if pending and not pending.done():
             pending.cancel()
@@ -500,17 +627,73 @@ class EventDispatcher:
             return
         # A live subscription may have appeared meanwhile (user sent a new
         # message) — the normal in-stream path owns delivery in that case.
-        for sub in self._subscriptions.values():
-            if sub.state != Subscription.DONE and self._sk_match_alias(parent, sub.session_key):
-                logger.info(f"### ORPHAN continuation cancelled — live sub exists for {parent}")
-                self._orphan_run_ids.pop(parent, None)
-                return
+        if self.has_live_sub(parent):
+            logger.info(f"### ORPHAN continuation cancelled — live sub exists for {parent}")
+            self._orphan_run_ids.pop(parent, None)
+            self._orphan_capture.pop(parent, None)
+            return
         self._orphan_last_fired[parent] = time.time()
         run_ids = tuple(sorted(self._orphan_run_ids.pop(parent, ())))
         try:
             self._orphan_hook(parent, run_ids)
         except Exception as e:
             logger.error(f"### ORPHAN hook failed: {e}")
+
+    def has_live_sub(self, session_alias: str) -> bool:
+        """True when a not-yet-DONE subscription exists for this session."""
+        return any(sub.state != Subscription.DONE
+                   and self._sk_match_alias(session_alias, sub.session_key)
+                   for sub in self._subscriptions.values())
+
+    def _capture_orphan_announce(self, canonical_evt, payload):
+        """Record OpenClaw's own announce run for a parent session that has
+        an orphaned sub-agent completion pending. Observes only: routing of
+        the event is unchanged (a live subscription still gets it)."""
+        if not self._orphan_capture:
+            return
+        run_id = str(payload.get('runId') or '')
+        sk = payload.get('sessionKey') or ''
+        if not run_id.startswith(_ORPHAN_ANNOUNCE_PREFIX) or not sk \
+                or is_subagent_session_key(sk):
+            return
+        alias = self._alias_for_canonical(sk)
+        cap = None
+        for parent, c in self._orphan_capture.items():
+            if parent == alias or self._sk_match_alias(parent, sk):
+                cap = c
+                break
+        if cap is None or cap.get('ended'):
+            return
+        if canonical_evt == 'agent':
+            stream = match_stream(payload.get('stream', ''))
+            d = payload.get('data') or {}
+            if stream == 'assistant':
+                cap['started'] = True
+                full_text = d.get('text', '')
+                if full_text and len(full_text) > len(cap['text']):
+                    cap['text'] = full_text
+            elif stream == 'lifecycle':
+                phase = d.get('phase', '')
+                if phase == 'start':
+                    cap['started'] = True
+                elif phase in ('end', 'error'):
+                    cap['started'] = True
+                    cap['ended'] = True
+            else:
+                cap['started'] = True
+        elif canonical_evt == 'chat':
+            state = match_state(payload.get('state', ''))
+            if state == 'final':
+                if not cap['text'] and 'message' in payload:
+                    content = extract_text_content(
+                        (payload.get('message') or {}).get('content', ''))
+                    if content and content.strip():
+                        cap['text'] = content
+                cap['started'] = True
+                cap['ended'] = True
+            elif state in ('aborted', 'error'):
+                cap['started'] = True
+                cap['ended'] = True
 
     @staticmethod
     def _sk_match_alias(a: str, b: str) -> bool:
@@ -630,6 +813,10 @@ class EventDispatcher:
                 event_run_id = payload.get('runId', '')
                 event_state = payload.get('state', '')
                 event_session_key = payload.get('sessionKey', '')
+
+                # Observe OpenClaw's own announce run for an orphaned parent
+                # (no effect on routing below).
+                self._capture_orphan_announce(canonical_evt, payload)
 
                 # Track aborted runs so their subsequent events aren't
                 # delivered to new subscriptions (prevents stale replays).
@@ -838,6 +1025,8 @@ class GatewayConnection:
         return os.getenv('CLAWDBOT_AUTH_TOKEN')
 
     def is_configured(self):
+        if is_openclaw_gateway_disabled():
+            return False
         return bool(self.auth_token)
 
     def _ensure_started(self):
@@ -1034,6 +1223,9 @@ class GatewayConnection:
             logger.warning("### force_disconnect: scheduled WS disconnect")
 
     async def _ensure_connected(self):
+        if is_openclaw_gateway_disabled():
+            logger.info("### _ensure_connected: skipped (OPENCLAW_GATEWAY disabled)")
+            return False
         async with self._ws_lock:
             if self._connected and self._ws is not None:
                 # Cheap, NON-blocking liveness check (no ping/pong roundtrip —
@@ -1134,8 +1326,33 @@ class GatewayConnection:
             return
         if _PROACTIVE_HANDLER is None:
             logger.info("### ORPHAN continuation skipped — no proactive handler registered")
+            if self._dispatcher:
+                self._dispatcher._orphan_capture.pop(session_key, None)
             return
         try:
+            # OpenClaw's own announce run usually carries the completion
+            # (see _ORPHAN_ANNOUNCE_PREFIX). Deliver its text when it has one;
+            # nudging while it runs only queues the nudge behind it.
+            announced = await self._await_orphan_announce(session_key)
+            text = _usable_orphan_reply(announced)
+            if text and self._dispatcher and self._dispatcher.has_live_sub(session_key):
+                # The owner started a turn while the announce ran: the
+                # dispatcher routed it to that live stream, which owns
+                # delivery (same rule as _fire_orphan_after_debounce).
+                logger.info(f"### ORPHAN continuation: announce reply went to a live "
+                            f"stream for {session_key} — no push")
+                return
+            if text:
+                logger.info(f"### ORPHAN continuation: OpenClaw announce reply "
+                            f"captured — delivering it, no nudge "
+                            f"(session={session_key}, runs={list(run_ids)})")
+                self._deliver_orphan_text(
+                    text, session_key,
+                    tuple(run_ids) or (f"orphan-{uuid.uuid4().hex[:12]}",))
+                return
+            if announced is not None:
+                logger.info("### ORPHAN continuation: announce run ended with no "
+                            "user-facing text — nudging the parent")
             await asyncio.sleep(3)  # let the gateway announce-back settle in session
             if not self._connected or not self._ws or not self._dispatcher:
                 logger.warning("### ORPHAN continuation skipped — gateway not connected")
@@ -1158,6 +1375,7 @@ class GatewayConnection:
                 collected_text = ''
                 prev_len = 0
                 orphan_subagent_runs = set()
+                ended_badly = None
                 deadline = time.time() + _ORPHAN_COLLECT_S
                 while time.time() < deadline:
                     try:
@@ -1166,7 +1384,8 @@ class GatewayConnection:
                         continue
                     if data.get('_type') == 'ws_closed':
                         logger.warning("### ORPHAN continuation: WS closed mid-collect")
-                        return
+                        ended_badly = 'ws_closed'
+                        break
                     if data.get('type') == 'res':
                         continue
                     if data.get('type') != 'event':
@@ -1199,7 +1418,8 @@ class GatewayConnection:
                             continue
                         if state in ('aborted', 'error'):
                             logger.warning(f"### ORPHAN continuation: run {state}")
-                            return
+                            ended_badly = state
+                            break
                         if state == 'final':
                             if not collected_text and 'message' in payload:
                                 content = extract_text_content(
@@ -1210,27 +1430,71 @@ class GatewayConnection:
             finally:
                 self._dispatcher.unsubscribe(cont_chat_id)
 
-            text = _strip_internal_markers(collected_text or '')
-            if not text and time.time() >= deadline:
+            text = _usable_orphan_reply(collected_text)
+            if not text:
+                # The nudge got nothing usable (no reply in time, NO_REPLY
+                # because the agent already answered in its announce turn,
+                # aborted, WS closed). An announce run captured meanwhile
+                # still carries the completion.
+                cap = self._dispatcher._orphan_capture.get(session_key) \
+                    if self._dispatcher else None
+                late = _usable_orphan_reply(cap.get('text') if cap else '')
+                if late:
+                    logger.info("### ORPHAN continuation: nudge gave no usable "
+                                "reply — delivering the captured announce reply")
+                    text = late
+            if not text and (ended_badly or time.time() >= deadline):
                 logger.warning(
-                    f"### ORPHAN continuation: no reply within {_ORPHAN_COLLECT_S}s "
+                    f"### ORPHAN continuation: no reply "
+                    f"({ended_badly or f'within {_ORPHAN_COLLECT_S}s'}) "
                     f"(session={session_key}, runs={list(run_ids)}) — completion "
                     f"NOT pushed or relayed")
                 return
-            if not text or is_system_response(text):
+            if not text:
                 logger.info("### ORPHAN continuation: no user-facing text — nothing to push")
                 return
-            logger.info(f"### ORPHAN continuation: pushing proactive message "
-                        f"({len(text)} chars): {text[:120]}")
-            loop = asyncio.get_running_loop()
-            relay_ids = tuple(run_ids) or (cont_chat_id,)
-
-            def _deliver():
-                self.deliver_offline_completion(text, session_key, relay_ids, loop=loop)
-
-            threading.Thread(target=_deliver, name='proactive-push', daemon=True).start()
+            self._deliver_orphan_text(text, session_key,
+                                      tuple(run_ids) or (cont_chat_id,))
         except Exception as e:
             logger.error(f"### ORPHAN continuation failed: {e}")
+        finally:
+            if self._dispatcher:
+                self._dispatcher._orphan_capture.pop(session_key, None)
+
+    async def _await_orphan_announce(self, session_key):
+        """Wait for OpenClaw's own announce run in the orphaned parent session
+        (captured by EventDispatcher._capture_orphan_announce).
+
+        Returns its final text ('' when it ended with none), or None when no
+        announce run started within _ORPHAN_ANNOUNCE_START_WAIT_S, none is
+        being captured, or it is still running after _ORPHAN_COLLECT_S."""
+        d = self._dispatcher
+        cap = d._orphan_capture.get(session_key) if d else None
+        if cap is None:
+            return None
+        t0 = time.time()
+        while True:
+            if cap.get('ended'):
+                return cap.get('text') or ''
+            waited = time.time() - t0
+            if not cap.get('started') and waited >= _ORPHAN_ANNOUNCE_START_WAIT_S:
+                return None
+            if waited >= _ORPHAN_COLLECT_S:
+                logger.warning(f"### ORPHAN continuation: announce run still open "
+                               f"after {_ORPHAN_COLLECT_S}s (session={session_key})")
+                return None
+            await asyncio.sleep(0.5)
+
+    def _deliver_orphan_text(self, text, session_key, relay_ids):
+        """Push (receipt) and, if nobody saw it, relay — off the loop thread."""
+        logger.info(f"### ORPHAN continuation: pushing proactive message "
+                    f"({len(text)} chars): {text[:120]}")
+        loop = asyncio.get_running_loop()
+
+        def _deliver():
+            self.deliver_offline_completion(text, session_key, relay_ids, loop=loop)
+
+        threading.Thread(target=_deliver, name='proactive-push', daemon=True).start()
 
     def deliver_offline_completion(self, text, session_key, run_ids, loop=None):
         """Deliver a completed reply whose originating stream is gone.
@@ -1455,11 +1719,32 @@ class GatewayConnection:
         # followups and nothing ever comes — so cap the silence and let the
         # route-level history-aware fallback answer instead.
         _FOLLOWUP_WAIT_S = 75
+        # Transient main-run lifecycle error held open for openclaw's retry
+        # of the same runId (see is_retryable_lifecycle_error). None = none.
+        pending_lifecycle_error = None
+        pending_lifecycle_error_at = 0.0
 
         while time.time() - start_time < timeout:
+            _poll_s = 5.0
+            if pending_lifecycle_error is not None:
+                _held = time.time() - pending_lifecycle_error_at
+                if _held >= LIFECYCLE_ERROR_RETRY_GRACE_S:
+                    logger.error(
+                        f"### LIFECYCLE ERROR (no retry within "
+                        f"{LIFECYCLE_ERROR_RETRY_GRACE_S:.0f}s): {pending_lifecycle_error}")
+                    event_queue.put({'type': 'text_done', 'response': None,
+                                     'actions': captured_actions,
+                                     'error': pending_lifecycle_error})
+                    return
+                _poll_s = max(0.05, min(5.0, LIFECYCLE_ERROR_RETRY_GRACE_S - _held))
             try:
-                data = await asyncio.wait_for(sub.event_queue.get(), timeout=5.0)
+                data = await asyncio.wait_for(sub.event_queue.get(), timeout=_poll_s)
             except asyncio.TimeoutError:
+                if pending_lifecycle_error is not None:
+                    # Keep the browser stream alive while openclaw retries.
+                    event_queue.put({'type': 'heartbeat',
+                                     'elapsed': int(time.time() - start_time)})
+                    continue
                 elapsed = int(time.time() - start_time)
                 # Demoted-wait expiry: our message was coalesced into a busy
                 # session's followup queue but no followup run reached us in
@@ -1559,6 +1844,9 @@ class GatewayConnection:
                     d = payload.get('data', {})
                     full_text = d.get('text', '')
                     delta_text = d.get('delta', '')
+                    if (delta_text or full_text) and pending_lifecycle_error is not None:
+                        logger.info("### RETRY TEXT after provisional lifecycle error — error cleared")
+                        pending_lifecycle_error = None
                     if delta_text and full_text:
                         prev_text_len = len(full_text)
                         collected_text = full_text
@@ -1653,6 +1941,13 @@ class GatewayConnection:
                     }
                     captured_actions.append(action)
 
+                    if (phase == 'start' and not is_subagent
+                            and pending_lifecycle_error is not None):
+                        logger.info(
+                            f"### RETRY START (runId={str(payload.get('runId', '?'))[:12]}) — "
+                            f"openclaw retried after: {pending_lifecycle_error}")
+                        pending_lifecycle_error = None
+
                     if phase == 'start' and is_subagent:
                         subagent_active = True
                         subagent_starts += 1
@@ -1720,7 +2015,20 @@ class GatewayConnection:
                             continue
 
                     if phase == 'error' and not is_subagent:
-                        error_msg = payload.get('data', {}).get('error', 'Unknown LLM error')
+                        _ldata = payload.get('data', {}) or {}
+                        error_msg = _ldata.get('error', 'Unknown LLM error')
+                        if (is_retryable_lifecycle_error(_ldata, collected_text)
+                                and (time.time() - start_time
+                                     + LIFECYCLE_ERROR_RETRY_GRACE_S) < timeout):
+                            pending_lifecycle_error = error_msg
+                            pending_lifecycle_error_at = time.time()
+                            logger.warning(
+                                f"### LIFECYCLE ERROR (provisional, liveness="
+                                f"{_ldata.get('livenessState', '?')}) — holding "
+                                f"{LIFECYCLE_ERROR_RETRY_GRACE_S:.0f}s for openclaw retry: {error_msg}")
+                            event_queue.put({'type': 'heartbeat',
+                                             'elapsed': int(time.time() - start_time)})
+                            continue
                         logger.error(f"### LIFECYCLE ERROR: {error_msg}")
                         event_queue.put({'type': 'text_done', 'response': None, 'actions': captured_actions,
                                          'error': error_msg})
@@ -1820,6 +2128,18 @@ class GatewayConnection:
                     if chat_sk and is_subagent_session_key(chat_sk):
                         logger.info(f"### Ignoring subagent chat.final (sk={chat_sk[:60]})")
                         continue
+
+                    # The run finished while a provisional lifecycle error was
+                    # held and no retry ever started: that error was terminal.
+                    # End the turn with it, as before the hold existed (never
+                    # speak a final's error-payload text, never treat it as an
+                    # empty/queued final and abort or re-send).
+                    if pending_lifecycle_error is not None and not collected_text:
+                        logger.error(f"### LIFECYCLE ERROR (terminal, run final): {pending_lifecycle_error}")
+                        event_queue.put({'type': 'text_done', 'response': None,
+                                         'actions': captured_actions,
+                                         'error': pending_lifecycle_error})
+                        return
 
                     # Detect gateway-injected stale replays from aborted runs.
                     usage = payload.get('usage', {})
@@ -2178,6 +2498,8 @@ class GatewayRouter:
         return self._connections[url]
 
     def is_configured(self) -> bool:
+        if is_openclaw_gateway_disabled():
+            return False
         return bool(os.getenv('CLAWDBOT_AUTH_TOKEN'))
 
     def stream_to_queue(self, event_queue, message, session_key,
@@ -2228,6 +2550,8 @@ class OpenClawGateway(GatewayBase):
         self._router = GatewayRouter()
 
     def is_configured(self) -> bool:
+        if is_openclaw_gateway_disabled():
+            return False
         return self._router.is_configured()
 
     def is_healthy(self) -> bool:

@@ -1,0 +1,63 @@
+{
+  "collection": "lead",
+  "label": "Lead",
+  "label_plural": "Leads",
+  "title_field": "description",
+  "required": [],
+  "fields": {
+    "received_at": {
+      "type": "datetime",
+      "label": "Received"
+    },
+    "lead_source": {
+      "type": "string",
+      "label": "Source / site"
+    },
+    "service": {
+      "type": "string",
+      "label": "Service"
+    },
+    "name": {
+      "type": "string",
+      "label": "Name"
+    },
+    "phone": {
+      "type": "phone",
+      "label": "Phone"
+    },
+    "email": {
+      "type": "email",
+      "label": "Email"
+    },
+    "address": {
+      "type": "string",
+      "label": "Address"
+    },
+    "description": {
+      "type": "text",
+      "label": "Request"
+    },
+    "status": {
+      "type": "enum",
+      "label": "Status",
+      "values": [
+        "new",
+        "contacted",
+        "quoted",
+        "won",
+        "lost",
+        "spam"
+      ]
+    },
+    "notes": {
+      "type": "text",
+      "label": "Notes"
+    },
+    "job_number": {
+      "type": "string",
+      "label": "Job number"
+    }
+  },
+  "read_through": "platform-leads",
+  "description": "Inbound request. Served as a read-through to the platform lead system, never copied (design 4.3): list, get, create (lead_source required), patch (status and notes only, If-Match) and convert to contact + job (POST /api/biz/v1/lead/<id>/convert). job_number is read from this business's own job (lead_ref)."
+}

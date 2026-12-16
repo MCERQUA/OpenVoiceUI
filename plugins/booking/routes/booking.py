@@ -14,7 +14,9 @@ Architecture: docs/jambot/booking-system-cal-diy.md
   - The webhook receiver fans out BOOKING_* events to InkBox SMS + Twenty CRM.
 
 Config resolution order (per value):
-  1. Server-side config file (RUNTIME_DIR/booking-config.json) — set via the
+  1. Server-side config file (UPLOADS_DIR/.booking-secrets/booking-config.json; the older
+     UPLOADS_DIR/.booking-config.json if it was written later; legacy
+     UPLOADS_DIR/booking-config.json read when neither exists) — set via the
      setup wizard, survives container restarts (bind-mounted volume).
   2. Environment variable (CAL_API_KEY / CAL_API_URL / CAL_USERNAME).
   3. Hard default (CAL_API_URL only → https://cal.jam-bot.com).
@@ -30,7 +32,8 @@ Endpoints registered:
   POST /api/booking/bookings                   — create a booking (proxy)
   POST /api/booking/bookings/<uid>/cancel      — cancel a booking (proxy)
   POST /api/booking/block                      — reserve/block slots for a day
-  POST /api/booking/webhook                    — signed Cal.diy webhook receiver
+  POST /api/booking/webhook                    — signed Cal.diy webhook receiver (no login;
+                                                 HMAC required, fails closed)
   GET  /api/booking/config                     — read saved config (key masked)
   POST /api/booking/config                     — save config server-side
 """
@@ -40,12 +43,18 @@ import hmac
 import json
 import logging
 import os
+import stat
 from datetime import datetime, timezone
 
 import requests as http_requests
 from flask import Blueprint, jsonify, request
 
 from services.paths import UPLOADS_DIR
+
+try:   # no-follow, beneath-root I/O (OVU >= PR #597)
+    from services.safe_open import Anchored as _Anchored
+except ImportError:   # an older OVU image: this plugin dir is mounted per tenant and is
+    _Anchored = None  # rolled separately from the image, so it must work on both
 
 logger = logging.getLogger(__name__)
 
@@ -74,8 +83,16 @@ CAL_API_VERSION = os.environ.get("CAL_API_VERSION", "2024-08-13")
 # a file written directly at RUNTIME_DIR root would silently live only in the
 # container's writable layer and be LOST on the next recreate. Caught and
 # fixed 2026-07-23 before this plugin was ever actually deployed to a tenant.)
-CONFIG_PATH = UPLOADS_DIR / "booking-config.json"
-WEBHOOK_LOG_PATH = UPLOADS_DIR / "booking-events.jsonl"
+#
+# 2026-11-19 (SEC-092): both are DOTFILES. routes/static_files.py serve_upload refuses every
+# dotfile in every UPLOADS_AUTH_MODE, while the old names were downloadable unauthenticated at
+# /uploads/booking-config.json (Cal API key + Cal login password) on every tenant whose uploads
+# mode was not "enforce". The legacy file is still READ when no dotfile exists yet (never
+# deleted, never written again); the first save or the host provisioning script creates the
+# dotfile. scripts/cal-provision-tenant.sh writes the dotfile for new tenants.
+CONFIG_PATH = UPLOADS_DIR / ".booking-config.json"
+LEGACY_CONFIG_PATH = UPLOADS_DIR / "booking-config.json"
+WEBHOOK_LOG_PATH = UPLOADS_DIR / ".booking-events.jsonl"
 # Outbound notify requests are dropped here for a host-side cron to drain and
 # send via InkBox — OVU containers do NOT have <mesh-root> mounted (only
 # openclaw does), so the usual broker-queue-under-agent-mesh pattern doesn't
@@ -83,27 +100,213 @@ WEBHOOK_LOG_PATH = UPLOADS_DIR / "booking-events.jsonl"
 # scripts/booking-sms-notify-drain.sh globs
 # <clients-root>/*/openvoiceui/uploads/.booking-notify-queue/*.json fleet-wide.
 NOTIFY_QUEUE_DIR = UPLOADS_DIR / ".booking-notify-queue"
+# The webhook signing secret lives in its OWN dotfile, never in booking-config.json:
+# routes/static_files.py serve_upload refuses every dotfile in every UPLOADS_AUTH_MODE,
+# while booking-config.json itself is reachable at /uploads/booking-config.json on a
+# tenant whose uploads mode is not "enforce" (measured 2026-11-19). A secret anyone can
+# download signs nothing. Written by the host provisioning script (or POST /config).
+WEBHOOK_SECRET_PATH = UPLOADS_DIR / ".booking-webhook-secret"
+# 2026-11-21 (SEC-092 R2): both secrets now live in ONE fixed, never-renamed directory,
+# UPLOADS_DIR/.booking-secrets/ (booking-config.json, booking-webhook-secret). Why: the admin
+# tenant (test-dev) binds the whole <clients-root> tree read-only and every OVU container runs as
+# the same uid/gid, so file modes cannot hide one tenant's secrets from it; the host masks this
+# DIRECTORY there instead (scripts/sec034-sync-admin-masks.sh). A per-FILE mask would not hold:
+# every writer replaces these files by rename, which detaches a file bind. The directory itself
+# is never renamed, so its mask stays attached.
+# Read order: whichever of the new file and the old dotfile above was written LAST (a tenant
+# still on the previous plugin, or a host script mid-migration, may have saved only the old
+# dotfile); a tie goes to the new file; then the legacy served-name config. Writes go to the
+# new file only. The old dotfiles are left for the host to archive once every tenant runs this.
+SECRETS_DIRNAME = ".booking-secrets"
+SECRETS_CONFIG_NAME = "booking-config.json"
+SECRETS_WEBHOOK_NAME = "booking-webhook-secret"
+# The webhook is the one booking route reachable without a login (see
+# _install_public_webhook_gate). Cal.com payloads are a few KB; refuse anything big
+# before hashing it.
+WEBHOOK_PATH = "/api/booking/webhook"
+WEBHOOK_MAX_BYTES = 256 * 1024
 
 
 # ---------------------------------------------------------------------------
 # Config persistence (mirror of routes/onboarding.py + airadio_bridge.py)
 # ---------------------------------------------------------------------------
 
-def _load_config() -> dict:
-    """Read the server-side config file. Returns {} if absent/unreadable."""
+# ---------------------------------------------------------------------------
+# No-follow file I/O. uploads/ is agent-writable (the tenant's openclaw agent
+# mounts it read-write), so every file this plugin touches there is opened
+# without following symlinks, relative to a pinned directory fd, and replaced
+# through an UNPREDICTABLE O_EXCL temp. The old `booking-config.json.tmp` /
+# `<ts>.json.tmp` names were predictable: the agent could pre-plant one as a
+# symlink to /app/server.py (or the vault, or the server's private dir) and
+# POST /api/booking/config wrote agent-chosen JSON into it (review 3 of
+# OpenVoiceUI PR #597, B3).
+# ---------------------------------------------------------------------------
+
+_DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
+
+
+def _root_fd(root) -> int:
+    """fd on the uploads MOUNT point (its own path is not agent-replaceable)."""
+    return os.open(str(root), os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+
+
+def _subdir_fd(root, sub, create=False) -> int:
+    """fd on root/sub (one component, '' = root), never following a symlink."""
+    rfd = _root_fd(root)
+    if not sub:
+        return rfd
     try:
-        if CONFIG_PATH.is_file():
-            return json.loads(CONFIG_PATH.read_text())
-    except (OSError, ValueError) as e:
-        logger.warning("booking: cannot read config file: %s", e)
+        try:
+            return os.open(sub, _DIR_FLAGS, dir_fd=rfd)
+        except FileNotFoundError:
+            if not create:
+                raise
+            try:
+                os.mkdir(sub, 0o755, dir_fd=rfd)
+            except FileExistsError:
+                pass
+            return os.open(sub, _DIR_FLAGS, dir_fd=rfd)
+    finally:
+        os.close(rfd)
+
+
+def _split(rel):
+    parts = [p for p in str(rel).split("/") if p]
+    if not parts or len(parts) > 2 or any(p in (".", "..") for p in parts):
+        raise ValueError(f"booking: bad relative path {rel!r}")
+    return ("/".join(parts[:-1]), parts[-1])
+
+
+def _read_text(root, rel):
+    """root/rel as text, or None if absent. Refuses a symlink."""
+    if _Anchored is not None:
+        a = _Anchored(root, rel)
+        return a.read_text() if a.is_file() else None
+    sub, name = _split(rel)
+    dfd = _subdir_fd(root, sub)
+    try:
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=dfd)
+        except FileNotFoundError:
+            return None
+        with os.fdopen(fd, "r", encoding="utf-8") as f:
+            return f.read()
+    finally:
+        os.close(dfd)
+
+
+def _atomic_write_text(root, rel, text, create_dirs=False) -> None:
+    """Replace root/rel: random O_EXCL|O_NOFOLLOW temp in the pinned dir, then rename."""
+    if _Anchored is not None:
+        _Anchored(root, rel).atomic_write_text(text, create_dirs=create_dirs)
+        return
+    sub, name = _split(rel)
+    dfd = _subdir_fd(root, sub, create=create_dirs)
+    try:
+        for _ in range(16):
+            tmp = f".{name[:40]}.{os.urandom(8).hex()}.tmp"
+            try:
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                             0o644, dir_fd=dfd)
+                break
+            except FileExistsError:
+                continue
+        else:
+            raise OSError("booking: could not create a temp file")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(text)
+            os.replace(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd)
+        except BaseException:
+            try:
+                os.unlink(tmp, dir_fd=dfd)
+            except OSError:
+                pass
+            raise
+    finally:
+        os.close(dfd)
+
+
+def _append_text(root, rel, text) -> None:
+    """Append to root/rel, creating it; refuses a symlink."""
+    if _Anchored is not None:
+        _Anchored(root, rel).append_text(text)
+        return
+    sub, name = _split(rel)
+    dfd = _subdir_fd(root, sub)
+    try:
+        fd = os.open(name, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC,
+                     0o644, dir_fd=dfd)
+        with os.fdopen(fd, "a", encoding="utf-8") as f:
+            f.write(text)
+    finally:
+        os.close(dfd)
+
+
+def _regular_mtime(root, rel):
+    """st_mtime_ns of root/rel if it is a regular file (no symlink followed anywhere), else None."""
+    try:
+        if _Anchored is not None:
+            a = _Anchored(root, rel)
+            return a.lstat().st_mtime_ns if a.is_file() else None
+        sub, name = _split(rel)
+        dfd = _subdir_fd(root, sub)
+        try:
+            st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+        finally:
+            os.close(dfd)
+        return st.st_mtime_ns if stat.S_ISREG(st.st_mode) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _secret_candidates(path, secrets_name, legacy=None):
+    """[(root, rel), ...] to try in order for one secret file (see SECRETS_DIRNAME above).
+
+    `path` is the old dotfile (CONFIG_PATH / WEBHOOK_SECRET_PATH); the new file sits beside it in
+    SECRETS_DIRNAME, so a test or caller that repoints `path` repoints both."""
+    root = path.parent
+    pair = []
+    for prio, rel in enumerate((f"{SECRETS_DIRNAME}/{secrets_name}", path.name)):
+        t = _regular_mtime(root, rel)
+        if t is not None:
+            pair.append((-t, prio, rel))
+    out = [(root, rel) for _, _, rel in sorted(pair)]
+    if legacy is not None:
+        out.append((legacy.parent, legacy.name))
+    return out
+
+
+def _config_source() -> str:
+    """Relative name of the config file _load_config would read ('' if none). Never a value."""
+    for root, rel in _secret_candidates(CONFIG_PATH, SECRETS_CONFIG_NAME, LEGACY_CONFIG_PATH):
+        if _regular_mtime(root, rel) is not None:
+            return rel
+    return ""
+
+
+def _load_config() -> dict:
+    """Read the server-side config: newest of .booking-secrets/ + the old dotfile, else legacy. {} if none."""
+    for root, rel in _secret_candidates(CONFIG_PATH, SECRETS_CONFIG_NAME, LEGACY_CONFIG_PATH):
+        try:
+            raw = _read_text(root, rel)
+            if raw is not None:
+                return json.loads(raw)
+        except (OSError, ValueError) as e:
+            logger.warning("booking: cannot read config file %s: %s", rel, e)
     return {}
 
 
 def _save_config(data: dict) -> None:
-    """Persist the config file atomically-ish (write then replace)."""
-    tmp = CONFIG_PATH.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(data, indent=2))
-    tmp.replace(CONFIG_PATH)
+    """Persist the config atomically (no-follow temp, then rename) into .booking-secrets/."""
+    _atomic_write_text(CONFIG_PATH.parent, f"{SECRETS_DIRNAME}/{SECRETS_CONFIG_NAME}",
+                       json.dumps(data, indent=2), create_dirs=True)
+
+
+def _save_webhook_secret(value: str) -> None:
+    """Persist the signing secret ('' clears it) into .booking-secrets/."""
+    _atomic_write_text(WEBHOOK_SECRET_PATH.parent, f"{SECRETS_DIRNAME}/{SECRETS_WEBHOOK_NAME}",
+                       value, create_dirs=True)
 
 
 def _api_url() -> str:
@@ -123,6 +326,16 @@ def _username() -> str:
 
 
 def _webhook_secret() -> str:
+    """Signing secret: newest of .booking-secrets/ + the old dotfile, then a legacy config value, then env."""
+    cands = _secret_candidates(WEBHOOK_SECRET_PATH, SECRETS_WEBHOOK_NAME)
+    if cands:   # the newest file decides, even when it is empty ('' = cleared via POST /config)
+        root, rel = cands[0]
+        try:
+            raw = _read_text(root, rel)
+            if raw and raw.strip():
+                return raw.strip()
+        except (OSError, ValueError) as e:
+            logger.warning("booking: cannot read webhook secret file: %s", e)
     cfg = _load_config()
     return cfg.get("webhook_secret") or CAL_WEBHOOK_SECRET_ENV
 
@@ -334,10 +547,53 @@ def _verify_signature(raw_body: bytes, signature: str, secret: str) -> bool:
 def _log_event(record: dict) -> None:
     """Append a webhook event to the per-tenant JSONL log."""
     try:
-        with WEBHOOK_LOG_PATH.open("a") as f:
-            f.write(json.dumps(record) + "\n")
+        _append_text(WEBHOOK_LOG_PATH.parent, WEBHOOK_LOG_PATH.name, json.dumps(record) + "\n")
     except OSError as e:
         logger.error("booking: cannot write event log: %s", e)
+
+
+def _booking_contact(payload: dict) -> list:
+    """[(label, value), ...] — the customer's phone, email and address from a Cal.com/Cal.diy
+    webhook payload, for the OWNER's booking notice. Reads the first attendee, then the booking
+    form `responses` (Cal.com puts a phone question in `attendeePhoneNumber` and an in-person
+    address in `location.optionValue`). Missing fields are simply left out."""
+    attendees = payload.get("attendees") or []
+    att = attendees[0] if attendees and isinstance(attendees[0], dict) else {}
+    responses = payload.get("responses") if isinstance(payload.get("responses"), dict) else {}
+
+    def _resp(key):
+        v = responses.get(key)
+        if isinstance(v, dict):
+            v = v.get("value")
+        return str(v).strip() if isinstance(v, (str, int)) and str(v).strip() else ""
+
+    loc = responses.get("location")
+    loc_kind = loc.get("value") if isinstance(loc, dict) else None
+    loc_opt = str(loc.get("optionValue") or "").strip() if isinstance(loc, dict) else ""
+    # location "phone" = "the organizer calls the attendee": optionValue is the CUSTOMER's number
+    # ("userPhone" is the organizer's own number and is not used).
+    phone = (str(att.get("phoneNumber") or "").strip() or _resp("attendeePhoneNumber")
+             or _resp("phone") or _resp("phoneNumber") or (loc_opt if loc_kind == "phone" else ""))
+    email = str(att.get("email") or "").strip() or _resp("email")
+    address = loc_opt if loc_kind in ("attendeeInPerson", "inPerson", "attendeeAddress") else ""
+    address = address or _resp("address") or _resp("attendeeAddress")
+    out = []
+    for label, value in (("Phone", phone), ("Email", email), ("Address", address)):
+        if value:
+            out.append((label, value))
+    return out
+
+
+def _notify_phones(raw) -> list:
+    """notify_phone may be one string or a list of strings (co-owners). Returns the
+    de-duplicated, order-preserving list of non-empty numbers."""
+    items = raw if isinstance(raw, (list, tuple)) else [raw]
+    out = []
+    for item in items:
+        num = str(item).strip() if isinstance(item, (str, int)) else ""
+        if num and num not in out:
+            out.append(num)
+    return out
 
 
 def notify_sms(event_type: str, payload: dict) -> None:
@@ -356,9 +612,9 @@ def notify_sms(event_type: str, payload: dict) -> None:
     fields (set via the setup wizard, same place the API key lives).
     """
     cfg = _load_config()
-    notify_phone = cfg.get("notify_phone", "")
+    phones = _notify_phones(cfg.get("notify_phone", ""))
     identity = cfg.get("notify_identity", "setup")
-    if not notify_phone:
+    if not phones:
         logger.info("booking: notify_sms skipped for %s — no notify_phone configured "
                     "(set it in Booking Setup)", event_type)
         return
@@ -373,20 +629,22 @@ def notify_sms(event_type: str, payload: dict) -> None:
         "BOOKING_RESCHEDULED": "rescheduled",
     }.get(event_type, "updated")
     msg = f"{customer_name} {verb} '{title}'" + (f" — {start_time}" if start_time and verb != "cancelled" else "") + "."
+    # The owner gets the customer's contact details with the notice (never masked: the owner is the
+    # one who calls the customer back). Only fields the booking actually carries are added.
+    msg += "".join(f"\n{label}: {value}" for label, value in _booking_contact(payload))
 
-    try:
-        NOTIFY_QUEUE_DIR.mkdir(parents=True, exist_ok=True)
-        ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
-        qfile = NOTIFY_QUEUE_DIR / f"{ts}.json"
-        tmp = qfile.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps({
-            "notify_phone": notify_phone, "identity": identity, "body": msg,
-            "event": event_type, "queued_at": datetime.now(timezone.utc).isoformat(),
-        }))
-        tmp.replace(qfile)
-        logger.info("booking: notify_sms queued for %s -> %s", event_type, notify_phone)
-    except OSError as e:
-        logger.error("booking: notify_sms queue write failed: %s", e)
+    # One queue file (= one SMS) per number; the host drain checks each file's single notify_phone.
+    for idx, notify_phone in enumerate(phones):
+        try:
+            ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f") + f"-{idx}"
+            # temp is a dotfile (`.<ts>.json.<random>.tmp`): the host drain's *.json glob skips it
+            _atomic_write_text(NOTIFY_QUEUE_DIR.parent, f"{NOTIFY_QUEUE_DIR.name}/{ts}.json", json.dumps({
+                "notify_phone": notify_phone, "identity": identity, "body": msg,
+                "event": event_type, "queued_at": datetime.now(timezone.utc).isoformat(),
+            }), create_dirs=True)
+            logger.info("booking: notify_sms queued for %s -> ...%s", event_type, notify_phone[-4:])
+        except OSError as e:
+            logger.error("booking: notify_sms queue write failed: %s", e)
 
 
 def crm_record(event_type: str, payload: dict) -> None:
@@ -405,47 +663,96 @@ def crm_record(event_type: str, payload: dict) -> None:
 _FANOUT_EVENTS = {"BOOKING_CREATED", "BOOKING_CANCELLED", "BOOKING_RESCHEDULED"}
 
 
-@booking_bp.route("/api/booking/webhook", methods=["POST"])
+@booking_bp.route(WEBHOOK_PATH, methods=["POST"])
 def webhook():
     """
     Receive a signed Cal.diy webhook, verify it, log it, and fan out to
     InkBox SMS + Twenty CRM for booking lifecycle events.
-    """
-    raw = request.get_data()  # raw bytes — required for HMAC over the exact body
-    signature = request.headers.get("x-cal-signature-256", "")
-    secret = _webhook_secret()
 
-    # If a secret is configured, signature MUST verify. If no secret is set yet
-    # (pre-deploy), we still accept + log but mark it unverified, so wiring can
-    # be tested before the secret is registered with Cal.diy.
-    verified = _verify_signature(raw, signature, secret) if secret else False
-    if secret and not verified:
-        logger.warning("booking webhook: signature verification FAILED")
-        return jsonify({"ok": False, "error": "invalid signature"}), 401
+    FAILS CLOSED (2026-11-19). This route is reachable without a login (Cal's
+    servers carry no Clerk session), so the HMAC is its only credential:
+      - no secret configured            -> 403, nothing logged, nothing sent
+      - missing or wrong signature      -> 401, nothing logged, nothing sent
+    Before this, a tenant with no secret accepted ANY body as verified=false and
+    still queued the owner SMS.
+    """
+    if (request.content_length or 0) > WEBHOOK_MAX_BYTES:
+        return jsonify({"ok": False, "error": "payload too large"}), 413
+    secret = _webhook_secret()
+    if not secret:
+        logger.warning("booking webhook: refused, no webhook secret configured")
+        return jsonify({"ok": False, "error": "webhook not configured",
+                        "code": "webhook_not_configured"}), 403
+    raw = request.get_data()  # raw bytes — required for HMAC over the exact body
+    if len(raw) > WEBHOOK_MAX_BYTES:
+        return jsonify({"ok": False, "error": "payload too large"}), 413
+    signature = request.headers.get("x-cal-signature-256", "")
+    if not _verify_signature(raw, signature, secret):
+        logger.warning("booking webhook: signature verification FAILED (%s)",
+                       "missing" if not signature else "mismatch")
+        return jsonify({"ok": False, "error": "invalid signature",
+                        "code": "invalid_signature"}), 401
 
     try:
         body = json.loads(raw.decode("utf-8")) if raw else {}
     except (ValueError, UnicodeDecodeError):
         return jsonify({"ok": False, "error": "invalid JSON body"}), 400
+    if not isinstance(body, dict):
+        return jsonify({"ok": False, "error": "invalid JSON body"}), 400
 
     event_type = body.get("triggerEvent") or body.get("type") or "UNKNOWN"
+    payload = body.get("payload", body)
+    if not isinstance(payload, dict):
+        payload = {}
 
     record = {
         "received_at": datetime.now(timezone.utc).isoformat(),
         "event": event_type,
-        "verified": verified,
-        "payload": body.get("payload", body),
+        "verified": True,
+        "payload": payload,
     }
     _log_event(record)
 
     if event_type in _FANOUT_EVENTS:
         try:
-            notify_sms(event_type, record["payload"])
-            crm_record(event_type, record["payload"])
+            notify_sms(event_type, payload)
+            crm_record(event_type, payload)
         except Exception as e:  # noqa: BLE001 — never let a fan-out error 500 the webhook
             logger.error("booking webhook fan-out error: %s", e)
 
-    return jsonify({"ok": True, "event": event_type, "verified": verified})
+    return jsonify({"ok": True, "event": event_type, "verified": True})
+
+
+def _public_webhook_gate():
+    """Pre-auth dispatch for EXACTLY `POST /api/booking/webhook`; every other request
+    returns None and goes on to the app's normal Clerk gate."""
+    if request.method != "POST" or request.path != WEBHOOK_PATH:
+        return None
+    return webhook()
+
+
+@booking_bp.record_once
+def _install_public_webhook_gate(state):
+    """Make the webhook reachable by Cal's servers (no Clerk session) WITHOUT an image change.
+
+    app.py's require_auth answers 401 to any path not in its public lists, and a plugin
+    blueprint's own before_request hooks run after it. So the plugin places
+    _public_webhook_gate in the app's before_request chain IMMEDIATELY BEFORE require_auth:
+    the rate limiter, staff-origin gate and WebSocket guard ahead of it still run, the
+    exemption is one exact path + one method, and the handler's HMAC check is the
+    credential. If require_auth is not found (Clerk off = open local mode, or the
+    unconfigured fail-closed mode) nothing is installed and the route keeps whatever
+    protection the app gives it.
+    """
+    funcs = state.app.before_request_funcs.setdefault(None, [])
+    if any(getattr(f, "__name__", "") == "_public_webhook_gate" for f in funcs):
+        return
+    for i, f in enumerate(funcs):
+        if getattr(f, "__name__", "") == "require_auth":
+            funcs.insert(i, _public_webhook_gate)
+            logger.info("booking: %s exempted from the login gate (HMAC-verified)", WEBHOOK_PATH)
+            return
+    logger.info("booking: no require_auth gate found; %s left to the app's own auth", WEBHOOK_PATH)
 
 
 # ---------------------------------------------------------------------------
@@ -476,16 +783,33 @@ def save_config():
       api_url, api_key, username, webhook_secret, notify_phone, notify_identity
     Empty strings are ignored (so saving the wizard without re-typing the key
     keeps the existing key). Send the literal "__CLEAR__" to wipe a field.
-    notify_phone = the business owner's own number, notified on each booking
+    notify_phone = the business owner's own number (or a list of co-owner numbers), notified on each booking
     event (NOT the customer's number — that's per-booking in the payload).
     """
     body = request.get_json(silent=True) or {}
     cfg = _load_config()
-    for key in ("api_url", "api_key", "username", "webhook_secret", "notify_phone", "notify_identity"):
+    # The signing secret goes to its own never-served file, not booking-config.json.
+    if "webhook_secret" in body:
+        val = body["webhook_secret"]
+        try:
+            if val == "__CLEAR__":
+                _save_webhook_secret("")
+                cfg.pop("webhook_secret", None)
+            elif isinstance(val, str) and val.strip():
+                _save_webhook_secret(val.strip())
+                cfg.pop("webhook_secret", None)
+        except OSError as e:
+            logger.error("booking: cannot save webhook secret: %s", e)
+            return jsonify({"ok": False, "error": str(e)}), 500
+    for key in ("api_url", "api_key", "username", "notify_phone", "notify_identity"):
         if key in body:
             val = body[key]
             if val == "__CLEAR__":
                 cfg.pop(key, None)
+            elif key == "notify_phone" and isinstance(val, list):
+                nums = _notify_phones(val)
+                if nums:
+                    cfg[key] = nums
             elif isinstance(val, str) and val.strip():
                 cfg[key] = val.strip()
     try:

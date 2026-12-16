@@ -39,7 +39,15 @@ from routes.music import current_music_state as _music_state
 from services.gateway_manager import gateway_manager
 from services.gateways.compat import is_system_response
 from services.interim_status import DelegatedStatus
+from services import push_turn_hold
 from services.tts import generate_tts_b64 as _tts_generate_b64
+from services.voice_markup import (
+    VoiceMarkupState as _VoiceMarkupState, has_markup as _has_voice_markup,
+    render_segments as _render_voice_segments, strip_markup as _strip_voice_markup,
+    log_timing as _log_voice_timing, _host_of as _voice_host_of,
+    save_generated_audio as _save_generated_audio,
+    resolve_voice as _resolve_voice_spec,
+)
 from tts_providers import get_provider, list_providers, invalidate as _tts_invalidate
 
 logger = logging.getLogger(__name__)
@@ -48,10 +56,45 @@ logger = logging.getLogger(__name__)
 # Constants
 # ---------------------------------------------------------------------------
 
-from services.paths import DB_PATH, VOICE_SESSION_FILE
+from services.paths import DB_PATH, UPLOADS_DIR, VOICE_SESSION_FILE
 
-BRAIN_EVENTS_PATH = Path('/tmp/openvoiceui-events.jsonl')
+from services.events_file import EVENTS_PATH as _EVENTS_PATH  # server-private, not /tmp
+from services.safe_open import Anchored  # no-follow I/O (agent-writable dirs)
+BRAIN_EVENTS_PATH = Path(_EVENTS_PATH)
 MAX_HISTORY_MESSAGES = 20
+
+# ---------------------------------------------------------------------------
+# Company-system per-turn context tag (client-backend-design.md §12, host 250)
+# ---------------------------------------------------------------------------
+_MAX_COMPANY_SYSTEM_TAG_LEN = 299
+
+
+def build_company_system_tag() -> str:
+    """Build the compact (<300 chars) tenant-only [COMPANY_SYSTEM: ...] context tag.
+
+    Enforces client-backend-design.md §12 (host 250):
+    - Strictly < 300 chars (hard-capped).
+    - Tenant-only: reads ONLY this tenant's allowlisted section slugs via the read-only
+      helper in routes/biz (never opens a store here, never leaks PII or free text).
+    - Kill switch: COMPANY_SYSTEM_TAG=0|false|off disables injection.
+    """
+    if os.getenv('COMPANY_SYSTEM_TAG', '1').strip().lower() in ('0', 'false', 'off'):
+        return ''
+    try:
+        from routes.biz import active_company_sections
+        sections = active_company_sections()
+    except Exception:
+        sections = []
+    sections_str = ','.join(sections) if sections else 'none'
+    tag = (
+        f'[COMPANY_SYSTEM: sdk=/jb/v1/jb.js api=/api/biz/v1 sections={sections_str} '
+        f'- business pages MUST use /jb/v1/jb.js; NEVER localStorage for state; '
+        f'no new /api/canvas/data business stores.]'
+    )
+    if len(tag) > _MAX_COMPANY_SYSTEM_TAG_LEN:
+        tag = tag[: _MAX_COMPANY_SYSTEM_TAG_LEN - 4] + '...]'
+    return tag
+
 
 # Vision keyword detection — triggers camera frame analysis via GLM-4V
 _VISION_KEYWORDS = (
@@ -220,6 +263,9 @@ _VOICE_INSTRUCTIONS = (
     "CANVAS HTML RULES (mandatory for every canvas page you create): "
     "NO external CDN scripts — Tailwind CDN, Bootstrap CDN, any <script src='https://...'> are BANNED (break in sandboxed iframes). "
     "All CSS and JS must be inline in <style> and <script> tags only. "
+    "Page state (lists, selections, settings, progress) is saved on the SERVER, never in "
+    "localStorage/sessionStorage/IndexedDB (a page that uses them is rejected on save): "
+    "on load GET /api/canvas/data/<page>-state.json ({} when new); on change POST the JSON back to the same URL. "
     "Google Fonts @import url(...) in <style> is OK. "
     "Dark theme: background #0d1117 or #13141a, text #e2e8f0, accent blue #3b82f6 or amber #f59e0b. "
     "Body: padding:20px; color:#e2e8f0; background:#0a0a0a; "
@@ -1076,8 +1122,10 @@ def _notify_brain(event_type: str, **data) -> None:
     try:
         event = {'type': event_type, 'timestamp': datetime.now().isoformat()}
         event.update(data)
-        with open(BRAIN_EVENTS_PATH, 'a') as f:
-            f.write(json.dumps(event) + '\n')
+        # owner-checked, no-follow append (services/events_file.py): /tmp is
+        # shared with the terminal sandbox user
+        from services.events_file import append_event
+        append_event(event, BRAIN_EVENTS_PATH)
     except Exception:
         pass  # Non-critical
 
@@ -1450,10 +1498,28 @@ def strip_canvas_action_tags(text: str) -> str:
     return ''.join(out)
 
 
-def clean_for_tts(text: str) -> str:
-    """Remove markdown, reasoning tokens, and non-speech characters for TTS."""
+def clean_for_tts(text: str, keep_voice_tags: bool = False) -> str:
+    """Remove markdown, reasoning tokens, and non-speech characters for TTS.
+
+    Voice-tool markup (``[voice:name]...[/voice]``, services/voice_markup.py) is
+    STRIPPED by default so no legacy path ever speaks a tag. ``keep_voice_tags=True``
+    protects the tags through the cleaning (placeholders) for callers that hand the
+    result on to the voice-aware ``_fire_tts``."""
     if not text:
         return ''
+    if not keep_voice_tags:
+        text = _strip_voice_markup(text)
+    elif _has_voice_markup(text):
+        _vtags = []
+
+        def _vt_hold(m):
+            _vtags.append(m.group(0))
+            return f' \ue010{len(_vtags) - 1}\ue011 '
+        from services.voice_markup import _TAG_RE as _VT_RE
+        held = _VT_RE.sub(_vt_hold, text)
+        out = clean_for_tts(held, keep_voice_tags=False)
+        out = re.sub('\ue010(\\d+)\ue011', lambda m: _vtags[int(m.group(1))], out)
+        return re.sub(r'\s+', ' ', out).strip()
 
     # Normalize sloppy tag whitespace FIRST so every strip regex below matches.
     text = normalize_action_tags(text)
@@ -1628,9 +1694,16 @@ def conversation():
         timing    : dict — handshake/llm/tts/total ms
         actions   : list — Gateway tool/lifecycle events (optional)
     """
+    # The turn is open from here until its text_done is written (streaming,
+    # closed in stream_with_offline_relay), the streamed response is closed
+    # (finished OR client gone), or a non-streamed reply is returned. While it
+    # is open, background pushes to this user's sockets are held
+    # (services/push_turn_hold.py) so they do not land mid-reply.
+    _turn_tok = _open_push_turn()
     try:
-        return _conversation_inner()
+        resp = _conversation_inner()
     except Exception as e:
+        _close_push_turn(_turn_tok, 'error')
         import traceback
         tb = traceback.format_exc()
         logger.error(f'FATAL: {tb}')
@@ -1638,6 +1711,45 @@ def conversation():
             'response': 'Something went wrong on my end. Try again?',
             'error': 'Internal server error'
         }), 500
+    return _bind_push_turn(resp, _turn_tok)
+
+
+def _open_push_turn():
+    """Open the push hold for this request's user. Fail-open: None on any error."""
+    try:
+        tok = push_turn_hold.open_turn(getattr(g, 'clerk_user_id', None), label='conversation')
+        g._push_turn_token = tok
+        return tok
+    except Exception as e:
+        logger.warning(f'proactive_push turn hold not opened ({e})')
+        return None
+
+
+def _close_push_turn(tok, reason):
+    try:
+        push_turn_hold.close_turn(tok, reason)
+    except Exception as e:
+        logger.warning(f'proactive_push turn close failed ({e})')
+
+
+def _bind_push_turn(resp, tok):
+    """Close the turn when the response is done with.
+
+    A streamed response closes at its text_done (stream_with_offline_relay) or,
+    at the latest, when the WSGI server closes the response: after the last
+    chunk, or when the client disconnected mid-stream. Anything else (JSON
+    reply, error tuple) is complete as returned."""
+    if tok is None:
+        return resp
+    r = resp[0] if isinstance(resp, tuple) and resp else resp
+    try:
+        if getattr(r, 'is_streamed', False) and hasattr(r, 'call_on_close'):
+            r.call_on_close(lambda: _close_push_turn(tok, 'stream_closed'))
+            return resp
+    except Exception as e:
+        logger.warning(f'proactive_push turn close not bound to the stream ({e})')
+    _close_push_turn(tok, 'response_returned')
+    return resp
 
 
 def _conversation_inner():
@@ -1662,6 +1774,38 @@ def _conversation_inner():
     user_message = data.get('message', '').strip()
     tts_provider = data.get('tts_provider') or os.getenv('DEFAULT_TTS_PROVIDER', 'groq')
     voice = data.get('voice', 'M1')
+    # Agent/API per-utterance override (optional): {"provider": "...", "voice": "..."}
+    # or "provider/voice" or voice/cast name — overrides UI selection for this turn.
+    _tts_override = data.get('tts_override')
+    if _tts_override:
+        try:
+            _spec = None
+            if isinstance(_tts_override, str):
+                _spec = _tts_override.strip()
+            elif isinstance(_tts_override, dict):
+                _ov_p = (_tts_override.get('provider') or _tts_override.get('tts_provider') or '').strip()
+                _ov_v = (_tts_override.get('voice') or _tts_override.get('voice_id') or '').strip()
+                _spec = f'{_ov_p}/{_ov_v}' if (_ov_p and _ov_v) else (_ov_v or _ov_p)
+            if _spec:
+                _op, _ov, _oreason = _resolve_voice_spec(_spec, prefer_provider=tts_provider)
+                if _op and _ov:
+                    logger.info(f'### TTS OVERRIDE (API): {_spec!r} -> {_op}/{_ov} (was {tts_provider}/{voice})')
+                    tts_provider, voice = _op, _ov
+                else:
+                    logger.warning(f'### TTS OVERRIDE (API) ignored ({_spec!r}): {_oreason}')
+        except Exception as _oe:
+            logger.warning(f'### TTS OVERRIDE (API) error: {_oe}')
+    # Voice tool STICK (services/voice_tool_state.py): the owner asked the agent to
+    # speak in another voice from now on. The browser still sends the voice it read
+    # at page load, so the server-side choice wins while it matches the profile.
+    try:
+        from services.voice_tool_state import sticky_override as _vt_sticky
+        _vt = _vt_sticky()
+        if _vt and (_vt[0], _vt[1]) != (tts_provider, voice):
+            logger.info(f"### VOICE TOOL sticky voice: {tts_provider}/{voice} -> {_vt[0]}/{_vt[1]}")
+            tts_provider, voice = _vt
+    except Exception as _vt_err:  # noqa: BLE001 — never break a turn over this
+        logger.warning(f"voice-tool sticky read failed: {_vt_err}")
     session_id = data.get('session_id', 'default')
     ui_context = data.get('ui_context', {})
     identified_person = data.get('identified_person') or None
@@ -1780,18 +1924,22 @@ def _conversation_inner():
     # Vision: if user uploaded an image, analyze it with vision model
     if image_path:
         try:
-            _img_file = Path(image_path).resolve()
-            # Security: only allow files inside uploads/ directories
-            if 'uploads' not in _img_file.parts:
-                raise ValueError(f'Path traversal blocked: {image_path}')
-            if _img_file.is_file() and _img_file.stat().st_size < 20_000_000:  # 20MB safety cap
+            # Security (review 3 of PR #597, B2): image_path comes from the request and
+            # uploads/ is agent-writable. It must be LEXICALLY under the uploads mount
+            # (no resolve(): that follows the agent's symlinks), and every read/write of
+            # the image and its .image-intel sidecar is a no-follow, beneath-root one.
+            # The old check (`'uploads' in resolved.parts`, then I/O by name) let a
+            # planted `uploads/.image-intel -> <any dir>` symlink overwrite any *.json the
+            # server can write with the sidecar.
+            _img_file = Anchored(UPLOADS_DIR, image_path)   # UnsafePath if not under uploads/
+            _intel_file = _img_file.sibling('.image-intel').child(_img_file.name + '.json')
+            if _img_file.is_file() and _img_file.lstat().st_size < 20_000_000:  # 20MB safety cap
                 # Check .image-intel cache first — avoids live API call when image was pre-analyzed
-                _intel_path = _img_file.parent / '.image-intel' / (_img_file.name + '.json')
                 _upload_desc = None
-                if _intel_path.is_file():
+                if _intel_file.is_file():
                     try:
                         import json as _json
-                        _intel = _json.loads(_intel_path.read_text())
+                        _intel = _json.loads(_intel_file.read_text(max_bytes=2_000_000))
                         _cached = _intel.get('analysis', {}).get('description', '').strip()
                         if _cached:
                             _kw = _intel.get('analysis', {}).get('keywords', [])
@@ -1820,7 +1968,8 @@ def _conversation_inner():
                                 '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
                                 '.webp': 'image/webp', '.gif': 'image/gif',
                             }.get(_img_file.suffix.lower(), 'image/jpeg')
-                            _b64 = base64.b64encode(_img_file.read_bytes()).decode()
+                            _img_bytes = _img_file.read_bytes(max_bytes=20_000_000)
+                            _b64 = base64.b64encode(_img_bytes).decode()
                             _gr = _rq.post(
                                 'https://generativelanguage.googleapis.com/v1beta/models/'
                                 f'gemini-2.5-flash:generateContent?key={_gem_key}',
@@ -1846,26 +1995,26 @@ def _conversation_inner():
                                 try:
                                     import hashlib as _hl
                                     import json as _json
-                                    _intel_path.parent.mkdir(exist_ok=True)
-                                    _intel_path.write_text(_json.dumps({
+                                    _intel_file.atomic_write_text(_json.dumps({
                                         'schema': 1,
                                         'file': _img_file.name,
                                         'tenant': os.getenv('JAMBOT_TENANT', ''),
-                                        'sha256': _hl.sha256(_img_file.read_bytes()).hexdigest(),
-                                        'size': _img_file.stat().st_size,
+                                        'sha256': _hl.sha256(_img_bytes).hexdigest(),
+                                        'size': len(_img_bytes),
                                         'source': 'gemini-sync',
                                         'original_name': _img_file.name,
                                         'analyzed_at': datetime.utcnow().isoformat() + 'Z',
                                         'analysis': {'description': _gtxt, 'keywords': [],
                                                      'text_in_image': ''},
-                                    }, indent=1))
+                                    }, indent=1), create_dirs=True,
+                                        mode=None)   # keep an existing sidecar's mode (main wrote in place)
                                 except Exception as _we:
                                     logger.debug('Could not write gemini-sync sidecar: %s', _we)
                         except Exception as _ge:
                             logger.warning('Sync Gemini vision failed (%s) — falling back to '
-                                           'vision@<mesh-domain> queue for %s', _ge, _img_file.name)
+                                           'vision lane queue for %s', _ge, _img_file.name)
                 if _upload_desc is None:
-                    # No cache yet — queue a vision@<mesh-domain> task for this tenant.
+                    # No cache yet — queue a vision lane task for this tenant.
                     # Non-blocking: mesh task, vision agent writes .image-intel sidecar async.
                     # SEC-059: with RESTART_VIA_BROKER=1 this is POST /mesh-task/<tenant> on the
                     # host broker (mesh-send runs on the host side, bound to this tenant); the
@@ -1877,9 +2026,11 @@ def _conversation_inner():
                     # either, so the user must not be told an analysis is coming.
                     _queued = False
                     _tenant = os.getenv('JAMBOT_TENANT', '')
-                    if _tenant:
-                        # Build the HOST path (vision agent runs on host, needs <clients-root>/ path)
-                        _host_img_path = f'<clients-root>/{_tenant}/openvoiceui/uploads/{_img_file.name}'
+                    from services.paths import clients_root as _clients_root
+                    _croot = _clients_root()
+                    if _tenant and _croot is not None:
+                        # Build the HOST path (vision agent runs on host, needs the clients-root path)
+                        _host_img_path = f'{_croot}/{_tenant}/openvoiceui/uploads/{_img_file.name}'
                         _msg_body = (
                             f'image_path: {_host_img_path}\n'
                             f'tenant: {_tenant}\n'
@@ -1898,19 +2049,19 @@ def _conversation_inner():
                             if _hb.via_broker():
                                 _res = _hb.queue_vision_task(_tenant, _subject, _msg_body)
                                 _queued = True
-                                logger.info('Image analysis queued to vision@<mesh-domain> via host broker '
+                                logger.info('Image analysis queued to vision lane via host broker '
                                             'for %s: %s (%s)', _tenant, _img_file.name,
                                             _res.get('delivered', ''))
                             else:
                                 _queued = _hb.queue_vision_task_legacy(_tenant, _subject, _msg_body)
                                 if _queued:
-                                    logger.info('Image analysis queued to vision@<mesh-domain> via openclaw-%s: %s',
+                                    logger.info('Image analysis queued to vision lane via openclaw-%s: %s',
                                                 _tenant, _img_file.name)
                         except _hb.BrokerError as _be:
-                            logger.error('vision@<mesh-domain> queue FAILED via host broker tenant=%s file=%s: %s',
+                            logger.error('vision lane queue FAILED via host broker tenant=%s file=%s: %s',
                                          _tenant, _img_file.name, _be)
                         except Exception as _se:
-                            logger.warning('Failed to queue vision task to vision@<mesh-domain>: %s', _se)
+                            logger.warning('Failed to queue vision task to vision lane: %s', _se)
                     # Do not promise an analysis that was never queued.
                     # The path matters as much as the status: without it, agents guess
                     # (/app/runtime/uploads/ is readable by exec/read but REJECTED by the
@@ -1928,7 +2079,7 @@ def _conversation_inner():
                             'need the image tool on an upload, it only accepts workspace paths like '
                             'the above — it rejects /app/runtime/uploads/.'
                         )
-                        logger.info('Image routed to vision@<mesh-domain>: %s', _img_file.name)
+                        logger.info('Image routed to vision lane: %s', _img_file.name)
                     else:
                         _upload_desc = (
                             f'Image saved in your workspace uploads folder: uploads/{_img_file.name} '
@@ -2245,6 +2396,24 @@ def _conversation_inner():
     except Exception:
         pass  # Profile system not available — skip gracefully
 
+    # Unprompted-speech switch (2026-11-24, an owner: "Don't talk to me on the Mac mini").
+    # A profile with conversation.speak_unprompted = false gets its session-start
+    # greeting, and any turn the browser marks unprompted (an untagged canvas
+    # auto-speak), as TEXT ONLY: no TTS is generated and the stream ends with
+    # no_audio so the browser re-opens the mic exactly as for a silent reply.
+    # Replies to what the user says are untouched. Default (unset/true) unchanged.
+    _quiet_turn = False
+    if user_message == '__session_start__' or data.get('unprompted') is True:
+        try:
+            from routes.profiles import speaks_unprompted as _speaks_unprompted
+            if not _speaks_unprompted():
+                _quiet_turn = True
+                skip_tts = True
+                logger.info('### UNPROMPTED TURN shown as text only '
+                            '(profile conversation.speak_unprompted=false)')
+        except Exception:
+            pass
+
     # Greetings are short by design ("Hey, what's up?") — with the 40-char
     # minimum they never hit a mid-stream sentence boundary, so greeting TTS
     # only fired at text_done (issue #81: 5-38s first-audio latency on
@@ -2299,7 +2468,7 @@ def _conversation_inner():
             try:
                 _gate_path = '/app/runtime/uploads/.mesh-admin-session'
                 _ts_iso = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
-                with open(_gate_path, 'w', encoding='utf-8') as _gf:
+                with Anchored('/app/runtime/uploads', _gate_path).open('w') as _gf:  # no-follow
                     _gf.write(f'admin={_clerk_uid}\nrefreshed_at={_ts_iso}\nsource=conversation.py auto-refresh\n')
             except Exception as _ge:
                 logger.warning(f'mesh-gate refresh failed (non-fatal): {_ge}')
@@ -2327,6 +2496,15 @@ def _conversation_inner():
             )
     except Exception as _se:
         logger.warning(f'CANVAS_STYLE injection failed (non-fatal): {_se}')
+
+    # Inject [COMPANY_SYSTEM: ...] (client-backend-design.md §12, host 250).
+    # Compact (<300 chars), tenant-only (own allowlisted section slugs only, zero PII).
+    try:
+        _cs_tag = build_company_system_tag()
+        if _cs_tag:
+            static_parts.append(_cs_tag)
+    except Exception as _cse:
+        logger.warning(f'COMPANY_SYSTEM injection failed (non-fatal): {_cse}')
 
     # Inject voice assistant instructions so the agent knows about action tags.
     # This must be in-app (not workspace files) so it works out of the box.
@@ -2675,6 +2853,9 @@ def _conversation_inner():
                     # If one sentence falls back to a different provider, all subsequent
                     # sentences use the same fallback to keep the voice consistent.
                     _tts_fallback_state = {}
+                    # Voice-tool markup state for THIS reply (services/voice_markup.py).
+                    _voice_markup_state = _VoiceMarkupState()
+                    _voice_turn_marked = {'v': False}
 
                     # --- Dynamic status: describe what the agent is actually doing ---
                     _TOOL_DESCRIPTIONS = {
@@ -2703,25 +2884,52 @@ def _conversation_inner():
                             return "Going through a few steps, almost there."
                         return "Still on it, one moment."
 
-                    def _fire_tts(raw_text):
+                    def _fire_tts(raw_text, _presplit=None):
                         """Start TTS for raw_text. Parallel or sequential per profile config.
-                        Returns (done_event, result)."""
+                        Returns (done_event, result). ``_presplit`` = voice-tool segments
+                        already split by _fire_tts_multi (the markup state is not touched)."""
                         done = threading.Event()
                         result = {'audio': None, 'error': None}
                         if skip_tts:
                             done.set()
                             return (done, result)
+                        # Voice-tool markup: split NOW, in stream order (the open
+                        # [voice:x] carries across sentences), before any thread runs.
+                        _segments = _presplit
+                        if _segments is None and (_voice_markup_state.active or _has_voice_markup(raw_text)):
+                            _segments = _voice_markup_state.split(raw_text)
                         def _run():
                             try:
                                 t0 = time.time()
-                                cleaned = clean_for_tts(raw_text)
-                                t_clean = time.time()
-                                if cleaned and cleaned.strip():
+                                if _segments is not None:
+                                    _vt_events = []
+                                    result['audio'] = _render_voice_segments(
+                                        _segments,
+                                        default_provider=tts_provider,
+                                        default_voice=voice or 'M1',
+                                        default_generate=lambda _t: _tts_generate_b64(
+                                            _t, voice=voice or 'M1', tts_provider=tts_provider,
+                                            fallback_state=_tts_fallback_state),
+                                        clean=clean_for_tts,
+                                        events=_vt_events,
+                                    )
+                                    logger.info(f"### VOICE TOOL segments: {_vt_events}")
+                                    cleaned = ' '.join(t for _, t in _segments)
+                                    t_clean = t0
+                                else:
+                                    cleaned = clean_for_tts(raw_text)
+                                    t_clean = time.time()
+                                if _segments is None and cleaned and cleaned.strip():
                                     result['audio'] = _tts_generate_b64(
                                         cleaned, voice=voice or 'M1',
                                         tts_provider=tts_provider,
                                         fallback_state=_tts_fallback_state
                                     )
+                                    _log_voice_timing({
+                                        'kind': 'chunk', 'provider': tts_provider, 'used': voice,
+                                        'host': _voice_host_of(tts_provider), 'chars': len(cleaned),
+                                        'gen_ms': int((time.time() - t_clean) * 1000),
+                                        'ok': bool(result['audio'])})
                                 t_done = time.time()
                                 logger.info(
                                     f"### TTS TIMING: clean={int((t_clean-t0)*1000)}ms "
@@ -2748,12 +2956,38 @@ def _conversation_inner():
                             _run()  # sequential — block until this sentence is done
                         return done, result
 
+                    def _fire_tts_multi(raw_text):
+                        """Like _fire_tts, but a voice-tool reply becomes ONE pending entry
+                        PER SEGMENT, so segment 1 plays as soon as it is ready instead of
+                        after the slowest voice (sequenced streaming). Returns a list."""
+                        if skip_tts or not (_voice_markup_state.active or _has_voice_markup(raw_text)):
+                            return [_fire_tts(raw_text)]
+                        _voice_turn_marked['v'] = True
+                        return [_fire_tts(None, _presplit=[seg])
+                                for seg in _voice_markup_state.split(raw_text)] or [_fire_tts('')]
+
+                    _first_audio_logged = {'done': False}
+
                     def _audio_event(audio_b64, chunk_idx, tts_ms=0, fmt=None):
                         """Build an audio SSE event dict with gap config."""
+                        if not _first_audio_logged['done']:
+                            _first_audio_logged['done'] = True
+                            _log_voice_timing({
+                                'kind': 'turn', 'ttfa_ms': int((time.time() - t_request_start) * 1000),
+                                'provider': tts_provider, 'used': voice,
+                                'markup': _voice_turn_marked['v']})
+                        _fmt = fmt or _detect_audio_fmt(audio_b64)
+                        _saved_url = _save_generated_audio(
+                            audio_b64,
+                            provider=tts_provider,
+                            voice=voice or 'default',
+                            audio_format=_fmt,
+                            tag='multi' if _voice_turn_marked['v'] else 'live',
+                        )
                         evt = {
                             'type': 'audio',
                             'audio': audio_b64,
-                            'audio_format': fmt or _detect_audio_fmt(audio_b64),
+                            'audio_format': _fmt,
                             'chunk': chunk_idx,
                             'total_chunks': None,
                             'timing': {
@@ -2761,6 +2995,8 @@ def _conversation_inner():
                                 'total_ms': int((time.time() - t_request_start) * 1000),
                             },
                         }
+                        if _saved_url:
+                            evt['audio_url'] = _saved_url
                         if _inter_sentence_gap_ms:
                             evt['gap_ms'] = _inter_sentence_gap_ms
                         return json.dumps(evt) + '\n'
@@ -2930,7 +3166,7 @@ def _conversation_inner():
                                 sentence, _tts_buf = _extract_sentence(_tts_buf, min_len=_eff_min)
                                 if sentence:
                                     logger.info(f"### TTS sentence (streaming): {sentence[:80]}")
-                                    _tts_pending.append(_fire_tts(sentence))
+                                    _tts_pending.extend(_fire_tts_multi(sentence))
                                     _answer_tts_fired = True
                             yield json.dumps({'type': 'delta', 'text': evt['text']}) + '\n'
                             # Flush any TTS chunks that finished while text was streaming —
@@ -2996,7 +3232,7 @@ def _conversation_inner():
                             # Flush any buffered TTS text from streaming deltas
                             _remaining_interim = _tts_buf.strip()
                             if _remaining_interim:
-                                _tts_pending.append(_fire_tts(_remaining_interim))
+                                _tts_pending.extend(_fire_tts_multi(_remaining_interim))
                                 _tts_buf = ''
 
                             # Fallback: no sentences extracted mid-stream, fire TTS
@@ -3010,9 +3246,9 @@ def _conversation_inner():
                             # 2026-09-15 — same 217-char sentence TTS'd twice).
                             if (not _tts_pending and interim_response
                                     and (_chunks_sent == 0 or not _answer_tts_fired)):
-                                tts_text_interim = clean_for_tts(interim_response)
+                                tts_text_interim = clean_for_tts(interim_response, keep_voice_tags=True)
                                 if tts_text_interim and tts_text_interim.strip():
-                                    _tts_pending.append(_fire_tts(tts_text_interim))
+                                    _tts_pending.extend(_fire_tts_multi(tts_text_interim))
 
                             # Flush all pending TTS audio immediately. Bounded per-chunk
                             # wait (TTS-2) so a hung provider can't stall the interim
@@ -3478,7 +3714,7 @@ def _conversation_inner():
                                 if _double_empty_restart_count <= _DOUBLE_EMPTY_MAX_RESTARTS:
                                     try:
                                         _flag_path = Path('/app/runtime/uploads/.restart-openclaw.flag')
-                                        _flag_path.write_text(
+                                        Anchored('/app/runtime/uploads', _flag_path).write_text(  # no-follow
                                             f'double-empty at {__import__("datetime").datetime.utcnow().isoformat()}Z'
                                         )
                                         logger.warning(
@@ -3807,7 +4043,7 @@ def _conversation_inner():
                             # Fire TTS for any remaining buffered text
                             _remaining = _tts_buf.strip()
                             if _remaining:
-                                _tts_pending.append(_fire_tts(_remaining))
+                                _tts_pending.extend(_fire_tts_multi(_remaining))
                                 _tts_buf = ''
 
                             # Fallback: no sentences extracted (very short response).
@@ -3820,10 +4056,14 @@ def _conversation_inner():
                             # went out, streaming TTS already covered the text.
                             if (not _tts_pending and full_response
                                     and (_chunks_sent == 0 or not _answer_tts_fired)):
-                                tts_text = clean_for_tts(full_response)
+                                tts_text = clean_for_tts(full_response, keep_voice_tags=True)
                                 if tts_text and tts_text.strip():
-                                    _tts_pending.append(_fire_tts(tts_text))
+                                    _tts_pending.extend(_fire_tts_multi(tts_text))
 
+                            if _quiet_turn:
+                                # skip_tts placeholders carry no audio; drop them so the
+                                # no_audio below re-opens the mic (speak_unprompted=false).
+                                _tts_pending.clear()
                             if not _tts_pending:
                                 logger.info('Skipping TTS — no speakable text')
                                 # Tell the frontend there's no audio coming so it can
@@ -3974,6 +4214,9 @@ def _conversation_inner():
                         else:
                             logger.info(f"### STREAM EXIT drained {len(_remaining_evts)} stale tts_ready wake-ping(s) (already flushed)")
 
+                # Read in the request context: the generator body runs after it.
+                _push_turn_tok = getattr(g, '_push_turn_token', None)
+
                 def stream_with_offline_relay():
                     """stream-offline-relay: pass every chunk through
                     unchanged. Only when the client is gone (the WSGI server
@@ -3989,6 +4232,9 @@ def _conversation_inner():
                             if not text_done_sent and isinstance(chunk, str) \
                                     and '"type": "text_done"' in chunk[:40]:
                                 text_done_sent = True
+                                # The reply is out: release pushes held during
+                                # the turn (services/push_turn_hold.py).
+                                _close_push_turn(_push_turn_tok, 'text_done')
                     except GeneratorExit:
                         inner.close()
                         if not text_done_sent and not user_message.startswith('__'):
@@ -4107,9 +4353,17 @@ def _conversation_inner():
     # Generate TTS audio
     t_tts_start = time.time()
     audio_base64 = None
-    if tts_text and tts_text.strip():
-        audio_base64 = _tts_generate_b64(tts_text, voice=voice or 'M1',
-                                          tts_provider=tts_provider)
+    if tts_text and tts_text.strip() and not _quiet_turn:
+        if _has_voice_markup(ai_response):
+            audio_base64 = _render_voice_segments(
+                _VoiceMarkupState().split(ai_response),
+                default_provider=tts_provider, default_voice=voice or 'M1',
+                default_generate=lambda _t: _tts_generate_b64(
+                    _t, voice=voice or 'M1', tts_provider=tts_provider),
+                clean=clean_for_tts)
+        else:
+            audio_base64 = _tts_generate_b64(tts_text, voice=voice or 'M1',
+                                              tts_provider=tts_provider)
         if audio_base64 is None:
             metrics['tts_success'] = 0
             metrics['tts_error'] = 'TTS generation failed'
@@ -4289,7 +4543,11 @@ def conversation_interject():
         steered = gateway_manager.send_steer(message, session_key)
         if steered:
             record_recent_steer(session_key, message)
-        action = 'queued'
+        # Say what happened. This said 'queued' even when send_steer returned False (a gateway
+        # with no steer: comms-brain, every tenant since 2026-12-04), and the message was gone
+        # (test-dev 2026-12-05 16:36Z: an owner's photo message). The client sends an
+        # undelivered one as the next turn.
+        action = 'queued' if steered else 'not_delivered'
         logger.info(
             f"### INTERJECT [context] session={session_key} action={action} "
             f"source={source} text={message!r}"
@@ -4299,7 +4557,7 @@ def conversation_interject():
         steered = gateway_manager.send_steer(message, session_key)
         if steered:
             record_recent_steer(session_key, message)
-        action = 'steered'
+        action = 'steered' if steered else 'not_delivered'
         logger.info(
             f"### INTERJECT [steer] session={session_key} action={action} "
             f"source={source} text={message!r}"
@@ -4366,20 +4624,25 @@ def conversation_interject():
             logger.error(f'### FAST LANE failed, falling back to steer: {_fle}')
             # Fallback: steer mode
             steered = gateway_manager.send_steer(message, session_key)
-            action = 'steered'
+            action = 'steered' if steered else 'not_delivered'
             logger.info(
                 f"### INTERJECT [fast_lane→steer fallback] session={session_key} "
                 f"source={source} text={message!r}"
             )
 
-    # Log the interjected message as a user turn for transcript
-    log_conversation('user', message, session_id='default')
+    # Log the interjected message as a user turn for transcript. An undelivered one is logged
+    # when the client sends it as its own turn, not twice.
+    if steered:
+        log_conversation('user', message, session_id='default')
 
     return jsonify({
         'ok': True,
         'lane': lane,
         'action': action,
         'steered': steered if lane != 'context' else None,
+        # True only when the gateway took it into the running turn. False = it was NOT
+        # delivered; the caller must send it as its own turn.
+        'delivered': bool(steered),
     })
 
 
@@ -4773,6 +5036,30 @@ def _clone_error_response(err, provider_id):
     return resp
 
 
+def _public_upload_url(rel: str) -> str:
+    """A link to /uploads/<rel> that an OUTSIDE service (fal.ai) can fetch.
+
+    The request host is used when it is public; an internal caller (the agent on
+    http://openvoiceui:5001) gets OVU_PUBLIC_BASE_URL or https://<JAMBOT_TENANT>.jam-bot.com.
+    Signed (1 h) when UPLOADS_SIGNING_KEY is set, because uploads are private under
+    UPLOADS_AUTH_MODE=enforce and an unsigned link answers 401 to the provider."""
+    from urllib.parse import urlsplit
+    host = urlsplit(request.host_url).hostname or ''
+    if '.' in host and host not in ('127.0.0.1',) and not host.startswith('openvoiceui'):
+        base = f"https://{request.host}"
+    else:
+        tenant = os.getenv('JAMBOT_TENANT', '').strip()
+        base = (os.getenv('OVU_PUBLIC_BASE_URL', '').strip()
+                or (f"https://{tenant}.jam-bot.com" if tenant else request.host_url)).rstrip('/')
+    try:
+        from services.upload_links import signed_url, signing_configured
+        if signing_configured():
+            return signed_url(f'/uploads/{rel}', 3600, base_url=base)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"clone: could not sign upload link ({e}); using a plain link")
+    return f"{base}/uploads/{rel}"
+
+
 @conversation_bp.route('/api/tts/clone', methods=['POST'])
 def tts_clone_voice():
     """
@@ -4826,6 +5113,22 @@ def tts_clone_voice():
                 return jsonify({'error': 'audio_url is required'}), 400
             if not name:
                 return jsonify({'error': 'name is required'}), 400
+            # An agent may name a file it already saved: "/uploads/<file>". Hand the
+            # provider a SIGNED public link (uploads are private under enforce, and
+            # an internal caller's host_url is not reachable from fal.ai) and the
+            # local path (file-upload providers such as qwen3-gpu).
+            if audio_url.startswith('/uploads/'):
+                from services.paths import UPLOADS_DIR
+                _rel = audio_url[len('/uploads/'):].split('?', 1)[0]
+                if not _rel or '..' in _rel.split('/'):
+                    return jsonify({'error': 'bad audio_url path'}), 400
+                try:
+                    if not Anchored(UPLOADS_DIR, _rel).is_file():
+                        return jsonify({'error': f'no such upload: {audio_url}'}), 404
+                except Exception:
+                    return jsonify({'error': 'bad audio_url path'}), 400
+                save_path = UPLOADS_DIR / _rel
+                audio_url = _public_upload_url(_rel)
 
         elif 'audio' in request.files:
             from services.paths import UPLOADS_DIR
@@ -4847,8 +5150,9 @@ def tts_clone_voice():
             safe_name = f"voice_clone_{uuid.uuid4().hex[:12]}{ext}"
             UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
             save_path = UPLOADS_DIR / safe_name
-            audio_file.save(str(save_path))
-            audio_url = f"{request.host_url.rstrip('/')}/uploads/{safe_name}"
+            with Anchored(UPLOADS_DIR, safe_name).open('wb') as _out:  # no-follow
+                audio_file.save(_out)
+            audio_url = _public_upload_url(safe_name)
         else:
             return jsonify({
                 'error': 'Send JSON with audio_url or multipart form with audio file'
@@ -4913,6 +5217,11 @@ def tts_clone_voice():
                 'job_id': result.job_id,
             }), 500
 
+        try:  # the new voice is usable by the voice tool at once
+            from services import voice_markup as _vm
+            _vm._CAT_CACHE['data'] = None
+        except Exception:
+            pass
         return jsonify({
             'status': 'ok',
             'provider': provider_id,

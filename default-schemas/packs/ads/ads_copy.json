@@ -1,0 +1,69 @@
+{
+  "collection": "ads_copy",
+  "label": "Ad copy",
+  "label_plural": "Ad copy",
+  "title_field": "name",
+  "description": "Ad copy the agent drafts (was ad-copy.json). A draft is a plan; what is live comes from the ads store's ads/assets rows.",
+  "required": [
+    "name"
+  ],
+  "fields": {
+    "name": {
+      "type": "string",
+      "label": "Name"
+    },
+    "ad_group": {
+      "type": "string",
+      "label": "Ad group"
+    },
+    "lane": {
+      "type": "string",
+      "label": "Lane"
+    },
+    "status": {
+      "type": "enum",
+      "label": "Status",
+      "values": [
+        "draft",
+        "approved",
+        "sent",
+        "live",
+        "retired"
+      ]
+    },
+    "headlines": {
+      "type": "list",
+      "items": "string",
+      "label": "Headlines"
+    },
+    "descriptions": {
+      "type": "list",
+      "items": "string",
+      "label": "Descriptions"
+    },
+    "final_url": {
+      "type": "url",
+      "label": "Landing page"
+    },
+    "body": {
+      "type": "text",
+      "label": "Notes (open text)",
+      "description": "Free text the agent or a person writes: anything that does not fit a field. Never parsed for numbers."
+    },
+    "details": {
+      "type": "object",
+      "label": "More details",
+      "description": "Open structured extras (options, links, values, how-to steps). Shown as-is; never a measured number."
+    },
+    "source_ref": {
+      "type": "string",
+      "label": "Where this came from",
+      "description": "The message, file or mesh id this record was written from (provenance)."
+    },
+    "legacy_id": {
+      "type": "string",
+      "label": "Old id",
+      "description": "The id this had in the tenant's old workspace file, kept so a migration never loses the link."
+    }
+  }
+}

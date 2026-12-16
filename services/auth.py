@@ -171,6 +171,18 @@ def verify_clerk_token(token: str) -> Optional[str]:
 
     Returns None if the token is missing, malformed, or invalid.
     """
+    claims = verify_clerk_claims(token)
+    return claims.get('sub') if claims else None
+
+
+def verify_clerk_claims(token: str) -> Optional[dict]:
+    """Verify a Clerk JWT exactly as verify_clerk_token does and return its whole payload, or None.
+
+    For a caller that must also read `azp` (the authorized party): Clerk sets it to the Origin header of
+    the browser request to its Frontend API that minted the token, and minting needs the httpOnly
+    `__client` cookie on the FAPI domain, which no page script can read. So `azp` says which ORIGIN's
+    page asked for this token (routes/biz.py binds the staff surface to its own origin with it).
+    """
     if not token:
         return None
 
@@ -204,7 +216,7 @@ def verify_clerk_token(token: str) -> Optional[str]:
             if _ALLOWED_USER_IDS and user_id not in _ALLOWED_USER_IDS:
                 logger.warning('Clerk auth: user_id=%s not in ALLOWED_USER_IDS — access denied', user_id)
                 return None
-            return user_id
+            return payload
         except jwt.ExpiredSignatureError:
             logger.info('Token expired')
             return None
@@ -226,6 +238,7 @@ TOKEN_OK = 'ok'                    # verifies now (it raced a refresh)
 TOKEN_ABSENT = 'absent'            # nothing presented
 TOKEN_EXPIRED = 'expired'          # genuine signature, exp in the past: a stale session cookie
 TOKEN_NOT_ALLOWED = 'not-allowed'  # genuine and current, but the user is not in ALLOWED_USER_IDS
+TOKEN_ALLOWLIST_EMPTY = 'allowlist-empty'  # misconfigured instance (Clerk on, ALLOWED_USER_IDS empty): fails closed, NOT "another business"
 TOKEN_NO_KEYS = 'no-keys'          # this instance could not load its JWKS
 TOKEN_INVALID = 'invalid'          # malformed, forged, or signed by another Clerk instance
 
@@ -252,8 +265,9 @@ def token_failure_reason(token: Optional[str]) -> str:
         user_id = payload.get('sub')
         if not user_id:
             return TOKEN_INVALID
-        if (_CLERK_CONFIGURED and not _ALLOWED_USER_IDS) or (
-                _ALLOWED_USER_IDS and user_id not in _ALLOWED_USER_IDS):
+        if _CLERK_CONFIGURED and not _ALLOWED_USER_IDS:
+            return TOKEN_ALLOWLIST_EMPTY   # everyone is refused, so it says nothing about "another business" (401, fail closed)
+        if _ALLOWED_USER_IDS and user_id not in _ALLOWED_USER_IDS:
             return TOKEN_NOT_ALLOWED
         return TOKEN_OK
     return TOKEN_INVALID

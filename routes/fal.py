@@ -26,6 +26,8 @@ import requests as http
 from flask import Blueprint, jsonify, request
 
 from services.paths import UPLOADS_DIR
+from services.safe_open import Anchored  # no-follow I/O (agent-writable dirs)
+from services.agent_image_gate import agent_image_refusal  # agents never build images (Mike 2026-11-27)
 
 logger = logging.getLogger(__name__)
 fal_bp = Blueprint('fal', __name__)
@@ -81,13 +83,16 @@ def _save_generated_image(url: str, ext_hint: str = 'jpg') -> str:
     path = UPLOADS_DIR / filename
     r = http.get(url, timeout=60)
     r.raise_for_status()
-    path.write_bytes(r.content)
+    Anchored(UPLOADS_DIR, filename).write_bytes(r.content)  # no-follow
     logger.info('fal: saved generated image → %s (%d bytes)', path, path.stat().st_size)
     return f'/uploads/{filename}'
 
 
 @fal_bp.route('/api/fal/image', methods=['POST'])
 def fal_image():
+    refused = agent_image_refusal('/api/fal/image')   # agents never build images; checked before the key
+    if refused:
+        return refused
     if not FAL_KEY:
         return jsonify({'error': 'FAL_KEY not configured on server'}), 500
 
