@@ -109,19 +109,37 @@ def _who():
     return ('clerk', uid) if uid else (None, None)
 
 
-def _gate():
-    """None when the caller may read the Hub, else the response that refuses it."""
+def _is_clerk_admin(kind: str | None, detail: str | None) -> bool:
+    """Fail-closed Clerk admin check matching app.py (services.auth.is_admin_user)."""
+    if kind != 'clerk' or not detail:
+        return False
+    try:
+        from services.auth import is_admin_user
+        return bool(is_admin_user(detail))
+    except Exception as exc:                       # noqa: BLE001 -- fail closed
+        logger.warning('hub: admin check failed closed: %s', exc)
+        return False
+
+
+def _gate_actor():
+    """Return (refused_response_or_None, is_admin)."""
     kind, detail = _who()
     if kind in ('clerk', 'agent', 'local'):
-        return None
+        return None, _is_clerk_admin(kind, detail)
     if kind == 'refused':
-        return jsonify({'error': 'This agent key is not valid for this business', 'code': detail}), 403
+        return (jsonify({'error': 'This agent key is not valid for this business', 'code': detail}), 403), False
     accept = request.headers.get('Accept', '')
     if request.method == 'GET' and 'text/html' in accept and not request.headers.get('X-Requested-With'):
-        return redirect('/?redirect=/hub/', code=302)
-    return jsonify({'error': 'Unauthorized', 'code': 'auth_required',
-                    'accepted_credentials': ['Authorization: Bearer <Clerk session JWT>', '__session cookie (Clerk)',
-                                             'X-Agent-Key: <AGENT_API_KEY> (this business only)']}), 401
+        return redirect('/?redirect=/hub/', code=302), False
+    return (jsonify({'error': 'Unauthorized', 'code': 'auth_required',
+                     'accepted_credentials': ['Authorization: Bearer <Clerk session JWT>', '__session cookie (Clerk)',
+                                              'X-Agent-Key: <AGENT_API_KEY> (this business only)']}), 401), False
+
+
+def _gate():
+    """None when the caller may read the Hub, else the response that refuses it."""
+    refused, _ = _gate_actor()
+    return refused
 
 
 def _pin() -> dict:
@@ -212,19 +230,21 @@ def hub_version():
 
 @hub_bp.get('/hub/<path:rel>')
 def hub_file(rel):
-    refused = _gate()
+    refused, is_admin = _gate_actor()
     if refused is not None:
         return refused
     if rel == 'ext/manifest.json':
         from services import extensions as _extensions
-        return _no_store(jsonify(_extensions.get_hub_ext_manifest(current_app)))
+        return _no_store(jsonify(_extensions.get_hub_ext_manifest(current_app, is_admin=is_admin)))
     if rel.startswith('ext/assets/'):
         from services import extensions as _extensions
         rest = rel[len('ext/assets/'):]
         ext_name, sep, asset_rel = rest.partition('/')
         if not sep or not ext_name or not asset_rel:
             return jsonify({'error': 'Not found', 'code': 'not_found'}), 404
-        status, asset_path, mime = _extensions.resolve_hub_ext_asset(ext_name, asset_rel, current_app)
+        status, asset_path, mime = _extensions.resolve_hub_ext_asset(
+            ext_name, asset_rel, current_app, is_admin=is_admin
+        )
         if status == 'forbidden':
             return jsonify({'error': 'Forbidden', 'code': 'forbidden'}), 403
         if status != 'ok' or asset_path is None or mime is None:
