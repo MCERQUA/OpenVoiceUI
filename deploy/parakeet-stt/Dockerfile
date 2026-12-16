@@ -50,6 +50,18 @@ ENV HF_HOME=/home/appuser/.cache/huggingface
 # Cap glibc malloc arenas: threaded onnxruntime otherwise spawns many arenas that fragment and are never
 # returned to the OS after the idle unload (see malloc_trim in server.py _unload_if_idle).
 ENV MALLOC_ARENA_MAX=2
+# malloc_trim(0) alone did not hand the freed model back: glibc's dynamic mmap threshold climbs after the first
+# large free, so onnxruntime's later big buffers land in the heap and stay mapped (measured: ~2.6 GB kept in swap
+# for 39 h after an idle unload). Pinning the mmap threshold at 128 KiB keeps big buffers mmap'd (returned to the
+# kernel on free) and the trim threshold makes glibc trim the heap top on its own. Measured with these set:
+# ~71 MB RSS + ~15 MB swap after a real load and the 900 s idle unload (was ~8 MB RSS + ~2.6 GB swap).
+# Baked into the image so a container started outside the launcher script keeps the fix.
+ENV MALLOC_MMAP_THRESHOLD_=131072 \
+    MALLOC_TRIM_THRESHOLD_=131072
+# Load the model on first request, not at container start: a restart no longer pins ~2 GB nobody asked for.
+# The first request after a start pays the same few-second load as the first request after an idle unload.
+# Set PARAKEET_WARM_ON_START=1 at run time to warm on start again.
+ENV PARAKEET_WARM_ON_START=0
 RUN python3 -c "import onnx_asr; onnx_asr.load_model('istupakov/parakeet-tdt-0.6b-v3-onnx')" \
     && du -sh /home/appuser/.cache/huggingface || true
 
