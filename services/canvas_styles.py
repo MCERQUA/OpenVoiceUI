@@ -300,6 +300,13 @@ def lint_page_html(html: str) -> list[str]:
         issues.append('MISSING-VIEWPORT: add <meta name="viewport" content="width=device-width, initial-scale=1">')
     if 'page-icon' not in low:
         issues.append('MISSING-PAGE-ICON: add <meta name="page-icon" content="..."> for the desktop icon.')
+    try:
+        from services.canvas_storage_guard import find_browser_storage, lint_issue
+        _storage_issue = lint_issue(find_browser_storage(html))
+    except Exception:
+        _storage_issue = None
+    if _storage_issue:
+        issues.append(_storage_issue)
     active = get_active_style_id()
     if active:
         style = get_style(active)
@@ -424,7 +431,7 @@ def base_css_for(style_id: str | None) -> bytes:
     wins": a :where(h2){color:...} rule still MATCHES the h2, and any matching
     rule beats inheritance. With the legacy dark heading token (#ffffff) every
     light page that coloured its body/cards but let headings inherit rendered
-    white titles on white cards (globex coi-approval, 2026-11-30: h1 1.08:1, h2
+    white titles on white cards (a tenant approval page, 2026-11-30: h1 1.08:1, h2
     1:1). Headings now inherit the colour of the section they sit in, which is
     the colour the page author chose for that section.
     """

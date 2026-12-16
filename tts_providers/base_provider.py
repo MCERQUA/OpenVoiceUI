@@ -318,8 +318,8 @@ class TTSVoiceNotFoundError(TTSProviderError):
 # hard-coded tuple, so a new provider (e.g. the GPU lane's qwen3-gpu) plugs in
 # without touching the route.
 
-#: Error enum, spec §2.4, plus the six codes of the GPU wire (mac-claude's
-#: voice-clone-gpu-wire-v0 §4, accepted by host 2026-11-07). Each code maps to
+#: Error enum, spec §2.4, plus the six codes of the GPU wire (the GPU lane's
+#: voice-clone-gpu-wire-v0 §4, accepted 2026-11-07). Each code maps to
 #: one HTTP status in the route.
 CLONE_ERROR_CODES = (
     'unavailable', 'busy', 'bad_audio', 'quota',

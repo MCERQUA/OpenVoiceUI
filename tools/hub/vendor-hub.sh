@@ -21,6 +21,12 @@ git -C "$SRC" archive "$COMMIT" public | tar -x -C "$TMP"
 [ -f "$TMP/public/index.html" ] || { echo "vendor-hub: $COMMIT has no public/index.html" >&2; exit 2; }
 [ -e "$TMP/public/_ovu" ] && { echo "vendor-hub: jamdash ships its own _ovu/ (reserved for OpenVoiceUI)" >&2; exit 2; }
 if find "$TMP/public" -type l | grep -q .; then echo "vendor-hub: symlinks in the archive; refusing" >&2; exit 2; fi
+# public-hygiene gate: refuse to vendor private names/paths (checker runs on the archive BEFORE hub/ is touched).
+# Fix findings at the source (jamdash), not here. Set VENDOR_SKIP_HYGIENE=1 only for a deliberate override.
+if [ "${VENDOR_SKIP_HYGIENE:-}" != 1 ] && [ -f "$HERE/tools/check_public_hygiene.py" ]; then
+  ( cd "$HERE" && find "$TMP/public" -path "$TMP/public/data" -prune -o -type f -print0 | xargs -0 python3 tools/check_public_hygiene.py ) \
+    || { echo "vendor-hub: public-hygiene findings in $COMMIT; fix at source in jamdash. hub/ untouched." >&2; exit 3; }
+fi
 mkdir -p "$DEST"
 # rebuild: everything in hub/ except _ovu/ is replaced by the archive's public/ (minus data/)
 for e in "$DEST"/* "$DEST"/.[!.]*; do

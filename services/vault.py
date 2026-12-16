@@ -35,10 +35,9 @@ def _platform_config_dir() -> Path:
 
     Order of precedence:
       1. PLATFORM_CONFIG_DIR env var (explicit override — set by Pinokio
-         install.js or npm postinstall)
-      2. <platform-dir> — Docker mode (the JamBot multi-tenant deployment)
-      3. $XDG_CONFIG_HOME/openvoiceui — XDG standard for desktop installs
-      4. Current working directory — last-resort fallback for dev/test
+         install.js, npm postinstall, or a multi-tenant operator's compose env)
+      2. $XDG_CONFIG_HOME/openvoiceui — XDG standard for desktop installs
+      3. Current working directory — last-resort fallback for dev/test
 
     All platform-level config files (platform-credentials.json,
     .platform-oauth.env, .platform-keys.env, etc.) are located here.
@@ -46,9 +45,6 @@ def _platform_config_dir() -> Path:
     explicit = os.getenv('PLATFORM_CONFIG_DIR', '').strip()
     if explicit:
         return Path(explicit)
-    docker_path = Path('<platform-dir>')
-    if docker_path.is_dir():
-        return docker_path
     xdg_config = Path(os.getenv('XDG_CONFIG_HOME', str(Path.home() / '.config')))
     xdg_path = xdg_config / 'openvoiceui'
     if xdg_path.is_dir():
@@ -60,16 +56,16 @@ _PLATFORM_CONFIG_DIR = _platform_config_dir()
 _PLATFORM_CATALOG_PATH = _PLATFORM_CONFIG_DIR / 'platform-credentials.json'
 _PLATFORM_OAUTH_PATH = _PLATFORM_CONFIG_DIR / 'platform-oauth.json'  # legacy
 _PLATFORM_OAUTH_ENV = _PLATFORM_CONFIG_DIR / '.platform-oauth.env'   # Phase 1.5
-_CLIENTS_DIR = Path('<clients-root>')
-_PLUGINS_DIR = Path('/app/plugins')
+from services.paths import clients_root as _clients_root, PLUGIN_DIR as _PLUGINS_DIR
+_CLIENTS_DIR = _clients_root() or Path('/nonexistent-ovu-clients-root')
 _OPENCLAW_CONFIG_PATH = Path('/app/runtime/openclaw.json')
 
 # Inside container, vault is mounted at /app/runtime/vault
-# which maps to <clients-root>/<user>/vault on the host
+# which maps to <OVU_CLIENTS_ROOT>/<user>/vault on the host
 _RUNTIME_VAULT_DIR = Path('/app/runtime/vault')
 
 # Fallback paths for local / dev mode. NEVER a shared dir: hosted tenant
-# containers have no <clients-root>, and the old '/tmp/vault-clients' fallback was
+# containers have no OVU_CLIENTS_ROOT mount, and the old '/tmp/vault-clients' fallback was
 # writable by the terminal's sandbox user, which could pre-plant the compose env
 # file and its '.vault-tmp' name as a symlink so a credential save wrote the key
 # plus sandbox-chosen lines into /app/server.py (review 2 of PR #597, H-A). The

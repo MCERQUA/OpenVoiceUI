@@ -1,0 +1,75 @@
+{
+  "collection": "ads_build_request",
+  "label": "Ads change request",
+  "label_plural": "Ads change requests",
+  "title_field": "ask",
+  "description": "Tracking page: each change asked of the ads operator (one ask per request), its status and the reply.",
+  "required": [
+    "ask"
+  ],
+  "fields": {
+    "ask": {
+      "type": "text",
+      "label": "The ask"
+    },
+    "to": {
+      "type": "string",
+      "label": "Sent to"
+    },
+    "sent_at": {
+      "type": "datetime",
+      "label": "Sent"
+    },
+    "status": {
+      "type": "enum",
+      "label": "Status",
+      "values": [
+        "blocked",
+        "admin_only",
+        "sent",
+        "decided",
+        "confirmed"
+      ]
+    },
+    "where": {
+      "type": "string",
+      "label": "Where in the account"
+    },
+    "approval": {
+      "type": "text",
+      "label": "Approval (whose words)"
+    },
+    "reply": {
+      "type": "text",
+      "label": "Reply"
+    },
+    "message_ref": {
+      "type": "string",
+      "label": "Message id"
+    },
+    "evidence": {
+      "type": "text",
+      "label": "Evidence"
+    },
+    "body": {
+      "type": "text",
+      "label": "Notes (open text)",
+      "description": "Free text the agent or a person writes: anything that does not fit a field. Never parsed for numbers."
+    },
+    "details": {
+      "type": "object",
+      "label": "More details",
+      "description": "Open structured extras (options, links, values, how-to steps). Shown as-is; never a measured number."
+    },
+    "source_ref": {
+      "type": "string",
+      "label": "Where this came from",
+      "description": "The message, file or mesh id this record was written from (provenance)."
+    },
+    "legacy_id": {
+      "type": "string",
+      "label": "Old id",
+      "description": "The id this had in the tenant's old workspace file (for example R34, E0), kept so a migration never loses the link."
+    }
+  }
+}

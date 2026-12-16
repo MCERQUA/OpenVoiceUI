@@ -1006,8 +1006,33 @@ _ASSET_REF_SCAN_EXTS = frozenset({'html', 'css', 'svg', 'js', 'mjs', 'webmanifes
 _ASSET_REF_MAX_BYTES = 4 * 1024 * 1024
 _ASSET_REF_MAX_DEPTH = 3
 _ASSET_REF_MAX_AGE_S = 30   # CSS/JS a public page pulls in are not in the signature: rescan at least this often
-_public_asset_cache = {'sig': None, 'refs': frozenset(), 'at': 0.0}
+_public_asset_cache = {'sig': None, 'refs': frozenset(), 'uploads': frozenset(), 'at': 0.0}
 _public_asset_lock = threading.Lock()
+
+
+def _resolve_upload_ref(token, base_dir):
+    """UPLOADS_DIR-relative path a reference points at, or None if it is not under /uploads/.
+
+    The /uploads/ sibling of _resolve_asset_ref: '/uploads/a.jpg', 'https://<any host>/uploads/a.jpg' (an og:image)
+    and a page-relative '../uploads/a.jpg' all name 'a.jpg'. The host of an absolute URL is not checked: the page is
+    this tenant's own content, and naming a file by host is no more a publication than naming it by path."""
+    from urllib.parse import unquote
+    import posixpath
+    t = unquote(token.strip())
+    m = re.match(r'^(?:[a-z][a-z0-9+.-]*:)?//[^/]+(/.*)$', t, re.IGNORECASE)   # absolute or protocol-relative URL
+    if m:
+        t = m.group(1)
+    elif re.match(r'^[a-z][a-z0-9+.-]*:', t, re.IGNORECASE):                  # data:, blob:, mailto: ...
+        return None
+    if not t.startswith('/'):
+        t = posixpath.join('/pages', base_dir, t) if base_dir else posixpath.join('/pages', t)
+    t = posixpath.normpath(t)
+    if not t.startswith('/uploads/'):
+        return None
+    rel = t[len('/uploads/'):]
+    if not rel or rel.startswith('.') or '/.' in rel or '..' in rel.split('/'):
+        return None
+    return rel
 
 
 def _resolve_asset_ref(token, base_dir):
@@ -1074,7 +1099,7 @@ def _public_asset_refs():
         if _public_asset_cache['sig'] == sig and time.monotonic() - _public_asset_cache['at'] < _ASSET_REF_MAX_AGE_S:
             return _public_asset_cache['refs']
     import posixpath
-    refs, seen = set(), set()
+    refs, uploads, seen = set(), set(), set()
     frontier = [(name, 0) for name in roots]
     while frontier:
         name, depth = frontier.pop()
@@ -1087,6 +1112,10 @@ def _public_asset_refs():
             continue
         base_dir = posixpath.dirname(name)
         for token in _ASSET_REF_RE.findall(text):
+            up = _resolve_upload_ref(token, base_dir)
+            if up:
+                uploads.add(up)
+                continue
             rel = _resolve_asset_ref(token, base_dir)
             if not rel:
                 continue
@@ -1098,8 +1127,21 @@ def _public_asset_refs():
     with _public_asset_lock:
         _public_asset_cache['sig'] = sig
         _public_asset_cache['refs'] = frozen
+        _public_asset_cache['uploads'] = frozenset(uploads)
         _public_asset_cache['at'] = time.monotonic()
     return frozen
+
+
+def public_upload_refs():
+    """Set of UPLOADS_DIR-relative files that a page served without a session embeds (<img>, <video>, poster,
+    og:image ...). routes/static_files.py serves exactly these single files to an anonymous viewer: /uploads/ media
+    follows its page's is_public, the same rule the /pages/ asset gate applies (SEC-094). Measured 2026-12-07 on
+    a tenant: a public page opened from a shared link, signed out, would get 401 on all 11 of its photos and videos
+    under UPLOADS_AUTH_MODE=enforce, and so would the link-preview fetchers reading its og:image.
+    Same scan and cache as _public_asset_refs; fails closed (an unreadable page names nothing)."""
+    _public_asset_refs()
+    with _public_asset_lock:
+        return _public_asset_cache['uploads']
 
 
 _TRAILING_PUNCT_PAGE_RE = re.compile('(.+\\.html)[.,;:!)\\]}>\'"\u2019\u201d\u2026]+')
@@ -1175,6 +1217,46 @@ def _asset_grant_ok(token) -> bool:
         return False
 
 
+def canvas_asset_rate_exempt() -> bool:
+    """True when this request is a canvas-page ASSET GET the viewer is already allowed to load.
+
+    app.py registers it as the Flask-Limiter request_filter. The 200/minute default limit is one
+    bucket per endpoint, and every /pages/ file is the same endpoint (canvas_pages_proxy): a
+    scroll animation built from frame images (acme-3d-demo: ~1072 files) 429'd its own signed-in
+    owner halfway through the first load (2026-12-02). Exempted ONLY when the asset gate in
+    canvas_pages_proxy would let the request through (grant cookie, public-page reference, or a
+    verified Clerk session), so an anonymous caller probing private assets keeps the limit, the
+    view still runs its own gate, and HTML pages, _data/ and every /api/ route keep their limits.
+    Fails closed (limited) on any error.
+    """
+    try:
+        if request.method not in ('GET', 'HEAD'):
+            return False
+        req_path = request.path
+        if not req_path.startswith('/pages/'):
+            return False
+        path = req_path[len('/pages/'):]
+        if not path or path.startswith('_data/') or '/_data/' in path:
+            return False
+        name = Path(path).name
+        ext = name.rsplit('.', 1)[-1].lower() if '.' in name else ''
+        if ext not in _CANVAS_OPEN_ASSET_EXTS:
+            return False
+        if not CANVAS_REQUIRE_AUTH:
+            return True                                  # self-hosted: every asset is open anyway
+        if _asset_grant_ok(request.cookies.get(_ASSET_GRANT_COOKIE)):
+            return True
+        import posixpath as _pp
+        if _pp.normpath(path) in _public_asset_refs():
+            return True
+        from services.auth import get_token_from_request, verify_clerk_token
+        token = get_token_from_request()
+        return bool(token and verify_clerk_token(token))
+    except Exception as exc:                            # noqa: BLE001 -- fail closed: keep the limit
+        logger.warning('[canvas] asset rate-limit exemption check failed: %s', exc)
+        return False
+
+
 def _platform_page_reserved(name) -> bool:
     """True for a page file name a business-backend pack ships (served only from the image, on the staff origin)."""
     try:
@@ -1194,8 +1276,8 @@ def canvas_pages_proxy(path):
     - Default (self-hosted): all pages served without auth.
     """
     # Trailing punctuation glued to a page link (2026-11-07). Agents end sentences with the URL, so the
-    # owner copies "…/pages/x.html." and gets a 404 forever. Measured on acme 2026-11-03 22:00-22:04Z:
-    # three 404s on "acme-post-checklist.html." for a page that had served 200 since 21:42:33; the agent
+    # owner copies "…/pages/x.html." and gets a 404 forever. Measured on one tenant 2026-11-03 22:00-22:04Z:
+    # three 404s on "brand-post-checklist.html." for a page that had served 200 since 21:42:33; the agent
     # then invented an "index registration delay" to explain it. Normalise to the clean URL BEFORE any gate,
     # and unconditionally (not only when the page exists), so the redirect reveals nothing about which
     # pages exist; the clean URL then gets the normal auth / 404 handling.
@@ -1203,10 +1285,26 @@ def canvas_pages_proxy(path):
     if _m:
         _qs = request.query_string.decode('utf-8', errors='replace')
         return redirect('/pages/' + _m.group(1) + ('?' + _qs if _qs else ''), code=301)
+    # Addendum 4 (host 043/044, Mike 2026-12-14): legacy /pages/takeoff-viewer.html?job=<job>
+    # redirects cleanly into the native JamDash Takeoffs dashboard (/hub/#/takeoffs/<job>/measurements)
+    # on every tenant so owners never hit 404 when no standalone HTML file exists. /hub/ enforces Clerk auth.
+    if path == 'takeoff-viewer.html':
+        _job = str(request.args.get('job') or '').strip()
+        _rev = str(request.args.get('rev') or '').strip()
+        if re.fullmatch(r'[a-z0-9][a-z0-9-]{2,63}', _job):
+            _dest = f'/hub/#/takeoffs/{_job}/measurements'
+            if re.fullmatch(r'rev-[a-z0-9-]+', _rev, re.I):
+                _dest += f'?rev={_rev}'
+            return redirect(_dest, code=302)
+        return redirect('/hub/#/takeoffs', code=302)
     if _platform_page_reserved(path):
         # A file the agent dropped under a platform staff page's name is never served as a canvas page
         # (review M4): the real one lives on the staff origin only.
         return jsonify({'error': 'Not found', 'code': 'platform_page_reserved'}), 404
+    from services import extensions as _extensions
+    _ext_redirect = _extensions.match_legacy_redirect('/pages/' + path, request.args)
+    if _ext_redirect is not None:
+        return redirect(_ext_redirect[0], code=_ext_redirect[1])
     try:
         # Auth check — only when explicitly enabled (opt-in for self-hosted deployments)
         # Non-HTML assets (images, icons, CSS) are open ONLY when a public/OS page references them (below)
@@ -1281,7 +1379,7 @@ def canvas_pages_proxy(path):
             return 'Invalid path', 400
         # Slug-only URLs (no extension): redirect to .html so shared client links work.
         # is_file(), not exists(): a DIRECTORY with the same name as a page (pages/foo/ beside foo.html) used to
-        # block this redirect and then 500 on open() ('Is a directory'). Measured on globex 2026-10-26.
+        # block this redirect and then 500 on open() ('Is a directory'). Measured on one tenant 2026-10-26.
         if not resolved.is_file() and not path.endswith('.html') and '.' not in Path(path).name:
             html_resolved = _safe_canvas_path(str(CANVAS_PAGES_DIR), path + '.html')
             if html_resolved and html_resolved.is_file():   # same rule as the outer checks (review, PR #561)
@@ -1551,20 +1649,146 @@ def website_dev_proxy(path=''):
 # OpenClaw Control UI proxy — serves the built-in dashboard behind Clerk auth
 # ---------------------------------------------------------------------------
 
+# The proxy is reachable without a Clerk session (app.py lists '/openclaw-ui/'
+# in _PUBLIC_PREFIXES so the SPA shell loads before login), and everything it
+# relays is served on the tenant's own origin. The gateway behind it runs
+# agent-controllable code (plugins register HTTP routes; the agent can rewrite
+# its own openclaw.json), so the proxy must (1) never reach a gateway path
+# outside /openclaw-ui/, (2) never let the gateway set origin-wide browser state
+# (cookies, service-worker scope, site-data wipes, isolation/CSP policy) on the
+# tenant origin, and (3) never register a service worker other than the Control
+# UI's own ./sw.js, whose scope then stays inside /openclaw-ui/.
+_OPENCLAW_UI_UPSTREAM = 'http://openclaw:18789'
+_OPENCLAW_UI_PREFIX = '/openclaw-ui/'
+
+# Response headers relayed from the gateway. Everything else is dropped, so a
+# new dangerous header (Set-Cookie, Service-Worker-Allowed, Clear-Site-Data,
+# Content-Security-Policy[-Report-Only], Cross-Origin-*, Origin-Agent-Cluster,
+# Refresh, Link, Access-Control-*, ...) can never reach the browser by default.
+# app.py's add_security_headers then supplies OVU's own CSP / XFO / nosniff.
+_OPENCLAW_UI_RESPONSE_HEADERS = frozenset({
+    'content-type',
+    'cache-control',
+    'etag',
+    'last-modified',
+    'expires',
+    'pragma',
+    'vary',
+    'accept-ranges',
+    'content-range',
+    'content-language',
+    'location',          # validated by _openclaw_ui_safe_location
+    'retry-after',
+})
+
+# The one script the Control UI registers as a service worker
+# (dist/control-ui/assets/index-*.js: navigator.serviceWorker.register('./sw.js')).
+_OPENCLAW_UI_SW_SCRIPT = 'sw.js'
+
+_OPENCLAW_UI_PATH_SAFE = "/-._~!$&'()*+,;=:@"
+
+
+def _openclaw_ui_target(path: str) -> str | None:
+    """Return the gateway URL for a proxied Control UI path, or None to refuse.
+
+    ``path`` is what Flask's ``<path:path>`` captured, so one layer of
+    percent-decoding has already happened (``..%2F`` arrives as ``../``).
+    Refused: dot segments, backslashes (WHATWG URL parsers read them as '/'),
+    control characters (WHATWG strips tab/CR/LF, so ``.\\t.`` becomes ``..``),
+    and any remaining percent-escape (a double-encoded ``%252e%252e`` would be
+    decoded by the gateway). The accepted path is re-quoted so what the gateway
+    receives is exactly what was checked, and ``?``/``#`` cannot be smuggled in.
+    """
+    from urllib.parse import quote, unquote, urlsplit
+    import posixpath
+
+    if not isinstance(path, str):
+        return None
+    if '\\' in path or any(ord(c) < 0x20 or ord(c) == 0x7f for c in path):
+        return None
+    if unquote(path) != path:
+        return None
+    if any(seg in ('.', '..') for seg in path.split('/')):
+        return None
+
+    target = _OPENCLAW_UI_UPSTREAM + _OPENCLAW_UI_PREFIX + quote(path, safe=_OPENCLAW_UI_PATH_SAFE)
+
+    # Belt and braces: the URL as an HTTP client will normalise it must still
+    # sit under the prefix on the gateway host.
+    parts = urlsplit(target)
+    if parts.netloc != urlsplit(_OPENCLAW_UI_UPSTREAM).netloc or parts.query or parts.fragment:
+        return None
+    norm = posixpath.normpath(unquote(parts.path))
+    if not (norm + '/').startswith(_OPENCLAW_UI_PREFIX):
+        return None
+    return target
+
+
+def _openclaw_ui_safe_location(value: str) -> str | None:
+    """Keep a gateway redirect only if it stays inside /openclaw-ui on this origin."""
+    from urllib.parse import unquote, urljoin, urlsplit
+    import posixpath
+
+    if not value or '\\' in value or any(ord(c) < 0x20 or ord(c) == 0x7f for c in value):
+        return None
+    parts = urlsplit(value)
+    if parts.scheme or parts.netloc:
+        return None
+    # Resolve relative redirects against the request path, as a browser would.
+    resolved = urlsplit(urljoin(request.path, value)).path
+    decoded = unquote(resolved)
+    if decoded != resolved and unquote(decoded) != decoded:
+        return None
+    norm = posixpath.normpath(decoded)
+    if norm != '/openclaw-ui' and not norm.startswith(_OPENCLAW_UI_PREFIX):
+        return None
+    return value
+
+
+def _openclaw_ui_response_headers(upstream_headers) -> list:
+    """Allowlisted upstream response headers (see _OPENCLAW_UI_RESPONSE_HEADERS)."""
+    out = []
+    for k, v in upstream_headers.items():
+        lk = k.lower()
+        if lk not in _OPENCLAW_UI_RESPONSE_HEADERS:
+            continue
+        if lk == 'location':
+            v = _openclaw_ui_safe_location(v)
+            if v is None:
+                logger.warning('OpenClaw UI proxy: dropped off-prefix redirect Location')
+                continue
+        out.append((k, v))
+    return out
+
+
 @canvas_bp.route('/openclaw-ui/')
 @canvas_bp.route('/openclaw-ui/<path:path>', methods=['GET', 'POST', 'PUT', 'DELETE', 'PATCH'])
 def openclaw_ui_proxy(path=''):
-    """Proxy the OpenClaw Control UI behind Clerk auth.
+    """Proxy the OpenClaw Control UI (SPA shell + assets) from the gateway.
 
-    Routes all HTTP requests to the internal openclaw gateway container which
-    serves the built-in dashboard SPA at its basePath (/openclaw-ui).
-    Clerk auth is enforced by the require_auth() before_request handler —
-    this path is NOT in the public prefixes.
+    Routes HTTP requests to the internal openclaw gateway container, which
+    serves the built-in dashboard SPA at its basePath (/openclaw-ui). The
+    operator-scope part (gateway RPC) is the /openclaw-ui WebSocket in
+    server.py, which is admin-gated; this HTTP path is public (see the block
+    comment above _OPENCLAW_UI_UPSTREAM), so it is confined to the prefix,
+    relays only allowlisted headers, and never follows upstream redirects.
     """
-    target_url = f'http://openclaw:18789/openclaw-ui/{path}'
+    target_url = _openclaw_ui_target(path)
+    if target_url is None:
+        logger.warning('OpenClaw UI proxy: refused path %r', path[:200] if isinstance(path, str) else path)
+        return 'Bad request', 400
+
+    # A service-worker script fetch carries `Service-Worker: script`. Only the
+    # Control UI's own ./sw.js may be registered; anything else could be an
+    # agent-served script trying to claim a scope on the tenant origin.
+    if request.headers.get('Service-Worker') is not None and (
+        request.method != 'GET' or path != _OPENCLAW_UI_SW_SCRIPT
+    ):
+        logger.warning('OpenClaw UI proxy: refused service-worker fetch for %r', path[:200])
+        return 'Forbidden', 403
 
     try:
-        kwargs = dict(params=request.args, timeout=30, stream=True)
+        kwargs = dict(params=request.args, timeout=30, stream=True, allow_redirects=False)
         if request.method in ('POST', 'PUT', 'PATCH'):
             kwargs['data'] = request.get_data()
             if request.content_type:
@@ -1577,14 +1801,7 @@ def openclaw_ui_proxy(path=''):
                 if chunk:
                     yield chunk
 
-        # Strip headers that interfere with iframe/proxy rendering
-        excluded_headers = [
-            'content-encoding', 'content-length', 'transfer-encoding',
-            'connection', 'x-frame-options', 'content-security-policy',
-        ]
-        headers = [(k, v) for k, v in resp.headers.items()
-                   if k.lower() not in excluded_headers]
-
+        headers = _openclaw_ui_response_headers(resp.headers)
         return Response(generate(), status=resp.status_code, headers=headers)
     except Exception as exc:
         logger.error(f'OpenClaw UI proxy error: {exc}')
@@ -2011,6 +2228,61 @@ def track_access(page_id):
     return jsonify({'status': 'ok'})
 
 
+_BIZ_STORE_STORAGE_RE = re.compile(
+    r'\b(?:localStorage|sessionStorage)\s*\.\s*setItem\s*\(|\bindexedDB\s*\.\s*open\s*\(',
+    re.I,
+)
+_BIZ_STORE_CANVAS_DATA_RE = re.compile(r'/api/canvas/data\b', re.I)
+_BIZ_STORE_WORKSPACE_WRITE_RE = re.compile(
+    r'fetch\s*\([^)]*/api/workspace/file[^)]*\)|/api/workspace/file[^"\']*\.json',
+    re.I,
+)
+_BIZ_STORE_BIZ_FILENAME_RE = re.compile(
+    r'(?:estimat|invoice|inventor|job|customer|lead|crm|cost|profit|quote|takeoff|'
+    r'crew|material|payroll|expense|pipeline|intake|booking|calendar|schedule|order)',
+    re.I,
+)
+_BIZ_STORE_SDK_RE = re.compile(r'/jb/v1/jb\.js\b|/api/biz/v1\b', re.I)
+
+
+def lint_company_storage(html: str, filename: str = '', *, is_new_page: bool = True) -> list[str]:
+    """Advisory BIZ-STORE lint (client-backend-design.md §12, host 250).
+
+    Returns advisory warning strings ONLY; callers MUST NEVER block a canvas save on these.
+    - localStorage/sessionStorage/IndexedDB state: flagged (forbidden by platform rule).
+    - /api/canvas/data persistence: flagged on NEW pages only (existing pages are not warned).
+    - Business-shaped new page writing via /api/workspace/file or submitting data without
+      /jb/v1/jb.js: flagged on NEW pages only.
+    """
+    if not html:
+        return []
+    warnings: list[str] = []
+    if _BIZ_STORE_STORAGE_RE.search(html):
+        warnings.append(
+            'BIZ-STORE: browser storage (localStorage/sessionStorage/IndexedDB) is forbidden for state '
+            '— persist business data via /jb/v1/jb.js and /api/biz/v1 instead.'
+        )
+    if is_new_page and _BIZ_STORE_CANVAS_DATA_RE.search(html):
+        warnings.append(
+            'BIZ-STORE: new page references /api/canvas/data — new business/app pages should use '
+            '/jb/v1/jb.js + /api/biz/v1 instead of /api/canvas/data.'
+        )
+    if is_new_page and filename and _BIZ_STORE_BIZ_FILENAME_RE.search(filename):
+        if _BIZ_STORE_WORKSPACE_WRITE_RE.search(html):
+            warnings.append(
+                'BIZ-STORE: new business page references /api/workspace/file JSON — store records '
+                'in the company database via /jb/v1/jb.js + /api/biz/v1 instead.'
+            )
+        elif not _BIZ_STORE_SDK_RE.search(html) and (
+            '<form' in html.lower() or re.search(r"method\s*:\s*['\"](?:POST|PUT|PATCH)['\"]", html, re.I)
+        ):
+            warnings.append(
+                'BIZ-STORE: new business-shaped page submits data without /jb/v1/jb.js — load '
+                '/jb/v1/jb.js and persist through /api/biz/v1.'
+            )
+    return warnings
+
+
 @canvas_bp.route('/api/canvas/pages', methods=['POST'])
 def create_canvas_page():
     """
@@ -2056,8 +2328,19 @@ def create_canvas_page():
                 'code': 'platform_page_reserved',
             }), 409
 
+        # Canvas pages keep state on the server, never in the browser (CLAUDE.md rule; ~108
+        # tenant pages were found violating it). Refuse the write - new page or update - and tell
+        # the agent exactly what to use instead. Pages already on disk are still served.
+        if isinstance(html_content, str):
+            from services.canvas_storage_guard import find_browser_storage, rejection_payload
+            _storage = find_browser_storage(html_content)
+            if _storage:
+                logger.warning('Canvas page %s rejected: %d browser-storage use(s)', filename, len(_storage))
+                return jsonify(rejection_payload(_storage, filename)), 422
+
         CANVAS_PAGES_DIR.mkdir(parents=True, exist_ok=True)
         filepath = CANVAS_PAGES_DIR / filename
+        _is_new_page = not filepath.exists()
 
         _write_page_replacing(filepath, html_content)
         logger.info(f'Canvas page saved: {filename} ({len(html_content)} bytes)')
@@ -2068,9 +2351,15 @@ def create_canvas_page():
         # Deterministic QA — agents see warnings in the tool result and fix them.
         try:
             from services.canvas_styles import lint_page_html
-            _warnings = lint_page_html(html_content)
+            _warnings = list(lint_page_html(html_content))
         except Exception:
             _warnings = []
+        # Advisory BIZ-STORE lint (client-backend-design.md §12, host 250):
+        # warnings[] ONLY — NEVER blocks a canvas save.
+        try:
+            _warnings.extend(lint_company_storage(html_content, filename=filename, is_new_page=_is_new_page))
+        except Exception:
+            pass
 
         _resp = {
             'filename': filename,

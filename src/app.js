@@ -7,6 +7,7 @@
  * Loaded by thin-shell index.html via: <script type="module" src="src/app.js">
  */
 import { inject } from './ui/AppShell.js';
+import { enableMusicPanelDrag } from './ui/music-panel-drag.js';
 import { initUpdateChecker } from './ui/UpdateBanner.js';
 import { connectAiradio } from './shell/airadio-bridge.js';
 import { safeRedirectTarget } from './core/safeRedirect.js';
@@ -244,6 +245,62 @@ connectAiradio();
             return true;
         }
 
+        // [BROWSE:url] and [BROWSE_ACTION:{...}] — server-side co-browsing (#154). ONE handler
+        // shared by the streamed reply and the proactive push (voice-say --push): before this,
+        // only the reply path started the session, so a pushed [BROWSE:...] was stripped from the
+        // text but never opened the viewer. `processed` (the reply's canvasCommandsProcessed set)
+        // dedupes across streaming passes; a push passes none. `guard(label, fn)` wraps the
+        // side-effect (the reply path's _tag). Returns true when the text held a BROWSE tag.
+        function openBrowseTag(text, { serverUrl = '', processed = null, guard = (l, fn) => fn() } = {}) {
+            const browseMatch = String(text || '').match(/\[BROWSE:([^\]]+)\]/i);
+            if (!browseMatch) return false;
+            if (processed) {
+                if (processed.has('BROWSE')) return true;
+                processed.add('BROWSE');
+            }
+            const browseUrl = browseMatch[1].trim();
+            const resolvedBrowse = resolveCanvasUrl(browseUrl);
+            if (resolvedBrowse) {
+                console.log('[Browse] start:', resolvedBrowse);
+                ActionConsole.addEntry('system', `Browse: opening ${resolvedBrowse}`);
+                AgentActivityChip.handleTag('canvas_url', resolvedBrowse);
+                guard('browse', async () => {
+                    try {
+                        await fetch(`${serverUrl}/api/browse/start`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ url: resolvedBrowse })
+                        });
+                    } catch (e) { console.warn('[Browse] start failed:', e); }
+                    const iframe = document.getElementById('canvas-iframe');
+                    if (iframe) { iframe.src = '/browse-viewer?t=' + Date.now(); CanvasControl.show(); }
+                });
+            } else {
+                ActionConsole.addEntry('system', 'Browse: blocked private/internal URL');
+            }
+            return true;
+        }
+
+        function runBrowseActionTags(text, { serverUrl = '', processed = null, guard = (l, fn) => fn() } = {}) {
+            const browseActionTags = extractBracketJsonTags(text, 'BROWSE_ACTION');
+            for (const t of browseActionTags) {
+                const action = t && t.action;
+                if (!action) continue;
+                if (processed) {
+                    const dedupeKey = 'BROWSE_ACTION:' + action + ':' + JSON.stringify(t);
+                    if (processed.has(dedupeKey)) continue;
+                    processed.add(dedupeKey);
+                }
+                ActionConsole.addEntry('system', `Browse: ${action}`);
+                guard('browse_action', () => fetch(`${serverUrl}/api/browse/action`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(t)
+                }).catch(e => console.warn('[Browse] action failed:', e)));
+            }
+            return browseActionTags.length > 0;
+        }
+
         // Route abort/interject calls to the active gateway's namespace.
         // When gateway_id=hermes, we MUST call /api/hermes/* because hermes
         // has its own mid-flight pipeline (separate active_runs dict,
@@ -252,8 +309,9 @@ connectAiradio();
         // False — leaving the hermes run hanging and the actions feed
         // frozen. Openclaw mode continues to use /api/conversation/*.
         // Action is one of: 'abort' | 'steer' | 'interject'.
+        window._gatewayState = window._gatewayState || { gateway_id: '', gateway_agent_id: '' };  // in-memory only, set from server profile
         function convPath(action) {
-            const gid = localStorage.getItem('gateway_id') || 'openclaw';
+            const gid = (window._gatewayState.gateway_id || '') || 'openclaw';
             return gid === 'hermes'
                 ? `/api/hermes/${action}`
                 : `/api/conversation/${action}`;
@@ -403,6 +461,18 @@ connectAiradio();
                 if (providerId === this.selectedProvider) return;
 
                 this.selectedProvider = providerId;
+                // Pick a valid voice for the new provider if the current voice isn't in its list
+                const provider = this.providers.find(p => p.provider_id === providerId);
+                if (provider) {
+                    const voices = provider.voices || [];
+                    const clonedIds = (provider.cloned_voices || []).map(c => c.voice_id);
+                    const allIds = [...voices, ...clonedIds];
+                    if (allIds.length > 0 && !allIds.includes(this.currentVoice)) {
+                        this.currentVoice = (provider.default_voice && allIds.includes(provider.default_voice))
+                            ? provider.default_voice
+                            : allIds[0];
+                    }
+                }
                 this._saveVoiceToProfile();
 
                 // Update VoiceConversation if it exists
@@ -412,8 +482,11 @@ connectAiradio();
 
                 // Update UI
                 this.updateProviderStatus();
-                document.getElementById('voice-provider-select').value = providerId;
+                const provSel = document.getElementById('voice-provider-select');
+                if (provSel) provSel.value = providerId;
                 this.updateVoiceUI();
+                const spProvSel = document.getElementById('sp-voice-provider-select');
+                if (spProvSel) spProvSel.value = providerId;
             },
 
             setVoice(voice) {
@@ -454,25 +527,10 @@ connectAiradio();
 
                     this._profiles = data.profiles || [];
 
-                    // Determine which profile to use:
-                    // 1. localStorage (last explicit user choice)
-                    // 2. server's persisted active (survives restarts)
-                    // 3. default
-                    const savedProfile = localStorage.getItem('active_profile_id');
-                    const targetProfile = savedProfile || data.active || this._DEFAULT_PROFILE;
-
-                    // If localStorage says something different from what the server has,
-                    // re-activate so the backend is in sync
-                    if (targetProfile !== data.active) {
-                        const exists = this._profiles.find(p => p.id === targetProfile);
-                        if (exists) {
-                            await fetch('/api/profiles/activate', {
-                                method: 'POST',
-                                headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ profile_id: targetProfile })
-                            });
-                        }
-                    }
+                    // The server is the only source of truth for the active profile.
+                    // NEVER restore a browser-cached choice and re-activate it on load:
+                    // a stale value silently flipped tenants back to 'default' (FE-5).
+                    const targetProfile = data.active || this._DEFAULT_PROFILE;
 
                     const activeId = this._profiles.find(p => p.id === targetProfile)
                         ? targetProfile
@@ -496,15 +554,14 @@ connectAiradio();
                     // Sync agentId for the active profile
                     const activeProfile = this._profiles.find(p => p.id === activeId);
                     const agentId = activeProfile?.adapter_config?.agentId || null;
-                    localStorage.setItem('gateway_agent_id', agentId || '');
+                    window._gatewayState.gateway_agent_id = agentId || '';
                     // Store the gateway_id so the Action Console can show which
                     // backend gateway is handling conversations ("openclaw",
                     // "hermes", etc.). Defaults to "openclaw" to match the
                     // server-side conversation.py fallback.
                     const gatewayId = activeProfile?.adapter_config?.gateway_id || 'openclaw';
-                    localStorage.setItem('gateway_id', gatewayId);
+                    window._gatewayState.gateway_id = gatewayId;
                     if (activeProfile) TranscriptPanel.agentName = activeProfile.name;
-                    localStorage.setItem('active_profile_id', activeId);
 
                     // Fetch full active profile and apply runtime settings
                     fetch('/api/profiles/active')
@@ -571,17 +628,15 @@ connectAiradio();
                     const data = await res.json();
                     if (statusEl) statusEl.textContent = data.ok ? `✓ ${profileId}` : '✗ Failed';
 
-                    // Persist selection so it survives page reloads and browser restarts
-                    localStorage.setItem('active_profile_id', profileId);
 
                     // Store the agentId for this profile so conversation.py routes correctly
                     const profile = this._profiles.find(p => p.id === profileId);
                     const agentId = profile?.adapter_config?.agentId || null;
-                    localStorage.setItem('gateway_agent_id', agentId || '');
+                    window._gatewayState.gateway_agent_id = agentId || '';
                     // Keep gateway_id in sync so the Action Console label reflects
                     // the backend gateway of the newly-activated profile (openclaw / hermes).
                     const gatewayId = profile?.adapter_config?.gateway_id || 'openclaw';
-                    localStorage.setItem('gateway_id', gatewayId);
+                    window._gatewayState.gateway_id = gatewayId;
                     if (profile) TranscriptPanel.agentName = profile.name;
                     console.log(`[QuickSettings] switched to ${profileId}, agentId=${agentId || 'main'}`);
                     // Apply full profile settings from activate response
@@ -868,6 +923,11 @@ connectAiradio();
                     // Fallback: no analyser — use random (legacy behavior)
                     this.wavePhase += 0.12 + this.amplitude * 0.1;
                     this.targetAmplitude = 0.3 + Math.random() * 0.7;
+                } else {
+                    // Sing-along mouth drive for 3D JamBot when music plays and AI is not speaking
+                    const singAmp = (typeof window.__mascotSingAmp === 'number' && window.__mascotSingAmp > 0.02)
+                        ? window.__mascotSingAmp : 0;
+                    this.targetAmplitude = singAmp > 0 ? Math.min(0.95, singAmp) : 0;
                 }
 
                 this.amplitude += (this.targetAmplitude - this.amplitude) * 0.25;
@@ -879,7 +939,7 @@ connectAiradio();
                 const time = Date.now() * 0.001;
 
                 // Draw real waveform from analyser when speaking with audio data
-                if (this.amplitude > 0.05 && an && this._tdBuf) {
+                if (this.isSpeaking && this.amplitude > 0.05 && an && this._tdBuf) {
                     const td = this._tdBuf;
                     const w = this.canvas.width;
                     const h = this.canvas.height;
@@ -2560,6 +2620,11 @@ connectAiradio();
                     this.animationId = null;
                 }
                 this._containersActive = false;
+                if (window.__musicTelemetry) {
+                    window.__musicTelemetry.active = false;
+                    window.__musicTelemetry.isBeat = false;
+                    window.__musicTelemetry.energy = 0;
+                }
                 const dom = this._dom;
                 if (dom && dom.partyContainer) dom.partyContainer.classList.remove('active');
                 if (dom && dom.oscContainer) dom.oscContainer.classList.remove('active');
@@ -2632,6 +2697,58 @@ connectAiradio();
 
                 const time = Date.now() / 1000;
                 const isBeat = this.detectBeat(fullBass);
+
+                // Track rolling beat-interval BPM & publish lightweight music telemetry for reactive faces (3D JamBot)
+                const curTrack = musicPlayer.currentTrack || '';
+                if (curTrack !== this._bpmTrack) {
+                    this._bpmTrack = curTrack;
+                    this._beatTimes = [];
+                    this._beatCount = 0;
+                    this._estimatedBpm = 104;
+                }
+                if (isBeat) {
+                    this._beatCount = (this._beatCount || 0) + 1;
+                    this._lastBeatTs = nowTs;
+                    const bt = this._beatTimes || (this._beatTimes = []);
+                    if (!bt.length || (nowTs - bt[bt.length - 1]) >= 280) {
+                        bt.push(nowTs);
+                        if (bt.length > 10) bt.shift();
+                        if (bt.length >= 4) {
+                            const diffs = [];
+                            for (let i = 1; i < bt.length; i++) {
+                                const d = bt[i] - bt[i - 1];
+                                if (d >= 300 && d <= 1200) diffs.push(d);
+                            }
+                            if (diffs.length >= 2) {
+                                diffs.sort((a, b) => a - b);
+                                const med = diffs[diffs.length >> 1];
+                                const rawBpm = 60000 / med;
+                                this._estimatedBpm = Math.max(65, Math.min(175, rawBpm));
+                            }
+                        }
+                    }
+                }
+                const mt = window.__musicTelemetry || (window.__musicTelemetry = {});
+                mt.active = true;
+                mt.bass = bass;
+                mt.subBass = subBass;
+                mt.lowMid = lowMid;
+                mt.mid = mid;
+                mt.highMid = highMid;
+                mt.treble = treble;
+                mt.fullBass = fullBass;
+                mt.energy = energy;
+                mt.isBeat = isBeat;
+                mt.beatCount = this._beatCount || 0;
+                mt.lastBeatTs = this._lastBeatTs || 0;
+                mt.bpm = this._estimatedBpm || 104;
+                mt.currentTime = musicPlayer.audio ? (musicPlayer.audio.currentTime || 0) : 0;
+                mt.duration = (musicPlayer.audio && isFinite(musicPlayer.audio.duration))
+                    ? musicPlayer.audio.duration
+                    : ((musicPlayer.currentMetadata && musicPlayer.currentMetadata.duration_seconds) || 0);
+                mt.track = curTrack;
+                mt.meta = musicPlayer.currentMetadata || null;
+                mt.ts = nowTs;
 
                 // Use the real values
                 const useBass = fullBass;
@@ -3426,8 +3543,25 @@ connectAiradio();
                 const token = await Clerk.session?.getToken();
                 if (token) {
                     document.cookie = `__session=${token}; path=/; Max-Age=2592000; SameSite=Lax; Secure`;
+                    this._refreshUploadGrant(token);
                 }
                 return token || null;
+            },
+
+            _uploadGrantAt: 0,
+            _refreshUploadGrant(token) {
+                // Media elements (<img>, <video>, <audio>) send cookies, never a Bearer header, and the
+                // 60 s token above goes stale in a suspended tab. The server answers with an HttpOnly
+                // /uploads/-scoped grant cookie (12 h) so the shell's own media keeps loading (#620).
+                // Re-minted at most every 30 min; the timestamp lives in memory only.
+                const now = Date.now();
+                if (now - this._uploadGrantAt < 30 * 60 * 1000) return;
+                this._uploadGrantAt = now;
+                fetch('/api/uploads/grant', {
+                    method: 'POST', credentials: 'same-origin',
+                    headers: { 'Authorization': `Bearer ${token}` },
+                }).then(r => { if (!r.ok) this._uploadGrantAt = 0; })
+                  .catch(() => { this._uploadGrantAt = 0; });
             },
 
             async _syncSessionCookie() {
@@ -3479,6 +3613,9 @@ connectAiradio();
                             </div>
 
                             <div class="udm-section-label">Platform</div>
+                            <div class="user-dropdown-item" onclick="AuthModule.openBusinessHub()">
+                                <span class="udi-icon" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg></span> Business Hub ↗
+                            </div>
                             <div class="user-dropdown-item" onclick="AuthModule.openAdmin()">
                                 <span class="udi-icon">⚡</span> Admin Dashboard
                             </div>
@@ -3543,6 +3680,9 @@ connectAiradio();
                             </div>
 
                             <div class="udm-section-label">Platform</div>
+                            <div class="user-dropdown-item" onclick="AuthModule.openBusinessHub()">
+                                <span class="udi-icon" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg></span> Business Hub ↗
+                            </div>
                             <div class="user-dropdown-item" onclick="AuthModule.openAdmin()">
                                 <span class="udi-icon">⚡</span> Admin Dashboard
                             </div>
@@ -3627,6 +3767,11 @@ connectAiradio();
                 this.closeDropdown();
                 const url = '/admin' + (panel ? '#' + panel : '');
                 window.open(url, '_blank');
+            },
+
+            openBusinessHub() {
+                this.closeDropdown();
+                window.open('/hub/', '_blank', 'noopener');
             },
 
             openCanvas(page) {
@@ -4429,6 +4574,9 @@ connectAiradio();
                 // the same handler as the reply path. Opens whether or not the push carries
                 // audio (a profile with speak_unprompted=false gets text only).
                 openCanvasUrlTag(rawText, { chip: true });
+                // [BROWSE:url] / [BROWSE_ACTION:{...}] — same handlers as the reply path.
+                openBrowseTag(rawText, { serverUrl: this.config.serverUrl });
+                runBrowseActionTags(rawText, { serverUrl: this.config.serverUrl });
 
                 // Dispatch canvas-action tags, then strip ALL tags for display
                 window.__canvasAction?.dispatchFrom(rawText);
@@ -4477,8 +4625,43 @@ connectAiradio();
                 return this._pushWake;
             }
 
+            // Messages that must wait for the reply in flight (an attached image, or an
+            // interjection the server could not deliver). Sent one per finished turn, in
+            // order, once the stream is closed and the reply has stopped playing (sending
+            // earlier would cut the reply's audio). Shown on screen when queued.
+            _queueAfterRun(text, opts = {}) {
+                if (!opts.skipDisplay) {
+                    this.displayMessage('user', text);
+                    this.callbacks.onMessage('user', text);
+                    TranscriptPanel.addMessage('user', text, { imageUrl: opts.imageUrl || null });
+                }
+                (this._afterRun = this._afterRun || []).push({ text, opts: { ...opts, skipDisplay: true }, at: Date.now() });
+                ActionConsole.addEntry('system', `Sends when this reply finishes: "${text.substring(0, 60)}"`);
+                console.log(`🕒 Queued for after the current reply: "${text.substring(0, 60)}"`);
+                this._flushAfterRun();
+            }
+
+            _flushAfterRun() {
+                if (this._afterRunTimer) { clearTimeout(this._afterRunTimer); this._afterRunTimer = null; }
+                if (!this._afterRun || this._afterRun.length === 0) return;
+                const busy = this._fetchAbortController || this._sending;
+                // Reply audio still playing: wait for it, but never more than 60 s.
+                const speaking = (this._ttsPlaying || this.isPlaying || (this.audioQueue && this.audioQueue.length > 0))
+                    && (Date.now() - this._afterRun[0].at < 60000);
+                if (busy || speaking) {
+                    this._afterRunTimer = setTimeout(() => this._flushAfterRun(), 300);
+                    return;
+                }
+                const next = this._afterRun.shift();
+                this.sendMessage(next.text, next.opts);
+                if (this._afterRun.length) this._afterRunTimer = setTimeout(() => this._flushAfterRun(), 300);
+            }
+
             async sendMessage(text, opts = {}) {
                 if (!text || !text.trim()) return;
+                // Unlock Web Audio on the user's send gesture so typed-chat TTS plays
+                // through the normal speaker path even when a voice call isn't active.
+                this._unlockAudio();
 
                 // ── Interrupt vs Steer ─────────────────────────────────────
                 // When a new message arrives while a request is in-flight:
@@ -4518,6 +4701,14 @@ connectAiradio();
                             body: JSON.stringify({ source: 'clawdbot-sendMessage', text: text.substring(0, 50) }),
                         }).catch(() => {});
                         this.stopAudio();
+                    } else if (opts.image_path) {
+                        // A message carrying an attached image never goes through /interject:
+                        // that endpoint takes text only (no image_path, so no vision read), and
+                        // a gateway that cannot steer (comms-brain, every tenant since 2026-12-04)
+                        // dropped it outright. It waits for the reply in flight, then goes as
+                        // its own turn with the image.
+                        this._queueAfterRun(text, opts);
+                        return;
                     } else {
                         // Agent working silently → INTERJECT (smart routing)
                         // Server classifies as context/steer/fast_lane and routes accordingly
@@ -4527,6 +4718,14 @@ connectAiradio();
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ message: text, source: 'clawdbot-sendMessage' }),
                         }).then(r => r.json()).then(data => {
+                            // delivered:false = the server could not hand it to the running
+                            // turn (the gateway has no steer). It used to answer "queued" and
+                            // the words were lost (test-dev 2026-12-05 16:36Z). Send it as the
+                            // next turn instead; it is already on screen.
+                            if (data && data.delivered === false) {
+                                this._queueAfterRun(text, { ...opts, skipDisplay: true });
+                                return;
+                            }
                             const lane = data.lane || 'context';
                             const labels = { context: 'Note', steer: 'Steering', fast_lane: 'Quick' };
                             ActionConsole.addEntry('system', `${labels[lane]}: "${text.substring(0, 60)}"`);
@@ -4597,7 +4796,7 @@ connectAiradio();
                     const voice = window.providerManager?.currentVoice || 'autumn';
                     const uiContext = this.getUIContext();
 
-                    const gatewayAgentId = localStorage.getItem('gateway_agent_id') || null;
+                    const gatewayAgentId = (window._gatewayState.gateway_agent_id || '') || null;
                     // Capture this stream's own controller in the closure so the finally
                     // block only clears the shared slot if it STILL belongs to this stream
                     // (FE-6). Otherwise a slow finally can null a newer send's controller,
@@ -4638,7 +4837,7 @@ connectAiradio();
                         throw apiErr;
                     }
                     {
-                        const _gwId = localStorage.getItem('gateway_id') || 'openclaw';
+                        const _gwId = (window._gatewayState.gateway_id || '') || 'openclaw';
                         const _gwLabel = _gwId === 'hermes' ? 'Hermes' :
                                          _gwId === 'openclaw' ? 'OpenClaw' :
                                          _gwId;
@@ -4706,6 +4905,7 @@ connectAiradio();
                             .replace(/\[MUSIC_PLAY(?::[^\]]*)?\]/gi, '')
                             .replace(/\[MUSIC_STOP\]/gi, '')
                             .replace(/\[MUSIC_NEXT\]/gi, '')
+                            .replace(/\[MUSIC_(?:MINIMIZE|EXPAND)\]/gi, '')
                             .replace(/\[SESSION_RESET\]/gi, '')
                             .replace(/\[SUNO_GENERATE:[^\]]*\]/gi, '')
                             .replace(/\[JINGLE_GENERATE:[^\]]*\]/gi, '')
@@ -4718,7 +4918,8 @@ connectAiradio();
                             .replace(/\[MOOD:[^\]]*\]/gi, '')
                             .replace(/\[REGISTER_FACE:[^\]]*\]/gi, '')
                             .replace(/\[SOUND:[^\]]*\]/gi, '')
-                            .replace(/\[AIRADIO_[A-Z_]+(?::[^\]]*)?\]/gi, '');
+                            .replace(/\[AIRADIO_[A-Z_]+(?::[^\]]*)?\]/gi, '')
+                            .replace(/\[\s*\/?\s*voice\s*(?::[^\]\[]*)?\]/gi, '');  // voice-tool markup (services/voice_markup.py)
                         // Strip [CANVAS_ACTION:{...}] tags via brace walker (nested {} and []
                         // in the JSON payload defeat the regex chain above). NOTE: the original
                         // 2026-05-08 stash had `return` on the chain above, making this block
@@ -4798,6 +4999,17 @@ connectAiradio();
                             ActionConsole.addEntry('system', 'Music: stopped');
                             AgentActivityChip.handleTag('music_stop');
                             _tag('music_stop', () => window.musicPlayer?.stop());
+                        }
+                        // [MUSIC_MINIMIZE] / [MUSIC_EXPAND]: shrink the player out of the way / bring it back
+                        if (/\[MUSIC_MINIMIZE\]/i.test(text) && !canvasCommandsProcessed.has('MUSIC_MINIMIZE')) {
+                            canvasCommandsProcessed.add('MUSIC_MINIMIZE');
+                            ActionConsole.addEntry('system', 'Music: minimised');
+                            _tag('music_minimize', () => window.musicPlayer?.collapsePanel());
+                        }
+                        if (/\[MUSIC_EXPAND\]/i.test(text) && !canvasCommandsProcessed.has('MUSIC_EXPAND')) {
+                            canvasCommandsProcessed.add('MUSIC_EXPAND');
+                            ActionConsole.addEntry('system', 'Music: expanded');
+                            _tag('music_expand', () => window.musicPlayer?.expandPanel());
                         }
                         // Check for [MUSIC_NEXT]
                         if (/\[MUSIC_NEXT\]/i.test(text) && !canvasCommandsProcessed.has('MUSIC_NEXT')) {
@@ -4940,49 +5152,11 @@ connectAiradio();
                         // Check for [BROWSE:url] — start a server-side co-browsing
                         // session (agent browses on the VPS, user watches live) and
                         // open the viewer in the canvas. (#154 Phase 2)
-                        const browseMatch = text.match(/\[BROWSE:([^\]]+)\]/i);
-                        if (browseMatch && !canvasCommandsProcessed.has('BROWSE')) {
-                            canvasCommandsProcessed.add('BROWSE');
-                            let browseUrl = browseMatch[1].trim();
-                            const resolvedBrowse = resolveCanvasUrl(browseUrl);
-                            if (resolvedBrowse) {
-                                console.log('[Browse] start:', resolvedBrowse);
-                                ActionConsole.addEntry('system', `Browse: opening ${resolvedBrowse}`);
-                                AgentActivityChip.handleTag('canvas_url', resolvedBrowse);
-                                _tag('browse', async () => {
-                                    try {
-                                        await fetch(`${CONFIG.serverUrl}/api/browse/start`, {
-                                            method: 'POST',
-                                            headers: { 'Content-Type': 'application/json' },
-                                            body: JSON.stringify({ url: resolvedBrowse })
-                                        });
-                                    } catch (e) { console.warn('[Browse] start failed:', e); }
-                                    const iframe = document.getElementById('canvas-iframe');
-                                    if (iframe) { iframe.src = '/browse-viewer?t=' + Date.now(); CanvasControl.show(); }
-                                });
-                            } else {
-                                ActionConsole.addEntry('system', 'Browse: blocked private/internal URL');
-                            }
-                        }
+                        openBrowseTag(text, { serverUrl: CONFIG.serverUrl, processed: canvasCommandsProcessed, guard: _tag });
                         // Check for [BROWSE_ACTION:{...JSON...}] — agent drives the
                         // server-side browser (click/type/scroll/goto/back/forward/
                         // reload/wait); the user sees it in the live viewer. (#154)
-                        const browseActionTags = extractBracketJsonTags(text, 'BROWSE_ACTION');
-                        if (browseActionTags.length > 0) {
-                            for (const t of browseActionTags) {
-                                const action = t && t.action;
-                                if (!action) continue;
-                                const dedupeKey = 'BROWSE_ACTION:' + action + ':' + JSON.stringify(t);
-                                if (canvasCommandsProcessed.has(dedupeKey)) continue;
-                                canvasCommandsProcessed.add(dedupeKey);
-                                ActionConsole.addEntry('system', `Browse: ${action}`);
-                                _tag('browse_action', () => fetch(`${CONFIG.serverUrl}/api/browse/action`, {
-                                    method: 'POST',
-                                    headers: { 'Content-Type': 'application/json' },
-                                    body: JSON.stringify(t)
-                                }).catch(e => console.warn('[Browse] action failed:', e)));
-                            }
-                        }
+                        runBrowseActionTags(text, { serverUrl: CONFIG.serverUrl, processed: canvasCommandsProcessed, guard: _tag });
                         // Check for [CANVAS_ACTION:{...JSON...}] — voice/agent-driven canvas
                         // form fill / submit. The canvas page must declare a `canvas-action`
                         // postMessage listener (see `quote-spray-foam.html` for reference).
@@ -5297,10 +5471,12 @@ connectAiradio();
                                         console.log(`TTS ready (${data.timing?.tts_ms}ms, total: ${data.timing?.total_ms}ms)`);
                                         ActionConsole.addEntry('tts', `Playing TTS (TTS: ${data.timing?.tts_ms}ms)`);
                                         AgentActivityChip.show('🔊', 'Speaking...');
+                                        this._clearTTSErrorBanner();
                                         this.playAudio(data.audio, data.audio_format || 'wav');
                                     } else {
                                         console.warn('No audio in TTS response');
                                         ActionConsole.addEntry('error', 'No audio generated');
+                                        this._showTTSErrorBanner('Voice audio was not generated for this reply.');
                                     }
                                 }
 
@@ -5341,6 +5517,11 @@ connectAiradio();
                                 if (data.type === 'tts_error') {
                                     console.error('TTS failed:', data);
                                     ActionConsole.addEntry('system', 'Audio unavailable for this reply — text shown above');
+                                    // Fail-visible: never let TTS fail silently into text-only without telling the user.
+                                    // Keep message client-safe (no raw provider/billing strings).
+                                    this._showTTSErrorBanner('Voice audio unavailable for this reply — text shown above.');
+                                    AgentActivityChip.show('⚠️', 'Audio unavailable');
+                                    AgentActivityChip.hide(6000);
                                     // Restart STT so the mic comes back (only if call still active)
                                     if (this._voiceActive && this.stt) {
                                         if (this.stt.resume) {
@@ -5751,6 +5932,91 @@ connectAiradio();
                 }
             }
 
+            _unlockAudio() {
+                try {
+                    if (!this._audioCtx) {
+                        const AC = window.AudioContext || window.webkitAudioContext;
+                        if (AC) {
+                            this._audioCtx = new AC();
+                            this._analyser = this._audioCtx.createAnalyser();
+                            this._analyser.fftSize = 2048;
+                            this._analyser.smoothingTimeConstant = 0.55;
+                            this._analyser.minDecibels = -95;
+                            this._analyser.maxDecibels = -12;
+                            this._analyser.connect(this._audioCtx.destination);
+                            window.audioAnalyser = this._analyser;
+                        }
+                    }
+                    if (this._audioCtx && this._audioCtx.state === 'suspended') {
+                        this._audioCtx.resume().catch(() => {});
+                    }
+                } catch (e) {
+                    console.warn('[ClawdBot] _unlockAudio failed:', e);
+                }
+            }
+
+            _clearTTSErrorBanner() {
+                const existing = document.getElementById('tts-error-banner');
+                if (existing) existing.remove();
+            }
+
+            _showTTSErrorBanner(message, actionLabel = null, onAction = null) {
+                try {
+                    this._clearTTSErrorBanner();
+                    const banner = document.createElement('div');
+                    banner.id = 'tts-error-banner';
+                    banner.setAttribute('role', 'alert');
+                    banner.style.cssText = [
+                        'position:fixed', 'top:54px', 'left:50%', 'transform:translateX(-50%)',
+                        'z-index:10050', 'display:flex', 'align-items:center', 'gap:10px',
+                        'background:rgba(127,29,29,0.95)', 'color:#fef2f2',
+                        'border:1px solid rgba(248,113,113,0.65)', 'border-radius:10px',
+                        'padding:9px 14px', 'font-size:13px', 'font-weight:500',
+                        'box-shadow:0 8px 24px rgba(0,0,0,0.45)', 'max-width:92vw',
+                    ].join(';');
+                    const textSpan = document.createElement('span');
+                    textSpan.textContent = `⚠️ ${message}`;
+                    banner.appendChild(textSpan);
+                    if (actionLabel && typeof onAction === 'function') {
+                        const actBtn = document.createElement('button');
+                        actBtn.type = 'button';
+                        actBtn.textContent = actionLabel;
+                        actBtn.style.cssText = 'background:#f59e0b;color:#111827;border:none;border-radius:6px;padding:4px 10px;font-weight:600;cursor:pointer;white-space:nowrap;';
+                        actBtn.onclick = () => {
+                            this._clearTTSErrorBanner();
+                            onAction();
+                        };
+                        banner.appendChild(actBtn);
+                    }
+                    const closeBtn = document.createElement('button');
+                    closeBtn.type = 'button';
+                    closeBtn.textContent = '✕';
+                    closeBtn.setAttribute('aria-label', 'Dismiss');
+                    closeBtn.style.cssText = 'background:transparent;color:#fecaca;border:none;cursor:pointer;font-size:14px;padding:0 4px;';
+                    closeBtn.onclick = () => banner.remove();
+                    banner.appendChild(closeBtn);
+                    document.body.appendChild(banner);
+                } catch (e) {
+                    console.warn('[ClawdBot] Failed to render TTS error banner:', e);
+                }
+            }
+
+            _showAudioBlockedBanner(base64, format) {
+                // Keep the blocked chunk at the front of the queue so clicking Play
+                // unlocks AudioContext and plays the full reply in order.
+                this.audioQueue.unshift({ base64, format });
+                this.isPlaying = false;
+                this._showTTSErrorBanner(
+                    'Browser blocked audio autoplay — click to hear the reply.',
+                    '🔊 Play Audio',
+                    () => {
+                        this._unlockAudio();
+                        this.playNextAudio();
+                    }
+                );
+                AgentActivityChip.show('🔇', 'Click Play Audio');
+            }
+
             playAudio(base64Audio, format = 'wav') {
                 try {
                     // Skip audio if user switched to text mode mid-stream
@@ -5844,12 +6110,16 @@ connectAiradio();
                 this.callbacks.onSpeaking();
 
                 if (this._audioCtx) {
-                    // iOS-safe path: AudioContext was unlocked in startVoiceInput() during
-                    // the user gesture, so decoding and playing here is always allowed —
-                    // even though this runs asynchronously from the network response.
+                    // iOS-safe path: AudioContext was unlocked during user gesture,
+                    // so decoding and playing here is allowed even after a long LLM turn.
                     try {
                         if (this._audioCtx.state === 'suspended') {
-                            await this._audioCtx.resume();
+                            try { await this._audioCtx.resume(); } catch (_) {}
+                        }
+                        if (this._audioCtx.state !== 'running') {
+                            console.warn('[ClawdBot] AudioContext still suspended (autoplay blocked)');
+                            this._showAudioBlockedBanner(base64, format);
+                            return;
                         }
                         const mimeType = format === 'mp3' ? 'audio/mpeg' : 'audio/wav';
                         const blob = this.base64ToBlob(base64, mimeType);
@@ -5864,6 +6134,7 @@ connectAiradio();
                             return;
                         }
 
+                        this._clearTTSErrorBanner();
                         await new Promise((resolve) => {
                             const source = this._audioCtx.createBufferSource();
                             source.buffer = audioBuffer;
@@ -5878,10 +6149,11 @@ connectAiradio();
                     } catch (err) {
                         console.error('[ClawdBot] AudioContext playback failed:', err);
                         this.currentSource = null;
+                        this._showTTSErrorBanner('Audio playback failed for this reply.');
                     }
                     this.playNextAudio();
                 } else {
-                    // Fallback: HTMLAudioElement path (non-iOS or AudioContext unavailable)
+                    // Fallback: HTMLAudioElement path (AudioContext unavailable / never created)
                     // Race condition fix: check if stopAudio was called
                     if (!this.isPlaying) {
                         console.log('[ClawdBot] Audio cancelled, skipping playback');
@@ -5893,24 +6165,18 @@ connectAiradio();
                     const audio = new Audio(audioUrl);
                     audio.crossOrigin = 'anonymous';
 
-                    // Route HTMLAudioElement through analyser for audio-reactive faces
-                    try {
-                        if (!this._audioCtx) {
-                            this._audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-                            this._analyser = this._audioCtx.createAnalyser();
-                            this._analyser.fftSize = 2048;
-                            this._analyser.smoothingTimeConstant = 0.55;
-                            this._analyser.minDecibels = -95;
-                            this._analyser.maxDecibels = -12;
-                            this._analyser.connect(this._audioCtx.destination);
-                            window.audioAnalyser = this._analyser;
+                    // NEVER create a new suspended AudioContext and bind createMediaElementSource()
+                    // here — binding a suspended AudioContext mutes <audio> completely with zero error.
+                    // Only connect to analyser if an already-running AudioContext exists.
+                    if (this._audioCtx && this._audioCtx.state === 'running' && this._analyser) {
+                        try {
+                            if (!this._fallbackSource) {
+                                this._fallbackSource = this._audioCtx.createMediaElementSource(audio);
+                                this._fallbackSource.connect(this._analyser);
+                            }
+                        } catch (e) {
+                            console.warn('[ClawdBot] Fallback analyser setup failed:', e);
                         }
-                        if (!this._fallbackSource) {
-                            this._fallbackSource = this._audioCtx.createMediaElementSource(audio);
-                            this._fallbackSource.connect(this._analyser);
-                        }
-                    } catch (e) {
-                        console.warn('[ClawdBot] Fallback analyser setup failed:', e);
                     }
 
                     audio.onended = () => {
@@ -5923,16 +6189,21 @@ connectAiradio();
                         console.error('Audio playback error:', e);
                         URL.revokeObjectURL(audioUrl);
                         this._fallbackSource = null;
+                        this._showTTSErrorBanner('Audio playback error for this reply.');
                         this.playNextAudio();
                     };
 
                     this.currentAudio = audio;
                     const playPromise = audio.play();
                     if (playPromise) {
-                        playPromise.catch(err => {
+                        playPromise.then(() => {
+                            this._clearTTSErrorBanner();
+                        }).catch(err => {
                             console.error('Audio play blocked:', err.message);
                             URL.revokeObjectURL(audioUrl);
-                            this.playNextAudio();
+                            this._fallbackSource = null;
+                            this.currentAudio = null;
+                            this._showAudioBlockedBanner(base64, format);
                         });
                     }
                 }
@@ -6391,7 +6662,7 @@ connectAiradio();
                     StatusModule.update('thinking', 'THINKING');
 
                     const uiContext = ModeManager.clawdbotMode?.getUIContext?.() || {};
-                    const gatewayAgentId = localStorage.getItem('gateway_agent_id') || null;
+                    const gatewayAgentId = (window._gatewayState.gateway_agent_id || '') || null;
                     const body = {
                         message: '__session_start__',
                         tts_provider: this.ttsProvider,
@@ -6426,9 +6697,11 @@ connectAiradio();
                             .replace(/\[MUSIC_PLAY(?::[^\]]*)?\]/gi, '')
                             .replace(/\[MUSIC_STOP\]/gi, '')
                             .replace(/\[MUSIC_NEXT\]/gi, '')
+                            .replace(/\[MUSIC_(?:MINIMIZE|EXPAND)\]/gi, '')
                             .replace(/\[SLEEP\]/gi, '')
                             .replace(/\[MOOD:[^\]]*\]/gi, '')
-                            .replace(/\[AIRADIO_[A-Z_]+(?::[^\]]*)?\]/gi, '');
+                            .replace(/\[AIRADIO_[A-Z_]+(?::[^\]]*)?\]/gi, '')
+                            .replace(/\[\s*\/?\s*voice\s*(?::[^\]\[]*)?\]/gi, '');  // voice-tool markup (services/voice_markup.py)
                         displayText = (window.__canvasAction?.strip(displayText) ?? displayText).trim();
                         this.callbacks.onTranscript(displayText, false);
                         TranscriptPanel.addMessage('assistant', displayText);
@@ -6545,7 +6818,7 @@ connectAiradio();
                 try {
                     // Gather UI context so the LLM knows about canvas pages, music state, etc.
                     const uiContext = ModeManager.clawdbotMode?.getUIContext?.() || {};
-                    const gatewayAgentId = localStorage.getItem('gateway_agent_id') || null;
+                    const gatewayAgentId = (window._gatewayState.gateway_agent_id || '') || null;
 
                     // Get AI response from backend
                     // Capture this stream's own controller so the finally only clears
@@ -6602,6 +6875,7 @@ connectAiradio();
                             .replace(/\[MUSIC_PLAY(?::[^\]]*)?\]/gi, '')
                             .replace(/\[MUSIC_STOP\]/gi, '')
                             .replace(/\[MUSIC_NEXT\]/gi, '')
+                            .replace(/\[MUSIC_(?:MINIMIZE|EXPAND)\]/gi, '')
                             .replace(/\[SESSION_RESET\]/gi, '')
                             .replace(/\[SUNO_GENERATE:[^\]]*\]/gi, '')
                             .replace(/\[JINGLE_GENERATE:[^\]]*\]/gi, '')
@@ -6613,7 +6887,8 @@ connectAiradio();
                             .replace(/\[REGISTER_FACE:[^\]]*\]/gi, '')
                             .replace(/\[SLEEP\]/gi, '')
                             .replace(/\[MOOD:[^\]]*\]/gi, '')
-                            .replace(/\[AIRADIO_[A-Z_]+(?::[^\]]*)?\]/gi, '');
+                            .replace(/\[AIRADIO_[A-Z_]+(?::[^\]]*)?\]/gi, '')
+                            .replace(/\[\s*\/?\s*voice\s*(?::[^\]\[]*)?\]/gi, '');  // voice-tool markup (services/voice_markup.py)
                         const displayTextClean = (window.__canvasAction?.strip(displayText) ?? displayText).trim();
 
                         this.callbacks.onTranscript(displayTextClean, false);
@@ -6669,6 +6944,9 @@ connectAiradio();
                 }
                 // [CANVAS_URL:https://example.com]
                 openCanvasUrlTag(text);
+                // [BROWSE:url] / [BROWSE_ACTION:{...}]
+                openBrowseTag(text, { serverUrl: CONFIG.serverUrl });
+                runBrowseActionTags(text, { serverUrl: CONFIG.serverUrl });
                 // [MUSIC_PLAY] or [MUSIC_PLAY:track]
                 const musicPlay = text.match(/\[MUSIC_PLAY(?::([^\]]+))?\]/i);
                 if (musicPlay) {
@@ -6689,6 +6967,8 @@ connectAiradio();
                 if (/\[MUSIC_NEXT\]/i.test(text)) {
                     window.musicPlayer?.next();
                 }
+                if (/\[MUSIC_MINIMIZE\]/i.test(text)) window.musicPlayer?.collapsePanel();
+                if (/\[MUSIC_EXPAND\]/i.test(text)) window.musicPlayer?.expandPanel();
                 // [SUNO_GENERATE:prompt] — may appear multiple times
                 [...text.matchAll(/\[SUNO_GENERATE:([^\]]+)\]/gi)].forEach(m => {
                     window.sunoModule?.generate(m[1].trim());
@@ -7907,6 +8187,8 @@ connectAiradio();
             // Always expose these modules
             window.cameraModule = CameraModule;
             window.musicPlayer = MusicModule;
+            enableMusicPanelDrag(document.getElementById('music-panel'), document.getElementById('mp-grip'));
+            enableMusicPanelDrag(document.getElementById('music-panel'), document.getElementById('mp-grip-mini'));
             window.faceModule = FaceModule;
             window.sunoModule = SunoModule;
             SunoModule.init();
@@ -9311,38 +9593,100 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                 // Holding the handle and reading it later is the bug. Snapshot the bytes
                 // NOW, while the handle is still live, and upload the snapshot.
                 // Correct on every platform; only iOS made it load-bearing.
-                this._pendingFile = { file, name: file.name, type: file.type, size: file.size };
-                file.arrayBuffer().then((buf) => {
-                    if (this._pendingFile && this._pendingFile.file === file) {
-                        this._pendingFile.blob = new Blob([buf], { type: file.type || 'application/octet-stream' });
-                    }
-                }).catch((e) => {
-                    console.warn('stage: could not snapshot file bytes, will fall back to live handle:', e);
-                });
+                //
+                // UPLOAD ON ATTACH (2026-12-05, Mike on mobile: "very slow, doesnt show any
+                // processing ... then the message disapears with the image still attached").
+                // The photo used to go up only when Send was pressed, with nothing on screen
+                // while it did: the text box emptied, the chip stayed, and no bubble appeared
+                // until the upload finished (8 s for a 2.4 MB photo on a 2.5 Mbit/s uplink).
+                // Now the chip shows the thumbnail at once and the upload starts right here,
+                // with its progress on the chip, while the owner types. The file is on the
+                // server the moment it is picked (project rule: uploads go to the server at
+                // once, never only browser memory).
+                const staged = { file, name: file.name, type: file.type, size: file.size,
+                                 thumbUrl: null, upload: null, result: null, error: null };
+                this._pendingFile = staged;
                 this._pendingBulkFiles = null;
-                // Create blob URL for thumbnail preview in chat
-                if (file.type.startsWith('image/')) {
-                    this._pendingImageThumbUrl = URL.createObjectURL(file);
+                if (file.type && file.type.startsWith('image/')) {
+                    try { staged.thumbUrl = URL.createObjectURL(file); } catch (e) { staged.thumbUrl = null; }
                 }
-                const preview = document.getElementById('tp-file-preview');
-                const nameEl = document.getElementById('tp-file-name');
-                if (preview && nameEl) {
-                    nameEl.textContent = file.name.length > 20 ? file.name.substring(0, 17) + '...' : file.name;
-                    preview.style.display = 'flex';
-                }
+                this._showChip(staged, file.name);
+                const snapshot = (typeof file.arrayBuffer === 'function')
+                    ? file.arrayBuffer().then((buf) => {
+                        staged.blob = new Blob([buf], { type: file.type || 'application/octet-stream' });
+                    }).catch((e) => {
+                        console.warn('stage: could not snapshot file bytes, will fall back to live handle:', e);
+                    })
+                    : Promise.resolve();
+                staged.upload = snapshot.then(() => this._uploadStaged(staged));
+                staged.upload.catch(() => {});   // shown on the chip; Send retries once
                 document.getElementById('tp-text-input')?.focus();
                 if (!this.isVisible) this.show();
+            },
+
+            // Upload one staged file, progress on its chip. Resolves to the /api/upload result.
+            _uploadStaged(staged) {
+                staged.error = null;
+                this._setChipStatus(staged, 'Uploading…');
+                const p = this.uploadFile(staged.file, staged,
+                    (pct) => this._setChipStatus(staged, `Uploading ${pct}%`))
+                    .then((result) => {
+                        staged.result = result;
+                        this._setChipStatus(staged, staged.sending ? 'Sending…' : 'Ready');
+                        return result;
+                    }, (err) => {
+                        staged.error = err;
+                        this._setChipStatus(staged, 'Upload failed', true);
+                        throw err;
+                    });
+                staged.upload = p;
+                return p;
+            },
+
+            _showChip(staged, label) {
+                this._chipFor = staged;
+                const preview = document.getElementById('tp-file-preview');
+                const nameEl = document.getElementById('tp-file-name');
+                const thumb = document.getElementById('tp-file-thumb');
+                if (nameEl) nameEl.textContent = label.length > 20 ? label.substring(0, 17) + '...' : label;
+                if (thumb) {
+                    if (staged && staged.thumbUrl) { thumb.src = staged.thumbUrl; thumb.style.display = ''; }
+                    else { thumb.removeAttribute('src'); thumb.style.display = 'none'; }
+                }
+                this._setChipStatus(staged, '');
+                if (preview) preview.style.display = 'flex';
+            },
+
+            // Status line on the chip (Uploading 40% / Ready / Sending… / failed). Only the
+            // attachment the chip is showing may write it.
+            _setChipStatus(staged, text, isError) {
+                if (staged !== this._chipFor) return;
+                const el = document.getElementById('tp-file-status');
+                if (!el) return;
+                el.textContent = text || '';
+                el.classList.toggle('error', !!isError);
+            },
+
+            // While a message with an attachment is going, its text and chip stay on screen
+            // (box locked, send button busy) and are cleared only once it was handed to the
+            // agent. A second message can no longer overtake it without the photo, and a
+            // failed upload leaves both in place to send again.
+            _setAttachSending(on, staged) {
+                this._attachSending = !!on;
+                if (staged) staged.sending = !!on;
+                const input = document.getElementById('tp-text-input');
+                if (input) input.readOnly = !!on;
+                const btn = document.querySelector('#tp-input-form .tp-send-btn');
+                if (btn) { btn.disabled = !!on; btn.classList.toggle('sending', !!on); }
+                const clr = document.querySelector('#tp-file-preview .tp-file-clear');
+                if (clr) clr.disabled = !!on;
+                if (on && staged && staged.result) this._setChipStatus(staged, 'Sending…');
             },
 
             _stageBulkFiles(files) {
                 this._pendingFile = null;
                 this._pendingBulkFiles = files;
-                const preview = document.getElementById('tp-file-preview');
-                const nameEl = document.getElementById('tp-file-name');
-                if (preview && nameEl) {
-                    nameEl.textContent = `${files.length} files selected`;
-                    preview.style.display = 'flex';
-                }
+                this._showChip(files, `${files.length} files selected`);
                 document.getElementById('tp-text-input')?.focus();
                 if (!this.isVisible) this.show();
             },
@@ -9663,20 +10007,29 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
             _pendingBulkFiles: null,
 
             async sendText() {
+                // Unlock AudioContext synchronously inside the click/Enter user gesture
+                // before any async upload or network await, so TTS audio always plays.
+                window.ModeManager?.clawdbotMode?._unlockAudio?.();
+                // A message with an attachment is still going: its text and chip are on
+                // screen with progress, the box is locked. Never start a second one under it.
+                if (this._attachSending) return;
                 const input = document.getElementById('tp-text-input');
                 const text = input?.value?.trim() || '';
 
                 // Need either text or a file
                 if (!text && !this._pendingFile && !this._pendingBulkFiles) return;
 
-                // Grab and clear input + file immediately so repeat sends have nothing to send
-                if (input) input.value = '';
                 const stagedFile = this._pendingFile;
                 const stagedBulkFiles = this._pendingBulkFiles;
-                this._pendingFile = null;
-                this._pendingBulkFiles = null;
+                const hasAttachment = !!(stagedFile || (stagedBulkFiles && stagedBulkFiles.length));
+                // Text only: clear at once so a repeat send has nothing to send. With an
+                // attachment the text and chip stay until it was handed over (below).
+                if (!hasAttachment && input) input.value = '';
+                if (hasAttachment) this._setAttachSending(true, stagedFile);
 
                 let messageToSend = text;
+                let imagePath = null;
+                let imageThumbUrl = null;
 
                 // Bulk upload — upload all files, send summary to AI
                 if (stagedBulkFiles && stagedBulkFiles.length > 0) {
@@ -9706,21 +10059,32 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                         messageToSend = parts.join('') + (text ? `\n\n${text}` : '');
                     } catch (err) {
                         console.error('Bulk upload failed:', err);
+                        this._setAttachSending(false);
                         this.addMessage('assistant', `Bulk upload failed: ${err.message}`);
-                        return;
+                        return;   // text and files stay staged: Send tries again
                     }
-                    this.clearFile();
                 }
-                // Single file upload
+                // Single file upload — normally already on the server (started on attach)
                 else if (stagedFile) {
                     try {
-                        const result = await this.uploadFile(stagedFile.file, stagedFile);
+                        let result = stagedFile.result;
+                        if (!result) {
+                            try {
+                                result = await stagedFile.upload;
+                            } catch (firstErr) {
+                                console.warn('attach upload failed, retrying on send:', firstErr);
+                                result = await this._uploadStaged(stagedFile);
+                            }
+                        }
                         // Full location string so the agent always knows exactly where the
                         // file lives (local path + public URL, indexed in .uploads-index.jsonl)
                         const loc = result.url_full ? `${result.path} (public URL: ${result.url_full})` : result.path;
                         if (result.type === 'image') {
                             // Pass image path so server can run vision analysis
-                            this._pendingImagePath = result.path;
+                            imagePath = result.path;
+                            // The bubble shows the SERVER copy (the file is permanent there);
+                            // the local preview only if the server gave no url.
+                            imageThumbUrl = result.url || stagedFile.thumbUrl || null;
                             messageToSend = text || `What do you see in this image? (${result.original_name})`;
                             messageToSend += `\n[IMAGE SAVED: ${loc}]`;
                         } else if (result.content_preview) {
@@ -9735,10 +10099,19 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                         }
                     } catch (err) {
                         console.error('File upload failed:', err);
+                        this._setAttachSending(false, stagedFile);
+                        this._setChipStatus(stagedFile, 'Not sent \u2014 tap send to retry', true);
                         this.addMessage('assistant', `Upload failed: ${err.message}`);
-                        return;
+                        return;   // text and photo stay in place: nothing vanishes, nothing rides along
                     }
-                    this.clearFile();
+                }
+
+                if (hasAttachment) {
+                    // Handed over: now (and only now) clear what was sent. Clear the chip only
+                    // if it still shows THIS attachment.
+                    this._setAttachSending(false, stagedFile);
+                    if (input) input.value = '';
+                    if (this._pendingFile === stagedFile && this._pendingBulkFiles === stagedBulkFiles) this.clearFile();
                 }
 
                 if (!messageToSend.trim()) return;
@@ -9747,10 +10120,6 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                 if (!this.isVisible) this.show();
 
                 // Send through the existing voice conversation path
-                const imagePath = this._pendingImagePath || null;
-                const imageThumbUrl = this._pendingImageThumbUrl || null;
-                this._pendingImagePath = null;
-                this._pendingImageThumbUrl = null;
                 if (window.ModeManager?.clawdbotMode) {
                     window.ModeManager.clawdbotMode.sendMessage(messageToSend, { image_path: imagePath, imageUrl: imageThumbUrl });
                 } else {
@@ -9788,10 +10157,16 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
             },
 
             clearFile() {
+                if (this._attachSending) return;   // the ✕ is disabled while it goes; belt and braces
                 this._pendingFile = null;
                 this._pendingBulkFiles = null;
+                this._chipFor = null;
                 const preview = document.getElementById('tp-file-preview');
                 if (preview) preview.style.display = 'none';
+                const thumb = document.getElementById('tp-file-thumb');
+                if (thumb) { thumb.removeAttribute('src'); thumb.style.display = 'none'; }
+                const status = document.getElementById('tp-file-status');
+                if (status) { status.textContent = ''; status.classList.remove('error'); }
                 const fileInput = document.getElementById('tp-file-input');
                 if (fileInput) fileInput.value = '';
             },
@@ -9815,7 +10190,27 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                 return new Blob([buf], { type: file.type || 'application/octet-stream' });
             },
 
-            async uploadFile(file, staged) {
+            // POST with upload progress (fetch has none). Answers like a fetch Response.
+            _postWithProgress(url, body, onProgress) {
+                return new Promise((resolve, reject) => {
+                    const xhr = new XMLHttpRequest();
+                    xhr.open('POST', url);
+                    xhr.upload.onprogress = (e) => {
+                        if (e.lengthComputable && e.total > 0) onProgress(Math.min(99, Math.round(e.loaded * 100 / e.total)));
+                    };
+                    xhr.onload = () => resolve({
+                        ok: xhr.status >= 200 && xhr.status < 300,
+                        status: xhr.status,
+                        text: async () => xhr.responseText,
+                        json: async () => JSON.parse(xhr.responseText),
+                    });
+                    xhr.onerror = () => reject(new TypeError('network error'));
+                    xhr.onabort = () => reject(new TypeError('upload aborted'));
+                    xhr.send(body);
+                });
+            },
+
+            async uploadFile(file, staged, onProgress) {
                 const formData = new FormData();
                 const fname = (staged && staged.name) || file.name || 'upload';
                 // Send bytes the page has read, never the picker's live File (see
@@ -9831,11 +10226,13 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                 const serverUrl = window.CONFIG?.serverUrl || '';
                 let resp;
                 try {
-                    resp = await fetch(`${serverUrl}/api/upload`, {
-                        method: 'POST',
-                        body: formData,
-                        credentials: 'same-origin'
-                    });
+                    resp = (onProgress && typeof XMLHttpRequest !== 'undefined')
+                        ? await this._postWithProgress(`${serverUrl}/api/upload`, formData, onProgress)
+                        : await fetch(`${serverUrl}/api/upload`, {
+                            method: 'POST',
+                            body: formData,
+                            credentials: 'same-origin'
+                        });
                 } catch (networkErr) {
                     console.error('Upload network error:', networkErr, 'file:', file.name, 'size:', file.size);
                     throw new Error(`Network error uploading ${file.name} (${(file.size / 1024 / 1024).toFixed(1)}MB)`);
@@ -10965,7 +11362,6 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
             _profileBC.onmessage = function(evt) {
                 if (evt.data?.type === 'profile-activated' && evt.data?.profileId) {
                     console.log('[ProfileSync] Admin switched to:', evt.data.profileId);
-                    localStorage.setItem('active_profile_id', evt.data.profileId);
                     // Reload the profile in the dropdown and apply settings
                     const select = document.getElementById('voice-mode-select');
                     if (select) {

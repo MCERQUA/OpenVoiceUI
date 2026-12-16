@@ -34,6 +34,7 @@ def _iso(dt):
 class _Platform:
     def __init__(self, bound='tenant-a', mode='ok'):
         self.bound, self.mode, self.calls = bound, mode, []
+        self.ads = {}              # path -> body for /api/ads/v1/* (empty = the store has nothing for this tenant)
         plat = self
 
         class H(BaseHTTPRequestHandler):
@@ -57,6 +58,8 @@ class _Platform:
                     '/api/seo/reports': {'reports': [{'domain': 'example-a.com',
                                                       'generatedAt': _iso(NOW - timedelta(days=10))}]},
                 }.get(path)
+                if path.startswith('/api/ads/v1/'):
+                    body = plat.ads.get(path, _ADS_EMPTY.get(path))
                 if body is None:
                     return self._send(404, {'error': 'nope'})
                 self._send(200, body)
@@ -76,6 +79,32 @@ class _Platform:
     def close(self):
         self.srv.shutdown()
         self.srv.server_close()
+
+
+_ADS_TABLES = ('campaigns', 'campaign_by_date', 'keywords', 'search_terms', 'change_events')
+_ADS_EMPTY = {'/api/ads/v1/meta': {'tenant': 'tenant-a', 'last_run': None,
+                                   'tables': [{'table': t, 'rows_current': 0, 'newest_as_of': None} for t in _ADS_TABLES]}}
+
+
+def _ads_live(tenant='tenant-a', *, run_status='ok', run_age_h=3, day_rows=None, day_total=None, answer_as=None):
+    as_of = _iso(NOW - timedelta(hours=run_age_h))
+    days = day_rows if day_rows is not None else [
+        {'date': (NOW.date() - timedelta(days=d)).isoformat(), 'campaign_id': '901', 'cost_micros': 12_340_000,
+         'clicks': 4, 'impressions': 100, 'conversions': 1.5} for d in (1, 2)]
+    who = answer_as or tenant
+    return {
+        '/api/ads/v1/meta': {'tenant': who, 'tables': [
+            {'table': 'campaigns', 'rows_current': 2, 'newest_as_of': as_of},
+            {'table': 'campaign_by_date', 'rows_current': len(days), 'newest_as_of': as_of}],
+            'last_run': {'run_id': 'r1', 'status': run_status, 'started_at': as_of, 'finished_at': as_of,
+                         'window_from': (NOW.date() - timedelta(days=30)).isoformat(),
+                         'window_to': NOW.date().isoformat()}},
+        '/api/ads/v1/tables/campaigns': {'tenant': who, 'total': 2, 'rows': [
+            {'campaign_id': '901', 'name': 'Ads Campaign Secret Name', 'status': 'ENABLED'},
+            {'campaign_id': '902', 'name': 'Paused one', 'status': 'PAUSED'}]},
+        '/api/ads/v1/tables/campaign_by_date': {'tenant': who, 'total': len(days) if day_total is None else day_total,
+                                                'rows': days},
+    }
 
 
 def _closed_port_url():
@@ -192,7 +221,9 @@ def test_summary_on_a_seeded_db(client, owner, platform):
     assert r.status_code == 200, r.get_json()
     h = r.get_json()
     assert h['tenant'] == 'tenant-a' and h['sandbox'] is None and h['hub'] == 1
-    assert h['order'] == ['customers', 'jobs', 'money', 'team', 'inventory', 'leads', 'seo', 'site']
+    assert h['order'] == ['customers', 'jobs', 'money', 'team', 'inventory', 'leads', 'seo', 'site', 'ads']
+    # no ad account feeds tenant-a in this fake: the honest empty state, never zeros
+    assert s_ads_empty(h['sections']['ads'])
     s = h['sections']
     assert s['customers']['counts'] == {'customers': 2, 'needs_check': 0}
     assert s['customers']['verdict'] == 'ok' and s['customers']['last_activity']
@@ -219,6 +250,11 @@ def test_summary_on_a_seeded_db(client, owner, platform):
     text = r.get_data(as_text=True)
     for leak in ('Customer Secret Name', '555-0199', 'Lead Person Secret', '555-0100', 'Crew One'):
         assert leak not in text
+
+
+def s_ads_empty(sec):
+    return (sec['verdict'] == 'unknown' and sec['state'] == 'empty' and sec['counts'] == {}
+            and 'No ad account' in sec['reason'] and sec['label'] == 'Advertising')
 
 
 def test_unknown_active_is_never_counted_as_active(client, owner):
@@ -326,7 +362,7 @@ def test_unreachable_read_through_is_unknown(client, owner, monkeypatch):
     _seed(client)
     monkeypatch.setenv('BIZ_PLATFORM_API_URL', _closed_port_url())
     h = client.get(f'{B}/hub/summary').get_json()
-    for name in ('leads', 'seo', 'site'):
+    for name in ('leads', 'seo', 'site', 'ads'):
         _assert_unknown_no_number(h['sections'][name])
         assert 'could not be reached' in h['sections'][name]['reason']
     assert h['sections']['customers']['counts']['customers'] == 2      # local sections still measured
@@ -335,7 +371,7 @@ def test_unreachable_read_through_is_unknown(client, owner, monkeypatch):
 def test_refusing_read_through_is_unknown(client, owner, platform):
     platform.mode = 'refuse'
     h = client.get(f'{B}/hub/summary').get_json()
-    for name in ('leads', 'seo', 'site'):
+    for name in ('leads', 'seo', 'site', 'ads'):
         _assert_unknown_no_number(h['sections'][name])
         assert 'refused' in h['sections'][name]['reason']
 
@@ -349,7 +385,7 @@ def test_malformed_read_through_is_unknown(client, owner, platform):
 def test_platform_switched_off_is_unknown(client, owner, monkeypatch, platform):
     monkeypatch.setenv('BIZ_PLATFORM_API_URL', 'off')
     h = client.get(f'{B}/hub/summary').get_json()
-    for name in ('leads', 'seo', 'site'):
+    for name in ('leads', 'seo', 'site', 'ads'):
         _assert_unknown_no_number(h['sections'][name])
         assert 'not connected' in h['sections'][name]['reason']
     assert platform.calls == []
@@ -370,7 +406,7 @@ def test_sandbox_summary_never_reads_the_dev_tenants_platform_data(env, anon, mo
                 store.close()
     assert h['sandbox'] == 'one' and h['tenant'] == 'tenant-a-sbx-one'
     assert h['sections']['customers']['counts']['customers'] == 1
-    for name in ('leads', 'seo', 'site'):
+    for name in ('leads', 'seo', 'site', 'ads'):
         _assert_unknown_no_number(h['sections'][name], state='sandbox')
     assert platform.calls == []
 
@@ -380,3 +416,179 @@ def test_sdk_exposes_hub_summary(client, anon):
     assert "hub: {" in js and "'/hub/summary'" in js
     md = client.get('/jb/v1/sdk.md').get_data(as_text=True)
     assert 'jb.hub.summary()' in md and '/api/biz/v1/hub/summary' in md
+
+
+# ── ads (2026-11-30): the platform ads store read-through ───────────────────
+def test_ads_live_counts_come_from_the_store(client, owner, platform):
+    platform.ads = _ads_live()
+    r = client.get(f'{B}/hub/summary')
+    sec = r.get_json()['sections']['ads']
+    assert sec['state'] == 'live' and sec['verdict'] == 'ok' and sec['source'] == 'platform', sec
+    c = sec['counts']
+    assert (c['campaigns'], c['campaigns_enabled'], c['spend'], c['clicks'], c['impressions'], c['conversions_google']) \
+        == (2, 1, 24.68, 8, 200, 3.0)
+    assert c['last_run_status'] == 'ok' and c['window_from'] and c['window_to']
+    assert 'Google-counted' in sec['reason'] and '$' not in sec['reason']
+    assert {t for p, t in platform.calls if p.startswith('/api/ads/v1/')} == {'tenant-a'}
+    assert 'Ads Campaign Secret Name' not in r.get_data(as_text=True)          # counts only, never row content
+
+
+def test_ads_store_answering_for_another_business_is_refused(client, owner, platform):
+    # a leaky store (planted): answers tenant-b's numbers to tenant-a's container -> never shown
+    platform.ads = _ads_live(answer_as='tenant-b')
+    sec = client.get(f'{B}/hub/summary').get_json()['sections']['ads']
+    _assert_unknown_no_number(sec)
+    assert 'another business' in sec['reason']
+
+
+def test_ads_partial_window_gives_no_sums(client, owner, platform):
+    platform.ads = _ads_live(day_total=999)            # the store holds more rows than it returned: never a partial sum
+    c = client.get(f'{B}/hub/summary').get_json()['sections']['ads']['counts']
+    assert 'spend' not in c and 'clicks' not in c and c['campaigns'] == 2
+
+
+def test_ads_unknown_cost_is_not_summed_as_zero(client, owner, platform):
+    platform.ads = _ads_live(day_rows=[{'date': NOW.date().isoformat(), 'campaign_id': '901', 'cost_micros': None,
+                                        'clicks': 1, 'impressions': 5, 'conversions': 0}])
+    c = client.get(f'{B}/hub/summary').get_json()['sections']['ads']['counts']
+    assert c['spend'] is None and c['clicks'] == 1
+
+
+@pytest.mark.parametrize('kw,verdict,words', [
+    ({'run_age_h': 24 * 5}, 'warn', '5 days old'),
+    ({'run_status': 'failed'}, 'bad', 'failed'),
+    ({'run_status': 'partial'}, 'warn', 'partly'),
+])
+def test_ads_stale_or_failed_pull_is_not_ok(client, owner, platform, kw, verdict, words):
+    platform.ads = _ads_live(**kw)
+    sec = client.get(f'{B}/hub/summary').get_json()['sections']['ads']
+    assert sec['verdict'] == verdict and words in sec['reason'], sec
+
+
+# ── pack:ads: the human-authored ads records (owner requests, updates, tests, go-live) ─
+KEY_B = 'agent-key-tenant-b'
+AK = {'X-Agent-Key': KEY_A}
+
+
+def _enable_ads(c, headers=AK):
+    r = c.post(f'{B}/packs/ads/enable', json={'source': SRC}, headers=headers)
+    assert r.status_code == 200, r.get_json()
+
+
+def test_ads_board_needs_the_pack(client, anon):
+    r = client.get(f'{B}/ads/board', headers=AK)
+    assert r.status_code == 404 and r.get_json()['code'] == 'pack_not_enabled'
+
+
+def test_agent_writes_open_text_records_and_the_board_counts_them(client, anon, platform):
+    _enable_ads(client)
+    free = 'Owner said on the phone he wants weekends off in winter; ask again in March. Anything goes in here.'
+    req = _c(client, 'task', {'title': 'Ads only on weekdays', 'status': 'in_progress', 'ads_request': True,
+                              'notes': free, 'ads_quotes': [{'ts': _iso(NOW), 'channel': 'text', 'text': 'weekdays only'}]},
+             headers=AK)
+    _c(client, 'task', {'title': 'Pay the invoice', 'status': 'open'}, headers=AK)      # a normal task: not an ads request
+    _c(client, 'task', {'title': 'Old ask', 'status': 'not_doing', 'ads_request': True}, headers=AK)
+    u1 = _c(client, 'ads_update', {'title': 'Account connected', 'kind': 'account', 'open': True, 'body': free}, headers=AK)
+    _c(client, 'ads_update', {'title': 'Still waiting', 'kind': 'ask', 'open': True}, headers=AK)
+    _c(client, 'ads_update', {'title': 'Settled', 'kind': 'result', 'closes_id': u1['id']}, headers=AK)
+    _c(client, 'ads_experiment', {'name': 'Whole account', 'status': 'queued', 'body': free,
+                                  'variants': {'all': 'all campaigns'}}, headers=AK)
+    _c(client, 'ads_go_live_step', {'n': 1, 'title': 'Say the go-ahead', 'status': 'done', 'who': ['owner']}, headers=AK)
+    _c(client, 'ads_go_live_step', {'n': 2, 'title': 'Build campaigns', 'status': 'waiting_on_host'}, headers=AK)
+    _c(client, 'ads_config', {'brand': 'Example Co', 'timezone': 'America/Toronto', 'currency': 'CAD', 'body': free,
+                              'gauges': [{'key': 'cpl', 'label': 'Cost per lead', 'direction': 'above', 'stop_line': 60}]},
+       headers=AK)
+    # the open text comes back exactly as written
+    got = client.get(f'{B}/task/{req["id"]}', headers=AK).get_json()
+    assert got['data']['notes'] == free and got['data']['ads_request'] is True
+    b = client.get(f'{B}/ads/board', headers=AK).get_json()
+    assert b['tenant'] == 'tenant-a' and b['config']['exists'] is True and b['empty'] is False
+    L = b['lists']
+    assert (L['owner_requests']['total'], L['owner_requests']['open']) == (2, 1)
+    assert (L['ads_update']['total'], L['ads_update']['open']) == (3, 1)
+    assert (L['ads_go_live_step']['total'], L['ads_go_live_step']['done']) == (2, 1)
+    assert L['ads_experiment']['by_status'] == {'queued': 1}
+    assert free not in json.dumps(b)                                   # the board is counts, never content
+    w = client.get(f'{B}/hub/summary', headers=AK).get_json()['sections']['ads']['work']
+    assert w == {'settings': True, 'owner_requests_open': 1, 'owner_requests': 2, 'updates_open': 1,
+                 'go_live_done': 1, 'go_live_steps': 2, 'tests': 1}
+
+
+def test_a_second_ads_config_is_refused(client, anon):
+    _enable_ads(client)
+    _c(client, 'ads_config', {'brand': 'One'}, headers=AK)
+    r = client.post(f'{B}/ads_config', json={'data': {'brand': 'Two'}, 'source': SRC}, headers=AK)
+    assert r.status_code == 409 and r.get_json()['code'] == 'ads_config_exists'
+
+
+def test_ads_updates_are_insert_only(client, anon):
+    _enable_ads(client)
+    u = _c(client, 'ads_update', {'title': 'A note'}, headers=AK)
+    r = client.patch(f'{B}/ads_update/{u["id"]}', json={'data': {'title': 'changed'}, 'source': SRC},
+                     headers={**AK, 'If-Match': str(u['version'])})
+    assert r.status_code == 409 and r.get_json()['code'] == 'append_only'
+
+
+def test_agent_write_without_a_source_is_refused(client, anon):
+    _enable_ads(client)
+    r = client.post(f'{B}/ads_update', json={'data': {'title': 'no source'}}, headers=AK)
+    assert r.status_code in (400, 422), r.get_json()
+
+
+def _close(app):
+    for st in list(app.extensions.get('biz', {}).values()):
+        if hasattr(st, 'close'):
+            st.close()
+
+
+def _client_for(monkeypatch, tenant, db_dir, key):
+    monkeypatch.setenv('JAMBOT_TENANT', tenant)
+    monkeypatch.setenv('BIZ_DB_DIR', str(db_dir))
+    monkeypatch.setenv('AGENT_API_KEY', key)
+    return _make_client()
+
+
+def test_tenant_b_cannot_read_or_write_tenant_a_ads_records(env, anon, monkeypatch):
+    """JAIL CELL: tenant A's ads records never reach tenant B, by id, by list, by board, by key or by naming A."""
+    app_a, ca = _client_for(monkeypatch, 'tenant-a', env['a'], KEY_A)
+    try:
+        _enable_ads(ca)
+        secret = 'TENANT-A PRIVATE OWNER NOTE'
+        ra = _c(ca, 'ads_update', {'title': secret, 'body': secret}, headers=AK)
+        rq = _c(ca, 'task', {'title': secret, 'ads_request': True, 'status': 'in_progress', 'notes': secret}, headers=AK)
+    finally:
+        _close(app_a)
+    app_b, cb = _client_for(monkeypatch, 'tenant-b', env['b'], KEY_B)
+    hb = {'X-Agent-Key': KEY_B}
+    try:
+        _enable_ads(cb, headers=hb)
+        # by id: not found in B's cell
+        assert cb.get(f'{B}/ads_update/{ra["id"]}', headers=hb).status_code == 404
+        assert cb.get(f'{B}/task/{rq["id"]}', headers=hb).status_code == 404
+        # by list and by board: nothing of A's
+        for coll in ('ads_update', 'task'):
+            body = cb.get(f'{B}/{coll}', headers=hb).get_data(as_text=True)
+            assert secret not in body
+        board = cb.get(f'{B}/ads/board', headers=hb).get_json()
+        assert board['tenant'] == 'tenant-b' and board['lists']['ads_update']['total'] == 0 \
+            and board['lists']['owner_requests']['total'] == 0
+        # A's key on B's server: refused, never a fall-through
+        r = cb.get(f'{B}/ads_update', headers=AK)
+        assert r.status_code == 403 and r.get_json()['code'] == 'agent_key_invalid'
+        # naming tenant A (query, header, body) is refused outright
+        assert cb.get(f'{B}/ads_update?tenant=tenant-a', headers=hb).get_json()['code'] == 'tenant_param_refused'
+        assert cb.get(f'{B}/ads/board', headers={**hb, 'X-Tenant': 'tenant-a'}).get_json()['code'] == 'tenant_param_refused'
+        r = cb.post(f'{B}/ads_update', json={'data': {'title': 'x'}, 'source': SRC, 'tenant': 'tenant-a'}, headers=hb)
+        assert r.status_code == 400 and r.get_json()['code'] == 'tenant_param_refused'
+        # B's write lands in B only
+        _c(cb, 'ads_update', {'title': 'B note'}, headers=hb)
+    finally:
+        _close(app_b)
+    # A's database dropped into B's cell is refused (the store checks its own tenant)
+    shutil.copy(env['a'] / 'business.db', env['b'] / 'business.db')
+    app_x, cx = _client_for(monkeypatch, 'tenant-b', env['b'], KEY_B)
+    try:
+        r = cx.get(f'{B}/ads_update', headers=hb)
+        assert r.status_code == 503 and r.get_json()['code'] == 'biz_tenant_mismatch'
+    finally:
+        _close(app_x)
