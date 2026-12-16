@@ -88,6 +88,10 @@ runtime/transcripts/*
 !runtime/music/.gitkeep
 runtime/canvas-manifest.json
 runtime/canvas-manifest.bak
+# server-private state (upload-grant signing key, event logs) and voice-tool timing logs:
+# written at runtime, never source. A bare `python3 server.py` or a test run creates them.
+runtime/.server-private/
+runtime/voice-tool/
 
 # Plugins — catalog stubs (plugin.json + README.md) are tracked so they
 # show up in the repo and admin panel.  Installed code is NOT tracked —
@@ -95,9 +99,6 @@ runtime/canvas-manifest.bak
 plugins/*/
 !plugins/example-gateway/
 !plugins/booking/
-# wan-video-studio: tenant-mounted plugin brought into the repo so the I/O guard scans it
-# (review 4 of PR #597, R4-B2); rolled to tenants by a separate sha-gated script.
-!plugins/wan-video-studio/
 !plugins/README.md
 !plugins/.gitkeep
 # Approved plugin catalog stubs (manifest + readme only)

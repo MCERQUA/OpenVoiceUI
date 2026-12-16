@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- openvoiceui-version: 2026-11-19-sliced-upload -->
+<!-- openvoiceui-version: 2026-12-16-signed-copy-gallery-paged -->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -98,7 +98,7 @@ input[type="file"]{display:none}
 .qi-ic.t-aud{background:var(--amber-dim)}.qi-ic.t-aud svg{stroke:var(--amber)}
 .qi-ic.t-vid{background:var(--red-dim)}.qi-ic.t-vid svg{stroke:var(--red)}
 .qi-ic.t-code{background:var(--green-dim)}.qi-ic.t-code svg{stroke:var(--green)}
-.qi-ic.t-3d{background:rgba(168,85,247,.12)}.qi-ic.t-3d svg{stroke:#a855f7}
+.qi-ic.t-3d{background:rgba(0,136,255,.12)}.qi-ic.t-3d svg{stroke:#0088ff}
 .qi-ic.t-oth{background:rgba(255,255,255,.04)}.qi-ic.t-oth svg{stroke:var(--tx-3)}
 .qi-body{min-width:0}
 .qi-name{font-size:.8rem;color:var(--tx);font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -160,6 +160,12 @@ input[type="file"]{display:none}
 .card-info{padding:7px 9px}
 .card-name{font-size:.72rem;color:var(--tx);font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .card-meta{font-size:.65rem;color:var(--tx-3);display:flex;justify-content:space-between;margin-top:1px}
+.vid-tile{width:100%;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;background:#000}
+.vid-tile .play{width:40px;height:40px;border-radius:50%;background:rgba(239,68,68,.15);border:1px solid rgba(239,68,68,.4);display:flex;align-items:center;justify-content:center}
+.vid-tile .play svg{width:16px;height:16px;fill:var(--red);stroke:none;margin-left:2px}
+.vid-tile .vt-l{font-size:.62rem;color:var(--tx-3)}
+.more{display:none;width:100%;min-height:44px;margin:0 0 20px;justify-content:center}
+.more.on{display:flex}
 .card-badge{
   position:absolute;top:5px;right:5px;padding:1px 6px;border-radius:3px;
   font-size:.58rem;font-weight:700;text-transform:uppercase;
@@ -297,6 +303,7 @@ input[type="file"]{display:none}
   <div class="search"><svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg><input type="text" id="srch" placeholder="Search files..." aria-label="Search files"></div>
 </div>
 <div class="grid" id="grid"></div>
+<button class="btn more" id="more" onclick="showMore()"></button>
 <div class="empty" id="empty" style="display:none"><svg viewBox="0 0 24 24"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><polyline points="13 2 13 9 20 9"/></svg><p>No files yet — drop something above</p></div>
 
 <!-- Lightbox -->
@@ -323,7 +330,64 @@ function sz(b){if(!b)return'0 B';const k=1024,s=['B','KB','MB','GB'],i=Math.floo
 function ago(t){const d=Date.now()/1000-t;return d<60?'now':d<3600?Math.floor(d/60)+'m':d<86400?Math.floor(d/3600)+'h':d<604800?Math.floor(d/86400)+'d':new Date(t*1000).toLocaleDateString()}
 function esc(s){const d=document.createElement('div');d.textContent=s;return d.innerHTML}
 function toast(m){const t=$('toast');t.textContent=m;t.classList.add('on');setTimeout(()=>t.classList.remove('on'),2e3)}
-function cpUrl(u){navigator.clipboard.writeText(u).then(()=>toast('URL copied'))}
+async function copyText(text){
+  if(navigator.clipboard&&navigator.clipboard.writeText){
+    await navigator.clipboard.writeText(text);
+    return;
+  }
+  const ta=document.createElement('textarea');
+  ta.value=text;ta.style.position='fixed';ta.style.opacity='0';
+  document.body.appendChild(ta);ta.select();
+  try{document.execCommand('copy')}finally{ta.remove()}
+}
+async function mintShareUrl(pathOrUrl){
+  let path=String(pathOrUrl||'').trim();
+  if(/^https?:\/\//i.test(path)){
+    try{path=decodeURIComponent(new URL(path).pathname)}catch(e){}
+  }
+  const r=await (window.authFetch||fetch)('/api/uploads/share-link',{
+    method:'POST',
+    credentials:'same-origin',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({path})
+  });
+  if(r.status===204){
+    const abs=path.startsWith('/')?location.origin+path:location.origin+'/uploads/'+path;
+    return {url:abs,ttl_s:0,signed:false};
+  }
+  let d={};try{d=await r.json()}catch(e){}
+  if(!r.ok||!d.url){
+    const msg=d.error||(r.status===401?'Sign in again to copy a signed link':'Could not create signed link ('+r.status+')');
+    const err=new Error(msg);err.status=r.status;throw err;
+  }
+  return {url:d.url,ttl_s:d.ttl_s||0,signed:true};
+}
+async function cpUrl(pathOrUrl){
+  try{
+    let minted;
+    if(navigator.clipboard&&navigator.clipboard.write&&typeof ClipboardItem==='function'){
+      const p=mintShareUrl(pathOrUrl);
+      try{
+        await navigator.clipboard.write([new ClipboardItem({'text/plain':p.then(d=>new Blob([d.url],{type:'text/plain'}))})]);
+        minted=await p;
+      }catch(_clipErr){
+        minted=await p;
+        await copyText(minted.url);
+      }
+    }else{
+      minted=await mintShareUrl(pathOrUrl);
+      await copyText(minted.url);
+    }
+    if(minted.signed){
+      const days=minted.ttl_s?Math.round(minted.ttl_s/86400):0;
+      toast(days>=1?'Signed link copied ('+days+'d)':'Signed link copied');
+    }else{
+      toast('URL copied');
+    }
+  }catch(err){
+    toast((err&&err.message)||'Could not copy signed link');
+  }
+}
 
 // SVG icons per type
 const IC={
@@ -335,7 +399,7 @@ const IC={
   '3d':'<svg viewBox="0 0 24 24"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>',
   oth:'<svg viewBox="0 0 24 24"><path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><polyline points="13 2 13 9 20 9"/></svg>'
 };
-const COLORS={img:'var(--blue)',doc:'var(--cyan)',aud:'var(--amber)',vid:'var(--red)',code:'var(--green)','3d':'#a855f7',oth:'var(--tx-3)'};
+const COLORS={img:'var(--blue)',doc:'var(--cyan)',aud:'var(--amber)',vid:'var(--red)',code:'var(--green)','3d':'#0088ff',oth:'var(--tx-3)'};
 
 // ── Drag & Drop ──
 let dc=0;const dz=$('drop');
@@ -598,7 +662,7 @@ function setQI(id,pct,st,msg,res){
   else if(st==='dl'){b.style.width='50%';s.textContent='Fetching';s.className='qi-st up'}
   else if(st==='ok'){
     b.style.width='100%';b.className='qi-bar-f ok';s.textContent='Done';s.className='qi-st ok';
-    const el=$('qi'+id);if(el&&res){const a=el.querySelector('.q-btn');if(a)a.outerHTML=`<button class="q-btn" title="Copy URL" onclick="cpUrl('${res.url}')"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></button>`}
+    const el=$('qi'+id);if(el&&res){const a=el.querySelector('.q-btn');if(a){const b=document.createElement('button');b.className='q-btn';b.title='Copy signed URL';b.innerHTML='<svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';b.onclick=()=>cpUrl(res.url);a.replaceWith(b)}}
   }
   else if(st==='err'){b.style.width='100%';b.className='qi-bar-f err';s.textContent=msg||'Error';s.className='qi-st err'}
   updQCt();
@@ -613,8 +677,8 @@ function renderTabs(){
   const cts={all:files.length};TABS.forEach(t=>{if(t.k!=='all')cts[t.k]=files.filter(f=>f.cat===t.k).length});
   $('tabs').innerHTML=TABS.map(t=>`<button class="tab${filter===t.k?' on':''}" data-f="${t.k}" role="tab" aria-selected="${filter===t.k}">${t.l}<span class="n">${cts[t.k]||0}</span></button>`).join('');
 }
-$('tabs').onclick=e=>{const t=e.target.closest('.tab');if(!t)return;filter=t.dataset.f;render()};
-$('srch').oninput=()=>render();
+$('tabs').onclick=e=>{const t=e.target.closest('.tab');if(!t)return;filter=t.dataset.f;shown=PAGE;render()};
+$('srch').oninput=()=>{shown=PAGE;render()};
 
 // ── Gallery ──
 // Throttled render: the upload path calls render() on EVERY completed file, and
@@ -633,27 +697,36 @@ function updateStorThrottled(){
   if(_storT)clearTimeout(_storT);
   _storT=setTimeout(()=>{_storT=null;updateStor();},600);
 }
+// Paged, video-free gallery (2026-12-01). The grid used to draw EVERY file in Uploads at once and
+// every video as a live <video preload=metadata src="...#t=0.1">. On a tenant with 1,352 files
+// (302 videos) an iPhone opening this page started fetching all 302 videos at once: 2.3 GB went
+// down to the phone in bursts of up to 720 MB a minute, the 200/minute limit on /uploads/ answered
+// thousands of 429s that WebKit retried (~8,000 requests a minute), and the owner's photo upload
+// never reached the server. Now the grid draws one page of cards at a time ("Show more" adds the
+// next), and a video card is a still tile that loads NOTHING; the video plays in the lightbox when
+// tapped. Images keep loading="lazy", so only cards on screen fetch.
+const PAGE=60;let shown=PAGE;
+function showMore(){shown+=PAGE;render()}
 function render(){
   renderTabs();
   const s=$('srch').value.toLowerCase();
   let list=files;
   if(filter!=='all')list=list.filter(f=>f.cat===filter);
   if(s)list=list.filter(f=>f.name.toLowerCase().includes(s));
-  if(!list.length){$('grid').innerHTML='';$('empty').style.display='block';return}
+  const more=$('more');
+  if(!list.length){$('grid').innerHTML='';$('empty').style.display='block';more.classList.remove('on');return}
   $('empty').style.display='none';
-  $('grid').innerHTML=list.map((f,i)=>{
+  const page=list.slice(0,shown);
+  $('grid').innerHTML=page.map((f,i)=>{
     const isImg=f.cat==='img';const e=f.ext.toUpperCase();
-    // Inline playable thumbnails: images render <img>, videos render an inline <video> the user
-    // can play right in the feed (muted+preload=metadata so 20+ clips don't all download at once),
-    // audio renders a compact inline <audio> player. event.stopPropagation keeps play/scrub controls
-    // from bubbling up to the card's lightbox onclick — clicking the card elsewhere still opens the lightbox.
-    // The #t=0.1 media fragment forces the browser to seek+paint the frame at 0.1s as the visible
-    // poster — WITHOUT it, preload=metadata only loads dimensions/duration and the card stays black.
+    // Images render a lazy <img>; audio a compact player with preload=none (no bytes until played);
+    // videos a still tile with no media element at all, so the grid never downloads a video.
+    // event.stopPropagation keeps the audio controls from opening the lightbox.
     let thumb;
     if(isImg){
-      thumb=`<img src="${f.url}" loading="lazy" alt="">`;
+      thumb=`<img src="${f.url}" loading="lazy" decoding="async" alt="">`;
     }else if(f.cat==='vid'){
-      thumb=`<video src="${f.url}#t=0.1" muted playsinline preload="metadata" controls onclick="event.stopPropagation()" style="width:100%;height:100%;object-fit:cover;background:#000"></video>`;
+      thumb=`<div class="vid-tile"><div class="play"><svg viewBox="0 0 24 24"><polygon points="6 4 20 12 6 20 6 4"/></svg></div><span class="vt-l">Tap to play</span></div>`;
     }else if(f.cat==='aud'){
       thumb=`<div class="ct-ic" style="width:100%;padding:0 10px">${IC.aud.replace(/stroke-width="[^"]*"/,'stroke-width="1.4"').replace(/<svg/,`<svg style="stroke:${COLORS.aud}"`)}<audio src="${f.url}" controls preload="none" onclick="event.stopPropagation()" style="width:100%;max-width:130px"></audio></div>`;
     }else{
@@ -662,6 +735,9 @@ function render(){
     return`<div class="card" onclick="lbOpen(${i},'${filter}','${s.replace(/'/g,"\\'")}')" role="button" tabindex="0" aria-label="${esc(f.name)}">
       <div class="card-thumb">${thumb}<div class="card-badge c-${f.cat}">${e}</div></div>
       <div class="card-info"><div class="card-name">${esc(f.name)}</div><div class="card-meta"><span>${sz(f.size)}</span><span>${ago(f.modified)}</span></div></div></div>`}).join('');
+  const left=list.length-page.length;
+  if(left>0){more.textContent='Show '+Math.min(PAGE,left)+' more ('+left+' not shown)';more.classList.add('on')}
+  else more.classList.remove('on');
 }
 
 // ── Lightbox ──
@@ -673,8 +749,8 @@ function lbOpen(i,flt,srch){
   else if(f.cat==='vid')c.innerHTML=`<video src="${f.url}" controls autoplay style="max-width:90vw;max-height:80vh"></video>`;
   else if(f.cat==='aud')c.innerHTML=`<div style="background:var(--bg-1);padding:32px 48px;border-radius:12px;text-align:center"><div style="opacity:.4;margin-bottom:12px">${IC.aud.replace(/<svg/,'<svg style="width:48px;height:48px;stroke:var(--tx-3)"')}</div><div style="color:var(--tx);font-weight:500;margin-bottom:14px">${esc(f.name)}</div><audio src="${f.url}" controls autoplay style="width:100%"></audio></div>`;
   else c.innerHTML=`<div style="background:var(--bg-1);padding:32px 48px;border-radius:12px;text-align:center"><div style="opacity:.3;margin-bottom:10px">${(IC[f.cat]||IC.oth).replace(/<svg/,'<svg style="width:48px;height:48px;stroke:var(--tx-3)"')}</div><div style="color:var(--tx);font-weight:500">${esc(f.name)}</div><div style="color:var(--tx-3);font-size:.82rem;margin-top:4px">${f.ext.toUpperCase()} &middot; ${sz(f.size)}</div></div>`;
-  const full=location.origin+f.url;
-  bar.innerHTML=`<span class="nm">${esc(f.name)}</span><span class="sz">${sz(f.size)}</span><button class="lb-btn" onclick="cpUrl('${full}')"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>Copy</button><a class="lb-btn" href="${f.url}" download="${esc(f.name)}" style="text-decoration:none"><svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>Download</a>`;
+  bar.innerHTML=`<span class="nm">${esc(f.name)}</span><span class="sz">${sz(f.size)}</span><button class="lb-btn" id="lbCopyBtn" title="Copy signed URL"><svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>Copy</button><a class="lb-btn" href="${f.url}" download="${esc(f.name)}" style="text-decoration:none"><svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>Download</a>`;
+  const cpBtn=$('lbCopyBtn');if(cpBtn)cpBtn.onclick=()=>cpUrl(f.url);
   $('lb').classList.add('on');
 }
 function lbClose(){$('lb').classList.remove('on');$('lb').querySelectorAll('video,audio').forEach(e=>{e.pause();e.src=''});$('lbC').innerHTML=''}

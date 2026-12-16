@@ -102,7 +102,7 @@ def _is_seam(p: Path) -> bool:
     VOICE_CLONES_DIR/_seam, and the read-only workspace bind WORKSPACE_DIR/Voice-Clones/_seam
     of the same host directory. It must be invisible to the workspace browser on BOTH, for READ
     as well as write: a tenant admin must not read the bearer or edit the audit trail that is
-    supposed to be the independent instrument (mac-claude@<mesh-domain> review, 2026-11-07).
+    supposed to be the independent instrument (independent review, 2026-11-07).
     """
     from services.paths import VOICE_CLONE_SEAM_DIR
     try:
@@ -365,6 +365,16 @@ def write_file():
     content = data.get('content')
     if content is None:
         return jsonify({'error': 'Missing content field'}), 400
+
+    # A canvas page saved through the file explorer gets the same browser-storage rule as
+    # POST /api/canvas/pages (services/canvas_storage_guard.py).
+    _parts = rel.strip('/').split('/')
+    if (_parts[0] == 'Canvas' and isinstance(content, str)
+            and _parts[-1].lower().endswith(('.html', '.htm'))):
+        from services.canvas_storage_guard import find_browser_storage, rejection_payload
+        _storage = find_browser_storage(content)
+        if _storage:
+            return jsonify(rejection_payload(_storage, _parts[-1])), 422
 
     try:
         target.write_text(content, create_dirs=True)   # no-follow walk, creates parents

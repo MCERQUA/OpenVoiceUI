@@ -1,0 +1,59 @@
+{
+  "collection": "ads_creative",
+  "label": "Ad creative",
+  "label_plural": "Ad creative",
+  "title_field": "title",
+  "description": "Images and video planned or used in ads (was creative.json). The file itself lives in the business's file store (biz-file id) or on the Mac lane; this is the record.",
+  "required": [
+    "title"
+  ],
+  "fields": {
+    "title": {
+      "type": "string",
+      "label": "Title"
+    },
+    "kind": {
+      "type": "string",
+      "label": "Kind (image, video, logo, ...)"
+    },
+    "aspect": {
+      "type": "string",
+      "label": "Aspect ratio"
+    },
+    "status": {
+      "type": "enum",
+      "label": "Status",
+      "values": [
+        "idea",
+        "in_progress",
+        "ready",
+        "live",
+        "retired"
+      ]
+    },
+    "file_ref": {
+      "type": "string",
+      "label": "File (biz-file:<id> or a link)"
+    },
+    "body": {
+      "type": "text",
+      "label": "Notes (open text)",
+      "description": "Free text the agent or a person writes: anything that does not fit a field. Never parsed for numbers."
+    },
+    "details": {
+      "type": "object",
+      "label": "More details",
+      "description": "Open structured extras (options, links, values, how-to steps). Shown as-is; never a measured number."
+    },
+    "source_ref": {
+      "type": "string",
+      "label": "Where this came from",
+      "description": "The message, file or mesh id this record was written from (provenance)."
+    },
+    "legacy_id": {
+      "type": "string",
+      "label": "Old id",
+      "description": "The id this had in the tenant's old workspace file, kept so a migration never loses the link."
+    }
+  }
+}

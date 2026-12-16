@@ -55,7 +55,41 @@
     };
   }
 
-  var api = { contract: 'v1', buildModel: buildModel };
+  function isEmbedParam(search) {
+    if (!search || typeof search !== 'string') return false;
+    try {
+      var val = new URLSearchParams(search).get('embed');
+      return val === '1' || val === 'true';
+    } catch (e) {
+      return /[?&]embed=(?:1|true)(?:&|$)/i.test(search);
+    }
+  }
+
+  function shouldSuppress(win) {
+    win = win || global;
+    var framed = false;
+    try {
+      framed = !!(win && typeof win.self !== 'undefined' && typeof win.top !== 'undefined' && win.self !== win.top);
+    } catch (e) {
+      framed = true;
+    }
+    if (!framed) {
+      try {
+        framed = !!(win && win.parent && win.parent !== win);
+      } catch (e) {
+        framed = true;
+      }
+    }
+    var embedded = false;
+    try {
+      embedded = isEmbedParam(win && win.location && win.location.search);
+    } catch (e) {
+      embedded = false;
+    }
+    return framed || embedded;
+  }
+
+  var api = { contract: 'v1', buildModel: buildModel, shouldSuppress: shouldSuppress };
   global.jbShell = api;
   if (!global.document) return;          // loaded for tests: model only
 
@@ -69,7 +103,8 @@
   var variant = data.variant === 'field' ? 'field' : 'office';
   var sandbox = data.sandbox || null;
   var inFrame = false;
-  try { inFrame = global.parent && global.parent !== global; } catch (e) { inFrame = true; }
+  try { inFrame = (global.self !== global.top) || !!(global.parent && global.parent !== global); } catch (e) { inFrame = true; }
+  var suppressed = shouldSuppress(global);
 
   function el(tag, cls, text) {
     var n = doc.createElement(tag);
@@ -264,7 +299,19 @@
     } catch (e) { if (global.console) console.warn('jb shell: legacy_nav is not a valid selector'); }
   }
 
+  function clearShellChrome() {
+    var old = doc.getElementById('jb-shell');
+    if (old && old.parentNode) old.parentNode.removeChild(old);
+    if (doc.documentElement) {
+      doc.documentElement.classList.remove('jb-shell-on', 'jb-shell-office', 'jb-shell-field', 'jb-has-tabbar', 'jb-drawer-open');
+    }
+  }
+
   function render(payload) {
+    if (shouldSuppress(global)) {
+      clearShellChrome();
+      return;
+    }
     var model = buildModel(payload, pageId);
     api.model = model;
     if (!model.sections.length) return;      // nothing registered yet: leave the page as it is
@@ -295,6 +342,13 @@
   }
 
   function load() {
+    // Never draw floating rail/bars inside an iframe or when ?embed=1 is set.
+    if (shouldSuppress(global)) {
+      api.suppressed = true;
+      clearShellChrome();
+      return;
+    }
+    api.suppressed = false;
     if (!global.jb || typeof global.jb.shell !== 'function') {
       if (global.console) console.warn('jb shell: /jb/v1/jb.js is not loaded; the menu needs it');
       return;
@@ -307,5 +361,7 @@
   api.refresh = load;
   api.page = pageId;
   api.variant = variant;
+  api.inFrame = inFrame;
+  api.suppressed = suppressed;
   if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', load); else load();
 })(typeof window !== 'undefined' ? window : this);

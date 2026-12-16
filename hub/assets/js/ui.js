@@ -21,7 +21,7 @@ export function pageHead({ eyebrow, title, sub, actions = [] }) {
   </div>`;
 }
 
-export const btn = a => `<${a.href ? 'a' : 'button'}${a.href ? ` href="${esc(a.href)}"` : ''}
+export const btn = a => `<${a.href ? 'a' : 'button'}${a.href ? ` href="${esc(a.href)}"` : ''}${a.href && a.target ? ` target="${esc(a.target)}" rel="noopener noreferrer"` : ''}
   class="btn btn--${a.kind || 'ghost'}${a.small ? ' btn--sm' : ''}${a.full ? ' btn--full' : ''}"
   ${a.act ? `data-act="${esc(a.act)}"` : ''}>${a.icon ? icon(a.icon) : ''}${esc(a.label)}</${a.href ? 'a' : 'button'}>`;
 
@@ -51,8 +51,8 @@ export function tile(m) {
 export const tiles = list => `<div class="tiles">${list.map(tile).join('')}</div>`;
 
 /* ---------- block (titled card) ---------- */
-export function block({ title, icon: ic, action, body, flush }) {
-  return `<div class="card block">
+export function block({ title, icon: ic, action, body, flush, cls }) {
+  return `<div class="card block${cls ? ' ' + esc(cls) : ''}">
     ${title ? `<div class="block__head">
       ${ic ? `<span class="block__icon">${icon(ic)}</span>` : ''}
       <span class="block__title">${esc(title)}</span>
@@ -66,15 +66,28 @@ export function block({ title, icon: ic, action, body, flush }) {
 export const pill = (label, kind = 'neutral') =>
   `<span class="pill pill--${esc(kind)}">${esc(label)}</span>`;
 
-export const filterbar = (items, active = 0) =>
-  `<div class="filterbar">${items.map((c, i) => `<button class="chip${i === active ? ' is-active' : ''}">
+export const filterbar = (items, active = 0, { group = '' } = {}) =>
+  `<div class="filterbar"${group ? ` data-filter-group="${esc(group)}"` : ''}>${items.map((c, i) => `<button type="button" class="chip${i === active ? ' is-active' : ''}"${c.val != null ? ` data-filter-val="${esc(c.val)}"` : ''}${group ? ` data-${esc(group)}-filter="${esc(c.val ?? c.label)}"` : ''} aria-pressed="${i === active}">
     ${c.icon ? icon(c.icon) : ''}${esc(c.label)}
     ${c.count != null ? `<span class="chip__count">${esc(c.count)}</span>` : ''}
   </button>`).join('')}</div>`;
 
 /* ---------- rows ---------- */
-export const row = r => `<div class="row">
-  ${r.icon ? `<div class="row__icon">${icon(r.icon)}</div>` : ''}
+/** Stable partition: open / to-do items first, completed last (order inside each group unchanged).
+    The ONE ordering rule for every plan list (Mike 2026-12-11) so people never scroll past done work. */
+export const openFirst = (list, isDone) =>
+  [...list.filter(x => !isDone(x)), ...list.filter(x => isDone(x))];
+
+function isSafeThumbUrl(url) {
+  if (typeof url !== 'string') return false;
+  const u = url.trim();
+  return (u.startsWith('/uploads/') || u.startsWith('/api/biz/v1/files/')) && !u.includes('..');
+}
+
+export const row = r => `<div class="row${r.done ? ' row--done' : ''}">
+  ${isSafeThumbUrl(r.thumb)
+    ? `<div class="row__thumb"><img src="${esc(r.thumb)}" alt="" loading="lazy"></div>`
+    : (r.icon ? `<div class="row__icon">${icon(r.icon)}</div>` : '')}
   <div class="row__main">
     <div class="row__title">${esc(r.title)}</div>
     ${r.meta ? `<div class="row__meta">${esc(r.meta)}</div>` : ''}
@@ -104,12 +117,40 @@ export const empty = ({ icon: ic = 'inbox', title = 'Nothing here yet', note = '
   `<div class="empty">${icon(ic)}<div class="empty__title">${esc(title)}</div>
    ${note ? `<div class="empty__note">${esc(note)}</div>` : ''}</div>`;
 
-/** The honest empty state for a section with no backing system. */
-export const notConnected = (what, why) => empty({
-  icon: 'power_off',
-  title: `${what} isn't connected yet`,
-  note: why || 'When the system behind this is wired up, it will appear here automatically.'
-});
+function connectIconFor(what) {
+  const s = String(what || '').toLowerCase();
+  if (/pay|invoic|bill|payout|financ|profit|expense|tax|transaction/.test(s)) return 'payments';
+  if (/ad|campaign/.test(s)) return 'campaign';
+  if (/blog|article|publish|content/.test(s)) return 'article';
+  if (/topic|seo|found|map/.test(s)) return 'travel_explore';
+  if (/form/.test(s)) return 'dynamic_form';
+  if (/ticket|support/.test(s)) return 'support_agent';
+  if (/chat|conversation|messag/.test(s)) return 'forum';
+  if (/file|photo|media/.test(s)) return 'folder_shared';
+  if (/stock|invent|catalog|product/.test(s)) return 'inventory_2';
+  if (/appoint|schedul|calendar|shift/.test(s)) return 'calendar_month';
+  if (/staff|team|login/.test(s)) return 'groups';
+  if (/location/.test(s)) return 'storefront';
+  if (/quot|estimat/.test(s)) return 'request_quote';
+  return 'hub';
+}
+
+/** Consumer-grade empty state for a section ready to be connected. */
+export const notConnected = (what, why, { ctaHref = '#/ask', ctaLabel = 'Ask your agent to set this up', secondaryHref = '#/account/tools', secondaryLabel = 'View connected tools' } = {}) => {
+  const label = String(what || 'This section').trim();
+  const ic = connectIconFor(label);
+  const noteText = why || `${label} is not connected yet. Connect it to track activity, alerts, and updates right here in JamDash.`;
+  return `<div class="empty empty--connect" data-empty-state="ready-to-connect">
+    <div class="empty--connect__badge">${icon(ic)}</div>
+    <span class="empty--connect__pill">Ready to connect</span>
+    <div class="empty__title">Set up ${esc(label)}</div>
+    <div class="empty__note">${esc(noteText)}</div>
+    <div class="empty--connect__actions">
+      <a class="btn btn--accent" href="${esc(ctaHref)}">${icon('auto_awesome')} ${esc(ctaLabel)}</a>
+      <a class="btn btn--ghost" href="${esc(secondaryHref)}">${esc(secondaryLabel)}</a>
+    </div>
+  </div>`;
+};
 
 export const note = (text, kind = '') =>
   `<div class="note${kind ? ` note--${kind}` : ''}">${icon(kind === 'warn' ? 'warning' : 'lightbulb')}
@@ -202,17 +243,277 @@ export const grid = (html, kind = '2') => `<div class="grid grid--${kind}">${htm
    never a confident zero for something that was not measured. */
 export function liveBody(res, render, { what = 'this', icon: ic } = {}) {
   if (res && res.ok) return render(res.data);
-  // res.note is an api.js SOURCES engineering note (e.g. "OneUp key absent"), never client copy:
-  // a not-connected source gets notConnected()'s client-facing default sentence instead.
-  if (res && res.kind === 'not_connected') return notConnected(cap1(what));
+  // Not-switched-on (404) or not_connected is NOT a transient failure and NOT "you have none": say plainly the
+  // source isn't connected (no "Set up" CTA; host 183 / host 561), so an owner never reads it as zero records.
+  if (res && (res.kind === 'not_connected' || res.status === 404)) {
+    return empty({
+      icon: ic || 'inbox',
+      title: `${cap1(what)} isn't connected yet`,
+      note: `${cap1(what)} will show here once it is switched on for your business. Nothing is wrong on your side.`
+    });
+  }
   return empty({
     icon: ic || 'cloud_off',
     title: `Can't show ${what} right now`,
-    note: res && res.error ? `Reason: ${res.error}. Nothing is lost — try again in a minute.`
-                           : 'Nothing is lost — try again in a minute.'
+    note: 'Nothing is lost — try again in a minute.'
   });
 }
 const cap1 = s => String(s).charAt(0).toUpperCase() + String(s).slice(1);
 
 /** verdict (ok|warn|bad|unknown) -> tile state; empty sections read as a calm "nothing yet". */
 export const verdictState = v => (v === 'ok' || v === 'warn' || v === 'bad') ? v : 'unknown';
+
+/* ---------- theme switcher (Light / Dark / System — server-side persistence Phase B) ---------- */
+export function themePicker(active = 'system') {
+  const opts = [
+    { id: 'light',  label: 'Light',  icon: 'light_mode' },
+    { id: 'dark',   label: 'Dark',   icon: 'dark_mode' },
+    { id: 'system', label: 'System', icon: 'contrast' }
+  ];
+  return `<div class="theme-seg" role="group" aria-label="Appearance theme">${opts.map(o =>
+    `<button type="button" class="theme-seg__btn${active === o.id ? ' is-active' : ''}" data-theme-pick="${o.id}" aria-pressed="${active === o.id}">${icon(o.icon)}<span>${esc(o.label)}</span></button>`
+  ).join('')}</div>`;
+}
+
+/* ==========================================================================
+   Ads components (2026-11-30, ported from the Ads Hub's gauge/donut/spark/hbar/linechart/phone
+   renderers; structure only, never a client's numbers). Pure functions: SVG/HTML strings.
+   Rules: every one takes MEASURED inputs or null; a null/NaN input draws the grey "unknown" form,
+   never a zero bar. Single-series charts use --accent; multi-series use --chart-1..8.
+   ========================================================================== */
+const isNum = v => typeof v === 'number' && Number.isFinite(v);
+const SERIES = [
+  'var(--chart-1)', 'var(--chart-2)', 'var(--chart-3)', 'var(--chart-4)',
+  'var(--chart-5)', 'var(--chart-6)', 'var(--chart-7)', 'var(--chart-8)'
+];
+
+/** Outcome buttons for a lead (Booked / Junk / No answer). Live only: the click handler in app.js saves through
+    api.markLeadOutcome and shows the server's answer. outcome = what the server holds now (null = not marked). */
+export function outcomeButtons({ id, outcome }) {
+  if (!Number.isInteger(id)) return '<span class="muted">—</span>';
+  const L = { booked: 'Booked', junk: 'Junk', no_answer: 'No answer' };
+  return `<div class="outcomebtns" data-lead="${id}">${Object.entries(L).map(([k, label]) =>
+    `<button type="button" class="btn btn--ghost btn--sm${outcome === k ? ' is-picked' : ''}" data-outcome="${k}"
+      aria-pressed="${outcome === k}">${esc(label)}</button>`).join('')}</div>`;
+}
+
+/** Half-circle gauge. value/max/stopLine are numbers or null. direction: 'below' = lower is better
+    (a cost: the stop line is a ceiling), 'above' = higher is better (a rate: the line is a floor).
+    No value, or no max -> the grey unknown gauge with its reason. */
+export function gauge({ label, value, display, max, stopLine, stopDisplay, direction = 'below', note }) {
+  const known = isNum(value);                       // a measured value
+  const drawable = known && isNum(max) && max > 0;  // no scale -> the value is shown, no arc is invented
+  const frac = drawable ? Math.max(0, Math.min(1, value / max)) : 0;
+  let state = 'unknown';
+  if (known && isNum(stopLine)) {
+    const bad = direction === 'below' ? value > stopLine : value < stopLine;
+    state = bad ? 'bad' : 'ok';
+  } else if (known) state = 'neutral';
+  const R = 52, CX = 64, CY = 64;
+  const pt = f => { const a = Math.PI * (1 - f); return [CX + R * Math.cos(a), CY - R * Math.sin(a)]; };
+  // Semicircle sweep is f * 180 deg <= 180 deg, so SVG large-arc-flag is always 0.
+  const arc = f => { const [x, y] = pt(f); return `M ${CX - R} ${CY} A ${R} ${R} 0 0 1 ${x.toFixed(3)} ${y.toFixed(3)}`; };
+  const tick = drawable && isNum(stopLine) && stopLine >= 0 && stopLine <= max
+    ? (() => { const a = Math.PI * (1 - stopLine / max);
+        const x1 = CX + (R - 9) * Math.cos(a), y1 = CY - (R - 9) * Math.sin(a);
+        const x2 = CX + (R + 9) * Math.cos(a), y2 = CY - (R + 9) * Math.sin(a);
+        return `<line x1="${x1.toFixed(1)}" y1="${y1.toFixed(1)}" x2="${x2.toFixed(1)}" y2="${y2.toFixed(1)}" class="gauge__stop"/>`; })()
+    : '';
+  return `<div class="gauge gauge--${state}" role="img" aria-label="${esc(label)}: ${esc(known ? (display ?? value) : 'unknown')}">
+    <svg viewBox="0 0 128 76" class="gauge__svg" aria-hidden="true">
+      <path d="${arc(1)}" class="gauge__track"/>
+      ${drawable && frac > 0 ? `<path d="${arc(frac)}" class="gauge__fill"/>` : ''}${tick}
+    </svg>
+    <div class="gauge__value">${esc(known ? (display ?? String(value)) : '—')}</div>
+    <div class="gauge__label">${esc(label)}</div>
+    <div class="gauge__note">${esc(known ? (isNum(stopLine) ? `Stop line ${stopDisplay ?? stopLine}` : (note || '')) : (note || 'Not enough measured data yet'))}</div>
+  </div>`;
+}
+
+/** Donut of shares. parts: [{label, value}]; non-finite or negative values are dropped, a total of 0 is unknown. */
+export function donut({ parts, centerLabel = '', centerValue = '' }) {
+  const ps = (parts || []).filter(p => isNum(p.value) && p.value > 0);
+  const total = ps.reduce((s, p) => s + p.value, 0);
+  if (!total) return `<div class="donut donut--unknown">${empty({ icon: 'donut_large', title: 'Nothing to split yet' })}</div>`;
+  const R = 40, C = 2 * Math.PI * R;
+  let off = 0;
+  const segs = ps.map((p, i) => {
+    const len = C * p.value / total;
+    const s = `<circle cx="50" cy="50" r="${R}" fill="none" stroke-width="14" stroke="${SERIES[i % SERIES.length]}"
+      stroke-dasharray="${len.toFixed(2)} ${(C - len).toFixed(2)}" stroke-dashoffset="${(-off).toFixed(2)}" transform="rotate(-90 50 50)"/>`;
+    off += len; return s;
+  }).join('');
+  return `<div class="donut">
+    <svg viewBox="0 0 100 100" class="donut__svg" role="img" aria-label="${esc(centerLabel || 'Share breakdown')}">${segs}
+      <text x="50" y="49" text-anchor="middle" class="donut__val">${esc(centerValue)}</text>
+      <text x="50" y="62" text-anchor="middle" class="donut__lab">${esc(centerLabel)}</text></svg>
+    <ul class="legend">${ps.map((p, i) => `<li><span class="legend__dot" style="background:${SERIES[i % SERIES.length]}"></span>
+      <span class="legend__name">${esc(p.label)}</span><span class="legend__val">${esc(p.display ?? Math.round(100 * p.value / total) + '%')}</span></li>`).join('')}</ul>
+  </div>`;
+}
+
+/** Tiny trend line. values: numbers (null = a gap). Fewer than 2 real points -> nothing is drawn. */
+export function spark(values, { label = 'Trend' } = {}) {
+  const pts = (values || []).map((v, i) => [i, v]).filter(([, v]) => isNum(v));
+  if (pts.length < 2) return `<span class="spark spark--unknown" aria-label="${esc(label)}: not enough data">—</span>`;
+  const n = (values || []).length - 1 || 1;
+  const lo = Math.min(...pts.map(p => p[1])), hi = Math.max(...pts.map(p => p[1])), span = hi - lo || 1;
+  const d = pts.map(([i, v], k) => `${k ? 'L' : 'M'} ${(100 * i / n).toFixed(1)} ${(22 - 20 * (v - lo) / span).toFixed(1)}`).join(' ');
+  return `<svg class="spark" viewBox="0 0 100 24" preserveAspectRatio="none" role="img" aria-label="${esc(label)}"><path d="${d}" fill="none" class="spark__line"/></svg>`;
+}
+
+/** Horizontal bars. rows: [{label, value, display}]; the longest bar is 100%. Unknown values keep their row, no bar. */
+export function hbar(rows, { empty: emptyTitle = 'Nothing to compare yet' } = {}) {
+  const rs = rows || [];
+  if (!rs.length) return empty({ icon: 'bar_chart', title: emptyTitle });
+  const max = Math.max(0, ...rs.filter(r => isNum(r.value)).map(r => r.value));
+  return `<div class="hbar">${rs.map(r => `<div class="hbar__row">
+    <div class="hbar__label" title="${esc(r.label)}">${esc(r.label)}</div>
+    <div class="hbar__track">${isNum(r.value) && max > 0 ? `<div class="hbar__fill" style="width:${Math.max(2, 100 * r.value / max).toFixed(1)}%"></div>` : ''}</div>
+    <div class="hbar__val">${esc(isNum(r.value) ? (r.display ?? r.value) : '—')}</div></div>`).join('')}</div>`;
+}
+
+/** Line chart. series: [{name, points:[{x:label, y:number|null}]}] sharing x labels. A null y breaks the line (a gap is
+    not a zero). Fewer than 2 plotted points in every series -> empty state. */
+export function lineChart({ series, yFormat = v => String(v), xLabels = null }) {
+  const ss = (series || []).filter(s => (s.points || []).some(p => isNum(p.y)));
+  const plotted = Math.max(0, ...ss.map(s => s.points.filter(p => isNum(p.y)).length));
+  if (!ss.length || plotted < 2) return empty({ icon: 'show_chart', title: 'Not enough days measured to draw a line' });
+  const W = 320, H = 130, PL = 6, PR = 6, PT = 8, PB = 18;
+  const n = Math.max(...ss.map(s => s.points.length)) - 1 || 1;
+  const ys = ss.flatMap(s => s.points.map(p => p.y).filter(isNum));
+  const lo = Math.min(0, ...ys), hi = Math.max(...ys), span = hi - lo || 1;
+  const X = i => PL + (W - PL - PR) * i / n, Y = v => PT + (H - PT - PB) * (1 - (v - lo) / span);
+  const paths = ss.map((s, k) => {
+    let d = '', pen = false;
+    s.points.forEach((p, i) => { if (!isNum(p.y)) { pen = false; return; } d += `${pen ? 'L' : 'M'} ${X(i).toFixed(1)} ${Y(p.y).toFixed(1)} `; pen = true; });
+    return `<path d="${d}" fill="none" stroke="${SERIES[k % SERIES.length]}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
+  }).join('');
+  const labels = xLabels || ss[0].points.map(p => p.x);
+  return `<div class="linechart">
+    <svg viewBox="0 0 ${W} ${H}" class="linechart__svg" role="img" aria-label="${esc(ss.map(s => s.name).join(', '))} by day">
+      <line x1="${PL}" y1="${Y(lo)}" x2="${W - PR}" y2="${Y(lo)}" class="linechart__axis"/>
+      <line x1="${PL}" y1="${Y(hi)}" x2="${W - PR}" y2="${Y(hi)}" class="linechart__grid"/>${paths}
+      <text x="${PL}" y="${H - 4}" class="linechart__tick">${esc(labels[0] ?? '')}</text>
+      <text x="${W - PR}" y="${H - 4}" text-anchor="end" class="linechart__tick">${esc(labels[labels.length - 1] ?? '')}</text>
+    </svg>
+    <div class="linechart__meta"><span>Peak ${esc(yFormat(hi))}</span>
+      <ul class="legend legend--inline">${ss.map((s, k) => `<li><span class="legend__dot" style="background:${SERIES[k % SERIES.length]}"></span>${esc(s.name)}</li>`).join('')}</ul></div>
+  </div>`;
+}
+
+/** Phone mock of a search ad, drawn from REAL ad text (headlines/descriptions/final url the ads store holds).
+    No headlines -> the empty state, never placeholder copy. */
+export function phonePreview({ headlines, descriptions, url, label = 'Ad' }) {
+  const hs = (headlines || []).map(h => typeof h === 'string' ? h : h && h.text).filter(Boolean);
+  const ds = (descriptions || []).map(h => typeof h === 'string' ? h : h && h.text).filter(Boolean);
+  if (!hs.length) return empty({ icon: 'smartphone', title: 'No ad text on file yet' });
+  let host = '';
+  try { host = url ? new URL(url).hostname.replace(/^www\./, '') : ''; } catch (_) { host = ''; }
+  return `<div class="phone" role="img" aria-label="${esc(label)} preview">
+    <div class="phone__bar"></div>
+    <div class="phone__ad">
+      <div class="phone__sponsored"><span class="phone__tag">Ad</span>${host ? `<span>${esc(host)}</span>` : ''}</div>
+      <div class="phone__headline">${esc(hs.slice(0, 3).join(' | '))}</div>
+      ${ds.length ? `<div class="phone__desc">${esc(ds.slice(0, 2).join(' '))}</div>` : ''}
+    </div></div>`;
+}
+
+/** Open-text body: shown exactly as written (escaped, line breaks kept), never parsed for numbers. */
+export const openText = t => t ? `<div class="opentext">${esc(t)}</div>` : '';
+
+/* ---------- Honest chart/gauge wrapper helpers (Wave-1 PR1) ----------
+   Every chart/gauge wrapper checks source connectivity and finite numeric data.
+   When a source is absent, null, empty, or non-finite, it renders an honest
+   grey "not connected" card/state — NEVER NaN, undefined, or fake placeholder 0. */
+
+export function notConnectedChart({ label = '', note = '', icon: ic = 'hub', inline = false } = {}) {
+  const reason = note || 'No data recorded yet.';
+  if (inline) {
+    return `<span class="chart-unconnected chart-unconnected--inline" data-chart-state="not-connected" aria-label="${esc(label ? `${label}: no data yet` : 'no data yet')}">No data yet</span>`;
+  }
+  return `<div class="chart-unconnected" data-chart-state="not-connected" role="status" aria-label="${esc(label ? `${label}: no data yet` : 'no data yet')}">
+    <div class="chart-unconnected__ic">${icon(ic)}</div>
+    ${label ? `<div class="chart-unconnected__label">${esc(label)}</div>` : ''}
+    <div class="chart-unconnected__badge">No data yet</div>
+    <div class="chart-unconnected__note">${esc(reason)}</div>
+  </div>`;
+}
+
+export function safeGauge({ connected = true, label = '', value, display, max, stopLine, stopDisplay, direction = 'below', note } = {}) {
+  if (!connected || !isNum(value) || !isNum(max) || max <= 0) {
+    return notConnectedChart({ label, note: note || 'No live scores measured yet.', icon: 'speed' });
+  }
+  const safeDisplay = display !== undefined && display !== null && !/\b(NaN|undefined)\b/.test(String(display))
+    ? String(display)
+    : String(value);
+  return gauge({
+    label, value, display: safeDisplay, max,
+    stopLine: isNum(stopLine) ? stopLine : null,
+    stopDisplay, direction, note
+  });
+}
+
+export function safeDonut({ connected = true, label = '', parts = [], centerLabel = '', centerValue = '', note } = {}) {
+  const valid = (parts || []).filter(p => p && isNum(p.value) && p.value > 0);
+  const total = valid.reduce((s, p) => s + p.value, 0);
+  if (!connected || !valid.length || !isNum(total) || total <= 0) {
+    return notConnectedChart({ label: label || centerLabel, note: note || 'No breakdown data recorded yet.', icon: 'donut_large' });
+  }
+  return donut({ parts: valid, centerLabel, centerValue });
+}
+
+export function safeSpark({ connected = true, values = [], label = 'Trend', note } = {}) {
+  const pts = (values || []).filter(isNum);
+  if (!connected || pts.length < 2) {
+    return notConnectedChart({ label, note, inline: true });
+  }
+  return spark(values, { label });
+}
+
+export function safeHbar({ connected = true, label = '', rows: rs = [], note } = {}) {
+  const validRows = (rs || []).filter(r => r && isNum(r.value));
+  if (!connected || !validRows.length) {
+    return notConnectedChart({ label, note: note || 'Nothing to compare yet.', icon: 'bar_chart' });
+  }
+  return hbar(rs);
+}
+
+export function safeLineChart({ connected = true, label = '', series = [], yFormat = v => String(v), xLabels = null, note } = {}) {
+  const ss = (series || []).filter(s => s && (s.points || []).filter(p => p && isNum(p.y)).length >= 2);
+  if (!connected || !ss.length) {
+    return notConnectedChart({ label, note: note || 'Not enough snapshots yet to plot a trend.', icon: 'show_chart' });
+  }
+  return lineChart({ series: ss, yFormat, xLabels });
+}
+
+/** Local Map Pack Geo-Grid heatmap (pure HTML/CSS, zero external map deps).
+    points: [{ rank: number|null, row?: number, col?: number, label?: string }]
+    When disconnected or empty -> honest grey "not connected" card. */
+export function geoGrid({ connected = true, label = 'Local Map Pack Grid', size = 0, points = [], keyword = '', note = '' } = {}) {
+  const pts = Array.isArray(points) ? points.filter(Boolean) : [];
+  if (!connected || !pts.length) {
+    return notConnectedChart({ label, note: note || 'No local map grid scan on file yet', icon: 'grid_on' });
+  }
+  const n = (isNum(size) && size >= 2 && size <= 15) ? Math.round(size) : Math.max(2, Math.round(Math.sqrt(pts.length)));
+  const cells = pts.slice(0, n * n).map((p, idx) => {
+    const r = isNum(p.rank) && p.rank > 0 ? Math.round(p.rank) : null;
+    const cls = r === null ? 'geogrid__cell--none'
+      : r <= 3 ? 'geogrid__cell--top3'
+      : r <= 10 ? 'geogrid__cell--p1'
+      : 'geogrid__cell--low';
+    const txt = r === null ? '—' : String(r);
+    const title = p.label ? `${p.label}: ${r === null ? 'Not in top 20' : `Rank #${r}`}` : `Point ${idx + 1}: ${r === null ? 'Not in top 20' : `Rank #${r}`}`;
+    return `<div class="geogrid__cell ${cls}" title="${esc(title)}">${esc(txt)}</div>`;
+  }).join('');
+  return `<div class="geogrid" role="img" aria-label="${esc(label)}${keyword ? ` for ${esc(keyword)}` : ''}">
+    ${keyword ? `<div class="geogrid__meta">Keyword: <strong>${esc(keyword)}</strong> · ${n}×${n} grid</div>` : ''}
+    <div class="geogrid__grid" style="grid-template-columns:repeat(${n}, minmax(28px, 1fr))">${cells}</div>
+    <div class="geogrid__legend">
+      <span><i class="geogrid__dot geogrid__cell--top3"></i>Top 3</span>
+      <span><i class="geogrid__dot geogrid__cell--p1"></i>4–10</span>
+      <span><i class="geogrid__dot geogrid__cell--low"></i>11+</span>
+      <span><i class="geogrid__dot geogrid__cell--none"></i>Not ranked</span>
+    </div>
+  </div>`;
+}

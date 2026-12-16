@@ -42,9 +42,9 @@ def test_unknown_or_guest_names_are_not_used_as_a_speaker():
 
 
 def test_face_name_wins_and_mismatch_is_noted():
-    msg = _build_session_start_message(face_name="globex", current_user_name="Mike")
-    assert "Greet globex by name" in msg
-    assert "camera recognizes globex" in msg and "signed-in account is Mike" in msg
+    msg = _build_session_start_message(face_name="Alex", current_user_name="Mike")
+    assert "Greet Alex by name" in msg
+    assert "camera recognizes Alex" in msg and "signed-in account is Mike" in msg
 
 
 def test_profile_greeting_is_only_a_style_hint_never_verbatim_order():

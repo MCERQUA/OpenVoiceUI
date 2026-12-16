@@ -47,6 +47,9 @@ function slice(marker, required = true) {
 
 const RESOLVE = slice('function resolveCanvasUrl(url) {');
 const HELPER = slice('function openCanvasUrlTag(', false);           // absent before the change
+const EXTRACT = slice('function extractBracketJsonTags(');
+const BROWSE = slice('function openBrowseTag(');
+const BROWSE_ACT = slice('function runBrowseActionTags(');
 const PUSH = slice('async _handleProactiveMessage(data) {');
 
 function world({ devsiteMap = {} } = {}) {
@@ -67,7 +70,7 @@ function world({ devsiteMap = {} } = {}) {
         fetch: async (u) => { log.fetch.push(u); return { ok: true }; },
     };
     vm.createContext(ctx);
-    vm.runInContext(`${RESOLVE}\n${HELPER}\nclass M {
+    vm.runInContext(`${RESOLVE}\n${EXTRACT}\n${HELPER}\n${BROWSE}\n${BROWSE_ACT}\nclass M {
         constructor() { this.config = { serverUrl: '' }; this.callbacks = { onMessage() {} };
                         this.isPlaying = false; this.audioQueue = []; }
         displayMessage(role, t) { __log.shown.push(t); }
