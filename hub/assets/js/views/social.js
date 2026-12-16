@@ -14,6 +14,7 @@ import {
   pageHead, tiles, block, table, rows, pill, note, empty, esc, icon,
   safeGauge, safeDonut, safeSpark, safeHbar, notConnectedChart
 } from '../ui.js';
+import { connectorCard, resolveConnectorState } from '../connector-card.js';
 
 const SUB_TABS = [
   { id: 'overview',  label: 'Overview',         href: '#/social' },
@@ -63,7 +64,7 @@ async function checkSocialPack(api, { title, sub }) {
   const socialEnabled = Boolean(packsRes.ok && packsRes.data && packsRes.data.social_enabled === true);
   if (!socialEnabled) {
     const reason = !packsRes.ok && packsRes.status && packsRes.status !== 404
-      ? `Social Media is not enabled for this business right now (${packsRes.error || 'pack check unavailable'}).`
+      ? 'Social Media is not enabled for this business right now.'
       : 'Social Media (pack:social) is not enabled for this business yet. Ask your team when you are ready to turn it on.';
     return {
       enabled: false,
@@ -109,6 +110,10 @@ export async function overview({ api }) {
     ? note('Social publishing is currently paused in your settings. Approved posts are held until you unpause.', 'warn')
     : '';
 
+  const accountStatusLine = acctOk && ad.connected && connectedCount > 0
+    ? note(`${connectedCount} social account${connectedCount === 1 ? '' : 's'} linked (${ad.accounts.filter(a => a.connected).map(a => a.name || a.platform).slice(0, 3).join(', ')}).`)
+    : note('No social accounts linked yet — posts and images created for your business still appear below.');
+
   const kpiTiles = tiles([
     postsOk
       ? api.metric({
@@ -138,7 +143,7 @@ export async function overview({ api }) {
           icon: 'hub', label: 'Connected accounts',
           link: { href: '#/social/accounts', label: 'Accounts' }
         })
-      : api.unknownMetric('Connected accounts', { note: 'Social accounts not connected yet' }, { icon: 'hub' })
+      : api.unknownMetric('Connected accounts', { note: 'No social accounts linked yet' }, { icon: 'hub', link: { href: '#/social/accounts', label: 'Accounts' } })
   ]);
 
   const approvalGauge = safeGauge({
@@ -150,7 +155,7 @@ export async function overview({ api }) {
     stopLine: 70,
     stopDisplay: '70%',
     direction: 'above',
-    note: postsOk ? 'Share of active posts approved, scheduled, or published' : 'Social posts feed not connected'
+    note: postsOk ? 'Share of active posts approved, scheduled, or published' : 'No social posts recorded yet'
   });
 
   const scheduleGauge = safeGauge({
@@ -162,7 +167,7 @@ export async function overview({ api }) {
     stopLine: 50,
     stopDisplay: '50%',
     direction: 'above',
-    note: postsOk ? 'Share of posts scheduled or published' : 'Social schedule feed not connected'
+    note: postsOk ? 'Share of posts scheduled or published' : 'No scheduled posts yet'
   });
 
   const stageParts = postsOk ? [
@@ -179,14 +184,14 @@ export async function overview({ api }) {
     parts: stageParts,
     centerValue: postsOk ? String(c.all) : '',
     centerLabel: 'posts',
-    note: postsOk ? 'No social posts on file yet' : 'Social posts feed not connected'
+    note: postsOk ? 'No social posts on file yet' : 'No social posts recorded yet'
   });
 
   const platformBars = safeHbar({
     connected: postsOk && pd.platforms.length > 0,
     label: 'Posts by platform',
     rows: postsOk ? pd.platforms.map(p => ({ label: p.platform, value: p.count, display: String(p.count) })) : [],
-    note: postsOk ? 'No platform posts recorded yet' : 'Social posts feed not connected'
+    note: postsOk ? 'No platform posts recorded yet' : 'No platform posts recorded yet'
   });
 
   const cadenceSpark = safeSpark({
@@ -199,7 +204,7 @@ export async function overview({ api }) {
   const recentPostsBlock = !postsOk
     ? block({
         title: 'Recent social activity', icon: 'dynamic_feed',
-        body: notConnectedChart({ label: 'Social posts', note: 'Social posts feed is not connected yet', icon: 'share' })
+        body: notConnectedChart({ label: 'Social posts', note: 'No social posts recorded yet', icon: 'share' })
       })
     : block({
         title: 'Recent social activity', icon: 'dynamic_feed', flush: true,
@@ -226,6 +231,7 @@ export async function overview({ api }) {
     })}
     ${subTabBar('overview')}
     ${pausedBanner}
+    ${accountStatusLine}
     ${kpiTiles}
     <div class="social-gauges-grid">
       <div class="card social-gauge-card">${approvalGauge}</div>
@@ -251,28 +257,32 @@ export async function accounts({ api }) {
   });
   if (!gate.enabled) return gate.html;
 
-  const res = await api.get('soc.integrations');
+  const [res, connRes] = await Promise.all([
+    api.get('soc.integrations'),
+    api && api.isLive && typeof api.connectorStates === 'function'
+      ? api.connectorStates()
+      : Promise.resolve({ ok: true, byId: { social: { id: 'social', connected: false } } })
+  ]);
   const ok = Boolean(res.ok && res.data);
   const d = ok ? res.data : null;
+  const hasLinked = Boolean(ok && d.connected && d.accounts.length);
+  const cardHtml = connectorCard('social', resolveConnectorState(connRes, 'social', false));
 
-  const body = (!ok || !d.connected || !d.accounts.length)
-    ? notConnectedChart({
-        label: 'Connected social accounts',
-        note: !ok
-          ? 'Could not read connected social accounts right now'
-          : 'No social accounts are connected to this business yet',
-        icon: 'hub'
+  const channelsBlock = hasLinked
+    ? block({
+        title: 'Connected channels', icon: 'hub', flush: true,
+        body: table({
+          cols: [
+            { label: 'Account', key: 'name', strong: true },
+            { label: 'Platform', key: 'platform' },
+            { label: 'Handle', key: 'handle', mute: true },
+            { label: 'Status', html: true, get: r => pill(r.connected ? 'Connected' : r.status, r.connected ? 'ok' : 'warn') },
+            { label: 'Last sync', key: 'synced_label', mute: true }
+          ],
+          rows: d.accounts
+        })
       })
-    : table({
-        cols: [
-          { label: 'Account', key: 'name', strong: true },
-          { label: 'Platform', key: 'platform' },
-          { label: 'Handle', key: 'handle', mute: true },
-          { label: 'Status', html: true, get: r => pill(r.connected ? 'Connected' : r.status, r.connected ? 'ok' : 'warn') },
-          { label: 'Last sync', key: 'synced_label', mute: true }
-        ],
-        rows: d.accounts
-      });
+    : '';
 
   return `
     ${pageHead({
@@ -281,7 +291,8 @@ export async function accounts({ api }) {
       sub: 'Channels connected for this business through your signed-in workspace.'
     })}
     ${subTabBar('accounts')}
-    ${block({ title: 'Connected channels', icon: 'hub', flush: Boolean(ok && d.connected && d.accounts.length), body })}`;
+    ${cardHtml}
+    ${channelsBlock}`;
 }
 
 /* ============================== CALENDAR & QUEUE ============================== */
@@ -306,7 +317,7 @@ export async function calendar({ api }) {
   const queueRows = calItems.length ? calItems : fallbackQueued;
 
   const queueBody = (!calOk && !postsOk)
-    ? notConnectedChart({ label: 'Scheduled queue', note: 'Social calendar feed is not connected yet', icon: 'calendar_month' })
+    ? notConnectedChart({ label: 'Scheduled queue', note: 'No scheduled posts yet', icon: 'calendar_month' })
     : queueRows.length
       ? table({
           cols: [
@@ -326,7 +337,7 @@ export async function calendar({ api }) {
       sub: 'Upcoming scheduled posts and publishing queue for your channels.'
     })}
     ${subTabBar('calendar')}
-    ${calOk && !calRes.data.postiz_connected ? note('Scheduled items below come from your business approval queue; external publisher sync is not connected yet.') : ''}
+    ${calOk && !calRes.data.postiz_connected ? note('Scheduled items below come from your business approval queue; external publisher sync can be linked in Social › Accounts.') : ''}
     ${block({ title: 'Scheduled posts', icon: 'calendar_month', flush: queueRows.length > 0, body: queueBody })}`;
 }
 
@@ -351,7 +362,7 @@ export async function approvals({ api }) {
       })}
       ${subTabBar('approvals')}
       ${block({
-        body: notConnectedChart({ label: 'Approval queue', note: 'Social approvals feed is not connected yet', icon: 'rate_review' })
+        body: notConnectedChart({ label: 'Approval queue', note: 'No posts waiting for approval yet', icon: 'rate_review' })
       })}`;
   }
 

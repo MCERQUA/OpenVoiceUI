@@ -138,6 +138,19 @@ def create_app(config_override: dict = None):
             return jsonify({'error': 'Cross-origin WebSocket blocked',
                             'code': 'ws_origin_blocked'}), 403
 
+    @app.before_request
+    def extension_body_limit_guard():
+        # /api/biz/v1/* enforces its own default 1 MB cap + extension overrides inside routes/biz.py.
+        if request.path.startswith('/api/biz/v1'):
+            return None
+        from services import extensions as _extensions
+        limit = _extensions.match_body_limit(request.method, request.path)
+        if limit is not None and request.content_length and request.content_length > limit.max_bytes:
+            return jsonify({
+                'error': f'Request body is larger than {limit.label}',
+                'code': 'body_too_large',
+            }), 413
+
     # ── Clerk auth gate ────────────────────────────────────────────────────────
     # Auth is only active when CLERK_PUBLISHABLE_KEY is set in .env.
     # Without it, the app runs fully open (single-user / local mode).
@@ -190,7 +203,7 @@ def create_app(config_override: dict = None):
             # emergency degraded posture; the real fix is restoring the Clerk key.
             _UNCONF_PUBLIC_EXACT = {
                 '/', '/pi', '/health', '/health/live', '/health/ready',
-                '/favicon.ico', '/sw.js', '/manifest.json',
+                '/favicon.ico', '/sw.js', '/manifest.json', '/shared/jamdash.css',
                 '/api/config', '/api/version', '/api/auth/check',
             }
             _UNCONF_PUBLIC_PREFIXES = ('/src/', '/static/', '/images/', '/plugins/')
@@ -263,7 +276,9 @@ def create_app(config_override: dict = None):
             '/api/music',     # GET track list — upload/delete gated
             '/api/faces',     # GET face list — enrollment writes gated
             '/api/custom-faces',  # GET manifest — HTML-face writes gated (SEC-3 stored XSS)
-            '/api/icons/',    # GET icon library — generate/upload gated (SEC-9)
+            '/api/icons/library',        # GET Lucide shared icon library — curated system icons only
+            '/api/icons/global-library', # GET curated shared system icon library — zero tenant data;
+                                         # /api/icons/generated* and /api/icons/generate stay gated (host 465)
             '/api/suno',      # GET read actions only (status/list/...) — see _PUBLIC_READ_ACTIONS;
                               # every generation action is gated on GET and POST (SEC-9)
             '/api/profiles',  # GET profile config — activate/save writes gated (SEC-10)
@@ -310,6 +325,7 @@ def create_app(config_override: dict = None):
             '/sw.js',           # PWA service worker — browser fetches this before auth
             '/manifest.json',   # PWA manifest — browser fetches this before auth
             '/favicon.ico',     # Browser favicon request — before auth
+            '/shared/jamdash.css',  # Public static JamDash design-token CSS (zero tenant data); exact path only
             '/ws/clawdbot',     # WebSocket — browsers can't send Clerk token in WS headers;
                                 # handler secures itself via CLAWDBOT_AUTH_TOKEN to the gateway
             '/ws/terminal',     # Terminal PTY WebSocket — handler self-authenticates via
@@ -386,6 +402,17 @@ def create_app(config_override: dict = None):
                 if request.args.get('action', _default_action) in _allowed:
                     return
                 # A paid/state-changing action on a public-read path: fall through.
+            # Legacy tenant desktop manifests reference curated shared system icons as
+            # /api/icons/generated/curated-<slug>.svg (host 466). Pass through ONLY when
+            # the filename is verified in the read-only curated shared system set;
+            # serve_generated() serves those strictly from curated dirs (never tenant
+            # GENERATED_DIR). Every non-curated /api/icons/generated* path stays gated.
+            if request.method in ('GET', 'HEAD', 'OPTIONS') and path.startswith('/api/icons/generated/'):
+                _icon_name = path[len('/api/icons/generated/'):]
+                if '/' not in _icon_name:
+                    from routes.icons import is_curated_system_icon
+                    if is_curated_system_icon(_icon_name):
+                        return
             # Canvas pages and images have their own auth logic (public flag)
             # handled inside canvas_bp — let them through here
             if path.startswith('/pages/') or path.startswith('/canvas-proxy') or path.startswith('/website-dev'):
@@ -394,9 +421,17 @@ def create_app(config_override: dict = None):
             # own agent key) and sends a page navigation to /?redirect=/hub/ so sign-in comes back to the Hub.
             if path == '/hub' or path.startswith('/hub/'):
                 return
+            # The standalone Takeoff System (routes/takeoff_app.py) uses the exact same self-gate as /hub/.
+            if path == '/takeoff' or path.startswith('/takeoff/'):
+                return
             # Hub Connector Card endpoints (routes/hub_connectors.py) gate themselves with the same grants and
             # always answer JSON 401/403 (never a 302 HTML redirect).
             if path.startswith('/connect/v1/'):
+                return
+            # Loaded external extensions (OVU_EXT_DIR) may declare self-gated prefixes whose blueprints
+            # enforce Clerk / agent-key auth themselves.
+            from services import extensions as _extensions
+            if _extensions.is_self_gated_path(path):
                 return
 
             # Admin-only surfaces are NEVER reachable with the internal agent key.

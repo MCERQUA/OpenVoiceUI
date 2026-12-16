@@ -51,8 +51,8 @@ export function tile(m) {
 export const tiles = list => `<div class="tiles">${list.map(tile).join('')}</div>`;
 
 /* ---------- block (titled card) ---------- */
-export function block({ title, icon: ic, action, body, flush }) {
-  return `<div class="card block">
+export function block({ title, icon: ic, action, body, flush, cls }) {
+  return `<div class="card block${cls ? ' ' + esc(cls) : ''}">
     ${title ? `<div class="block__head">
       ${ic ? `<span class="block__icon">${icon(ic)}</span>` : ''}
       <span class="block__title">${esc(title)}</span>
@@ -73,8 +73,21 @@ export const filterbar = (items, active = 0, { group = '' } = {}) =>
   </button>`).join('')}</div>`;
 
 /* ---------- rows ---------- */
-export const row = r => `<div class="row">
-  ${r.icon ? `<div class="row__icon">${icon(r.icon)}</div>` : ''}
+/** Stable partition: open / to-do items first, completed last (order inside each group unchanged).
+    The ONE ordering rule for every plan list (Mike 2026-12-11) so people never scroll past done work. */
+export const openFirst = (list, isDone) =>
+  [...list.filter(x => !isDone(x)), ...list.filter(x => isDone(x))];
+
+function isSafeThumbUrl(url) {
+  if (typeof url !== 'string') return false;
+  const u = url.trim();
+  return (u.startsWith('/uploads/') || u.startsWith('/api/biz/v1/files/')) && !u.includes('..');
+}
+
+export const row = r => `<div class="row${r.done ? ' row--done' : ''}">
+  ${isSafeThumbUrl(r.thumb)
+    ? `<div class="row__thumb"><img src="${esc(r.thumb)}" alt="" loading="lazy"></div>`
+    : (r.icon ? `<div class="row__icon">${icon(r.icon)}</div>` : '')}
   <div class="row__main">
     <div class="row__title">${esc(r.title)}</div>
     ${r.meta ? `<div class="row__meta">${esc(r.meta)}</div>` : ''}
@@ -104,12 +117,40 @@ export const empty = ({ icon: ic = 'inbox', title = 'Nothing here yet', note = '
   `<div class="empty">${icon(ic)}<div class="empty__title">${esc(title)}</div>
    ${note ? `<div class="empty__note">${esc(note)}</div>` : ''}</div>`;
 
-/** The honest empty state for a section with no backing system. */
-export const notConnected = (what, why) => empty({
-  icon: 'power_off',
-  title: `${what} isn't connected yet`,
-  note: why || 'When the system behind this is wired up, it will appear here automatically.'
-});
+function connectIconFor(what) {
+  const s = String(what || '').toLowerCase();
+  if (/pay|invoic|bill|payout|financ|profit|expense|tax|transaction/.test(s)) return 'payments';
+  if (/ad|campaign/.test(s)) return 'campaign';
+  if (/blog|article|publish|content/.test(s)) return 'article';
+  if (/topic|seo|found|map/.test(s)) return 'travel_explore';
+  if (/form/.test(s)) return 'dynamic_form';
+  if (/ticket|support/.test(s)) return 'support_agent';
+  if (/chat|conversation|messag/.test(s)) return 'forum';
+  if (/file|photo|media/.test(s)) return 'folder_shared';
+  if (/stock|invent|catalog|product/.test(s)) return 'inventory_2';
+  if (/appoint|schedul|calendar|shift/.test(s)) return 'calendar_month';
+  if (/staff|team|login/.test(s)) return 'groups';
+  if (/location/.test(s)) return 'storefront';
+  if (/quot|estimat/.test(s)) return 'request_quote';
+  return 'hub';
+}
+
+/** Consumer-grade empty state for a section ready to be connected. */
+export const notConnected = (what, why, { ctaHref = '#/ask', ctaLabel = 'Ask your agent to set this up', secondaryHref = '#/account/tools', secondaryLabel = 'View connected tools' } = {}) => {
+  const label = String(what || 'This section').trim();
+  const ic = connectIconFor(label);
+  const noteText = why || `${label} is not connected yet. Connect it to track activity, alerts, and updates right here in JamDash.`;
+  return `<div class="empty empty--connect" data-empty-state="ready-to-connect">
+    <div class="empty--connect__badge">${icon(ic)}</div>
+    <span class="empty--connect__pill">Ready to connect</span>
+    <div class="empty__title">Set up ${esc(label)}</div>
+    <div class="empty__note">${esc(noteText)}</div>
+    <div class="empty--connect__actions">
+      <a class="btn btn--accent" href="${esc(ctaHref)}">${icon('auto_awesome')} ${esc(ctaLabel)}</a>
+      <a class="btn btn--ghost" href="${esc(secondaryHref)}">${esc(secondaryLabel)}</a>
+    </div>
+  </div>`;
+};
 
 export const note = (text, kind = '') =>
   `<div class="note${kind ? ` note--${kind}` : ''}">${icon(kind === 'warn' ? 'warning' : 'lightbulb')}
@@ -202,14 +243,19 @@ export const grid = (html, kind = '2') => `<div class="grid grid--${kind}">${htm
    never a confident zero for something that was not measured. */
 export function liveBody(res, render, { what = 'this', icon: ic } = {}) {
   if (res && res.ok) return render(res.data);
-  // res.note is an api.js SOURCES engineering note (e.g. "OneUp key absent"), never client copy:
-  // a not-connected source gets notConnected()'s client-facing default sentence instead.
-  if (res && res.kind === 'not_connected') return notConnected(cap1(what));
+  // Not-switched-on (404) or not_connected is NOT a transient failure and NOT "you have none": say plainly the
+  // source isn't connected (no "Set up" CTA; host 183 / host 561), so an owner never reads it as zero records.
+  if (res && (res.kind === 'not_connected' || res.status === 404)) {
+    return empty({
+      icon: ic || 'inbox',
+      title: `${cap1(what)} isn't connected yet`,
+      note: `${cap1(what)} will show here once it is switched on for your business. Nothing is wrong on your side.`
+    });
+  }
   return empty({
     icon: ic || 'cloud_off',
     title: `Can't show ${what} right now`,
-    note: res && res.error ? `Reason: ${res.error}. Nothing is lost — try again in a minute.`
-                           : 'Nothing is lost — try again in a minute.'
+    note: 'Nothing is lost — try again in a minute.'
   });
 }
 const cap1 = s => String(s).charAt(0).toUpperCase() + String(s).slice(1);
@@ -265,7 +311,8 @@ export function gauge({ label, value, display, max, stopLine, stopDisplay, direc
   } else if (known) state = 'neutral';
   const R = 52, CX = 64, CY = 64;
   const pt = f => { const a = Math.PI * (1 - f); return [CX + R * Math.cos(a), CY - R * Math.sin(a)]; };
-  const arc = f => { const [x, y] = pt(f); return `M ${CX - R} ${CY} A ${R} ${R} 0 ${f > 0.5 ? 1 : 0} 1 ${x.toFixed(2)} ${y.toFixed(2)}`; };
+  // Semicircle sweep is f * 180 deg <= 180 deg, so SVG large-arc-flag is always 0.
+  const arc = f => { const [x, y] = pt(f); return `M ${CX - R} ${CY} A ${R} ${R} 0 0 1 ${x.toFixed(3)} ${y.toFixed(3)}`; };
   const tick = drawable && isNum(stopLine) && stopLine >= 0 && stopLine <= max
     ? (() => { const a = Math.PI * (1 - stopLine / max);
         const x1 = CX + (R - 9) * Math.cos(a), y1 = CY - (R - 9) * Math.sin(a);
@@ -380,22 +427,22 @@ export const openText = t => t ? `<div class="opentext">${esc(t)}</div>` : '';
    When a source is absent, null, empty, or non-finite, it renders an honest
    grey "not connected" card/state — NEVER NaN, undefined, or fake placeholder 0. */
 
-export function notConnectedChart({ label = '', note = '', icon: ic = 'link_off', inline = false } = {}) {
-  const reason = note || 'No data source connected yet';
+export function notConnectedChart({ label = '', note = '', icon: ic = 'hub', inline = false } = {}) {
+  const reason = note || 'No data recorded yet.';
   if (inline) {
-    return `<span class="chart-unconnected chart-unconnected--inline" data-chart-state="not-connected" aria-label="${esc(label ? `${label}: not connected` : 'not connected')}">not connected</span>`;
+    return `<span class="chart-unconnected chart-unconnected--inline" data-chart-state="not-connected" aria-label="${esc(label ? `${label}: no data yet` : 'no data yet')}">No data yet</span>`;
   }
-  return `<div class="chart-unconnected" data-chart-state="not-connected" role="status" aria-label="${esc(label ? `${label}: not connected` : 'not connected')}">
-    ${icon(ic)}
+  return `<div class="chart-unconnected" data-chart-state="not-connected" role="status" aria-label="${esc(label ? `${label}: no data yet` : 'no data yet')}">
+    <div class="chart-unconnected__ic">${icon(ic)}</div>
     ${label ? `<div class="chart-unconnected__label">${esc(label)}</div>` : ''}
-    <div class="chart-unconnected__badge">not connected</div>
+    <div class="chart-unconnected__badge">No data yet</div>
     <div class="chart-unconnected__note">${esc(reason)}</div>
   </div>`;
 }
 
 export function safeGauge({ connected = true, label = '', value, display, max, stopLine, stopDisplay, direction = 'below', note } = {}) {
   if (!connected || !isNum(value) || !isNum(max) || max <= 0) {
-    return notConnectedChart({ label, note: note || 'Not connected yet', icon: 'speed' });
+    return notConnectedChart({ label, note: note || 'No live scores measured yet.', icon: 'speed' });
   }
   const safeDisplay = display !== undefined && display !== null && !/\b(NaN|undefined)\b/.test(String(display))
     ? String(display)
@@ -411,7 +458,7 @@ export function safeDonut({ connected = true, label = '', parts = [], centerLabe
   const valid = (parts || []).filter(p => p && isNum(p.value) && p.value > 0);
   const total = valid.reduce((s, p) => s + p.value, 0);
   if (!connected || !valid.length || !isNum(total) || total <= 0) {
-    return notConnectedChart({ label: label || centerLabel, note: note || 'Not connected yet', icon: 'donut_large' });
+    return notConnectedChart({ label: label || centerLabel, note: note || 'No breakdown data recorded yet.', icon: 'donut_large' });
   }
   return donut({ parts: valid, centerLabel, centerValue });
 }
@@ -427,7 +474,7 @@ export function safeSpark({ connected = true, values = [], label = 'Trend', note
 export function safeHbar({ connected = true, label = '', rows: rs = [], note } = {}) {
   const validRows = (rs || []).filter(r => r && isNum(r.value));
   if (!connected || !validRows.length) {
-    return notConnectedChart({ label, note: note || 'Not connected yet', icon: 'bar_chart' });
+    return notConnectedChart({ label, note: note || 'Nothing to compare yet.', icon: 'bar_chart' });
   }
   return hbar(rs);
 }
@@ -435,7 +482,7 @@ export function safeHbar({ connected = true, label = '', rows: rs = [], note } =
 export function safeLineChart({ connected = true, label = '', series = [], yFormat = v => String(v), xLabels = null, note } = {}) {
   const ss = (series || []).filter(s => s && (s.points || []).filter(p => p && isNum(p.y)).length >= 2);
   if (!connected || !ss.length) {
-    return notConnectedChart({ label, note: note || 'Not connected yet', icon: 'show_chart' });
+    return notConnectedChart({ label, note: note || 'Not enough snapshots yet to plot a trend.', icon: 'show_chart' });
   }
   return lineChart({ series: ss, yFormat, xLabels });
 }

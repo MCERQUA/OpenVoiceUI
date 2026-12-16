@@ -34,7 +34,8 @@ export const NAV = [
       { id: '',         label: 'Overview',    view: 'plan.overview' },
       { id: 'your-turn',label: 'Your Turn',   view: 'plan.yourTurn' },
       { id: 'modules',  label: 'The 12 steps',view: 'plan.modules' },
-      { id: 'wins',     label: 'Wins',        view: 'plan.wins' }
+      { id: 'wins',     label: 'Wins',        view: 'plan.wins' },
+      { id: 'spam',     label: 'Spam checklist', view: 'plan.spam' }
     ]
   },
   {
@@ -56,6 +57,19 @@ export const NAV = [
       { id: 'contacts', label: 'Contacts',        view: 'customers.contacts' },
       { id: 'pipeline', label: 'Pipeline',        view: 'customers.pipeline' },
       { id: 'jobs',     label: 'Jobs & quotes',   view: 'customers.jobs' }
+    ]
+  },
+  {
+    id: 'quotes', label: 'Quotes & estimates', icon: 'request_quote', group: 'ops',
+    pages: [
+      { id: '', label: 'Quotes & estimates', view: 'quotes.index' }
+    ]
+  },
+  {
+    id: 'takeoffs', label: 'Takeoffs', icon: 'architecture', group: 'ops',
+    pages: [
+      { id: '',    label: 'Overview',    view: 'takeoffs.list' },
+      { id: 'new', label: 'New takeoff', view: 'takeoffs.new' }
     ]
   },
   {
@@ -84,6 +98,12 @@ export const NAV = [
       { id: '',           label: 'Overview',      view: 'ads.overview' },
       { id: 'results',    label: 'Leads & spend', view: 'ads.results' },
       { id: 'terms',      label: 'Search terms',  view: 'ads.terms' },
+      { id: 'funnel',     label: 'Funnel & share', view: 'ads.funnel' },
+      { id: 'whenwhere',  label: 'When & where',  view: 'ads.whenwhere' },
+      { id: 'keywords',   label: 'Keywords',      view: 'ads.keywords' },
+      { id: 'bids',       label: 'Bid ladder',    view: 'ads.bids' },
+      { id: 'adquality',  label: 'Ads & quality', view: 'ads.adquality' },
+      { id: 'tracking',   label: 'Tracking',      view: 'ads.tracking' },
       { id: 'requests',   label: 'Requests',      view: 'ads.requests' },
       { id: 'updates',    label: 'Updates',       view: 'ads.updates' },
       { id: 'tests',      label: 'Test board',    view: 'ads.tests' },
@@ -152,7 +172,8 @@ export const NAV = [
       { id: 'logos',  label: 'Logos & assets',  view: 'brand.logos' },
       { id: 'colors', label: 'Colours & type',  view: 'brand.colors' },
       { id: 'voice',  label: 'Voice',           view: 'brand.voice' },
-      { id: 'photos', label: 'Photography',     view: 'brand.photos' }
+      { id: 'photos', label: 'Photography',     view: 'brand.photos' },
+      { id: 'vision', label: 'Story & direction', view: 'brand.vision' }
     ]
   },
   {
@@ -168,6 +189,14 @@ export const NAV = [
     pages: [
       { id: '',         label: 'Overview', view: 'support.overview' },
       { id: 'tickets',  label: 'Tickets',  view: 'support.tickets' }
+    ]
+  },
+  {
+    id: 'tools', label: 'Your Tools', icon: 'apps', group: 'tools',
+    pages: [
+      { id: '',        label: 'Featured tools', view: 'tools.index' },
+      { id: 'starred', label: 'Starred',        view: 'tools.starred' },
+      { id: 'all',     label: 'All pages',      view: 'tools.all' }
     ]
   },
   {
@@ -199,27 +228,97 @@ export function routes() {
   return out;
 }
 
+/* In-memory lookup for deep-linked tool pages (#/tools/<slug>) so the sidebar stays fixed at 3 items
+   and never dumps hundreds of canvas pages into the left rail. Zero browser storage. */
+const toolLookup = new Map();
+
 export function resolve(path) {
-  const clean = String(path || '').replace(/^#?\/?/, '').replace(/\/$/, '');
+  const clean = String(path || '').replace(/^#?\/?/, '').split('?')[0].replace(/\/$/, '');
   const all = routes();
-  return all.find(r => r.path === clean)
-      || all.find(r => r.path === clean.split('/')[0])
+  const exact = all.find(r => r.path === clean);
+  if (exact) return exact;
+  if (clean.startsWith('takeoffs/')) {
+    const parts = clean.split('/').filter(Boolean);
+    const sec = NAV.find(s => s.id === 'takeoffs');
+    const TAKEOFF_TABS = new Set(['measurements', 'plans', 'questions', 'revisions', 'export']);
+    if (sec && parts.length >= 2 && parts[1] !== 'new' && !TAKEOFF_TABS.has(parts[1])) {
+      let jobId = parts[1];
+      try { jobId = decodeURIComponent(parts[1]); } catch (_) { /* keep raw */ }
+      const tab = parts[2] && TAKEOFF_TABS.has(parts[2]) ? parts[2] : 'measurements';
+      const tabPage = sec.pages.find(p => p.id === tab);
+      return {
+        path: parts.length >= 3 && TAKEOFF_TABS.has(parts[2]) ? `takeoffs/${parts[1]}/${tab}` : `takeoffs/${parts[1]}`,
+        section: sec,
+        page: { id: parts[1], label: tabPage ? `${jobId} · ${tabPage.label}` : jobId, view: 'takeoffs.list', jobId, tab },
+        view: 'takeoffs.list',
+        params: { jobId, tab }
+      };
+    }
+  }
+  if (clean.startsWith('tools/')) {
+    const rawSlug = clean.slice('tools/'.length);
+    let slug = rawSlug;
+    try { slug = decodeURIComponent(rawSlug); } catch (_) { /* keep raw */ }
+    const toolsSec = NAV.find(s => s.id === 'tools');
+    if (toolsSec && slug && !slug.includes('/')) {
+      const matched = toolLookup.get(slug) || toolLookup.get(rawSlug) || null;
+      const label = (matched && (matched.display_name || matched.label)) || slug;
+      return {
+        path: `tools/${slug}`,
+        section: toolsSec,
+        page: { id: slug, label, view: 'tools.page', toolSlug: slug, tool: matched },
+        view: 'tools.page'
+      };
+    }
+  }
+  if (clean.startsWith('quotes/')) {
+    const rawId = clean.slice('quotes/'.length);
+    if (rawId && !rawId.includes('/')) {
+      const sec = NAV.find(s => s.id === 'quotes');
+      if (sec) {
+        let quoteId = rawId;
+        try { quoteId = decodeURIComponent(rawId); } catch (_) { /* keep raw */ }
+        return {
+          path: clean,
+          section: sec,
+          page: { id: rawId, label: 'Quote detail', view: 'quotes.detail', quoteId },
+          view: 'quotes.detail',
+          params: { id: quoteId }
+        };
+      }
+    }
+  }
+  return all.find(r => r.path === clean.split('/')[0])
       || all[0];
 }
 
 export const TABS = NAV.filter(s => s.tab).slice(0, 4);
 
-/* "Your Tools": the business's own registered canvas pages (api 'tools.pages'), appended after the fixed sections.
-   Absent when the business has none (nothing to show is not an error). Links are built only by the adapter. */
+/* "Your Tools": register the business's tool metadata in memory for breadcrumbs and deep-links (#/tools/<slug>).
+   NEVER mutates NAV[tools].pages — the sidebar entry stays fixed at 3 items regardless of catalog size. */
 export function setTools(pages) {
-  const i = NAV.findIndex(s => s.id === 'tools');
-  if (i >= 0) NAV.splice(i, 1);
-  if (!pages || !pages.length) return;
-  const acct = NAV.findIndex(s => s.id === 'account');
-  const sec = {
-    id: 'tools', label: 'Your Tools', icon: 'apps', group: 'tools',
-    pages: [{ id: '', label: 'All your tools', view: 'tools.index' },
-            ...pages.map(p => ({ id: p.id, label: p.label, view: 'tools.page', tool: p }))]
-  };
-  NAV.splice(acct >= 0 ? acct : NAV.length, 0, sec);
+  toolLookup.clear();
+  if (!Array.isArray(pages)) return;
+  for (const p of pages) {
+    if (!p || typeof p !== 'object') continue;
+    const key = String(p.slug || p.id || '').trim();
+    if (key) toolLookup.set(key, p);
+    if (p.id && String(p.id) !== key) toolLookup.set(String(p.id), p);
+  }
+}
+
+export function getRegisteredTool(slug) {
+  const key = String(slug || '').trim();
+  return key ? (toolLookup.get(key) || null) : null;
+}
+
+/* Server-driven visibility for Brand > Story & direction (brand.vision):
+   hidden when /api/biz/v1/brand/vision answers 403 brand_vision_not_enabled or 200 enabled:false;
+   kept visible when enabled (200) or not-yet-exported (404 brand_vision_not_ready) so the page
+   can show its own honest "Nothing exported yet" state. Never keys on tenant names. */
+export function setBrandVisionVisible(visible) {
+  const brandSec = NAV.find(s => s.id === 'brand');
+  if (!brandSec || !Array.isArray(brandSec.pages)) return;
+  const page = brandSec.pages.find(p => p.id === 'vision' || p.view === 'brand.vision');
+  if (page) page.hidden = !visible;
 }

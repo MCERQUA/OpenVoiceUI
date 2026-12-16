@@ -774,8 +774,8 @@ def _write_platform_oauth_env(updates: dict) -> None:
 
 def _redirect_uris_for_provider(provider_id: str) -> list[str]:
     """Build the redirect URI list for a provider, one per live client.
-    Reads <platform-dir>/registry.json if available, falls back to
-    listing <clients-root>/<user> dirs.
+    Reads <PLATFORM_CONFIG_DIR>/registry.json if available, falls back to
+    listing <OVU_CLIENTS_ROOT>/<user> dirs.
 
     Relay providers (catalog oauth.redirect == "relay") with
     OAUTH_RELAY_BASE_URL set register exactly one URI: the relay."""
@@ -786,9 +786,11 @@ def _redirect_uris_for_provider(provider_id: str) -> list[str]:
         relayed = relay_redirect_uri(provider_id)
         if relayed:
             return [relayed]
-    registry_path = Path('<platform-dir>/registry.json')
+    from services.paths import clients_root, platform_root
+    _proot = platform_root()
+    registry_path = (_proot / 'registry.json') if _proot else None
     domains = []
-    if registry_path.is_file():
+    if registry_path is not None and registry_path.is_file():
         try:
             with open(registry_path) as f:
                 reg = json.load(f)
@@ -799,8 +801,8 @@ def _redirect_uris_for_provider(provider_id: str) -> list[str]:
         except Exception:
             pass
     if not domains:
-        clients_dir = Path('<clients-root>')
-        if clients_dir.is_dir():
+        clients_dir = clients_root()
+        if clients_dir is not None and clients_dir.is_dir():
             for child in sorted(clients_dir.iterdir()):
                 if child.is_dir():
                     domains.append(f'{child.name}.jam-bot.com')

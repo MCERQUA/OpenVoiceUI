@@ -153,16 +153,16 @@ def test_mlx_owner_grant_extends_allow_list_but_never_a_deny(monkeypatch, tmp_pa
     import services.voice_tool_state as vts
     monkeypatch.setattr(vts, '_state_path', lambda: tmp_path / 'state.json')
     monkeypatch.setenv('QWEN_MLX_TTS_VOICES', 'el-chadwitch')
-    monkeypatch.setenv('QWEN_MLX_TTS_DENY_PREFIXES', 'el-mike,acme')
+    monkeypatch.setenv('QWEN_MLX_TTS_DENY_PREFIXES', 'el-mike,initech')
     assert mlx.voice_allowed('el-chadwitch')
     assert not mlx.voice_allowed('el-cowboy-bob')
     vts._save_state({'sticky': None, 'history': [], 'mlx_granted': ['el-cowboy-bob', 'el-mike-x']})
     assert mlx.voice_allowed('el-cowboy-bob')
     assert not mlx.voice_allowed('el-mike-x')          # deny wins over a grant
-    monkeypatch.setattr(mlx, 'served_voices', lambda: ['el-timmy', 'bob-local-mc', 'acme-chloe'])
+    monkeypatch.setattr(mlx, 'served_voices', lambda: ['el-timmy', 'bob-local-mc', 'initech-chloe'])
     assert mlx.tool_voice_ok('el-timmy')                # stock voice, served
     assert not mlx.tool_voice_ok('bob-local-mc')        # personal clone, not a tool voice
-    assert not mlx.tool_voice_ok('acme-chloe')      # denied
+    assert not mlx.tool_voice_ok('initech-chloe')      # denied
 
 
 def test_slow_voice_misses_live_budget_and_falls_back_in_order(monkeypatch):

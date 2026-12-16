@@ -350,7 +350,7 @@ def test_guard_an_off_surface_write_to_a_document_identity_is_cant_tell(h, surfa
 def test_guard_the_agency_name_counts_only_when_written_on_the_staff_surface(h):
     """company (review H3 mutant 'company dropped'): the agency's own policies need two people; an off-surface
     rename of the agency must not quietly turn that rule off."""
-    co_name = 'acme business Sandbox'
+    co_name = 'Acme Risk Agency Sandbox'
     pols = {'gl': {'line': 'gl', 'policy_number': 'GL-1', 'producer_name': co_name,
                    'limits': {'each_occurrence': 2 * M, 'general_aggregate': 2 * M}},
             'umbrella': {'line': 'umbrella', 'policy_number': 'UM-1', 'limits': {'each_occurrence': 5 * M}},

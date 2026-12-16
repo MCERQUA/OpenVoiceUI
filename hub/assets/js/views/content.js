@@ -15,6 +15,7 @@ import {
   approval, calendar as calGrid, mediaCard, notConnected, esc, grid, icon, liveBody,
   safeGauge, safeDonut, safeHbar, notConnectedChart
 } from '../ui.js';
+import { cleanMediaTitle, prioritizeMediaAssets } from '../adapters.js';
 
 const SUB_TABS = [
   { id: 'overview',  label: 'Overview',  href: '#/content' },
@@ -54,16 +55,37 @@ function isSafeUploadUrl(url) {
 }
 
 function isImageFile(item) {
-  const name = String(item?.name || item?.filename || item?.url || '').toLowerCase();
+  const kind = String(item?.kind || '').toLowerCase();
+  const ext = String(item?.ext || '').toLowerCase();
   const mime = String(item?.mime || item?.content_type || '').toLowerCase();
-  return mime.startsWith('image/') || /\.(png|jpe?g|webp|gif|svg|avif)(\?|$)/.test(name);
+  const candidates = [item?.filename, item?.url, item?.path, item?.name]
+    .filter(v => typeof v === 'string' && v.trim())
+    .map(v => v.toLowerCase());
+  return kind === 'image'
+    || mime.startsWith('image/')
+    || /^\.(png|jpe?g|webp|gif|svg|avif)$/.test(ext)
+    || candidates.some(c => /\.(png|jpe?g|webp|gif|svg|avif)(\?|$)/.test(c));
+}
+
+function isVideoFile(item) {
+  const kind = String(item?.kind || '').toLowerCase();
+  const ext = String(item?.ext || '').toLowerCase();
+  const mime = String(item?.mime || item?.content_type || '').toLowerCase();
+  const candidates = [item?.filename, item?.url, item?.path, item?.name]
+    .filter(v => typeof v === 'string' && v.trim())
+    .map(v => v.toLowerCase());
+  return kind === 'video'
+    || mime.startsWith('video/')
+    || /^\.(mp4|mov|webm|m4v|avi|mkv)$/.test(ext)
+    || candidates.some(c => /\.(mp4|mov|webm|m4v|avi|mkv)(\?|$)/.test(c));
 }
 
 function mediaAssetCard(item, category) {
-  const name = item.name || item.filename || item.label || 'Untitled asset';
+  const name = cleanMediaTitle(item, category);
   const rawUrl = item.url || item.web_path || item.path || '';
   const safeUrl = isSafeUploadUrl(rawUrl) ? rawUrl : null;
   const isImg = safeUrl && isImageFile(item);
+  const isVid = isVideoFile(item);
   const metaParts = [category];
   if (item.size_label) metaParts.push(item.size_label);
   else if (typeof item.size === 'number' && Number.isFinite(item.size) && item.size > 0) {
@@ -73,7 +95,7 @@ function mediaAssetCard(item, category) {
     <div class="mediacard__thumb">
       ${isImg
         ? `<img src="${esc(safeUrl)}" alt="${esc(name)}" loading="lazy" class="mediacard__img">`
-        : icon(category === 'Documents' ? 'description' : category === 'Logos' ? 'palette' : 'perm_media')}
+        : icon(category === 'Documents' ? 'description' : category === 'Logos' ? 'palette' : isVid ? 'videocam' : 'perm_media')}
     </div>
     <div class="mediacard__body">
       <div class="mediacard__name" title="${esc(name)}">${esc(name)}</div>
@@ -158,7 +180,7 @@ export async function overview({ api }) {
           note: `${art.counts.completed} completed · ${art.counts.draft} draft`,
           link: { href: '#/content/articles', label: 'Articles' }
         })
-      : api.unknownMetric('Website articles', { note: folder ? 'Article library not connected yet' : 'No website on file yet' }, { icon: 'article' }),
+      : api.unknownMetric('Website articles', { note: folder ? 'No articles recorded yet' : 'No website on file yet' }, { icon: 'article' }),
     brandOk
       ? api.metric({
           value: totalMedia, display: String(totalMedia),
@@ -169,20 +191,23 @@ export async function overview({ api }) {
         })
       : api.unknownMetric('Brand & media assets', brandRes, { icon: 'perm_media' }),
     socOk
-      ? api.metric({
-          value: soc.counts.needs_me, display: String(soc.counts.needs_me),
-          state: soc.counts.needs_me > 0 ? 'warn' : 'ok',
-          icon: 'rate_review', label: 'Waiting for approval',
-          link: { href: '#/content/approvals', label: 'Review' }
-        })
-      : api.unknownMetric('Waiting for approval', { note: packGate.enabled ? 'Social posts feed not connected' : 'Social pack not enabled' }, { icon: 'rate_review' }),
+      ? (() => {
+          const awaitingCount = soc.counts.awaiting_approval ?? ((soc.counts.needs_me || 0) + (soc.counts.waiting || 0));
+          return api.metric({
+            value: awaitingCount, display: String(awaitingCount),
+            state: awaitingCount > 0 ? 'warn' : 'ok',
+            icon: 'rate_review', label: 'Waiting for approval',
+            link: { href: '#/content/approvals', label: 'Review' }
+          });
+        })()
+      : api.unknownMetric('Waiting for approval', { note: 'No posts waiting for approval yet' }, { icon: 'rate_review' }),
     socOk
       ? api.metric({
           value: soc.counts.scheduled, display: String(soc.counts.scheduled),
           state: 'ok', icon: 'schedule_send', label: 'Scheduled social posts',
           link: { href: '#/content/calendar', label: 'Calendar' }
         })
-      : api.unknownMetric('Scheduled social posts', { note: packGate.enabled ? 'Social calendar not connected' : 'Social pack not enabled' }, { icon: 'schedule_send' })
+      : api.unknownMetric('Scheduled social posts', { note: 'No scheduled posts yet' }, { icon: 'schedule_send' })
   ]);
 
   const qcGauge = safeGauge({
@@ -194,7 +219,7 @@ export async function overview({ api }) {
     stopLine: 75,
     stopDisplay: '75%',
     direction: 'above',
-    note: (qcOk || artOk) && qcPct !== null ? 'Share of website articles completed & passing QC' : 'Article QC feed not connected yet'
+    note: (qcOk || artOk) && qcPct !== null ? 'Share of website articles completed & passing QC' : 'No article QC scores recorded yet'
   });
 
   const approvalGauge = safeGauge({
@@ -207,8 +232,8 @@ export async function overview({ api }) {
     stopDisplay: '70%',
     direction: 'above',
     note: !packGate.enabled
-      ? 'Social pack (pack:social) is not enabled'
-      : (socOk ? 'Share of social posts approved, scheduled, or published' : 'Social posts feed not connected')
+      ? 'No social posts recorded yet'
+      : (socOk ? 'Share of social posts approved, scheduled, or published' : 'No social posts recorded yet')
   });
 
   const outputRows = [];
@@ -243,9 +268,9 @@ export async function overview({ api }) {
       });
 
   const recentAssets = brandOk ? [
-    ...brand.logos.map(x => ({ ...x, _cat: 'Logos' })),
-    ...brand.other.map(x => ({ ...x, _cat: 'Media' })),
-    ...brand.docs.map(x => ({ ...x, _cat: 'Documents' }))
+    ...prioritizeMediaAssets(brand.logos).map(x => ({ ...x, _cat: 'Logos' })),
+    ...prioritizeMediaAssets(brand.other).map(x => ({ ...x, _cat: 'Media' })),
+    ...prioritizeMediaAssets(brand.docs).map(x => ({ ...x, _cat: 'Documents' }))
   ].slice(0, 5) : [];
 
   const recentMediaBlock = !brandOk || !recentAssets.length
@@ -257,12 +282,26 @@ export async function overview({ api }) {
     : block({
         title: 'Brand & media library', icon: 'perm_media', flush: true,
         action: { label: 'Open library', href: '#/content/media' },
-        body: rows(recentAssets.map(a => ({
-          icon: a._cat === 'Logos' ? 'palette' : a._cat === 'Documents' ? 'description' : 'perm_media',
-          title: a.name || a.filename || 'Asset',
-          meta: a._cat,
-          side: pill(a._cat, 'blue')
-        })))
+        body: rows(recentAssets.map(a => {
+          const rawUrl = a.url || a.web_path || '';
+          const safeUrl = isSafeUploadUrl(rawUrl) ? rawUrl : null;
+          const isImg = Boolean(safeUrl && isImageFile(a));
+          const isVid = isVideoFile(a);
+          const kindLabel = a._cat === 'Logos' ? 'Logo'
+            : a._cat === 'Documents' ? (a.kind || 'Document')
+            : isVid ? 'Video' : (isImg ? 'Photo' : 'Media');
+          const metaParts = [kindLabel];
+          if (a.size_label) metaParts.push(a.size_label);
+          return {
+            thumb: isImg ? safeUrl : null,
+            icon: a._cat === 'Logos' ? 'palette'
+              : a._cat === 'Documents' ? (a.icon || 'description')
+              : isVid ? 'videocam' : 'image',
+            title: cleanMediaTitle(a, a._cat),
+            meta: metaParts.join(' · '),
+            side: pill(a._cat, 'blue')
+          };
+        }))
       });
 
   return `
@@ -293,8 +332,8 @@ export async function articles({ api }) {
       return `${pageHead({ eyebrow: 'Content', title: 'Articles',
         sub: 'Long-form pieces written for your site.' })}
         ${subTabBar('articles')}
-        ${block({ body: notConnected('Your article library',
-          'Articles are being written and published to your site, but nothing indexes them into a list yet. That index is a known piece of work.') })}`;
+        ${block({ body: empty({ icon: 'article', title: 'No articles indexed yet',
+          note: 'Published articles for your website will appear here.' }) })}`;
     }
     return `
     ${pageHead({ eyebrow: 'Content', title: 'Articles',
@@ -330,7 +369,7 @@ export async function articles({ api }) {
       ${subTabBar('articles')}
       ${block({ body: notConnectedChart({
         label: 'Website articles',
-        note: artRes.ok ? `No articles have been created for ${folder} yet` : (artRes.error || 'Article library is not connected yet'),
+        note: artRes.ok ? `No articles have been created for ${folder} yet` : 'Nothing is lost — try again in a minute.',
         icon: 'article'
       }) })}`;
   }
@@ -424,9 +463,68 @@ export async function media({ api }) {
       { what: 'your media library', icon: 'perm_media' })}`;
   }
 
-  const res = await api.get('brand.kit');
-  const ok = Boolean(res.ok && res.data && res.data.connected !== false);
-  const d = ok ? res.data : null;
+  const [uploadsRes, brandRes] = await Promise.all([
+    api.get('media.state'),
+    api.get('brand.kit')
+  ]);
+  const uploadsOk = Boolean(uploadsRes && uploadsRes.ok && uploadsRes.data && Array.isArray(uploadsRes.data.items));
+  const brandOk = Boolean(brandRes && brandRes.ok && brandRes.data && brandRes.data.connected !== false);
+
+  if (uploadsOk) {
+    const u = uploadsRes.data;
+    const images = u.images || [];
+    const videos = u.videos || [];
+    const audio = u.audio || [];
+    const docs = u.docs || [];
+    const other = u.other || [];
+    const visualCards = [
+      ...images.map(x => mediaAssetCard(x, 'Images')),
+      ...videos.map(x => mediaAssetCard(x, 'Video')),
+      ...docs.map(x => mediaAssetCard(x, 'Documents')),
+      ...other.map(x => mediaAssetCard(x, 'Files'))
+    ];
+    const libraryBody = !visualCards.length
+      ? notConnectedChart({
+          label: 'Uploaded brand & media files',
+          note: 'No images, videos, or documents uploaded yet',
+          icon: 'perm_media'
+        })
+      : `<div class="media" id="mediaGrid">${visualCards.join('')}</div>`;
+
+    const audioBody = audio.length
+      ? rows(audio.map(a => ({
+          icon: 'graphic_eq',
+          title: a.name,
+          meta: [a.meta, a.when && a.when !== '—' ? a.when : null].filter(Boolean).join(' · '),
+          side: a.url
+            ? `<a class="btn btn--small" href="${esc(a.url)}" target="_blank" rel="noopener noreferrer">${icon('download')}Open</a>`
+            : pill('Audio', 'info')
+        })))
+      : notConnectedChart({ label: 'Audio & songs library', note: 'No audio tracks uploaded yet', icon: 'graphic_eq' });
+
+    return `
+      ${pageHead({
+        eyebrow: 'Content',
+        title: 'Media library',
+        sub: 'Images, videos, audio tracks, and documents uploaded for your business — ready to view or download.',
+        actions: [{ label: 'Ask for something new', kind: 'primary', icon: 'auto_awesome', href: '#/ask' }]
+      })}
+      ${subTabBar('media')}
+      <div data-content-media="live">
+        ${filterbar([
+          { label: 'Everything', val: 'all', count: u.total },
+          { label: 'Images', val: 'images', count: images.length, icon: 'image' },
+          { label: 'Video', val: 'video', count: videos.length, icon: 'movie' },
+          { label: 'Audio', val: 'audio', count: audio.length, icon: 'graphic_eq' },
+          { label: 'Documents', val: 'documents', count: docs.length, icon: 'description' }
+        ], 0, { group: 'media' })}
+        ${block({ title: 'Uploaded media', icon: 'perm_media', body: libraryBody })}
+        ${block({ title: 'Audio & songs', icon: 'graphic_eq', flush: audio.length > 0, body: audioBody })}
+      </div>`;
+  }
+
+  // Fallback to brand.kit when /api/biz/v1/media/uploads is 404/absent (or surface error honestly)
+  const d = brandOk ? brandRes.data : null;
   const logos = d ? d.logos : [];
   const other = d ? d.other : [];
   const docs = d ? d.docs : [];
@@ -438,13 +536,16 @@ export async function media({ api }) {
     ...docs.map(x => mediaAssetCard(x, 'Documents'))
   ];
 
-  const libraryBody = !ok || !cards.length
-    ? notConnectedChart({
-        label: 'Uploaded brand & media files',
-        note: !ok ? 'Could not read your brand media library right now' : 'No logos, images, or documents uploaded yet',
-        icon: 'perm_media'
-      })
-    : `<div class="media" id="mediaGrid">${cards.join('')}</div>`;
+  const isHardError = !brandOk && uploadsRes && !uploadsRes.ok && uploadsRes.status && uploadsRes.status !== 404;
+  const libraryBody = isHardError
+    ? liveBody(uploadsRes, () => '', { what: 'your media library', icon: 'perm_media' })
+    : (!brandOk || !cards.length
+        ? notConnectedChart({
+            label: 'Uploaded brand & media files',
+            note: !brandOk ? 'Could not read your brand media library right now' : 'No logos, images, or documents uploaded yet',
+            icon: 'perm_media'
+          })
+        : `<div class="media" id="mediaGrid">${cards.join('')}</div>`);
 
   return `
     ${pageHead({
@@ -454,17 +555,19 @@ export async function media({ api }) {
       actions: [{ label: 'Ask for something new', kind: 'primary', icon: 'auto_awesome', href: '#/ask' }]
     })}
     ${subTabBar('media')}
-    ${filterbar([
-      { label: 'Everything', val: 'all', count: ok ? total : undefined },
-      { label: 'Logos', val: 'logos', count: ok ? logos.length : undefined, icon: 'palette' },
-      { label: 'Images & files', val: 'files', count: ok ? other.length : undefined, icon: 'image' },
-      { label: 'Documents', val: 'documents', count: ok ? docs.length : undefined, icon: 'description' }
-    ], 0, { group: 'media' })}
-    ${block({ title: 'Brand & uploaded media', icon: 'perm_media', body: libraryBody })}
-    ${block({
-      title: 'Audio & songs', icon: 'graphic_eq',
-      body: notConnectedChart({ label: 'Audio & songs library', note: 'Audio and song studio storage is not connected to the hub yet', icon: 'graphic_eq' })
-    })}`;
+    <div data-content-media="live">
+      ${filterbar([
+        { label: 'Everything', val: 'all', count: brandOk ? total : undefined },
+        { label: 'Logos', val: 'logos', count: brandOk ? logos.length : undefined, icon: 'palette' },
+        { label: 'Images & files', val: 'files', count: brandOk ? other.length : undefined, icon: 'image' },
+        { label: 'Documents', val: 'documents', count: brandOk ? docs.length : undefined, icon: 'description' }
+      ], 0, { group: 'media' })}
+      ${block({ title: 'Brand & uploaded media', icon: 'perm_media', body: libraryBody })}
+      ${block({
+        title: 'Audio & songs', icon: 'graphic_eq',
+        body: notConnectedChart({ label: 'Audio & songs library', note: 'No audio tracks uploaded yet', icon: 'graphic_eq' })
+      })}
+    </div>`;
 }
 
 /* ============================== CALENDAR ============================== */
@@ -496,17 +599,23 @@ export async function calendar({ api }) {
     checkSocialPackEnabled(api)
   ]);
 
-  const [webCalRes, socCalRes] = await Promise.all([
+  const [webCalRes, socCalRes, socPostsRes] = await Promise.all([
     folder ? api.getWebsiteCalendar(folder) : Promise.resolve({ ok: false }),
-    packGate.enabled ? api.get('soc.calendar') : Promise.resolve({ ok: false, kind: 'pack_off' })
+    packGate.enabled ? api.get('soc.calendar') : Promise.resolve({ ok: false, kind: 'pack_off' }),
+    packGate.enabled ? api.get('soc.posts') : Promise.resolve({ ok: false, kind: 'pack_off' })
   ]);
 
   const combined = [];
+  const seenIds = new Set();
   if (webCalRes.ok && webCalRes.data && Array.isArray(webCalRes.data.items)) {
-    for (const it of webCalRes.data.items) combined.push(it);
+    for (const it of webCalRes.data.items) {
+      combined.push(it);
+      if (it.id) seenIds.add(it.id);
+    }
   }
   if (packGate.enabled && socCalRes.ok && socCalRes.data && Array.isArray(socCalRes.data.items)) {
     for (const it of socCalRes.data.items) {
+      if (it.id) seenIds.add(it.id);
       combined.push({
         id: it.id,
         title: it.title,
@@ -515,6 +624,21 @@ export async function calendar({ api }) {
         kind: it.state === 'published' ? 'done' : it.state === 'awaiting_approval' ? 'pending' : 'sched',
         date: it.day,
         when_label: it.when_label
+      });
+    }
+  }
+  if (packGate.enabled && socPostsRes.ok && socPostsRes.data && Array.isArray(socPostsRes.data.posts)) {
+    for (const p of socPostsRes.data.posts) {
+      if (!p || (p.id && seenIds.has(p.id))) continue;
+      if (!p.is_scheduled && !p.is_approved && !p.needs_approval) continue;
+      combined.push({
+        id: p.id,
+        title: p.title,
+        channel: p.platforms_display && p.platforms_display !== '—' ? p.platforms_display : 'Social',
+        stage_label: p.stage_label,
+        kind: p.needs_approval ? 'pending' : 'sched',
+        date: p.day || null,
+        when_label: p.when_label || 'Queued'
       });
     }
   }
@@ -544,7 +668,9 @@ export async function calendar({ api }) {
       sub: 'Scheduled website content runs and social queue items for your business.'
     })}
     ${subTabBar('calendar')}
-    ${block({ title: 'Scheduled & recent runs', icon: 'calendar_month', flush: combined.length > 0, body })}`;
+    <div data-content-calendar="live">
+      ${block({ title: 'Scheduled & recent runs', icon: 'calendar_month', flush: combined.length > 0, body })}
+    </div>`;
 }
 
 /* ============================== APPROVALS ============================== */
@@ -593,7 +719,7 @@ export async function approvals({ api }) {
     return `
       ${pageHead({ eyebrow: 'Content', title: 'Waiting for you', sub: 'Nothing goes out until you approve it.' })}
       ${subTabBar('approvals')}
-      ${block({ body: notConnectedChart({ label: 'Approval queue', note: 'Social approvals feed is not connected yet', icon: 'rate_review' }) })}`;
+      ${block({ body: notConnectedChart({ label: 'Approval queue', note: 'No posts waiting for approval yet', icon: 'rate_review' }) })}`;
   }
 
   const d = res.data;
@@ -627,7 +753,7 @@ export async function approvals({ api }) {
       actions: [{ label: 'Open Social Approvals', kind: 'primary', icon: 'share', href: '#/social/approvals' }]
     })}
     ${subTabBar('approvals')}
-    <div class="social-charts-grid">
+    <div class="social-charts-grid" data-content-approvals="live">
       <div class="card social-gauge-card">${gaugeHtml}</div>
       ${block({ title: 'Pending approval', icon: 'rate_review', flush: pending.length > 0, body: listBody })}
     </div>`;
@@ -680,12 +806,16 @@ export async function social({ api }) {
     return `
       ${pageHead({ eyebrow: 'Content', title: 'Social posts', sub: 'What has gone out and what is queued.' })}
       ${subTabBar('social')}
-      ${block({ body: notConnectedChart({ label: 'Social posts', note: 'Social posts feed is not connected yet', icon: 'share' }) })}`;
+      <div data-content-social="live">
+        ${block({ body: res.status && res.status !== 404
+          ? liveBody(res, () => '', { what: 'your social posts', icon: 'share' })
+          : notConnectedChart({ label: 'Social posts', note: 'No social posts recorded yet', icon: 'share' }) })}
+      </div>`;
   }
 
   const d = res.data;
   const stageParts = [
-    { label: 'Needs approval', value: d.counts.needs_me },
+    { label: 'Needs approval', value: d.counts.awaiting_approval ?? ((d.counts.needs_me || 0) + (d.counts.waiting || 0)) },
     { label: 'Approved', value: d.counts.approved },
     { label: 'Scheduled', value: d.counts.scheduled },
     { label: 'Published', value: d.counts.published },
@@ -709,7 +839,7 @@ export async function social({ api }) {
       actions: [{ label: 'Open Social Media', kind: 'primary', icon: 'share', href: '#/social' }]
     })}
     ${subTabBar('social')}
-    <div class="social-charts-grid">
+    <div class="social-charts-grid" data-content-social="live">
       ${block({ title: 'Posts by stage', icon: 'donut_large', body: stageDonut })}
       ${block({
         title: 'All social posts', icon: 'share', flush: d.posts.length > 0,

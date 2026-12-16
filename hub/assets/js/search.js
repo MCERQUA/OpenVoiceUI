@@ -38,10 +38,11 @@ export function buildSearchIndex({ nav = [], data = {} } = {}) {
     });
   };
 
-  // 1. All visible navigation routes (including dynamic Your Tools)
+  // 1. All visible navigation routes (including dynamic Your Tools; skips server-hidden pages)
   for (const s of Array.isArray(nav) ? nav : []) {
     if (!s || !s.id) continue;
     for (const p of Array.isArray(s.pages) ? s.pages : []) {
+      if (p && p.hidden) continue;
       const path = p.id ? `${s.id}/${p.id}` : s.id;
       const isOverview = !p.id;
       push({
@@ -221,7 +222,22 @@ export function buildSearchIndex({ nav = [], data = {} } = {}) {
     });
   }
 
-  // 8. Admin fleet clients (ONLY populated on jamdash.jam-bot.com from admin-data/clients.json)
+  // 8. Your Tools catalog pages (searchable globally without dumping 499 items into the sidebar)
+  const toolPages = data.toolsCatalog && Array.isArray(data.toolsCatalog.pages) ? data.toolsCatalog.pages : [];
+  for (const t of toolPages.slice(0, 200)) {
+    if (!t || !t.slug) continue;
+    const title = t.display_name || t.label || t.slug;
+    push({
+      category: 'Your Tools',
+      icon: t.icon || (t.starred ? 'star' : 'apps'),
+      title,
+      subtitle: `${t.category_label || t.category || 'Tool'}${t.is_public ? ' · Public' : ' · Private'}`,
+      href: `#/tools/${encodeURIComponent(t.slug)}`,
+      keywords: ['tool', 'page', t.slug, t.file, t.category, ...(Array.isArray(t.tags) ? t.tags : [])]
+    });
+  }
+
+  // 9. Admin fleet clients (ONLY populated on jamdash.jam-bot.com from admin-data/clients.json)
   const adminClients = Array.isArray(data.adminClients) ? data.adminClients : [];
   for (const r of adminClients) {
     if (!r || !r.hub_url) continue;

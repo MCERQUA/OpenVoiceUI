@@ -1962,9 +1962,9 @@ def _conversation_inner():
                                     logger.debug('Could not write gemini-sync sidecar: %s', _we)
                         except Exception as _ge:
                             logger.warning('Sync Gemini vision failed (%s) — falling back to '
-                                           'vision@<mesh-domain> queue for %s', _ge, _img_file.name)
+                                           'vision lane queue for %s', _ge, _img_file.name)
                 if _upload_desc is None:
-                    # No cache yet — queue a vision@<mesh-domain> task for this tenant.
+                    # No cache yet — queue a vision lane task for this tenant.
                     # Non-blocking: mesh task, vision agent writes .image-intel sidecar async.
                     # SEC-059: with RESTART_VIA_BROKER=1 this is POST /mesh-task/<tenant> on the
                     # host broker (mesh-send runs on the host side, bound to this tenant); the
@@ -1976,9 +1976,11 @@ def _conversation_inner():
                     # either, so the user must not be told an analysis is coming.
                     _queued = False
                     _tenant = os.getenv('JAMBOT_TENANT', '')
-                    if _tenant:
-                        # Build the HOST path (vision agent runs on host, needs <clients-root>/ path)
-                        _host_img_path = f'<clients-root>/{_tenant}/openvoiceui/uploads/{_img_file.name}'
+                    from services.paths import clients_root as _clients_root
+                    _croot = _clients_root()
+                    if _tenant and _croot is not None:
+                        # Build the HOST path (vision agent runs on host, needs the clients-root path)
+                        _host_img_path = f'{_croot}/{_tenant}/openvoiceui/uploads/{_img_file.name}'
                         _msg_body = (
                             f'image_path: {_host_img_path}\n'
                             f'tenant: {_tenant}\n'
@@ -1997,19 +1999,19 @@ def _conversation_inner():
                             if _hb.via_broker():
                                 _res = _hb.queue_vision_task(_tenant, _subject, _msg_body)
                                 _queued = True
-                                logger.info('Image analysis queued to vision@<mesh-domain> via host broker '
+                                logger.info('Image analysis queued to vision lane via host broker '
                                             'for %s: %s (%s)', _tenant, _img_file.name,
                                             _res.get('delivered', ''))
                             else:
                                 _queued = _hb.queue_vision_task_legacy(_tenant, _subject, _msg_body)
                                 if _queued:
-                                    logger.info('Image analysis queued to vision@<mesh-domain> via openclaw-%s: %s',
+                                    logger.info('Image analysis queued to vision lane via openclaw-%s: %s',
                                                 _tenant, _img_file.name)
                         except _hb.BrokerError as _be:
-                            logger.error('vision@<mesh-domain> queue FAILED via host broker tenant=%s file=%s: %s',
+                            logger.error('vision lane queue FAILED via host broker tenant=%s file=%s: %s',
                                          _tenant, _img_file.name, _be)
                         except Exception as _se:
-                            logger.warning('Failed to queue vision task to vision@<mesh-domain>: %s', _se)
+                            logger.warning('Failed to queue vision task to vision lane: %s', _se)
                     # Do not promise an analysis that was never queued.
                     # The path matters as much as the status: without it, agents guess
                     # (/app/runtime/uploads/ is readable by exec/read but REJECTED by the
@@ -2027,7 +2029,7 @@ def _conversation_inner():
                             'need the image tool on an upload, it only accepts workspace paths like '
                             'the above — it rejects /app/runtime/uploads/.'
                         )
-                        logger.info('Image routed to vision@<mesh-domain>: %s', _img_file.name)
+                        logger.info('Image routed to vision lane: %s', _img_file.name)
                     else:
                         _upload_desc = (
                             f'Image saved in your workspace uploads folder: uploads/{_img_file.name} '
@@ -2344,7 +2346,7 @@ def _conversation_inner():
     except Exception:
         pass  # Profile system not available — skip gracefully
 
-    # Unprompted-speech switch (2026-11-24, globex: "Don't talk to me on the Mac mini").
+    # Unprompted-speech switch (2026-11-24, an owner: "Don't talk to me on the Mac mini").
     # A profile with conversation.speak_unprompted = false gets its session-start
     # greeting, and any turn the browser marks unprompted (an untagged canvas
     # auto-speak), as TEXT ONLY: no TTS is generated and the stream ends with

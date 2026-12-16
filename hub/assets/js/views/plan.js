@@ -4,9 +4,10 @@
 
 import {
   pageHead, tiles, block, rows, pill, progress, stepper, table,
-  note, icon, esc, grid, liveBody,
-  safeGauge, safeDonut, safeHbar, safeLineChart
+  note, icon, esc, grid, liveBody, empty,
+  safeGauge, safeDonut, safeHbar, safeLineChart, openFirst
 } from '../ui.js';
+import { isAllowedCourseEvidenceUrl } from '../adapters.js';
 
 const isNum = v => typeof v === 'number' && Number.isFinite(v);
 
@@ -40,9 +41,15 @@ function statusPill(status) {
   }
 }
 
-function proofControl(url, value, label = 'View proof') {
+function proofControl(url, value, label = 'View proof', allowedDomains = null, tenantSlug = '') {
   const u = String(url || '').trim();
   if (/^https?:\/\//i.test(u)) {
+    // Defense-in-depth B13 guard: never render an external URL whose host is not allowed for this tenant.
+    if (allowedDomains !== null && !isAllowedCourseEvidenceUrl(u, allowedDomains, tenantSlug)) {
+      return value && String(value).trim()
+        ? `<span class="muted">${esc(String(value).trim())}</span>`
+        : '<span class="muted">—</span>';
+    }
     return `<a class="block__action" href="${esc(u)}" target="_blank" rel="noopener noreferrer">${esc(label)} ↗</a>`;
   }
   if (u && (u.startsWith('/pages/') || u.startsWith('/uploads/') || u.startsWith('file:'))) {
@@ -121,16 +128,16 @@ export async function overview({ api }) {
   ${tiles(connected ? [
     progressPct !== null
       ? api.metric({ value: progressPct, display: `${progressPct}%`, state: 'ok', icon: 'donut_large', label: 'Overall progress' })
-      : api.unknownMetric('Overall progress', { note: 'Not connected yet' }, { icon: 'donut_large' }),
+      : api.unknownMetric('Overall progress', { note: 'No progress recorded yet' }, { icon: 'donut_large' }),
     doneCount !== null
       ? api.metric({ value: doneCount, display: totalCount !== null ? `${doneCount} / ${totalCount}` : String(doneCount), state: 'ok', icon: 'check_circle', label: 'Steps completed' })
-      : api.unknownMetric('Steps completed', { note: 'Not connected yet' }, { icon: 'check_circle' }),
+      : api.unknownMetric('Steps completed', { note: 'No steps recorded yet' }, { icon: 'check_circle' }),
     awaitingCount !== null
       ? api.metric({ value: awaitingCount, display: String(awaitingCount), state: awaitingCount > 0 ? 'warn' : 'ok', icon: 'pan_tool_alt', label: 'Waiting on you', link: { href: '#/plan/your-turn', label: 'Open' } })
-      : api.unknownMetric('Waiting on you', { note: 'Not connected yet' }, { icon: 'pan_tool_alt', link: { href: '#/plan/your-turn', label: 'Open' } }),
+      : api.unknownMetric('Waiting on you', { note: 'Nothing waiting yet' }, { icon: 'pan_tool_alt', link: { href: '#/plan/your-turn', label: 'Open' } }),
     brandScore !== null
       ? api.metric({ value: brandScore, display: String(brandScore), state: 'ok', icon: 'verified', label: 'Brand health score' })
-      : api.unknownMetric('Brand health score', { note: 'Not connected yet' }, { icon: 'verified' })
+      : api.unknownMetric('Brand health score', { note: 'Not measured yet' }, { icon: 'verified' })
   ] : [
     api.unknownMetric('Overall progress', res, { icon: 'donut_large' }),
     api.unknownMetric('Steps completed', res, { icon: 'check_circle' }),
@@ -149,7 +156,7 @@ export async function overview({ api }) {
         display: progressPct !== null ? `${progressPct}%` : null,
         max: 100,
         direction: 'above',
-        note: connected && doneCount !== null && totalCount !== null ? `${doneCount} of ${totalCount} tasks done` : 'Not connected yet'
+        note: connected && doneCount !== null && totalCount !== null ? `${doneCount} of ${totalCount} tasks done` : 'No progress recorded yet'
       })}
       ${safeGauge({
         connected: connected && brandScore !== null,
@@ -158,7 +165,7 @@ export async function overview({ api }) {
         display: brandScore !== null ? `${brandScore}/100` : null,
         max: 100,
         direction: 'above',
-        note: brandScore !== null ? 'Measured from live brand checks' : 'Not connected yet'
+        note: brandScore !== null ? 'Measured from live brand checks' : 'Not measured yet'
       })}
       <div class="plan-donut-cell">
         ${safeDonut({
@@ -167,7 +174,7 @@ export async function overview({ api }) {
           parts: donutParts,
           centerLabel: 'tasks',
           centerValue: totalCount !== null ? String(totalCount) : '',
-          note: 'Not connected yet'
+          note: 'No tasks recorded yet'
         })}
       </div>
     </div>`
@@ -182,7 +189,7 @@ export async function overview({ api }) {
         connected: connected && modBars.length > 0,
         label: 'Module progress',
         rows: modBars,
-        note: 'Course state not connected yet'
+        note: 'No module progress recorded yet'
       })
     })}
     ${block({
@@ -200,7 +207,7 @@ export async function overview({ api }) {
             connected: connected && sprintRows.length > 0,
             label: 'Active sprints',
             rows: sprintRows,
-            note: 'No active sprints connected yet'
+            note: 'No active sprints recorded yet'
           })}
         </div>
       </div>`
@@ -219,21 +226,25 @@ export async function overview({ api }) {
       )}</div>` : ''}`
   }), { what: 'your plan progress', icon: 'route' })}
 
-  ${grid(`
+  ${connected ? grid(`
     ${block({
       title: 'Happening now', icon: 'bolt', flush: true,
-      body: rows((d?.in_flight || []).map(i => ({
-        icon: i.icon, title: i.title, meta: i.meta, side: pill('We\'re on it', 'info')
-      })))
+      body: (d?.in_flight || []).length
+        ? rows(d.in_flight.map(i => ({
+            icon: i.icon, title: i.title, meta: i.meta, side: pill('We\'re on it', 'info')
+          })))
+        : empty({ icon: 'bolt', title: 'Nothing in progress right now', note: 'Active tasks will appear here as we work through your plan.' })
     })}
     ${block({
       title: 'Recently finished', icon: 'task_alt', flush: true,
       action: { label: 'All wins', href: '#/plan/wins' },
-      body: rows((d?.recent_done || []).map(i => ({
-        icon: 'check_circle', title: i.title, meta: i.when, side: pill('Done', 'ok')
-      })))
+      body: (d?.recent_done || []).length
+        ? rows(d.recent_done.map(i => ({
+            icon: 'check_circle', title: i.title, meta: i.when, side: pill('Done', 'ok')
+          })))
+        : empty({ icon: 'task_alt', title: 'No completed steps yet', note: 'Finished steps will appear here as your plan moves forward.' })
     })}
-  `)}`;
+  `) : ''}`;
 }
 
 export async function yourTurn({ api }) {
@@ -300,9 +311,12 @@ export async function modules({ api }) {
     sub: 'Full lessons, checklists, ownership, proof artifacts, and live confirmation for every step.'
   })}
   ${liveBody(res, data => {
-    const mods = data?.modules || [];
+    const all = data?.modules || [];
     const activeIdx = isNum(data?.module_index) ? data.module_index : 0;
-    return mods.map((m, idx) => {
+    const activeMod = all[activeIdx];
+    // open-first: unfinished steps lead, completed steps sit at the bottom
+    const mods = openFirst(all, m => m.pct === 100);
+    return mods.map(m => {
       const items = Array.isArray(m.items) ? m.items : [];
       const awaiting = items.filter(it => it.status === 'awaiting_client');
       const inProg = items.filter(it => it.status === 'in_progress' || it.status === 'awaiting_verify');
@@ -312,7 +326,7 @@ export async function modules({ api }) {
       const countLabel = isNum(m.done) && isNum(m.total) ? `${m.done} of ${m.total} done` : '';
       const awaitingLabel = isNum(m.awaiting) && m.awaiting > 0 ? `${m.awaiting} waiting on you` : '';
 
-      return `<details class="card course-mod" data-module-id="${esc(m.id || `m${m.no}`)}"${idx === activeIdx ? ' open' : ''}>
+      return `<details class="card course-mod" data-module-id="${esc(m.id || `m${m.no}`)}"${m === activeMod ? ' open' : ''}>
         <summary class="course-mod__summary">
           <div class="course-mod__head">
             ${icon(m.icon || 'check_circle')}
@@ -361,7 +375,45 @@ export async function wins({ api }) {
           get: r => proofControl(r.proof_url, r.proof_value, r.proof && r.proof !== '—' ? r.proof : 'View proof')
         }
       ],
-      rows: data?.wins || []
+      rows: data?.wins || [],
+      empty: {
+        icon: 'emoji_events',
+        title: 'No completed steps yet',
+        note: 'Finished steps and proof links will appear here as your plan moves forward.'
+      }
     })
   }), { what: 'your wins', icon: 'task_alt' })}`;
+}
+
+/* SPAM CHECKLIST — rendered from data/spam-checklist.json (generated from the one authoritative
+   docs/jambot/client-spam-reduction-checklist.md). Per section: to-do first, done last. */
+export async function spam({ api }) {
+  const res = await api.get('spam.checklist');
+  const done = i => i.state === 'done';
+  const kindOf = i => done(i) ? 'ok' : i.state === 'in_progress' ? 'info' : 'warn';
+  const label = i => done(i) ? 'Done' : i.state === 'in_progress' ? 'In progress' : 'To do';
+  return `
+  ${pageHead({ eyebrow: 'Your plan', title: 'Spam checklist',
+    sub: 'Everything that cuts the junk reaching your inbox and keeps your own mail out of other people\'s spam folders. Open items first; finished ones sit at the bottom.' })}
+  ${liveBody(res, data => {
+    const items = data?.items || [];
+    const secs = [];
+    for (const i of items) {
+      let s = secs.find(x => x.id === i.section);
+      if (!s) secs.push(s = { id: i.section, title: i.section_title, items: [] });
+      s.items.push(i);
+    }
+    return secs.map(s => {
+      const n = s.items.filter(done).length;
+      return block({
+        title: `${s.title} (${n} of ${s.items.length} done)`, icon: s.id === 'inbound' ? 'move_to_inbox' : 'outbox',
+        flush: true,
+        body: rows(openFirst(s.items, done).map(i => ({
+          icon: done(i) ? 'check_circle' : 'radio_button_unchecked', done: done(i),
+          title: i.title, meta: i.note ? `${i.why} ${i.note}` : i.why,
+          side: pill(label(i), kindOf(i))
+        })))
+      });
+    }).join('');
+  }, { what: 'your spam checklist', icon: 'shield' })}`;
 }

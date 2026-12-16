@@ -19,13 +19,13 @@ import pytest
 
 from tests.test_biz_feed import B, KEY, OWNER, Container, clerk, platform  # noqa: F401
 
-for _t in ('acme', 'acme'):          # the two businesses of the self-approval ruling (acme 517)
+for _t in ('initech', 'acme'):          # the two businesses of the self-approval ruling (initech-sms 517)
     OWNER.setdefault(_t, f'user_owner_{_t}')
     KEY.setdefault(_t, f'agent-key-{_t}-0123456789')
 
 S = f'{B}/soc'
-TEAM = {'tenant-a': 'user_team_a', 'tenant-b': 'user_team_b', 'acme': 'user_team_d', 'acme': 'user_team_s'}
-OWNER2 = {'tenant-a': 'user_owner2_a', 'tenant-b': 'user_owner2_b', 'acme': 'user_owner2_d',
+TEAM = {'tenant-a': 'user_team_a', 'tenant-b': 'user_team_b', 'initech': 'user_team_d', 'acme': 'user_team_s'}
+OWNER2 = {'tenant-a': 'user_owner2_a', 'tenant-b': 'user_owner2_b', 'initech': 'user_owner2_d',
           'acme': 'user_owner2_s'}
 ADMIN = 'user_platform_admin'
 SRC = {'channel': 'sms', 'ref': 'msg-9', 'confidence': 0.9, 'words': 'make the holiday post'}
@@ -128,12 +128,13 @@ def _age_approvals(c, pid, minutes=30):
     con.close()
 
 
-# ── the pack is a pack ─────────────────────────────────────────────────────────────────────────
-def test_the_feed_is_invisible_until_the_business_turns_the_pack_on(tmp_path, platform, clerk):  # noqa: F811
+# ── the pack is on by default for hub tenants (Mike 2026-12-11 ruling / host 015) ──────────────
+def test_social_pack_is_enabled_by_default_on_new_container(tmp_path, platform, clerk):  # noqa: F811
     c = SocContainer('tenant-a', tmp_path / 'c', platform, clerk)
     try:
         r = c.owner('GET', f'{S}/posts')
-        assert r.status_code == 404 and r.get_json()['code'] == 'pack_not_enabled'
+        assert r.status_code == 200
+        assert r.get_json()['posts'] == []
     finally:
         c.close()
 
@@ -464,9 +465,9 @@ def test_a_delegate_approves_only_when_the_platform_and_the_owner_both_allow_it(
         c.close()
 
 
-# ── host ruling 2026-12-07 (acme 517): an owner may approve their own post only where the admin allows ──
-def test_acme_owner_self_approves_her_own_brand_post_and_it_is_marked(tmp_path, platform, clerk):  # noqa: F811
-    c = SocContainer('acme', tmp_path / 'c', platform, clerk)
+# ── host ruling 2026-12-07 (initech-sms 517): an owner may approve their own post only where the admin allows ──
+def test_initech_owner_self_approves_her_own_brand_post_and_it_is_marked(tmp_path, platform, clerk):  # noqa: F811
+    c = SocContainer('initech', tmp_path / 'c', platform, clerk)
     try:
         c.owner('POST', f'{B}/packs/social/enable', json={})
         assert c.owner('GET', f'{S}/settings').get_json()['owner_may_approve_own'] is False     # default OFF
@@ -612,8 +613,8 @@ def test_utm_only_edit_makes_a_new_version_and_cancels_approval(world):
     assert body['content']['utm'] == {'utm_source': 'x'}
 
 
-# ── synthetic acme acme per_platform fixtures + negative controls (state machine, verdict, settings) ──
-def _acme_fixtures():
+# ── synthetic Sample Brand per_platform fixtures + negative controls (state machine, verdict, settings) ──
+def _brand_fixtures():
     path = os.path.join(os.path.dirname(__file__), 'fixtures', 'social_approval', 'brand_per_platform.sample.json')
     with open(path, encoding='utf-8') as f:
         data = json.load(f)
@@ -621,10 +622,10 @@ def _acme_fixtures():
     return data['posts']
 
 
-def test_synthetic_acme_per_platform_fixtures_roundtrip_and_invalidate_on_edit(world):
+def test_synthetic_brand_per_platform_fixtures_roundtrip_and_invalidate_on_edit(world):
     a = world['a']
     assert _settings(a, publisher_mode='dry_run').status_code == 200
-    fixtures = _acme_fixtures()
+    fixtures = _brand_fixtures()
     assert len(fixtures) >= 2
     created = []
     for fx in fixtures:
@@ -732,7 +733,7 @@ def test_state_machine_invalid_transitions_are_refused(world):
 
 
 def test_verdict_negative_controls_self_approve_revocation_and_post_by_expiry(tmp_path, platform, clerk):  # noqa: F811
-    c = SocContainer('acme', tmp_path / 'c', platform, clerk)
+    c = SocContainer('initech', tmp_path / 'c', platform, clerk)
     try:
         c.owner('POST', f'{B}/packs/social/enable', json={})
         # Admin enables owner_may_approve_own + dry_run; owner self-approves -> OWNER-APPROVED

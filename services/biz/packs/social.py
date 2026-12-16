@@ -1,7 +1,7 @@
 """pack:social hooks + routes: ONE social post approval feed per business (2026-12-07, the platform host). NEWBORN [probation].
 
 Design: operator-repo docs/jambot/social-post-approval-system-overview.md (sections 3-5, 3a settings, 9 publisher).
-The acme pilot (custom collection c_post_review + post-approvals.html verdict()) is what this generalizes.
+The first tenant pilot (custom collection c_post_review + post-approvals.html verdict()) is what this generalizes.
 
 Records (this business's own business.db; every soc_* collection is route_owned, so the generic record routes
 refuse writes with 409 and only the routes below write them):
@@ -15,11 +15,11 @@ Who is who (no route takes a tenant; the tenant is the container's):
   agent     this business's X-Agent-Key (writes need source, as everywhere on the backend)
   owner     a Clerk login in the OWNER set: BIZ_OWNER_CLERK_IDS when the container has it, else ALLOWED_USER_IDS
             minus the platform admins (PLATFORM_ADMIN_USER_IDS) and the sub-host operators (PUSH_NON_OWNER_USER_IDS)
-            -- the same exclusion server.py uses for push "seen". Measured 2026-12-07 on acme: the derived set
+            -- the same exclusion server.py uses for push "seen". Measured 2026-12-07 on one tenant: the derived set
             equals registry clerk_user_id + owner_app_clerk_ids exactly. Empty set = nobody can approve (fail closed).
   delegate  a login named in settings.delegates, ONLY while settings.approval_authority = owner_or_delegate AND the
             platform switch SOC_DELEGATION_ALLOWED=1 is set in the container (Mike has not ruled on delegation)
-  team      any other signed-in person of this business (acme, the platform admin): drafts, edits, notes,
+  team      any other signed-in person of this business (e.g. the platform admin): drafts, edits, notes,
             schedules, the final "send to Postiz" click; never approves
 
 THE APPROVAL VERDICT (approval_verdict) is re-derived from the timeline every time it matters (publish-bundle,
@@ -30,7 +30,7 @@ release, the dry-run record), never read from `state` alone. A post is OWNER-APP
      (new version, changes requested, rejected, withdrawn, restored, unapproved, sent);
   3. that approver is not the login that created the post (pilot rule), and a delegate also did not make the version;
      EXCEPT an owner approving the owner's own post where the platform admin set owner_may_approve_own (host ruling
-     2026-12-07, acme 517: on for acme's own brand only, client businesses stay off); such an approval is
+     2026-12-07: on for the operator's own brand only, client businesses stay off); such an approval is
      marked self_approved in the post's approvals and in its activity row;
   4. the content_hash recorded in that row equals the hash recomputed NOW from the stored version;
   5. with approvers_rule = all, every approver has such a row.
@@ -48,9 +48,19 @@ import json
 import os
 import re
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 from urllib.parse import urlparse
 
 from services.biz.schema import SchemaError
+from services.paths import UPLOADS_DIR
+from services.postiz_proxy import (
+    PostizProxy,
+    Refused as PostizRefused,
+    Upstream as PostizUpstream,
+    load_owner_map,
+    load_social_channels_slice,
+)
+from services.safe_open import Anchored, UnsafePath
 
 PACK = 'social'
 POST, VERSION, REQUEST, COMMENT, SETTINGS = 'soc_post', 'soc_version', 'soc_request', 'soc_comment', 'soc_settings'
@@ -136,7 +146,7 @@ def approvers(settings) -> set:
 
 def may_self_approve(settings, by) -> bool:
     """An OWNER approving a post that owner made: only where the platform admin set owner_may_approve_own (host
-    ruling 2026-12-07, acme 517: on for acme's own brand only; client businesses stay off). Never a
+    ruling 2026-12-07: on for the operator's own brand only; client businesses stay off). Never a
     delegate."""
     return bool(settings.get('owner_may_approve_own')) and by in approvers(settings)
 
@@ -481,9 +491,284 @@ def check_write(store, op, collection, data, current, *, by, agent, via_pack):
         raise _err(409, 'use_soc_route', f'{collection} records are written only through /api/biz/v1/soc')
 
 
+def _load_feed_inbound_social(store) -> list[dict]:
+    """Read-only posts from this tenant's db/feed-inbound/social.json (no-follow, refuses tenant mismatch)."""
+    try:
+        raw = json.loads(Anchored(store.db_dir, 'feed-inbound/social.json').read_text(encoding='utf-8'))
+    except (OSError, UnsafePath, ValueError):
+        return []
+    if not isinstance(raw, dict) or raw.get('tenant') != store.tenant:
+        return []
+    items = raw.get('items')
+    if not isinstance(items, list):
+        return []
+    out = []
+    for idx, it in enumerate(items[:200]):
+        if not isinstance(it, dict):
+            continue
+        state = str(it.get('state') or it.get('status') or 'draft').lower()
+        view = 'needs_me' if state == 'awaiting_approval' else (
+            'approved' if state == 'approved' else (
+                'scheduled' if state in ('scheduled', 'in_postiz') else (
+                    'published' if state == 'published' else 'drafts')))
+        plats = [p for p in (it.get('platforms') or []) if isinstance(p, str) and p.strip()]
+        caption = str(it.get('caption') or it.get('text') or it.get('body') or '')[:4000]
+        title = str(it.get('title') or '').strip() or (caption[:64] if caption else f'Social post {idx + 1}')
+        media = []
+        for m in (it.get('media') or []):
+            if isinstance(m, dict) and isinstance(m.get('url'), str) and UPLOAD_PATH_RE.fullmatch(m['url']):
+                media.append({'url': m['url'], 'kind': m.get('kind') or 'image', 'alt': str(m.get('alt') or '')[:300]})
+        if not media and isinstance(it.get('image_url'), str) and UPLOAD_PATH_RE.fullmatch(it['image_url']):
+            media.append({'url': it['image_url'], 'kind': 'image', 'alt': title[:200]})
+        out.append({
+            'id': f"feed:{it.get('id') or idx + 1}",
+            'title': title,
+            'state': state,
+            'view': view,
+            'platforms': plats or ['facebook'],
+            'caption': caption,
+            'media': media,
+            'scheduled_at': it.get('scheduled_at'),
+            'published_at': it.get('published_at'),
+            'updated_at': it.get('updated_at') or it.get('created_at') or raw.get('generated_at') or '',
+            'created_at': it.get('created_at') or raw.get('generated_at') or '',
+            'source_kind': 'feed_inbound',
+            'read_only': True,
+        })
+    return out
+
+
+def _load_uploads_social_manifest(store, uploads_dir: Path | str | None = None) -> list[dict]:
+    """Read-only made social images from this tenant's uploads/ image-gen manifest (no-follow)."""
+    base = Path(uploads_dir) if uploads_dir is not None else UPLOADS_DIR
+    candidates = (
+        'image-gen/manifest.json',
+        'social/manifest.json',
+        'social-images/manifest.json',
+    )
+    out = []
+    seen_urls: set[str] = set()
+    for rel in candidates:
+        try:
+            raw = json.loads(Anchored(base, rel).read_text(encoding='utf-8'))
+        except (OSError, UnsafePath, ValueError):
+            continue
+        if isinstance(raw, dict) and raw.get('tenant') and raw.get('tenant') != store.tenant:
+            continue
+        entries = raw.get('items') if isinstance(raw, dict) else (raw if isinstance(raw, list) else [])
+        if not isinstance(entries, list):
+            continue
+        for idx, it in enumerate(entries[:200]):
+            if not isinstance(it, dict):
+                continue
+            raw_url = str(it.get('url') or it.get('path') or '').strip()
+            if not raw_url:
+                continue
+            if not raw_url.startswith('/uploads/'):
+                raw_url = '/uploads/' + raw_url.lstrip('/')
+            if not UPLOAD_PATH_RE.fullmatch(raw_url) or '..' in raw_url or '//' in raw_url:
+                continue
+            if raw_url in seen_urls:
+                continue
+            seen_urls.add(raw_url)
+            title = str(it.get('title') or it.get('prompt') or it.get('name') or '').strip()[:120] or f'Generated image {idx + 1}'
+            caption = str(it.get('caption') or it.get('prompt') or '')[:1000]
+            plats = [p for p in (it.get('platforms') or []) if isinstance(p, str) and p.strip()]
+            out.append({
+                'id': f"img:{it.get('id') or idx + 1}",
+                'title': title,
+                'state': 'draft',
+                'view': 'drafts',
+                'platforms': plats or ['facebook', 'instagram'],
+                'caption': caption,
+                'media': [{'url': raw_url, 'kind': 'image', 'alt': title[:200]}],
+                'scheduled_at': None,
+                'published_at': None,
+                'updated_at': str(it.get('created_at') or it.get('at') or ''),
+                'created_at': str(it.get('created_at') or it.get('at') or ''),
+                'source_kind': 'uploads_manifest',
+                'read_only': True,
+            })
+    return out
+
+
+def load_social_channels_slice_for_dir(db_dir, tenant: str) -> tuple[str, list[dict], str | None]:
+    return load_social_channels_slice(db_dir, tenant)
+
+
+def _load_social_channels_slice(store) -> tuple[str, list[dict], str | None]:
+    return load_social_channels_slice(store.db_dir, store.tenant)
+
+
+def _read_social_integrations(tenant: str, st: dict, *, map_path: str | None = None,
+                              channel_id: str | None = None, store=None) -> dict:
+    """Real fail-closed social integrations reader backed by POSTIZ_OWNER_MAP + PostizProxy
+    or, when POSTIZ_OWNER_MAP is absent in a tenant container, the tenant's own Anchored
+    db/feed-inbound/social-channels.json slice.
+
+    Tenant identity comes ONLY from server-side store.tenant. Foreign channel IDs are refused.
+    """
+    base_meta = {
+        'meta_visibility': st['meta_visibility'],
+        'publisher_mode': st['publisher_mode'],
+    }
+    try:
+        owner_map = load_owner_map(map_path)
+    except PostizRefused as exc:
+        if map_path is None and store is not None:
+            slice_status, slice_channels, slice_err = _load_social_channels_slice(store)
+            if slice_status == 'ok':
+                if channel_id:
+                    matched = [c for c in slice_channels if c['id'] == channel_id]
+                    if not matched:
+                        raise _err(403, 'channel_not_owned', 'Social channel is not owned by this business')
+                    slice_channels = matched
+                if not slice_channels:
+                    return {
+                        'state': 'not_connected',
+                        'status': 'not_connected',
+                        'connected': False,
+                        'source': 'feed_inbound_slice',
+                        'channels': [],
+                        'accounts': [],
+                        'says': 'No social accounts linked yet.',
+                        **base_meta,
+                    }
+                return {
+                    'state': 'connected',
+                    'status': 'connected',
+                    'connected': True,
+                    'source': 'feed_inbound_slice',
+                    'channels': slice_channels,
+                    'accounts': slice_channels,
+                    'says': f'{len(slice_channels)} social account{"s" if len(slice_channels) != 1 else ""} connected.',
+                    **base_meta,
+                }
+            if slice_status == 'refused':
+                if channel_id:
+                    raise _err(403, 'channel_not_owned', 'Social channel is not owned by this business')
+                return {
+                    'state': 'not_connected',
+                    'status': 'not_connected',
+                    'connected': False,
+                    'owner_map_status': 'refused',
+                    'slice_status': 'refused',
+                    'channels': [],
+                    'accounts': [],
+                    'says': 'No social accounts linked yet.',
+                    'error': slice_err,
+                    **base_meta,
+                }
+        if channel_id:
+            raise _err(403, 'channel_not_owned', 'Social channel is not owned by this business')
+        return {
+            'state': 'not_connected',
+            'status': 'not_connected',
+            'connected': False,
+            'owner_map_status': 'refused',
+            'channels': [],
+            'accounts': [],
+            'says': 'No social accounts linked yet.',
+            'error': str(exc),
+            **base_meta,
+        }
+
+    chans = owner_map.get(tenant) or frozenset()
+    if channel_id:
+        if channel_id not in chans:
+            raise _err(403, 'channel_not_owned', 'Social channel is not owned by this business')
+        chans = frozenset([channel_id])
+
+    if not chans:
+        return {
+            'state': 'not_connected',
+            'status': 'not_connected',
+            'connected': False,
+            'channels': [],
+            'accounts': [],
+            'says': 'No social accounts linked yet.',
+            **base_meta,
+        }
+
+    postiz_url = (os.getenv('POSTIZ_API_URL') or '').strip()
+    postiz_key = (os.getenv('POSTIZ_API_KEY') or '').strip()
+    if postiz_url and postiz_key:
+        proxy = PostizProxy(postiz_url, postiz_key, owner_map_path=map_path)
+        try:
+            live_rows = proxy.list_channels(tenant)
+        except PostizRefused as exc:
+            return {
+                'state': 'not_connected',
+                'status': 'not_connected',
+                'connected': False,
+                'owner_map_status': 'refused',
+                'channels': [],
+                'accounts': [],
+                'says': 'No social accounts linked yet.',
+                'error': str(exc),
+                **base_meta,
+            }
+        except PostizUpstream as exc:
+            return {
+                'state': 'unknown',
+                'status': 'unknown',
+                'connected': False,
+                'channels': [],
+                'accounts': [],
+                'says': 'Social connection status could not be checked right now.',
+                'error': str(exc),
+                **base_meta,
+            }
+        channels = []
+        for r in live_rows:
+            if not isinstance(r, dict) or r.get('id') not in chans:
+                continue
+            channels.append({
+                'id': str(r.get('id')),
+                'name': str(r.get('name') or r.get('profile') or r.get('id')),
+                'platform': str(r.get('providerIdentifier') or r.get('platform') or r.get('type') or 'social'),
+                'handle': str(r.get('profile') or r.get('handle') or ''),
+                'status': 'disconnected' if r.get('disabled') else 'connected',
+            })
+        if not channels:
+            return {
+                'state': 'not_connected',
+                'status': 'not_connected',
+                'connected': False,
+                'channels': [],
+                'accounts': [],
+                'says': 'No social accounts linked yet.',
+                **base_meta,
+            }
+        return {
+            'state': 'connected',
+            'status': 'connected',
+            'connected': True,
+            'channels': channels,
+            'accounts': channels,
+            'says': f'{len(channels)} social account{"s" if len(channels) != 1 else ""} connected.',
+            **base_meta,
+        }
+
+    # Tenant container has no Postiz API key (Hard Stop): owner map alone proves this tenant's own channels.
+    channels = [
+        {'id': cid, 'name': cid, 'platform': 'social', 'handle': '', 'status': 'connected'}
+        for cid in sorted(chans)
+    ]
+    return {
+        'state': 'connected',
+        'status': 'connected',
+        'connected': True,
+        'channels': channels,
+        'accounts': channels,
+        'says': f'{len(channels)} social account{"s" if len(channels) != 1 else ""} connected.',
+        **base_meta,
+    }
+
+
 # ── routes ──────────────────────────────────────────────────────────────────────────────────────
 def register_routes(bp, api, ctx):
-    from flask import jsonify, request, send_file
+    from flask import current_app, jsonify, request, send_file
 
     base = f'{api}/soc'
 
@@ -561,12 +846,24 @@ def register_routes(bp, api, ctx):
             raise _err(400, 'bad_view', 'view is one of ' + ', '.join(VIEWS))
         counts = {v: 0 for v in VIEWS}
         cards = []
+        seen_ids = set()
         for p in _all(store, POST):
             c = card(store, p, by, role, st)
+            seen_ids.add(c['id'])
             counts[c['view']] += 1
             counts['all'] += 1
             if view == 'all' or c['view'] == view:
                 cards.append(c)
+        uploads_dir = current_app.config.get('SOCIAL_UPLOADS_DIR') or current_app.config.get('BRAND_KIT_UPLOADS_DIR')
+        for ext_card in (_load_feed_inbound_social(store) + _load_uploads_social_manifest(store, uploads_dir)):
+            if ext_card['id'] in seen_ids:
+                continue
+            seen_ids.add(ext_card['id'])
+            vkey = ext_card['view'] if ext_card['view'] in counts else 'drafts'
+            counts[vkey] += 1
+            counts['all'] += 1
+            if view == 'all' or vkey == view:
+                cards.append(ext_card)
         cards.sort(key=lambda c: (c.get('scheduled_at') or '9999', c['updated_at'] or ''))
         return jsonify({'view': view, 'posts': cards, 'counts': counts, 'you': {'role': role, 'by': by},
                         'settings': {k: st[k] for k in ('platforms_enabled', 'after_approve', 'meta_visibility',
@@ -1040,9 +1337,9 @@ def register_routes(bp, api, ctx):
     @route('/integrations', ['GET'], 'integrations')
     def integrations():
         store, st, by, agent, role = who()
-        return jsonify({'state': 'not_connected', 'channels': [], 'meta_visibility': st['meta_visibility'],
-                        'publisher_mode': st['publisher_mode'],
-                        'says': 'Your social accounts show here once your business has its own Postiz organization.'})
+        map_path = current_app.config.get('POSTIZ_OWNER_MAP') or os.getenv('POSTIZ_OWNER_MAP') or None
+        channel_id = (request.args.get('channel_id') or '').strip() or None
+        return jsonify(_read_social_integrations(store.tenant, st, map_path=map_path, channel_id=channel_id, store=store))
 
     # ── settings ──
     @route('/settings', ['GET'], 'settings_get')

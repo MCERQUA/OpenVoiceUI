@@ -30,8 +30,12 @@ import {
   Box3, Vector3, Quaternion, Matrix4, MeshLambertMaterial, MeshBasicMaterial, Color, SRGBColorSpace, NoToneMapping,
   Group, Mesh, PlaneGeometry, CanvasTexture, BufferAttribute, TextureLoader, GLTFLoader, MeshoptDecoder,
 } from './three-lite.min.js';
+import { MusicDance } from './music-dance.js?v=2';
+import { CaptureLayer } from './capture-layer.js?v=1';
 
 const DEG = Math.PI / 180;
+const TIE_SATIN_GAIN = 2;
+const TIE_SATIN_SHEEN = 0.2;
 const X = new Vector3(1, 0, 0);
 const Y = new Vector3(0, 1, 0);
 const Z = new Vector3(0, 0, 1);
@@ -145,6 +149,9 @@ const TIMING = { gap: R(1.6, 3.0), stillAfter: R(24, 32), dozeAfter: R(52, 66), 
 /** every clip a beat can play (the reach of these sets the framing) */
 const PLAYED = new Set(['idle_breathe']);
 for (const steps of Object.values(BEATS)) for (const s of steps) if (s.clip) PLAYED.add(s.clip);
+/** motion-captured dances (src/face/mascot/music-dance.js picks one per song style); their reach sets the framing like any clip */
+export const CAPTURED = ['dance_groove', 'dance_hiphop', 'dance_goofy'];
+for (const n of CAPTURED) PLAYED.add(n);
 
 /** behaviour.ts clipStepLen */
 function clipStepLen(clip, st, len) {
@@ -260,6 +267,7 @@ class Rig {
     this.fx = { m: new Matrix4(), mi: new Matrix4(), v: new Vector3(), u: new Vector3(), w: new Vector3(), e: new Vector3(), s: new Vector3(), q: new Quaternion(), q2: new Quaternion(), pts: [] };
     this.quad = new Float32Array(8);
     this.fixStats = { frames: 0, headBefore: 0, headAfter: 0, liftMaxMm: 0 };
+    this.cap = null;      // CaptureLayer, made in load() once the idle loop exists
   }
 
   async load(url) {
@@ -278,7 +286,13 @@ class Rig {
     const gltf = await loader.loadAsync(url);   // resolves only after every texture has loaded (or failed)
     const model = gltf.scene;
     const maps = new Set();
-    model.traverse((o) => { if (o.isMesh) for (const m of [].concat(o.material)) if (m.map && m.map.image) maps.add(m.map.image); });
+    const texSlots = ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap'];
+    model.traverse((o) => {
+      if (!o.isMesh) return;
+      for (const m of [].concat(o.material)) {
+        for (const k of texSlots) if (m && m[k] && m[k].image) maps.add(m[k].image);
+      }
+    });
     this.texStats = { expected: texExpected, loaded: maps.size };
     if (maps.size < texExpected) console.warn('[mascot-full] textures loaded ' + maps.size + ' of ' + texExpected);
     this.model = model;
@@ -295,9 +309,20 @@ class Rig {
           if (!this.screen) this.screen = { mesh: o, corners: [], aspect: 4 / 3 };
           return s;
         }
-        // Lambert + one key light: no PBR, no normal / ORM maps (the derived GLB does not carry them)
-        const l = new MeshLambertMaterial({ color: m.color ? m.color.clone() : new Color(1, 1, 1), map: m.map || null, side: m.side });
-        if (m.emissive) { l.emissive.copy(m.emissive); l.emissiveIntensity = m.emissiveIntensity ?? 1; }
+        // Lambert + one key light (fast on phones); carry rev10 satin Accent gain + sheen so tie & pocket square pop
+        const baseColor = m.color ? m.color.clone() : new Color(1, 1, 1);
+        const isSatinAccent = /^accent$/i.test(m.name || '') && !!m.map;
+        if (isSatinAccent) baseColor.multiplyScalar(TIE_SATIN_GAIN);
+        const l = new MeshLambertMaterial({ color: baseColor, map: m.map || null, side: m.side });
+        if (isSatinAccent) {
+          l.emissive.copy(m.color || new Color(0x0b3a9e)).multiplyScalar(TIE_SATIN_SHEEN);
+          l.emissiveMap = m.map;
+          l.emissiveIntensity = 1;
+        } else if (m.emissive) {
+          l.emissive.copy(m.emissive); l.emissiveIntensity = m.emissiveIntensity ?? 1;
+        }
+        // Dispose PBR-only maps not used by Lambert so zero unused GPU textures linger
+        for (const k of ['normalMap', 'roughnessMap', 'metalnessMap']) if (m[k] && m[k] !== m.map) m[k].dispose();
         l.name = m.name;
         return l;
       };
@@ -325,9 +350,16 @@ class Rig {
     this.measureReach();
     this.loop = this.action('idle_breathe', true);
     this.loop.play();
+    this.cap = new CaptureLayer({
+      action: (n) => this.action(n, true), has: (n) => this.has(n), fits: (n) => this.fits(n), loop: this.loop,
+      onAction: (a) => { if (!this.authored.has(a)) { this.authored.add(a); this.authoredList.push(a); } },
+    });
     this.mixer.update(0);
     const touched = ['Hips', 'Spine', 'Spine1', 'Spine2', 'Neck', 'Head'];
-    for (const side of ['Left', 'Right']) touched.push(side + 'Shoulder', side + 'Arm', side + 'ForeArm', side + 'Hand');
+    for (const side of ['Left', 'Right']) {
+      touched.push(side + 'Shoulder', side + 'Arm', side + 'ForeArm', side + 'Hand',
+        side + 'UpLeg', side + 'Leg', side + 'Foot', side + 'ToeBase');
+    }
     for (const n of touched) { const b = this.bones[n]; if (b) this.clipPose.push([b, b.quaternion.clone()]); }
     const B = this.bones;
     if (B.LeftToeBase && B.RightToeBase) this.toeRest = Math.min(this.mpos(B.LeftToeBase, this.fx.v).y, this.mpos(B.RightToeBase, this.fx.v).y);
@@ -530,6 +562,20 @@ class Rig {
     this.lastOut = { name: a.getClip().name, a, t: this.time };
     this.oneShot = null;
   }
+  // ── captured-dance layer (capture-layer.js) ───────────────────────────────────────────────────────────────────
+  /** the dance layer wants clip `name` at playback `rate` ('' = let it go); true = it will play, false = keep the procedural fallback */
+  setCapture(name, rate) { return this.cap ? this.cap.setCapture(name, rate) : false; }
+  /** weights of idle / dance this frame, and the dolly to the dance's own frame (a wide dance on a narrow frame is skipped by fits()) */
+  driveCapture(dt) {
+    const c = this.cap;
+    if (!c) return;
+    c.drive(dt, this.oneShot);
+    if (c.want && c.cur && !this.oneShot && this.cam.dur === 0 && this.time > this.pendingUntil) {
+      const need = this.sNeed[c.name];
+      if (need && Math.abs(need - this.cam.s) > 0.5) this.zoomTo(Math.min(this.sIdle || need, need));
+    }
+  }
+  get capActive() { return !!this.cap && this.cap.active; }
   setLookMode(m) { if (m === 'side' && this.lookMode !== 'side') this.side = Math.random() < 0.5 ? -1 : 1; this.lookMode = m; }
 
   /** Size + frame. obs = app chrome rects in canvas CSS px ({l,t,r,b}) that sit over the canvas. Every sampled
@@ -792,7 +838,7 @@ class Rig {
   }
 
   /** rig.ts update, one standing character. dt in seconds. */
-  update(dtRaw, still) {
+  update(dtRaw, still, dance) {
     if (!this.mixer) return;
     const dt = Math.min(Math.max(dtRaw, 0), 0.05);
     this.time += dt;
@@ -803,11 +849,12 @@ class Rig {
       const u = Math.min(1, (t - c.t0) / c.dur), e = u * u * (3 - 2 * u);
       this.applyCam(c.from + (c.to - c.from) * e);
       if (u >= 1) c.dur = 0;
-    } else if (this.sIdle && c.s < this.sIdle - 0.5 && !this.oneShot && t > this.pendingUntil
+    } else if (this.sIdle && c.s < this.sIdle - 0.5 && !this.oneShot && !this.capActive && t > this.pendingUntil
       && t - this.lastOut.t > ((CLIP_PLAY[this.lastOut.name] || {}).fadeOut ?? 0.2) + 0.15) this.zoomTo(this.sIdle);
     // 1. joints this layer writes back to last frame's clip pose, 2. the clip
     const cp = this.clipPose;
     for (let i = 0; i < cp.length; i++) cp[i][0].quaternion.copy(cp[i][1]);
+    if (!still) this.driveCapture(dt);
     this.mixer.update(still ? 0 : dt);
     for (let i = 0; i < cp.length; i++) cp[i][1].copy(cp[i][0].quaternion);
     this.bones.Head && this.bones.Head.scale.setScalar(HEAD_SCALE);
@@ -848,6 +895,13 @@ class Rig {
     this.rot(B.RightArm, X, -ARM.forward * idleW);
     this.rot(B.LeftForeArm, X, -ARM.elbow * idleW);
     this.rot(B.RightForeArm, X, -ARM.elbow * idleW);
+
+    // 3b. music-reactive dance, head-bob, foot-tap & guitar/singing choreography layer
+    const danceOn = !still && dance && dance.danceW > 0.004;
+    if (danceOn) {
+      dance.applyPose(this, X, Y, Z);
+      this.fixOn = true;
+    }
 
     // 4. look-at shared along the chain; the aim fades out on clips that turn the head themselves
     const os = this.oneShot;
@@ -1051,6 +1105,7 @@ export async function mount(opts) {
 
   // ── behaviour driver (Companion.tsx startBeat / fire, re-pointed at the app's state) ──
   const sched = new Scheduler((n) => rig.has(n) && rig.fits(n), (n) => rig.clipLen(n));
+  const dance = new MusicDance();
   const timeline = [], queued = [];
   let cur = null, lookUntil = 0, lastActive = 0, stillFired = false, dozing = false;
   let stillAfter = rand(TIMING.stillAfter), dozeAfter = rand(TIMING.dozeAfter);
@@ -1132,11 +1187,17 @@ export async function mount(opts) {
       else if (s === 'listening') fire('listen');
     }
     if (s === 'idle') {
-      const idle = now - lastActive;
-      if (!stillFired && idle > stillAfter) { stillFired = true; stillAfter = rand(TIMING.stillAfter); fire('still'); }
-      if (!dozing && idle > dozeAfter && fire('doze')) { dozing = true; dozeAfter = rand(TIMING.dozeAfter); }
-      if (now > nextAmbient) { nextAmbient = now + rand(TIMING.ambientEvery); if (!dozing) fire('ambient'); }
-      if (now > nextGlance) { nextGlance = now + rand(TIMING.glanceEvery); if (!dozing) fire('glance'); }
+      if (dance.active) {
+        // Music is playing: stay awake & let MusicDance drive the choreography instead of dozing or watch-tapping
+        lastActive = now; stillFired = false;
+        if (dozing) { dozing = false; interrupt(); rig.stopClip(); }
+      } else {
+        const idle = now - lastActive;
+        if (!stillFired && idle > stillAfter) { stillFired = true; stillAfter = rand(TIMING.stillAfter); fire('still'); }
+        if (!dozing && idle > dozeAfter && fire('doze')) { dozing = true; dozeAfter = rand(TIMING.dozeAfter); }
+        if (now > nextAmbient) { nextAmbient = now + rand(TIMING.ambientEvery); if (!dozing) fire('ambient'); }
+        if (now > nextGlance) { nextGlance = now + rand(TIMING.glanceEvery); if (!dozing) fire('glance'); }
+      }
     }
     // the eyes lead the head (the same pupil elements the eyes face moves; ~10 Hz, only on change)
     if (lp && rp) {
@@ -1173,7 +1234,8 @@ export async function mount(opts) {
     last = now;
     if (st.frames % 30 === 29 && freeRect().key !== chromeKey) { layout(); crect = canvas.getBoundingClientRect(); st.lastQuad = ''; }
     behave();
-    rig.update(dt, false);
+    dance.step(dt, appState === 'speaking' || appState === 'thinking', rig);   // 'listening' (open call, mic hot) is passive: music keeps dancing; only a voice turn yields
+    rig.update(dt, false, dance);
     rig.render();
     placeFace();
     st.frames++;
@@ -1215,16 +1277,41 @@ export async function mount(opts) {
       if (ro) ro.disconnect();
       if (lp) lp.style.transform = '';
       if (rp) rp.style.transform = '';
+      if (typeof window !== 'undefined') window.__mascotSingAmp = 0;
       cleanupDom();
       rig.dispose();
     },
     /** test / demo hook: play a beat now (as if its reaction fired) */
     beat(name) { if (!BEATS[name]) return false; interrupt(); startBeat('click', sched.resolve(name)); return true; },
+    musicState() { return dance.state(); },
+    /** test hook (never called by the app): advance the rig `frames` steps of `dt` s without rendering, `hook(k)` may set
+     *  window.__musicTelemetry first, and return each named bone's model-space position (metres, y above the floor) per step */
+    probe(names, frames, dt, hook) {
+      const out = { clip: [], danceW: [] }, v = new Vector3();
+      for (const n of names) out[n] = [];
+      for (let k = 0; k < frames; k++) {
+        if (hook) hook(k);
+        dance.step(dt, false, rig);
+        rig.update(dt, false, dance);
+        rig.refreshModelInv();
+        for (const n of names) {
+          const b = rig.bones[n];
+          if (!b) { out[n].push([0, 0, 0]); continue; }
+          rig.mpos(b, v);
+          out[n].push([+v.x.toFixed(5), +(v.y + rig.lift).toFixed(5), +v.z.toFixed(5)]);
+        }
+        out.clip.push(rig.oneShot ? rig.oneShot.getClip().name : '');
+        out.danceW.push(+dance.danceW.toFixed(3));
+      }
+      return out;
+    },
+    setDanceStyle(style) { return dance.setStyleOverride(style); },
     state() {
       const os = rig.oneShot;
       return {
         status: 'running', frames: st.frames, ttffMs: Math.round(st.ttffMs), dpr: st.dpr, dprDropped,
         appState, clip: os ? os.getClip().name : (rig.loop ? rig.loop.getClip().name : ''), look: rig.lookMode, dozing,
+        music: dance.state(),
         boxPx: [Math.round(W), Math.round(H)], glassAspect: rig.screen ? +rig.screen.aspect.toFixed(3) : null,
         quad: Array.from(rig.quad, (x) => +x.toFixed(1)), clips: rig.clips.size, played: PLAYED.size,
         reach: rig.reach ? [rig.reach.min.x, rig.reach.max.x, rig.reach.min.y, rig.reach.max.y].map((x) => +x.toFixed(3)) : null,

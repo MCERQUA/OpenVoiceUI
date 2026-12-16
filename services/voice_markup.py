@@ -310,9 +310,8 @@ def _norm(s: str) -> str:
 
 
 # ── the Jam-Bot cast (Discord voice bot parity) ─────────────────────────────
-# Same characters and voices as the Discord Jam-Bot's CAST_DEFAULT (acme bot.js,
-# copy at mesh BLACKBOARD/mac-claude/botjs-meeting-test-route-20261118-v2/orig-bot.js
-# lines 1614-1626), so "do the cowboy" / [voice:narrator] means the same voice in the
+# Same characters and voices as the Discord Jam-Bot's CAST_DEFAULT (the Discord bot's
+# bot.js cast table), so "do the cowboy" / [voice:narrator] means the same voice in the
 # OVU speaker as in the Discord room. Persona voices (piguy-real = Jam-Bot itself,
 # mcleod) are left out on purpose: a client's agent never borrows another persona.
 # A cast entry is offered only when its voice is usable on THIS tenant.
