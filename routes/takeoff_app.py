@@ -122,6 +122,33 @@ def _auth_enabled() -> bool:
     return bool(current_app.config.get('CLERK_AUTH_ENABLED'))
 
 
+def _probation_enabled() -> bool:
+    """True while the Takeoff dashboard is in [probation] mode (defaults ON)."""
+    cfg_val = current_app.config.get('TAKEOFF_PROBATION')
+    if cfg_val is not None:
+        return bool(cfg_val)
+    raw = (os.getenv('TAKEOFF_PROBATION') or '1').strip().lower()
+    return raw not in ('0', 'false', 'no', 'off')
+
+
+def _is_admin_caller(kind: str | None, uid: str | None) -> bool:
+    """True ONLY for platform admins (PLATFORM_ADMIN_USER_IDS), never tenant owners.
+
+    Fail-closed: returns False on missing env, errors, agent keys, or tenant owners.
+    When Clerk auth is disabled (local/self-test), respects TAKEOFF_LOCAL_ADMIN (default True).
+    """
+    if kind == 'local':
+        return bool(current_app.config.get('TAKEOFF_LOCAL_ADMIN', True))
+    if kind != 'clerk' or not uid:
+        return False
+    try:
+        from services.auth import is_platform_admin
+        return bool(is_platform_admin(uid))
+    except Exception as exc:                       # noqa: BLE001 -- fail closed
+        logger.warning('takeoff_app: admin check failed closed: %s', exc)
+        return False
+
+
 def _who():
     """('clerk', user_id) | ('agent', None) | ('local', None) | ('refused', reason) | (None, None)."""
     if not _auth_enabled():
@@ -161,26 +188,42 @@ def _safe_redirect_target() -> str:
     return '/takeoff/?' + urlencode(params)
 
 
-def _gate():
-    """None when the caller may read /takeoff/, else the response that refuses it."""
+def _gate_caller():
+    """Return (refusal_response, kind, uid). refusal_response is None when allowed."""
     kind, detail = _who()
     if kind in ('clerk', 'agent', 'local'):
-        return None
+        return None, kind, detail
     if kind == 'refused':
-        return jsonify({'error': 'This agent key is not valid for this business', 'code': detail}), 403
+        return jsonify({'error': 'This agent key is not valid for this business', 'code': detail}), 403, None
     accept = request.headers.get('Accept', '')
     if request.method == 'GET' and 'text/html' in accept and not request.headers.get('X-Requested-With'):
         target = _safe_redirect_target()
-        return redirect('/?redirect=' + quote(target, safe='/?=&'), code=302)
-    return jsonify({
-        'error': 'Unauthorized',
-        'code': 'auth_required',
-        'accepted_credentials': [
-            'Authorization: Bearer <Clerk session JWT>',
-            '__session cookie (Clerk)',
-            'X-Agent-Key: <AGENT_API_KEY> (this business only)',
-        ],
-    }), 401
+        return redirect('/?redirect=' + quote(target, safe='/?=&'), code=302), None, None
+    return (
+        jsonify({
+            'error': 'Unauthorized',
+            'code': 'auth_required',
+            'accepted_credentials': [
+                'Authorization: Bearer <Clerk session JWT>',
+                '__session cookie (Clerk)',
+                'X-Agent-Key: <AGENT_API_KEY> (this business only)',
+            ],
+        }),
+        401,
+        None,
+    )
+
+
+def _gate():
+    """None when the caller may read /takeoff/, else the response that refuses it."""
+    refused, kind, _ = _gate_caller()
+    if refused is None:
+        return None
+    if isinstance(refused, tuple):
+        return refused
+    if isinstance(kind, int):
+        return refused, kind
+    return refused
 
 
 def _tenant_label() -> str:
@@ -214,7 +257,9 @@ def _safe_file(rel: str) -> Path | None:
     return cur if cur.is_file() else None
 
 
-def _boot_block() -> str:
+def _boot_block(kind: str | None = None, uid: str | None = None) -> str:
+    probation = _probation_enabled()
+    is_admin = _is_admin_caller(kind, uid)
     cfg = {
         'mode': 'live',
         'tenant': _tenant_label(),
@@ -224,6 +269,9 @@ def _boot_block() -> str:
         ).strip() if _auth_enabled() else '',
         'hubUrl': '/hub/#/takeoffs',
         'apiBase': '/api/biz/v1/takeoff',
+        'probation': probation,
+        'is_admin': is_admin,
+        'readonly': bool(probation and not is_admin),
     }
     data = json.dumps(cfg).replace('<', '\\u003c').replace('>', '\\u003e').replace('&', '\\u0026')
     return (
@@ -246,33 +294,38 @@ def takeoff_bare():
 
 @takeoff_app_bp.get('/takeoff/')
 def takeoff_index():
-    refused = _gate()
+    refused, kind, uid = _gate_caller()
     if refused is not None:
-        return refused
+        return (refused, kind) if isinstance(kind, int) else refused
     index = _safe_file('index.html')
     if index is None:
         return jsonify({'error': 'Takeoff system is not installed in this image', 'code': 'takeoff_not_installed'}), 404
     html = index.read_text(encoding='utf-8')
     if '<head>' not in html:
         return jsonify({'error': 'Takeoff index.html has no <head>', 'code': 'takeoff_broken'}), 500
-    html = html.replace('<head>', '<head>\n' + _boot_block(), 1)
+    html = html.replace('<head>', '<head>\n' + _boot_block(kind, uid), 1)
     return _no_store(Response(html, mimetype='text/html'), is_html=True)
 
 
 @takeoff_app_bp.get('/takeoff/version.json')
 def takeoff_version():
-    refused = _gate()
+    refused, kind, uid = _gate_caller()
     if refused is not None:
-        return refused
+        return (refused, kind) if isinstance(kind, int) else refused
     index = _safe_file('index.html')
     if index is None:
         return jsonify({'error': 'Takeoff system is not installed in this image', 'code': 'takeoff_not_installed'}), 404
+    probation = _probation_enabled()
+    is_admin = _is_admin_caller(kind, uid)
     return _no_store(jsonify({
         'app': 'takeoff',
         'mode': 'live',
         'tenant': _tenant_label(),
         'api_base': '/api/biz/v1/takeoff',
         'hub_url': '/hub/#/takeoffs',
+        'probation': probation,
+        'is_admin': is_admin,
+        'readonly': bool(probation and not is_admin),
     }))
 
 

@@ -77,7 +77,7 @@ export function resolveSheetScale(sheet, jobState) {
   return null;
 }
 
-/** Collect evidence region overlays mapped into pixel coords on the active sheet. */
+/** Collect deduplicated evidence region overlays mapped into pixel coords on the active sheet. */
 function collectSheetRegions(detail, sheet) {
   if (!detail || !sheet) return [];
   const wPx = Number(sheet.width_px) || 2400;
@@ -86,6 +86,7 @@ function collectSheetRegions(detail, sheet) {
   const hPt = Number(sheet.height_pt) || hPx;
   const sx = wPx / wPt;
   const sy = hPx / hPt;
+  const byKey = new Map();
   const out = [];
   for (const it of detail.items || []) {
     for (const asp of it.aspects || []) {
@@ -95,29 +96,71 @@ function collectSheetRegions(detail, sheet) {
         if (!matchSheet || !Array.isArray(ev.region) || ev.region.length !== 4) continue;
         const [x0, y0, x1, y1] = ev.region.map(Number);
         if (![x0, y0, x1, y1].every(Number.isFinite)) continue;
-        out.push({
+        const x = Math.min(x0, x1) * sx;
+        const y = Math.min(y0, y1) * sy;
+        const w = Math.max(4, Math.abs(x1 - x0) * sx);
+        const h = Math.max(4, Math.abs(y1 - y0) * sy);
+        const key = `${it.item_id}:${Math.round(x / 4)}:${Math.round(y / 4)}:${Math.round(w / 4)}:${Math.round(h / 4)}`;
+        const note = ev.as_printed || ev.kind || '';
+        const existing = byKey.get(key);
+        if (existing) {
+          if (note && !existing.notes.includes(note)) existing.notes.push(note);
+          continue;
+        }
+        const entry = {
+          idx: out.length + 1,
           item_id: it.item_id,
           label: it.label || it.item_id,
-          x: Math.min(x0, x1) * sx,
-          y: Math.min(y0, y1) * sy,
-          w: Math.max(4, Math.abs(x1 - x0) * sx),
-          h: Math.max(4, Math.abs(y1 - y0) * sy),
-        });
+          kind: ev.kind || '',
+          notes: note ? [note] : [],
+          x,
+          y,
+          w,
+          h,
+        };
+        byKey.set(key, entry);
+        out.push(entry);
       }
     }
   }
   return out;
 }
 
+/** Place compact numbered pill centers at each region's top-left, nudging apart collisions. */
+function layoutRegionPills(regions, wPx, hPx, pillR) {
+  const minDist = pillR * 2.35;
+  const placed = [];
+  for (const r of regions) {
+    let cx = Math.max(pillR + 4, Math.min(wPx - pillR - 4, r.x + pillR * 0.9));
+    let cy = Math.max(pillR + 4, Math.min(hPx - pillR - 4, r.y + pillR * 0.9));
+    for (let step = 0; step < 24; step++) {
+      const collides = placed.some((p) => Math.hypot(p.cx - cx, p.cy - cy) < minDist);
+      if (!collides) break;
+      cx += minDist;
+      if (cx > wPx - pillR - 4) {
+        cx = Math.max(pillR + 4, r.x + pillR * 0.9);
+        cy = Math.min(hPx - pillR - 4, cy + minDist);
+      }
+    }
+    const pos = { cx, cy };
+    placed.push(pos);
+    r.pillX = cx;
+    r.pillY = cy;
+  }
+  return regions;
+}
+
 export function renderPlansView(container, appState, callbacks) {
   const { job, rev, detail, jobState, planUi } = appState;
+  const readOnly = Boolean(appState.readOnly);
   const sheets = (detail && Array.isArray(detail.sheets)) ? detail.sheets : [];
   const proofs = (detail && Array.isArray(detail.proof_ids)) ? detail.proof_ids : [];
 
   if (!planUi.mode) planUi.mode = '2d'; // '2d' | '3d'
-  if (!planUi.tool) planUi.tool = 'pan'; // 'pan' | 'cal' | 'line' | 'area'
+  if (!planUi.tool || readOnly) planUi.tool = 'pan'; // 'pan' | 'cal' | 'line' | 'area'
   if (!Array.isArray(planUi.draftPts)) planUi.draftPts = [];
   if (!Array.isArray(planUi.calPts)) planUi.calPts = [];
+  if (typeof planUi.showFullLabels !== 'boolean') planUi.showFullLabels = false;
 
   if (sheets.length && (!planUi.sheetId || !sheets.some((s) => s.sheet_id === planUi.sheetId))) {
     const withImg = sheets.find((s) => s.image_id);
@@ -142,7 +185,7 @@ export function renderPlansView(container, appState, callbacks) {
     <div class="tk-head">
       <div>
         <h1>Plans &amp; Measure</h1>
-        <p class="tk-muted">Browse sheets page by page, set or verify scale, and measure distances or polygon areas. Measurements save to your job record.</p>
+        <p class="tk-muted">${readOnly ? 'Browse plan sheets page by page and inspect measured regions and scale metadata (read-only during probation).' : 'Browse sheets page by page, set or verify scale, and measure distances or polygon areas. Measurements save to your job record.'}</p>
       </div>
       <div class="tk-toolbar-group">
         <button type="button" class="tk-btn tk-btn--sm ${planUi.mode === '2d' ? 'tk-btn--active' : 'tk-btn--outline'}" data-plan-mode="2d">2D Plans (${sheets.length})</button>
@@ -180,6 +223,7 @@ export function renderPlansView(container, appState, callbacks) {
       planUi.draftPts = [];
       planUi.calPts = [];
       planUi.vb = null;
+      planUi.activeRegionIdx = null;
       renderPlansView(container, appState, callbacks);
     });
   });
@@ -193,6 +237,7 @@ export function renderPlansView(container, appState, callbacks) {
       planUi.draftPts = [];
       planUi.calPts = [];
       planUi.vb = null;
+      planUi.activeRegionIdx = null;
       renderPlansView(container, appState, callbacks);
     }
   });
@@ -202,14 +247,68 @@ export function renderPlansView(container, appState, callbacks) {
       planUi.draftPts = [];
       planUi.calPts = [];
       planUi.vb = null;
+      planUi.activeRegionIdx = null;
       renderPlansView(container, appState, callbacks);
     }
   });
+
+  // Overlay labels toggle (compact numbered pills default <-> full pill-backed labels)
+  const overlayToggle = container.querySelector('#tkOverlayToggle');
+  if (overlayToggle) {
+    overlayToggle.addEventListener('click', () => {
+      planUi.showFullLabels = !planUi.showFullLabels;
+      renderPlansView(container, appState, callbacks);
+    });
+  }
+
+  // Interactive hover/focus/click tooltip for numbered evidence regions
+  const regionTip = container.querySelector('#tkRegionTip');
+  const regionNodes = container.querySelectorAll('[data-region-idx]');
+  const setActiveRegion = (regionIdx, lock = false) => {
+    if (lock) {
+      planUi.activeRegionIdx = planUi.activeRegionIdx === regionIdx ? null : regionIdx;
+    }
+    const targetIdx = regionIdx != null ? regionIdx : planUi.activeRegionIdx;
+    regionNodes.forEach((node) => {
+      const n = Number(node.dataset.regionIdx);
+      node.classList.toggle('is-active', targetIdx != null && n === targetIdx);
+    });
+    if (!regionTip) return;
+    if (targetIdx == null) {
+      regionTip.hidden = true;
+      return;
+    }
+    const src = container.querySelector(`g.tk-region[data-region-idx="${targetIdx}"]`);
+    if (!src) {
+      regionTip.hidden = true;
+      return;
+    }
+    const lbl = src.dataset.regionLabel || '';
+    const note = src.dataset.regionNote || '';
+    regionTip.innerHTML =
+      `<div class="tk-region-tip__head"><span class="tk-region-tip__num">${targetIdx}</span><span>${esc(lbl)}</span></div>` +
+      (note ? `<div class="tk-muted">${esc(note)}</div>` : '');
+    regionTip.hidden = false;
+  };
+  regionNodes.forEach((node) => {
+    const rIdx = Number(node.dataset.regionIdx);
+    node.addEventListener('mouseenter', () => setActiveRegion(rIdx, false));
+    node.addEventListener('focus', () => setActiveRegion(rIdx, false));
+    node.addEventListener('mouseleave', () => setActiveRegion(null, false));
+    node.addEventListener('blur', () => setActiveRegion(null, false));
+    node.addEventListener('click', (ev) => {
+      if (planUi.tool !== 'pan') return;
+      ev.stopPropagation();
+      setActiveRegion(rIdx, true);
+    });
+  });
+  if (planUi.activeRegionIdx != null) setActiveRegion(planUi.activeRegionIdx, false);
 
   // Tool switcher
   container.querySelectorAll('button[data-tool]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const next = btn.dataset.tool;
+      if (readOnly && next !== 'pan') return;
       if ((next === 'line' || next === 'area') && !activeScale) {
         planUi.tool = 'cal';
         planUi.calPts = [];
@@ -476,22 +575,40 @@ function render2dBody(appState, sheets, activeSheet, activeScale, sheetMeasureme
     `;
   }
 
+  const readOnly = Boolean(appState.readOnly);
   const wPx = Number(activeSheet.width_px) || 1200;
   const hPx = Number(activeSheet.height_px) || 800;
   const imgHref = sheetUrl(job, rev, activeSheet.image_id);
-  const regions = collectSheetRegions(detail, activeSheet);
-  const idx = sheets.findIndex((s) => s.sheet_id === activeSheet.sheet_id);
   const strokeW = Math.max(2, wPx / 420);
   const dotR = Math.max(5, wPx / 180);
   const fontSz = Math.max(14, wPx / 62);
+  const pillR = Math.max(15, Math.round(wPx / 92));
+  const pillFontSz = Math.round(pillR * 1.05);
+  const regions = layoutRegionPills(collectSheetRegions(detail, activeSheet), wPx, hPx, pillR);
+  const idx = sheets.findIndex((s) => s.sheet_id === activeSheet.sheet_id);
+  const showFull = Boolean(planUi.showFullLabels);
 
-  // Build SVG overlays
-  const regionSvg = regions.map((r) => `
-    <g class="tk-region">
-      <rect x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" fill="var(--tk-region-fill)" stroke="var(--tk-region-stroke)" stroke-width="${strokeW}"/>
-      <text x="${r.x + 6}" y="${Math.max(fontSz, r.y - 6)}" fill="var(--tk-region-stroke)" font-size="${fontSz}" font-weight="700">${esc(r.label)}</text>
+  // Build SVG overlays: compact numbered pills by default (no text collisions); toggle reveals readable full labels.
+  const regionSvg = regions.map((r) => {
+    const noteSummary = r.notes.slice(0, 2).join(' · ');
+    const shortLbl = r.label.length > 42 ? `${r.label.slice(0, 41)}…` : r.label;
+    const tagW = Math.min(wPx * 0.42, Math.max(pillR * 4.5, (shortLbl.length + 4) * (fontSz * 0.48)));
+    const tagH = Math.round(fontSz * 1.18);
+    const tagX = Math.max(8, Math.min(wPx - tagW - 8, r.pillX + pillR + 8));
+    const tagY = Math.max(8, Math.min(hPx - tagH - 8, r.pillY - tagH / 2));
+    return `
+    <g class="tk-region" data-region-idx="${r.idx}" data-region-label="${esc(r.label)}" data-region-note="${esc(noteSummary)}" tabindex="0" role="button" aria-label="Region ${r.idx}: ${esc(r.label)}">
+      <title>#${r.idx} ${esc(r.label)}${noteSummary ? ` — ${esc(noteSummary)}` : ''}</title>
+      <rect class="tk-region-box" x="${r.x}" y="${r.y}" width="${r.w}" height="${r.h}" fill="var(--tk-region-fill)" stroke="var(--tk-region-stroke)" stroke-width="${strokeW}"/>
+      <circle class="tk-region-pill" cx="${r.pillX}" cy="${r.pillY}" r="${pillR}" fill="var(--tk-region-stroke)" stroke="var(--surface, #ffffff)" stroke-width="${Math.max(2, strokeW * 0.9)}"/>
+      <text x="${r.pillX}" y="${r.pillY + pillFontSz * 0.36}" text-anchor="middle" fill="#ffffff" font-size="${pillFontSz}" font-weight="700" pointer-events="none">${r.idx}</text>
+      ${showFull ? `
+        <rect x="${tagX}" y="${tagY}" width="${tagW}" height="${tagH}" rx="${Math.round(tagH * 0.25)}" fill="var(--surface, #ffffff)" fill-opacity="0.94" stroke="var(--tk-region-stroke)" stroke-width="${Math.max(1.5, strokeW * 0.6)}"/>
+        <text x="${tagX + 10}" y="${tagY + tagH * 0.68}" fill="var(--on-surface, #1d1810)" font-size="${Math.round(fontSz * 0.72)}" font-weight="700" pointer-events="none">${esc(`#${r.idx} ${shortLbl}`)}</text>
+      ` : ''}
     </g>
-  `).join('');
+  `;
+  }).join('');
 
   const savedMeasSvg = sheetMeasurements.map((m) => {
     const v = m.value || {};
@@ -556,7 +673,7 @@ function render2dBody(appState, sheets, activeSheet, activeScale, sheetMeasureme
           ${sheets.map((s) => `
             <button type="button" class="tk-sheet-btn" data-sheet-id="${esc(s.sheet_id)}" aria-current="${s.sheet_id === activeSheet.sheet_id ? 'true' : 'false'}">
               <span><strong>${esc(s.sheet_id)}</strong>${s.page != null ? ` · p.${esc(s.page)}` : ''}</span>
-              <span class="tk-muted" style="font-size:0.8rem">${esc(s.title || 'Plan sheet')}</span>
+              <span class="tk-sheet-btn__title">${esc(s.title || 'Plan sheet')}</span>
             </button>
           `).join('')}
         </div>
@@ -573,9 +690,12 @@ function render2dBody(appState, sheets, activeSheet, activeScale, sheetMeasureme
           </div>
           <div class="tk-toolbar-group">
             <button type="button" class="tk-btn tk-btn--sm ${planUi.tool === 'pan' ? 'tk-btn--active' : 'tk-btn--outline'}" data-tool="pan">Pan</button>
-            <button type="button" class="tk-btn tk-btn--sm ${planUi.tool === 'cal' ? 'tk-btn--active' : 'tk-btn--outline'}" data-tool="cal">Set Scale</button>
-            <button type="button" class="tk-btn tk-btn--sm ${planUi.tool === 'line' ? 'tk-btn--active' : 'tk-btn--outline'}" data-tool="line">Measure Line</button>
-            <button type="button" class="tk-btn tk-btn--sm ${planUi.tool === 'area' ? 'tk-btn--active' : 'tk-btn--outline'}" data-tool="area">Measure Area</button>
+            ${readOnly ? '' : `
+              <button type="button" class="tk-btn tk-btn--sm ${planUi.tool === 'cal' ? 'tk-btn--active' : 'tk-btn--outline'}" data-tool="cal" data-write-control="1">Set Scale</button>
+              <button type="button" class="tk-btn tk-btn--sm ${planUi.tool === 'line' ? 'tk-btn--active' : 'tk-btn--outline'}" data-tool="line" data-write-control="1">Measure Line</button>
+              <button type="button" class="tk-btn tk-btn--sm ${planUi.tool === 'area' ? 'tk-btn--active' : 'tk-btn--outline'}" data-tool="area" data-write-control="1">Measure Area</button>
+            `}
+            ${regions.length ? `<button type="button" class="tk-btn tk-btn--sm ${showFull ? 'tk-btn--active' : 'tk-btn--outline'}" id="tkOverlayToggle" aria-pressed="${showFull ? 'true' : 'false'}">Overlay labels</button>` : ''}
             <button type="button" class="tk-btn tk-btn--sm tk-btn--outline" id="tkZoomOut" aria-label="Zoom out">-</button>
             <button type="button" class="tk-btn tk-btn--sm tk-btn--outline" id="tkZoomFit">Fit</button>
             <button type="button" class="tk-btn tk-btn--sm tk-btn--outline" id="tkZoomIn" aria-label="Zoom in">+</button>
@@ -589,24 +709,40 @@ function render2dBody(appState, sheets, activeSheet, activeScale, sheetMeasureme
             ${calSvg}
             ${draftSvg}
           </svg>
+          <div class="tk-region-tip" id="tkRegionTip" role="status" aria-live="polite" hidden></div>
         </div>
       </div>
 
       <!-- Right: Scale + Measurement Inspector & Ledger -->
       <div class="tk-card" style="padding:14px">
         <div class="tk-card__head" style="margin-bottom:8px">
-          <h3>Measure Tools</h3>
+          <h3>${readOnly ? 'Sheet Inspector' : 'Measure Tools'}</h3>
         </div>
         <div class="tk-measure-box" data-scale-status="${activeScale ? 'ready' : 'unset'}">
           <div class="tk-label">Sheet Scale</div>
           ${activeScale
-            ? `<div><span class="tk-pill tk-pill--ok">Scale ready</span></div><p class="tk-muted" style="margin:6px 0 8px;font-size:0.85rem" data-scale-label>${esc(activeScale.label)}</p><button type="button" class="tk-btn tk-btn--sm tk-btn--outline" id="tkCalRedo">Recalibrate scale</button>`
-            : `<div><span class="tk-pill tk-pill--warn">Scale not locked</span></div><p class="tk-muted" style="margin:6px 0 8px;font-size:0.85rem">Tap <strong>Set Scale</strong>, click two ends of a printed dimension, and enter its length.</p>`}
+            ? `<div><span class="tk-pill tk-pill--ok">Scale ready</span></div><p class="tk-muted" style="margin:6px 0 8px;font-size:0.85rem" data-scale-label>${esc(activeScale.label)}</p>${readOnly ? '' : '<button type="button" class="tk-btn tk-btn--sm tk-btn--outline" id="tkCalRedo" data-write-control="1">Recalibrate scale</button>'}`
+            : `<div><span class="tk-pill tk-pill--warn">Scale not locked</span></div><p class="tk-muted" style="margin:6px 0 8px;font-size:0.85rem">${readOnly ? 'Scale is not locked on this sheet.' : 'Tap <strong>Set Scale</strong>, click two ends of a printed dimension, and enter its length.'}</p>`}
         </div>
+
+        ${regions.length ? `
+          <div class="tk-measure-box" data-region-legend>
+            <div class="tk-label">Evidence Regions (${regions.length})</div>
+            <div class="tk-muted" style="font-size:0.78rem;margin-bottom:4px">Hover or tap a numbered marker to inspect.</div>
+            <div class="tk-region-legend">
+              ${regions.map((r) => `
+                <button type="button" class="tk-region-legend__btn" data-region-idx="${r.idx}">
+                  <span class="tk-region-tip__num">${r.idx}</span>
+                  <span>${esc(r.label)}</span>
+                </button>
+              `).join('')}
+            </div>
+          </div>
+        ` : ''}
 
         ${planUi.notice ? `<div class="tk-measure-box" role="status">${esc(planUi.notice)}</div>` : ''}
 
-        ${planUi.tool === 'cal' && planUi.calPts.length === 2 ? `
+        ${!readOnly && planUi.tool === 'cal' && planUi.calPts.length === 2 ? `
           <form id="tkCalForm" class="tk-measure-box">
             <div class="tk-label">Enter printed dimension</div>
             <div style="display:flex;gap:8px;margin:8px 0">
@@ -614,29 +750,31 @@ function render2dBody(appState, sheets, activeSheet, activeScale, sheetMeasureme
               <input class="tk-input" name="in" type="number" min="0" max="11.99" step="0.5" placeholder="In" aria-label="Inches" style="width:90px" value="0">
             </div>
             <div style="display:flex;gap:8px">
-              <button type="submit" class="tk-btn tk-btn--sm tk-btn--primary">Save scale</button>
-              <button type="button" class="tk-btn tk-btn--sm tk-btn--outline" id="tkCalRedo">Redo points</button>
+              <button type="submit" class="tk-btn tk-btn--sm tk-btn--primary" data-write-control="1">Save scale</button>
+              <button type="button" class="tk-btn tk-btn--sm tk-btn--outline" id="tkCalRedo" data-write-control="1">Redo points</button>
             </div>
           </form>
         ` : ''}
 
-        ${(planUi.tool === 'line' || planUi.tool === 'area') && activeScale ? `
+        ${!readOnly && (planUi.tool === 'line' || planUi.tool === 'area') && activeScale ? `
           <div class="tk-measure-box">
             <label class="tk-label" for="tkMeasLabel">Label (optional)</label>
             <input class="tk-input" id="tkMeasLabel" type="text" placeholder="e.g. South wall or Roof section A" style="width:100%;margin-bottom:8px">
             ${planUi.tool === 'area' ? `
               <div style="display:flex;gap:8px;flex-wrap:wrap">
-                <button type="button" class="tk-btn tk-btn--sm tk-btn--primary" id="tkClosePoly" ${planUi.draftPts.length < 3 ? 'disabled' : ''}>Close area (${planUi.draftPts.length} pts)</button>
+                <button type="button" class="tk-btn tk-btn--sm tk-btn--primary" id="tkClosePoly" data-write-control="1" ${planUi.draftPts.length < 3 ? 'disabled' : ''}>Close area (${planUi.draftPts.length} pts)</button>
                 <button type="button" class="tk-btn tk-btn--sm tk-btn--outline" id="tkCancelDraft">Clear</button>
               </div>
             ` : `<p class="tk-muted" style="margin:0;font-size:0.84rem">Tap 2 points on the plan to record a linear measurement.</p>`}
           </div>
         ` : ''}
 
-        <div class="tk-measure-box">
-          <div class="tk-label">Latest Reading</div>
-          ${lastHtml}
-        </div>
+        ${readOnly ? '' : `
+          <div class="tk-measure-box">
+            <div class="tk-label">Latest Reading</div>
+            ${lastHtml}
+          </div>
+        `}
 
         <div class="tk-label">Saved on ${esc(activeSheet.sheet_id)} (${sheetMeasurements.length})</div>
         <div data-measure-ledger>

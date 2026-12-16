@@ -78,8 +78,13 @@ const COMP_LABELS = {
   H: 'History',
 };
 
+const BOOT = globalThis.JAMBOT_TAKEOFF || {};
+
 const state = {
-  tenant: (globalThis.JAMBOT_TAKEOFF && globalThis.JAMBOT_TAKEOFF.tenant) || '',
+  tenant: BOOT.tenant || '',
+  probation: Boolean(BOOT.probation),
+  isAdmin: Boolean(BOOT.is_admin),
+  readOnly: BOOT.readonly !== undefined ? Boolean(BOOT.readonly) : Boolean(BOOT.probation && !BOOT.is_admin),
   index: null,
   jobs: [],
   filterStatus: 'all',
@@ -105,9 +110,13 @@ const state = {
   diffDetailA: null,
   diffDetailB: null,
   tvCheckIdx: 0,
-  planUi: { mode: '2d', tool: 'pan', sheetId: null, vb: null, vbSheet: null, draftPts: [], calPts: [], notice: '', lastResult: null },
+  planUi: { mode: '2d', tool: 'pan', sheetId: null, vb: null, vbSheet: null, draftPts: [], calPts: [], notice: '', lastResult: null, showFullLabels: false, activeRegionIdx: null },
   lastAction: null,
 };
+
+function isReadOnly() {
+  return Boolean(state.readOnly);
+}
 
 function bandClass(band) {
   if (band === 'green') return 'ok';
@@ -257,7 +266,7 @@ async function selectJob(jobId, rev = null, nextView = null) {
   state.jobState = null;
   state.marks = null;
   state.proposal = null;
-  state.planUi = { mode: '2d', tool: 'pan', sheetId: null, vb: null, vbSheet: null, draftPts: [], calPts: [], notice: '', lastResult: null };
+  state.planUi = { mode: '2d', tool: 'pan', sheetId: null, vb: null, vbSheet: null, draftPts: [], calPts: [], notice: '', lastResult: null, showFullLabels: false, activeRegionIdx: null };
 
   if (nextView) state.view = nextView;
   renderAll();
@@ -312,8 +321,24 @@ async function refreshProposal() {
 }
 
 function renderTopBar() {
+  const rootEl = document.getElementById('tkApp');
+  if (rootEl) {
+    rootEl.setAttribute('data-probation', state.probation ? '1' : '0');
+    rootEl.setAttribute('data-readonly', isReadOnly() ? '1' : '0');
+  }
+
   const tenantEl = document.getElementById('tkTenantLabel');
   if (tenantEl) tenantEl.textContent = state.tenant || 'live';
+
+  const probEl = document.getElementById('tkProbationPill');
+  if (probEl) probEl.hidden = !state.probation;
+
+  const newBtn = document.getElementById('tkNewBtn');
+  if (newBtn) {
+    newBtn.hidden = isReadOnly();
+    newBtn.disabled = isReadOnly();
+    newBtn.setAttribute('data-write-control', '1');
+  }
 
   const jobSel = document.getElementById('tkJobSelect');
   if (jobSel) {
@@ -363,6 +388,19 @@ function renderBanners() {
   const el = document.getElementById('tkBanners');
   if (!el) return;
   const parts = [];
+  if (state.probation && isReadOnly()) {
+    parts.push(
+      '<div class="tk-banner tk-banner--warn" data-probation-banner="readonly" role="status">' +
+      '<span><strong>[probation] Read-only preview:</strong> Review real measurements, plan sheets, and proofs. Uploads, edits, marks, and quote handoffs are paused for owners while jobs are on probation.</span>' +
+      '</div>'
+    );
+  } else if (state.probation && state.isAdmin) {
+    parts.push(
+      '<div class="tk-banner tk-banner--warn" data-probation-banner="admin" role="status">' +
+      '<span><strong>[probation] Admin view:</strong> Jobs are in read-only probation for owners; admin write controls remain enabled.</span>' +
+      '</div>'
+    );
+  }
   if (state.offline) {
     parts.push('<div class="tk-banner tk-banner--warn"><span><strong>Offline:</strong> Reconnect to load updates or save changes.</span></div>');
   }
@@ -377,11 +415,11 @@ function renderBanners() {
       </div>
     `);
   }
-  if (state.proposal && state.proposal.items && state.proposal.items.length) {
+  if (!isReadOnly() && state.proposal && state.proposal.items && state.proposal.items.length) {
     parts.push(`
       <div class="tk-banner tk-banner--ok" data-proposal-banner="${esc(state.proposal.proposal_id)}">
         <span><strong>Pending mark proposal (${state.proposal.items.length} line${state.proposal.items.length > 1 ? 's' : ''}):</strong> ${esc(state.proposal.confirm_prompt || "Say 'confirm' or 'looks right' to verify")}</span>
-        <button type="button" class="tk-btn tk-btn--sm tk-btn--primary" id="tkConfirmPropTouch">Confirm by tap</button>
+        <button type="button" class="tk-btn tk-btn--sm tk-btn--primary" id="tkConfirmPropTouch" data-write-control="1">Confirm by tap</button>
       </div>
     `);
   }
@@ -431,21 +469,26 @@ function renderNav() {
   };
 
   if (nav) {
-    nav.innerHTML = NAV_GROUPS.map((g) => `
+    nav.innerHTML = NAV_GROUPS.map((g) => {
+      const items = isReadOnly() ? g.items.filter((it) => it.id !== 'new') : g.items;
+      if (!items.length) return '';
+      return `
       <div class="tk-nav__group-label">${esc(g.label)}</div>
-      ${g.items.map((it) => {
+      ${items.map((it) => {
         const disabled = Boolean(it.needsJob && !state.job);
         const cnt = counts[it.id];
         const hot = (it.id === 'checklist' || it.id === 'questions') && cnt > 0;
         return `
           <button type="button" class="tk-nav__item" data-view="${esc(it.id)}"
+            ${it.id === 'new' ? 'data-write-control="1"' : ''}
             ${state.view === it.id ? 'aria-current="page"' : ''} ${disabled ? 'disabled' : ''}>
             <span class="tk-nav__left"><span class="tk-nav__text">${esc(it.label)}</span></span>
             ${cnt != null ? `<span class="tk-nav__count${hot ? ' tk-nav__count--hot' : ''}">${cnt}</span>` : ''}
           </button>
         `;
       }).join('')}
-    `).join('');
+    `;
+    }).join('');
     nav.querySelectorAll('[data-view]').forEach((b) => {
       b.addEventListener('click', () => {
         closeMobileRail();
@@ -473,6 +516,9 @@ function renderNav() {
 }
 
 function setView(viewId) {
+  if (isReadOnly() && viewId === 'new') {
+    viewId = state.job ? 'overview' : 'jobs';
+  }
   state.view = viewId;
   updateUrl();
   persistViewState();
@@ -536,9 +582,9 @@ function renderJobsView(main) {
     <div class="tk-head">
       <div>
         <h1>All Takeoffs</h1>
-        <p class="tk-muted">Every takeoff on file for this account. Open any job to inspect sheets, measure, verify proofs, and hand off to quoting.</p>
+        <p class="tk-muted">Every takeoff on file for this account. Open any job to inspect sheets, measurements, and proofs.</p>
       </div>
-      <button type="button" class="tk-btn tk-btn--primary" data-jump="new">+ New Takeoff</button>
+      ${isReadOnly() ? '' : '<button type="button" class="tk-btn tk-btn--primary" data-jump="new" data-write-control="1">+ New Takeoff</button>'}
     </div>
 
     <div class="tk-card" style="padding:12px 14px">
@@ -683,11 +729,11 @@ function renderOverviewView(main) {
       <div class="tk-card">
         <div class="tk-card__head"><h2>Quick Actions</h2></div>
         <div style="display:flex;flex-direction:column;gap:8px">
-          <button type="button" class="tk-btn tk-btn--outline tk-btn--full" data-jump="plans">Browse ${sheetsCount} plan sheet(s) &amp; measure on plan</button>
-          <button type="button" class="tk-btn tk-btn--outline tk-btn--full" data-jump="checklist">Verify ${nCheck} flagged aspect(s) with proofs</button>
-          <button type="button" class="tk-btn tk-btn--outline tk-btn--full" data-jump="questions">Answer ${nQ} open owner question(s)</button>
+          <button type="button" class="tk-btn tk-btn--outline tk-btn--full" data-jump="plans">${isReadOnly() ? `Browse ${sheetsCount} plan sheet(s)` : `Browse ${sheetsCount} plan sheet(s) &amp; measure on plan`}</button>
+          <button type="button" class="tk-btn tk-btn--outline tk-btn--full" data-jump="checklist">${isReadOnly() ? `Inspect ${nCheck} flagged aspect(s) &amp; proofs` : `Verify ${nCheck} flagged aspect(s) with proofs`}</button>
+          <button type="button" class="tk-btn tk-btn--outline tk-btn--full" data-jump="questions">${isReadOnly() ? `View ${nQ} open owner question(s)` : `Answer ${nQ} open owner question(s)`}</button>
           <button type="button" class="tk-btn tk-btn--outline tk-btn--full" data-jump="revisions">Compare revisions (${(pub.revisions || []).length})</button>
-          <button type="button" class="tk-btn tk-btn--primary tk-btn--full" data-jump="handoff">Export quantities / Send to Quoting</button>
+          <button type="button" class="tk-btn tk-btn--primary tk-btn--full" data-jump="handoff">${isReadOnly() ? 'Export quantities (CSV / JSON)' : 'Export quantities / Send to Quoting'}</button>
         </div>
       </div>
     </div>
@@ -768,7 +814,7 @@ function renderItemsView(main) {
                     <td>
                       <div style="display:flex;gap:6px;flex-wrap:wrap">
                         <button type="button" class="tk-btn tk-btn--sm tk-btn--outline" data-inspect-item="${esc(it.item_id)}">Inspect</button>
-                        <button type="button" class="tk-btn tk-btn--sm tk-btn--outline" data-correct-item="${esc(it.item_id)}">Correct</button>
+                        ${isReadOnly() ? '' : `<button type="button" class="tk-btn tk-btn--sm tk-btn--outline" data-correct-item="${esc(it.item_id)}" data-write-control="1">Correct</button>`}
                       </div>
                     </td>
                   </tr>
@@ -931,19 +977,23 @@ function renderAspectCard(row, large) {
           `).join('')}
         </div>
       ` : ''}
-      <div class="tk-toolbar-group">
-        <button type="button" class="tk-btn tk-btn--ok tk-btn--sm" data-mark-verdict="verified"
-          data-item-id="${esc(item.item_id)}" data-node-id="${esc(aspect.node_id)}"
-          data-aspect-group="${esc(aspect.aspect_group)}" data-aspect-kind="${esc(aspect.aspect_kind)}"
-          data-pred="${esc(aspect.confidence_pct ?? '')}">Mark Verified</button>
-        <button type="button" class="tk-btn tk-btn--warn tk-btn--sm" data-mark-verdict="flagged"
-          data-item-id="${esc(item.item_id)}" data-node-id="${esc(aspect.node_id)}"
-          data-aspect-group="${esc(aspect.aspect_group)}" data-aspect-kind="${esc(aspect.aspect_kind)}"
-          data-pred="${esc(aspect.confidence_pct ?? '')}">Flag to Recheck</button>
-        <button type="button" class="tk-btn tk-btn--outline tk-btn--sm" data-correct-item="${esc(item.item_id)}"
-          data-node-id="${esc(aspect.node_id)}" data-aspect-group="${esc(aspect.aspect_group)}"
-          data-aspect-kind="${esc(aspect.aspect_kind)}">Submit Correction</button>
-      </div>
+      ${isReadOnly() ? `
+        <div class="tk-muted" style="font-size:0.84rem">Read-only during [probation] — verification marks and corrections are paused for owners.</div>
+      ` : `
+        <div class="tk-toolbar-group">
+          <button type="button" class="tk-btn tk-btn--ok tk-btn--sm" data-write-control="1" data-mark-verdict="verified"
+            data-item-id="${esc(item.item_id)}" data-node-id="${esc(aspect.node_id)}"
+            data-aspect-group="${esc(aspect.aspect_group)}" data-aspect-kind="${esc(aspect.aspect_kind)}"
+            data-pred="${esc(aspect.confidence_pct ?? '')}">Mark Verified</button>
+          <button type="button" class="tk-btn tk-btn--warn tk-btn--sm" data-write-control="1" data-mark-verdict="flagged"
+            data-item-id="${esc(item.item_id)}" data-node-id="${esc(aspect.node_id)}"
+            data-aspect-group="${esc(aspect.aspect_group)}" data-aspect-kind="${esc(aspect.aspect_kind)}"
+            data-pred="${esc(aspect.confidence_pct ?? '')}">Flag to Recheck</button>
+          <button type="button" class="tk-btn tk-btn--outline tk-btn--sm" data-write-control="1" data-correct-item="${esc(item.item_id)}"
+            data-node-id="${esc(aspect.node_id)}" data-aspect-group="${esc(aspect.aspect_group)}"
+            data-aspect-kind="${esc(aspect.aspect_kind)}">Submit Correction</button>
+        </div>
+      `}
       ${mark ? `<div class="tk-muted" style="font-size:0.8rem;margin-top:8px">Last marked ${esc(mark.user_verdict)} via ${esc(mark.via)} at ${esc(mark.at)}</div>` : ''}
     </div>
   `;
@@ -1014,10 +1064,16 @@ function renderQuestionsView(main) {
                 : '<span class="tk-pill tk-pill--warn">Needs answer</span>'}
             </div>
             <p style="margin:0 0 10px">${esc(q.text)}</p>
-            <div style="display:flex;gap:8px;flex-wrap:wrap">
-              <input class="tk-input" name="answer" type="text" placeholder="Type your answer..." value="${esc(saved ? saved.value : (q.answer || ''))}" style="flex:1;min-width:220px" required>
-              <button type="submit" class="tk-btn tk-btn--primary tk-btn--sm">Save Answer</button>
-            </div>
+            ${isReadOnly()
+              ? (saved || q.answer
+                ? `<div class="tk-muted" style="font-size:0.86rem">Recorded answer: <strong>${esc(saved ? saved.value : q.answer)}</strong></div>`
+                : '<div class="tk-muted" style="font-size:0.84rem">Read-only during [probation] — answer submission is paused for owners.</div>')
+              : `
+                <div style="display:flex;gap:8px;flex-wrap:wrap">
+                  <input class="tk-input" name="answer" type="text" placeholder="Type your answer..." value="${esc(saved ? saved.value : (q.answer || ''))}" style="flex:1;min-width:220px" required>
+                  <button type="submit" class="tk-btn tk-btn--primary tk-btn--sm" data-write-control="1">Save Answer</button>
+                </div>
+              `}
           </form>
         `;
       }).join('') : '<p class="tk-muted">No open owner questions for this takeoff.</p>'}
@@ -1034,10 +1090,12 @@ function renderQuestionsView(main) {
               <span class="tk-pill tk-pill--${bandClass(a.band)}">${esc(bandText(a.band, a.confidence_pct))}</span>
             </div>
             <p style="margin:0 0 8px">${esc(a.text || a.reason || '')}</p>
-            <div class="tk-toolbar-group">
-              <button type="button" class="tk-btn tk-btn--sm tk-btn--ok" data-asm-id="${esc(aid)}" data-asm-val="true">Accept Assumption</button>
-              <button type="button" class="tk-btn tk-btn--sm tk-btn--outline" data-asm-id="${esc(aid)}" data-asm-val="false">Request Change</button>
-            </div>
+            ${isReadOnly() ? '' : `
+              <div class="tk-toolbar-group">
+                <button type="button" class="tk-btn tk-btn--sm tk-btn--ok" data-write-control="1" data-asm-id="${esc(aid)}" data-asm-val="true">Accept Assumption</button>
+                <button type="button" class="tk-btn tk-btn--sm tk-btn--outline" data-write-control="1" data-asm-id="${esc(aid)}" data-asm-val="false">Request Change</button>
+              </div>
+            `}
           </div>
         `;
       }).join('') : '<p class="tk-muted">No assumptions listed on this revision.</p>'}
@@ -1227,39 +1285,43 @@ function renderHandoffView(main) {
 
     <div class="tk-card">
       <div class="tk-card__head"><h2>Send to Quoting (Two-Step Handoff)</h2></div>
-      <p class="tk-muted">Step 1 checks which measured lines are ready and explicitly lists any excluded lines before you confirm.</p>
-      <div class="tk-toolbar-group" style="margin-bottom:14px">
-        <button type="button" class="tk-btn tk-btn--primary" id="tkQuotePrepBtn">Step 1: Prepare Quote Handoff</button>
-      </div>
-
-      ${prep ? `
-        <div class="tk-measure-box">
-          ${!prep.quote_engine_configured ? `
-            <p><strong>${esc(prep.message || 'Quoting is not set up for this account yet.')}</strong></p>
-          ` : `
-            <div style="margin-bottom:10px">
-              <span class="tk-pill tk-pill--ok">${prep.included_item_ids.length} line(s) ready for quoting</span>
-              ${prep.excluded.length ? `<span class="tk-pill tk-pill--warn" style="margin-left:6px">${prep.excluded.length} excluded</span>` : ''}
-            </div>
-            ${prep.excluded.length ? `
-              <div class="tk-label">Excluded lines (never stripped silently)</div>
-              <ul style="margin:4px 0 12px;padding-left:18px">
-                ${prep.excluded.map((e) => `<li><strong>${esc(e.label || e.item_id)}:</strong> ${esc(e.reason)}</li>`).join('')}
-              </ul>
-            ` : ''}
-            <button type="button" class="tk-btn tk-btn--ok" id="tkQuoteCommitBtn" ${!prep.included_item_ids.length || !prep.confirm_token ? 'disabled' : ''}>
-              Step 2: Confirm &amp; Send ${prep.included_item_ids.length} Line(s) to Quoting
-            </button>
-          `}
+      ${isReadOnly() ? `
+        <p class="tk-muted">Quote handoff is paused during <strong>[probation]</strong> read-only preview. You can still download quantities-only CSV or JSON below.</p>
+      ` : `
+        <p class="tk-muted">Step 1 checks which measured lines are ready and explicitly lists any excluded lines before you confirm.</p>
+        <div class="tk-toolbar-group" style="margin-bottom:14px">
+          <button type="button" class="tk-btn tk-btn--primary" id="tkQuotePrepBtn" data-write-control="1">Step 1: Prepare Quote Handoff</button>
         </div>
-      ` : ''}
 
-      ${comm ? `
-        <div class="tk-banner tk-banner--ok" style="border-radius:8px;margin-top:10px">
-          <span><strong>Handoff sent (${esc(comm.handoff_id)}):</strong> ${comm.included_item_ids.length} verified line(s) transferred to quoting.</span>
-          ${comm.quote_handoff_url ? `<a class="tk-btn tk-btn--sm tk-btn--primary" href="${esc(comm.quote_handoff_url)}">Open Quoting</a>` : ''}
-        </div>
-      ` : ''}
+        ${prep ? `
+          <div class="tk-measure-box">
+            ${!prep.quote_engine_configured ? `
+              <p><strong>${esc(prep.message || 'Quoting is not set up for this account yet.')}</strong></p>
+            ` : `
+              <div style="margin-bottom:10px">
+                <span class="tk-pill tk-pill--ok">${prep.included_item_ids.length} line(s) ready for quoting</span>
+                ${prep.excluded.length ? `<span class="tk-pill tk-pill--warn" style="margin-left:6px">${prep.excluded.length} excluded</span>` : ''}
+              </div>
+              ${prep.excluded.length ? `
+                <div class="tk-label">Excluded lines (never stripped silently)</div>
+                <ul style="margin:4px 0 12px;padding-left:18px">
+                  ${prep.excluded.map((e) => `<li><strong>${esc(e.label || e.item_id)}:</strong> ${esc(e.reason)}</li>`).join('')}
+                </ul>
+              ` : ''}
+              <button type="button" class="tk-btn tk-btn--ok" id="tkQuoteCommitBtn" data-write-control="1" ${!prep.included_item_ids.length || !prep.confirm_token ? 'disabled' : ''}>
+                Step 2: Confirm &amp; Send ${prep.included_item_ids.length} Line(s) to Quoting
+              </button>
+            `}
+          </div>
+        ` : ''}
+
+        ${comm ? `
+          <div class="tk-banner tk-banner--ok" style="border-radius:8px;margin-top:10px">
+            <span><strong>Handoff sent (${esc(comm.handoff_id)}):</strong> ${comm.included_item_ids.length} verified line(s) transferred to quoting.</span>
+            ${comm.quote_handoff_url ? `<a class="tk-btn tk-btn--sm tk-btn--primary" href="${esc(comm.quote_handoff_url)}">Open Quoting</a>` : ''}
+          </div>
+        ` : ''}
+      `}
     </div>
 
     <div class="tk-card">
@@ -1355,6 +1417,23 @@ function triggerDownload(filename, mime, content) {
 
 /* ── View 10: New Takeoff (Chunked Upload §5.1) ──────────────────────────── */
 function renderNewView(main) {
+  if (isReadOnly()) {
+    main.innerHTML = `
+      <div class="tk-head">
+        <div>
+          <h1>New Takeoff</h1>
+          <p class="tk-muted">Uploading new takeoffs is paused during <strong>[probation]</strong> read-only preview.</p>
+        </div>
+      </div>
+      <div class="tk-card">
+        <p class="tk-muted">Switch back to an existing takeoff to inspect measurements, plan sheets, and proofs.</p>
+        <button type="button" class="tk-btn tk-btn--outline" data-jump="jobs">Back to All Takeoffs</button>
+      </div>
+    `;
+    main.querySelectorAll('[data-jump]').forEach((b) => b.addEventListener('click', () => setView(b.dataset.jump)));
+    return;
+  }
+
   main.innerHTML = `
     <div class="tk-head">
       <div>
@@ -1377,7 +1456,7 @@ function renderNewView(main) {
         <input class="tk-input" id="tkNewFiles" name="files" type="file" accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg" multiple style="width:100%" required>
       </div>
       <div id="tkUploadStatus" class="tk-muted" style="margin-bottom:12px"></div>
-      <button type="submit" class="tk-btn tk-btn--primary" id="tkNewSubmit">Upload &amp; Start Takeoff</button>
+      <button type="submit" class="tk-btn tk-btn--primary" id="tkNewSubmit" data-write-control="1">Upload &amp; Start Takeoff</button>
     </form>
   `;
 
@@ -1632,6 +1711,9 @@ const controller = {
   snapshot() {
     return {
       tenant: state.tenant,
+      probation: state.probation,
+      is_admin: state.isAdmin,
+      readonly: isReadOnly(),
       job: state.job,
       rev: state.rev,
       revision_hash: (state.detail && state.detail.revision_hash) || null,

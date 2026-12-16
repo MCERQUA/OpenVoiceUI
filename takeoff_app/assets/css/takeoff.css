@@ -121,6 +121,13 @@ html, body {
   border-radius: var(--radius-pill, 999px);
 }
 
+.tk-probation-pill {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.76rem;
+  letter-spacing: 0.02em;
+  border: 1px solid var(--warn, #8a5400);
+}
+
 .tk-job-picker {
   display: flex;
   align-items: center;
@@ -460,7 +467,7 @@ html, body {
 /* ── Plans Viewer & Interactive Measuring ────────────────────────────────── */
 .tk-plans-layout {
   display: grid;
-  grid-template-columns: 175px minmax(0, 1fr) 280px;
+  grid-template-columns: 205px minmax(0, 1fr) 280px;
   gap: 12px;
   align-items: start;
 }
@@ -471,16 +478,21 @@ html, body {
   gap: 6px;
   max-height: 70vh;
   overflow-y: auto;
+  padding-right: 2px;
 }
 
 .tk-sheet-btn {
+  flex: 0 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
   width: 100%;
   min-height: 44px;
+  height: auto;
   padding: 8px 10px;
   text-align: left;
+  line-height: 1.3;
+  overflow: visible;
   border: 1px solid var(--outline-variant);
   border-radius: var(--radius-control);
   background: var(--surface);
@@ -488,10 +500,100 @@ html, body {
   cursor: pointer;
 }
 
+.tk-sheet-btn__title {
+  font-size: 0.78rem;
+  line-height: 1.3;
+  color: var(--on-surface-variant, #5a5046);
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+
 .tk-sheet-btn[aria-current="true"] {
   background: var(--tk-selected-bg);
   border-color: var(--primary);
   font-weight: 700;
+}
+
+.tk-region {
+  cursor: pointer;
+}
+
+.tk-region .tk-region-box {
+  transition: fill-opacity 120ms ease, stroke-width 120ms ease;
+}
+
+.tk-region:hover .tk-region-box,
+.tk-region.is-active .tk-region-box {
+  fill-opacity: 0.32;
+}
+
+.tk-region-tip {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  z-index: 6;
+  max-width: min(460px, calc(100% - 24px));
+  padding: 10px 12px;
+  border-radius: var(--radius-control, 8px);
+  border: 1px solid var(--tk-region-stroke);
+  background: var(--surface, #ffffff);
+  color: var(--on-surface, #1d1810);
+  box-shadow: var(--shadow-card);
+  font-size: 0.85rem;
+  line-height: 1.35;
+  pointer-events: none;
+}
+
+.tk-region-tip__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+  margin-bottom: 3px;
+}
+
+.tk-region-tip__num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--tk-region-stroke);
+  color: #ffffff;
+  font-size: 0.76rem;
+  font-weight: 700;
+}
+
+.tk-region-legend {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.tk-region-legend__btn {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  text-align: left;
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--radius-control, 8px);
+  background: var(--surface);
+  color: var(--on-surface);
+  font: inherit;
+  font-size: 0.82rem;
+  line-height: 1.3;
+  cursor: pointer;
+}
+
+.tk-region-legend__btn:hover,
+.tk-region-legend__btn.is-active {
+  background: var(--tk-selected-bg);
+  border-color: var(--tk-region-stroke);
 }
 
 .tk-canvas-toolbar {
