@@ -13,7 +13,7 @@ PySocks==1.7.1                 # SOCKS5 proxy support for requests (residential 
 # qwen3,qwen3_local}_provider.py, routes/story.py, providers/stt/grok_provider.py). It was
 # previously satisfied only transitively via `groq` — declare it so a clean install cannot
 # break those imports if that transitive edge ever changes.
-httpx==0.28.1
+httpx==0.29.0
 
 # Environment & config
 python-dotenv==1.2.4
@@ -23,7 +23,7 @@ psutil==7.2.2
 
 # Image processing (icon generation, uploads)
 Pillow>=13.0.0
-pillow-heif>=1.8.1
+pillow-heif>=1.9.0
 PyYAML>=6.0.3
 
 # Speech-to-text (optional — adds ~200MB for onnxruntime + ctranslate2)

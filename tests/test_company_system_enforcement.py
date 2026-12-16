@@ -253,7 +253,7 @@ def test_conversation_endpoint_injects_company_system_tag(tmp_path, monkeypatch)
 
 # ── Advisory BIZ-STORE lint (routes/canvas.py & /api/canvas/lint) ───────────
 
-def test_save_localstorage_flags_biz_store_warning_and_never_blocks(tmp_path, monkeypatch):
+def test_save_localstorage_is_refused_with_422(tmp_path, monkeypatch):
     app, pages_dir, _dir = _make_app(tmp_path, monkeypatch)
     html = """<!DOCTYPE html>
 <html><head>
@@ -270,11 +270,10 @@ def test_save_localstorage_flags_biz_store_warning_and_never_blocks(tmp_path, mo
         'html': html,
     })
 
-    assert resp.status_code == 200, 'Advisory BIZ-STORE lint must NEVER block a canvas save'
-    body = resp.get_json()
-    assert (pages_dir / 'quote-local.html').is_file()
-    warnings = body.get('warnings') or []
-    assert any(w.startswith('BIZ-STORE:') and 'localStorage' in w for w in warnings), warnings
+    # Browser-storage state is refused outright (PR: refuse canvas page writes that keep state in browser storage)
+    assert resp.status_code == 422
+    assert resp.get_json().get('code') == 'browser_storage_forbidden'
+    assert not (pages_dir / 'quote-local.html').exists()
 
 
 def test_save_new_page_canvas_data_flags_biz_store_warning_and_never_blocks(tmp_path, monkeypatch):
@@ -367,7 +366,7 @@ def test_save_new_business_page_submitting_without_sdk_warns_advisory(tmp_path, 
     assert any(w.startswith('BIZ-STORE:') and '/jb/v1/jb.js' in w for w in warnings), warnings
 
 
-def test_save_sessionstorage_and_indexeddb_warn_without_blocking(tmp_path, monkeypatch):
+def test_save_sessionstorage_and_indexeddb_are_refused_with_422(tmp_path, monkeypatch):
     app, _pages, _dir = _make_app(tmp_path, monkeypatch)
     client = app.test_client()
     for fname, snippet in (
@@ -381,12 +380,11 @@ def test_save_sessionstorage_and_indexeddb_warn_without_blocking(tmp_path, monke
             f'</head><body><script>{snippet}</script></body></html>'
         )
         resp = client.post('/api/canvas/pages', json={'filename': fname, 'title': fname, 'html': html})
-        assert resp.status_code == 200
-        warnings = resp.get_json().get('warnings') or []
-        assert any(w.startswith('BIZ-STORE:') for w in warnings), (fname, warnings)
+        assert resp.status_code == 422, fname
+        assert resp.get_json().get('code') == 'browser_storage_forbidden'
 
 
-def test_lint_endpoint_surfaces_biz_store_warnings_advisory(tmp_path, monkeypatch):
+def test_lint_endpoint_surfaces_browser_storage_issue(tmp_path, monkeypatch):
     app, pages_dir, _dir = _make_app(tmp_path, monkeypatch)
     bad = pages_dir / 'planted-bad.html'
     bad.write_text(
@@ -403,8 +401,9 @@ def test_lint_endpoint_surfaces_biz_store_warnings_advisory(tmp_path, monkeypatc
     r_bad = client.get('/api/canvas/lint/planted-bad')
     assert r_bad.status_code == 200
     d_bad = r_bad.get_json()
-    assert d_bad['ok'] is True  # advisory only — does not fail style ok
-    assert any(w.startswith('BIZ-STORE:') for w in (d_bad.get('warnings') or []))
+    # Browser storage is now a hard lint issue (pages must keep state on the server)
+    assert d_bad['ok'] is False
+    assert any(i.startswith('BROWSER-STORAGE:') for i in (d_bad.get('issues') or []))
 
     r_good = client.get('/api/canvas/lint/planted-good')
     assert r_good.status_code == 200

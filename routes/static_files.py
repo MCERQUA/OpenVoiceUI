@@ -1223,9 +1223,11 @@ _UPLOADS_SHADOW_MAX_BYTES = 5 * 1024 * 1024
 # Prefixes are relative to UPLOADS_DIR and matched on the RESOLVED path (so '../', './', '//' and
 # symlinks cannot walk around them). An instance adds its own with UPLOADS_PRIVATE_PREFIXES
 # (comma-separated, e.g. "receipts/,leads/"); the built-in ones cannot be removed by env.
-# Top-level sms-*.jpg (sms-router MMS saves) are NOT here: they are deliberately public website
-# assets (sms-router app.py) and are used by public canvas pages; under enforce, the ones a public page embeds
-# stay open through the public_page grant.
+# Inbound MMS (sms-router) now saves INTO uploads/sms/ (private, above) and leaves a symlink at the old
+# top-level sms-<hex> name; a symlink resolves into sms/ so it is private too. Older top-level sms-*.jpg
+# files that a public canvas page or website still embeds have not been moved yet and stay open (under
+# enforce, through the public_page grant) until their embeds are repointed. Private areas accept only a
+# Clerk session, the agent key or a signed link (not the owner-media cookie or public_page grant).
 _BUILTIN_PRIVATE_PREFIXES = ('field-dock/', 'sms/', 'voice-clips/')
 
 
@@ -1657,6 +1659,13 @@ def serve_upload(filename):
         '.csv': 'text/csv; charset=utf-8',
         '.zip': 'application/zip',
     }
+    # Python's mimetypes table in the image has no entry for these safe-inline types, so they
+    # went out as application/octet-stream; with nosniff a browser then neither plays nor
+    # renders them (measured 2026-12-01 in jambot/openvoiceui:latest: guess_type -> None for
+    # .m4a, .ogg, .webp). Name their real mime explicitly.
+    _INLINE_MIME = {'.m4a': 'audio/mp4', '.ogg': 'audio/ogg', '.webp': 'image/webp'}
+    if _ext in _INLINE_MIME:
+        resp.headers['Content-Type'] = _INLINE_MIME[_ext]
     if _ext not in _SAFE_INLINE:
         resp.headers['Content-Type'] = _DOWNLOAD_MIME.get(_ext, 'text/plain; charset=utf-8')
         resp.headers['Content-Disposition'] = (
