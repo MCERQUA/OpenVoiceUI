@@ -38,6 +38,7 @@ from flask import Blueprint, jsonify, request
 
 from services.paths import GENERATED_MUSIC_DIR
 from services import suno_lyrics
+from services.suno_prompt_sanitizer import sanitize_suno_inputs, sanitize_suno_payload
 from services.safe_open import Anchored  # no-follow I/O under agent-writable roots
 from services.paths import CANVAS_PAGES_DIR as _CANVAS_ROOT  # stems live in canvas-pages/_data
 
@@ -134,6 +135,28 @@ def _task_log(event: str, **fields) -> None:
             f.write(json.dumps(row) + '\n')
     except Exception:  # never let telemetry touch the generation path
         pass
+
+
+def _sanitization_log_fields(sanitized) -> dict:
+    """Extra task-log fields recording artist/song-name removals when sanitized."""
+    if not sanitized or not sanitized.sanitized:
+        return {}
+    return {
+        'prompt_sanitized': True,
+        'sanitized_fields': sorted({r['field'] for r in sanitized.removed}),
+        'sanitized_removals': sanitized.removed,
+    }
+
+
+def _apply_sanitization_to_response(response_payload: dict, sanitized) -> dict:
+    """Attach sanitization metadata + agent-visible note to an endpoint JSON payload."""
+    response_payload['prompt_sanitized'] = bool(sanitized and sanitized.sanitized)
+    response_payload['sanitized_removals'] = list(sanitized.removed) if sanitized else []
+    if sanitized and sanitized.sanitized:
+        response_payload['sanitized_note'] = sanitized.note
+        if 'response' in response_payload:
+            response_payload['response'] = f"{response_payload['response']} Note: {sanitized.note}"
+    return response_payload
 
 
 def _schedule_lyrics_fetch(task_id: str, audio_id: str, filename: str, lyrics: str = '',
@@ -628,6 +651,23 @@ def _action_generate(_q, body: dict):
     if not prompt and not lyrics and not style:
         return jsonify({'action': 'error', 'response': 'Need a prompt, lyrics, or style — tell me what kind of song to make.'})
 
+    # Artist/song-name rewrite guard (host 074 / 080 / songs-never-blocked-on-licences):
+    # never block a song, but strip real artist names, real song titles, and
+    # "like / parody of / in the style of" framing before submitting to Suno.
+    sanitized = sanitize_suno_inputs(
+        style=style, prompt=prompt, title=title, lyrics=lyrics, has_lyrics_field=bool(lyrics)
+    )
+    style = sanitized.style
+    prompt = sanitized.prompt
+    title = sanitized.title
+    lyrics = sanitized.lyrics
+    if sanitized.sanitized:
+        logger.info(
+            'Suno generate: sanitized artist/song reference(s) from %s: %s',
+            ','.join(sorted({r['field'] for r in sanitized.removed})),
+            sanitized.note,
+        )
+
     # Determine mode: custom (explicit lyrics) vs description (Suno writes lyrics)
     if lyrics:
         song_prompt = lyrics
@@ -699,7 +739,7 @@ def _action_generate(_q, body: dict):
             if data.get('code') == 200 and data.get('data', {}).get('taskId'):
                 task_id = data['data']['taskId']
                 job_id = str(uuid.uuid4())
-                suno_jobs[job_id] = {
+                job_record = {
                     'status': 'generating',
                     'prompt': prompt,
                     'title': title,
@@ -709,16 +749,22 @@ def _action_generate(_q, body: dict):
                     # Read at completion: an instrumental gets NO paid lyrics call.
                     'instrumental': instrumental,
                 }
+                if sanitized.sanitized:
+                    job_record['prompt_sanitized'] = True
+                    job_record['sanitized_removals'] = sanitized.removed
+                suno_jobs[job_id] = job_record
                 _provider_receipt('song')   # live Watch pulse — task accepted, credits committed
                 _task_log('submitted', op='song', task_id=task_id, title=title,
-                          style=style, prompt=(prompt or '')[:300])
-                return jsonify({
+                          style=style, prompt=(prompt or '')[:300],
+                          **_sanitization_log_fields(sanitized))
+                response_payload = _apply_sanitization_to_response({
                     'action': 'generating',
                     'job_id': job_id,
                     'task_id': task_id,
                     'response': f"Cooking! '{title or 'your track'}' is being generated — check back in 30-60 seconds.",
                     'estimated_seconds': 45,
-                })
+                }, sanitized)
+                return jsonify(response_payload)
             else:
                 return jsonify({'action': 'error', 'response': f"Suno API error: {data.get('msg', 'Unknown error')}"})
         else:
@@ -749,9 +795,16 @@ def _action_sfx(_q, body: dict):
     prompt = (_q('prompt') or body.get('prompt', '')).strip()
     if not prompt:
         return jsonify({'action': 'error', 'response': "Need a description of the sound — e.g. 'retro 8-bit coin pickup blip'."})
-    prompt = prompt[:500]
 
     title = (_q('title') or body.get('title', '')).strip()
+    cleaned, sanitized = sanitize_suno_payload(
+        {'prompt': prompt, 'title': title},
+        fallback_fields=('prompt',),
+    )
+    prompt = cleaned['prompt'][:500]
+    title = cleaned['title']
+    if sanitized.sanitized:
+        logger.info('Suno sfx: sanitized artist/song reference(s): %s', sanitized.note)
 
     loop_raw = _q('loop') or body.get('loop', False)
     if isinstance(loop_raw, bool):
@@ -804,7 +857,7 @@ def _action_sfx(_q, body: dict):
             if data.get('code') == 200 and data.get('data', {}).get('taskId'):
                 task_id = data['data']['taskId']
                 job_id = str(uuid.uuid4())
-                suno_jobs[job_id] = {
+                job_record = {
                     'status': 'generating',
                     'prompt': prompt,
                     'title': title or prompt[:60],
@@ -813,17 +866,22 @@ def _action_sfx(_q, body: dict):
                     'task_id': task_id,
                     'created_at': time.time(),
                 }
+                if sanitized.sanitized:
+                    job_record['prompt_sanitized'] = True
+                    job_record['sanitized_removals'] = sanitized.removed
+                suno_jobs[job_id] = job_record
                 _provider_receipt('sfx')   # live Watch pulse — task accepted, credits committed
                 _task_log('submitted', op='sfx', task_id=task_id,
-                          title=title or prompt[:60], prompt=(prompt or '')[:300])
-                return jsonify({
+                          title=title or prompt[:60], prompt=(prompt or '')[:300],
+                          **_sanitization_log_fields(sanitized))
+                return jsonify(_apply_sanitization_to_response({
                     'action': 'generating',
                     'job_id': job_id,
                     'task_id': task_id,
                     'kind': 'sfx',
                     'response': f"Generating sound: '{title or prompt[:40]}' — check back in ~20-40 seconds.",
                     'estimated_seconds': 30,
-                })
+                }, sanitized))
             else:
                 return jsonify({'action': 'error', 'response': f"Suno SFX error: {data.get('msg', 'Unknown error')}"})
         else:
@@ -905,9 +963,22 @@ def _action_jingle(_q, body: dict):
     # `bare` flag forces zero style insertion — produces shortest-possible output.
     bare_raw = _q('bare') or body.get('bare', False)
     bare = bool(bare_raw) if isinstance(bare_raw, bool) else str(bare_raw).lower() in ('true', '1', 'yes')
-    style_key = ''
     if bare:
         style_in = ''  # force empty so style_keyword resolves to ''
+
+    cleaned, sanitized = sanitize_suno_payload(
+        {'brand': brand, 'style': style_in},
+        fallback_fields=('brand', 'style'),
+        fallback_values={'brand': 'Original Brand', 'style': 'upbeat'},
+    )
+    brand = cleaned['brand']
+    style_in = cleaned['style']
+    if sanitized.sanitized:
+        logger.info('Suno jingle: sanitized artist/song reference(s): %s', sanitized.note)
+
+    style_key = ''
+    if bare:
+        style_in = ''
     elif style_in and style_in.lower() in JINGLE_STYLE_PRESETS:
         style_key = style_in.lower()
     elif not style_in:
@@ -985,7 +1056,7 @@ def _action_jingle(_q, body: dict):
 
         task_id = data['data']['taskId']
         job_id = str(uuid.uuid4())
-        suno_jobs[job_id] = {
+        job_record = {
             'status': 'generating',
             'prompt': jingle_prompt,
             'title': f'{brand} Jingle',
@@ -999,10 +1070,15 @@ def _action_jingle(_q, body: dict):
             'instrumental': instrumental,
             'repeat': repeat,
         }
+        if sanitized.sanitized:
+            job_record['prompt_sanitized'] = True
+            job_record['sanitized_removals'] = sanitized.removed
+        suno_jobs[job_id] = job_record
         _provider_receipt('jingle')   # live Watch pulse — task accepted, credits committed
         _task_log('submitted', op='jingle', task_id=task_id, title=f'{brand} Jingle',
-                  style=style_descriptor, prompt=(jingle_prompt or '')[:300])
-        return jsonify({
+                  style=style_descriptor, prompt=(jingle_prompt or '')[:300],
+                  **_sanitization_log_fields(sanitized))
+        return jsonify(_apply_sanitization_to_response({
             'action': 'generating',
             'job_id': job_id,
             'task_id': task_id,
@@ -1011,7 +1087,7 @@ def _action_jingle(_q, body: dict):
             'style_key': style_key,
             'response': f"Cooking your '{brand}' jingle ({style_key or 'custom'}) — ready in ~45-60s.",
             'estimated_seconds': 45,
-        })
+        }, sanitized))
 
     except http_requests.RequestException as exc:
         return jsonify({'action': 'error', 'response': f"Couldn't reach Suno API: {exc}"})
@@ -1403,6 +1479,23 @@ def _submit_suno_job(endpoint: str, request_body: dict, kind: str,
     studio actions (extend, cover, add_vocals, add_instrumental, replace_section)
     which return a taskId in the /generate shape the action=status poller reads.
     """
+    request_body = dict(request_body)
+    _text_keys = ('style', 'tags', 'prompt', 'title', 'fullLyrics')
+    present_fields = {k: request_body[k] for k in _text_keys if isinstance(request_body.get(k), str)}
+    cleaned, sanitized = sanitize_suno_payload(
+        present_fields,
+        fallback_fields=('style', 'tags', 'prompt'),
+    )
+    for k, v in cleaned.items():
+        request_body[k] = v
+    if sanitized.sanitized:
+        logger.info(
+            'Suno %s: sanitized artist/song reference(s) from %s: %s',
+            kind,
+            ','.join(sorted({r['field'] for r in sanitized.removed})),
+            sanitized.note,
+        )
+
     if SUNO_CALLBACK_URL:
         request_body.setdefault('callBackUrl', SUNO_CALLBACK_URL)
 
@@ -1437,19 +1530,30 @@ def _submit_suno_job(endpoint: str, request_body: dict, kind: str,
         }
         if job_extra:
             job.update(job_extra)
+        # Keep sanitized values authoritative on the job record & task log.
+        if 'title' in cleaned:
+            job['title'] = cleaned['title'] or kind.title()
+        if 'style' in cleaned:
+            job['style'] = cleaned['style']
+        elif 'tags' in cleaned:
+            job['style'] = cleaned['tags']
+        if sanitized.sanitized:
+            job['prompt_sanitized'] = True
+            job['sanitized_removals'] = sanitized.removed
         suno_jobs[job_id] = job
         _provider_receipt(op or kind)
         _task_log('submitted', op=op or kind, task_id=task_id,
                   title=job.get('title', ''), style=job.get('style', ''),
-                  prompt=(job.get('prompt', '') or '')[:300])
-        return jsonify({
+                  prompt=(job.get('prompt', '') or '')[:300],
+                  **_sanitization_log_fields(sanitized))
+        return jsonify(_apply_sanitization_to_response({
             'action': 'generating',
             'job_id': job_id,
             'task_id': task_id,
             'kind': kind,
             'response': response_msg or f'{kind.replace("_", " ").title()} started — check back shortly.',
             'estimated_seconds': est_seconds,
-        })
+        }, sanitized))
     except http_requests.RequestException as exc:
         return jsonify({'action': 'error', 'response': f"Couldn't reach Suno API: {exc}"})
 
@@ -1642,6 +1746,11 @@ def _action_generate_lyrics(_q, body: dict):
     if not prompt:
         return jsonify({'action': 'error', 'response': 'Need a prompt describing the lyrics you want.'})
 
+    cleaned, sanitized = sanitize_suno_payload({'prompt': prompt}, fallback_fields=('prompt',))
+    prompt = cleaned['prompt']
+    if sanitized.sanitized:
+        logger.info('Suno generate_lyrics: sanitized artist/song reference(s): %s', sanitized.note)
+
     request_body = {'prompt': prompt[:200]}
     if SUNO_CALLBACK_URL:
         request_body['callBackUrl'] = SUNO_CALLBACK_URL
@@ -1671,15 +1780,16 @@ def _action_generate_lyrics(_q, body: dict):
             'process_only': True,
         }
         _provider_receipt('generate_lyrics')
-        _task_log('submitted', op='generate_lyrics', task_id=task_id, prompt=prompt[:300])
-        return jsonify({
+        _task_log('submitted', op='generate_lyrics', task_id=task_id, prompt=prompt[:300],
+                  **_sanitization_log_fields(sanitized))
+        return jsonify(_apply_sanitization_to_response({
             'action': 'lyrics_generating',
             'job_id': job_id,
             'task_id': task_id,
             'kind': 'lyrics',
             'response': 'Writing lyrics — poll action=status with this job_id for the text.',
             'estimated_seconds': 15,
-        })
+        }, sanitized))
     except http_requests.RequestException as exc:
         return jsonify({'action': 'error', 'response': f"Couldn't reach Suno API: {exc}"})
 
@@ -2111,6 +2221,11 @@ def _action_style_boost(_q, body: dict):
     if not content:
         return jsonify({'action': 'error', 'response': 'Need a style description to boost.'})
 
+    cleaned, sanitized = sanitize_suno_payload({'content': content}, fallback_fields=('content',))
+    content = cleaned['content']
+    if sanitized.sanitized:
+        logger.info('Suno style_boost: sanitized artist/song reference(s): %s', sanitized.note)
+
     request_body = {'content': content[:200]}
     try:
         resp = http_requests.post(
@@ -2128,12 +2243,15 @@ def _action_style_boost(_q, body: dict):
         result = data.get('data', {})
         boosted = result.get('result') or result.get('content') or result
         _provider_receipt('style_boost')
-        return jsonify({
+        if sanitized.sanitized:
+            _task_log('sanitized', op='style_boost', style=content[:200],
+                      **_sanitization_log_fields(sanitized))
+        return jsonify(_apply_sanitization_to_response({
             'action': 'style_boost',
             'data': result,
             'boosted_style': boosted,
             'response': 'Style enhanced.',
-        })
+        }, sanitized))
     except http_requests.RequestException as exc:
         return jsonify({'action': 'error', 'response': f"Couldn't reach Suno API: {exc}"})
 
@@ -2499,6 +2617,16 @@ def _action_generate_persona(_q, body: dict):
         return jsonify({'action': 'error', 'response': 'Persona needs both a name and a description.'})
 
     style = (_q('style') or body.get('style', '')).strip()
+    cleaned, sanitized = sanitize_suno_payload(
+        {'name': name, 'description': description, 'style': style},
+        fallback_fields=('name', 'description', 'style'),
+        fallback_values={'name': 'Original Persona'},
+    )
+    name = cleaned['name']
+    description = cleaned['description']
+    style = cleaned['style']
+    if sanitized.sanitized:
+        logger.info('Suno generate_persona: sanitized artist/song reference(s): %s', sanitized.note)
 
     vocal_start_raw = _q('vocalStart') or body.get('vocalStart') or _q('vocal_start') or body.get('vocal_start')
     vocal_end_raw = _q('vocalEnd') or body.get('vocalEnd') or _q('vocal_end') or body.get('vocal_end')
@@ -2538,11 +2666,14 @@ def _action_generate_persona(_q, body: dict):
         if data.get('code') != 200:
             return jsonify({'action': 'error', 'response': f"Suno API error: {data.get('msg', 'Unknown error')}"})
         _provider_receipt('generate_persona')
-        return jsonify({
+        if sanitized.sanitized:
+            _task_log('sanitized', op='generate_persona', task_id=task_id, title=name, style=style,
+                      **_sanitization_log_fields(sanitized))
+        return jsonify(_apply_sanitization_to_response({
             'action': 'ok',
             'data': data.get('data', {}),
             'response': 'Persona created.',
-        })
+        }, sanitized))
     except http_requests.RequestException as exc:
         return jsonify({'action': 'error', 'response': f"Couldn't reach Suno API: {exc}"})
 
@@ -2637,12 +2768,21 @@ def _action_voice_generate(_q, body: dict):
 
     request_body = {'taskId': task_id, 'verifyUrl': verify_url}
     voice_name = (_q('voiceName') or body.get('voiceName') or _q('voice_name') or body.get('voice_name', '')).strip()
+    description = (_q('description') or body.get('description', '')).strip()
+    style = (_q('style') or body.get('style', '')).strip()
+    cleaned, sanitized = sanitize_suno_payload(
+        {'voiceName': voice_name, 'description': description, 'style': style},
+        fallback_fields=('description', 'style'),
+    )
+    voice_name = cleaned['voiceName']
+    description = cleaned['description']
+    style = cleaned['style']
+    if sanitized.sanitized:
+        logger.info('Suno voice_generate: sanitized artist/song reference(s): %s', sanitized.note)
     if voice_name:
         request_body['voiceName'] = voice_name
-    description = (_q('description') or body.get('description', '')).strip()
     if description:
         request_body['description'] = description
-    style = (_q('style') or body.get('style', '')).strip()
     if style:
         request_body['style'] = style
     skill = (_q('singerSkillLevel') or body.get('singerSkillLevel')
@@ -2666,11 +2806,14 @@ def _action_voice_generate(_q, body: dict):
         if data.get('code') != 200:
             return jsonify({'action': 'error', 'response': f"Suno API error: {data.get('msg', 'Unknown error')}"})
         _provider_receipt('voice_generate')
-        return jsonify({
+        if sanitized.sanitized:
+            _task_log('sanitized', op='voice_generate', task_id=task_id, title=voice_name, style=style,
+                      **_sanitization_log_fields(sanitized))
+        return jsonify(_apply_sanitization_to_response({
             'action': 'voice_generate',
             'data': data.get('data', {}),
             'response': 'Voice generation started — poll action=voice_info for the voiceId.',
-        })
+        }, sanitized))
     except http_requests.RequestException as exc:
         return jsonify({'action': 'error', 'response': f"Couldn't reach Suno API: {exc}"})
 
