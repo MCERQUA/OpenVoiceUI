@@ -265,3 +265,61 @@ def test_per_tenant_metering_records_ok_and_denied_calls(tenant_dirs):
     raw_text = usage_log.read_text(encoding='utf-8')
     assert KEY_A not in raw_text
     assert 'owner@example.invalid' not in raw_text
+
+
+def test_hides_raw_hashes_skips_internal_backups_and_prefers_human_names(tenant_dirs):
+    """Raw 32-hex/UUID uploads get clean human labels, .original backups are skipped, and human names sort first."""
+    up = tenant_dirs['a_up']
+    # Raw hash video, UUID photo & raw camera timestamp (would sort first alphabetically before our fix)
+    (up / '02aeee6fdd80436a8fe827116f014879__f57b501f.mov').write_bytes(b'\x00\x00\x00\x18ftypqt  ')
+    (up / '0969a7e4-87ab-4f9f-bab6-096b3b9d3645__be632ed5.jpg').write_bytes(b'\xff\xd8\xff\xe0')
+    (up / '20191125T081132__a6cf45ca.jpeg').write_bytes(b'\xff\xd8\xff\xe0')
+    # Internal backup files must be skipped completely
+    (up / '0969a7e4-87ab-4f9f-bab6-096b3b9d3645__4708eb20.heic.original').write_bytes(b'orig')
+    (up / 'hero-banner.png.bak').write_bytes(b'bak')
+    # Hash-named photo with valid same-tenant sidecar gets sidecar title & has_human_name=True
+    (up / '11223344556677889900aabbccddeeff.jpg').write_bytes(b'\xff\xd8\xff\xe0')
+    (up / '.11223344556677889900aabbccddeeff.jpg.social.json').write_text(
+        json.dumps({'tenant': 'test-dev', 'title': 'Spring Crew Feature Photo'}),
+        encoding='utf-8',
+    )
+    # Hash-named photo with foreign-tenant sidecar MUST refuse foreign metadata
+    (up / 'ffeeddccbbaa00998877665544332211.jpg').write_bytes(b'\xff\xd8\xff\xe0')
+    (up / '.ffeeddccbbaa00998877665544332211.jpg.social.json').write_text(
+        json.dumps({'tenant': 'other-tenant', 'title': 'Foreign Secret Campaign'}),
+        encoding='utf-8',
+    )
+    # Regular human-named asset (sorts after hex alphabetically, must sort BEFORE unnamed hashes)
+    (up / 'service-van-wrap__a1b2c3d4.jpg').write_bytes(b'\xff\xd8\xff\xe0')
+
+    app, client = _make_client(up)
+    r = client.get(f'{B}/brand-kit')
+    assert r.status_code == 200
+    body = r.get_json()
+
+    other = body['other']
+    filenames = [x['filename'] for x in other]
+    assert '0969a7e4-87ab-4f9f-bab6-096b3b9d3645__4708eb20.heic.original' not in filenames
+    assert 'hero-banner.png.bak' not in filenames
+    assert len(other) == 6
+
+    # Human-named assets (sidecar title + human filename) appear FIRST
+    assert [x['has_human_name'] for x in other] == [True, True, False, False, False, False]
+    by_file = {x['filename']: x for x in other}
+    assert by_file['11223344556677889900aabbccddeeff.jpg']['name'] == 'Spring Crew Feature Photo'
+    assert by_file['service-van-wrap__a1b2c3d4.jpg']['name'] == 'service van wrap'
+
+    # Foreign-tenant sidecar title must NOT appear
+    foreign_item = by_file['ffeeddccbbaa00998877665544332211.jpg']
+    assert foreign_item['has_human_name'] is False
+    assert 'Foreign Secret' not in foreign_item['name']
+    assert foreign_item['name'].startswith('Uploaded photo')
+
+    # Raw 32-hex and UUID filenames never leak into display name
+    raw_vid = by_file['02aeee6fdd80436a8fe827116f014879__f57b501f.mov']
+    assert raw_vid['name'].startswith('Uploaded video')
+    assert '02aeee6f' not in raw_vid['name']
+
+    raw_img = by_file['0969a7e4-87ab-4f9f-bab6-096b3b9d3645__be632ed5.jpg']
+    assert raw_img['name'].startswith('Uploaded photo')
+    assert '0969a7e4' not in raw_img['name']
