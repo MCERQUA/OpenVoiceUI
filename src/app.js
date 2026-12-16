@@ -245,6 +245,62 @@ connectAiradio();
             return true;
         }
 
+        // [BROWSE:url] and [BROWSE_ACTION:{...}] — server-side co-browsing (#154). ONE handler
+        // shared by the streamed reply and the proactive push (voice-say --push): before this,
+        // only the reply path started the session, so a pushed [BROWSE:...] was stripped from the
+        // text but never opened the viewer. `processed` (the reply's canvasCommandsProcessed set)
+        // dedupes across streaming passes; a push passes none. `guard(label, fn)` wraps the
+        // side-effect (the reply path's _tag). Returns true when the text held a BROWSE tag.
+        function openBrowseTag(text, { serverUrl = '', processed = null, guard = (l, fn) => fn() } = {}) {
+            const browseMatch = String(text || '').match(/\[BROWSE:([^\]]+)\]/i);
+            if (!browseMatch) return false;
+            if (processed) {
+                if (processed.has('BROWSE')) return true;
+                processed.add('BROWSE');
+            }
+            const browseUrl = browseMatch[1].trim();
+            const resolvedBrowse = resolveCanvasUrl(browseUrl);
+            if (resolvedBrowse) {
+                console.log('[Browse] start:', resolvedBrowse);
+                ActionConsole.addEntry('system', `Browse: opening ${resolvedBrowse}`);
+                AgentActivityChip.handleTag('canvas_url', resolvedBrowse);
+                guard('browse', async () => {
+                    try {
+                        await fetch(`${serverUrl}/api/browse/start`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ url: resolvedBrowse })
+                        });
+                    } catch (e) { console.warn('[Browse] start failed:', e); }
+                    const iframe = document.getElementById('canvas-iframe');
+                    if (iframe) { iframe.src = '/browse-viewer?t=' + Date.now(); CanvasControl.show(); }
+                });
+            } else {
+                ActionConsole.addEntry('system', 'Browse: blocked private/internal URL');
+            }
+            return true;
+        }
+
+        function runBrowseActionTags(text, { serverUrl = '', processed = null, guard = (l, fn) => fn() } = {}) {
+            const browseActionTags = extractBracketJsonTags(text, 'BROWSE_ACTION');
+            for (const t of browseActionTags) {
+                const action = t && t.action;
+                if (!action) continue;
+                if (processed) {
+                    const dedupeKey = 'BROWSE_ACTION:' + action + ':' + JSON.stringify(t);
+                    if (processed.has(dedupeKey)) continue;
+                    processed.add(dedupeKey);
+                }
+                ActionConsole.addEntry('system', `Browse: ${action}`);
+                guard('browse_action', () => fetch(`${serverUrl}/api/browse/action`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(t)
+                }).catch(e => console.warn('[Browse] action failed:', e)));
+            }
+            return browseActionTags.length > 0;
+        }
+
         // Route abort/interject calls to the active gateway's namespace.
         // When gateway_id=hermes, we MUST call /api/hermes/* because hermes
         // has its own mid-flight pipeline (separate active_runs dict,
@@ -253,8 +309,9 @@ connectAiradio();
         // False — leaving the hermes run hanging and the actions feed
         // frozen. Openclaw mode continues to use /api/conversation/*.
         // Action is one of: 'abort' | 'steer' | 'interject'.
+        window._gatewayState = window._gatewayState || { gateway_id: '', gateway_agent_id: '' };  // in-memory only, set from server profile
         function convPath(action) {
-            const gid = localStorage.getItem('gateway_id') || 'openclaw';
+            const gid = (window._gatewayState.gateway_id || '') || 'openclaw';
             return gid === 'hermes'
                 ? `/api/hermes/${action}`
                 : `/api/conversation/${action}`;
@@ -470,25 +527,10 @@ connectAiradio();
 
                     this._profiles = data.profiles || [];
 
-                    // Determine which profile to use:
-                    // 1. localStorage (last explicit user choice)
-                    // 2. server's persisted active (survives restarts)
-                    // 3. default
-                    const savedProfile = localStorage.getItem('active_profile_id');
-                    const targetProfile = savedProfile || data.active || this._DEFAULT_PROFILE;
-
-                    // If localStorage says something different from what the server has,
-                    // re-activate so the backend is in sync
-                    if (targetProfile !== data.active) {
-                        const exists = this._profiles.find(p => p.id === targetProfile);
-                        if (exists) {
-                            await fetch('/api/profiles/activate', {
-                                method: 'POST',
-                                headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ profile_id: targetProfile })
-                            });
-                        }
-                    }
+                    // The server is the only source of truth for the active profile.
+                    // NEVER restore a browser-cached choice and re-activate it on load:
+                    // a stale value silently flipped tenants back to 'default' (FE-5).
+                    const targetProfile = data.active || this._DEFAULT_PROFILE;
 
                     const activeId = this._profiles.find(p => p.id === targetProfile)
                         ? targetProfile
@@ -512,15 +554,14 @@ connectAiradio();
                     // Sync agentId for the active profile
                     const activeProfile = this._profiles.find(p => p.id === activeId);
                     const agentId = activeProfile?.adapter_config?.agentId || null;
-                    localStorage.setItem('gateway_agent_id', agentId || '');
+                    window._gatewayState.gateway_agent_id = agentId || '';
                     // Store the gateway_id so the Action Console can show which
                     // backend gateway is handling conversations ("openclaw",
                     // "hermes", etc.). Defaults to "openclaw" to match the
                     // server-side conversation.py fallback.
                     const gatewayId = activeProfile?.adapter_config?.gateway_id || 'openclaw';
-                    localStorage.setItem('gateway_id', gatewayId);
+                    window._gatewayState.gateway_id = gatewayId;
                     if (activeProfile) TranscriptPanel.agentName = activeProfile.name;
-                    localStorage.setItem('active_profile_id', activeId);
 
                     // Fetch full active profile and apply runtime settings
                     fetch('/api/profiles/active')
@@ -587,17 +628,15 @@ connectAiradio();
                     const data = await res.json();
                     if (statusEl) statusEl.textContent = data.ok ? `✓ ${profileId}` : '✗ Failed';
 
-                    // Persist selection so it survives page reloads and browser restarts
-                    localStorage.setItem('active_profile_id', profileId);
 
                     // Store the agentId for this profile so conversation.py routes correctly
                     const profile = this._profiles.find(p => p.id === profileId);
                     const agentId = profile?.adapter_config?.agentId || null;
-                    localStorage.setItem('gateway_agent_id', agentId || '');
+                    window._gatewayState.gateway_agent_id = agentId || '';
                     // Keep gateway_id in sync so the Action Console label reflects
                     // the backend gateway of the newly-activated profile (openclaw / hermes).
                     const gatewayId = profile?.adapter_config?.gateway_id || 'openclaw';
-                    localStorage.setItem('gateway_id', gatewayId);
+                    window._gatewayState.gateway_id = gatewayId;
                     if (profile) TranscriptPanel.agentName = profile.name;
                     console.log(`[QuickSettings] switched to ${profileId}, agentId=${agentId || 'main'}`);
                     // Apply full profile settings from activate response
@@ -4535,6 +4574,9 @@ connectAiradio();
                 // the same handler as the reply path. Opens whether or not the push carries
                 // audio (a profile with speak_unprompted=false gets text only).
                 openCanvasUrlTag(rawText, { chip: true });
+                // [BROWSE:url] / [BROWSE_ACTION:{...}] — same handlers as the reply path.
+                openBrowseTag(rawText, { serverUrl: this.config.serverUrl });
+                runBrowseActionTags(rawText, { serverUrl: this.config.serverUrl });
 
                 // Dispatch canvas-action tags, then strip ALL tags for display
                 window.__canvasAction?.dispatchFrom(rawText);
@@ -4754,7 +4796,7 @@ connectAiradio();
                     const voice = window.providerManager?.currentVoice || 'autumn';
                     const uiContext = this.getUIContext();
 
-                    const gatewayAgentId = localStorage.getItem('gateway_agent_id') || null;
+                    const gatewayAgentId = (window._gatewayState.gateway_agent_id || '') || null;
                     // Capture this stream's own controller in the closure so the finally
                     // block only clears the shared slot if it STILL belongs to this stream
                     // (FE-6). Otherwise a slow finally can null a newer send's controller,
@@ -4795,7 +4837,7 @@ connectAiradio();
                         throw apiErr;
                     }
                     {
-                        const _gwId = localStorage.getItem('gateway_id') || 'openclaw';
+                        const _gwId = (window._gatewayState.gateway_id || '') || 'openclaw';
                         const _gwLabel = _gwId === 'hermes' ? 'Hermes' :
                                          _gwId === 'openclaw' ? 'OpenClaw' :
                                          _gwId;
@@ -5110,49 +5152,11 @@ connectAiradio();
                         // Check for [BROWSE:url] — start a server-side co-browsing
                         // session (agent browses on the VPS, user watches live) and
                         // open the viewer in the canvas. (#154 Phase 2)
-                        const browseMatch = text.match(/\[BROWSE:([^\]]+)\]/i);
-                        if (browseMatch && !canvasCommandsProcessed.has('BROWSE')) {
-                            canvasCommandsProcessed.add('BROWSE');
-                            let browseUrl = browseMatch[1].trim();
-                            const resolvedBrowse = resolveCanvasUrl(browseUrl);
-                            if (resolvedBrowse) {
-                                console.log('[Browse] start:', resolvedBrowse);
-                                ActionConsole.addEntry('system', `Browse: opening ${resolvedBrowse}`);
-                                AgentActivityChip.handleTag('canvas_url', resolvedBrowse);
-                                _tag('browse', async () => {
-                                    try {
-                                        await fetch(`${CONFIG.serverUrl}/api/browse/start`, {
-                                            method: 'POST',
-                                            headers: { 'Content-Type': 'application/json' },
-                                            body: JSON.stringify({ url: resolvedBrowse })
-                                        });
-                                    } catch (e) { console.warn('[Browse] start failed:', e); }
-                                    const iframe = document.getElementById('canvas-iframe');
-                                    if (iframe) { iframe.src = '/browse-viewer?t=' + Date.now(); CanvasControl.show(); }
-                                });
-                            } else {
-                                ActionConsole.addEntry('system', 'Browse: blocked private/internal URL');
-                            }
-                        }
+                        openBrowseTag(text, { serverUrl: CONFIG.serverUrl, processed: canvasCommandsProcessed, guard: _tag });
                         // Check for [BROWSE_ACTION:{...JSON...}] — agent drives the
                         // server-side browser (click/type/scroll/goto/back/forward/
                         // reload/wait); the user sees it in the live viewer. (#154)
-                        const browseActionTags = extractBracketJsonTags(text, 'BROWSE_ACTION');
-                        if (browseActionTags.length > 0) {
-                            for (const t of browseActionTags) {
-                                const action = t && t.action;
-                                if (!action) continue;
-                                const dedupeKey = 'BROWSE_ACTION:' + action + ':' + JSON.stringify(t);
-                                if (canvasCommandsProcessed.has(dedupeKey)) continue;
-                                canvasCommandsProcessed.add(dedupeKey);
-                                ActionConsole.addEntry('system', `Browse: ${action}`);
-                                _tag('browse_action', () => fetch(`${CONFIG.serverUrl}/api/browse/action`, {
-                                    method: 'POST',
-                                    headers: { 'Content-Type': 'application/json' },
-                                    body: JSON.stringify(t)
-                                }).catch(e => console.warn('[Browse] action failed:', e)));
-                            }
-                        }
+                        runBrowseActionTags(text, { serverUrl: CONFIG.serverUrl, processed: canvasCommandsProcessed, guard: _tag });
                         // Check for [CANVAS_ACTION:{...JSON...}] — voice/agent-driven canvas
                         // form fill / submit. The canvas page must declare a `canvas-action`
                         // postMessage listener (see `quote-spray-foam.html` for reference).
@@ -6658,7 +6662,7 @@ connectAiradio();
                     StatusModule.update('thinking', 'THINKING');
 
                     const uiContext = ModeManager.clawdbotMode?.getUIContext?.() || {};
-                    const gatewayAgentId = localStorage.getItem('gateway_agent_id') || null;
+                    const gatewayAgentId = (window._gatewayState.gateway_agent_id || '') || null;
                     const body = {
                         message: '__session_start__',
                         tts_provider: this.ttsProvider,
@@ -6814,7 +6818,7 @@ connectAiradio();
                 try {
                     // Gather UI context so the LLM knows about canvas pages, music state, etc.
                     const uiContext = ModeManager.clawdbotMode?.getUIContext?.() || {};
-                    const gatewayAgentId = localStorage.getItem('gateway_agent_id') || null;
+                    const gatewayAgentId = (window._gatewayState.gateway_agent_id || '') || null;
 
                     // Get AI response from backend
                     // Capture this stream's own controller so the finally only clears
@@ -6940,6 +6944,9 @@ connectAiradio();
                 }
                 // [CANVAS_URL:https://example.com]
                 openCanvasUrlTag(text);
+                // [BROWSE:url] / [BROWSE_ACTION:{...}]
+                openBrowseTag(text, { serverUrl: CONFIG.serverUrl });
+                runBrowseActionTags(text, { serverUrl: CONFIG.serverUrl });
                 // [MUSIC_PLAY] or [MUSIC_PLAY:track]
                 const musicPlay = text.match(/\[MUSIC_PLAY(?::([^\]]+))?\]/i);
                 if (musicPlay) {
@@ -11355,7 +11362,6 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
             _profileBC.onmessage = function(evt) {
                 if (evt.data?.type === 'profile-activated' && evt.data?.profileId) {
                     console.log('[ProfileSync] Admin switched to:', evt.data.profileId);
-                    localStorage.setItem('active_profile_id', evt.data.profileId);
                     // Reload the profile in the dropdown and apply settings
                     const select = document.getElementById('voice-mode-select');
                     if (select) {
