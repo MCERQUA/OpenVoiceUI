@@ -16,6 +16,7 @@ import logging
 import os
 import random
 import re
+import time
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -631,8 +632,8 @@ def _upload_grant_ok(token: str) -> bool:
 # canvas page has is __session: a ~60 s Clerk JWT that nothing on a canvas page refreshes (the shell's 50 s
 # _syncSessionCookie does not run on a top-level page and is throttled in a suspended iOS tab). So every lazy image
 # and every video Range request a page makes after its first minute presents an expired token. Measured 2026-11-22..29
-# (shadow logs joined with nginx): 1,488 owner-browser rows, reason session-expired, enforce_action 401, on acme,
-# acme and acme; 1,204 of the 1,277 that matched came from /pages/bulk-image-uploader.html (mostly .mp4 ranges).
+# (shadow logs joined with nginx): 1,488 owner-browser rows, reason session-expired, enforce_action 401, on three
+# tenants; 1,204 of the 1,277 that matched came from /pages/bulk-image-uploader.html (mostly .mp4 ranges).
 # The /pages/ asset gate solved the same thing with ovu_canvas_assets, scoped to /pages/ so it never reaches here.
 # This is its sibling for /uploads/: minted by routes/canvas.py on the SAME verified-viewer page serve, same TTL, same
 # per-instance key and tenant binding, under its own purpose label so neither grant stands in for the other. It is a
@@ -677,6 +678,131 @@ def _upload_asset_cookie_state() -> str:
     except Exception as exc:                            # noqa: BLE001 -- fail closed
         logger.warning('[uploads-auth] upload asset grant check failed: %s', exc)
         return 'invalid'
+
+
+def set_upload_asset_cookie(resp):
+    """Put a fresh owner-media grant on `resp`. Callers must have verified a Clerk viewer first."""
+    resp.set_cookie(UPLOAD_ASSET_COOKIE, mint_upload_asset_grant(), max_age=upload_asset_grant_ttl_s(),
+                    path='/uploads/', secure=True, httponly=True, samesite='Strict')
+    return resp
+
+
+# The app shell's own media (#620). routes/canvas.py mints the grant on a verified private-page serve, which covers
+# top-level canvas pages; the shell at / is not a canvas page, so it never got one. Its media leaned on the 50 s
+# __session refresh alone, which a suspended iOS tab throttles. The shell calls this from refreshSessionCookie
+# (src/app.js), with the fresh token it just took from Clerk. Only a verified Clerk session mints: NOT the agent
+# key (not a browser viewer) and NOT the grant itself (a grant must never renew itself without a session).
+@static_files_bp.route('/api/uploads/grant', methods=['POST'])
+def mint_upload_grant_for_shell():
+    if not UPLOADS_REQUIRE_AUTH:
+        return '', 204                      # /uploads/ is not gated here: nothing to grant
+    if not _upload_has_session():
+        return jsonify({'error': 'Unauthorized', 'code': 'auth_required'}), 401
+    resp = jsonify({'ok': True, 'ttl_s': upload_asset_grant_ttl_s()})
+    resp.headers['Cache-Control'] = 'no-store'
+    return set_upload_asset_cookie(resp)
+
+
+def _mint_signed_upload_response():
+    """Shared path/TTL validation + HMAC-SHA256 signing helper for upload sign endpoints."""
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({'ok': False, 'error': 'JSON object body required'}), 400
+
+    raw_path = body.get('path') if 'path' in body else body.get('file')
+    if not isinstance(raw_path, str):
+        return jsonify({'ok': False, 'error': 'path must be a non-empty string'}), 400
+    s = raw_path.strip()
+    if not s or '\x00' in s or '\\' in s or _CHUNK_CTRL_RE.search(s):
+        return jsonify({'ok': False, 'error': 'Invalid path'}), 400
+    if s.startswith('/uploads/'):
+        rel_raw = s[len('/uploads/'):]
+    else:
+        rel_raw = s.lstrip('/')
+    if not rel_raw or rel_raw.endswith('/'):
+        return jsonify({'ok': False, 'error': 'Invalid path'}), 400
+    parts = rel_raw.split('/')
+    if any(not p or p.startswith('.') or p in ('.', '..') for p in parts):
+        return jsonify({'ok': False, 'error': 'Invalid path'}), 400
+    rel_path = '/'.join(parts)
+
+    from services import upload_links
+
+    raw_ttl = body.get('ttl_s') if 'ttl_s' in body else body.get('ttl')
+    if raw_ttl is None:
+        ttl_s = upload_links.DEFAULT_TTL_SECONDS
+    else:
+        if isinstance(raw_ttl, bool) or not isinstance(raw_ttl, int):
+            return jsonify({'ok': False, 'error': 'ttl_s must be an integer'}), 400
+        if raw_ttl < 1 or raw_ttl > upload_links.MAX_TTL_SECONDS:
+            return jsonify({
+                'ok': False,
+                'error': f'ttl_s must be between 1 and {upload_links.MAX_TTL_SECONDS}',
+            }), 400
+        ttl_s = raw_ttl
+
+    if not upload_links.signing_configured():
+        return jsonify({'ok': False, 'error': 'uploads signing key not configured'}), 503
+
+    if _is_provenance_sidecar(rel_path):
+        return jsonify({'ok': False, 'error': 'File not found'}), 404
+
+    uploads_root = os.path.realpath(str(UPLOADS_DIR))
+    candidate_abs = os.path.join(uploads_root, *parts)
+    resolved_abs = os.path.realpath(candidate_abs)
+    if not (resolved_abs == uploads_root or resolved_abs.startswith(uploads_root + os.sep)):
+        return jsonify({'ok': False, 'error': 'Invalid path'}), 400
+    if resolved_abs == uploads_root or not os.path.isfile(resolved_abs):
+        return jsonify({'ok': False, 'error': 'File not found'}), 404
+
+    try:
+        signed = upload_links.sign(rel_path, ttl_s)
+    except upload_links.UploadLinkError as exc:
+        return jsonify({'ok': False, 'error': str(exc)}), 400
+
+    base = public_base_url().rstrip('/')
+    signed_url = base + signed['url']
+    query = signed['url'].split('?', 1)[1]
+    resp = jsonify({
+        'ok': True,
+        'path': rel_path,
+        'url': signed_url,
+        'query': query,
+        'exp': signed['exp'],
+        'ttl_s': ttl_s,
+    })
+    resp.headers['Cache-Control'] = 'no-store'
+    return resp
+
+
+@static_files_bp.route('/api/uploads/sign', methods=['POST'])
+def sign_upload_url():
+    """Mint a signed /uploads/<rel> URL for an existing file under UPLOADS_DIR (SEC-062).
+
+    Strictly X-Agent-Key only: anonymous callers and browser sessions (even a signed-in owner
+    without a valid X-Agent-Key) are refused with 401. Fail-closed when AGENT_API_KEY is unset.
+    """
+    if _upload_agent_key_state() != 'ok':
+        return jsonify({'ok': False, 'error': 'Unauthorized', 'code': 'agent_key_required'}), 401
+    return _mint_signed_upload_response()
+
+
+@static_files_bp.route('/api/uploads/share-link', methods=['POST'])
+def sign_upload_share_link():
+    """Mint a time-limited signed /uploads/<rel> URL for an authenticated browser session (SEC-062).
+
+    Used by Upload Center (bulk-image-uploader.html) Copy buttons so links pasted into external
+    tools verify via services/upload_links.py without opening /uploads/ publicly.
+    Requires a verified Clerk session (Bearer token or __session cookie) or valid X-Agent-Key.
+    Never accepts anonymous callers, expired/invalid tokens, or the upload-asset media cookie.
+    In open self-hosted mode (UPLOADS_REQUIRE_AUTH off and Clerk unconfigured), returns 204
+    like /api/uploads/grant so the UI knows uploads are not gated.
+    """
+    if not UPLOADS_REQUIRE_AUTH and not _clerk_configured():
+        return '', 204
+    if not (_upload_has_session() or _upload_agent_key_state() == 'ok'):
+        return jsonify({'ok': False, 'error': 'Unauthorized', 'code': 'auth_required'}), 401
+    return _mint_signed_upload_response()
 
 
 def _clerk_configured() -> bool:
@@ -753,7 +879,22 @@ def _chunk_done_marker(chunk_dir: Path, upload_id: str) -> Path:
     return chunk_dir / f'{upload_id}.done.json'
 
 
-def agent_upload_url(rel_path: str) -> str:
+def public_base_url() -> str:
+    """The origin a third party / the owner can reach this instance on.
+
+    The request host when it is public; an internal caller (the agent on http://openvoiceui:5001)
+    gets OVU_PUBLIC_BASE_URL or https://<JAMBOT_TENANT>.jam-bot.com (same rule as
+    routes/conversation.py _public_upload_url)."""
+    from urllib.parse import urlsplit
+    host = urlsplit(request.host_url).hostname or ''
+    if '.' in host and host != '127.0.0.1' and not host.startswith('openvoiceui'):
+        return f"https://{request.host}"
+    tenant = os.getenv('JAMBOT_TENANT', '').strip()
+    return (os.getenv('OVU_PUBLIC_BASE_URL', '').strip()
+            or (f"https://{tenant}.jam-bot.com" if tenant else request.host_url)).rstrip('/')
+
+
+def agent_upload_url(rel_path: str, *, ttl=None, always_sign: bool = False, base_url: str | None = None) -> str:
     """The absolute URL of one upload as handed to the AGENT (SEC-062).
 
     The agent passes this URL on to third parties that fetch it anonymously: Z.AI's analyze_image
@@ -763,16 +904,22 @@ def agent_upload_url(rel_path: str) -> str:
 
     Signed ONLY when a bare URL would really be denied (auth required AND mode enforce). In shadow
     and off the bare URL is still served, so it is returned unchanged: nothing a user sees changes.
+    always_sign=True is for a file under an always-private prefix (UPLOADS_PRIVATE_PREFIXES, e.g.
+    voice-stories/): it is denied in EVERY mode once auth is required, so it is signed whenever auth
+    is required. ttl overrides DEFAULT_TTL_SECONDS (the signer caps it); base_url overrides the
+    request host (an agent calling http://openvoiceui:5001 has no public host).
     Fails open to the bare URL (logged) when the instance has no usable signing key, which is
     exactly today's behaviour. The UI's own display URL ('url', relative) is never signed: the
     logged-in owner's session already grants it."""
-    bare = f"https://{request.host}/uploads/{rel_path}"
-    if not (UPLOADS_REQUIRE_AUTH and UPLOADS_AUTH_MODE == 'enforce'):
+    base = (base_url or f"https://{request.host}").rstrip('/')
+    bare = f"{base}/uploads/{rel_path}"
+    if not UPLOADS_REQUIRE_AUTH:
+        return bare
+    if not (always_sign or UPLOADS_AUTH_MODE == 'enforce' or _is_always_private_doc(rel_path)):
         return bare
     try:
         from services import upload_links
-        return upload_links.signed_url(rel_path, upload_links.DEFAULT_TTL_SECONDS,
-                                       base_url=f"https://{request.host}")
+        return upload_links.signed_url(rel_path, ttl or upload_links.DEFAULT_TTL_SECONDS, base_url=base)
     except Exception as exc:   # UploadLinkError (no key) or anything else: never fail the upload
         logger.warning('[uploads-auth] url_full left unsigned for %s: %s', str(rel_path)[:200], exc)
         return bare
@@ -1048,6 +1195,18 @@ def serve_emulator(filepath):
 #   session    — a valid Clerk token (the same check canvas pages use)
 #   signature  — ?exp=&sig= minted by services/upload_links.py with this instance's UPLOADS_SIGNING_KEY
 #   agent_key  — the internal X-Agent-Key header matching AGENT_API_KEY (same check as app.require_auth)
+#   upload_cookie — the owner-media grant a verified private-page serve (or the shell) sets (UPLOAD_ASSET_COOKIE)
+#   public_page — the file is embedded by a page served WITHOUT a session (is_public or an OS page): /uploads/ media
+#                 follows its page's is_public, like the /pages/ asset gate (routes/canvas.py public_upload_refs).
+#                 Single files only: never the listing, never an always-private area or a dotfile/sidecar.
+#                 The one exception is uploads/sms/ (inbound MMS): upload_cookie and public_page apply there too
+#                 (_upload_is_sms_only), so a canvas page's MMS photos load for the signed-in owner (the 60 s Clerk
+#                 token never refreshes inside an <img>) and for a public page's own embeds. field-dock/,
+#                 voice-clips/, always-private document extensions and instance prefixes stay session / signed link /
+#                 agent key only.
+#   public_file — exact relative path allowlisted in UPLOADS_PUBLIC_FILES (image extensions only; no wildcards, no
+#                 directories, no dotfiles/traversal, never private areas or always-private documents). Single files
+#                 only when not private.
 # Each would-deny row records the state of all three grants, so enforcement can be decided per consumer.
 # The would-deny log is a dotfile, so serve_upload never exposes it.
 # ---------------------------------------------------------------------------
@@ -1065,8 +1224,9 @@ _UPLOADS_SHADOW_MAX_BYTES = 5 * 1024 * 1024
 # symlinks cannot walk around them). An instance adds its own with UPLOADS_PRIVATE_PREFIXES
 # (comma-separated, e.g. "receipts/,leads/"); the built-in ones cannot be removed by env.
 # Top-level sms-*.jpg (sms-router MMS saves) are NOT here: they are deliberately public website
-# assets (sms-router app.py) and are used by public canvas pages; they wait for enforce mode.
-_BUILTIN_PRIVATE_PREFIXES = ('field-dock/', 'sms/')
+# assets (sms-router app.py) and are used by public canvas pages; under enforce, the ones a public page embeds
+# stay open through the public_page grant.
+_BUILTIN_PRIVATE_PREFIXES = ('field-dock/', 'sms/', 'voice-clips/')
 
 
 def _private_prefixes():
@@ -1074,12 +1234,24 @@ def _private_prefixes():
     out = list(_BUILTIN_PRIVATE_PREFIXES)
     for p in extra.split(','):
         p = p.strip().strip('/')
+        # An entry ending in '*' is a plain startswith on the relative path ('acme-estimate-*' covers
+        # acme-estimate-<anything>); every other entry stays a whole path segment.
+        wild = p.endswith('*')
+        p = p.rstrip('*').lstrip('/')
         if p and not p.startswith('.') and '..' not in p:
-            out.append(p + '/')
+            out.append(p if wild else p + '/')
     return tuple(out)
 
 
 _PROVENANCE_SIDECAR_SUFFIXES = ('.meta.json', '.social.json')
+
+# Always-private document/archive extensions (SEC-062 defense-in-depth): enforced as always-private
+# whenever CANVAS_REQUIRE_AUTH is on, regardless of UPLOADS_AUTH_MODE (shadow, off, or enforce).
+_ALWAYS_PRIVATE_DOC_EXTS = frozenset({'.pdf', '.docx', '.xlsx', '.csv', '.zip'})
+
+# Strict image-only extensions eligible for exact-file UPLOADS_PUBLIC_FILES allowlisting.
+# Explicitly excludes executable/active types (.svg, .html, .js) and all document/archive formats.
+_PUBLIC_FILE_IMAGE_EXTS = frozenset({'.jpg', '.jpeg', '.png', '.gif', '.webp', '.avif'})
 
 
 def _is_provenance_sidecar(filename):
@@ -1087,6 +1259,46 @@ def _is_provenance_sidecar(filename):
     on the last path part, so 'x.PNG.Meta.JSON' and 'sub/x.png.meta.json' are caught too."""
     name = Path(str(filename)).name.lower().rstrip('. ')
     return name.endswith(_PROVENANCE_SIDECAR_SUFFIXES)
+
+
+def _is_always_private_doc(filename) -> bool:
+    """True for sensitive document/archive extensions (.pdf, .docx, .xlsx, .csv, .zip), case-folded."""
+    if not filename:
+        return False
+    norm = str(filename).replace('\\', '/').strip().rstrip('. ')
+    return os.path.splitext(norm)[1].lower() in _ALWAYS_PRIVATE_DOC_EXTS
+
+
+def _normalize_public_file_entry(entry: str) -> str | None:
+    """Validate and normalize one UPLOADS_PUBLIC_FILES entry, returning exact rel path or None."""
+    s = (entry or '').strip()
+    if not s or s.endswith('/') or '\\' in s or '*' in s or '?' in s or '\x00' in s or _CHUNK_CTRL_RE.search(s):
+        return None
+    s = s.lstrip('/')
+    if not s:
+        return None
+    parts = s.split('/')
+    if any(not p or p.startswith('.') or p in ('.', '..') for p in parts):
+        return None
+    rel = '/'.join(parts)
+    if os.path.splitext(rel)[1].lower() not in _PUBLIC_FILE_IMAGE_EXTS:
+        return None
+    if _upload_is_private(rel) or _is_always_private_doc(rel) or _is_provenance_sidecar(rel):
+        return None
+    return rel
+
+
+def _uploads_public_files() -> frozenset[str]:
+    """Read UPLOADS_PUBLIC_FILES dynamically: exact image-only relative paths under uploads/."""
+    raw = os.getenv('UPLOADS_PUBLIC_FILES', '')
+    if not raw.strip():
+        return frozenset()
+    out = set()
+    for tok in re.split(r'[\s,;]+', raw):
+        norm = _normalize_public_file_entry(tok)
+        if norm:
+            out.add(norm)
+    return frozenset(out)
 
 
 def _upload_is_private(rel_path):
@@ -1134,7 +1346,7 @@ def _upload_session_state():
     except Exception:
         return 'invalid'
     # 'ok' here means it verified a moment after verify_clerk_token said no; the decision stands.
-    return why if why in ('expired', 'not-allowed', 'no-keys') else 'invalid'
+    return why if why in ('expired', 'not-allowed', 'allowlist-empty', 'no-keys') else 'invalid'
 
 
 def _upload_agent_key_state():
@@ -1154,18 +1366,68 @@ def _upload_signature_state(filename):
     return upload_links.verify('/uploads/' + filename, request.args.get('exp'), request.args.get('sig'))
 
 
-def _upload_grants(filename, listing=False, private=False):
+def _upload_public_page_state(filename):
+    """'ok' when a public page embeds exactly this file, else 'absent'. Fails closed."""
+    import posixpath
+    try:
+        rel = posixpath.normpath(str(filename).replace('\\', '/')).lstrip('/')
+        if not rel or rel.startswith('.') or '..' in rel.split('/'):
+            return 'absent'
+        from routes.canvas import public_upload_refs
+        return 'ok' if rel in public_upload_refs() else 'absent'
+    except Exception as exc:                            # noqa: BLE001 -- fail closed
+        logger.warning('[uploads-auth] public-page check failed: %s', exc)
+        return 'absent'
+
+
+def _upload_public_file_state(filename):
+    """'ok' when filename matches an exact image-only entry in UPLOADS_PUBLIC_FILES, else 'absent'."""
+    try:
+        rel = _normalize_public_file_entry(str(filename or ''))
+        if not rel:
+            return 'absent'
+        return 'ok' if rel in _uploads_public_files() else 'absent'
+    except Exception as exc:                            # noqa: BLE001 -- fail closed
+        logger.warning('[uploads-auth] public-file check failed: %s', exc)
+        return 'absent'
+
+
+def _upload_is_sms_only(filename, resolved_rel=None):
+    """True when the ONLY always-private area this request touches is the built-in uploads/sms/ (inbound MMS).
+    Judged on the path as requested AND the resolved path (a top-level symlink into sms/ counts). Any other
+    private prefix on either path (field-dock/, voice-clips/, an UPLOADS_PRIVATE_PREFIXES entry) -> False, so
+    the relaxed grants below never reach them."""
+    others = [p.lower() for p in _private_prefixes() if p.lower() != 'sms/']
+    saw_sms = False
+    for cand in (filename, resolved_rel):
+        if not cand:
+            continue
+        rel = str(cand).replace('\\', '/').strip('/').lower() + '/'
+        if any(rel.startswith(p) for p in others):
+            return False
+        if rel.startswith('sms/'):
+            saw_sms = True
+    return saw_sms
+
+
+def _upload_grants(filename, listing=False, private=False, owner_media=False):
     """Evaluate grants cheapest-first, stopping at the first that holds. Returns
     (granted_by or None, {grant: state}) — states are only complete when nothing granted.
     A listing (/api/uploads) has no signed-link grant: a signature opens one file, never the index.
     The owner-media cookie (UPLOAD_ASSET_COOKIE) opens public-area single files only: never the
-    listing, never an always-private area."""
+    listing, never an always-private area. So does public_page (a file a public page embeds).
+    Exception: owner_media=True (set only by _upload_access_denied for uploads/sms/, see _upload_is_sms_only)
+    lets those two grants through on that one private area. They stay exact-file: the cookie is the owner's
+    viewer grant and public_page names only files a page served without a session actually embeds."""
     states = {}
     checks = [('agent_key', _upload_agent_key_state)]
     if not listing:
         checks.append(('signature', lambda: _upload_signature_state(filename)))
-    if not listing and not private:
+    if not listing and (not private or owner_media):
         checks.append(('upload_cookie', _upload_asset_cookie_state))
+        checks.append(('public_page', lambda: _upload_public_page_state(filename)))
+    if not listing and not private:
+        checks.append(('public_file', lambda: _upload_public_file_state(filename)))
     checks.append(('session', _upload_session_state))
     for name, check in checks:
         states[name] = check()
@@ -1193,10 +1455,39 @@ def _upload_enforce_action(listing=False):
     return 'login-redirect' if (not listing and _upload_wants_html()) else '401'
 
 
+def _upload_shadow_rotate():
+    """The would-deny log is the SEC-062 enforce gate's evidence. A hard stop at the size cap blinded
+    it silently (one tenant stopped recording 2026-12-07 18:20Z), so a full log is RENAMED to
+    <log>.1 (older ones shift up to .N) and a fresh one started. Nothing is deleted: the file past
+    UPLOADS_SHADOW_KEEP is renamed to .old-<ts> (kept). Returns True when rows can be written again.
+    One loud line when it cannot."""
+    try:
+        log = Anchored(UPLOADS_DIR, UPLOADS_SHADOW_LOG)   # no-follow: the uploads dir is agent-writable
+        if not (log.exists() and log.stat().st_size > _UPLOADS_SHADOW_MAX_BYTES):
+            return True   # another worker already rotated it
+        keep = max(1, int(os.getenv('UPLOADS_SHADOW_KEEP', '10')))
+        last = log.sibling(f'{log.name}.{keep}')
+        if last.exists():   # never overwrite or delete: park it under a unique name
+            last.rename(log.sibling(f'{log.name}.old-{int(time.time())}-{os.getpid()}'))
+        for i in range(keep - 1, 0, -1):
+            src = log.sibling(f'{log.name}.{i}')
+            if src.exists():
+                src.rename(log.sibling(f'{log.name}.{i + 1}'))
+        log.rename(log.sibling(f'{log.name}.1'))
+        return True
+    except FileNotFoundError:
+        return True       # lost a rotation race to another worker: the log is fresh
+    except Exception as e:
+        logger.error('[uploads-auth] SHADOW LOG ROTATION FAILED, would-deny rows are NOT being recorded '
+                     '(SEC-062 gate blind): %s', e)
+        return False
+
+
 def _upload_shadow_record(filename, exists, states=None, reason=None, listing=False, mode=None):
     try:
         if UPLOADS_SHADOW_LOG.exists() and UPLOADS_SHADOW_LOG.stat().st_size > _UPLOADS_SHADOW_MAX_BYTES:
-            return
+            if not _upload_shadow_rotate():
+                return
         ref = request.headers.get('Referer', '')
         row = {
             'ts': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ'),
@@ -1213,7 +1504,7 @@ def _upload_shadow_record(filename, exists, states=None, reason=None, listing=Fa
         logger.warning('[uploads-auth] shadow record failed: %s', e)
 
 
-def _upload_access_denied(filename, exists, listing=False, private=False):
+def _upload_access_denied(filename, exists, listing=False, private=False, resolved_rel=None):
     """None = serve. Otherwise the deny response.
 
     Every route that serves bytes from UPLOADS_DIR calls this BEFORE checking existence:
@@ -1226,13 +1517,18 @@ def _upload_access_denied(filename, exists, listing=False, private=False):
     not a would-deny)."""
     if not UPLOADS_REQUIRE_AUTH:
         return None
-    # Every caller gets the private-area rule on the path as requested; callers that know the
-    # RESOLVED path (serve_upload, albums) also pass private= for it.
-    private = private or (not listing and _upload_is_private(filename))
+    # Every caller gets the private-area and always-private-doc rules on the path as requested;
+    # callers that know the RESOLVED path (serve_upload, albums) also pass resolved_rel= / private=.
+    private_doc = not listing and (
+        _is_always_private_doc(filename)
+        or (bool(resolved_rel) and _is_always_private_doc(resolved_rel))
+    )
+    private = private or (not listing and _upload_is_private(filename)) or private_doc
     always = listing or private
     if not always and UPLOADS_AUTH_MODE not in ('shadow', 'enforce'):
         return None
-    granted_by, states = _upload_grants(filename, listing=listing, private=private)
+    owner_media = bool(private and not listing and not private_doc and _upload_is_sms_only(filename, resolved_rel))
+    granted_by, states = _upload_grants(filename, listing=listing, private=private, owner_media=owner_media)
     if granted_by:
         return None
     reason = _upload_deny_reason(states)
@@ -1314,9 +1610,17 @@ def serve_upload(filename):
     if upload_path is None:
         return jsonify({"error": "Invalid path"}), 400
     # Uploads auth: decide access BEFORE answering whether the file exists (no 401/404 existence oracle).
-    # Private areas are judged on the RESOLVED path, so './', '//', '../' and symlinks cannot dodge them.
-    private = _upload_is_private(_upload_rel(upload_path)) or _upload_is_private(filename)
-    denied = _upload_access_denied(filename, upload_path.exists(), private=private)
+    # Private areas and always-private doc extensions are judged on the RESOLVED path, so './', '//',
+    # '../' and symlinks cannot dodge them.
+    resolved_rel = _upload_rel(upload_path)
+    private = (
+        _upload_is_private(resolved_rel)
+        or _upload_is_private(filename)
+        or _is_always_private_doc(resolved_rel)
+        or _is_always_private_doc(filename)
+    )
+    denied = _upload_access_denied(filename, upload_path.exists(), private=private,
+                                   resolved_rel=resolved_rel)
     if denied is not None:
         return denied
     if not upload_path.exists():
@@ -1357,6 +1661,12 @@ def serve_upload(filename):
         resp.headers['Content-Type'] = _DOWNLOAD_MIME.get(_ext, 'text/plain; charset=utf-8')
         resp.headers['Content-Disposition'] = (
             'attachment; filename="%s"' % Path(filename).name.replace('"', ''))
+    elif request.args.get('download'):
+        # ?download=1 on inert media (mp3/m4a/mp4/png/pdf...): force save-to-disk. iOS Safari ignores
+        # the `download` attribute, so a play-only open was the only outcome. Filename is the basename
+        # with anything outside [\w.- ] stripped (no quotes/CRLF/path); the file path itself is unchanged.
+        _dl = re.sub(r'[^\w.\- ]+', '', Path(filename).name).strip() or ('download' + _ext)
+        resp.headers['Content-Disposition'] = 'attachment; filename="%s"' % _dl
     resp.headers['X-Content-Type-Options'] = 'nosniff'
     # CSP by type (2026-08-02): the strict `sandbox; default-src 'none'` neutralizes stored
     # XSS in html/svg/js, but `sandbox` with no allowlist ALSO stops the browser's built-in
@@ -1393,6 +1703,7 @@ def serve_src(filepath):
         '.css': 'text/css',
         '.html': 'text/html',
         '.json': 'application/json',
+        '.glb': 'model/gltf-binary',   # the 3D character face's model (src/face/mascot/)
     }
     mime_type = mime_types.get(src_path.suffix.lower(), 'text/plain')
     resp = send_file(src_path, mimetype=mime_type)

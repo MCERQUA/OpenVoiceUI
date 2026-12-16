@@ -1,0 +1,5 @@
+# <path> <marker>: allow ONE marker in ONE file, only where the token is also an ordinary word there.
+# The token is also an ordinary word in each listed file (a stock TTS voice / sample name).
+config/tts-fallback.json 58ccdf29436d9c87121caa4a69d578a3f404dff2190890c7e34adb928f019b0f
+services/tts_fallback.py 58ccdf29436d9c87121caa4a69d578a3f404dff2190890c7e34adb928f019b0f
+static/voice-samples/resemble_Josh.wav 58ccdf29436d9c87121caa4a69d578a3f404dff2190890c7e34adb928f019b0f

@@ -44,6 +44,7 @@ export const CANVAS_SANDBOX_PERMISSIONS = [
     'allow-popups',
     'allow-popups-to-escape-sandbox',
     'allow-forms',
+    'allow-modals',
     'allow-top-navigation-by-user-activation',
     'allow-downloads',
     'allow-pointer-lock',

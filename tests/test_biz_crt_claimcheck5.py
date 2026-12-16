@@ -1,4 +1,4 @@
-"""Rules 1.5.0 regression set: gate-4 re-check #5 (docs/jambot/acme risk-claimcheck5-20261117.md) under
+"""Rules 1.5.0 regression set: gate-4 re-check #5 (docs/jambot/risk-transfer-claimcheck5-20261117.md) under
 host rulings E, F, P and C. Each case is written to FAIL on 3cd3d6b (rules 1.4.0) and pass here; positive controls
 say so in their name. The verbatim re-checker probes are tests/test_claimcheck5_probes{,_b}.py. Fake data only.
 
@@ -440,9 +440,9 @@ def test_watch_p_an_agent_unarchive_is_not_backed(h, dirs):
 def _cca_pols():
     return {
         'gl': {'line': 'gl', 'policy_number': 'GL-100', 'limits': {'each_occurrence': 2 * M, 'general_aggregate': 2 * M},
-               'producer_name': 'acme business Sandbox'},
+               'producer_name': 'Acme Risk Agency Sandbox'},
         'umbrella': {'line': 'umbrella', 'policy_number': 'UM-200', 'limits': {'each_occurrence': 5 * M},
-                     'producer_name': 'acme business Sandbox'},
+                     'producer_name': 'Acme Risk Agency Sandbox'},
     }
 
 

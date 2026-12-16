@@ -9,7 +9,7 @@
 # /ws/terminal handler (verify_probe.py) with:
 #   - a fake platform secret in the server's environment
 #   - a world-writable (0777) "db" dir mounted at /app/runtime/db
-#   - a 0644 key file mounted under <platform-dir>
+#   - a 0644 key file mounted under /mnt (as an operator mounts platform key files)
 #   - the tenant runtime's extra group (--group-add 1002)
 # Expected (sandbox):   UID=1500, no secret env names, every read/write denied,
 #                       WORKSPACE=writable, SU=denied, HELPER_REENTRY=denied,
@@ -70,7 +70,7 @@ run() {  # $1 = label, rest = extra docker args
         -e AGENT_API_KEY=probe-agent-key -e FAKE_PLATFORM_SECRET=probe-secret-value \
         -e CANVAS_REQUIRE_AUTH=true \
         -v "$WORK/db:/app/runtime/db" \
-        -v "$WORK/fake-keys.env:<platform-dir>/fake-keys.env:ro" \
+        -v "$WORK/fake-keys.env:/mnt/platform/fake-keys.env:ro" \
         "$@" --entrypoint python3 "$TAG" /app/deploy/terminal-sandbox/verify_probe.py
 }
 run "sandbox (hosted tenant, helper present)"

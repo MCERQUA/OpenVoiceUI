@@ -13,6 +13,25 @@ permissions:
   contents: read
 
 jobs:
+  # FAILS the run (not report-only): deployment-private material must never land in this public
+  # repo (host paths, private-network addresses, agent-mesh URIs, the names of businesses a
+  # hosted deployment serves). Same check runs inside the required `test` job via
+  # tests/test_public_hygiene.py, so it also gates merges.
+  public-hygiene:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+
+      - name: Public hygiene guard
+        run: python3 tools/check_public_hygiene.py
+
   security-scan:
     runs-on: ubuntu-latest
     timeout-minutes: 20

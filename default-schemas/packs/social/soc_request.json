@@ -1,0 +1,71 @@
+{
+  "collection": "soc_request",
+  "label": "Post change request",
+  "label_plural": "Post change requests",
+  "title_field": "kind",
+  "description": "A change asked of a post (text, image, regenerate, reschedule, other) by the owner, the team or the agent on someone's behalf (words kept verbatim in source.words). Closed by the edit that answers it (result_version).",
+  "required": [
+    "post",
+    "kind",
+    "state"
+  ],
+  "route_owned": "/api/biz/v1/soc",
+  "fields": {
+    "post": {
+      "type": "ref",
+      "label": "Post",
+      "ref": "soc_post"
+    },
+    "on_version": {
+      "type": "integer",
+      "label": "On version"
+    },
+    "kind": {
+      "type": "enum",
+      "label": "What kind of change",
+      "values": [
+        "change_text",
+        "change_image",
+        "regenerate_image",
+        "replace_image",
+        "reschedule",
+        "other"
+      ]
+    },
+    "notes": {
+      "type": "text",
+      "label": "What to change"
+    },
+    "mode": {
+      "type": "enum",
+      "label": "Image request",
+      "values": [
+        "regenerate",
+        "edit"
+      ]
+    },
+    "reference_files": {
+      "type": "list",
+      "label": "Reference pictures",
+      "items": "string"
+    },
+    "state": {
+      "type": "enum",
+      "label": "State",
+      "values": [
+        "open",
+        "in_work",
+        "done",
+        "declined"
+      ]
+    },
+    "result_version": {
+      "type": "integer",
+      "label": "Answered by version"
+    },
+    "job_ref": {
+      "type": "string",
+      "label": "Image job id (Mac lane)"
+    }
+  }
+}
