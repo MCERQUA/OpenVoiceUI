@@ -37,11 +37,10 @@ from services.safe_open import Anchored  # no-follow I/O (agent-writable dirs)
 
 logger = logging.getLogger(__name__)
 
-# Where installed plugins live (volume-mounted per client)
-PLUGIN_DIR = Path("/app/plugins")
-
-# Where the plugin catalog lives (read-only, shared across clients)
-PLUGIN_CATALOG_DIR = Path("/app/plugin-catalog")
+# Where installed plugins live. PLUGIN_DIR overrides; the Docker image sets
+# PLUGIN_DIR=/app/plugins (the documented volume mount). A bare install defaults to
+# runtime/plugins (gitignored, writable), never the bundled plugins/ source tree.
+from services.paths import PLUGIN_DIR, PLUGIN_CATALOG_DIR  # noqa: E402
 
 # Remote plugin registry — community plugins on GitHub
 REMOTE_REGISTRY_URL = os.getenv(
@@ -584,7 +583,13 @@ def load_plugins(app):
       - Serves plugin static assets
       - Builds the plugin registry
     """
-    PLUGIN_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        PLUGIN_DIR.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        # A read-only or foreign plugin dir must not stop the server from booting.
+        logger.warning("Plugin system: cannot create %s (%s); no plugins loaded. "
+                       "Set PLUGIN_DIR to a writable directory.", PLUGIN_DIR, exc)
+        return 0
 
     count = 0
     for plugin_dir in sorted(PLUGIN_DIR.iterdir()):

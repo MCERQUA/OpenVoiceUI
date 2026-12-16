@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import time
 import urllib.error
@@ -361,6 +362,96 @@ def _leads(base, tenant, now):
                    reason=f'{real} lead{"s" if real != 1 else ""}, none waiting')
 
 
+_DOMAIN_LIKE_RE = re.compile(r'^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$')
+
+
+def _site_section(base, tenant, seo_domains):
+    """Per-tenant Website section from :6350/api/websites/available + SEO domains.
+
+    Always honest (zero fake green):
+      * Published domain(s) in catalog -> state=live, verdict=ok (explicitly notes uptime is not polled)
+      * Static site dir(s) in workspace only, no published domain -> state=live, verdict=warn
+      * Domain on file via SEO only, no website catalog folder -> state=live, verdict=warn
+      * Nothing configured -> state=empty, verdict=unknown
+      * Platform endpoint absent/404 -> honest fallback (not_built when SEO domains exist, else empty)
+      * Cross-tenant answer -> refused (state=unreachable, verdict=unknown)
+    """
+    try:
+        avail = _get(base, '/api/websites/available', tenant)
+    except Unreachable:
+        if seo_domains:
+            return section('site', verdict='unknown', state='not_built', source='platform',
+                           counts={'domains': len(seo_domains)}, domains=seo_domains,
+                           reason='Website on file; whether it is up is not measured by this backend yet')
+        return section('site', verdict='unknown', state='empty', source='platform', counts={'domains': 0},
+                       domains=[], reason='No website configured yet')
+
+    if not isinstance(avail, dict) or not isinstance(avail.get('websites'), list):
+        return _unknown('site', 'Website unknown: the website catalog answered without a site list')
+    if avail.get('tenant') and avail.get('tenant') != tenant:
+        return _unknown('site', 'Website unknown: the website catalog answered for another business (refused)')
+
+    raw_sites = [w for w in avail['websites'] if isinstance(w, dict)]
+    workspace_sites = []
+    published_domains = set()
+    with_ai = 0
+    with_topical_map = 0
+    for w in raw_sites:
+        folder = str(w.get('folder') or w.get('domain') or w.get('name') or '').strip()
+        dom = str(w.get('domain') or '').strip().lower()
+        if not folder and not dom:
+            continue
+        if w.get('hasAI') is True:
+            with_ai += 1
+        if w.get('hasTopicalMap') is True:
+            with_topical_map += 1
+        if dom and _DOMAIN_LIKE_RE.match(dom):
+            published_domains.add(dom)
+        elif folder and _DOMAIN_LIKE_RE.match(folder.lower()):
+            published_domains.add(folder.lower())
+        if w.get('source') == 'workspace' or (not w.get('external') and not dom):
+            workspace_sites.append(folder)
+
+    pub_sorted = sorted(published_domains)
+    all_domains = sorted(set(seo_domains) | published_domains)
+    counts = {
+        'sites': len(raw_sites),
+        'workspace_sites': len(workspace_sites),
+        'domains': len(all_domains),
+        'published_domains': len(pub_sorted),
+        'with_ai': with_ai,
+        'with_topical_map': with_topical_map,
+    }
+
+    if pub_sorted:
+        primary = pub_sorted[0]
+        extra_ws = (f', {len(workspace_sites)} static site dir{"s" if len(workspace_sites) != 1 else ""}'
+                    if workspace_sites else '')
+        return section(
+            'site', verdict='ok', state='live', source='platform', counts=counts,
+            domains=all_domains, primary_url=f'https://{primary}',
+            reason=f'{len(pub_sorted)} published domain{"s" if len(pub_sorted) != 1 else ""} configured '
+                   f'({primary}){extra_ws}; live uptime is not polled here',
+        )
+    if workspace_sites:
+        return section(
+            'site', verdict='warn', state='live', source='platform', counts=counts,
+            domains=all_domains, primary_url=None,
+            reason=f'{len(workspace_sites)} static site dir{"s" if len(workspace_sites) != 1 else ""} in workspace; '
+                   'no published domain configured yet',
+        )
+    if all_domains:
+        return section(
+            'site', verdict='warn', state='live', source='platform', counts=counts,
+            domains=all_domains, primary_url=f'https://{all_domains[0]}',
+            reason=f'Domain on file via SEO ({all_domains[0]}); no site folder in website catalog yet',
+        )
+    return section(
+        'site', verdict='unknown', state='empty', source='platform', counts=counts,
+        domains=[], primary_url=None, reason='No website configured yet',
+    )
+
+
 def _seo_and_site(base, tenant, now):
     try:
         proj = _get(base, '/api/seo/projects', tenant)
@@ -389,13 +480,7 @@ def _seo_and_site(base, tenant, now):
             seo = section('seo', verdict='ok', state='live', source='platform', counts=counts, last_activity=last,
                           reason=f'{len(reports)} SEO report{"s" if len(reports) != 1 else ""}, newest '
                                  f'{age if age is not None else "?"} days old')
-    if domains:
-        site = section('site', verdict='unknown', state='not_built', source='platform',
-                       counts={'domains': len(domains)}, domains=domains,
-                       reason='Website on file; whether it is up is not measured by this backend yet')
-    else:
-        site = section('site', verdict='unknown', state='empty', source='platform', counts={'domains': 0},
-                       domains=[], reason='No website on file yet')
+    site = _site_section(base, tenant, domains)
     return seo, site
 
 
