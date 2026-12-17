@@ -81,7 +81,8 @@ class Provider:
         else:
             r.json.return_value = {'candidates': [{'content': {'parts': [{'inlineData': {
                 'mimeType': 'image/png', 'data': base64.b64encode(PNG).decode()}}]}}],
-                'images': [{'url': 'https://fal.media/x.png'}]}
+                'images': [{'url': 'https://fal.media/x.png'}],
+                'data': [{'b64_json': base64.b64encode(PNG).decode()}]}   # HF/nscale shape (the default model)
         return r
 
 
@@ -92,6 +93,7 @@ def provider(tmp_path, monkeypatch):
     monkeypatch.delenv('IMAGE_GEN_AGENT_ROUTE', raising=False)
     monkeypatch.delenv('IMAGE_GEN_AGENT_SEND_TO', raising=False)
     monkeypatch.setattr(image_gen, 'GEMINI_KEY', 'test-gemini-key')
+    monkeypatch.setattr(image_gen, 'HF_TOKEN', 'test-hf-token')
     monkeypatch.setattr(image_gen, 'UPLOADS_DIR', tmp_path)
     monkeypatch.setattr(image_gen, 'AI_DESIGNS_MANIFEST', tmp_path / 'ai-designs-manifest.json')
     monkeypatch.setattr(image_gen, 'log_spend', lambda *a, **k: None)
