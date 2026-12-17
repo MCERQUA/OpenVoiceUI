@@ -13,7 +13,7 @@ None of them is in the repo or in UNSCANNED_TENANT_PLUGIN_MODULES.
 
 Plus one module the PR lists as LOW that is reachable with the agent key and writes
 outside its directory (bighead create_agent, fixture = byte copy of the module live on
-bhb/kai/mike/phatty/test-dev, sha256 9183ce5a...).
+several tenants, sha256 9183ce5a...).
 
 Asserts the SAFE outcome: FAILED means the gap is real.
 """
