@@ -897,3 +897,28 @@ def test_duplicate_hub_view_id_and_missing_import_and_sgp_collision_raise(monkey
     )
     with pytest.raises(ExtensionLoadError, match='collides with existing route'):
         load_extensions(app, ext_dir=sgp_clash)
+
+
+def test_biz_rejected_tenant_param_generic_ext_metering(monkeypatch, tmp_path):
+    """Generic API-segment metering records rejected_tenant_param for extension namespaces without hardcoding."""
+    app = _make_base_app(monkeypatch, tmp_path)
+    usage_log = tmp_path / 'sampleext-usage.jsonl'
+    app.config['SAMPLEEXT_USAGE_LOG'] = str(usage_log)
+    app.config['SAMPLEEXT_UPLOADS_DIR'] = str(tmp_path / 'uploads')
+
+    c = app.test_client()
+    r = c.get('/api/biz/v1/sampleext/items?tenant=other')
+    assert r.status_code == 400
+    assert (r.get_json() or {}).get('code') == 'tenant_param_refused'
+    rows = [json.loads(ln) for ln in usage_log.read_text(encoding='utf-8').splitlines() if ln.strip()]
+    assert len(rows) == 1
+    assert rows[0]['api'] == 'sampleext'
+    assert rows[0]['caller'] == 'rejected_tenant_param'
+    assert rows[0]['outcome'] == 'denied'
+    assert rows[0]['rc'] == 400
+
+    # Negative control: namespace with no config override and no loaded extension writes nothing to sampleext log
+    r2 = c.get('/api/biz/v1/unconfigured/items?tenant=other')
+    assert r2.status_code == 400
+    assert len([ln for ln in usage_log.read_text(encoding='utf-8').splitlines() if ln.strip()]) == 1
+
