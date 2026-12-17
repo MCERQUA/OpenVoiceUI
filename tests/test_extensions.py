@@ -900,25 +900,57 @@ def test_duplicate_hub_view_id_and_missing_import_and_sgp_collision_raise(monkey
 
 
 def test_biz_rejected_tenant_param_generic_ext_metering(monkeypatch, tmp_path):
-    """Generic API-segment metering records rejected_tenant_param for extension namespaces without hardcoding."""
+    """Generic API-segment metering records rejected_tenant_param strictly for ext-registered namespaces (host 312 #2)."""
     app = _make_base_app(monkeypatch, tmp_path)
-    usage_log = tmp_path / 'sampleext-usage.jsonl'
-    app.config['SAMPLEEXT_USAGE_LOG'] = str(usage_log)
-    app.config['SAMPLEEXT_UPLOADS_DIR'] = str(tmp_path / 'uploads')
+    ext_dir = tmp_path / 'meter-ext'
+    (ext_dir / 'py').mkdir(parents=True)
+    (ext_dir / 'py' / 'meter_ext_mod.py').write_text(
+        'def register(bp, api, ctx):\n'
+        '    @bp.get(f"{api}/sampleext/items")\n'
+        '    def _sampleext_items():\n'
+        '        return {"ok": True}\n',
+        encoding='utf-8',
+    )
+    (ext_dir / 'ext.json').write_text(
+        json.dumps({
+            'schema': 'ovu-ext/1',
+            'name': 'meter-ext',
+            'version': '1.0.0',
+            'python_paths': ['py'],
+            'biz_registrars': ['meter_ext_mod:register'],
+        }),
+        encoding='utf-8',
+    )
+    load_extensions(app, ext_dir=ext_dir)
+
+    brand_kit_log = tmp_path / 'brand-kit-usage.jsonl'
+    app.config['BRAND_KIT_USAGE_LOG'] = str(brand_kit_log)
+    app.config['BRAND_KIT_UPLOADS_DIR'] = str(tmp_path / 'uploads')
 
     c = app.test_client()
+    # Positive control: ext-registered namespace /api/biz/v1/sampleext/* IS metered (even via fallback log)
     r = c.get('/api/biz/v1/sampleext/items?tenant=other')
     assert r.status_code == 400
     assert (r.get_json() or {}).get('code') == 'tenant_param_refused'
-    rows = [json.loads(ln) for ln in usage_log.read_text(encoding='utf-8').splitlines() if ln.strip()]
+    rows = [json.loads(ln) for ln in brand_kit_log.read_text(encoding='utf-8').splitlines() if ln.strip()]
     assert len(rows) == 1
     assert rows[0]['api'] == 'sampleext'
     assert rows[0]['caller'] == 'rejected_tenant_param'
     assert rows[0]['outcome'] == 'denied'
     assert rows[0]['rc'] == 400
 
-    # Negative control: namespace with no config override and no loaded extension writes nothing to sampleext log
-    r2 = c.get('/api/biz/v1/unconfigured/items?tenant=other')
+    # Negative control: non-extension core segment (/leads?tenant=other) with ext loaded is NOT metered into BRAND_KIT_USAGE_LOG
+    r2 = c.get('/api/biz/v1/leads?tenant=other')
     assert r2.status_code == 400
-    assert len([ln for ln in usage_log.read_text(encoding='utf-8').splitlines() if ln.strip()]) == 1
+    assert (r2.get_json() or {}).get('code') == 'tenant_param_refused'
+    rows_after = [json.loads(ln) for ln in brand_kit_log.read_text(encoding='utf-8').splitlines() if ln.strip()]
+    assert len(rows_after) == 1, f'Non-ext namespace leaked into BRAND_KIT_USAGE_LOG: {rows_after}'
+
+    # Explicit config override (<SEG>_USAGE_LOG) also works independently
+    custom_log = tmp_path / 'customext-usage.jsonl'
+    app.config['CUSTOMEXT_USAGE_LOG'] = str(custom_log)
+    r3 = c.get('/api/biz/v1/customext/items?tenant=other')
+    assert r3.status_code == 400
+    c_rows = [json.loads(ln) for ln in custom_log.read_text(encoding='utf-8').splitlines() if ln.strip()]
+    assert len(c_rows) == 1 and c_rows[0]['api'] == 'customext'
 
