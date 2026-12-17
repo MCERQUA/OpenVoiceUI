@@ -108,6 +108,23 @@ def _cleanup_versions(page_stem: str, suffix: str = '.html') -> None:
             pass
 
 
+def _scan_saved_page(filename: str, content: bytes) -> None:
+    """Advisory browser-storage check on a page saved since startup (new or changed).
+
+    Catches the writes that never pass the API guard - above all the agent's direct
+    file write to workspace/canvas-pages/. Records a [probation] finding the agent sees
+    on its next turn; never blocks, modifies or reverts the page
+    (services/canvas_storage_findings.py). Pages already on disk at startup are not
+    re-reported here (the host-side daily linter covers those).
+    """
+    try:
+        from services.canvas_storage_findings import is_page, record_scan
+        if is_page(filename):
+            record_scan(filename, content, source='file-write')
+    except Exception as exc:
+        logger.debug(f'Canvas storage scan skipped for {filename}: {exc}')
+
+
 def _initial_scan() -> None:
     """Scan all existing pages and record their hashes (no versioning on startup)."""
     if not CANVAS_PAGES_DIR.exists():
@@ -153,10 +170,12 @@ def _check_for_changes() -> None:
                         _save_version(filename, old_content)
                     _file_hashes[filename] = new_hash
                     _file_contents[filename] = content
+                    _scan_saved_page(filename, content)
             else:
                 # New file — just record it (no previous version to save)
                 _file_hashes[filename] = new_hash
                 _file_contents[filename] = content
+                _scan_saved_page(filename, content)
 
         except Exception as exc:
             logger.debug(f'Version check: could not read {filename}: {exc}')
