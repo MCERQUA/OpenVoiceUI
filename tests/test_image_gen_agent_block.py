@@ -81,7 +81,8 @@ class Provider:
         else:
             r.json.return_value = {'candidates': [{'content': {'parts': [{'inlineData': {
                 'mimeType': 'image/png', 'data': base64.b64encode(PNG).decode()}}]}}],
-                'images': [{'url': 'https://fal.media/x.png'}]}
+                'images': [{'url': 'https://fal.media/x.png'}],
+                'data': [{'b64_json': base64.b64encode(PNG).decode()}]}   # HF/nscale shape (the default model)
         return r
 
 
