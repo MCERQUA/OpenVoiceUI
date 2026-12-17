@@ -132,7 +132,7 @@ def _spend_guard(op: str, text: str, title: str, body: dict):
         owner_ok = str(body.get('owner_confirmed', '')).lower() in ('1', 'true', 'yes')
         now = time.time()
         prior = suno_guard.load_submissions(GENERATED_MUSIC_DIR / 'suno-task-log.jsonl',
-                                            since_epoch=now - 2 * 86400)
+                                            since_epoch=now - 2 * 86400, root=GENERATED_MUSIC_DIR)
         verdict = suno_guard.evaluate(prior, op=op, fp=fp, now=now, owner_confirmed=owner_ok,
                                       daily_cap=suno_guard.daily_cap())
         if not verdict['reasons']:
@@ -143,7 +143,7 @@ def _spend_guard(op: str, text: str, title: str, body: dict):
                'day_count': verdict['day_count'], 'retry_count': verdict['retry_count'],
                'reasons': verdict['reasons'], 'tenant': _RECEIPT_TENANT}
         try:
-            with open(GENERATED_MUSIC_DIR / 'suno-guard-log.jsonl', 'a') as f:
+            with Anchored(GENERATED_MUSIC_DIR, GENERATED_MUSIC_DIR / 'suno-guard-log.jsonl').open('a') as f:
                 f.write(json.dumps(row) + '\n')
         except Exception:
             pass

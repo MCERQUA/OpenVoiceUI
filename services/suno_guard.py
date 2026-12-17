@@ -111,12 +111,14 @@ def _epoch(ts) -> float:
         return 0.0
 
 
-def load_submissions(task_log_path, since_epoch: float = 0.0) -> list:
+def load_submissions(task_log_path, since_epoch: float = 0.0, root=None) -> list:
     """Submitted generation rows from one tenant's suno-task-log.jsonl, oldest first, deduped on
     task_id (the log may duplicate rows by design). Each: {ts, op, task_id, fp}. Unreadable -> []."""
     subs, seen = [], set()
     try:
-        with open(task_log_path, encoding='utf-8', errors='replace') as f:
+        from pathlib import Path
+        from services.safe_open import Anchored  # no-follow read (agent-writable dir)
+        with Anchored(root or Path(task_log_path).parent, task_log_path).open(encoding='utf-8', errors='replace') as f:
             for line in f:
                 if '"submitted"' not in line:
                     continue
