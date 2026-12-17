@@ -1339,18 +1339,6 @@ def canvas_pages_proxy(path):
     if _m:
         _qs = request.query_string.decode('utf-8', errors='replace')
         return redirect('/pages/' + _m.group(1) + ('?' + _qs if _qs else ''), code=301)
-    # Addendum 4 (host 043/044, Mike 2026-12-14): legacy /pages/takeoff-viewer.html?job=<job>
-    # redirects cleanly into the native JamDash Takeoffs dashboard (/hub/#/takeoffs/<job>/measurements)
-    # on every tenant so owners never hit 404 when no standalone HTML file exists. /hub/ enforces Clerk auth.
-    if path == 'takeoff-viewer.html':
-        _job = str(request.args.get('job') or '').strip()
-        _rev = str(request.args.get('rev') or '').strip()
-        if re.fullmatch(r'[a-z0-9][a-z0-9-]{2,63}', _job):
-            _dest = f'/hub/#/takeoffs/{_job}/measurements'
-            if re.fullmatch(r'rev-[a-z0-9-]+', _rev, re.I):
-                _dest += f'?rev={_rev}'
-            return redirect(_dest, code=302)
-        return redirect('/hub/#/takeoffs', code=302)
     if _platform_page_reserved(path):
         # A file the agent dropped under a platform staff page's name is never served as a canvas page
         # (review M4): the real one lives on the staff origin only.

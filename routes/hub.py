@@ -302,7 +302,7 @@ def hub_client_log():
 def shared_jamdash_css():
     """Serve the vendored stamped JamDash token stylesheet same-origin on every tenant.
 
-    Public static CSS design tokens only (zero tenant data), so Hub, Takeoff,
+    Public static CSS design tokens only (zero tenant data), so Hub, extensions,
     and canvas pages can all link /shared/jamdash.css under strict style-src 'self'
     CSP without cross-origin exceptions.
     """

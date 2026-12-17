@@ -586,32 +586,33 @@ def _authenticate():
                 uploads_dir=current_app.config.get('BRAND_KIT_UPLOADS_DIR'),
                 usage_log_path=current_app.config.get('BRAND_KIT_USAGE_LOG'),
             )
-        elif request.path.startswith(API + '/takeoff'):
-            from services.biz import metering as _metering
-            _metering.record_api_usage(
-                api='takeoff',
-                tool=f'{request.method} {request.path}',
-                tenant=_brand_kit.resolve_server_tenant(),
-                caller='rejected_tenant_param',
-                outcome='denied',
-                rc=400,
-                dur_ms=0,
-                uploads_dir=current_app.config.get('TAKEOFF_UPLOADS_DIR') or current_app.config.get('BRAND_KIT_UPLOADS_DIR'),
-                usage_log_path=current_app.config.get('TAKEOFF_USAGE_LOG') or current_app.config.get('BRAND_KIT_USAGE_LOG'),
-            )
+        else:
+            # Generic API-segment metering for extension-registered namespaces when an explicit
+            # <SEG>_USAGE_LOG / <SEG>_UPLOADS_DIR override is configured or extensions are loaded.
+            _rest = request.path[len(API) + 1:].split('/', 1)[0]
+            _seg = re.sub(r'[^a-z0-9_]', '', _rest.lower().replace('-', '_'))
+            if _seg:
+                _u_log = current_app.config.get(f'{_seg.upper()}_USAGE_LOG')
+                _u_dir = current_app.config.get(f'{_seg.upper()}_UPLOADS_DIR')
+                from services import extensions as _extensions
+                if _u_log or _u_dir or _extensions.get_registry(current_app).extensions:
+                    from services.biz import metering as _metering
+                    _metering.record_api_usage(
+                        api=_seg,
+                        tool=f'{request.method} {request.path}',
+                        tenant=_brand_kit.resolve_server_tenant(),
+                        caller='rejected_tenant_param',
+                        outcome='denied',
+                        rc=400,
+                        dur_ms=0,
+                        uploads_dir=_u_dir or current_app.config.get('BRAND_KIT_UPLOADS_DIR'),
+                        usage_log_path=_u_log or current_app.config.get('BRAND_KIT_USAGE_LOG'),
+                    )
         return _fail(400, 'tenant_param_refused',
                      'The business backend serves only this container\'s tenant; it never takes a tenant parameter')
     is_upload = request.method == 'POST' and request.path == API + '/files'
-    is_takeoff_part = (
-        request.method == 'PUT'
-        and request.path.startswith(API + '/takeoff/jobs/')
-        and '/files/' in request.path
-        and '/part/' in request.path
-    )
     if is_upload:
         cap = FILE_MAX_BYTES + 64 * 1024
-    elif is_takeoff_part:
-        cap = 16 * 1024 * 1024 + 64 * 1024
     else:
         from services import extensions as _extensions
         ext_limit = _extensions.match_body_limit(request.method, request.path)
@@ -623,7 +624,7 @@ def _authenticate():
             cap = MAX_BODY_BYTES
     if request.content_length and request.content_length > cap:
         return _fail(413, 'body_too_large', 'Request body is larger than '
-                     + ('the chunk limit (16 MB)' if is_takeoff_part else ('the file store limit' if is_upload else '1 MB')))
+                     + ('the file store limit' if is_upload else '1 MB'))
 
     presented = request.headers.get('X-Agent-Key')
     expected = os.getenv('AGENT_API_KEY', '').strip()
@@ -730,9 +731,6 @@ def _authenticate():
         if 'tenant' in request.form:
             return _fail(400, 'tenant_param_refused',
                          'The business backend serves only this container\'s tenant; never send a tenant')
-    elif is_takeoff_part:
-        # Raw binary chunk upload (<=16 MB); query/header tenant checks already ran above.
-        return None
     elif request.method in ('POST', 'PATCH', 'PUT'):
         if ext_limit is not None and ext_limit.raw_body:
             # Extension-declared raw/chunk upload; query/header tenant checks already ran above.
@@ -1787,10 +1785,6 @@ FEED_ROUTES = _register_feed(biz_bp, API, PackContext)
 # ── the hub Ask box (jamhub-ops): POST /hub-ask, lane derived from this container's tenant ──
 from routes.biz_hub_ask import register as _register_hub_ask  # noqa: E402
 HUB_ASK_ROUTES = _register_hub_ask(biz_bp, API, PackContext)
-
-# ── per-tenant takeoff API (P2 read + view-state + state routes): /api/biz/v1/takeoff/... ──
-from routes.biz_takeoff import register as _register_takeoff  # noqa: E402
-TAKEOFF_ROUTES = _register_takeoff(biz_bp, API, PackContext)
 
 # ── per-tenant quoting API (read-only job board, job detail, estimate image): /api/biz/v1/quoting/... ──
 from routes.biz_quoting import register as _register_quoting  # noqa: E402
