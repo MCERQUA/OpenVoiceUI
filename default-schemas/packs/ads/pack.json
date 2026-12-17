@@ -1,7 +1,7 @@
 {
   "name": "ads",
   "prefix": "ads",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "label": "Advertising hub",
   "description": "The human-authored half of a business's Ads Hub, as records instead of workspace files: per-business ads settings, the owner's requests (as tasks), updates and alerts, the test board, go-live steps and change requests. Measured ad numbers are NOT here: they live in the platform ads store (/api/ads/v1, filled only by the read-only collector) and reach the Hub through /api/biz/v1/hub/summary. Every record has an open text body the agent can write freely.",
   "hooks": "ads",
@@ -13,7 +13,8 @@
     "ads_build_request",
     "ads_copy",
     "ads_creative",
-    "ads_readiness_item"
+    "ads_readiness_item",
+    "ads_proposal"
   ],
   "extends": {
     "task": {

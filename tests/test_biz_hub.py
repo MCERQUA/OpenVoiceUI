@@ -592,3 +592,36 @@ def test_tenant_b_cannot_read_or_write_tenant_a_ads_records(env, anon, monkeypat
         assert r.status_code == 503 and r.get_json()['code'] == 'biz_tenant_mismatch'
     finally:
         _close(app_x)
+
+
+# ── ads money rails (2026-12-07): limits + spend watcher verdict pass through for the ceiling tiles ─
+def test_ads_guard_passes_limits_and_spend_watch_for_this_business(client, owner, platform):
+    live = _ads_live()
+    live['/api/ads/v1/meta'].update({
+        'limits': {'set': False, 'daily_budget_ceiling_micros': None, 'max_cpc_micros': None,
+                   'monthly_cap_micros': None, 'off_switch': 'dry_run', 'error': None, 'source': 'x'},
+        'spend_watch': {'verdict': 'FIRE', 'ts': _iso(NOW), 'why': 'spent with no ceiling',
+                        'findings': [{'code': 'no_ceiling', 'level': 'stop', 'text': 'no ceiling set'},
+                                     {'code': 'x', 'level': 'loud', 'text': 'y'}],
+                        'numbers': {'mtd_cost_micros': 316_610_000, 'days_elapsed': 6, 'secret': 'never'}}})
+    platform.ads = live
+    sec = client.get(f'{B}/hub/summary').get_json()['sections']['ads']
+    g = sec['guard']
+    assert g['limits'] == {'daily_budget_ceiling_micros': None, 'max_cpc_micros': None, 'monthly_cap_micros': None,
+                           'set': False, 'off_switch': 'dry_run', 'error': False}
+    sw = g['spend_watch']
+    assert sw['verdict'] == 'FIRE' and sw['probation'] is True
+    assert [f['code'] for f in sw['findings']] == ['no_ceiling', 'x'] and sw['findings'][1]['level'] == 'warn'
+    assert sw['numbers'] == {'mtd_cost_micros': 316_610_000, 'days_elapsed': 6}      # only the known numbers
+
+
+def test_ads_guard_is_none_when_the_store_predates_it_and_never_from_another_business(client, owner, platform):
+    from services.biz import hub
+    platform.ads = _ads_live()
+    assert client.get(f'{B}/hub/summary').get_json()['sections']['ads']['guard'] is None
+    hub.clear_cache()
+    other = _ads_live(answer_as='tenant-b')
+    other['/api/ads/v1/meta']['limits'] = {'daily_budget_ceiling_micros': 1_000_000}
+    platform.ads = other
+    sec = client.get(f'{B}/hub/summary').get_json()['sections']['ads']
+    assert 'guard' not in sec and sec['verdict'] == 'unknown'
