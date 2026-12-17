@@ -587,15 +587,15 @@ def _authenticate():
                 usage_log_path=current_app.config.get('BRAND_KIT_USAGE_LOG'),
             )
         else:
-            # Generic API-segment metering for extension-registered namespaces when an explicit
-            # <SEG>_USAGE_LOG / <SEG>_UPLOADS_DIR override is configured or extensions are loaded.
+            # Generic API-segment metering strictly for extension-registered /api/biz/v1/<seg>
+            # namespaces or explicit <SEG>_USAGE_LOG / <SEG>_UPLOADS_DIR config overrides.
             _rest = request.path[len(API) + 1:].split('/', 1)[0]
             _seg = re.sub(r'[^a-z0-9_]', '', _rest.lower().replace('-', '_'))
             if _seg:
                 _u_log = current_app.config.get(f'{_seg.upper()}_USAGE_LOG')
                 _u_dir = current_app.config.get(f'{_seg.upper()}_UPLOADS_DIR')
                 from services import extensions as _extensions
-                if _u_log or _u_dir or _extensions.get_registry(current_app).extensions:
+                if _u_log or _u_dir or _extensions.is_ext_biz_namespace(_seg, current_app):
                     from services.biz import metering as _metering
                     _metering.record_api_usage(
                         api=_seg,

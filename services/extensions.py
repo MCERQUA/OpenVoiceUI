@@ -222,6 +222,7 @@ class ExtensionRegistry:
     hub_asset_roots: dict[str, tuple[Path, frozenset[Path], tuple[Path, ...]]] = field(default_factory=dict)
     hub_admin_only_assets: dict[str, tuple[frozenset[Path], tuple[Path, ...]]] = field(default_factory=dict)
     legacy_redirects: dict[str, LegacyRedirectRule] = field(default_factory=dict)
+    biz_namespaces: frozenset[str] = field(default_factory=frozenset)
     added_sys_paths: tuple[str, ...] = ()
 
 
@@ -231,6 +232,20 @@ EMPTY_REGISTRY = ExtensionRegistry()
 _biz_registrar_hook: Callable[[Flask, str, list[Callable[..., Any]]], None] | None = None
 # Tracks (resolved_root_str, registrar_spec) already bound onto the primary biz blueprint at import time.
 _bound_biz_registrars: dict[tuple[str, str], str] = {}
+# Tracks normalized /api/biz/v1/<seg> namespaces registered by each bound registrar.
+_bound_biz_namespaces: dict[tuple[str, str], frozenset[str]] = {}
+
+
+def _extract_biz_namespace(rule: str, api_prefix: str = '/api/biz/v1') -> str | None:
+    """Return normalized first path segment under /api/biz/v1/<seg>/..., or None."""
+    pref = api_prefix.rstrip('/') + '/'
+    if not rule.startswith(pref):
+        return None
+    rest = rule[len(pref):].split('/', 1)[0]
+    if not rest or '<' in rest:
+        return None
+    seg = re.sub(r'[^a-z0-9_]', '', rest.lower().replace('-', '_'))
+    return seg or None
 
 
 def set_biz_registrar_hook(hook: Callable[[Flask, str, list[Callable[..., Any]]], None] | None) -> None:
@@ -982,12 +997,17 @@ def register_biz_registrars_on_blueprint(
                         raise ExtensionLoadError(
                             f'{m.name}: biz_registrar {spec!r} route collision on {meth} {rule}'
                         )
+            ns_set: set[str] = set()
             for rule, meths, ep in added:
                 if ep:
                     existing_eps.add(ep)
                 for meth in meths:
                     existing_rm.add((rule, meth))
+                ns = _extract_biz_namespace(rule, api)
+                if ns:
+                    ns_set.add(ns)
             _bound_biz_registrars[(str(m.root_dir), spec)] = biz_bp.name
+            _bound_biz_namespaces[(str(m.root_dir), spec)] = frozenset(ns_set)
             registered_specs.append(f'{m.name}:{spec}')
 
     return registered_specs
@@ -1212,6 +1232,11 @@ def load_extensions(
             hub_admin_only_assets[m.name] = (excl_admin_files, excl_admin_subdirs)
 
     # Validate dynamic biz registrars for route collisions before registering on app
+    ext_biz_namespaces: set[str] = set()
+    for m in manifests:
+        for spec in m.biz_registrars:
+            ext_biz_namespaces.update(_bound_biz_namespaces.get((str(m.root_dir), spec), ()))
+
     for ext_name, reg_fns in staged_dynamic_biz:
         probe_app = Flask('_ovu_ext_biz_probe', static_folder=None)
         _biz_registrar_hook(probe_app, ext_name, reg_fns)
@@ -1226,6 +1251,10 @@ def load_extensions(
             )
         planned_rm.update(b_rm)
         planned_eps.update(b_eps)
+        for rule, _meth in b_rm:
+            ns = _extract_biz_namespace(rule)
+            if ns:
+                ext_biz_namespaces.add(ns)
 
     # All validation passed — register onto app atomically.
     for bp in staged_bps:
@@ -1246,6 +1275,7 @@ def load_extensions(
         hub_asset_roots=hub_asset_roots,
         hub_admin_only_assets=hub_admin_only_assets,
         legacy_redirects=dict(seen_redirects),
+        biz_namespaces=frozenset(ext_biz_namespaces),
         added_sys_paths=tuple(added_sys_paths),
     )
     app.extensions[APP_EXTENSION_KEY] = registry
@@ -1270,6 +1300,13 @@ def is_self_gated_path(path: str, app: Flask | None = None) -> bool:
         if path == bare or path.startswith(slash):
             return True
     return False
+
+
+def is_ext_biz_namespace(seg: str, app: Flask | None = None) -> bool:
+    """Return True if ``seg`` is a normalized /api/biz/v1/<seg> namespace registered by a loaded extension."""
+    if not seg:
+        return False
+    return seg in get_registry(app).biz_namespaces
 
 
 def match_body_limit(method: str, path: str, app: Flask | None = None) -> BodyLimitRule | None:
