@@ -48,6 +48,8 @@ env_path = Path(__file__).parent / ".env"
 load_dotenv(env_path, override=True)
 
 logging.basicConfig(level=logging.INFO)
+from services.access_log_redact import install as _install_access_log_redact  # noqa: E402
+_install_access_log_redact()  # review-link media sig never reaches the access log
 logger = logging.getLogger(__name__)
 
 SERVER_START_TIME = time.time()

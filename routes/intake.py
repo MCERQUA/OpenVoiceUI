@@ -59,6 +59,7 @@ Security properties, and where each is enforced:
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import os
@@ -165,12 +166,72 @@ def _append_audit(record: dict) -> None:
         logger.warning('intake: audit append failed: %s', exc)
 
 
+_DEFAULT_TRUSTED_PROXY_CIDRS = '127.0.0.0/8,::1/128,172.16.0.0/12,10.0.0.0/8'
+
+
+def _trusted_proxy_nets():
+    """Same env var + defaults as routes/forms.py (TRUSTED_PROXY_CIDRS)."""
+    raw = os.environ.get('TRUSTED_PROXY_CIDRS') or _DEFAULT_TRUSTED_PROXY_CIDRS
+    nets = []
+    for part in raw.split(','):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            nets.append(ipaddress.ip_network(part, strict=False))
+        except ValueError:
+            logger.warning('intake: ignoring bad TRUSTED_PROXY_CIDRS entry %r', part)
+    return nets
+
+
+def _parse_ip(text: str):
+    try:
+        addr = ipaddress.ip_address((text or '').strip())
+    except ValueError:
+        return None
+    if getattr(addr, 'ipv4_mapped', None):
+        addr = addr.ipv4_mapped
+    return addr
+
+
+def _is_trusted(addr, nets) -> bool:
+    return any(addr.version == n.version and addr in n for n in nets)
+
+
+def _peer_addr() -> str:
+    """The real TCP peer. app.py's ProxyFix(x_for=1) REWRITES request.remote_addr to
+    the last X-Forwarded-For entry (client-suppliable on a direct hit), so the original
+    socket peer is read back from the environ ProxyFix saves it in."""
+    orig = request.environ.get('werkzeug.proxy_fix.orig') or {}
+    return orig.get('REMOTE_ADDR') or request.remote_addr or ''
+
+
+def _remote_is_trusted_proxy() -> bool:
+    addr = _parse_ip(_peer_addr())
+    return addr is not None and _is_trusted(addr, _trusted_proxy_nets())
+
+
 def _client_ip() -> str:
-    # X-Forwarded-For is set by our own nginx layer; trust the first hop only.
+    """Visitor IP for the audit log and the per-IP rate limit.
+
+    X-Forwarded-For is honoured ONLY when the TCP peer is a trusted proxy
+    (our nginx on loopback / the docker bridge). Even then the first entry is
+    client-supplied (nginx appends with $proxy_add_x_forwarded_for), so walk the
+    list from the RIGHT and take the first entry that is not itself a trusted
+    proxy. A direct hit from an untrusted peer keeps its real address, so a forged
+    header cannot dodge the per-IP limit or plant a false audit IP."""
+    peer = _peer_addr() or 'unknown'
+    if not _remote_is_trusted_proxy():
+        return peer
+    nets = _trusted_proxy_nets()
     xff = request.headers.get('X-Forwarded-For', '')
-    if xff:
-        return xff.split(',')[0].strip()
-    return request.remote_addr or 'unknown'
+    for part in reversed([p for p in xff.split(',') if p.strip()]):
+        addr = _parse_ip(part)
+        if addr is None:
+            break  # garbage in the chain: do not trust anything left of it
+        if not _is_trusted(addr, nets):
+            return str(addr)
+    return peer
 
 
 # ---------------------------------------------------------------------------

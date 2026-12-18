@@ -281,3 +281,86 @@ class TestRateLimit:
             _upload(client, minted["token"], filename=f"f{i}.pdf")
         resp = _upload(client, minted["token"], filename="one-too-many.pdf")
         assert resp.status_code == 429
+
+
+class TestClientIp:
+    """_client_ip(): forwarded headers only count when the TCP peer is a trusted proxy."""
+
+    def _ip(self, intake_client, remote, xff=None):
+        client, intake, *_ = intake_client
+        headers = {"X-Forwarded-For": xff} if xff is not None else {}
+        with client.application.test_request_context(
+            "/", headers=headers, environ_base={"REMOTE_ADDR": remote}
+        ):
+            return intake._client_ip()
+
+    def test_trusted_peer_takes_rightmost_untrusted_entry(self, intake_client):
+        # client-forged first entry must be ignored; nginx appended the real one.
+        assert self._ip(intake_client, "127.0.0.1", "6.6.6.6, 203.0.113.9") == "203.0.113.9"
+
+    def test_trusted_peer_skips_trusted_hops_on_the_right(self, intake_client):
+        assert self._ip(intake_client, "172.18.0.1", "203.0.113.9, 10.0.0.5, 172.18.0.1") == "203.0.113.9"
+
+    def test_untrusted_peer_forged_xff_is_ignored(self, intake_client):
+        assert self._ip(intake_client, "198.51.100.7", "1.2.3.4") == "198.51.100.7"
+
+    def test_untrusted_peer_forged_chain_is_ignored(self, intake_client):
+        assert self._ip(intake_client, "198.51.100.7", "1.2.3.4, 127.0.0.1") == "198.51.100.7"
+
+    def test_trusted_peer_no_header_returns_peer(self, intake_client):
+        assert self._ip(intake_client, "127.0.0.1") == "127.0.0.1"
+
+    def test_trusted_peer_garbage_header_returns_peer(self, intake_client):
+        assert self._ip(intake_client, "127.0.0.1", "not-an-ip") == "127.0.0.1"
+
+    def test_trusted_proxy_cidrs_env_override(self, intake_client, monkeypatch):
+        monkeypatch.setenv("TRUSTED_PROXY_CIDRS", "192.0.2.0/24")
+        assert self._ip(intake_client, "127.0.0.1", "1.2.3.4") == "127.0.0.1"
+        assert self._ip(intake_client, "192.0.2.1", "1.2.3.4") == "1.2.3.4"
+
+    def test_forged_xff_cannot_dodge_per_ip_limit(self, intake_client):
+        client, intake, *_ = intake_client
+        minted = _mint(client, max_uses=50)
+        for i in range(intake._RATE_MAX_PER_IP):
+            # distinct tokens so only the ip: bucket can trip
+            intake._rate_check("ip:198.51.100.7", intake._RATE_MAX_PER_IP)
+        resp = client.post(
+            f"/u/{minted['token']}",
+            data={"file": (io.BytesIO(b"%PDF-1.4 x"), "a.pdf", "application/pdf")},
+            content_type="multipart/form-data",
+            headers={"X-Forwarded-For": "9.9.9.9"},
+            environ_base={"REMOTE_ADDR": "198.51.100.7"},
+        )
+        assert resp.status_code == 429
+
+
+class TestAccessLogRedact:
+    def _run(self, line):
+        import logging
+        from services.access_log_redact import _RedactQuery
+        rec = logging.LogRecord("werkzeug", logging.INFO, "", 0, "%s - - [%s] %s\n",
+                                ("1.2.3.4", "18/Dec/2026 00:00:00", line), None)
+        _RedactQuery().filter(rec)
+        return rec.getMessage()
+
+    def test_media_query_is_redacted(self):
+        out = self._run('"GET /api/review/v1/media/abc?sig=SECRET&exp=1 HTTP/1.1" 200 -')
+        assert "SECRET" not in out and "/api/review/v1/media/abc?[redacted]" in out
+
+    def test_other_routes_untouched(self):
+        line = '"GET /api/canvas/data/x.json?t=123 HTTP/1.1" 200 -'
+        assert "t=123" in self._run(line)
+
+    def test_proxyfix_rewritten_remote_addr_does_not_make_peer_trusted(self, intake_client):
+        # Full request through app.py's ProxyFix: a direct hit sending
+        # X-Forwarded-For: 127.0.0.1 gets remote_addr rewritten to 127.0.0.1, but the
+        # real peer is untrusted, so the header must be ignored.
+        client, intake, *_ = intake_client
+        seen = {}
+        @client.application.route("/_ip_probe")
+        def _probe():
+            seen["ip"] = intake._client_ip()
+            return "ok"
+        client.get("/_ip_probe", headers={"X-Forwarded-For": "127.0.0.1"},
+                   environ_base={"REMOTE_ADDR": "198.51.100.7"})
+        assert seen["ip"] == "198.51.100.7"
