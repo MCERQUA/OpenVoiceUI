@@ -27,6 +27,8 @@ Usage:
   python3 tools/check_public_hygiene.py              # scan every tracked text file
   python3 tools/check_public_hygiene.py PATH...      # scan these files only (fixtures)
   python3 tools/check_public_hygiene.py --hash TOKEN # print the marker line for TOKEN
+  python3 tools/check_public_hygiene.py --commits A..B   # scan commit MESSAGES in a range
+  python3 tools/check_public_hygiene.py --message-file F # scan a PR title+body text file
 Exit 0 = clean, 1 = findings (printed as path:line: kind), 2 = usage / setup error.
 """
 from __future__ import annotations
@@ -119,6 +121,58 @@ def read_text(path: Path):
     return raw.decode('utf-8', 'replace')
 
 
+def scan_text(rel, text, markers, allow):
+    """Scan one blob of text (file content or a commit message); label findings with `rel`."""
+    findings = []
+    for n, line in enumerate(text.splitlines(), 1):
+        for kind, rx in LITERALS:
+            if rx.search(line):
+                findings.append((rel, n, kind))
+        for m in _CGNAT.finditer(line):
+            if m.group(0) == '100.64.0.0/10':
+                continue
+            findings.append((rel, n, 'CGNAT/Tailscale host address'))
+        seen = set()
+        for c in candidates(line):
+            h = marker(c)
+            if h in markers and h not in seen and (rel, h) not in allow:
+                seen.add(h)
+                findings.append((rel, n, f'private name marker ({h[:12]})'))
+    return findings
+
+
+def scan_commits(rev_range, markers, allow):
+    """Scan the full message of every commit in `rev_range` (history is public too)."""
+    out = subprocess.run(['git', '-C', str(ROOT), 'log', '--format=%H%x01%B%x02', rev_range],
+                         capture_output=True, check=True).stdout.decode('utf-8', 'replace')
+    findings, n = [], 0
+    for rec in out.split('\x02'):
+        rec = rec.strip('\n')
+        if not rec:
+            continue
+        sha, _, msg = rec.partition('\x01')
+        n += 1
+        findings.extend(scan_text(f'commit:{sha[:10]}', msg, markers, allow))
+    return findings, n
+
+
+def scan_message_file(path, markers, allow):
+    """Scan a free-text file (e.g. a PR title+body, which becomes the squash-commit message)."""
+    text = Path(path).read_text(encoding='utf-8', errors='replace')
+    return scan_text(f'message:{Path(path).name}', text, markers, allow), 1
+
+
+def report(findings, what):
+    for rel, n, kind in findings:
+        print(f'{rel}:{n}: {kind}')
+    if findings:
+        print(f'\nhygiene: FAIL, {len(findings)} finding(s) in {what}. '
+              'Replace deployment-private details with neutral examples (acme, example.com, <tenant>).',
+              file=sys.stderr)
+        return 1
+    return 0
+
+
 def scan(rel_paths, markers, allow, base=ROOT):
     findings = []
     skip = {str(MARKERS.relative_to(ROOT)), str(ALLOW.relative_to(ROOT))}
@@ -134,20 +188,7 @@ def scan(rel_paths, markers, allow, base=ROOT):
         text = read_text(p)
         if text is None:
             continue
-        for n, line in enumerate(text.splitlines(), 1):
-            for kind, rx in LITERALS:
-                if rx.search(line):
-                    findings.append((rel, n, kind))
-            for m in _CGNAT.finditer(line):
-                if m.group(0) == '100.64.0.0/10':
-                    continue
-                findings.append((rel, n, 'CGNAT/Tailscale host address'))
-            seen = set()
-            for c in candidates(line):
-                h = marker(c)
-                if h in markers and h not in seen and (rel, h) not in allow:
-                    seen.add(h)
-                    findings.append((rel, n, f'private name marker ({h[:12]})'))
+        findings.extend(scan_text(rel, text, markers, allow))
     return findings
 
 
@@ -159,6 +200,20 @@ def main(argv):
         print(marker(argv[1]))
         return 0
     markers, allow = load_markers(), load_allow()
+    if argv[:1] in (['--commits'], ['--message-file']):
+        if len(argv) != 2:
+            print('usage: --commits REV_RANGE | --message-file FILE', file=sys.stderr)
+            return 2
+        fn = scan_commits if argv[0] == '--commits' else scan_message_file
+        try:
+            findings, n = fn(argv[1], markers, allow)
+        except (subprocess.CalledProcessError, OSError) as e:
+            print(f'hygiene: cannot read {argv[1]}: {e}', file=sys.stderr)
+            return 2
+        if report(findings, 'commit/PR messages'):
+            return 1
+        print(f'hygiene: PASS ({n} message(s), {len(markers)} markers)')
+        return 0
     paths = argv if argv else tracked_files()
     findings = scan(paths, markers, allow, base=Path.cwd() if argv else ROOT)
     for rel, n, kind in findings:
