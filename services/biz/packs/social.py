@@ -85,7 +85,7 @@ VIEWS = ('needs_me', 'waiting', 'changes', 'approved', 'scheduled', 'published',
 VIEW_ALIASES = {'needs_you': 'needs_me'}
 SETTINGS_DEFAULT = {'approval_authority': 'owner_only', 'delegates': [], 'approvers': [], 'approvers_rule': 'any',
                     'after_approve': 'postiz_draft', 'meta_visibility': 'dev_mode',
-                    'platforms_enabled': ['facebook', 'instagram', 'google_business'], 'publisher_mode': 'off',
+                    'platforms_enabled': ['facebook'], 'publisher_mode': 'off',   # real default = allowed_platforms()
                     'undo_window_min': 10, 'pause_all': False, 'owner_may_approve_own': False}
 ADMIN_ONLY_SETTINGS = ('owner_may_approve_own',)
 CAPTION_LIMITS = {'facebook': 63206, 'instagram': 2200, 'google_business': 1500, 'youtube': 5000, 'tiktok': 2200,
@@ -187,11 +187,22 @@ def _settings_rec(store):
     return recs[0] if recs else None
 
 
+def allowed_platforms() -> list:
+    """The ONE list of platforms this service lets a post name (Facebook only for now). Same source as the
+    Postiz calendar filter: widen it in services/postiz_calendar.DEFAULT_PLATFORMS or env SOC_CALENDAR_PLATFORMS."""
+    return [p for p in PLATFORMS if p in enabled_platforms()] or ['facebook']
+
+
 def settings_of(store) -> dict:
     rec = _settings_rec(store)
     out = dict(SETTINGS_DEFAULT)
     if rec:
         out.update({k: v for k, v in rec['data'].items() if k in SETTINGS_DEFAULT})
+    allowed = allowed_platforms()
+    # a business that never chose gets the whole allowed list; one that chose keeps only what is still allowed
+    chosen = (rec['data'].get('platforms_enabled') if rec else None) or list(allowed)
+    out['platforms_enabled'] = [p for p in chosen if p in allowed] or list(allowed)
+    out['allowed_platforms'] = list(allowed)
     out['_id'] = rec['id'] if rec else None
     out['_version'] = rec['version'] if rec else 0
     return out
@@ -217,6 +228,10 @@ def _check_platforms(platforms, settings):
     unknown = sorted(set(platforms) - set(PLATFORMS))
     if unknown:
         raise _err(422, 'bad_platforms', 'Unknown platform: ' + ', '.join(unknown), allowed=list(PLATFORMS))
+    barred = sorted(set(platforms) - set(allowed_platforms()))
+    if barred:
+        raise _err(422, 'platform_not_allowed', 'Posts go to Facebook only for now; not: ' + ', '.join(barred),
+                   allowed=allowed_platforms())
     off = sorted(set(platforms) - set(settings.get('platforms_enabled') or PLATFORMS))
     if off:
         raise _err(422, 'platform_not_enabled', 'This business does not post on: ' + ', '.join(off),
@@ -897,7 +912,7 @@ def register_routes(bp, api, ctx):
                 cards.append(ext_card)
         cards.sort(key=lambda c: (c.get('scheduled_at') or '9999', c['updated_at'] or ''))
         return jsonify({'view': view, 'posts': cards, 'counts': counts, 'you': {'role': role, 'by': by},
-                        'settings': {k: st[k] for k in ('platforms_enabled', 'after_approve', 'meta_visibility',
+                        'settings': {k: st[k] for k in ('platforms_enabled', 'allowed_platforms', 'after_approve', 'meta_visibility',
                                                         'publisher_mode', 'pause_all', 'approvers_rule')}})
 
     @route('/posts/<pid>', ['GET'], 'get')
@@ -1396,7 +1411,8 @@ def register_routes(bp, api, ctx):
     def settings_get():
         store, st, by, agent, role = who()
         owners, how = owner_logins()
-        return jsonify({**{k: st[k] for k in SETTINGS_DEFAULT}, 'record_version': st['_version'],
+        return jsonify({**{k: st[k] for k in SETTINGS_DEFAULT}, 'allowed_platforms': st['allowed_platforms'],
+                        'record_version': st['_version'],
                         'delegation_switch': delegation_switch(), 'owner_source': how,
                         'approver_count': len([o for o in approvers(st) if o != 'local:owner']),
                         'you': {'role': role}})
@@ -1432,10 +1448,12 @@ def register_routes(bp, api, ctx):
             raise _err(422, 'approver_not_owner', 'Approvers are chosen from the business owner logins only')
         if 'platforms_enabled' in patch:
             pe = patch['platforms_enabled']
-            if not isinstance(pe, list) or not pe or any(p not in PLATFORMS for p in pe):
-                raise _err(422, 'bad_platforms', 'platforms_enabled is a list of platforms', allowed=list(PLATFORMS))
+            if not isinstance(pe, list) or not pe or any(p not in allowed_platforms() for p in pe):
+                raise _err(422, 'bad_platforms', 'platforms_enabled is a list of platforms',
+                           allowed=allowed_platforms())
         if st['_id'] is None:
-            rec = store.create(SETTINGS, {**{k: v for k, v in SETTINGS_DEFAULT.items() if v not in ([],)}, **patch},
+            rec = store.create(SETTINGS, {**{k: v for k, v in SETTINGS_DEFAULT.items() if v not in ([],)},
+                                         'platforms_enabled': allowed_platforms(), **patch},
                                by=by, agent=False, via_pack=True, route=True)
         else:
             ver = b.get('record_version')

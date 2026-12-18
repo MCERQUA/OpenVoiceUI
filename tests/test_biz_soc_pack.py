@@ -71,6 +71,12 @@ class SocContainer(Container):
         return self.call(method, path, as_user=OWNER2[self.tenant], **kw)
 
 
+@pytest.fixture(autouse=True)
+def _all_three_platforms_allowed(monkeypatch):
+    """The pack's own behaviour with the allowed list WIDENED (Facebook-only is tested in test_post_feed.py)."""
+    monkeypatch.setenv('SOC_CALENDAR_PLATFORMS', 'facebook,instagram,google_business')
+
+
 @pytest.fixture()
 def world(tmp_path, platform, clerk):  # noqa: F811
     a = SocContainer('tenant-a', tmp_path / 'clients', platform, clerk)
@@ -192,7 +198,7 @@ def test_bad_input_is_refused_plainly(world):
     r = a.agent('POST', f'{S}/posts', json={'title': 'x', 'source': SRC, 'platforms': ['myspace']})
     assert r.status_code == 422
     r = a.agent('POST', f'{S}/posts', json={'title': 'x', 'source': SRC, 'platforms': ['linkedin']})
-    assert r.status_code == 422 and r.get_json()['code'] == 'platform_not_enabled'
+    assert r.status_code == 422 and r.get_json()['code'] == 'platform_not_allowed'
     r = a.agent('POST', f'{S}/posts', json={'title': 'x'})                                   # agent without source
     assert r.status_code == 422 and r.get_json()['code'] == 'source_required'
 

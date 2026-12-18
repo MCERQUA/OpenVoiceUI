@@ -413,9 +413,24 @@ const LIST = 'GET /api/biz/v1/soc/posts?view=all';
     });
 
     // ── the composer ──────────────────────────────────────────────────────────────────────────────
+    await test('Facebook only for now: Instagram and Google are never offered, however connected or switched on', () => {
+        const soc = load();
+        const connected = soc.channelsOf({ accounts: [{ platform: 'facebook', name: 'Example Client', connected: true }, { platform: 'instagram', name: '@example', connected: true },
+            { platform: 'google_business', name: 'Example Client', connected: true }] });
+        // the server says Facebook only (or says nothing: an older server) even though the business switched the others on
+        const wide = ['facebook', 'instagram', 'google_business'];
+        for (const settings of [{ platforms_enabled: wide, allowed_platforms: ['facebook'] }, { platforms_enabled: wide }]) {
+            assert.deepStrictEqual([...soc.composePlatforms(connected, settings)], ['facebook']);
+            const html = soc.composeHtml({ loaded: true, role: 'team', compose: { open: true }, channels: connected, settings });
+            assert.ok(html.includes('value="facebook"'), 'Facebook is offered');
+            assert.ok(!html.includes('value="instagram"') && !html.includes('value="google_business"') && !/Instagram|Google/.test(html), 'no other platform is shown in the composer');
+        }
+    });
+
     await test('the composer offers Facebook first, and another platform only once it is connected', () => {
         const soc = load();
-        const settings = { platforms_enabled: ['facebook', 'instagram', 'google_business'] };
+        // the server widens the list in ONE place (allowed_platforms); the composer follows it
+        const settings = { platforms_enabled: ['facebook', 'instagram', 'google_business'], allowed_platforms: ['facebook', 'instagram', 'google_business'] };
         assert.deepStrictEqual([...soc.composePlatforms(soc.channelsOf({ accounts: [] }), settings)], ['facebook']);
         assert.deepStrictEqual([...soc.composePlatforms(soc.channelsOf(null), settings)], ['facebook']);
         const two = soc.channelsOf({ accounts: [{ platform: 'Facebook', name: 'Example Client', connected: true }, { platform: 'instagram', name: '@example', connected: true },

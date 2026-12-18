@@ -33,7 +33,7 @@
  *                                           postiz_items:{ state:'connected'|'not_connected'|'not_synced'|'unknown',
  *                                             says, platforms?, as_of?, items?:[{id, platform, channel_id,
  *                                             state:'scheduled'|'published'|'draft'|'failed', publish_at,
- *                                             preview, url, post_id?}] } }
+ *                                             preview, url}] } }
  *                                         `days` = posts planned and approved HERE; `postiz_items.items` = what the
  *                                         business's scheduler holds. They are drawn apart ("In your scheduler").
  *   GET  /integrations                    { state?, connected, accounts:[{id,name,platform,handle,status}], says }
@@ -146,8 +146,9 @@
     for (var i = 0; i < n; i++) out.push(addDays(first, i));
     return out;
   }
-  /** The calendar answer as { 'YYYY-MM-DD' (local day): [item] }, earliest first. Scheduler-side items that
-      are one of our posts (post_id) are not drawn twice. */
+  /** The calendar answer as { 'YYYY-MM-DD' (local day): [item] }, earliest first. Scheduler-side items are drawn
+      once each by their scheduler id. The server does NOT send post_id today (#771 emits id, platform, channel_id,
+      state, publish_at, preview, url); if it ever does, an item that names one of our posts is not drawn twice. */
   function calendarItems(raw) {
     raw = raw || {};
     var by = {}, seen = {};
@@ -195,7 +196,9 @@
   }
   /** Platforms the composer offers: the connected ones the business has switched on, and Facebook always. */
   function composePlatforms(channels, settings) {
-    var enabled = (settings && settings.platforms_enabled) || ['facebook'];
+    // ONE list of allowed platforms, from the server (settings.allowed_platforms); Facebook only until it says more.
+    var allowed = (settings && settings.allowed_platforms) || ['facebook'];
+    var enabled = ((settings && settings.platforms_enabled) || ['facebook']).filter(function (p) { return has(allowed, p); });
     var out = ['facebook'];
     Object.keys((channels && channels.byPlatform) || {}).forEach(function (p) {
       if (p !== 'facebook' && has(enabled, p)) out.push(p);
@@ -963,7 +966,7 @@
     '.jbs-pill--bad{background:var(--bad-bg);color:var(--bad)}.jbs-pill--info{background:var(--accent-tint);color:var(--on-secondary-container)}',
     '.jbs-pill--neutral{background:var(--surface-container);color:var(--on-surface-variant)}',
     /* stage tabs: the Hub's .filterbar + .chip */
-    '.jbs-filterbar{display:flex;gap:4px;padding:4px;border-radius:var(--radius-control);max-width:100%;background:var(--surface);border:1px solid var(--outline-variant);box-shadow:var(--shadow-card);overflow-x:auto;scrollbar-width:none;margin-bottom:20px;scroll-snap-type:x proximity}',
+    '.jbs-filterbar{display:flex;flex-wrap:wrap;gap:4px;padding:4px;border-radius:var(--radius-control);max-width:100%;box-sizing:border-box;background:var(--surface);border:1px solid var(--outline-variant);box-shadow:var(--shadow-card);margin-bottom:20px}',
     '.jbs-filterbar::-webkit-scrollbar{display:none}',
     '.jbs .jbs-chip{padding:8px 14px;border-radius:6px;font-size:13.5px;font-weight:600;color:var(--on-surface-variant);white-space:nowrap;min-height:44px;display:flex;align-items:center;gap:7px;scroll-snap-align:start;transition:background .15s var(--ease-ui),color .15s var(--ease-ui)}',
     '.jbs .jbs-chip:hover{background:var(--accent-hover-bg);color:var(--primary)}',
