@@ -23,6 +23,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Setup Python
         uses: actions/setup-python@v7
@@ -31,6 +33,25 @@ jobs:
 
       - name: Public hygiene guard
         run: python3 tools/check_public_hygiene.py
+
+      # Commit messages and the PR title/body (it becomes the squash-commit message) are public
+      # too, and the file scan above does not see them.
+      - name: Public hygiene guard (commit messages, PR range)
+        if: github.event_name == 'pull_request'
+        run: python3 tools/check_public_hygiene.py --commits "${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
+
+      - name: Public hygiene guard (PR title and body)
+        if: github.event_name == 'pull_request'
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          printf '%s\n\n%s\n' "$PR_TITLE" "$PR_BODY" > "$RUNNER_TEMP/pr-message.txt"
+          python3 tools/check_public_hygiene.py --message-file "$RUNNER_TEMP/pr-message.txt"
+
+      - name: Public hygiene guard (pushed head commit message)
+        if: github.event_name == 'push'
+        run: python3 tools/check_public_hygiene.py --commits "HEAD~1..HEAD"
 
   security-scan:
     runs-on: ubuntu-latest

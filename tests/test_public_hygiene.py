@@ -76,3 +76,47 @@ def test_allow_entry_is_scoped_to_one_file(tmp_path):
 def test_marker_file_has_only_hashes():
     lines = [l for l in hyg.MARKERS.read_text().splitlines() if l.strip() and not l.startswith('#')]
     assert lines and all(len(l) == 64 and set(l) <= set('0123456789abcdef') for l in lines)
+
+
+def _repo_with_messages(tmp_path, *msgs):
+    """Throwaway git repo; returns (dir, base_sha) so the range base..HEAD holds one commit per msg."""
+    env = {'GIT_AUTHOR_NAME': 't', 'GIT_AUTHOR_EMAIL': 't@example.com',
+           'GIT_COMMITTER_NAME': 't', 'GIT_COMMITTER_EMAIL': 't@example.com', 'PATH': '/usr/bin:/bin'}
+    def git(*a):
+        return subprocess.run(['git', '-C', str(tmp_path), *a], capture_output=True, text=True,
+                              check=True, env=env).stdout.strip()
+    git('init', '-q')
+    git('commit', '-q', '--allow-empty', '-m', 'base')
+    base = git('rev-parse', 'HEAD')
+    for m in msgs:
+        git('commit', '-q', '--allow-empty', '-m', m)
+    return base
+
+
+def _commits(tmp_path, base):
+    # the script scans ROOT's repo; point it at the throwaway repo
+    old = hyg.ROOT
+    hyg.ROOT = tmp_path
+    try:
+        return hyg.scan_commits(f'{base}..HEAD', set(), set())
+    finally:
+        hyg.ROOT = old
+
+
+def test_commit_message_with_mesh_address_fails(tmp_path):
+    base = _repo_with_messages(tmp_path, 'fix: route to made-up-lane@' + 'mesh\n\nbody line')
+    found, n = _commits(tmp_path, base)
+    assert n == 1 and [k for _, _, k in found] == ['agent-mesh URI'], found
+
+
+def test_clean_commit_message_passes(tmp_path):
+    base = _repo_with_messages(tmp_path, 'fix: neutral change\n\nroutes to <lane>@<mesh-domain>')
+    found, n = _commits(tmp_path, base)
+    assert n == 1 and found == []
+
+
+def test_pr_body_message_file_fires(tmp_path):
+    p = tmp_path / 'pr.txt'
+    p.write_text('title\n\nsee /home' + '/mike/x\n', encoding='utf-8')
+    found, _ = hyg.scan_message_file(str(p), set(), set())
+    assert [k for _, _, k in found] == ['home-dir path']
