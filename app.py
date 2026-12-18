@@ -347,6 +347,15 @@ def create_app(config_override: dict = None):
             '/openclaw-ui',     # WebSocket upgrade for OpenClaw Control UI proxy (no trailing slash)
             '/ws/browse-stream', # WebSocket — co-browsing screencast (#154); handler self-auths
                                  # via Clerk token + injects the service key server-side
+            # Per-post visitor review links (routes/review_links.py, #769). The TOKEN in the X-Review-Token
+            # header is the gate, not Clerk: the page is static (no data), the two API paths read/write only
+            # the one post snapshot the token was minted for. EXACT paths only, never a prefix: minting,
+            # listing and revoking (/api/review-links...) stay behind this gate (agent key or Clerk session).
+            '/review',
+            '/review/review.js',
+            '/review/review.css',
+            '/api/review/v1/post',
+            '/api/review/v1/action',
         }
 
         # Public for ONE write method on ONE exact path shape. routes/forms.py: an anonymous

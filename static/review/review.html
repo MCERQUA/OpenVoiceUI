@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow, noarchive">
+<meta name="referrer" content="no-referrer">
+<title>Review your post</title>
+<link rel="stylesheet" href="/review/review.css">
+<script src="/review/review.js" defer></script>
+</head>
+<body>
+<!-- Visitor review page (issue #769). Static: it carries no data. The script reads the link code from the
+     address fragment (#t=...), which the browser never sends to the server, and sends it only in the
+     X-Review-Token header. Every value from the server is rendered with textContent, never as HTML. -->
+<main class="wrap">
+  <div class="card" id="status" role="status" aria-live="polite"><p>Loading your post...</p></div>
+  <div id="post" hidden>
+    <div class="card">
+      <h1 id="title">Your post</h1>
+      <p class="muted" id="expires"></p>
+      <div id="media"></div>
+      <div id="captions"></div>
+      <p class="pill" id="stage"></p>
+    </div>
+    <div class="card" id="answer">
+      <label for="comment">Comment (optional for approve)</label>
+      <textarea id="comment" maxlength="2000" rows="4"></textarea>
+      <p class="muted small" id="count">0 / 2000</p>
+      <button type="button" class="btn ok" id="approve">Approve</button>
+      <button type="button" class="btn" id="changes">Request changes</button>
+      <button type="button" class="btn ghost" id="commentBtn">Send comment only</button>
+      <p id="msg" role="status" aria-live="polite"></p>
+    </div>
+  </div>
+</main>
+</body>
+</html>

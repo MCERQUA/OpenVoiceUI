@@ -25,6 +25,7 @@ HTTP status codes follow standard conventions: `400` for bad requests, `404` for
 | [TTS](#tts-text-to-speech) | `/api/tts/*` | Text-to-speech providers, voices, cloning |
 | [Canvas](#canvas) | `/api/canvas/*` | Canvas page CRUD, versioning, manifest |
 | [Forms](#forms) | `/api/forms/*` | Anonymous canvas-page form capture into a private store |
+| [Review links](#review-links) | `/api/review-links`, `/api/review/v1/*` | Per-post visitor review links: a customer approves one post with no login |
 | [Music](#music) | `/api/music` | Music player control, uploads, playlists |
 | [Suno](#suno-ai-song-generation) | `/api/suno` | AI music generation |
 | [Image Generation](#image-generation) | `/api/image-gen` | Image creation, saved designs |
@@ -477,6 +478,68 @@ Agent key or Clerk. `{"form_id", "count", "rows": [...]}` (newest last; `?limit=
 ### GET /api/forms/\{form_id\}/def · GET /api/forms
 
 Agent key or Clerk. The definition; or every form with `enabled`, `label` and its row `count`.
+
+---
+
+## Review links
+
+Per-post visitor review links (`routes/review_links.py`, #769). The owner or agent mints a link carrying a **frozen snapshot of one post** (post id, at most one image/video under `/uploads/`, caption text). A visitor with the link reads that snapshot and can approve, request changes or comment, with no login. Visitor answers are append-only rows beside the link. They never change owner state: the owner's agent reads them here and moves the post itself. When the post changes, revoke the link and mint a new one.
+
+Store: `<db dir>/review-links/` (the same durable db dir as forms; never under a served path; dir 0700, files 0600). `links.json` keeps only the SHA-256 of each token. `actions/<token_id>.jsonl` holds the visitor answers. `audit.jsonl` has one row per visitor write attempt: time, token id, action, keyed IP hash, user agent. Nothing is ever deleted.
+
+### POST /api/review-links
+
+Agent key or Clerk. Mint a link:
+
+```json
+{"post_id": "p-123", "media_url": "/uploads/posts/p-123.jpg",
+ "caption": "...", "captions": {"Facebook": "...", "Instagram": "..."},
+ "title": "optional", "expires_in_days": 14}
+```
+
+- `post_id` must match `^[A-Za-z0-9_.-]{1,80}$`.
+- `media_url` is optional: ONE existing image or video under `/uploads/`, outside the private areas.
+- `caption` / `captions`: at most 5000 chars each, at most 10 platforms.
+- `expires_in_days`: from 1/24 to 30, default 14.
+
+`201 {"token", "token_id", "post_id", "link_path": "/review#t=<token>", "expires_at", "content_sha256"}`. **The token is returned only here.** Send the customer `https://<host>/review#t=<token>`: the token sits in the fragment, so it never reaches a server log or a Referer.
+
+### GET /api/review-links · GET /api/review-links/\{token_id\} · POST /api/review-links/\{token_id\}/revoke
+
+Agent key or Clerk.
+- **List** (`?post_id=`, `?limit=`): each link's `status` (`active` / `expired` / `revoked`), `stage` (`pending` / `approved` / `changes_requested` / `commented`), `action_count` and `last_action_at`. Never the token or its hash.
+- **Detail**: adds the snapshot and every visitor action.
+- **Revoke**: takes effect immediately and is idempotent.
+
+Visitor comments are untrusted plain text. Render them with `textContent`, never as HTML. These responses write `<`, `>` and `&` as `\u` escapes.
+
+### GET /review
+
+**Public.** The built-in visitor page. It is static, carries no data, and runs under its own strict CSP (`default-src 'none'`, `script-src 'self'`, no inline script, no third-party script). Its script reads `#t=` and calls the two endpoints below. A `?t=` / `?token=` in the address answers 400.
+
+### GET /api/review/v1/post
+
+**Public.** Header `X-Review-Token: <token>`. Returns `{"post_id", "title", "caption", "captions", "media": {"url", "type"} | null, "expires_at", "stage"}`. The media URL is a signed `/uploads/` link that lasts at most 30 minutes.
+
+### POST /api/review/v1/action
+
+**Public.** Header `X-Review-Token: <token>` (or a body `token`). JSON body `{"post_id", "action": "approve" | "changes_requested" | "comment", "comment": "<= 2000 chars"}`. The comment is required for `comment` and optional otherwise. Success: `200 {"ok": true, "action", "stage"}`.
+
+Every visitor request takes **no query string at all**.
+
+| Status | When |
+|--------|------|
+| 400 | `query_refused` (any query string), `bad_json` |
+| 401 | `token_required` |
+| 403 | `wrong_post` (the link is for another post); cross-origin POST |
+| 404 | `link_not_found` (unknown token, or another tenant's) |
+| 410 | `link_expired` / `link_revoked`, with a plain sentence |
+| 413 | Body over 8 KB |
+| 415 | Not `application/json` |
+| 422 | `bad_action`, `comment_too_long`, `comment_required`, `bad_comment`, `card_number_refused` |
+| 429 | `rate_limited`: per token, per IP, tenant-wide, or the unknown-token limit. `action_cap`: 50 answers per link |
+
+Every response carries `X-Robots-Tag: noindex, nofollow, noarchive`, `Cache-Control: no-store` and `Referrer-Policy: no-referrer`.
 
 ---
 
