@@ -60,6 +60,12 @@ from services.postiz_proxy import (
     load_owner_map,
     load_social_channels_slice,
 )
+from services.postiz_calendar import (
+    channel_platform_index,
+    enabled_platforms,
+    load_social_calendar_slice,
+    shape_items,
+)
 from services.safe_open import Anchored, UnsafePath
 
 PACK = 'social'
@@ -766,6 +772,31 @@ def _read_social_integrations(tenant: str, st: dict, *, map_path: str | None = N
     }
 
 
+def _postiz_items(store, f, t):
+    """Postiz-side calendar items for [f, t] from the host-published slice. Fail-closed, never raises.
+
+    Every item must sit on a channel in THIS tenant's own channel slice; the platform filter is
+    enabled_platforms() (Facebook only for now).
+    """
+    plats = list(enabled_platforms())
+    base = {'platforms': plats, 'items': [], 'days': {}}
+    st_ch, channels, _err_ch = _load_social_channels_slice(store)
+    if st_ch != 'ok' or not channels:
+        return {**base, 'state': 'not_connected', 'says': 'No social accounts linked yet.'}
+    status, payload, err = load_social_calendar_slice(store.db_dir, store.tenant)
+    if status == 'missing':
+        return {**base, 'state': 'not_synced', 'says': 'The Postiz calendar has not synced yet.'}
+    if status != 'ok':
+        return {**base, 'state': 'unknown', 'says': 'The Postiz calendar could not be read right now.', 'error': err}
+    allowed = {c['id'] for c in channels}
+    items = shape_items(payload['items'], allowed, plats, f, t)
+    days = {}
+    for it in items:
+        days.setdefault(it['publish_at'][:10], []).append(it)
+    return {**base, 'state': 'connected', 'says': f'{len(items)} item{"s" if len(items) != 1 else ""} from Postiz.',
+            'as_of': payload['as_of'], 'items': items, 'days': days}
+
+
 # ── routes ──────────────────────────────────────────────────────────────────────────────────────
 def register_routes(bp, api, ctx):
     from flask import current_app, jsonify, request, send_file
@@ -1330,16 +1361,35 @@ def register_routes(bp, api, ctx):
                  'tz': p['data'].get('tz'), 'platforms': p['data'].get('platforms') or [],
                  'view': view_of(p, by, role, st)})
         return jsonify({'from': f.isoformat(), 'to': t.isoformat(), 'days': days,
-                        'postiz_items': {'state': 'not_connected',
-                                         'says': 'Postiz-side items show here once this business has its own '
-                                                 'Postiz organization'}})
+                        'postiz_items': _postiz_items(store, f, t)})
 
     @route('/integrations', ['GET'], 'integrations')
     def integrations():
         store, st, by, agent, role = who()
         map_path = current_app.config.get('POSTIZ_OWNER_MAP') or os.getenv('POSTIZ_OWNER_MAP') or None
         channel_id = (request.args.get('channel_id') or '').strip() or None
-        return jsonify(_read_social_integrations(store.tenant, st, map_path=map_path, channel_id=channel_id, store=store))
+        body = _read_social_integrations(store.tenant, st, map_path=map_path, channel_id=channel_id, store=store)
+        want = (request.args.get('platform') or '').strip().lower()
+        if want:
+            # Platform filter (e.g. ?platform=facebook). The channels slice may only say 'social';
+            # the host-read calendar slice knows the real provider per channel.
+            known = {}
+            cs, cp, _e = load_social_calendar_slice(store.db_dir, store.tenant)
+            if cs == 'ok':
+                known = channel_platform_index(cp)
+
+            def plat(c):
+                p = str(c.get('platform') or '').lower()
+                return known.get(c.get('id')) if p in ('', 'social') and known.get(c.get('id')) else p
+            chans = [{**c, 'platform': plat(c)} for c in body.get('channels') or []]
+            chans = [c for c in chans if c['platform'] == want]
+            body = {**body, 'channels': chans, 'accounts': chans, 'platform': want,
+                    'connected': bool(chans) and body.get('connected', False),
+                    'state': body.get('state') if chans else 'not_connected',
+                    'status': body.get('status') if chans else 'not_connected'}
+            if not chans:
+                body['says'] = f'No {want} account linked yet.'
+        return jsonify(body)
 
     # ── settings ──
     @route('/settings', ['GET'], 'settings_get')
