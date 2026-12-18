@@ -296,112 +296,44 @@ export async function accounts({ api }) {
 }
 
 /* ============================== CALENDAR & QUEUE ============================== */
+/* The posting calendar, the composer ("New post") and the approval feed are ONE shared component,
+   /jb/v1/social-approvals.js, served by OpenVoiceUI. These two views do not draw it: each leaves a mount point
+   and app.js (jb-mount.js) mounts the component into it. It is the same module, on the same /api/biz/v1/soc
+   records, as the "Post Feed" page on the business's desktop, so a post approved or planned in one shows in the
+   other. The component makes its own /soc/ reads, so the pack:social gate below still runs first and an OFF
+   pack makes none. */
+function socMount(mode, loading) {
+  return `
+    <div class="social-feed" data-jb-soc data-variant="hub" data-mode="${mode}">
+      ${block({ body: empty({ icon: 'hourglass_top', title: loading }) })}
+    </div>`;
+}
+
 export async function calendar({ api }) {
-  const gate = await checkSocialPack(api, {
+  const head = {
     title: 'Calendar & Queue',
-    sub: 'Upcoming scheduled posts and publishing queue for your channels.'
-  });
+    sub: 'Plan a post, pick its day, and see what is going out. Nothing publishes until an owner approves it.'
+  };
+  const gate = await checkSocialPack(api, head);
   if (!gate.enabled) return gate.html;
 
-  const [calRes, postsRes] = await Promise.all([
-    api.get('soc.calendar'),
-    api.get('soc.posts')
-  ]);
-
-  const calOk = Boolean(calRes.ok && calRes.data);
-  const postsOk = Boolean(postsRes.ok && postsRes.data);
-  const calItems = calOk ? calRes.data.items : [];
-  const fallbackQueued = (!calItems.length && postsOk)
-    ? postsRes.data.posts.filter(p => p.is_scheduled || p.is_approved)
-    : [];
-  const queueRows = calItems.length ? calItems : fallbackQueued;
-
-  const queueBody = (!calOk && !postsOk)
-    ? notConnectedChart({ label: 'Scheduled queue', note: 'No scheduled posts yet', icon: 'calendar_month' })
-    : queueRows.length
-      ? table({
-          cols: [
-            { label: 'Post', key: 'title', strong: true },
-            { label: 'Platforms', key: 'platforms_display' },
-            { label: 'Scheduled', key: 'when_label', mute: true },
-            { label: 'Stage', html: true, get: r => stagePill(r.state, r.stage_label) }
-          ],
-          rows: queueRows
-        })
-      : notConnectedChart({ label: 'Scheduled queue', note: 'No posts are scheduled in your queue yet', icon: 'calendar_month' });
-
   return `
-    ${pageHead({
-      eyebrow: 'Social Media',
-      title: 'Calendar & Queue',
-      sub: 'Upcoming scheduled posts and publishing queue for your channels.'
-    })}
+    ${pageHead({ eyebrow: 'Social Media', title: head.title, sub: head.sub })}
     ${subTabBar('calendar')}
-    ${calOk && !calRes.data.postiz_connected ? note('Scheduled items below come from your business approval queue; external publisher sync can be linked in Social › Accounts.') : ''}
-    ${block({ title: 'Scheduled posts', icon: 'calendar_month', flush: queueRows.length > 0, body: queueBody })}`;
+    ${socMount('calendar', 'Loading your calendar')}`;
 }
 
 /* ============================== APPROVALS ============================== */
 export async function approvals({ api }) {
-  const gate = await checkSocialPack(api, {
+  const head = {
     title: 'Approvals',
-    sub: 'Nothing publishes until an owner approves the current version.'
-  });
+    sub: 'See each post as it will go out. Approve it, or say what to change. Nothing publishes until an owner approves the current version.'
+  };
+  const gate = await checkSocialPack(api, head);
   if (!gate.enabled) return gate.html;
 
-  const res = await api.get('soc.posts');
-  const ok = Boolean(res.ok && res.data);
-  const d = ok ? res.data : null;
-
-  if (!ok) {
-    return `
-      ${pageHead({
-        eyebrow: 'Social Media',
-        title: 'Approvals',
-        sub: 'Nothing publishes until an owner approves the current version.'
-      })}
-      ${subTabBar('approvals')}
-      ${block({
-        body: notConnectedChart({ label: 'Approval queue', note: 'No posts waiting for approval yet', icon: 'rate_review' })
-      })}`;
-  }
-
-  const pending = d.posts.filter(p => p.needs_approval || p.state === 'changes_requested');
-  const queueHtml = pending.length
-    ? pending.map(p => `
-        <article class="card social-card" data-social-post-id="${esc(p.id)}">
-          <div class="social-card__head">
-            <div class="social-card__title">${esc(p.title)}</div>
-            <div class="social-card__badges">
-              ${stagePill(p.state, p.stage_label)}
-              <span class="pill pill--neutral">v${esc(String(p.version))}</span>
-            </div>
-          </div>
-          ${p.caption ? `<p class="social-card__caption">${esc(p.caption)}</p>` : ''}
-          <div class="social-card__meta">
-            <span>${p.platforms.map(pl => `<span class="social-platform-chip">${esc(pl)}</span>`).join('') || '<span class="muted">No platform selected</span>'}</span>
-            <span class="muted">${esc(p.when_label)}</span>
-          </div>
-        </article>`).join('')
-    : block({
-        body: empty({
-          icon: 'done_all',
-          title: 'You are all caught up',
-          note: 'No posts are waiting for approval right now.'
-        })
-      });
-
   return `
-    ${pageHead({
-      eyebrow: 'Social Media',
-      title: 'Approvals',
-      sub: 'Nothing publishes until an owner approves the current version.'
-    })}
+    ${pageHead({ eyebrow: 'Social Media', title: head.title, sub: head.sub })}
     ${subTabBar('approvals')}
-    ${tiles([
-      api.metric({ value: d.counts.needs_me, display: String(d.counts.needs_me), state: d.counts.needs_me > 0 ? 'warn' : 'ok', icon: 'rate_review', label: 'Needs your approval' }),
-      api.metric({ value: d.counts.changes, display: String(d.counts.changes), state: d.counts.changes > 0 ? 'warn' : 'ok', icon: 'edit_note', label: 'Changes requested' }),
-      api.metric({ value: d.counts.approved, display: String(d.counts.approved), state: 'ok', icon: 'verified', label: 'Approved' })
-    ])}
-    <div class="social-queue">${queueHtml}</div>`;
+    ${socMount('feed', 'Loading your posts')}`;
 }

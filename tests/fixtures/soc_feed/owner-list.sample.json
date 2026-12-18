@@ -1,0 +1,362 @@
+{
+ "counts": {
+  "all": 6,
+  "approved": 1,
+  "changes": 1,
+  "closed": 0,
+  "drafts": 1,
+  "needs_me": 3,
+  "problems": 0,
+  "published": 0,
+  "scheduled": 0,
+  "waiting": 0
+ },
+ "posts": [
+  {
+   "approvals": [],
+   "approve_by": null,
+   "content": {
+    "caption": "To every family that let us into their home this year: thank you.",
+    "content_hash": "2251e366579cbf71416512abcd6b2c8bb17b840ec84d15d09a39c1525d422736",
+    "hashtags": [],
+    "link": null,
+    "made_by": "agent:tenant-a",
+    "made_how": "agent",
+    "media": [
+     {
+      "alt": "A thank-you card",
+      "kind": "image",
+      "src": "/uploads/postfeed-sample/thanks.jpg",
+      "url": "/uploads/postfeed-sample/thanks.jpg"
+     }
+    ],
+    "per_platform": {},
+    "platforms": [
+     "facebook",
+     "instagram",
+     "google_business"
+    ],
+    "utm": null
+   },
+   "created_at": "2026-12-18T19:02:13.274Z",
+   "created_by": "agent:tenant-a",
+   "current_version": 1,
+   "effective_state": "awaiting_approval",
+   "id": "6d40371b-cb4e-49d2-a16d-c9aceef561e2",
+   "labels": [],
+   "next_step": null,
+   "note": null,
+   "occasion": null,
+   "post_by": null,
+   "postiz": null,
+   "record_version": 3,
+   "released_at": null,
+   "scheduled_at": "2099-12-31T15:00:00Z",
+   "state": "awaiting_approval",
+   "title": "New year thank-you",
+   "tz": "America/New_York",
+   "updated_at": "2026-12-18T19:02:13.275Z",
+   "view": "needs_me",
+   "you": {
+    "can_approve": true,
+    "can_edit": true,
+    "role": "owner"
+   }
+  },
+  {
+   "approvals": [],
+   "approve_by": "2099-12-15T17:00:00Z",
+   "content": {
+    "caption": "Cold rooms upstairs? A well insulated attic keeps the heat where you paid for it.\n\nBook a free attic check this month and we will show you where the heat is getting out.",
+    "content_hash": "8a28fd48acb94902965f75153f2caedad4c378021923cce193c61dba95f9cabb",
+    "hashtags": [
+     "#HomeComfort",
+     "#AtticInsulation"
+    ],
+    "link": null,
+    "made_by": "agent:tenant-a",
+    "made_how": "agent",
+    "media": [
+     {
+      "alt": "A freshly insulated attic",
+      "kind": "image",
+      "src": "/uploads/postfeed-sample/attic.jpg",
+      "url": "/uploads/postfeed-sample/attic.jpg"
+     }
+    ],
+    "per_platform": {
+     "google_business": {
+      "raw_text": "Free attic check this month. We show you where the heat gets out and what it costs to fix. Call (555) 010-0142."
+     },
+     "instagram": {
+      "hashtags": [
+       "#HomeComfort",
+       "#AtticInsulation",
+       "#WinterReady"
+      ],
+      "raw_text": "Cold rooms upstairs?\n\nThe heat you pay for is leaving through the attic. A free attic check shows you exactly where.\n\nWhat room in your house is the coldest?"
+     }
+    },
+    "platforms": [
+     "facebook",
+     "instagram",
+     "google_business"
+    ],
+    "utm": null
+   },
+   "created_at": "2026-12-18T19:02:13.251Z",
+   "created_by": "agent:tenant-a",
+   "current_version": 1,
+   "effective_state": "awaiting_approval",
+   "id": "472d82bd-357f-4ce1-a89c-44ace7761e36",
+   "labels": [],
+   "next_step": null,
+   "note": "The photo is from the Maple Street job. Tell us if you would rather not show it.",
+   "occasion": "Winter special",
+   "post_by": "2099-12-20T17:00:00Z",
+   "postiz": null,
+   "record_version": 3,
+   "released_at": null,
+   "scheduled_at": null,
+   "state": "awaiting_approval",
+   "title": "Winter attic special",
+   "tz": null,
+   "updated_at": "2026-12-18T19:02:13.255Z",
+   "view": "needs_me",
+   "you": {
+    "can_approve": true,
+    "can_edit": true,
+    "role": "owner"
+   }
+  },
+  {
+   "approvals": [],
+   "approve_by": null,
+   "content": {
+    "caption": "Twelve years, a few thousand attics, and still the first truck out every morning.\n\nSay hello if you see us in your neighborhood.",
+    "content_hash": "d271723cde207e8ae4332c375b43e4c8fd02aee1de089cd3ed0a4ff582ce8a40",
+    "hashtags": [],
+    "link": null,
+    "made_by": "agent:tenant-a",
+    "made_how": "agent",
+    "media": [
+     {
+      "alt": "The crew beside the truck",
+      "kind": "image",
+      "src": "/uploads/postfeed-sample/crew.jpg",
+      "url": "/uploads/postfeed-sample/crew.jpg"
+     },
+     {
+      "alt": "The work truck",
+      "kind": "image",
+      "src": "/uploads/postfeed-sample/truck.jpg",
+      "url": "/uploads/postfeed-sample/truck.jpg"
+     }
+    ],
+    "per_platform": {},
+    "platforms": [
+     "facebook",
+     "instagram",
+     "google_business"
+    ],
+    "utm": null
+   },
+   "created_at": "2026-12-18T19:02:13.258Z",
+   "created_by": "agent:tenant-a",
+   "current_version": 1,
+   "effective_state": "awaiting_approval",
+   "id": "a849caa2-bd87-4973-8daa-154b63cd3cbf",
+   "labels": [],
+   "next_step": null,
+   "note": null,
+   "occasion": null,
+   "post_by": null,
+   "postiz": null,
+   "record_version": 3,
+   "released_at": null,
+   "scheduled_at": null,
+   "state": "awaiting_approval",
+   "title": "Meet the crew: 12 years on the job",
+   "tz": null,
+   "updated_at": "2026-12-18T19:02:13.260Z",
+   "view": "needs_me",
+   "you": {
+    "can_approve": true,
+    "can_edit": true,
+    "role": "owner"
+   }
+  },
+  {
+   "approvals": [],
+   "approve_by": null,
+   "content": {
+    "caption": "Spring is the easy time to fix what winter showed you. Booking opens in March.",
+    "content_hash": "8b3338d767bae5b6a1bdefe1dc593491243279ee329d4fdb106b0fe04891e63b",
+    "hashtags": [],
+    "link": null,
+    "made_by": "clerk:user_team_a",
+    "made_how": "upload",
+    "media": [],
+    "per_platform": {},
+    "platforms": [
+     "facebook",
+     "instagram",
+     "google_business"
+    ],
+    "utm": null
+   },
+   "created_at": "2026-12-18T19:02:13.271Z",
+   "created_by": "clerk:user_team_a",
+   "current_version": 1,
+   "effective_state": "draft",
+   "id": "64a1ee2f-2dff-49bf-8996-29b352d10c77",
+   "labels": [],
+   "next_step": null,
+   "note": null,
+   "occasion": null,
+   "post_by": null,
+   "postiz": null,
+   "record_version": 2,
+   "released_at": null,
+   "scheduled_at": null,
+   "state": "draft",
+   "title": "Spring tune-up reminder",
+   "tz": null,
+   "updated_at": "2026-12-18T19:02:13.272Z",
+   "view": "drafts",
+   "you": {
+    "can_approve": false,
+    "can_edit": true,
+    "role": "owner"
+   }
+  },
+  {
+   "approvals": [
+    {
+     "at": "2026-12-18T19:02:13Z",
+     "by": "clerk:user_owner_a",
+     "role": "owner",
+     "version": 1
+    }
+   ],
+   "approve_by": null,
+   "content": {
+    "caption": "Damp, musty and cold on Monday. Sealed, dry and warm by Wednesday.",
+    "content_hash": "cade8ca7359f14eb6ef874e0e1f0474ba86653d4d6bc01630e13d771def9130b",
+    "hashtags": [
+     "#CrawlSpace"
+    ],
+    "link": null,
+    "made_by": "agent:tenant-a",
+    "made_how": "agent",
+    "media": [
+     {
+      "alt": "A sealed crawl space",
+      "kind": "image",
+      "src": "/uploads/postfeed-sample/crawl.jpg",
+      "url": "/uploads/postfeed-sample/crawl.jpg"
+     }
+    ],
+    "per_platform": {},
+    "platforms": [
+     "facebook",
+     "instagram",
+     "google_business"
+    ],
+    "utm": null
+   },
+   "created_at": "2026-12-18T19:02:13.262Z",
+   "created_by": "agent:tenant-a",
+   "current_version": 1,
+   "effective_state": "approved",
+   "id": "9c4f6d0c-3da9-434f-97b9-790c80eda256",
+   "labels": [],
+   "next_step": "Approved. Nothing goes to Postiz yet: the Postiz publisher is off for this business.",
+   "note": null,
+   "occasion": null,
+   "post_by": null,
+   "postiz": null,
+   "record_version": 4,
+   "released_at": null,
+   "scheduled_at": null,
+   "state": "approved",
+   "title": "Before and after: a dry crawl space",
+   "tz": null,
+   "updated_at": "2026-12-18T19:02:13.279Z",
+   "view": "approved",
+   "you": {
+    "can_approve": false,
+    "can_edit": true,
+    "role": "owner"
+   }
+  },
+  {
+   "approvals": [],
+   "approve_by": null,
+   "content": {
+    "caption": "We are closed December 24 to 26 and back on the 27th. Happy holidays from all of us.",
+    "content_hash": "e7edf4f7eb521e80e8e3e7ede5a4b101ee77a4f92030a0376929a328a351e57e",
+    "hashtags": [],
+    "link": null,
+    "made_by": "agent:tenant-a",
+    "made_how": "agent",
+    "media": [
+     {
+      "alt": "A holiday greeting",
+      "kind": "image",
+      "src": "/uploads/postfeed-sample/holiday.jpg",
+      "url": "/uploads/postfeed-sample/holiday.jpg"
+     }
+    ],
+    "per_platform": {},
+    "platforms": [
+     "facebook",
+     "instagram",
+     "google_business"
+    ],
+    "utm": null
+   },
+   "created_at": "2026-12-18T19:02:13.266Z",
+   "created_by": "agent:tenant-a",
+   "current_version": 1,
+   "effective_state": "changes_requested",
+   "id": "3ec1e09a-5d53-4cbc-93dd-6b295d18df2f",
+   "labels": [],
+   "next_step": null,
+   "note": null,
+   "occasion": null,
+   "post_by": null,
+   "postiz": null,
+   "record_version": 4,
+   "released_at": null,
+   "scheduled_at": null,
+   "state": "changes_requested",
+   "title": "Holiday hours",
+   "tz": null,
+   "updated_at": "2026-12-18T19:02:13.283Z",
+   "view": "changes",
+   "you": {
+    "can_approve": false,
+    "can_edit": true,
+    "role": "owner"
+   }
+  }
+ ],
+ "settings": {
+  "after_approve": "postiz_draft",
+  "approvers_rule": "any",
+  "meta_visibility": "dev_mode",
+  "pause_all": false,
+  "platforms_enabled": [
+   "facebook",
+   "instagram",
+   "google_business"
+  ],
+  "publisher_mode": "off"
+ },
+ "view": "all",
+ "you": {
+  "by": "clerk:user_owner_a",
+  "role": "owner"
+ }
+}
