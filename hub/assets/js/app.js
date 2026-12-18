@@ -15,6 +15,8 @@ import { isAdminHost, adminView, adminShell, loadAdminFeed } from './views/fleet
 import { isBrandVisionEnabledResponse, shouldProbeBrandVision } from './views/brand-vision.js';
 import { buildSearchIndex, filterSearchItems } from './search.js';
 import { applyEmbedMode, buildFullHubUrl } from './embed.js';
+import { loadHubExtensions } from './ext.js';
+import { hydrateJbMounts } from './jb-mount.js';
 
 // jamdash.jam-bot.com shows the REAL client list (views/fleet.js); every other host is unchanged.
 const ADMIN = !api.isLive && isAdminHost();
@@ -232,6 +234,10 @@ async function route() {
       await hydrateToolsCatalogCache();
       bindToolIframeEvents(viewEl);
     }
+    // Shared JamBot components a view asked for (the post feed): same module as the business's own page.
+    await hydrateJbMounts(viewEl, {
+      onError: (name, err) => api.reportClientError?.({ key: `jb.mount.${name}`, kind: 'error', view: r.view, reason: String(err && err.message ? err.message : err) })
+    });
   } catch (err) {
     // A view that throws shows plain client wording; technical reason is logged server-side only.
     viewEl.innerHTML = `<div class="card"><div class="empty">${icon('error')}
@@ -1644,6 +1650,7 @@ async function liveShell() {
     ]);
     setBrandVisionVisible(isBrandVisionEnabledResponse(bv));
   }
+  await loadHubExtensions();   // optional extension views from /hub/ext/manifest.json; fail-open, no-op when none
   await route();
   if (api.isLive) { await bp.catch(() => {}); const r = resolve(location.hash); renderRail(r.section, r.path); }
 })();

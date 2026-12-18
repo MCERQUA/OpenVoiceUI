@@ -7,6 +7,11 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 ## [Unreleased]
 
+- Social posts have one home in two places: a new **Post Feed** desktop page (`/pages/post-feed.html`, seeded on boot) and the
+  Hub's Social Media > Approvals and Calendar & Queue now mount the same component (`/jb/v1/social-approvals.js`) on the same
+  `/api/biz/v1/soc` records. Approve, ask for changes, add a note, set a date, plan a new post (Facebook first; other platforms
+  appear as they are connected) and see it all on a month or week calendar, in the Hub's own style. Hub pin moves to the
+  jamdash commit that mounts it (also brings the Hub extension registry).
 - Parakeet STT image now bakes the idle-memory fix: `MALLOC_MMAP_THRESHOLD_`/`MALLOC_TRIM_THRESHOLD_` pinned at 128 KiB so the
   model is really returned to the OS after the idle unload, and `PARAKEET_WARM_ON_START=0` so a restart no longer loads ~2 GB
   before anyone asks (first request loads it).
