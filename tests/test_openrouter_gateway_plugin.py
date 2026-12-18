@@ -1,0 +1,213 @@
+"""OpenRouter gateway plugin (plugins/openrouter): opt-in manifest, request body
+from the profile, streaming events, and reasoning_details round-trip."""
+
+import importlib.util
+import json
+import queue
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+PLUGIN_DIR = ROOT / "plugins" / "openrouter"
+
+
+def _load():
+    spec = importlib.util.spec_from_file_location("plugins.openrouter.gateway_t", PLUGIN_DIR / "gateway.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class _FakeResp:
+    def __init__(self, lines, status=200, text=""):
+        self._lines = lines
+        self.status_code = status
+        self.text = text
+        self.closed = False
+
+    def iter_lines(self, decode_unicode=True):
+        yield from self._lines
+
+    def close(self):
+        self.closed = True
+
+
+def _sse(obj):
+    return "data: " + json.dumps(obj)
+
+
+def _drain(q):
+    out = []
+    while not q.empty():
+        out.append(q.get_nowait())
+    return out
+
+
+PROFILE = {
+    "model": "vendor/test-model",
+    "parameters": {
+        "max_tokens": 200,
+        "reasoning": {"enabled": True},
+        "provider": {"only": ["prov/fp16"], "allow_fallbacks": False},
+    },
+    "system_prompt": "be brief",
+    "max_history": 12,
+}
+
+
+@pytest.fixture
+def gw(monkeypatch):
+    mod = _load()
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key-not-real")
+    monkeypatch.delenv("OPENROUTER_BASE_URL", raising=False)
+    g = mod.Gateway()
+    monkeypatch.setattr(g, "_profile_settings", lambda: dict(PROFILE, parameters=dict(PROFILE["parameters"])))
+    return mod, g
+
+
+def test_manifest_is_opt_in():
+    manifest = json.loads((PLUGIN_DIR / "plugin.json").read_text())
+    assert manifest["provides"] == "gateway"
+    assert manifest["requires_env"] == ["OPENROUTER_API_KEY"]
+
+
+def test_not_configured_without_key(monkeypatch):
+    mod = _load()
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    g = mod.Gateway()
+    assert g.is_configured() is False
+    q = queue.Queue()
+    g.stream_to_queue(q, "hi", "s1")
+    ev = _drain(q)
+    assert ev[-1]["type"] == "error"
+
+
+def test_stream_body_events_and_reasoning_round_trip(gw, monkeypatch):
+    mod, g = gw
+    calls = []
+    turn1 = [
+        ": OPENROUTER PROCESSING",
+        _sse({"provider": "Prov", "model": "vendor/test-model", "choices": [{"delta": {
+            "reasoning_details": [{"type": "reasoning.text", "index": 0, "text": "count the ", "format": "x"}]}}]}),
+        _sse({"choices": [{"delta": {"reasoning_details": [{"type": "reasoning.text", "index": 0, "text": "r letters"}]}}]}),
+        _sse({"choices": [{"delta": {"content": "There are "}}]}),
+        _sse({"choices": [{"delta": {"content": "three."}}]}),
+        _sse({"choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": 20}}),
+        "data: [DONE]",
+    ]
+    turn2 = [_sse({"choices": [{"delta": {"content": "Yes."}}]}), "data: [DONE]"]
+    responses = [_FakeResp(turn1), _FakeResp(turn2)]
+
+    def fake_post(url, json=None, headers=None, stream=None, timeout=None):
+        calls.append({"url": url, "body": json, "headers": headers})
+        return responses.pop(0)
+
+    monkeypatch.setattr(mod.requests, "post", fake_post)
+
+    q = queue.Queue()
+    g.stream_to_queue(q, "how many r in strawberry", "s1")
+    ev = _drain(q)
+    assert [e["text"] for e in ev if e["type"] == "delta"] == ["There are ", "three."]
+    assert ev[-1] == {"type": "text_done", "response": "There are three.", "actions": []}
+    assert not any(e["type"] == "error" for e in ev)
+
+    body = calls[0]["body"]
+    assert calls[0]["url"] == "https://openrouter.ai/api/v1/chat/completions"
+    assert calls[0]["headers"]["Authorization"] == "Bearer test-key-not-real"
+    assert body["model"] == "vendor/test-model"
+    assert body["stream"] is True
+    assert body["reasoning"] == {"enabled": True}
+    assert body["provider"] == {"only": ["prov/fp16"], "allow_fallbacks": False}
+    assert body["messages"][0] == {"role": "system", "content": "be brief"}
+    assert g.last_turn["provider"] == "Prov"
+    assert g.last_turn["usage"]["completion_tokens"] == 20
+
+    q2 = queue.Queue()
+    g.stream_to_queue(q2, "sure?", "s1")
+    msgs = calls[1]["body"]["messages"]
+    assert [m["role"] for m in msgs] == ["system", "user", "assistant", "user"]
+    assert msgs[2]["content"] == "There are three."
+    assert msgs[2]["reasoning_details"] == [
+        {"type": "reasoning.text", "index": 0, "text": "count the r letters", "format": "x"}]
+
+    # a different session never sees s1's history
+    responses.append(_FakeResp([_sse({"choices": [{"delta": {"content": "ok"}}]})]))
+    g.stream_to_queue(queue.Queue(), "hello", "s2")
+    assert [m["role"] for m in calls[2]["body"]["messages"]] == ["system", "user"]
+
+
+def test_http_error_becomes_error_event(gw, monkeypatch):
+    mod, g = gw
+    monkeypatch.setattr(mod.requests, "post", lambda *a, **k: _FakeResp([], status=402, text="no credits"))
+    q = queue.Queue()
+    g.stream_to_queue(q, "hi", "s1")
+    ev = _drain(q)
+    assert ev[-1]["type"] == "error"
+    assert "402" in ev[-1]["error"]
+    assert g._get_history("s1") == []
+
+
+def test_mid_stream_error_chunk(gw, monkeypatch):
+    mod, g = gw
+    lines = [_sse({"choices": [{"delta": {"content": "par"}}]}),
+             _sse({"error": {"message": "provider unavailable"}})]
+    monkeypatch.setattr(mod.requests, "post", lambda *a, **k: _FakeResp(lines))
+    q = queue.Queue()
+    g.stream_to_queue(q, "hi", "s1")
+    ev = _drain(q)
+    assert ev[-1]["type"] == "error" and "provider unavailable" in ev[-1]["error"]
+    assert g._get_history("s1") == []
+
+
+def test_history_is_bounded(gw, monkeypatch):
+    mod, g = gw
+    monkeypatch.setattr(g, "_profile_settings", lambda: dict(PROFILE, max_history=4))
+    monkeypatch.setattr(mod.requests, "post",
+                        lambda *a, **k: _FakeResp([_sse({"choices": [{"delta": {"content": "x"}}]})]))
+    for i in range(5):
+        g.stream_to_queue(queue.Queue(), f"m{i}", "s1")
+    hist = g._get_history("s1")
+    assert len(hist) == 4
+    assert hist[0]["content"] == "m3"
+
+
+def test_profile_settings_ignores_profiles_routed_elsewhere(monkeypatch):
+    mod = _load()
+    monkeypatch.setenv("OPENROUTER_MODEL", "env/model")
+    g = mod.Gateway()
+    import routes.profiles as profiles_mod
+    from profiles.manager import Profile
+
+    class _PM:
+        def __init__(self, prof):
+            self.prof = prof
+
+        def get_profile(self, _pid):
+            return self.prof
+
+    other = Profile.from_dict({"id": "x", "name": "x", "llm": {"model": "nope", "parameters": {"a": 1}},
+                               "adapter_config": {"gateway_id": "openclaw"}})
+    mine = Profile.from_dict({"id": "y", "name": "y", "system_prompt": "sp",
+                              "llm": {"model": "vendor/m", "parameters": {"reasoning": {"enabled": True}}},
+                              "context": {"max_history_messages": 6},
+                              "adapter_config": {"gateway_id": "openrouter"}})
+    import profiles.manager as pm_mod
+    monkeypatch.setattr(pm_mod, "get_profile_manager", lambda: _PM(other))
+    s = g._profile_settings()
+    assert s["model"] == "env/model" and s["parameters"] == {}
+    monkeypatch.setattr(pm_mod, "get_profile_manager", lambda: _PM(mine))
+    s = g._profile_settings()
+    assert s == {"model": "vendor/m", "parameters": {"reasoning": {"enabled": True}},
+                 "system_prompt": "sp", "max_history": 6}
+    assert profiles_mod is not None
+
+
+def test_merge_reasoning_details_unindexed_and_signature():
+    mod = _load()
+    acc = []
+    mod.merge_reasoning_details(acc, [{"type": "reasoning.encrypted", "data": "abc"}])
+    mod.merge_reasoning_details(acc, [{"type": "reasoning.text", "index": 1, "text": "a", "signature": None}])
+    mod.merge_reasoning_details(acc, [{"type": "reasoning.text", "index": 1, "text": "b", "signature": "sig"}])
+    assert acc == [{"type": "reasoning.encrypted", "data": "abc"},
+                   {"type": "reasoning.text", "index": 1, "text": "ab", "signature": "sig"}]

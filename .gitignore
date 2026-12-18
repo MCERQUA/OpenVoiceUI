@@ -99,6 +99,7 @@ runtime/voice-tool/
 plugins/*/
 !plugins/example-gateway/
 !plugins/booking/
+!plugins/openrouter/
 !plugins/README.md
 !plugins/.gitkeep
 # Approved plugin catalog stubs (manifest + readme only)
