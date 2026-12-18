@@ -17,8 +17,8 @@
   }
 
   function sameOriginMediaUrl(u) {
-    // Only a same-origin /uploads/ path is ever used as a media source.
-    return typeof u === 'string' && /^\/uploads\/[^\s"'<>\\]+$/.test(u) ? u : '';
+    // Only this server's signed review-media URL is ever used as a media source.
+    return typeof u === 'string' && /^\/api\/review\/v1\/media\?id=rl_[0-9a-f]{16}&exp=[0-9]{1,12}&sig=[0-9a-f]{64}$/.test(u) ? u : '';
   }
 
   function stageLabel(s) {
@@ -108,6 +108,10 @@
 
   document.addEventListener('DOMContentLoaded', function () {
     state.token = tokenFromFragment();
+    // Take the token out of the address bar and this history entry at once (shared or shoulder-surfed devices).
+    if (window.location.hash && window.history && typeof window.history.replaceState === 'function') {
+      try { window.history.replaceState(null, '', window.location.pathname); } catch (e) { /* keep going */ }
+    }
     $('comment').addEventListener('input', function () { setText($('count'), $('comment').value.length + ' / ' + MAX); });
     $('approve').addEventListener('click', function () { send('approve'); });
     $('changes').addEventListener('click', function () { send('changes_requested'); });

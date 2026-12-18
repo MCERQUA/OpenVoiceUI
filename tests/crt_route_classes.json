@@ -405,6 +405,7 @@
  "review_links.review_page": "fs-caller-path",
  "review_links.revoke_link": "fs-caller-path",
  "review_links.visitor_action": "fs-caller-path",
+ "review_links.visitor_media": "fs-caller-path",
  "review_links.visitor_post": "fs-caller-path",
  "run_command": "exec",
  "serve_index": "fs-fixed",

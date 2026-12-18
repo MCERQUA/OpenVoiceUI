@@ -519,24 +519,28 @@ Visitor comments are untrusted plain text. Render them with `textContent`, never
 
 ### GET /api/review/v1/post
 
-**Public.** Header `X-Review-Token: <token>`. Returns `{"post_id", "title", "caption", "captions", "media": {"url", "type"} | null, "expires_at", "stage"}`. The media URL is a signed `/uploads/` link that lasts at most 30 minutes.
+**Public.** Header `X-Review-Token: <token>`. Returns `{"post_id", "title", "caption", "captions", "media": {"url", "type"} | null, "expires_at", "stage"}`. The media URL is a `/api/review/v1/media` link that lasts at most 30 minutes.
+
+### GET /api/review/v1/media
+
+**Public.** `?id=<token_id>&exp=<unix>&sig=<hex>`, as returned in `media.url` (an `<img>`/`<video>` cannot send a header). `sig` is an HMAC-SHA256 under a per-tenant key (`review-links/media-sign.key`, never the instance `UPLOADS_SIGNING_KEY`) over the tenant, token id, the link's stored media path, the SHA-256 of the file bytes taken at mint, and `exp`. Refused once the link is revoked or expired (`410`), and `409 media_changed` if the file's bytes no longer match what was minted. Media types: jpg, jpeg, png, gif, webp, avif, mp4, webm, mov only (never svg, html or xml); served with its real type, `X-Content-Type-Options: nosniff` and a no-script CSP. Range requests work.
 
 ### POST /api/review/v1/action
 
-**Public.** Header `X-Review-Token: <token>` (or a body `token`). JSON body `{"post_id", "action": "approve" | "changes_requested" | "comment", "comment": "<= 2000 chars"}`. The comment is required for `comment` and optional otherwise. Success: `200 {"ok": true, "action", "stage"}`.
+**Public.** Header `X-Review-Token: <token>` only; a body `token` answers `400 token_in_body`. JSON body `{"post_id", "action": "approve" | "changes_requested" | "comment", "comment": "<= 2000 chars"}`. The comment is required for `comment` and optional otherwise. Success: `200 {"ok": true, "action", "stage"}`.
 
-Every visitor request takes **no query string at all**.
+Every visitor request except the media link takes **no query string at all**. Unknown tokens count against a per-IP and a tenant-wide limit; past either one an unknown token gets `429`, but a valid token always keeps working.
 
 | Status | When |
 |--------|------|
-| 400 | `query_refused` (any query string), `bad_json` |
+| 400 | `query_refused` (any query string), `bad_json`, `token_in_body` |
 | 401 | `token_required` |
 | 403 | `wrong_post` (the link is for another post); cross-origin POST |
 | 404 | `link_not_found` (unknown token, or another tenant's) |
 | 410 | `link_expired` / `link_revoked`, with a plain sentence |
 | 413 | Body over 8 KB |
 | 415 | Not `application/json` |
-| 422 | `bad_action`, `comment_too_long`, `comment_required`, `bad_comment`, `card_number_refused` |
+| 422 | `bad_action`, `comment_too_long`, `comment_required`, `bad_comment`, `card_number_refused`, `ssn_refused` |
 | 429 | `rate_limited`: per token, per IP, tenant-wide, or the unknown-token limit. `action_cap`: 50 answers per link |
 
 Every response carries `X-Robots-Tag: noindex, nofollow, noarchive`, `Cache-Control: no-store` and `Referrer-Policy: no-referrer`.

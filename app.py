@@ -356,6 +356,7 @@ def create_app(config_override: dict = None):
             '/review/review.css',
             '/api/review/v1/post',
             '/api/review/v1/action',
+            '/api/review/v1/media',   # the snapshot's one media file; short-lived per-tenant HMAC sig in the query
         }
 
         # Public for ONE write method on ONE exact path shape. routes/forms.py: an anonymous

@@ -24,7 +24,14 @@ Visitor, no login (EXACT paths in app.py _PUBLIC_EXACT, never a prefix):
   GET  /review                                   static page; its JS reads the token from the fragment #t=
   GET  /review/review.js, /review/review.css     the page's own assets (CSP script-src 'self', no inline script)
   GET  /api/review/v1/post                       header X-Review-Token -> that one post's snapshot
-  POST /api/review/v1/action                     header X-Review-Token (or body token) + {post_id, action, comment}
+  POST /api/review/v1/action                     header X-Review-Token (ONLY; a body token is refused) +
+                                                 {post_id, action, comment}
+  GET  /api/review/v1/media?id=&exp=&sig=        the snapshot's one media file, for <img>/<video> (no header
+                                                 possible there). sig = HMAC-SHA256(media-sign.key,
+                                                 tenant|token_id|media_path|media_sha256|exp), verified against
+                                                 the link's OWN stored path; refused once the link is revoked or
+                                                 expired, and refused (409) if the file's bytes no longer hash to
+                                                 the media_sha256 taken at mint.
 
 Where the data lives: the tenant's durable db dir (services.biz.store.resolve_location, the same dir as
 business.db and the forms store; <clients-root>/<t>/openvoiceui/db on a hosted tenant, mounted only into
@@ -37,8 +44,16 @@ openvoiceui-<t>). Refused (503) if it would sit inside a served tree.
     audit.jsonl                     0600 append-only: every visitor write attempt (time, token id, action,
                                     HMAC-SHA256 of the IP under ip-hash.key, user-agent <= 300 chars)
     ip-hash.key                     0600 per-tenant random key for the IP hash
+    media-sign.key                  0600 per-tenant random key for the media URL signature (never the
+                                    instance UPLOADS_SIGNING_KEY, so no other signer can mint review media)
 
 Nothing here deletes anything: revoked and expired links stay with their whole history.
+
+Growth (no rotation yet, by design for now): actions/<token_id>.jsonl is capped at MAX_ACTIONS_PER_LINK rows on
+disk; audit.jsonl grows by one row per visitor write attempt, bounded in practice by the action and unknown-token
+rate limits (a few thousand rows a day at worst, ~300 bytes each). FOLLOW-UP: size-triggered rotation of
+audit.jsonl must ARCHIVE the old segment (never truncate or prune unarchived); tracked from the #769 security
+review (R4).
 
 Logging: token_id, status and code only. Never the token, never an IP, never a comment.
 """
@@ -60,7 +75,6 @@ import time
 from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
-from urllib.parse import quote
 
 from flask import Blueprint, Response, g, jsonify, request
 
@@ -73,14 +87,17 @@ review_links_bp = Blueprint('review_links', __name__)
 API = '/api/review-links'
 VISITOR_POST = '/api/review/v1/post'
 VISITOR_ACTION = '/api/review/v1/action'
+VISITOR_MEDIA = '/api/review/v1/media'
 PAGE = '/review'
 PAGE_JS = '/review/review.js'
 PAGE_CSS = '/review/review.css'
 # app.py lists these literally in _PUBLIC_EXACT; tests/test_review_links.py checks the two agree.
-PUBLIC_EXACT_PATHS = (PAGE, PAGE_JS, PAGE_CSS, VISITOR_POST, VISITOR_ACTION)
+PUBLIC_EXACT_PATHS = (PAGE, PAGE_JS, PAGE_CSS, VISITOR_POST, VISITOR_ACTION, VISITOR_MEDIA)
 
 TOKEN_HEADER = 'X-Review-Token'
 STORE_DIR = 'review-links'
+IP_KEY_FILE = 'ip-hash.key'
+MEDIA_KEY_FILE = 'media-sign.key'
 
 # ── identifiers and limits ───────────────────────────────────────────────────
 TOKEN_RE = re.compile(r'^[A-Za-z0-9_-]{32,128}\Z')
@@ -105,8 +122,19 @@ MEDIA_URL_TTL_S = 1800
 DEFAULT_LIST_LIMIT, MAX_LIST_LIMIT = 200, 5000
 UA_MAX = 300
 
-IMAGE_EXTS = frozenset({'.jpg', '.jpeg', '.png', '.gif', '.webp', '.avif'})
-VIDEO_EXTS = frozenset({'.mp4', '.webm', '.mov', '.m4v'})
+# The ONLY media a review link may carry, with the exact type it is served as. Raster images plus mp4/webm/mov.
+# Never .svg/.svgz/.html/.htm/.xhtml/.xml or anything else a browser can run script from: opened directly on the
+# tenant origin, such a file would defeat the /review CSP (security review of #769, G1). Fail closed: an extension
+# not listed here is refused at mint and never served.
+MEDIA_MIME = {
+    '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.gif': 'image/gif',
+    '.webp': 'image/webp', '.avif': 'image/avif',
+    '.mp4': 'video/mp4', '.webm': 'video/webm', '.mov': 'video/quicktime',
+}
+IMAGE_EXTS = frozenset(e for e, m in MEDIA_MIME.items() if m.startswith('image/'))
+VIDEO_EXTS = frozenset(e for e, m in MEDIA_MIME.items() if m.startswith('video/'))
+MEDIA_CSP = ("default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'; "
+             "frame-ancestors 'none'")
 
 # Rate limits: (window seconds, max hits). In-process like routes/forms.py and routes/intake.py; the lifetime
 # action cap is enforced on disk under the per-link lock, so it holds across workers.
@@ -119,10 +147,12 @@ RATE = {
     'action_ip_min': (60.0, 10),
     'action_ip_day': (86400.0, 100),
     'action_all': (86400.0, 2000),
+    'media_ip': (60.0, 240),             # a <video> issues many range requests
 }
 
 _CTRL_RE = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]')      # newline / tab / CR allowed in text
 _CTRL_LINE_RE = re.compile(r'[\x00-\x1f\x7f]')
+_SSN_RE = re.compile(r'(?<![\d-])\d{3}([- ])\d{2}\1\d{4}(?![\d-])')
 
 PAGE_CSP = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; media-src 'self'; "
             "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
@@ -275,8 +305,10 @@ class _LinksLock:
 
 
 def _write_links(db_dir: Path, tenant: str, links: dict) -> None:
+    """Callers hold _LinksLock (flock) across read-modify-write. Temp file + fsync + rename + dir fsync, so a crash
+    or a concurrent mint/revoke can never leave a torn file or lose a revoke."""
     data = json.dumps({'v': 1, 'tenant': tenant, 'links': links}, indent=1, ensure_ascii=False).encode('utf-8')
-    safe_open.atomic_write_beneath(db_dir, f'{STORE_DIR}/links.json', data, mode=0o600)
+    safe_open.atomic_write_beneath(db_dir, f'{STORE_DIR}/links.json', data, mode=0o600, fsync=True)
 
 
 def _append_line(dfd: int, name: str, row: dict, cap: int | None = None) -> int:
@@ -344,12 +376,13 @@ def _stage(actions: list[dict]) -> str:
     return stage
 
 
-def _ip_key(dfd: int) -> bytes:
+def _store_key(dfd: int, name: str) -> bytes:
+    """This tenant's random key in review-links/<name> (0600), created on first use."""
     try:
-        fd = _open_file(dfd, 'ip-hash.key', os.O_RDWR | os.O_CREAT | os.O_EXCL)
+        fd = _open_file(dfd, name, os.O_RDWR | os.O_CREAT | os.O_EXCL)
     except FileExistsError:
         for attempt in range(3):                   # another worker may have created it a moment ago
-            fd = _open_file(dfd, 'ip-hash.key', os.O_RDONLY)
+            fd = _open_file(dfd, name, os.O_RDONLY)
             try:
                 fcntl.flock(fd, fcntl.LOCK_SH)
                 key = safe_open.read_fd(fd, 4096).strip()
@@ -375,7 +408,7 @@ def _audit(token_id: str | None, action: str | None, accepted: bool, code: str) 
     try:
         _t, _db, dfd = _dir_fd(STORE_DIR, create=True)
         try:
-            ip_hash = hmac.new(_ip_key(dfd), client_ip().encode('utf-8'), hashlib.sha256).hexdigest()
+            ip_hash = hmac.new(_store_key(dfd, IP_KEY_FILE), client_ip().encode('utf-8'), hashlib.sha256).hexdigest()
             ua = _CTRL_LINE_RE.sub('', request.headers.get('User-Agent', ''))[:UA_MAX]
             _append_line(dfd, 'audit.jsonl', {
                 'at': _iso(_now()), 'token_id': token_id, 'action': action if action in ACTIONS else None,
@@ -454,11 +487,12 @@ def _link_status(rec: dict, now: float) -> str:
 
 
 def _resolve_visitor_token(token: str | None) -> tuple[str, dict]:
-    """(token_id, record) for a usable token of THIS tenant, else ReviewError. Counts unknown tokens against the
-    per-IP and tenant-wide guessing limits, which are checked BEFORE any lookup."""
+    """(token_id, record) for a usable token of THIS tenant, else ReviewError. Unknown tokens count against the
+    per-IP and tenant-wide guessing limits; past either limit an UNKNOWN token gets 429. A valid token is never
+    refused by those limits (they are applied only after the lookup misses), so junk tokens or a forged
+    CF-Connecting-IP cannot deny a customer their own link (security review of #769, G3). Guessing stays useless:
+    the token is 256 random bits."""
     ip = client_ip()
-    if _rate_full(('invalid_ip', ip), ('invalid_all',)):
-        raise ReviewError(429, 'rate_limited', 'Too many tries. Please wait a while and open the link again.')
     if not token:
         raise ReviewError(401, 'token_required', 'This review link is incomplete. Please ask for a new link.')
     rec_id, rec = None, None
@@ -470,7 +504,8 @@ def _resolve_visitor_token(token: str | None) -> tuple[str, dict]:
                 rec_id, rec = tid, r
                 break
     if rec is None:
-        _rate_take(('invalid_ip', ip), ('invalid_all',))
+        if _rate_take(('invalid_ip', ip), ('invalid_all',)):
+            raise ReviewError(429, 'rate_limited', 'Too many tries. Please wait a while and open the link again.')
         raise ReviewError(404, 'link_not_found', 'This review link is not valid. Please ask for a new link.')
     status = _link_status(rec, _now())
     if status == 'revoked':
@@ -487,23 +522,34 @@ def _refuse_query() -> None:
                           'Send the link code in the X-Review-Token header, never in the address.')
 
 
-def _media_view(rec: dict) -> dict | None:
+def _media_sig(key: bytes, tenant: str, tid: str, path: str, sha: str, exp: int) -> str:
+    msg = f'{tenant}|{tid}|{path}|{sha}|{int(exp)}'.encode('utf-8')
+    return hmac.new(key, msg, hashlib.sha256).hexdigest()
+
+
+def _media_key() -> bytes:
+    _t, _db, dfd = _dir_fd(STORE_DIR, create=True)
+    try:
+        return _store_key(dfd, MEDIA_KEY_FILE)
+    finally:
+        os.close(dfd)
+
+
+def _media_view(tid: str, rec: dict) -> dict | None:
     snap = rec.get('snapshot') or {}
-    path = snap.get('media_path')
+    path, sha = snap.get('media_path'), snap.get('media_sha256')
     if not path:
         return None
     kind = snap.get('media_type') or 'image'
+    if not sha:
+        return {'url': None, 'type': kind, 'unavailable': True}
     remaining = int(float(rec.get('expires_ts') or 0) - _now())
-    ttl = max(60, min(MEDIA_URL_TTL_S, remaining))
-    from services import upload_links
+    exp = int(_now()) + max(60, min(MEDIA_URL_TTL_S, remaining))
     try:
-        url = upload_links.sign(path, ttl)['url']
-    except upload_links.UploadLinkError:
-        import routes.static_files as sf
-        if sf.UPLOADS_AUTH_MODE == 'enforce':
-            return {'url': None, 'type': kind, 'unavailable': True}
-        url = quote(path, safe='/')
-    return {'url': url, 'type': kind}
+        sig = _media_sig(_media_key(), str(rec.get('tenant')), tid, path, sha, exp)
+    except (OSError, ReviewError):
+        return {'url': None, 'type': kind, 'unavailable': True}
+    return {'url': f'{VISITOR_MEDIA}?id={tid}&exp={exp}&sig={sig}', 'type': kind}
 
 
 # ── visitor routes ───────────────────────────────────────────────────────────
@@ -561,7 +607,7 @@ def visitor_post():
             'title': snap.get('title', ''),
             'caption': snap.get('caption', ''),
             'captions': snap.get('captions') or {},
-            'media': _media_view(rec),
+            'media': _media_view(tid, rec),
             'expires_at': rec.get('expires_at'),
             'stage': _stage(_read_actions(tid)),
         }
@@ -569,6 +615,106 @@ def visitor_post():
         return _json(body, 200)
     except ReviewError as e:
         _log('post', e.status, token_id=tid or e.token_id, code=e.code)
+        return e.response()
+
+
+_EXP_RE = re.compile(r'\d{1,12}')
+_SIG_RE = re.compile(r'[0-9a-f]{64}')
+_media_ok_lock = threading.Lock()
+_media_ok: set[tuple] = set()      # (sha, dev, ino, size, mtime_ns, ctime_ns) whose bytes were hashed and matched
+
+
+def _media_hash_matches(fd: int, st: os.stat_result, sha: str) -> bool:
+    """True when the open file's bytes hash to `sha`. A verdict is cached per (inode, size, mtime, ctime), so a
+    video's range requests do not re-hash it; any write or rename changes that key and forces a re-hash."""
+    key = (sha, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    with _media_ok_lock:
+        if key in _media_ok:
+            return True
+    h = hashlib.sha256()
+    off = 0
+    while True:
+        chunk = os.pread(fd, 1024 * 1024, off)
+        if not chunk:
+            break
+        h.update(chunk)
+        off += len(chunk)
+    if not hmac.compare_digest(h.hexdigest(), sha):
+        return False
+    with _media_ok_lock:
+        if len(_media_ok) > 1024:
+            _media_ok.clear()
+        _media_ok.add(key)
+    return True
+
+
+@review_links_bp.route(VISITOR_MEDIA, methods=['GET'])
+def visitor_media():
+    """The one media file of a link's snapshot. The query carries no secret beyond a short-lived signature over
+    (tenant, token_id, stored media path, stored file hash, exp) under this tenant's own media key."""
+    tid = None
+    ip = client_ip()
+
+    def bad_link():
+        if _rate_take(('invalid_ip', ip), ('invalid_all',)):
+            return ReviewError(429, 'rate_limited', 'Too many tries. Please wait a while and open the link again.')
+        return ReviewError(404, 'media_not_found', 'This picture link is not valid. Please reload the page.')
+
+    try:
+        args = request.args
+        q_id, q_exp, q_sig = args.get('id', ''), args.get('exp', ''), args.get('sig', '')
+        if (set(args.keys()) != {'id', 'exp', 'sig'} or any(len(args.getlist(k)) != 1 for k in args)
+                or not TOKEN_ID_RE.match(q_id) or not _EXP_RE.fullmatch(q_exp) or not _SIG_RE.fullmatch(q_sig)):
+            raise bad_link()
+        exp, now = int(q_exp), _now()
+        if exp > now + MEDIA_URL_TTL_S + 60:
+            raise bad_link()
+        _tenant, links = _read_links()
+        rec = links.get(q_id)
+        snap = (rec or {}).get('snapshot') or {}
+        path, sha = snap.get('media_path'), snap.get('media_sha256')
+        if not rec or not path or not sha:
+            raise bad_link()
+        expected = _media_sig(_media_key(), str(rec.get('tenant')), q_id, path, sha, exp)
+        if not hmac.compare_digest(expected, q_sig):
+            raise bad_link()
+        tid = q_id
+        if exp <= now:
+            raise ReviewError(410, 'media_link_expired', 'This picture link has expired. Please reload the page.', tid)
+        status = _link_status(rec, now)
+        if status != 'active':
+            raise ReviewError(410, f'link_{status}', 'This review link is no longer active.', tid)
+        if _rate_take(('media_ip', ip)):
+            raise ReviewError(429, 'rate_limited', 'Too many requests. Please wait a minute and try again.', tid)
+        ext = os.path.splitext(path)[1].lower()
+        mime = MEDIA_MIME.get(ext)
+        if not mime or not path.startswith('/uploads/'):
+            raise ReviewError(404, 'media_not_found', 'The picture for this post could not be shown.', tid)
+        import routes.static_files as sf
+        from flask import send_file
+        try:
+            fd = safe_open.open_beneath(os.path.realpath(str(sf.UPLOADS_DIR)), path[len('/uploads/'):], os.O_RDONLY)
+        except (OSError, safe_open.UnsafePath):
+            raise ReviewError(404, 'media_not_found', 'The picture for this post could not be shown.', tid) from None
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                raise ReviewError(404, 'media_not_found', 'The picture for this post could not be shown.', tid)
+            if not _media_hash_matches(fd, st, sha):
+                raise ReviewError(409, 'media_changed',
+                                  'The picture for this post has changed. Please ask for a new link.', tid)
+            resp = send_file(safe_open.fd_path(fd), mimetype=mime, conditional=True, etag=sha[:32],
+                             last_modified=st.st_mtime, max_age=0)
+        finally:
+            os.close(fd)
+        resp.headers['X-Content-Type-Options'] = 'nosniff'
+        resp.headers['Content-Security-Policy'] = MEDIA_CSP
+        resp.headers['Cross-Origin-Resource-Policy'] = 'same-origin'
+        resp.headers['Content-Disposition'] = 'inline'
+        _log('media', resp.status_code, token_id=tid)
+        return resp
+    except ReviewError as e:
+        _log('media', e.status, token_id=tid or e.token_id, code=e.code)
         return e.response()
 
 
@@ -605,6 +751,8 @@ def _clean_comment(v, action: str) -> str:
         from services.biz.schema import contains_card_number
         if contains_card_number(v):
             raise ReviewError(422, 'card_number_refused', 'Card and bank numbers are never accepted here.')
+        if _SSN_RE.search(v):
+            raise ReviewError(422, 'ssn_refused', 'Social Security numbers are never accepted here.')
     return v
 
 
@@ -666,7 +814,9 @@ def visitor_action():
     try:
         _refuse_query()
         body = _visitor_body()
-        token = request.headers.get(TOKEN_HEADER, '').strip() or str(body.get('token') or '').strip()
+        if 'token' in body:                        # one transport only: body logging can never capture a token
+            raise ReviewError(400, 'token_in_body', 'Send the link code in the X-Review-Token header only.')
+        token = request.headers.get(TOKEN_HEADER, '').strip()
         try:
             tid, rec = _resolve_visitor_token(token)
         except ReviewError as e:
