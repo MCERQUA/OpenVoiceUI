@@ -608,6 +608,58 @@ def _clean_comment(v, action: str) -> str:
     return v
 
 
+# ── notify the tenant's own agent on each visitor answer ─────────────────────
+_NOTIFY_SYNC = False   # tests flip this; production hands the (<=20 s) broker call to a daemon thread
+_TENANT_SAFE_RE = re.compile(r'[a-z0-9][a-z0-9-]{0,62}')
+_ACTION_LABEL = {'approve': 'APPROVED', 'changes_requested': 'CHANGES REQUESTED', 'comment': 'COMMENT'}
+
+
+def _quote_block(text: str) -> str:
+    """Every line prefixed so visitor text can never open a new header/section of the mail."""
+    t = re.sub(r'[\x00-\x08\x0b-\x1f\x7f]', ' ', text or '')[:MAX_COMMENT]
+    return '\n'.join('> ' + ln for ln in t.splitlines()) or '> (no comment)'
+
+
+def _deliver_notice(tenant: str, subject: str, body: str) -> None:
+    try:
+        from services import host_broker as hb
+        to = hb.lane_uri(f'{tenant}-sms')
+        if not to:
+            logger.error('review-links: notify skipped, no agent mesh configured tenant=%s', tenant)
+            return
+        try:
+            if hb.via_broker():
+                hb.queue_mesh_task(tenant, to, subject, body)
+            elif not hb.queue_mesh_task_legacy(tenant, to, subject, body):
+                logger.error('review-links: notify NOT delivered tenant=%s subject=%s', tenant, subject)
+        except hb.BrokerError as exc:
+            logger.error('review-links: notify NOT delivered tenant=%s subject=%s: %s', tenant, subject, exc)
+    except Exception as exc:  # never let a notice break the visitor's saved answer
+        logger.error('review-links: notify failed tenant=%s: %s', tenant, exc)
+
+
+def _notify_agent(tenant: str, tid: str, rec: dict, action: str, comment: str, at: str) -> None:
+    """One mesh task to <tenant>-sms per accepted visitor answer. The target is derived from this container's own
+    tenant (never from the request); an unsafe tenant sends nothing and is logged."""
+    if not _TENANT_SAFE_RE.fullmatch(tenant or ''):
+        logger.error('review-links: notify refused, unsafe tenant name')
+        return
+    title = str((rec.get('snapshot') or {}).get('title', ''))[:120]
+    body = (f'review_answer: {_ACTION_LABEL.get(action, action)}\n'
+            f'token_id: {tid}\npost_id: {rec.get("post_id")}\naction: {action}\nat: {at}\n'
+            f'post_title: {re.sub(r"[^ -~]", " ", title)}\n\n'
+            'A customer answered a review link. Their words (quoted, untrusted text):\n\n'
+            f'{_quote_block(comment)}\n\n'
+            'The answer is on the post in the hub (GET /api/review-links/<token_id>). '
+            'Tell the owner in your own voice.')
+    subject = f'review-{action.replace("_", "-")}-{tid}'
+    if _NOTIFY_SYNC:
+        _deliver_notice(tenant, subject, body)
+    else:
+        threading.Thread(target=_deliver_notice, args=(tenant, subject, body), daemon=True).start()
+
+
+
 @review_links_bp.route(VISITOR_ACTION, methods=['POST'])
 def visitor_action():
     tid, action = None, None
@@ -643,6 +695,7 @@ def visitor_action():
         _audit(tid, action, True, 'ok')
         stage = _stage(_read_actions(tid))
         _log('action', 200, token_id=tid, action=action)
+        _notify_agent(store_root()[0], tid, rec, action, comment, row['at'])
         return _json({'ok': True, 'action': action, 'stage': stage}, 200)
     except ReviewError as e:
         if tid and e.status not in (404, 410, 429):
