@@ -1,0 +1,71 @@
+/* ==========================================================================
+   jb-mount.js — mount a shared JamBot component into a Hub view.
+
+   OpenVoiceUI serves a few components at /jb/v1/ that a business's own pages also use. A Hub view that
+   wants one leaves a mount point in its HTML and the router calls hydrateJbMounts() after it draws:
+
+     <div data-jb-soc data-variant="hub"></div>     the post feed (/jb/v1/social-approvals.js)
+
+   It is the SAME module on the SAME server records as the page on the business's desktop, so the Hub and
+   the page are one feed, never two copies that drift. The component brings its own styles and draws them
+   from this app's design tokens (tokens.css).
+
+   FAIL-OPEN: a component that cannot load (an OpenVoiceUI image that predates it, the fixture sandbox,
+   a network blip) leaves a plain "could not load" card in the mount point; the rest of the Hub is untouched.
+   Only same-origin /jb/v1/ scripts are ever loaded.
+   ========================================================================== */
+
+export const JB_COMPONENTS = {
+  soc: { attr: 'data-jb-soc', src: '/jb/v1/social-approvals.js', global: 'jbSoc' }
+};
+
+const loadsByDoc = new WeakMap();     // one in-flight/finished load per document per component
+
+/* Load one component script once (a failed load can be retried on the next visit). */
+export function loadJbComponent(name, { doc = globalThis.document, win = globalThis } = {}) {
+  const c = JB_COMPONENTS[name];
+  if (!c) return Promise.reject(new Error(`unknown component ${name}`));
+  if (win[c.global] && typeof win[c.global].mount === 'function') return Promise.resolve(win[c.global]);
+  let loads = loadsByDoc.get(doc);
+  if (!loads) { loads = new Map(); loadsByDoc.set(doc, loads); }
+  if (!loads.has(name)) {
+    loads.set(name, new Promise((resolve, reject) => {
+      const s = doc.createElement('script');
+      s.src = c.src;
+      s.async = true;
+      s.onload = () => (win[c.global] && typeof win[c.global].mount === 'function'
+        ? resolve(win[c.global]) : reject(new Error(`${c.src} loaded without ${c.global}`)));
+      s.onerror = () => reject(new Error(`${c.src} did not load`));
+      (doc.head || doc.documentElement).appendChild(s);
+    }).catch(err => { loads.delete(name); throw err; }));
+  }
+  return loads.get(name);
+}
+
+export function mountFailedHtml() {
+  return `<div class="card"><div class="empty">
+    <span class="material-symbols-outlined" aria-hidden="true">error</span>
+    <div class="empty__title">Your posts could not be loaded</div>
+    <div class="empty__note">Nothing is lost. Try again in a minute.</div></div></div>`;
+}
+
+/* Mount every shared component the freshly drawn view asked for. Always resolves. */
+export async function hydrateJbMounts(root, { doc = globalThis.document, win = globalThis, onError } = {}) {
+  let mounted = 0;
+  for (const [name, c] of Object.entries(JB_COMPONENTS)) {
+    const nodes = root && root.querySelectorAll ? [...root.querySelectorAll(`[${c.attr}]`)] : [];
+    if (!nodes.length) continue;
+    try {
+      const mod = await loadJbComponent(name, { doc, win });
+      for (const n of nodes) {
+        if (root.contains && !root.contains(n)) continue;          // the person already left this view
+        mod.mount(n, { variant: n.getAttribute('data-variant') || 'hub' });
+        mounted++;
+      }
+    } catch (err) {
+      for (const n of nodes) n.innerHTML = mountFailedHtml();
+      if (typeof onError === 'function') onError(name, err);
+    }
+  }
+  return mounted;
+}

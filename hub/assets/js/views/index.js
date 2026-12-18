@@ -155,3 +155,22 @@ if (isLive) {
     }
   }
 }
+
+/* ---- Hub extension registry (view side) ----
+   Each accepted manifest view becomes VIEWS['ext.<id>']: a lazy renderer that loads the extension's module the
+   first time its route opens (module_url, plus optional css_url) and then calls the module's render(ctx).
+   `loader(view)` is supplied by ext.js (it validates URLs and does the dynamic import). Built-in view keys are
+   never overwritten. Returns the keys registered. */
+export function registerExtViews(views, loader) {
+  const keys = [];
+  for (const v of Array.isArray(views) ? views : []) {
+    const key = `ext.${v.id}`;
+    if (key in VIEWS) continue;
+    VIEWS[key] = async ctx => {
+      const render = await loader(v);
+      return render(ctx);
+    };
+    keys.push(key);
+  }
+  return keys;
+}

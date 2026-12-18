@@ -223,6 +223,53 @@ supersedes?, claim_check?, idem, source}` (201 `{post, card_id}`; the same `idem
 Follow-ups you promised (the promise system) and social posts being prepared for the owner appear in the feed on
 their own (host snapshots, this business only). You do not post those.
 
+### 3.4 Social posts: the post feed, calendar and composer (`/jb/v1/social-approvals.js`)
+
+With `pack:social` on, one component draws a business's social posts wherever it is mounted. It is the same module
+on the same `/api/biz/v1/soc` records in both places, so a post approved or planned in one shows in the other:
+
+- the **Post Feed** page seeded on every desktop (`/pages/post-feed.html`), and
+- the Hub, under Social Media: **Approvals** and **Calendar & Queue**.
+
+```html
+<div data-jb-soc data-variant="page"></div>            <!-- data-mode="calendar" opens on the calendar -->
+<script src="/jb/v1/social-approvals.js"></script>
+```
+
+It draws the tabs (Needs you, Waiting on owner, Changes, Approved, Scheduled, Published, Drafts, All), each post as
+it will go out per platform, the buttons the server says this person may use (Approve, Ask for changes, Add a note,
+Set a date), a month and week calendar, and a "New post" composer. Facebook is offered first; another platform
+appears once it is connected and switched on for the business. It uses the Hub's design tokens
+(`/shared/jamdash.css`), declares no colour of its own, and stores nothing in the browser.
+
+What it calls (all under `/api/biz/v1/soc`, signed in as a person; an agent key gets a read-only view):
+
+| Call | Used for |
+|---|---|
+| `GET /posts?view=all` | the feed, the tab counts, `you.role`, `settings.platforms_enabled` |
+| `GET /posts/<id>` | notes and history of one post |
+| `POST /posts` `{title, caption, platforms, media?, scheduled_at?, tz?, send}` | the composer (`send: true` asks for approval) |
+| `POST /posts/<id>/approve` `{version}` | Approve (409 `stale_version` if the post changed) |
+| `POST /posts/<id>/request-changes` `{version, kind, notes}` | Ask for changes |
+| `POST /posts/<id>/comment` `{text}` | Add a note |
+| `POST /posts/<id>/schedule` `{scheduled_at, tz?}` | Set or change the date |
+| `GET /calendar?from=YYYY-MM-DD&to=YYYY-MM-DD` | the calendar: `{days: {"YYYY-MM-DD": [post...]}, postiz_items}` |
+| `GET /integrations` | which accounts are connected: `{connected, accounts: [{id, name, platform, connected}]}` |
+| `POST /api/upload` (multipart `file`) | a picture or video for a new post; the answer's `url` must be this site's `/uploads/` |
+
+The scheduler's own calendar arrives in `postiz_items`, apart from `days` (the posts planned and approved here):
+
+```json
+{"state": "connected", "says": "...", "platforms": ["facebook"], "as_of": "2026-01-05T14:00:00Z",
+ "items": [{"id": "...", "platform": "facebook", "channel_id": "...", "state": "scheduled",
+            "publish_at": "2026-01-06T15:00:00Z", "preview": "first words of the post", "url": "https://..."}]}
+```
+
+`state` is `connected`, `not_connected` (no linked account), `not_synced` (linked, calendar not read yet) or `unknown`
+(could not be read). Items are drawn on their day, marked "In your scheduler", only when the state is `connected`;
+every other state is said in a sentence under the calendar and nothing is drawn for it. A server that predates the
+scheduler sync answers `{"state": "not_connected"}`, which reads the same way.
+
 ## 4. The company system: register the page, get the menu
 
 When a page is a business tool (quotes, invoices, jobs, schedule, costs, materials, customers, crew,

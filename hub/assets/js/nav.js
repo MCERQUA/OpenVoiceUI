@@ -288,6 +288,24 @@ export function resolve(path) {
       }
     }
   }
+  /* Hub extension sections (registered at boot from /hub/ext/manifest.json): <route>/<rest...> opens the
+     extension's view with the extra segments handed over as params.rest (extension-owned deep links). */
+  if (clean.includes('/')) {
+    const head = clean.split('/')[0];
+    const extSec = NAV.find(s => s.ext && s.id === head);
+    if (extSec) {
+      const rest = clean.split('/').slice(1).filter(Boolean).map(seg => {
+        try { return decodeURIComponent(seg); } catch (_) { return seg; }
+      });
+      const page = extSec.pages[0];
+      return {
+        path: clean, section: extSec,
+        page: { id: rest.join('/'), label: page.label, view: page.view },
+        view: page.view,
+        params: { rest }
+      };
+    }
+  }
   return all.find(r => r.path === clean.split('/')[0])
       || all[0];
 }
@@ -321,4 +339,33 @@ export function setBrandVisionVisible(visible) {
   if (!brandSec || !Array.isArray(brandSec.pages)) return;
   const page = brandSec.pages.find(p => p.id === 'vision' || p.view === 'brand.vision');
   if (page) page.hidden = !visible;
+}
+
+/* ---- Hub extension registry (nav side) ----
+   Adds one rail section per accepted extension view. `views` are manifest rows already validated by ext.js
+   ({id, extension, label, icon, route, section, order, admin_only}). Built-in sections always win a route
+   collision, so an extension can never shadow or replace a core page; admin_only rows are dropped unless
+   `admin` is true (fail-closed). Returns {added:[view], skipped:[{id, reason}]}. Idempotent per route. */
+export function registerExtSections(views, { admin = false } = {}) {
+  const added = [], skipped = [];
+  const taken = new Set(NAV.map(s => s.id));
+  const accepted = [];
+  for (const v of Array.isArray(views) ? views : []) {
+    if (!v || typeof v !== 'object') continue;
+    if (v.admin_only && !admin) { skipped.push({ id: v.id, reason: 'admin_only' }); continue; }
+    if (taken.has(v.route)) { skipped.push({ id: v.id, reason: 'route_taken' }); continue; }
+    taken.add(v.route);
+    accepted.push(v);
+  }
+  accepted.sort((a, b) => (a.order - b.order) || String(a.id).localeCompare(String(b.id)));
+  for (const v of accepted) {
+    const group = NAV_GROUPS.some(g => g.id === v.section) ? v.section : 'tools';
+    // Keep ext sections after the built-ins of the same group, ordered by `order`.
+    NAV.push({
+      id: v.route, label: v.label, icon: v.icon || 'extension', group, ext: true, extension: v.extension,
+      pages: [{ id: '', label: v.label, view: `ext.${v.id}` }]
+    });
+    added.push(v);
+  }
+  return { added, skipped };
 }
