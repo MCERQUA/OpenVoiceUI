@@ -738,3 +738,41 @@ def test_r6_ssn_shaped_comment_refused(env):
         assert r.status_code == 422 and r.get_json()['code'] == 'ssn_refused', s
     assert _act(c, m['token'], 'comment', 'call 555-123-4567 after 5').status_code == 200
     assert len(_actions(env, m['token_id'])) == 1
+
+
+# ── C1: CF-Connecting-IP is honored only from a trusted proxy peer ──────────
+def _direct_get(c, token, cf_ip, remote):
+    return c.get('/api/review/v1/post', headers={'CF-Connecting-IP': cf_ip, 'X-Review-Token': token},
+                 base_url=ORIGIN, environ_base={'REMOTE_ADDR': remote})
+
+
+def test_c1_forged_cf_header_from_untrusted_peer_cannot_dodge_per_ip_limit(env):
+    c = env['client']
+    codes = [_direct_get(c, 'A' * 43, f'198.51.100.{i + 1}', '8.8.4.4').status_code for i in range(21)]
+    assert codes[:20] == [404] * 20
+    assert codes[20] == 429                    # rotating the forged header did not reset the per-IP limit
+
+
+def test_c1_cf_header_honored_from_trusted_proxy_peer(env):
+    c = env['client']
+    for i in range(21):
+        assert _direct_get(c, 'A' * 43, f'198.51.100.{i + 1}', '172.18.0.1').status_code == 404
+    for _ in range(20):
+        assert _direct_get(c, 'A' * 43, '192.0.2.50', '172.18.0.1').status_code == 404
+    assert _direct_get(c, 'A' * 43, '192.0.2.50', '172.18.0.1').status_code == 429
+    assert _direct_get(c, 'A' * 43, '192.0.2.51', '172.18.0.1').status_code == 404
+
+
+def test_c1_client_ip_unit(env, monkeypatch):
+    from routes import forms
+    app = env['app']
+    def ip(remote, cf='203.0.113.9'):
+        with app.test_request_context('/', headers={'CF-Connecting-IP': cf}, environ_base={'REMOTE_ADDR': remote}):
+            return forms.client_ip()
+    assert ip('8.8.4.4') == '8.8.4.4'
+    assert ip('127.0.0.1') == '203.0.113.9' and ip('10.1.2.3') == '203.0.113.9' and ip('172.31.0.2') == '203.0.113.9'
+    assert ip('172.32.0.2') == '172.32.0.2'
+    assert ip('::1') == '203.0.113.9'
+    assert ip('127.0.0.1', cf='not-an-ip') == '127.0.0.1'
+    monkeypatch.setenv('TRUSTED_PROXY_CIDRS', '192.0.2.0/24')
+    assert ip('192.0.2.5') == '203.0.113.9' and ip('127.0.0.1') == '127.0.0.1'
