@@ -2464,12 +2464,17 @@ _PUBLIC_DATA_FILES = {
 def _canvas_data_denied(filename):
     """401 Response if this _data file needs auth and the caller lacks it, else None.
 
-    Fails CLOSED: any error while verifying denies rather than allows.
+    Accepts a verified Clerk session or the tenant's own agent key (X-Agent-Key), the same
+    grants as _private_canvas_api_denied. Fails CLOSED: any error while verifying denies rather than allows.
     """
     if not CANVAS_REQUIRE_AUTH:
         return None                                   # self-hosted default: open
     if Path(filename).name in _PUBLIC_DATA_FILES:
         return None                                   # explicit, audited exemption
+    # The tenant's own agent key: app.py's gate already lets it POST the same file
+    # (canvas_data_write), so refusing its GET only broke read-modify-write by the agent.
+    if _agent_key_presented():
+        return None
     return _clerk_session_denied('canvas-data-auth', filename)
 
 
