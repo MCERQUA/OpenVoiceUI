@@ -279,6 +279,8 @@ app.register_blueprint(meshy_bp)
 
 from routes.chat import chat_bp
 app.register_blueprint(chat_bp)
+from routes.teleprompter import teleprompter_bp
+app.register_blueprint(teleprompter_bp)
 
 from routes.workspace import workspace_bp
 app.register_blueprint(workspace_bp)
