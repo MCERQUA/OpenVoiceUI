@@ -946,11 +946,12 @@ def _classify(app, rule):
     helper = re.compile(r'^\s*from routes\.biz import (platform_page_names|shell_injection|active_company_sections|social_channels_slice)\s*$', re.M)
     uses_helper = bool(helper.search(src))
     # routes/forms.py (anonymous form capture, SEC-062) keeps its own store in the SAME durable db dir, so it borrows
-    # two pure helpers: the dir resolver and the card-number scan. These exact imports only; any other biz mark in
-    # routes/forms.py (get_store, BizStore, business.db, ...) still reads as biz-other and fails below.
+    # two pure helpers: the dir resolver and the card-number scan. routes/review_links.py (per-post visitor review
+    # links, #769) keeps its store in the same dir the same way. These exact imports only; any other biz mark in
+    # either module (get_store, BizStore, business.db, ...) still reads as biz-other and fails below.
     forms_helper = re.compile(r'^\s*from services\.biz\.(store import resolve_location|'
                               r'schema import (SchemaError|contains_card_number))\s*$', re.M)
-    if mod == 'routes.forms':
+    if mod in ('routes.forms', 'routes.review_links'):
         src = forms_helper.sub('', src)
     if _BIZ_MARK.search(helper.sub('', src)):
         return 'biz-other'                     # must never happen: only routes/biz.py opens the store
