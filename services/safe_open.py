@@ -284,7 +284,8 @@ def _parent_and_name(rel):
     return ('/'.join(parts[:-1]) or None), parts[-1]
 
 
-def atomic_write_beneath(root, rel, data: bytes, mode=0o644, create_dirs=False, dir_mode=0o755) -> None:
+def atomic_write_beneath(root, rel, data: bytes, mode=0o644, create_dirs=False, dir_mode=0o755,
+                         fsync=False) -> None:
     """Replace root/rel atomically: random O_EXCL temp in the pinned dir, fchmod, rename.
 
     The temp name is unpredictable and created O_CREAT|O_EXCL|O_NOFOLLOW, so a
@@ -294,7 +295,11 @@ def atomic_write_beneath(root, rel, data: bytes, mode=0o644, create_dirs=False, 
     The new file gets exactly `mode`. mode=None keeps the permission bits (& 0o777) of
     the regular file it replaces (0o644 if there is none): use it where the code it
     replaced wrote IN PLACE (Path.write_text keeps the mode), so the swap to an atomic
-    write does not re-lock a file the agent edits (review 4 of PR #597, R4-B1 class)."""
+    write does not re-lock a file the agent edits (review 4 of PR #597, R4-B1 class).
+
+    fsync=True makes it durable: the temp file is fsynced before the rename and the
+    directory after it, so a crash leaves either the old or the new content, never a
+    torn or empty file (used where a lost write is a security-relevant failure)."""
     parent, name = _parent_and_name(rel)
     dfd = open_dir_beneath(root, parent, create=create_dirs, dir_mode=dir_mode)
     try:
@@ -322,6 +327,8 @@ def atomic_write_beneath(root, rel, data: bytes, mode=0o644, create_dirs=False, 
             view = memoryview(data)
             while view:
                 view = view[os.write(fd, view):]
+            if fsync:
+                os.fsync(fd)
         except BaseException:
             os.close(fd)
             try:
@@ -338,6 +345,8 @@ def atomic_write_beneath(root, rel, data: bytes, mode=0o644, create_dirs=False, 
             except OSError:
                 pass
             raise
+        if fsync:
+            os.fsync(dfd)
     finally:
         os.close(dfd)
 
