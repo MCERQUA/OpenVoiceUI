@@ -18,7 +18,6 @@ import { applyEmbedMode, buildFullHubUrl } from './embed.js';
 import { loadHubExtensions } from './ext.js';
 import { hydrateJbMounts } from './jb-mount.js';
 import { wireCreate } from './create.js';
-import { hydrateCompany } from './company.js';
 import { wireLightbox } from './lightbox.js';
 import { makeNavGuard } from './nav-seq.js';
 
@@ -255,7 +254,6 @@ async function route(opts = {}) {
       onError: (name, err) => api.reportClientError?.({ key: `jb.mount.${name}`, kind: 'error', view: r.view, reason: String(err && err.message ? err.message : err) })
     });
     if (stale()) return;
-    if (r.view === 'account.company') { await hydrateCompany(viewEl); if (stale()) return; }
   } catch (err) {
     if (stale()) return;
     // A view that throws shows plain client wording; technical reason is logged server-side only.

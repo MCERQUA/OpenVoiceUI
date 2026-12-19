@@ -1001,48 +1001,6 @@ export async function createRecord(collection, data, fetchImpl = globalThis.fetc
   }
 }
 
-/** "Your company" profile: the ONE company record on the common backend (GET/POST/PATCH /api/biz/v1/company; the
-    server fixes the tenant, audits every write in the record timeline). Nothing is kept in the browser.
-    loadCompany -> {ok, record|null}; saveCompany(record|null, data, clear) -> POST when none exists yet, else PATCH with
-    If-Match so a change made elsewhere (the agent, another device) is a 409, never a silent overwrite. Never throws. */
-export async function loadCompany(fetchImpl = globalThis.fetch) {
-  if (MODE !== 'live') return { ok: false, status: 0, error: 'this is the demo', demo: true };
-  try {
-    const res = await fetchImpl(`${BIZ_BASE}/company?limit=1`, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
-    const j = await res.json().catch(() => null);
-    if (!res.ok) return { ok: false, status: res.status, error: plainHttp(res.status) };
-    const rec = j && Array.isArray(j.records) && j.records.length ? j.records[0] : null;
-    return { ok: true, record: rec };
-  } catch (_) {
-    return { ok: false, status: 0, error: 'the server could not be reached' };
-  }
-}
-
-export async function saveCompany(record, data, clear = [], fetchImpl = globalThis.fetch) {
-  if (MODE !== 'live') return { ok: false, status: 0, error: 'saving works on your own business hub; this is the demo' };
-  try {
-    const headers = { Accept: 'application/json', 'Content-Type': 'application/json' };
-    let url = `${BIZ_BASE}/company`, method = 'POST';
-    const body = { data, source: { channel: 'web', ref: 'hub' } };
-    if (record && record.id) {
-      url += `/${encodeURIComponent(record.id)}`; method = 'PATCH';
-      headers['If-Match'] = String(record.version);
-      if (clear.length) body.clear = clear;
-    }
-    const res = await fetchImpl(url, { method, credentials: 'same-origin', headers, body: JSON.stringify(body) });
-    const j = await res.json().catch(() => null);
-    if (!res.ok) {
-      const error = res.status === 409 ? 'This was changed somewhere else a moment ago. Reload the page, then make your change again.'
-        : (j && (j.message || j.error)) || plainHttp(res.status);
-      return { ok: false, status: res.status, error };
-    }
-    cache.clear(); rawCache.clear();
-    return { ok: true, status: res.status, record: j };
-  } catch (_) {
-    return { ok: false, status: 0, error: 'the server could not be reached' };
-  }
-}
-
 /** Save new words for ONE social post: POST /api/biz/v1/soc/posts/<id>/edit {version, caption | per_platform} — the same
     server call Social > Approvals uses. Nothing is kept in the browser. The server decides who may edit and which states
     can change (a 409 says the post moved on). Never throws: {ok, version, state} or {ok:false, status, error}. */
