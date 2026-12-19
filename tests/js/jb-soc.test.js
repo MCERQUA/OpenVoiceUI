@@ -576,6 +576,86 @@ const LIST = 'GET /api/biz/v1/soc/posts?view=all';
         assert.strictEqual(b.scheduled_at, '2026-12-23T17:00:00Z');
     });
 
+    await test('lifecycle: turn down needs a reason; undo my approval; take out and put back', async () => {
+        const approvedMine = post({ state: 'approved', effective_state: 'approved', view: 'approved', approvals: [{ by: 'clerk:user_x', version: 2 }], you: { role: 'owner', can_approve: false, can_edit: true } });
+        const w = world({ [LIST]: [200, list([post(), approvedMine])],
+            'POST /api/biz/v1/soc/posts/p1/reject': [200, post({ state: 'rejected', effective_state: 'rejected', view: 'closed' })],
+            'POST /api/biz/v1/soc/posts/p1/unapprove': [200, post()],
+            'POST /api/biz/v1/soc/posts/p1/withdraw': [200, post({ state: 'withdrawn', effective_state: 'withdrawn', view: 'closed' })],
+            'POST /api/biz/v1/soc/posts/p1/restore': [200, post({ state: 'draft', effective_state: 'draft', view: 'drafts' })] });
+        await w.ctl.load(false);
+        const html = w.soc.cardHtml(w.ctl.state.cards[0], {});
+        assert.ok(html.includes('data-jbs-verb="reject"') && html.includes('data-jbs-verb="withdraw"') && html.includes('data-jbs-verb="share"'));
+        assert.ok(w.soc.cardHtml(w.ctl.state.cards[1], {}).includes('data-jbs-verb="unapprove"'), 'the person who approved can take it back');
+        const other = w.soc.annotate(w.soc.normalizeCard(approvedMine), 'clerk:someone_else', {});
+        assert.ok(!w.soc.cardHtml(other, {}).includes('data-jbs-verb="unapprove"'), 'nobody else is offered the undo');
+        w.ctl.openForm('p1', 'reject');
+        assert.ok(w.last().includes('data-jbs-form="reject"') && w.last().includes('required'));
+        await w.ctl.act('p1', 'reject', { reason: 'No prices in posts' });
+        assert.deepStrictEqual(w.calls.find((c) => c.url.endsWith('/reject')).body, { version: 2, reason: 'No prices in posts' });
+        await w.ctl.act('p1', 'unapprove'); await w.ctl.act('p1', 'withdraw'); await w.ctl.act('p1', 'restore');
+        for (const v of ['unapprove', 'withdraw', 'restore']) assert.ok(w.calls.some((c) => c.method === 'POST' && c.url.endsWith('/' + v)), v);
+        const wd = w.soc.normalizeCard(post({ state: 'withdrawn', effective_state: 'withdrawn', view: 'closed', you: { role: 'team', can_approve: false, can_edit: false } }));
+        assert.ok(w.soc.cardHtml(wd, {}).includes('data-jbs-verb="restore"'));
+        const fc = w.soc.annotate(w.soc.normalizeCard(post({ state: 'approved', effective_state: 'approved', view: 'approved', you: { role: 'team', can_approve: false, can_edit: true } })), null, { after_approve: 'final_click' });
+        assert.ok(w.soc.cardHtml(fc, {}).includes('data-jbs-verb="release"'), 'final click is offered only when the business uses it');
+        const nofc = w.soc.annotate(w.soc.normalizeCard(post({ state: 'approved', effective_state: 'approved', view: 'approved', you: { role: 'team', can_approve: false, can_edit: true } })), null, { after_approve: 'postiz_draft' });
+        assert.ok(!w.soc.cardHtml(nofc, {}).includes('data-jbs-verb="release"'));
+    });
+
+    await test('approve all shown: one approval per post with its own version; partial success is said', async () => {
+        const p2 = post({ id: 'p2', current_version: 7 });
+        const w = world({ [LIST]: [200, list([post(), p2])],
+            'POST /api/biz/v1/soc/posts/approve-bulk': [200, { results: [{ id: 'p1', ok: true }, { id: 'p2', ok: false, code: 'stale_version' }], approved: 1 }] });
+        await w.ctl.load(false);
+        assert.ok(w.last().includes('data-jbs-bulk="1"') && w.last().includes('Approve all 2 shown'));
+        await w.ctl.bulkApprove();
+        assert.deepStrictEqual(w.calls.find((c) => c.url.endsWith('/approve-bulk')).body, { items: [{ id: 'p1', version: 2 }, { id: 'p2', version: 7 }] });
+        assert.ok(w.ctl.state.bulkNote.includes('1 approved') && w.ctl.state.bulkNote.includes('1 could not'));
+    });
+
+    await test('notes and history carry the advisory checks and the customer review links', async () => {
+        const w = world({ [LIST]: [200, list([post()])], 'GET /api/biz/v1/soc/posts/p1': [200, { requests: [], comments: [] }],
+            'GET /api/biz/v1/soc/checks/p1': [200, { checks: [{ platform: 'instagram', check: 'hashtags', level: 'info', says: '3 to 8 hashtags read best' }], advisory: true }],
+            'GET /api/review-links?post_id=p1': [200, { links: [{ token_id: 'rl_1', status: 'active', stage: 'approved', expires_at: '2026-12-30T00:00:00Z' }] }] });
+        await w.ctl.load(false);
+        await w.ctl.openThread('p1');
+        const html = w.soc.cardHtml(w.ctl.state.cards[0], w.ctl.state.ui.p1);
+        assert.ok(html.includes('3 to 8 hashtags read best') && html.includes('Customer approved'));
+        assert.ok(!html.includes('rl_1'), 'a token id is never shown');
+    });
+
+    await test('send to a customer mints a review link for this post and shows it once; pause all needs the owner', async () => {
+        const w = world({ [LIST]: [200, list([post()])],
+            'POST /api/review-links': [201, { token: 'T', token_id: 'rl_1', post_id: 'p1', link_path: '/review#t=T', expires_at: '2026-12-30T00:00:00Z' }],
+            'GET /api/biz/v1/soc/settings': [200, { pause_all: false, record_version: 4 }],
+            'PUT /api/biz/v1/soc/settings': [200, { pause_all: true }] });
+        await w.ctl.load(false);
+        w.ctl.openForm('p1', 'share');
+        await w.ctl.mintShare('p1');
+        const b = w.calls.find((c) => c.url === '/api/review-links').body;
+        assert.strictEqual(b.post_id, 'p1'); assert.strictEqual(b.media_url, '/uploads/a.jpg');
+        assert.strictEqual(b.captions.instagram, 'IG words'); assert.strictEqual(b.captions.facebook, 'Stay warm this winter.');
+        assert.ok(w.soc.cardHtml(w.ctl.state.cards[0], w.ctl.state.ui.p1).includes('/review#t=T'));
+        w.ctl.closeForm('p1');
+        assert.strictEqual(w.ctl.state.ui.p1.shared, null, 'the link is not kept once closed');
+        await w.ctl.togglePause();
+        assert.deepStrictEqual(w.calls.find((c) => c.method === 'PUT').body, { pause_all: true, record_version: 4 });
+        const team = w.soc.headHtml(Object.assign({}, w.ctl.state, { role: 'team' }), 'page');
+        assert.ok(!team.includes('data-jbs-pause'), 'only the owner pauses posting');
+    });
+
+    await test('a post with several pictures steps through them', async () => {
+        const many = post({ content: Object.assign({}, post().content, { media: [{ src: '/uploads/a.jpg', kind: 'image' }, { src: '/uploads/b.jpg', kind: 'image' }] }) });
+        const w = world({ [LIST]: [200, list([many])] });
+        await w.ctl.load(false);
+        assert.ok(w.last().includes('1 of 2') && w.last().includes('data-jbs-slide="p1"'));
+        w.ctl.slide('p1', 1);
+        assert.ok(w.last().includes('2 of 2') && w.last().includes('/uploads/b.jpg'));
+        w.ctl.slide('p1', 5);
+        assert.strictEqual(w.ctl.state.ui.p1.slide, 1, 'never past the last picture');
+    });
+
     for (const [env, role] of [['JBSOC_LIVE_OWNER', 'owner'], ['JBSOC_LIVE_TEAM', 'team']]) {
         if (!process.env[env]) continue;
         await test('LIVE (' + role + '): the real backend\'s list draws, with that person\'s buttons', () => {
