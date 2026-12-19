@@ -98,6 +98,7 @@ from services.biz import leads as _leads
 from services.biz import sandbox as _sandbox
 from services.biz import hub as _hub
 from services.biz import spam_checklist as _spam_checklist
+from services.biz import spam_calls as _spam_calls
 from services.biz import support_tickets as _support_tickets
 from services.biz import tools_catalog as _tools_catalog
 from services.biz.pages import FILE_RE, RECORD_PARAM, build_theme, check_file, page_for_record, shell_model
@@ -798,6 +799,22 @@ def spam_checklist():
         return _fail(404, 'spam_checklist_not_ready', err or 'Spam checklist not published yet')
     if status == 'refused':
         return _fail(403, 'spam_checklist_refused', err or 'Spam checklist refused')
+    return jsonify(payload)
+
+
+@biz_bp.get(f'{API}/spam/calls')
+def spam_calls():
+    """Per-business spam-CALL counts + newest calls flagged spam (read-only).
+
+    Tenant comes strictly from g.biz_store.tenant; reads ONLY this tenant's Anchored
+    db/feed-inbound/spam-calls.json slice (callers already reduced to the last 4 digits). 404 = this business has
+    no call records at all (honest empty state in the hub).
+    """
+    status, payload, err = _spam_calls.read_spam_calls(g.biz_store)
+    if status == 'missing':
+        return _fail(404, 'spam_calls_not_ready', err or 'No call records published')
+    if status == 'refused':
+        return _fail(403, 'spam_calls_refused', err or 'Spam calls refused')
     return jsonify(payload)
 
 
@@ -1642,6 +1659,17 @@ def convert_lead(rid):
     body = _body()
     status, out = _leads.convert_lead(g.biz_store, rid, body, source=body.get('source'), sandbox=g.biz_sandbox,
                                       **_ws())
+    return jsonify(out), status
+
+
+@biz_bp.post(f'{API}/lead/<rid>/not-spam')
+def lead_not_spam(rid):
+    """Spam folder "Not spam": move a lead the spam screen caught back to new (spam -> new only, idempotent, audited).
+
+    Tenant is the caller's own (g.biz_store); no tenant param is accepted. A lead that is not spam is left alone.
+    """
+    body = _body()
+    status, out = _leads.recover_from_spam(g.biz_store, rid, source=body.get('source'), sandbox=g.biz_sandbox, **_ws())
     return jsonify(out), status
 
 

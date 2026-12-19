@@ -171,6 +171,11 @@ def to_record(row, conv=None) -> dict:
         'status': STATUS_FROM_PLATFORM.get(status, status),
         'job_number': (conv or {}).get('job_number'),
     }
+    if status == 'spam':     # the Spam folder shows what was caught and why; no other lead gets these extras
+        ef = row.get('extra_fields') if isinstance(row.get('extra_fields'), dict) else {}
+        screen = ef.get('_spam_screen') if isinstance(ef.get('_spam_screen'), dict) else {}
+        data['form_type'] = row.get('form_type')
+        data['spam_reason'] = (str(screen.get('pattern'))[:80] if screen.get('pattern') else None)
     updated = row.get('updated_at') or row.get('created_at')
     return {
         'id': str(row['id']), 'collection': COLLECTION, 'version': _ms(updated),
@@ -338,6 +343,30 @@ def update_lead(store, rid, patch, *, expected_version, by, source=None, agent=F
     if preserved:
         rec['preserved'] = preserved
     return rec
+
+
+def recover_from_spam(store, rid, *, by, source=None, agent=False, surface=False, sandbox=None) -> tuple[int, dict]:
+    """Spam folder "Not spam": a lead the spam screen caught goes back to status 'new'. (status, result).
+
+    Only spam -> new: a lead whose status is not spam is never touched (answers 200, recovered=False, already=True), so a
+    second tap, or a lead somebody already moved, is a quiet no-op (idempotent). The tenant is the container's own
+    (three walls above); the lead is read through the answer check first. One audit row (who, when, which lead id, no
+    lead content) goes in this business's activity log only when the status really changed.
+    """
+    tenant = tenant_for(store, sandbox=sandbox)
+    store._writable()
+    source = store.check_source(source, agent=agent)
+    row = _fetch(store, tenant, rid)
+    if row.get('status') != 'spam':
+        return 200, {'recovered': False, 'already': True, 'record': to_record(row)}
+    status, new = _call('PATCH', f'/api/leads/{rid}', tenant, {'status': 'new'}, timeout=WRITE_TIMEOUT_S)
+    if status == 404:
+        raise _err(404, 'not_found', 'No such lead')
+    if not _ours(new, tenant) or new.get('status') != 'new':
+        raise _err(503, 'lead_system_bad_answer', 'The lead system did not confirm the change; reload the Spam folder')
+    store.note_activity(collection='lead', record_id=rid, type_='lead_recovered_from_spam', by=by, source=source,
+                        diff={'status': {'from': 'spam', 'to': 'new'}})
+    return 200, {'recovered': True, 'already': False, 'record': to_record(new)}
 
 
 # ── convert: lead -> contact + job in this business's own store ──────────────
