@@ -569,6 +569,15 @@ def _chunk_key() -> bytes:
     worker between create and write waits for the bytes instead of minting a second key."""
     import secrets
     import time
+    # The key file below lives in the container's WRITABLE LAYER (/app/runtime/.server-private is not a bind
+    # mount), so every container recreate (fleet roll, compose up) minted a new key and every owner-media /
+    # chunk grant cookie already in a browser turned `invalid`: with the 60 s Clerk __session also expired,
+    # an owner's own images and videos 401'd until the next page load (SEC-062 watch, 18 owner-browser rows).
+    # UPLOADS_SIGNING_KEY is per-instance, server-only, and survives a recreate (it comes from the compose
+    # env), so derive from it under its own purpose label: the grant key is never the signed-link key itself.
+    _sk = (os.getenv('UPLOADS_SIGNING_KEY') or '').strip()
+    if len(_sk) >= 16:
+        return hmac.new(_sk.encode('utf-8'), b'ovu-grant-key/v1', 'sha256').hexdigest().encode('ascii')
     # Server-private state, NOT in agent-readable uploads/ (it used to live in
     # uploads/.chunks/, where the agent could read it and forge upload grants).
     from services.private_dir import private_path
