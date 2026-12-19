@@ -572,3 +572,67 @@ def test_archive_timeline_and_confirm_are_refused_for_leads(client, owner, platf
               client.post(f'{B}/lead/1/confirm', json={'fields': ['name']})):
         assert r.status_code == 409 and r.get_json()['code'] == 'read_through_collection'
     assert not platform.sent('PATCH')
+
+
+# ── Spam folder: "Not spam" recover (spam -> new only, tenant-scoped, audited, idempotent) ──
+def _spam(platform, rid=60, tenant='tenant-a'):
+    return platform.add(tenant, rid, name='Caught Person', email='caught@example.com', phone='480-555-0111',
+                        message='We can rank you first on Google', status='spam', form_type='contact',
+                        extra_fields={'_spam_screen': {'at': 'x', 'pattern': 'seo-optim'}})
+
+
+def _audit(env):
+    """The audit rows (who, when, which lead) the recover wrote into this business's own activity log."""
+    conn = sqlite3.connect(str(env / 'business.db'))
+    try:
+        return conn.execute("SELECT record_id, by, at, diff FROM activity WHERE type = 'lead_recovered_from_spam'").fetchall()
+    finally:
+        conn.close()
+
+
+def test_spam_folder_list_carries_everything_caught_and_the_reason(client, owner, platform):
+    _spam(platform)
+    r = client.get(f'{B}/lead?where=' + json.dumps({'status': 'spam'}))
+    assert r.status_code == 200
+    recs = r.get_json()['records']
+    assert [x['id'] for x in recs] == ['60']
+    d = recs[0]['data']
+    assert (d['name'], d['email'], d['phone'], d['description']) == ('Caught Person', 'caught@example.com', '480-555-0111', 'We can rank you first on Google')
+    assert d['form_type'] == 'contact' and d['spam_reason'] == 'seo-optim' and d['lead_source'] == 'example-a.com'
+    # non-spam leads never carry the spam extras
+    assert 'spam_reason' not in client.get(f'{B}/lead/1').get_json()['data']
+
+
+def test_not_spam_recovers_to_new_audits_and_shows_in_leads(client, owner, platform, store, env):
+    _spam(platform)
+    r = client.post(f'{B}/lead/60/not-spam', json={})
+    assert r.status_code == 200 and r.get_json()['recovered'] is True
+    assert platform.rows['60']['status'] == 'new'
+    assert '60' in [x['id'] for x in client.get(f'{B}/lead?where=' + json.dumps({'status': 'new'})).get_json()['records']]
+    assert '60' not in [x['id'] for x in client.get(f'{B}/lead?where=' + json.dumps({'status': 'spam'})).get_json()['records']]
+    rows = _audit(env)
+    assert len(rows) == 1 and rows[0][0] == '60' and rows[0][1] and rows[0][2]      # which lead, who, when
+    assert 'caught@example.com' not in json.dumps(rows) and 'Caught Person' not in json.dumps(rows)   # no lead content
+
+
+def test_not_spam_is_idempotent_and_never_touches_a_non_spam_lead(client, owner, platform, store, env):
+    _spam(platform)
+    assert client.post(f'{B}/lead/60/not-spam', json={}).get_json()['recovered'] is True
+    n = len(platform.sent('PATCH'))
+    again = client.post(f'{B}/lead/60/not-spam', json={})
+    assert again.status_code == 200 and again.get_json() == dict(again.get_json(), recovered=False, already=True)
+    assert len(platform.sent('PATCH')) == n and len(_audit(env)) == 1
+    # a contacted lead is left exactly as it was
+    r = client.post(f'{B}/lead/2/not-spam', json={})
+    assert r.status_code == 200 and r.get_json()['recovered'] is False
+    assert platform.rows['2']['status'] == 'contacted' and len(platform.sent('PATCH')) == n
+
+
+def test_not_spam_cannot_reach_another_business_lead(client, owner, platform):
+    _spam(platform, rid=70, tenant='tenant-b')
+    assert client.post(f'{B}/lead/70/not-spam', json={}).status_code == 404
+    assert platform.rows['70']['status'] == 'spam' and not platform.sent('PATCH')
+    platform.leak = True
+    assert client.post(f'{B}/lead/70/not-spam', json={}).status_code == 404
+    assert platform.rows['70']['status'] == 'spam' and not platform.sent('PATCH')
+    assert client.post(f'{B}/lead/60/not-spam?tenant=tenant-b', json={}).status_code == 400
