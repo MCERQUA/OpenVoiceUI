@@ -16,6 +16,7 @@ import {
 } from '../ui.js';
 import { connectorCard, resolveConnectorState } from '../connector-card.js';
 import { rememberPosts, wirePostPopup, wordsFor } from '../post-popup.js';
+import { rememberAccounts, wireAccountPopup, POSTIES_LINE } from '../account-popup.js';
 
 const SUB_TABS = [
   { id: 'overview',  label: 'Overview',         href: '#/social' },
@@ -278,19 +279,19 @@ export async function accounts({ api }) {
   const hasLinked = Boolean(ok && d.connected && d.accounts.length);
   const cardHtml = connectorCard('social', resolveConnectorState(connRes, 'social', false));
 
+  const connState = connRes && connRes.ok && connRes.byId ? connRes.byId.social : null;
+  if (hasLinked) { rememberAccounts(d.accounts, connState && connState.connect_url); wireAccountPopup(); }
+  /* Each row is a button: tap it for the channel's details and the way to Posties (data-acct-open). */
+  const acctRow = r => `<tr class="acct-row" data-acct-open="${esc(r.id)}" role="button" tabindex="0" aria-label="${esc('Details for ' + r.name)}">
+      <td class="cell-strong">${esc(r.name)}</td><td>${esc(r.platform)}</td><td class="cell-mute">${esc(r.handle)}</td>
+      <td>${pill(r.connected ? 'Connected' : r.status, r.connected ? 'ok' : 'warn')}</td><td class="cell-mute">${esc(r.synced_label)}</td></tr>`;
   const channelsBlock = hasLinked
     ? block({
         title: 'Connected channels', icon: 'hub', flush: true,
-        body: table({
-          cols: [
-            { label: 'Account', key: 'name', strong: true },
-            { label: 'Platform', key: 'platform' },
-            { label: 'Handle', key: 'handle', mute: true },
-            { label: 'Status', html: true, get: r => pill(r.connected ? 'Connected' : r.status, r.connected ? 'ok' : 'warn') },
-            { label: 'Last sync', key: 'synced_label', mute: true }
-          ],
-          rows: d.accounts
-        })
+        body: `<div class="tablewrap"><table class="acct-table">
+          <thead><tr><th>Account</th><th>Platform</th><th>Handle</th><th>Status</th><th>Last sync</th></tr></thead>
+          <tbody>${d.accounts.map(acctRow).join('')}</tbody></table></div>
+          <p class="acct-hint">Tap an account for its details. ${esc(POSTIES_LINE)}</p>`
       })
     : '';
 

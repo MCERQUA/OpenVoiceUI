@@ -391,6 +391,19 @@ const SPAM_ICONS = [[/call/i, 'call'], [/text/i, 'sms'], [/domain/i, 'dns'], [/e
   [/social|review|ads/i, 'forum'], [/listing/i, 'list_alt']];
 const spamIcon = s => (SPAM_ICONS.find(([re]) => re.test(s.title || '')) || [])[1] || (s.id === 'inbound' ? 'move_to_inbox' : 'outbox');
 
+/* Owner-facing wording only. The checklist source is written for the team (command lines, internal fact keys, lane
+   names); none of that belongs on a client's screen. Hide it here, at render time, for every tenant. */
+const INTERNAL = /jamfact|@mesh|\brails\b|\bscripts\/|\.(py|md|sh)\b|\bcurl\b|\bdig\b|\bgrep\b|\bhost\b|\bagent\b|\blane\b|JamFlow|NEWBORN|docs\/|preview\b|`/i;
+export const ownerWords = text => {
+  let t = String(text ?? '')
+    .replace(/\s*\((?:[^()]*\b(?:jamfact|scripts\/|\.py|\.md|host|rails)\b[^()]*)\)/gi, '')   // "(jamfact `x`)" and the like
+    .replace(/`([^`]*)`/g, (m, c) => (INTERNAL.test(c) && /[\/_.\\]|\s/.test(c) && /jamfact|scripts|\.py|\.md|curl|dig/.test(c) ? '' : c));
+  // a sentence that still names an internal thing is the team's, not the owner's
+  const parts = t.split(/(?<=[.;])\s+/).filter(x => x && !INTERNAL.test(x));
+  return parts.join(' ').replace(/\s{2,}/g, ' ').trim();
+};
+export const OWNER_WHO = 'We handle this for you.';
+
 export async function spam({ api }) {
   const res = await api.get('spam.checklist');
   const done = i => i.state === 'done';
@@ -417,7 +430,7 @@ export async function spam({ api }) {
         body: rows(openFirst(s.items, done).map(i => ({
           icon: done(i) ? 'check_circle' : 'radio_button_unchecked', done: done(i),
           wrap: true,
-          title: i.title, meta: [i.why, i.note, i.who ? `Who: ${i.who}` : ''].filter(Boolean).join(' '),
+          title: ownerWords(i.title) || ownerWords(i.why) || 'A step to keep spam out', meta: [ownerWords(i.why), ownerWords(i.note), OWNER_WHO].filter(Boolean).join(' '),
           side: pill(label(i), kindOf(i))
         })))
       });

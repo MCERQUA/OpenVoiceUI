@@ -6,7 +6,7 @@
 import { pageHead, block, rows, pill, btn, table, note, filterbar,
          esc, grid, icon, tiles, tile } from '../ui.js';
 
-const money = n => `$${Number(n).toLocaleString('en-CA')}`;
+const money = n => (n === null || n === undefined || n === '' || !Number.isFinite(Number(n)) ? '—' : `$${Number(n).toLocaleString('en-CA')}`);
 
 const statusPill = s =>
   s === 'paid' ? pill('Paid', 'ok')
@@ -98,7 +98,8 @@ export async function links({ api }) {
 
   return `
   ${pageHead({ eyebrow: 'Payments', title: 'Payment links',
-    sub: 'A link that charges a fixed amount — put it in a text, an email, a post or your website. No invoice needed.' })}
+    sub: 'A link that charges a fixed amount — put it in a text, an email, a post or your website. No invoice needed.',
+    actions: [{ label: 'Ask for a payment link', kind: 'primary', icon: 'add_link', create: 'paylink' }] })}
   ${grid((d.links || []).map(l => `
     <div class="card block lift">
       <div class="block__head">
