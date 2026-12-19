@@ -1567,3 +1567,99 @@ html[data-embed="1"] .main{
     justify-content: center;
   }
 }
+
+/* long rows wrap instead of being cut off (spam checklist, post previews) */
+.row--wrap{align-items:flex-start}
+.row--wrap .row__title,.row--wrap .row__meta{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
+.row--wrap .row__meta{line-height:1.45}
+.row__preview{font-size:13px;color:var(--on-surface-variant);margin-top:4px;line-height:1.4;overflow:hidden;
+  display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere}
+.row--click{cursor:pointer;min-height:44px}
+.row--click:focus-visible{outline:2px solid #3b82f6;outline-offset:-2px}
+.row--click .row__title{white-space:normal}
+.row__who{font-size:12px;color:var(--outline);margin-top:4px;overflow-wrap:anywhere}
+
+/* post pop-up (read-only view of one post; mobile-first: a full-height sheet on a phone) */
+.spop{position:fixed;inset:0;z-index:1000;background:rgba(0,0,0,.55);display:flex;align-items:flex-end;justify-content:center}
+.spop__panel{background:var(--surface);color:var(--on-surface);width:100%;max-height:92vh;overflow-y:auto;
+  border-radius:16px 16px 0 0;padding:16px;display:flex;flex-direction:column;gap:12px;outline:0;box-sizing:border-box}
+@media (min-width:720px){.spop{align-items:center}.spop__panel{max-width:620px;border-radius:16px}}
+.spop__head{display:flex;gap:12px;align-items:flex-start;justify-content:space-between}
+.spop__title{margin:0;font-size:18px;line-height:1.3;overflow-wrap:anywhere}
+.spop__close{min-width:44px;min-height:44px;font-size:26px;line-height:1;border-radius:10px;background:transparent;
+  border:1px solid var(--outline-variant);color:var(--on-surface);cursor:pointer}
+.spop__line{margin:0;padding:10px 12px;border-radius:10px;font-size:14px;line-height:1.45;background:var(--surface-container);overflow-wrap:anywhere}
+.spop__line--ok{background:var(--ok-bg,#e6f4ea)}.spop__line--bad{background:var(--bad-bg,#fde8e8)}
+.spop__line--warn{background:var(--warn-bg,#fff4e0)}.spop__line--info{background:var(--info-bg,#e8f0fe)}
+.spop__img{width:100%;max-height:320px;object-fit:contain;border-radius:10px;background:var(--surface-container)}
+.spop__tabs{display:flex;flex-wrap:wrap;gap:6px}
+.spop__tab{min-height:44px;padding:0 14px;border-radius:8px;border:1px solid var(--outline-variant);background:var(--surface);
+  color:var(--on-surface);font-weight:600;cursor:pointer}
+.spop__tab.is-active{background:#3b82f6;border-color:#3b82f6;color:#fff}
+.spop__one{font-weight:700}
+.spop__hint{margin:0;font-size:13px;color:var(--on-surface-variant)}
+.spop__hint:empty{display:none}
+.spop__text{white-space:pre-wrap;overflow-wrap:anywhere;font-size:14.5px;line-height:1.5}
+.spop__foot{display:flex;justify-content:flex-end}
+
+/* ---------- "add one" sheet (create.js): reuses the .spop shell; 16px controls so a phone never zooms ---------- */
+.cform__form{display:flex;flex-direction:column;gap:12px}
+.cform__row{display:flex;flex-direction:column;gap:4px}
+.cform__label{font-size:13.5px;font-weight:600;color:var(--on-surface)}
+.cform__opt{font-weight:400;color:var(--outline);font-size:12px}
+.cform__ctl{width:100%;min-height:44px;box-sizing:border-box;padding:10px 12px;font:inherit;font-size:16px;color:var(--on-surface);
+  background:var(--surface);border:1px solid var(--outline-variant);border-radius:10px}
+textarea.cform__ctl{min-height:84px;resize:vertical}
+.cform__ctl:focus-visible{outline:2px solid #3b82f6;outline-offset:1px;border-color:#3b82f6}
+.cform__err{margin:0;padding:10px 12px;border-radius:10px;font-size:14px;background:var(--bad-bg,#fde8e8);color:var(--bad,#b3261e);overflow-wrap:anywhere}
+.cform__foot{display:flex;gap:10px;justify-content:flex-end;position:sticky;bottom:0;background:var(--surface);padding-top:8px}
+.cform__foot .btn{min-height:44px}
+@media (max-width:520px){.cform__foot .btn{flex:1}}
+.cform__toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--tabbar-height,64px) + 16px + env(safe-area-inset-bottom));
+  z-index:1100;max-width:min(92vw,420px);padding:12px 16px;border-radius:12px;font-size:14.5px;font-weight:600;
+  background:var(--on-surface,#1c1b1f);color:var(--surface,#fff);box-shadow:0 8px 24px rgba(0,0,0,.28);overflow-wrap:anywhere}
+.cform__toast[hidden]{display:none}
+@keyframes cform-flash{0%,60%{background:rgba(59,130,246,.22)}100%{background:transparent}}
+tr.is-new,.row.is-new,.mediacard.is-new,.feedcard.is-new{animation:cform-flash 4s ease-out;outline:2px solid #3b82f6;outline-offset:-2px}
+
+/* ---------- Content feed + lightbox ---------- */
+.feedgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:14px;margin-top:14px}
+.feedcard{background:var(--surface);border:1px solid var(--outline-variant);border-radius:var(--radius,14px);overflow:hidden;display:flex;flex-direction:column;min-width:0}
+.feedcard[hidden]{display:none}
+.feedcard__thumb{position:relative;display:grid;place-items:center;width:100%;aspect-ratio:16/10;padding:0;border:0;cursor:pointer;
+  background:var(--surface-container);color:var(--on-surface-variant);overflow:hidden;text-decoration:none;min-height:44px}
+.feedcard__thumb img,.feedcard__thumb video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block;pointer-events:none}
+.feedcard__thumb--icon .material-symbols-outlined{font-size:40px;opacity:.7}
+.feedcard__thumb:focus-visible{outline:2px solid #3b82f6;outline-offset:-2px}
+.feedcard__play{position:absolute;display:grid;place-items:center;width:48px;height:48px;border-radius:50%;background:rgba(0,0,0,.6);color:#fff}
+.feedcard__play .material-symbols-outlined{font-size:30px}
+.feedcard__body{padding:10px 12px 12px;display:flex;flex-direction:column;gap:6px;min-width:0}
+.feedcard__title{font-size:14px;font-weight:600;line-height:1.35;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.feedcard__meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:12px;color:var(--outline)}
+@media (max-width:520px){.feedgrid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.feedcard__body{padding:8px 10px 10px}.feedcard__title{font-size:13px}}
+.lbx{max-width:min(96vw,900px)}
+.lbx__media{width:100%;max-height:70vh;object-fit:contain;border-radius:10px;background:#000;display:block}
+@media (min-width:720px){.spop__panel.lbx{max-width:min(92vw,900px)}}
+
+/* post cards in the Hub: the picture is a small thumbnail that opens large in a pop-up (lightbox.js) */
+.social-feed[data-variant="hub"] .jbs-media{width:132px;height:132px;min-height:0;aspect-ratio:auto;max-width:100%;border-radius:10px;overflow:hidden}
+.social-feed[data-variant="hub"] .jbs-media img,.social-feed[data-variant="hub"] .jbs-media video{position:static;width:100%;height:100%;max-height:none;object-fit:cover}
+.social-feed[data-variant="hub"] .jbs-media--none{width:100%;height:auto;aspect-ratio:4/3}
+.social-feed[data-variant="hub"] .jbs-media__open{display:block;cursor:zoom-in;min-height:44px}
+.social-feed[data-variant="hub"] .jbs-media__open::after{content:"Tap to enlarge";position:absolute;left:0;right:0;bottom:0;padding:3px 4px;
+  font-size:11px;text-align:center;color:#fff;background:rgba(0,0,0,.55)}
+
+/* Home on a phone: two calm columns, never a squeezed 3-up that wraps every word */
+@media (max-width:860px){
+  .tiles.tiles--home{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+  .tiles.tiles--home .tile{padding:14px}
+  .tiles.tiles--home .tile__top{margin-bottom:8px}
+  .tiles.tiles--home .tile__value{font-size:22px;overflow-wrap:anywhere}
+  .tiles.tiles--home .tile__label{font-size:13.5px}
+  .tiles.tiles--home .tile__foot{flex-direction:column;align-items:flex-start;gap:6px;margin-top:8px;padding-top:8px;font-size:12px}
+  .tiles.tiles--home .tile__foot>span{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .tiles.tiles--home .tile__link{margin-left:0;min-height:44px;align-items:center;font-size:13px}
+  .tiles.tiles--home .tile.is-empty .tile__value{font-size:17px}
+  .page__actions{gap:8px}
+}
+@media (max-width:520px){.page__actions .btn{min-height:44px}}

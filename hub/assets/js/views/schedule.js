@@ -28,7 +28,7 @@ export async function overview({ api }) {
     return `
     ${pageHead({ eyebrow: 'Calendar', title: 'Schedule',
       sub: 'Appointments and bookings for the business — not marketing content.',
-      actions: [{ label: 'New appointment', kind: 'primary', icon: 'add' }] })}
+      actions: [{ label: 'New appointment', kind: 'primary', icon: 'add', create: 'appointment' }] })}
     ${tiles([
       api.unknownMetric('Today', { note: 'No appointments scheduled yet' }, { icon: 'today' }),
       api.unknownMetric('This week', { note: 'No appointments scheduled yet' }, { icon: 'date_range' }),
@@ -45,7 +45,8 @@ export async function overview({ api }) {
   if (!res.ok) {
     return `
     ${pageHead({ eyebrow: 'Calendar', title: 'Schedule',
-      sub: 'Scheduled jobs and calendar events for your business.' })}
+      sub: 'Scheduled jobs and calendar events for your business.',
+      actions: [{ label: 'New appointment', kind: 'primary', icon: 'add', create: 'appointment' }] })}
     ${block({ body: liveBody(res, () => '', { what: 'your schedule', icon: 'calendar_month' }) })}`;
   }
 
@@ -80,7 +81,8 @@ export async function overview({ api }) {
 
   return `
   ${pageHead({ eyebrow: 'Calendar', title: 'Schedule',
-    sub: 'Scheduled jobs and calendar events for your business.' })}
+    sub: 'Scheduled jobs and calendar events for your business.',
+    actions: [{ label: 'New appointment', kind: 'primary', icon: 'add', create: 'appointment' }] })}
   ${tiles([
     api.metric({ value: todayCount, display: String(todayCount), state: 'ok', icon: 'today', label: 'Today',
       note: todayCount === 1 ? '1 item scheduled today' : `${todayCount} items scheduled today` }),

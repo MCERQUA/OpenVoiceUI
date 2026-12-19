@@ -75,7 +75,7 @@ export async function tickets({ api } = {}) {
   const live = Boolean(api && api.isLive);
   const head = pageHead({ eyebrow: 'Support', title: 'Tickets',
     sub: 'Every support request for your business, open and closed.',
-    actions: live ? [] : [{ label: 'New ticket', kind: 'primary', icon: 'add' }] });
+    actions: [] });
   if (!live) {
     return `
     ${head}

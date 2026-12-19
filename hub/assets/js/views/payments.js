@@ -24,7 +24,7 @@ export async function overview({ api }) {
   return `
   ${pageHead({ eyebrow: 'Payments', title: 'Getting paid',
     sub: 'Cards, invoices and payment links — every dollar coming in, and when it lands in your bank.',
-    actions: [{ label: 'New payment link', kind: 'primary', icon: 'add_link' }] })}
+    actions: [{ label: 'Record a payment', kind: 'primary', icon: 'add', create: 'payment' }] })}
   ${tiles([
     { state: 'ok', display: money(s.collectedThisMonth), label: 'Collected this month',
       icon: 'payments', note: 'Cards, links and e-transfers', link: null },
@@ -69,7 +69,7 @@ export async function invoices({ api }) {
   return `
   ${pageHead({ eyebrow: 'Payments', title: 'Invoices',
     sub: 'Send an invoice with a Pay Now button — customers pay by card and it lands in your payouts.',
-    actions: [{ label: 'New invoice', kind: 'primary', icon: 'receipt_long' }] })}
+    actions: [{ label: 'New invoice', kind: 'primary', icon: 'receipt_long', create: 'invoice' }] })}
   ${filterbar([
     { label: 'All', count: d.invoices.length },
     { label: 'Awaiting', count: d.invoices.filter(i => i.status === 'sent').length },
@@ -98,8 +98,7 @@ export async function links({ api }) {
 
   return `
   ${pageHead({ eyebrow: 'Payments', title: 'Payment links',
-    sub: 'A link that charges a fixed amount — put it in a text, an email, a post or your website. No invoice needed.',
-    actions: [{ label: 'New link', kind: 'primary', icon: 'add_link' }] })}
+    sub: 'A link that charges a fixed amount — put it in a text, an email, a post or your website. No invoice needed.' })}
   ${grid((d.links || []).map(l => `
     <div class="card block lift">
       <div class="block__head">

@@ -134,7 +134,7 @@ export async function liveHome({ api }) {
     ]
   })}
 
-  ${hub.ok ? tiles(kpis) : block({ body: liveBody(hub, () => '', { what: 'your business summary' }) })}
+  ${hub.ok ? tiles(kpis, 'tiles--home') : block({ body: liveBody(hub, () => '', { what: 'your business summary' }) })}
 
   <div class="grid grid--sidebar">
     <div>

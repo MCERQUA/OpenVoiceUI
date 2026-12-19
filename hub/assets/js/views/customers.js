@@ -13,7 +13,7 @@ export async function overview({ api }) {
   return `
   ${pageHead({ eyebrow: 'Customers', title: 'Your customers',
     sub: 'Everyone who has reached out, everyone you have worked with, and what is in flight.',
-    actions: [{ label: 'Add a customer', kind: 'primary', icon: 'person_add' }] })}
+    actions: [{ label: 'Add a customer', kind: 'primary', icon: 'person_add', create: 'customer' }] })}
   ${tiles([
     api.metric({ value: l.new_count, display: String(l.new_count ?? ''), state: 'ok',
       icon: 'contact_phone', label: 'New leads', delta: { dir: 'up', label: '+18%' },
@@ -68,7 +68,7 @@ export async function contacts({ api }) {
   return `
   ${pageHead({ eyebrow: 'Customers', title: 'Contacts',
     sub: 'Your customer book — everyone you have quoted, worked for, or spoken to.',
-    actions: [{ label: 'Add', icon: 'person_add', kind: 'primary' }] })}
+    actions: [{ label: 'Add a contact', icon: 'person_add', kind: 'primary', create: 'customer' }] })}
   ${block({ flush: true, body: table({
     cols: [
       { label: 'Name', key: 'name', strong: true },

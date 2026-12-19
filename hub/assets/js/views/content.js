@@ -15,10 +15,12 @@ import {
   approval, calendar as calGrid, mediaCard, notConnected, esc, grid, icon, liveBody,
   safeGauge, safeDonut, safeHbar, notConnectedChart
 } from '../ui.js';
-import { cleanMediaTitle, prioritizeMediaAssets } from '../adapters.js';
+import { cleanMediaTitle, prioritizeMediaAssets, when as whenLabel } from '../adapters.js';
+import { rememberPosts, wirePostPopup } from '../post-popup.js';
 
 const SUB_TABS = [
-  { id: 'overview',  label: 'Overview',  href: '#/content' },
+  { id: 'feed',      label: 'Feed',      href: '#/content' },
+  { id: 'overview',  label: 'Overview',  href: '#/content/overview' },
   { id: 'articles',  label: 'Articles',  href: '#/content/articles' },
   { id: 'media',     label: 'Media',     href: '#/content/media' },
   { id: 'calendar',  label: 'Calendar',  href: '#/content/calendar' },
@@ -108,6 +110,138 @@ function mediaAssetCard(item, category) {
 function stagePill(bucket, label) {
   const kind = bucket === 'completed' ? 'ok' : bucket === 'research' ? 'blue' : 'warn';
   return pill(label || 'Draft', kind);
+}
+
+
+/* ============================== FEED ==============================
+   The Content front page: ONE feed of what has been made for this business, newest first — videos and photos from
+   its uploads, social posts (with their picture), and website articles — each with a thumbnail. Tap a thumbnail and
+   it opens large in a pop-up (lightbox.js). Live mode reads only the same tenant-scoped sources the other Content
+   tabs read; a source that cannot be read leaves its items out and says so, it never invents any. */
+const FEED_KINDS = [
+  { val: 'all', label: 'Everything', icon: 'dynamic_feed' },
+  { val: 'video', label: 'Videos', icon: 'videocam' },
+  { val: 'photo', label: 'Photos', icon: 'image' },
+  { val: 'post', label: 'Posts', icon: 'share' },
+  { val: 'article', label: 'Articles', icon: 'article' }
+];
+const NOT_FEED_NAME = /(^|[\\/_-])(logo|favicon|icon|brand[-_ ]?kit)/i;
+const msOf = iso => { const t = Date.parse(iso || ''); return Number.isFinite(t) ? t : 0; };
+
+function feedCard(it) {
+  const kindLabel = { video: 'Video', photo: 'Photo', post: 'Social post', article: 'Article' }[it.kind];
+  const meta = [it.sub, it.when].filter(Boolean).join(' · ');
+  const body = `<div class="feedcard__body">
+      <div class="feedcard__title">${esc(it.title)}</div>
+      <div class="feedcard__meta">${pill(kindLabel, it.kind === 'article' ? 'neutral' : 'blue')}${meta ? `<span>${esc(meta)}</span>` : ''}</div>
+    </div>`;
+  let thumb;
+  if (it.src && (it.kind === 'video' || it.kind === 'photo' || it.kind === 'post')) {
+    const isVid = it.mediaKind === 'video';
+    thumb = `<button type="button" class="feedcard__thumb" data-lightbox data-lb-src="${esc(it.src)}" data-lb-kind="${isVid ? 'video' : 'image'}"
+        data-lb-title="${esc(it.title)}" data-lb-text="${esc(it.text || '')}" aria-label="${esc((isVid ? 'Play ' : 'See ') + it.title + ' large')}">
+      ${isVid ? `<video src="${esc(it.src)}#t=0.1" preload="metadata" muted playsinline tabindex="-1"></video><span class="feedcard__play">${icon('play_arrow')}</span>`
+              : `<img src="${esc(it.src)}" alt="" loading="lazy" decoding="async">`}
+    </button>`;
+  } else if (it.kind === 'post') {
+    thumb = `<button type="button" class="feedcard__thumb feedcard__thumb--icon" data-post-open="${esc(it.id)}" aria-label="${esc('Open post: ' + it.title)}">${icon('share')}</button>`;
+  } else {
+    thumb = `<a class="feedcard__thumb feedcard__thumb--icon" href="#/content/articles" aria-label="${esc('Open articles')}">${icon('article')}</a>`;
+  }
+  return `<article class="feedcard" data-feed-kind="${esc(it.kind)}">${thumb}${body}</article>`;
+}
+
+export function buildFeedItems({ media, posts, articles, now = new Date() }) {
+  const out = [];
+  for (const m of (media || [])) {
+    if (m.kind !== 'image' && m.kind !== 'video') continue;
+    if (!isSafeUploadUrl(m.url) || NOT_FEED_NAME.test(m.name || '') || NOT_FEED_NAME.test(m.rel_path || '')) continue;
+    out.push({ kind: m.kind === 'video' ? 'video' : 'photo', mediaKind: m.kind, src: m.url, title: cleanMediaTitle(m, 'Media'),
+      sub: m.size_label || '', when: m.modified_at ? whenLabel(m.modified_at, now) : '', ts: msOf(m.modified_at) });
+  }
+  for (const p of (posts || [])) {
+    const first = (p.media || []).find(x => isSafeUploadUrl(x.src));
+    out.push({ kind: 'post', id: p.id, mediaKind: first ? first.kind : null, src: first ? first.src : null, title: p.title,
+      text: p.caption || '', sub: p.stage_label || '', when: p.when_label && p.when_label !== '—' ? p.when_label : '',
+      ts: msOf(p.published_at || p.updated_at || p.scheduled_at) });
+  }
+  for (const a of (articles || [])) {
+    out.push({ kind: 'article', title: a.title, sub: a.stage_label || '', when: a.updated_label && a.updated_label !== '—' ? a.updated_label : '', ts: msOf(a.updated_at) });
+  }
+  return out.sort((x, y) => y.ts - x.ts);
+}
+
+let feedWired = false;
+function wireFeedFilter(doc = globalThis.document) {
+  if (feedWired || !doc) return;
+  feedWired = true;
+  doc.addEventListener('click', e => {
+    const b = e.target.closest ? e.target.closest('[data-feed-filter]') : null;
+    if (!b) return;
+    const val = b.getAttribute('data-feed-filter');
+    const root = b.closest('[data-content-feed]');
+    if (!root) return;
+    for (const c of root.querySelectorAll('[data-feed-filter]')) {
+      const on = c === b;
+      c.classList.toggle('is-active', on);
+      c.setAttribute('aria-pressed', String(on));
+    }
+    let shown = 0;
+    for (const card of root.querySelectorAll('.feedcard')) {
+      const show = val === 'all' || card.getAttribute('data-feed-kind') === val;
+      card.hidden = !show;
+      if (show) shown++;
+    }
+    const none = root.querySelector('[data-feed-none]');
+    if (none) none.hidden = shown > 0;
+  });
+}
+
+export async function feed({ api }) {
+  const head = pageHead({ eyebrow: 'Content', title: 'Everything we make for you',
+    sub: 'Your videos, photos, posts and articles, newest first. Tap a picture to see it large.',
+    actions: [{ label: 'Add something', kind: 'primary', icon: 'add', create: 'content' },
+              { label: 'Ask for something', icon: 'auto_awesome', href: '#/ask' }] });
+  if (!api.isLive) {
+    const med = await api.get('media.state');
+    return `${head}${subTabBar('feed')}${block({ body: empty({ icon: 'dynamic_feed', title: 'Your feed appears on your own business hub',
+      note: med.ok ? 'This is the demo. On a real business the videos, photos, posts and articles made for it show here.' : 'This is the demo.' }) })}`;
+  }
+  const [{ folder }, packGate, mediaRes] = await Promise.all([
+    resolvePrimaryFolder(api), checkSocialPackEnabled(api), api.get('media.state')
+  ]);
+  const [articlesRes, postsRes] = await Promise.all([
+    folder ? api.getWebsiteArticles(folder) : Promise.resolve({ ok: false }),
+    packGate.enabled ? api.get('soc.posts') : Promise.resolve({ ok: false })
+  ]);
+  const posts = postsRes.ok && postsRes.data ? postsRes.data.posts || [] : [];
+  if (posts.length) { rememberPosts(posts); wirePostPopup(); }
+  const items = buildFeedItems({
+    media: mediaRes.ok && mediaRes.data ? mediaRes.data.items : [],
+    posts,
+    articles: articlesRes.ok && articlesRes.data ? (articlesRes.data.articles || []).slice(0, 8) : []
+  }).slice(0, 60);
+  wireFeedFilter();
+  if (!mediaRes.ok && !items.length) {
+    return `${head}${subTabBar('feed')}${block({ body: liveBody(mediaRes, () => '', { what: 'your content feed', icon: 'dynamic_feed' }) })}`;
+  }
+  if (!items.length) {
+    return `${head}${subTabBar('feed')}${block({ body: empty({ icon: 'dynamic_feed', title: 'Nothing in your feed yet',
+      note: 'Videos, photos, posts and articles made for your business show up here as they are made. You can add a photo or video yourself with Add something.' }) })}`;
+  }
+  const count = k => items.filter(i => k === 'all' || i.kind === k).length;
+  const chips = FEED_KINDS.filter(k => k.val === 'all' || count(k.val) > 0);
+  const gaps = [];
+  if (!mediaRes.ok) gaps.push('your uploaded videos and photos');
+  if (packGate.enabled && !postsRes.ok) gaps.push('your social posts');
+  return `${head}${subTabBar('feed')}
+    <div data-content-feed="live">
+      ${gaps.length ? note(`Can’t show ${gaps.join(' or ')} right now. Everything else is here.`, 'warn') : ''}
+      <div class="filterbar" role="group" aria-label="Show">${chips.map((k, i) =>
+        `<button type="button" class="chip${i === 0 ? ' is-active' : ''}" data-feed-filter="${esc(k.val)}" aria-pressed="${i === 0}">${icon(k.icon)}${esc(k.label)}<span class="chip__count">${count(k.val)}</span></button>`).join('')}</div>
+      <div class="feedgrid">${items.map(feedCard).join('')}</div>
+      <div data-feed-none hidden>${empty({ icon: 'dynamic_feed', title: 'Nothing of that kind yet' })}</div>
+    </div>`;
 }
 
 /* ============================== OVERVIEW ============================== */
@@ -310,7 +444,8 @@ export async function overview({ api }) {
       title: 'Everything we make for you',
       sub: 'Articles, brand media, and scheduled content — live from your workspace.',
       actions: [
-        { label: 'Ask for something', kind: 'primary', icon: 'auto_awesome', href: '#/ask' },
+        { label: 'Add something', kind: 'primary', icon: 'add', create: 'content' },
+        { label: 'Ask for something', icon: 'auto_awesome', href: '#/ask' },
         { label: 'Calendar', icon: 'calendar_month', href: '#/content/calendar' }
       ]
     })}
@@ -578,7 +713,7 @@ export async function calendar({ api }) {
     return `
     ${pageHead({ eyebrow: 'Content', title: 'Content calendar',
       sub: 'Everything planned for the month ahead, across every channel.',
-      actions: [{ label: 'Add something', kind: 'primary', icon: 'add' }] })}
+      actions: [{ label: 'Add something', kind: 'primary', icon: 'add', create: 'content' }] })}
     ${subTabBar('calendar')}
     ${filterbar([{ label: 'Month' }, { label: 'Week' }, { label: 'List' }])}
     ${note('This is the one screen with nothing behind it yet — no scheduling system on our side currently holds future-dated content. The design is here so it can be wired up; the entries below are illustrative.', 'warn')}
@@ -669,6 +804,10 @@ export async function calendar({ api }) {
     })}
     ${subTabBar('calendar')}
     <div data-content-calendar="live">
+      ${packGate.enabled ? `
+      <div class="social-feed" data-jb-soc data-variant="hub" data-mode="calendar">
+        ${block({ body: empty({ icon: 'hourglass_top', title: 'Loading your posting calendar' }) })}
+      </div>` : ''}
       ${block({ title: 'Scheduled & recent runs', icon: 'calendar_month', flush: combined.length > 0, body })}
     </div>`;
 }
@@ -714,48 +853,21 @@ export async function approvals({ api }) {
       </div>`;
   }
 
-  const res = await api.get('soc.posts');
-  if (!res.ok || !res.data) {
-    return `
-      ${pageHead({ eyebrow: 'Content', title: 'Waiting for you', sub: 'Nothing goes out until you approve it.' })}
-      ${subTabBar('approvals')}
-      ${block({ body: notConnectedChart({ label: 'Approval queue', note: 'No posts waiting for approval yet', icon: 'rate_review' }) })}`;
-  }
-
-  const d = res.data;
-  const pending = d.posts.filter(p => p.needs_approval || p.state === 'changes_requested');
-  const gaugeHtml = safeGauge({
-    connected: d.approval_rate_pct !== null,
-    label: 'Approval readiness',
-    value: d.approval_rate_pct,
-    display: d.approval_rate_pct !== null ? `${d.approval_rate_pct}%` : null,
-    max: 100,
-    stopLine: 70,
-    stopDisplay: '70%',
-    direction: 'above',
-    note: 'Share of active posts approved, scheduled, or published'
-  });
-
-  const listBody = pending.length
-    ? rows(pending.map(p => ({
-        icon: 'rate_review',
-        title: p.title,
-        meta: `${p.platforms_display} · ${p.when_label}`,
-        side: pill(p.stage_label, 'warn')
-      })))
-    : empty({ icon: 'done_all', title: 'You are all caught up', note: 'No posts are waiting for your approval right now.' });
-
+  /* ONE feed: the same shared component (/jb/v1/social-approvals.js, mounted by jb-mount.js) as
+     Social Media > Approvals and the Post Feed page, on the same /api/biz/v1/soc records. No second list here
+     that could drift from it; the component makes its own reads. */
   return `
     ${pageHead({
       eyebrow: 'Content',
       title: 'Waiting for you',
-      sub: 'Drafts waiting for your approval before publishing.',
+      sub: 'Each post as it will go out. Approve it, ask for changes, edit the words or change the picture.',
       actions: [{ label: 'Open Social Approvals', kind: 'primary', icon: 'share', href: '#/social/approvals' }]
     })}
     ${subTabBar('approvals')}
-    <div class="social-charts-grid" data-content-approvals="live">
-      <div class="card social-gauge-card">${gaugeHtml}</div>
-      ${block({ title: 'Pending approval', icon: 'rate_review', flush: pending.length > 0, body: listBody })}
+    <div data-content-approvals="live">
+      <div class="social-feed" data-jb-soc data-variant="hub" data-mode="feed" data-view="needs_me">
+        ${block({ body: empty({ icon: 'hourglass_top', title: 'Loading your posts' }) })}
+      </div>
     </div>`;
 }
 

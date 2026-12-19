@@ -225,7 +225,7 @@ export async function vendors({ api } = {}) {
   const live = Boolean(api && api.isLive);
   const head = pageHead({ eyebrow: 'Finances', title: 'Vendors',
     sub: 'Everyone you buy from — suppliers, vendors and contact details.',
-    actions: live ? [] : [{ label: 'Add a vendor', icon: 'add_business' }] });
+    actions: [{ label: 'Add a vendor', kind: 'primary', icon: 'add_business', create: 'vendor' }] });
   if (!live) {
     return `${head}
     ${block({ body: empty({ icon: 'store', title: 'No vendors added yet',
