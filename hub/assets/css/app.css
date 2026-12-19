@@ -1663,3 +1663,31 @@ tr.is-new,.row.is-new,.mediacard.is-new,.feedcard.is-new{animation:cform-flash 4
   .page__actions{gap:8px}
 }
 @media (max-width:520px){.page__actions .btn{min-height:44px}}
+
+/* ---------- post pop-up: a preview that looks like the real post (words above the picture), words editable ---------- */
+.spop__sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.spop__fb{border:1px solid var(--outline-variant);border-radius:12px;background:var(--surface-container-lowest,var(--surface));
+  padding:12px;display:flex;flex-direction:column;gap:10px;min-width:0}
+.spop__fbhead{display:flex;align-items:center;gap:10px}
+.spop__avatar{flex:none;width:40px;height:40px;border-radius:50%;background:#3b82f6;color:#fff;display:grid;place-items:center;font-weight:700}
+.spop__fbname{font-weight:700;font-size:14.5px}
+.spop__fbsub{font-size:12.5px;color:var(--on-surface-variant)}
+.spop__words{width:100%;box-sizing:border-box;min-height:120px;padding:10px 12px;font:inherit;font-size:16px;line-height:1.5;color:var(--on-surface);
+  background:var(--surface);border:1px solid var(--outline-variant);border-radius:10px;resize:vertical}
+.spop__words:focus-visible{outline:2px solid #3b82f6;outline-offset:1px;border-color:#3b82f6}
+.spop__fb .spop__img{border-radius:8px}
+.spop__msg{margin:0;padding:10px 12px;border-radius:10px;font-size:14px;background:var(--ok-bg,#e6f4ea);overflow-wrap:anywhere}
+.spop__msg--bad{background:var(--bad-bg,#fde8e8);color:var(--bad,#b3261e)}
+.spop__msg[hidden]{display:none}
+.spop__foot{flex-wrap:wrap;gap:10px;position:sticky;bottom:0;background:var(--surface);padding-top:8px}
+.spop__foot .btn{min-height:44px}
+@media (max-width:520px){.spop__foot .btn{flex:1 1 100%}}
+
+/* ---------- phones: nothing is cut off on the right or hidden behind "..." ---------- */
+@media (max-width:520px){
+  .row__title,.row__meta{white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
+  table{min-width:0;font-size:13px}
+  table th,table td{white-space:normal;overflow-wrap:break-word;padding-left:6px;padding-right:6px}
+  table thead th{font-size:10.5px;letter-spacing:.02em}
+  tbody td{font-size:13px}
+}

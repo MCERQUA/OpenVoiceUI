@@ -966,6 +966,33 @@ export async function createRecord(collection, data, fetchImpl = globalThis.fetc
   }
 }
 
+/** Save new words for ONE social post: POST /api/biz/v1/soc/posts/<id>/edit {version, caption | per_platform} — the same
+    server call Social > Approvals uses. Nothing is kept in the browser. The server decides who may edit and which states
+    can change (a 409 says the post moved on). Never throws: {ok, version, state} or {ok:false, status, error}. */
+export async function editPost(id, version, fields, fetchImpl = globalThis.fetch) {
+  if (MODE !== 'live') return { ok: false, status: 0, error: 'saving works on your own business hub; this is the demo' };
+  if (!/^[A-Za-z0-9_.-]{1,80}$/.test(String(id))) return { ok: false, status: 400, error: 'that post cannot be changed here' };
+  const body = { version: Number(version) || 1 };
+  if (fields && typeof fields.caption === 'string') body.caption = fields.caption;
+  if (fields && fields.per_platform && typeof fields.per_platform === 'object') body.per_platform = fields.per_platform;
+  if (body.caption === undefined && body.per_platform === undefined) return { ok: false, status: 400, error: 'there is nothing to save' };
+  try {
+    const res = await fetchImpl(`${BIZ_BASE}/soc/posts/${encodeURIComponent(String(id))}/edit`, {
+      method: 'POST', credentials: 'same-origin',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const j = await res.json().catch(() => null);
+    if (!res.ok) return { ok: false, status: res.status, error: (j && (j.error || j.message)) || plainHttp(res.status) };
+    cache.clear(); rawCache.clear();
+    const v = j && Number(j.current_version);
+    return { ok: true, status: res.status, version: Number.isFinite(v) && v > 0 ? v : null,
+      state: j && typeof (j.effective_state || j.state) === 'string' ? (j.effective_state || j.state) : null };
+  } catch (_) {
+    return { ok: false, status: 0, error: 'the server could not be reached' };
+  }
+}
+
 /** Upload ONE photo or video to this business's uploads (POST /api/upload, multipart `file`). The file is on the server
     before anything shows it. Returns {ok, url} or {ok:false, error}. */
 export async function uploadMedia(file, fetchImpl = globalThis.fetch) {

@@ -63,7 +63,7 @@ export default async function home({ api }) {
     ]
   })}
 
-  ${tiles(kpis)}
+  ${tiles(kpis, 'tiles--home')}
 
   <div class="grid grid--sidebar">
     <div>

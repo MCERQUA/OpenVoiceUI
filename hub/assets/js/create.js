@@ -8,8 +8,10 @@
    re-reads from the server, and that row is highlighted. Nothing is kept in the browser: the server is the
    database; the sheet only lives while it is open.
 
-   Honest by construction: a kind with no backing collection is not in FORMS, so a button for it cannot exist
-   (payment links and support tickets have no create route yet). A failed save keeps what was typed and says why.
+   Honest by construction: a kind with no backing collection is not saved as a record. Payment links, support tickets
+   and a new service have no create route in the common backend, so their sheets are a REQUEST (special:'ask'): it goes
+   to this business's own assistant through the existing POST /api/biz/v1/hub-ask, and the sheet says so ("Send" not
+   "Save"). A failed save keeps what was typed and says why.
    ========================================================================== */
 import { esc } from './ui.js';
 import * as api from './api.js';
@@ -125,7 +127,37 @@ export const FORMS = {
       { name: 'notes', label: 'Notes', type: 'textarea' }
     ]
   },
-  content: { title: 'Add something', special: 'content', goto: '#/content' }
+  content: { title: 'Add something', special: 'content', goto: '#/content' },
+  /* requests to the business's own assistant (no record collection exists for these) */
+  service: {
+    title: 'Add a service', special: 'ask', view: 'account.services', submit: 'Send',
+    intro: 'Tell your assistant what you want to offer. It builds the page for it and tells you when it is ready.',
+    done: 'Sent. Your assistant will add it and build its page.',
+    fields: [
+      { name: 'service', label: 'What service do you want to add', type: 'text', required: true, autocomplete: 'off' },
+      { name: 'notes', label: 'Anything we should know', type: 'textarea' }
+    ],
+    text: d => `Please add a new service to my business: ${d.service}.${d.notes ? ` Notes: ${d.notes}` : ''} Build its page too and tell me when it is ready.`
+  },
+  paylink: {
+    title: 'Ask for a payment link', special: 'ask', view: 'payments.links', submit: 'Send',
+    intro: 'Payment links are set up for you by your assistant once your payment processor is connected. Tell it what the link is for.',
+    done: 'Sent. Your assistant will set up the link and tell you when it is ready.',
+    fields: [
+      { name: 'what', label: 'What is the link for', type: 'text', required: true, autocomplete: 'off' },
+      { name: 'amount', label: 'Amount ($), if it is a fixed price', type: 'money' }
+    ],
+    text: d => `Please set up a payment link for my business: ${d.what}.${d.amount !== undefined ? ` Amount: $${Number(d.amount).toFixed(2)}.` : ''}`
+  },
+  ticket: {
+    title: 'Ask for help', special: 'ask', view: 'support.tickets', submit: 'Send',
+    intro: 'Tell your team what you need. It reaches your assistant, who opens the request for you.',
+    done: 'Sent. Your team has your request.',
+    fields: [
+      { name: 'what', label: 'What do you need help with', type: 'textarea', required: true }
+    ],
+    text: d => `Please open a support request for me: ${d.what}`
+  }
 };
 
 const todayIso = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
@@ -140,7 +172,7 @@ function fieldHtml(f, id) {
   } else if (f.type === 'ref') {
     ctl = `<select id="${id}" name="${esc(f.name)}" class="cform__ctl" data-cform-ref="${esc(f.ref)}"><option value="">Loading…</option></select>`;
   } else if (f.type === 'textarea') {
-    ctl = `<textarea id="${id}" name="${esc(f.name)}" class="cform__ctl" rows="3"></textarea>`;
+    ctl = `<textarea id="${id}" name="${esc(f.name)}" class="cform__ctl" rows="3"${req}></textarea>`;
   } else {
     const t = f.type === 'money' ? 'text' : f.type;
     const extra = f.type === 'money' ? ' inputmode="decimal" placeholder="0.00"' : '';
@@ -156,7 +188,7 @@ function sheetHtml(kind, form) {
        <div class="cform__row"><label class="cform__label" for="cf-file">Photo or video</label>
        <input id="cf-file" name="file" class="cform__ctl" type="file" accept="image/*,video/mp4,video/quicktime,video/webm" required></div>
        <p class="spop__hint">To write a post instead, <a href="#/social/calendar" data-spop-close>open the post planner</a> and tap New post.</p>`
-    : form.fields.map((f, i) => fieldHtml(f, `cf-${i}`)).join('');
+    : (form.intro ? `<p class="spop__hint">${esc(form.intro)}</p>` : '') + form.fields.map((f, i) => fieldHtml(f, `cf-${i}`)).join('');
   return `<div class="spop__panel cform" role="dialog" aria-modal="true" aria-labelledby="cform-title" tabindex="-1">
     <div class="spop__head">
       <h2 id="cform-title" class="spop__title">${esc(form.title)}</h2>
@@ -167,7 +199,7 @@ function sheetHtml(kind, form) {
       <p class="cform__err" role="alert" hidden></p>
       <div class="cform__foot">
         <button type="button" class="btn btn--ghost" data-cform-close>Cancel</button>
-        <button type="submit" class="btn btn--primary">${form.special === 'content' ? 'Add it' : 'Save'}</button>
+        <button type="submit" class="btn btn--primary">${form.special === 'content' ? 'Add it' : (form.submit || 'Save')}</button>
       </div>
     </form>
   </div>`;
@@ -291,6 +323,14 @@ export function openCreate(kind, doc = globalThis.document, win = globalThis) {
     }
     const got = readValues(form, formEl);
     if (got.error) return fail(got.error, got.focus);
+    if (form.special === 'ask') {
+      submit.disabled = true; submit.textContent = 'Sending…';
+      const a = await api.sendHubAsk(form.text(got.data), form.view);
+      if (!a.ok) { submit.disabled = false; submit.textContent = form.submit || 'Send'; return fail(`Not sent: ${a.error}`); }
+      closeCreate(doc);
+      toast(a.delivered !== true && a.message ? a.message : form.done);
+      return;
+    }
     submit.disabled = true; submit.textContent = 'Saving…';
     const r = await api.createRecord(form.collection, got.data);
     if (!r.ok) { submit.disabled = false; submit.textContent = 'Save'; return fail(`Not saved: ${r.error}`); }

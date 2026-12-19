@@ -2182,7 +2182,9 @@ function socPosts(raw) {
     const scheduled_at = p.scheduled_at || null;
     const published_at = p.published_at || null;
     const updated_at = p.updated_at || p.created_at || null;
-    const version_num = Number.isFinite(Number(p.version_num ?? p.version)) ? Number(p.version_num ?? p.version) : 1;
+    // the server's post card carries the version as a NUMBER in current_version; an edit must send it back (409 otherwise)
+    const verRaw = p.version_num ?? (typeof p.current_version === 'number' ? p.current_version : undefined) ?? p.version;
+    const version_num = Number.isFinite(Number(verRaw)) && Number(verRaw) > 0 ? Number(verRaw) : 1;
     const engagement = (p.metrics && typeof p.metrics === 'object') ? p.metrics
       : (p.analytics && typeof p.analytics === 'object') ? p.analytics : null;
     const reach = engagement && Number.isFinite(Number(engagement.reach ?? engagement.impressions))
