@@ -57,7 +57,7 @@ function list(posts, role) {
 function world(routes) {
     const calls = [];
     const f = (url, opts) => {
-        calls.push({ url, method: opts.method, body: opts.body ? JSON.parse(opts.body) : undefined, opts });
+        calls.push({ url, method: opts.method, body: typeof opts.body === 'string' ? JSON.parse(opts.body) : opts.body, opts });
         const key = opts.method + ' ' + url;
         const r = routes[key];
         if (!r) return resp(500, { error: 'no route ' + key, code: 'test' });
@@ -524,6 +524,136 @@ const LIST = 'GET /api/biz/v1/soc/posts?view=all';
         assert.ok(!w.soc.cardHtml(agent, {}).includes('data-jbs-verb="schedule"'));
         const out = w.soc.normalizeCard(post({ state: 'published', effective_state: 'published', view: 'published', you: { role: 'owner', can_approve: false, can_edit: false } }));
         assert.ok(!w.soc.cardHtml(out, {}).includes('data-jbs-verb="schedule"'), 'a post that went out cannot be moved');
+    });
+
+    await test('Edit the words: the shown platform\'s own text, else the shared caption, sent with the version', async () => {
+        const edited = post({ current_version: 3 });
+        const w = world({ [LIST]: [200, list([post()])], 'POST /api/biz/v1/soc/posts/p1/edit': [200, edited] });
+        await w.ctl.load(false);
+        assert.ok(w.last().includes('data-jbs-verb="edit"') && w.last().includes('data-jbs-verb="picture"'));
+        w.ctl.openForm('p1', 'edit');
+        assert.ok(w.last().includes('data-jbs-form="edit"') && w.last().includes('Stay warm this winter.'), 'the form starts with the words on screen');
+        await w.ctl.act('p1', 'edit', { words: 'Warmer words' });
+        assert.deepStrictEqual(w.calls.find((c) => c.url.endsWith('/edit')).body, { version: 2, caption: 'Warmer words' });
+        w.ctl.setPlatform('p1', 'instagram');
+        w.ctl.openForm('p1', 'edit');
+        assert.ok(w.last().includes('The words for Instagram') && w.last().includes('IG words'));
+        w.ctl.state.cards[0].version = 3;
+        await w.ctl.act('p1', 'edit', { words: 'New IG words' });
+        const b = w.calls.filter((c) => c.url.endsWith('/edit'))[1].body;
+        assert.deepStrictEqual(b, { version: 3, per_platform: { instagram: { raw_text: 'New IG words' } } });
+        const pub = w.soc.normalizeCard(post({ state: 'published', effective_state: 'published', view: 'published', you: { role: 'owner', can_approve: false, can_edit: false } }));
+        assert.ok(!w.soc.cardHtml(pub, {}).includes('data-jbs-verb="edit"'), 'a post that went out is not edited');
+        const agent = w.soc.normalizeCard(post({ you: { role: 'agent', can_approve: false, can_edit: true } }));
+        assert.ok(!w.soc.cardHtml(agent, {}).includes('data-jbs-verb="edit"'));
+    });
+
+    await test('Change the picture: ask for a new or changed one with notes, or upload one that replaces it', async () => {
+        const w = world({ [LIST]: [200, list([post()])],
+            'POST /api/biz/v1/soc/posts/p1/image-request': [200, post({ state: 'changes_requested', effective_state: 'changes_requested', view: 'changes' })],
+            'POST /api/upload': [200, { url: '/uploads/new.jpg' }],
+            'POST /api/biz/v1/soc/posts/p1/media': [200, post({ current_version: 3 })] });
+        await w.ctl.load(false);
+        w.ctl.openForm('p1', 'picture');
+        assert.ok(w.last().includes('data-jbs-form="picture"') && w.last().includes('value="regenerate"') && w.last().includes('data-jbs-card-file="p1"'));
+        await w.ctl.act('p1', 'picture', { mode: 'regenerate', notes: 'Brighter, finished attic' });
+        assert.deepStrictEqual(w.calls.find((c) => c.url.endsWith('/image-request')).body, { version: 2, mode: 'regenerate', notes: 'Brighter, finished attic' });
+        await w.ctl.replacePicture('p1', { name: 'new.jpg', type: 'image/jpeg' });
+        const up = w.calls.findIndex((c) => c.url === '/api/upload'), md = w.calls.findIndex((c) => c.url.endsWith('/media'));
+        assert.ok(up >= 0 && md > up, 'the picture is on the server before it is attached');
+        assert.deepStrictEqual(w.calls[md].body, { version: 2, url: '/uploads/new.jpg', kind: 'image', made_how: 'upload', replace_index: 0 });
+        assert.ok(w.ctl.state.ui.p1.notice.includes('new picture'));
+    });
+
+    await test('a date can carry a note for the team', async () => {
+        const w = world({ [LIST]: [200, list([post()])], 'POST /api/biz/v1/soc/posts/p1/schedule': [200, post()] });
+        await w.ctl.load(false);
+        w.ctl.openForm('p1', 'schedule');
+        assert.ok(w.last().includes('name="note"'));
+        await w.ctl.act('p1', 'schedule', { when: '2026-12-23T17:00:00Z', note: 'Before the open house' });
+        const b = w.calls.find((c) => c.url.endsWith('/schedule')).body;
+        assert.strictEqual(b.note, 'Before the open house');
+        assert.strictEqual(b.scheduled_at, '2026-12-23T17:00:00Z');
+    });
+
+    await test('lifecycle: turn down needs a reason; undo my approval; take out and put back', async () => {
+        const approvedMine = post({ state: 'approved', effective_state: 'approved', view: 'approved', approvals: [{ by: 'clerk:user_x', version: 2 }], you: { role: 'owner', can_approve: false, can_edit: true } });
+        const w = world({ [LIST]: [200, list([post(), approvedMine])],
+            'POST /api/biz/v1/soc/posts/p1/reject': [200, post({ state: 'rejected', effective_state: 'rejected', view: 'closed' })],
+            'POST /api/biz/v1/soc/posts/p1/unapprove': [200, post()],
+            'POST /api/biz/v1/soc/posts/p1/withdraw': [200, post({ state: 'withdrawn', effective_state: 'withdrawn', view: 'closed' })],
+            'POST /api/biz/v1/soc/posts/p1/restore': [200, post({ state: 'draft', effective_state: 'draft', view: 'drafts' })] });
+        await w.ctl.load(false);
+        const html = w.soc.cardHtml(w.ctl.state.cards[0], {});
+        assert.ok(html.includes('data-jbs-verb="reject"') && html.includes('data-jbs-verb="withdraw"') && html.includes('data-jbs-verb="share"'));
+        assert.ok(w.soc.cardHtml(w.ctl.state.cards[1], {}).includes('data-jbs-verb="unapprove"'), 'the person who approved can take it back');
+        const other = w.soc.annotate(w.soc.normalizeCard(approvedMine), 'clerk:someone_else', {});
+        assert.ok(!w.soc.cardHtml(other, {}).includes('data-jbs-verb="unapprove"'), 'nobody else is offered the undo');
+        w.ctl.openForm('p1', 'reject');
+        assert.ok(w.last().includes('data-jbs-form="reject"') && w.last().includes('required'));
+        await w.ctl.act('p1', 'reject', { reason: 'No prices in posts' });
+        assert.deepStrictEqual(w.calls.find((c) => c.url.endsWith('/reject')).body, { version: 2, reason: 'No prices in posts' });
+        await w.ctl.act('p1', 'unapprove'); await w.ctl.act('p1', 'withdraw'); await w.ctl.act('p1', 'restore');
+        for (const v of ['unapprove', 'withdraw', 'restore']) assert.ok(w.calls.some((c) => c.method === 'POST' && c.url.endsWith('/' + v)), v);
+        const wd = w.soc.normalizeCard(post({ state: 'withdrawn', effective_state: 'withdrawn', view: 'closed', you: { role: 'team', can_approve: false, can_edit: false } }));
+        assert.ok(w.soc.cardHtml(wd, {}).includes('data-jbs-verb="restore"'));
+        const fc = w.soc.annotate(w.soc.normalizeCard(post({ state: 'approved', effective_state: 'approved', view: 'approved', you: { role: 'team', can_approve: false, can_edit: true } })), null, { after_approve: 'final_click' });
+        assert.ok(w.soc.cardHtml(fc, {}).includes('data-jbs-verb="release"'), 'final click is offered only when the business uses it');
+        const nofc = w.soc.annotate(w.soc.normalizeCard(post({ state: 'approved', effective_state: 'approved', view: 'approved', you: { role: 'team', can_approve: false, can_edit: true } })), null, { after_approve: 'postiz_draft' });
+        assert.ok(!w.soc.cardHtml(nofc, {}).includes('data-jbs-verb="release"'));
+    });
+
+    await test('approve all shown: one approval per post with its own version; partial success is said', async () => {
+        const p2 = post({ id: 'p2', current_version: 7 });
+        const w = world({ [LIST]: [200, list([post(), p2])],
+            'POST /api/biz/v1/soc/posts/approve-bulk': [200, { results: [{ id: 'p1', ok: true }, { id: 'p2', ok: false, code: 'stale_version' }], approved: 1 }] });
+        await w.ctl.load(false);
+        assert.ok(w.last().includes('data-jbs-bulk="1"') && w.last().includes('Approve all 2 shown'));
+        await w.ctl.bulkApprove();
+        assert.deepStrictEqual(w.calls.find((c) => c.url.endsWith('/approve-bulk')).body, { items: [{ id: 'p1', version: 2 }, { id: 'p2', version: 7 }] });
+        assert.ok(w.ctl.state.bulkNote.includes('1 approved') && w.ctl.state.bulkNote.includes('1 could not'));
+    });
+
+    await test('notes and history carry the advisory checks and the customer review links', async () => {
+        const w = world({ [LIST]: [200, list([post()])], 'GET /api/biz/v1/soc/posts/p1': [200, { requests: [], comments: [] }],
+            'GET /api/biz/v1/soc/checks/p1': [200, { checks: [{ platform: 'instagram', check: 'hashtags', level: 'info', says: '3 to 8 hashtags read best' }], advisory: true }],
+            'GET /api/review-links?post_id=p1': [200, { links: [{ token_id: 'rl_1', status: 'active', stage: 'approved', expires_at: '2026-12-30T00:00:00Z' }] }] });
+        await w.ctl.load(false);
+        await w.ctl.openThread('p1');
+        const html = w.soc.cardHtml(w.ctl.state.cards[0], w.ctl.state.ui.p1);
+        assert.ok(html.includes('3 to 8 hashtags read best') && html.includes('Customer approved'));
+        assert.ok(!html.includes('rl_1'), 'a token id is never shown');
+    });
+
+    await test('send to a customer mints a review link for this post and shows it once; pause all needs the owner', async () => {
+        const w = world({ [LIST]: [200, list([post()])],
+            'POST /api/review-links': [201, { token: 'T', token_id: 'rl_1', post_id: 'p1', link_path: '/review#t=T', expires_at: '2026-12-30T00:00:00Z' }],
+            'GET /api/biz/v1/soc/settings': [200, { pause_all: false, record_version: 4 }],
+            'PUT /api/biz/v1/soc/settings': [200, { pause_all: true }] });
+        await w.ctl.load(false);
+        w.ctl.openForm('p1', 'share');
+        await w.ctl.mintShare('p1');
+        const b = w.calls.find((c) => c.url === '/api/review-links').body;
+        assert.strictEqual(b.post_id, 'p1'); assert.strictEqual(b.media_url, '/uploads/a.jpg');
+        assert.strictEqual(b.captions.instagram, 'IG words'); assert.strictEqual(b.captions.facebook, 'Stay warm this winter.');
+        assert.ok(w.soc.cardHtml(w.ctl.state.cards[0], w.ctl.state.ui.p1).includes('/review#t=T'));
+        w.ctl.closeForm('p1');
+        assert.strictEqual(w.ctl.state.ui.p1.shared, null, 'the link is not kept once closed');
+        await w.ctl.togglePause();
+        assert.deepStrictEqual(w.calls.find((c) => c.method === 'PUT').body, { pause_all: true, record_version: 4 });
+        const team = w.soc.headHtml(Object.assign({}, w.ctl.state, { role: 'team' }), 'page');
+        assert.ok(!team.includes('data-jbs-pause'), 'only the owner pauses posting');
+    });
+
+    await test('a post with several pictures steps through them', async () => {
+        const many = post({ content: Object.assign({}, post().content, { media: [{ src: '/uploads/a.jpg', kind: 'image' }, { src: '/uploads/b.jpg', kind: 'image' }] }) });
+        const w = world({ [LIST]: [200, list([many])] });
+        await w.ctl.load(false);
+        assert.ok(w.last().includes('1 of 2') && w.last().includes('data-jbs-slide="p1"'));
+        w.ctl.slide('p1', 1);
+        assert.ok(w.last().includes('2 of 2') && w.last().includes('/uploads/b.jpg'));
+        w.ctl.slide('p1', 5);
+        assert.strictEqual(w.ctl.state.ui.p1.slide, 1, 'never past the last picture');
     });
 
     for (const [env, role] of [['JBSOC_LIVE_OWNER', 'owner'], ['JBSOC_LIVE_TEAM', 'team']]) {

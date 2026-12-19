@@ -15,7 +15,8 @@
  * its own). Every card, every count and every button comes from the server on each load.
  *
  * Three parts, one section (data-mode="feed" | "calendar"; the page offers both with a switch):
- *   the feed      posts by stage, picture first, with Approve / Ask for changes / Add a note / Set a date
+ *   the feed      posts by stage, picture first, with Approve / Ask for changes / Edit the words / Change the
+ *                 picture (upload a new one, or ask for a new or changed one) / Add a note / Set a date (+ a note)
  *   the calendar  month and week, every post with a date, plus what the scheduler holds once it is connected
  *   the composer  "New post": words, a picture, where, when -> a draft or straight to the owner for approval
  * A post reaches a platform only after the owner approves it: the composer never publishes.
@@ -28,7 +29,19 @@
  *   POST /posts/<id>/send                 {}
  *   POST /posts/<id>/request-changes      { version, kind, notes }
  *   POST /posts/<id>/comment              { text }
- *   POST /posts/<id>/schedule             { scheduled_at, tz }
+ *   POST /posts/<id>/schedule             { scheduled_at, tz, note? }   note = a schedule note for the team
+ *   POST /posts/<id>/edit                 { version, caption } | { version, per_platform }   new words = new version
+ *   POST /posts/<id>/media                { version, url, kind, replace_index? }   a new picture = new version
+ *   POST /posts/<id>/image-request        { version, mode: 'regenerate'|'edit', notes }   ask for a new picture
+ *   POST /posts/<id>/reject               { version, reason }        owner turns a post down (reason required)
+ *   POST /posts/<id>/unapprove            {}                         the approver takes it back inside the undo window
+ *   POST /posts/<id>/withdraw | /restore  {}                         take a post out / put it back as a draft
+ *   POST /posts/<id>/release              {}                         the final click (after_approve = final_click)
+ *   POST /posts/approve-bulk              { items:[{id,version}] }   each its own approval
+ *   GET  /checks/<id>                     { checks:[{platform, check, level, says}], advisory:true }
+ *   GET|PUT /settings                     pause_all (owner), record_version
+ *   POST /api/review-links                { post_id, title, caption, captions, media_url }  a customer review link
+ *   GET  /api/review-links?post_id=       { links:[{token_id, status, stage, expires_at}] }
  *   GET  /calendar?from=YYYY-MM-DD&to=    { days:{ 'YYYY-MM-DD':[{id,title,state,scheduled_at,tz,platforms,view}] },
  *                                           postiz_items:{ state:'connected'|'not_connected'|'not_synced'|'unknown',
  *                                             says, platforms?, as_of?, items?:[{id, platform, channel_id,
@@ -230,11 +243,18 @@
       role: you.role || null, canApprove: !readOnly && !!you.can_approve, canEdit: !readOnly && !!you.can_edit
     };
   }
+  /** What the card needs from the list: is this person the one who approved it, may it be released by hand. */
+  function annotate(card, by, settings) {
+    card.approvedByMe = !!by && (card.approvals || []).some(function (a) { return a && a.by === by; });
+    card.releasable = !!settings && settings.after_approve === 'final_click';
+    return card;
+  }
   function normalizeList(raw) {
     raw = raw || {};
+    var by = (raw.you && raw.you.by) || null, settings = raw.settings || {};
     return {
-      cards: (raw.posts || []).map(normalizeCard), counts: raw.counts || {},
-      role: (raw.you && raw.you.role) || null, settings: raw.settings || {}
+      cards: (raw.posts || []).map(function (p) { return annotate(normalizeCard(p), by, settings); }), counts: raw.counts || {},
+      role: (raw.you && raw.you.role) || null, by: by, settings: settings
     };
   }
   /** The words one platform will carry: its own text when it has one, else the shared caption. */
@@ -245,15 +265,29 @@
     var tags = p.hashtags !== undefined && p.hashtags !== null ? p.hashtags : card.hashtags;
     return { text: String(text), tags: (tags || []).map(String) };
   }
+  /** The words "Edit the words" changes: the shown platform's own text when it has one, else the shared caption. */
+  function editTarget(card, U) {
+    var plats = card.platforms.length ? card.platforms : ['facebook'];
+    var cur = has(plats, (U || {}).platform) ? U.platform : plats[0];
+    var own = (card.perPlatform || {})[cur];
+    if (own && Object.keys(own).length) return { platform: cur, text: captionFor(card, cur).text };
+    return { platform: null, text: card.caption || '' };
+  }
   /** What this person can do to this card now. The server decides; this only reads its answer. */
   function verbsFor(card) {
     if (card.readOnly) return [];
     var v = [], s = card.state, person = card.role && card.role !== 'agent';
-    if (card.canApprove) v.push('approve');
+    if (card.canApprove) { v.push('approve'); v.push('reject'); }
+    if (person && s === 'approved' && card.approvedByMe) v.push('unapprove');
+    if (person && s === 'approved' && card.releasable) v.push('release');
     if (person && has(['draft', 'revised', 'changes_requested'], s)) v.push('send');
     if (person && has(['draft', 'awaiting_approval', 'approved', 'changes_requested', 'revised'], s)) v.push('changes');
     if (person && has(PRE_PUBLISH, s)) v.push('schedule');
+    if (person && card.canEdit) { v.push('edit'); v.push('picture'); }
+    if (person && has(PRE_PUBLISH, s)) v.push('share');
     if (person) v.push('comment');
+    if (person && has(PRE_PUBLISH, s)) v.push('withdraw');
+    if (person && s === 'withdrawn') v.push('restore');
     return v;
   }
   /** The tab a person lands on: what needs them first, else what is in flight, else everything. */
@@ -316,19 +350,23 @@
     return '<div class="jbs-filterbar" role="tablist" aria-label="Posts by stage">' + h + '</div>';
   }
 
-  function mediaHtml(card) {
-    var m = card.media[0];
+  function mediaHtml(card, U) {
+    var n = card.media.length, i = Math.min(Math.max(((U || {}).slide) || 0, 0), Math.max(n - 1, 0));
+    var m = card.media[i];
     if (!m) {
       return '<div class="jbs-media jbs-media--none">' + svg('image') + '<span>No picture yet</span></div>';
     }
-    var more = card.media.length > 1 ? '<span class="jbs-media__count">1 of ' + card.media.length + '</span>' : '';
+    var id = esc(card.id);
+    var more = n > 1 ? '<span class="jbs-media__count">' + (i + 1) + ' of ' + n + '</span>' +
+      '<button type="button" class="jbs-slide jbs-slide--prev" data-jbs-slide="' + id + '" data-jbs-dir="-1" aria-label="Previous picture"' + (i === 0 ? ' disabled' : '') + '>' + svg('prev') + '</button>' +
+      '<button type="button" class="jbs-slide jbs-slide--next" data-jbs-slide="' + id + '" data-jbs-dir="1" aria-label="Next picture"' + (i === n - 1 ? ' disabled' : '') + '>' + svg('next') + '</button>' : '';
     if (m.kind === 'video') {
       return '<div class="jbs-media"><video src="' + esc(m.src) + '" controls preload="metadata" playsinline></video>' +
         more + '</div>';
     }
-    return '<a class="jbs-media" href="' + esc(m.src) + '" target="_blank" rel="noopener" aria-label="Open the picture full size">' +
-      '<img src="' + esc(m.src) + '" alt="' + esc(m.alt || ('Picture for ' + card.title)) + '" loading="lazy" decoding="async">' +
-      more + '</a>';
+    return '<div class="jbs-media"><a class="jbs-media__open" href="' + esc(m.src) + '" target="_blank" rel="noopener" aria-label="Open the picture full size">' +
+      '<img src="' + esc(m.src) + '" alt="' + esc(m.alt || ('Picture for ' + card.title)) + '" loading="lazy" decoding="async"></a>' +
+      more + '</div>';
   }
 
   function captionHtml(card, U) {
@@ -392,8 +430,62 @@
         '<div><label class="jbs-label" for="jbs-time-' + id + '">Time</label>' +
         '<input type="time" id="jbs-time-' + id + '" name="time" required value="' + esc(lp.time || '09:00') + '"></div></div>' +
         '<p class="jbs-hint">Your own time. Moving the date does not need a new approval.</p>' +
+        '<label class="jbs-label" for="jbs-snote-' + id + '">Note about the date (optional)</label>' +
+        '<textarea id="jbs-snote-' + id + '" name="note" rows="2" maxlength="4000" ' +
+        'placeholder="For example: post this before the Saturday open house."></textarea>' +
         '<div class="jbs-actions"><button type="submit" class="jbs-btn jbs-btn--primary">Save the date</button>' +
         '<button type="button" class="jbs-btn jbs-btn--ghost" data-jbs-cancel="' + id + '">Cancel</button></div></form>';
+    }
+    if (U.form === 'edit') {
+      var tg = editTarget(card, U);
+      return '<form class="jbs-form" data-jbs-form="edit" data-jbs-id="' + id + '">' +
+        '<label class="jbs-label" for="jbs-words-' + id + '">' + esc(tg.platform ? 'The words for ' + (PLATFORM[tg.platform] || tg.platform) : 'The words') + '</label>' +
+        '<textarea id="jbs-words-' + id + '" name="words" rows="8" maxlength="50000" required>' + esc(tg.text) + '</textarea>' +
+        '<p class="jbs-hint">Saving makes a new version. ' + (card.state === 'draft' ? 'It stays a draft.' : 'It goes back to the owner for approval.') + '</p>' +
+        '<div class="jbs-actions"><button type="submit" class="jbs-btn jbs-btn--primary">Save the words</button>' +
+        '<button type="button" class="jbs-btn jbs-btn--ghost" data-jbs-cancel="' + id + '">Cancel</button></div></form>';
+    }
+    if (U.form === 'picture') {
+      var busyUp = U.uploading;
+      return '<div class="jbs-form" data-jbs-picture="' + id + '">' +
+        '<div class="jbs-label">Use a different picture</div>' +
+        '<label class="jbs-btn jbs-btn--ghost jbs-file' + (busyUp ? ' is-busy' : '') + '">' + svg('upload') +
+        '<span>' + (busyUp ? 'Uploading' : 'Upload a picture or video') + '</span>' +
+        '<input type="file" accept="image/*,video/mp4,video/quicktime" data-jbs-card-file="' + id + '"' + (busyUp ? ' disabled' : '') + '></label>' +
+        '<p class="jbs-hint">It replaces the current picture and goes back to the owner for approval. The old one stays in the history.</p>' +
+        '</div>' +
+        '<form class="jbs-form" data-jbs-form="picture" data-jbs-id="' + id + '">' +
+        '<fieldset class="jbs-kinds"><legend>Or ask for one</legend>' +
+        '<label class="jbs-kind"><input type="radio" name="mode" value="regenerate" checked><span>A brand new picture</span></label>' +
+        '<label class="jbs-kind"><input type="radio" name="mode" value="edit"><span>Change this picture</span></label></fieldset>' +
+        '<label class="jbs-label" for="jbs-pnotes-' + id + '">What should the picture show?</label>' +
+        '<textarea id="jbs-pnotes-' + id + '" name="notes" rows="3" maxlength="8000" required ' +
+        'placeholder="For example: a finished attic with the truck in the driveway, brighter colours, our logo bottom right."></textarea>' +
+        '<div class="jbs-actions"><button type="submit" class="jbs-btn jbs-btn--primary">Ask for the picture</button>' +
+        '<button type="button" class="jbs-btn jbs-btn--ghost" data-jbs-cancel="' + id + '">Cancel</button></div></form>';
+    }
+    if (U.form === 'reject') {
+      return '<form class="jbs-form" data-jbs-form="reject" data-jbs-id="' + id + '">' +
+        '<label class="jbs-label" for="jbs-why-' + id + '">Why are you turning this post down?</label>' +
+        '<textarea id="jbs-why-' + id + '" name="reason" rows="3" maxlength="4000" required ' +
+        'placeholder="For example: we do not post prices, and this offer has ended."></textarea>' +
+        '<p class="jbs-hint">The post is kept, it just will not go out. Your reason helps the team get the next one right.</p>' +
+        '<div class="jbs-actions"><button type="submit" class="jbs-btn jbs-btn--primary">Turn it down</button>' +
+        '<button type="button" class="jbs-btn jbs-btn--ghost" data-jbs-cancel="' + id + '">Cancel</button></div></form>';
+    }
+    if (U.form === 'share') {
+      var sh = U.shared;
+      return '<div class="jbs-form" data-jbs-share="' + id + '">' +
+        '<div class="jbs-label">Send this post to a customer to approve</div>' +
+        (sh ? '<p class="jbs-hint">Copy this link and text it. It opens this one post, no sign-in, until ' + esc(dayLabel(sh.expires_at, new Date())) + '. It is shown only now.</p>' +
+          '<input type="text" readonly class="jbs-sharelink" value="' + esc(sh.url) + '" aria-label="Review link" data-jbs-select="1">' +
+          '<div class="jbs-actions"><button type="button" class="jbs-btn jbs-btn--primary" data-jbs-copy="' + id + '">' + svg('send') + '<span>' + (U.copied ? 'Copied' : 'Copy the link') + '</span></button>' +
+          '<button type="button" class="jbs-btn jbs-btn--ghost" data-jbs-cancel="' + id + '">Done</button></div>'
+          : '<p class="jbs-hint">Makes a private link to a frozen copy of this post. The customer can approve or ask for changes; their answer shows in Notes and history.</p>' +
+          '<div class="jbs-actions"><button type="button" class="jbs-btn jbs-btn--primary" data-jbs-mint="' + id + '"' + (U.busy ? ' disabled' : '') + '>' +
+          (U.busy === 'share' ? 'Making the link' : 'Make the link') + '</button>' +
+          '<button type="button" class="jbs-btn jbs-btn--ghost" data-jbs-cancel="' + id + '">Cancel</button></div>') +
+        '</div>';
     }
     if (U.form === 'comment') {
       return '<form class="jbs-form" data-jbs-form="comment" data-jbs-id="' + id + '">' +
@@ -415,9 +507,17 @@
         '</span></button>';
     }
     if (has(verbs, 'approve')) h.push(btn('approve', 'primary', 'check', 'Approve', 'Approving'));
+    if (has(verbs, 'release')) h.push(btn('release', 'primary', 'send', 'Send to the scheduler', 'Sending'));
+    if (has(verbs, 'unapprove')) h.push(btn('unapprove', 'ghost', 'refresh', 'Undo my approval', 'Undoing'));
+    if (has(verbs, 'restore')) h.push(btn('restore', 'primary', 'refresh', 'Put it back', 'Putting back'));
     if (has(verbs, 'send')) h.push(btn('send', has(verbs, 'approve') ? 'ghost' : 'primary', 'send', 'Send for approval', 'Sending'));
     if (has(verbs, 'changes')) h.push(btn('changes', 'ghost', 'edit', 'Ask for changes', 'Ask for changes'));
+    if (has(verbs, 'edit')) h.push(btn('edit', 'ghost', 'edit', 'Edit the words', 'Saving'));
+    if (has(verbs, 'picture')) h.push(btn('picture', 'ghost', 'image', 'Change the picture', 'Working'));
+    if (has(verbs, 'share')) h.push(btn('share', 'ghost', 'send', 'Send to a customer', 'Send to a customer'));
     if (has(verbs, 'comment')) h.push(btn('comment', 'ghost', 'comment', 'Add a note', 'Add a note'));
+    if (has(verbs, 'reject')) h.push(btn('reject', 'ghost', 'alert', 'Turn it down', 'Turn it down'));
+    if (has(verbs, 'withdraw')) h.push(btn('withdraw', 'ghost', 'inbox', 'Take it out', 'Taking out'));
     if (!h.length) return '';
     return '<div class="jbs-actions">' + h.join('') + '</div>';
   }
@@ -430,6 +530,17 @@
     if (U.detailFail) return head + noteHtml('The notes could not be loaded. Try again in a minute.', 'warn');
     if (!d) return head + '<div class="jbs-thread"><div class="jbs-skel jbs-skel--line"></div><div class="jbs-skel jbs-skel--line"></div></div>';
     var rows = [];
+    var CH = { warn: 'warn', info: 'info', bad: 'bad' };
+    var checks = (U.checks && U.checks.checks) || [];
+    var checkHtml = U.checks ? '<div class="jbs-checks"><div class="jbs-label">Checks</div>' + (checks.length ? '<ul>' + checks.map(function (c) {
+      return '<li>' + pillHtml(CH[c.level] || 'neutral', c.platform ? (PLATFORM[c.platform] || c.platform) : 'Post') + '<span>' + esc(c.says || '') + '</span></li>';
+    }).join('') + '</ul>' : '<p class="jbs-hint">' + svg('check') + ' Nothing to fix.</p>') + '</div>' : '';
+    var RL = { pending: ['neutral', 'Not answered yet'], approved: ['ok', 'Customer approved'], changes_requested: ['warn', 'Customer asked for changes'], commented: ['info', 'Customer left a note'] };
+    var links = (U.links && U.links.links) || [];
+    var linkHtml = links.length ? '<div class="jbs-checks"><div class="jbs-label">Customer review links</div><ul>' + links.map(function (l) {
+      var st = RL[l.stage] || ['neutral', String(l.stage || '')];
+      return '<li>' + pillHtml(st[0], st[1]) + '<span>' + esc(l.status === 'active' ? 'Open until ' + dayLabel(l.expires_at, now) : l.status === 'revoked' ? 'Closed' : 'Expired') + '</span></li>';
+    }).join('') + '</ul></div>' : '';
     (d.requests || []).forEach(function (r) {
       rows.push({ at: r.at, who: 'Change asked', text: r.notes, open: r.state === 'open' });
     });
@@ -437,8 +548,8 @@
       rows.push({ at: c.at, who: c.kind === 'reject_reason' ? 'Turned down' : c.kind === 'schedule_note' ? 'Date note' : 'Note', text: c.text });
     });
     rows.sort(function (a, b) { return String(a.at || '').localeCompare(String(b.at || '')); });
-    if (!rows.length) return head + '<div class="jbs-thread jbs-thread--none">No notes on this post yet.</div>';
-    return head + '<ol class="jbs-thread">' + rows.map(function (r) {
+    if (!rows.length) return head + checkHtml + linkHtml + '<div class="jbs-thread jbs-thread--none">No notes on this post yet.</div>';
+    return head + checkHtml + linkHtml + '<ol class="jbs-thread">' + rows.map(function (r) {
       return '<li><div class="jbs-thread__h"><b>' + esc(r.who) + '</b>' + (r.open ? pillHtml('warn', 'Open') : '') +
         '<time>' + esc(timeLabel(r.at, now)) + '</time></div><p>' + esc(r.text || '') + '</p></li>';
     }).join('') + '</ol>';
@@ -452,7 +563,7 @@
     var msg = U.fail ? noteHtml(U.fail, 'bad') : (U.notice ? noteHtml(U.notice, 'ok') : '');
     var next = card.nextStep ? '<p class="jbs-next">' + svg('clock') + '<span>' + esc(card.nextStep) + '</span></p>' : '';
     return '<article class="jbs-card jbs-post" data-jbs-card="' + id + '" data-jbs-state="' + esc(card.state) + '" aria-labelledby="jbs-t-' + id + '">' +
-      mediaHtml(card) +
+      mediaHtml(card, U) +
       '<div class="jbs-post__body">' +
       '<header class="jbs-post__head"><h3 class="jbs-post__title" id="jbs-t-' + id + '">' + esc(card.title) + '</h3>' +
       '<div class="jbs-post__badges">' + badges + '</div></header>' +
@@ -505,7 +616,12 @@
       var e = EMPTY[S.view] || EMPTY.all;
       return banner + emptyHtml(e[0], e[1], e[2]);
     }
-    return banner + '<div class="jbs-list">' + cards.map(function (c) { return cardHtml(c, S.ui[c.id], now); }).join('') + '</div>';
+    var ready = cards.filter(function (c) { return c.canApprove && c.version !== null; });
+    var bulk = S.view === 'needs_me' && ready.length > 1
+      ? '<div class="jbs-bulk"><button type="button" class="jbs-btn jbs-btn--primary" data-jbs-bulk="1"' + (S.bulkBusy ? ' disabled aria-busy="true"' : '') + '>' +
+        svg('done') + '<span>' + (S.bulkBusy ? 'Approving' : 'Approve all ' + ready.length + ' shown') + '</span></button>' +
+        (S.bulkNote ? noteHtml(S.bulkNote, S.bulkBad ? 'warn' : 'ok') : '') + '</div>' : (S.bulkNote ? noteHtml(S.bulkNote, S.bulkBad ? 'warn' : 'ok') : '');
+    return banner + bulk + '<div class="jbs-list">' + cards.map(function (c) { return cardHtml(c, S.ui[c.id], now); }).join('') + '</div>';
   }
 
   function modeHtml(S) {
@@ -514,6 +630,12 @@
       return '<button type="button" role="tab" class="jbs-seg__btn' + (on ? ' is-active' : '') + '" aria-selected="' + on +
         '" data-jbs-mode="' + m[0] + '">' + svg(m[1]) + '<span>' + m[2] + '</span></button>';
     }).join('') + '</div>';
+  }
+  function pauseBtn(S) {
+    if (!S.loaded || S.gate || S.role !== 'owner') return '';
+    var on = !!(S.settings && S.settings.pause_all);
+    return '<button type="button" class="jbs-btn jbs-btn--ghost" data-jbs-pause="1" aria-pressed="' + on + '"' + (S.pauseBusy ? ' disabled' : '') + '>' +
+      svg(on ? 'send' : 'lock') + '<span>' + (on ? 'Resume posting' : 'Pause all posting') + '</span></button>';
   }
   function canCompose(S) { return S.loaded && !S.gate && S.role && S.role !== 'agent'; }
   function newPostBtn(S) {
@@ -533,7 +655,7 @@
     var refresh = '<button type="button" class="jbs-btn jbs-btn--ghost jbs-btn--icon" data-jbs-refresh="1" aria-label="Refresh the posts">' +
       svg('refresh') + '</button>';
     var sync = '<div class="jbs-sync"><span class="jbs-sync__stamp' + (S.stale ? ' is-stale' : '') + '" aria-live="polite">' +
-      esc(S.stale ? 'Could not refresh. Showing the last copy.' : stamp) + '</span>' + refresh + newPostBtn(S) + '</div>';
+      esc(S.stale ? 'Could not refresh. Showing the last copy.' : stamp) + '</span>' + refresh + pauseBtn(S) + newPostBtn(S) + '</div>';
     var flash = S.flash ? noteHtml(S.flash, 'ok') : '';
     if (variant === 'hub') return '<div class="jbs-head jbs-head--hub">' + sync + '</div>' + flash;
     var n = (S.counts || {}).needs_me || 0;
@@ -687,7 +809,7 @@
         opts.body = JSON.stringify(body);
       }
       var f = fetchImpl || (typeof global.authFetch === 'function' ? global.authFetch : global.fetch);
-      return f(BASE + path, opts).then(function (resp) {
+      return f(path.charAt(0) === '@' ? path.slice(1) : BASE + path, opts).then(function (resp) {
         return resp.text().then(function (text) {
           var data = null;
           try { data = text ? JSON.parse(text) : null; } catch (e) { data = {}; }
@@ -706,9 +828,34 @@
         return call('POST', '/posts/' + enc(id) + '/request-changes', { version: version, kind: kind, notes: notes });
       },
       comment: function (id, text) { return call('POST', '/posts/' + enc(id) + '/comment', { text: text }); },
-      schedule: function (id, iso, tz) {
+      edit: function (id, version, fields) {
+        var b = { version: version };
+        Object.keys(fields || {}).forEach(function (k) { b[k] = fields[k]; });
+        return call('POST', '/posts/' + enc(id) + '/edit', b);
+      },
+      media: function (id, version, m, replaceIndex) {
+        var b = { version: version, url: m.url, kind: m.kind, made_how: 'upload' };
+        if (typeof replaceIndex === 'number') b.replace_index = replaceIndex;
+        return call('POST', '/posts/' + enc(id) + '/media', b);
+      },
+      imageRequest: function (id, version, mode, notes) {
+        return call('POST', '/posts/' + enc(id) + '/image-request', { version: version, mode: mode, notes: notes });
+      },
+      reject: function (id, version, reason) { return call('POST', '/posts/' + enc(id) + '/reject', { version: version, reason: reason }); },
+      unapprove: function (id) { return call('POST', '/posts/' + enc(id) + '/unapprove', {}); },
+      withdraw: function (id) { return call('POST', '/posts/' + enc(id) + '/withdraw', {}); },
+      restore: function (id) { return call('POST', '/posts/' + enc(id) + '/restore', {}); },
+      release: function (id) { return call('POST', '/posts/' + enc(id) + '/release', {}); },
+      approveBulk: function (items) { return call('POST', '/posts/approve-bulk', { items: items }); },
+      checks: function (id) { return call('GET', '/checks/' + enc(id)); },
+      settings: function () { return call('GET', '/settings'); },
+      saveSettings: function (body) { return call('PUT', '/settings', body); },
+      reviewLinks: function (id) { return call('GET', '@/api/review-links?post_id=' + enc(id)); },
+      mintReviewLink: function (body) { return call('POST', '@/api/review-links', body); },
+      schedule: function (id, iso, tz, note) {
         var b = { scheduled_at: iso };
         if (tz) b.tz = tz;
+        if (note) b.note = note;
         return call('POST', '/posts/' + enc(id) + '/schedule', b);
       },
       create: function (body) { return call('POST', '/posts', body); },
@@ -752,7 +899,7 @@
       return 'error';
     }
     function busyAny() {
-      return S.compose.open || Object.keys(S.ui).some(function (k) { return S.ui[k].busy || S.ui[k].form; });
+      return S.compose.open || Object.keys(S.ui).some(function (k) { return S.ui[k].busy || S.ui[k].form || S.ui[k].uploading; });
     }
     function loadChannels() {
       if (!backend.integrations) return Promise.resolve();
@@ -775,7 +922,7 @@
       if (!quiet) { S.loaded = false; S.gate = null; draw(); }
       return backend.list().then(function (raw) {
         var n = normalizeList(raw);
-        S.cards = n.cards; S.counts = n.counts; S.role = n.role; S.settings = n.settings;
+        S.cards = n.cards; S.counts = n.counts; S.role = n.role; S.settings = n.settings; S.by = n.by;
         S.loaded = true; S.gate = null; S.stale = false; S.loadedAt = Date.now();
         if (!S.view) S.view = firstView(S.counts, S.role);
         draw();
@@ -789,7 +936,7 @@
     function poll() { return busyAny() ? Promise.resolve() : load(true); }
     function card(id) { return S.cards.filter(function (c) { return c.id === id; })[0]; }
     function put(raw) {
-      var c = normalizeCard(raw);
+      var c = annotate(normalizeCard(raw), S.by, S.settings);
       S.cards = S.cards.map(function (x) { return x.id === c.id ? c : x; });
       return c;
     }
@@ -802,7 +949,11 @@
     }
     var DONE = {
       approve: 'Approved. Thank you.', send: 'Sent to the owner for approval.',
-      changes: 'Your change was sent to the team.', comment: 'Your note was added.', schedule: 'The date is saved.'
+      changes: 'Your change was sent to the team.', comment: 'Your note was added.', schedule: 'The date is saved.',
+      edit: 'The new words are saved.', picture: 'Your picture request was sent to the team.',
+      media: 'The new picture is saved.', reject: 'The post was turned down. It is kept, and will not go out.',
+      unapprove: 'Your approval is taken back.', withdraw: 'The post is taken out. You can put it back.',
+      restore: 'The post is back as a draft.', release: 'Sent to the scheduler.'
     };
     function act(id, verb, extra) {
       var c = card(id), u = ui(id);
@@ -813,7 +964,20 @@
       else if (verb === 'send') p = backend.send(id);
       else if (verb === 'changes') p = backend.changes(id, c.version, extra.kind || 'change_text', extra.notes);
       else if (verb === 'comment') p = backend.comment(id, extra.text);
-      else if (verb === 'schedule') p = backend.schedule(id, extra.when, tzName());
+      else if (verb === 'schedule') p = backend.schedule(id, extra.when, tzName(), extra.note);
+      else if (verb === 'edit') {
+        var tg = editTarget(c, u), words = String(extra.words || '');
+        if (tg.platform) {
+          var pp = JSON.parse(JSON.stringify(c.perPlatform || {}));
+          pp[tg.platform] = { raw_text: words, hashtags: (pp[tg.platform] || {}).hashtags };
+          if (pp[tg.platform].hashtags === undefined) delete pp[tg.platform].hashtags;
+          p = backend.edit(id, c.version, { per_platform: pp });
+        } else p = backend.edit(id, c.version, { caption: words });
+      }
+      else if (verb === 'picture') p = backend.imageRequest(id, c.version, extra.mode === 'edit' ? 'edit' : 'regenerate', extra.notes);
+      else if (verb === 'media') p = backend.media(id, c.version, extra.media, c.media.length ? Math.min(u.slide || 0, c.media.length - 1) : undefined);
+      else if (verb === 'reject') p = backend.reject(id, c.version, extra.reason);
+      else if (verb === 'unapprove' || verb === 'withdraw' || verb === 'restore' || verb === 'release') p = backend[verb](id);
       else return Promise.resolve();
       u.busy = verb; u.fail = null; u.notice = null; draw();
       return p.then(function (raw) {
@@ -839,8 +1003,11 @@
       if (!keep) u.thread = !u.thread;
       if (!u.thread) { draw(); return Promise.resolve(); }
       u.detailFail = false; draw();
-      return backend.get(id).then(function (raw) { u.detail = raw || {}; draw(); },
-        function () { u.detailFail = true; draw(); });
+      var side = [];
+      if (backend.checks) side.push(backend.checks(id).then(function (r) { u.checks = r || null; }, function () { u.checks = null; }));
+      if (backend.reviewLinks) side.push(backend.reviewLinks(id).then(function (r) { u.links = r || null; }, function () { u.links = null; }));
+      return Promise.all([backend.get(id).then(function (raw) { u.detail = raw || {}; },
+        function () { u.detailFail = true; })].concat(side)).then(draw);
     }
     function calGo(fn) {
       fn(); S.cal.loaded = false; S.cal.picked = null; draw();
@@ -888,8 +1055,67 @@
       return backend.upload(file).then(function (m) { C.uploading = false; C.media = m; draw(); },
         function (err) { C.uploading = false; C.uploadFail = err.message; draw(); });
     }
+    /** A new picture for a post: on the server first (/api/upload), then attached as a new version. */
+    function replacePicture(id, file) {
+      var u = ui(id);
+      if (!file || u.uploading || u.busy) return Promise.resolve();
+      u.uploading = true; u.fail = null; u.notice = null; draw();
+      return backend.upload(file).then(function (m) {
+        u.uploading = false;
+        return act(id, 'media', { media: m });
+      }, function (err) { u.uploading = false; u.fail = err.message; draw(); });
+    }
+    function bulkApprove() {
+      if (S.bulkBusy) return Promise.resolve();
+      var items = S.cards.filter(function (c) { return (S.view === 'all' || c.view === S.view) && c.canApprove && c.version !== null; })
+        .map(function (c) { return { id: c.id, version: c.version }; });
+      if (!items.length) return Promise.resolve();
+      S.bulkBusy = true; S.bulkNote = null; draw();
+      return backend.approveBulk(items).then(function (r) {
+        var ok = (r && r.approved) || 0, bad = items.length - ok;
+        S.bulkBusy = false; S.bulkBad = bad > 0;
+        S.bulkNote = ok + ' approved.' + (bad ? ' ' + bad + ' could not be approved; open them to see why.' : '');
+        return recount().then(draw);
+      }, function (err) { S.bulkBusy = false; S.bulkBad = true; S.bulkNote = err.message; draw(); });
+    }
+    function togglePause() {
+      if (S.pauseBusy || !backend.settings) return Promise.resolve();
+      S.pauseBusy = true; draw();
+      return backend.settings().then(function (st) {
+        var cur = !!(st && (st.pause_all !== undefined ? st.pause_all : (st.settings || {}).pause_all));
+        var rv = st && (st.record_version !== undefined ? st.record_version : (st.settings || {}).record_version);
+        var body = { pause_all: !cur };
+        if (rv !== undefined) body.record_version = rv;
+        return backend.saveSettings(body);
+      }).then(function () {
+        S.pauseBusy = false; S.flash = null;
+        return recount().then(function () {
+          S.flash = S.settings.pause_all ? 'Posting is paused. Nothing goes out until you resume.' : 'Posting is back on.';
+          draw();
+        });
+      }, function (err) { S.pauseBusy = false; S.flash = err.message; draw(); });
+    }
+    function mintShare(id) {
+      var c = card(id), u = ui(id);
+      if (!c || u.busy) return Promise.resolve();
+      var caps = {};
+      (c.platforms.length ? c.platforms : ['facebook']).forEach(function (p) { caps[p] = captionFor(c, p).text.slice(0, 5000); });
+      var m = c.media[Math.min(u.slide || 0, Math.max(c.media.length - 1, 0))];
+      var body = { post_id: c.id, title: c.title.slice(0, 200), caption: (c.caption || '').slice(0, 5000), captions: caps };
+      if (m && m.src && m.src.indexOf('/uploads/') === 0) body.media_url = m.src;
+      u.busy = 'share'; u.fail = null; draw();
+      return backend.mintReviewLink(body).then(function (r) {
+        u.busy = null;
+        var origin = (global.location && global.location.origin) || '';
+        u.shared = { url: origin + safePath(r.link_path || ''), expires_at: r.expires_at };
+        draw();
+      }, function (err) { u.busy = null; u.fail = err.message; draw(); });
+    }
     return {
       state: S, load: load, poll: poll, act: act, openThread: openThread, create: create, upload: upload,
+      replacePicture: replacePicture, bulkApprove: bulkApprove, togglePause: togglePause, mintShare: mintShare,
+      slide: function (id, dir) { var u = ui(id), c = card(id); if (!c) return; u.slide = Math.min(Math.max((u.slide || 0) + dir, 0), c.media.length - 1); draw(); },
+      copied: function (id) { ui(id).copied = true; draw(); },
       setMode: function (m) {
         S.mode = m === 'calendar' ? 'calendar' : 'feed'; S.flash = null; draw();
         return S.mode === 'calendar' ? loadCalendar().then(draw) : Promise.resolve();
@@ -924,7 +1150,7 @@
       setPlatform: function (id, p) { ui(id).platform = p; draw(); },
       expand: function (id) { var u = ui(id); u.expanded = !u.expanded; draw(); },
       openForm: function (id, form) { var u = ui(id); u.form = form; u.fail = null; u.notice = null; draw(); },
-      closeForm: function (id) { ui(id).form = null; draw(); }
+      closeForm: function (id) { var u = ui(id); u.form = null; u.shared = null; u.copied = false; draw(); }
     };
   }
 
@@ -990,6 +1216,13 @@
     '.jbs-media img,.jbs-media video{width:100%;height:100%;object-fit:cover;display:block}',
     '.jbs-media--none{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;color:var(--on-surface-variant);font-size:13.5px}',
     '.jbs-media--none .jbs-i{width:32px;height:32px;opacity:.6}',
+    '.jbs .jbs-slide{position:absolute;top:50%;transform:translateY(-50%);width:44px;height:44px;border-radius:var(--radius-pill);background:var(--surface);color:var(--primary);display:inline-flex;align-items:center;justify-content:center;box-shadow:var(--shadow-card)}',
+    '.jbs-slide--prev{left:10px}.jbs-slide--next{right:10px}.jbs .jbs-slide[disabled]{opacity:.4}',
+    '.jbs-media__open{display:block;width:100%;height:100%}',
+    '.jbs-bulk{display:flex;flex-direction:column;gap:8px;margin:0 0 16px}',
+    '.jbs-checks{display:flex;flex-direction:column;gap:6px}.jbs-checks ul{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:6px}',
+    '.jbs-checks li{display:flex;gap:8px;align-items:center;font-size:13.5px;color:var(--on-surface-variant);flex-wrap:wrap}',
+    '.jbs-sharelink{width:100%;min-height:44px;border-radius:var(--radius-control);border:1px solid var(--border-control);background:var(--surface);color:var(--on-surface);padding:10px 12px;font:inherit;font-size:15px}',
     '.jbs-media__count{position:absolute;right:10px;bottom:10px;background:var(--primary);color:var(--on-primary);border-radius:var(--radius-pill);padding:2px 9px;font-size:12px;font-weight:700}',
     '.jbs-post__body{padding:var(--card-pad-sm);display:flex;flex-direction:column;gap:12px;min-width:0}',
     '.jbs-post__head{display:flex;flex-direction:column;gap:8px}',
@@ -1182,7 +1415,7 @@
     function cssId(id) { return global.CSS && global.CSS.escape ? global.CSS.escape(id) : id; }
     function focusIn(sel) { var f = el.querySelector(sel); if (f && f.focus) f.focus(); }
     el.addEventListener('click', function (e) {
-      var t = e.target.closest && e.target.closest('[data-jbs-view],[data-jbs-verb],[data-jbs-platform],[data-jbs-expand],[data-jbs-cancel],[data-jbs-thread],[data-jbs-refresh],[data-jbs-mode],[data-jbs-compose],[data-jbs-compose-close],[data-jbs-unpick],[data-jbs-cal],[data-jbs-span],[data-jbs-day],[data-jbs-pick]');
+      var t = e.target.closest && e.target.closest('[data-jbs-view],[data-jbs-verb],[data-jbs-platform],[data-jbs-expand],[data-jbs-cancel],[data-jbs-thread],[data-jbs-refresh],[data-jbs-mode],[data-jbs-compose],[data-jbs-compose-close],[data-jbs-unpick],[data-jbs-cal],[data-jbs-span],[data-jbs-day],[data-jbs-pick],[data-jbs-slide],[data-jbs-bulk],[data-jbs-pause],[data-jbs-mint],[data-jbs-copy]');
       if (!t || t === el || !el.contains(t)) return;
       var d = t.dataset;
       if (d.jbsView) return ctl.setView(d.jbsView);
@@ -1199,13 +1432,23 @@
       if (d.jbsSpan) return ctl.calSpan(d.jbsSpan);
       if (d.jbsDay) return ctl.calSelect(d.jbsDay);
       if (d.jbsPick) return ctl.calPick(d.jbsPick);
+      if (d.jbsSlide) return ctl.slide(d.jbsSlide, +d.jbsDir || 1);
+      if (d.jbsBulk) return ctl.bulkApprove();
+      if (d.jbsPause) return ctl.togglePause();
+      if (d.jbsMint) return ctl.mintShare(d.jbsMint);
+      if (d.jbsCopy) {
+        var box = el.querySelector('[data-jbs-share="' + cssId(d.jbsCopy) + '"] input');
+        if (box && global.navigator && global.navigator.clipboard) global.navigator.clipboard.writeText(box.value).then(function () { ctl.copied(d.jbsCopy); }, function () { box.select(); });
+        else if (box) box.select();
+        return;
+      }
       if (t.hasAttribute('data-jbs-compose')) {
         ctl.openCompose(d.jbsCompose || '');
         focusIn('#jbs-c-title');
         if (compose.scrollIntoView) compose.scrollIntoView({ block: 'start', behavior: 'auto' });
         return;
       }
-      if (d.jbsVerb === 'changes' || d.jbsVerb === 'comment' || d.jbsVerb === 'schedule') {
+      if (d.jbsVerb === 'changes' || d.jbsVerb === 'comment' || d.jbsVerb === 'schedule' || d.jbsVerb === 'edit' || d.jbsVerb === 'picture' || d.jbsVerb === 'reject' || d.jbsVerb === 'share') {
         ctl.openForm(d.jbsId, d.jbsVerb);
         focusIn('[data-jbs-card="' + cssId(d.jbsId) + '"] ' + (d.jbsVerb === 'schedule' ? 'input[type=date]' : 'textarea'));
         return;
@@ -1226,6 +1469,7 @@
     el.addEventListener('change', function (e) {
       var f = e.target;
       if (f && f.getAttribute && f.getAttribute('data-jbs-file') && f.files && f.files[0]) ctl.upload(f.files[0]);
+      else if (f && f.getAttribute && f.getAttribute('data-jbs-card-file') && f.files && f.files[0]) ctl.replacePicture(f.getAttribute('data-jbs-card-file'), f.files[0]);
     });
     el.addEventListener('submit', function (e) {
       var f = e.target;
@@ -1239,7 +1483,17 @@
         ctl.create({ title: val('title'), caption: val('caption'), platforms: plats, date: val('date'), time: val('time') }, send);
       } else if (kind === 'schedule') {
         var when = toIso(val('date'), val('time'));
-        if (when) ctl.act(id, 'schedule', { when: when });
+        if (when) ctl.act(id, 'schedule', { when: when, note: val('note').trim() });
+      } else if (kind === 'reject') {
+        var why = val('reason').trim();
+        if (why) ctl.act(id, 'reject', { reason: why });
+      } else if (kind === 'edit') {
+        var words = val('words');
+        if (words.trim()) ctl.act(id, 'edit', { words: words });
+      } else if (kind === 'picture') {
+        var md = f.querySelector('input[name="mode"]:checked');
+        var pn = val('notes').trim();
+        if (pn) ctl.act(id, 'picture', { mode: md ? md.value : 'regenerate', notes: pn });
       } else if (kind === 'changes') {
         var k = f.querySelector('input[name="kind"]:checked');
         var notes = val('notes').trim();
@@ -1268,7 +1522,7 @@
 
   global.jbSoc = {
     contract: 'v1', VIEWS: VIEWS, PLATFORM: PLATFORM, STAGE: STAGE, CSS: CSS, esc: esc, safePath: safePath,
-    normalizeCard: normalizeCard, normalizeList: normalizeList, captionFor: captionFor, verbsFor: verbsFor,
+    normalizeCard: normalizeCard, normalizeList: normalizeList, captionFor: captionFor, verbsFor: verbsFor, editTarget: editTarget, annotate: annotate,
     firstView: firstView, cardHtml: cardHtml, listHtml: listHtml, tabsHtml: tabsHtml, headHtml: headHtml,
     bodyHtml: bodyHtml, calendarHtml: calendarHtml, composeHtml: composeHtml, connHtml: connHtml,
     gridDays: gridDays, calendarItems: calendarItems, channelsOf: channelsOf, composePlatforms: composePlatforms,
