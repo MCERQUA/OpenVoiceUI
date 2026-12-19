@@ -645,6 +645,21 @@ const LIST = 'GET /api/biz/v1/soc/posts?view=all';
         assert.ok(!team.includes('data-jbs-pause'), 'only the owner pauses posting');
     });
 
+    await test('the owner switches approved posts to go to Postiz as drafts, and back off', async () => {
+        const w = world({ [LIST]: [200, Object.assign(list([post()]), { settings: { publisher_mode: 'off', pause_all: false } })],
+            'GET /api/biz/v1/soc/settings': [200, { publisher_mode: 'off', record_version: 7 }],
+            'PUT /api/biz/v1/soc/settings': [200, { publisher_mode: 'dry_run' }] });
+        await w.ctl.load(false);
+        const head = w.soc.headHtml(w.ctl.state, 'page');
+        assert.ok(head.includes('data-jbs-practice') && head.includes('Send approved posts to Postiz as drafts'));
+        await w.ctl.togglePractice();
+        assert.deepStrictEqual(w.calls.find((c) => c.method === 'PUT').body, { publisher_mode: 'dry_run', record_version: 7 });
+        const team = w.soc.headHtml(Object.assign({}, w.ctl.state, { role: 'team' }), 'page');
+        assert.ok(!team.includes('data-jbs-practice'), 'only the owner sends posts to Postiz');
+        const agent = w.soc.headHtml(Object.assign({}, w.ctl.state, { role: 'agent' }), 'page');
+        assert.ok(!agent.includes('data-jbs-practice'), 'the agent never switches it');
+    });
+
     await test('a post with several pictures steps through them', async () => {
         const many = post({ content: Object.assign({}, post().content, { media: [{ src: '/uploads/a.jpg', kind: 'image' }, { src: '/uploads/b.jpg', kind: 'image' }] }) });
         const w = world({ [LIST]: [200, list([many])] });
