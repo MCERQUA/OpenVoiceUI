@@ -655,8 +655,10 @@
     }
     if (!S.loaded) return skeletonHtml();
     var cards = S.cards.filter(function (c) { return S.view === 'all' || c.view === S.view; });
-    var banner = S.settings && S.settings.pause_all
-      ? noteHtml('Posting is paused for this business. Approved posts are held until it is switched back on.', 'warn') : '';
+    var banner = (S.settings && S.settings.pause_all
+      ? noteHtml('Posting is paused for this business. Approved posts are held until it is switched back on.', 'warn') : '') +
+      (S.settings && S.settings.publisher_mode === 'dry_run' && !S.settings.pause_all
+        ? noteHtml('Approved posts go to Postiz as drafts. Nothing is published until someone schedules it there.', 'ok') : '');
     if (!cards.length) {
       var e = EMPTY[S.view] || EMPTY.all;
       return banner + emptyHtml(e[0], e[1], e[2]);
@@ -682,6 +684,12 @@
     return '<button type="button" class="jbs-btn jbs-btn--ghost" data-jbs-pause="1" aria-pressed="' + on + '"' + (S.pauseBusy ? ' disabled' : '') + '>' +
       svg(on ? 'send' : 'lock') + '<span>' + (on ? 'Resume posting' : 'Pause all posting') + '</span></button>';
   }
+  function practiceBtn(S) {
+    if (!S.loaded || S.gate || S.role !== 'owner' || !S.settings || S.settings.publisher_mode === undefined) return '';
+    var on = S.settings.publisher_mode === 'dry_run';
+    return '<button type="button" class="jbs-btn jbs-btn--ghost" data-jbs-practice="1" aria-pressed="' + on + '"' + (S.practiceBusy ? ' disabled' : '') + '>' +
+      svg(on ? 'lock' : 'send') + '<span>' + (on ? 'Stop sending to Postiz' : 'Send approved posts to Postiz as drafts') + '</span></button>';
+  }
   function canCompose(S) { return S.loaded && !S.gate && S.role && S.role !== 'agent'; }
   function newPostBtn(S) {
     if (!canCompose(S) || (S.compose && S.compose.open)) return '';
@@ -700,7 +708,7 @@
     var refresh = '<button type="button" class="jbs-btn jbs-btn--ghost jbs-btn--icon" data-jbs-refresh="1" aria-label="Refresh the posts">' +
       svg('refresh') + '</button>';
     var sync = '<div class="jbs-sync"><span class="jbs-sync__stamp' + (S.stale ? ' is-stale' : '') + '" aria-live="polite">' +
-      esc(S.stale ? 'Could not refresh. Showing the last copy.' : stamp) + '</span>' + refresh + pauseBtn(S) + newPostBtn(S) + '</div>';
+      esc(S.stale ? 'Could not refresh. Showing the last copy.' : stamp) + '</span>' + refresh + pauseBtn(S) + practiceBtn(S) + newPostBtn(S) + '</div>';
     var flash = S.flash ? noteHtml(S.flash, 'ok') : '';
     if (variant === 'hub') return '<div class="jbs-head jbs-head--hub">' + sync + '</div>' + flash;
     var n = (S.counts || {}).needs_me || 0;
@@ -1140,6 +1148,23 @@
         });
       }, function (err) { S.pauseBusy = false; S.flash = err.message; draw(); });
     }
+    function togglePractice() {
+      if (S.practiceBusy || !backend.settings) return Promise.resolve();
+      S.practiceBusy = true; draw();
+      return backend.settings().then(function (st) {
+        var src = st && st.publisher_mode !== undefined ? st : (st && st.settings) || {};
+        var rv = st && (st.record_version !== undefined ? st.record_version : (st.settings || {}).record_version);
+        var body = { publisher_mode: src.publisher_mode === 'dry_run' ? 'off' : 'dry_run' };
+        if (rv !== undefined) body.record_version = rv;
+        return backend.saveSettings(body);
+      }).then(function () {
+        S.practiceBusy = false; S.flash = null;
+        return recount().then(function () {
+          S.flash = S.settings.publisher_mode === 'dry_run' ? 'Approved posts now go to Postiz as drafts.' : 'Approved posts stay here and are not sent to Postiz.';
+          draw();
+        });
+      }, function (err) { S.practiceBusy = false; S.flash = err.message; draw(); });
+    }
     function mintShare(id) {
       var c = card(id), u = ui(id);
       if (!c || u.busy) return Promise.resolve();
@@ -1158,7 +1183,7 @@
     }
     return {
       state: S, load: load, poll: poll, act: act, openThread: openThread, create: create, upload: upload,
-      replacePicture: replacePicture, bulkApprove: bulkApprove, togglePause: togglePause, mintShare: mintShare,
+      replacePicture: replacePicture, bulkApprove: bulkApprove, togglePause: togglePause, togglePractice: togglePractice, mintShare: mintShare,
       slide: function (id, dir) { var u = ui(id), c = card(id); if (!c) return; u.slide = Math.min(Math.max((u.slide || 0) + dir, 0), c.media.length - 1); draw(); },
       copied: function (id) { ui(id).copied = true; draw(); },
       setMode: function (m) {
@@ -1460,7 +1485,7 @@
     function cssId(id) { return global.CSS && global.CSS.escape ? global.CSS.escape(id) : id; }
     function focusIn(sel) { var f = el.querySelector(sel); if (f && f.focus) f.focus(); }
     el.addEventListener('click', function (e) {
-      var t = e.target.closest && e.target.closest('[data-jbs-view],[data-jbs-verb],[data-jbs-platform],[data-jbs-expand],[data-jbs-cancel],[data-jbs-thread],[data-jbs-refresh],[data-jbs-mode],[data-jbs-compose],[data-jbs-compose-close],[data-jbs-unpick],[data-jbs-cal],[data-jbs-span],[data-jbs-day],[data-jbs-pick],[data-jbs-slide],[data-jbs-bulk],[data-jbs-pause],[data-jbs-mint],[data-jbs-copy]');
+      var t = e.target.closest && e.target.closest('[data-jbs-view],[data-jbs-verb],[data-jbs-platform],[data-jbs-expand],[data-jbs-cancel],[data-jbs-thread],[data-jbs-refresh],[data-jbs-mode],[data-jbs-compose],[data-jbs-compose-close],[data-jbs-unpick],[data-jbs-cal],[data-jbs-span],[data-jbs-day],[data-jbs-pick],[data-jbs-slide],[data-jbs-bulk],[data-jbs-pause],[data-jbs-practice],[data-jbs-mint],[data-jbs-copy]');
       if (!t || t === el || !el.contains(t)) return;
       var d = t.dataset;
       if (d.jbsView) return ctl.setView(d.jbsView);
@@ -1480,6 +1505,7 @@
       if (d.jbsSlide) return ctl.slide(d.jbsSlide, +d.jbsDir || 1);
       if (d.jbsBulk) return ctl.bulkApprove();
       if (d.jbsPause) return ctl.togglePause();
+      if (d.jbsPractice) return ctl.togglePractice();
       if (d.jbsMint) return ctl.mintShare(d.jbsMint);
       if (d.jbsCopy) {
         var box = el.querySelector('[data-jbs-share="' + cssId(d.jbsCopy) + '"] input');
