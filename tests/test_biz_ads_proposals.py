@@ -14,6 +14,7 @@ every-ad-dollar-must-buy-knowledge; clients are jail cells), not from the code:
 Runs two containers side by side (tests/test_biz_feed.py `world`).
 """
 import contextlib
+import itertools
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -24,6 +25,15 @@ from tests.test_biz_feed import B, OWNER, SRC, _platform_admin, clerk, platform,
 NOW = datetime.now(timezone.utc)
 CHECK = {'by': 'acme reviewer', 'model': 'claude-sonnet-4', 'verdict': 'PASS',
          'at': (NOW - timedelta(hours=1)).isoformat(timespec='seconds').replace('+00:00', 'Z')}
+_SEQ = itertools.count(1)
+
+
+def _idem(prefix):
+    # Unique per call, but never a long digit run: a 19-digit time.time_ns() id is Luhn-valid ~1 in 10 runs and the
+    # card-number guard (services/biz/schema.py contains_card_number) then refuses the body with 422.
+    return f'{prefix}-n{next(_SEQ):04d}'
+
+
 REVIEW = (NOW.date() + timedelta(days=14)).isoformat()
 
 
@@ -38,7 +48,7 @@ def _propose(c, **kw):
             'hypothesis': 'Roofing searches in Visalia bring at least one booked roofing call in 30 days.',
             'metric': 'calls from the roofing campaign; cost per call', 'review_date': REVIEW,
             'money': {'monthly_micros': 100_000_000, 'daily_budget_micros': 3_290_000},
-            'claim_check': CHECK, 'draft_ref': 'visalia-roofing-20261207', 'idem': f'prop-{time.time_ns()}',
+            'claim_check': CHECK, 'draft_ref': 'visalia-roofing-20261207', 'idem': _idem('prop'),
             'source': SRC}
     body.update(kw)
     body = {k: v for k, v in body.items() if v is not None}
@@ -46,7 +56,7 @@ def _propose(c, **kw):
 
 
 def _decide(c, pid, decision, version, idem=None, who=None, **extra):
-    body = {'decision': decision, 'idem': idem or f'dec-{time.time_ns()}', **extra}
+    body = {'decision': decision, 'idem': idem or _idem('dec'), **extra}
     call = who or c.owner
     return call('POST', f'{B}/ads/proposals/{pid}/decide', json=body, if_match=version)
 
@@ -349,14 +359,14 @@ def _sbx_propose(h):
     h.ok(h.post('/packs/ads/enable'))
     body = {'kind': 'budget_change', 'title': 'More budget', 'hypothesis': 'h1 hypothesis', 'metric': 'calls',
             'review_date': REVIEW, 'money': {'daily_budget_micros': 50_000_000}, 'claim_check': CHECK,
-            'idem': f'sbx-prop-{time.time_ns()}'}
+            'idem': _idem('sbx-prop')}
     return h.ok(h.post('/ads/proposals', body), 201)['proposal']
 
 
 def _staff_decide(h, pid, version, user):
     h.staff(user)
     hdr = dict(h.h, **{'If-Match': str(version)})
-    return h.c.post(f'{B}/ads/proposals/{pid}/decide', json={'decision': 'approve', 'idem': f'stf-{time.time_ns()}'},
+    return h.c.post(f'{B}/ads/proposals/{pid}/decide', json={'decision': 'approve', 'idem': _idem('stf')},
                     headers=hdr, base_url=h.base)
 
 
