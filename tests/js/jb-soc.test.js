@@ -110,6 +110,28 @@ const LIST = 'GET /api/biz/v1/soc/posts?view=all';
         assert.ok(!published.includes('data-jbs-verb="approve"') && !published.includes('data-jbs-verb="changes"'));
     });
 
+    await test('a published post shows where it is live and what it reached; a bad link or number is never drawn', () => {
+        const soc = load();
+        const pub = (over) => soc.cardHtml(soc.normalizeCard(post(Object.assign({ state: 'published', effective_state: 'published', view: 'published',
+            you: { role: 'owner', can_approve: false, can_edit: false } }, over))), {});
+        const ok = pub({ published_at: '2026-12-19T18:12:00Z', live_url: 'https://www.facebook.com/100/posts/200', live_verified: true,
+            metrics: { reach: 42, likes: 5, comments: 1, shares: 0 } });
+        assert.ok(ok.includes('href="https://www.facebook.com/100/posts/200"') && ok.includes('See it on Facebook'));
+        assert.ok(ok.includes('rel="noopener noreferrer"'));
+        assert.ok(ok.includes('Went out') && ok.includes('42 people') && ok.includes('>5<') && ok.includes('Comments'));
+        assert.ok(!ok.includes('Being checked'), 'verified on the page: no hedge');
+        const unchecked = pub({ live_url: 'https://www.facebook.com/100/posts/200', live_verified: false });
+        assert.ok(unchecked.includes('Being checked on the page'));
+        const evil = pub({ live_url: 'https://evil.example/x', metrics: { reach: '42<script>', likes: -1, comments: 1.5 } });
+        assert.ok(!evil.includes('evil.example') && !evil.includes('See it on') && !evil.includes('Reached') && !evil.includes('Likes'));
+        const js = pub({ live_url: 'javascript:alert(1)' });
+        assert.ok(!js.includes('javascript:'));
+        const notYet = soc.cardHtml(soc.normalizeCard(post({ live_url: 'https://www.facebook.com/1/posts/2', metrics: { reach: 9 } })), {});
+        assert.ok(!notYet.includes('See it on') && !notYet.includes('Reached'), 'only a published card shows the live link + numbers');
+        const failed = soc.cardHtml(soc.normalizeCard(post({ state: 'failed', effective_state: 'failed', view: 'scheduled', postiz_error: 'token expired' })), {});
+        assert.ok(failed.includes('did not go out') && !failed.includes('token expired'), 'the owner hears not-done, never the defect');
+    });
+
     await test('each platform shows its own words, else the shared caption', () => {
         const soc = load();
         const c = soc.normalizeCard(post());

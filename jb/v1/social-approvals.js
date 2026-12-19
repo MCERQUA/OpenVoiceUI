@@ -240,8 +240,36 @@
       scheduledAt: raw.scheduled_at || null, postBy: raw.post_by || null, approveBy: raw.approve_by || null,
       occasion: raw.occasion || '', note: raw.note || '', nextStep: raw.next_step || '',
       approvals: raw.approvals || [], updatedAt: raw.updated_at || '', readOnly: readOnly,
-      role: you.role || null, canApprove: !readOnly && !!you.can_approve, canEdit: !readOnly && !!you.can_edit
+      role: you.role || null, canApprove: !readOnly && !!you.can_approve, canEdit: !readOnly && !!you.can_edit,
+      publishedAt: raw.published_at || null, liveUrl: liveLink(raw.live_url), liveVerified: raw.live_verified === true,
+      metrics: cleanMetrics(raw.metrics), postizError: !!raw.postiz_error
     };
+  }
+  /** The post's own page on the platform, as the server recorded it from the scheduler. https and a known platform only. */
+  var LIVE_HOSTS = ['www.facebook.com', 'facebook.com', 'm.facebook.com', 'www.instagram.com', 'instagram.com',
+    'www.linkedin.com', 'linkedin.com', 'www.youtube.com', 'youtube.com', 'youtu.be', 'business.google.com',
+    'g.page', 'maps.app.goo.gl', 'www.google.com', 'x.com', 'twitter.com', 'www.tiktok.com', 'www.threads.net'];
+  function liveLink(u) {
+    var m = /^https:\/\/([^\/\s"'<>?#]+)(\/[^\s"'<>]*)?$/.exec(String(u || ''));
+    return m && has(LIVE_HOSTS, m[1].toLowerCase()) ? String(u) : null;
+  }
+  /** The numbers the platform reported for the post. Whole numbers only; anything else is not drawn. */
+  function cleanMetrics(m) {
+    var out = {}, any = false;
+    ['reach', 'likes', 'comments', 'shares', 'clicks'].forEach(function (k) {
+      var v = m && m[k];
+      if (typeof v === 'number' && isFinite(v) && v >= 0 && Math.floor(v) === v) { out[k] = v; any = true; }
+    });
+    return any ? out : null;
+  }
+  function platformName(u) {
+    var h = (/^https:\/\/([^\/]+)/.exec(u || '') || [])[1] || '';
+    if (/facebook/.test(h)) return 'Facebook';
+    if (/instagram/.test(h)) return 'Instagram';
+    if (/linkedin/.test(h)) return 'LinkedIn';
+    if (/youtu/.test(h)) return 'YouTube';
+    if (/google|goo\.gl|g\.page/.test(h)) return 'Google';
+    return 'the page';
   }
   /** What the card needs from the list: is this person the one who approved it, may it be released by hand. */
   function annotate(card, by, settings) {
@@ -396,10 +424,27 @@
     else if (card.postBy) f.push(['Post by', dayLabel(card.postBy, now)]);
     if (card.approveBy && card.state === 'awaiting_approval') f.push(['Answer by', dayLabel(card.approveBy, now)]);
     if (card.occasion) f.push(['For', card.occasion]);
+    if (card.publishedAt && card.state === 'published') f.push(['Went out', timeLabel(card.publishedAt, now)]);
+    var m = card.state === 'published' ? card.metrics : null;
+    if (m && m.reach !== undefined) f.push(['Reached', m.reach === 1 ? '1 person' : m.reach + ' people']);
+    if (m && m.likes !== undefined) f.push(['Likes', String(m.likes)]);
+    if (m && m.comments !== undefined) f.push(['Comments', String(m.comments)]);
+    if (m && m.shares) f.push(['Shares', String(m.shares)]);
     if (!f.length) return '';
     return '<dl class="jbs-facts">' + f.map(function (x) {
       return '<div><dt>' + esc(x[0]) + '</dt><dd>' + esc(x[1]) + '</dd></div>';
     }).join('') + '</dl>';
+  }
+
+  /** Where the post is live, or that it did not go out. Plain words; the details are the team's. */
+  function liveHtml(card) {
+    if (card.state === 'failed' && card.postizError) {
+      return noteHtml('This post did not go out. Your team has been told and will fix it.', 'warn');
+    }
+    if (card.state !== 'published' || !card.liveUrl) return '';
+    return '<a class="jbs-link jbs-link--row" href="' + esc(card.liveUrl) + '" target="_blank" rel="noopener noreferrer">' +
+      svg('send') + '<span>See it on ' + esc(platformName(card.liveUrl)) + '</span></a>' +
+      (card.liveVerified ? '' : '<p class="jbs-next"><span>Being checked on the page</span></p>');
   }
 
   function dateLinkHtml(card, U) {
@@ -567,7 +612,7 @@
       '<div class="jbs-post__body">' +
       '<header class="jbs-post__head"><h3 class="jbs-post__title" id="jbs-t-' + id + '">' + esc(card.title) + '</h3>' +
       '<div class="jbs-post__badges">' + badges + '</div></header>' +
-      factsHtml(card, now) + dateLinkHtml(card, U) + captionHtml(card, U) +
+      factsHtml(card, now) + liveHtml(card) + dateLinkHtml(card, U) + captionHtml(card, U) +
       (card.note ? '<p class="jbs-teamnote"><b>From the team</b> ' + esc(card.note) + '</p>' : '') +
       next + msg + actionsHtml(card, U) + formHtml(card, U) +
       (card.readOnly ? '' : threadHtml(card, U, now)) +
