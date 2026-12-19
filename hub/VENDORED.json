@@ -1,13 +1,14 @@
 {
- "commit": "3f48d0aff0d968f6dadfd585ae7b16cc68ebe4e8",
- "file_count": 46,
+ "commit": "0d736ed279acf9a19c6259049f310cbbe93e2123",
+ "file_count": 47,
  "fixtures_dropped": true,
  "repo": "MCERQUA/jamdash",
  "sha256": {
-  "assets/css/app.css": "1615f3b92c04bf89df1c905b4bbb0437b08ae7f1bffbe6389c7f86619c4f12b8",
+  "assets/css/app.css": "41131473aa28463f5aeef97a617a2d3381a4a2bfd654a1321be9e20846666004",
   "assets/css/jamdash.css": "a93242218477e99ff93d55a16bf535a6731a166fd3e791344609226e0395307e",
   "assets/css/tokens.css": "b89964068f8397fc811651b7a01e229839bfebdea4eef800a8dc0e93c8608397",
   "assets/img/jambot-mark.jpg": "69919988bc830ea9c39c73d581f54a9c59476601556d1b3ef6242196f61ce5a0",
+  "assets/js/account-popup.js": "2db5c20adee709d6a84f56f1dec2b5c53eba5cd9531f76b7d48e892b2f5ed0e2",
   "assets/js/adapters.js": "9b8482726e7204ed42799ea989b498355be70b37a03b1763c1a3247028530a12",
   "assets/js/api.js": "a3f35db41f5e62a942116010451074867bd7d03759f649f07c6aae270f331f7b",
   "assets/js/app.js": "487250964c04173e81d24bc52707902cdef99a45d7c106dd9d6264b7c0c1efdb",
@@ -43,7 +44,7 @@
   "assets/js/views/plan.js": "6774b6c1084b8757c8ad31f6d5b314fef825bd047b4181b42d2ae7b54dfcaad2",
   "assets/js/views/quotes.js": "a2591febc4644771eb276a07a1967f58d025834df804b07c9d6d5173c0ce7717",
   "assets/js/views/schedule.js": "bd95d0e3545798324892d654458e0289bd7c76ff4bd40325811ede11211fd990",
-  "assets/js/views/social.js": "b3afabb033f8542fd59c590c0291f62234ba04c9dbfab4c2df2c83061d17fb89",
+  "assets/js/views/social.js": "e93a9e5e80fffe43b1f01a7b98338d56afba2e4ede5e34f7939f61a2f708902b",
   "assets/js/views/support.js": "0ff9d57b9d12e91abf6e8edea9467fdbfb63a9b2f10b18c8ddaa431148d77680",
   "assets/js/views/takeoffs.js": "ce73e52ae283655c5f6a5957cf39a8c9201010583c5966b34e61c0dde495b1ff",
   "assets/js/views/team.js": "4b094759bc5b195d5e30872a2173a45db916013a08b6d87c5260aa4f4bffc182",
@@ -51,5 +52,5 @@
   "assets/js/views/website.js": "15056ea05bb4f8e777f24b2ba0de7886995dc8889e6ca758885f11a3f06a5d7d",
   "index.html": "84ed1e245e229effbf9752300812c26e08a0036806f33ea9578a89ce2fa5277b"
  },
- "vendored_at": "2026-12-19T21:18:23Z"
+ "vendored_at": "2026-12-19T22:04:26Z"
 }
