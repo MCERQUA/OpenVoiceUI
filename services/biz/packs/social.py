@@ -68,6 +68,7 @@ from services.postiz_calendar import (
     load_social_calendar_slice,
     shape_items,
 )
+from services.postiz_connect import connect_block, fresh_link
 from services.safe_open import Anchored, UnsafePath
 
 PACK = 'social'
@@ -465,6 +466,60 @@ def _media_out(media):
     return out
 
 
+# ── Postiz back-sync (2026-12-19): what Postiz and the platform say AFTER the push, shown on the card ──────────
+POSTIZ_STATES = ('QUEUE', 'PUBLISHED', 'ERROR', 'DRAFT')
+PZ_ID_RE = re.compile(r'^[A-Za-z0-9_-]{6,64}$')
+METRIC_KEYS = ('reach', 'impressions', 'likes', 'comments', 'shares', 'clicks')
+LIVE_URL_HOSTS = frozenset({'www.facebook.com', 'facebook.com', 'm.facebook.com', 'www.instagram.com',
+                            'instagram.com', 'business.google.com', 'www.google.com', 'maps.google.com', 'g.page',
+                            'www.youtube.com', 'youtube.com', 'youtu.be'})
+
+
+def _live_url_ok(url) -> bool:
+    if not isinstance(url, str) or not url.startswith('https://') or len(url) > 500:
+        return False
+    from urllib.parse import urlparse
+    try:
+        return (urlparse(url).hostname or '') in LIVE_URL_HOSTS
+    except ValueError:
+        return False
+
+
+def postiz_ids_of(pz) -> list:
+    """Every Postiz post id the publisher recorded on this post (list, dict values, or a single id)."""
+    pz = pz if isinstance(pz, dict) else {}
+    ids = []
+    for v in (pz.get('postiz_post_ids') or []) if isinstance(pz.get('postiz_post_ids'), list) else []:
+        ids.append(v)
+    if isinstance(pz.get('post_ids'), dict):
+        ids.extend(pz['post_ids'].values())
+    ids.append(pz.get('postiz_post_id'))
+    out = []
+    for i in ids:
+        if isinstance(i, str) and PZ_ID_RE.match(i) and i not in out:
+            out.append(i)
+    return out
+
+
+def postiz_card_fields(pz) -> dict:
+    """Top-level card fields derived from the back-synced postiz record (no extra schema fields needed)."""
+    pz = pz if isinstance(pz, dict) else {}
+    sync = pz.get('sync') if isinstance(pz.get('sync'), dict) else {}
+    urls = [u for u in (sync.get('release_urls') or {}).values() if _live_url_ok(u)]
+    verified = sync.get('verified') if isinstance(sync.get('verified'), dict) else {}
+    metrics = sync.get('metrics_total') if isinstance(sync.get('metrics_total'), dict) else None
+    return {
+        'published_at': sync.get('published_at'),
+        'live_url': urls[0] if urls else None,
+        'live_urls': urls,
+        'live_verified': bool(urls) and all(bool((verified.get(k) or {}).get('verified'))
+                                            for k in (sync.get('release_urls') or {})),
+        'metrics': metrics,
+        'postiz_error': sync.get('error'),
+        'postiz_synced_at': sync.get('synced_at'),
+    }
+
+
 def card(store, post, by, role, settings, *, version=None):
     version = version or _version(store, post)
     v = version['data']
@@ -483,7 +538,8 @@ def card(store, post, by, role, settings, *, version=None):
         'scheduled_at': d.get('scheduled_at'), 'tz': d.get('tz'), 'post_by': d.get('post_by'),
         'approve_by': d.get('approve_by'), 'occasion': d.get('occasion'), 'labels': d.get('labels') or [],
         'note': d.get('note'), 'approvals': d.get('approvals') or [], 'released_at': d.get('released_at'),
-        'postiz': d.get('postiz'), 'created_by': post.get('created_by'), 'created_at': post.get('created_at'),
+        'postiz': d.get('postiz'), **postiz_card_fields(d.get('postiz')),
+        'created_by': post.get('created_by'), 'created_at': post.get('created_at'),
         'updated_at': post.get('updated_at'), 'next_step': next_step(post, settings),
         'you': {'role': role, 'can_approve': you_can_approve,
                 'can_edit': effective_state(post) in EDITABLE},
@@ -1265,13 +1321,20 @@ def register_routes(bp, api, ctx):
         if when is None:
             raise _err(422, 'bad_datetime', 'scheduled_at must be an ISO date-time')
         s = effective_state(p)
-        if s not in PRE_PUBLISH:
+        # A post whose must-go-out-by date passed is 'expired' only because of that date; its stored state is still
+        # pre-publish, so a new date brings it back (post_by moves to the new time).
+        lapsed = s == 'expired' and p['data'].get('state') in PRE_PUBLISH
+        if s not in PRE_PUBLISH and not lapsed:
             raise _err(409, 'bad_state', f'The schedule cannot change now (it is {s})')
         pb = _dt(p['data'].get('post_by'))
-        if pb and when > pb:
-            raise _err(422, 'after_post_by', 'That time is after the must-go-out-by time')
+        if lapsed and when <= _now():
+            raise _err(422, 'date_in_past', 'Pick a day that has not passed yet')
         source = src(b, agent)
         patch = {'scheduled_at': _iso(when)}
+        if pb and when > pb:
+            if not lapsed:
+                raise _err(422, 'after_post_by', 'That time is after the must-go-out-by time')
+            patch['post_by'] = _iso(when)
         if isinstance(b.get('tz'), str) and b['tz'].strip():
             patch['tz'] = b['tz'].strip()[:64]
         note = b.get('note')
@@ -1416,7 +1479,33 @@ def register_routes(bp, api, ctx):
                     'status': body.get('status') if chans else 'not_connected'}
             if not chans:
                 body['says'] = f'No {want} account linked yet.'
+        body = {**body, 'connect': connect_block(store.db_dir, store.tenant)}
         return jsonify(body)
+
+    @route('/integrations/connect/<platform>', ['GET'], 'integrations_connect')
+    def integrations_connect(platform):
+        """Open this business's own "connect your page" link (minted host-side for ITS Postiz workspace only).
+
+        A person is sent straight to the platform login (302). The agent key gets the link as JSON so it can text it
+        to the owner. The link works once and for about an hour; the host re-mints it every 15 minutes."""
+        store, st, by, agent, role = who()
+        plat = (platform or '').strip().lower()
+        if not re.fullmatch(r'[a-z]{2,20}', plat):
+            raise _err(404, 'not_found', 'Unknown platform')
+        url, why = fresh_link(store.db_dir, store.tenant, plat)
+        if not url:
+            says = {'not_provisioned': 'Connecting a page from here is not set up for this business yet.',
+                    'expired': 'The connect link is being refreshed. Try again in a few minutes.',
+                    'unknown_platform': f'{plat} cannot be connected from here yet.'}.get(
+                why, 'Connect links could not be read right now.')
+            raise _err(409 if why in ('not_provisioned', 'expired') else 404, 'connect_' + why, says)
+        if agent or request.args.get('format') == 'json':
+            return jsonify({'platform': plat, 'url': url, 'single_use': True})
+        from flask import redirect
+        resp = redirect(url, code=302)
+        resp.headers['Cache-Control'] = 'no-store'
+        resp.headers['Referrer-Policy'] = 'no-referrer'
+        return resp
 
     # ── settings ──
     @route('/settings', ['GET'], 'settings_get')
@@ -1588,3 +1677,98 @@ def register_routes(bp, api, ctx):
                             diff={'version': p['data']['current_version'], 'content_hash': v['content_hash'],
                                   'after_approve': st['after_approve'], 'postiz_type': 'draft', 'plan': plan})
         return jsonify({'recorded': 'dry_run', 'post': pid, 'version': p['data']['current_version']})
+
+    @route('/posts/<pid>/postiz-sync', ['POST'], 'postiz_sync')
+    def postiz_sync(pid):
+        """Back-sync (host job, agent key only): what Postiz and the platform now say about a post already pushed.
+
+        Body: {source, postiz_post_id, postiz_state: QUEUE|PUBLISHED|ERROR|DRAFT, release_url?, publish_date?,
+        error?, platform_check?: {verified, is_published, checked_at}, metrics?: {reach, impressions, likes,
+        comments, shares, clicks}, metrics_as_of?, drift?}. Only a Postiz post id the publisher recorded on THIS
+        post is accepted. Moves in_postiz/approved -> published (Postiz PUBLISHED with a live link) or failed (ERROR),
+        in_postiz -> drift (the text was edited inside Postiz). Never touches a post that was not pushed. Writes
+        nothing when nothing changed. "Published" stays a Postiz claim until platform_check.verified is true
+        (live_verified on the card)."""
+        store, st, by, agent, role = who()
+        if not agent:
+            raise _err(403, 'publisher_only', 'Only the publisher records what Postiz says')
+        p, b = _post(store, pid), ctx.body()
+        pz_id = b.get('postiz_post_id')
+        if not isinstance(pz_id, str) or not PZ_ID_RE.match(pz_id):
+            raise _err(422, 'bad_postiz_post_id', 'postiz_post_id is a plain Postiz post id')
+        pz = dict(p['data'].get('postiz') or {})
+        known = postiz_ids_of(pz)
+        if not known:
+            raise _err(409, 'not_pushed', 'This post has not been sent to Postiz')
+        if pz_id not in known:
+            raise _err(403, 'foreign_postiz_post', 'That Postiz post does not belong to this post')
+        pstate = str(b.get('postiz_state') or '').upper()
+        if pstate not in POSTIZ_STATES:
+            raise _err(422, 'bad_postiz_state', 'postiz_state is QUEUE, PUBLISHED, ERROR or DRAFT')
+        url = b.get('release_url') or None
+        if url is not None and not _live_url_ok(url):
+            raise _err(422, 'bad_release_url', 'release_url must be an https link on the platform')
+        metrics = None
+        if b.get('metrics') is not None:
+            if not isinstance(b['metrics'], dict):
+                raise _err(422, 'bad_metrics', 'metrics is an object of counts')
+            metrics = {}
+            for k in METRIC_KEYS:
+                v = b['metrics'].get(k)
+                if v is None:
+                    continue
+                if not isinstance(v, int) or isinstance(v, bool) or v < 0 or v > 10**12:
+                    raise _err(422, 'bad_metrics', f'{k} is a whole number of 0 or more')
+                metrics[k] = v
+        check = b.get('platform_check') if isinstance(b.get('platform_check'), dict) else None
+        err = str(b.get('error') or '')[:500] or None
+        s = effective_state(p)
+        if s not in ('approved', 'in_postiz', 'published', 'failed', 'drift'):
+            raise _err(409, 'not_pushed_state', 'Only a post that went to Postiz is synced', state=s)
+
+        sync = dict(pz.get('sync') or {})
+        states = dict(sync.get('states') or {})
+        urls = dict(sync.get('release_urls') or {})
+        verified = dict(sync.get('verified') or {})
+        per_metrics = dict(sync.get('metrics') or {})
+        states[pz_id] = pstate
+        if url:
+            urls[pz_id] = url
+        if check is not None:
+            verified[pz_id] = {'verified': bool(check.get('verified')), 'is_published': check.get('is_published'),
+                               'checked_at': str(check.get('checked_at') or '')[:40] or None}
+        if metrics is not None:
+            per_metrics[pz_id] = {**metrics, 'as_of': str(b.get('metrics_as_of') or '')[:40] or None}
+        total = {}
+        for m in per_metrics.values():
+            for k in METRIC_KEYS:
+                if isinstance(m.get(k), int):
+                    total[k] = total.get(k, 0) + m[k]
+        new_sync = {**sync, 'states': states, 'release_urls': urls, 'verified': verified, 'metrics': per_metrics,
+                    'metrics_total': total or None, 'error': err if pstate == 'ERROR' else None}
+        if pstate == 'PUBLISHED' and not sync.get('published_at'):
+            pd = _dt(b.get('publish_date'))
+            new_sync['published_at'] = _iso(pd) if pd else _iso(_now())
+
+        new_state = s
+        event = 'soc_postiz_synced'
+        if pstate == 'PUBLISHED' and url and s in ('approved', 'in_postiz', 'failed', 'drift'):
+            new_state, event = 'published', 'soc_postiz_published'
+        elif pstate == 'ERROR' and s in ('approved', 'in_postiz'):
+            new_state, event = 'failed', 'soc_postiz_failed'
+        elif pstate in ('QUEUE', 'DRAFT') and b.get('drift') is True and s == 'in_postiz':
+            new_state, event = 'drift', 'soc_postiz_drift'
+        elif pstate in ('QUEUE', 'DRAFT') and s in ('approved', 'failed'):
+            new_state = 'in_postiz'
+
+        def strip(x):
+            return {k: v for k, v in (x or {}).items() if k != 'synced_at'}
+        if new_state == s and strip(new_sync) == strip(sync):
+            return jsonify({'changed': False, 'post': pid, 'state': s})
+        new_sync['synced_at'] = _iso(_now())
+        source = src(b, agent)
+        rec = move(store, p, {'postiz': {**pz, 'sync': new_sync}, 'state': new_state}, by=by, agent=agent,
+                   source=source, event=event,
+                   diff={'postiz_post_id': pz_id, 'postiz_state': pstate, 'from': s, 'to': new_state,
+                         'release_url': url, 'metrics': metrics, 'verified': (check or {}).get('verified')})
+        return out(store, rec, by, role, st, changed=True)

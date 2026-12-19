@@ -87,7 +87,7 @@ const LIST = 'GET /api/biz/v1/soc/posts?view=all';
             assert.ok(html.includes('data-jbs-card="' + soc.esc(c.id) + '"'), 'card ' + c.id);
             assert.ok(html.includes(soc.esc(c.title)), 'title of ' + c.id);
             const card = soc.cardHtml(c, {});
-            assert.ok(card.indexOf('jbs-media') < card.indexOf('jbs-post__title'), 'the picture leads the card');
+            assert.ok(card.indexOf('jbs-post__title') < card.indexOf('jbs-caption') && card.indexOf('jbs-caption') < card.indexOf('class="jbs-media'), 'title, then the words, then the picture, like a real post');
         }
     });
 
@@ -110,6 +110,28 @@ const LIST = 'GET /api/biz/v1/soc/posts?view=all';
         assert.ok(!published.includes('data-jbs-verb="approve"') && !published.includes('data-jbs-verb="changes"'));
     });
 
+    await test('a published post shows where it is live and what it reached; a bad link or number is never drawn', () => {
+        const soc = load();
+        const pub = (over) => soc.cardHtml(soc.normalizeCard(post(Object.assign({ state: 'published', effective_state: 'published', view: 'published',
+            you: { role: 'owner', can_approve: false, can_edit: false } }, over))), {});
+        const ok = pub({ published_at: '2026-12-19T18:12:00Z', live_url: 'https://www.facebook.com/100/posts/200', live_verified: true,
+            metrics: { reach: 42, likes: 5, comments: 1, shares: 0 } });
+        assert.ok(ok.includes('href="https://www.facebook.com/100/posts/200"') && ok.includes('See it on Facebook'));
+        assert.ok(ok.includes('rel="noopener noreferrer"'));
+        assert.ok(ok.includes('Went out') && ok.includes('42 people') && ok.includes('>5<') && ok.includes('Comments'));
+        assert.ok(!ok.includes('Being checked'), 'verified on the page: no hedge');
+        const unchecked = pub({ live_url: 'https://www.facebook.com/100/posts/200', live_verified: false });
+        assert.ok(unchecked.includes('Being checked on the page'));
+        const evil = pub({ live_url: 'https://evil.example/x', metrics: { reach: '42<script>', likes: -1, comments: 1.5 } });
+        assert.ok(!evil.includes('evil.example') && !evil.includes('See it on') && !evil.includes('Reached') && !evil.includes('Likes'));
+        const js = pub({ live_url: 'javascript:alert(1)' });
+        assert.ok(!js.includes('javascript:'));
+        const notYet = soc.cardHtml(soc.normalizeCard(post({ live_url: 'https://www.facebook.com/1/posts/2', metrics: { reach: 9 } })), {});
+        assert.ok(!notYet.includes('See it on') && !notYet.includes('Reached'), 'only a published card shows the live link + numbers');
+        const failed = soc.cardHtml(soc.normalizeCard(post({ state: 'failed', effective_state: 'failed', view: 'scheduled', postiz_error: 'token expired' })), {});
+        assert.ok(failed.includes('did not go out') && !failed.includes('token expired'), 'the owner hears not-done, never the defect');
+    });
+
     await test('each platform shows its own words, else the shared caption', () => {
         const soc = load();
         const c = soc.normalizeCard(post());
@@ -118,6 +140,28 @@ const LIST = 'GET /api/biz/v1/soc/posts?view=all';
         assert.ok(soc.cardHtml(c, { platform: 'instagram' }).includes('IG words'));
         assert.ok(soc.cardHtml(c, {}).includes('Stay warm this winter.'));
         assert.ok(soc.cardHtml(c, {}).includes('data-jbs-platform="instagram"'));
+    });
+
+    await test('a shared caption with platform headings is split: each tab shows only its own words', () => {
+        const soc = load();
+        const cap = 'FACEBOOK:\nfb words\n\n#tag\n\nINSTAGRAM:\nig words\n\nGOOGLE BUSINESS:\ngoogle words';
+        const c = soc.normalizeCard(post({ content: { caption: cap, per_platform: {}, platforms: ['facebook', 'instagram', 'google_business'], media: [] } }));
+        assert.ok(soc.captionFor(c, 'google_business').text === 'google words', 'Google tab is Google words');
+        assert.ok(!soc.cardHtml(c, { platform: 'google_business' }).includes('FACEBOOK'), 'no Facebook text on the Google tab');
+        assert.ok(soc.cardHtml(c, { platform: 'facebook' }).includes('fb words') && !soc.cardHtml(c, { platform: 'facebook' }).includes('ig words'));
+        assert.ok(soc.cardHtml(c, {}).includes('Each tab is the words for that platform'), 'the tabs say what they do');
+        const plain = soc.normalizeCard(post({ content: { caption: 'Plain one.\nNote: call us', per_platform: {}, platforms: ['facebook', 'instagram'], media: [] } }));
+        assert.strictEqual(soc.captionFor(plain, 'instagram').text, 'Plain one.\nNote: call us', 'negative: no headings, shared caption stays whole');
+    });
+
+    await test('a post whose date passed says it was NOT posted and offers a new date', () => {
+        const soc = load();
+        const c = soc.normalizeCard(post({ state: 'awaiting_approval', effective_state: 'expired', view: 'drafts', post_by: '2020-01-01T00:00:00Z', you: { role: 'owner', can_approve: false, can_edit: false } }));
+        const html = soc.cardHtml(c, {});
+        assert.ok(html.includes('was not posted') && html.includes('Pick a new date'), 'plain words + next action');
+        assert.ok(html.includes('data-jbs-verb="schedule"'), 'the date button is offered');
+        const done = soc.cardHtml(soc.normalizeCard(post({ state: 'published', effective_state: 'published', view: 'published', you: { role: 'owner', can_approve: false, can_edit: false } })), {});
+        assert.ok(!done.includes('was not posted'), 'negative: a published post never says it was not posted');
     });
 
     await test('Approve sends the version the person saw, then shows the server\'s card', async () => {
@@ -643,6 +687,21 @@ const LIST = 'GET /api/biz/v1/soc/posts?view=all';
         assert.deepStrictEqual(w.calls.find((c) => c.method === 'PUT').body, { pause_all: true, record_version: 4 });
         const team = w.soc.headHtml(Object.assign({}, w.ctl.state, { role: 'team' }), 'page');
         assert.ok(!team.includes('data-jbs-pause'), 'only the owner pauses posting');
+    });
+
+    await test('the owner switches approved posts to go to Postiz as drafts, and back off', async () => {
+        const w = world({ [LIST]: [200, Object.assign(list([post()]), { settings: { publisher_mode: 'off', pause_all: false } })],
+            'GET /api/biz/v1/soc/settings': [200, { publisher_mode: 'off', record_version: 7 }],
+            'PUT /api/biz/v1/soc/settings': [200, { publisher_mode: 'dry_run' }] });
+        await w.ctl.load(false);
+        const head = w.soc.headHtml(w.ctl.state, 'page');
+        assert.ok(head.includes('data-jbs-practice') && head.includes('Send approved posts to Postiz as drafts'));
+        await w.ctl.togglePractice();
+        assert.deepStrictEqual(w.calls.find((c) => c.method === 'PUT').body, { publisher_mode: 'dry_run', record_version: 7 });
+        const team = w.soc.headHtml(Object.assign({}, w.ctl.state, { role: 'team' }), 'page');
+        assert.ok(!team.includes('data-jbs-practice'), 'only the owner sends posts to Postiz');
+        const agent = w.soc.headHtml(Object.assign({}, w.ctl.state, { role: 'agent' }), 'page');
+        assert.ok(!agent.includes('data-jbs-practice'), 'the agent never switches it');
     });
 
     await test('a post with several pictures steps through them', async () => {

@@ -240,8 +240,36 @@
       scheduledAt: raw.scheduled_at || null, postBy: raw.post_by || null, approveBy: raw.approve_by || null,
       occasion: raw.occasion || '', note: raw.note || '', nextStep: raw.next_step || '',
       approvals: raw.approvals || [], updatedAt: raw.updated_at || '', readOnly: readOnly,
-      role: you.role || null, canApprove: !readOnly && !!you.can_approve, canEdit: !readOnly && !!you.can_edit
+      role: you.role || null, canApprove: !readOnly && !!you.can_approve, canEdit: !readOnly && !!you.can_edit,
+      publishedAt: raw.published_at || null, liveUrl: liveLink(raw.live_url), liveVerified: raw.live_verified === true,
+      metrics: cleanMetrics(raw.metrics), postizError: !!raw.postiz_error
     };
+  }
+  /** The post's own page on the platform, as the server recorded it from the scheduler. https and a known platform only. */
+  var LIVE_HOSTS = ['www.facebook.com', 'facebook.com', 'm.facebook.com', 'www.instagram.com', 'instagram.com',
+    'www.linkedin.com', 'linkedin.com', 'www.youtube.com', 'youtube.com', 'youtu.be', 'business.google.com',
+    'g.page', 'maps.app.goo.gl', 'www.google.com', 'x.com', 'twitter.com', 'www.tiktok.com', 'www.threads.net'];
+  function liveLink(u) {
+    var m = /^https:\/\/([^\/\s"'<>?#]+)(\/[^\s"'<>]*)?$/.exec(String(u || ''));
+    return m && has(LIVE_HOSTS, m[1].toLowerCase()) ? String(u) : null;
+  }
+  /** The numbers the platform reported for the post. Whole numbers only; anything else is not drawn. */
+  function cleanMetrics(m) {
+    var out = {}, any = false;
+    ['reach', 'likes', 'comments', 'shares', 'clicks'].forEach(function (k) {
+      var v = m && m[k];
+      if (typeof v === 'number' && isFinite(v) && v >= 0 && Math.floor(v) === v) { out[k] = v; any = true; }
+    });
+    return any ? out : null;
+  }
+  function platformName(u) {
+    var h = (/^https:\/\/([^\/]+)/.exec(u || '') || [])[1] || '';
+    if (/facebook/.test(h)) return 'Facebook';
+    if (/instagram/.test(h)) return 'Instagram';
+    if (/linkedin/.test(h)) return 'LinkedIn';
+    if (/youtu/.test(h)) return 'YouTube';
+    if (/google|goo\.gl|g\.page/.test(h)) return 'Google';
+    return 'the page';
   }
   /** What the card needs from the list: is this person the one who approved it, may it be released by hand. */
   function annotate(card, by, settings) {
@@ -258,10 +286,33 @@
     };
   }
   /** The words one platform will carry: its own text when it has one, else the shared caption. */
+  var HEADINGS = [
+    ['google_business', ['google business profile', 'google business', 'google my business', 'gbp', 'google']],
+    ['facebook', ['facebook', 'fb']], ['instagram', ['instagram', 'ig']], ['youtube', ['youtube']],
+    ['tiktok', ['tiktok']], ['linkedin', ['linkedin']], ['x', ['twitter', 'x']]
+  ];
+  /** One shared caption that carries every platform's words under headings ("FACEBOOK:" ... "INSTAGRAM:" ...), as
+      imported posts do, -> { facebook: '...', instagram: '...' }. {} unless two or more headings are found. */
+  function splitCaption(text) {
+    text = String(text || '');
+    var re = /^[ \t]*([A-Za-z][A-Za-z ]{1,22}?)[ \t]*:[ \t]*$/gm, hits = [], m;
+    while ((m = re.exec(text))) {
+      var word = m[1].trim().toLowerCase(), hit = null;
+      for (var i = 0; i < HEADINGS.length; i++) if (has(HEADINGS[i][1], word)) { hit = HEADINGS[i][0]; break; }
+      if (hit) hits.push({ key: hit, start: m.index, end: m.index + m[0].length });
+    }
+    if (hits.length < 2) return {};
+    var out = {}, n = 0;
+    hits.forEach(function (h, i) {
+      var body = text.slice(h.end, i + 1 < hits.length ? hits[i + 1].start : undefined).trim();
+      if (body && !out[h.key]) { out[h.key] = body; n++; }
+    });
+    return n >= 2 ? out : {};
+  }
   function captionFor(card, platform) {
     var p = (card.perPlatform || {})[platform] || {};
     var text = p.raw_text || [p.hook, p.copy, p.comment_question, p.contact_line].filter(Boolean).join('\n\n') ||
-      card.caption || '';
+      splitCaption(card.caption)[platform] || card.caption || '';
     var tags = p.hashtags !== undefined && p.hashtags !== null ? p.hashtags : card.hashtags;
     return { text: String(text), tags: (tags || []).map(String) };
   }
@@ -270,7 +321,7 @@
     var plats = card.platforms.length ? card.platforms : ['facebook'];
     var cur = has(plats, (U || {}).platform) ? U.platform : plats[0];
     var own = (card.perPlatform || {})[cur];
-    if (own && Object.keys(own).length) return { platform: cur, text: captionFor(card, cur).text };
+    if ((own && Object.keys(own).length) || splitCaption(card.caption)[cur]) return { platform: cur, text: captionFor(card, cur).text };
     return { platform: null, text: card.caption || '' };
   }
   /** What this person can do to this card now. The server decides; this only reads its answer. */
@@ -282,11 +333,11 @@
     if (person && s === 'approved' && card.releasable) v.push('release');
     if (person && has(['draft', 'revised', 'changes_requested'], s)) v.push('send');
     if (person && has(['draft', 'awaiting_approval', 'approved', 'changes_requested', 'revised'], s)) v.push('changes');
-    if (person && has(PRE_PUBLISH, s)) v.push('schedule');
+    if (person && (has(PRE_PUBLISH, s) || s === 'expired')) v.push('schedule');
     if (person && card.canEdit) { v.push('edit'); v.push('picture'); }
     if (person && has(PRE_PUBLISH, s)) v.push('share');
     if (person) v.push('comment');
-    if (person && has(PRE_PUBLISH, s)) v.push('withdraw');
+    if (person && (has(PRE_PUBLISH, s) || s === 'expired')) v.push('withdraw');
     if (person && s === 'withdrawn') v.push('restore');
     return v;
   }
@@ -378,6 +429,7 @@
       return '<button type="button" role="tab" class="jbs-seg__btn' + (on ? ' is-active' : '') + '" aria-selected="' + on +
         '" data-jbs-platform="' + esc(p) + '" data-jbs-id="' + esc(card.id) + '">' + esc(PLATFORM[p] || p) + '</button>';
     }).join('') + '</div>' : '<div class="jbs-meta">' + esc(PLATFORM[cur] || cur) + '</div>';
+    var hint = plats.length > 1 ? '<p class="jbs-hint jbs-tabhint">Each tab is the words for that platform. Pick one to read it; use Edit the words to change it.</p>' : '';
     var long = cap.text.length > 320 || cap.text.split('\n').length > 6;
     var body = cap.text
       ? '<p class="jbs-caption' + (long && !U.expanded ? ' is-clamped' : '') + '">' + esc(cap.text) + '</p>'
@@ -387,7 +439,11 @@
     }).join(' ') + '</p>' : '';
     var toggle = long ? '<button type="button" class="jbs-link" data-jbs-expand="' + esc(card.id) + '" aria-expanded="' +
       !!U.expanded + '">' + (U.expanded ? 'Show less' : 'Read the whole post') + '</button>' : '';
-    return seg + body + toggle + tags;
+    // like a real Facebook post: the words come first and can be edited right where they are
+    if (U.form === 'edit') return seg + hint + formHtml(card, U);
+    var editLink = has(verbsFor(card), 'edit') ? '<button type="button" class="jbs-link jbs-link--row" data-jbs-verb="edit" data-jbs-id="' + esc(card.id) + '">' +
+      svg('edit') + '<span>Edit the words' + (plats.length > 1 ? ' for ' + esc(PLATFORM[cur] || cur) : '') + '</span></button>' : '';
+    return seg + hint + body + toggle + tags + editLink;
   }
 
   function factsHtml(card, now) {
@@ -396,16 +452,33 @@
     else if (card.postBy) f.push(['Post by', dayLabel(card.postBy, now)]);
     if (card.approveBy && card.state === 'awaiting_approval') f.push(['Answer by', dayLabel(card.approveBy, now)]);
     if (card.occasion) f.push(['For', card.occasion]);
+    if (card.publishedAt && card.state === 'published') f.push(['Went out', timeLabel(card.publishedAt, now)]);
+    var m = card.state === 'published' ? card.metrics : null;
+    if (m && m.reach !== undefined) f.push(['Reached', m.reach === 1 ? '1 person' : m.reach + ' people']);
+    if (m && m.likes !== undefined) f.push(['Likes', String(m.likes)]);
+    if (m && m.comments !== undefined) f.push(['Comments', String(m.comments)]);
+    if (m && m.shares) f.push(['Shares', String(m.shares)]);
     if (!f.length) return '';
     return '<dl class="jbs-facts">' + f.map(function (x) {
       return '<div><dt>' + esc(x[0]) + '</dt><dd>' + esc(x[1]) + '</dd></div>';
     }).join('') + '</dl>';
   }
 
+  /** Where the post is live, or that it did not go out. Plain words; the details are the team's. */
+  function liveHtml(card) {
+    if (card.state === 'failed' && card.postizError) {
+      return noteHtml('This post did not go out. Your team has been told and will fix it.', 'warn');
+    }
+    if (card.state !== 'published' || !card.liveUrl) return '';
+    return '<a class="jbs-link jbs-link--row" href="' + esc(card.liveUrl) + '" target="_blank" rel="noopener noreferrer">' +
+      svg('send') + '<span>See it on ' + esc(platformName(card.liveUrl)) + '</span></a>' +
+      (card.liveVerified ? '' : '<p class="jbs-next"><span>Being checked on the page</span></p>');
+  }
+
   function dateLinkHtml(card, U) {
     if (U.form || !has(verbsFor(card), 'schedule')) return '';
     return '<button type="button" class="jbs-link jbs-link--row" data-jbs-verb="schedule" data-jbs-id="' + esc(card.id) + '">' +
-      svg('calendar') + '<span>' + (card.scheduledAt ? 'Change the date' : 'Set a date') + '</span></button>';
+      svg('calendar') + '<span>' + (card.state === 'expired' ? 'Pick a new date' : card.scheduledAt ? 'Change the date' : 'Set a date') + '</span></button>';
   }
 
   function formHtml(card, U) {
@@ -429,7 +502,7 @@
         '<input type="date" id="jbs-date-' + id + '" name="date" required value="' + esc(lp.date) + '"></div>' +
         '<div><label class="jbs-label" for="jbs-time-' + id + '">Time</label>' +
         '<input type="time" id="jbs-time-' + id + '" name="time" required value="' + esc(lp.time || '09:00') + '"></div></div>' +
-        '<p class="jbs-hint">Your own time. Moving the date does not need a new approval.</p>' +
+        '<p class="jbs-hint">' + (card.state === 'expired' ? 'A new day brings this post back so it can be approved and sent. ' : '') + 'Your own time. Moving the date does not need a new approval.</p>' +
         '<label class="jbs-label" for="jbs-snote-' + id + '">Note about the date (optional)</label>' +
         '<textarea id="jbs-snote-' + id + '" name="note" rows="2" maxlength="4000" ' +
         'placeholder="For example: post this before the Saturday open house."></textarea>' +
@@ -512,7 +585,6 @@
     if (has(verbs, 'restore')) h.push(btn('restore', 'primary', 'refresh', 'Put it back', 'Putting back'));
     if (has(verbs, 'send')) h.push(btn('send', has(verbs, 'approve') ? 'ghost' : 'primary', 'send', 'Send for approval', 'Sending'));
     if (has(verbs, 'changes')) h.push(btn('changes', 'ghost', 'edit', 'Ask for changes', 'Ask for changes'));
-    if (has(verbs, 'edit')) h.push(btn('edit', 'ghost', 'edit', 'Edit the words', 'Saving'));
     if (has(verbs, 'picture')) h.push(btn('picture', 'ghost', 'image', 'Change the picture', 'Working'));
     if (has(verbs, 'share')) h.push(btn('share', 'ghost', 'send', 'Send to a customer', 'Send to a customer'));
     if (has(verbs, 'comment')) h.push(btn('comment', 'ghost', 'comment', 'Add a note', 'Add a note'));
@@ -561,15 +633,16 @@
     var badges = stagePill(card) + (card.version && card.version > 1 ? pillHtml('neutral', 'Version ' + card.version) : '') +
       (card.readOnly ? pillHtml('neutral', 'View only') : '');
     var msg = U.fail ? noteHtml(U.fail, 'bad') : (U.notice ? noteHtml(U.notice, 'ok') : '');
+    var gone = card.state === 'expired' ? noteHtml('This post was not posted. Its must-go-out-by date' + (card.postBy ? ' (' + dayLabel(card.postBy, now) + ')' : '') +
+      ' passed before it was approved, so nothing was sent. ' + (has(verbsFor(card), 'schedule') ? 'Pick a new date to bring it back, or take it out.' : 'Ask the team for a new date.'), 'bad') : '';
     var next = card.nextStep ? '<p class="jbs-next">' + svg('clock') + '<span>' + esc(card.nextStep) + '</span></p>' : '';
     return '<article class="jbs-card jbs-post" data-jbs-card="' + id + '" data-jbs-state="' + esc(card.state) + '" aria-labelledby="jbs-t-' + id + '">' +
-      mediaHtml(card, U) +
       '<div class="jbs-post__body">' +
       '<header class="jbs-post__head"><h3 class="jbs-post__title" id="jbs-t-' + id + '">' + esc(card.title) + '</h3>' +
       '<div class="jbs-post__badges">' + badges + '</div></header>' +
-      factsHtml(card, now) + dateLinkHtml(card, U) + captionHtml(card, U) +
+      gone + captionHtml(card, U) + mediaHtml(card, U) + factsHtml(card, now) + liveHtml(card) + dateLinkHtml(card, U) +
       (card.note ? '<p class="jbs-teamnote"><b>From the team</b> ' + esc(card.note) + '</p>' : '') +
-      next + msg + actionsHtml(card, U) + formHtml(card, U) +
+      next + msg + actionsHtml(card, U) + (U.form === 'edit' ? '' : formHtml(card, U)) +
       (card.readOnly ? '' : threadHtml(card, U, now)) +
       '</div></article>';
   }
@@ -610,8 +683,10 @@
     }
     if (!S.loaded) return skeletonHtml();
     var cards = S.cards.filter(function (c) { return S.view === 'all' || c.view === S.view; });
-    var banner = S.settings && S.settings.pause_all
-      ? noteHtml('Posting is paused for this business. Approved posts are held until it is switched back on.', 'warn') : '';
+    var banner = (S.settings && S.settings.pause_all
+      ? noteHtml('Posting is paused for this business. Approved posts are held until it is switched back on.', 'warn') : '') +
+      (S.settings && S.settings.publisher_mode === 'dry_run' && !S.settings.pause_all
+        ? noteHtml('Approved posts go to Postiz as drafts. Nothing is published until someone schedules it there.', 'ok') : '');
     if (!cards.length) {
       var e = EMPTY[S.view] || EMPTY.all;
       return banner + emptyHtml(e[0], e[1], e[2]);
@@ -637,6 +712,12 @@
     return '<button type="button" class="jbs-btn jbs-btn--ghost" data-jbs-pause="1" aria-pressed="' + on + '"' + (S.pauseBusy ? ' disabled' : '') + '>' +
       svg(on ? 'send' : 'lock') + '<span>' + (on ? 'Resume posting' : 'Pause all posting') + '</span></button>';
   }
+  function practiceBtn(S) {
+    if (!S.loaded || S.gate || S.role !== 'owner' || !S.settings || S.settings.publisher_mode === undefined) return '';
+    var on = S.settings.publisher_mode === 'dry_run';
+    return '<button type="button" class="jbs-btn jbs-btn--ghost" data-jbs-practice="1" aria-pressed="' + on + '"' + (S.practiceBusy ? ' disabled' : '') + '>' +
+      svg(on ? 'lock' : 'send') + '<span>' + (on ? 'Stop sending to Postiz' : 'Send approved posts to Postiz as drafts') + '</span></button>';
+  }
   function canCompose(S) { return S.loaded && !S.gate && S.role && S.role !== 'agent'; }
   function newPostBtn(S) {
     if (!canCompose(S) || (S.compose && S.compose.open)) return '';
@@ -655,7 +736,7 @@
     var refresh = '<button type="button" class="jbs-btn jbs-btn--ghost jbs-btn--icon" data-jbs-refresh="1" aria-label="Refresh the posts">' +
       svg('refresh') + '</button>';
     var sync = '<div class="jbs-sync"><span class="jbs-sync__stamp' + (S.stale ? ' is-stale' : '') + '" aria-live="polite">' +
-      esc(S.stale ? 'Could not refresh. Showing the last copy.' : stamp) + '</span>' + refresh + pauseBtn(S) + newPostBtn(S) + '</div>';
+      esc(S.stale ? 'Could not refresh. Showing the last copy.' : stamp) + '</span>' + refresh + pauseBtn(S) + practiceBtn(S) + newPostBtn(S) + '</div>';
     var flash = S.flash ? noteHtml(S.flash, 'ok') : '';
     if (variant === 'hub') return '<div class="jbs-head jbs-head--hub">' + sync + '</div>' + flash;
     var n = (S.counts || {}).needs_me || 0;
@@ -1095,6 +1176,23 @@
         });
       }, function (err) { S.pauseBusy = false; S.flash = err.message; draw(); });
     }
+    function togglePractice() {
+      if (S.practiceBusy || !backend.settings) return Promise.resolve();
+      S.practiceBusy = true; draw();
+      return backend.settings().then(function (st) {
+        var src = st && st.publisher_mode !== undefined ? st : (st && st.settings) || {};
+        var rv = st && (st.record_version !== undefined ? st.record_version : (st.settings || {}).record_version);
+        var body = { publisher_mode: src.publisher_mode === 'dry_run' ? 'off' : 'dry_run' };
+        if (rv !== undefined) body.record_version = rv;
+        return backend.saveSettings(body);
+      }).then(function () {
+        S.practiceBusy = false; S.flash = null;
+        return recount().then(function () {
+          S.flash = S.settings.publisher_mode === 'dry_run' ? 'Approved posts now go to Postiz as drafts.' : 'Approved posts stay here and are not sent to Postiz.';
+          draw();
+        });
+      }, function (err) { S.practiceBusy = false; S.flash = err.message; draw(); });
+    }
     function mintShare(id) {
       var c = card(id), u = ui(id);
       if (!c || u.busy) return Promise.resolve();
@@ -1113,7 +1211,7 @@
     }
     return {
       state: S, load: load, poll: poll, act: act, openThread: openThread, create: create, upload: upload,
-      replacePicture: replacePicture, bulkApprove: bulkApprove, togglePause: togglePause, mintShare: mintShare,
+      replacePicture: replacePicture, bulkApprove: bulkApprove, togglePause: togglePause, togglePractice: togglePractice, mintShare: mintShare,
       slide: function (id, dir) { var u = ui(id), c = card(id); if (!c) return; u.slide = Math.min(Math.max((u.slide || 0) + dir, 0), c.media.length - 1); draw(); },
       copied: function (id) { ui(id).copied = true; draw(); },
       setMode: function (m) {
@@ -1209,11 +1307,12 @@
     '.jbs-empty__title{font-weight:600;color:var(--on-surface-variant);font-size:15px}',
     '.jbs-empty__note{font-size:13.5px;max-width:46ch}',
     '.jbs-empty .jbs-btn{margin-top:12px}',
-    /* the post card: picture first */
+    /* the post card reads like a real Facebook post: words above, picture below */
     '.jbs-list{display:flex;flex-direction:column;gap:16px}',
     '.jbs-post{display:grid;grid-template-columns:minmax(0,1fr);overflow:hidden}',
-    '.jbs-media{position:relative;display:block;background:var(--surface-container);aspect-ratio:4/3;overflow:hidden}',
-    '.jbs-media img,.jbs-media video{width:100%;height:100%;object-fit:cover;display:block}',
+    '.jbs-media{position:relative;display:block;background:var(--surface-container);border-radius:var(--radius-control);overflow:hidden}',
+    '.jbs-media img,.jbs-media video{width:100%;height:auto;max-height:70vh;object-fit:contain;display:block}',
+    '.jbs-media--none{aspect-ratio:4/3}',
     '.jbs-media--none{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;color:var(--on-surface-variant);font-size:13.5px}',
     '.jbs-media--none .jbs-i{width:32px;height:32px;opacity:.6}',
     '.jbs .jbs-slide{position:absolute;top:50%;transform:translateY(-50%);width:44px;height:44px;border-radius:var(--radius-pill);background:var(--surface);color:var(--primary);display:inline-flex;align-items:center;justify-content:center;box-shadow:var(--shadow-card)}',
@@ -1339,7 +1438,7 @@
     /* wider than a phone: buttons sit in a row; wider still: picture beside the words */
     '@media (min-width:560px){.jbs-actions{flex-direction:row;flex-wrap:wrap}.jbs-post__head{flex-direction:row;align-items:flex-start;justify-content:space-between;gap:12px}.jbs-post__badges{justify-content:flex-end;flex:none;max-width:50%}}',
     '@media (min-width:700px){.jbs .jbs-day{min-height:112px;align-items:stretch;gap:4px;padding:6px}.jbs-cal__title{font-size:20px}.jbs-cal__dow{font-size:12px;letter-spacing:.06em}.jbs-cal__grid--week .jbs-day{min-height:230px}.jbs-day__items{display:flex}.jbs-day__count{display:none}.jbs-compose__grid{grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:24px}.jbs-compose{padding:var(--card-pad)}.jbs-agenda,.jbs-conn{padding:var(--card-pad)}}',
-    '@media (min-width:860px){.jbs-post{grid-template-columns:minmax(260px,36%) minmax(0,1fr)}.jbs-media{aspect-ratio:auto;min-height:280px;height:100%}.jbs-media img,.jbs-media video{position:absolute;inset:0}.jbs-post__body{padding:var(--card-pad)}}'
+    '@media (min-width:860px){.jbs-post{max-width:620px;margin-left:auto;margin-right:auto;width:100%}.jbs-post__body{padding:var(--card-pad)}}'
   ].join('');
 
   function addStyle(doc) {
@@ -1415,7 +1514,7 @@
     function cssId(id) { return global.CSS && global.CSS.escape ? global.CSS.escape(id) : id; }
     function focusIn(sel) { var f = el.querySelector(sel); if (f && f.focus) f.focus(); }
     el.addEventListener('click', function (e) {
-      var t = e.target.closest && e.target.closest('[data-jbs-view],[data-jbs-verb],[data-jbs-platform],[data-jbs-expand],[data-jbs-cancel],[data-jbs-thread],[data-jbs-refresh],[data-jbs-mode],[data-jbs-compose],[data-jbs-compose-close],[data-jbs-unpick],[data-jbs-cal],[data-jbs-span],[data-jbs-day],[data-jbs-pick],[data-jbs-slide],[data-jbs-bulk],[data-jbs-pause],[data-jbs-mint],[data-jbs-copy]');
+      var t = e.target.closest && e.target.closest('[data-jbs-view],[data-jbs-verb],[data-jbs-platform],[data-jbs-expand],[data-jbs-cancel],[data-jbs-thread],[data-jbs-refresh],[data-jbs-mode],[data-jbs-compose],[data-jbs-compose-close],[data-jbs-unpick],[data-jbs-cal],[data-jbs-span],[data-jbs-day],[data-jbs-pick],[data-jbs-slide],[data-jbs-bulk],[data-jbs-pause],[data-jbs-practice],[data-jbs-mint],[data-jbs-copy]');
       if (!t || t === el || !el.contains(t)) return;
       var d = t.dataset;
       if (d.jbsView) return ctl.setView(d.jbsView);
@@ -1435,6 +1534,7 @@
       if (d.jbsSlide) return ctl.slide(d.jbsSlide, +d.jbsDir || 1);
       if (d.jbsBulk) return ctl.bulkApprove();
       if (d.jbsPause) return ctl.togglePause();
+      if (d.jbsPractice) return ctl.togglePractice();
       if (d.jbsMint) return ctl.mintShare(d.jbsMint);
       if (d.jbsCopy) {
         var box = el.querySelector('[data-jbs-share="' + cssId(d.jbsCopy) + '"] input');
