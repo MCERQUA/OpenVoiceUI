@@ -18,7 +18,9 @@ import { applyEmbedMode, buildFullHubUrl } from './embed.js';
 import { loadHubExtensions } from './ext.js';
 import { hydrateJbMounts } from './jb-mount.js';
 import { wireCreate } from './create.js';
+import { hydrateCompany } from './company.js';
 import { wireLightbox } from './lightbox.js';
+import { makeNavGuard } from './nav-seq.js';
 
 wireCreate();
 wireLightbox();
@@ -204,7 +206,13 @@ function syncEmbedHeader(r) {
 }
 
 /* ---------- router ---------- */
-async function route() {
+const navGuard = makeNavGuard();   // the newest navigation wins; an older, slower page must never overwrite it
+let lastRouteAt = 0;
+async function route(opts = {}) {
+  const { stale } = navGuard.begin();
+  // revisit = ask the server again (the server is the truth); within ONE draw reads still share a single fetch
+  if (!opts.keepCache && api.revalidate) api.revalidate();
+  lastRouteAt = Date.now();
   const r = resolve(location.hash);
   renderRail(r.section, r.path);
   renderBreadcrumbs(r);
@@ -234,16 +242,22 @@ async function route() {
         persistNavState();
       }
     }
-    viewEl.innerHTML = await render({ api, section: r.section, page: r.page, path: r.path, hash: location.hash, params: Object.assign({}, r.params || {}, { activeTakeoffJob }) });
+    const html = await render({ api, section: r.section, page: r.page, path: r.path, hash: location.hash, params: Object.assign({}, r.params || {}, { activeTakeoffJob }) });
+    if (stale()) return;     // a newer navigation owns the screen now
+    viewEl.innerHTML = html;
     if (r.section.id === 'tools') {
       await hydrateToolsCatalogCache();
+      if (stale()) return;
       bindToolIframeEvents(viewEl);
     }
     // Shared JamBot components a view asked for (the post feed): same module as the business's own page.
     await hydrateJbMounts(viewEl, {
       onError: (name, err) => api.reportClientError?.({ key: `jb.mount.${name}`, kind: 'error', view: r.view, reason: String(err && err.message ? err.message : err) })
     });
+    if (stale()) return;
+    if (r.view === 'account.company') { await hydrateCompany(viewEl); if (stale()) return; }
   } catch (err) {
+    if (stale()) return;
     // A view that throws shows plain client wording; technical reason is logged server-side only.
     viewEl.innerHTML = `<div class="card"><div class="empty">${icon('error')}
       <div class="empty__title">This screen couldn't load</div>
@@ -255,11 +269,21 @@ async function route() {
       reason: String(err && err.message ? err.message : err)
     });
   }
-  document.querySelector('.main').scrollTo?.(0, 0);
-  window.scrollTo(0, 0);
+  if (stale()) return;
+  if (!opts.keepScroll) { document.querySelector('.main').scrollTo?.(0, 0); window.scrollTo(0, 0); }
   syncControls();
   viewEl.dataset.ready = '1';
 }
+
+/* Coming back to the tab: re-read the page from the server if it has been a while, unless the person is typing. */
+const REVALIDATE_AFTER_MS = 30000;
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible' || Date.now() - lastRouteAt < REVALIDATE_AFTER_MS) return;
+  const ae = document.activeElement;
+  if (ae && viewEl && viewEl.contains(ae) && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)) return;
+  if (viewEl && viewEl.querySelector('form:not([hidden]) textarea:not([hidden])')) return;
+  route({ keepScroll: true });
+});
 
 /* lead outcome buttons (live only): Booked / Junk / No answer saved on the server; tapping the chosen one again clears
    a mis-click. The buttons show what the server answered, never what was merely tapped. */
@@ -483,7 +507,28 @@ document.addEventListener('click', async e => {
 
 /* demo-only affordance: the approve buttons acknowledge, so the flow reads as
    real without pretending to write anywhere. */
+/* Home "Your turn": the real feed actions. The buttons show what the SERVER answered, never what was merely tapped. */
+async function feedAction(b, verb, text) {
+  const id = b.dataset.feedId, ver = Number(b.dataset.feedVer) || 0;
+  const note = viewEl.querySelector(`[data-feed-note="${CSS.escape(id)}"]`);
+  const say = t => { if (note) note.textContent = t; };
+  b.disabled = true; say('Saving…');
+  const res = await api.feedAct(id, verb, ver, { text });
+  if (!res.ok) { b.disabled = false; say(res.error || 'Could not save that. Try again.'); return; }
+  say(verb === 'approve' ? 'Approved.' : 'Sent. Your assistant will make the change.');
+  if (typeof route === 'function') setTimeout(() => route({ keepScroll: true }), 600);
+}
 document.addEventListener('click', e => {
+  const fb = e.target.closest && e.target.closest('[data-feed-act]');
+  if (fb) {
+    e.preventDefault();
+    if (fb.dataset.feedAct === 'approve') feedAction(fb, 'approve');
+    else {
+      const form = viewEl.querySelector(`[data-feed-form="${CSS.escape(fb.dataset.feedId)}"]`);
+      if (form) { form.hidden = !form.hidden; if (!form.hidden) form.querySelector('textarea')?.focus(); }
+    }
+    return;
+  }
   const b = e.target.closest('[data-act]');
   if (!b) return;
   e.preventDefault();
@@ -609,6 +654,32 @@ function applyBrandVisionEvidenceFilter() {
     card.hidden = !(matchTag && matchText);
   }
 }
+
+/* Customers > Leads: pure in-DOM stage filter over the rows already drawn (zero browser storage). */
+document.addEventListener('click', e => {
+  const chip = e.target.closest && e.target.closest('[data-filter-group="leads"] .chip');
+  if (!chip) return;
+  const group = chip.closest('[data-filter-group="leads"]');
+  for (const b of group.querySelectorAll('.chip')) {
+    const on = b === chip;
+    b.classList.toggle('is-active', on);
+    b.setAttribute('aria-pressed', String(on));
+  }
+  const want = chip.dataset.filterVal || 'all';
+  const table = viewEl.querySelector('table');
+  if (!table) return;
+  let shown = 0;
+  for (const tr of table.querySelectorAll('tbody tr[data-lead-stage]')) {
+    tr.hidden = !(want === 'all' || tr.dataset.leadStage === want);
+    if (!tr.hidden) shown++;
+  }
+  let none = viewEl.querySelector('[data-lead-none]');
+  if (!shown) {
+    if (!none) { none = document.createElement('div'); none.dataset.leadNone = '1'; none.className = 'empty';
+      none.innerHTML = '<div class="empty__title">No leads at this stage</div>'; table.closest('.tablewrap').after(none); }
+    none.hidden = false;
+  } else if (none) none.hidden = true;
+});
 
 document.addEventListener('click', e => {
   const tabBtn = e.target.closest('[data-bv-tab]');
@@ -1659,3 +1730,12 @@ async function liveShell() {
   await route();
   if (api.isLive) { await bp.catch(() => {}); const r = resolve(location.hash); renderRail(r.section, r.path); }
 })();
+
+document.addEventListener('submit', e => {
+  const f = e.target.closest && e.target.closest('[data-feed-form]');
+  if (!f) return;
+  e.preventDefault();
+  const id = f.dataset.feedForm;
+  const holder = viewEl.querySelector(`[data-feed-act="changes"][data-feed-id="${CSS.escape(id)}"]`);
+  if (holder) feedAction(holder, 'comment', f.querySelector('textarea').value);
+});

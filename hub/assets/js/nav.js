@@ -204,6 +204,7 @@ export const NAV = [
     id: 'account', label: 'Account', icon: 'settings', group: 'tools',
     pages: [
       { id: '',          label: 'Business profile', view: 'account.business' },
+      { id: 'company',   label: 'Your company',     view: 'account.company' },
       { id: 'platforms', label: 'Connected apps',   view: 'account.platforms' },
       { id: 'autonomy',  label: 'How much we do',   view: 'account.autonomy' },
       { id: 'team',      label: 'Staff logins',     view: 'account.team' },

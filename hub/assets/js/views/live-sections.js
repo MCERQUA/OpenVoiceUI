@@ -224,7 +224,8 @@ export const payments = {
       : { ok: true, byId: { payments_processor: { id: 'payments_processor', connected: false } } };
     return `
     ${pageHead({ eyebrow: 'Payments', title: 'Payment links',
-      sub: 'A link that charges a fixed amount — for a text, an email, a post or your website.' })}
+      sub: 'A link that charges a fixed amount — for a text, an email, a post or your website.',
+      actions: [{ label: 'Ask for a payment link', kind: 'primary', icon: 'add_link', create: 'paylink' }] })}
     ${connectorCard('payments_processor', resolveConnectorState(connRes, 'payments_processor', false))}`;
   },
 
@@ -429,8 +430,9 @@ export const account = {
          kv('Website', d.website), kv('Google Business Profile', d.gbp_url), kv('Licence number', d.license_no)].join(''),
       { what: 'your business details' }) })}
     ${res.ok ? grid(`
-      ${block({ title: 'What you sell', icon: 'sell', body: res.data.services.length
-        ? res.data.services.map(t => pill(t, 'info')).join(' ') : empty({ icon: 'sell', title: 'Nothing here yet', note: 'No services listed yet.' }) })}
+      ${block({ title: 'What you sell', icon: 'sell', body: (res.data.services.length
+        ? res.data.services.map(t => pill(t, 'info')).join(' ') : empty({ icon: 'sell', title: 'Nothing here yet', note: 'No services listed yet.' }))
+        + `<div style="margin-top:12px">${btn({ label: 'Add a service', icon: 'add', small: true, create: 'service' })}</div>` })}
       ${block({ title: 'Where you work', icon: 'map', body: res.data.service_area.length
         ? res.data.service_area.map(t => pill(t, 'ok')).join(' ') : empty({ icon: 'map', title: 'Nothing here yet', note: 'No service area listed yet.' }) })}
     `) : ''}`;

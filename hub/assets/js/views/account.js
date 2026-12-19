@@ -7,6 +7,7 @@ import { pageHead, block, rows, pill, btn, table, note, empty, liveBody,
          filterbar, esc, grid, icon, tiles, themePicker } from '../ui.js';
 import { getTheme } from '../theme.js';
 import { connectorCards, ALL_CONNECTOR_IDS } from '../connector-card.js';
+import { companyShell } from '../company.js';
 
 const field = (label, value, hint) => `<div style="margin-bottom:16px">
   <label style="display:block;font-size:12.5px;font-weight:650;color:var(--on-surface-variant);
@@ -43,7 +44,7 @@ export async function business() {
     { icon: 'star', title: 'Spray foam insulation', meta: 'Main offering · has its own page', side: pill('Primary', 'info') },
     { icon: 'check', title: 'Attic top-ups', meta: 'Has its own page', side: pill('Live', 'ok') },
     { icon: 'check', title: 'Crawl space encapsulation', meta: 'Page being built', side: pill('Building', 'warn') },
-    { icon: 'add', title: 'Add a service', meta: 'Tell us and we build the page for it', side: btn({ label: 'Add', small: true }) }
+    { icon: 'add', title: 'Add a service', meta: 'Tell us and we build the page for it', side: btn({ label: 'Add', small: true, create: 'service' }) }
   ]) })}
   ${block({ title: 'Who you want', icon: 'groups', body: `
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px">
@@ -54,6 +55,12 @@ export async function business() {
     <div style="display:flex;gap:8px;flex-wrap:wrap">
       ${['More leads', 'More phone calls', 'Quote requests', 'Local visibility'].map(t => pill(t, 'ok')).join('')}
     </div>` })}`;
+}
+
+export async function company() {
+  return `${pageHead({ eyebrow: 'Account', title: 'Your company',
+    sub: 'The facts about your company that every quote and takeoff starts from. Add as much as you like; you can change it any time.' })}
+  ${companyShell()}`;
 }
 
 export async function platforms({ api } = {}) {

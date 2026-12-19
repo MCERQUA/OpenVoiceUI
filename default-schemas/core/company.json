@@ -77,6 +77,77 @@
     "notes": {
       "type": "text",
       "label": "Notes"
+    },
+    "preferred_products": {
+      "type": "list",
+      "items": "object",
+      "label": "Preferred foam manufacturers and products",
+      "description": "Rows {manufacturer, product, product_id, kind, notes}. product is free text; product_id is the spec-sheet library id once the library exists, else empty."
+    },
+    "standard_assemblies": {
+      "type": "list",
+      "items": "object",
+      "label": "Standard assemblies you spray",
+      "description": "Rows {name, applies_to, product, product_id, target_r_value, notes}. Company-level defaults only; thickness is computed per job from the plan's required R-value and the product spec sheet."
+    },
+    "crew_count": {
+      "type": "integer",
+      "label": "Crews",
+      "min": 0,
+      "max": 1000
+    },
+    "rig_count": {
+      "type": "integer",
+      "label": "Spray rigs",
+      "min": 0,
+      "max": 1000
+    },
+    "service_radius_miles": {
+      "type": "number",
+      "label": "Travel radius (miles)",
+      "min": 0,
+      "max": 5000
+    },
+    "licenses": {
+      "type": "list",
+      "items": "object",
+      "label": "Other licences and certifications",
+      "description": "Rows {kind, number, state, expires}. The main licence stays in license_no."
+    },
+    "insurance": {
+      "type": "list",
+      "items": "object",
+      "label": "Insurance",
+      "description": "Rows {kind, carrier, policy_no, expires}."
+    },
+    "warranty_terms": {
+      "type": "text",
+      "label": "Warranty terms"
+    },
+    "min_job_charge": {
+      "type": "money",
+      "label": "Minimum job charge",
+      "min": 0
+    },
+    "travel_terms": {
+      "type": "text",
+      "label": "Travel and mobilization charges"
+    },
+    "payment_terms": {
+      "type": "text",
+      "label": "Payment terms"
+    },
+    "deposit_percent": {
+      "type": "number",
+      "label": "Deposit (percent)",
+      "min": 0,
+      "max": 100
+    },
+    "quote_valid_days": {
+      "type": "integer",
+      "label": "Quote valid for (days)",
+      "min": 0,
+      "max": 3650
     }
   },
   "singleton": true,
