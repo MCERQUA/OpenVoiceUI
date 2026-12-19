@@ -17,6 +17,11 @@ import { buildSearchIndex, filterSearchItems } from './search.js';
 import { applyEmbedMode, buildFullHubUrl } from './embed.js';
 import { loadHubExtensions } from './ext.js';
 import { hydrateJbMounts } from './jb-mount.js';
+import { wireCreate } from './create.js';
+import { wireLightbox } from './lightbox.js';
+
+wireCreate();
+wireLightbox();
 
 // jamdash.jam-bot.com shows the REAL client list (views/fleet.js); every other host is unchanged.
 const ADMIN = !api.isLive && isAdminHost();

@@ -23,7 +23,7 @@ export function pageHead({ eyebrow, title, sub, actions = [] }) {
 
 export const btn = a => `<${a.href ? 'a' : 'button'}${a.href ? ` href="${esc(a.href)}"` : ''}${a.href && a.target ? ` target="${esc(a.target)}" rel="noopener noreferrer"` : ''}
   class="btn btn--${a.kind || 'ghost'}${a.small ? ' btn--sm' : ''}${a.full ? ' btn--full' : ''}"
-  ${a.act ? `data-act="${esc(a.act)}"` : ''}>${a.icon ? icon(a.icon) : ''}${esc(a.label)}</${a.href ? 'a' : 'button'}>`;
+  ${a.act ? `data-act="${esc(a.act)}"` : ''}${a.create ? ` data-create="${esc(a.create)}"` : ''}>${a.icon ? icon(a.icon) : ''}${esc(a.label)}</${a.href ? 'a' : 'button'}>`;
 
 /* ---------- the four-verdict tile ----------
    An `unknown` tile is grey, dashed, shows an em-dash and states WHY.
@@ -48,7 +48,7 @@ export function tile(m) {
   </div>`;
 }
 
-export const tiles = list => `<div class="tiles">${list.map(tile).join('')}</div>`;
+export const tiles = (list, cls = '') => `<div class="tiles${cls ? ' ' + esc(cls) : ''}">${list.map(tile).join('')}</div>`;
 
 /* ---------- block (titled card) ---------- */
 export function block({ title, icon: ic, action, body, flush, cls }) {

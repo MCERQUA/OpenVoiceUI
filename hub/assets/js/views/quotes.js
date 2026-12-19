@@ -89,6 +89,7 @@ export async function index({ api }) {
     title: 'Quotes & estimates',
     sub: 'Every estimate you have drafted, sent, or won — open any quote to review its line items.',
     actions: [
+      { label: 'New quote', kind: 'primary', icon: 'add', create: 'quote' },
       { label: 'Jobs & quotes', icon: 'construction', href: '#/customers/jobs' },
       { label: 'Customers', icon: 'groups', href: '#/customers' }
     ]

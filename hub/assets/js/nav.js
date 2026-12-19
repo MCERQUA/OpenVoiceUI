@@ -75,7 +75,8 @@ export const NAV = [
   {
     id: 'content', label: 'Content', icon: 'auto_awesome', badge: 'approvals', tab: true, group: 'growth',
     pages: [
-      { id: '',          label: 'Overview',   view: 'content.overview' },
+      { id: '',          label: 'Feed',       view: 'content.feed' },
+      { id: 'overview',  label: 'Overview',   view: 'content.overview' },
       { id: 'calendar',  label: 'Calendar',   view: 'content.calendar' },
       { id: 'approvals', label: 'Approvals',  view: 'content.approvals' },
       { id: 'social',    label: 'Social',     view: 'content.social' },

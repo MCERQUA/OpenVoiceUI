@@ -49,6 +49,7 @@ export const VIEWS = {
   'quotes.index':       quotes.index,
   'quotes.detail':      quotes.detail,
 
+  'content.feed':      content.feed,
   'content.overview':  content.overview,
   'content.calendar':  content.calendar,
   'content.approvals': content.approvals,

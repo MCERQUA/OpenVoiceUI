@@ -27,7 +27,8 @@ export const customers = {
     const mc = S.money?.counts || {};
     return `
     ${pageHead({ eyebrow: 'Customers', title: 'Your customers',
-      sub: 'Everyone who has reached out, everyone you have worked with, and what is in flight.' })}
+      sub: 'Everyone who has reached out, everyone you have worked with, and what is in flight.',
+      actions: [{ label: 'Add a customer', kind: 'primary', icon: 'person_add', create: 'customer' }] })}
     ${hub.ok ? tiles([
       sectionTile(api, S.leads, { label: 'New leads', icon: 'contact_phone', value: S.leads?.counts?.new,
         link: { href: '#/customers/leads', label: 'Open' } }),
@@ -79,7 +80,8 @@ export const customers = {
     return `
     ${pageHead({ eyebrow: 'Customers', title: 'Contacts',
       sub: n !== null && n !== undefined ? `Your customer book — ${n} ${n === 1 ? 'person' : 'people'} on file.`
-                                         : 'Your customer book — everyone you have quoted, worked for, or spoken to.' })}
+                                         : 'Your customer book — everyone you have quoted, worked for, or spoken to.',
+      actions: [{ label: 'Add a contact', kind: 'primary', icon: 'person_add', create: 'customer' }] })}
     ${block({ flush: true, body: liveBody(res, d => table({
       cols: [
         { label: 'Name', key: 'name', strong: true },
@@ -122,7 +124,8 @@ export const customers = {
     return `
     ${pageHead({ eyebrow: 'Customers', title: 'Jobs & quotes',
       sub: 'Every job, who it is for, where, and what stage it is at.',
-      actions: [{ label: 'Quotes & estimates', kind: 'primary', icon: 'request_quote', href: '#/quotes' }] })}
+      actions: [{ label: 'Add a job', kind: 'primary', icon: 'add', create: 'job' },
+        { label: 'Quotes & estimates', icon: 'request_quote', href: '#/quotes' }] })}
     ${block({ flush: true, body: liveBody(res, d => table({
       cols: [
         { label: 'Job', key: 'id', strong: true },
@@ -161,7 +164,9 @@ export const payments = {
     const noProcessor = 'No payouts recorded yet';
     return `
     ${pageHead({ eyebrow: 'Payments', title: 'Getting paid',
-      sub: 'Every dollar coming in: payments received and invoices still out.' })}
+      sub: 'Every dollar coming in: payments received and invoices still out.',
+      actions: [{ label: 'Record a payment', kind: 'primary', icon: 'add', create: 'payment' },
+        { label: 'New invoice', icon: 'receipt_long', create: 'invoice' }] })}
     ${d ? tiles([
       sectionTile(api, sec, { label: 'Collected in the last 30 days', icon: 'payments',
         value: s.collectedThisMonth, display: money(s.collectedThisMonth),
@@ -192,7 +197,8 @@ export const payments = {
     const inv = res.ok ? res.data.invoices : null;
     return `
     ${pageHead({ eyebrow: 'Payments', title: 'Invoices',
-      sub: 'Every invoice you have sent, what is paid, and what is still out.' })}
+      sub: 'Every invoice you have sent, what is paid, and what is still out.',
+      actions: [{ label: 'New invoice', kind: 'primary', icon: 'receipt_long', create: 'invoice' }] })}
     ${inv && inv.length ? filterbar([
       { label: 'All', count: inv.length },
       { label: 'Awaiting', count: inv.filter(i => i.status === 'sent' || i.status === 'partial').length },
@@ -263,7 +269,8 @@ export const team = {
     const chatThreads = threadsRes && threadsRes.ok && Array.isArray(threadsRes.data?.threads) ? threadsRes.data.threads : [];
     return `
     ${pageHead({ eyebrow: 'Team', title: 'Your team',
-      sub: sec && sec.state === 'live' ? sec.reason + '.' : 'Everyone on your crew, in one place.' })}
+      sub: sec && sec.state === 'live' ? sec.reason + '.' : 'Everyone on your crew, in one place.',
+      actions: [{ label: 'Add a team member', kind: 'primary', icon: 'person_add', create: 'person' }] })}
     ${block({ title: 'Everyone', icon: 'diversity_3', flush: true, body: liveBody(res, d => d.roster.length
       ? d.roster.map(p => `<div class="row">
           <div class="tavatar tavatar--row">${esc(p.initials)}</div>
@@ -645,7 +652,8 @@ export const inventory = {
       : api.unknownMetric('Low stock', { note: 'No stock movements recorded yet' }, { icon: 'warning', link: { href: '#/inventory/stock', label: 'Stock alerts' } });
     return `
     ${pageHead({ eyebrow: 'Inventory', title: 'What you sell and have on hand',
-      sub: 'Your products and the stock moving in and out.' })}
+      sub: 'Your products and the stock moving in and out.',
+      actions: [{ label: 'Add a product', kind: 'primary', icon: 'add', create: 'product' }] })}
     ${hub.ok ? tiles([
       sectionTile(api, sec, { label: 'Active products', icon: 'inventory_2', value: c.products_active,
         link: { href: '#/inventory/products', label: 'Products' } }),
@@ -661,7 +669,8 @@ export const inventory = {
   async products({ api }) {
     const res = await api.get('inventory.products');
     return `
-    ${pageHead({ eyebrow: 'Inventory', title: 'Products', sub: 'Your full catalog — what it costs you and where it comes from.' })}
+    ${pageHead({ eyebrow: 'Inventory', title: 'Products', sub: 'Your full catalog — what it costs you and where it comes from.',
+      actions: [{ label: 'Add a product', kind: 'primary', icon: 'add', create: 'product' }] })}
     ${block({ flush: true, body: liveBody(res, d => table({
       cols: [
         { label: 'Product', key: 'name', strong: true },

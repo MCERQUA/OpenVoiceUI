@@ -943,6 +943,50 @@ async function sha256Hex(buffer) {
   return Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
+/** Create ONE record through the generic backend route: POST /api/biz/v1/<collection> {data, source:{channel:'web',ref:'hub'}}.
+    The server validates against the collection's schema and takes the business from its own container (no tenant is
+    ever sent). Never throws: {ok, record} or {ok:false, status, error} with a plain reason. Clears the read caches so
+    the list the person returns to shows the new row. */
+const CREATABLE = new Set(['contact', 'job', 'estimate', 'invoice', 'payment', 'product', 'event', 'task', 'person']);
+export async function createRecord(collection, data, fetchImpl = globalThis.fetch) {
+  if (MODE !== 'live') return { ok: false, status: 0, error: 'saving works on your own business hub; this is the demo' };
+  if (!CREATABLE.has(collection)) return { ok: false, status: 400, error: 'that kind of record cannot be added here' };
+  try {
+    const res = await fetchImpl(`${BIZ_BASE}/${collection}`, {
+      method: 'POST', credentials: 'same-origin',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ data, source: { channel: 'web', ref: 'hub' } })
+    });
+    const j = await res.json().catch(() => null);
+    if (!res.ok) return { ok: false, status: res.status, error: (j && (j.message || j.error)) || plainHttp(res.status) };
+    cache.clear(); rawCache.clear();
+    return { ok: true, status: res.status, record: j };
+  } catch (_) {
+    return { ok: false, status: 0, error: 'the server could not be reached' };
+  }
+}
+
+/** Upload ONE photo or video to this business's uploads (POST /api/upload, multipart `file`). The file is on the server
+    before anything shows it. Returns {ok, url} or {ok:false, error}. */
+export async function uploadMedia(file, fetchImpl = globalThis.fetch) {
+  if (MODE !== 'live') return { ok: false, status: 0, error: 'uploads work on your own business hub; this is the demo' };
+  if (!file) return { ok: false, status: 400, error: 'choose a file first' };
+  try {
+    const fd = new FormData();
+    fd.append('file', file);
+    const res = await fetchImpl('/api/upload', { method: 'POST', credentials: 'same-origin', body: fd });
+    const j = await res.json().catch(() => null);
+    const url = j && (j.url || (j.file && j.file.url));
+    if (!res.ok || typeof url !== 'string' || !url.startsWith('/uploads/')) {
+      return { ok: false, status: res.status, error: (j && (j.message || j.error)) || 'the file did not upload. Try again.' };
+    }
+    cache.clear(); rawCache.clear();
+    return { ok: true, url };
+  } catch (_) {
+    return { ok: false, status: 0, error: 'the server could not be reached' };
+  }
+}
+
 export async function createTakeoffDraft(title, ownerWords = '', fetchImpl = globalThis.fetch, opts = {}) {
   if (MODE !== 'live') return { ok: false, status: 0, error: 'new takeoffs submit only on a live business hub' };
   const cleanTitle = String(title ?? '').trim();

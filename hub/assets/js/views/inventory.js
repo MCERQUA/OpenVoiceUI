@@ -22,7 +22,7 @@ export async function products() {
   return `
   ${pageHead({ eyebrow: 'Inventory', title: 'Products',
     sub: 'Your full catalog — pricing, SKUs, and what’s active.',
-    actions: [{ label: 'Add a product', kind: 'primary', icon: 'add' }] })}
+    actions: [{ label: 'Add a product', kind: 'primary', icon: 'add', create: 'product' }] })}
   ${block({ body: empty({ icon: 'inventory_2', title: 'No products added yet',
     note: 'Products you or your agent add will appear here.' }) })}`;
 }
