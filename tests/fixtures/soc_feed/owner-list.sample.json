@@ -17,7 +17,7 @@
    "approve_by": null,
    "content": {
     "caption": "To every family that let us into their home this year: thank you.",
-    "content_hash": "2251e366579cbf71416512abcd6b2c8bb17b840ec84d15d09a39c1525d422736",
+    "content_hash": "c9e85381c1962ade5a5e516bf0f2b0b81e98178b231b43e1d8faed5ecf23b251",
     "hashtags": [],
     "link": null,
     "made_by": "agent:tenant-a",
@@ -32,30 +32,35 @@
     ],
     "per_platform": {},
     "platforms": [
-     "facebook",
-     "instagram",
-     "google_business"
+     "facebook"
     ],
     "utm": null
    },
-   "created_at": "2026-12-18T19:02:13.274Z",
+   "created_at": "2026-12-19T18:09:30.733Z",
    "created_by": "agent:tenant-a",
    "current_version": 1,
    "effective_state": "awaiting_approval",
-   "id": "6d40371b-cb4e-49d2-a16d-c9aceef561e2",
+   "id": "b0ad10e4-77e9-4d5b-8cec-7829f467885c",
    "labels": [],
+   "live_url": null,
+   "live_urls": [],
+   "live_verified": false,
+   "metrics": null,
    "next_step": null,
    "note": null,
    "occasion": null,
    "post_by": null,
    "postiz": null,
+   "postiz_error": null,
+   "postiz_synced_at": null,
+   "published_at": null,
    "record_version": 3,
    "released_at": null,
    "scheduled_at": "2099-12-31T15:00:00Z",
    "state": "awaiting_approval",
    "title": "New year thank-you",
    "tz": "America/New_York",
-   "updated_at": "2026-12-18T19:02:13.275Z",
+   "updated_at": "2026-12-19T18:09:30.735Z",
    "view": "needs_me",
    "you": {
     "can_approve": true,
@@ -68,7 +73,7 @@
    "approve_by": "2099-12-15T17:00:00Z",
    "content": {
     "caption": "Cold rooms upstairs? A well insulated attic keeps the heat where you paid for it.\n\nBook a free attic check this month and we will show you where the heat is getting out.",
-    "content_hash": "8a28fd48acb94902965f75153f2caedad4c378021923cce193c61dba95f9cabb",
+    "content_hash": "c82e0080280dd931f08fc451706fb91a312d207ca12eac1ff836190dd670430e",
     "hashtags": [
      "#HomeComfort",
      "#AtticInsulation"
@@ -98,30 +103,35 @@
      }
     },
     "platforms": [
-     "facebook",
-     "instagram",
-     "google_business"
+     "facebook"
     ],
     "utm": null
    },
-   "created_at": "2026-12-18T19:02:13.251Z",
+   "created_at": "2026-12-19T18:09:30.687Z",
    "created_by": "agent:tenant-a",
    "current_version": 1,
    "effective_state": "awaiting_approval",
-   "id": "472d82bd-357f-4ce1-a89c-44ace7761e36",
+   "id": "f7711804-f100-4717-9b7f-c7b1ff59724e",
    "labels": [],
+   "live_url": null,
+   "live_urls": [],
+   "live_verified": false,
+   "metrics": null,
    "next_step": null,
    "note": "The photo is from the Maple Street job. Tell us if you would rather not show it.",
    "occasion": "Winter special",
    "post_by": "2099-12-20T17:00:00Z",
    "postiz": null,
+   "postiz_error": null,
+   "postiz_synced_at": null,
+   "published_at": null,
    "record_version": 3,
    "released_at": null,
    "scheduled_at": null,
    "state": "awaiting_approval",
    "title": "Winter attic special",
    "tz": null,
-   "updated_at": "2026-12-18T19:02:13.255Z",
+   "updated_at": "2026-12-19T18:09:30.689Z",
    "view": "needs_me",
    "you": {
     "can_approve": true,
@@ -134,7 +144,7 @@
    "approve_by": null,
    "content": {
     "caption": "Twelve years, a few thousand attics, and still the first truck out every morning.\n\nSay hello if you see us in your neighborhood.",
-    "content_hash": "d271723cde207e8ae4332c375b43e4c8fd02aee1de089cd3ed0a4ff582ce8a40",
+    "content_hash": "ae584db88b89438f4335375f5e88e166d176cd1b531cced5a07dda245d995a4d",
     "hashtags": [],
     "link": null,
     "made_by": "agent:tenant-a",
@@ -155,30 +165,35 @@
     ],
     "per_platform": {},
     "platforms": [
-     "facebook",
-     "instagram",
-     "google_business"
+     "facebook"
     ],
     "utm": null
    },
-   "created_at": "2026-12-18T19:02:13.258Z",
+   "created_at": "2026-12-19T18:09:30.697Z",
    "created_by": "agent:tenant-a",
    "current_version": 1,
    "effective_state": "awaiting_approval",
-   "id": "a849caa2-bd87-4973-8daa-154b63cd3cbf",
+   "id": "2e53177c-915e-4607-99aa-5c3763d06062",
    "labels": [],
+   "live_url": null,
+   "live_urls": [],
+   "live_verified": false,
+   "metrics": null,
    "next_step": null,
    "note": null,
    "occasion": null,
    "post_by": null,
    "postiz": null,
+   "postiz_error": null,
+   "postiz_synced_at": null,
+   "published_at": null,
    "record_version": 3,
    "released_at": null,
    "scheduled_at": null,
    "state": "awaiting_approval",
    "title": "Meet the crew: 12 years on the job",
    "tz": null,
-   "updated_at": "2026-12-18T19:02:13.260Z",
+   "updated_at": "2026-12-19T18:09:30.699Z",
    "view": "needs_me",
    "you": {
     "can_approve": true,
@@ -191,7 +206,7 @@
    "approve_by": null,
    "content": {
     "caption": "Spring is the easy time to fix what winter showed you. Booking opens in March.",
-    "content_hash": "8b3338d767bae5b6a1bdefe1dc593491243279ee329d4fdb106b0fe04891e63b",
+    "content_hash": "25a60acc2626cc89cd782eb92a96bca45a5e8355041ab309de98938ee525ad47",
     "hashtags": [],
     "link": null,
     "made_by": "clerk:user_team_a",
@@ -199,30 +214,35 @@
     "media": [],
     "per_platform": {},
     "platforms": [
-     "facebook",
-     "instagram",
-     "google_business"
+     "facebook"
     ],
     "utm": null
    },
-   "created_at": "2026-12-18T19:02:13.271Z",
+   "created_at": "2026-12-19T18:09:30.729Z",
    "created_by": "clerk:user_team_a",
    "current_version": 1,
    "effective_state": "draft",
-   "id": "64a1ee2f-2dff-49bf-8996-29b352d10c77",
+   "id": "f424f6cd-e9da-4f49-808a-971b97561567",
    "labels": [],
+   "live_url": null,
+   "live_urls": [],
+   "live_verified": false,
+   "metrics": null,
    "next_step": null,
    "note": null,
    "occasion": null,
    "post_by": null,
    "postiz": null,
+   "postiz_error": null,
+   "postiz_synced_at": null,
+   "published_at": null,
    "record_version": 2,
    "released_at": null,
    "scheduled_at": null,
    "state": "draft",
    "title": "Spring tune-up reminder",
    "tz": null,
-   "updated_at": "2026-12-18T19:02:13.272Z",
+   "updated_at": "2026-12-19T18:09:30.730Z",
    "view": "drafts",
    "you": {
     "can_approve": false,
@@ -233,7 +253,7 @@
   {
    "approvals": [
     {
-     "at": "2026-12-18T19:02:13Z",
+     "at": "2026-12-19T18:09:30Z",
      "by": "clerk:user_owner_a",
      "role": "owner",
      "version": 1
@@ -242,7 +262,7 @@
    "approve_by": null,
    "content": {
     "caption": "Damp, musty and cold on Monday. Sealed, dry and warm by Wednesday.",
-    "content_hash": "cade8ca7359f14eb6ef874e0e1f0474ba86653d4d6bc01630e13d771def9130b",
+    "content_hash": "dad5d0d47933cab0bd2ee5648f44de79e0ecc7176751ee89fe9f32189ed98018",
     "hashtags": [
      "#CrawlSpace"
     ],
@@ -259,30 +279,35 @@
     ],
     "per_platform": {},
     "platforms": [
-     "facebook",
-     "instagram",
-     "google_business"
+     "facebook"
     ],
     "utm": null
    },
-   "created_at": "2026-12-18T19:02:13.262Z",
+   "created_at": "2026-12-19T18:09:30.704Z",
    "created_by": "agent:tenant-a",
    "current_version": 1,
    "effective_state": "approved",
-   "id": "9c4f6d0c-3da9-434f-97b9-790c80eda256",
+   "id": "60f431cf-46cf-455e-9db0-b1774d397a14",
    "labels": [],
+   "live_url": null,
+   "live_urls": [],
+   "live_verified": false,
+   "metrics": null,
    "next_step": "Approved. Nothing goes to Postiz yet: the Postiz publisher is off for this business.",
    "note": null,
    "occasion": null,
    "post_by": null,
    "postiz": null,
+   "postiz_error": null,
+   "postiz_synced_at": null,
+   "published_at": null,
    "record_version": 4,
    "released_at": null,
    "scheduled_at": null,
    "state": "approved",
    "title": "Before and after: a dry crawl space",
    "tz": null,
-   "updated_at": "2026-12-18T19:02:13.279Z",
+   "updated_at": "2026-12-19T18:09:30.742Z",
    "view": "approved",
    "you": {
     "can_approve": false,
@@ -295,7 +320,7 @@
    "approve_by": null,
    "content": {
     "caption": "We are closed December 24 to 26 and back on the 27th. Happy holidays from all of us.",
-    "content_hash": "e7edf4f7eb521e80e8e3e7ede5a4b101ee77a4f92030a0376929a328a351e57e",
+    "content_hash": "9a9db5045612a9c8f0d39d483dec484ec1dcf6f6dbccd9cfb6abb68785940530",
     "hashtags": [],
     "link": null,
     "made_by": "agent:tenant-a",
@@ -310,30 +335,35 @@
     ],
     "per_platform": {},
     "platforms": [
-     "facebook",
-     "instagram",
-     "google_business"
+     "facebook"
     ],
     "utm": null
    },
-   "created_at": "2026-12-18T19:02:13.266Z",
+   "created_at": "2026-12-19T18:09:30.717Z",
    "created_by": "agent:tenant-a",
    "current_version": 1,
    "effective_state": "changes_requested",
-   "id": "3ec1e09a-5d53-4cbc-93dd-6b295d18df2f",
+   "id": "22db75b5-02e1-4372-b3cf-d080b5c90a31",
    "labels": [],
+   "live_url": null,
+   "live_urls": [],
+   "live_verified": false,
+   "metrics": null,
    "next_step": null,
    "note": null,
    "occasion": null,
    "post_by": null,
    "postiz": null,
+   "postiz_error": null,
+   "postiz_synced_at": null,
+   "published_at": null,
    "record_version": 4,
    "released_at": null,
    "scheduled_at": null,
    "state": "changes_requested",
    "title": "Holiday hours",
    "tz": null,
-   "updated_at": "2026-12-18T19:02:13.283Z",
+   "updated_at": "2026-12-19T18:09:30.750Z",
    "view": "changes",
    "you": {
     "can_approve": false,
@@ -344,13 +374,14 @@
  ],
  "settings": {
   "after_approve": "postiz_draft",
+  "allowed_platforms": [
+   "facebook"
+  ],
   "approvers_rule": "any",
   "meta_visibility": "dev_mode",
   "pause_all": false,
   "platforms_enabled": [
-   "facebook",
-   "instagram",
-   "google_business"
+   "facebook"
   ],
   "publisher_mode": "off"
  },

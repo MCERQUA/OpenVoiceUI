@@ -405,10 +405,13 @@ def _state_social(tenant: str) -> dict[str, Any]:
     reads the tenant's own Anchored ``db/feed-inbound/social-channels.json`` slice via
     the read-only ``social_channels_slice`` helper.
     """
-    from routes.biz import social_channels_slice
+    from routes.biz import social_channels_slice, social_connect_url
 
     map_path = current_app.config.get('POSTIZ_OWNER_MAP') or os.getenv('POSTIZ_OWNER_MAP') or None
-    connect_url = _safe_https_url(os.getenv('HUB_SOCIAL_CONNECT_URL'))
+    # 2026-12-19: this business's own minted Postiz connect link (platform OAuth URL, its own workspace) wins over
+    # the static env URL; both pass the same https check.
+    connect_url = (_safe_https_url(social_connect_url(tenant))
+                   or _safe_https_url(os.getenv('HUB_SOCIAL_CONNECT_URL')))
     try:
         owner_map = load_owner_map(map_path)
     except Refused as exc:
@@ -425,13 +428,16 @@ def _state_social(tenant: str) -> dict[str, Any]:
                         entry['connect_url'] = connect_url
                     return entry
                 names = [str(c.get('name') or 'Social account') for c in slice_channels]
-                return {
+                entry = {
                     'id': 'social',
                     'connected': True,
                     'status': 'connected',
                     'account': ', '.join(names[:3]) + (f' (+{len(names) - 3})' if len(names) > 3 else ''),
                     'stats': [{'label': 'Connected channels', 'value': len(slice_channels)}],
                 }
+                if connect_url:
+                    entry['connect_url'] = connect_url   # add another page
+                return entry
             if slice_status == 'missing':
                 entry = {
                     'id': 'social',
