@@ -108,11 +108,12 @@ ACTIONS = ('approve', 'changes_requested', 'comment')
 STAGE_OF = {'approve': 'approved', 'changes_requested': 'changes_requested'}
 
 MAX_COMMENT = 2000
-MAX_CAPTION = 5000
+MAX_CAPTION = 50000                # the composer's own limit; a review link shows the WHOLE caption
+MAX_MEDIA_ITEMS = 10               # a carousel; the first item stays mirrored in the legacy media_path fields
 MAX_TITLE = 200
 MAX_PLATFORMS = 10
 MAX_VISITOR_BODY = 8192
-MAX_MINT_BODY = 65536
+MAX_MINT_BODY = 1024 * 1024
 MAX_LINKS_FILE = 32 * 1024 * 1024
 MAX_LIVE_LINKS = 5000
 MAX_ACTIONS_PER_LINK = 50
@@ -535,12 +536,20 @@ def _media_key() -> bytes:
         os.close(dfd)
 
 
-def _media_view(tid: str, rec: dict) -> dict | None:
-    snap = rec.get('snapshot') or {}
-    path, sha = snap.get('media_path'), snap.get('media_sha256')
-    if not path:
-        return None
-    kind = snap.get('media_type') or 'image'
+def _snap_media(snap: dict) -> list[dict]:
+    """The snapshot's media in order: media_items when present, else the legacy single media_path fields."""
+    items = snap.get('media_items')
+    if isinstance(items, list) and items:
+        return [m for m in items if isinstance(m, dict) and m.get('path')]
+    if snap.get('media_path'):
+        return [{'path': snap.get('media_path'), 'type': snap.get('media_type') or 'image',
+                 'sha256': snap.get('media_sha256')}]
+    return []
+
+
+def _media_one(tid: str, rec: dict, item: dict, n: int) -> dict:
+    path, sha = item.get('path'), item.get('sha256')
+    kind = item.get('type') or 'image'
     if not sha:
         return {'url': None, 'type': kind, 'unavailable': True}
     remaining = int(float(rec.get('expires_ts') or 0) - _now())
@@ -549,7 +558,17 @@ def _media_view(tid: str, rec: dict) -> dict | None:
         sig = _media_sig(_media_key(), str(rec.get('tenant')), tid, path, sha, exp)
     except (OSError, ReviewError):
         return {'url': None, 'type': kind, 'unavailable': True}
-    return {'url': f'{VISITOR_MEDIA}?id={tid}&exp={exp}&sig={sig}', 'type': kind}
+    extra = f'&n={n}' if n else ''
+    return {'url': f'{VISITOR_MEDIA}?id={tid}&exp={exp}&sig={sig}{extra}', 'type': kind}
+
+
+def _media_view(tid: str, rec: dict) -> dict | None:
+    items = _snap_media(rec.get('snapshot') or {})
+    return _media_one(tid, rec, items[0], 0) if items else None
+
+
+def _media_items_view(tid: str, rec: dict) -> list[dict]:
+    return [_media_one(tid, rec, it, i) for i, it in enumerate(_snap_media(rec.get('snapshot') or {}))]
 
 
 # ── visitor routes ───────────────────────────────────────────────────────────
@@ -608,6 +627,8 @@ def visitor_post():
             'caption': snap.get('caption', ''),
             'captions': snap.get('captions') or {},
             'media': _media_view(tid, rec),
+            'media_items': _media_items_view(tid, rec),
+            'version': snap.get('version'),
             'expires_at': rec.get('expires_at'),
             'stage': _stage(_read_actions(tid)),
         }
@@ -663,8 +684,11 @@ def visitor_media():
     try:
         args = request.args
         q_id, q_exp, q_sig = args.get('id', ''), args.get('exp', ''), args.get('sig', '')
-        if (set(args.keys()) != {'id', 'exp', 'sig'} or any(len(args.getlist(k)) != 1 for k in args)
-                or not TOKEN_ID_RE.match(q_id) or not _EXP_RE.fullmatch(q_exp) or not _SIG_RE.fullmatch(q_sig)):
+        q_n = args.get('n', '0')
+        if (set(args.keys()) not in ({'id', 'exp', 'sig'}, {'id', 'exp', 'sig', 'n'})
+                or any(len(args.getlist(k)) != 1 for k in args)
+                or not TOKEN_ID_RE.match(q_id) or not _EXP_RE.fullmatch(q_exp) or not _SIG_RE.fullmatch(q_sig)
+                or not re.fullmatch(r'0|[1-9]\d?', q_n)):
             raise bad_link()
         exp, now = int(q_exp), _now()
         if exp > now + MEDIA_URL_TTL_S + 60:
@@ -672,8 +696,12 @@ def visitor_media():
         _tenant, links = _read_links()
         rec = links.get(q_id)
         snap = (rec or {}).get('snapshot') or {}
-        path, sha = snap.get('media_path'), snap.get('media_sha256')
-        if not rec or not path or not sha:
+        items = _snap_media(snap)
+        idx = int(q_n)
+        if not rec or idx >= len(items):
+            raise bad_link()
+        path, sha = items[idx].get('path'), items[idx].get('sha256')
+        if not path or not sha:
             raise bad_link()
         expected = _media_sig(_media_key(), str(rec.get('tenant')), q_id, path, sha, exp)
         if not hmac.compare_digest(expected, q_sig):
@@ -960,7 +988,21 @@ def mint_link():
             if not isinstance(k, str) or not PLATFORM_RE.match(k):
                 raise ReviewError(422, 'bad_captions', 'caption platform names must be short plain words')
             captions[k] = _text(v, f'captions.{k}', MAX_CAPTION)
-        media_path, media_type, media_sha = _media(body.get('media_url'))
+        urls_in = body.get('media_urls')
+        if urls_in is None:
+            urls_in = [body.get('media_url')] if body.get('media_url') not in (None, '') else []
+        if not isinstance(urls_in, list) or len(urls_in) > MAX_MEDIA_ITEMS:
+            raise ReviewError(422, 'bad_media', f'media_urls must be a list of at most {MAX_MEDIA_ITEMS} /uploads/ files')
+        media_items = []
+        for u in urls_in:
+            mp, mt, ms = _media(u)
+            if mp:
+                media_items.append({'path': mp, 'type': mt, 'sha256': ms})
+        media_path, media_type, media_sha = ((media_items[0]['path'], media_items[0]['type'], media_items[0]['sha256'])
+                                             if media_items else (None, None, None))
+        version = body.get('version')
+        if version is not None and (isinstance(version, bool) or not isinstance(version, int) or not 0 <= version <= 1000000):
+            raise ReviewError(422, 'bad_version', 'version must be a whole number')
         if not (caption or captions or media_path):
             raise ReviewError(422, 'empty_post', 'A review link needs a caption or a media file')
         days = body.get('expires_in_days', DEFAULT_EXPIRY_DAYS)
@@ -969,6 +1011,10 @@ def mint_link():
             raise ReviewError(422, 'bad_expiry', 'expires_in_days must be a number from 1/24 (one hour) to 30')
         snapshot = {'title': title, 'caption': caption, 'captions': captions,
                     'media_path': media_path, 'media_type': media_type, 'media_sha256': media_sha}
+        if len(media_items) > 1:
+            snapshot['media_items'] = media_items
+        if version is not None:
+            snapshot['version'] = version
         content_sha = hashlib.sha256(json.dumps({'post_id': post_id, **snapshot}, sort_keys=True,
                                                 ensure_ascii=False).encode('utf-8')).hexdigest()
         token = secrets.token_urlsafe(32)                 # 256 bits; only its sha256 is kept
