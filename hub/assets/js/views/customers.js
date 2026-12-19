@@ -39,6 +39,12 @@ export async function overview({ api }) {
   `)}`;
 }
 
+/** The filter chip a lead's stage belongs under (the server calls the quote step 'proposal' or 'quoted'). */
+export const leadStageKey = stage => {
+  const k = String(stage || '').trim().toLowerCase();
+  return k === 'proposal' ? 'quoted' : k;
+};
+
 export async function leads({ api }) {
   const res = await api.get('leads.list');
   const st = (await api.get('leads.stats')).data?.stats || {};
@@ -46,10 +52,10 @@ export async function leads({ api }) {
   ${pageHead({ eyebrow: 'Customers', title: 'Leads',
     sub: 'Every enquiry from your website forms, in one list, the moment it arrives.' })}
   ${filterbar([
-    { label: 'All', count: st.total }, { label: 'New', count: st.new_count },
-    { label: 'Contacted', count: st.contacted }, { label: 'Quoted', count: st.quoted },
-    { label: 'Won', count: st.won }
-  ])}
+    { label: 'All', val: 'all', count: st.total }, { label: 'New', val: 'new', count: st.new_count },
+    { label: 'Contacted', val: 'contacted', count: st.contacted }, { label: 'Quoted', val: 'quoted', count: st.quoted },
+    { label: 'Won', val: 'won', count: st.won }
+  ], 0, { group: 'leads' })}
   ${note('New enquiries appear here within seconds of someone hitting send, and we text you straight away.')}
   ${block({ flush: true, body: table({
     cols: [
@@ -59,7 +65,8 @@ export async function leads({ api }) {
       { label: 'When', key: 'when', mute: true },
       { label: 'Stage', html: true, get: r => pill(r.stage, r.stage === 'New' ? 'info' : 'ok') },
       { label: '', html: true, get: () => btn({ label: 'Open', small: true }) }
-    ], rows: res.data?.leads || []
+    ], rows: res.data?.leads || [],
+    rowAttrs: r => ` data-lead-stage="${esc(leadStageKey(r.stage))}"`
   }) })}`;
 }
 

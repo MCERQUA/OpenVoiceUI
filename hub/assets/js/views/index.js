@@ -23,6 +23,7 @@ import * as payments from './payments.js';
 import * as quotes from './quotes.js';
 import * as tools from './tools.js';
 import * as takeoffs from './takeoffs.js';
+import { spamPage } from './spam-caught.js';
 
 export const VIEWS = {
   'home': home,
@@ -31,7 +32,7 @@ export const VIEWS = {
   'plan.yourTurn': plan.yourTurn,
   'plan.modules':  plan.modules,
   'plan.wins':     plan.wins,
-  'plan.spam':     plan.spam,
+  'plan.spam':     spamPage,
 
   'found.overview':  found.overview,
   'found.rankings':  found.rankings,

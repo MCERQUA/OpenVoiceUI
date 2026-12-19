@@ -405,6 +405,24 @@ def test_a_lapsed_post_gets_a_new_date_and_comes_back(world):
     assert got['effective_state'] != 'expired' and got['post_by'].startswith('2099-12-20')
 
 
+def test_gpt12_a_past_date_flag_can_be_cleared_and_any_open_post_dated_again(world):
+    a = world['a']
+    p = _new(a, post_by='2020-01-01T00:00:00Z', scheduled_at='2019-12-31T10:00:00Z')
+    assert _get(a, p['id'])['effective_state'] == 'expired'
+    r = a.team('POST', f"{S}/posts/{p['id']}/schedule", json={'clear': True})
+    assert r.status_code == 200, r.get_json()
+    got = _get(a, p['id'])
+    assert got['effective_state'] != 'expired' and not got.get('post_by') and not got.get('scheduled_at')
+    # a dated, still-open post can be moved to any day, even one already gone (no must-go-out-by to lapse)
+    q = _new(a, scheduled_at='2099-01-01T10:00:00Z')
+    r = a.team('POST', f"{S}/posts/{q['id']}/schedule", json={'scheduled_at': '2021-01-01T10:00:00Z'})
+    assert r.status_code == 200, r.get_json()
+    # negative control: a published/withdrawn post's date is not cleared
+    w = _new(a)
+    a.team('POST', f"{S}/posts/{w['id']}/withdraw", json={})
+    assert a.team('POST', f"{S}/posts/{w['id']}/schedule", json={'clear': True}).status_code == 409
+
+
 def test_reject_withdraw_restore_keep_everything(world):
     a = world['a']
     p = _new(a)

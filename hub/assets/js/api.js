@@ -75,6 +75,10 @@ export const SOURCES = {
   'course.state':    { live:`${BASE}/course/state`,       fixture:'course.json',        ready:'live' },
   // spam checklist: per-business tenant-scoped endpoint (GET /api/biz/v1/spam/checklist),
   // fed from docs/jambot/client-spam-reduction-checklist.md + each tenant's own measured audit state.
+  // spam caught: form spam is REAL per-business data (platform leads with status=spam); the stats call gives the count,
+  // the list the newest caught entries. Email / text / call spam have no capture behind them yet (honest empty in the view).
+  'spam.caught':     { live:[[`${BASE}/leads/stats`, { exclude_test: 'true' }], [`${BASE}/leads`, { status: 'spam', exclude_test: 'true', limit: 25 }]],
+                                                          fixture:null,                 ready:'live' },
   'spam.checklist':  { live:`${BIZ_BASE}/spam/checklist`, fixture:'spam-checklist.json', ready:'live' },
   'course.next':     { live:`${BASE}/course/next`,        fixture:'course-next.json',   ready:'live' },
   'seo.snapshots':   { live:`${BASE}/seo/snapshots`,      fixture:'seo.json',           ready:'live',
@@ -106,7 +110,7 @@ export const SOURCES = {
   // leads.stats = stats + the newest 4 rows (the view's "recent" list); two real endpoints, one view model
   'leads.stats':     { live:[`${BASE}/leads/stats`, [`${BASE}/leads`, { limit: 4 }]],
                                                           fixture:'leads.json',         ready:'live' },
-  'leads.list':      { live:[[`${BASE}/leads`, { limit: 50 }]],
+  'leads.list':      { live:[[`${BASE}/leads`, { all: true, limit: 500 }]],
                                                           fixture:'leads-list.json',    ready:'live' },
   // kanban pipeline, built from two biz/v1 collections (contact for names, job for stage/status)
   'crm.pipeline':    { live:[[`${BIZ_BASE}/contact`, { limit: 200, sort: '-updated_at' }],
@@ -192,20 +196,20 @@ export const SOURCES = {
   'ads.updates':   { live:[[`${BIZ_BASE}/ads_update`, { limit: 200, sort: '-created_at' }]], fixture:null, ready:'live' },
   'ads.tests':     { live:[[`${BIZ_BASE}/ads_experiment`, { limit: 200, sort: '-updated_at' }]], fixture:null, ready:'live' },
   'ads.golive':    { live:[[`${BIZ_BASE}/ads_go_live_step`, { limit: 200, sort: 'n' }]], fixture:null, ready:'live' },
-  'finance.overview': { live:[[`${BIZ_BASE}/payment`, { limit: 500, sort: '-paid_at' }], [`${BIZ_BASE}/cost_entry`, { limit: 500, sort: '-date' }], [`${BIZ_BASE}/invoice`, { limit: 200, sort: '-updated_at' }]],
+  'finance.overview': { live:[[`${BIZ_BASE}/payment`, { all: true, limit: 500, sort: '-paid_at' }], [`${BIZ_BASE}/cost_entry`, { all: true, limit: 500, sort: '-date' }], [`${BIZ_BASE}/invoice`, { all: true, limit: 200, sort: '-updated_at' }]],
                         fixture:null, ready:'live', note:'revenue, expenses, net and recent transactions computed from /api/biz/v1/payment, /cost_entry and /invoice' },
-  'finance.pnl':      { live:[[`${BIZ_BASE}/payment`, { limit: 500, sort: '-paid_at' }], [`${BIZ_BASE}/cost_entry`, { limit: 500, sort: '-date' }]],
+  'finance.pnl':      { live:[[`${BIZ_BASE}/payment`, { all: true, limit: 500, sort: '-paid_at' }], [`${BIZ_BASE}/cost_entry`, { all: true, limit: 500, sort: '-date' }]],
                         fixture:null, ready:'live', note:'month-by-month revenue, expenses and net computed from /api/biz/v1/payment + /cost_entry (accounting import remains separate)' },
   'finance.invoices': { live:null, fixture:null, ready:'none', note:'no client-side invoicing system exists (distinct from Account > Billing, which is JamBot billing the client)' },
-  'finance.expenses': { live:[[`${BIZ_BASE}/cost_entry`, { limit: 500, sort: '-date' }]],
+  'finance.expenses': { live:[[`${BIZ_BASE}/cost_entry`, { all: true, limit: 500, sort: '-date' }]],
                         fixture:null, ready:'live', note:'recorded business expenses from /api/biz/v1/cost_entry' },
   'finance.vendors':  { live:[[`${BIZ_BASE}/contact`, { limit: 200, sort: 'name' }]],
                         fixture:null, ready:'live', note:'suppliers and vendors from /api/biz/v1/contact filtered strictly to type in (supplier, vendor)' },
-  'finance.tax':      { live:[[`${BIZ_BASE}/tax_filing`, { limit: 200, sort: '-due_on' }], [`${BIZ_BASE}/invoice`, { limit: 500, sort: '-issued_on' }], [`${BIZ_BASE}/cost_entry`, { limit: 500, sort: '-date' }]],
+  'finance.tax':      { live:[[`${BIZ_BASE}/tax_filing`, { all: true, limit: 200, sort: '-due_on' }], [`${BIZ_BASE}/invoice`, { all: true, limit: 500, sort: '-issued_on' }], [`${BIZ_BASE}/cost_entry`, { all: true, limit: 500, sort: '-date' }]],
                         fixture:null, ready:'live', note:'tax tracking from /api/biz/v1/tax_filing, /invoice (tax_amount) and /cost_entry (tax_amount); tracking only, never files or pays' },
-  'inventory.products':{ live:[[`${BIZ_BASE}/product`, { limit: 200, sort: 'name' }]], fixture:null, ready:'live',
+  'inventory.products':{ live:[[`${BIZ_BASE}/product`, { all: true, limit: 200, sort: 'name' }]], fixture:null, ready:'live',
                          note:'fixture mode: no product catalog in the demo; live: the business\'s own product records' },
-  'inventory.stock':  { live:[[`${BIZ_BASE}/product`, { limit: 200, sort: 'name' }], [`${BIZ_BASE}/stock_move`, { limit: 500, sort: '-date' }]],
+  'inventory.stock':  { live:[[`${BIZ_BASE}/product`, { all: true, limit: 200, sort: 'name' }], [`${BIZ_BASE}/stock_move`, { all: true, limit: 500, sort: '-date' }]],
                         fixture:null, ready:'live', note:'computed stock levels and low-stock alerts from /api/biz/v1/product + /api/biz/v1/stock_move' },
   'schedule.items':   { live:[[`${BIZ_BASE}/job`, { limit: 200, sort: '-updated_at' }], [`${BIZ_BASE}/event`, { limit: 200, sort: '-date' }]],
                         fixture:null, ready:'live', note:'scheduled jobs (scheduled_at) and calendar events from /api/biz/v1/job + /api/biz/v1/event' },
@@ -235,7 +239,7 @@ export const SOURCES = {
                        note:'collected/awaiting/overdue come from your invoices and payments; payouts and ' +
                             'card share are ready once a payment processor is linked' },
   'payments.recent':   { live:[[`${BIZ_BASE}/payment`, { limit: 6, sort: '-paid_at' }]], fixture:null, ready:'live' },
-  'payments.invoices': { live:[[`${BIZ_BASE}/invoice`, { limit: 200, sort: '-updated_at', include: 'contact' }]],
+  'payments.invoices': { live:[[`${BIZ_BASE}/invoice`, { all: true, limit: 200, sort: '-updated_at', include: 'contact' }]],
                        fixture:'payments.json', ready:'live' },
   'payments.links':    { live:null, fixture:'payments.json', ready:'none',
                        note:'no payment-link collection in the biz/v1 SDK (company/contact/lead/job/estimate/line_item/' +
@@ -323,6 +327,37 @@ async function liveJson(url, params = {}) {
   }
   try { return await res.json(); }
   catch (e) { throw new LiveError('the server answered with something that is not data', res.status); }
+}
+
+/* A list that feeds a TOTAL (money, stock, the leads count) must be the whole list, not its first page.
+   `all: true` on a source spec follows the server's own paging until it says there is no more, then hands the
+   adapter ONE envelope: biz/v1 lists by next_cursor, the leads list by offset + pagination.has_more.
+   A hard ceiling stops a runaway; hitting it marks the envelope truncated so the view can say so. */
+export const PAGE_CEILING = 40;
+async function liveJsonAll(url, params = {}) {
+  const { all, ...q } = params;
+  if (!all) return liveJson(url, q);
+  const first = await liveJson(url, q);
+  const isBiz = url.startsWith(BIZ_BASE) && first && Array.isArray(first.records);
+  const isLeads = !isBiz && first && Array.isArray(first.leads);
+  if (!isBiz && !isLeads) return first;
+  const rows = isBiz ? first.records.slice() : first.leads.slice();
+  let last = first, pages = 1;
+  const more = r => (isBiz ? (r.next_cursor !== null && r.next_cursor !== undefined && String(r.next_cursor) !== '')
+    : (r.leads || []).length > 0 && (r.pagination && typeof r.pagination === 'object' && 'has_more' in r.pagination
+        ? r.pagination.has_more === true : (r.leads || []).length >= (Number(q.limit) || 500)));
+  while (more(last) && pages < PAGE_CEILING) {
+    const next = isBiz ? await liveJson(url, { ...q, cursor: last.next_cursor })
+      : await liveJson(url, { ...q, offset: rows.length });
+    const got = isBiz ? next.records : next.leads;
+    if (!Array.isArray(got) || !got.length) break;
+    rows.push(...got);
+    last = next; pages++;
+  }
+  const out = { ...first };
+  if (isBiz) { out.records = rows; out.next_cursor = more(last) ? last.next_cursor : null; }
+  else { out.leads = rows; if (first.pagination) out.pagination = { ...first.pagination, returned: rows.length, has_more: more(last) }; }
+  return out;
 }
 
 /* The tenant's site domains (seo.snapshots requires ?domain=). Same answer a real client gets:
@@ -426,7 +461,7 @@ async function getLive(key, src, params) {
     const raws = await Promise.all(specs.map(([u, p]) => {
       const q = { ...p, ...extra, ...params };
       const rk = u + JSON.stringify(q);
-      if (!rawCache.has(rk)) rawCache.set(rk, liveJson(u, q).catch(e => { rawCache.delete(rk); throw e; }));
+      if (!rawCache.has(rk)) rawCache.set(rk, liveJsonAll(u, q).catch(e => { rawCache.delete(rk); throw e; }));
       return rawCache.get(rk);
     }));
     let ctx = undefined;
@@ -1418,6 +1453,55 @@ export async function archiveTool(slug, fetchImpl = globalThis.fetch) {
   } catch (_) {
     return { ok: false, status: 0, error: 'the server could not be reached' };
   }
+}
+
+/* Revalidate on revisit: forget every page read (NOT the tenant / domain lookups) so the next draw asks the server again.
+   The server is the source of truth; nothing here is kept in browser storage. */
+export function revalidate() {
+  cache.clear();
+  rawCache.clear();
+}
+
+/* ---- Home "needs you": the real client feed (GET /feed?view=needs) and the real action on a card.
+   Never throws. {ok:true, cards, total} or {ok:false, error}. An unreadable feed is UNKNOWN, never "nothing needs you". */
+export async function getNeedsFeed(limit = 5, fetchImpl = globalThis.fetch) {
+  if (MODE !== 'live') return { ok: false, error: 'the feed is live-only' };
+  try {
+    const res = await fetchImpl(`${BIZ_BASE}/feed?view=needs&limit=${encodeURIComponent(String(limit))}`,
+      { credentials: 'same-origin', headers: { Accept: 'application/json' }, cache: 'no-store' });
+    if (!res.ok) return { ok: false, status: res.status, error: plainHttp(res.status) };
+    const j = await res.json().catch(() => null);
+    if (!j || !Array.isArray(j.cards || j.items)) return { ok: false, error: 'the feed answer was not understood' };
+    const cards = (j.cards || j.items);
+    const total = j.counts && Number.isFinite(Number(j.counts.needs)) ? Number(j.counts.needs) : cards.length;
+    return { ok: true, cards, total };
+  } catch (_) { return { ok: false, error: 'the server could not be reached' }; }
+}
+
+/* verb: approve | comment ({text}). Sends If-Match = the card's state_version and a fresh idempotency key.
+   The result says what the SERVER answered; a 409 (card changed) is reported, never overwritten. */
+export async function feedAct(cardId, verb, stateVersion = 0, { text } = {}, fetchImpl = globalThis.fetch) {
+  if (MODE !== 'live') return { ok: false, error: 'actions run only on a live business hub' };
+  if (!/^c-[0-9a-f]{10}$/.test(String(cardId))) return { ok: false, error: 'this item has no id' };
+  if (!['approve', 'comment'].includes(verb)) return { ok: false, error: 'not an action available here' };
+  const body = { verb, idem: (globalThis.crypto && globalThis.crypto.randomUUID) ? globalThis.crypto.randomUUID()
+    : `k${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}` };
+  if (verb === 'comment') {
+    const t = String(text ?? '').trim();
+    if (!t) return { ok: false, error: 'write what you would like changed' };
+    body.text = t.slice(0, 2000);
+  }
+  try {
+    const res = await fetchImpl(`${BIZ_BASE}/feed/${encodeURIComponent(cardId)}/actions`, {
+      method: 'POST', credentials: 'same-origin',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'If-Match': `"${Number(stateVersion) || 0}"` },
+      body: JSON.stringify(body)
+    });
+    if (res.status === 409) return { ok: false, status: 409, error: 'This changed since you opened it. Reloading shows the latest.' };
+    if (!res.ok) return { ok: false, status: res.status, error: plainHttp(res.status) };
+    revalidate();
+    return { ok: true };
+  } catch (_) { return { ok: false, error: 'the server could not be reached' }; }
 }
 
 export function clearCache() {

@@ -6,7 +6,7 @@
 import { pageHead, block, rows, pill, btn, table, note, filterbar,
          esc, grid, icon, tiles, tile } from '../ui.js';
 
-const money = n => `$${Number(n).toLocaleString('en-CA')}`;
+const money = n => (n === null || n === undefined || n === '' || !Number.isFinite(Number(n)) ? '—' : `$${Number(n).toLocaleString('en-CA')}`);
 
 const statusPill = s =>
   s === 'paid' ? pill('Paid', 'ok')
