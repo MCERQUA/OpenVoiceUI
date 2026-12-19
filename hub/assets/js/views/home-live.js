@@ -5,7 +5,7 @@
    numbers. The fixture Home (home.js) is untouched and still drives jamdash.jam-bot.com. */
 
 import { pageHead, tiles, block, rows, approval, pill, note,
-         progress, icon, esc, calendar as calGrid, liveBody, verdictState, empty } from '../ui.js';
+         progress, icon, esc, calendar as calGrid, liveBody, verdictState, empty, btn } from '../ui.js';
 
 const DOW_NAMES = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
 const MONTH_NAMES = ['January','February','March','April','May','June','July',
@@ -36,13 +36,41 @@ export function sectionPill(sec) {
   return pill(sec.verdict === 'ok' ? 'All good' : sec.verdict === 'warn' ? 'Needs a look' : 'Needs you', sec.verdict);
 }
 
+const SRC_LABEL = { records: 'Your records', course: 'Your plan', canvas: 'Your pages', social: 'Social posts',
+  promises: 'Follow-ups', deliverables: 'From your assistant' };
+
+/** One real "needs you" feed card -> the approval card, with buttons that do what they say.
+    Approve / Ask for changes call the feed's own action route (app.js wires [data-feed-act]); See it opens the card's page. */
+export function needsCard(c) {
+  const verbs = Array.isArray(c.verbs) ? c.verbs : [];
+  const id = String(c.id || '');
+  const ver = Number(c.state_version) || 0;
+  const url = c.source && typeof c.source.url === 'string' && /^(#\/|\/pages\/)[A-Za-z0-9_\-\/.#?=&%]*$/.test(c.source.url) ? c.source.url : '#/content';
+  const body = String(c.body || '').replace(/\s+/g, ' ').trim();
+  const act = (verb, label, ic, kind) => `<button type="button" class="btn btn--${kind || 'ghost'} btn--sm" data-feed-act="${verb}" data-feed-id="${esc(id)}" data-feed-ver="${ver}">${icon(ic)}${esc(label)}</button>`;
+  const actions = [
+    verbs.includes('approve') ? act('approve', 'Approve', 'check', 'primary') : '',
+    verbs.includes('comment') ? act('changes', 'Ask for changes', 'edit_note') : '',
+    btn({ label: 'See it', icon: 'visibility', small: true, href: url })
+  ].join('') + (verbs.includes('comment')
+    ? `<form class="feed-ask" data-feed-form="${esc(id)}" data-feed-ver="${ver}" hidden style="flex-basis:100%">
+         <label class="muted" for="fa-${esc(id)}" style="font-size:13px">What should change?</label>
+         <textarea id="fa-${esc(id)}" name="text" rows="2" maxlength="2000" required style="width:100%;font:inherit"></textarea>
+         <button type="submit" class="btn btn--primary btn--sm">Send</button></form>` : '')
+    + `<span class="muted" data-feed-note="${esc(id)}" role="status" style="font-size:12.5px"></span>`;
+  return approval({ title: c.title || 'Untitled', excerpt: body.length > 180 ? `${body.slice(0, 179).trim()}…` : body,
+    channel: SRC_LABEL[c.source && c.source.type] || '', status: 'Needs you', icon: 'flag',
+    when: typeof c.at === 'string' ? c.at.slice(0, 10) : '', actions });
+}
+
 export async function liveHome({ api }) {
-  const [hub, course, profile, schedRes, supportRes] = await Promise.all([
+  const [hub, course, profile, schedRes, supportRes, needsRes] = await Promise.all([
     api.get('hub.summary'),
     api.get('course.next'),
     api.get('business.profile'),
     api.get('schedule.items').catch(() => ({ ok: false, kind: 'not_connected' })),
-    api.get('support.tickets').catch(() => ({ ok: false, kind: 'not_connected' }))
+    api.get('support.tickets').catch(() => ({ ok: false, kind: 'not_connected' })),
+    api.getNeedsFeed ? api.getNeedsFeed(5).catch(() => ({ ok: false })) : Promise.resolve({ ok: false })
   ]);
   const now = new Date();
   const todayStr = `${DOW_NAMES[now.getDay()]}, ${now.getDate()} ${MONTH_NAMES[now.getMonth()]}`;
@@ -140,15 +168,22 @@ export async function liveHome({ api }) {
     <div>
       ${block({
         title: 'Your turn', icon: 'pan_tool_alt', flush: true,
-        action: c ? { label: `All ${c.awaiting_client ?? ''}`, href: '#/plan/your-turn' } : null,
-        body: liveBody(course, () => turn.length
-          ? turn.map(a => approval({
-              title: a.title, excerpt: a.why, channel: a.module,
-              status: 'Needs you', icon: a.icon || 'flag', when: a.when
-            })).join('<div style="height:1px;background:var(--outline-variant)"></div>')
-          : empty({ icon: 'celebration', title: 'Nothing needs you right now',
-                    note: 'Anything that needs your call will show up right here.' }),
-          { what: 'your to-do list' })
+        action: needsRes && needsRes.ok ? { label: `All ${needsRes.total}`, href: '#/content' } : (c ? { label: `All ${c.awaiting_client ?? ''}`, href: '#/plan/your-turn' } : null),
+        body: needsRes && needsRes.ok
+          // the real feed is the answer: cards with real buttons, or a true "nothing needs you"
+          ? (needsRes.cards.length
+            ? needsRes.cards.slice(0, 5).map(needsCard).join('<div style="height:1px;background:var(--outline-variant)"></div>')
+            : empty({ icon: 'celebration', title: 'Nothing needs you right now',
+                      note: 'Anything that needs your call will show up right here.' }))
+          // the feed could not be read: fall back to the plan's own list (links, no dead buttons), never a confident "nothing"
+          : liveBody(course, () => turn.length
+            ? turn.map(a => approval({
+                title: a.title, excerpt: a.why, channel: a.module,
+                status: 'Needs you', icon: a.icon || 'flag', when: a.when,
+                actions: btn({ label: 'Open', kind: 'primary', icon: 'arrow_forward', small: true, href: '#/plan/your-turn' })
+              })).join('<div style="height:1px;background:var(--outline-variant)"></div>')
+            : note('Your list of things to do could not be fully read right now.', 'info'),
+            { what: 'your to-do list' })
       })}
 
       ${block({
