@@ -10,7 +10,8 @@ const ticketPill = r =>
 
 export async function overview({ api }) {
   const head = pageHead({ eyebrow: 'Support', title: 'Support',
-    sub: 'Open tickets and requests tracked for your business.' });
+    sub: 'Open tickets and requests tracked for your business.',
+    actions: [{ label: 'Ask for help', kind: 'primary', icon: 'add', create: 'ticket' }] });
   if (!api || !api.isLive) {
     return `
     ${head}
@@ -75,7 +76,7 @@ export async function tickets({ api } = {}) {
   const live = Boolean(api && api.isLive);
   const head = pageHead({ eyebrow: 'Support', title: 'Tickets',
     sub: 'Every support request for your business, open and closed.',
-    actions: [] });
+    actions: [{ label: 'Ask for help', kind: 'primary', icon: 'add', create: 'ticket' }] });
   if (!live) {
     return `
     ${head}

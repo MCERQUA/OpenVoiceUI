@@ -1,11 +1,19 @@
 /* ==========================================================================
-   post-popup.js — a read-only pop-up for ONE social post, opened from a list row.
+   post-popup.js — the pop-up for ONE social post, opened from a list row.
 
-   Shows the picture, a plain "was it posted?" line, and one tab per platform with THAT platform's own words.
-   Editing and approving stay in Social > Approvals (the pop-up links there). No browser storage: the posts
-   it shows are handed to it by the view that drew the list (in memory only, gone on reload).
+   Shows the post the way it will look on the platform: a preview card with the WORDS ABOVE the picture, a plain
+   "was it posted?" line, and one tab per platform with THAT platform's own words. The words can be edited right
+   in the preview and saved: Save sends them to the business's server (POST /api/biz/v1/soc/posts/<id>/edit, the
+   same call Social > Approvals uses; new words make a new version, which the server may send back for approval).
+   Approving and changing the day stay in Social > Approvals (the pop-up links there). No browser storage: the
+   posts it shows are handed to it by the view that drew the list (in memory only, gone on reload), and an
+   unsaved edit lives only while the pop-up is open.
    ========================================================================== */
 import { esc } from './ui.js';
+
+/* states in which the server accepts new words (services/biz/packs/social.py EDITABLE) */
+export const EDITABLE_STATES = ['draft', 'awaiting_approval', 'changes_requested', 'revised', 'approved'];
+export const canEditWords = post => EDITABLE_STATES.includes(String(post && post.state));
 
 const PLATFORM_NAMES = {
   facebook: 'Facebook', instagram: 'Instagram', google_business: 'Google Business', youtube: 'YouTube',
@@ -67,12 +75,29 @@ export function postedLine(post) {
   }
 }
 
-export function popupHtml(post, active) {
+/** The preview card: who is posting, the WORDS first (an editable box when the post can still change), then the picture. */
+export function previewHtml(post, cur, text, { editable } = {}) {
+  const img = (post.media || []).find(m => m.kind === 'image');
+  const name = platformName(cur);
+  const words = editable
+    ? `<label class="spop__sr" for="spop-words">Words for ${esc(name)}</label>
+       <textarea id="spop-words" class="spop__words" data-spop-words rows="5" placeholder="Write what this post should say">${esc(text)}</textarea>`
+    : `<div class="spop__text">${text ? esc(text) : 'No words written yet.'}</div>`;
+  return `<div class="spop__fb" data-spop-preview="${esc(cur)}">
+      <div class="spop__fbhead"><span class="spop__avatar" aria-hidden="true">${esc((name || 'P').charAt(0))}</span>
+        <div><div class="spop__fbname">Your business</div><div class="spop__fbsub">${esc(name)} post${editable ? ' · tap the words to change them' : ''}</div></div></div>
+      ${words}
+      ${img ? `<img class="spop__img" src="${esc(img.src)}" alt="${esc('Picture for ' + post.title)}">` : ''}
+    </div>`;
+}
+
+export function popupHtml(post, active, drafts = {}, note = null) {
   const plats = post.platforms_raw && post.platforms_raw.length ? post.platforms_raw : ['facebook'];
   const cur = plats.includes(active) ? active : plats[0];
   const w = wordsFor(post, cur);
   const line = postedLine(post);
-  const img = (post.media || []).find(m => m.kind === 'image');
+  const editable = canEditWords(post);
+  const text = Object.prototype.hasOwnProperty.call(drafts, cur) ? drafts[cur] : w.text;
   const tabs = plats.length > 1
     ? `<div class="spop__tabs" role="tablist" aria-label="Platform">${plats.map(p =>
         `<button type="button" role="tab" class="spop__tab${p === cur ? ' is-active' : ''}" aria-selected="${p === cur}" data-spop-tab="${esc(p)}">${esc(platformName(p))}</button>`).join('')}</div>`
@@ -84,19 +109,41 @@ export function popupHtml(post, active) {
       <button type="button" class="spop__close" data-spop-close aria-label="Close">&times;</button>
     </div>
     <p class="spop__line spop__line--${esc(line.kind)}">${esc(line.text)}</p>
-    ${img ? `<img class="spop__img" src="${esc(img.src)}" alt="${esc('Picture for ' + post.title)}">` : ''}
     ${tabs}
     <p class="spop__hint">${plats.length > 1 ? `These are the words for ${esc(platformName(cur))}. Each platform has its own version.` : ''}${w.own || plats.length < 2 ? '' : ' This platform has no separate words yet, so it uses the shared text.'}</p>
-    <div class="spop__text">${w.text ? esc(w.text) : 'No words written yet.'}</div>
-    <div class="spop__foot"><a class="btn btn--primary" href="#/social/approvals" data-spop-close>Open in Approvals to edit or approve</a></div>
+    ${previewHtml(post, cur, text, { editable })}
+    ${editable ? '' : '<p class="spop__hint">These words can no longer be changed here.</p>'}
+    <p class="spop__msg${note && note.kind === 'bad' ? ' spop__msg--bad' : ''}" role="status" data-spop-msg${note ? '' : ' hidden'}>${note ? esc(note.text) : ''}</p>
+    <div class="spop__foot">
+      <a class="btn" href="#/social/approvals" data-spop-close>Approve or change the day</a>
+      ${editable ? '<button type="button" class="btn btn--primary" data-spop-save disabled>Save the words</button>' : ''}
+    </div>
   </div>`;
+}
+
+/** What to send for an edit of ONE platform's words: that platform's own text slot (a post with several platforms keeps a
+    version per platform), else the shared caption for a single-platform post. Returns the fields for api.editPost. */
+export function editFields(post, platform, words) {
+  const w = wordsFor(post, platform);
+  const plats = post.platforms_raw && post.platforms_raw.length ? post.platforms_raw : ['facebook'];
+  if (w.own || plats.length > 1) {
+    const pp = JSON.parse(JSON.stringify(post.per_platform || {}));
+    const hashtags = (pp[platform] || {}).hashtags;
+    pp[platform] = { raw_text: words };
+    if (hashtags !== undefined) pp[platform].hashtags = hashtags;
+    return { per_platform: pp };
+  }
+  return { caption: words };
 }
 
 let POSTS = new Map();
 /** The view hands over the posts it listed so a row click can find its own (in memory only). */
 export function rememberPosts(list) { POSTS = new Map((list || []).map(p => [String(p.id), p])); }
 
-export function openPostPopup(id, doc = globalThis.document) {
+/* api.js is loaded only when Save is pressed, so opening or listing posts never pulls it in early */
+const saveToServer = (...a) => import('./api.js').then(m => m.editPost(...a));
+
+export function openPostPopup(id, doc = globalThis.document, save = saveToServer) {
   const post = POSTS.get(String(id));
   if (!post || !doc) return false;
   closePostPopup(doc);
@@ -104,11 +151,46 @@ export function openPostPopup(id, doc = globalThis.document) {
   host.className = 'spop';
   host.setAttribute('data-spop', '1');
   let active = null;
-  const draw = () => { host.innerHTML = popupHtml(post, active); const panel = host.querySelector('.spop__panel'); if (panel && panel.focus) panel.focus(); };
-  host.addEventListener('click', e => {
-    const t = e.target.closest ? e.target.closest('[data-spop-tab],[data-spop-close]') : null;
+  let note = null;
+  const drafts = {};
+  const current = () => { const plats = post.platforms_raw && post.platforms_raw.length ? post.platforms_raw : ['facebook']; return plats.includes(active) ? active : plats[0]; };
+  /* Save is only live when the words differ from what is saved */
+  const sync = () => {
+    const box = host.querySelector('[data-spop-words]'), btn = host.querySelector('[data-spop-save]');
+    if (!box || !btn) return;
+    btn.disabled = box.value === wordsFor(post, current()).text;
+  };
+  const draw = (focusPanel = true) => {
+    host.innerHTML = popupHtml(post, active, drafts, note);
+    const panel = host.querySelector('.spop__panel');
+    if (focusPanel && panel && panel.focus) panel.focus();
+    else { const box = host.querySelector('[data-spop-words]'); if (box && box.focus) { box.focus(); try { box.setSelectionRange(box.value.length, box.value.length); } catch (_) { /* not a text box */ } } else if (panel && panel.focus) panel.focus(); }
+    sync();
+  };
+  host.addEventListener('input', e => {
+    const box = e.target.closest ? e.target.closest('[data-spop-words]') : null;
+    if (box) { drafts[current()] = box.value; sync(); }
+  });
+  host.addEventListener('click', async e => {
+    const t = e.target.closest ? e.target.closest('[data-spop-tab],[data-spop-close],[data-spop-save]') : null;
     if (e.target === host || (t && t.hasAttribute('data-spop-close'))) return closePostPopup(doc);
-    if (t) { active = t.getAttribute('data-spop-tab'); draw(); }
+    if (t && t.hasAttribute('data-spop-save')) {
+      const plat = current(), box = host.querySelector('[data-spop-words]');
+      if (!box || t.disabled) return;
+      const words = box.value;
+      const fields = editFields(post, plat, words);
+      t.disabled = true; t.textContent = 'Saving';
+      const r = await save(post.id, post.version, fields);
+      if (!r.ok) { note = { kind: 'bad', text: `Not saved: ${r.error}` }; draw(false); return; }
+      if (fields.per_platform) post.per_platform = fields.per_platform; else post.caption = words;
+      post.version = r.version != null ? r.version : (Number(post.version) || 1) + 1;
+      if (r.state) post.state = r.state;
+      delete drafts[plat];
+      note = { kind: 'ok', text: 'Saved. The new words are on the server.' };
+      draw(false);
+      return;
+    }
+    if (t) { active = t.getAttribute('data-spop-tab'); note = null; draw(); }
   });
   host.addEventListener('keydown', e => { if (e.key === 'Escape') closePostPopup(doc); });
   doc.body.appendChild(host);

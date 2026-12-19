@@ -145,7 +145,7 @@ def test_visitor_reads_only_the_one_post_snapshot(env):
     r = _get_post(c, m['token'])
     assert r.status_code == 200
     d = r.get_json()
-    assert set(d) == {'post_id', 'title', 'caption', 'captions', 'media', 'expires_at', 'stage'}
+    assert set(d) == {'post_id', 'title', 'caption', 'captions', 'media', 'media_items', 'version', 'expires_at', 'stage'}
     assert d['post_id'] == 'p1' and d['stage'] == 'pending'
     assert d['captions'] == {'Facebook': 'Fresh coat, fresh start.', 'Instagram': 'New season #paint'}
     assert b'OTHER POST SECRET' not in r.data and b'tenant-a' not in r.data
@@ -413,10 +413,33 @@ def test_mint_field_validation(env):
     assert _mint(c, post_id='../x').status_code == 422
     assert _mint(c, post_id='').status_code == 422
     assert _mint(c, media_url=None, captions={}, caption='').status_code == 422
-    assert _mint(c, caption='x' * 5001).status_code == 422
+    assert _mint(c, caption='x' * 50001).status_code == 422
+    assert _mint(c, caption='x' * 7000).status_code == 201, 'a long caption is kept whole, not cut at 5000'
     assert _mint(c, captions={f'P{i}': 'x' for i in range(11)}).status_code == 422
     assert _mint(c, captions={'<b>': 'x'}).status_code == 422
     assert _mint(c, title='a\nb').status_code == 422
+
+
+def test_gpt3_review_link_carries_every_picture_the_whole_caption_and_the_version(env):
+    c = env['client']
+    (env['uploads'] / 'posts' / 'p2.jpg').write_bytes(b'\xff\xd8\xff second picture')
+    long = 'y' * 7000
+    v = _minted(c, media_url=None, media_urls=['/uploads/posts/p1.jpg', '/uploads/posts/p2.jpg'], caption=long, version=5)
+    d = _get_post(c, v['token']).get_json()
+    assert d['version'] == 5 and d['caption'] == long
+    assert len(d['media_items']) == 2 and d['media']['url'] == d['media_items'][0]['url']
+    assert '&n=1' in d['media_items'][1]['url'] and '&n=' not in d['media_items'][0]['url']
+    bodies = []
+    for it in d['media_items']:
+        r = _get_media(c, it['url'])
+        assert r.status_code == 200
+        bodies.append(r.data)
+    assert bodies[0] != bodies[1], 'each picture is its own file'
+    forged = d['media_items'][1]['url'].replace('&n=1', '&n=0')
+    assert _get_media(c, forged).status_code == 404, 'the signature binds the picture it names'
+    assert _get_media(c, d['media_items'][1]['url'].replace('&n=1', '&n=7')).status_code == 404
+    assert _mint(c, media_urls=['/uploads/posts/p1.jpg'] * 11).status_code == 422
+    assert _mint(c, version='x').status_code == 422
 
 
 def test_detail_token_id_traversal_404(env):

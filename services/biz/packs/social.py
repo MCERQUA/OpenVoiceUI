@@ -1317,6 +1317,17 @@ def register_routes(bp, api, ctx):
         store, st, by, agent, role = who()
         need(role, ('owner', 'delegate', 'team', 'agent'), 'change the schedule')
         p, b = _post(store, pid), ctx.body()
+        if b.get('clear') is True:
+            # Take the date (and its must-go-out-by date) off the post: it is a post with no date, back in its stored
+            # state. Works on a lapsed post too: this is how a "date passed" flag is cleared.
+            s = effective_state(p)
+            if s not in PRE_PUBLISH and not (s == 'expired' and p['data'].get('state') in PRE_PUBLISH):
+                raise _err(409, 'bad_state', f'The date cannot be cleared now (it is {s})')
+            source = src(b, agent)
+            p = move(store, p, {}, by=by, agent=agent, source=source, event='soc_date_cleared',
+                     diff={'from': p['data'].get('scheduled_at'), 'post_by_from': p['data'].get('post_by')},
+                     clear=['scheduled_at', 'post_by'])
+            return out(store, p, by, role, st)
         when = _dt(b.get('scheduled_at'))
         if when is None:
             raise _err(422, 'bad_datetime', 'scheduled_at must be an ISO date-time')

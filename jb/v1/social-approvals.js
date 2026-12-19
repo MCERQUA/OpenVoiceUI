@@ -84,7 +84,7 @@
   var STAGE = {
     draft: ['neutral', 'Draft'], awaiting_approval: ['warn', 'Waiting for approval'],
     changes_requested: ['warn', 'Changes asked'], revised: ['info', 'Revised'], approved: ['ok', 'Approved'],
-    in_postiz: ['info', 'Scheduled'], scheduled: ['info', 'Scheduled'], published: ['ok', 'Published'],
+    in_postiz: ['info', 'Draft in Postiz'], scheduled: ['info', 'Scheduled'], published: ['ok', 'Published'],
     failed: ['bad', 'Could not post'], drift: ['bad', 'Changed after approval'], rejected: ['bad', 'Turned down'],
     withdrawn: ['neutral', 'Withdrawn'], expired: ['bad', 'Date passed']
   };
@@ -509,6 +509,7 @@
         '<textarea id="jbs-snote-' + id + '" name="note" rows="2" maxlength="4000" ' +
         'placeholder="For example: post this before the Saturday open house."></textarea>' +
         '<div class="jbs-actions"><button type="submit" class="jbs-btn jbs-btn--primary">Save the date</button>' +
+        (card.scheduledAt || card.postBy ? '<button type="button" class="jbs-btn jbs-btn--ghost" data-jbs-cleardate="' + id + '">Clear the date</button>' : '') +
         '<button type="button" class="jbs-btn jbs-btn--ghost" data-jbs-cancel="' + id + '">Cancel</button></div></form>';
     }
     if (U.form === 'edit') {
@@ -552,7 +553,7 @@
       var sh = U.shared;
       return '<div class="jbs-form" data-jbs-share="' + id + '">' +
         '<div class="jbs-label">Send this post to a customer to approve</div>' +
-        (sh ? '<p class="jbs-hint">Copy this link and text it. It opens this one post, no sign-in, until ' + esc(dayLabel(sh.expires_at, new Date())) + '. It is shown only now.</p>' +
+        (sh ? '<p class="jbs-hint">Copy this link and text it. It opens this one post, no sign-in, until ' + esc(dayLabel(sh.expires_at, new Date())) + '. It is shown only now.</p>' + (sh.note ? '<p class="jbs-hint">' + esc(sh.note) + '</p>' : '') +
           '<input type="text" readonly class="jbs-sharelink" value="' + esc(sh.url) + '" aria-label="Review link" data-jbs-select="1">' +
           '<div class="jbs-actions"><button type="button" class="jbs-btn jbs-btn--primary" data-jbs-copy="' + id + '">' + svg('send') + '<span>' + (U.copied ? 'Copied' : 'Copy the link') + '</span></button>' +
           '<button type="button" class="jbs-btn jbs-btn--ghost" data-jbs-cancel="' + id + '">Done</button></div>'
@@ -637,12 +638,14 @@
     var msg = U.fail ? noteHtml(U.fail, 'bad') : (U.notice ? noteHtml(U.notice, 'ok') : '');
     var gone = card.state === 'expired' ? noteHtml('This post was not posted. Its must-go-out-by date' + (card.postBy ? ' (' + dayLabel(card.postBy, now) + ')' : '') +
       ' passed before it was approved, so nothing was sent. ' + (has(verbsFor(card), 'schedule') ? 'Pick a new date to bring it back, or take it out.' : 'Ask the team for a new date.'), 'bad') : '';
+    var pastDate = card.state !== 'expired' && card.scheduledAt && has(PRE_PUBLISH, card.state) && new Date(card.scheduledAt) < (now || new Date())
+      ? noteHtml('The date on this post has passed. ' + (has(verbsFor(card), 'schedule') ? 'Change it or clear it.' : ''), 'warn') : '';
     var next = card.nextStep ? '<p class="jbs-next">' + svg('clock') + '<span>' + esc(card.nextStep) + '</span></p>' : '';
     return '<article class="jbs-card jbs-post" data-jbs-card="' + id + '" data-jbs-state="' + esc(card.state) + '" aria-labelledby="jbs-t-' + id + '">' +
       '<div class="jbs-post__body">' +
       '<header class="jbs-post__head"><h3 class="jbs-post__title" id="jbs-t-' + id + '">' + esc(card.title) + '</h3>' +
       '<div class="jbs-post__badges">' + badges + '</div></header>' +
-      gone + captionHtml(card, U) + mediaHtml(card, U) + factsHtml(card, now) + liveHtml(card) + dateLinkHtml(card, U) +
+      gone + pastDate + captionHtml(card, U) + mediaHtml(card, U) + factsHtml(card, now) + liveHtml(card) + dateLinkHtml(card, U) +
       (card.note ? '<p class="jbs-teamnote"><b>From the team</b> ' + esc(card.note) + '</p>' : '') +
       next + msg + actionsHtml(card, U) + (U.form === 'edit' ? '' : formHtml(card, U)) +
       (card.readOnly ? '' : threadHtml(card, U, now)) +
@@ -688,7 +691,9 @@
     var banner = (S.settings && S.settings.pause_all
       ? noteHtml('Posting is paused for this business. Approved posts are held until it is switched back on.', 'warn') : '') +
       (S.settings && S.settings.publisher_mode === 'dry_run' && !S.settings.pause_all
-        ? noteHtml('Approved posts go to Postiz as drafts. Nothing is published until someone schedules it there.', 'ok') : '');
+        ? (S.settings.draft_push === true
+          ? noteHtml('Approved posts go to Postiz as drafts. Nothing is published until someone schedules it there.', 'ok')
+          : noteHtml('Practice mode is on. Approved posts stay here; nothing is sent to Postiz.', 'ok')) : '');
     if (!cards.length) {
       var e = EMPTY[S.view] || EMPTY.all;
       return banner + emptyHtml(e[0], e[1], e[2]);
@@ -711,7 +716,7 @@
   function pauseBtn(S) {
     if (!S.loaded || S.gate || S.role !== 'owner') return '';
     var on = !!(S.settings && S.settings.pause_all);
-    return '<button type="button" class="jbs-btn jbs-btn--ghost" data-jbs-pause="1" aria-pressed="' + on + '"' + (S.pauseBusy ? ' disabled' : '') + '>' +
+    return '<button type="button" class="jbs-btn jbs-btn--ghost" data-jbs-pause="' + (on ? 'resume' : 'pause') + '" aria-pressed="' + on + '"' + (S.pauseBusy ? ' disabled' : '') + '>' +
       svg(on ? 'send' : 'lock') + '<span>' + (on ? 'Resume posting' : 'Pause all posting') + '</span></button>';
   }
   function practiceBtn(S) {
@@ -935,6 +940,7 @@
       saveSettings: function (body) { return call('PUT', '/settings', body); },
       reviewLinks: function (id) { return call('GET', '@/api/review-links?post_id=' + enc(id)); },
       mintReviewLink: function (body) { return call('POST', '@/api/review-links', body); },
+      clearDate: function (id) { return call('POST', '/posts/' + enc(id) + '/schedule', { clear: true }); },
       schedule: function (id, iso, tz, note) {
         var b = { scheduled_at: iso };
         if (tz) b.tz = tz;
@@ -1034,6 +1040,7 @@
       approve: 'Approved. Thank you.', send: 'Sent to the owner for approval.',
       changes: 'Your change was sent to the team.', comment: 'Your note was added.', schedule: 'The date is saved.',
       edit: 'The new words are saved.', picture: 'Your picture request was sent to the team.',
+      cleardate: 'The date is cleared.',
       media: 'The new picture is saved.', reject: 'The post was turned down. It is kept, and will not go out.',
       unapprove: 'Your approval is taken back.', withdraw: 'The post is taken out. You can put it back.',
       restore: 'The post is back as a draft.', release: 'Sent to the scheduler.'
@@ -1047,6 +1054,7 @@
       else if (verb === 'send') p = backend.send(id);
       else if (verb === 'changes') p = backend.changes(id, c.version, extra.kind || 'change_text', extra.notes);
       else if (verb === 'comment') p = backend.comment(id, extra.text);
+      else if (verb === 'cleardate') p = backend.clearDate(id);
       else if (verb === 'schedule') p = backend.schedule(id, extra.when, tzName(), extra.note);
       else if (verb === 'edit') {
         var tg = editTarget(c, u), words = String(extra.words || '');
@@ -1161,13 +1169,16 @@
         return recount().then(draw);
       }, function (err) { S.bulkBusy = false; S.bulkBad = true; S.bulkNote = err.message; draw(); });
     }
-    function togglePause() {
+    /** target: 'pause' or 'resume' = the state the clicked button promised. Never a blind flip of whatever is stored now. */
+    function togglePause(target) {
       if (S.pauseBusy || !backend.settings) return Promise.resolve();
       S.pauseBusy = true; draw();
       return backend.settings().then(function (st) {
         var cur = !!(st && (st.pause_all !== undefined ? st.pause_all : (st.settings || {}).pause_all));
         var rv = st && (st.record_version !== undefined ? st.record_version : (st.settings || {}).record_version);
-        var body = { pause_all: !cur };
+        var want = target === 'pause' ? true : target === 'resume' ? false : !cur;
+        if (want === cur) return null;
+        var body = { pause_all: want };
         if (rv !== undefined) body.record_version = rv;
         return backend.saveSettings(body);
       }).then(function () {
@@ -1190,7 +1201,9 @@
       }).then(function () {
         S.practiceBusy = false; S.flash = null;
         return recount().then(function () {
-          S.flash = S.settings.publisher_mode === 'dry_run' ? 'Approved posts now go to Postiz as drafts.' : 'Approved posts stay here and are not sent to Postiz.';
+          S.flash = S.settings.publisher_mode !== 'dry_run' ? 'Practice mode is off.'
+            : S.settings.draft_push === true ? 'Approved posts now go to Postiz as drafts.'
+            : 'Practice mode is on. Approved posts stay here: sending drafts to Postiz is not switched on for this business yet.';
           draw();
         });
       }, function (err) { S.practiceBusy = false; S.flash = err.message; draw(); });
@@ -1198,16 +1211,22 @@
     function mintShare(id) {
       var c = card(id), u = ui(id);
       if (!c || u.busy) return Promise.resolve();
+      var LIM = 50000, cut = false;
+      function fit(t) { t = String(t || ''); if (t.length > LIM) { cut = true; return t.slice(0, LIM); } return t; }
       var caps = {};
-      (c.platforms.length ? c.platforms : ['facebook']).forEach(function (p) { caps[p] = captionFor(c, p).text.slice(0, 5000); });
-      var m = c.media[Math.min(u.slide || 0, Math.max(c.media.length - 1, 0))];
-      var body = { post_id: c.id, title: c.title.slice(0, 200), caption: (c.caption || '').slice(0, 5000), captions: caps };
-      if (m && m.src && m.src.indexOf('/uploads/') === 0) body.media_url = m.src;
+      (c.platforms.length ? c.platforms : ['facebook']).forEach(function (p) { caps[p] = fit(captionFor(c, p).text); });
+      var body = { post_id: c.id, title: c.title.slice(0, 200), caption: fit(c.caption), captions: caps };
+      var urls = c.media.map(function (m) { return m.src; }).filter(function (x) { return x && x.indexOf('/uploads/') === 0; }).slice(0, 10);
+      if (urls.length) { body.media_urls = urls; body.media_url = urls[0]; }
+      if (c.version !== null && c.version !== undefined) body.version = c.version;
+      var skipped = c.media.length - urls.length;
       u.busy = 'share'; u.fail = null; draw();
       return backend.mintReviewLink(body).then(function (r) {
         u.busy = null;
         var origin = (global.location && global.location.origin) || '';
-        u.shared = { url: origin + safePath(r.link_path || ''), expires_at: r.expires_at };
+        u.shared = { url: origin + safePath(r.link_path || ''), expires_at: r.expires_at,
+          note: cut ? 'The caption was longer than ' + LIM + ' characters, so the link shows the first ' + LIM + '.'
+            : (skipped > 0 ? skipped + ' picture' + (skipped === 1 ? ' is' : 's are') + ' not on this server and not in the link.' : '') };
         draw();
       }, function (err) { u.busy = null; u.fail = err.message; draw(); });
     }
@@ -1225,6 +1244,11 @@
           var a = S.cal.anchor;
           S.cal.anchor = S.cal.span === 'week' ? addDays(a, 7 * dir) : new Date(a.getFullYear(), a.getMonth() + dir, 1);
           if (S.cal.span === 'week') S.cal.sel = ymd(S.cal.anchor);
+          else {
+            // month view: the old selected day belongs to the month we left; select the 1st (today in the current month)
+            var n = opts.now || new Date();
+            S.cal.sel = S.cal.anchor.getFullYear() === n.getFullYear() && S.cal.anchor.getMonth() === n.getMonth() ? ymd(n) : ymd(S.cal.anchor);
+          }
         });
       },
       calToday: function () {
@@ -1516,7 +1540,7 @@
     function cssId(id) { return global.CSS && global.CSS.escape ? global.CSS.escape(id) : id; }
     function focusIn(sel) { var f = el.querySelector(sel); if (f && f.focus) f.focus(); }
     el.addEventListener('click', function (e) {
-      var t = e.target.closest && e.target.closest('[data-jbs-view],[data-jbs-verb],[data-jbs-platform],[data-jbs-expand],[data-jbs-cancel],[data-jbs-thread],[data-jbs-refresh],[data-jbs-mode],[data-jbs-compose],[data-jbs-compose-close],[data-jbs-unpick],[data-jbs-cal],[data-jbs-span],[data-jbs-day],[data-jbs-pick],[data-jbs-slide],[data-jbs-bulk],[data-jbs-pause],[data-jbs-practice],[data-jbs-mint],[data-jbs-copy]');
+      var t = e.target.closest && e.target.closest('[data-jbs-view],[data-jbs-verb],[data-jbs-platform],[data-jbs-expand],[data-jbs-cancel],[data-jbs-thread],[data-jbs-refresh],[data-jbs-mode],[data-jbs-compose],[data-jbs-compose-close],[data-jbs-unpick],[data-jbs-cal],[data-jbs-span],[data-jbs-day],[data-jbs-pick],[data-jbs-slide],[data-jbs-bulk],[data-jbs-pause],[data-jbs-practice],[data-jbs-cleardate],[data-jbs-mint],[data-jbs-copy]');
       if (!t || t === el || !el.contains(t)) return;
       var d = t.dataset;
       if (d.jbsView) return ctl.setView(d.jbsView);
@@ -1535,7 +1559,8 @@
       if (d.jbsPick) return ctl.calPick(d.jbsPick);
       if (d.jbsSlide) return ctl.slide(d.jbsSlide, +d.jbsDir || 1);
       if (d.jbsBulk) return ctl.bulkApprove();
-      if (d.jbsPause) return ctl.togglePause();
+      if (d.jbsCleardate) return ctl.act(d.jbsCleardate, 'cleardate');
+      if (d.jbsPause) return ctl.togglePause(d.jbsPause === 'pause' || d.jbsPause === 'resume' ? d.jbsPause : undefined);
       if (d.jbsPractice) return ctl.togglePractice();
       if (d.jbsMint) return ctl.mintShare(d.jbsMint);
       if (d.jbsCopy) {

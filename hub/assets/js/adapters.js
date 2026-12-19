@@ -815,6 +815,24 @@ function leadsStats(raws) {
   return { stats, recent };
 }
 
+/* ---------- spam caught (Plan > Spam) ----------
+   Website-form spam is the only spam kind the backend captures per business today: platform leads whose status is
+   "spam" (count from /leads/stats, newest from /leads?status=spam). Spam email, texts and calls have no capture
+   behind them, so they are `unbacked` and the view says so plainly instead of drawing a confident zero.
+   PII (email, phone, message) is never carried into the view model. */
+function spamCaught(raws) {
+  const K = 'spam.caught';
+  const [statsRaw, listRaw] = Array.isArray(raws) ? raws : [raws, null];
+  const st = need(K, statsRaw, 'stats');
+  const count = need(K, st, 'spam');
+  if (!Number.isFinite(count)) throw new ShapeError(K, 'stats.spam (number)');
+  const recent = listRaw ? needArray(K, listRaw, 'leads').map(l => ({
+    name: l.name || '—', site: l.source_site || '—', when: when(l.created_at),
+    kind: l.form_type ? `${cap(l.form_type)} form` : 'Website form'
+  })) : [];
+  return { forms: { count, recent } };
+}
+
 function leadsList(raw, ctx = {}) {
   const K = 'leads.list';
   const now = ctx.now || new Date();
@@ -859,10 +877,26 @@ const firstOf = (obj, candidates) => {
 };
 const initialsOf = name => String(name || '').trim().split(/\s+/).filter(Boolean)
   .slice(0, 2).map(w => w[0].toUpperCase()).join('') || '—';
+/** A date-only value ("2026-12-19") is a calendar DAY in the business's own timezone, never midnight UTC. */
+const DATE_ONLY = /^(\d{4})-(\d{2})-(\d{2})$/;
+export function parseDue(v) {
+  const m = typeof v === 'string' ? DATE_ONLY.exec(v.trim()) : null;
+  return { dt: m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : new Date(v), dateOnly: !!m };
+}
+/** Is this due value strictly in the past? A date-only due today is NOT overdue until the day has passed. */
+export function isPastDue(v, now) {
+  const { dt, dateOnly } = parseDue(v);
+  if (isNaN(dt)) return false;
+  if (!dateOnly) return dt < now;
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  return dt < today;
+}
 function dueLabel(due, now) {
-  const dt = new Date(due);
+  const { dt, dateOnly } = parseDue(due);
   if (isNaN(dt)) return '—';
-  const days = Math.round((dt.getTime() - now.getTime()) / 86400000);
+  const days = dateOnly
+    ? Math.round((dt.getTime() - new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()) / 86400000)
+    : Math.round((dt.getTime() - now.getTime()) / 86400000);
   if (days > 0) return `Due in ${days} day${days === 1 ? '' : 's'}`;
   if (days === 0) return 'Due today';
   return `Overdue ${-days} day${days === -1 ? '' : 's'}`;
@@ -1175,12 +1209,12 @@ function paymentsInvoices(raw, ctx = {}) {
   return {
     invoices: recs.map(r => {
       const rd = bizData(r);
+      // One invoice without an amount must not blank the whole list: that row shows '—' for the amount (never $0).
       const amount = firstOf(rd, ['amount', 'total', 'total_amount']);
-      if (amount === null) throw new ShapeError(K, 'data.amount');
       const rawStatus = String(firstOf(rd, ['status']) || '').toLowerCase();
       // An invoice with no status is shown as "Status not recorded"; a status is never guessed.
       const dueDate = firstOf(rd, ['due_on', 'due_date', 'due_at']);
-      const overdue = INV_UNPAID.has(rawStatus) && dueDate && new Date(dueDate) < now;
+      const overdue = INV_UNPAID.has(rawStatus) && dueDate && isPastDue(dueDate, now);
       const status = overdue ? 'overdue' : (rawStatus || 'unrecorded');
       const legacyName = rd.contact && rd.contact.data && firstOf(rd.contact.data, ['name']);
       const due = status === 'paid'
@@ -1190,7 +1224,7 @@ function paymentsInvoices(raw, ctx = {}) {
         number: firstOf(rd, ['number', 'invoice_number']) || '—',
         to: includedName(r) || legacyName || firstOf(rd, ['customer_name']) || '—',
         for: firstOf(rd, ['notes', 'description', 'memo']) || '—',
-        amount: finiteNum(amount),   // non-finite -> null: shown as '—', never "$NaN"
+        amount: amount === null ? null : finiteNum(amount),   // missing / non-finite -> null: shown as '—', never "$NaN"
         due, status,
         paid: status === 'paid' ? (firstOf(rd, ['payment_method', 'paid_via']) || '—') : null
       };
@@ -1366,25 +1400,27 @@ function inventoryStock(raws) {
     return item;
   });
 
+  // What a move type does to the count. A COUNT / SET move states what is on the shelf (absolute), so it REPLACES
+  // the running figure; it is never "adding 0". A type nobody recognises changes nothing and is counted, so the
+  // product is never shown as tracked on the strength of a move we could not read.
+  const IN_TYPES = new Set(['receive', 'in', 'return', 'restock', 'purchase', 'received']);
+  const OUT_TYPES = new Set(['use', 'out', 'consume', 'issue', 'used', 'sale', 'sold']);
+  const DELTA_TYPES = new Set(['adjust', 'adjustment']);
+  const SET_TYPES = new Set(['count', 'set', 'stocktake', 'physical_count', 'physical', 'recount', 'cycle_count',
+    'inventory_count', 'opening', 'opening_balance', 'initial', 'import']);
+  const norm = t => String(t || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+
   const recentMoves = [];
-  for (const r of moveRecs) {
+  const applied = [];
+  moveRecs.forEach((r, order) => {
     const d = bizData(r);
     const pid = String(firstOf(d, ['product_id']) || '').trim();
-    const rawType = String(firstOf(d, ['type']) || '').trim().toLowerCase();
+    const rawType = norm(firstOf(d, ['type']));
     const qty = finiteNum(d.qty);
     const dt = String(firstOf(d, ['date']) || r.created_at || '').slice(0, 10) || '—';
     const reason = firstOf(d, ['reason', 'notes']) || '—';
     const prod = pid ? byProdId.get(pid) : null;
-
-    if (prod && qty !== null) {
-      let delta = 0;
-      if (rawType === 'receive' || rawType === 'in' || rawType === 'return' || rawType === 'restock') delta = Math.abs(qty);
-      else if (rawType === 'use' || rawType === 'out' || rawType === 'consume' || rawType === 'issue') delta = -Math.abs(qty);
-      else if (rawType === 'adjust' || rawType === 'adjustment') delta = qty;
-      prod.on_hand = (prod.on_hand === null ? 0 : prod.on_hand) + delta;
-      prod.moves_count += 1;
-      if (dt !== '—' && (!prod.last_move_date || dt > prod.last_move_date)) prod.last_move_date = dt;
-    }
+    if (prod && qty !== null) applied.push({ prod, rawType, qty, dt, at: String(r.created_at || ''), order });
     recentMoves.push({
       id: String(r.id || ''),
       date: dt,
@@ -1394,6 +1430,19 @@ function inventoryStock(raws) {
       qty,
       reason
     });
+  });
+  // The running figure is computed OLDEST FIRST (the list arrives newest first), so a count replaces what came before it.
+  applied.sort((a, b) => (a.dt === b.dt ? 0 : (a.dt === '—' ? -1 : b.dt === '—' ? 1 : (a.dt < b.dt ? -1 : 1)))
+    || (a.at < b.at ? -1 : a.at > b.at ? 1 : 0) || (b.order - a.order));
+  for (const m of applied) {
+    const prod = m.prod;
+    if (SET_TYPES.has(m.rawType)) prod.on_hand = m.qty;
+    else if (IN_TYPES.has(m.rawType)) prod.on_hand = (prod.on_hand === null ? 0 : prod.on_hand) + Math.abs(m.qty);
+    else if (OUT_TYPES.has(m.rawType)) prod.on_hand = (prod.on_hand === null ? 0 : prod.on_hand) - Math.abs(m.qty);
+    else if (DELTA_TYPES.has(m.rawType)) prod.on_hand = (prod.on_hand === null ? 0 : prod.on_hand) + m.qty;
+    else { prod.unrecognized_moves = (prod.unrecognized_moves || 0) + 1; continue; }
+    prod.moves_count += 1;
+    if (m.dt !== '—' && (!prod.last_move_date || m.dt > prod.last_move_date)) prod.last_move_date = m.dt;
   }
 
   for (const it of items) {
@@ -2182,7 +2231,9 @@ function socPosts(raw) {
     const scheduled_at = p.scheduled_at || null;
     const published_at = p.published_at || null;
     const updated_at = p.updated_at || p.created_at || null;
-    const version_num = Number.isFinite(Number(p.version_num ?? p.version)) ? Number(p.version_num ?? p.version) : 1;
+    // the server's post card carries the version as a NUMBER in current_version; an edit must send it back (409 otherwise)
+    const verRaw = p.version_num ?? (typeof p.current_version === 'number' ? p.current_version : undefined) ?? p.version;
+    const version_num = Number.isFinite(Number(verRaw)) && Number(verRaw) > 0 ? Number(verRaw) : 1;
     const engagement = (p.metrics && typeof p.metrics === 'object') ? p.metrics
       : (p.analytics && typeof p.analytics === 'object') ? p.analytics : null;
     const reach = engagement && Number.isFinite(Number(engagement.reach ?? engagement.impressions))
@@ -3633,6 +3684,7 @@ export const ADAPTERS = {
   'ask.requests':       { fn: askRequests,      provides: ['requests','more'], unbacked: [] },
   'ask.history':        { fn: askHistory,       provides: ['empty','total','capped','counts','items'], unbacked: [] },
   'leads.stats':        { fn: leadsStats,       provides: ['stats','recent'], unbacked: [] },
+  'spam.caught':        { fn: spamCaught,       provides: ['forms'], unbacked: ['email','texts','calls'] },
   'leads.list':         { fn: leadsList,        provides: ['leads'], unbacked: [] },
   'crm.pipeline':       { fn: crmPipeline,      provides: ['contacts','deals','contacts_list','stages'], unbacked: ['value','value_display','stale'] },
   'jobs.list':          { fn: jobsList,         provides: ['jobs'], unbacked: [] },

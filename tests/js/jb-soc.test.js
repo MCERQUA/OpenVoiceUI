@@ -723,6 +723,86 @@ const LIST = 'GET /api/biz/v1/soc/posts?view=all';
         assert.ok(!agent.includes('data-jbs-practice'), 'the agent never switches it');
     });
 
+    await test('GPT-1 pause: the button promises a target state and a stale click never flips the other way', async () => {
+        const w = world({ [LIST]: [200, Object.assign(list([post()]), { settings: { pause_all: false } })],
+            'GET /api/biz/v1/soc/settings': [200, { pause_all: true, record_version: 9 }],
+            'PUT /api/biz/v1/soc/settings': [200, { pause_all: true }] });
+        await w.ctl.load(false);
+        const head = w.soc.headHtml(w.ctl.state, 'page');
+        assert.ok(/data-jbs-pause="pause"/.test(head) && head.includes('Pause all posting'));
+        // the page showed "Pause all posting", but posting was already paused elsewhere: the click must not resume it
+        await w.ctl.togglePause('pause');
+        assert.ok(!w.calls.some((c) => c.method === 'PUT'), 'already paused: nothing is written');
+        const r = world({ [LIST]: [200, Object.assign(list([post()]), { settings: { pause_all: true } })],
+            'GET /api/biz/v1/soc/settings': [200, { pause_all: false, record_version: 9 }],
+            'PUT /api/biz/v1/soc/settings': [200, { pause_all: false }] });
+        await r.ctl.load(false);
+        assert.ok(/data-jbs-pause="resume"/.test(r.soc.headHtml(r.ctl.state, 'page')));
+        await r.ctl.togglePause('resume');
+        assert.ok(!r.calls.some((c) => c.method === 'PUT'), 'a stale Resume click does not pause');
+    });
+
+    await test('GPT-2 a Postiz draft is not called Scheduled, and the practice message says only what happened', async () => {
+        const w = world({ [LIST]: [200, list([post({ effective_state: 'in_postiz', state: 'in_postiz', view: 'scheduled' })])] });
+        await w.ctl.load(false);
+        const html = w.last();
+        assert.ok(html.includes('Draft in Postiz'), 'labelled by what it is');
+        assert.ok(!/jbs-pill[^>]*>Scheduled</.test(html), 'not Scheduled');
+        for (const [dp, say, not] of [[false, 'not switched on', 'now go to Postiz as drafts'], [true, 'now go to Postiz as drafts', 'not switched on']]) {
+            const x = world({ [LIST]: [200, Object.assign(list([post()]), { settings: { publisher_mode: 'off' } })],
+                'GET /api/biz/v1/soc/settings': [200, { publisher_mode: 'off', record_version: 1 }],
+                'PUT /api/biz/v1/soc/settings': [200, { publisher_mode: 'dry_run' }] });
+            await x.ctl.load(false);
+            x.respond && x.respond();
+            x.ctl.state.settings = { publisher_mode: 'dry_run', draft_push: dp };
+            const banner = x.soc.listHtml({ view: 'all', cards: x.ctl.state.cards, counts: {}, ui: {}, loaded: true, settings: x.ctl.state.settings });
+            assert.ok(banner.includes(dp ? 'go to Postiz as drafts' : 'nothing is sent to Postiz'), banner.slice(0, 300));
+            assert.ok(!banner.includes(not));
+        }
+    });
+
+    await test('GPT-3 the review link carries every picture, the whole caption and the post version', async () => {
+        const long = 'x'.repeat(7000);
+        const many = post({ current_version: 5, content: Object.assign({}, post().content, { caption: long,
+            media: [{ src: '/uploads/a.jpg', kind: 'image' }, { src: '/uploads/b.jpg', kind: 'image' }] }) });
+        const w = world({ [LIST]: [200, list([many])],
+            'POST /api/review-links': [201, { token: 'T', token_id: 'rl_1', post_id: 'p1', link_path: '/review#t=T', expires_at: '2026-12-30T00:00:00Z' }] });
+        await w.ctl.load(false);
+        w.ctl.openForm('p1', 'share');
+        await w.ctl.mintShare('p1');
+        const b = w.calls.find((c) => c.url === '/api/review-links').body;
+        assert.deepStrictEqual(b.media_urls, ['/uploads/a.jpg', '/uploads/b.jpg']);
+        assert.strictEqual(b.caption.length, 7000, 'not cut at 5000');
+        assert.strictEqual(b.version, 5);
+        assert.strictEqual(w.ctl.state.ui.p1.shared.note, '', 'nothing was cut, so nothing is said');
+    });
+
+    await test('GPT-4 month view: moving months does not keep the old day selected', async () => {
+        const w = calWorld({ [LIST]: [200, list([])], [CAL]: [200, calAnswer({})], [INTEG]: [200, { accounts: [] }] }, { mode: 'calendar' });
+        await w.ctl.load(false);
+        w.ctl.calSelect('2026-12-18');
+        await w.ctl.calMove(1);
+        assert.strictEqual(w.ctl.state.cal.sel, '2027-01-01');
+        await w.ctl.calMove(-1);
+        assert.strictEqual(w.ctl.state.cal.sel, '2026-12-18', 'the current month selects today');
+        await w.ctl.calMove(-1);
+        assert.strictEqual(w.ctl.state.cal.sel, '2026-11-01');
+    });
+
+    await test('GPT-12 a passed date is flagged, can be cleared, and any open post can be dated again', async () => {
+        const old = post({ state: 'draft', effective_state: 'draft', view: 'drafts', scheduled_at: '2020-01-01T10:00:00Z' });
+        const w = world({ [LIST]: [200, list([old])],
+            'POST /api/biz/v1/soc/posts/p1/schedule': [200, Object.assign({}, old, { scheduled_at: null })] });
+        await w.ctl.load(false);
+        assert.ok(w.last().includes('The date on this post has passed'), 'the passed date is flagged on a dated draft');
+        w.ctl.openForm('p1', 'schedule');
+        const form = w.soc.cardHtml(w.ctl.state.cards[0], w.ctl.state.ui.p1);
+        assert.ok(form.includes('data-jbs-cleardate="p1"') && form.includes('Clear the date'));
+        await w.ctl.act('p1', 'cleardate');
+        const call = w.calls.find((c) => c.url.endsWith('/posts/p1/schedule'));
+        assert.deepStrictEqual(call.body, { clear: true });
+    });
+
     await test('a post with several pictures steps through them', async () => {
         const many = post({ content: Object.assign({}, post().content, { media: [{ src: '/uploads/a.jpg', kind: 'image' }, { src: '/uploads/b.jpg', kind: 'image' }] }) });
         const w = world({ [LIST]: [200, list([many])] });
