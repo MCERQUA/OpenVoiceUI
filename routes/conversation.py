@@ -2477,40 +2477,45 @@ def _conversation_inner():
     except Exception as _e:
         logger.warning(f'CURRENT_USER injection failed (non-fatal): {_e}')
 
-    # Inject [CANVAS_STYLE: ...] when the tenant has an active canvas style.
-    # Agents write page files directly (bypassing the pages API) and long
-    # sessions never re-read skills, so soft skill guidance is not enough —
-    # this per-turn tag is the enforcement that actually reaches the agent.
-    try:
-        from services.canvas_styles import get_active_style_id as _get_style_id
-        _style_id = _get_style_id()
-        if _style_id:
-            static_parts.append(
-                f'[CANVAS_STYLE: The user chose the "{_style_id}" design system for all '
-                f'canvas pages. BEFORE creating or restyling ANY canvas page you MUST '
-                f'read canvas-styles/ACTIVE-STYLE.md inside your canvas-pages directory '
-                f'(OpenClaw: /app/runtime/canvas-pages/canvas-styles/ACTIVE-STYLE.md; '
-                f'Hermes: /workspace/canvas-pages/canvas-styles/ACTIVE-STYLE.md) and start '
-                f'by cp-ing canvas-styles/active-template.html to the new page file, then '
-                f'edit the copy (keep its full <style> block — never retype the template). '
-                f'Never use the old dark default. '
-                f'Never use emoji as UI icons — use inline SVG.]'
-            )
-    except Exception as _se:
-        logger.warning(f'CANVAS_STYLE injection failed (non-fatal): {_se}')
+    # Tool-less stateless gateways (openrouter) send NO tools and inject their
+    # own NO_TOOLS_NOTE; skip the ~13 KB OpenClaw action/canvas/company static
+    # prompt block so prompt tokens stay compact and do not contradict NO_TOOLS_NOTE.
+    # [CURRENT_USER] above is kept so the model still knows who is speaking.
+    if gateway_id != 'openrouter':
+        # Inject [CANVAS_STYLE: ...] when the tenant has an active canvas style.
+        # Agents write page files directly (bypassing the pages API) and long
+        # sessions never re-read skills, so soft skill guidance is not enough —
+        # this per-turn tag is the enforcement that actually reaches the agent.
+        try:
+            from services.canvas_styles import get_active_style_id as _get_style_id
+            _style_id = _get_style_id()
+            if _style_id:
+                static_parts.append(
+                    f'[CANVAS_STYLE: The user chose the "{_style_id}" design system for all '
+                    f'canvas pages. BEFORE creating or restyling ANY canvas page you MUST '
+                    f'read canvas-styles/ACTIVE-STYLE.md inside your canvas-pages directory '
+                    f'(OpenClaw: /app/runtime/canvas-pages/canvas-styles/ACTIVE-STYLE.md; '
+                    f'Hermes: /workspace/canvas-pages/canvas-styles/ACTIVE-STYLE.md) and start '
+                    f'by cp-ing canvas-styles/active-template.html to the new page file, then '
+                    f'edit the copy (keep its full <style> block — never retype the template). '
+                    f'Never use the old dark default. '
+                    f'Never use emoji as UI icons — use inline SVG.]'
+                )
+        except Exception as _se:
+            logger.warning(f'CANVAS_STYLE injection failed (non-fatal): {_se}')
 
-    # Inject [COMPANY_SYSTEM: ...] (client-backend-design.md §12, host 250).
-    # Compact (<300 chars), tenant-only (own allowlisted section slugs only, zero PII).
-    try:
-        _cs_tag = build_company_system_tag()
-        if _cs_tag:
-            static_parts.append(_cs_tag)
-    except Exception as _cse:
-        logger.warning(f'COMPANY_SYSTEM injection failed (non-fatal): {_cse}')
+        # Inject [COMPANY_SYSTEM: ...] (client-backend-design.md §12, host 250).
+        # Compact (<300 chars), tenant-only (own allowlisted section slugs only, zero PII).
+        try:
+            _cs_tag = build_company_system_tag()
+            if _cs_tag:
+                static_parts.append(_cs_tag)
+        except Exception as _cse:
+            logger.warning(f'COMPANY_SYSTEM injection failed (non-fatal): {_cse}')
 
-    # Inject voice assistant instructions so the agent knows about action tags.
-    # This must be in-app (not workspace files) so it works out of the box.
-    static_parts.append(_load_voice_system_prompt())
+        # Inject voice assistant instructions so the agent knows about action tags.
+        # This must be in-app (not workspace files) so it works out of the box.
+        static_parts.append(_load_voice_system_prompt())
 
     # ── Context-bloat guard: dedup the static block (see module docstring at
     # _ctx_static_cache). Full block goes out when its content changes, on
