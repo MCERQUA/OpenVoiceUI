@@ -55,7 +55,8 @@ export const customers = {
     const s = st.ok ? st.data.stats : null;
     return `
     ${pageHead({ eyebrow: 'Customers', title: 'Leads',
-      sub: 'Every enquiry from your website forms, in one list.' })}
+      sub: 'Every enquiry from your website forms, in one list.',
+      actions: s && Number.isFinite(s.spam) ? [{ label: s.spam > 0 ? `Spam folder (${s.spam})` : 'Spam folder', icon: 'shield', href: '#/plan/spam-folder' }] : [] })}
     ${s ? filterbar([
       { label: 'All', count: s.total }, { label: 'New', count: s.new_count },
       { label: 'Contacted', count: s.contacted }, { label: 'Quoted', count: s.quoted },

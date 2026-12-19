@@ -75,10 +75,15 @@ export const SOURCES = {
   'course.state':    { live:`${BASE}/course/state`,       fixture:'course.json',        ready:'live' },
   // spam checklist: per-business tenant-scoped endpoint (GET /api/biz/v1/spam/checklist),
   // fed from docs/jambot/client-spam-reduction-checklist.md + each tenant's own measured audit state.
-  // spam caught: form spam is REAL per-business data (platform leads with status=spam); the stats call gives the count,
-  // the list the newest caught entries. Email / text / call spam have no capture behind them yet (honest empty in the view).
-  'spam.caught':     { live:[[`${BASE}/leads/stats`, { exclude_test: 'true' }], [`${BASE}/leads`, { status: 'spam', exclude_test: 'true', limit: 25 }]],
+  // spam caught + Spam folder: the business's own leads whose status is "spam", read through the common backend
+  // (GET /api/biz/v1/lead?where={"status":"spam"}, tenant bound server-side, paged to the end with all:true). Same list for the
+  // Spam page counts and the folder, so "See all N" always matches what the folder shows.
+  'spam.caught':     { live:[[`${BIZ_BASE}/lead`, { where: JSON.stringify({ status: 'spam' }), all: true, limit: 500, sort: '-received_at' }]],
                                                           fixture:null,                 ready:'live' },
+  'spam.folder':     { live:[[`${BIZ_BASE}/lead`, { where: JSON.stringify({ status: 'spam' }), all: true, limit: 500, sort: '-received_at' }]],
+                                                          fixture:null,                 ready:'live' },
+  // spam phone calls: counts + newest calls flagged spam from the business's own recorded line (404 = no line / no records)
+  'spam.calls':      { live:`${BIZ_BASE}/spam/calls`,   fixture:null,                 ready:'live' },
   'spam.checklist':  { live:`${BIZ_BASE}/spam/checklist`, fixture:'spam-checklist.json', ready:'live' },
   'course.next':     { live:`${BASE}/course/next`,        fixture:'course-next.json',   ready:'live' },
   'seo.snapshots':   { live:`${BASE}/seo/snapshots`,      fixture:'seo.json',           ready:'live',
@@ -624,6 +629,25 @@ export async function markLeadOutcome(id, outcome) {
   } catch (e) { return { ok: false, error: 'the server could not be reached' }; }
 }
 
+/* Spam folder "Not spam": POST /api/biz/v1/lead/<id>/not-spam. The server moves ONLY a spam lead back to new (anything else
+   is left alone), for this business only, and writes an audit row. The answer is what the server did, never what was tapped.
+   Never throws: {ok:true, recovered, already} or {ok:false, error}. Live mode only. */
+export async function markNotSpam(id) {
+  if (MODE !== 'live') return { ok: false, error: 'this works only on a live business hub' };
+  if (!/^[1-9]\d{0,17}$/.test(String(id))) return { ok: false, error: 'this item has no id' };
+  try {
+    const res = await fetch(`${BIZ_BASE}/lead/${encodeURIComponent(String(id))}/not-spam`, {
+      method: 'POST', credentials: 'same-origin',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' }, body: '{}'
+    });
+    if (!res.ok) return { ok: false, error: plainHttp(res.status), status: res.status };
+    const j = await res.json().catch(() => null);
+    if (!j || typeof j.recovered !== 'boolean') return { ok: false, error: 'the server did not confirm the change' };
+    cache.clear(); rawCache.clear();   // Leads, the Spam folder and the counts must re-read what the server now holds
+    return { ok: true, recovered: j.recovered, already: j.already === true };
+  } catch (e) { return { ok: false, error: 'the server could not be reached' }; }
+}
+
 /* ---- Connector Card state (connector-card.js). No tenant is ever sent: the server derives the business from the
    authenticated session. Never throws; {ok:true, byId} or {ok:false, error}. Live mode only (fixture mode has no real business). */
 let connectorsP = null;
@@ -994,6 +1018,48 @@ export async function createRecord(collection, data, fetchImpl = globalThis.fetc
     });
     const j = await res.json().catch(() => null);
     if (!res.ok) return { ok: false, status: res.status, error: (j && (j.message || j.error)) || plainHttp(res.status) };
+    cache.clear(); rawCache.clear();
+    return { ok: true, status: res.status, record: j };
+  } catch (_) {
+    return { ok: false, status: 0, error: 'the server could not be reached' };
+  }
+}
+
+/** "Your company" profile: the ONE company record on the common backend (GET/POST/PATCH /api/biz/v1/company; the
+    server fixes the tenant, audits every write in the record timeline). Nothing is kept in the browser.
+    loadCompany -> {ok, record|null}; saveCompany(record|null, data, clear) -> POST when none exists yet, else PATCH with
+    If-Match so a change made elsewhere (the agent, another device) is a 409, never a silent overwrite. Never throws. */
+export async function loadCompany(fetchImpl = globalThis.fetch) {
+  if (MODE !== 'live') return { ok: false, status: 0, error: 'this is the demo', demo: true };
+  try {
+    const res = await fetchImpl(`${BIZ_BASE}/company?limit=1`, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+    const j = await res.json().catch(() => null);
+    if (!res.ok) return { ok: false, status: res.status, error: plainHttp(res.status) };
+    const rec = j && Array.isArray(j.records) && j.records.length ? j.records[0] : null;
+    return { ok: true, record: rec };
+  } catch (_) {
+    return { ok: false, status: 0, error: 'the server could not be reached' };
+  }
+}
+
+export async function saveCompany(record, data, clear = [], fetchImpl = globalThis.fetch) {
+  if (MODE !== 'live') return { ok: false, status: 0, error: 'saving works on your own business hub; this is the demo' };
+  try {
+    const headers = { Accept: 'application/json', 'Content-Type': 'application/json' };
+    let url = `${BIZ_BASE}/company`, method = 'POST';
+    const body = { data, source: { channel: 'web', ref: 'hub' } };
+    if (record && record.id) {
+      url += `/${encodeURIComponent(record.id)}`; method = 'PATCH';
+      headers['If-Match'] = String(record.version);
+      if (clear.length) body.clear = clear;
+    }
+    const res = await fetchImpl(url, { method, credentials: 'same-origin', headers, body: JSON.stringify(body) });
+    const j = await res.json().catch(() => null);
+    if (!res.ok) {
+      const error = res.status === 409 ? 'This was changed somewhere else a moment ago. Reload the page, then make your change again.'
+        : (j && (j.message || j.error)) || plainHttp(res.status);
+      return { ok: false, status: res.status, error };
+    }
     cache.clear(); rawCache.clear();
     return { ok: true, status: res.status, record: j };
   } catch (_) {

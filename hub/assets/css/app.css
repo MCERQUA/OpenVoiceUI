@@ -1702,3 +1702,52 @@ tr.is-new,.row.is-new,.mediacard.is-new,.feedcard.is-new{animation:cform-flash 4
 .apop__lbl{font-size:12px;color:var(--on-surface-variant)}
 .apop__val{font-size:15px;font-weight:600;overflow-wrap:anywhere}
 @media (min-width:720px){.apop__facts{grid-template-columns:repeat(3,1fr)}}
+
+/* ---------- Spam folder (views/spam-folder.js): tap to open, full details, Not spam ---------- */
+.spamitem{border-bottom:1px solid var(--outline-variant)}
+.spamitem:last-child{border-bottom:0}
+.spamitem__sum{display:flex;align-items:center;gap:12px;min-height:56px;padding:10px 16px;cursor:pointer;list-style:none}
+.spamitem__sum::-webkit-details-marker{display:none}
+.spamitem__sum:focus-visible{outline:2px solid #3b82f6;outline-offset:-2px}
+.spamitem__icon{flex:none;width:36px;height:36px;border-radius:10px;background:var(--surface-container);display:grid;place-items:center}
+.spamitem__main{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.spamitem__title{font-weight:600;overflow-wrap:anywhere}
+.spamitem__meta{font-size:13px;color:var(--on-surface-variant);overflow-wrap:anywhere}
+.spamitem__chev{flex:none;transition:transform .15s}
+.spamitem[open] .spamitem__chev{transform:rotate(180deg)}
+.spamitem__body{padding:4px 16px 16px;display:grid;gap:10px}
+.spamitem__field{padding:10px 12px;border-radius:10px;background:var(--surface-container)}
+.spamitem__lbl{font-size:12px;color:var(--on-surface-variant)}
+.spamitem__val{font-size:15px;white-space:pre-wrap;overflow-wrap:anywhere}
+.spamitem__actions{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.spamitem__actions .btn{min-height:44px}
+.spamitem__hint{font-size:13px;color:var(--on-surface-variant)}
+.spamitem__msg{flex:1 1 100%;padding:10px 12px;border-radius:10px;font-size:14px;background:var(--bad-bg,#fde8e8);color:var(--bad,#b3261e)}
+.sr-only{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+
+/* ---- Your company (company.js) ---- */
+.co-sect{margin-bottom:16px}
+.co-sub{margin:0 0 14px;font-size:14px;color:var(--on-surface-variant);line-height:1.5}
+.co-grid{display:grid;grid-template-columns:1fr;gap:12px}
+@media (min-width:700px){.co-grid{grid-template-columns:repeat(2,1fr)}}
+.co-field{margin-bottom:12px}.co-gap{margin-top:16px}
+.co-hint{font-size:12.5px;color:var(--outline);margin-top:5px}
+.co-note{padding:12px 14px;border-radius:12px;background:var(--surface-container,#efe9e0);font-size:14px;color:var(--on-surface-variant);margin-bottom:16px}
+.co-note--bad{background:var(--bad-bg,#fde8e8);color:var(--bad,#b3261e)}
+.co-prefix{display:flex;align-items:stretch}.co-prefix span{display:flex;align-items:center;padding:0 12px;border:1px solid var(--outline-variant);border-right:0;border-radius:10px 0 0 10px;background:var(--surface-container,#efe9e0)}
+.co-prefix .cform__ctl{border-radius:0 10px 10px 0}
+.co-row{border:1px solid var(--outline-variant);border-radius:12px;padding:12px;margin-bottom:12px;display:flex;flex-direction:column;gap:10px}
+.co-row__cells{display:grid;grid-template-columns:1fr;gap:10px}
+@media (min-width:700px){.co-row__cells{grid-template-columns:repeat(2,1fr)}.co-cell--wide{grid-column:1/-1}}
+.co-row__del{align-self:flex-end;min-height:44px}
+.co-empty{font-size:14px;color:var(--outline);padding:4px 0 12px}
+.co-add{min-height:44px}
+.co-chips{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px}
+.co-chip{display:inline-flex;align-items:center;gap:2px;padding:4px 4px 4px 12px;border-radius:999px;background:var(--surface-container,#efe9e0);font-size:14px}
+.co-chip__x{min-width:44px;min-height:44px;margin:-8px 0;border:0;background:none;color:inherit;cursor:pointer;display:inline-flex;align-items:center;justify-content:center}
+.co-chip__x .material-symbols-outlined{font-size:18px}
+.co-chipadd{display:flex;gap:8px}.co-chipadd .btn{min-height:44px}
+.co-savebar{position:sticky;bottom:calc(var(--tabbar-height,64px) + 8px + env(safe-area-inset-bottom));display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;border-radius:14px;background:var(--surface);border:1px solid var(--outline-variant);box-shadow:0 4px 18px rgba(0,0,0,.12)}
+.co-savebar__btn{min-height:44px;min-width:110px}
+.co-savebar__msg{font-size:14px;overflow-wrap:anywhere}
+.co-savebar__msg--ok{color:var(--ok,#1b7f3b)}.co-savebar__msg--bad{color:var(--bad,#b3261e)}.co-savebar__msg--warn{color:var(--warn,#8a5a00)}

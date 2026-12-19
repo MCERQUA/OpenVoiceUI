@@ -815,22 +815,45 @@ function leadsStats(raws) {
   return { stats, recent };
 }
 
-/* ---------- spam caught (Plan > Spam) ----------
-   Website-form spam is the only spam kind the backend captures per business today: platform leads whose status is
-   "spam" (count from /leads/stats, newest from /leads?status=spam). Spam email, texts and calls have no capture
-   behind them, so they are `unbacked` and the view says so plainly instead of drawing a confident zero.
-   PII (email, phone, message) is never carried into the view model. */
-function spamCaught(raws) {
+/* ---------- spam caught + Spam folder (Plan > Spam) ----------
+   Website-form spam = the business's own leads whose status is "spam" (biz/v1 lead list, read through the lead system).
+   The owner is looking at their OWN data behind their own login, so the folder carries what was caught (name, email, phone,
+   message, form, site, date, reason). Nothing is invented: a missing field stays null and the view says "not given";
+   the reason is only what the lead system stored (spam_reason), else null. Spam email / texts have no capture (unbacked). */
+const MAX_FOLDER_TEXT = 4000;
+function spamItem(r) {
+  const d = (r && r.data) || {};
+  const txt = v => (v === null || v === undefined || v === '' ? null : String(v).slice(0, MAX_FOLDER_TEXT));
+  const id = String(r && r.id || '');
+  return {
+    id: /^[1-9]\d{0,17}$/.test(id) ? id : null,
+    name: txt(d.name), email: txt(d.email), phone: txt(d.phone), message: txt(d.description), notes: txt(d.notes),
+    site: txt(d.lead_source), form: txt(d.form_type), reason: txt(d.spam_reason),
+    received_at: txt(d.received_at || r.created_at), when: when(d.received_at || r.created_at)
+  };
+}
+function spamFolder(raw) {
+  const K = 'spam.folder';
+  const items = needArray(K, Array.isArray(raw) ? raw[0] : raw, 'records').map(spamItem);
+  return { total: items.length, items };
+}
+function spamCaught(raw) {
   const K = 'spam.caught';
-  const [statsRaw, listRaw] = Array.isArray(raws) ? raws : [raws, null];
-  const st = need(K, statsRaw, 'stats');
-  const count = need(K, st, 'spam');
-  if (!Number.isFinite(count)) throw new ShapeError(K, 'stats.spam (number)');
-  const recent = listRaw ? needArray(K, listRaw, 'leads').map(l => ({
-    name: l.name || '—', site: l.source_site || '—', when: when(l.created_at),
-    kind: l.form_type ? `${cap(l.form_type)} form` : 'Website form'
-  })) : [];
-  return { forms: { count, recent } };
+  const items = needArray(K, Array.isArray(raw) ? raw[0] : raw, 'records').map(spamItem);
+  return { forms: { count: items.length, recent: items.slice(0, 5) } };
+}
+function spamCalls(raw) {
+  const K = 'spam.calls';
+  const c = need(K, raw, 'counts');
+  for (const f of ['total', 'screened', 'kept', 'spam', 'sales', 'skipped_other']) {
+    if (!Number.isFinite(c[f]) || c[f] < 0) throw new ShapeError(K, `counts.${f} (number)`);
+  }
+  const recent = needArray(K, raw, 'recent_spam').map(e => ({
+    when: when(e.started), last4: /^\d{4}$/.test(String(e.caller_last4)) ? String(e.caller_last4) : '—',
+    reason: e.reason === 'sales' ? 'Sales call' : 'Spam call', seconds: Number.isFinite(e.recording_s) ? e.recording_s : null
+  }));
+  return { counts: { total: c.total, screened: c.screened, kept: c.kept, spam: c.spam, sales: c.sales, skipped_other: c.skipped_other },
+           screened: c.screened > 0, recent };
 }
 
 function leadsList(raw, ctx = {}) {
@@ -3684,7 +3707,9 @@ export const ADAPTERS = {
   'ask.requests':       { fn: askRequests,      provides: ['requests','more'], unbacked: [] },
   'ask.history':        { fn: askHistory,       provides: ['empty','total','capped','counts','items'], unbacked: [] },
   'leads.stats':        { fn: leadsStats,       provides: ['stats','recent'], unbacked: [] },
-  'spam.caught':        { fn: spamCaught,       provides: ['forms'], unbacked: ['email','texts','calls'] },
+  'spam.caught':        { fn: spamCaught,       provides: ['forms'], unbacked: ['email','texts'] },
+  'spam.folder':        { fn: spamFolder,       provides: ['total','items'], unbacked: [] },
+  'spam.calls':         { fn: spamCalls,        provides: ['counts','screened','recent'], unbacked: [] },
   'leads.list':         { fn: leadsList,        provides: ['leads'], unbacked: [] },
   'crm.pipeline':       { fn: crmPipeline,      provides: ['contacts','deals','contacts_list','stages'], unbacked: ['value','value_display','stale'] },
   'jobs.list':          { fn: jobsList,         provides: ['jobs'], unbacked: [] },

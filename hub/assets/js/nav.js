@@ -35,7 +35,8 @@ export const NAV = [
       { id: 'your-turn',label: 'Your Turn',   view: 'plan.yourTurn' },
       { id: 'modules',  label: 'The 12 steps',view: 'plan.modules' },
       { id: 'wins',     label: 'Wins',        view: 'plan.wins' },
-      { id: 'spam',     label: 'Spam checklist', view: 'plan.spam' }
+      { id: 'spam',     label: 'Spam checklist', view: 'plan.spam' },
+      { id: 'spam-folder', label: 'Spam folder', view: 'plan.spamFolder' }
     ]
   },
   {
