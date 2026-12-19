@@ -1265,13 +1265,20 @@ def register_routes(bp, api, ctx):
         if when is None:
             raise _err(422, 'bad_datetime', 'scheduled_at must be an ISO date-time')
         s = effective_state(p)
-        if s not in PRE_PUBLISH:
+        # A post whose must-go-out-by date passed is 'expired' only because of that date; its stored state is still
+        # pre-publish, so a new date brings it back (post_by moves to the new time).
+        lapsed = s == 'expired' and p['data'].get('state') in PRE_PUBLISH
+        if s not in PRE_PUBLISH and not lapsed:
             raise _err(409, 'bad_state', f'The schedule cannot change now (it is {s})')
         pb = _dt(p['data'].get('post_by'))
-        if pb and when > pb:
-            raise _err(422, 'after_post_by', 'That time is after the must-go-out-by time')
+        if lapsed and when <= _now():
+            raise _err(422, 'date_in_past', 'Pick a day that has not passed yet')
         source = src(b, agent)
         patch = {'scheduled_at': _iso(when)}
+        if pb and when > pb:
+            if not lapsed:
+                raise _err(422, 'after_post_by', 'That time is after the must-go-out-by time')
+            patch['post_by'] = _iso(when)
         if isinstance(b.get('tz'), str) and b['tz'].strip():
             patch['tz'] = b['tz'].strip()[:64]
         note = b.get('note')

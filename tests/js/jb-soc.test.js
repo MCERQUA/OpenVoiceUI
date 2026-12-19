@@ -87,7 +87,7 @@ const LIST = 'GET /api/biz/v1/soc/posts?view=all';
             assert.ok(html.includes('data-jbs-card="' + soc.esc(c.id) + '"'), 'card ' + c.id);
             assert.ok(html.includes(soc.esc(c.title)), 'title of ' + c.id);
             const card = soc.cardHtml(c, {});
-            assert.ok(card.indexOf('jbs-media') < card.indexOf('jbs-post__title'), 'the picture leads the card');
+            assert.ok(card.indexOf('jbs-post__title') < card.indexOf('jbs-caption') && card.indexOf('jbs-caption') < card.indexOf('class="jbs-media'), 'title, then the words, then the picture, like a real post');
         }
     });
 
@@ -118,6 +118,28 @@ const LIST = 'GET /api/biz/v1/soc/posts?view=all';
         assert.ok(soc.cardHtml(c, { platform: 'instagram' }).includes('IG words'));
         assert.ok(soc.cardHtml(c, {}).includes('Stay warm this winter.'));
         assert.ok(soc.cardHtml(c, {}).includes('data-jbs-platform="instagram"'));
+    });
+
+    await test('a shared caption with platform headings is split: each tab shows only its own words', () => {
+        const soc = load();
+        const cap = 'FACEBOOK:\nfb words\n\n#tag\n\nINSTAGRAM:\nig words\n\nGOOGLE BUSINESS:\ngoogle words';
+        const c = soc.normalizeCard(post({ content: { caption: cap, per_platform: {}, platforms: ['facebook', 'instagram', 'google_business'], media: [] } }));
+        assert.ok(soc.captionFor(c, 'google_business').text === 'google words', 'Google tab is Google words');
+        assert.ok(!soc.cardHtml(c, { platform: 'google_business' }).includes('FACEBOOK'), 'no Facebook text on the Google tab');
+        assert.ok(soc.cardHtml(c, { platform: 'facebook' }).includes('fb words') && !soc.cardHtml(c, { platform: 'facebook' }).includes('ig words'));
+        assert.ok(soc.cardHtml(c, {}).includes('Each tab is the words for that platform'), 'the tabs say what they do');
+        const plain = soc.normalizeCard(post({ content: { caption: 'Plain one.\nNote: call us', per_platform: {}, platforms: ['facebook', 'instagram'], media: [] } }));
+        assert.strictEqual(soc.captionFor(plain, 'instagram').text, 'Plain one.\nNote: call us', 'negative: no headings, shared caption stays whole');
+    });
+
+    await test('a post whose date passed says it was NOT posted and offers a new date', () => {
+        const soc = load();
+        const c = soc.normalizeCard(post({ state: 'awaiting_approval', effective_state: 'expired', view: 'drafts', post_by: '2020-01-01T00:00:00Z', you: { role: 'owner', can_approve: false, can_edit: false } }));
+        const html = soc.cardHtml(c, {});
+        assert.ok(html.includes('was not posted') && html.includes('Pick a new date'), 'plain words + next action');
+        assert.ok(html.includes('data-jbs-verb="schedule"'), 'the date button is offered');
+        const done = soc.cardHtml(soc.normalizeCard(post({ state: 'published', effective_state: 'published', view: 'published', you: { role: 'owner', can_approve: false, can_edit: false } })), {});
+        assert.ok(!done.includes('was not posted'), 'negative: a published post never says it was not posted');
     });
 
     await test('Approve sends the version the person saw, then shows the server\'s card', async () => {

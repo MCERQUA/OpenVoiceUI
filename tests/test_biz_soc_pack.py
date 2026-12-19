@@ -392,6 +392,19 @@ def test_a_post_past_its_must_go_out_time_cannot_be_approved(world):
     assert r.status_code == 409 and r.get_json()['code'] == 'post_by_passed'
 
 
+def test_a_lapsed_post_gets_a_new_date_and_comes_back(world):
+    a = world['a']
+    p = _new(a, post_by='2020-01-01T00:00:00Z')
+    assert _get(a, p['id'])['effective_state'] == 'expired'
+    # negative control: a date still in the past is refused
+    r = a.team('POST', f"{S}/posts/{p['id']}/schedule", json={'scheduled_at': '2021-01-01T10:00:00Z'})
+    assert r.status_code == 422 and r.get_json()['code'] == 'date_in_past'
+    r = a.team('POST', f"{S}/posts/{p['id']}/schedule", json={'scheduled_at': '2099-12-20T10:00:00Z'})
+    assert r.status_code == 200, r.get_json()
+    got = _get(a, p['id'])
+    assert got['effective_state'] != 'expired' and got['post_by'].startswith('2099-12-20')
+
+
 def test_reject_withdraw_restore_keep_everything(world):
     a = world['a']
     p = _new(a)
