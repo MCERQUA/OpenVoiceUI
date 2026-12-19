@@ -5501,11 +5501,15 @@ connectAiradio();
                                 // devtools only. Never echo a raw gateway/exception string.
                                 if (data.type === 'error') {
                                     console.error('Stream error:', data.code || data.error);
-                                    if (data.code === 'busy' || data.code === 'budget') {
-                                        // Definitive failure: say so at once, free the mic, no reconnect wait.
+                                    const _isOpenRouter = window._gatewayState?.gateway_id === 'openrouter';
+                                    if (data.code === 'busy' || data.code === 'budget' || _isOpenRouter) {
+                                        // Definitive failure (or stateless openrouter, which has no
+                                        // persistent WS to reconnect): say so at once, free the mic.
                                         const _msg = data.code === 'busy'
                                             ? 'That model is busy right now — please try again.'
-                                            : 'That answer ran out of room — please try again.';
+                                            : data.code === 'budget'
+                                                ? 'That answer ran out of room — please try again.'
+                                                : 'That model hit a temporary error — please try again.';
                                         ActionConsole.addEntry('system', _msg);
                                         this.addSystemMessage(_msg);
                                         TranscriptPanel.removeThinking();

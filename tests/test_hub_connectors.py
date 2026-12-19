@@ -18,7 +18,7 @@ import json
 import os
 import re
 import threading
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -740,3 +740,43 @@ def test_invite_sent_refused_locally_when_no_mesh_domain(monkeypatch, tmp_path):
     r = c.post('/connect/v1/connectors/google_ads/invite-sent')
     assert r.status_code == 503 and r.get_json()['code'] == 'mesh_not_configured'
     assert dispatched == []
+
+
+def test_social_connector_offers_the_minted_postiz_connect_link(monkeypatch, tmp_path):
+    """2026-12-19: the Hub's Connect button opens THIS business's own minted Postiz connect link (platform OAuth URL
+    from feed-inbound/social-connect.json); a link written for another business, or an expired one, is never shown;
+    the static HUB_SOCIAL_CONNECT_URL stays the fallback."""
+    db_dir = tmp_path / 'tenant_db'
+    (db_dir / 'feed-inbound').mkdir(parents=True)
+    monkeypatch.delenv('POSTIZ_OWNER_MAP', raising=False)
+    monkeypatch.setenv('HUB_SOCIAL_CONNECT_URL', 'https://connect.social.example/start')
+    app = _make_app(monkeypatch, tenant='tenant-a', owner_map_path=None)
+    app.config['POSTIZ_OWNER_MAP'] = None
+    app.config['BIZ_DB_DIR'] = str(db_dir)
+    _as_clerk(monkeypatch, OWNER_A)
+    c = app.test_client()
+    fb = 'https://www.facebook.com/v25.0/dialog/oauth?client_id=1&state=abc123'
+    soon = (datetime.now(timezone.utc) + timedelta(minutes=50)).isoformat(timespec='seconds').replace('+00:00', 'Z')
+
+    def write(tenant, url, exp=soon):
+        (db_dir / 'feed-inbound' / 'social-connect.json').write_text(json.dumps({
+            'schema': 'feed-inbound/1', 'tenant': tenant, 'links': [
+                {'platform': 'facebook', 'url': url, 'expires_at': exp}]}), encoding='utf-8')
+
+    write('tenant-a', fb)
+    j = c.get('/api/connect/v1/connectors/social').get_json()
+    assert j['status'] == 'not_connected' and j['connect_url'] == fb
+    # a populated channel slice still offers the link (add another page)
+    (db_dir / 'feed-inbound' / 'social-channels.json').write_text(json.dumps({
+        'schema': 'feed-inbound/1', 'tenant': 'tenant-a',
+        'as_of': datetime.now(timezone.utc).isoformat(timespec='seconds').replace('+00:00', 'Z'),
+        'channels': [{'id': 'ch1', 'name': 'Tenant A FB', 'platform': 'facebook'}]}), encoding='utf-8')
+    j = c.get('/api/connect/v1/connectors/social').get_json()
+    assert j['connected'] is True and j['connect_url'] == fb
+    (db_dir / 'feed-inbound' / 'social-channels.json').unlink()
+    # negative: another business's link, an expired link, a foreign host -> fallback env URL, never the bad link
+    for bad in (lambda: write('tenant-b', fb), lambda: write('tenant-a', fb, exp='2020-01-01T00:00:00Z'),
+                lambda: write('tenant-a', 'https://evil.example/oauth?state=abc123')):
+        bad()
+        j = c.get('/api/connect/v1/connectors/social').get_json()
+        assert j['connect_url'] == 'https://connect.social.example/start', j

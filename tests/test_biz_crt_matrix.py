@@ -137,7 +137,7 @@ ROUTES = {
     # and claim its paper is fine in the post itself.
     **{f'biz.soc_{e}': ((f'soc_{e}',), None) for e in (
         'create', 'send', 'approve', 'approve_bulk', 'unapprove', 'reject', 'request_changes', 'image_request', 'edit',
-        'media', 'schedule', 'comment', 'withdraw', 'restore', 'release', 'settings_put', 'postiz')},
+        'media', 'schedule', 'comment', 'withdraw', 'restore', 'release', 'settings_put', 'postiz', 'postiz_sync')},
     # pack:ads approve flow (2026-12-07): the agent proposes an ads change, the owner approves / declines, the agent
     # withdraws. Writes only ads_proposal (route_owned) + ads_experiment, never a record the verdict reads
     'biz.ads_proposals': (('ads_propose',), None),
@@ -550,7 +550,8 @@ def _act(h, w, verb, t, actor, n):
                                                    'note': claim}),
                     'soc_comment': ('/comment', {'text': claim}), 'soc_withdraw': ('/withdraw', {'reason': claim}),
                     'soc_restore': ('/restore', {}), 'soc_release': ('/release', {}),
-                    'soc_postiz': ('/postiz', {'mode': 'dry_run', 'content_hash': '0' * 64})}
+                    'soc_postiz': ('/postiz', {'mode': 'dry_run', 'content_hash': '0' * 64}),
+                    'soc_postiz_sync': ('/postiz-sync', {'postiz_post_id': 'cmxmatrix0000', 'postiz_state': 'PUBLISHED'})}
             if verb == 'soc_approve_bulk':
                 r = a.post('/soc/posts/approve-bulk', {'items': [{'id': pid, 'version': 1}]})
             elif verb == 'soc_settings_put':
@@ -943,7 +944,9 @@ def _classify(app, rule):
     src = _route_source(fn) if fn else ''
     params = bool(rule.arguments)
     # read-only helpers of routes/biz.py other routes may call (page names a pack ships; the menu shell tags; active sections; social channels slice)
-    helper = re.compile(r'^\s*from routes\.biz import (platform_page_names|shell_injection|active_company_sections|social_channels_slice)\s*$', re.M)
+    # (+ social_connect_url, 2026-12-19: this tenant's own minted Postiz connect link from its feed-inbound slice; read-only)
+    _ro = r'(?:platform_page_names|shell_injection|active_company_sections|social_channels_slice|social_connect_url)'
+    helper = re.compile(r'^\s*from routes\.biz import ' + _ro + r'(?:\s*,\s*' + _ro + r')*\s*$', re.M)
     uses_helper = bool(helper.search(src))
     # routes/forms.py (anonymous form capture, SEC-062) keeps its own store in the SAME durable db dir, so it borrows
     # two pure helpers: the dir resolver and the card-number scan. routes/review_links.py (per-post visitor review

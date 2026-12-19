@@ -240,8 +240,36 @@
       scheduledAt: raw.scheduled_at || null, postBy: raw.post_by || null, approveBy: raw.approve_by || null,
       occasion: raw.occasion || '', note: raw.note || '', nextStep: raw.next_step || '',
       approvals: raw.approvals || [], updatedAt: raw.updated_at || '', readOnly: readOnly,
-      role: you.role || null, canApprove: !readOnly && !!you.can_approve, canEdit: !readOnly && !!you.can_edit
+      role: you.role || null, canApprove: !readOnly && !!you.can_approve, canEdit: !readOnly && !!you.can_edit,
+      publishedAt: raw.published_at || null, liveUrl: liveLink(raw.live_url), liveVerified: raw.live_verified === true,
+      metrics: cleanMetrics(raw.metrics), postizError: !!raw.postiz_error
     };
+  }
+  /** The post's own page on the platform, as the server recorded it from the scheduler. https and a known platform only. */
+  var LIVE_HOSTS = ['www.facebook.com', 'facebook.com', 'm.facebook.com', 'www.instagram.com', 'instagram.com',
+    'www.linkedin.com', 'linkedin.com', 'www.youtube.com', 'youtube.com', 'youtu.be', 'business.google.com',
+    'g.page', 'maps.app.goo.gl', 'www.google.com', 'x.com', 'twitter.com', 'www.tiktok.com', 'www.threads.net'];
+  function liveLink(u) {
+    var m = /^https:\/\/([^\/\s"'<>?#]+)(\/[^\s"'<>]*)?$/.exec(String(u || ''));
+    return m && has(LIVE_HOSTS, m[1].toLowerCase()) ? String(u) : null;
+  }
+  /** The numbers the platform reported for the post. Whole numbers only; anything else is not drawn. */
+  function cleanMetrics(m) {
+    var out = {}, any = false;
+    ['reach', 'likes', 'comments', 'shares', 'clicks'].forEach(function (k) {
+      var v = m && m[k];
+      if (typeof v === 'number' && isFinite(v) && v >= 0 && Math.floor(v) === v) { out[k] = v; any = true; }
+    });
+    return any ? out : null;
+  }
+  function platformName(u) {
+    var h = (/^https:\/\/([^\/]+)/.exec(u || '') || [])[1] || '';
+    if (/facebook/.test(h)) return 'Facebook';
+    if (/instagram/.test(h)) return 'Instagram';
+    if (/linkedin/.test(h)) return 'LinkedIn';
+    if (/youtu/.test(h)) return 'YouTube';
+    if (/google|goo\.gl|g\.page/.test(h)) return 'Google';
+    return 'the page';
   }
   /** What the card needs from the list: is this person the one who approved it, may it be released by hand. */
   function annotate(card, by, settings) {
@@ -424,10 +452,27 @@
     else if (card.postBy) f.push(['Post by', dayLabel(card.postBy, now)]);
     if (card.approveBy && card.state === 'awaiting_approval') f.push(['Answer by', dayLabel(card.approveBy, now)]);
     if (card.occasion) f.push(['For', card.occasion]);
+    if (card.publishedAt && card.state === 'published') f.push(['Went out', timeLabel(card.publishedAt, now)]);
+    var m = card.state === 'published' ? card.metrics : null;
+    if (m && m.reach !== undefined) f.push(['Reached', m.reach === 1 ? '1 person' : m.reach + ' people']);
+    if (m && m.likes !== undefined) f.push(['Likes', String(m.likes)]);
+    if (m && m.comments !== undefined) f.push(['Comments', String(m.comments)]);
+    if (m && m.shares) f.push(['Shares', String(m.shares)]);
     if (!f.length) return '';
     return '<dl class="jbs-facts">' + f.map(function (x) {
       return '<div><dt>' + esc(x[0]) + '</dt><dd>' + esc(x[1]) + '</dd></div>';
     }).join('') + '</dl>';
+  }
+
+  /** Where the post is live, or that it did not go out. Plain words; the details are the team's. */
+  function liveHtml(card) {
+    if (card.state === 'failed' && card.postizError) {
+      return noteHtml('This post did not go out. Your team has been told and will fix it.', 'warn');
+    }
+    if (card.state !== 'published' || !card.liveUrl) return '';
+    return '<a class="jbs-link jbs-link--row" href="' + esc(card.liveUrl) + '" target="_blank" rel="noopener noreferrer">' +
+      svg('send') + '<span>See it on ' + esc(platformName(card.liveUrl)) + '</span></a>' +
+      (card.liveVerified ? '' : '<p class="jbs-next"><span>Being checked on the page</span></p>');
   }
 
   function dateLinkHtml(card, U) {
@@ -595,7 +640,7 @@
       '<div class="jbs-post__body">' +
       '<header class="jbs-post__head"><h3 class="jbs-post__title" id="jbs-t-' + id + '">' + esc(card.title) + '</h3>' +
       '<div class="jbs-post__badges">' + badges + '</div></header>' +
-      gone + captionHtml(card, U) + mediaHtml(card, U) + factsHtml(card, now) + dateLinkHtml(card, U) +
+      gone + captionHtml(card, U) + mediaHtml(card, U) + factsHtml(card, now) + liveHtml(card) + dateLinkHtml(card, U) +
       (card.note ? '<p class="jbs-teamnote"><b>From the team</b> ' + esc(card.note) + '</p>' : '') +
       next + msg + actionsHtml(card, U) + (U.form === 'edit' ? '' : formHtml(card, U)) +
       (card.readOnly ? '' : threadHtml(card, U, now)) +
@@ -638,8 +683,10 @@
     }
     if (!S.loaded) return skeletonHtml();
     var cards = S.cards.filter(function (c) { return S.view === 'all' || c.view === S.view; });
-    var banner = S.settings && S.settings.pause_all
-      ? noteHtml('Posting is paused for this business. Approved posts are held until it is switched back on.', 'warn') : '';
+    var banner = (S.settings && S.settings.pause_all
+      ? noteHtml('Posting is paused for this business. Approved posts are held until it is switched back on.', 'warn') : '') +
+      (S.settings && S.settings.publisher_mode === 'dry_run' && !S.settings.pause_all
+        ? noteHtml('Approved posts go to Postiz as drafts. Nothing is published until someone schedules it there.', 'ok') : '');
     if (!cards.length) {
       var e = EMPTY[S.view] || EMPTY.all;
       return banner + emptyHtml(e[0], e[1], e[2]);
@@ -665,6 +712,12 @@
     return '<button type="button" class="jbs-btn jbs-btn--ghost" data-jbs-pause="1" aria-pressed="' + on + '"' + (S.pauseBusy ? ' disabled' : '') + '>' +
       svg(on ? 'send' : 'lock') + '<span>' + (on ? 'Resume posting' : 'Pause all posting') + '</span></button>';
   }
+  function practiceBtn(S) {
+    if (!S.loaded || S.gate || S.role !== 'owner' || !S.settings || S.settings.publisher_mode === undefined) return '';
+    var on = S.settings.publisher_mode === 'dry_run';
+    return '<button type="button" class="jbs-btn jbs-btn--ghost" data-jbs-practice="1" aria-pressed="' + on + '"' + (S.practiceBusy ? ' disabled' : '') + '>' +
+      svg(on ? 'lock' : 'send') + '<span>' + (on ? 'Stop sending to Postiz' : 'Send approved posts to Postiz as drafts') + '</span></button>';
+  }
   function canCompose(S) { return S.loaded && !S.gate && S.role && S.role !== 'agent'; }
   function newPostBtn(S) {
     if (!canCompose(S) || (S.compose && S.compose.open)) return '';
@@ -683,7 +736,7 @@
     var refresh = '<button type="button" class="jbs-btn jbs-btn--ghost jbs-btn--icon" data-jbs-refresh="1" aria-label="Refresh the posts">' +
       svg('refresh') + '</button>';
     var sync = '<div class="jbs-sync"><span class="jbs-sync__stamp' + (S.stale ? ' is-stale' : '') + '" aria-live="polite">' +
-      esc(S.stale ? 'Could not refresh. Showing the last copy.' : stamp) + '</span>' + refresh + pauseBtn(S) + newPostBtn(S) + '</div>';
+      esc(S.stale ? 'Could not refresh. Showing the last copy.' : stamp) + '</span>' + refresh + pauseBtn(S) + practiceBtn(S) + newPostBtn(S) + '</div>';
     var flash = S.flash ? noteHtml(S.flash, 'ok') : '';
     if (variant === 'hub') return '<div class="jbs-head jbs-head--hub">' + sync + '</div>' + flash;
     var n = (S.counts || {}).needs_me || 0;
@@ -1123,6 +1176,23 @@
         });
       }, function (err) { S.pauseBusy = false; S.flash = err.message; draw(); });
     }
+    function togglePractice() {
+      if (S.practiceBusy || !backend.settings) return Promise.resolve();
+      S.practiceBusy = true; draw();
+      return backend.settings().then(function (st) {
+        var src = st && st.publisher_mode !== undefined ? st : (st && st.settings) || {};
+        var rv = st && (st.record_version !== undefined ? st.record_version : (st.settings || {}).record_version);
+        var body = { publisher_mode: src.publisher_mode === 'dry_run' ? 'off' : 'dry_run' };
+        if (rv !== undefined) body.record_version = rv;
+        return backend.saveSettings(body);
+      }).then(function () {
+        S.practiceBusy = false; S.flash = null;
+        return recount().then(function () {
+          S.flash = S.settings.publisher_mode === 'dry_run' ? 'Approved posts now go to Postiz as drafts.' : 'Approved posts stay here and are not sent to Postiz.';
+          draw();
+        });
+      }, function (err) { S.practiceBusy = false; S.flash = err.message; draw(); });
+    }
     function mintShare(id) {
       var c = card(id), u = ui(id);
       if (!c || u.busy) return Promise.resolve();
@@ -1141,7 +1211,7 @@
     }
     return {
       state: S, load: load, poll: poll, act: act, openThread: openThread, create: create, upload: upload,
-      replacePicture: replacePicture, bulkApprove: bulkApprove, togglePause: togglePause, mintShare: mintShare,
+      replacePicture: replacePicture, bulkApprove: bulkApprove, togglePause: togglePause, togglePractice: togglePractice, mintShare: mintShare,
       slide: function (id, dir) { var u = ui(id), c = card(id); if (!c) return; u.slide = Math.min(Math.max((u.slide || 0) + dir, 0), c.media.length - 1); draw(); },
       copied: function (id) { ui(id).copied = true; draw(); },
       setMode: function (m) {
@@ -1444,7 +1514,7 @@
     function cssId(id) { return global.CSS && global.CSS.escape ? global.CSS.escape(id) : id; }
     function focusIn(sel) { var f = el.querySelector(sel); if (f && f.focus) f.focus(); }
     el.addEventListener('click', function (e) {
-      var t = e.target.closest && e.target.closest('[data-jbs-view],[data-jbs-verb],[data-jbs-platform],[data-jbs-expand],[data-jbs-cancel],[data-jbs-thread],[data-jbs-refresh],[data-jbs-mode],[data-jbs-compose],[data-jbs-compose-close],[data-jbs-unpick],[data-jbs-cal],[data-jbs-span],[data-jbs-day],[data-jbs-pick],[data-jbs-slide],[data-jbs-bulk],[data-jbs-pause],[data-jbs-mint],[data-jbs-copy]');
+      var t = e.target.closest && e.target.closest('[data-jbs-view],[data-jbs-verb],[data-jbs-platform],[data-jbs-expand],[data-jbs-cancel],[data-jbs-thread],[data-jbs-refresh],[data-jbs-mode],[data-jbs-compose],[data-jbs-compose-close],[data-jbs-unpick],[data-jbs-cal],[data-jbs-span],[data-jbs-day],[data-jbs-pick],[data-jbs-slide],[data-jbs-bulk],[data-jbs-pause],[data-jbs-practice],[data-jbs-mint],[data-jbs-copy]');
       if (!t || t === el || !el.contains(t)) return;
       var d = t.dataset;
       if (d.jbsView) return ctl.setView(d.jbsView);
@@ -1464,6 +1534,7 @@
       if (d.jbsSlide) return ctl.slide(d.jbsSlide, +d.jbsDir || 1);
       if (d.jbsBulk) return ctl.bulkApprove();
       if (d.jbsPause) return ctl.togglePause();
+      if (d.jbsPractice) return ctl.togglePractice();
       if (d.jbsMint) return ctl.mintShare(d.jbsMint);
       if (d.jbsCopy) {
         var box = el.querySelector('[data-jbs-share="' + cssId(d.jbsCopy) + '"] input');
