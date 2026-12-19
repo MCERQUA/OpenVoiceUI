@@ -815,6 +815,24 @@ function leadsStats(raws) {
   return { stats, recent };
 }
 
+/* ---------- spam caught (Plan > Spam) ----------
+   Website-form spam is the only spam kind the backend captures per business today: platform leads whose status is
+   "spam" (count from /leads/stats, newest from /leads?status=spam). Spam email, texts and calls have no capture
+   behind them, so they are `unbacked` and the view says so plainly instead of drawing a confident zero.
+   PII (email, phone, message) is never carried into the view model. */
+function spamCaught(raws) {
+  const K = 'spam.caught';
+  const [statsRaw, listRaw] = Array.isArray(raws) ? raws : [raws, null];
+  const st = need(K, statsRaw, 'stats');
+  const count = need(K, st, 'spam');
+  if (!Number.isFinite(count)) throw new ShapeError(K, 'stats.spam (number)');
+  const recent = listRaw ? needArray(K, listRaw, 'leads').map(l => ({
+    name: l.name || '—', site: l.source_site || '—', when: when(l.created_at),
+    kind: l.form_type ? `${cap(l.form_type)} form` : 'Website form'
+  })) : [];
+  return { forms: { count, recent } };
+}
+
 function leadsList(raw, ctx = {}) {
   const K = 'leads.list';
   const now = ctx.now || new Date();
@@ -2213,7 +2231,9 @@ function socPosts(raw) {
     const scheduled_at = p.scheduled_at || null;
     const published_at = p.published_at || null;
     const updated_at = p.updated_at || p.created_at || null;
-    const version_num = Number.isFinite(Number(p.version_num ?? p.version)) ? Number(p.version_num ?? p.version) : 1;
+    // the server's post card carries the version as a NUMBER in current_version; an edit must send it back (409 otherwise)
+    const verRaw = p.version_num ?? (typeof p.current_version === 'number' ? p.current_version : undefined) ?? p.version;
+    const version_num = Number.isFinite(Number(verRaw)) && Number(verRaw) > 0 ? Number(verRaw) : 1;
     const engagement = (p.metrics && typeof p.metrics === 'object') ? p.metrics
       : (p.analytics && typeof p.analytics === 'object') ? p.analytics : null;
     const reach = engagement && Number.isFinite(Number(engagement.reach ?? engagement.impressions))
@@ -3664,6 +3684,7 @@ export const ADAPTERS = {
   'ask.requests':       { fn: askRequests,      provides: ['requests','more'], unbacked: [] },
   'ask.history':        { fn: askHistory,       provides: ['empty','total','capped','counts','items'], unbacked: [] },
   'leads.stats':        { fn: leadsStats,       provides: ['stats','recent'], unbacked: [] },
+  'spam.caught':        { fn: spamCaught,       provides: ['forms'], unbacked: ['email','texts','calls'] },
   'leads.list':         { fn: leadsList,        provides: ['leads'], unbacked: [] },
   'crm.pipeline':       { fn: crmPipeline,      provides: ['contacts','deals','contacts_list','stages'], unbacked: ['value','value_display','stale'] },
   'jobs.list':          { fn: jobsList,         provides: ['jobs'], unbacked: [] },

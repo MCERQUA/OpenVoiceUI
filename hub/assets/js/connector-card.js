@@ -52,7 +52,8 @@ export const CONNECTORS = {
   },
   social: {
     title: 'Social accounts', icon: 'share', flow: 'connect',
-    unlocks: 'Link your Facebook, Instagram, and other social channels so approved posts publish automatically.',
+    unlocks: 'Link your Facebook, Instagram, and other social channels so approved posts publish automatically. Tap Connect and your posting tool opens. You sign in to Facebook or Instagram there yourself, then come back here and your accounts show up.',
+    addLabel: 'Add another account', addNote: 'Opens your posting tool, where you sign in to Facebook, Instagram or another channel yourself.',
     steps: ['Tap Connect to link your social channels or ask your assistant to set up your connection.']
   },
   meta_ads: {
@@ -99,8 +100,16 @@ export function connectorCard(id, state) {
       ? `<div class="cc__stats">${stats.map(s => `<div class="cc__stat"><div class="cc__val">${esc(s.value)}</div>
           <div class="cc__lbl">${esc(s.label)}${s.as_of ? ` <span class="cc__asof">as of ${esc(s.as_of)}</span>` : ''}</div></div>`).join('')}</div>`
       : `<div class="cc__note">Connected. No numbers have come in yet; they will appear here as soon as there are some.</div>`;
+    // A connected card is not a dead end: a business adds another channel (or reconnects one) from here.
+    const addUrl = c.flow === 'connect' && c.addLabel ? safeUrl(state.connect_url) : null;
+    const add = c.flow === 'connect' && c.addLabel
+      ? `<div class="cc__actions">${addUrl
+          ? `<a class="btn btn--primary" href="${esc(addUrl)}" target="_blank" rel="noopener noreferrer" data-cc-connect="${esc(id)}" data-cc-mode="url" data-cc-add="1">${esc(c.addLabel)}</a>`
+          : `<button type="button" class="btn btn--primary" data-cc-connect="${esc(id)}" data-cc-request="${esc(id)}" data-cc-mode="request" data-cc-add="1">${esc(c.addLabel)}</button>`}
+          <span class="cc__msg" role="status"></span></div>${c.addNote ? `<div class="cc__note">${esc(c.addNote)}</div>` : ''}`
+      : '';
     return wrap(`${head}<span class="chip chip--ok">Connected</span></div>
-      ${state.account ? `<div class="cc__acct">${esc(state.account)}</div>` : ''}${body}`, 'connected');
+      ${state.account ? `<div class="cc__acct">${esc(state.account)}</div>` : ''}${body}${add}`, 'connected');
   }
 
   const url = safeUrl(state.connect_url);

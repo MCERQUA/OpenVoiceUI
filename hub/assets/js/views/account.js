@@ -43,7 +43,7 @@ export async function business() {
     { icon: 'star', title: 'Spray foam insulation', meta: 'Main offering · has its own page', side: pill('Primary', 'info') },
     { icon: 'check', title: 'Attic top-ups', meta: 'Has its own page', side: pill('Live', 'ok') },
     { icon: 'check', title: 'Crawl space encapsulation', meta: 'Page being built', side: pill('Building', 'warn') },
-    { icon: 'add', title: 'Add a service', meta: 'Tell us and we build the page for it', side: btn({ label: 'Add', small: true }) }
+    { icon: 'add', title: 'Add a service', meta: 'Tell us and we build the page for it', side: btn({ label: 'Add', small: true, create: 'service' }) }
   ]) })}
   ${block({ title: 'Who you want', icon: 'groups', body: `
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:16px">
