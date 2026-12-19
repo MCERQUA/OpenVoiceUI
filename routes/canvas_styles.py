@@ -43,8 +43,18 @@ def _no_store(resp):
     return resp
 
 
+def _styles_denied(what):
+    """Gate for the GETs below. app.py waves every /api/canvas/ GET past its global auth check, so each one gates
+    itself with the same policy as the manifest reads (routes/canvas.py _private_canvas_api_denied)."""
+    from routes.canvas import _private_canvas_api_denied
+    return _private_canvas_api_denied(what)
+
+
 @canvas_styles_bp.get('/api/canvas/styles')
 def list_styles():
+    denied = _styles_denied('canvas/styles')
+    if denied:
+        return denied
     include_archived = request.args.get('archived') == '1'
     return jsonify({
         'styles': store.list_styles(include_archived=include_archived),
@@ -54,6 +64,9 @@ def list_styles():
 
 @canvas_styles_bp.get('/api/canvas/styles/<style_id>')
 def get_style(style_id):
+    denied = _styles_denied('canvas/styles/get')
+    if denied:
+        return denied
     style = store.get_style(style_id)
     if style is None:
         return jsonify({'error': 'style not found'}), 404
@@ -156,6 +169,9 @@ def lint_page(page_id):
     """Deterministic page QA: emoji-as-icons, banned colors, CDN frameworks,
     missing viewport/page-icon, active-style mismatch. Agents run this after
     every page write and fix what it reports."""
+    denied = _styles_denied('canvas/lint')
+    if denied:
+        return denied
     from services.paths import CANVAS_PAGES_DIR
     safe = ''.join(c for c in page_id if c.isalnum() or c in '-_')
     path = CANVAS_PAGES_DIR / f'{safe}.html'
@@ -238,6 +254,9 @@ def style_from_website_latest():
     who refreshes mid-review must still see it running, and the only way to know
     that without client storage is to ask the server.
     """
+    denied = _styles_denied('canvas/styles/from-website')
+    if denied:
+        return denied
     jobs = [j for j in tool_jobs.list_jobs() if j.get('tool') == 'brand_style']
     if not jobs:
         return jsonify({'job': None})
@@ -276,6 +295,9 @@ def _brand_job_view(job: dict) -> dict:
 
 @canvas_styles_bp.get('/api/canvas/styles/from-website/<job_id>')
 def style_from_website_status(job_id):
+    denied = _styles_denied('canvas/styles/from-website/job')
+    if denied:
+        return denied
     job = tool_jobs.get(job_id)
     if not job:
         return jsonify({'error': 'job not found'}), 404
@@ -286,6 +308,9 @@ def style_from_website_status(job_id):
 
 @canvas_styles_bp.get('/api/canvas/styles/<style_id>/preview')
 def preview_style(style_id):
+    denied = _styles_denied('canvas/styles/preview')
+    if denied:
+        return denied
     style = store.get_style(style_id)
     if style is None:
         return Response('style not found', status=404)
