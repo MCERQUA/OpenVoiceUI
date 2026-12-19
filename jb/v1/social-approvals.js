@@ -15,7 +15,8 @@
  * its own). Every card, every count and every button comes from the server on each load.
  *
  * Three parts, one section (data-mode="feed" | "calendar"; the page offers both with a switch):
- *   the feed      posts by stage, picture first, with Approve / Ask for changes / Add a note / Set a date
+ *   the feed      posts by stage, picture first, with Approve / Ask for changes / Edit the words / Change the
+ *                 picture (upload a new one, or ask for a new or changed one) / Add a note / Set a date (+ a note)
  *   the calendar  month and week, every post with a date, plus what the scheduler holds once it is connected
  *   the composer  "New post": words, a picture, where, when -> a draft or straight to the owner for approval
  * A post reaches a platform only after the owner approves it: the composer never publishes.
@@ -28,7 +29,10 @@
  *   POST /posts/<id>/send                 {}
  *   POST /posts/<id>/request-changes      { version, kind, notes }
  *   POST /posts/<id>/comment              { text }
- *   POST /posts/<id>/schedule             { scheduled_at, tz }
+ *   POST /posts/<id>/schedule             { scheduled_at, tz, note? }   note = a schedule note for the team
+ *   POST /posts/<id>/edit                 { version, caption } | { version, per_platform }   new words = new version
+ *   POST /posts/<id>/media                { version, url, kind, replace_index? }   a new picture = new version
+ *   POST /posts/<id>/image-request        { version, mode: 'regenerate'|'edit', notes }   ask for a new picture
  *   GET  /calendar?from=YYYY-MM-DD&to=    { days:{ 'YYYY-MM-DD':[{id,title,state,scheduled_at,tz,platforms,view}] },
  *                                           postiz_items:{ state:'connected'|'not_connected'|'not_synced'|'unknown',
  *                                             says, platforms?, as_of?, items?:[{id, platform, channel_id,
@@ -245,6 +249,14 @@
     var tags = p.hashtags !== undefined && p.hashtags !== null ? p.hashtags : card.hashtags;
     return { text: String(text), tags: (tags || []).map(String) };
   }
+  /** The words "Edit the words" changes: the shown platform's own text when it has one, else the shared caption. */
+  function editTarget(card, U) {
+    var plats = card.platforms.length ? card.platforms : ['facebook'];
+    var cur = has(plats, (U || {}).platform) ? U.platform : plats[0];
+    var own = (card.perPlatform || {})[cur];
+    if (own && Object.keys(own).length) return { platform: cur, text: captionFor(card, cur).text };
+    return { platform: null, text: card.caption || '' };
+  }
   /** What this person can do to this card now. The server decides; this only reads its answer. */
   function verbsFor(card) {
     if (card.readOnly) return [];
@@ -253,6 +265,7 @@
     if (person && has(['draft', 'revised', 'changes_requested'], s)) v.push('send');
     if (person && has(['draft', 'awaiting_approval', 'approved', 'changes_requested', 'revised'], s)) v.push('changes');
     if (person && has(PRE_PUBLISH, s)) v.push('schedule');
+    if (person && card.canEdit) { v.push('edit'); v.push('picture'); }
     if (person) v.push('comment');
     return v;
   }
@@ -392,7 +405,38 @@
         '<div><label class="jbs-label" for="jbs-time-' + id + '">Time</label>' +
         '<input type="time" id="jbs-time-' + id + '" name="time" required value="' + esc(lp.time || '09:00') + '"></div></div>' +
         '<p class="jbs-hint">Your own time. Moving the date does not need a new approval.</p>' +
+        '<label class="jbs-label" for="jbs-snote-' + id + '">Note about the date (optional)</label>' +
+        '<textarea id="jbs-snote-' + id + '" name="note" rows="2" maxlength="4000" ' +
+        'placeholder="For example: post this before the Saturday open house."></textarea>' +
         '<div class="jbs-actions"><button type="submit" class="jbs-btn jbs-btn--primary">Save the date</button>' +
+        '<button type="button" class="jbs-btn jbs-btn--ghost" data-jbs-cancel="' + id + '">Cancel</button></div></form>';
+    }
+    if (U.form === 'edit') {
+      var tg = editTarget(card, U);
+      return '<form class="jbs-form" data-jbs-form="edit" data-jbs-id="' + id + '">' +
+        '<label class="jbs-label" for="jbs-words-' + id + '">' + esc(tg.platform ? 'The words for ' + (PLATFORM[tg.platform] || tg.platform) : 'The words') + '</label>' +
+        '<textarea id="jbs-words-' + id + '" name="words" rows="8" maxlength="50000" required>' + esc(tg.text) + '</textarea>' +
+        '<p class="jbs-hint">Saving makes a new version. ' + (card.state === 'draft' ? 'It stays a draft.' : 'It goes back to the owner for approval.') + '</p>' +
+        '<div class="jbs-actions"><button type="submit" class="jbs-btn jbs-btn--primary">Save the words</button>' +
+        '<button type="button" class="jbs-btn jbs-btn--ghost" data-jbs-cancel="' + id + '">Cancel</button></div></form>';
+    }
+    if (U.form === 'picture') {
+      var busyUp = U.uploading;
+      return '<div class="jbs-form" data-jbs-picture="' + id + '">' +
+        '<div class="jbs-label">Use a different picture</div>' +
+        '<label class="jbs-btn jbs-btn--ghost jbs-file' + (busyUp ? ' is-busy' : '') + '">' + svg('upload') +
+        '<span>' + (busyUp ? 'Uploading' : 'Upload a picture or video') + '</span>' +
+        '<input type="file" accept="image/*,video/mp4,video/quicktime" data-jbs-card-file="' + id + '"' + (busyUp ? ' disabled' : '') + '></label>' +
+        '<p class="jbs-hint">It replaces the current picture and goes back to the owner for approval. The old one stays in the history.</p>' +
+        '</div>' +
+        '<form class="jbs-form" data-jbs-form="picture" data-jbs-id="' + id + '">' +
+        '<fieldset class="jbs-kinds"><legend>Or ask for one</legend>' +
+        '<label class="jbs-kind"><input type="radio" name="mode" value="regenerate" checked><span>A brand new picture</span></label>' +
+        '<label class="jbs-kind"><input type="radio" name="mode" value="edit"><span>Change this picture</span></label></fieldset>' +
+        '<label class="jbs-label" for="jbs-pnotes-' + id + '">What should the picture show?</label>' +
+        '<textarea id="jbs-pnotes-' + id + '" name="notes" rows="3" maxlength="8000" required ' +
+        'placeholder="For example: a finished attic with the truck in the driveway, brighter colours, our logo bottom right."></textarea>' +
+        '<div class="jbs-actions"><button type="submit" class="jbs-btn jbs-btn--primary">Ask for the picture</button>' +
         '<button type="button" class="jbs-btn jbs-btn--ghost" data-jbs-cancel="' + id + '">Cancel</button></div></form>';
     }
     if (U.form === 'comment') {
@@ -417,6 +461,8 @@
     if (has(verbs, 'approve')) h.push(btn('approve', 'primary', 'check', 'Approve', 'Approving'));
     if (has(verbs, 'send')) h.push(btn('send', has(verbs, 'approve') ? 'ghost' : 'primary', 'send', 'Send for approval', 'Sending'));
     if (has(verbs, 'changes')) h.push(btn('changes', 'ghost', 'edit', 'Ask for changes', 'Ask for changes'));
+    if (has(verbs, 'edit')) h.push(btn('edit', 'ghost', 'edit', 'Edit the words', 'Saving'));
+    if (has(verbs, 'picture')) h.push(btn('picture', 'ghost', 'image', 'Change the picture', 'Working'));
     if (has(verbs, 'comment')) h.push(btn('comment', 'ghost', 'comment', 'Add a note', 'Add a note'));
     if (!h.length) return '';
     return '<div class="jbs-actions">' + h.join('') + '</div>';
@@ -706,9 +752,23 @@
         return call('POST', '/posts/' + enc(id) + '/request-changes', { version: version, kind: kind, notes: notes });
       },
       comment: function (id, text) { return call('POST', '/posts/' + enc(id) + '/comment', { text: text }); },
-      schedule: function (id, iso, tz) {
+      edit: function (id, version, fields) {
+        var b = { version: version };
+        Object.keys(fields || {}).forEach(function (k) { b[k] = fields[k]; });
+        return call('POST', '/posts/' + enc(id) + '/edit', b);
+      },
+      media: function (id, version, m, replaceIndex) {
+        var b = { version: version, url: m.url, kind: m.kind, made_how: 'upload' };
+        if (typeof replaceIndex === 'number') b.replace_index = replaceIndex;
+        return call('POST', '/posts/' + enc(id) + '/media', b);
+      },
+      imageRequest: function (id, version, mode, notes) {
+        return call('POST', '/posts/' + enc(id) + '/image-request', { version: version, mode: mode, notes: notes });
+      },
+      schedule: function (id, iso, tz, note) {
         var b = { scheduled_at: iso };
         if (tz) b.tz = tz;
+        if (note) b.note = note;
         return call('POST', '/posts/' + enc(id) + '/schedule', b);
       },
       create: function (body) { return call('POST', '/posts', body); },
@@ -752,7 +812,7 @@
       return 'error';
     }
     function busyAny() {
-      return S.compose.open || Object.keys(S.ui).some(function (k) { return S.ui[k].busy || S.ui[k].form; });
+      return S.compose.open || Object.keys(S.ui).some(function (k) { return S.ui[k].busy || S.ui[k].form || S.ui[k].uploading; });
     }
     function loadChannels() {
       if (!backend.integrations) return Promise.resolve();
@@ -802,7 +862,9 @@
     }
     var DONE = {
       approve: 'Approved. Thank you.', send: 'Sent to the owner for approval.',
-      changes: 'Your change was sent to the team.', comment: 'Your note was added.', schedule: 'The date is saved.'
+      changes: 'Your change was sent to the team.', comment: 'Your note was added.', schedule: 'The date is saved.',
+      edit: 'The new words are saved.', picture: 'Your picture request was sent to the team.',
+      media: 'The new picture is saved.'
     };
     function act(id, verb, extra) {
       var c = card(id), u = ui(id);
@@ -813,7 +875,18 @@
       else if (verb === 'send') p = backend.send(id);
       else if (verb === 'changes') p = backend.changes(id, c.version, extra.kind || 'change_text', extra.notes);
       else if (verb === 'comment') p = backend.comment(id, extra.text);
-      else if (verb === 'schedule') p = backend.schedule(id, extra.when, tzName());
+      else if (verb === 'schedule') p = backend.schedule(id, extra.when, tzName(), extra.note);
+      else if (verb === 'edit') {
+        var tg = editTarget(c, u), words = String(extra.words || '');
+        if (tg.platform) {
+          var pp = JSON.parse(JSON.stringify(c.perPlatform || {}));
+          pp[tg.platform] = { raw_text: words, hashtags: (pp[tg.platform] || {}).hashtags };
+          if (pp[tg.platform].hashtags === undefined) delete pp[tg.platform].hashtags;
+          p = backend.edit(id, c.version, { per_platform: pp });
+        } else p = backend.edit(id, c.version, { caption: words });
+      }
+      else if (verb === 'picture') p = backend.imageRequest(id, c.version, extra.mode === 'edit' ? 'edit' : 'regenerate', extra.notes);
+      else if (verb === 'media') p = backend.media(id, c.version, extra.media, c.media.length ? 0 : undefined);
       else return Promise.resolve();
       u.busy = verb; u.fail = null; u.notice = null; draw();
       return p.then(function (raw) {
@@ -888,8 +961,19 @@
       return backend.upload(file).then(function (m) { C.uploading = false; C.media = m; draw(); },
         function (err) { C.uploading = false; C.uploadFail = err.message; draw(); });
     }
+    /** A new picture for a post: on the server first (/api/upload), then attached as a new version. */
+    function replacePicture(id, file) {
+      var u = ui(id);
+      if (!file || u.uploading || u.busy) return Promise.resolve();
+      u.uploading = true; u.fail = null; u.notice = null; draw();
+      return backend.upload(file).then(function (m) {
+        u.uploading = false;
+        return act(id, 'media', { media: m });
+      }, function (err) { u.uploading = false; u.fail = err.message; draw(); });
+    }
     return {
       state: S, load: load, poll: poll, act: act, openThread: openThread, create: create, upload: upload,
+      replacePicture: replacePicture,
       setMode: function (m) {
         S.mode = m === 'calendar' ? 'calendar' : 'feed'; S.flash = null; draw();
         return S.mode === 'calendar' ? loadCalendar().then(draw) : Promise.resolve();
@@ -1205,7 +1289,7 @@
         if (compose.scrollIntoView) compose.scrollIntoView({ block: 'start', behavior: 'auto' });
         return;
       }
-      if (d.jbsVerb === 'changes' || d.jbsVerb === 'comment' || d.jbsVerb === 'schedule') {
+      if (d.jbsVerb === 'changes' || d.jbsVerb === 'comment' || d.jbsVerb === 'schedule' || d.jbsVerb === 'edit' || d.jbsVerb === 'picture') {
         ctl.openForm(d.jbsId, d.jbsVerb);
         focusIn('[data-jbs-card="' + cssId(d.jbsId) + '"] ' + (d.jbsVerb === 'schedule' ? 'input[type=date]' : 'textarea'));
         return;
@@ -1226,6 +1310,7 @@
     el.addEventListener('change', function (e) {
       var f = e.target;
       if (f && f.getAttribute && f.getAttribute('data-jbs-file') && f.files && f.files[0]) ctl.upload(f.files[0]);
+      else if (f && f.getAttribute && f.getAttribute('data-jbs-card-file') && f.files && f.files[0]) ctl.replacePicture(f.getAttribute('data-jbs-card-file'), f.files[0]);
     });
     el.addEventListener('submit', function (e) {
       var f = e.target;
@@ -1239,7 +1324,14 @@
         ctl.create({ title: val('title'), caption: val('caption'), platforms: plats, date: val('date'), time: val('time') }, send);
       } else if (kind === 'schedule') {
         var when = toIso(val('date'), val('time'));
-        if (when) ctl.act(id, 'schedule', { when: when });
+        if (when) ctl.act(id, 'schedule', { when: when, note: val('note').trim() });
+      } else if (kind === 'edit') {
+        var words = val('words');
+        if (words.trim()) ctl.act(id, 'edit', { words: words });
+      } else if (kind === 'picture') {
+        var md = f.querySelector('input[name="mode"]:checked');
+        var pn = val('notes').trim();
+        if (pn) ctl.act(id, 'picture', { mode: md ? md.value : 'regenerate', notes: pn });
       } else if (kind === 'changes') {
         var k = f.querySelector('input[name="kind"]:checked');
         var notes = val('notes').trim();
@@ -1268,7 +1360,7 @@
 
   global.jbSoc = {
     contract: 'v1', VIEWS: VIEWS, PLATFORM: PLATFORM, STAGE: STAGE, CSS: CSS, esc: esc, safePath: safePath,
-    normalizeCard: normalizeCard, normalizeList: normalizeList, captionFor: captionFor, verbsFor: verbsFor,
+    normalizeCard: normalizeCard, normalizeList: normalizeList, captionFor: captionFor, verbsFor: verbsFor, editTarget: editTarget,
     firstView: firstView, cardHtml: cardHtml, listHtml: listHtml, tabsHtml: tabsHtml, headHtml: headHtml,
     bodyHtml: bodyHtml, calendarHtml: calendarHtml, composeHtml: composeHtml, connHtml: connHtml,
     gridDays: gridDays, calendarItems: calendarItems, channelsOf: channelsOf, composePlatforms: composePlatforms,
