@@ -15,6 +15,7 @@ import {
   safeGauge, safeDonut, safeSpark, safeHbar, notConnectedChart
 } from '../ui.js';
 import { connectorCard, resolveConnectorState } from '../connector-card.js';
+import { rememberPosts, wirePostPopup, wordsFor } from '../post-popup.js';
 
 const SUB_TABS = [
   { id: 'overview',  label: 'Overview',         href: '#/social' },
@@ -201,6 +202,7 @@ export async function overview({ api }) {
     note: 'Not enough dated posts yet'
   });
 
+  if (postsOk) { rememberPosts(pd.posts); wirePostPopup(); }
   const recentPostsBlock = !postsOk
     ? block({
         title: 'Recent social activity', icon: 'dynamic_feed',
@@ -210,12 +212,20 @@ export async function overview({ api }) {
         title: 'Recent social activity', icon: 'dynamic_feed', flush: true,
         action: { label: 'Approvals', href: '#/social/approvals' },
         body: pd.posts.length
-          ? rows(pd.posts.slice(0, 6).map(p => ({
-              icon: 'article',
-              title: p.title,
-              meta: `${p.platforms_display} · ${p.when_label}`,
-              side: stagePill(p.state, p.stage_label)
-            })))
+          ? rows(pd.posts.slice(0, 6).map(p => {
+              const img = (p.media || []).find(m => m.kind === 'image');
+              const first = (p.platforms_raw && p.platforms_raw[0]) || 'facebook';
+              const words = wordsFor(p, first).text.replace(/\s+/g, ' ').trim();
+              return {
+                icon: 'article',
+                thumb: img ? img.src : undefined,
+                title: p.title,
+                meta: `${p.platforms_display} · ${p.when_label}`,
+                preview: words.length > 160 ? `${words.slice(0, 159).trim()}\u2026` : words,
+                open: p.id,
+                side: stagePill(p.state, p.stage_label)
+              };
+            }))
           : empty({ icon: 'inbox', title: 'No social posts yet', note: 'Posts created for your business will appear here.' })
       });
 

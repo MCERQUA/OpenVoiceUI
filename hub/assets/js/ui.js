@@ -84,13 +84,14 @@ function isSafeThumbUrl(url) {
   return (u.startsWith('/uploads/') || u.startsWith('/api/biz/v1/files/')) && !u.includes('..');
 }
 
-export const row = r => `<div class="row${r.done ? ' row--done' : ''}">
+export const row = r => `<div class="row${r.done ? ' row--done' : ''}${r.wrap ? ' row--wrap' : ''}${r.open ? ' row--click' : ''}"${r.open ? ` data-post-open="${esc(r.open)}" role="button" tabindex="0" aria-label="${esc('Open post: ' + r.title)}"` : ''}>
   ${isSafeThumbUrl(r.thumb)
     ? `<div class="row__thumb"><img src="${esc(r.thumb)}" alt="" loading="lazy"></div>`
     : (r.icon ? `<div class="row__icon">${icon(r.icon)}</div>` : '')}
   <div class="row__main">
     <div class="row__title">${esc(r.title)}</div>
     ${r.meta ? `<div class="row__meta">${esc(r.meta)}</div>` : ''}
+    ${r.preview ? `<div class="row__preview">${esc(r.preview)}</div>` : ''}
   </div>
   ${r.side ? `<div class="row__side">${r.side}</div>` : ''}
 </div>`;
