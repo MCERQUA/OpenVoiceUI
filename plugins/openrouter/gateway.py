@@ -27,7 +27,9 @@ The ACTIVE profile (when it routes here) supplies:
   llm.parameters.fallback_model
                    optional; plugin-only (not sent upstream on the first try).
                    Used for the ONE retry after a 429/5xx/timeout. That retry
-                   always drops provider.only and sets allow_fallbacks=true.
+                   always drops provider.only and sets allow_fallbacks=true
+                   (and on a same-model retry adds the failed provider.only
+                   slug(s) to provider.ignore so OpenRouter routes elsewhere).
   system_prompt    sent as the system message (plus a no-tools note: this
                    gateway sends no tools, so it cannot do canvas/file tasks)
   context.max_history_messages   how many prior messages are replayed
@@ -232,8 +234,18 @@ class Gateway(GatewayBase):
     def _fallback_body(body: dict, fallback_model=None) -> dict:
         fb = dict(body)
         prov = dict(fb.get("provider") or {})
-        prov.pop("only", None)
+        failed_only = prov.pop("only", None)
         prov["allow_fallbacks"] = True
+        if not fallback_model and failed_only:
+            raw_only = [failed_only] if isinstance(failed_only, str) else list(failed_only)
+            existing = prov.get("ignore")
+            ignore = list(existing) if isinstance(existing, (list, tuple)) else []
+            for item in raw_only:
+                slug = str(item).split("/", 1)[0].strip()
+                if slug and slug not in ignore:
+                    ignore.append(slug)
+            if ignore:
+                prov["ignore"] = ignore
         fb["provider"] = prov
         if fallback_model:
             fb["model"] = fallback_model

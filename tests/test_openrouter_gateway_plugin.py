@@ -234,9 +234,41 @@ def test_429_retries_once_with_provider_fallback_then_succeeds(gw, monkeypatch):
     ev = _drain(q)
     assert len(calls) == 2
     assert calls[0]["provider"] == {"only": ["prov/fp16"], "allow_fallbacks": False}
-    assert calls[1]["provider"] == {"allow_fallbacks": True}
+    assert calls[1]["provider"] == {"allow_fallbacks": True, "ignore": ["prov"]}
     assert ev[-1]["type"] == "text_done" and ev[-1]["response"] == "hi"
     assert not any(e["type"] == "error" for e in ev)
+
+
+def test_fallback_body_ignores_failed_provider_and_preserves_existing_ignore():
+    mod = _load()
+    orig_ignore = ["deepinfra"]
+    body = {
+        "model": "qwen/qwen3-235b",
+        "provider": {
+            "only": ["cerebras/fp16", "cerebras/bf16"],
+            "ignore": orig_ignore,
+            "allow_fallbacks": False,
+        },
+    }
+    fb = mod.Gateway._fallback_body(body)
+    assert "only" not in fb["provider"]
+    assert fb["provider"]["allow_fallbacks"] is True
+    assert fb["provider"]["ignore"] == ["deepinfra", "cerebras"]
+    # Original request body must not be mutated
+    assert body["provider"]["only"] == ["cerebras/fp16", "cerebras/bf16"]
+    assert orig_ignore == ["deepinfra"]
+
+    # Negative control 1: no provider.only -> no spurious ignore key
+    fb_no_only = mod.Gateway._fallback_body({"model": "m", "provider": {"allow_fallbacks": False}})
+    assert fb_no_only["provider"] == {"allow_fallbacks": True}
+
+    # Negative control 2: different fallback_model -> drops only without banning provider on new model
+    fb_other_model = mod.Gateway._fallback_body(
+        {"model": "m1", "provider": {"only": ["cerebras/fp16"], "allow_fallbacks": False}},
+        fallback_model="vendor/backup",
+    )
+    assert fb_other_model["model"] == "vendor/backup"
+    assert fb_other_model["provider"] == {"allow_fallbacks": True}
 
 
 def test_fallback_model_used_on_retry_and_not_sent_upstream_first(gw, monkeypatch):
