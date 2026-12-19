@@ -669,6 +669,10 @@ export async function calendar({ api }) {
     })}
     ${subTabBar('calendar')}
     <div data-content-calendar="live">
+      ${packGate.enabled ? `
+      <div class="social-feed" data-jb-soc data-variant="hub" data-mode="calendar">
+        ${block({ body: empty({ icon: 'hourglass_top', title: 'Loading your posting calendar' }) })}
+      </div>` : ''}
       ${block({ title: 'Scheduled & recent runs', icon: 'calendar_month', flush: combined.length > 0, body })}
     </div>`;
 }
@@ -714,48 +718,21 @@ export async function approvals({ api }) {
       </div>`;
   }
 
-  const res = await api.get('soc.posts');
-  if (!res.ok || !res.data) {
-    return `
-      ${pageHead({ eyebrow: 'Content', title: 'Waiting for you', sub: 'Nothing goes out until you approve it.' })}
-      ${subTabBar('approvals')}
-      ${block({ body: notConnectedChart({ label: 'Approval queue', note: 'No posts waiting for approval yet', icon: 'rate_review' }) })}`;
-  }
-
-  const d = res.data;
-  const pending = d.posts.filter(p => p.needs_approval || p.state === 'changes_requested');
-  const gaugeHtml = safeGauge({
-    connected: d.approval_rate_pct !== null,
-    label: 'Approval readiness',
-    value: d.approval_rate_pct,
-    display: d.approval_rate_pct !== null ? `${d.approval_rate_pct}%` : null,
-    max: 100,
-    stopLine: 70,
-    stopDisplay: '70%',
-    direction: 'above',
-    note: 'Share of active posts approved, scheduled, or published'
-  });
-
-  const listBody = pending.length
-    ? rows(pending.map(p => ({
-        icon: 'rate_review',
-        title: p.title,
-        meta: `${p.platforms_display} · ${p.when_label}`,
-        side: pill(p.stage_label, 'warn')
-      })))
-    : empty({ icon: 'done_all', title: 'You are all caught up', note: 'No posts are waiting for your approval right now.' });
-
+  /* ONE feed: the same shared component (/jb/v1/social-approvals.js, mounted by jb-mount.js) as
+     Social Media > Approvals and the Post Feed page, on the same /api/biz/v1/soc records. No second list here
+     that could drift from it; the component makes its own reads. */
   return `
     ${pageHead({
       eyebrow: 'Content',
       title: 'Waiting for you',
-      sub: 'Drafts waiting for your approval before publishing.',
+      sub: 'Each post as it will go out. Approve it, ask for changes, edit the words or change the picture.',
       actions: [{ label: 'Open Social Approvals', kind: 'primary', icon: 'share', href: '#/social/approvals' }]
     })}
     ${subTabBar('approvals')}
-    <div class="social-charts-grid" data-content-approvals="live">
-      <div class="card social-gauge-card">${gaugeHtml}</div>
-      ${block({ title: 'Pending approval', icon: 'rate_review', flush: pending.length > 0, body: listBody })}
+    <div data-content-approvals="live">
+      <div class="social-feed" data-jb-soc data-variant="hub" data-mode="feed" data-view="needs_me">
+        ${block({ body: empty({ icon: 'hourglass_top', title: 'Loading your posts' }) })}
+      </div>
     </div>`;
 }
 

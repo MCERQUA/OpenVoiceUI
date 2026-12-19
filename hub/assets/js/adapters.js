@@ -2134,7 +2134,7 @@ const SOC_STAGE_LABELS = {
   revised: 'Revised',
   rejected: 'Rejected',
   withdrawn: 'Withdrawn',
-  expired: 'Expired',
+  expired: 'Date passed (not posted)',
   failed: 'Problem'
 };
 
@@ -2162,13 +2162,20 @@ function socPosts(raw) {
     const id = p.id != null ? String(p.id) : `post-${idx + 1}`;
     const ver = (p.current_version && typeof p.current_version === 'object') ? p.current_version
       : (p.version && typeof p.version === 'object') ? p.version : null;
-    const state = String(p.state || p.status || 'draft').toLowerCase();
+    const state = String(p.effective_state || p.state || p.status || 'draft').toLowerCase();
     const view = String(p.view || '').toLowerCase();
+    const content = (p.content && typeof p.content === 'object') ? p.content : null;
     const platformsRaw = Array.isArray(p.platforms) ? p.platforms
       : (ver && Array.isArray(ver.platforms) ? ver.platforms : []);
     const platforms = platformsRaw.map(normPlatformName);
     const caption = typeof p.caption === 'string' ? p.caption
-      : (ver && typeof ver.caption === 'string' ? ver.caption : '');
+      : (content && typeof content.caption === 'string' ? content.caption
+      : (ver && typeof ver.caption === 'string' ? ver.caption : ''));
+    const per_platform = (content && content.per_platform && typeof content.per_platform === 'object' && !Array.isArray(content.per_platform))
+      ? content.per_platform : {};
+    const media = (content && Array.isArray(content.media) ? content.media : [])
+      .map(m => ({ src: String((m && (m.src || m.url)) || ''), kind: m && m.kind === 'video' ? 'video' : 'image' }))
+      .filter(m => /^\/(?!\/)[^\s"'<>\\]*$/.test(m.src));
     const title = typeof p.title === 'string' && p.title.trim()
       ? p.title.trim()
       : (caption ? caption.slice(0, 64) : `Post ${id}`);
@@ -2185,7 +2192,9 @@ function socPosts(raw) {
     const comments = engagement && Number.isFinite(Number(engagement.comments))
       ? Number(engagement.comments) : null;
     return {
-      id, title, caption, state, view,
+      id, title, caption, state, view, per_platform, media,
+      platforms_raw: platformsRaw.map(x => String(x || '').toLowerCase()),
+      post_by: p.post_by || null,
       stage_label: SOC_STAGE_LABELS[state] || state.replace(/_/g, ' ').replace(/^./, c => c.toUpperCase()),
       platforms,
       platforms_display: platforms.length ? platforms.join(', ') : '—',

@@ -387,6 +387,10 @@ export async function wins({ api }) {
 
 /* SPAM CHECKLIST — rendered from data/spam-checklist.json (generated from the one authoritative
    docs/jambot/client-spam-reduction-checklist.md). Per section: to-do first, done last. */
+const SPAM_ICONS = [[/call/i, 'call'], [/text/i, 'sms'], [/domain/i, 'dns'], [/email/i, 'mail'], [/form/i, 'edit_note'],
+  [/social|review|ads/i, 'forum'], [/listing/i, 'list_alt']];
+const spamIcon = s => (SPAM_ICONS.find(([re]) => re.test(s.title || '')) || [])[1] || (s.id === 'inbound' ? 'move_to_inbox' : 'outbox');
+
 export async function spam({ api }) {
   const res = await api.get('spam.checklist');
   const done = i => i.state === 'done';
@@ -394,23 +398,26 @@ export async function spam({ api }) {
   const label = i => done(i) ? 'Done' : i.state === 'in_progress' ? 'In progress' : 'To do';
   return `
   ${pageHead({ eyebrow: 'Your plan', title: 'Spam checklist',
-    sub: 'Everything that cuts the junk reaching your inbox and keeps your own mail out of other people\'s spam folders. Open items first; finished ones sit at the bottom.' })}
+    sub: 'Every way spam reaches you (website forms, email, your domain, phone calls, texts, social media, listings) and how to keep your own mail and calls from being marked as spam. Open items first; finished ones sit at the bottom.' })}
   ${liveBody(res, data => {
     const items = data?.items || [];
     const secs = [];
     for (const i of items) {
-      let s = secs.find(x => x.id === i.section);
-      if (!s) secs.push(s = { id: i.section, title: i.section_title, items: [] });
+      // One block per section TITLE (spam calls, email, domain, ...); direction (inbound/outbound) picks the icon.
+      const key = `${i.section}|${i.section_title || ''}`;
+      let s = secs.find(x => x.key === key);
+      if (!s) secs.push(s = { key, id: i.section, title: i.section_title, items: [] });
       s.items.push(i);
     }
     return secs.map(s => {
       const n = s.items.filter(done).length;
       return block({
-        title: `${s.title} (${n} of ${s.items.length} done)`, icon: s.id === 'inbound' ? 'move_to_inbox' : 'outbox',
+        title: `${s.title} (${n} of ${s.items.length} done)`, icon: spamIcon(s),
         flush: true,
         body: rows(openFirst(s.items, done).map(i => ({
           icon: done(i) ? 'check_circle' : 'radio_button_unchecked', done: done(i),
-          title: i.title, meta: i.note ? `${i.why} ${i.note}` : i.why,
+          wrap: true,
+          title: i.title, meta: [i.why, i.note, i.who ? `Who: ${i.who}` : ''].filter(Boolean).join(' '),
           side: pill(label(i), kindOf(i))
         })))
       });

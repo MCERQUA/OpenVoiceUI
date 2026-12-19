@@ -1792,6 +1792,30 @@ def social_channels_slice(tenant: str):
     return load_social_channels_slice(db_dir, tenant)
 
 
+def social_connect_url(tenant: str):
+    """Read-only helper for routes/hub_connectors.py: THIS tenant's first usable Postiz connect link (an absolute
+    https platform OAuth URL from its own feed-inbound/social-connect.json), or None. Same db_dir resolution and
+    fail-closed reading as social_channels_slice; never creates or writes anything."""
+    from flask import has_app_context
+    from services.postiz_connect import first_url
+
+    if not has_app_context():
+        return None
+    raw_db_dir = (current_app.config.get('BIZ_DB_DIR') or os.getenv('BIZ_DB_DIR') or '').strip()
+    if raw_db_dir:
+        db_dir = raw_db_dir
+    else:
+        try:
+            _t, resolved = resolve_location(hosted=_hosted())
+            db_dir = str(resolved)
+        except Exception:
+            return None
+    try:
+        return first_url(db_dir, tenant)
+    except Exception:
+        return None
+
+
 def _attach_ext_biz_blueprint(app, ext_name, registrars):
     """Attach dynamically loaded extension biz registrars with the same gate & headers as biz_bp."""
     ext_bp = Blueprint(f'biz_ext_{ext_name}', __name__)
