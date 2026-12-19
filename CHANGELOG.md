@@ -7,6 +7,10 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 ## [Unreleased]
 
+- Security: anonymous canvas manifest read closed. With `CANVAS_REQUIRE_AUTH=true`, `GET /api/canvas/manifest`,
+  `GET /api/canvas/manifest/page/<id>` (including the desktop layout), `GET /api/canvas/manifest/category`,
+  `GET /api/canvas/mtime/<file>` and `GET /api/canvas/storage-findings` now need a Clerk session or the agent key
+  (401 otherwise). The desktop shell, public pages and the audited public `_data` files stay open.
 - Social posts have one home in two places: a new **Post Feed** desktop page (`/pages/post-feed.html`, seeded on boot) and the
   Hub's Social Media > Approvals and Calendar & Queue now mount the same component (`/jb/v1/social-approvals.js`) on the same
   `/api/biz/v1/soc` records. Approve, ask for changes, add a note, set a date, plan a new post (Facebook first; other platforms

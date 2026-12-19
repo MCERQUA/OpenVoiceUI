@@ -48,7 +48,8 @@ A canvas page is a single `.html` file with inline CSS and JavaScript:
 Canvas pages can call any OpenVoiceUI API endpoint via `fetch()`:
 
 ```javascript
-// Load canvas manifest
+// Load canvas manifest (needs a signed-in viewer when CANVAS_REQUIRE_AUTH=true;
+// a public page viewed logged-out gets 401 here)
 const resp = await fetch('/api/canvas/manifest');
 const manifest = await resp.json();
 
