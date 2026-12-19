@@ -516,13 +516,45 @@ def origin_ok() -> bool:
     return False
 
 
-def client_ip() -> str:
-    cf = (request.headers.get('CF-Connecting-IP') or '').strip()
-    if cf:
+_DEFAULT_TRUSTED_PROXY_CIDRS = '127.0.0.0/8,::1/128,172.16.0.0/12,10.0.0.0/8'
+
+
+def _trusted_proxy_nets():
+    raw = os.environ.get('TRUSTED_PROXY_CIDRS') or _DEFAULT_TRUSTED_PROXY_CIDRS
+    nets = []
+    for part in raw.split(','):
+        part = part.strip()
+        if not part:
+            continue
         try:
-            return str(ipaddress.ip_address(cf))
+            nets.append(ipaddress.ip_network(part, strict=False))
         except ValueError:
-            pass
+            logger.warning('forms: ignoring bad TRUSTED_PROXY_CIDRS entry %r', part)
+    return nets
+
+
+def _remote_is_trusted_proxy() -> bool:
+    try:
+        addr = ipaddress.ip_address((request.remote_addr or '').strip())
+    except ValueError:
+        return False
+    if getattr(addr, 'ipv4_mapped', None):
+        addr = addr.ipv4_mapped
+    return any(addr.version == n.version and addr in n for n in _trusted_proxy_nets())
+
+
+def client_ip() -> str:
+    """CF-Connecting-IP is honored ONLY when the TCP peer is a trusted proxy
+    (our nginx on loopback / docker bridge). A direct hit on a published
+    origin port keeps its real peer address, so the header cannot be forged
+    to dodge per-IP limits."""
+    if _remote_is_trusted_proxy():
+        cf = (request.headers.get('CF-Connecting-IP') or '').strip()
+        if cf:
+            try:
+                return str(ipaddress.ip_address(cf))
+            except ValueError:
+                pass
     return request.remote_addr or 'unknown'
 
 

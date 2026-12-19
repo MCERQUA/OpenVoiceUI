@@ -204,6 +204,9 @@ app.register_blueprint(intake_bp)
 from routes.forms import forms_bp   # anonymous canvas-page form capture -> private store (SEC-062)
 app.register_blueprint(forms_bp)
 
+from routes.review_links import review_links_bp   # per-post visitor review links, token-gated (#769)
+app.register_blueprint(review_links_bp)
+
 from routes.albums import albums_bp
 app.register_blueprint(albums_bp)
 
