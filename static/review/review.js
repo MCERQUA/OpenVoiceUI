@@ -18,7 +18,7 @@
 
   function sameOriginMediaUrl(u) {
     // Only this server's signed review-media URL is ever used as a media source.
-    return typeof u === 'string' && /^\/api\/review\/v1\/media\?id=rl_[0-9a-f]{16}&exp=[0-9]{1,12}&sig=[0-9a-f]{64}$/.test(u) ? u : '';
+    return typeof u === 'string' && /^\/api\/review\/v1\/media\?id=rl_[0-9a-f]{16}&exp=[0-9]{1,12}&sig=[0-9a-f]{64}(?:&n=[0-9]{1,2})?$/.test(u) ? u : '';
   }
 
   function stageLabel(s) {
@@ -31,22 +31,24 @@
     setText($('title'), d.title || 'Your post');
     if (d.expires_at) {
       var t = new Date(d.expires_at);
-      setText($('expires'), isNaN(t) ? '' : 'This link works until ' + t.toLocaleString());
+      setText($('expires'), (typeof d.version === 'number' ? 'Version ' + d.version + '. ' : '') + (isNaN(t) ? '' : 'This link works until ' + t.toLocaleString()));
     }
     var media = $('media');
     media.textContent = '';
-    var m = d.media || null;
-    var src = m ? sameOriginMediaUrl(m.url) : '';
-    if (src) {
-      var el;
-      if (m.type === 'video') { el = document.createElement('video'); el.controls = true; el.playsInline = true; el.preload = 'metadata'; }
-      else { el = document.createElement('img'); el.alt = 'Post image'; }
-      el.src = src;
-      el.className = 'media';
-      media.appendChild(el);
-    } else if (m && m.unavailable) {
-      var p = document.createElement('p'); p.className = 'muted'; setText(p, 'The picture for this post could not be shown.'); media.appendChild(p);
-    }
+    var list = (d.media_items && d.media_items.length) ? d.media_items : (d.media ? [d.media] : []);
+    list.forEach(function (m) {
+      var src = m ? sameOriginMediaUrl(m.url) : '';
+      if (src) {
+        var el;
+        if (m.type === 'video') { el = document.createElement('video'); el.controls = true; el.playsInline = true; el.preload = 'metadata'; }
+        else { el = document.createElement('img'); el.alt = 'Post image'; }
+        el.src = src;
+        el.className = 'media';
+        media.appendChild(el);
+      } else if (m && m.unavailable) {
+        var p = document.createElement('p'); p.className = 'muted'; setText(p, 'A picture for this post could not be shown.'); media.appendChild(p);
+      }
+    });
     var caps = $('captions');
     caps.textContent = '';
     var any = false;

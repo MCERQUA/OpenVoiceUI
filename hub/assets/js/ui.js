@@ -100,12 +100,12 @@ export const rows = list => list.length ? list.map(row).join('')
   : empty({ icon: 'inbox', title: 'Nothing here yet' });
 
 /* ---------- table ---------- */
-export function table({ cols, rows: data, empty: emptyOpts }) {
+export function table({ cols, rows: data, empty: emptyOpts, rowAttrs }) {
   if (!data || !data.length) return empty(emptyOpts || { icon: 'table_rows', title: 'No rows yet' });
   return `<div class="tablewrap"><table>
     <thead><tr>${cols.map(c =>
       `<th class="${c.num ? 'num' : ''}">${esc(c.label)}</th>`).join('')}</tr></thead>
-    <tbody>${data.map(r => `<tr>${cols.map(c => {
+    <tbody>${data.map(r => `<tr${typeof rowAttrs === 'function' ? rowAttrs(r) : ''}>${cols.map(c => {
       const v = typeof c.get === 'function' ? c.get(r) : r[c.key];
       return `<td class="${c.num ? 'num' : ''}${c.strong ? ' cell-strong' : ''}${c.mute ? ' cell-mute' : ''}">${
         c.html ? v : esc(v)}</td>`;
@@ -181,10 +181,10 @@ export const approval = a => `<div class="approval">
       <span>${esc(a.channel || '')}</span>${a.when ? `<span>· ${esc(a.when)}</span>` : ''}</div>
     <h3 class="approval__title">${esc(a.title)}</h3>
     <p class="approval__excerpt">${esc(a.excerpt)}</p>
-    <div class="approval__actions">
+    <div class="approval__actions">${a.actions !== undefined ? a.actions : `
       ${btn({ label: 'Approve', kind: 'primary', icon: 'check', small: true, act: 'approve' })}
       ${btn({ label: 'Ask for changes', icon: 'edit_note', small: true, act: 'changes' })}
-      ${btn({ label: 'See it', icon: 'visibility', small: true, act: 'view' })}
+      ${btn({ label: 'See it', icon: 'visibility', small: true, act: 'view' })}`}
     </div>
   </div>
 </div>`;

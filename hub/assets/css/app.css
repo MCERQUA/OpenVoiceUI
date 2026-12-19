@@ -1663,3 +1663,14 @@ tr.is-new,.row.is-new,.mediacard.is-new,.feedcard.is-new{animation:cform-flash 4
   .page__actions{gap:8px}
 }
 @media (max-width:520px){.page__actions .btn{min-height:44px}}
+
+/* ---------- Social > Accounts: tappable channel rows + detail pop-up (account-popup.js) ---------- */
+.acct-row{cursor:pointer}
+.acct-row:hover,.acct-row:focus-visible{background:var(--surface-container)}
+.acct-row td{padding-top:14px;padding-bottom:14px}
+.acct-hint{margin:0;padding:12px 16px;font-size:13px;line-height:1.45;color:var(--on-surface-variant)}
+.apop__facts{display:grid;grid-template-columns:1fr;gap:8px}
+.apop__fact{padding:10px 12px;border-radius:10px;background:var(--surface-container)}
+.apop__lbl{font-size:12px;color:var(--on-surface-variant)}
+.apop__val{font-size:15px;font-weight:600;overflow-wrap:anywhere}
+@media (min-width:720px){.apop__facts{grid-template-columns:repeat(3,1fr)}}
