@@ -119,7 +119,9 @@ def test_stream_body_events_and_reasoning_round_trip(gw, monkeypatch):
     assert body["stream"] is True
     assert body["reasoning"] == {"enabled": True}
     assert body["provider"] == {"only": ["prov/fp16"], "allow_fallbacks": False}
-    assert body["messages"][0] == {"role": "system", "content": "be brief"}
+    assert body["messages"][0]["role"] == "system"
+    assert body["messages"][0]["content"].startswith("be brief")
+    assert "NO tools" in body["messages"][0]["content"]
     assert g.last_turn["provider"] == "Prov"
     assert g.last_turn["usage"]["completion_tokens"] == 20
 
@@ -211,3 +213,98 @@ def test_merge_reasoning_details_unindexed_and_signature():
     mod.merge_reasoning_details(acc, [{"type": "reasoning.text", "index": 1, "text": "b", "signature": "sig"}])
     assert acc == [{"type": "reasoning.encrypted", "data": "abc"},
                    {"type": "reasoning.text", "index": 1, "text": "ab", "signature": "sig"}]
+
+
+# ---- upstream-error handling (429 -> one fallback retry -> fast client error) ----
+
+def _post_seq(mod, monkeypatch, responses, calls):
+    def fake_post(url, json=None, headers=None, stream=None, timeout=None):
+        calls.append(json)
+        return responses.pop(0)
+    monkeypatch.setattr(mod.requests, "post", fake_post)
+
+
+def test_429_retries_once_with_provider_fallback_then_succeeds(gw, monkeypatch):
+    mod, g = gw
+    calls = []
+    ok = _FakeResp([_sse({"choices": [{"delta": {"content": "hi"}, "finish_reason": "stop"}]}), "data: [DONE]"])
+    _post_seq(mod, monkeypatch, [_FakeResp([], status=429, text="rate-limited"), ok], calls)
+    q = queue.Queue()
+    g.stream_to_queue(q, "hello", "s1")
+    ev = _drain(q)
+    assert len(calls) == 2
+    assert calls[0]["provider"] == {"only": ["prov/fp16"], "allow_fallbacks": False}
+    assert calls[1]["provider"] == {"allow_fallbacks": True}
+    assert ev[-1]["type"] == "text_done" and ev[-1]["response"] == "hi"
+    assert not any(e["type"] == "error" for e in ev)
+
+
+def test_fallback_model_used_on_retry_and_not_sent_upstream_first(gw, monkeypatch):
+    mod, g = gw
+    prof = dict(PROFILE, parameters=dict(PROFILE["parameters"], fallback_model="vendor/backup"))
+    monkeypatch.setattr(g, "_profile_settings", lambda: prof)
+    calls = []
+    ok = _FakeResp([_sse({"choices": [{"delta": {"content": "ok"}}]}), "data: [DONE]"])
+    _post_seq(mod, monkeypatch, [_FakeResp([], status=503), ok], calls)
+    g.stream_to_queue(queue.Queue(), "hello", "s1")
+    assert calls[0]["model"] == "vendor/test-model" and "fallback_model" not in calls[0]
+    assert calls[1]["model"] == "vendor/backup"
+
+
+def test_persistent_429_errors_to_client_fast_no_loop(gw, monkeypatch):
+    """NEGATIVE CONTROL: simulated 429 on both tries -> exactly 2 calls, a
+    client-visible 'busy' error event, within seconds."""
+    mod, g = gw
+    calls = []
+    _post_seq(mod, monkeypatch, [_FakeResp([], status=429), _FakeResp([], status=429),
+                                 _FakeResp([], status=429)], calls)
+    q = queue.Queue()
+    t0 = __import__("time").time()
+    g.stream_to_queue(q, "hello", "s1")
+    ev = _drain(q)
+    assert __import__("time").time() - t0 < 3
+    assert len(calls) == 2
+    assert ev[-1]["type"] == "error" and ev[-1]["code"] == "busy"
+    assert g.last_turn is None
+
+
+def test_stream_error_chunk_429_before_text_retries(gw, monkeypatch):
+    mod, g = gw
+    calls = []
+    bad = _FakeResp([_sse({"error": {"code": 429, "message": "rate-limited upstream"}}), "data: [DONE]"])
+    ok = _FakeResp([_sse({"choices": [{"delta": {"content": "fine"}}]}), "data: [DONE]"])
+    _post_seq(mod, monkeypatch, [bad, ok], calls)
+    q = queue.Queue()
+    g.stream_to_queue(q, "hello", "s1")
+    assert _drain(q)[-1]["response"] == "fine"
+
+
+def test_empty_answer_with_length_finish_is_a_fast_budget_error(gw, monkeypatch):
+    mod, g = gw
+    calls = []
+    r = _FakeResp([_sse({"choices": [{"delta": {"reasoning_details": [{"index": 0, "text": "thinking"}]},
+                                      "finish_reason": "length"}]}),
+                   _sse({"choices": [], "usage": {"completion_tokens": 4096}}), "data: [DONE]"])
+    _post_seq(mod, monkeypatch, [r], calls)
+    q = queue.Queue()
+    g.stream_to_queue(q, "canvas?", "s1")
+    ev = _drain(q)
+    assert len(calls) == 1
+    assert ev[-1]["type"] == "error" and ev[-1]["code"] == "budget"
+    assert not any(e["type"] == "text_done" for e in ev)
+
+
+def test_reasoning_raises_small_max_tokens_floor(gw, monkeypatch):
+    mod, g = gw
+    prof = dict(PROFILE, parameters={"max_tokens": 1024, "reasoning": {"enabled": True}})
+    monkeypatch.setattr(g, "_profile_settings", lambda: prof)
+    calls = []
+    _post_seq(mod, monkeypatch, [_FakeResp([_sse({"choices": [{"delta": {"content": "x"}}]}), "data: [DONE]"])], calls)
+    g.stream_to_queue(queue.Queue(), "hi", "s1")
+    assert calls[0]["max_tokens"] == mod.REASONING_MAX_TOKENS_FLOOR
+    # no reasoning -> the profile cap is respected
+    prof2 = dict(PROFILE, parameters={"max_tokens": 1024})
+    monkeypatch.setattr(g, "_profile_settings", lambda: prof2)
+    _post_seq(mod, monkeypatch, [_FakeResp([_sse({"choices": [{"delta": {"content": "x"}}]}), "data: [DONE]"])], calls)
+    g.stream_to_queue(queue.Queue(), "hi", "s2")
+    assert calls[1]["max_tokens"] == 1024

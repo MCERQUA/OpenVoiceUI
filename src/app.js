@@ -5501,9 +5501,30 @@ connectAiradio();
                                 // devtools only. Never echo a raw gateway/exception string.
                                 if (data.type === 'error') {
                                     console.error('Stream error:', data.code || data.error);
-                                    ActionConsole.addEntry('system', 'Reconnecting…');
-                                    this.addSystemMessage('One moment — reconnecting…');
-                                    StatusModule.update('thinking', 'RECONNECTING...');
+                                    if (data.code === 'busy' || data.code === 'budget') {
+                                        // Definitive failure: say so at once, free the mic, no reconnect wait.
+                                        const _msg = data.code === 'busy'
+                                            ? 'That model is busy right now — please try again.'
+                                            : 'That answer ran out of room — please try again.';
+                                        ActionConsole.addEntry('system', _msg);
+                                        this.addSystemMessage(_msg);
+                                        TranscriptPanel.removeThinking();
+                                        FaceModule.setMood('neutral');
+                                        StatusModule.update('idle', 'READY');
+                                        if (this._voiceActive && this.stt) {
+                                            if (this.stt.resume) {
+                                                this.stt.resume();
+                                            } else {
+                                                if (this.stt.resetProcessing) this.stt.resetProcessing();
+                                                if (!this.stt.isListening) this.stt.start();
+                                            }
+                                            this.callbacks.onListening?.();
+                                        }
+                                    } else {
+                                        ActionConsole.addEntry('system', 'Reconnecting…');
+                                        this.addSystemMessage('One moment — reconnecting…');
+                                        StatusModule.update('thinking', 'RECONNECTING...');
+                                    }
                                 }
 
                                 // TTS-specific failure — response came through but audio failed.
