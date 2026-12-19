@@ -343,6 +343,8 @@ Return the current canvas context state.
 
 Return the full canvas manifest with all pages and categories. Auto-syncs with the filesystem (throttled to once per 60s). Pass `?sync=1` to force immediate sync.
 
+**Auth:** with `CANVAS_REQUIRE_AUTH=true` this needs a Clerk session (Bearer or `__session` cookie) or the tenant agent key; anonymous callers get 401. The same applies to `GET /api/canvas/manifest/page/{page_id}`, `GET /api/canvas/manifest/category`, `GET /api/canvas/mtime/{filename}` and `GET /api/canvas/storage-findings`.
+
 **Response:** The manifest object containing `pages`, `categories`, `uncategorized`, and `recently_viewed` arrays.
 
 ### POST /api/canvas/manifest/sync

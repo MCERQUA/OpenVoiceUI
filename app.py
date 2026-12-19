@@ -280,7 +280,10 @@ def create_app(config_override: dict = None):
         # (canvas/tts/suno/music writes the openclaw agent depends on), and
         # everything else requires a Clerk session.
         _PUBLIC_READ_PREFIXES = (
-            '/api/canvas/',   # GET manifest/context/pages — writes gated (SEC-2/3/8)
+            '/api/canvas/',   # GET: writes gated (SEC-2/3/8). Stays a prefix because public pages and the
+                              # JamWall read their own page history / audited _data files under it; every
+                              # PRIVATE GET (manifest, page metadata, categories, mtime, context, ...) gates
+                              # itself with routes/canvas.py _private_canvas_api_denied.
             '/api/tts/',      # GET provider list — clone/default-writes gated (SEC-9)
             '/api/chat',      # LLM proxy — POST gated so anon can't burn the LLM budget (SEC-6)
             '/api/music',     # GET track list — upload/delete gated

@@ -1901,7 +1901,16 @@ def get_canvas_manifest():
     Auto-syncs with the filesystem (throttled to once per 60s) so that
     pages written directly by agents appear without a manual sync call.
     Pass ?sync=1 to force an immediate sync (bypasses throttle).
+
+    PRIVATE (2026-12-19): the manifest is the tenant's whole page inventory (names, display names, descriptions,
+    tags, the desktop layout). It sat under app.py's public-read /api/canvas/ prefix with no gate of its own, so a
+    logged-out GET returned all of it and also triggered a manifest sync write. Callers are the signed-in app,
+    desktop.html inside the app iframe (same-origin __session cookie), admin.html, and the tenant agent
+    (X-Agent-Key). No public page reads it.
     """
+    denied = _private_canvas_api_denied('canvas/manifest')
+    if denied:
+        return denied
     global _last_sync_time
     force_sync = request.args.get('sync') == '1'
     now = time.time()
@@ -2004,8 +2013,16 @@ def _page_not_found(page_id: str, file_on_disk: bool):
 
 @canvas_bp.route('/api/canvas/manifest/page/<page_id>', methods=['GET', 'PATCH', 'DELETE'])
 def handle_page_metadata(page_id):
-    """Get, update, or delete page metadata."""
+    """Get, update, or delete page metadata.
+
+    GET is PRIVATE (2026-12-19): an entry carries the page's description and, for the ``desktop`` /
+    ``desktop-tablet`` / ``desktop-phone`` pseudo-entries, the whole desktop layout (folders, recycle bin, custom
+    page ids). PATCH/DELETE were already gated by app.py; the GET rode the public-read prefix.
+    """
     if request.method == 'GET':
+        denied = _private_canvas_api_denied('canvas/manifest/page')
+        if denied:
+            return denied
         with _manifest_lock:
             manifest, key, file_on_disk = _resolve_page_entry_locked(page_id)
         if key is None:
@@ -2227,6 +2244,10 @@ def handle_page_metadata(page_id):
 def handle_category():
     """List, create, or update categories."""
     if request.method == 'GET':
+        # PRIVATE (2026-12-19): each category lists its page ids, i.e. the same inventory as the manifest.
+        denied = _private_canvas_api_denied('canvas/manifest/category')
+        if denied:
+            return denied
         manifest = load_canvas_manifest()
         return jsonify(manifest.get('categories', {}))
 
@@ -2798,7 +2819,14 @@ def workspace_mkdir():
 
 @canvas_bp.route('/api/canvas/mtime/<path:filename>', methods=['GET'])
 def canvas_mtime(filename):
-    """Return last modified time of a canvas page (frontend uses to detect changes)."""
+    """Return last modified time of a canvas page (frontend uses to detect changes).
+
+    PRIVATE (2026-12-19): a 200-vs-404 here told a logged-out caller which private page names exist, which /pages/
+    deliberately does not (unknown and private names both 401 there). Its caller is the signed-in app (cookie).
+    """
+    denied = _private_canvas_api_denied('canvas/mtime')
+    if denied:
+        return denied
     resolved = _safe_canvas_path(str(CANVAS_PAGES_DIR), filename)
     if resolved is None or not resolved.exists() or not resolved.is_file():
         return jsonify({'error': 'not found'}), 404
@@ -2816,7 +2844,11 @@ def get_canvas_storage_findings():
     copy) that keep state in browser storage. Read-only; pages are never blocked or changed.
     GET /api/canvas/storage-findings            -> every open finding
     GET /api/canvas/storage-findings?page=x.html -> that page's open finding (or none)
+    PRIVATE (2026-12-19): findings name the tenant's pages.
     """
+    denied = _private_canvas_api_denied('canvas/storage-findings')
+    if denied:
+        return denied
     label = _storage_findings.LABEL
     page = (request.args.get('page') or '').strip()
     if page:
