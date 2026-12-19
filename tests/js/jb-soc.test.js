@@ -723,6 +723,15 @@ const LIST = 'GET /api/biz/v1/soc/posts?view=all';
         assert.ok(!agent.includes('data-jbs-practice'), 'the agent never switches it');
     });
 
+    await test('390px: the toolbar (Pause all posting, Postiz, New post) wraps instead of running off the left edge', async () => {
+        const w = world({ [LIST]: [200, list([post()])] });
+        const css = [].concat(w.soc.CSS).join('');
+        const rule = (css.match(/\.jbs-sync\{[^}]*\}/) || [''])[0];
+        assert.ok(/flex-wrap:wrap/.test(rule), 'the toolbar row wraps on a phone: ' + rule);
+        assert.ok(/max-width:100%/.test(rule) && /min-width:0/.test(rule), 'the toolbar never grows past its column');
+        assert.ok(/\.jbs-sync \.jbs-btn\{[^}]*white-space:normal/.test(css), 'a long toolbar label may wrap inside its button');
+    });
+
     await test('GPT-1 pause: the button promises a target state and a stale click never flips the other way', async () => {
         const w = world({ [LIST]: [200, Object.assign(list([post()]), { settings: { pause_all: false } })],
             'GET /api/biz/v1/soc/settings': [200, { pause_all: true, record_version: 9 }],

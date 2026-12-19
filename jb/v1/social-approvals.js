@@ -1294,7 +1294,8 @@
     '.jbs-eyebrow{font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--on-secondary-container);margin-bottom:6px}',
     '.jbs-title{font-family:var(--font-display);font-size:28px;font-weight:700;line-height:1.15;letter-spacing:-.02em;color:var(--primary);margin:0}',
     '.jbs-sub{color:var(--on-surface-variant);margin:6px 0 0;font-size:15px;max-width:74ch}',
-    '.jbs-sync{display:flex;align-items:center;gap:10px;margin-left:auto}',
+    /* the toolbar wraps onto more rows on a phone; it never runs off the left edge (Pause all posting was clipped at 390px) */
+    '.jbs-sync{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:10px;margin-left:auto;min-width:0;max-width:100%}',
     '.jbs-sync__stamp{font-size:13px;color:var(--outline);font-variant-numeric:tabular-nums;white-space:nowrap}',
     '.jbs-sync__stamp.is-stale{color:var(--warn)}',
     /* card: the Hub's .card */
@@ -1306,6 +1307,7 @@
     '.jbs .jbs-btn--ghost{background:var(--surface);border:1px solid var(--border-control);color:var(--primary)}',
     '.jbs .jbs-btn--ghost:hover{border-color:var(--accent);color:var(--on-secondary-container);background:var(--accent-hover-bg)}',
     '.jbs-btn--icon{padding:0;width:44px;min-width:44px;flex:none}',
+    '.jbs-sync .jbs-btn{max-width:100%;white-space:normal;text-align:center}',
     '.jbs .jbs-btn[disabled]{opacity:.55;cursor:not-allowed}',
     '.jbs-link{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:0;font-size:13.5px;font-weight:600;color:var(--on-secondary-container)}',
     '.jbs .jbs-link{color:var(--on-secondary-container)}',
