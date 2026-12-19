@@ -24,13 +24,20 @@ The ACTIVE profile (when it routes here) supplies:
                      "max_tokens": 256,
                      "reasoning": {"enabled": true},
                      "provider": {"only": ["some-provider"], "allow_fallbacks": false}
-  system_prompt    sent as the system message
+  llm.parameters.fallback_model
+                   optional; plugin-only (not sent upstream on the first try).
+                   Used for the ONE retry after a 429/5xx/timeout. That retry
+                   always drops provider.only and sets allow_fallbacks=true.
+  system_prompt    sent as the system message (plus a no-tools note: this
+                   gateway sends no tools, so it cannot do canvas/file tasks)
   context.max_history_messages   how many prior messages are replayed
 
 Conversation memory is kept per session_key in this process. Each assistant
 message is stored with the reasoning_details the endpoint returned and sent
 back unmodified on later turns, which reasoning models need for continuity.
-Reasoning text is never streamed to TTS.
+Reasoning text is never streamed to TTS. When reasoning is enabled, a
+max_tokens below REASONING_MAX_TOKENS_FLOOR is raised to it (reasoning is
+billed against the cap; too small = no answer text).
 """
 
 import json
@@ -58,6 +65,33 @@ _CONCAT_FIELDS = ("text", "summary", "data", "signature")
 
 def _env(name: str, default: str = "") -> str:
     return (os.getenv(name) or default).strip()
+
+
+# This gateway sends no `tools`: it cannot run canvas/page/file/music tasks.
+# Declared here, in the capabilities set, and to the model so it says so at
+# once instead of burning its token budget trying (wiring OpenAI-format tool
+# calls needs a server-side executor and is out of scope for this plugin).
+NO_TOOLS_NOTE = (
+    "You are running on a text-only voice profile with NO tools. You cannot "
+    "build canvas pages, create files, or run actions. If asked for one, say in "
+    "one short sentence that this profile cannot do it and suggest switching "
+    "profile. Never attempt it."
+)
+
+# Reasoning models spend max_tokens on reasoning first; a small cap leaves no
+# room for the answer (finish_reason=length, empty content).
+REASONING_MAX_TOKENS_FLOOR = 4096
+_RETRYABLE_STATUS = frozenset({408, 429, 500, 502, 503, 504})
+
+
+def _apply_reasoning_floor(body: dict) -> None:
+    reasoning = body.get("reasoning")
+    enabled = isinstance(reasoning, dict) and reasoning.get("enabled") is not False and bool(reasoning)
+    mt = body.get("max_tokens")
+    if enabled and isinstance(mt, int) and mt < REASONING_MAX_TOKENS_FLOOR:
+        logger.info("openrouter: raising max_tokens %s -> %s (reasoning enabled)",
+                    mt, REASONING_MAX_TOKENS_FLOOR)
+        body["max_tokens"] = REASONING_MAX_TOKENS_FLOOR
 
 
 def merge_reasoning_details(acc: list, fragments) -> list:
@@ -190,6 +224,84 @@ class Gateway(GatewayBase):
 
     # ----------------------------------------------------------- streaming
 
+    @staticmethod
+    def _emit_error(event_queue, msg: str, code: str = "gateway") -> None:
+        event_queue.put({"type": "error", "error": f"openrouter: {msg}", "code": code})
+
+    @staticmethod
+    def _fallback_body(body: dict, fallback_model=None) -> dict:
+        fb = dict(body)
+        prov = dict(fb.get("provider") or {})
+        prov.pop("only", None)
+        prov["allow_fallbacks"] = True
+        fb["provider"] = prov
+        if fallback_model:
+            fb["model"] = fallback_model
+        return fb
+
+    def _attempt(self, event_queue, url, body, headers, timeout, t0) -> dict:
+        """One upstream call. Returns {"status": "ok", ...stream result},
+        {"status": "retry", "reason": ...} (nothing sent to the client; only for
+        retryable failures before any text), or {"status": "error"} (error
+        event already queued)."""
+        try:
+            resp = requests.post(url, json=body, headers=headers, stream=True, timeout=timeout)
+        except (requests.Timeout, requests.ConnectionError) as exc:
+            return {"status": "retry", "reason": type(exc).__name__}
+        except Exception as exc:
+            self._emit_error(event_queue, f"request failed ({type(exc).__name__})")
+            return {"status": "error"}
+        out = {"status": "ok", "text_parts": [], "reasoning_details": [], "usage": None,
+               "provider": None, "model_used": None, "t_first": None, "finish_reason": None}
+        try:
+            if resp.status_code != 200:
+                if resp.status_code in _RETRYABLE_STATUS:
+                    return {"status": "retry", "reason": f"HTTP {resp.status_code}"}
+                detail = ""
+                try:
+                    detail = (resp.text or "")[:300]
+                except Exception:
+                    pass
+                logger.error("openrouter: HTTP %s %s", resp.status_code, detail)
+                self._emit_error(event_queue, f"HTTP {resp.status_code}")
+                return {"status": "error"}
+            event_queue.put({"type": "handshake", "ms": int((time.time() - t0) * 1000)})
+            for chunk in iter_sse_json(resp):
+                if chunk.get("error"):
+                    err = chunk["error"]
+                    msg = err.get("message") if isinstance(err, dict) else str(err)
+                    ecode = err.get("code") if isinstance(err, dict) else None
+                    if not out["text_parts"] and (ecode in _RETRYABLE_STATUS or "rate" in str(msg).lower()):
+                        return {"status": "retry", "reason": f"stream error {ecode}"}
+                    self._emit_error(event_queue, str(msg),
+                                     "busy" if ecode in _RETRYABLE_STATUS else "gateway")
+                    return {"status": "error"}
+                out["provider"] = chunk.get("provider") or out["provider"]
+                out["model_used"] = chunk.get("model") or out["model_used"]
+                if chunk.get("usage"):
+                    out["usage"] = chunk["usage"]
+                for choice in chunk.get("choices") or []:
+                    if choice.get("finish_reason"):
+                        out["finish_reason"] = choice["finish_reason"]
+                    delta = choice.get("delta") or {}
+                    if delta.get("reasoning_details"):
+                        merge_reasoning_details(out["reasoning_details"], delta["reasoning_details"])
+                    piece = delta.get("content")
+                    if piece:
+                        if out["t_first"] is None:
+                            out["t_first"] = time.time()
+                        out["text_parts"].append(piece)
+                        event_queue.put({"type": "delta", "text": piece})
+        except Exception as exc:
+            self._emit_error(event_queue, f"stream failed ({type(exc).__name__})")
+            return {"status": "error"}
+        finally:
+            try:
+                resp.close()
+            except Exception:
+                pass
+        return out
+
     def stream_to_queue(self, event_queue: queue.Queue, message: str,
                         session_key: str, captured_actions=None, **kwargs) -> None:
         if captured_actions is None:
@@ -206,14 +318,18 @@ class Gateway(GatewayBase):
             return
 
         messages = []
-        if cfg["system_prompt"]:
-            messages.append({"role": "system", "content": cfg["system_prompt"]})
+        sys_prompt = ((cfg["system_prompt"] or "").rstrip() + "\n\n" + NO_TOOLS_NOTE).strip()
+        messages.append({"role": "system", "content": sys_prompt})
         messages.extend(self._get_history(session_key))
         user_msg = {"role": "user", "content": message}
         messages.append(user_msg)
 
         body = {"stream": True, "stream_options": {"include_usage": True}}
-        body.update(cfg["parameters"])
+        params = dict(cfg["parameters"])
+        # Plugin-only profile key: model to use on the single upstream retry.
+        fallback_model = params.pop("fallback_model", None)
+        body.update(params)
+        _apply_reasoning_floor(body)
         body["model"] = cfg["model"]
         body["messages"] = messages
         body["stream"] = True
@@ -223,60 +339,33 @@ class Gateway(GatewayBase):
         headers = {"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"}
 
         t0 = time.time()
-        try:
-            resp = requests.post(url, json=body, headers=headers, stream=True, timeout=timeout)
-        except Exception as exc:
-            event_queue.put({"type": "error", "error": f"openrouter: request failed ({type(exc).__name__})"})
-            return
-
-        try:
-            if resp.status_code != 200:
-                detail = ""
-                try:
-                    detail = (resp.text or "")[:300]
-                except Exception:
-                    pass
-                event_queue.put({"type": "error",
-                                 "error": f"openrouter: HTTP {resp.status_code} {detail}".strip()})
+        res = self._attempt(event_queue, url, body, headers, timeout, t0)
+        if res.get("status") == "retry":
+            # ONE retry, never a loop: let OpenRouter route to any provider (or
+            # the profile's fallback model) instead of the pinned one.
+            logger.warning("openrouter: upstream %s - retrying once with provider fallback", res["reason"])
+            res = self._attempt(event_queue, url, self._fallback_body(body, fallback_model),
+                                headers, timeout, t0)
+            if res.get("status") == "retry":
+                self._emit_error(event_queue, f"upstream busy after fallback ({res['reason']})", "busy")
                 return
-            event_queue.put({"type": "handshake", "ms": int((time.time() - t0) * 1000)})
-
-            text_parts = []
-            reasoning_details: list = []
-            usage = None
-            provider = None
-            model_used = None
-            t_first = None
-            for chunk in iter_sse_json(resp):
-                if chunk.get("error"):
-                    err = chunk["error"]
-                    msg = err.get("message") if isinstance(err, dict) else str(err)
-                    event_queue.put({"type": "error", "error": f"openrouter: {msg}"})
-                    return
-                provider = chunk.get("provider") or provider
-                model_used = chunk.get("model") or model_used
-                if chunk.get("usage"):
-                    usage = chunk["usage"]
-                for choice in chunk.get("choices") or []:
-                    delta = choice.get("delta") or {}
-                    if delta.get("reasoning_details"):
-                        merge_reasoning_details(reasoning_details, delta["reasoning_details"])
-                    piece = delta.get("content")
-                    if piece:
-                        if t_first is None:
-                            t_first = time.time()
-                        text_parts.append(piece)
-                        event_queue.put({"type": "delta", "text": piece})
-        except Exception as exc:
-            event_queue.put({"type": "error", "error": f"openrouter: stream failed ({type(exc).__name__})"})
+        if res.get("status") != "ok":
             return
-        finally:
-            try:
-                resp.close()
-            except Exception:
-                pass
+        text_parts = res["text_parts"]
+        reasoning_details = res["reasoning_details"]
+        usage, provider = res["usage"], res["provider"]
+        model_used, t_first = res["model_used"], res["t_first"]
+        finish_reason = res["finish_reason"]
 
         full = "".join(text_parts)
+        if not full.strip() and finish_reason == "length":
+            # The token cap was spent on reasoning before any answer text. Say so
+            # now: an empty reply would trigger the conversation anti-empty
+            # re-send (a second full call) and look like a silent hang.
+            logger.warning("openrouter: empty answer, finish_reason=length usage=%s max_tokens=%s",
+                           usage, body.get("max_tokens"))
+            self._emit_error(event_queue, "answer cut off by max_tokens before any text", "budget")
+            return
         assistant_msg = {"role": "assistant", "content": full}
         if reasoning_details:
             assistant_msg["reasoning_details"] = reasoning_details

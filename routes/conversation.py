@@ -4186,9 +4186,13 @@ def _conversation_inner():
                             # server-side; send only a neutral code the browser maps to a
                             # graceful "reconnecting" line.
                             logger.error(f"### STREAM ERROR (not sent to client): {evt.get('error', 'Unknown error')!r}")
+                            # Only an allowlisted neutral code passes through, so the
+                            # browser can say "model busy, try again" at once instead
+                            # of a silent reconnect. Never raw text.
+                            _err_code = evt.get('code')
                             yield json.dumps({
                                 'type': 'error',
-                                'code': 'gateway',
+                                'code': _err_code if _err_code in ('busy', 'budget') else 'gateway',
                             }) + '\n'
                             break
 
