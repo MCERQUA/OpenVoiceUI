@@ -38,7 +38,7 @@ class SocContainer(Container):
     def __init__(self, tenant, root, platform, clerk, extra=None):
         self.extra_env = {'ALLOWED_USER_IDS': ','.join([OWNER[tenant], OWNER2[tenant], TEAM[tenant], ADMIN]),
                           'PUSH_NON_OWNER_USER_IDS': TEAM[tenant], 'PLATFORM_ADMIN_USER_IDS': ADMIN,
-                          'BIZ_OWNER_CLERK_IDS': '', 'SOC_DELEGATION_ALLOWED': ''}
+                          'BIZ_OWNER_CLERK_IDS': '', 'SOC_DELEGATION_ALLOWED': '', 'SOC_POSTIZ_DRAFT_TENANTS': ''}
         self.extra_env.update(extra or {})
         super().__init__(tenant, root, platform, clerk)
 
@@ -549,6 +549,81 @@ def test_publisher_door_refuses_until_every_condition_holds_and_records_only_a_d
     assert r.status_code == 403 and r.get_json()['code'] == 'not_owner_approved'
     assert _settings(a, pause_all=True).status_code == 200
     assert a.agent('GET', bundle).get_json()['code'] == 'paused'
+
+
+def _ready_bundle(c):
+    """An owner-approved post past the undo window with publisher_mode dry_run; returns (post, bundle json)."""
+    assert _settings(c, publisher_mode='dry_run').status_code == 200
+    p = _new(c)
+    assert _approve(c, p).status_code == 200
+    _age_approvals(c, p['id'])
+    r = c.agent('GET', f'{S}/posts/{p["id"]}/publish-bundle')
+    assert r.status_code == 200, r.get_json()
+    return p, r.get_json()
+
+
+PZ = {'org_id': '5954ade6-0000-4d07-a861-000000000000', 'postiz_post_ids': ['cmxpostiz0000draft01']}
+
+
+def test_a_real_postiz_draft_is_recorded_only_where_the_platform_switch_names_this_business(tmp_path, platform,
+                                                                                            clerk):  # noqa: F811
+    # switch names ANOTHER business: tenant-a stays practice-run only
+    c = SocContainer('tenant-a', tmp_path / 'other', platform, clerk, extra={'SOC_POSTIZ_DRAFT_TENANTS': 'tenant-b'})
+    try:
+        c.owner('POST', f'{B}/packs/social/enable', json={})
+        p, b = _ready_bundle(c)
+        assert c.owner('GET', f'{S}/settings').get_json()['draft_push'] is False
+        r = c.agent('POST', f'{S}/posts/{p["id"]}/postiz', json={'mode': 'draft', 'content_hash': b['content_hash'],
+                                                                 'postiz': PZ, 'source': SRC})
+        assert r.status_code == 409 and r.get_json()['code'] == 'live_not_enabled'
+        assert 'practice run' in _get(c, p['id'])['next_step']
+        assert _get(c, p['id'])['state'] == 'approved'
+    finally:
+        c.close()
+    c = SocContainer('tenant-a', tmp_path / 'mine', platform, clerk,
+                     extra={'SOC_POSTIZ_DRAFT_TENANTS': 'tenant-b, tenant-a'})
+    try:
+        c.owner('POST', f'{B}/packs/social/enable', json={})
+        p = _new(c)
+        rec = f'{S}/posts/{p["id"]}/postiz'
+        r = c.agent('POST', rec, json={'mode': 'draft', 'content_hash': 'f' * 64, 'postiz': PZ, 'source': SRC})
+        assert r.status_code == 409 and r.get_json()['code'] == 'live_not_enabled'           # switch alone is not enough
+        p, b = _ready_bundle(c)
+        rec = f'{S}/posts/{p["id"]}/postiz'
+        st = c.owner('GET', f'{S}/settings').get_json()
+        assert st['draft_push'] is True and st['publisher_mode'] == 'dry_run'
+        assert 'practice run' not in _get(c, p['id'])['next_step']
+        assert c.owner('POST', rec, json={'mode': 'draft', 'content_hash': b['content_hash'], 'postiz': PZ}
+                       ).get_json()['code'] == 'publisher_only'
+        r = c.agent('POST', rec, json={'mode': 'draft', 'content_hash': 'f' * 64, 'postiz': PZ, 'source': SRC})
+        assert r.status_code == 409 and r.get_json()['code'] == 'content_changed'
+        for bad in ({}, {'org_id': PZ['org_id'], 'postiz_post_ids': []}, {'org_id': PZ['org_id'],
+                    'postiz_post_ids': ["x'; drop"]}, {'org_id': 'short', 'postiz_post_ids': PZ['postiz_post_ids']}):
+            r = c.agent('POST', rec, json={'mode': 'draft', 'content_hash': b['content_hash'], 'postiz': bad,
+                                           'source': SRC})
+            assert r.status_code == 422 and r.get_json()['code'] == 'bad_postiz_record', bad
+        r = c.agent('POST', rec, json={'mode': 'scheduled', 'content_hash': b['content_hash'], 'postiz': PZ,
+                                       'source': SRC})
+        assert r.status_code == 409 and r.get_json()['code'] == 'live_not_enabled'          # still no schedule
+        r = c.agent('POST', rec, json={'mode': 'draft', 'content_hash': b['content_hash'], 'postiz': PZ,
+                                       'source': SRC})
+        assert r.status_code == 200, r.get_json()
+        assert r.get_json()['recorded'] == 'draft' and r.get_json()['state'] == 'in_postiz'
+        card = _get(c, p['id'])
+        assert card['state'] == 'in_postiz' and card['postiz']['postiz_post_ids'] == PZ['postiz_post_ids']
+        assert card['postiz']['content_hash'] == b['content_hash'] and card['verdict']['verdict'] == 'OWNER-APPROVED'
+        types = [e['type'] for e in c.owner('GET', f'{S}/posts/{p["id"]}/timeline').get_json()['events']]
+        assert 'soc_postiz_draft' in types
+        # pushed once: the door is shut for this post, so a second run never makes a second draft
+        assert c.agent('GET', f'{S}/posts/{p["id"]}/publish-bundle').status_code == 403
+        r = c.agent('POST', rec, json={'mode': 'draft', 'content_hash': b['content_hash'], 'postiz': PZ,
+                                       'source': SRC})
+        assert r.status_code == 403 and r.get_json()['code'] == 'not_owner_approved'
+        assert _settings(c, pause_all=True).status_code == 200
+        p2, _ = (lambda q: (q, None))(_new(c))
+        assert c.agent('GET', f'{S}/posts/{p2["id"]}/publish-bundle').get_json()['code'] == 'paused'
+    finally:
+        c.close()
 
 
 def test_final_click_holds_the_post_until_a_person_sends_it_on(world):

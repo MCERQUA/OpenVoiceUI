@@ -39,7 +39,9 @@ re-derives the same verdict from the timeline with the REGISTRY's owner ids: two
 
 Postiz: this engine version never sends anything to Postiz. publisher_mode is off by default; dry_run lets the host
 publisher fetch the publish bundle and log the exact payload it WOULD send (an soc_publish_dry_run row on the post);
-live is refused (409 live_not_available) until Mike answers and the publisher is PROVEN.
+live is refused (409 live_not_available) until Mike answers and the publisher is PROVEN. Where the platform switch
+SOC_POSTIZ_DRAFT_TENANTS (container env) names this business, the host publisher may push a REAL Postiz DRAFT of an
+owner-approved post (a person schedules it in Postiz) and records it here (mode draft: approved -> in_postiz).
 """
 from __future__ import annotations
 
@@ -144,6 +146,14 @@ def delegation_switch() -> bool:
     return os.getenv('SOC_DELEGATION_ALLOWED', '').strip() == '1'
 
 
+def draft_push_allowed(store) -> bool:
+    """Platform switch (container env, never a setting an owner or agent can flip): SOC_POSTIZ_DRAFT_TENANTS names
+    the businesses whose host publisher may push REAL Postiz drafts (a person schedules them in Postiz; nothing is
+    scheduled or published from here). Needs publisher_mode = dry_run as well. Unset = no draft push anywhere."""
+    names = {x.strip() for x in os.getenv('SOC_POSTIZ_DRAFT_TENANTS', '').split(',') if x.strip()}
+    return bool(getattr(store, 'tenant', None)) and store.tenant in names
+
+
 def approvers(settings) -> set:
     owners, _ = owner_logins()
     narrowed = {a for a in (settings.get('approvers') or []) if a in owners}
@@ -205,6 +215,7 @@ def settings_of(store) -> dict:
     out['allowed_platforms'] = list(allowed)
     out['_id'] = rec['id'] if rec else None
     out['_version'] = rec['version'] if rec else 0
+    out['_draft_push'] = draft_push_allowed(store)
     return out
 
 
@@ -438,7 +449,8 @@ def next_step(post, settings):
         return 'Approved. Waiting for the team\'s final "Send to Postiz" tap.'
     extra = (' Scheduling straight from approval is not switched on yet, so it goes in as a draft.'
              if settings.get('after_approve') == 'postiz_schedule' else '')
-    mode = ' (practice run: nothing is sent)' if settings.get('publisher_mode') == 'dry_run' else ''
+    mode = (' (practice run: nothing is sent)' if settings.get('publisher_mode') == 'dry_run'
+            and not settings.get('_draft_push') else '')
     return (f'Approved. After the {settings.get("undo_window_min")}-minute undo window it goes to Postiz as a '
             f'draft; a person schedules it there.{extra}{mode}')
 
@@ -1414,6 +1426,7 @@ def register_routes(bp, api, ctx):
         return jsonify({**{k: st[k] for k in SETTINGS_DEFAULT}, 'allowed_platforms': st['allowed_platforms'],
                         'record_version': st['_version'],
                         'delegation_switch': delegation_switch(), 'owner_source': how,
+                        'draft_push': bool(st.get('_draft_push')),
                         'approver_count': len([o for o in approvers(st) if o != 'local:owner']),
                         'you': {'role': role}})
 
@@ -1534,8 +1547,11 @@ def register_routes(bp, api, ctx):
 
     @route('/posts/<pid>/postiz', ['POST'], 'postiz')
     def postiz(pid):
-        """What the publisher did. This engine version records a DRY RUN only (the payload it would have sent); a
-        live outcome needs publisher_mode = live, which settings refuse until Mike answers (409)."""
+        """What the publisher did. A DRY RUN (the payload it would have sent) is recorded everywhere the publisher is
+        on. A REAL Postiz DRAFT (mode draft) is recorded only where the platform switch SOC_POSTIZ_DRAFT_TENANTS names
+        this business and publisher_mode is dry_run: the post moves approved -> in_postiz with its Postiz ids, so the
+        publisher never pushes it twice. Scheduled / published outcomes need publisher_mode = live, which settings
+        refuse until Mike answers (409)."""
         store, st, by, agent, role = who()
         if not agent:
             raise _err(403, 'publisher_only', 'Only the publisher records what was sent to Postiz')
@@ -1543,6 +1559,22 @@ def register_routes(bp, api, ctx):
         mode = b.get('mode')
         if mode not in ('dry_run', 'draft', 'scheduled', 'published', 'failed'):
             raise _err(422, 'bad_mode', 'mode is dry_run, draft, scheduled, published or failed')
+        if mode == 'draft' and st['publisher_mode'] == 'dry_run' and st.get('_draft_push'):
+            v = publishable(store, st, p)
+            if b.get('content_hash') != v['content_hash']:
+                raise _err(409, 'content_changed', 'The post changed after the bundle was read; read it again')
+            pz = b.get('postiz') if isinstance(b.get('postiz'), dict) else {}
+            ids, org = pz.get('postiz_post_ids'), pz.get('org_id')
+            if (not isinstance(ids, list) or not 1 <= len(ids) <= 10
+                    or not all(isinstance(i, str) and re.fullmatch(r'[A-Za-z0-9-]{8,64}', i) for i in ids)
+                    or not isinstance(org, str) or not re.fullmatch(r'[A-Za-z0-9-]{8,64}', org)):
+                raise _err(422, 'bad_postiz_record', 'postiz needs org_id and 1-10 postiz_post_ids (plain ids)')
+            rec_pz = {'org_id': org, 'postiz_post_ids': ids, 'mode': 'draft', 'pushed_at': _iso(_now()),
+                      'content_hash': v['content_hash'], 'version': p['data']['current_version']}
+            source = src(b, agent)
+            move(store, p, {'state': 'in_postiz', 'postiz': rec_pz}, by=by, agent=True, source=source,
+                 event='soc_postiz_draft', diff={'from': 'approved', 'to': 'in_postiz', **rec_pz})
+            return jsonify({'recorded': 'draft', 'post': pid, 'state': 'in_postiz', 'postiz': rec_pz})
         if mode != 'dry_run' and st['publisher_mode'] != 'live':
             raise _err(409, 'live_not_enabled', 'Only a practice run is recorded: live posting is not switched on')
         v = publishable(store, st, p)
