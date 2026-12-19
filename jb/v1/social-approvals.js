@@ -328,14 +328,16 @@
   function verbsFor(card) {
     if (card.readOnly) return [];
     var v = [], s = card.state, person = card.role && card.role !== 'agent';
+    // The customer (business owner or their delegate) approves; the manager side (role 'team') writes and shares.
+    var customer = card.role === 'owner' || card.role === 'delegate';
     if (card.canApprove) { v.push('approve'); v.push('reject'); }
     if (person && s === 'approved' && card.approvedByMe) v.push('unapprove');
     if (person && s === 'approved' && card.releasable) v.push('release');
     if (person && has(['draft', 'revised', 'changes_requested'], s)) v.push('send');
     if (person && has(['draft', 'awaiting_approval', 'approved', 'changes_requested', 'revised'], s)) v.push('changes');
     if (person && (has(PRE_PUBLISH, s) || s === 'expired')) v.push('schedule');
-    if (person && card.canEdit) { v.push('edit'); v.push('picture'); }
-    if (person && has(PRE_PUBLISH, s)) v.push('share');
+    if (person && !customer && card.canEdit) { v.push('edit'); v.push('picture'); }
+    if (person && !customer && has(PRE_PUBLISH, s)) v.push('share');
     if (person) v.push('comment');
     if (person && (has(PRE_PUBLISH, s) || s === 'expired')) v.push('withdraw');
     if (person && s === 'withdrawn') v.push('restore');
@@ -429,7 +431,7 @@
       return '<button type="button" role="tab" class="jbs-seg__btn' + (on ? ' is-active' : '') + '" aria-selected="' + on +
         '" data-jbs-platform="' + esc(p) + '" data-jbs-id="' + esc(card.id) + '">' + esc(PLATFORM[p] || p) + '</button>';
     }).join('') + '</div>' : '<div class="jbs-meta">' + esc(PLATFORM[cur] || cur) + '</div>';
-    var hint = plats.length > 1 ? '<p class="jbs-hint jbs-tabhint">Each tab is the words for that platform. Pick one to read it; use Edit the words to change it.</p>' : '';
+    var hint = plats.length > 1 ? '<p class="jbs-hint jbs-tabhint">Each tab is the words for that platform. Pick one to read it' + (has(verbsFor(card), 'edit') ? '; use Edit the words to change it.' : '.') + '</p>' : '';
     var long = cap.text.length > 320 || cap.text.split('\n').length > 6;
     var body = cap.text
       ? '<p class="jbs-caption' + (long && !U.expanded ? ' is-clamped' : '') + '">' + esc(cap.text) + '</p>'
