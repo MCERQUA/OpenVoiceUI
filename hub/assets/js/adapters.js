@@ -1428,7 +1428,8 @@ function inventoryStock(raws) {
   // product is never shown as tracked on the strength of a move we could not read.
   const IN_TYPES = new Set(['receive', 'in', 'return', 'restock', 'purchase', 'received']);
   const OUT_TYPES = new Set(['use', 'out', 'consume', 'issue', 'used', 'sale', 'sold']);
-  const DELTA_TYPES = new Set(['adjust', 'adjustment']);
+  // A correction carries its own signed quantity. Optional reverses_id only links the original move.
+  const DELTA_TYPES = new Set(['adjust', 'adjustment', 'correction']);
   const SET_TYPES = new Set(['count', 'set', 'stocktake', 'physical_count', 'physical', 'recount', 'cycle_count',
     'inventory_count', 'opening', 'opening_balance', 'initial', 'import']);
   const norm = t => String(t || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
