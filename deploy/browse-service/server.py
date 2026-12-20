@@ -15,15 +15,18 @@ Why a separate container (not baked into OVU):
     is the only thing that talks to it, proxying to the user's canvas viewer.
 
 Security posture (Phase 1):
-  - Shared-secret auth (BROWSE_SERVICE_KEY) on every endpoint — defense in depth
-    even though the port is internal-only to jambot-shared.
+  - Per-tenant auth on every endpoint except /health: with BROWSE_SERVICE_MASTER
+    set, a tenant's key is HMAC-SHA256(master, tenant) and a request is accepted
+    only with the key of the tenant it names, so one tenant's key cannot drive
+    another tenant's session. A single shared BROWSE_SERVICE_KEY is still
+    accepted when no master is set (legacy). See "Auth" below.
   - SSRF guard: every navigation target is resolved and refused if it points at
     a private / loopback / link-local / cloud-metadata address. The agent must
     never be able to make the browser hit 169.254.169.254 or a sibling container.
   - Per-tenant context isolation; a hard cap on concurrent sessions; a system
     memory guard that refuses new sessions under pressure.
 
-Endpoints (all require X-Browse-Key):
+Endpoints (all require X-Browse-Key = the named tenant's key, except /health):
   POST /session/start       {tenant, url, [width,height], [proxy]}  → start/replace a session
   POST /session/action      {tenant, action, ...}                   → click/type/scroll/goto/back/forward/reload/wait
   GET  /session/screenshot?tenant=..&[full=1]                       → PNG bytes (agent vision)
@@ -40,10 +43,13 @@ change in this file later.
 """
 import asyncio
 import base64
+import hashlib
+import hmac
 import ipaddress
 import json
 import logging
 import os
+import re
 import socket
 import time
 import uuid
@@ -61,7 +67,10 @@ logger = logging.getLogger("browse")
 
 # ── Config (env-overridable) ────────────────────────────────────────────────
 PORT = int(os.getenv("BROWSE_PORT", "8712"))
-SERVICE_KEY = os.getenv("BROWSE_SERVICE_KEY", "").strip()
+# Auth secrets (see "Auth" in the HTTP layer). Never logged, never returned.
+SERVICE_KEY = os.getenv("BROWSE_SERVICE_KEY", "").strip()        # legacy: one key for all tenants
+SERVICE_MASTER = os.getenv("BROWSE_SERVICE_MASTER", "").strip()  # per-tenant key derivation secret
+AUTH_MODE = os.getenv("BROWSE_AUTH_MODE", "").strip().lower()    # "enforce" (default) | "log"
 MAX_SESSIONS = int(os.getenv("BROWSE_MAX_SESSIONS", "6"))
 IDLE_TIMEOUT_S = int(os.getenv("BROWSE_IDLE_TIMEOUT_S", "300"))   # 5 min
 MEM_GUARD_PCT = float(os.getenv("BROWSE_MEM_GUARD_PCT", "85"))
@@ -1123,15 +1132,116 @@ svc = BrowseService()
 
 
 # ── HTTP layer ──────────────────────────────────────────────────────────────
-def _auth_ok(request) -> bool:
-    if not SERVICE_KEY:
-        return True  # unset → open (single-node/dev); prod sets the key
-    return request.headers.get("X-Browse-Key", "") == SERVICE_KEY
+# ── Auth ────────────────────────────────────────────────────────────────────
+# The posture follows from which secret is configured:
+#
+#   open        neither BROWSE_SERVICE_MASTER nor BROWSE_SERVICE_KEY is set.
+#               Single-node / dev only: anything that can reach the port can act.
+#   per-tenant  BROWSE_SERVICE_MASTER is set. Tenant T's key is
+#               HMAC-SHA256(master, T) as lowercase hex (derive_tenant_key), and
+#               a request must carry the key OF THE TENANT IT NAMES. Each OVU
+#               instance holds only its own derived key, so a compromised tenant
+#               can drive only its own session. BROWSE_SERVICE_KEY is ignored.
+#   shared      only BROWSE_SERVICE_KEY is set (legacy): one key for every tenant.
+#               Keeps unkeyed callers out, but any key holder can name any tenant.
+#
+# BROWSE_AUTH_MODE applies when a secret is set:
+#   enforce     (default, and what any unrecognised value means) — reject with 401.
+#   log         rollout transition ONLY: a request that enforce would reject is
+#               ALLOWED, logged (path, tenant, reason; never a key) and counted in
+#               /health "auth_would_deny". Lets the callers be given their keys
+#               one at a time before the service starts rejecting; switch to
+#               enforce once the counter stays at 0 for real traffic.
+#
+# Keys are compared with hmac.compare_digest. The key travels in the
+# X-Browse-Key header; /session/stream also accepts ?key= for older callers, and
+# the access log below never records query strings.
+_TENANT_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$")
+_auth_counts = {"denied": 0, "would_deny": 0}
 
 
-def _require_auth(request):
-    if not _auth_ok(request):
-        raise web.HTTPUnauthorized(reason="bad or missing X-Browse-Key")
+def derive_tenant_key(master: str, tenant: str) -> str:
+    """Tenant's service key: HMAC-SHA256(master, tenant) as lowercase hex."""
+    return hmac.new(master.encode("utf-8"), tenant.encode("utf-8"),
+                    hashlib.sha256).hexdigest()
+
+
+def _auth_posture() -> str:
+    if SERVICE_MASTER:
+        return "per-tenant"
+    if SERVICE_KEY:
+        return "shared"
+    return "open"
+
+
+def _auth_mode() -> str:
+    if _auth_posture() == "open":
+        return "open"
+    return "log" if AUTH_MODE == "log" else "enforce"
+
+
+def _auth_failure(request, tenant: str, allow_query: bool = False):
+    """None when the request may act for `tenant`, else a short reason.
+    The reason never contains a key."""
+    posture = _auth_posture()
+    if posture == "open":
+        return None
+    presented = request.headers.get("X-Browse-Key", "")
+    if not presented and allow_query:
+        presented = request.query.get("key", "")
+    if not presented:
+        return "missing key"
+    if posture == "per-tenant":
+        if not tenant:
+            return "missing tenant"
+        expected = derive_tenant_key(SERVICE_MASTER, tenant)
+    else:
+        expected = SERVICE_KEY
+    if not hmac.compare_digest(presented.encode("utf-8", "replace"),
+                               expected.encode("utf-8")):
+        return "key does not match tenant" if posture == "per-tenant" else "bad key"
+    return None
+
+
+def _authorized_tenant(request, raw_tenant, allow_query: bool = False) -> str:
+    """Authorise the request for the tenant it names and return that tenant.
+
+    Raises 401 (enforce) when the key is missing or is not that tenant's key,
+    then 400 when the tenant is not a plain name (it becomes a session key and
+    a downloads path segment, so two spellings must never map to one tenant)."""
+    tenant = (raw_tenant or "").strip()
+    reason = _auth_failure(request, tenant, allow_query=allow_query)
+    if reason is not None:
+        shown = repr(tenant[:64])  # caller-supplied: repr() keeps the log line one line
+        if _auth_mode() == "log":
+            _auth_counts["would_deny"] += 1
+            logger.warning("auth would deny (log mode, ALLOWED) path=%s tenant=%s reason=%s",
+                           request.path, shown, reason)
+        else:
+            _auth_counts["denied"] += 1
+            logger.warning("auth denied path=%s tenant=%s reason=%s",
+                           request.path, shown, reason)
+            raise web.HTTPUnauthorized(reason=f"unauthorized: {reason}")
+    if not _TENANT_RE.match(tenant):
+        raise web.HTTPBadRequest(reason="tenant required (letters, digits, . _ -)")
+    return tenant
+
+
+def _make_access_logger():
+    """aiohttp's default access log line is the raw request line, query string
+    included: a ?key= on /session/stream would be written to the container log.
+    Log the path only."""
+    try:
+        from aiohttp.abc import AbstractAccessLogger
+    except ImportError:  # test stub without aiohttp
+        return None
+
+    class _PathOnlyAccessLogger(AbstractAccessLogger):
+        def log(self, request, response, time):
+            self.logger.info('%s "%s %s" %s %.3fs', request.remote, request.method,
+                             request.path, response.status, time)
+
+    return _PathOnlyAccessLogger
 
 
 def _get_session(tenant: str) -> Session:
@@ -1142,8 +1252,13 @@ def _get_session(tenant: str) -> Session:
 
 
 async def h_health(request):
+    # Unauthenticated on purpose (liveness). Auth state only, never a secret.
     return web.json_response({
         "ok": True,
+        "auth": _auth_mode(),
+        "auth_posture": _auth_posture(),
+        "auth_denied": _auth_counts["denied"],
+        "auth_would_deny": _auth_counts["would_deny"],
         "sessions": len(svc.sessions),
         "max_sessions": MAX_SESSIONS,
         "mem_percent": psutil.virtual_memory().percent,
@@ -1153,11 +1268,8 @@ async def h_health(request):
 
 
 async def h_start(request):
-    _require_auth(request)
     body = await request.json()
-    tenant = (body.get("tenant") or "").strip()
-    if not tenant:
-        raise web.HTTPBadRequest(reason="tenant required")
+    tenant = _authorized_tenant(request, body.get("tenant"))
     if psutil.virtual_memory().percent > MEM_GUARD_PCT and tenant not in svc.sessions:
         raise web.HTTPServiceUnavailable(reason="server memory pressure — try later")
     # Validate BEFORE start_session: it replaces this tenant's live session
@@ -1181,22 +1293,19 @@ async def h_start(request):
 
 
 async def h_action(request):
-    _require_auth(request)
     body = await request.json()
-    sess = _get_session((body.get("tenant") or "").strip())
+    sess = _get_session(_authorized_tenant(request, body.get("tenant")))
     return web.json_response(await svc.do_action(sess, body))
 
 
 async def h_screenshot(request):
-    _require_auth(request)
-    sess = _get_session(request.query.get("tenant", "").strip())
+    sess = _get_session(_authorized_tenant(request, request.query.get("tenant")))
     png = await svc.screenshot(sess, full=request.query.get("full") == "1")
     return web.Response(body=png, content_type="image/png")
 
 
 async def h_dom(request):
-    _require_auth(request)
-    sess = _get_session(request.query.get("tenant", "").strip())
+    sess = _get_session(_authorized_tenant(request, request.query.get("tenant")))
     dom = await svc.extract_dom(sess)
     # Session-level context so a single /session/dom call gives the agent
     # everything for [BROWSE_STATE] (#154 P5): tabs + last captured download.
@@ -1207,8 +1316,7 @@ async def h_dom(request):
 
 
 async def h_status(request):
-    _require_auth(request)
-    sess = _get_session(request.query.get("tenant", "").strip())
+    sess = _get_session(_authorized_tenant(request, request.query.get("tenant")))
     return web.json_response({
         "tenant": sess.tenant, "url": sess.page.url,
         "title": await _safe_title(sess.page),
@@ -1225,8 +1333,7 @@ async def h_status(request):
 
 async def h_tabs(request):
     """List the session's tabs (for the viewer tab strip, #154 P5)."""
-    _require_auth(request)
-    sess = _get_session(request.query.get("tenant", "").strip())
+    sess = _get_session(_authorized_tenant(request, request.query.get("tenant")))
     return web.json_response(await svc.tabs_info(sess))
 
 
@@ -1234,8 +1341,7 @@ async def h_download(request):
     """Stream a captured download so OVU can save it into the tenant's uploads
     (#154 P5). Serves the session's most recent download by default; a `name`
     query selects a specific file. Path-guarded to the tenant's staging dir."""
-    _require_auth(request)
-    tenant = request.query.get("tenant", "").strip()
+    tenant = _authorized_tenant(request, request.query.get("tenant"))
     sess = _get_session(tenant)
     ddir = _downloads_dir(tenant).resolve()
     name = request.query.get("name") or sess.last_download
@@ -1251,24 +1357,20 @@ async def h_download(request):
 async def h_ip(request):
     """Return the session's real egress IP — proof the proxy is (or isn't)
     masking. Also usable as a light 'is the residential proxy working' check."""
-    _require_auth(request)
-    sess = _get_session(request.query.get("tenant", "").strip())
+    sess = _get_session(_authorized_tenant(request, request.query.get("tenant")))
     return web.json_response(await svc.egress_ip(sess))
 
 
 async def h_stop(request):
-    _require_auth(request)
     body = await request.json()
-    await svc.stop_session((body.get("tenant") or "").strip())
+    await svc.stop_session(_authorized_tenant(request, body.get("tenant")))
     return web.json_response({"ok": True})
 
 
 async def h_stream(request):
-    # Auth via header OR ?key= (WebSocket clients can't always set headers).
-    if SERVICE_KEY and request.query.get("key", "") != SERVICE_KEY \
-            and request.headers.get("X-Browse-Key", "") != SERVICE_KEY:
-        raise web.HTTPUnauthorized(reason="bad or missing key")
-    tenant = request.query.get("tenant", "").strip()
+    # Header preferred; ?key= still accepted for callers that cannot set WS
+    # headers (the access log never records the query string).
+    tenant = _authorized_tenant(request, request.query.get("tenant"), allow_query=True)
     sess = _get_session(tenant)
     ws = web.WebSocketResponse(heartbeat=20)
     await ws.prepare(request)
@@ -1341,7 +1443,25 @@ def make_app():
     return app
 
 
+def _log_auth_posture():
+    posture, mode = _auth_posture(), _auth_mode()
+    if posture == "open":
+        logger.warning("BROWSE_SERVICE_MASTER and BROWSE_SERVICE_KEY unset — running OPEN (dev mode)")
+        return
+    if posture == "per-tenant" and SERVICE_KEY:
+        logger.warning("BROWSE_SERVICE_KEY is ignored: BROWSE_SERVICE_MASTER (per-tenant keys) is set")
+    if posture == "per-tenant" and len(SERVICE_MASTER) < 32:
+        logger.warning("BROWSE_SERVICE_MASTER is shorter than 32 characters — use `openssl rand -hex 32`")
+    if AUTH_MODE not in ("", "enforce", "log"):
+        logger.warning("BROWSE_AUTH_MODE=%r not recognised — enforcing", AUTH_MODE)
+    if mode == "log":
+        logger.warning("auth %s in LOG mode: requests that would be rejected are ALLOWED "
+                       "(transition only; set BROWSE_AUTH_MODE=enforce)", posture)
+    else:
+        logger.info("auth %s, enforcing", posture)
+
+
 if __name__ == "__main__":
-    if not SERVICE_KEY:
-        logger.warning("BROWSE_SERVICE_KEY unset — running OPEN (dev mode)")
-    web.run_app(make_app(), host="0.0.0.0", port=PORT)
+    _log_auth_posture()
+    web.run_app(make_app(), host="0.0.0.0", port=PORT,
+                access_log_class=_make_access_logger() or web.AccessLogger)

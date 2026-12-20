@@ -60,7 +60,7 @@ Files (in the OVU repo):
 - `deploy/browse-service/requirements.txt`
 - `scripts/jambot-browse-service.sh` — `build|start|stop|restart|status|logs|smoke` (mirrors `jambot-supertonic.sh`).
 
-**API (all endpoints require `X-Browse-Key`; `/health` is open):**
+**API (all endpoints require `X-Browse-Key` = the named tenant's key, see Auth below; `/health` is open):**
 
 | Method | Path | Purpose |
 |---|---|---|
@@ -70,15 +70,15 @@ Files (in the OVU repo):
 | GET | `/session/dom?tenant=` | `{url,title,text,links,inputs,buttons}` simplified page model |
 | GET | `/session/status?tenant=` | url, title, idle_s, viewers, screencasting |
 | POST | `/session/stop` | `{tenant}` — close context, free memory |
-| WS | `/session/stream?tenant=&key=` | live base64-JPEG frames + events (auth via `?key=` since WS can't set headers) |
-| GET | `/health` | `{ok,sessions,max_sessions,mem_percent}` |
+| WS | `/session/stream?tenant=` | live base64-JPEG frames + events (key in the `X-Browse-Key` header; `?key=` still accepted for older callers, never written to the access log) |
+| GET | `/health` | `{ok,auth,auth_posture,auth_denied,auth_would_deny,sessions,max_sessions,mem_percent,...}` (no secrets) |
 
 **Guards baked in Phase 1:**
 - **SSRF** — two layers. (1) Every URL the API is asked to open (start, goto, new_tab) is DNS-resolved and refused with a 400 if ANY record is non-public: private/loopback/link-local/CGNAT/reserved/multicast/documentation ranges, IPv4-mapped IPv6 (judged by the embedded IPv4), 6to4, Teredo, NAT64, IPv4-compatible and site-local IPv6. http/https only. `/session/start` validates before it replaces or evicts any session. (2) EVERY session is forced through `EgressGuardProxy`, a loopback HTTP/CONNECT proxy inside the service that applies the same policy to EVERY connection the browser makes (redirect hops, client-side navigation, clicks/back/forward/reload, iframes, subresources, fetch/XHR, WebSockets) and connects to the exact address it vetted, so DNS rebinding cannot swap the target. A session with an egress proxy (`BROWSE_PROXY_SERVER`, or a validated caller proxy) gets its own guard chained IN FRONT of that proxy: the guard vets the target, then asks the upstream (SOCKS5 or HTTP CONNECT) for the vetted IP literal, never the name. Chromium is never handed the upstream proxy directly, because the residential proxy is a node on our own private network and would otherwise connect to its own loopback/LAN/tailnet on a page's say-so. Cost: DNS is answered from the VPS, not the exit location. WebRTC is limited to proxied UDP. Tests: `tests/test_browse_ssrf_guard.py` (the end-to-end Chromium cases run where Playwright + Chromium are installed).
 - **Session cap** (`BROWSE_MAX_SESSIONS`, default 6) — new session over cap evicts the most-idle one.
 - **Idle reaper** (`BROWSE_IDLE_TIMEOUT_S`, default 300s) — background task closes stale contexts.
 - **Memory guard** (`BROWSE_MEM_GUARD_PCT`, default 85) — refuses *new* tenants under system memory pressure.
-- **Auth** — shared secret `BROWSE_SERVICE_KEY` (from `.platform-keys.env`); runs OPEN only if unset (dev).
+- **Auth (per-tenant)** — with `BROWSE_SERVICE_MASTER` set, tenant T's key is `HMAC-SHA256(master, T)` (lowercase hex) and every request must carry the key of the tenant it names (`hmac.compare_digest`). Each OVU holds only its own derived key in `BROWSE_SERVICE_KEY`, so one tenant's key cannot start, read, drive or stop another tenant's session. Tenant names must be plain names (`[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}`, 400 otherwise). Postures: **open** (no master, no key — dev only), **per-tenant** (master set; a service-side `BROWSE_SERVICE_KEY` is then ignored), **shared** (legacy: only `BROWSE_SERVICE_KEY` set on the service, one key for all tenants — does not stop tenant-to-tenant). `BROWSE_AUTH_MODE=enforce` (default, and any unrecognised value) rejects with 401; `BROWSE_AUTH_MODE=log` is the rollout transition: would-be rejections are ALLOWED, logged (path, tenant, reason — never a key) and counted in `/health` `auth_would_deny`. Rollout order: master on the service in `log` mode → each tenant's derived key into its env and the OVU container recreated → `auth_would_deny` stays 0 on real traffic → `enforce`. Rolling back = the service back to `log` (or no master). Tests: `tests/test_browse_service_auth.py`. The key is a static bearer on the internal network (no replay protection).
 - **Per-tenant lock** — actions on one session serialize; one session per tenant (starting a new one replaces the old).
 
 **The `proxy` seam:** `/session/start` accepts an optional `proxy` object `{server,username,password}` passed to `browser.new_context(proxy=…)`. The service refuses one whose host is non-public unless the host is listed in `BROWSE_ALLOWED_PROXY_HOSTS` (comma-separated), because the proxy decides where all of the session's traffic goes. OVU's `/api/browse/start` does NOT forward a caller-supplied `proxy`; egress proxying is service config (`BROWSE_PROXY_SERVER`).
@@ -211,6 +211,6 @@ Key finding: *"a rebrowser/Patchright session from a clean residential IP passes
 - **Container:** `jambot-browse` on `jambot-shared`, `jambot/browse:latest`, 3GB / 1.5 CPU / 1GB shm cap.
 - **Reach:** fleet → `http://jambot-browse:8712` (internal only; not nginx-exposed).
 - **Restart/manage:** `bash scripts/jambot-browse-service.sh {start|stop|restart|status|logs|smoke}`.
-- **Auth key:** `BROWSE_SERVICE_KEY` in `<platform-dir>/.platform-keys.env` (add before any non-dev exposure).
+- **Auth:** service gets `BROWSE_SERVICE_MASTER` (+ `BROWSE_AUTH_MODE`) from `<platform-dir>/.platform-keys.env`; each tenant gets its derived `BROWSE_SERVICE_KEY` in its own compose `.env` (never the master).
 - **Disk:** image is ~1.8GB (Playwright base). Counts toward `<platform-volume>` — prune build cache after building (`docker builder prune -af`, playbook pb-20260715-001).
 - **Update this doc** in the same commit as any co-browsing change (per the overview-doc rule in CLAUDE.md).
