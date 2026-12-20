@@ -700,6 +700,21 @@ const LIST = 'GET /api/biz/v1/soc/posts?view=all';
         assert.deepStrictEqual([bodies[2].mode, bodies[2].scheduled_at], ['repost', '2099-01-02T17:00:00Z']);
     });
 
+    await test('Repost / schedule refuse a time the clocks skip or repeat, keep what was typed, and never shift it silently', async () => {
+        const prev = process.env.TZ; process.env.TZ = 'America/Toronto';
+        try {
+            const w = world({ [LIST]: [200, list([post()])] });
+            assert.ok(/does not exist/.test(w.soc.momentProblem('2030-03-10', '02:30')), 'spring gap');
+            assert.ok(/happens twice/.test(w.soc.momentProblem('2030-11-03', '01:30')), 'autumn repeat');
+            assert.strictEqual(w.soc.momentProblem('2030-03-10', '03:30'), null);
+            assert.strictEqual(w.soc.momentProblem('2030-06-10', '02:30'), null, 'negative: an ordinary day is fine');
+            await w.ctl.load(false);
+            w.ctl.openForm('p1', 'repost');
+            w.ctl.formFail('p1', 'That time does not exist on that day because the clocks change. Pick another time.', { date: '2030-03-10', time: '02:30' });
+            assert.ok(w.last().includes('value="2030-03-10"') && w.last().includes('value="02:30"') && w.last().includes('does not exist'), 'typed input kept, reason shown');
+        } finally { if (prev === undefined) delete process.env.TZ; else process.env.TZ = prev; }
+    });
+
     await test('a copy of a post that changed since it was opened is refused with the refresh guidance, nothing added', async () => {
         let fresh = false;
         const w = world({ [LIST]: () => [200, list([post({ current_version: fresh ? 3 : 2 })])],

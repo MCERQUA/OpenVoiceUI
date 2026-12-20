@@ -324,6 +324,21 @@
     if ((own && Object.keys(own).length) || splitCaption(card.caption)[cur]) return { platform: cur, text: captionFor(card, cur).text };
     return { platform: null, text: card.caption || '' };
   }
+  /** A day + time the person typed, on their own clock: null when fine, else one plain sentence. Clocks change on
+      some days: a time that does not exist (spring) or happens twice (autumn) is refused, never silently shifted. */
+  function momentProblem(date, time) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date || ''), t = /^(\d{2}):(\d{2})$/.exec(time || '');
+    if (!m || !t) return 'Pick a day and a time.';
+    var d = +m[3], h = +t[1], mi = +t[2], x = new Date(+m[1], +m[2] - 1, d, h, mi), HOUR = 3600000;
+    if (isNaN(x.getTime()) || x.getHours() !== h || x.getMinutes() !== mi || x.getDate() !== d) {
+      return 'That time does not exist on that day because the clocks change. Pick another time.';
+    }
+    var a = new Date(x.getTime() - HOUR), b = new Date(x.getTime() + HOUR);
+    if ((a.getHours() === h && a.getMinutes() === mi) || (b.getHours() === h && b.getMinutes() === mi)) {
+      return 'That time happens twice on that day because the clocks change. Pick another time.';
+    }
+    return null;
+  }
   /** What this person can do to this card now. The server decides; this only reads its answer. */
   function verbsFor(card) {
     if (card.readOnly) return [];
@@ -505,9 +520,9 @@
     if (U.form === 'repost') {
       return '<form class="jbs-form" data-jbs-form="repost" data-jbs-id="' + id + '">' +
         '<div class="jbs-when"><div><label class="jbs-label" for="jbs-rdate-' + id + '">Day</label>' +
-        '<input type="date" id="jbs-rdate-' + id + '" name="date" required></div>' +
+        '<input type="date" id="jbs-rdate-' + id + '" name="date" required value="' + esc((U.draft || {}).date || '') + '"></div>' +
         '<div><label class="jbs-label" for="jbs-rtime-' + id + '">Time</label>' +
-        '<input type="time" id="jbs-rtime-' + id + '" name="time" required value="09:00"></div></div>' +
+        '<input type="time" id="jbs-rtime-' + id + '" name="time" required value="' + esc((U.draft || {}).time || '09:00') + '"></div></div>' +
         '<p class="jbs-hint">A new post with the same words and pictures is made for this day. It still needs approval before it goes out.</p>' +
         '<div class="jbs-actions"><button type="submit" class="jbs-btn jbs-btn--primary">Make the new post</button>' +
         '<button type="button" class="jbs-btn jbs-btn--ghost" data-jbs-cancel="' + id + '">Cancel</button></div></form>';
@@ -1327,7 +1342,8 @@
       setView: function (v) { S.view = v; S.flash = null; draw(); },
       setPlatform: function (id, p) { ui(id).platform = p; draw(); },
       expand: function (id) { var u = ui(id); u.expanded = !u.expanded; draw(); },
-      openForm: function (id, form) { var u = ui(id); u.form = form; u.fail = null; u.notice = null; draw(); },
+      formFail: function (id, msg, draft) { var u = ui(id); u.fail = msg; u.draft = draft || null; draw(); },
+      openForm: function (id, form) { var u = ui(id); u.form = form; u.fail = null; u.notice = null; u.draft = null; draw(); },
       closeForm: function (id) { var u = ui(id); u.form = null; u.shared = null; u.copied = false; draw(); }
     };
   }
@@ -1665,9 +1681,13 @@
         var send = !(e.submitter && e.submitter.value === '0');
         ctl.create({ title: val('title'), caption: val('caption'), platforms: plats, date: val('date'), time: val('time') }, send);
       } else if (kind === 'schedule') {
+        var sbad = momentProblem(val('date'), val('time'));
+        if (sbad) { ctl.formFail(id, sbad, { date: val('date'), time: val('time') }); return; }
         var when = toIso(val('date'), val('time'));
         if (when) ctl.act(id, 'schedule', { when: when, note: val('note').trim() });
       } else if (kind === 'repost') {
+        var rbad = momentProblem(val('date'), val('time'));
+        if (rbad) { ctl.formFail(id, rbad, { date: val('date'), time: val('time') }); return; }
         var rwhen = toIso(val('date'), val('time'));
         if (rwhen) ctl.act(id, 'repost', { when: rwhen });
       } else if (kind === 'reject') {
@@ -1710,7 +1730,7 @@
     contract: 'v1', VIEWS: VIEWS, PLATFORM: PLATFORM, STAGE: STAGE, CSS: CSS, esc: esc, safePath: safePath,
     normalizeCard: normalizeCard, normalizeList: normalizeList, captionFor: captionFor, verbsFor: verbsFor, editTarget: editTarget, annotate: annotate,
     firstView: firstView, cardHtml: cardHtml, listHtml: listHtml, tabsHtml: tabsHtml, headHtml: headHtml,
-    bodyHtml: bodyHtml, calendarHtml: calendarHtml, composeHtml: composeHtml, connHtml: connHtml,
+    momentProblem: momentProblem, bodyHtml: bodyHtml, calendarHtml: calendarHtml, composeHtml: composeHtml, connHtml: connHtml,
     gridDays: gridDays, calendarItems: calendarItems, channelsOf: channelsOf, composePlatforms: composePlatforms,
     ymd: ymd, toIso: toIso, localParts: localParts,
     socBackend: socBackend, createController: createController, mount: mount, SocError: SocError
