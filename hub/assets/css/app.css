@@ -1672,12 +1672,17 @@ tr.is-new,.row.is-new,.mediacard.is-new,.feedcard.is-new{animation:cform-flash 4
 /* post cards in the Hub: the picture stays FULL SIZE (never a thumbnail); on a wide screen it sits to the LEFT of the words, on a phone it is on top at full width. Tap still opens it large (lightbox.js). */
 .social-feed[data-variant="hub"] .jbs-media--none{width:100%;height:auto;aspect-ratio:4/3}
 .social-feed[data-variant="hub"] .jbs-media__open{display:block;cursor:zoom-in;min-height:44px}
-@media (min-width:860px){
-  .social-feed[data-variant="hub"] .jbs-post{max-width:none;margin-left:0;margin-right:0}
-  .social-feed[data-variant="hub"] .jbs-post__body{display:grid;grid-template-columns:minmax(260px,38%) minmax(0,1fr);column-gap:var(--card-pad,20px);row-gap:0;align-items:start}
-  .social-feed[data-variant="hub"] .jbs-post__body>*{grid-column:2;margin:0 0 12px}
-  .social-feed[data-variant="hub"] .jbs-post__body>.jbs-media{grid-column:1;grid-row:1 / span 30;margin:0}
+@media (max-width:859.98px){
+  .social-feed[data-variant="hub"] .jbs-post__body>.jbs-media{order:-1}
 }
+@media (min-width:860px){
+  .social-feed[data-variant="hub"] .jbs-post:not(.jbs-post--skel){max-width:none;margin-left:0;margin-right:0}
+  .social-feed[data-variant="hub"] .jbs-post:not(.jbs-post--skel) .jbs-post__body{display:grid;grid-template-columns:minmax(260px,38%) minmax(0,1fr);column-gap:var(--card-pad,20px);row-gap:0;align-items:start}
+  .social-feed[data-variant="hub"] .jbs-post:not(.jbs-post--skel) .jbs-post__body>*{grid-column:2;margin:0 0 12px}
+  .social-feed[data-variant="hub"] .jbs-post:not(.jbs-post--skel) .jbs-post__body>.jbs-media{grid-column:1;grid-row:1 / span 30;margin:0}
+  .social-feed[data-variant="hub"] .jbs-post:not(.jbs-post--skel) .jbs-post__body>.jbs-seg{justify-self:start}
+}
+
 
 /* Home on a phone: two calm columns, never a squeezed 3-up that wraps every word */
 @media (max-width:860px){
