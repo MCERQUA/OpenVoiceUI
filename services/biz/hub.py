@@ -42,7 +42,8 @@ SECTIONS = ('customers', 'jobs', 'money', 'team', 'inventory', 'leads', 'seo', '
 LABELS = {
     'customers': 'Customers', 'jobs': 'Jobs', 'money': 'Estimates, invoices and payments',
     'team': 'Team', 'inventory': 'Inventory', 'leads': 'Leads', 'seo': 'Get found (SEO)',
-    'site': 'Website', 'ads': 'Advertising',
+    'site': 'Website', 'ads': 'Advertising', 'crm': 'CRM', 'course': 'Your plan',
+    'social': 'Social posts', 'support': 'Support',
 }
 _RANK = {'unknown': 0, 'ok': 1, 'warn': 2, 'bad': 3}
 
@@ -678,13 +679,19 @@ def read_through(tenant, now, *, sandbox=None):
 
 
 # ── the summary ──────────────────────────────────────────────────────────────
-def summary(store, *, sandbox=None, now=None) -> dict:
+def summary(store, *, sandbox=None, now=None, company_only=False) -> dict:
     now = now or datetime.now(timezone.utc)
     sections = {}
     with store._read() as conn:
+        if company_only:
+            from services.biz import home
+            home.require_owner(conn, store.tenant)
         for name, fn in LOCAL:
             sections[name] = fn(conn, now)
-    sections.update(read_through(store.tenant, now, sandbox=sandbox))
+        if company_only:
+            home.populate(conn, store, sections, now, sandbox=sandbox)
+    if not company_only:
+        sections.update(read_through(store.tenant, now, sandbox=sandbox))
     work = _ads_work(store)
     if work is not None:
         sections['ads'] = dict(sections['ads'], work=work)
@@ -696,11 +703,14 @@ def summary(store, *, sandbox=None, now=None) -> dict:
                               else f'{worst[1]["label"]}: {worst[1]["reason"]}')}
     else:
         overall = {'verdict': 'unknown', 'reason': 'Nothing measured yet'}
-    overall['unknown_sections'] = [n for n in SECTIONS if sections[n]['verdict'] == 'unknown']
+    order = list(SECTIONS) + [n for n in sections if n not in SECTIONS]
+    overall['unknown_sections'] = [n for n in order if sections[n]['verdict'] == 'unknown']
+    if company_only and overall['verdict'] == 'ok' and overall['unknown_sections']:
+        overall['reason'] = 'Some parts of your business are still waiting for an update'
     from services.biz import BIZ_API, BIZ_ENGINE_VERSION
     return {
         'hub': HUB_VERSION, 'api': BIZ_API, 'engine': BIZ_ENGINE_VERSION,
         'tenant': store.tenant, 'sandbox': sandbox, 'generated_at': _iso(now),
         'mode': 'read-only' if store.read_only else 'read-write',
-        'overall': overall, 'order': list(SECTIONS), 'sections': {n: sections[n] for n in SECTIONS},
+        'overall': overall, 'order': order, 'sections': {n: sections[n] for n in order},
     }
