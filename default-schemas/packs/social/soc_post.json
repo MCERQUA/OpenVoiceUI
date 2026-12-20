@@ -85,6 +85,10 @@
       "type": "string",
       "label": "State before it was withdrawn"
     },
+    "reused_from": {
+      "type": "string",
+      "label": "The post this one was copied from (reuse / repost / remix)"
+    },
     "released_at": {
       "type": "datetime",
       "label": "Sent to Postiz by a person (final click)"

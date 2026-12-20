@@ -909,3 +909,90 @@ def test_settings_negative_controls_bundled_admin_key_types_and_stale_version(wo
     assert _settings(a, pause_all=False).status_code == 200
     r = a.owner('PUT', f'{S}/settings', json={'pause_all': True, 'record_version': 1})
     assert r.status_code == 409
+
+
+# ── reuse / repost / remix: a copy of ANY post, in its own business only ────────────────────────
+def _set_state(c, pid, state):
+    con = sqlite3.connect(c.db_dir / 'business.db')
+    row = con.execute('SELECT data FROM records WHERE id = ?', (pid,)).fetchone()
+    data = json.loads(row[0])
+    data['state'] = state
+    con.execute('UPDATE records SET data = ? WHERE id = ?', (json.dumps(data), pid))
+    con.commit()
+    con.close()
+
+
+def _post_in_state(c, state):
+    if state == 'expired':
+        return _new(c, post_by='2020-01-01T00:00:00Z')
+    p = _new(c, send=state != 'draft')
+    if state == 'approved':
+        assert _approve(c, p).status_code == 200
+    elif state in ('withdrawn', 'rejected', 'published', 'failed', 'in_postiz'):
+        _set_state(c, p['id'], state)
+    return p
+
+
+ALL_STATES = ('draft', 'awaiting_approval', 'approved', 'expired', 'withdrawn', 'rejected', 'published', 'failed')
+
+
+@pytest.mark.parametrize('state', ALL_STATES)
+def test_reuse_copies_a_post_in_every_state_into_a_new_draft(world, state):
+    a = world['a']
+    p = _post_in_state(a, state)
+    r = a.team('POST', f"{S}/posts/{p['id']}/reuse", json={})
+    assert r.status_code == 201, r.get_json()
+    n = r.get_json()
+    assert n['id'] != p['id'] and n['state'] == 'draft' and n['reused_from'] == p['id']
+    assert n['content']['caption'] == 'Happy holidays from all of us'
+    assert n['content']['media'] and n['content']['per_platform']['facebook']['hook'] == 'Happy holidays'
+    assert not n['scheduled_at'] and not n['post_by'] and not n['approvals']
+    old = _get(a, p['id'])                                           # the original is untouched
+    assert old['state'] == (state if state != 'expired' else old['state'])
+    assert len(a.owner('GET', f'{S}/posts').get_json()['posts']) == 2
+
+
+def test_repost_carries_a_new_future_date_and_refuses_a_past_one(world):
+    a = world['a']
+    p = _post_in_state(a, 'published')
+    bad = a.team('POST', f"{S}/posts/{p['id']}/reuse", json={'mode': 'repost', 'scheduled_at': '2020-01-01T10:00:00Z'})
+    assert bad.status_code == 422 and bad.get_json()['code'] == 'date_in_past'
+    assert a.team('POST', f"{S}/posts/{p['id']}/reuse", json={'mode': 'repost'}).status_code == 422
+    r = a.team('POST', f"{S}/posts/{p['id']}/reuse",
+               json={'mode': 'repost', 'scheduled_at': '2099-12-20T10:00:00Z', 'tz': 'America/Phoenix'})
+    assert r.status_code == 201, r.get_json()
+    n = r.get_json()
+    assert n['state'] == 'draft' and n['scheduled_at'].startswith('2099-12-20') and n['tz'] == 'America/Phoenix'
+    assert len(a.owner('GET', f'{S}/posts').get_json()['posts']) == 2   # no extra post on the failed attempts
+
+
+def test_remix_makes_a_draft_and_queues_the_ask_for_the_agent(world):
+    a = world['a']
+    p = _post_in_state(a, 'rejected')
+    r = a.team('POST', f"{S}/posts/{p['id']}/reuse", json={'mode': 'remix', 'notes': 'Make it warmer'})
+    assert r.status_code == 201, r.get_json()
+    n = r.get_json()
+    assert n['id'] != p['id'] and n['state'] == 'changes_requested' and n['request_id']
+    full = _get(a, n['id'])
+    req = [x for x in full['requests'] if x['id'] == n['request_id']][0]
+    assert req['state'] == 'open' and req['kind'] == 'change_text' and 'Make it warmer' in req['notes']
+    assert full['content']['caption'] == 'Happy holidays from all of us'      # the original words, until the agent rewrites
+    assert _get(a, p['id'])['state'] == 'rejected'
+
+
+def test_reuse_refuses_unknown_mode_and_an_agent_remix_without_words(world):
+    a = world['a']
+    p = _new(a)
+    assert a.team('POST', f"{S}/posts/{p['id']}/reuse", json={'mode': 'sideways'}).status_code == 422
+    r = a.agent('POST', f"{S}/posts/{p['id']}/reuse", json={'mode': 'remix'})
+    assert r.status_code == 422 and r.get_json()['code'] == 'words_required'
+
+
+def test_reuse_never_crosses_businesses(world):
+    a, b = world['a'], world['b']
+    p = _new(a)
+    r = b.owner('POST', f"{S}/posts/{p['id']}/reuse", json={})
+    assert r.status_code == 404
+    assert b.owner('GET', f'{S}/posts').get_json()['posts'] == []
+    n = a.owner('POST', f"{S}/posts/{p['id']}/reuse", json={}).get_json()
+    assert b.owner('GET', f"{S}/posts/{n['id']}").status_code == 404
