@@ -984,7 +984,7 @@ function crmPipeline(raws) {
   return {
     contacts: contactsN,
     deals: jobsN,
-    open_jobs: jobs.length && !(jobsRaw && jobsRaw.next_cursor)
+    open_jobs: jobsRaw && !jobsRaw.next_cursor
       ? jobs.filter(j => JOB_OPEN.has(String(firstOf(bizData(j), ['status', 'stage']) || ''))).length : null,
     value: null, value_display: '—',   // UNBACKED here: money lives on estimates (hub summary)
     stale: [],                          // UNBACKED: no follow-up/staleness tracking on contact/job
@@ -1052,7 +1052,9 @@ function detectListCap(raw, rows, pageLimit) {
   const totalExceeds = totalNum !== null && totalNum > loaded;
   const explicitLimit = finiteNum(raw.limit);
   const cap = explicitLimit !== null && explicitLimit > 0 ? explicitLimit : pageLimit;
-  const truncated = hasNextCursor || hasMore || totalExceeds || (cap > 0 && loaded >= cap);
+  // A terminal store cursor proves an exact page or a fully collected list is complete.
+  const atUnconfirmedCap = raw.next_cursor !== null && cap > 0 && loaded >= cap;
+  const truncated = hasNextCursor || hasMore || totalExceeds || atUnconfirmedCap;
   return {
     truncated,
     loaded,

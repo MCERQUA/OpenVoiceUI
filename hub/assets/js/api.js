@@ -11,6 +11,7 @@
    docs/jambot/client-dashboard-architecture.md for the evidence behind each.
    ========================================================================== */
 
+import { readCompleteList, verifyPipeline } from './complete-lists.js';
 import { normalize, ADAPTERS, buildCatalogSummary } from './adapters.js';
 
 /* MODE — 'fixture' | 'live', decided ONCE at load from where the app is served:
@@ -118,9 +119,9 @@ export const SOURCES = {
   'leads.list':      { live:[[`${BASE}/leads`, { all: true, limit: 500 }]],
                                                           fixture:'leads-list.json',    ready:'live' },
   // kanban pipeline, built from two biz/v1 collections (contact for names, job for stage/status)
-  'crm.pipeline':    { live:[[`${BIZ_BASE}/contact`, { limit: 200, sort: '-updated_at' }],
-                             [`${BIZ_BASE}/job`, { limit: 200, sort: '-updated_at' }],
-                             `${BIZ_BASE}/contact/aggregate`, `${BIZ_BASE}/job/aggregate`],
+  'crm.pipeline':    { live:[[`${BIZ_BASE}/contact`, { all: true, limit: 200, sort: '-updated_at' }],
+                             [`${BIZ_BASE}/job`, { all: true, limit: 200, sort: '-updated_at' }],
+                             `${BIZ_BASE}/contact/aggregate`, [`${BIZ_BASE}/job/aggregate`, { group_by: 'status' }]],
                                                           fixture:'crm.json',         ready:'live' },
   'social.pending':  { live:null,                         fixture:'social.json',        ready:'partial',
                        note:'OneUp retired; social connects via Postiz proxy and pack:social' },
@@ -160,10 +161,10 @@ export const SOURCES = {
                        note:'redacted tenant-scoped conversation transcripts and hub asks from /api/biz/v1/ask/history' },
   'calendar.items':  { live:null,                         fixture:'calendar.json',      ready:'none',
                        note:'NO calendar exists anywhere — zero future-dated items fleet-wide' },
-  'jobs.list':       { live:[[`${BIZ_BASE}/job`, { limit: 200, sort: '-updated_at', include: 'contact' }]],
+  'jobs.list':       { live:[[`${BIZ_BASE}/job`, { all: true, limit: 200, sort: '-updated_at', include: 'contact' }]],
                                                           fixture:'jobs.json',          ready:'live' },
-  'estimates.list':  { live:[[`${BIZ_BASE}/estimate`, { limit: 200, sort: '-updated_at', include: 'contact' }],
-                             [`${BIZ_BASE}/line_item`, { where: JSON.stringify({ parent_collection: 'estimate' }), limit: 500 }]],
+  'estimates.list':  { live:[[`${BIZ_BASE}/estimate`, { all: true, limit: 200, sort: '-updated_at', include: 'contact' }],
+                             [`${BIZ_BASE}/line_item`, { where: JSON.stringify({ parent_collection: 'estimate' }), all: true, limit: 500 }]],
                                                           fixture:'quotes.json',        ready:'live',
                        note:'Quotes/estimates and estimate line items from /api/biz/v1/estimate + /line_item (server-filtered parent_collection=estimate)' },
   'billing.summary': { live:null,                         fixture:null,                 ready:'none',
@@ -208,7 +209,7 @@ export const SOURCES = {
   'finance.invoices': { live:null, fixture:null, ready:'none', note:'no client-side invoicing system exists (distinct from Account > Billing, which is JamBot billing the client)' },
   'finance.expenses': { live:[[`${BIZ_BASE}/cost_entry`, { all: true, limit: 500, sort: '-date' }]],
                         fixture:null, ready:'live', note:'recorded business expenses from /api/biz/v1/cost_entry' },
-  'finance.vendors':  { live:[[`${BIZ_BASE}/contact`, { limit: 200, sort: 'name' }]],
+  'finance.vendors':  { live:[[`${BIZ_BASE}/contact`, { all: true, limit: 200, sort: 'name' }]],
                         fixture:null, ready:'live', note:'suppliers and vendors from /api/biz/v1/contact filtered strictly to type in (supplier, vendor)' },
   'finance.tax':      { live:[[`${BIZ_BASE}/tax_filing`, { all: true, limit: 200, sort: '-due_on' }], [`${BIZ_BASE}/invoice`, { all: true, limit: 500, sort: '-issued_on' }], [`${BIZ_BASE}/cost_entry`, { all: true, limit: 500, sort: '-date' }]],
                         fixture:null, ready:'live', note:'tax tracking from /api/biz/v1/tax_filing, /invoice (tax_amount) and /cost_entry (tax_amount); tracking only, never files or pays' },
@@ -216,11 +217,11 @@ export const SOURCES = {
                          note:'fixture mode: no product catalog in the demo; live: the business\'s own product records' },
   'inventory.stock':  { live:[[`${BIZ_BASE}/product`, { all: true, limit: 200, sort: 'name' }], [`${BIZ_BASE}/stock_move`, { all: true, limit: 500, sort: '-date' }]],
                         fixture:null, ready:'live', note:'computed stock levels and low-stock alerts from /api/biz/v1/product + /api/biz/v1/stock_move' },
-  'schedule.items':   { live:[[`${BIZ_BASE}/job`, { limit: 200, sort: '-updated_at' }], [`${BIZ_BASE}/event`, { limit: 200, sort: '-date' }]],
+  'schedule.items':   { live:[[`${BIZ_BASE}/job`, { all: true, limit: 200, sort: '-updated_at' }], [`${BIZ_BASE}/event`, { all: true, limit: 200, sort: '-date' }]],
                         fixture:null, ready:'live', note:'scheduled jobs (scheduled_at) and calendar events from /api/biz/v1/job + /api/biz/v1/event' },
   'schedule.appointments': { live:null, fixture:null, ready:'none', note:'no booking/appointments system exists (distinct from Content > Calendar, which is the marketing content calendar)' },
   'support.tickets':  { live:`${BIZ_BASE}/support/tickets`, fixture:null, ready:'live', note:'per-tenant support ticket slice from /api/biz/v1/support/tickets' },
-  'account.staffSchedule': { live:[[`${BIZ_BASE}/time_entry`, { limit: 200, sort: '-date' }], [`${BIZ_BASE}/person`, { limit: 200 }], [`${BIZ_BASE}/job`, { limit: 200 }]],
+  'account.staffSchedule': { live:[[`${BIZ_BASE}/time_entry`, { all: true, limit: 200, sort: '-date' }], [`${BIZ_BASE}/person`, { all: true, limit: 200 }], [`${BIZ_BASE}/job`, { all: true, limit: 200 }]],
                              fixture:null, ready:'live', note:'crew hours and logged shifts from /api/biz/v1/time_entry, /person and /job (payroll rates remain unbacked)' },
   'account.locations':{ live:[[`${BIZ_BASE}/company`, { limit: 1 }]], fixture:null, ready:'live', note:'primary business location, service areas, ZIPs, hours and timezone from /api/biz/v1/company' },
   'account.autonomy': { live:`${BIZ_BASE}/autonomy`, fixture:null, ready:'live', note:'per-tenant social approval rules, ads guard summary and hard-stop rails from /api/biz/v1/autonomy' },
@@ -229,9 +230,9 @@ export const SOURCES = {
      roster, employer↔employee threads with attachments, shared-file index.
      A real build needs message persistence, file storage and an
      employee-facing surface (login or SMS/email bridge) — host wires it. */
-  'team.roster':  { live:[[`${BIZ_BASE}/person`, { limit: 200 }]], fixture:'team.json', ready:'live' },
-  'team.threads': { live:[[`${BIZ_BASE}/team_message`, { limit: 200, sort: '-created_at' }], [`${BIZ_BASE}/person`, { limit: 200 }]], fixture:'team.json', ready:'live', note:'read-only Phase 1 team messages from /api/biz/v1/team_message + /person' },
-  'team.files':   { live:[[`${BIZ_BASE}/files`, { limit: 200 }]], fixture:'team.json', ready:'live', note:'tenant-scoped stored files from /api/biz/v1/files' },
+  'team.roster':  { live:[[`${BIZ_BASE}/person`, { all: true, limit: 200 }]], fixture:'team.json', ready:'live' },
+  'team.threads': { live:[[`${BIZ_BASE}/team_message`, { all: true, limit: 200, sort: '-created_at' }], [`${BIZ_BASE}/person`, { all: true, limit: 200 }]], fixture:'team.json', ready:'live', note:'read-only Phase 1 team messages from /api/biz/v1/team_message + /person' },
+  'team.files':   { live:[[`${BIZ_BASE}/files`, { all: true, limit: 200 }]], fixture:'team.json', ready:'live', note:'tenant-scoped stored files from /api/biz/v1/files' },
 
   /* payments (2026-09-30, design brief) — the "get paid" surface, distinct
      from Finances (the accounting view). A Stripe-class processor is the
@@ -267,8 +268,8 @@ export const SOURCES = {
                          note:'Server-reported job progress via api.getTakeoffStatus(jobId) -> /api/biz/v1/takeoff/jobs/<job>/status' }
 };
 
-const cache = new Map();
-const rawCache = new Map();   // one network read per URL+params per page load (hub summary feeds several keys)
+let cache = new Map();
+let rawCache = new Map();   // one network read per URL+params per page load (hub summary feeds several keys)
 
 /* Same-origin GET with the owner's Clerk session cookie.
    - /api/biz/v1 is NEVER sent a tenant: the backend takes it from its container and refuses any
@@ -334,35 +335,13 @@ async function liveJson(url, params = {}) {
   catch (e) { throw new LiveError('the server answered with something that is not data', res.status); }
 }
 
-/* A list that feeds a TOTAL (money, stock, the leads count) must be the whole list, not its first page.
-   `all: true` on a source spec follows the server's own paging until it says there is no more, then hands the
-   adapter ONE envelope: biz/v1 lists by next_cursor, the leads list by offset + pagination.has_more.
-   A hard ceiling stops a runaway; hitting it marks the envelope truncated so the view can say so. */
+/* Complete lists stop at the first invalid continuation. The caller can retry a failed read. */
 export const PAGE_CEILING = 40;
-async function liveJsonAll(url, params = {}) {
+async function liveJsonAll(url, params, key) {
   const { all, ...q } = params;
   if (!all) return liveJson(url, q);
-  const first = await liveJson(url, q);
-  const isBiz = url.startsWith(BIZ_BASE) && first && Array.isArray(first.records);
-  const isLeads = !isBiz && first && Array.isArray(first.leads);
-  if (!isBiz && !isLeads) return first;
-  const rows = isBiz ? first.records.slice() : first.leads.slice();
-  let last = first, pages = 1;
-  const more = r => (isBiz ? (r.next_cursor !== null && r.next_cursor !== undefined && String(r.next_cursor) !== '')
-    : (r.leads || []).length > 0 && (r.pagination && typeof r.pagination === 'object' && 'has_more' in r.pagination
-        ? r.pagination.has_more === true : (r.leads || []).length >= (Number(q.limit) || 500)));
-  while (more(last) && pages < PAGE_CEILING) {
-    const next = isBiz ? await liveJson(url, { ...q, cursor: last.next_cursor })
-      : await liveJson(url, { ...q, offset: rows.length });
-    const got = isBiz ? next.records : next.leads;
-    if (!Array.isArray(got) || !got.length) break;
-    rows.push(...got);
-    last = next; pages++;
-  }
-  const out = { ...first };
-  if (isBiz) { out.records = rows; out.next_cursor = more(last) ? last.next_cursor : null; }
-  else { out.leads = rows; if (first.pagination) out.pagination = { ...first.pagination, returned: rows.length, has_more: more(last) }; }
-  return out;
+  const kind = url === `${BIZ_BASE}/files` ? 'files' : url.startsWith(BIZ_BASE) ? 'records' : 'leads';
+  return readCompleteList(page => liveJson(url, page), q, kind, tenant(), PAGE_CEILING, key);
 }
 
 /* The tenant's site domains (seo.snapshots requires ?domain=). Same answer a real client gets:
@@ -375,7 +354,8 @@ let knownTenantDomains = new Set();
 let selectedDomain = null;
 
 export function tenantDomains() {
-  if (!domainListP) domainListP = (async () => {
+  if (domainListP) return domainListP;
+  const pending = (async () => {
     const out = { primary: null, domains: [] };
     let projErr = null, repErr = null;
     if (MODE !== 'live') return { primary: null, selected: null, domains: [] };
@@ -408,15 +388,20 @@ export function tenantDomains() {
         }
       } catch (e) { repErr = e; }
     }
-    knownTenantDomains = new Set(out.domains);
-    if (selectedDomain && !knownTenantDomains.has(selectedDomain)) selectedDomain = null;
     // A failed lookup that found no domain is CANNOT-TELL, not "no site" (and is never cached).
     const lookupError = !out.primary && (projErr || repErr)
       ? String(((repErr || projErr).message) || (repErr || projErr)) : null;
-    if (lookupError) { domainListP = null; domainP = null; }
-    return { primary: out.primary, selected: selectedDomain || out.primary, domains: out.domains, lookupError };
+    // A full reset may already have installed a newer catalog.
+    const current = domainListP === pending;
+    if (current) {
+      knownTenantDomains = new Set(out.domains);
+      if (!knownTenantDomains.has(selectedDomain)) selectedDomain = null;
+      if (lookupError) { domainListP = null; domainP = null; }
+    }
+    return { ...out, selected: (current && selectedDomain) || out.primary, lookupError };
   })();
-  return domainListP;
+  domainListP = pending;
+  return pending;
 }
 
 export function getSelectedDomain() { return selectedDomain; }
@@ -426,8 +411,7 @@ export function setSelectedDomain(d) {
   if (!clean || !knownTenantDomains.has(clean)) return false;
   selectedDomain = clean;
   domainP = Promise.resolve(clean);
-  cache.clear();
-  rawCache.clear();
+  revalidate();
   return true;
 }
 
@@ -438,8 +422,19 @@ export function tenantDomain() {
     if (info.lookupError && !(info.selected || info.primary)) throw new LiveError(`couldn't check your website right now (${info.lookupError})`, 0);
     return info.selected || info.primary || null;
   })();
-  domainP.catch(() => { domainP = null; });
-  return domainP;
+  const pending = domainP;
+  pending.catch(() => { if (domainP === pending) domainP = null; });
+  return pending;
+}
+
+function sharedRead(reads, key, load) {
+  if (reads.has(key)) return reads.get(key);
+  const pending = load().catch(err => {
+    if (reads.get(key) === pending) reads.delete(key);
+    throw err;
+  });
+  reads.set(key, pending);
+  return pending;
 }
 
 /* LIVE MODE NEVER READS data/*.json (fixture-audit finding 5): a key with no live endpoint or no
@@ -454,6 +449,8 @@ async function getLive(key, src, params) {
     return { ok:false, data:null, ready:src.ready, kind:'not_connected',
              note: `${src.note ? src.note + ' · ' : ''}live endpoint exists but has no adapter yet` };
   }
+  const reads = rawCache;
+  const pipelineReads = new Map();
   try {
     const extra = {};
     if (src.needsDomain) {
@@ -466,9 +463,11 @@ async function getLive(key, src, params) {
     const raws = await Promise.all(specs.map(([u, p]) => {
       const q = { ...p, ...extra, ...params };
       const rk = u + JSON.stringify(q);
-      if (!rawCache.has(rk)) rawCache.set(rk, liveJsonAll(u, q).catch(e => { rawCache.delete(rk); throw e; }));
-      return rawCache.get(rk);
+      const read = sharedRead(reads, rk, () => liveJsonAll(u, q, key));
+      if (key === 'crm.pipeline') pipelineReads.set(rk, read);
+      return read;
     }));
+    if (key === 'crm.pipeline') verifyPipeline(raws, tenant());
     let ctx = undefined;
     if (key === 'course.state') {
       const domInfo = await tenantDomains().catch(() => ({ domains: [] }));
@@ -477,6 +476,8 @@ async function getLive(key, src, params) {
     const data = normalize(key, raws.length === 1 ? raws[0] : raws, ctx);
     return { ok:true, data, ready:src.ready, note:src.note, kind:'live' };
   } catch (err) {
+    // An aggregate and its list must be refreshed together. Leave newer reads alone.
+    for (const [rk, read] of pipelineReads) if (reads.get(rk) === read) reads.delete(rk);
     // HTTP failure or a ShapeError from the adapter: UNKNOWN, never a wrong number.
     // Technical reason stays off the client UI and is reported server-side only.
     const reason = String(err.message || err);
@@ -537,7 +538,8 @@ export async function get(key, params = {}) {
   if (!src) return { ok:false, data:null, ready:'none', note:`unknown source "${key}"` };
 
   const ck = key + JSON.stringify(params);
-  if (cache.has(ck)) return cache.get(ck);
+  const draw = cache;
+  if (draw.has(ck)) return draw.get(ck);
 
   let result;
   if (MODE === 'live') {
@@ -555,7 +557,7 @@ export async function get(key, params = {}) {
       result = { ok:false, data:null, ready:src.ready, note:src.note, error:String(err.message || err) };
     }
   }
-  if (!(!result.ok && result.kind === 'unreachable')) cache.set(ck, result);
+  if (!(!result.ok && result.kind === 'unreachable')) draw.set(ck, result);
   return result;
 }
 
@@ -629,7 +631,7 @@ export async function markLeadOutcome(id, outcome) {
     if (!res.ok) return { ok: false, error: plainHttp(res.status), status: res.status };
     const j = await res.json().catch(() => null);
     if (!j || !('outcome' in j)) return { ok: false, error: 'the server did not confirm the change' };
-    cache.clear(); rawCache.clear();   // the lead list must re-read what the server now holds
+    revalidate();   // the lead list must re-read what the server now holds
     return { ok: true, outcome: j.outcome };
   } catch (e) { return { ok: false, error: 'the server could not be reached' }; }
 }
@@ -648,7 +650,7 @@ export async function markNotSpam(id) {
     if (!res.ok) return { ok: false, error: plainHttp(res.status), status: res.status };
     const j = await res.json().catch(() => null);
     if (!j || typeof j.recovered !== 'boolean') return { ok: false, error: 'the server did not confirm the change' };
-    cache.clear(); rawCache.clear();   // Leads, the Spam folder and the counts must re-read what the server now holds
+    revalidate();   // Leads, the Spam folder and the counts must re-read what the server now holds
     return { ok: true, recovered: j.recovered, already: j.already === true };
   } catch (e) { return { ok: false, error: 'the server could not be reached' }; }
 }
@@ -845,10 +847,7 @@ function safeFolder(folder) {
 
 async function cachedWebsiteJson(path) {
   const rk = `wc:${path}`;
-  if (!rawCache.has(rk)) {
-    rawCache.set(rk, liveJson(`${BASE}/website-content/${path}`).catch(e => { rawCache.delete(rk); throw e; }));
-  }
-  return rawCache.get(rk);
+  return sharedRead(rawCache, rk, () => liveJson(`${BASE}/website-content/${path}`));
 }
 
 export async function getWebsiteArticles(domainFolder) {
@@ -1023,7 +1022,7 @@ export async function createRecord(collection, data, fetchImpl = globalThis.fetc
     });
     const j = await res.json().catch(() => null);
     if (!res.ok) return { ok: false, status: res.status, error: (j && (j.message || j.error)) || plainHttp(res.status) };
-    cache.clear(); rawCache.clear();
+    revalidate();
     return { ok: true, status: res.status, record: j };
   } catch (_) {
     return { ok: false, status: 0, error: 'the server could not be reached' };
@@ -1065,7 +1064,7 @@ export async function saveCompany(record, data, clear = [], fetchImpl = globalTh
         : (j && (j.message || j.error)) || plainHttp(res.status);
       return { ok: false, status: res.status, error };
     }
-    cache.clear(); rawCache.clear();
+    revalidate();
     return { ok: true, status: res.status, record: j };
   } catch (_) {
     return { ok: false, status: 0, error: 'the server could not be reached' };
@@ -1112,7 +1111,7 @@ function confirmsWords(card, sent) {
 
 function unconfirmedPostChange(status, error) {
   // A write may have reached the server. Re-read the list when the popup closes.
-  cache.clear(); rawCache.clear();
+  revalidate();
   return { ok: false, status, uncertain: true, error };
 }
 
@@ -1138,7 +1137,7 @@ export async function editPost(id, version, fields, fetchImpl = globalThis.fetch
     if (!postCard(res, j, id) || !confirmsWords(j, body)) {
       return unconfirmedPostChange(res.status, 'The server did not confirm your words.');
     }
-    cache.clear(); rawCache.clear();
+    revalidate();
     return { ok: true, status: res.status, version: j.current_version, state: j.effective_state || j.state };
   } catch (_) {
     return unconfirmedPostChange(0, 'the server could not be reached');
@@ -1174,7 +1173,7 @@ export async function schedulePost(id, opts, fetchImpl = globalThis.fetch) {
       ? j.scheduled_at === null && j.post_by === null
       : postInstant(j.scheduled_at) === postInstant(body.scheduled_at));
     if (!confirmed) return unconfirmedPostChange(res.status, 'The server did not confirm the day.');
-    cache.clear(); rawCache.clear();
+    revalidate();
     return { ok: true, status: res.status, scheduled_at: j.scheduled_at, post_by: j.post_by,
       state: j.effective_state || j.state };
   } catch (_) {
@@ -1217,10 +1216,10 @@ export async function reusePost(id, opts, fetchImpl = globalThis.fetch) {
       && j.reused_from === String(id) && j.mode === o.mode
       && (j.effective_state || j.state) === wantState && (o.mode !== 'repost' || postInstant(j.scheduled_at) === postInstant(body.scheduled_at));
     if (!made || (o.mode === 'remix' && !(typeof j.request_id === 'string' && j.request_id.trim()))) {
-      cache.clear(); rawCache.clear();
+      revalidate();
       return { ok: false, status: res.status, uncertain: true, error: 'The server did not confirm the new post. Look in your drafts before trying again, so nothing is copied twice.' };
     }
-    cache.clear(); rawCache.clear();
+    revalidate();
     return { ok: true, status: res.status, id: j.id, state: j.effective_state || j.state || null, request_id: j.request_id || null };
   } catch (_) {
     return unconfirmedPostChange(0, 'the server could not be reached. Look in your drafts before trying again, so nothing is copied twice.');
@@ -1267,7 +1266,7 @@ export async function uploadMedia(file, fetchImpl = globalThis.fetch) {
     if (!res.ok || typeof url !== 'string' || !url.startsWith('/uploads/')) {
       return { ok: false, status: res.status, error: (j && (j.message || j.error)) || 'the file did not upload. Try again.' };
     }
-    cache.clear(); rawCache.clear();
+    revalidate();
     return { ok: true, url };
   } catch (_) {
     return { ok: false, status: 0, error: 'the server could not be reached' };
@@ -1683,8 +1682,11 @@ export async function archiveTool(slug, fetchImpl = globalThis.fetch) {
 /* Revalidate on revisit: forget every page read (NOT the tenant / domain lookups) so the next draw asks the server again.
    The server is the source of truth; nothing here is kept in browser storage. */
 export function revalidate() {
-  cache.clear();
-  rawCache.clear();
+  // Readers keep the maps they started with. Their late results and retries
+  // cannot overwrite the new page or evict its pending requests.
+  cache = new Map();
+  rawCache = new Map();
+  connectorsP = null;
 }
 
 /* ---- Home "needs you": the real client feed (GET /feed?view=needs) and the real action on a card.
@@ -1813,11 +1815,9 @@ export async function feedAct(cardId, verb, stateVersion, { text, source } = {},
 }
 
 export function clearCache() {
-  cache.clear();
-  rawCache.clear();
+  revalidate();
   domainP = null;
   domainListP = null;
   knownTenantDomains = new Set();
   selectedDomain = null;
-  connectorsP = null;
 }
