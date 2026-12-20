@@ -324,6 +324,21 @@
     if ((own && Object.keys(own).length) || splitCaption(card.caption)[cur]) return { platform: cur, text: captionFor(card, cur).text };
     return { platform: null, text: card.caption || '' };
   }
+  /** A day + time the person typed, on their own clock: null when fine, else one plain sentence. Clocks change on
+      some days: a time that does not exist (spring) or happens twice (autumn) is refused, never silently shifted. */
+  function momentProblem(date, time) {
+    var m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(date || ''), t = /^(\d{2}):(\d{2})$/.exec(time || '');
+    if (!m || !t) return 'Pick a day and a time.';
+    var d = +m[3], h = +t[1], mi = +t[2], x = new Date(+m[1], +m[2] - 1, d, h, mi), HOUR = 3600000;
+    if (isNaN(x.getTime()) || x.getHours() !== h || x.getMinutes() !== mi || x.getDate() !== d) {
+      return 'That time does not exist on that day because the clocks change. Pick another time.';
+    }
+    var a = new Date(x.getTime() - HOUR), b = new Date(x.getTime() + HOUR);
+    if ((a.getHours() === h && a.getMinutes() === mi) || (b.getHours() === h && b.getMinutes() === mi)) {
+      return 'That time happens twice on that day because the clocks change. Pick another time.';
+    }
+    return null;
+  }
   /** What this person can do to this card now. The server decides; this only reads its answer. */
   function verbsFor(card) {
     if (card.readOnly) return [];
@@ -341,6 +356,8 @@
     if (person) v.push('comment');
     if (person && (has(PRE_PUBLISH, s) || s === 'expired')) v.push('withdraw');
     if (person && s === 'withdrawn') v.push('restore');
+    // every post, in every state, can be copied: as it is, with a new date, or reworked by the agent
+    if (person) { v.push('reuse'); v.push('repost'); v.push('remix'); }
     return v;
   }
   /** The tab a person lands on: what needs them first, else what is in flight, else everything. */
@@ -500,6 +517,16 @@
         '<div class="jbs-actions"><button type="submit" class="jbs-btn jbs-btn--primary">Send the change</button>' +
         '<button type="button" class="jbs-btn jbs-btn--ghost" data-jbs-cancel="' + id + '">Cancel</button></div></form>';
     }
+    if (U.form === 'repost') {
+      return '<form class="jbs-form" data-jbs-form="repost" data-jbs-id="' + id + '">' +
+        '<div class="jbs-when"><div><label class="jbs-label" for="jbs-rdate-' + id + '">Day</label>' +
+        '<input type="date" id="jbs-rdate-' + id + '" name="date" required value="' + esc((U.draft || {}).date || '') + '"></div>' +
+        '<div><label class="jbs-label" for="jbs-rtime-' + id + '">Time</label>' +
+        '<input type="time" id="jbs-rtime-' + id + '" name="time" required value="' + esc((U.draft || {}).time || '09:00') + '"></div></div>' +
+        '<p class="jbs-hint">A new post with the same words and pictures is made for this day. It still needs approval before it goes out.</p>' +
+        '<div class="jbs-actions"><button type="submit" class="jbs-btn jbs-btn--primary">Make the new post</button>' +
+        '<button type="button" class="jbs-btn jbs-btn--ghost" data-jbs-cancel="' + id + '">Cancel</button></div></form>';
+    }
     if (U.form === 'schedule') {
       var lp = localParts(card.scheduledAt);
       return '<form class="jbs-form" data-jbs-form="schedule" data-jbs-id="' + id + '">' +
@@ -576,6 +603,17 @@
     return '';
   }
 
+  /** One plain sentence when this post's own date or queue place cannot change (the server says so); copying always works. */
+  function whyLimited(card, verbs) {
+    if (has(verbs, 'schedule') && (has(verbs, 'withdraw') || card.state === 'withdrawn')) return '';
+    var s = card.state;
+    if (s === 'published') return 'This post already went out, so its date cannot change. Reuse, remix or repost it to send it again.';
+    if (s === 'rejected') return 'This post was turned down, so it has no date to change. Reuse, remix or repost it to start a new one.';
+    if (s === 'withdrawn') return 'This post is out of the queue, so its date cannot change until it is put back. Reuse, remix or repost it to start a new one.';
+    if (s === 'failed') return 'This post could not be sent, so its date cannot change. Reuse, remix or repost it to try again.';
+    return 'This post is already with the scheduler, so its date cannot change here. Reuse, remix or repost it to make another.';
+  }
+
   function actionsHtml(card, U) {
     if (U.form) return '';
     var verbs = verbsFor(card), id = esc(card.id), busy = U.busy, h = [];
@@ -596,8 +634,12 @@
     if (has(verbs, 'comment')) h.push(btn('comment', 'ghost', 'comment', 'Add a note', 'Add a note'));
     if (has(verbs, 'reject')) h.push(btn('reject', 'ghost', 'alert', 'Turn it down', 'Turn it down'));
     if (has(verbs, 'withdraw')) h.push(btn('withdraw', 'ghost', 'inbox', 'Take it out', 'Taking out'));
+    if (has(verbs, 'reuse')) h.push(btn('reuse', 'ghost', 'refresh', 'Reuse as a new post', 'Copying'));
+    if (has(verbs, 'repost')) h.push(btn('repost', 'ghost', 'calendar', 'Repost on a new date', 'Repost on a new date'));
+    if (has(verbs, 'remix')) h.push(btn('remix', 'ghost', 'edit', 'Remix with your agent', 'Asking'));
     if (!h.length) return '';
-    return '<div class="jbs-actions">' + h.join('') + '</div>';
+    var why = whyLimited(card, verbs);
+    return '<div class="jbs-actions">' + h.join('') + '</div>' + (why ? '<p class="jbs-hint" data-jbs-why>' + esc(why) + '</p>' : '');
   }
 
   function threadHtml(card, U, now) {
@@ -935,6 +977,7 @@
       reject: function (id, version, reason) { return call('POST', '/posts/' + enc(id) + '/reject', { version: version, reason: reason }); },
       unapprove: function (id) { return call('POST', '/posts/' + enc(id) + '/unapprove', {}); },
       withdraw: function (id) { return call('POST', '/posts/' + enc(id) + '/withdraw', {}); },
+      reuse: function (id, body) { return call('POST', '/posts/' + enc(id) + '/reuse', body || {}); },
       restore: function (id) { return call('POST', '/posts/' + enc(id) + '/restore', {}); },
       release: function (id) { return call('POST', '/posts/' + enc(id) + '/release', {}); },
       approveBulk: function (items) { return call('POST', '/posts/approve-bulk', { items: items }); },
@@ -1046,7 +1089,9 @@
       cleardate: 'The date is cleared.',
       media: 'The new picture is saved.', reject: 'The post was turned down. It is kept, and will not go out.',
       unapprove: 'Your approval is taken back.', withdraw: 'The post is taken out. You can put it back.',
-      restore: 'The post is back as a draft.', release: 'Sent to the scheduler.'
+      restore: 'The post is back as a draft.', release: 'Sent to the scheduler.',
+      reuse: 'A copy is saved as a new draft.', repost: 'A new post is saved for that day. It needs approval before it goes out.',
+      remix: 'A new draft is made and your agent was asked to rework the words. It comes back for approval.'
     };
     function act(id, verb, extra) {
       var c = card(id), u = ui(id);
@@ -1071,6 +1116,9 @@
       else if (verb === 'picture') p = backend.imageRequest(id, c.version, extra.mode === 'edit' ? 'edit' : 'regenerate', extra.notes);
       else if (verb === 'media') p = backend.media(id, c.version, extra.media, c.media.length ? Math.min(u.slide || 0, c.media.length - 1) : undefined);
       else if (verb === 'reject') p = backend.reject(id, c.version, extra.reason);
+      else if (verb === 'reuse') p = backend.reuse(id, { mode: 'reuse', version: c.version });
+      else if (verb === 'repost') p = backend.reuse(id, { mode: 'repost', version: c.version, scheduled_at: extra.when, tz: tzName() });
+      else if (verb === 'remix') p = backend.reuse(id, { mode: 'remix', version: c.version, notes: extra.notes });
       else if (verb === 'unapprove' || verb === 'withdraw' || verb === 'restore' || verb === 'release') p = backend[verb](id);
       else return Promise.resolve();
       u.busy = verb; u.fail = null; u.notice = null; draw();
@@ -1294,7 +1342,8 @@
       setView: function (v) { S.view = v; S.flash = null; draw(); },
       setPlatform: function (id, p) { ui(id).platform = p; draw(); },
       expand: function (id) { var u = ui(id); u.expanded = !u.expanded; draw(); },
-      openForm: function (id, form) { var u = ui(id); u.form = form; u.fail = null; u.notice = null; draw(); },
+      formFail: function (id, msg, draft) { var u = ui(id); u.fail = msg; u.draft = draft || null; draw(); },
+      openForm: function (id, form) { var u = ui(id); u.form = form; u.fail = null; u.notice = null; u.draft = null; draw(); },
       closeForm: function (id) { var u = ui(id); u.form = null; u.shared = null; u.copied = false; draw(); }
     };
   }
@@ -1598,9 +1647,9 @@
         if (compose.scrollIntoView) compose.scrollIntoView({ block: 'start', behavior: 'auto' });
         return;
       }
-      if (d.jbsVerb === 'changes' || d.jbsVerb === 'comment' || d.jbsVerb === 'schedule' || d.jbsVerb === 'edit' || d.jbsVerb === 'picture' || d.jbsVerb === 'reject' || d.jbsVerb === 'share') {
+      if (d.jbsVerb === 'changes' || d.jbsVerb === 'comment' || d.jbsVerb === 'repost' || d.jbsVerb === 'schedule' || d.jbsVerb === 'edit' || d.jbsVerb === 'picture' || d.jbsVerb === 'reject' || d.jbsVerb === 'share') {
         ctl.openForm(d.jbsId, d.jbsVerb);
-        focusIn('[data-jbs-card="' + cssId(d.jbsId) + '"] ' + (d.jbsVerb === 'schedule' ? 'input[type=date]' : 'textarea'));
+        focusIn('[data-jbs-card="' + cssId(d.jbsId) + '"] ' + ((d.jbsVerb === 'schedule' || d.jbsVerb === 'repost') ? 'input[type=date]' : 'textarea'));
         return;
       }
       if (d.jbsVerb) ctl.act(d.jbsId, d.jbsVerb);
@@ -1632,8 +1681,15 @@
         var send = !(e.submitter && e.submitter.value === '0');
         ctl.create({ title: val('title'), caption: val('caption'), platforms: plats, date: val('date'), time: val('time') }, send);
       } else if (kind === 'schedule') {
+        var sbad = momentProblem(val('date'), val('time'));
+        if (sbad) { ctl.formFail(id, sbad, { date: val('date'), time: val('time') }); return; }
         var when = toIso(val('date'), val('time'));
         if (when) ctl.act(id, 'schedule', { when: when, note: val('note').trim() });
+      } else if (kind === 'repost') {
+        var rbad = momentProblem(val('date'), val('time'));
+        if (rbad) { ctl.formFail(id, rbad, { date: val('date'), time: val('time') }); return; }
+        var rwhen = toIso(val('date'), val('time'));
+        if (rwhen) ctl.act(id, 'repost', { when: rwhen });
       } else if (kind === 'reject') {
         var why = val('reason').trim();
         if (why) ctl.act(id, 'reject', { reason: why });
@@ -1674,7 +1730,7 @@
     contract: 'v1', VIEWS: VIEWS, PLATFORM: PLATFORM, STAGE: STAGE, CSS: CSS, esc: esc, safePath: safePath,
     normalizeCard: normalizeCard, normalizeList: normalizeList, captionFor: captionFor, verbsFor: verbsFor, editTarget: editTarget, annotate: annotate,
     firstView: firstView, cardHtml: cardHtml, listHtml: listHtml, tabsHtml: tabsHtml, headHtml: headHtml,
-    bodyHtml: bodyHtml, calendarHtml: calendarHtml, composeHtml: composeHtml, connHtml: connHtml,
+    momentProblem: momentProblem, bodyHtml: bodyHtml, calendarHtml: calendarHtml, composeHtml: composeHtml, connHtml: connHtml,
     gridDays: gridDays, calendarItems: calendarItems, channelsOf: channelsOf, composePlatforms: composePlatforms,
     ymd: ymd, toIso: toIso, localParts: localParts,
     socBackend: socBackend, createController: createController, mount: mount, SocError: SocError

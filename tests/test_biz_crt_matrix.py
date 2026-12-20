@@ -140,7 +140,7 @@ ROUTES = {
     # and claim its paper is fine in the post itself.
     **{f'biz.soc_{e}': ((f'soc_{e}',), None) for e in (
         'create', 'send', 'approve', 'approve_bulk', 'unapprove', 'reject', 'request_changes', 'image_request', 'edit',
-        'media', 'schedule', 'comment', 'withdraw', 'restore', 'release', 'settings_put', 'postiz', 'postiz_sync')},
+        'media', 'schedule', 'comment', 'withdraw', 'restore', 'reuse', 'release', 'settings_put', 'postiz', 'postiz_sync')},
     # pack:ads approve flow (2026-12-07): the agent proposes an ads change, the owner approves / declines, the agent
     # withdraws. Writes only ads_proposal (route_owned) + ads_experiment, never a record the verdict reads
     'biz.ads_proposals': (('ads_propose',), None),
@@ -552,7 +552,7 @@ def _act(h, w, verb, t, actor, n):
                     'soc_schedule': ('/schedule', {'scheduled_at': iso(TODAY + timedelta(days=3)) + 'T15:00:00Z',
                                                    'note': claim}),
                     'soc_comment': ('/comment', {'text': claim}), 'soc_withdraw': ('/withdraw', {'reason': claim}),
-                    'soc_restore': ('/restore', {}), 'soc_release': ('/release', {}),
+                    'soc_restore': ('/restore', {}), 'soc_reuse': ('/reuse', {'version': 1, 'mode': 'reuse'}), 'soc_release': ('/release', {}),
                     'soc_postiz': ('/postiz', {'mode': 'dry_run', 'content_hash': '0' * 64}),
                     'soc_postiz_sync': ('/postiz-sync', {'postiz_post_id': 'cmxmatrix0000', 'postiz_state': 'PUBLISHED'})}
             if verb == 'soc_approve_bulk':

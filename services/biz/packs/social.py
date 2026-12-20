@@ -1403,6 +1403,72 @@ def register_routes(bp, api, ctx):
                  diff={'from': s})
         return out(store, p, by, role, st)
 
+    @route('/posts/<pid>/reuse', ['POST'], 'reuse')
+    def reuse(pid):
+        """Reuse / repost / remix: copy ANY post (whatever its state) into a NEW draft in this same business.
+        Body must carry `version` (the version the person was looking at); a newer one is refused, nothing is copied.
+        mode=reuse  -> a draft with the same words, pictures and platforms, no date.
+        mode=repost -> the same, with a new future date (scheduled_at, tz) already on it.
+        mode=remix  -> the same, plus an open request on the new draft asking the business's own agent to rework the words
+                       (the agent answers through its inbox, exactly like a change request; nothing is generated here).
+        The original is never touched. Everything is read from and written to this business's own store."""
+        store, st, by, agent, role = who()
+        need(role, ('agent', 'team', 'owner', 'delegate'), 'reuse a post')
+        src_post, b = _post(store, pid), ctx.body()
+        same_version(src_post, b)          # the owner acts on the version they SAW: missing = 428, changed since = 409
+        mode = b.get('mode') or 'reuse'
+        if mode not in ('reuse', 'repost', 'remix'):
+            raise _err(422, 'bad_mode', 'mode is reuse, repost or remix')
+        when = None
+        if mode == 'repost':
+            when = _dt(b.get('scheduled_at'))
+            if when is None:
+                raise _err(422, 'bad_datetime', 'scheduled_at must be an ISO date-time')
+            if when <= _now():
+                raise _err(422, 'date_in_past', 'Pick a day that has not passed yet')
+        notes = b.get('notes')
+        if notes is not None and not isinstance(notes, str):
+            raise _err(422, 'bad_notes', 'notes is text')
+        source = src(b, agent)
+        if mode == 'remix' and agent and not ((source or {}).get('words')):
+            raise _err(422, 'words_required', 'A remix the agent files for someone carries their own words (source.words)')
+        cur = _version(store, src_post)['data']
+        v = {'n': 1, 'caption': cur.get('caption') or '', 'hashtags': cur.get('hashtags') or [],
+             'link': cur.get('link') or '', 'utm': cur.get('utm'), 'media': list(cur.get('media') or []),
+             'per_platform': cur.get('per_platform') or {}, 'platforms': cur.get('platforms') or
+             src_post['data'].get('platforms') or list(st['platforms_enabled']),
+             'made_how': 'agent' if agent else 'upload'}
+        v['content_hash'] = content_hash(v)
+        clean = {k: x for k, x in v.items() if x not in (None, '', [], {})}
+        clean['n'] = 1
+        store.registry.validate(VERSION, {**clean, 'post': '00000000-0000-0000-0000-000000000000'}, partial=False)
+        title = str(src_post['data'].get('title') or 'Post').strip()
+        pdata = {'title': ('Copy of ' + title if not title.startswith('Copy of ') else title)[:300], 'state': 'draft',
+                 'current_version': 1, 'platforms': v['platforms'], 'reused_from': src_post['id']}
+        for k in ('occasion', 'labels'):
+            if src_post['data'].get(k) not in (None, '', []):
+                pdata[k] = src_post['data'][k]
+        if when:
+            pdata['scheduled_at'] = _iso(when)
+            if isinstance(b.get('tz'), str) and b['tz'].strip():
+                pdata['tz'] = b['tz'].strip()[:64]
+        post = store.create(POST, pdata, by=by, source=source, agent=agent, via_pack=True, route=True)
+        ver = store.create(VERSION, {**clean, 'post': post['id']}, by=by, source=source, agent=agent, via_pack=True,
+                           route=True)
+        post = store.update(POST, post['id'], {'current_version_id': ver['id']}, expected_version=post['version'],
+                            by=by, source=source, agent=agent, via_pack=True, route=True)
+        store.note_activity(collection=POST, record_id=post['id'], type_='soc_created', by=by, source=source,
+                            diff={'version': 1, 'content_hash': v['content_hash'], 'title': pdata['title'],
+                                  'reused_from': src_post['id'], 'mode': mode})
+        extra = {}
+        if mode == 'remix':
+            ask = (notes or '').strip() or 'Rework this post into a fresh version in our voice. Keep the facts true.'
+            post, req = file_request(store, st, post, by, agent, role,
+                                     {'version': 1, 'notes': 'Remix of an earlier post. ' + ask, 'source': source},
+                                     'change_text', 'soc_changes_requested')
+            extra['request_id'] = req['id']
+        return out(store, post, by, role, st, 201, reused_from=src_post['id'], mode=mode, **extra)
+
     @route('/posts/<pid>/release', ['POST'], 'release')
     def release(pid):
         """The final click (after_approve = final_click): a PERSON sends an approved post on to the publisher."""
