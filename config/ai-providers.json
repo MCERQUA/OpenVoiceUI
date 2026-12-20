@@ -44,6 +44,16 @@
         {"id": "gpt-4o-mini", "name": "GPT-4o Mini", "contextWindow": 128000}
       ]
     },
+    "deepseek": {
+      "name": "DeepSeek",
+      "envKey": "DEEPSEEK_API_KEY",
+      "baseUrl": "https://api.deepseek.com/anthropic",
+      "api": "anthropic-messages",
+      "models": [
+        {"id": "deepseek-flash", "name": "DeepSeek V4.1 Flash", "contextWindow": 1048576},
+        {"id": "deepseek-v4-pro", "name": "DeepSeek V4 Pro", "contextWindow": 1048576}
+      ]
+    },
     "google": {
       "name": "Google Gemini",
       "envKey": "GEMINI_API_KEY",
