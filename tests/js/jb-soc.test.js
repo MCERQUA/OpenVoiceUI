@@ -698,7 +698,8 @@ const LIST = 'GET /api/biz/v1/soc/posts?view=all';
         await w.ctl.mintShare('p1');
         const b = w.calls.find((c) => c.url === '/api/review-links').body;
         assert.strictEqual(b.post_id, 'p1'); assert.strictEqual(b.media_url, '/uploads/a.jpg');
-        assert.strictEqual(b.captions.instagram, 'IG words'); assert.strictEqual(b.captions.facebook, 'Stay warm this winter.');
+        assert.strictEqual(b.captions.instagram, 'IG words\n\n#Insulation');
+        assert.strictEqual(b.captions.facebook, 'Stay warm this winter.\n\n#Insulation');
         assert.ok(w.soc.cardHtml(w.ctl.state.cards[0], w.ctl.state.ui.p1).includes('/review#t=T'));
         w.ctl.closeForm('p1');
         assert.strictEqual(w.ctl.state.ui.p1.shared, null, 'the link is not kept once closed');
@@ -768,6 +769,61 @@ const LIST = 'GET /api/biz/v1/soc/posts?view=all';
             assert.ok(banner.includes(dp ? 'go to Postiz as drafts' : 'nothing is sent to Postiz'), banner.slice(0, 300));
             assert.ok(!banner.includes(not));
         }
+    });
+
+    await test('a Postiz draft with a target date makes no delivery promise', async () => {
+        const soc = load();
+        const dated = post({ state: 'in_postiz', effective_state: 'in_postiz', view: 'scheduled',
+            scheduled_at: '2099-01-05T10:00:00Z', postiz: { mode: 'draft' } });
+        const html = soc.cardHtml(soc.normalizeCard(dated), {});
+        assert.ok(html.includes('Draft in Postiz') && html.includes('Planned for'));
+        assert.ok(!html.includes('Goes out'));
+        const scheduled = soc.cardHtml(soc.normalizeCard({ ...dated, effective_state: 'scheduled' }), {});
+        assert.ok(scheduled.includes('Goes out'), 'a scheduled post keeps its confirmed date label');
+    });
+
+    await test('review text includes the visible tags with per-platform overrides and explicit opt-outs', async () => {
+        const entry = post();
+        entry.content.platforms = ['facebook', 'instagram', 'linkedin'];
+        entry.content.hashtags = ['example', '#shared'];
+        entry.content.per_platform = { instagram: { hook: 'First', copy: 'Second', hashtags: ['#photo'] },
+            linkedin: { raw_text: 'No tags', hashtags: [] } };
+        const w = world({ [LIST]: [200, list([entry])],
+            'POST /api/review-links': [201, { link_path: '/review#t=T' }] });
+        await w.ctl.load(false);
+        w.ctl.openForm('p1', 'share');
+        await w.ctl.mintShare('p1');
+        const b = w.calls.find(c => c.url === '/api/review-links').body;
+        assert.strictEqual(b.caption, entry.content.caption);
+        assert.deepStrictEqual(b.captions, { facebook: entry.content.caption + '\n\n#example #shared',
+            instagram: 'First\n\nSecond\n\n#photo', linkedin: 'No tags' });
+    });
+
+    await test('a tagged caption at the character limit preserves Unicode and its fallback', async () => {
+        const entry = post();
+        entry.content.caption = 'a' + '🎨'.repeat(25000) + 'x'.repeat(24995);
+        entry.content.hashtags = ['a'];
+        const w = world({ [LIST]: [200, list([entry])],
+            'POST /api/review-links': [201, { link_path: '/review#t=T' }] });
+        await w.ctl.load(false);
+        w.ctl.openForm('p1', 'share');
+        await w.ctl.mintShare('p1');
+        const b = w.calls.find(c => c.url === '/api/review-links').body;
+        assert.strictEqual(Array.from(b.captions.facebook).length, 50000);
+        assert.strictEqual(b.captions.facebook, entry.content.caption + '\n\n#a');
+        assert.ok(b.caption === entry.content.caption, 'the shared fallback must not split emoji');
+        assert.strictEqual(w.ctl.state.ui.p1.shared.note, '', 'the complete caption fits');
+    });
+
+    await test('a hashtag that exceeds the review limit is never silently cut', async () => {
+        const entry = post();
+        entry.content.caption = 'x'.repeat(50000);
+        const w = world({ [LIST]: [200, list([entry])] });
+        await w.ctl.load(false);
+        w.ctl.openForm('p1', 'share');
+        await w.ctl.mintShare('p1');
+        assert.ok(!w.calls.some(c => c.method === 'POST'));
+        assert.ok(w.ctl.state.ui.p1.fail.includes('hashtags'));
     });
 
     await test('GPT-3 the review link carries every picture, the whole caption and the post version', async () => {
