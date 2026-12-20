@@ -1587,6 +1587,53 @@ def list_uploads():
     return jsonify({"files": files, "count": len(files)})
 
 
+# Card previews (perf): `/uploads/<img>?w=640` answers a small WebP instead of the multi-MB original.
+# NOT a browser cache — uploads stay no-cache; the saving is bytes. The derived file is persisted
+# server-side under uploads/.previews/<w>/<rel>.webp (dot dir: never served by serve_upload itself),
+# rebuilt whenever the original is newer. Originals are only ever read.
+_PREVIEW_WIDTHS = (320, 640, 960)
+_PREVIEW_EXTS = {'.png', '.jpg', '.jpeg', '.webp'}
+
+
+def _preview_path(upload_path, width):
+    """Return the persisted preview Path for an upload (creating it if stale/missing), or None
+    when the original should be served as-is (not a raster we shrink, already small, unreadable)."""
+    try:
+        if upload_path.suffix.lower() not in _PREVIEW_EXTS:
+            return None
+        root = UPLOADS_DIR.resolve()
+        rel = upload_path.resolve().relative_to(root)
+        if upload_path.is_symlink() or not upload_path.is_file():
+            return None
+        dest = root / '.previews' / str(width) / (str(rel) + '.webp')
+        # never write through a symlinked cache dir
+        d = root
+        for part in dest.parent.relative_to(root).parts:
+            d = d / part
+            if d.is_symlink():
+                return None
+        src_mtime = upload_path.stat().st_mtime
+        if dest.is_file() and not dest.is_symlink() and dest.stat().st_mtime >= src_mtime:
+            return dest
+        from PIL import Image, ImageOps
+        with Image.open(upload_path) as im:
+            im = ImageOps.exif_transpose(im)
+            if im.width <= width:
+                return None
+            h = max(1, round(im.height * width / im.width))
+            im = im.resize((width, h), Image.LANCZOS)
+            if im.mode not in ('RGB', 'RGBA'):
+                im = im.convert('RGBA' if 'transparency' in im.info or im.mode in ('LA', 'PA') else 'RGB')
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            tmp = dest.with_name(dest.name + '.%d.tmp' % os.getpid())
+            im.save(tmp, 'WEBP', quality=72, method=4)
+            os.replace(tmp, dest)
+        return dest
+    except Exception:
+        logging.getLogger(__name__).warning('preview failed for %s', upload_path, exc_info=True)
+        return None
+
+
 @static_files_bp.route('/uploads/<path:filename>')
 def serve_upload(filename):
     """Serve uploaded files (path traversal guarded).
@@ -1627,7 +1674,14 @@ def serve_upload(filename):
         return denied
     if not upload_path.exists():
         return jsonify({"error": "File not found"}), 404
-    resp = send_file_beneath(UPLOADS_DIR, filename)
+    resp = None
+    _w = request.args.get('w', type=int)
+    if _w in _PREVIEW_WIDTHS and not request.args.get('download'):
+        _pv = _preview_path(upload_path, _w)
+        if _pv is not None:
+            resp = send_file(str(_pv), mimetype='image/webp')
+    if resp is None:
+        resp = send_file_beneath(UPLOADS_DIR, filename)
     if resp is None:
         return jsonify({"error": "File not found"}), 404
     resp.headers['X-Robots-Tag'] = 'noindex, nofollow, noarchive'
