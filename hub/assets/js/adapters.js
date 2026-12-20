@@ -1113,6 +1113,15 @@ function normLineItem(rec, idx, fallbackEstimateId = null) {
   };
 }
 
+// A calendar expiry has no timezone. Timestamps still use the viewer's local day.
+function expiryLabel(value) {
+  const match = typeof value === 'string' && DATE_ONLY.exec(value.trim());
+  if (!match) return dateLabel(value);
+  const day = new Date(match[0]);
+  if (isNaN(day) || day.toISOString().slice(0, 10) !== match[0]) return '—';
+  return `${day.getUTCDate()} ${MONTHS[day.getUTCMonth()]} ${day.getUTCFullYear()}`;
+}
+
 function estimatesList(raws, ctx = {}) {
   const K = 'estimates.list';
   const now = ctx.now || new Date();
@@ -1176,7 +1185,7 @@ function estimatesList(raws, ctx = {}) {
       subtotal,
       tax,
       total,
-      valid_until: validRaw ? dateLabel(validRaw) : '—',
+      valid_until: validRaw ? expiryLabel(validRaw) : '—',
       valid_until_raw: validRaw ? String(validRaw) : null,
       sent_at: sentRaw ? dateLabel(sentRaw) : null,
       accepted_at: acceptedRaw ? dateLabel(acceptedRaw) : null,

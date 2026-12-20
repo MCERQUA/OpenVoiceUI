@@ -18,16 +18,15 @@ import { connectorCard, resolveConnectorState } from '../connector-card.js';
 import { rememberPosts, wirePostPopup, wordsFor } from '../post-popup.js';
 import { rememberAccounts, wireAccountPopup, POSTIES_LINE } from '../account-popup.js';
 
-const SUB_TABS = [
-  { id: 'overview',  label: 'Overview',         href: '#/social' },
-  { id: 'accounts',  label: 'Accounts',         href: '#/social/accounts' },
-  { id: 'calendar',  label: 'Calendar & Queue', href: '#/social/calendar' },
-  { id: 'approvals', label: 'Approvals',        href: '#/social/approvals' }
-];
+import { NAV } from '../nav.js';
 
 function subTabBar(activeId) {
+  const pages = NAV.find(s => s.id === 'social').pages;
   return `<nav class="social-tabs" aria-label="Social Media sections">${
-    SUB_TABS.map(t => `<a class="social-tabs__link${t.id === activeId ? ' is-active' : ''}" href="${t.href}">${esc(t.label)}</a>`).join('')
+    pages.map(({ id, label }) => {
+      const active = (id || 'overview') === activeId;
+      return `<a class="social-tabs__link${active ? ' is-active' : ''}" href="#/social${id ? '/' + id : ''}"${active ? ' aria-current="page"' : ''}>${esc(label)}</a>`;
+    }).join('')
   }</nav>`;
 }
 
@@ -63,11 +62,12 @@ async function checkSocialPack(api, { title, sub }) {
   }
 
   const packsRes = await api.get('biz.packs');
-  const socialEnabled = Boolean(packsRes.ok && packsRes.data && packsRes.data.social_enabled === true);
+  const socialEnabled = packsRes?.ok === true && packsRes.data?.social_enabled === true;
   if (!socialEnabled) {
-    const reason = !packsRes.ok && packsRes.status && packsRes.status !== 404
-      ? 'Social Media is not enabled for this business right now.'
-      : 'Social Media (pack:social) is not enabled for this business yet. Ask your team when you are ready to turn it on.';
+    const off = packsRes?.ok === true && packsRes.data?.social_enabled === false;
+    const reason = off
+      ? 'Ask your team when you are ready to turn it on.'
+      : 'We could not check whether Social Media is enabled. Please try again.';
     return {
       enabled: false,
       html: `
@@ -76,7 +76,7 @@ async function checkSocialPack(api, { title, sub }) {
           ${block({
             body: empty({
               icon: 'block',
-              title: 'Social Media is not enabled',
+              title: off ? 'Social Media is not enabled' : 'Social Media is unavailable',
               note: reason
             })
           })}
@@ -347,4 +347,20 @@ export async function approvals({ api }) {
     ${pageHead({ eyebrow: 'Social Media', title: head.title, sub: head.sub })}
     ${subTabBar('approvals')}
     ${socMount('feed', 'Loading your posts')}`;
+}
+
+export async function repeating({ api }) {
+  const head = {
+    title: 'Repeating posts',
+    sub: 'Review each series, change its schedule or pause it. Edited posts need approval again.'
+  };
+  const gate = await checkSocialPack(api, head);
+  if (!gate.enabled) return gate.html;
+  return `
+    ${pageHead({ eyebrow: 'Social Media', ...head })}
+    ${subTabBar('repeating')}
+    <div class="social-feed" data-jb-repeating data-variant="hub" data-mode="repeating">
+      <div role="status">${block({ body: empty({ icon: 'hourglass_top', title: 'Loading repeating posts' }) })}</div>
+    </div>
+    <p class="social-repeat-start">To start a series, open a post in <a href="#/social/approvals">Approvals</a> and choose “Repeat this post”.</p>`;
 }

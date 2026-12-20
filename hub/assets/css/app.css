@@ -31,7 +31,31 @@ a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,te
 .material-symbols-outlined{
   font-variation-settings:"FILL" 0,"wght" 300,"GRAD" 0,"opsz" 24;
   font-size:20px;line-height:1;user-select:none;flex:none;
+  display:inline-block;inline-size:1em;block-size:1em;white-space:nowrap;vertical-align:middle;
 }
+/* Reserve one glyph while the icon sheet loads. Network loss must never put
+   the full ligature name in the button or change its touch target. */
+html:not(.symbols-ready) .material-symbols-outlined{
+  position:relative;overflow:clip;text-indent:-100em;direction:ltr;
+}
+html:not(.symbols-ready) .material-symbols-outlined::after{
+  content:var(--symbol-alt,attr(data-fallback));position:absolute;inset:0;text-indent:0;
+  font:500 1em/1 system-ui,sans-serif;text-align:center;
+}
+#menuBtn{--symbol-alt:"☰"}
+html:not(.symbols-ready) :is(#mobileSearchBtn,#topbarSearchTrigger,.cmdk__head) > .material-symbols-outlined::after{
+  content:"";inset:.08em auto auto .08em;width:.65em;height:.65em;border:.1em solid currentColor;border-radius:50%;
+}
+html:not(.symbols-ready) :is(#mobileSearchBtn,#topbarSearchTrigger,.cmdk__head) > .material-symbols-outlined::before{
+  content:"";position:absolute;width:.4em;height:.1em;right:.04em;bottom:.18em;
+  transform:rotate(45deg);background:currentColor;border-radius:1em;
+}
+#themeBtn{--symbol-alt:"◐"}
+.topbar__notif{--symbol-alt:"!"}
+.cmdk__close{--symbol-alt:"×"}
+.embedbar__open{--symbol-alt:"↗"}
+.navlink__toggle,.rail__group-chev{--symbol-alt:"⌄"}
+.cmdk__go{--symbol-alt:"›"}
 
 /* ---------- surfaces (crisp neutral cards, flat 1px hairlines, 12px radius) ---------- */
 .glass{
@@ -841,7 +865,7 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:now
   display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 16px;
 }
 .social-tabs__link{
-  display:inline-flex;align-items:center;padding:7px 14px;border-radius:var(--radius-control,8px);
+  display:inline-flex;align-items:center;min-height:44px;padding:7px 14px;border-radius:var(--radius-control,8px);
   border:1px solid var(--outline-variant,#c8b493);background:var(--surface,#f6f1ea);
   color:var(--on-surface-variant,#5a5046);font-size:13.5px;font-weight:600;text-decoration:none;
 }
@@ -849,6 +873,11 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:now
 .social-tabs__link.is-active{
   background:#3b82f6;border-color:#3b82f6;color:#ffffff;
 }
+.social-repeat-start{color:var(--on-surface-variant);margin-block:16px;line-height:1.5}
+.social-repeat-start a{display:inline-flex;align-items:center;min-height:44px;color:var(--on-surface);text-decoration:underline}
+.social-feed[data-jb-repeating] .jbs-series{min-width:0;overflow-wrap:anywhere}
+.social-feed[data-jb-repeating] .jbs-series__head .jbs-post__title{min-width:0}
+.social-feed[data-jb-repeating] .jbs-btn{max-width:100%;white-space:normal}
 .social-gauges-grid{
   display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px;margin:0 0 16px;
 }

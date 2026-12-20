@@ -64,6 +64,7 @@ export const VIEWS = {
   'social.accounts':   social.accounts,
   'social.calendar':   social.calendar,
   'social.approvals':  social.approvals,
+  'social.repeating':  social.repeating,
 
   'website.overview': website.overview,
   'website.pages':    website.pages,
