@@ -836,7 +836,7 @@ def test_session_vets_caller_proxy_but_not_service_proxy(monkeypatch):
         svc._navigate = _nav
         seen.clear()
         await svc.start_session("a", "about:blank", 8, 8, {"server": "http://203.0.113.5:8080"})
-        monkeypatch.setattr(bs, "PROXY_SERVER", "socks5://100.117.0.1:1080")
+        monkeypatch.setattr(bs, "PROXY_SERVER", "socks5://203.0.113.20:1080")
         await svc.start_session("b", "about:blank", 8, 8, None)
         await svc.stop_session("a")
         await svc.stop_session("b")
