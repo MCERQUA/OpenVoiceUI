@@ -102,6 +102,10 @@
   function safePath(u) {
     return typeof u === 'string' && /^\/(?!\/)[^\s"'<>\\]*$/.test(u) ? u : null;
   }
+  /** Card thumbnails ask the server for a small WebP (~640px); the lightbox, the open-link and downloads keep the full file. */
+  function previewSrc(u) {
+    return typeof u === 'string' && u.indexOf('/uploads/') === 0 && u.indexOf('?') === -1 ? u + '?w=640' : u;
+  }
   function has(list, x) { return (list || []).indexOf(x) !== -1; }
   function plural(n, one, many) { return n + ' ' + (n === 1 ? one : (many || one + 's')); }
 
@@ -435,7 +439,7 @@
         more + '</div>';
     }
     return '<div class="jbs-media"><a class="jbs-media__open" href="' + esc(m.src) + '" target="_blank" rel="noopener" aria-label="Open the picture full size">' +
-      '<img src="' + esc(m.src) + '" alt="' + esc(m.alt || ('Picture for ' + card.title)) + '" loading="lazy" decoding="async"></a>' +
+      '<img src="' + esc(previewSrc(m.src)) + '" alt="' + esc(m.alt || ('Picture for ' + card.title)) + '" loading="lazy" decoding="async"></a>' +
       more + '</div>';
   }
 
@@ -1102,7 +1106,7 @@
     if (f === 'approve') {
       var pv = c.preview || {}, per = pv.per_platform || {};
       var copies = Object.keys(per).map(function (k) { var t = per[k] && (per[k].raw_text || [per[k].hook, per[k].copy].filter(Boolean).join('\n\n')); return t ? '<p class="jbs-caption"><strong>' + esc(PLATFORM[k] || k) + '</strong><br>' + esc(t) + '</p>' : ''; }).join('');
-      var pics = (pv.media || []).map(function (m) { return m.src && /^\/|^https?:/.test(m.src) ? '<img class="jbs-series__pic" alt="" src="' + esc(m.src) + '">' : ''; }).join('');
+      var pics = (pv.media || []).map(function (m) { return m.src && /^\/|^https?:/.test(m.src) ? '<img class="jbs-series__pic" alt="" src="' + esc(previewSrc(m.src)) + '">' : ''; }).join('');
       form = '<div class="jbs-form" data-jbs-spreview="' + id + '"><div class="jbs-label">This is exactly what will repeat</div>' +
         '<p class="jbs-caption">' + esc(pv.caption || '') + '</p>' + copies + pics +
         ((pv.hashtags || []).length ? '<p class="jbs-hint">' + esc(pv.hashtags.join(' ')) + '</p>' : '') + (pv.link ? '<p class="jbs-hint">' + esc(pv.link) + '</p>' : '') +
