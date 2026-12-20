@@ -728,6 +728,104 @@ const LIST = 'GET /api/biz/v1/soc/posts?view=all';
         assert.strictEqual(w.ctl.state.cards[0].version, 3, 'the newest version was reloaded');
     });
 
+    const SER = (o) => Object.assign({ id: 's1', title: 'Winter special', state: 'active', cadence: 'weekly', pick: 'random', window_days: null,
+        time_from: '09:00', time_to: '12:00', tz: 'UTC', ends_on: null, approved: true, approved_by: 'clerk:o', next_at: '2026-12-18T10:00:00Z',
+        next: { post: 'n1', state: 'approved', scheduled_at: '2026-12-18T10:00:00Z' }, skip_next: false, rerolls: 0, last_posted: [{ post: 'o1', at: '2026-12-11T10:00:00Z' }],
+        posted_count: 1, same_in_a_row: 1, warning: null, platforms: ['facebook'], source_post: 'p1', source_version: 4, caption: 'Stay warm',
+        preview: { caption: 'Stay warm this winter. Full words, not an excerpt.', hashtags: ['#Insulation'], link: null, per_platform: { facebook: { raw_text: 'FB words in full' } }, media: [{ src: '/uploads/a.jpg' }], platforms: ['facebook'], content_hash: 'h'.repeat(64) }, window: { start: '2026-12-16', end: '2026-12-22' } }, o || {});
+    const SL = (items) => ({ series: items, counts: { active: items.filter((x) => x.state === 'active').length, paused: items.filter((x) => x.state === 'paused').length, ended: 0, too_repetitive: items.filter((x) => x.warning).length }, sort: 'next' });
+    const SERIES_URL = 'GET /api/biz/v1/soc/series?sort=next';
+
+    await test('Repeat: every post can be made to repeat; the form says how often, which range, what time, until when', async () => {
+        const w = world({ [LIST]: [200, list([post()])], 'POST /api/biz/v1/soc/series': [201, SER()], [SERIES_URL]: [200, SL([SER()])] });
+        await w.ctl.load(false);
+        assert.ok(w.soc.cardHtml(w.ctl.state.cards[0], {}).includes('data-jbs-verb="repeat"'));
+        w.ctl.openForm('p1', 'repeat');
+        for (const f of ['name="cadence"', 'name="window_days"', 'name="time_from"', 'name="time_to"', 'name="ends_on"']) assert.ok(w.last().includes(f), f);
+        await w.ctl.makeSeries('p1', { cadence: 'range', window_days: 10, time_from: '08:00', time_to: '10:00', ends_on: '2027-01-31' });
+        const b = w.calls.find((c) => c.method === 'POST' && c.url.endsWith('/series')).body;
+        assert.deepStrictEqual([b.post_id, b.cadence, b.window_days, b.ends_on], ['p1', 'range', 10, '2027-01-31']);
+        assert.strictEqual(b.version, 2, 'the repeat copies the version the person was looking at');
+        const ro = w.soc.normalizeCard(post({ you: { role: 'agent', can_approve: false, can_edit: false } }));
+        assert.ok(!w.soc.cardHtml(ro, {}).includes('data-jbs-verb="repeat"'), 'negative: read-only gets none');
+    });
+
+    await test('Repeating page: organised by next date / status / platform, with next date, last posted and a too-repetitive warning', async () => {
+        const items = [SER(), SER({ id: 's2', title: 'Spring', state: 'paused', next_at: null, next: null, platforms: ['instagram'], warning: 'This repeat has gone out 3 times in a row with the same words. Remix the next one, or pause it.', same_in_a_row: 3, approved: false })];
+        const w = world({ [LIST]: [200, list([post()])], [SERIES_URL]: [200, SL(items)], 'GET /api/biz/v1/soc/series?sort=platform': [200, SL(items)], 'GET /api/biz/v1/soc/series?sort=status': [200, SL(items)] });
+        await w.ctl.load(false);
+        await w.ctl.setMode('repeating');
+        const h = w.soc.bodyHtml(w.ctl.state);
+        assert.ok(h.includes('Winter special') && h.includes('Spring') && h.includes('Next:') && h.includes('Last posted:'));
+        assert.ok(h.includes('Once a week, on a random day between 09:00 and 12:00, until stopped'));
+        assert.ok(h.includes('same words') && h.includes('Paused. Nothing is queued.') && h.includes('Needs the owner'));
+        await w.ctl.seriesSort('platform');
+        assert.ok(w.soc.bodyHtml(w.ctl.state).includes('class="jbs-sgroup">Facebook') && w.soc.bodyHtml(w.ctl.state).includes('class="jbs-sgroup">Instagram'));
+        await w.ctl.seriesSort('status');
+        assert.ok(w.soc.bodyHtml(w.ctl.state).includes('class="jbs-sgroup">Running') && w.soc.bodyHtml(w.ctl.state).includes('class="jbs-sgroup">Paused'));
+        w.ctl.state.role = 'agent'; w.ctl.state.series.sel = {};
+        assert.ok(!w.soc.bodyHtml(w.ctl.state).includes('data-jbs-sact="pause"'), 'negative: an agent gets no controls');
+    });
+
+    await test('Repeating page: every control calls its own server route', async () => {
+        const ok = (b) => [200, b || SER()];
+        const base = '/api/biz/v1/soc/series/s1/';
+        const w = world({ [LIST]: [200, list([post()])], [SERIES_URL]: [200, SL([SER()])],
+            ['POST ' + base + 'state']: ok(), ['POST ' + base + 'skip-next']: ok(), ['POST ' + base + 'reroll']: ok(), ['POST ' + base + 'remix-next']: ok(),
+            ['POST ' + base + 'approve']: ok(), ['POST ' + base + 'update']: ok(), 'POST /api/biz/v1/soc/posts/p1/reuse': [201, post({ id: 'p9' })],
+            'POST /api/biz/v1/soc/series/bulk': [200, { results: [{ id: 's1', ok: true }], changed: 1 }], 'POST /api/biz/v1/soc/series/tick': [200, { opened: 0, errors: [], partial: false }] });
+        await w.ctl.load(false); await w.ctl.setMode('repeating');
+        assert.ok(w.calls.some((c) => c.method === 'POST' && c.url.endsWith('/series/tick')), 'opening the page asks the server to open due windows (a deliberate write)');
+        const call = (end, i) => w.calls.filter((c) => c.method === 'POST' && c.url.endsWith(end))[i || 0];
+        await w.ctl.seriesAct('s1', 'pause'); assert.deepStrictEqual(call('/state', 0).body, { state: 'paused' });
+        await w.ctl.seriesAct('s1', 'resume'); assert.deepStrictEqual(call('/state', 1).body, { state: 'active' });
+        await w.ctl.seriesAct('s1', 'off'); assert.deepStrictEqual(call('/state', 2).body, { state: 'ended' });
+        await w.ctl.seriesAct('s1', 'skip'); assert.ok(call('/skip-next'));
+        await w.ctl.seriesAct('s1', 'reroll'); assert.deepStrictEqual(call('/reroll', 0).body, {});
+        await w.ctl.seriesAct('s1', 'date', { when: '2026-12-20T10:00:00Z' }); assert.strictEqual(call('/reroll', 1).body.scheduled_at, '2026-12-20T10:00:00Z');
+        await w.ctl.seriesAct('s1', 'remixnext'); assert.ok(call('/remix-next'));
+        await w.ctl.seriesAct('s1', 'approve');
+        assert.ok(!call('/approve'), 'the first tap only shows the whole preview');
+        const pv = w.soc.bodyHtml(w.ctl.state);
+        assert.ok(pv.includes('Full words, not an excerpt.') && pv.includes('FB words in full') && pv.includes('/uploads/a.jpg') && pv.includes('#Insulation'), 'whole, per-platform, with pictures');
+        await w.ctl.seriesAct('s1', 'approvego');
+        assert.deepStrictEqual(call('/approve').body, { content_hash: 'h'.repeat(64) });
+        await w.ctl.seriesAct('s1', 'update', { body: { cadence: 'monthly' } }); assert.strictEqual(call('/update').body.cadence, 'monthly');
+        await w.ctl.seriesAct('s1', 'copy-reuse'); await w.ctl.seriesAct('s1', 'copy-remix');
+        await w.ctl.seriesAct('s1', 'repost', { when: '2099-01-01T10:00:00Z' });
+        assert.deepStrictEqual(w.calls.filter((c) => c.url.endsWith('/posts/p1/reuse')).map((c) => c.body.mode), ['reuse', 'remix', 'repost']);
+        assert.ok(w.calls.filter((c) => c.url.endsWith('/posts/p1/reuse')).every((c) => c.body.version === 4), 'copies from a repeat name the source post version it showed');
+        w.ctl.seriesSelect('s1', true);
+        await w.ctl.seriesBulk('pause');
+        assert.deepStrictEqual(call('/bulk').body, { ids: ['s1'], action: 'pause' });
+        const n0 = w.calls.length; await w.ctl.seriesBulk('off');
+        assert.strictEqual(w.calls.length, n0, 'negative: nothing selected, nothing sent');
+    });
+
+    await test('Repeating page: a date the clocks skip is refused with the typed input kept; a partial tick is said plainly', async () => {
+        const prev = process.env.TZ; process.env.TZ = 'America/Toronto';
+        try {
+            const w = world({ [LIST]: [200, list([post()])], [SERIES_URL]: [200, SL([SER()])], 'POST /api/biz/v1/soc/series/tick': [200, { opened: 0, errors: [{ series: 's1', error: 'x' }], partial: true }] });
+            await w.ctl.load(false); await w.ctl.setMode('repeating');
+            assert.ok(w.soc.bodyHtml(w.ctl.state).includes('could not open their next window'), 'partial tick reported');
+            await w.ctl.seriesAct('s1', 'datebox');
+            w.ctl.seriesFail('s1', w.soc.momentProblem('2030-03-10', '02:30'), { date: '2030-03-10', time: '02:30' });
+            const h = w.soc.bodyHtml(w.ctl.state);
+            assert.ok(h.includes('does not exist') && h.includes('value="2030-03-10"') && h.includes('value="02:30"'));
+        } finally { if (prev === undefined) delete process.env.TZ; else process.env.TZ = prev; }
+    });
+
+    await test('Repeating page: a repeat whose post moved on explains it and offers no copy of unseen words', async () => {
+        const w = world({ [LIST]: [200, list([post()])], [SERIES_URL]: [200, SL([SER({ source_changed: true, source_version: 1, source_current: 2 })])], 'POST /api/biz/v1/soc/series/tick': [200, { opened: 0, errors: [], partial: false }] });
+        await w.ctl.load(false); await w.ctl.setMode('repeating');
+        const h = w.soc.bodyHtml(w.ctl.state);
+        assert.ok(h.includes('was edited after the repeat was made') && h.includes('version 1'));
+        assert.ok(!h.includes('data-jbs-sact="copy-reuse"') && !h.includes('data-jbs-sact="copy-remix"') && !h.includes('data-jbs-sact="copy-repost"'));
+        const w2 = world({ [LIST]: [200, list([post()])], [SERIES_URL]: [200, SL([SER({ source_changed: false, source_version: 1 })])], 'POST /api/biz/v1/soc/series/tick': [200, { opened: 0, errors: [], partial: false }] });
+        await w2.ctl.load(false); await w2.ctl.setMode('repeating');
+        assert.ok(w2.soc.bodyHtml(w2.ctl.state).includes('data-jbs-sact="copy-reuse"'), 'an unchanged post still offers the copies');
+    });
+
     await test('approve all shown: one approval per post with its own version; partial success is said', async () => {
         const p2 = post({ id: 'p2', current_version: 7 });
         const w = world({ [LIST]: [200, list([post(), p2])],
