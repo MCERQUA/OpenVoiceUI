@@ -558,6 +558,27 @@ def card(store, post, by, role, settings, *, version=None):
     }
 
 
+def _list_card(store, post, by, role, settings):
+    """Keep incomplete posts visible without relaxing version checks on actions or publishing."""
+    d = post['data']
+    try:
+        version = _version(store, post)
+    except SchemaError as exc:
+        if (exc.status, exc.code) not in ((500, 'version_missing'), (404, 'not_found')):
+            raise
+    else:
+        v = version['data']
+        if v.get('post') == post['id'] and v.get('n') is not None and v['n'] == d.get('current_version'):
+            return card(store, post, by, role, settings, version=version)
+
+    # Project a read-only problem card. Never guess from sibling versions or change the stored post.
+    problem = {**d, 'state': 'failed', 'current_version': None, 'approvals': []}
+    item = card(store, {**post, 'data': problem}, by, role, settings, version={'data': {}})
+    item.update(state=d.get('state'), read_only=True,
+                next_step='The current version is missing. Ask the team to restore it.')
+    return item
+
+
 # ── checks (advisory, never blockers while NEWBORN) ─────────────────────────────────────────────
 def checks(version, settings):
     v = version['data']
@@ -976,7 +997,7 @@ def register_routes(bp, api, ctx):
         cards = []
         seen_ids = set()
         for p in _all(store, POST):
-            c = card(store, p, by, role, st)
+            c = _list_card(store, p, by, role, st)
             seen_ids.add(c['id'])
             counts[c['view']] += 1
             counts['all'] += 1
