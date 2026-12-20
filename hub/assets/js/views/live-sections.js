@@ -12,6 +12,7 @@
 import { pageHead, tiles, block, table, rows, pill, filterbar, note, esc, grid, icon,
          notConnected, empty, liveBody, outcomeButtons, btn, themePicker } from '../ui.js';
 import { getTheme } from '../theme.js';
+import { leadStageKey } from './customers.js';
 import { sectionTile, money } from './home-live.js';
 import { connectorCard, connectorCards, resolveConnectorState, ALL_CONNECTOR_IDS } from '../connector-card.js';
 
@@ -52,16 +53,28 @@ export const customers = {
 
   async leads({ api }) {
     const [res, st] = await Promise.all([api.get('leads.list'), api.get('leads.stats')]);
-    const s = st.ok ? st.data.stats : null;
+    // A separate stats request can race new arrivals. Count the rows the buttons actually filter.
+    const leads = res.ok ? res.data.leads : [];
+    const counts = new Map();
+    for (const lead of leads) {
+      const stage = leadStageKey(lead.stage);
+      counts.set(stage, (counts.get(stage) || 0) + 1);
+    }
+    // The folder can include spam excluded from the visible Leads list.
+    const reported = st.ok ? st.data?.stats?.spam : null;
+    const spam = Number.isSafeInteger(reported) && reported >= 0 ? reported
+      : res.ok ? (counts.get('spam') || 0) : null;
     return `
     ${pageHead({ eyebrow: 'Customers', title: 'Leads',
       sub: 'Every enquiry from your website forms, in one list.',
-      actions: s && Number.isFinite(s.spam) ? [{ label: s.spam > 0 ? `Spam folder (${s.spam})` : 'Spam folder', icon: 'shield', href: '#/plan/spam-folder' }] : [] })}
-    ${s ? filterbar([
-      { label: 'All', count: s.total }, { label: 'New', count: s.new_count },
-      { label: 'Contacted', count: s.contacted }, { label: 'Quoted', count: s.quoted },
-      { label: 'Won', count: s.won }
-    ]) : ''}
+      actions: Number.isFinite(spam) ? [{ label: spam > 0 ? `Spam folder (${spam})` : 'Spam folder', icon: 'shield', href: '#/plan/spam-folder' }] : [] })}
+    ${leads.length ? filterbar([
+      { label: 'All', val: 'all', count: leads.length },
+      ...['New', 'Contacted', 'Quoted', 'Won'].map(label => {
+        const val = leadStageKey(label);
+        return { label, val, count: counts.get(val) || 0 };
+      })
+    ], 0, { group: 'leads' }) : ''}
     ${block({ flush: true, body: liveBody(res, d => table({
       cols: [
         { label: 'Name', key: 'name', strong: true },
@@ -71,6 +84,7 @@ export const customers = {
         { label: 'Stage', html: true, get: r => pill(r.stage, r.stage === 'New' ? 'info' : 'ok') },
         { label: 'What happened', html: true, get: r => outcomeButtons(r) }
       ], rows: d.leads,
+      rowAttrs: r => ` data-lead-stage="${esc(leadStageKey(r.stage))}"`,
       empty: { icon: 'inbox', title: 'Nothing here yet', note: 'New enquiries from your website appear here as they arrive.' }
     }), { what: 'your leads' }) })}`;
   },

@@ -15,6 +15,8 @@
    Only same-origin /jb/v1/ scripts are ever loaded.
    ========================================================================== */
 
+import { mountRepeating } from './jb-repeating.js';
+
 export const JB_COMPONENTS = {
   soc: { attr: 'data-jb-soc', src: '/jb/v1/social-approvals.js', global: 'jbSoc' }
 };
@@ -54,12 +56,21 @@ export async function hydrateJbMounts(root, { doc = globalThis.document, win = g
   let mounted = 0;
   for (const [name, c] of Object.entries(JB_COMPONENTS)) {
     const nodes = root && root.querySelectorAll ? [...root.querySelectorAll(`[${c.attr}]`)] : [];
+    // A separate marker keeps the shared script's auto-mount from loading Feed
+    // before we have checked for series support and supplied a read-only opener.
+    if (name === 'soc' && root?.querySelectorAll) nodes.push(...root.querySelectorAll('[data-jb-repeating]'));
     if (!nodes.length) continue;
     try {
       const mod = await loadJbComponent(name, { doc, win });
       for (const n of nodes) {
         if (root.contains && !root.contains(n)) continue;          // the person already left this view
-        mod.mount(n, { variant: n.getAttribute('data-variant') || 'hub' });
+        if (n.getAttribute('data-jb-repeating') != null) {
+          if (!mountRepeating(n, mod)) {
+            n.innerHTML = '<div class="card empty" role="status"><div class="empty__title">Repeating posts are unavailable</div>' +
+              '<div class="empty__note">This version of the dashboard cannot show repeats. You can still use Approvals.</div></div>';
+            continue;
+          }
+        } else mod.mount(n, { variant: n.getAttribute('data-variant') || 'hub' });
         mounted++;
       }
     } catch (err) {

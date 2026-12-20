@@ -91,7 +91,8 @@ export const NAV = [
       { id: '',          label: 'Overview',         view: 'social.overview' },
       { id: 'accounts',  label: 'Accounts',         view: 'social.accounts' },
       { id: 'calendar',  label: 'Calendar & Queue', view: 'social.calendar' },
-      { id: 'approvals', label: 'Approvals',        view: 'social.approvals' }
+      { id: 'approvals', label: 'Approvals',        view: 'social.approvals' },
+      { id: 'repeating', label: 'Repeating',        view: 'social.repeating' }
     ]
   },
   {
