@@ -166,6 +166,7 @@
  "biz.soc_request_changes": "biz-state",
  "biz.soc_responses": "biz-read",
  "biz.soc_restore": "biz-state",
+ "biz.soc_reuse": "biz-state",
  "biz.soc_schedule": "biz-state",
  "biz.soc_send": "biz-state",
  "biz.soc_settings_get": "biz-read",
