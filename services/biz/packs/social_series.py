@@ -54,11 +54,24 @@ def window_for(cadence, starts_on: date, window_days, d: date):
     return first, first + timedelta(days=n - 1)
 
 
-def pick_moment(cadence, first: date, last: date, today: date, *, pick, day, time_from, time_to, tz, rng, ends_on=None):
-    """The UTC moment for this window. Never earlier than `today` (a window is opened late, never in the past) and never
-    after ends_on. `day` is, for a fixed pick: weekly = weekday 0 (Mon) to 6, monthly = day of month, range = day number
-    inside the range (0 = its first day); a fixed day that already went by this window means this window is skipped (None).
-    Time of day: a random minute between time_from and time_to (both 'HH:MM'; equal = exactly that time)."""
+def _exists(chosen: date, minute: int, z):
+    """The UTC moment for local day + minute-of-day, or None when the clocks skip that wall time (a spring gap).
+    A wall time that happens twice (autumn) takes its first occurrence: still inside the asked-for window."""
+    local = datetime.combine(chosen, time(minute // 60, minute % 60), tzinfo=z)
+    back = local.astimezone(timezone.utc).astimezone(z)
+    if (back.date(), back.hour, back.minute) != (chosen, minute // 60, minute % 60):
+        return None
+    return local.astimezone(timezone.utc)
+
+
+def pick_moment(cadence, first: date, last: date, today: date, *, pick, day, time_from, time_to, tz, rng, ends_on=None,
+                now=None):
+    """The UTC moment for this window, or None when the window has no usable moment left.
+    Never earlier than `now` (a window opened late never picks a time that already went by) and never after ends_on.
+    `day` is, for a fixed pick: weekly = weekday 0 (Mon) to 6, monthly = day of month, range = day number inside the
+    range (0 = its first day). Time of day: a random minute between time_from and time_to ('HH:MM'; equal = exactly
+    that time). A wall time the clocks skip is never offered (it would land outside the asked-for times)."""
+    z = zone(tz) or timezone.utc
     lo = max(first, today)
     hi = min(last, ends_on) if ends_on else last
     if lo > hi:
@@ -66,19 +79,20 @@ def pick_moment(cadence, first: date, last: date, today: date, *, pick, day, tim
     days = [lo + timedelta(days=i) for i in range((hi - lo).days + 1)]
     if pick == 'fixed':
         want = _fixed_day(cadence, first, last, day)
-        if want is None or want not in days:
-            return None
-        chosen = want
-    else:
-        chosen = days[rng.randrange(len(days))]
+        days = [want] if want in days else []
     t0, t1 = parse_hhmm(time_from) or time(9, 0), parse_hhmm(time_to) or parse_hhmm(time_from) or time(9, 0)
     m0, m1 = t0.hour * 60 + t0.minute, t1.hour * 60 + t1.minute
     if m1 < m0:
         m0, m1 = m1, m0
-    minute = m0 if m0 == m1 else m0 + rng.randrange(m1 - m0 + 1)
-    z = zone(tz) or timezone.utc
-    local = datetime.combine(chosen, time(minute // 60, minute % 60), tzinfo=z)
-    return local.astimezone(timezone.utc)
+    now_utc = now.astimezone(timezone.utc) if now else None
+    pool = list(days)
+    while pool:                                          # a random day first; one with no usable minute is dropped
+        d = pool.pop(rng.randrange(len(pool)))
+        ok = [m for m in range(m0, m1 + 1)
+              if (mm := _exists(d, m, z)) is not None and (now_utc is None or mm > now_utc)]
+        if ok:
+            return _exists(d, ok[rng.randrange(len(ok))], z)
+    return None
 
 
 def _fixed_day(cadence, first: date, last: date, day):
@@ -97,6 +111,22 @@ def clamp_check(cadence, window_days):
     """Plain-words problem with the cadence settings, or None."""
     if cadence not in CADENCES:
         return 'cadence is weekly, monthly or range'
-    if cadence == 'range' and not (MIN_RANGE_DAYS <= int(window_days or 0) <= MAX_RANGE_DAYS):
+    if cadence == 'range' and not (isinstance(window_days, int) and not isinstance(window_days, bool)
+                                   and MIN_RANGE_DAYS <= window_days <= MAX_RANGE_DAYS):
         return f'a range is {MIN_RANGE_DAYS} to {MAX_RANGE_DAYS} days'
+    return None
+
+
+def day_check(cadence, window_days, day):
+    """Plain-words problem with a FIXED day for this cadence, or None."""
+    if day is None:
+        return 'A fixed day needs the day'
+    if not isinstance(day, int) or isinstance(day, bool):
+        return 'the fixed day is a whole number'
+    if cadence == 'weekly' and not 0 <= day <= 6:
+        return 'for a weekly repeat the day is 0 (Monday) to 6 (Sunday)'
+    if cadence == 'monthly' and not 1 <= day <= 31:
+        return 'for a monthly repeat the day is 1 to 31'
+    if cadence == 'range' and not (isinstance(window_days, int) and 0 <= day < window_days):
+        return 'for a range the day is 0 to one less than the number of days'
     return None

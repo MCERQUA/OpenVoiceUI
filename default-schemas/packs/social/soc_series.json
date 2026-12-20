@@ -115,6 +115,19 @@
     "rerolls": {
       "type": "integer",
       "label": "Times the day was re-picked"
+    },
+    "win_skipped": {
+      "type": "boolean",
+      "label": "This window has no post on purpose (skipped, or no day left)"
+    },
+    "approved_role": {
+      "type": "string",
+      "label": "Role of the person who approved the series (owner or delegate)"
+    },
+    "on_behalf_of": {
+      "type": "list",
+      "label": "Owners a delegate approved for",
+      "items": "string"
     }
   }
 }

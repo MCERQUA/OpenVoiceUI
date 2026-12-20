@@ -1080,17 +1080,23 @@ def test_series_respects_today_end_date_fixed_day_and_dst():
 
 
 def _series(c, post, who='team', **kw):
-    body = {'post_id': post['id'], 'cadence': 'weekly', 'tz': 'UTC', 'time_from': '09:00', 'time_to': '12:00'}
+    body = {'post_id': post['id'], 'version': post['current_version'], 'cadence': 'weekly', 'tz': 'UTC',
+            'time_from': '09:00', 'time_to': '12:00'}
     body.update(kw)
     r = getattr(c, who)('POST', f'{S}/series', json=body)
     assert r.status_code == 201, r.get_json()
     return r.get_json()
 
 
+def _approve_series(c, s, who='owner2', **kw):
+    # the owner approves exactly what the preview showed: its content hash
+    return getattr(c, who)('POST', f"{S}/series/{s['id']}/approve", json={'content_hash': s['preview']['content_hash'], **kw}).get_json()
+
+
 def _owner_series(c, **kw):
     p = _new(c)
     s = _series(c, p, **kw)                                # the team sets it up, the owner approves it once
-    return p, c.owner2('POST', f"{S}/series/{s['id']}/approve", json={}).get_json()
+    return p, _approve_series(c, s)
 
 
 def test_series_opens_its_window_once_picks_a_day_inside_it_and_goes_out_under_one_approval(world, clock):
@@ -1098,7 +1104,8 @@ def test_series_opens_its_window_once_picks_a_day_inside_it_and_goes_out_under_o
     p = _new(a)
     s = _series(a, p)                                     # set up by the team, then approved once by the owner
     assert s['approved'] is False and s['source_version'] == 1
-    s = a.owner2('POST', f"{S}/series/{s['id']}/approve", json={}).get_json()
+    assert s['preview']['caption'] == 'Happy holidays from all of us' and s['preview']['media'] and s['preview']['per_platform']
+    s = _approve_series(a, s)
     assert s['approved'] and s['approved_by']
     t = a.team('POST', f'{S}/series/tick', json={}).get_json()
     assert t['opened'] == 1
@@ -1132,7 +1139,7 @@ def test_series_changed_or_unapproved_occurrences_go_back_through_approvals(worl
     n2 = a.team('GET', f"{S}/series/{s2['id']}").get_json()
     assert _get(a, n2['next']['post'])['state'] == 'awaiting_approval'
     # and the person who set a repeat up does not approve it
-    assert a.team('POST', f"{S}/series/{s2['id']}/approve", json={}).status_code == 403
+    assert a.team('POST', f"{S}/series/{s2['id']}/approve", json={'content_hash': s2['preview']['content_hash']}).status_code == 403
 
 
 def test_series_pause_resume_off_keep_everything_and_stop_new_windows(world, clock):
@@ -1163,7 +1170,7 @@ def test_series_end_date_stops_it(world, clock):
     clock['now'] = NOW + timedelta(days=10)
     a.team('POST', f'{S}/series/tick', json={})
     assert a.team('GET', f"{S}/series/{s['id']}").get_json()['state'] == 'ended'
-    bad = a.team('POST', f'{S}/series', json={'post_id': p['id'], 'cadence': 'weekly', 'starts_on': '2027-02-01',
+    bad = a.team('POST', f'{S}/series', json={'post_id': p['id'], 'version': 1, 'cadence': 'weekly', 'starts_on': '2027-02-01',
                                                 'ends_on': '2027-01-01'})
     assert bad.status_code == 422 and bad.get_json()['code'] == 'ends_before_start'
 
@@ -1273,7 +1280,7 @@ def test_series_never_cross_businesses(world, clock):
                        (f"/series/{s['id']}/approve", {})):
         assert b.owner('POST', S + path, json=body).status_code == 404, path
     assert b.team('GET', f"{S}/series/{s['id']}").status_code == 404
-    mk = b.team('POST', f'{S}/series', json={'post_id': p['id'], 'cadence': 'weekly'})
+    mk = b.team('POST', f'{S}/series', json={'post_id': p['id'], 'version': 1, 'cadence': 'weekly'})
     assert mk.status_code == 404                                   # another business's post cannot be repeated
     b.team('POST', f'{S}/series/tick', json={})
     assert b.owner('GET', f'{S}/posts').get_json()['posts'] == []
@@ -1283,6 +1290,169 @@ def test_series_never_cross_businesses(world, clock):
 def test_series_agent_cannot_set_up_or_approve(world, clock):
     a = world['a']
     p = _new(a)
-    assert a.agent('POST', f'{S}/series', json={'post_id': p['id'], 'cadence': 'weekly', 'source': SRC}).status_code == 403
+    assert a.agent('POST', f'{S}/series', json={'post_id': p['id'], 'version': 1, 'cadence': 'weekly', 'source': SRC}).status_code == 403
     s = _series(a, p)
     assert a.agent('POST', f"{S}/series/{s['id']}/approve", json={}).status_code == 403
+
+
+# ── repeating posts: review round 1 (stranded approvals, past picks, clock gaps, validation, reads, receipts) ──
+def _series_posts(c, sid):
+    return [x for x in c.owner('GET', f'{S}/posts').get_json()['posts'] if x['series'] == sid]
+
+
+def test_series_a_hand_picked_day_stays_inside_its_window_so_no_second_post_is_queued(world, clock):
+    a = world['a']
+    p, s = _owner_series(a)
+    a.team('POST', f'{S}/series/tick', json={})
+    r = a.team('POST', f"{S}/series/{s['id']}/reroll", json={'scheduled_at': '2026-12-29T10:00:00Z'})    # next week
+    assert r.status_code == 422 and r.get_json()['code'] == 'outside_window'
+    assert len(_series_posts(a, s['id'])) == 1
+    for _ in range(3):                                          # refreshing and ticking again never adds one
+        a.team('GET', f'{S}/posts'); a.team('GET', f'{S}/series')
+        assert a.team('POST', f'{S}/series/tick', json={}).get_json()['opened'] == 0
+    assert len(_series_posts(a, s['id'])) == 1
+
+
+def test_series_pause_turn_off_and_expiry_leave_no_approved_occurrence_behind(world, clock):
+    a = world['a']
+    p, s = _owner_series(a)
+    a.team('POST', f'{S}/series/tick', json={})
+    clock['now'] = NOW + timedelta(days=7)
+    a.team('POST', f'{S}/series/tick', json={})                 # a second window, the first post still queued
+    assert len([x for x in _series_posts(a, s['id']) if x['state'] == 'approved']) == 2
+    a.team('POST', f"{S}/series/{s['id']}/state", json={'state': 'paused'})
+    assert [x['state'] for x in _series_posts(a, s['id'])] == ['withdrawn', 'withdrawn']
+    # a shorter run withdraws what is planned after the new last day, and expiry withdraws the rest
+    clock['now'] = NOW
+    q, s2 = _owner_series(a)
+    a.team('POST', f'{S}/series/tick', json={})
+    a.team('POST', f"{S}/series/{s2['id']}/reroll", json={'scheduled_at': '2026-12-21T10:00:00Z'})
+    r = a.team('POST', f"{S}/series/{s2['id']}/update", json={'ends_on': '2026-12-17'})
+    assert r.status_code == 200 and r.get_json()['next_at'] is None
+    assert [x['state'] for x in _series_posts(a, s2['id'])] == ['withdrawn']
+    q2, s3 = _owner_series(a, ends_on='2026-12-18')
+    a.team('POST', f'{S}/series/tick', json={})
+    clock['now'] = NOW + timedelta(days=30)
+    a.team('POST', f'{S}/series/tick', json={})
+    assert a.team('GET', f"{S}/series/{s3['id']}").get_json()['state'] == 'ended'
+    assert not [x for x in _series_posts(a, s3['id']) if x['state'] in ('approved', 'awaiting_approval')]
+
+
+def test_series_never_picks_a_moment_that_already_went_by_nor_one_the_clocks_skip():
+    now = datetime(2026, 12, 16, 15, 0, tzinfo=timezone.utc)
+    for seed in range(300):
+        m = _ser.pick_moment('weekly', _date(2026, 12, 16), _date(2026, 12, 22), _date(2026, 12, 16), pick='random',
+                             day=None, time_from='00:00', time_to='23:59', tz='UTC', rng=_random.Random(seed), now=now)
+        assert m > now
+    # only earlier-today times asked for: today is dropped, never "00:01Z of today"
+    m = _ser.pick_moment('weekly', _date(2026, 12, 16), _date(2026, 12, 22), _date(2026, 12, 16), pick='random', day=None,
+                         time_from='01:00', time_to='02:00', tz='UTC', rng=_random.Random(1), now=now)
+    assert m.date() > _date(2026, 12, 16)
+    assert _ser.pick_moment('weekly', _date(2026, 12, 16), _date(2026, 12, 16), _date(2026, 12, 16), pick='random', day=None,
+                            time_from='01:00', time_to='02:00', tz='UTC', rng=_random.Random(1), now=now) is None
+    # Toronto, 2030-03-10: 02:30 does not exist. Never shifted to 03:30 outside the asked times
+    tor = dict(cadence='range', first=_date(2030, 3, 10), last=_date(2030, 3, 10), today=_date(2030, 3, 10), pick='random',
+               day=None, tz='America/Toronto')
+    f = lambda **k: _ser.pick_moment(tor['cadence'], tor['first'], tor['last'], tor['today'], pick='random', day=None,
+                                     tz='America/Toronto', rng=_random.Random(2), **k)
+    assert f(time_from='02:30', time_to='02:30') is None
+    for seed in range(40):
+        m = _ser.pick_moment('range', tor['first'], tor['last'], tor['today'], pick='random', day=None, tz='America/Toronto',
+                             time_from='02:00', time_to='03:30', rng=_random.Random(seed))
+        local = m.astimezone(_ser.zone('America/Toronto'))
+        assert (local.hour, local.minute) >= (3, 0) and (local.hour, local.minute) <= (3, 30)
+    assert f(time_from='03:30', time_to='03:30') is not None              # negative control: a real wall time is kept
+
+
+def test_series_cadence_settings_are_validated_before_anything_is_created(world, clock):
+    a = world['a']
+    p = _new(a)
+    n = len(a.team('GET', f'{S}/series').get_json()['series'])
+    base = {'post_id': p['id'], 'version': 1}
+    bad = [{'cadence': 'range', 'window_days': 'abc'}, {'cadence': 'range', 'window_days': 1.5},
+           {'cadence': 'weekly', 'pick': 'fixed', 'day': 7}, {'cadence': 'monthly', 'pick': 'fixed', 'day': 0},
+           {'cadence': 'monthly', 'pick': 'fixed', 'day': 32}, {'cadence': 'range', 'window_days': 3, 'pick': 'fixed', 'day': 3},
+           {'cadence': 'weekly', 'pick': 'fixed', 'day': 'x'}]
+    for body in bad:
+        r = a.team('POST', f'{S}/series', json={**base, **body})
+        assert r.status_code == 422 and r.get_json().get('code'), body
+    assert len(a.team('GET', f'{S}/series').get_json()['series']) == n
+    for body in ({'cadence': 'weekly', 'pick': 'fixed', 'day': 6}, {'cadence': 'monthly', 'pick': 'fixed', 'day': 31},
+                 {'cadence': 'range', 'window_days': 3, 'pick': 'fixed', 'day': 2}):
+        assert a.team('POST', f'{S}/series', json={**base, **body}).status_code == 201, body
+    s = _series(a, p)
+    assert a.team('POST', f"{S}/series/{s['id']}/update", json={'cadence': 'range', 'window_days': 'abc'}).status_code == 422
+
+
+def test_series_reads_never_write_and_a_failed_open_is_resumed_not_lost(world, clock, monkeypatch):
+    a = world['a']
+    p, s = _owner_series(a)
+    before = len(a.owner('GET', f'{S}/posts').get_json()['posts'])
+    for who in ('agent', 'team', 'owner'):
+        getattr(a, who)('GET', f'{S}/posts'); getattr(a, who)('GET', f'{S}/calendar'); getattr(a, who)('GET', f'{S}/series')
+    assert len(a.owner('GET', f'{S}/posts').get_json()['posts']) == before         # reads wrote nothing
+    real = _soc.content_hash
+    calls = {'n': 0}
+
+    def flaky(v):
+        calls['n'] += 1
+        if calls['n'] == 1:
+            raise RuntimeError('disk hiccup')
+        return real(v)
+    monkeypatch.setattr(_soc, 'content_hash', flaky)
+    t = a.team('POST', f'{S}/series/tick', json={}).get_json()
+    assert t['partial'] is True and t['opened'] == 0 and t['errors'][0]['series'] == s['id']
+    assert len(_series_posts(a, s['id'])) == 0                                       # nothing half made
+    t2 = a.team('POST', f'{S}/series/tick', json={}).get_json()                      # the same window is resumed
+    assert t2['partial'] is False and t2['opened'] == 1
+    assert len(_series_posts(a, s['id'])) == 1 and a.team('GET', f"{S}/series/{s['id']}").get_json()['next_at']
+    assert a.team('POST', f'{S}/series/tick', json={}).get_json()['opened'] == 0
+    assert len(_series_posts(a, s['id'])) == 1
+
+
+def test_series_approval_is_bound_to_what_was_shown_and_a_refused_create_leaves_nothing(world, clock):
+    a = world['a']
+    p = _new(a)
+    n = len(a.team('GET', f'{S}/series').get_json()['series'])
+    base = {'post_id': p['id'], 'version': 1, 'cadence': 'weekly'}
+    # the person who sets it up (team) cannot approve at the same time: refused, and no active series is left over
+    r = a.team('POST', f'{S}/series', json={**base, 'approve': True, 'content_hash': 'x'})
+    assert r.status_code == 403
+    assert a.owner2('POST', f'{S}/series', json={**base, 'approve': True}).status_code == 403          # self-approval off
+    assert len(a.team('GET', f'{S}/series').get_json()['series']) == n
+    # missing / stale viewed version
+    assert a.team('POST', f'{S}/series', json={'post_id': p['id'], 'cadence': 'weekly'}).status_code == 428
+    assert a.team('POST', f"{S}/posts/{p['id']}/edit", json={'version': 1, 'caption': 'Newer'}).status_code == 200
+    r = a.team('POST', f'{S}/series', json=base)
+    assert r.status_code == 409 and r.get_json()['code'] == 'stale_version'
+    assert len(a.team('GET', f'{S}/series').get_json()['series']) == n
+    s = _series(a, p, version=2)
+    pv = s['preview']
+    assert pv['caption'] == 'Newer' and pv['media'] and pv['platforms'] and pv['content_hash'] and pv['per_platform'] is not None
+    no = a.owner2('POST', f"{S}/series/{s['id']}/approve", json={})
+    assert no.status_code == 428 and no.get_json()['code'] == 'hash_required'
+    no = a.owner2('POST', f"{S}/series/{s['id']}/approve", json={'content_hash': '0' * 64})
+    assert no.status_code == 409 and no.get_json()['code'] == 'stale_content'
+    assert a.team('GET', f"{S}/series/{s['id']}").get_json()['approved'] is False
+    assert _approve_series(a, s)['approved'] is True
+
+
+def test_series_a_delegates_approval_keeps_the_delegate_and_who_they_acted_for(tmp_path, platform, clerk, monkeypatch):  # noqa: F811
+    c = SocContainer('tenant-a', tmp_path / 'c', platform, clerk, extra={'SOC_DELEGATION_ALLOWED': '1'})
+    monkeypatch.setattr(_soc, '_now', lambda: NOW)
+    monkeypatch.setattr(_soc, 'SERIES_RNG', _random.Random(4))
+    try:
+        c.owner('POST', f'{B}/packs/social/enable', json={})
+        assert _settings(c, approval_authority='owner_or_delegate', delegates=['clerk:' + TEAM['tenant-a']]).status_code == 200
+        p = _new(c)
+        s = c.owner2('POST', f'{S}/series', json={'post_id': p['id'], 'version': 1, 'cadence': 'weekly'}).get_json()
+        ok = _approve_series(c, s, who='team')
+        assert ok['approved_by'] == 'clerk:' + TEAM['tenant-a']
+        c.owner2('POST', f'{S}/series/tick', json={})
+        occ = [x for x in c.owner('GET', f'{S}/posts').get_json()['posts'] if x['series'] == s['id']][0]
+        full = _get(c, occ['id'])
+        a0 = full['approvals'][0]
+        assert a0['role'] == 'delegate' and a0['on_behalf_of'] and a0['by'] == 'clerk:' + TEAM['tenant-a']
+        assert full['verdict']['verdict'] == 'OWNER-APPROVED'
+    finally:
+        c.close()

@@ -1007,6 +1007,7 @@
       reuse: function (id, body) { return call('POST', '/posts/' + enc(id) + '/reuse', body || {}); },
       series: function (sort, state) { return call('GET', '/series?sort=' + enc(sort || 'next') + (state ? '&state=' + enc(state) : '')); },
       seriesMake: function (body) { return call('POST', '/series', body); },
+      seriesTick: function () { return call('POST', '/series/tick', {}); },
       seriesOp: function (id, op, body) { return call('POST', '/series/' + enc(id) + '/' + op, body || {}); },
       seriesBulk: function (ids, action) { return call('POST', '/series/bulk', { ids: ids, action: action }); },
       restore: function (id) { return call('POST', '/posts/' + enc(id) + '/restore', {}); },
@@ -1096,11 +1097,22 @@
     var form = '';
     if (f === 'change') form = '<form class="jbs-form" data-jbs-sform="update" data-jbs-sid="' + id + '">' + repeatFields(c, id) +
       '<div class="jbs-actions"><button type="submit" class="jbs-btn jbs-btn--primary">Save the change</button><button type="button" class="jbs-btn jbs-btn--ghost" data-jbs-sact="closeform" data-jbs-sid="' + id + '">Cancel</button></div></form>';
+    if (f === 'approve') {
+      var pv = c.preview || {}, per = pv.per_platform || {};
+      var copies = Object.keys(per).map(function (k) { var t = per[k] && (per[k].raw_text || [per[k].hook, per[k].copy].filter(Boolean).join('\n\n')); return t ? '<p class="jbs-caption"><strong>' + esc(PLATFORM[k] || k) + '</strong><br>' + esc(t) + '</p>' : ''; }).join('');
+      var pics = (pv.media || []).map(function (m) { return m.src && /^\/|^https?:/.test(m.src) ? '<img class="jbs-series__pic" alt="" src="' + esc(m.src) + '">' : ''; }).join('');
+      form = '<div class="jbs-form" data-jbs-spreview="' + id + '"><div class="jbs-label">This is exactly what will repeat</div>' +
+        '<p class="jbs-caption">' + esc(pv.caption || '') + '</p>' + copies + pics +
+        ((pv.hashtags || []).length ? '<p class="jbs-hint">' + esc(pv.hashtags.join(' ')) + '</p>' : '') + (pv.link ? '<p class="jbs-hint">' + esc(pv.link) + '</p>' : '') +
+        '<p class="jbs-hint">Goes to ' + esc((pv.platforms || []).map(function (p) { return PLATFORM[p] || p; }).join(', ') || 'no platform yet') + '. Posts with these exact words go out under your approval. Changed or remixed posts come back to you.</p>' +
+        '<div class="jbs-actions"><button type="button" class="jbs-btn jbs-btn--primary" data-jbs-sact="approvego" data-jbs-sid="' + id + '"' + (SU.busy ? ' disabled' : '') + '>Approve exactly this</button>' +
+        '<button type="button" class="jbs-btn jbs-btn--ghost" data-jbs-sact="closeform" data-jbs-sid="' + id + '">Cancel</button></div></div>';
+    }
     if (f === 'date') form = '<form class="jbs-form" data-jbs-sform="date" data-jbs-sid="' + id + '"><div class="jbs-when"><div><label class="jbs-label" for="jbs-sd-' + id + '">Day</label>' +
-      '<input type="date" id="jbs-sd-' + id + '" name="date" required></div><div><label class="jbs-label" for="jbs-st-' + id + '">Time</label><input type="time" id="jbs-st-' + id + '" name="time" required value="09:00"></div></div>' +
+      '<input type="date" id="jbs-sd-' + id + '" name="date" required value="' + esc((SU.draft || {}).date || '') + '"></div><div><label class="jbs-label" for="jbs-st-' + id + '">Time</label><input type="time" id="jbs-st-' + id + '" name="time" required value="' + esc((SU.draft || {}).time || '09:00') + '"></div></div>' +
       '<div class="jbs-actions"><button type="submit" class="jbs-btn jbs-btn--primary">Use this date</button><button type="button" class="jbs-btn jbs-btn--ghost" data-jbs-sact="closeform" data-jbs-sid="' + id + '">Cancel</button></div></form>';
     if (f === 'repost') form = '<form class="jbs-form" data-jbs-sform="repost" data-jbs-sid="' + id + '"><div class="jbs-when"><div><label class="jbs-label" for="jbs-sp-' + id + '">Day</label>' +
-      '<input type="date" id="jbs-sp-' + id + '" name="date" required></div><div><label class="jbs-label" for="jbs-spt-' + id + '">Time</label><input type="time" id="jbs-spt-' + id + '" name="time" required value="09:00"></div></div>' +
+      '<input type="date" id="jbs-sp-' + id + '" name="date" required value="' + esc((SU.draft || {}).date || '') + '"></div><div><label class="jbs-label" for="jbs-spt-' + id + '">Time</label><input type="time" id="jbs-spt-' + id + '" name="time" required value="' + esc((SU.draft || {}).time || '09:00') + '"></div></div>' +
       '<div class="jbs-actions"><button type="submit" class="jbs-btn jbs-btn--primary">Make the new post</button><button type="button" class="jbs-btn jbs-btn--ghost" data-jbs-sact="closeform" data-jbs-sid="' + id + '">Cancel</button></div></form>';
     return '<article class="jbs-card jbs-series" data-jbs-scard="' + id + '">' +
       '<div class="jbs-series__head">' + (person ? '<label class="jbs-schk"><input type="checkbox" data-jbs-ssel="' + id + '"' + (SU.sel[c.id] ? ' checked' : '') + '><span class="jbs-sr">Select ' + esc(c.title) + '</span></label>' : '') +
@@ -1117,6 +1129,7 @@
     if (SU.error) return emptyHtml('alert', 'Your repeating posts could not be loaded', 'Nothing is lost. Try again in a minute.',
       '<button type="button" class="jbs-btn jbs-btn--primary" data-jbs-sact="reload">' + svg('refresh') + '<span>Try again</span></button>');
     var cnt = SU.counts || {}, role = S.role;
+    var tickNote = SU.tickNote ? noteHtml(SU.tickNote, 'warn') : '';
     var sorts = [['next', 'Next date'], ['status', 'Status'], ['platform', 'Platform']].map(function (m) {
       return '<button type="button" class="jbs-seg__btn' + (SU.sort === m[0] ? ' is-active' : '') + '" aria-pressed="' + (SU.sort === m[0]) + '" data-jbs-ssort="' + m[0] + '"><span>' + m[1] + '</span></button>';
     }).join('');
@@ -1137,7 +1150,7 @@
       lastGroup = g;
       out.push(seriesCardHtml(c, SU, role));
     });
-    return head + warn + bulk + (SU.flash ? noteHtml(SU.flash, 'ok') : '') + '<div class="jbs-list">' + out.join('') + '</div>';
+    return head + tickNote + warn + bulk + (SU.flash ? noteHtml(SU.flash, 'ok') : '') + '<div class="jbs-list">' + out.join('') + '</div>';
   }
 
   // ── the controller (state + actions; no DOM, so it runs under test) ──────────────────────────────
@@ -1434,12 +1447,19 @@
         Object.keys(SU.sel).forEach(function (k) { if (!SU.items.some(function (c) { return c.id === k; })) delete SU.sel[k]; });
       }, function (err) { if (err.status === 401) { S.loaded = false; S.gate = 'signin'; } SU.loaded = true; SU.error = true; });
     }
+    /** Opening the page is a deliberate act: it asks the server to open any window that is due (a write), then reads. */
+    function openRepeating() {
+      var SU = S.series;
+      var t = backend.seriesTick ? backend.seriesTick().then(function (r) { SU.tickNote = r && r.partial ? 'Some repeats could not open their next window just now. They try again when you refresh.' : null; }, function () { SU.tickNote = null; }) : Promise.resolve();
+      return t.then(loadSeries);
+    }
     /** Turn a post into a repeat (the owner approves it once on the Repeating page). */
     function makeSeries(postId, body) {
       var u = ui(postId);
       if (!backend.seriesMake || u.busy) return Promise.resolve();
       u.busy = 'repeat'; u.fail = null; draw();
-      return backend.seriesMake(Object.assign({ post_id: postId }, body)).then(function () {
+      var pc = card(postId);
+      return backend.seriesMake(Object.assign({ post_id: postId, version: pc ? pc.version : undefined }, body)).then(function () {
         u.busy = null; u.form = null; u.notice = 'It repeats now. The owner approves it once on the Repeating page; then it runs on its own.';
         return recount().then(function () { return loadSeries(); }).then(draw);
       }, function (err) {
@@ -1448,7 +1468,7 @@
         u.fail = err.message; draw();
       });
     }
-    var SDONE = { approve: 'The repeat is approved. Posts with the same words go out under it.', pause: 'Paused. Nothing more is queued until you turn it back on.',
+    var SDONE = { approvego: 'The repeat is approved. Posts with the same words go out under it.', pause: 'Paused. Nothing more is queued until you turn it back on.',
       resume: 'Turned back on. A day is picked now.', off: 'Turned off. The repeat and its history are kept.', reroll: 'A new day is picked.',
       date: 'That date is set for the next post.', skip: 'The next one is skipped.', remixnext: 'Your agent was asked to rework the next post. It comes back for approval.',
       update: 'The repeat is changed.', reuse: 'A copy is saved as a new draft.', remix: 'A new draft is made and your agent was asked to rework the words.',
@@ -1457,10 +1477,10 @@
       var SU = S.series, c = SU.items.filter(function (x) { return x.id === id; })[0];
       extra = extra || {};
       if (!c || SU.busy) return Promise.resolve();
-      if (op === 'datebox' || op === 'changebox' || op === 'copy-repost') { SU.form = { datebox: 'date', changebox: 'change', 'copy-repost': 'repost' }[op]; SU.formId = id; SU.fail = null; draw(); return Promise.resolve(); }
+      if (op === 'datebox' || op === 'changebox' || op === 'copy-repost' || op === 'approve') { SU.form = { datebox: 'date', changebox: 'change', 'copy-repost': 'repost', approve: 'approve' }[op]; SU.draft = null; SU.formId = id; SU.fail = null; draw(); return Promise.resolve(); }
       if (op === 'closeform') { SU.form = null; draw(); return Promise.resolve(); }
       var p;
-      if (op === 'approve') p = backend.seriesOp(id, 'approve');
+      if (op === 'approvego') p = backend.seriesOp(id, 'approve', { content_hash: c.preview && c.preview.content_hash });
       else if (op === 'pause') p = backend.seriesOp(id, 'state', { state: 'paused' });
       else if (op === 'resume') p = backend.seriesOp(id, 'state', { state: 'active' });
       else if (op === 'off') p = backend.seriesOp(id, 'state', { state: 'ended' });
@@ -1502,10 +1522,11 @@
       copied: function (id) { ui(id).copied = true; draw(); },
       setMode: function (m) {
         S.mode = m === 'calendar' || m === 'repeating' ? m : 'feed'; S.flash = null; draw();
-        if (S.mode === 'repeating') return loadSeries().then(draw);
+        if (S.mode === 'repeating') return openRepeating().then(draw);
         return S.mode === 'calendar' ? loadCalendar().then(draw) : Promise.resolve();
       },
-      loadSeries: function () { return loadSeries().then(draw); },
+      loadSeries: function () { return openRepeating().then(draw); },
+      seriesFail: function (id, msg, draft) { var SU = S.series; SU.fail = msg; SU.failId = id; SU.draft = draft || null; draw(); },
       makeSeries: makeSeries, seriesAct: seriesAct, seriesBulk: seriesBulk,
       seriesSort: function (k) { S.series.sort = k; return loadSeries().then(draw); },
       seriesSelect: function (id, on) { S.series.sel[id] = !!on; draw(); },
@@ -1675,6 +1696,7 @@
     '.jbs-series__head{display:flex;align-items:center;flex-wrap:wrap;gap:10px}',
     '.jbs-series__head .jbs-post__title{flex:1;min-width:160px;margin:0}',
     '.jbs-series__next{margin:0;font-weight:600;color:var(--ink)}',
+    '.jbs-series__pic{max-width:160px;max-height:160px;border-radius:var(--radius-control);object-fit:cover}',
     '.jbs-series__bar{display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:12px}',
     '.jbs-series__bulk{flex-direction:row;flex-wrap:wrap;margin-bottom:12px}',
     '.jbs-sgroup{font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--on-secondary-container);margin:18px 0 6px}',
@@ -1892,7 +1914,11 @@
         var sid = sf.getAttribute('data-jbs-sid'), sk = sf.getAttribute('data-jbs-sform');
         var sval = function (name) { var x = sf.querySelector('[name="' + name + '"]'); return x ? x.value : ''; };
         if (sk === 'update') ctl.seriesAct(sid, 'update', { body: repeatBody(sval) });
-        else { var sw = toIso(sval('date'), sval('time')); if (sw) ctl.seriesAct(sid, sk, { when: sw }); }
+        else {
+          var sbad2 = momentProblem(sval('date'), sval('time'));
+          if (sbad2) { ctl.seriesFail(sid, sbad2, { date: sval('date'), time: sval('time') }); return; }
+          var sw = toIso(sval('date'), sval('time')); if (sw) ctl.seriesAct(sid, sk, { when: sw });
+        }
         return;
       }
       var f = e.target;

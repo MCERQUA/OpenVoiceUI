@@ -558,10 +558,11 @@ def _act(h, w, verb, t, actor, n):
                     'soc_postiz': ('/postiz', {'mode': 'dry_run', 'content_hash': '0' * 64}),
                     'soc_postiz_sync': ('/postiz-sync', {'postiz_post_id': 'cmxmatrix0000', 'postiz_state': 'PUBLISHED'})}
             if verb.startswith('soc_series_'):
-                mk = a.post('/soc/series', {'post_id': pid, 'cadence': 'weekly', **src})
+                mk = a.post('/soc/series', {'post_id': pid, 'version': 1, 'cadence': 'weekly', **src})
                 sid = (mk.get_json() or {}).get('id') if mk.status_code == 201 else None
-                sbody = {'soc_series_tick': ('/soc/series/tick', {}), 'soc_series_create': ('/soc/series', {'post_id': pid, 'cadence': 'weekly'}),
-                         'soc_series_approve': (f'/soc/series/{sid}/approve', {}),
+                shash = ((mk.get_json() or {}).get('preview') or {}).get('content_hash') if mk.status_code == 201 else None
+                sbody = {'soc_series_tick': ('/soc/series/tick', {}), 'soc_series_create': ('/soc/series', {'post_id': pid, 'version': 1, 'cadence': 'weekly'}),
+                         'soc_series_approve': (f'/soc/series/{sid}/approve', {'content_hash': shash}),
                          'soc_series_update': (f'/soc/series/{sid}/update', {'cadence': 'monthly'}),
                          'soc_series_state': (f'/soc/series/{sid}/state', {'state': 'paused'}),
                          'soc_series_bulk': ('/soc/series/bulk', {'ids': [sid], 'action': 'pause'}),
