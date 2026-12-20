@@ -635,7 +635,8 @@ class BizStore(PageRegistryMixin):
         return clauses, params
 
     def list(self, collection, *, where=None, sort=None, limit=50, cursor=None, include=None, archived=False,
-             flagged=False):
+             flagged=False, conn=None):
+        """Use the caller's transaction when supplied so a writer can read its changes without another checkout."""
         spec = self.registry.require(collection)
         if spec.get('read_through'):
             _read_through_refused(collection)
@@ -652,7 +653,7 @@ class BizStore(PageRegistryMixin):
             raise _err(400, 'bad_query', 'limit and cursor must be numbers')
         sql = (f'SELECT * FROM records WHERE {" AND ".join(clauses)} '
                f'ORDER BY {order_expr} {"DESC" if desc else "ASC"}, id LIMIT ? OFFSET ?')
-        with self._read() as conn:
+        with (self._read() if conn is None else nullcontext(conn)) as conn:
             rows = conn.execute(sql, (*params, limit + 1, offset)).fetchall()
             more = len(rows) > limit
             records = [self._row_to_record(r) for r in rows[:limit]]
@@ -922,10 +923,11 @@ class BizStore(PageRegistryMixin):
                 h.update(chunk)
         return h.hexdigest()
 
-    def file_meta(self, fid):
+    def file_meta(self, fid, *, conn=None):
+        """Read this business's file metadata, optionally on the current transaction."""
         if not isinstance(fid, str) or not FILE_ID_RE.match(fid):
             raise _err(404, 'not_found', 'No such file')
-        with self._read() as conn:
+        with (self._read() if conn is None else nullcontext(conn)) as conn:
             row = conn.execute('SELECT * FROM files WHERE id = ? AND tenant = ?', (fid, self.tenant)).fetchone()
         if row is None:
             raise _err(404, 'not_found', 'No such file')
@@ -948,10 +950,10 @@ class BizStore(PageRegistryMixin):
             'offset': off,
         }
 
-    def file_verified(self, fid) -> bool:
+    def file_verified(self, fid, *, conn=None) -> bool:
         """True when the file is indexed AND its bytes on disk still hash to its id."""
         try:
-            self.file_meta(fid)
+            self.file_meta(fid, conn=conn)
         except SchemaError:
             return False
         path = self.files_dir / fid
