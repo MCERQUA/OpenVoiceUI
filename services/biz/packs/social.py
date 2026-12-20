@@ -1177,7 +1177,9 @@ def register_routes(bp, api, ctx):
         return out(store, p, by, role, st)
 
     # ── change requests ──
-    def file_request(store, st, p, by, agent, role, b, kind, event, extra=None):
+    def file_request(store, st, p, by, agent, role, b, kind, event, extra=None, conn=None):
+        """conn: inside the caller's write transaction (the request, the move and the caller's own writes commit
+        together, or none of them)."""
         same_version(p, b)
         notes = b.get('notes')
         if not isinstance(notes, str) or not notes.strip():
@@ -1191,8 +1193,8 @@ def register_routes(bp, api, ctx):
             raise _err(409, 'bad_state', f'Changes cannot be asked on this post now (it is {s})')
         req = store.create(REQUEST, {'post': p['id'], 'on_version': p['data']['current_version'], 'kind': kind,
                                      'notes': notes[:8000], 'state': 'open', **(extra or {})},
-                           by=by, source=source, agent=agent, via_pack=True, route=True)
-        p = move(store, p, {'state': 'changes_requested'}, by=by, agent=agent, source=source, event=event,
+                           by=by, source=source, agent=agent, via_pack=True, route=True, conn=conn)
+        p = move(store, p, {'state': 'changes_requested'}, by=by, agent=agent, source=source, event=event, conn=conn,
                  diff={'version': p['data']['current_version'], 'from': s, 'request': req['id'], 'kind': kind,
                        'notes': notes[:8000], **({'words': source.get('words')} if source and source.get('words')
                                                   else {})},
@@ -1550,7 +1552,7 @@ def register_routes(bp, api, ctx):
                                   **({} if new else {'repaired': True})})
         return post, ver
 
-    def _finish_on(store, conn, st, s, post, tmpl, new=False):
+    def _finish_on(store, conn, st, s, post, tmpl, new=False, approve=True):
         """Finish this window's post on the open transaction: its version, then the owner's one approval of the repeat
         applied together with its event, or not at all. Identical words only; anything changed goes through Approvals."""
         d = s['data']
@@ -1570,6 +1572,8 @@ def register_routes(bp, api, ctx):
                                 conn=conn)
         elif post['data'].get('state') != 'awaiting_approval' or appr or not untouched:
             return post                                    # a person moved it on, approved it or acted on it: theirs
+        if not approve:
+            return post                                    # the caller is sending it back for changes: no approval
         h, n = ver['data'].get('content_hash'), post['data'].get('current_version')
         same = (d.get('approved_hash') and d['approved_hash'] == h == tmpl['data'].get('content_hash')
                 and ver['data'].get('n') == n)
@@ -1585,15 +1589,16 @@ def register_routes(bp, api, ctx):
                                       'rule': st['approvers_rule'], 'self_approved': False, 'via_series': s['id'], **behalf})
         return post
 
-    def _occurrence_on(store, conn, st, s, first, last, when):
+    def _occurrence_on(store, conn, st, s, first, last, when, approve=True):
         """This window's ONE post, decided under the write lock: adopt the one already there (whichever worker or
-        attempt made it), else make it at `when` (None = no day left: none is made); then finish it. -> post or None."""
+        attempt made it), else make it at `when` (None = no day left: none is made); then finish it. -> post or None.
+        approve=False: never apply the repeat's approval (the caller files a change on it in the same transaction)."""
         tmpl = store.get_on(conn, VERSION, s['data']['template_version'])
         pb = _post_by(s, last)
         occ = _occurrences_on(store, conn, s['id'])
         live = [o for o in occ if _of_window(o, first, pb) and o['data'].get('state') != 'withdrawn']
         if live:
-            return _finish_on(store, conn, st, s, live[-1], tmpl)
+            return _finish_on(store, conn, st, s, live[-1], tmpl, approve=approve)
         if when is None:
             return None
         d, td = s['data'], tmpl['data']
@@ -1601,7 +1606,19 @@ def register_routes(bp, api, ctx):
                  'platforms': td.get('platforms') or [], 'scheduled_at': _iso(when), 'tz': d.get('tz') or 'UTC',
                  'post_by': pb, 'series': s['id'], 'series_window': first.isoformat(), 'series_n': len(occ) + 1}
         post = store.create(POST, pdata, by=SERIES_BY, agent=False, via_pack=True, route=True, conn=conn)
-        return _finish_on(store, conn, st, s, post, tmpl, new=True)
+        return _finish_on(store, conn, st, s, post, tmpl, new=True, approve=approve)
+
+    def _pointed_on(store, conn, s, first, last):
+        """The series' pointed-at post, ONLY when it is this window's turn (a pointer left from an earlier window,
+        before the tick rolled over, is never moved or remixed into this one). -> post or None."""
+        d = s['data']
+        if not d.get('next_post') or d.get('win_start') != first.isoformat():
+            return None
+        try:
+            p = store.get_on(conn, POST, d['next_post'])
+        except SchemaError:
+            return None
+        return p if _of_window(p, first, _post_by(s, last)) else None
 
     def _repair_on(store, conn, s):
         """Give every turn of this repeat its version (whatever state it or the repeat is in)."""
@@ -2029,11 +2046,8 @@ def register_routes(bp, api, ctx):
                 when = _pick(s, first, last, today, SERIES_RNG, now)
                 if when is None:
                     raise _err(409, 'no_day_left', 'There is no day left in this window')
-            p = None
-            if d.get('next_post'):
-                p = store.get_on(conn, POST, d['next_post'])
-            else:                                          # this window's ONE post: the one already there, or a new one
-                p = _occurrence_on(store, conn, st, s, first, last, when)
+            # this window's ONE post: the pointed one if it IS this window's, else the one already there, else new
+            p = _pointed_on(store, conn, s, first, last) or _occurrence_on(store, conn, st, s, first, last, when)
             if p['data'].get('state') not in PRE_PUBLISH:
                 raise _err(409, 'already_out', 'This window\'s post is already out')
             post = p
@@ -2054,24 +2068,27 @@ def register_routes(bp, api, ctx):
         store, st, by, agent, role = who()
         need(role, ('owner', 'delegate', 'team'), 'remix a repeat')
         sid, b = _series_for(store, sid)['id'], ctx.body()
-        with store._tx() as conn:                         # no next post yet: this window's ONE post, made or adopted
+        ask = (b.get('notes') or '').strip() if isinstance(b.get('notes'), str) else ''
+        ask = ask or 'This repeating post has gone out with the same words. Rework it into a fresh version in our voice. Keep the facts true.'
+        # ONE transaction: this window's post (the pointed one if it is this window's, else adopted or made WITHOUT the
+        # repeat's approval), the series pointer, the change request and the move: together or none of them
+        with store._tx() as conn:
             s = store.get_on(conn, SERIES, sid)
             d = s['data']
             if d.get('state') != 'active':
                 raise _err(409, 'bad_state', 'Only a running repeat can be remixed')
-            if not d.get('next_post'):
-                first, last, today, _st, _en = _window_now(s, _now())
-                when = _pick(s, first, last, today, SERIES_RNG, _now())
-                post = _occurrence_on(store, conn, st, s, first, last, when)
+            now = _now()
+            first, last, today, _st, _en = _window_now(s, now)
+            post = _pointed_on(store, conn, s, first, last)
+            if post is None:
+                post = _occurrence_on(store, conn, st, s, first, last, _pick(s, first, last, today, SERIES_RNG, now),
+                                      approve=False)
                 if post is None:
                     raise _err(409, 'no_day_left', 'There is no day left in this window')
                 s = _point_on(store, conn, s, first, last, post, by=by)
-        post = store.get(POST, s['data']['next_post'])
-        ask = (b.get('notes') or '').strip() if isinstance(b.get('notes'), str) else ''
-        ask = ask or 'This repeating post has gone out with the same words. Rework it into a fresh version in our voice. Keep the facts true.'
-        post, req = file_request(store, st, post, by, False, role,
-                                 {'version': post['data']['current_version'], 'notes': 'Remix of a repeating post. ' + ask},
-                                 'change_text', 'soc_changes_requested')
+            post, req = file_request(store, st, post, by, False, role,
+                                     {'version': post['data']['current_version'], 'notes': 'Remix of a repeating post. ' + ask},
+                                     'change_text', 'soc_changes_requested', conn=conn)
         return _series_out(store, s, request_id=req['id'], post=post['id'])
 
     # ── the agent's inbox, calendar, integrations ──

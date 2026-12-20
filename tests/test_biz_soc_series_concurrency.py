@@ -241,3 +241,56 @@ def test_series_turn_left_without_its_version_is_repaired_by_the_pause(world, cl
     posts = _series_posts(a, s['id'])                      # 200 again, and the turn is withdrawn
     assert [p['state'] for p in posts] == ['withdrawn']
     assert _get(a, pid)['verdict']['verdict'] == 'NOT-APPROVED'
+
+
+# ── 453 finding 1: reroll / a hand-picked date after the week rolled over, before the tick ───────────────────────
+@pytest.mark.parametrize('how', ['reroll', 'manual'])
+def test_series_reroll_after_the_window_rolled_over_acts_on_this_windows_post(world, clock, how):
+    from datetime import timedelta as _td
+    from tests.test_biz_soc_pack import NOW
+    a = world['a']
+    _p, s = _owner_series(a, pick='fixed', day=4)
+    assert _tick(a) == (1, 0)
+    last_week = a.owner('GET', f"{S}/series/{s['id']}").get_json()['next']['post']
+    clock['now'] = NOW + _td(days=7)                       # the next window (Dec 23-29); no tick has run yet
+    body = {} if how == 'reroll' else {'scheduled_at': '2026-12-25T12:00:00Z'}
+    r = a.owner('POST', f"{S}/series/{s['id']}/reroll", json=body)
+    assert r.status_code == 200, r.get_json()
+    card = r.get_json()
+    assert card['window']['start'] == '2026-12-23'
+    nxt = card['next']['post']
+    assert nxt != last_week                                # last week's post is never moved into this week
+    con = sqlite3.connect(a.db_dir / 'business.db')
+    rows = {i: json.loads(d) for i, d in con.execute(
+        "SELECT id, data FROM records WHERE collection = 'soc_post' AND json_extract(data, '$.series') = ?", (s['id'],))}
+    con.close()
+    assert rows[nxt]['series_window'] == '2026-12-23' and rows[last_week]['series_window'] == '2026-12-16'
+    assert rows[last_week]['scheduled_at'] < '2026-12-23'  # it keeps its own week's date
+    assert _tick(a) == (0, 0) and len(rows) == 2           # the tick adopts this week's post, never a third
+
+
+# ── 453 finding 2: remix with no next post, the change-request write fails ────────────────────────────────────────
+def test_series_remix_interrupted_leaves_no_approved_post_and_no_pointer(world, clock, monkeypatch):
+    a = world['a']
+    _p, s = _owner_series(a, pick='fixed', day=4)
+    create, fails = BizStore.create, []
+
+    def flaky(self, collection, data, **kw):
+        if collection == _soc.REQUEST and not fails:
+            fails.append(1)
+            raise sqlite3.OperationalError('one interruption during the change request')
+        return create(self, collection, data, **kw)
+    monkeypatch.setattr(BizStore, 'create', flaky)
+    path = f"{S}/series/{s['id']}/remix-next"
+    try:
+        status = a.owner('POST', path, json={'notes': 'Change this post before publishing'}).status_code
+    except sqlite3.OperationalError:
+        status = 'raised'
+    assert fails == [1] and status != 200
+    assert _series_posts(a, s['id']) == []                 # nothing committed: no approved post, no pointer
+    assert a.owner('GET', f"{S}/series/{s['id']}").get_json()['next'] is None
+    r = a.owner('POST', path, json={'notes': 'Change this post before publishing'})   # the retry, whole
+    assert r.status_code == 200, r.get_json()
+    occ = _get(a, r.get_json()['post'])
+    assert occ['state'] == 'changes_requested' and occ['verdict']['verdict'] == 'NOT-APPROVED'
+    assert len(_series_posts(a, s['id'])) == 1
