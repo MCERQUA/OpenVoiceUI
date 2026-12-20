@@ -18,6 +18,7 @@ import { applyEmbedMode, buildFullHubUrl } from './embed.js';
 import { loadHubExtensions } from './ext.js';
 import { hydrateJbMounts } from './jb-mount.js';
 import { wireCreate } from './create.js';
+import { hydrateCompany } from './company.js';
 import { wireLightbox } from './lightbox.js';
 import { makeNavGuard } from './nav-seq.js';
 
@@ -254,6 +255,7 @@ async function route(opts = {}) {
       onError: (name, err) => api.reportClientError?.({ key: `jb.mount.${name}`, kind: 'error', view: r.view, reason: String(err && err.message ? err.message : err) })
     });
     if (stale()) return;
+    if (r.view === 'account.company') { await hydrateCompany(viewEl); if (stale()) return; }
   } catch (err) {
     if (stale()) return;
     // A view that throws shows plain client wording; technical reason is logged server-side only.
@@ -299,6 +301,29 @@ document.addEventListener('click', async e => {
   wrap.querySelector('.outcomemsg')?.remove();
   if (!r.ok) { wrap.insertAdjacentHTML('beforeend', `<span class="outcomemsg" role="alert">Not saved: ${esc(r.error)}</span>`); return; }
   btns.forEach(x => { const on = x.dataset.outcome === r.outcome; x.classList.toggle('is-picked', on); x.setAttribute('aria-pressed', String(on)); });
+});
+
+/* Spam folder "Not spam" (live only): the server moves a wrongly caught lead back to Leads; the row leaves the folder only after
+   the server says it did (or that it was already out of spam). */
+document.addEventListener('click', async e => {
+  const b = e.target.closest('[data-not-spam]');
+  if (!b || !api.isLive) return;
+  e.preventDefault();
+  const box = b.closest('[data-spam-actions]');
+  const item = b.closest('[data-spam-item]');
+  b.disabled = true;
+  const r = await api.markNotSpam(b.dataset.notSpam);
+  box?.querySelector('.spamitem__msg')?.remove();
+  if (!r.ok) { b.disabled = false; box?.insertAdjacentHTML('beforeend', `<span class="spamitem__msg" role="alert">Not saved: ${esc(r.error)}</span>`); return; }
+  const list = item?.parentElement;
+  item?.remove();
+  const left = list ? list.querySelectorAll('[data-spam-item]').length : 0;
+  const title = document.querySelector('.spamfolder .block__title');
+  if (title) title.textContent = `${left} caught as spam`;
+  if (list && left === 0) list.innerHTML = '<div class="empty"><div class="empty__title">Your spam folder is empty</div></div>';
+  const live = document.getElementById('spam-live') || document.body.appendChild(Object.assign(document.createElement('div'), { id: 'spam-live', className: 'sr-only' }));
+  live.setAttribute('role', 'status');
+  live.textContent = r.recovered ? 'Moved back to your Leads.' : 'That one was already out of spam.';
 });
 
 /* Connector Card:

@@ -35,7 +35,8 @@ export const NAV = [
       { id: 'your-turn',label: 'Your Turn',   view: 'plan.yourTurn' },
       { id: 'modules',  label: 'The 12 steps',view: 'plan.modules' },
       { id: 'wins',     label: 'Wins',        view: 'plan.wins' },
-      { id: 'spam',     label: 'Spam checklist', view: 'plan.spam' }
+      { id: 'spam',     label: 'Spam checklist', view: 'plan.spam' },
+      { id: 'spam-folder', label: 'Spam folder', view: 'plan.spamFolder' }
     ]
   },
   {
@@ -204,6 +205,7 @@ export const NAV = [
     id: 'account', label: 'Account', icon: 'settings', group: 'tools',
     pages: [
       { id: '',          label: 'Business profile', view: 'account.business' },
+      { id: 'company',   label: 'Your company',     view: 'account.company' },
       { id: 'platforms', label: 'Connected apps',   view: 'account.platforms' },
       { id: 'autonomy',  label: 'How much we do',   view: 'account.autonomy' },
       { id: 'team',      label: 'Staff logins',     view: 'account.team' },

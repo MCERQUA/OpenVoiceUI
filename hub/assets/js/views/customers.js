@@ -50,7 +50,8 @@ export async function leads({ api }) {
   const st = (await api.get('leads.stats')).data?.stats || {};
   return `
   ${pageHead({ eyebrow: 'Customers', title: 'Leads',
-    sub: 'Every enquiry from your website forms, in one list, the moment it arrives.' })}
+    sub: 'Every enquiry from your website forms, in one list, the moment it arrives.',
+    actions: Number.isFinite(st.spam) ? [{ label: st.spam > 0 ? `Spam folder (${st.spam})` : 'Spam folder', icon: 'shield', href: '#/plan/spam-folder' }] : [] })}
   ${filterbar([
     { label: 'All', val: 'all', count: st.total }, { label: 'New', val: 'new', count: st.new_count },
     { label: 'Contacted', val: 'contacted', count: st.contacted }, { label: 'Quoted', val: 'quoted', count: st.quoted },
