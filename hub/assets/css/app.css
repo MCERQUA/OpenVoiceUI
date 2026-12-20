@@ -1669,13 +1669,15 @@ tr.is-new,.row.is-new,.mediacard.is-new,.feedcard.is-new{animation:cform-flash 4
 .lbx__media{width:100%;max-height:70vh;object-fit:contain;border-radius:10px;background:#000;display:block}
 @media (min-width:720px){.spop__panel.lbx{max-width:min(92vw,900px)}}
 
-/* post cards in the Hub: the picture is a small thumbnail that opens large in a pop-up (lightbox.js) */
-.social-feed[data-variant="hub"] .jbs-media{width:132px;height:132px;min-height:0;aspect-ratio:auto;max-width:100%;border-radius:10px;overflow:hidden}
-.social-feed[data-variant="hub"] .jbs-media img,.social-feed[data-variant="hub"] .jbs-media video{position:static;width:100%;height:100%;max-height:none;object-fit:cover}
+/* post cards in the Hub: the picture stays FULL SIZE (never a thumbnail); on a wide screen it sits to the LEFT of the words, on a phone it is on top at full width. Tap still opens it large (lightbox.js). */
 .social-feed[data-variant="hub"] .jbs-media--none{width:100%;height:auto;aspect-ratio:4/3}
 .social-feed[data-variant="hub"] .jbs-media__open{display:block;cursor:zoom-in;min-height:44px}
-.social-feed[data-variant="hub"] .jbs-media__open::after{content:"Tap to enlarge";position:absolute;left:0;right:0;bottom:0;padding:3px 4px;
-  font-size:11px;text-align:center;color:#fff;background:rgba(0,0,0,.55)}
+@media (min-width:860px){
+  .social-feed[data-variant="hub"] .jbs-post{max-width:none;margin-left:0;margin-right:0}
+  .social-feed[data-variant="hub"] .jbs-post__body{display:grid;grid-template-columns:minmax(260px,38%) minmax(0,1fr);column-gap:var(--card-pad,20px);row-gap:0;align-items:start}
+  .social-feed[data-variant="hub"] .jbs-post__body>*{grid-column:2;margin:0 0 12px}
+  .social-feed[data-variant="hub"] .jbs-post__body>.jbs-media{grid-column:1;grid-row:1 / span 30;margin:0}
+}
 
 /* Home on a phone: two calm columns, never a squeezed 3-up that wraps every word */
 @media (max-width:860px){
