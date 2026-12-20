@@ -18,8 +18,10 @@ Security posture (Phase 1):
   - Per-tenant auth on every endpoint except /health: with BROWSE_SERVICE_MASTER
     set, a tenant's key is HMAC-SHA256(master, tenant) and a request is accepted
     only with the key of the tenant it names, so one tenant's key cannot drive
-    another tenant's session. A single shared BROWSE_SERVICE_KEY is still
-    accepted when no master is set (legacy). See "Auth" below.
+    another tenant's session. With no master the service runs in the named
+    "legacy-transition" state (open, or a single shared BROWSE_SERVICE_KEY),
+    reported as such in /health and at startup and never as enforced. See
+    "Auth" below.
   - SSRF guard: every navigation target is resolved and refused if it points at
     a private / loopback / link-local / cloud-metadata address. The agent must
     never be able to make the browser hit 169.254.169.254 or a sibling container.
@@ -1153,6 +1155,14 @@ svc = BrowseService()
 #               one at a time before the service starts rejecting; switch to
 #               enforce once the counter stays at 0 for real traffic.
 #
+# Reported mode (/health "auth", startup log): with NO master the service is in
+# the named state "legacy-transition" — open or legacy shared-key operation,
+# kept so an unenrolled fleet keeps working, but NEVER reported as enforced
+# (even when a legacy shared key rejects bad keys). "log" / "enforce" are
+# reported only for the per-tenant posture. /health "auth_enforced" is true only
+# for per-tenant + enforce; that the fleet is actually enrolled is verified
+# outside the service (MIKE-AI scripts/browse-derive-keys.py verify).
+#
 # Keys are compared with hmac.compare_digest. The key travels in the
 # X-Browse-Key header; /session/stream also accepts ?key= for older callers, and
 # the access log below never records query strings.
@@ -1174,10 +1184,27 @@ def _auth_posture() -> str:
     return "open"
 
 
-def _auth_mode() -> str:
+LEGACY_TRANSITION = "legacy-transition"
+
+
+def _auth_action() -> str:
+    """What a failed check does: "allow" (open), "log" (allow + count) or
+    "reject" (401). Behaviour only; the reported state is _auth_mode()."""
     if _auth_posture() == "open":
-        return "open"
+        return "allow"
+    return "log" if AUTH_MODE == "log" else "reject"
+
+
+def _auth_mode() -> str:
+    """Reported auth state. No master = "legacy-transition" (open or legacy
+    shared key), never "enforce": enforcement is per-tenant only."""
+    if _auth_posture() != "per-tenant":
+        return LEGACY_TRANSITION
     return "log" if AUTH_MODE == "log" else "enforce"
+
+
+def _auth_enforced() -> bool:
+    return _auth_posture() == "per-tenant" and _auth_action() == "reject"
 
 
 def _auth_failure(request, tenant: str, allow_query: bool = False):
@@ -1213,7 +1240,7 @@ def _authorized_tenant(request, raw_tenant, allow_query: bool = False) -> str:
     reason = _auth_failure(request, tenant, allow_query=allow_query)
     if reason is not None:
         shown = repr(tenant[:64])  # caller-supplied: repr() keeps the log line one line
-        if _auth_mode() == "log":
+        if _auth_action() == "log":
             _auth_counts["would_deny"] += 1
             logger.warning("auth would deny (log mode, ALLOWED) path=%s tenant=%s reason=%s",
                            request.path, shown, reason)
@@ -1257,6 +1284,7 @@ async def h_health(request):
         "ok": True,
         "auth": _auth_mode(),
         "auth_posture": _auth_posture(),
+        "auth_enforced": _auth_enforced(),
         "auth_denied": _auth_counts["denied"],
         "auth_would_deny": _auth_counts["would_deny"],
         "sessions": len(svc.sessions),
@@ -1445,8 +1473,15 @@ def make_app():
 
 def _log_auth_posture():
     posture, mode = _auth_posture(), _auth_mode()
-    if posture == "open":
-        logger.warning("BROWSE_SERVICE_MASTER and BROWSE_SERVICE_KEY unset — running OPEN (dev mode)")
+    if mode == LEGACY_TRANSITION:
+        if posture == "open":
+            logger.warning("auth %s: BROWSE_SERVICE_MASTER and BROWSE_SERVICE_KEY unset — running OPEN "
+                           "(any caller can act for any tenant; NOT enforced)", LEGACY_TRANSITION)
+        else:
+            logger.warning("auth %s: legacy shared BROWSE_SERVICE_KEY only (%s) — any key holder can "
+                           "act for any tenant; NOT enforced. Set BROWSE_SERVICE_MASTER to enrol "
+                           "per-tenant keys", LEGACY_TRANSITION,
+                           "allowing + counting bad keys" if _auth_action() == "log" else "rejecting bad keys")
         return
     if posture == "per-tenant" and SERVICE_KEY:
         logger.warning("BROWSE_SERVICE_KEY is ignored: BROWSE_SERVICE_MASTER (per-tenant keys) is set")

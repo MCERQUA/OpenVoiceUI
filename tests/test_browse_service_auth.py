@@ -190,8 +190,46 @@ def test_compare_is_constant_time(per_tenant, monkeypatch):
 
 # ── postures and modes ──────────────────────────────────────────────────────
 def test_open_when_no_secret_is_set(open_mode):
-    assert bs._auth_mode() == "open"
+    assert bs._auth_mode() == "legacy-transition"
+    assert bs._auth_posture() == "open" and bs._auth_action() == "allow"
+    assert bs._auth_enforced() is False
     assert bs._authorized_tenant(_Req(), TENANT_A) == TENANT_A
+
+
+@pytest.mark.parametrize("key,mode", [("", ""), ("", "enforce"), ("legacy-shared-key", ""),
+                                      ("legacy-shared-key", "enforce"),
+                                      ("legacy-shared-key", "log")])
+def test_no_master_is_legacy_transition_never_enforced(open_mode, monkeypatch, key, mode):
+    """gpt #798 P1: without a master, open AND legacy shared-key operation are one
+    named transition state, never reported as enforced — whatever BROWSE_AUTH_MODE says."""
+    monkeypatch.setattr(bs, "SERVICE_KEY", key)
+    monkeypatch.setattr(bs, "AUTH_MODE", mode)
+    assert bs._auth_mode() == bs.LEGACY_TRANSITION == "legacy-transition"
+    assert bs._auth_enforced() is False
+
+
+def test_legacy_transition_health_and_startup_warning(open_mode, monkeypatch, caplog):
+    monkeypatch.setattr(bs.psutil, "virtual_memory", lambda: types.SimpleNamespace(percent=1.0))
+    captured = {}
+
+    def jr(d, **_k):
+        captured.update(d)
+        return d
+    monkeypatch.setattr(bs.web, "json_response", jr, raising=False)
+    _run(bs.h_health(_Req()))
+    assert captured["auth"] == "legacy-transition" and captured["auth_posture"] == "open"
+    assert captured["auth_enforced"] is False
+    caplog.set_level(logging.INFO, logger="browse")
+    bs._log_auth_posture()
+    warn = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert any("legacy-transition" in r.getMessage() and "NOT enforced" in r.getMessage()
+               for r in warn)
+    caplog.clear()
+    monkeypatch.setattr(bs, "SERVICE_KEY", "legacy-shared-key")
+    bs._log_auth_posture()
+    msgs = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert any("legacy-transition" in m and "NOT enforced" in m for m in msgs)
+    assert not any("legacy-shared-key" in m for m in msgs)
 
 
 def test_master_set_defaults_to_enforce(per_tenant):
@@ -280,7 +318,8 @@ def test_open_mode_still_serves(open_mode, fake_svc):
 
 def test_legacy_shared_key(open_mode, monkeypatch, fake_svc):
     monkeypatch.setattr(bs, "SERVICE_KEY", "legacy-shared-key")
-    assert bs._auth_posture() == "shared" and bs._auth_mode() == "enforce"
+    assert bs._auth_posture() == "shared" and bs._auth_mode() == "legacy-transition"
+    assert bs._auth_action() == "reject" and bs._auth_enforced() is False
     with pytest.raises(bs.web.HTTPUnauthorized):
         _call("h_stop", headers={"X-Browse-Key": "nope"})
     _call("h_stop", headers={"X-Browse-Key": "legacy-shared-key"})
@@ -298,6 +337,11 @@ def test_log_mode_allows_counts_and_logs(per_tenant, monkeypatch, fake_svc, capl
     assert bs._auth_counts == {"denied": 0, "would_deny": 2}
     lines = [r.getMessage() for r in caplog.records if "would deny" in r.getMessage()]
     assert len(lines) == 2
+
+
+def test_per_tenant_log_mode_is_not_enforced(per_tenant, monkeypatch):
+    monkeypatch.setattr(bs, "AUTH_MODE", "log")
+    assert bs._auth_mode() == "log" and bs._auth_enforced() is False
 
 
 def test_log_mode_still_refuses_non_name_tenants(per_tenant, monkeypatch):
@@ -328,6 +372,7 @@ def test_health_reports_mode_without_secrets(per_tenant, monkeypatch):
     monkeypatch.setattr(bs.web, "json_response", jr, raising=False)
     _run(bs.h_health(_Req()))
     assert captured["auth"] == "enforce" and captured["auth_posture"] == "per-tenant"
+    assert captured["auth_enforced"] is True
     assert captured["auth_would_deny"] == 0
     assert MASTER not in repr(captured)
 
