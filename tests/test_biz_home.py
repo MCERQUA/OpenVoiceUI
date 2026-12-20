@@ -311,3 +311,113 @@ def test_foreign_ads_guard_is_not_part_of_a_verified_update(client, owner, env):
     h = _get(client)
     assert h['ads']['counts'] == {}
     assert '86125' not in json.dumps(h)
+
+
+@pytest.mark.parametrize('change,expected', [
+    ({'ok': False}, 502), ({'ok': 1}, 502), ({'ok': None}, 502),
+    ({'status': None, 'changed': None}, 502), ({'status': 'awaiting_client'}, 502),
+    ({'status': 'awaiting_client', 'changed': False}, 502), ({'status': []}, 502),
+    ({'changed': False}, 502), ({'changed': 1}, 502), ({'changed': 'true'}, 502),
+    ({'item_id': 'other'}, 502), ({'tenant': 'tenant-b'}, 502),
+    ({'to': 'done'}, 502), ({'from': 'locked'}, 502), ({'error': 'failed'}, 502),
+    ({'status': 'done', 'changed': False}, 409),
+    ({'from': 'awaiting_client', 'to': 'awaiting_verify'}, 200),
+    ({'status': 'done', 'from': 'queued', 'to': 'done'}, 200),
+])
+def test_home_course_receipt(client, env, owner, monkeypatch, change, expected):
+    """A matching identifier alone cannot approve a step. A saved approval can leave the live feed."""
+    from services.biz import feed
+    _write(client, env, 'course', _course())
+    item = 'm0.step-1'
+    cid = feed.card_id('course', f'tenant-a/{item}')
+    sent = []
+    result = dict(ok=True, status='awaiting_verify', item_id=item, changed=True)
+    result.update(change)
+    result = {k: v for k, v in result.items() if v is not None}
+
+    def transport(method, base, path, tenant, *, body=None, token=None):
+        assert tenant == 'tenant-a'
+        if method == 'POST':
+            assert body == {'item_id': item} and token
+            sent.append(body)
+            return 200, result
+        # A completed step may disappear from the live projection immediately.
+        rows = [] if sent else [{'id': item, 'state': {'status': 'awaiting_client', 'updated_at': STAMP}}]
+        return 200, {'tenant': tenant, 'modules': [{'items': rows}]}
+
+    monkeypatch.setattr(feed, '_platform', transport)
+    url = f'{B}/feed/{cid}/actions'
+    response = client.post(url, json={'verb': 'approve', 'idem': 'approve-step-001'}, headers={'If-Match': '0'})
+    assert len(sent) == 1
+    with sqlite3.connect(env['a'] / 'business.db') as db:
+        saved = db.execute("SELECT data, version FROM records WHERE collection='feed_state'").fetchall()
+    assert len(saved) == int(expected == 200)
+    payload = response.get_json()
+    assert response.status_code == expected, payload
+    if expected != 200:
+        assert payload['code'] == ('already_confirmed' if expected == 409 else 'course_unreachable')
+        assert 'receipt' not in payload
+        return
+
+    card = payload['card']
+    data = json.loads(saved[0][0])
+    assert saved[0][1] == card['state_version'] == payload['state_version'] == 1
+    assert payload['replayed'] is False and card['id'] == cid
+    assert card['kind'] == 'notice' and not card['needs_you'] and 'approve' not in card['verbs']
+    assert card['status'] == ('confirmed' if result['status'] == 'done' else 'delivered')
+    assert 'Tap Approve' not in card['body'] and not any(k.startswith('_') for k in card)
+    assert card['mine']['approved_at'] == data['approved_at'] == payload['receipt']['at']
+    assert payload['receipt'] == data['approve_receipt'] == {
+        'system': 'course', 'item_id': item, 'status': result['status'], 'changed': True, 'at': data['approved_at']}
+    assert cid not in [c['id'] for c in client.get(NEEDS).get_json()['cards']]
+    # A new request still needs an eligible card. No approval is reconstructed from a saved id alone.
+    again = client.post(url, json={'verb': 'approve', 'idem': 'approve-step-002'}, headers={'If-Match': '1'})
+    assert again.status_code == 404 and len(sent) == 1
+
+
+@pytest.mark.parametrize('verb', ['comment', 'approve'])
+def test_home_saved_action_survives_card_leaving_feed(client, owner, env, monkeypatch, verb):
+    """A card can leave the list between the authorized write and the response."""
+    from services.biz import feed
+    from tests.test_biz_hub import KEY_A, OWNER, SRC, _as
+    _as(monkeypatch, None)
+    r = client.post(f'{B}/feed/posts', json={
+        'kind': 'approval', 'title': 'Review text', 'body': 'Please review', 'source': SRC,
+        'idem': 'request-review-001'}, headers={'X-Agent-Key': KEY_A})
+    assert r.status_code == 201, r.get_json()
+    _as(monkeypatch, OWNER)
+    cid = r.get_json()['card_id']
+    project = feed.project
+    calls = []
+
+    def current(*args, **kwargs):
+        state = project(*args, **kwargs)
+        if calls:
+            state['cards'].pop(cid, None)
+        calls.append(cid)
+        return state
+
+    monkeypatch.setattr(feed, 'project', current)
+    url = f'{B}/feed/{cid}/actions'
+    response = client.post(url, json={'verb': verb, 'idem': 'review-item-101', 'text': '  Check the dates  '},
+                           headers={'If-Match': '0'})
+    with sqlite3.connect(env['a'] / 'business.db') as db:
+        assert db.execute("SELECT count(*) FROM records WHERE collection='feed_state'").fetchone()[0] == 1
+    assert response.status_code == 200, response.get_json()
+    payload = response.get_json()
+    card, receipt = payload['card'], payload['receipt']
+    assert card['id'] == cid and card['state_version'] == payload['state_version'] == 1
+    assert not payload['replayed'] and receipt['system'] == 'feed'
+    assert not any(k.startswith('_') for k in card)
+    if verb == 'approve':
+        assert receipt['post_id'] == card['source']['ref'] and receipt['decision'] == 'approved'
+        assert card['mine']['approved_at'] == receipt['at'] and 'approve' not in card['verbs']
+        assert not card['needs_you']
+    else:
+        last = card['updates'][-1]
+        assert last['id'] == 'p' + receipt['comment_id'][:12] and last['by'] == 'you'
+        assert last['text'] == 'Check the dates' and card['last_activity'] == last['at']
+        assert len(card['updates']) == card['update_count'] and 'approve' in card['verbs']
+        assert not any(k.startswith('_') for k in last)
+    assert client.post(url, json={'verb': verb, 'idem': 'review-item-102', 'text': 'Second'},
+                       headers={'If-Match': '1'}).status_code == 404

@@ -276,6 +276,10 @@ def _platform(method, base, path, tenant, *, body=None, token=None):
         return None, None
 
 
+def _confirmed_course_text(status):
+    return 'Done.' if status == 'done' else 'You confirmed this step. It is waiting for verification.'
+
+
 def course_source(store, now, *, sandbox=None) -> dict:
     if sandbox:
         return _source('sandbox', 'Not shown in a dev sandbox: the course belongs to the dev server\'s real business')
@@ -317,10 +321,8 @@ def course_source(store, now, *, sandbox=None) -> dict:
             why = _short(it.get('why') or '', 400)
             if waiting:
                 body_text = (why + ' ' if why else '') + 'Tap Approve once you have done this.'
-            elif status == 'awaiting_verify':
-                body_text = 'You confirmed this. It is waiting for the automatic check.'
             else:
-                body_text = 'Done.'
+                body_text = _confirmed_course_text(status)
             cards.append(_card(stype='course', ref=f'{tenant}/{it["id"]}',
                                kind='approval' if waiting else 'notice', title=title, body=body_text,
                                author='your Brand Launch Course', at=at,
@@ -348,9 +350,17 @@ def course_confirm(store, item_id: str, token: str | None) -> dict:
                         status_now=(body or {}).get('status') if isinstance(body, dict) else None)
     if st in (401, 403):
         raise FeedError(502, 'course_refused', f'The course service refused the approval ({st})')
-    if st != 200 or not isinstance(body, dict) or body.get('item_id') != item_id:
+    if (st != 200 or not isinstance(body, dict) or body.get('ok') is not True or body.get('error')
+            or body.get('item_id') != item_id or body.get('tenant', tenant) != tenant
+            or body.get('status') not in ('done', 'awaiting_verify')
+            or body.get('to', body['status']) != body['status']
+            or body.get('from', 'awaiting_client') not in ('awaiting_client', 'queued')):
         raise FeedError(502, 'course_unreachable', 'The course service did not confirm the approval')
-    return {'system': 'course', 'item_id': item_id, 'status': body.get('status'), 'changed': body.get('changed')}
+    if body.get('changed') is False and body['status'] == 'done':
+        raise FeedError(409, 'already_confirmed', 'This step was already completed. Refresh to see its status.')
+    if body.get('changed') is not True:
+        raise FeedError(502, 'course_unreachable', 'The course service did not confirm the approval')
+    return {'system': 'course', 'item_id': item_id, 'status': body['status'], 'changed': True}
 
 
 # ── adapter: canvas (this container's own manifest) ──────────────────────────────────────────
@@ -421,6 +431,11 @@ def post_card_id(post_id: str) -> str:
 _POST_STATUS = {'deliverable': 'delivered', 'notice': 'info', 'media': 'delivered', 'approval': 'open'}
 
 
+def _reply_update(pid, at, mine, text):
+    return {'id': 'p' + pid[:12], 'at': at, 'by': 'you' if mine else 'your assistant',
+            'kind': 'update', 'text': text, 'full': True}
+
+
 def deliverables_source(store, now) -> dict:
     """One card per agent post that is not a reply; replies and owner comments become updates on the card
     they answer (returned under `replies`, attached once every source is projected)."""
@@ -442,8 +457,7 @@ def deliverables_source(store, now) -> dict:
             if d.get('status') == 'withdrawn':
                 text = '(withdrawn) ' + text
             replies.setdefault(target, []).append({
-                'id': f'p{p["id"][:12]}', 'at': p['at'], 'by': 'you' if mine else 'your assistant',
-                'kind': 'update', 'text': text, 'full': True, '_comment': mine, '_post': p['id']})
+                **_reply_update(p['id'], p['at'], mine, text), '_comment': mine, '_post': p['id']})
             continue
         withdrawn = d.get('status') == 'withdrawn' or p['id'] in superseded
         kind = d.get('kind') if d.get('kind') in _POST_STATUS else 'notice'
@@ -834,5 +848,22 @@ def act(store, cid, body, *, if_match, by, agent, token=None, sandbox=None) -> d
             clear = [k for k in clear if k in cur['data']]
             rec = store.update('feed_state', cur['rid'], patch, expected_version=version, by=by, agent=agent,
                                clear=clear or None)
-    out = get_card(store, cid, sandbox=sandbox)
+    # An action can remove its own card from the feed. Return the authorized snapshot with
+    # the committed changes, without another read that can fail or show a different version.
+    if verb in ('approve', 'comment'):
+        out = public_card(card)
+        out.update(mine=_mine(rec), state_version=rec['version'])
+        if verb == 'comment':
+            update = _reply_update(post['id'], post['created_at'], True, post['data']['body'])
+            updates = [*card['updates'], update]
+            out.update(updates=updates, update_count=len(updates),
+                       last_activity=max(card['last_activity'], update['at']))
+        else:
+            out.update(needs_you=False, verbs=[v for v in card['verbs'] if v != 'approve'])
+            if receipt['system'] == 'course':
+                status = receipt['status']
+                out.update(kind='notice', status=_COURSE_STATUS[status], at=now,
+                           last_activity=max(card['last_activity'], now), body=_confirmed_course_text(status))
+    else:
+        out = get_card(store, cid, sandbox=sandbox)
     return {'card': out, 'state_version': rec['version'], 'receipt': receipt, 'replayed': False}
