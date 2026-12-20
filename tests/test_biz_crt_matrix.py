@@ -140,7 +140,9 @@ ROUTES = {
     # and claim its paper is fine in the post itself.
     **{f'biz.soc_{e}': ((f'soc_{e}',), None) for e in (
         'create', 'send', 'approve', 'approve_bulk', 'unapprove', 'reject', 'request_changes', 'image_request', 'edit',
-        'media', 'schedule', 'comment', 'withdraw', 'restore', 'reuse', 'release', 'settings_put', 'postiz', 'postiz_sync')},
+        'media', 'schedule', 'comment', 'withdraw', 'restore', 'reuse', 'release', 'settings_put', 'postiz', 'postiz_sync',
+        'series_tick', 'series_create', 'series_approve', 'series_update', 'series_state', 'series_bulk', 'series_skip',
+        'series_reroll', 'series_remix')},
     # pack:ads approve flow (2026-12-07): the agent proposes an ads change, the owner approves / declines, the agent
     # withdraws. Writes only ads_proposal (route_owned) + ads_experiment, never a record the verdict reads
     'biz.ads_proposals': (('ads_propose',), None),
@@ -208,7 +210,7 @@ def test_matrix_covers_every_state_changing_route(h):
     # pack:social approve-bulk is one owner approval per item (each its own do_approve + activity row) and writes only
     # soc_post records; it is classified above like every other soc route
     assert sorted(e for e in found if re.search(r'batch|import|bulk', e)) == ['biz.import_sources',
-                                                                              'biz.soc_approve_bulk']
+                                                                              'biz.soc_approve_bulk', 'biz.soc_series_bulk']
     # only routes/biz.py opens the business store: no other route can write a record the verdict reads
     users = []
     for p in list(ROOT.glob('routes/*.py')) + list(ROOT.glob('services/**/*.py')) + [ROOT / 'server.py', ROOT / 'app.py']:
@@ -555,7 +557,20 @@ def _act(h, w, verb, t, actor, n):
                     'soc_restore': ('/restore', {}), 'soc_reuse': ('/reuse', {'version': 1, 'mode': 'reuse'}), 'soc_release': ('/release', {}),
                     'soc_postiz': ('/postiz', {'mode': 'dry_run', 'content_hash': '0' * 64}),
                     'soc_postiz_sync': ('/postiz-sync', {'postiz_post_id': 'cmxmatrix0000', 'postiz_state': 'PUBLISHED'})}
-            if verb == 'soc_approve_bulk':
+            if verb.startswith('soc_series_'):
+                mk = a.post('/soc/series', {'post_id': pid, 'cadence': 'weekly', **src})
+                sid = (mk.get_json() or {}).get('id') if mk.status_code == 201 else None
+                sbody = {'soc_series_tick': ('/soc/series/tick', {}), 'soc_series_create': ('/soc/series', {'post_id': pid, 'cadence': 'weekly'}),
+                         'soc_series_approve': (f'/soc/series/{sid}/approve', {}),
+                         'soc_series_update': (f'/soc/series/{sid}/update', {'cadence': 'monthly'}),
+                         'soc_series_state': (f'/soc/series/{sid}/state', {'state': 'paused'}),
+                         'soc_series_bulk': ('/soc/series/bulk', {'ids': [sid], 'action': 'pause'}),
+                         'soc_series_skip': (f'/soc/series/{sid}/skip-next', {}),
+                         'soc_series_reroll': (f'/soc/series/{sid}/reroll', {}),
+                         'soc_series_remix': (f'/soc/series/{sid}/remix-next', {})}
+                path, b = sbody[verb]
+                r = mk if verb == 'soc_series_create' else a.post(path, {**b, **src})
+            elif verb == 'soc_approve_bulk':
                 r = a.post('/soc/posts/approve-bulk', {'items': [{'id': pid, 'version': 1}]})
             elif verb == 'soc_settings_put':
                 r = a.c.put(B + '/soc/settings', json=a.body({'publisher_mode': 'dry_run'}), headers=a.hdr())

@@ -47,7 +47,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
+import random
 import re
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -70,10 +72,17 @@ from services.postiz_calendar import (
 )
 from services.postiz_connect import connect_block, fresh_link
 from services.safe_open import Anchored, UnsafePath
+from services.biz.packs import social_series as ser
+
+log = logging.getLogger(__name__)
 
 PACK = 'social'
 POST, VERSION, REQUEST, COMMENT, SETTINGS = 'soc_post', 'soc_version', 'soc_request', 'soc_comment', 'soc_settings'
-COLLECTIONS = (POST, VERSION, REQUEST, COMMENT, SETTINGS)
+SERIES = 'soc_series'
+COLLECTIONS = (POST, VERSION, REQUEST, COMMENT, SETTINGS, SERIES)
+SERIES_BY = 'system:series'            # who writes an occurrence: the repeat itself, never a person
+SERIES_RNG = random.SystemRandom()      # the server's own dice; tests replace it with a seeded one
+REPEAT_WARN_AFTER = 3                   # same words this many times in a row = say so
 
 PLATFORMS = ('facebook', 'instagram', 'google_business', 'youtube', 'tiktok', 'linkedin', 'x')
 PER_PLATFORM_KEYS = ('hook', 'copy', 'comment_question', 'contact_line', 'hashtags', 'first_comment', 'alt_text',
@@ -539,6 +548,7 @@ def card(store, post, by, role, settings, *, version=None):
         'approve_by': d.get('approve_by'), 'occasion': d.get('occasion'), 'labels': d.get('labels') or [],
         'note': d.get('note'), 'approvals': d.get('approvals') or [], 'released_at': d.get('released_at'),
         'postiz': d.get('postiz'), **postiz_card_fields(d.get('postiz')),
+        'series': d.get('series'), 'series_n': d.get('series_n'),
         'created_by': post.get('created_by'), 'created_at': post.get('created_at'),
         'updated_at': post.get('updated_at'), 'next_step': next_step(post, settings),
         'you': {'role': role, 'can_approve': you_can_approve,
@@ -958,6 +968,7 @@ def register_routes(bp, api, ctx):
         view = VIEW_ALIASES.get(request.args.get('view') or 'all', request.args.get('view') or 'all')
         if view not in VIEWS:
             raise _err(400, 'bad_view', 'view is one of ' + ', '.join(VIEWS))
+        series_tick(store, st)
         counts = {v: 0 for v in VIEWS}
         cards = []
         seen_ids = set()
@@ -1484,6 +1495,431 @@ def register_routes(bp, api, ctx):
                  diff={'version': p['data']['current_version'], 'content_hash': v['content_hash']})
         return out(store, p, by, role, st)
 
+    # ── repeating posts (series): one approved post, once per week / month / range, on a day the server picks ──
+    def _d(raw):
+        try:
+            return date.fromisoformat(str(raw)) if raw else None
+        except ValueError:
+            return None
+
+    def occurrences(store, s):
+        return sorted(_all(store, POST, where={'series': s['id']}), key=lambda p: p['data'].get('series_n') or 0)
+
+    def make_occurrence(store, st, s, when, window_last):
+        """A new post for this window. Identical words = it goes out under the owner's one approval of the series;
+        the approval is recorded as the owner's own, tied to the content hash; anything changed later resets it."""
+        d = s['data']
+        tmpl = store.get(VERSION, d['template_version'])
+        td = tmpl['data']
+        n = len(occurrences(store, s)) + 1
+        v = {k: td.get(k) for k in ('caption', 'hashtags', 'link', 'utm', 'media', 'per_platform', 'platforms')}
+        v.update({'n': 1, 'made_how': 'upload'})
+        v['content_hash'] = content_hash(v)
+        clean = {k: x for k, x in v.items() if x not in (None, '', [], {})}
+        z = ser.zone(d.get('tz')) or timezone.utc
+        post_by = datetime.combine(window_last, datetime.max.time().replace(microsecond=0), tzinfo=z)
+        pdata = {'title': d['title'], 'state': 'awaiting_approval', 'current_version': 1,
+                 'platforms': v.get('platforms') or [], 'scheduled_at': _iso(when), 'tz': d.get('tz') or 'UTC',
+                 'post_by': _iso(post_by.astimezone(timezone.utc)), 'series': s['id'], 'series_n': n}
+        post = store.create(POST, pdata, by=SERIES_BY, agent=False, via_pack=True, route=True)
+        ver = store.create(VERSION, {**clean, 'post': post['id']}, by=SERIES_BY, agent=False, via_pack=True, route=True)
+        post = store.update(POST, post['id'], {'current_version_id': ver['id']}, expected_version=post['version'],
+                            by=SERIES_BY, agent=False, via_pack=True, route=True)
+        store.note_activity(collection=POST, record_id=post['id'], type_='soc_created', by=SERIES_BY,
+                            diff={'version': 1, 'content_hash': v['content_hash'], 'title': d['title'],
+                                  'series': s['id'], 'n': n})
+        same = d.get('approved_hash') and d['approved_hash'] == v['content_hash'] == td.get('content_hash')
+        owners = sorted(approvers(st))
+        if same and d.get('approved_by') and st['approvers_rule'] != 'all' and d['approved_by'] in (approvers(st) | delegates(st)):
+            entry = {'by': d['approved_by'], 'at': _iso(_now()), 'version': 1, 'role': 'owner', 'via_series': s['id']}
+            post = store.update(POST, post['id'], {'approvals': [entry], 'state': 'approved'},
+                                expected_version=post['version'], by=SERIES_BY, agent=False, via_pack=True, route=True)
+            store.note_activity(collection=POST, record_id=post['id'], type_='soc_approved', by=d['approved_by'],
+                                diff={'version': 1, 'content_hash': v['content_hash'], 'role': 'owner', 'complete': True,
+                                      'rule': st['approvers_rule'], 'self_approved': False, 'via_series': s['id']})
+        return post
+
+    def _series_zone_today(s, now):
+        z = ser.zone(s['data'].get('tz')) or timezone.utc
+        return now.astimezone(z).date()
+
+    def _pick(s, first, last, today, rng):
+        d = s['data']
+        return ser.pick_moment(d['cadence'], first, last, today, pick=d.get('pick') or 'random', day=d.get('day'),
+                               time_from=d.get('time_from'), time_to=d.get('time_to'), tz=d.get('tz'), rng=rng,
+                               ends_on=_d(d.get('ends_on')))
+
+    def open_window(store, st, s, now, rng):
+        """Open the window that holds today, once: pick its day NOW (server side), keep it, make its post."""
+        d = s['data']
+        if d.get('state') != 'active':
+            return s
+        today = _series_zone_today(s, now)
+        starts = _d(d.get('starts_on')) or today
+        ends = _d(d.get('ends_on'))
+        if ends and today > ends:
+            return store.update(SERIES, s['id'], {'state': 'ended'}, expected_version=s['version'], by=SERIES_BY,
+                                via_pack=True, route=True)
+        if today < starts:
+            return s
+        first, last = ser.window_for(d['cadence'], starts, d.get('window_days'), today)
+        if d.get('win_start') == first.isoformat():
+            return s
+        when = None if d.get('skip_next') else _pick(s, first, last, today, rng)
+        patch = {'win_start': first.isoformat(), 'win_end': last.isoformat(), 'skip_next': False}
+        try:                                            # claim the window first: two workers never both open it
+            s = store.update(SERIES, s['id'], patch, expected_version=s['version'], by=SERIES_BY, via_pack=True,
+                             route=True, clear=['next_at', 'next_post'])
+        except SchemaError as exc:
+            if exc.status == 409:
+                return store.get(SERIES, s['id'])
+            raise
+        if when is None:
+            return s
+        post = make_occurrence(store, st, s, when, last)
+        return store.update(SERIES, s['id'], {'next_at': _iso(when), 'next_post': post['id']},
+                            expected_version=s['version'], by=SERIES_BY, via_pack=True, route=True)
+
+    def series_tick(store, st, now=None, rng=None):
+        """Open every due window. Cheap and safe to repeat: called when posts / the calendar / the list are read
+        and by POST /series/tick. Never raises into a read."""
+        n = 0
+        try:
+            for s in list(_all(store, SERIES)):
+                if s['data'].get('state') == 'active':
+                    before = s['data'].get('win_start')
+                    s2 = open_window(store, st, s, now or _now(), rng or SERIES_RNG)
+                    n += s2['data'].get('win_start') != before
+        except Exception:                               # pragma: no cover - a read must not fail on a repeat
+            log.exception('series tick failed')
+        return n
+
+    def series_card(store, s):
+        d, occ = s['data'], occurrences(store, s)
+        posted = [o for o in occ if effective_state(o) == 'published']
+        streak = 0
+        for o in reversed(posted):
+            if _version(store, o)['data'].get('content_hash') != d.get('approved_hash'):
+                break
+            streak += 1
+        warn = (f'This repeat has gone out {streak} times in a row with the same words. Remix the next one, or pause it.'
+                if d.get('approved_hash') and streak >= REPEAT_WARN_AFTER else None)
+        tv = store.get(VERSION, d['template_version'])['data']
+        nxt = None
+        if d.get('next_post'):
+            try:
+                np_ = store.get(POST, d['next_post'])
+                nxt = {'post': np_['id'], 'state': effective_state(np_), 'scheduled_at': np_['data'].get('scheduled_at')}
+            except SchemaError:
+                nxt = None
+        sv = None
+        try:                                            # the version of the source post a copy action would act on
+            sv = store.get(POST, d['source_post'])['data'].get('current_version') if d.get('source_post') else None
+        except SchemaError:
+            pass
+        return {'id': s['id'], 'record_version': s['version'], 'source_version': sv, 'title': d.get('title'), 'state': d.get('state'),
+                'cadence': d.get('cadence'), 'window_days': d.get('window_days'), 'pick': d.get('pick') or 'random',
+                'day': d.get('day'), 'time_from': d.get('time_from'), 'time_to': d.get('time_to'), 'tz': d.get('tz'),
+                'starts_on': d.get('starts_on'), 'ends_on': d.get('ends_on'), 'approved': bool(d.get('approved_hash')),
+                'approved_by': d.get('approved_by'), 'window': {'start': d.get('win_start'), 'end': d.get('win_end')},
+                'next_at': d.get('next_at') if d.get('state') == 'active' else None, 'next': nxt,
+                'skip_next': bool(d.get('skip_next')), 'rerolls': d.get('rerolls') or 0,
+                'last_posted': [{'post': o['id'], 'at': o['data'].get('scheduled_at')} for o in posted[-3:]][::-1],
+                'posted_count': len(posted), 'turns': len(occ), 'same_in_a_row': streak, 'warning': warn,
+                'platforms': tv.get('platforms') or [], 'source_post': d.get('source_post'),
+                'caption': (tv.get('caption') or '')[:400], 'created_by': s.get('created_by')}
+
+    def _series_fields(b, cur=None):
+        """Validated cadence settings from a request body (partial for an update); plain-words 422s."""
+        out = {}
+        c = dict(cur or {})
+        for k in ('cadence', 'pick', 'time_from', 'time_to', 'tz', 'starts_on', 'ends_on', 'window_days', 'day'):
+            if k in b:
+                out[k] = b[k]
+        c.update(out)
+        if 'cadence' in c or not cur:
+            msg = ser.clamp_check(c.get('cadence'), c.get('window_days'))
+            if msg:
+                raise _err(422, 'bad_cadence', msg)
+        if c.get('pick', 'random') not in ser.PICKS:
+            raise _err(422, 'bad_pick', 'pick is random or fixed')
+        if c.get('pick') == 'fixed' and c.get('day') is None:
+            raise _err(422, 'day_required', 'A fixed day needs the day')
+        if c.get('day') is not None and (not isinstance(c['day'], int) or isinstance(c['day'], bool) or not 0 <= c['day'] <= 366):
+            raise _err(422, 'bad_day', 'day is a whole number')
+        for k in ('time_from', 'time_to'):
+            if c.get(k) and ser.parse_hhmm(c[k]) is None:
+                raise _err(422, 'bad_time', f'{k} is a time like 09:30')
+        if c.get('tz') and ser.zone(c['tz']) is None:
+            raise _err(422, 'bad_tz', 'That time zone is not known')
+        for k in ('starts_on', 'ends_on'):
+            if c.get(k) and _d(c[k]) is None:
+                raise _err(422, 'bad_date', f'{k} is a day like 2027-01-31')
+        if c.get('starts_on') and c.get('ends_on') and _d(c['ends_on']) < _d(c['starts_on']):
+            raise _err(422, 'ends_before_start', 'The last day is before the first day')
+        for k in list(out):
+            if out[k] in (None, ''):
+                del out[k]
+        return out, {k for k in ('ends_on', 'time_to', 'day', 'window_days') if k in b and b[k] in (None, '')}
+
+    def _series_for(store, sid):
+        return store.get(SERIES, sid)
+
+    def _series_out(store, s, status=200, **extra):
+        return jsonify({**series_card(store, s), **extra}), status
+
+    def _withdraw_open(store, s, why):
+        """Take the window's queued post out (kept, never deleted) when a repeat is paused / turned off."""
+        pid = s['data'].get('next_post')
+        if not pid:
+            return
+        try:
+            p = store.get(POST, pid)
+        except SchemaError:
+            return
+        if p['data'].get('state') in PRE_PUBLISH:
+            move(store, p, {'state': 'withdrawn', 'withdrawn_from': p['data']['state']}, by=SERIES_BY, agent=False,
+                 source=None, event='soc_withdrawn', diff={'from': p['data']['state'], 'reason': why},
+                 clear=['approvals'] if p['data'].get('approvals') else None)
+
+    def _reopen(store, st, s):
+        """Forget the current window so the next tick opens it again (new cadence, resume, or a re-pick)."""
+        s = store.update(SERIES, s['id'], {}, expected_version=s['version'], by=SERIES_BY, via_pack=True, route=True,
+                         clear=['win_start', 'win_end', 'next_at', 'next_post'])
+        return open_window(store, st, s, _now(), SERIES_RNG)
+
+    @route('/series', ['GET'], 'series_list')
+    def series_list():
+        store, st, by, agent, role = who()
+        series_tick(store, st)
+        sort = request.args.get('sort') or 'next'
+        if sort not in ('next', 'status', 'platform'):
+            raise _err(400, 'bad_sort', 'sort is next, status or platform')
+        cards = [series_card(store, s) for s in _all(store, SERIES)]
+        counts = {k: sum(c['state'] == k for c in cards) for k in ('active', 'paused', 'ended')}
+        counts['too_repetitive'] = sum(bool(c['warning']) for c in cards)
+        if request.args.get('state'):
+            cards = [c for c in cards if c['state'] == request.args['state']]
+        if request.args.get('platform'):
+            cards = [c for c in cards if request.args['platform'] in c['platforms']]
+        order = {'active': 0, 'paused': 1, 'ended': 2}
+        nxt = lambda c: (c['next_at'] is None, c['next_at'] or '')
+        key = {'next': lambda c: (order[c['state']] == 2, nxt(c)),
+               'status': lambda c: (order[c['state']], nxt(c)),
+               'platform': lambda c: ((c['platforms'] or ['~'])[0], nxt(c))}[sort]
+        cards.sort(key=key)
+        return jsonify({'series': cards, 'counts': counts, 'sort': sort, 'you': {'role': role, 'by': by}})
+
+    @route('/series/tick', ['POST'], 'series_tick')
+    def series_tick_route():
+        store, st, by, agent, role = who()
+        return jsonify({'opened': series_tick(store, st)})
+
+    @route('/series/<sid>', ['GET'], 'series_get')
+    def series_get(sid):
+        store, st, by, agent, role = who()
+        return _series_out(store, _series_for(store, sid))
+
+    @route('/series', ['POST'], 'series_create')
+    def series_create():
+        store, st, by, agent, role = who()
+        need(role, ('owner', 'delegate', 'team'), 'make a post repeat')
+        b = ctx.body()
+        src_post = _post(store, str(b.get('post_id') or ''))
+        fields, _ = _series_fields(b)
+        tz = fields.get('tz') or 'UTC'
+        today = _now().astimezone(ser.zone(tz) or timezone.utc).date()
+        ver = _version(store, src_post)
+        data = {'title': str(b.get('title') or src_post['data'].get('title') or 'Repeating post')[:300],
+                'state': 'active', 'cadence': fields['cadence'], 'pick': fields.get('pick', 'random'), 'tz': tz,
+                'time_from': fields.get('time_from', '09:00'), 'time_to': fields.get('time_to', fields.get('time_from', '09:00')),
+                'starts_on': fields.get('starts_on') or today.isoformat(), 'source_post': src_post['id'],
+                'template_version': ver['id']}
+        for k in ('window_days', 'day', 'ends_on'):
+            if k in fields:
+                data[k] = fields[k]
+        if data['cadence'] == 'range' and 'window_days' not in data:
+            raise _err(422, 'bad_cadence', 'a range needs its number of days (window_days)')
+        s = store.create(SERIES, data, by=by, agent=False, via_pack=True, route=True)
+        store.note_activity(collection=SERIES, record_id=s['id'], type_='soc_series_created', by=by,
+                            diff={'cadence': data['cadence'], 'from_post': src_post['id']})
+        if b.get('approve') is True:
+            s = do_series_approve(store, st, s, by, role)
+        return _series_out(store, s, 201)
+
+    def do_series_approve(store, st, s, by, role):
+        need(role, ('owner', 'delegate'), 'approve a repeat')
+        if by == s.get('created_by') and not may_self_approve(st, by):
+            raise _err(403, 'approver_is_creator', 'The person who set up a repeat does not approve it')
+        h = store.get(VERSION, s['data']['template_version'])['data'].get('content_hash')
+        s = store.update(SERIES, s['id'], {'approved_hash': h, 'approved_by': by, 'approved_at': _iso(_now())},
+                         expected_version=s['version'], by=by, agent=False, via_pack=True, route=True)
+        store.note_activity(collection=SERIES, record_id=s['id'], type_='soc_series_approved', by=by,
+                            diff={'content_hash': h, 'role': role})
+        return s
+
+    @route('/series/<sid>/approve', ['POST'], 'series_approve')
+    def series_approve(sid):
+        store, st, by, agent, role = who()
+        s = do_series_approve(store, st, _series_for(store, sid), by, role)
+        return _series_out(store, s)
+
+    @route('/series/<sid>/update', ['POST'], 'series_update')
+    def series_update(sid):
+        store, st, by, agent, role = who()
+        need(role, ('owner', 'delegate', 'team'), 'change a repeat')
+        s, b = _series_for(store, sid), ctx.body()
+        fields, clears = _series_fields(b, s['data'])
+        if not fields and not clears:
+            raise _err(422, 'nothing_to_change', 'Send the cadence, window, day, times, time zone or last day')
+        new = {**fields}
+        if 'title' in b and isinstance(b['title'], str) and b['title'].strip():
+            new['title'] = b['title'].strip()[:300]
+        s = store.update(SERIES, s['id'], new, expected_version=s['version'], by=by, agent=False, via_pack=True,
+                         route=True, clear=sorted(clears) or None)
+        store.note_activity(collection=SERIES, record_id=s['id'], type_='soc_series_changed', by=by,
+                            diff={'changed': sorted(set(new) | clears)})
+        if any(k in b for k in ('cadence', 'window_days', 'pick', 'day', 'time_from', 'time_to', 'tz', 'starts_on')) \
+                and s['data'].get('state') == 'active':
+            _withdraw_open(store, s, 'the repeat was changed')
+            s = _reopen(store, st, s)
+        return _series_out(store, s)
+
+    def set_state(store, st, s, to, by):
+        if to not in ('active', 'paused', 'ended'):
+            raise _err(422, 'bad_state', 'state is active, paused or ended')
+        cur = s['data'].get('state')
+        if cur == to:
+            return s
+        s = store.update(SERIES, s['id'], {'state': to}, expected_version=s['version'], by=by, agent=False,
+                         via_pack=True, route=True)
+        store.note_activity(collection=SERIES, record_id=s['id'], type_='soc_series_state', by=by,
+                            diff={'from': cur, 'to': to})
+        if to != 'active':
+            _withdraw_open(store, s, 'the repeat was ' + ('paused' if to == 'paused' else 'turned off'))
+            s = store.update(SERIES, s['id'], {}, expected_version=s['version'], by=by, agent=False, via_pack=True,
+                             route=True, clear=['win_start', 'win_end', 'next_at', 'next_post'])
+        else:
+            s = open_window(store, st, s, _now(), SERIES_RNG)
+        return s
+
+    @route('/series/<sid>/state', ['POST'], 'series_state')
+    def series_state(sid):
+        store, st, by, agent, role = who()
+        need(role, ('owner', 'delegate', 'team'), 'pause or turn off a repeat')
+        s = set_state(store, st, _series_for(store, sid), ctx.body().get('state'), by)
+        return _series_out(store, s)
+
+    @route('/series/bulk', ['POST'], 'series_bulk')
+    def series_bulk():
+        store, st, by, agent, role = who()
+        need(role, ('owner', 'delegate', 'team'), 'pause or turn off repeats')
+        b = ctx.body()
+        ids, action = b.get('ids'), b.get('action')
+        if not isinstance(ids, list) or not ids or len(ids) > 50 or not all(isinstance(i, str) for i in ids):
+            raise _err(422, 'bad_items', 'ids is a list of series ids (up to 50)')
+        to = {'pause': 'paused', 'resume': 'active', 'off': 'ended'}.get(action)
+        if not to:
+            raise _err(422, 'bad_action', 'action is pause, resume or off')
+        results = []
+        for i in ids:
+            try:
+                s = set_state(store, st, _series_for(store, i), to, by)
+                results.append({'id': i, 'ok': True, 'state': s['data']['state']})
+            except SchemaError as exc:
+                results.append({'id': i, 'ok': False, 'code': exc.code, 'error': exc.message})
+        return jsonify({'results': results, 'changed': sum(r['ok'] for r in results)})
+
+    @route('/series/<sid>/skip-next', ['POST'], 'series_skip')
+    def series_skip(sid):
+        store, st, by, agent, role = who()
+        need(role, ('owner', 'delegate', 'team'), 'skip a repeat')
+        s = _series_for(store, sid)
+        if s['data'].get('state') != 'active':
+            raise _err(409, 'bad_state', 'Only a running repeat can skip its next post')
+        _withdraw_open(store, s, 'skipped')
+        s = store.update(SERIES, s['id'], {'skip_next': True}, expected_version=s['version'], by=by, agent=False,
+                         via_pack=True, route=True, clear=['next_at', 'next_post'])
+        store.note_activity(collection=SERIES, record_id=s['id'], type_='soc_series_skipped', by=by,
+                            diff={'window': s['data'].get('win_start')})
+        return _series_out(store, s)
+
+    @route('/series/<sid>/reroll', ['POST'], 'series_reroll')
+    def series_reroll(sid):
+        """Switch up the dates: pick a new random day inside this window (or a day by hand) for the queued post."""
+        store, st, by, agent, role = who()
+        need(role, ('owner', 'delegate', 'team'), 'change a repeat\'s date')
+        s, b = _series_for(store, sid), ctx.body()
+        d = s['data']
+        if d.get('state') != 'active':
+            raise _err(409, 'bad_state', 'Only a running repeat has a next date')
+        now = _now()
+        today = _series_zone_today(s, now)
+        first, last = ser.window_for(d['cadence'], _d(d.get('starts_on')) or today, d.get('window_days'), today)
+        if b.get('scheduled_at') is not None:
+            when = _dt(b['scheduled_at'])
+            if when is None:
+                raise _err(422, 'bad_datetime', 'scheduled_at must be an ISO date-time')
+            if when <= now:
+                raise _err(422, 'date_in_past', 'Pick a day that has not passed yet')
+            ends = _d(d.get('ends_on'))
+            z = ser.zone(d.get('tz')) or timezone.utc
+            if ends and when.astimezone(z).date() > ends:
+                raise _err(422, 'after_end', 'That day is after the last day of the repeat')
+            first, last = ser.window_for(d['cadence'], _d(d.get('starts_on')) or today, d.get('window_days'),
+                                         when.astimezone(z).date())
+        else:
+            when = _pick(s, first, last, today, SERIES_RNG)
+            if when is None:
+                raise _err(409, 'no_day_left', 'There is no day left in this window')
+        post = None
+        if d.get('next_post'):
+            p = store.get(POST, d['next_post'])
+            if p['data'].get('state') in PRE_PUBLISH:
+                post = move(store, p, {'scheduled_at': _iso(when), 'post_by': _iso(datetime.combine(
+                    last, datetime.max.time().replace(microsecond=0), tzinfo=ser.zone(d.get('tz')) or timezone.utc
+                ).astimezone(timezone.utc))}, by=by, agent=False, source=None, event='soc_rescheduled',
+                            diff={'from': p['data'].get('scheduled_at'), 'to': _iso(when), 'via': 'series_reroll'})
+            else:
+                raise _err(409, 'already_out', 'This window\'s post is already out')
+        else:
+            post = make_occurrence(store, st, s, when, last)
+        s = store.update(SERIES, s['id'], {'next_at': _iso(when), 'next_post': post['id'], 'win_start': first.isoformat(),
+                                           'win_end': last.isoformat(), 'skip_next': False,
+                                           'rerolls': (d.get('rerolls') or 0) + 1},
+                         expected_version=s['version'], by=by, agent=False, via_pack=True, route=True)
+        store.note_activity(collection=SERIES, record_id=s['id'], type_='soc_series_rerolled', by=by,
+                            diff={'to': _iso(when), 'by_hand': b.get('scheduled_at') is not None})
+        return _series_out(store, s)
+
+    @route('/series/<sid>/remix-next', ['POST'], 'series_remix')
+    def series_remix(sid):
+        """Ask the business's own agent to rework the NEXT post of this repeat; the reworked version goes back through
+        Approvals (the repeat's approval covers identical words only)."""
+        store, st, by, agent, role = who()
+        need(role, ('owner', 'delegate', 'team'), 'remix a repeat')
+        s, b = _series_for(store, sid), ctx.body()
+        d = s['data']
+        if d.get('state') != 'active':
+            raise _err(409, 'bad_state', 'Only a running repeat can be remixed')
+        if not d.get('next_post'):
+            today = _series_zone_today(s, _now())
+            first, last = ser.window_for(d['cadence'], _d(d.get('starts_on')) or today, d.get('window_days'), today)
+            when = _pick(s, first, last, today, SERIES_RNG)
+            if when is None:
+                raise _err(409, 'no_day_left', 'There is no day left in this window')
+            post = make_occurrence(store, st, s, when, last)
+            s = store.update(SERIES, s['id'], {'next_at': _iso(when), 'next_post': post['id'], 'win_start': first.isoformat(),
+                                               'win_end': last.isoformat(), 'skip_next': False},
+                             expected_version=s['version'], by=by, agent=False, via_pack=True, route=True)
+        post = store.get(POST, s['data']['next_post'])
+        ask = (b.get('notes') or '').strip() if isinstance(b.get('notes'), str) else ''
+        ask = ask or 'This repeating post has gone out with the same words. Rework it into a fresh version in our voice. Keep the facts true.'
+        post, req = file_request(store, st, post, by, False, role,
+                                 {'version': post['data']['current_version'], 'notes': 'Remix of a repeating post. ' + ask},
+                                 'change_text', 'soc_changes_requested')
+        return _series_out(store, s, request_id=req['id'], post=post['id'])
+
     # ── the agent's inbox, calendar, integrations ──
     @route('/responses', ['GET'], 'responses')
     def responses():
@@ -1516,6 +1952,7 @@ def register_routes(bp, api, ctx):
             raise _err(400, 'bad_query', 'from and to are dates (YYYY-MM-DD)')
         if t < f or (t - f).days > 400:
             raise _err(400, 'bad_query', 'to is after from, at most 400 days apart')
+        series_tick(store, st)
         days = {}
         for p in _all(store, POST):
             when = _dt(p['data'].get('scheduled_at'))

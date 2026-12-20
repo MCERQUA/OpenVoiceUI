@@ -85,6 +85,14 @@
       "type": "string",
       "label": "State before it was withdrawn"
     },
+    "series": {
+      "type": "string",
+      "label": "The repeating series this post is one turn of"
+    },
+    "series_n": {
+      "type": "integer",
+      "label": "Which turn of the series"
+    },
     "reused_from": {
       "type": "string",
       "label": "The post this one was copied from (reuse / repost / remix)"

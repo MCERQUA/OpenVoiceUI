@@ -357,7 +357,7 @@
     if (person && (has(PRE_PUBLISH, s) || s === 'expired')) v.push('withdraw');
     if (person && s === 'withdrawn') v.push('restore');
     // every post, in every state, can be copied: as it is, with a new date, or reworked by the agent
-    if (person) { v.push('reuse'); v.push('repost'); v.push('remix'); }
+    if (person) { v.push('reuse'); v.push('repost'); v.push('remix'); v.push('repeat'); }
     return v;
   }
   /** The tab a person lands on: what needs them first, else what is in flight, else everything. */
@@ -503,6 +503,25 @@
       svg('calendar') + '<span>' + (card.state === 'expired' ? 'Pick a new date' : card.scheduledAt ? 'Change the date' : 'Set a date') + '</span></button>';
   }
 
+  var CADENCE = { weekly: 'Once a week', monthly: 'Once a month', range: 'Once in every range of days' };
+  /** The fields of a repeat (new or changing): how often, which range, what time of day, until when. */
+  function repeatFields(c, id) {
+    c = c || { cadence: 'weekly', window_days: 14, time_from: '09:00', time_to: '12:00', ends_on: '' };
+    var opts = ['weekly', 'monthly', 'range'].map(function (k) {
+      return '<option value="' + k + '"' + (c.cadence === k ? ' selected' : '') + '>' + esc(CADENCE[k]) + '</option>';
+    }).join('');
+    return '<label class="jbs-label" for="jbs-rc-' + id + '">How often</label>' +
+      '<select id="jbs-rc-' + id + '" name="cadence" class="jbs-select">' + opts + '</select>' +
+      '<label class="jbs-label" for="jbs-rd-' + id + '">Days in a range (only for a range)</label>' +
+      '<input type="number" id="jbs-rd-' + id + '" name="window_days" min="2" max="366" value="' + esc(String(c.window_days || 14)) + '">' +
+      '<p class="jbs-hint">A random day inside each week, month or range is chosen for you when it starts, so the posts do not land on the same day every time.</p>' +
+      '<div class="jbs-when"><div><label class="jbs-label" for="jbs-rf-' + id + '">Earliest time</label>' +
+      '<input type="time" id="jbs-rf-' + id + '" name="time_from" value="' + esc(c.time_from || '09:00') + '"></div>' +
+      '<div><label class="jbs-label" for="jbs-rt-' + id + '">Latest time</label>' +
+      '<input type="time" id="jbs-rt-' + id + '" name="time_to" value="' + esc(c.time_to || '12:00') + '"></div></div>' +
+      '<label class="jbs-label" for="jbs-re-' + id + '">Stop after this day (empty = until you stop it)</label>' +
+      '<input type="date" id="jbs-re-' + id + '" name="ends_on" value="' + esc(c.ends_on || '') + '">';
+  }
   function formHtml(card, U) {
     var id = esc(card.id);
     if (U.form === 'changes') {
@@ -515,6 +534,12 @@
         '<textarea id="jbs-notes-' + id + '" name="notes" rows="3" maxlength="8000" required ' +
         'placeholder="For example: mention the winter special, and use the photo of the finished attic."></textarea>' +
         '<div class="jbs-actions"><button type="submit" class="jbs-btn jbs-btn--primary">Send the change</button>' +
+        '<button type="button" class="jbs-btn jbs-btn--ghost" data-jbs-cancel="' + id + '">Cancel</button></div></form>';
+    }
+    if (U.form === 'repeat') {
+      return '<form class="jbs-form" data-jbs-form="repeat" data-jbs-id="' + id + '">' + repeatFields(null, id) +
+        '<p class="jbs-hint">The owner approves the repeat once. Posts with the same words then go out on their own; any changed or remixed post comes back for approval. You can pause or stop it any time on the Repeating page.</p>' +
+        '<div class="jbs-actions"><button type="submit" class="jbs-btn jbs-btn--primary">Make it repeat</button>' +
         '<button type="button" class="jbs-btn jbs-btn--ghost" data-jbs-cancel="' + id + '">Cancel</button></div></form>';
     }
     if (U.form === 'repost') {
@@ -637,6 +662,7 @@
     if (has(verbs, 'reuse')) h.push(btn('reuse', 'ghost', 'refresh', 'Reuse as a new post', 'Copying'));
     if (has(verbs, 'repost')) h.push(btn('repost', 'ghost', 'calendar', 'Repost on a new date', 'Repost on a new date'));
     if (has(verbs, 'remix')) h.push(btn('remix', 'ghost', 'edit', 'Remix with your agent', 'Asking'));
+    if (has(verbs, 'repeat')) h.push(btn('repeat', 'ghost', 'refresh', 'Repeat this post', 'Repeat this post'));
     if (!h.length) return '';
     var why = whyLimited(card, verbs);
     return '<div class="jbs-actions">' + h.join('') + '</div>' + (why ? '<p class="jbs-hint" data-jbs-why>' + esc(why) + '</p>' : '');
@@ -752,7 +778,7 @@
   }
 
   function modeHtml(S) {
-    return '<div class="jbs-seg jbs-modes" role="tablist" aria-label="View">' + [['feed', 'feed', 'Posts'], ['calendar', 'calendar', 'Calendar']].map(function (m) {
+    return '<div class="jbs-seg jbs-modes" role="tablist" aria-label="View">' + [['feed', 'feed', 'Posts'], ['calendar', 'calendar', 'Calendar'], ['repeating', 'refresh', 'Repeating']].map(function (m) {
       var on = S.mode === m[0];
       return '<button type="button" role="tab" class="jbs-seg__btn' + (on ? ' is-active' : '') + '" aria-selected="' + on +
         '" data-jbs-mode="' + m[0] + '">' + svg(m[1]) + '<span>' + m[2] + '</span></button>';
@@ -780,6 +806,7 @@
   function bodyHtml(S, now) {
     if (S.gate || !S.loaded) return listHtml(S, now);
     if (S.mode === 'calendar') return calendarHtml(S, now);
+    if (S.mode === 'repeating') return seriesHtml(S);
     return tabsHtml(S) + listHtml(S, now);
   }
 
@@ -978,6 +1005,10 @@
       unapprove: function (id) { return call('POST', '/posts/' + enc(id) + '/unapprove', {}); },
       withdraw: function (id) { return call('POST', '/posts/' + enc(id) + '/withdraw', {}); },
       reuse: function (id, body) { return call('POST', '/posts/' + enc(id) + '/reuse', body || {}); },
+      series: function (sort, state) { return call('GET', '/series?sort=' + enc(sort || 'next') + (state ? '&state=' + enc(state) : '')); },
+      seriesMake: function (body) { return call('POST', '/series', body); },
+      seriesOp: function (id, op, body) { return call('POST', '/series/' + enc(id) + '/' + op, body || {}); },
+      seriesBulk: function (ids, action) { return call('POST', '/series/bulk', { ids: ids, action: action }); },
       restore: function (id) { return call('POST', '/posts/' + enc(id) + '/restore', {}); },
       release: function (id) { return call('POST', '/posts/' + enc(id) + '/release', {}); },
       approveBulk: function (items) { return call('POST', '/posts/approve-bulk', { items: items }); },
@@ -1014,6 +1045,101 @@
     };
   }
 
+  function repeatBody(val) {
+    var b = { cadence: val('cadence') || 'weekly', time_from: val('time_from') || '09:00', time_to: val('time_to') || val('time_from') || '09:00' };
+    if (b.cadence === 'range') b.window_days = parseInt(val('window_days'), 10) || 14;
+    if (val('ends_on')) b.ends_on = val('ends_on');
+    if (tzName()) b.tz = tzName();
+    return b;
+  }
+
+  // ── the Repeating page: every repeat, organised, with its controls ───────────────────────────────
+  var SSTATE = { active: ['ok', 'Running'], paused: ['warn', 'Paused'], ended: ['neutral', 'Turned off'] };
+  function sDay(iso) {
+    var d = iso ? new Date(iso) : null;
+    if (!d || isNaN(d.getTime())) return '';
+    return d.toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' }) + ', ' + d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  }
+  function cadenceText(c) {
+    var t = c.cadence === 'range' ? 'Once in every ' + (c.window_days || '?') + ' days' : (CADENCE[c.cadence] || c.cadence);
+    t += c.pick === 'fixed' ? ', on a set day' : ', on a random day';
+    if (c.time_from && c.time_to && c.time_from !== c.time_to) t += ' between ' + c.time_from + ' and ' + c.time_to;
+    else if (c.time_from) t += ' at ' + c.time_from;
+    return t + (c.ends_on ? ', until ' + c.ends_on : ', until stopped');
+  }
+  function seriesCardHtml(c, SU, role) {
+    var id = esc(c.id), st = SSTATE[c.state] || ['neutral', c.state], busy = SU.busy === c.id, f = SU.formId === c.id ? SU.form : null;
+    var person = role && role !== 'agent';
+    function b(op, kind, icon, label) {
+      return '<button type="button" class="jbs-btn jbs-btn--' + kind + '" data-jbs-sact="' + op + '" data-jbs-sid="' + id + '"' + (SU.busy ? ' disabled' : '') + '>' + svg(icon) + '<span>' + label + '</span></button>';
+    }
+    var next = c.state !== 'active' ? (c.state === 'paused' ? 'Paused. Nothing is queued.' : 'Turned off. Nothing is queued.')
+      : c.next_at ? 'Next: ' + sDay(c.next_at) + (c.next && c.next.state ? ' (' + String(c.next.state).replace(/_/g, ' ') + ')' : '')
+        : c.skip_next ? 'The next one is skipped.' : 'A day is picked when the next window starts.';
+    var last = c.last_posted && c.last_posted.length ? 'Last posted: ' + c.last_posted.map(function (x) { return sDay(x.at); }).join(' | ') : 'Not posted yet.';
+    var acts = [];
+    if (person) {
+      if (!c.approved && (role === 'owner' || role === 'delegate')) acts.push(b('approve', 'primary', 'check', 'Approve this repeat'));
+      if (c.state === 'active') {
+        acts.push(b('pause', 'ghost', 'lock', 'Pause'));
+        acts.push(b('reroll', 'ghost', 'refresh', 'Pick another day'));
+        acts.push(b('datebox', 'ghost', 'calendar', 'Pick the date'));
+        acts.push(b('skip', 'ghost', 'inbox', 'Skip the next one'));
+        acts.push(b('remixnext', 'ghost', 'edit', 'Remix the next one'));
+      } else acts.push(b('resume', 'primary', 'send', 'Turn it back on'));
+      acts.push(b('changebox', 'ghost', 'edit', 'Change how often'));
+      if (c.state !== 'ended') acts.push(b('off', 'ghost', 'alert', 'Turn the repeat off'));
+      acts.push(b('copy-reuse', 'ghost', 'refresh', 'Reuse as a new post'));
+      acts.push(b('copy-remix', 'ghost', 'edit', 'Remix with your agent'));
+      acts.push(b('copy-repost', 'ghost', 'calendar', 'Repost on a new date'));
+    }
+    var form = '';
+    if (f === 'change') form = '<form class="jbs-form" data-jbs-sform="update" data-jbs-sid="' + id + '">' + repeatFields(c, id) +
+      '<div class="jbs-actions"><button type="submit" class="jbs-btn jbs-btn--primary">Save the change</button><button type="button" class="jbs-btn jbs-btn--ghost" data-jbs-sact="closeform" data-jbs-sid="' + id + '">Cancel</button></div></form>';
+    if (f === 'date') form = '<form class="jbs-form" data-jbs-sform="date" data-jbs-sid="' + id + '"><div class="jbs-when"><div><label class="jbs-label" for="jbs-sd-' + id + '">Day</label>' +
+      '<input type="date" id="jbs-sd-' + id + '" name="date" required></div><div><label class="jbs-label" for="jbs-st-' + id + '">Time</label><input type="time" id="jbs-st-' + id + '" name="time" required value="09:00"></div></div>' +
+      '<div class="jbs-actions"><button type="submit" class="jbs-btn jbs-btn--primary">Use this date</button><button type="button" class="jbs-btn jbs-btn--ghost" data-jbs-sact="closeform" data-jbs-sid="' + id + '">Cancel</button></div></form>';
+    if (f === 'repost') form = '<form class="jbs-form" data-jbs-sform="repost" data-jbs-sid="' + id + '"><div class="jbs-when"><div><label class="jbs-label" for="jbs-sp-' + id + '">Day</label>' +
+      '<input type="date" id="jbs-sp-' + id + '" name="date" required></div><div><label class="jbs-label" for="jbs-spt-' + id + '">Time</label><input type="time" id="jbs-spt-' + id + '" name="time" required value="09:00"></div></div>' +
+      '<div class="jbs-actions"><button type="submit" class="jbs-btn jbs-btn--primary">Make the new post</button><button type="button" class="jbs-btn jbs-btn--ghost" data-jbs-sact="closeform" data-jbs-sid="' + id + '">Cancel</button></div></form>';
+    return '<article class="jbs-card jbs-series" data-jbs-scard="' + id + '">' +
+      '<div class="jbs-series__head">' + (person ? '<label class="jbs-schk"><input type="checkbox" data-jbs-ssel="' + id + '"' + (SU.sel[c.id] ? ' checked' : '') + '><span class="jbs-sr">Select ' + esc(c.title) + '</span></label>' : '') +
+      '<h3 class="jbs-post__title">' + esc(c.title) + '</h3>' + pillHtml(st[0], st[1]) + pillHtml(c.approved ? 'ok' : 'warn', c.approved ? 'Approved by the owner' : 'Needs the owner\'s approval') + '</div>' +
+      '<p class="jbs-hint">' + esc(cadenceText(c)) + (c.platforms && c.platforms.length ? '. ' + esc(c.platforms.map(function (p) { return PLATFORM[p] || p; }).join(', ')) : '') + '</p>' +
+      '<p class="jbs-series__next">' + esc(next) + '</p><p class="jbs-hint">' + esc(last) + '</p>' +
+      (c.warning ? noteHtml(c.warning, 'warn') : '') + (c.caption ? '<p class="jbs-caption">' + esc(c.caption) + '</p>' : '') +
+      (SU.fail && SU.failId === c.id ? noteHtml(SU.fail, 'warn') : '') + (SU.note && SU.noteId === c.id ? noteHtml(SU.note, 'ok') : '') +
+      (acts.length ? '<div class="jbs-actions"' + (busy ? ' aria-busy="true"' : '') + '>' + acts.join('') + '</div>' : '') + form + '</article>';
+  }
+  function seriesHtml(S) {
+    var SU = S.series;
+    if (!SU.loaded) return skeletonHtml();
+    if (SU.error) return emptyHtml('alert', 'Your repeating posts could not be loaded', 'Nothing is lost. Try again in a minute.',
+      '<button type="button" class="jbs-btn jbs-btn--primary" data-jbs-sact="reload">' + svg('refresh') + '<span>Try again</span></button>');
+    var cnt = SU.counts || {}, role = S.role;
+    var sorts = [['next', 'Next date'], ['status', 'Status'], ['platform', 'Platform']].map(function (m) {
+      return '<button type="button" class="jbs-seg__btn' + (SU.sort === m[0] ? ' is-active' : '') + '" aria-pressed="' + (SU.sort === m[0]) + '" data-jbs-ssort="' + m[0] + '"><span>' + m[1] + '</span></button>';
+    }).join('');
+    var head = '<div class="jbs-series__bar"><div class="jbs-seg" role="group" aria-label="Sort the repeats">' + sorts + '</div>' +
+      '<span class="jbs-hint">' + esc(plural(cnt.active || 0, 'running', 'running') + ', ' + (cnt.paused || 0) + ' paused, ' + (cnt.ended || 0) + ' turned off') + '</span></div>';
+    var ids = Object.keys(SU.sel).filter(function (k) { return SU.sel[k]; });
+    var bulk = role && role !== 'agent' && SU.items.length ? '<div class="jbs-actions jbs-series__bulk">' +
+      ['pause:Pause selected', 'resume:Turn selected back on', 'off:Turn selected off'].map(function (x) {
+        var kv = x.split(':');
+        return '<button type="button" class="jbs-btn jbs-btn--ghost" data-jbs-sbulk="' + kv[0] + '"' + (ids.length && !SU.busy ? '' : ' disabled') + '>' + esc(kv[1] + (ids.length ? ' (' + ids.length + ')' : '')) + '</button>';
+      }).join('') + '</div>' : '';
+    var warn = cnt.too_repetitive ? noteHtml(plural(cnt.too_repetitive, 'repeat has', 'repeats have') + ' gone out with the same words several times in a row. Remix the next one, or pause it.', 'warn') : '';
+    if (!SU.items.length) return head + emptyHtml('refresh', 'Nothing repeats yet', 'Open any post and press Repeat this post. It goes out once a week, a month or a range of days, on a day picked for you.');
+    var out = [], lastGroup = null;
+    SU.items.forEach(function (c) {
+      var g = SU.sort === 'status' ? (SSTATE[c.state] || [0, c.state])[1] : SU.sort === 'platform' ? ((c.platforms || [])[0] ? (PLATFORM[c.platforms[0]] || c.platforms[0]) : 'No platform') : null;
+      if (g !== null && g !== lastGroup) out.push('<h2 class="jbs-sgroup">' + esc(g) + '</h2>');
+      lastGroup = g;
+      out.push(seriesCardHtml(c, SU, role));
+    });
+    return head + warn + bulk + (SU.flash ? noteHtml(SU.flash, 'ok') : '') + '<div class="jbs-list">' + out.join('') + '</div>';
+  }
+
   // ── the controller (state + actions; no DOM, so it runs under test) ──────────────────────────────
   function createController(backend, render, opts) {
     opts = opts || {};
@@ -1021,7 +1147,8 @@
     var S = {
       view: opts.view || null, cards: [], counts: {}, role: null, settings: {}, ui: {}, loaded: false, gate: null,
       loadedAt: null, stale: false, signInHref: opts.signInHref || '/',
-      mode: opts.mode === 'calendar' ? 'calendar' : 'feed', flash: null,
+      mode: opts.mode === 'calendar' || opts.mode === 'repeating' ? opts.mode : 'feed', flash: null,
+      series: { loaded: false, items: [], counts: {}, sort: 'next', sel: {}, form: null, busy: null, error: false, note: null, fail: null },
       channels: { known: false, byPlatform: {} }, compose: { open: false },
       cal: { span: 'month', anchor: new Date(now0.getFullYear(), now0.getMonth(), 1), sel: ymd(now0), data: null, loaded: false, fail: false, picked: null }
     };
@@ -1299,15 +1426,89 @@
         draw();
       }, function (err) { u.busy = null; u.fail = err.message; draw(); });
     }
+    function loadSeries() {
+      var SU = S.series;
+      if (!backend.series) return Promise.resolve();
+      return backend.series(SU.sort).then(function (raw) {
+        SU.items = (raw && raw.series) || []; SU.counts = (raw && raw.counts) || {}; SU.loaded = true; SU.error = false;
+        Object.keys(SU.sel).forEach(function (k) { if (!SU.items.some(function (c) { return c.id === k; })) delete SU.sel[k]; });
+      }, function (err) { if (err.status === 401) { S.loaded = false; S.gate = 'signin'; } SU.loaded = true; SU.error = true; });
+    }
+    /** Turn a post into a repeat (the owner approves it once on the Repeating page). */
+    function makeSeries(postId, body) {
+      var u = ui(postId);
+      if (!backend.seriesMake || u.busy) return Promise.resolve();
+      u.busy = 'repeat'; u.fail = null; draw();
+      return backend.seriesMake(Object.assign({ post_id: postId }, body)).then(function () {
+        u.busy = null; u.form = null; u.notice = 'It repeats now. The owner approves it once on the Repeating page; then it runs on its own.';
+        return recount().then(function () { return loadSeries(); }).then(draw);
+      }, function (err) {
+        u.busy = null;
+        if (err.status === 401) { S.loaded = false; S.gate = 'signin'; draw(); return; }
+        u.fail = err.message; draw();
+      });
+    }
+    var SDONE = { approve: 'The repeat is approved. Posts with the same words go out under it.', pause: 'Paused. Nothing more is queued until you turn it back on.',
+      resume: 'Turned back on. A day is picked now.', off: 'Turned off. The repeat and its history are kept.', reroll: 'A new day is picked.',
+      date: 'That date is set for the next post.', skip: 'The next one is skipped.', remixnext: 'Your agent was asked to rework the next post. It comes back for approval.',
+      update: 'The repeat is changed.', reuse: 'A copy is saved as a new draft.', remix: 'A new draft is made and your agent was asked to rework the words.',
+      repost: 'A new post is saved for that day. It needs approval before it goes out.' };
+    function seriesAct(id, op, extra) {
+      var SU = S.series, c = SU.items.filter(function (x) { return x.id === id; })[0];
+      extra = extra || {};
+      if (!c || SU.busy) return Promise.resolve();
+      if (op === 'datebox' || op === 'changebox' || op === 'copy-repost') { SU.form = { datebox: 'date', changebox: 'change', 'copy-repost': 'repost' }[op]; SU.formId = id; SU.fail = null; draw(); return Promise.resolve(); }
+      if (op === 'closeform') { SU.form = null; draw(); return Promise.resolve(); }
+      var p;
+      if (op === 'approve') p = backend.seriesOp(id, 'approve');
+      else if (op === 'pause') p = backend.seriesOp(id, 'state', { state: 'paused' });
+      else if (op === 'resume') p = backend.seriesOp(id, 'state', { state: 'active' });
+      else if (op === 'off') p = backend.seriesOp(id, 'state', { state: 'ended' });
+      else if (op === 'skip') p = backend.seriesOp(id, 'skip-next');
+      else if (op === 'reroll') p = backend.seriesOp(id, 'reroll');
+      else if (op === 'date') p = backend.seriesOp(id, 'reroll', { scheduled_at: extra.when });
+      else if (op === 'remixnext') p = backend.seriesOp(id, 'remix-next');
+      else if (op === 'update') p = backend.seriesOp(id, 'update', extra.body || {});
+      else if (op === 'copy-reuse') p = backend.reuse(c.source_post, { mode: 'reuse', version: c.source_version });
+      else if (op === 'copy-remix') p = backend.reuse(c.source_post, { mode: 'remix', version: c.source_version });
+      else if (op === 'repost') p = backend.reuse(c.source_post, { mode: 'repost', version: c.source_version, scheduled_at: extra.when, tz: tzName() });
+      else return Promise.resolve();
+      var key = op.indexOf('copy-') === 0 ? op.slice(5) : op;
+      SU.busy = id; SU.fail = null; SU.note = null; draw();
+      return p.then(function () {
+        SU.busy = null; SU.form = null; SU.note = SDONE[key] || 'Done.'; SU.noteId = id;
+        return Promise.all([loadSeries(), recount()]).then(draw);
+      }, function (err) {
+        SU.busy = null;
+        if (err.status === 401) { S.loaded = false; S.gate = 'signin'; draw(); return; }
+        SU.fail = err.message; SU.failId = id; draw();
+      });
+    }
+    function seriesBulk(action) {
+      var SU = S.series, ids = Object.keys(SU.sel).filter(function (k) { return SU.sel[k]; });
+      if (!ids.length || SU.busy || !backend.seriesBulk) return Promise.resolve();
+      SU.busy = 'bulk'; draw();
+      return backend.seriesBulk(ids, action).then(function (r) {
+        SU.busy = null; SU.sel = {};
+        var bad = ((r && r.results) || []).filter(function (x) { return !x.ok; }).length;
+        SU.flash = ((r && r.changed) || 0) + (bad ? ' changed, ' + bad + ' could not be.' : ' changed.');
+        return loadSeries().then(draw);
+      }, function (err) { SU.busy = null; SU.flash = err.message; draw(); });
+    }
     return {
       state: S, load: load, poll: poll, act: act, openThread: openThread, create: create, upload: upload,
       replacePicture: replacePicture, bulkApprove: bulkApprove, togglePause: togglePause, togglePractice: togglePractice, mintShare: mintShare,
       slide: function (id, dir) { var u = ui(id), c = card(id); if (!c) return; u.slide = Math.min(Math.max((u.slide || 0) + dir, 0), c.media.length - 1); draw(); },
       copied: function (id) { ui(id).copied = true; draw(); },
       setMode: function (m) {
-        S.mode = m === 'calendar' ? 'calendar' : 'feed'; S.flash = null; draw();
+        S.mode = m === 'calendar' || m === 'repeating' ? m : 'feed'; S.flash = null; draw();
+        if (S.mode === 'repeating') return loadSeries().then(draw);
         return S.mode === 'calendar' ? loadCalendar().then(draw) : Promise.resolve();
       },
+      loadSeries: function () { return loadSeries().then(draw); },
+      makeSeries: makeSeries, seriesAct: seriesAct, seriesBulk: seriesBulk,
+      seriesSort: function (k) { S.series.sort = k; return loadSeries().then(draw); },
+      seriesSelect: function (id, on) { S.series.sel[id] = !!on; draw(); },
       calMove: function (dir) {
         return calGo(function () {
           var a = S.cal.anchor;
@@ -1469,6 +1670,16 @@
     '.jbs-when{display:grid;grid-template-columns:repeat(auto-fit,minmax(138px,1fr));gap:10px}',
     '.jbs-when>div{display:flex;flex-direction:column;gap:6px;min-width:0}',
     '.jbs-hint{margin:0;font-size:13px;color:var(--outline)}',
+    '.jbs-select{width:100%;min-height:44px;padding:8px 10px;border:1px solid var(--outline-variant);border-radius:var(--radius-control);background:var(--surface);color:var(--ink);font:inherit}',
+    '.jbs-series{display:flex;flex-direction:column;gap:10px;padding:16px}',
+    '.jbs-series__head{display:flex;align-items:center;flex-wrap:wrap;gap:10px}',
+    '.jbs-series__head .jbs-post__title{flex:1;min-width:160px;margin:0}',
+    '.jbs-series__next{margin:0;font-weight:600;color:var(--ink)}',
+    '.jbs-series__bar{display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:12px}',
+    '.jbs-series__bulk{flex-direction:row;flex-wrap:wrap;margin-bottom:12px}',
+    '.jbs-sgroup{font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--on-secondary-container);margin:18px 0 6px}',
+    '.jbs-schk{display:inline-flex;align-items:center;justify-content:center;min-width:44px;min-height:44px}',
+    '.jbs-schk input{width:20px;height:20px}',
     /* head extras */
     '.jbs-modes{margin:0 0 20px}',
     '.jbs-modes .jbs-seg__btn{gap:8px}',
@@ -1612,9 +1823,12 @@
     function cssId(id) { return global.CSS && global.CSS.escape ? global.CSS.escape(id) : id; }
     function focusIn(sel) { var f = el.querySelector(sel); if (f && f.focus) f.focus(); }
     el.addEventListener('click', function (e) {
-      var t = e.target.closest && e.target.closest('[data-jbs-view],[data-jbs-verb],[data-jbs-platform],[data-jbs-expand],[data-jbs-cancel],[data-jbs-thread],[data-jbs-refresh],[data-jbs-mode],[data-jbs-compose],[data-jbs-compose-close],[data-jbs-unpick],[data-jbs-cal],[data-jbs-span],[data-jbs-day],[data-jbs-pick],[data-jbs-slide],[data-jbs-bulk],[data-jbs-pause],[data-jbs-practice],[data-jbs-cleardate],[data-jbs-mint],[data-jbs-copy]');
+      var t = e.target.closest && e.target.closest('[data-jbs-view],[data-jbs-verb],[data-jbs-platform],[data-jbs-expand],[data-jbs-cancel],[data-jbs-thread],[data-jbs-refresh],[data-jbs-mode],[data-jbs-compose],[data-jbs-compose-close],[data-jbs-unpick],[data-jbs-cal],[data-jbs-span],[data-jbs-day],[data-jbs-pick],[data-jbs-slide],[data-jbs-bulk],[data-jbs-pause],[data-jbs-practice],[data-jbs-cleardate],[data-jbs-mint],[data-jbs-copy],[data-jbs-sact],[data-jbs-ssort],[data-jbs-sbulk]');
       if (!t || t === el || !el.contains(t)) return;
       var d = t.dataset;
+      if (d.jbsSact) return d.jbsSact === 'reload' ? ctl.loadSeries() : ctl.seriesAct(d.jbsSid, d.jbsSact);
+      if (d.jbsSsort) return ctl.seriesSort(d.jbsSsort);
+      if (d.jbsSbulk) return ctl.seriesBulk(d.jbsSbulk);
       if (d.jbsView) return ctl.setView(d.jbsView);
       if (d.jbsMode) return ctl.setMode(d.jbsMode);
       if (d.jbsPlatform) return ctl.setPlatform(d.jbsId, d.jbsPlatform);
@@ -1647,9 +1861,9 @@
         if (compose.scrollIntoView) compose.scrollIntoView({ block: 'start', behavior: 'auto' });
         return;
       }
-      if (d.jbsVerb === 'changes' || d.jbsVerb === 'comment' || d.jbsVerb === 'repost' || d.jbsVerb === 'schedule' || d.jbsVerb === 'edit' || d.jbsVerb === 'picture' || d.jbsVerb === 'reject' || d.jbsVerb === 'share') {
+      if (d.jbsVerb === 'changes' || d.jbsVerb === 'comment' || d.jbsVerb === 'repeat' || d.jbsVerb === 'repost' || d.jbsVerb === 'schedule' || d.jbsVerb === 'edit' || d.jbsVerb === 'picture' || d.jbsVerb === 'reject' || d.jbsVerb === 'share') {
         ctl.openForm(d.jbsId, d.jbsVerb);
-        focusIn('[data-jbs-card="' + cssId(d.jbsId) + '"] ' + ((d.jbsVerb === 'schedule' || d.jbsVerb === 'repost') ? 'input[type=date]' : 'textarea'));
+        focusIn('[data-jbs-card="' + cssId(d.jbsId) + '"] ' + ((d.jbsVerb === 'schedule' || d.jbsVerb === 'repost') ? 'input[type=date]' : d.jbsVerb === 'repeat' ? 'select' : 'textarea'));
         return;
       }
       if (d.jbsVerb) ctl.act(d.jbsId, d.jbsVerb);
@@ -1667,10 +1881,20 @@
     });
     el.addEventListener('change', function (e) {
       var f = e.target;
+      if (f && f.getAttribute && f.getAttribute('data-jbs-ssel')) { ctl.seriesSelect(f.getAttribute('data-jbs-ssel'), !!f.checked); return; }
       if (f && f.getAttribute && f.getAttribute('data-jbs-file') && f.files && f.files[0]) ctl.upload(f.files[0]);
       else if (f && f.getAttribute && f.getAttribute('data-jbs-card-file') && f.files && f.files[0]) ctl.replacePicture(f.getAttribute('data-jbs-card-file'), f.files[0]);
     });
     el.addEventListener('submit', function (e) {
+      var sf = e.target;
+      if (sf && sf.getAttribute && sf.getAttribute('data-jbs-sform')) {
+        e.preventDefault();
+        var sid = sf.getAttribute('data-jbs-sid'), sk = sf.getAttribute('data-jbs-sform');
+        var sval = function (name) { var x = sf.querySelector('[name="' + name + '"]'); return x ? x.value : ''; };
+        if (sk === 'update') ctl.seriesAct(sid, 'update', { body: repeatBody(sval) });
+        else { var sw = toIso(sval('date'), sval('time')); if (sw) ctl.seriesAct(sid, sk, { when: sw }); }
+        return;
+      }
       var f = e.target;
       if (!f || !f.getAttribute || !f.getAttribute('data-jbs-form')) return;
       e.preventDefault();
@@ -1685,6 +1909,8 @@
         if (sbad) { ctl.formFail(id, sbad, { date: val('date'), time: val('time') }); return; }
         var when = toIso(val('date'), val('time'));
         if (when) ctl.act(id, 'schedule', { when: when, note: val('note').trim() });
+      } else if (kind === 'repeat') {
+        ctl.makeSeries(id, repeatBody(val));
       } else if (kind === 'repost') {
         var rbad = momentProblem(val('date'), val('time'));
         if (rbad) { ctl.formFail(id, rbad, { date: val('date'), time: val('time') }); return; }
