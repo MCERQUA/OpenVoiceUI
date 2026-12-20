@@ -1161,7 +1161,7 @@ svc = BrowseService()
 # (even when a legacy shared key rejects bad keys). "log" / "enforce" are
 # reported only for the per-tenant posture. /health "auth_enforced" is true only
 # for per-tenant + enforce; that the fleet is actually enrolled is verified
-# outside the service (MIKE-AI scripts/browse-derive-keys.py verify).
+# outside the service, by the deployment's enrollment check.
 #
 # Keys are compared with hmac.compare_digest. The key travels in the
 # X-Browse-Key header; /session/stream also accepts ?key= for older callers, and
