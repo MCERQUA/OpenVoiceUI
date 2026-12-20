@@ -318,7 +318,8 @@ class EgressGuardProxy:
     }
 
     def __init__(self, host: str = "127.0.0.1", port: int = 0,
-                 connect_timeout: float = 15.0, upstream: dict | None = None):
+                 connect_timeout: float = 15.0, upstream: dict | None = None,
+                 vet_upstream: bool = False):
         self.host = host
         self.port = port
         self.connect_timeout = connect_timeout
@@ -326,6 +327,13 @@ class EgressGuardProxy:
         self.refused = 0
         self.upstream = upstream
         self._up = self._parse_upstream(upstream) if upstream else None
+        # A CALLER-supplied upstream passed the public-host check at start, but
+        # its name can re-resolve to an internal address later (rebinding):
+        # vet it again on every connect and connect to the vetted address. The
+        # operator's own BROWSE_PROXY_SERVER is trusted (it is a private
+        # tailnet address on purpose) and so is a BROWSE_ALLOWED_PROXY_HOSTS one.
+        self.vet_upstream = bool(vet_upstream and self._up and
+                                 self._up["host"].lower() not in _ALLOWED_PROXY_HOSTS)
 
     @staticmethod
     def _parse_upstream(upstream: dict) -> dict:
@@ -401,8 +409,12 @@ class EgressGuardProxy:
         if up["scheme"] == "https":
             import ssl
             ssl_ctx = ssl.create_default_context()
+        up_addr = up["host"]
+        if self.vet_upstream:
+            # _resolve raises EgressBlocked (-> 403) if any record is non-public.
+            up_addr = (await self._resolve(up["host"], up["port"]))[0]
         r, w = await asyncio.open_connection(
-            up["host"], up["port"], ssl=ssl_ctx,
+            up_addr, up["port"], ssl=ssl_ctx,
             server_hostname=up["host"] if ssl_ctx else None)
         try:
             if up["scheme"] == "socks5":
@@ -739,7 +751,9 @@ class BrowseService:
             residential = proxy or _build_proxy(sticky)
             guard = self.egress_guard
             if residential:
-                guard = EgressGuardProxy(upstream=residential)
+                # Only a caller-supplied proxy is re-vetted on connect.
+                guard = EgressGuardProxy(upstream=residential,
+                                         vet_upstream=bool(proxy))
                 await guard.start()
             ctx_kwargs["proxy"] = guard.playwright_proxy()
 

@@ -768,3 +768,77 @@ def test_e2e_proxied_session_cannot_reach_internal_hosts(monkeypatch):
     assert received == [], f"internal origin was contacted: {received!r}"
     assert SECRET.decode() not in frame_text
     assert targets and all(t.startswith("127.0.0.2:") for t in targets), targets
+
+
+def test_caller_proxy_host_is_vetted_again_at_connect_time(monkeypatch):
+    """A caller-supplied proxy passed the public-host check at /session/start,
+    but its name could re-resolve (DNS rebinding) to an internal address when
+    the guard later connects to it. The guard must vet it again and connect to
+    the vetted address. The operator's own BROWSE_PROXY_SERVER is trusted (it
+    is a private tailnet address on purpose) and is not vetted."""
+    _allow(monkeypatch, "127.0.0.1")
+
+    async def go():
+        received, targets = [], []
+        srv, oport = await _origin(received)
+        ssrv, sport = await _fake_socks5(targets)
+        real_gai = socket.getaddrinfo
+
+        async def fake_gai(host, port, *a, **kw):
+            if host == "rebind.test":       # passed the check earlier; now internal
+                return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.3", port))]
+            return real_gai(host, port, *a, **kw)
+        caller = bs.EgressGuardProxy(
+            upstream={"server": f"socks5://rebind.test:{sport}"}, vet_upstream=True)
+        trusted = bs.EgressGuardProxy(upstream={"server": f"socks5://127.0.0.3:{sport}"})
+        loop = asyncio.get_running_loop()
+        monkeypatch.setattr(loop, "getaddrinfo", fake_gai)
+        out = {}
+        for name, g in (("caller", caller), ("trusted", trusted)):
+            await g.start()
+            try:
+                out[name] = await _raw(g.port, (
+                    f"GET http://127.0.0.1:{oport}/p HTTP/1.1\r\nHost: x\r\n\r\n").encode())
+            finally:
+                await g.stop()
+        srv.close()
+        ssrv.close()
+        return out, targets
+    out, targets = _run(go())
+    assert out["caller"].startswith(b"HTTP/1.1 403"), out["caller"][:60]
+    assert SECRET in out["trusted"], "positive control: trusted upstream works"
+    assert len(targets) == 1
+
+
+def test_session_vets_caller_proxy_but_not_service_proxy(monkeypatch):
+    seen = []
+    real = bs.EgressGuardProxy.__init__
+
+    def spy(self, *a, **kw):
+        seen.append(kw.get("vet_upstream", False))
+        real(self, *a, **kw)
+    monkeypatch.setattr(bs.EgressGuardProxy, "__init__", spy)
+
+    class _Ctx:
+        def set_default_navigation_timeout(self, _ms): pass
+        async def new_page(self): return object()
+        async def new_cdp_session(self, _p): return types.SimpleNamespace(on=lambda *_a: None)
+        async def close(self): pass
+
+    class _Browser:
+        async def new_context(self, **kw): return _Ctx()
+
+    async def go():
+        svc = bs.BrowseService()
+        svc.browser = _Browser()
+        svc._wire_downloads = lambda *_a: None
+        async def _nav(*_a): pass
+        svc._navigate = _nav
+        seen.clear()
+        await svc.start_session("a", "about:blank", 8, 8, {"server": "http://203.0.113.5:8080"})
+        monkeypatch.setattr(bs, "PROXY_SERVER", "socks5://100.117.0.1:1080")
+        await svc.start_session("b", "about:blank", 8, 8, None)
+        await svc.stop_session("a")
+        await svc.stop_session("b")
+    _run(go())
+    assert seen == [True, False]
