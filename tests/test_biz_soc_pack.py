@@ -1410,6 +1410,90 @@ def test_series_reads_never_write_and_a_failed_open_is_resumed_not_lost(world, c
     assert len(_series_posts(a, s['id'])) == 1
 
 
+def test_series_a_failed_version_write_is_repaired_on_retry_never_adopted_half_made(world, clock, monkeypatch):
+    from services.biz.store import BizStore
+    a = world['a']
+    p, s = _owner_series(a)
+    real = BizStore.create
+    state = {'fail': True}
+
+    def flaky(self, coll, data, **kw):
+        if coll == 'soc_version' and kw.get('by') == 'system:series' and state['fail']:
+            state['fail'] = False
+            raise RuntimeError('disk hiccup')
+        return real(self, coll, data, **kw)
+    monkeypatch.setattr(BizStore, 'create', flaky)
+    t = a.team('POST', f'{S}/series/tick', json={}).get_json()
+    assert t['partial'] is True and t['opened'] == 0
+    t2 = a.team('POST', f'{S}/series/tick', json={}).get_json()
+    assert t2['partial'] is False
+    r = a.owner('GET', f'{S}/posts')
+    assert r.status_code == 200                                                    # no post left without its words
+    occ = _series_posts(a, s['id'])
+    assert len(occ) == 1 and occ[0]['state'] == 'approved'
+    g = a.owner('GET', f"{S}/posts/{occ[0]['id']}")
+    assert g.status_code == 200 and g.get_json()['content']['caption'] == 'Happy holidays from all of us'
+
+
+def test_series_a_failed_withdrawal_is_finished_by_the_retry_of_the_same_state(world, clock, monkeypatch):
+    from services.biz.store import BizStore
+    a = world['a']
+    p, s = _owner_series(a)
+    a.team('POST', f'{S}/series/tick', json={})
+    real = BizStore.update
+    state = {'fail': True}
+
+    def flaky(self, coll, rid, patch, **kw):
+        if coll == 'soc_post' and patch.get('state') == 'withdrawn' and state['fail']:
+            state['fail'] = False
+            raise RuntimeError('disk hiccup')
+        return real(self, coll, rid, patch, **kw)
+    monkeypatch.setattr(BizStore, 'update', flaky)
+    with pytest.raises(RuntimeError):
+        a.team('POST', f"{S}/series/{s['id']}/state", json={'state': 'paused'})   # the pause did not finish
+    assert [x['state'] for x in _series_posts(a, s['id'])] == ['approved']
+    r = a.team('POST', f"{S}/series/{s['id']}/state", json={'state': 'paused'})   # the retry says the same thing
+    assert r.status_code == 200 and r.get_json()['state'] == 'paused'
+    assert [x['state'] for x in _series_posts(a, s['id'])] == ['withdrawn']        # ... and now it really is finished
+    assert a.team('POST', f'{S}/series/tick', json={}).get_json()['errors'] == []
+    assert not [x for x in _series_posts(a, s['id']) if x['state'] in ('approved', 'awaiting_approval')]
+
+
+def test_series_a_date_picked_by_hand_or_by_chance_is_never_before_its_first_day(world, clock):
+    a = world['a']
+    p = _new(a)
+    s = _series(a, p, cadence='monthly', starts_on='2027-02-01')
+    s = _approve_series(a, s)
+    r = a.team('POST', f"{S}/series/{s['id']}/reroll", json={'scheduled_at': '2026-12-21T10:00:00Z'})
+    assert r.status_code == 422 and r.get_json()['code'] in ('before_start', 'outside_window')
+    assert _series_posts(a, s['id']) == []                                         # nothing reserved
+    r = a.team('POST', f"{S}/series/{s['id']}/reroll", json={})
+    assert r.status_code == 200
+    nxt = datetime.fromisoformat(r.get_json()['next_at'].replace('Z', '+00:00'))
+    assert nxt.date() >= _date(2027, 2, 1) and nxt.month == 2
+    ok = a.team('POST', f"{S}/series/{s['id']}/reroll", json={'scheduled_at': '2027-02-20T10:00:00Z'})
+    assert ok.status_code == 200
+    s2 = _series(a, _new(a), cadence='monthly', starts_on='2027-02-10')            # a start inside the month: not before it
+    r = a.team('POST', f"{S}/series/{s2['id']}/reroll", json={'scheduled_at': '2027-02-03T10:00:00Z'})
+    assert r.status_code == 422 and r.get_json()['code'] == 'before_start'
+
+
+def test_series_card_shows_the_version_a_copy_acts_on_and_says_when_the_post_moved_on(world, clock):
+    a = world['a']
+    p = _new(a)
+    s = _series(a, p)
+    assert s['source_version'] == 1 and s['source_changed'] is False
+    r = a.team('POST', f"{S}/posts/{p['id']}/edit", json={'version': 1, 'caption': 'A newer line'})
+    assert r.status_code == 200
+    card = a.team('GET', f"{S}/series/{s['id']}").get_json()
+    assert card['source_version'] == 1 and card['source_current'] == 2 and card['source_changed'] is True
+    assert card['preview']['caption'] == 'Happy holidays from all of us'           # what the card shows is what v1 said
+    before = len(a.owner('GET', f'{S}/posts').get_json()['posts'])
+    r = a.team('POST', f"{S}/posts/{p['id']}/reuse", json={'mode': 'reuse', 'version': card['source_version']})
+    assert r.status_code == 409 and r.get_json()['code'] == 'stale_version'        # never silently the unseen v2
+    assert len(a.owner('GET', f'{S}/posts').get_json()['posts']) == before
+
+
 def test_series_approval_is_bound_to_what_was_shown_and_a_refused_create_leaves_nothing(world, clock):
     a = world['a']
     p = _new(a)

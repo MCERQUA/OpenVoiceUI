@@ -1504,7 +1504,7 @@ def register_routes(bp, api, ctx):
     def occurrences(store, s):
         return sorted(_all(store, POST, where={'series': s['id']}), key=lambda p: p['data'].get('series_n') or 0)
 
-    def make_occurrence(store, st, s, when, window_last):
+    def make_occurrence(store, st, s, when, window_last, post=None):
         """A new post for this window. Identical words = it goes out under the owner's one approval of the series;
         the approval is recorded as the owner's own, tied to the content hash; anything changed later resets it."""
         d = s['data']
@@ -1518,13 +1518,26 @@ def register_routes(bp, api, ctx):
         pdata = {'title': d['title'], 'state': 'awaiting_approval', 'current_version': 1,
                  'platforms': v.get('platforms') or [], 'scheduled_at': _iso(when), 'tz': d.get('tz') or 'UTC',
                  'post_by': _post_by(s, window_last), 'series': s['id'], 'series_n': n}
-        post = store.create(POST, pdata, by=SERIES_BY, agent=False, via_pack=True, route=True)
-        ver = store.create(VERSION, {**clean, 'post': post['id']}, by=SERIES_BY, agent=False, via_pack=True, route=True)
-        post = store.update(POST, post['id'], {'current_version_id': ver['id']}, expected_version=post['version'],
-                            by=SERIES_BY, agent=False, via_pack=True, route=True)
-        store.note_activity(collection=POST, record_id=post['id'], type_='soc_created', by=SERIES_BY,
-                            diff={'version': 1, 'content_hash': v['content_hash'], 'title': d['title'],
-                                  'series': s['id'], 'n': n})
+        # Every step is safe to repeat: a retry finishes what a failed try left behind (`post` = that half-made one).
+        if post is None:
+            post = store.create(POST, pdata, by=SERIES_BY, agent=False, via_pack=True, route=True)
+        else:
+            n = post['data'].get('series_n') or n
+        have = None
+        if post['data'].get('current_version_id'):
+            try:
+                have = store.get(VERSION, post['data']['current_version_id'])
+            except SchemaError:
+                have = None
+        if have is None:
+            ver = store.create(VERSION, {**clean, 'post': post['id']}, by=SERIES_BY, agent=False, via_pack=True, route=True)
+            post = store.update(POST, post['id'], {'current_version_id': ver['id']}, expected_version=post['version'],
+                                by=SERIES_BY, agent=False, via_pack=True, route=True)
+            store.note_activity(collection=POST, record_id=post['id'], type_='soc_created', by=SERIES_BY,
+                                diff={'version': 1, 'content_hash': v['content_hash'], 'title': d['title'],
+                                      'series': s['id'], 'n': n})
+        elif post['data'].get('state') != 'awaiting_approval' or post['data'].get('approvals'):
+            return post                                    # already approved (or moved on): nothing left to finish
         same = d.get('approved_hash') and d['approved_hash'] == v['content_hash'] == td.get('content_hash')
         owners = sorted(approvers(st))
         if same and d.get('approved_by') and st['approvers_rule'] != 'all' and d['approved_by'] in (approvers(st) | delegates(st)):
@@ -1548,6 +1561,19 @@ def register_routes(bp, api, ctx):
         return ser.pick_moment(d['cadence'], first, last, today, pick=d.get('pick') or 'random', day=d.get('day'),
                                time_from=d.get('time_from'), time_to=d.get('time_to'), tz=d.get('tz'), rng=rng,
                                ends_on=_d(d.get('ends_on')), now=now or _now())
+
+    def _window_now(s, now):
+        """The window a pick may land in: the one holding today, or the FIRST one when the repeat has not started yet.
+        Never before the first day, never after the last."""
+        d = s['data']
+        today = _series_zone_today(s, now)
+        starts = _d(d.get('starts_on')) or today
+        anchor = max(today, starts)
+        first, last = ser.window_for(d['cadence'], starts, d.get('window_days'), anchor)
+        ends = _d(d.get('ends_on'))
+        if ends and anchor > ends:
+            raise _err(409, 'repeat_over', 'This repeat has reached its last day')
+        return first, last, anchor, starts, ends
 
     def _post_by(s, last):
         z = ser.zone(s['data'].get('tz')) or timezone.utc
@@ -1585,7 +1611,9 @@ def register_routes(bp, api, ctx):
             return s
         pb = _post_by(s, last)
         mine = [o for o in occurrences(store, s) if o['data'].get('post_by') == pb and o['data'].get('state') in PRE_PUBLISH]
-        post = mine[-1] if mine else make_occurrence(store, st, s, when, last)   # adopt one a failed try left behind
+        # adopt one a failed try left behind, but only after finishing it (its words, its link, its approval); a failure here
+        # leaves the window in error so the next tick tries again
+        post = make_occurrence(store, st, s, when, last, post=mine[-1] if mine else None)
         at = post['data'].get('scheduled_at') or _iso(when)
         return store.update(SERIES, s['id'], {'next_at': at, 'next_post': post['id']},
                             expected_version=s['version'], by=SERIES_BY, via_pack=True, route=True)
@@ -1624,12 +1652,13 @@ def register_routes(bp, api, ctx):
                 nxt = {'post': np_['id'], 'state': effective_state(np_), 'scheduled_at': np_['data'].get('scheduled_at')}
             except SchemaError:
                 nxt = None
-        sv = None
-        try:                                            # the version of the source post a copy action would act on
-            sv = store.get(POST, d['source_post'])['data'].get('current_version') if d.get('source_post') else None
+        sv, cur_sv = tv.get('n'), None                  # the version the card SHOWS (what the repeat was made from)
+        try:                                            # ... and whether the source post has moved on since
+            cur_sv = store.get(POST, d['source_post'])['data'].get('current_version') if d.get('source_post') else None
         except SchemaError:
             pass
-        return {'id': s['id'], 'record_version': s['version'], 'source_version': sv, 'title': d.get('title'), 'state': d.get('state'),
+        return {'id': s['id'], 'record_version': s['version'], 'source_version': sv, 'source_current': cur_sv,
+                'source_changed': bool(sv and cur_sv and sv != cur_sv), 'title': d.get('title'), 'state': d.get('state'),
                 'cadence': d.get('cadence'), 'window_days': d.get('window_days'), 'pick': d.get('pick') or 'random',
                 'day': d.get('day'), 'time_from': d.get('time_from'), 'time_to': d.get('time_to'), 'tz': d.get('tz'),
                 'starts_on': d.get('starts_on'), 'ends_on': d.get('ends_on'), 'approved': bool(d.get('approved_hash')),
@@ -1829,17 +1858,18 @@ def register_routes(bp, api, ctx):
         if to not in ('active', 'paused', 'ended'):
             raise _err(422, 'bad_state', 'state is active, paused or ended')
         cur = s['data'].get('state')
-        if cur == to:
-            return s
-        s = store.update(SERIES, s['id'], {'state': to}, expected_version=s['version'], by=by, agent=False,
-                         via_pack=True, route=True)
-        store.note_activity(collection=SERIES, record_id=s['id'], type_='soc_series_state', by=by,
-                            diff={'from': cur, 'to': to})
+        if cur != to:
+            s = store.update(SERIES, s['id'], {'state': to}, expected_version=s['version'], by=by, agent=False,
+                             via_pack=True, route=True)
+            store.note_activity(collection=SERIES, record_id=s['id'], type_='soc_series_state', by=by,
+                                diff={'from': cur, 'to': to})
         if to != 'active':
+            # reconcile EVERY time, even when the state already matches: a retry after a failed withdrawal finishes the job
             _withdraw_open(store, s, 'the repeat was ' + ('paused' if to == 'paused' else 'turned off'))
-            s = store.update(SERIES, s['id'], {}, expected_version=s['version'], by=by, agent=False, via_pack=True,
-                             route=True, clear=['win_start', 'win_end', 'next_at', 'next_post'])
-        else:
+            if any(s['data'].get(k) for k in ('win_start', 'win_end', 'next_at', 'next_post')):
+                s = store.update(SERIES, s['id'], {}, expected_version=s['version'], by=by, agent=False, via_pack=True,
+                                 route=True, clear=['win_start', 'win_end', 'next_at', 'next_post'])
+        elif cur != to:
             s = open_window(store, st, s, _now(), SERIES_RNG)
         return s
 
@@ -1894,8 +1924,7 @@ def register_routes(bp, api, ctx):
         if d.get('state') != 'active':
             raise _err(409, 'bad_state', 'Only a running repeat has a next date')
         now = _now()
-        today = _series_zone_today(s, now)
-        first, last = ser.window_for(d['cadence'], _d(d.get('starts_on')) or today, d.get('window_days'), today)
+        first, last, today, starts, _ends = _window_now(s, now)
         if b.get('scheduled_at') is not None:
             when = _dt(b['scheduled_at'])
             if when is None:
@@ -1906,6 +1935,8 @@ def register_routes(bp, api, ctx):
             z = ser.zone(d.get('tz')) or timezone.utc
             if ends and when.astimezone(z).date() > ends:
                 raise _err(422, 'after_end', 'That day is after the last day of the repeat')
+            if when.astimezone(z).date() < starts:
+                raise _err(422, 'before_start', f'This repeat starts on {starts.isoformat()}. Pick a day on or after it')
             if not first <= when.astimezone(z).date() <= last:     # one post per window: a hand-picked day stays inside it
                 raise _err(422, 'outside_window', f'Pick a day between {first.isoformat()} and {last.isoformat()}, this repeat\'s current window')
         else:
@@ -1943,8 +1974,7 @@ def register_routes(bp, api, ctx):
         if d.get('state') != 'active':
             raise _err(409, 'bad_state', 'Only a running repeat can be remixed')
         if not d.get('next_post'):
-            today = _series_zone_today(s, _now())
-            first, last = ser.window_for(d['cadence'], _d(d.get('starts_on')) or today, d.get('window_days'), today)
+            first, last, today, _st, _en = _window_now(s, _now())
             when = _pick(s, first, last, today, SERIES_RNG, _now())
             if when is None:
                 raise _err(409, 'no_day_left', 'There is no day left in this window')

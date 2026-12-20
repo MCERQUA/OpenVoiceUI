@@ -1090,9 +1090,11 @@
       } else acts.push(b('resume', 'primary', 'send', 'Turn it back on'));
       acts.push(b('changebox', 'ghost', 'edit', 'Change how often'));
       if (c.state !== 'ended') acts.push(b('off', 'ghost', 'alert', 'Turn the repeat off'));
-      acts.push(b('copy-reuse', 'ghost', 'refresh', 'Reuse as a new post'));
-      acts.push(b('copy-remix', 'ghost', 'edit', 'Remix with your agent'));
-      acts.push(b('copy-repost', 'ghost', 'calendar', 'Repost on a new date'));
+      if (!c.source_changed) {                       // copies are of the words SHOWN here; if the post moved on, say so instead
+        acts.push(b('copy-reuse', 'ghost', 'refresh', 'Reuse as a new post'));
+        acts.push(b('copy-remix', 'ghost', 'edit', 'Remix with your agent'));
+        acts.push(b('copy-repost', 'ghost', 'calendar', 'Repost on a new date'));
+      }
     }
     var form = '';
     if (f === 'change') form = '<form class="jbs-form" data-jbs-sform="update" data-jbs-sid="' + id + '">' + repeatFields(c, id) +
@@ -1119,7 +1121,7 @@
       '<h3 class="jbs-post__title">' + esc(c.title) + '</h3>' + pillHtml(st[0], st[1]) + pillHtml(c.approved ? 'ok' : 'warn', c.approved ? 'Approved by the owner' : 'Needs the owner\'s approval') + '</div>' +
       '<p class="jbs-hint">' + esc(cadenceText(c)) + (c.platforms && c.platforms.length ? '. ' + esc(c.platforms.map(function (p) { return PLATFORM[p] || p; }).join(', ')) : '') + '</p>' +
       '<p class="jbs-series__next">' + esc(next) + '</p><p class="jbs-hint">' + esc(last) + '</p>' +
-      (c.warning ? noteHtml(c.warning, 'warn') : '') + (c.caption ? '<p class="jbs-caption">' + esc(c.caption) + '</p>' : '') +
+      (c.warning ? noteHtml(c.warning, 'warn') : '') + (c.source_changed ? noteHtml('The post this repeat came from was edited after the repeat was made. This card still shows the words the repeat uses (version ' + esc(String(c.source_version)) + '). To reuse, remix or repost the newer words, open the post itself.', 'warn') : '') + (c.caption ? '<p class="jbs-caption">' + esc(c.caption) + '</p>' : '') +
       (SU.fail && SU.failId === c.id ? noteHtml(SU.fail, 'warn') : '') + (SU.note && SU.noteId === c.id ? noteHtml(SU.note, 'ok') : '') +
       (acts.length ? '<div class="jbs-actions"' + (busy ? ' aria-busy="true"' : '') + '>' + acts.join('') + '</div>' : '') + form + '</article>';
   }

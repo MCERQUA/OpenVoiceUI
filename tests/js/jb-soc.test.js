@@ -815,6 +815,17 @@ const LIST = 'GET /api/biz/v1/soc/posts?view=all';
         } finally { if (prev === undefined) delete process.env.TZ; else process.env.TZ = prev; }
     });
 
+    await test('Repeating page: a repeat whose post moved on explains it and offers no copy of unseen words', async () => {
+        const w = world({ [LIST]: [200, list([post()])], [SERIES_URL]: [200, SL([SER({ source_changed: true, source_version: 1, source_current: 2 })])], 'POST /api/biz/v1/soc/series/tick': [200, { opened: 0, errors: [], partial: false }] });
+        await w.ctl.load(false); await w.ctl.setMode('repeating');
+        const h = w.soc.bodyHtml(w.ctl.state);
+        assert.ok(h.includes('was edited after the repeat was made') && h.includes('version 1'));
+        assert.ok(!h.includes('data-jbs-sact="copy-reuse"') && !h.includes('data-jbs-sact="copy-remix"') && !h.includes('data-jbs-sact="copy-repost"'));
+        const w2 = world({ [LIST]: [200, list([post()])], [SERIES_URL]: [200, SL([SER({ source_changed: false, source_version: 1 })])], 'POST /api/biz/v1/soc/series/tick': [200, { opened: 0, errors: [], partial: false }] });
+        await w2.ctl.load(false); await w2.ctl.setMode('repeating');
+        assert.ok(w2.soc.bodyHtml(w2.ctl.state).includes('data-jbs-sact="copy-reuse"'), 'an unchanged post still offers the copies');
+    });
+
     await test('approve all shown: one approval per post with its own version; partial success is said', async () => {
         const p2 = post({ id: 'p2', current_version: 7 });
         const w = world({ [LIST]: [200, list([post(), p2])],
