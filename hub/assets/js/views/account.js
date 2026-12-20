@@ -7,6 +7,7 @@ import { pageHead, block, rows, pill, btn, table, note, empty, liveBody,
          filterbar, esc, grid, icon, tiles, themePicker } from '../ui.js';
 import { getTheme } from '../theme.js';
 import { connectorCards, ALL_CONNECTOR_IDS } from '../connector-card.js';
+import { companyShell } from '../company.js';
 
 const field = (label, value, hint) => `<div style="margin-bottom:16px">
   <label style="display:block;font-size:12.5px;font-weight:650;color:var(--on-surface-variant);
@@ -54,6 +55,12 @@ export async function business() {
     <div style="display:flex;gap:8px;flex-wrap:wrap">
       ${['More leads', 'More phone calls', 'Quote requests', 'Local visibility'].map(t => pill(t, 'ok')).join('')}
     </div>` })}`;
+}
+
+export async function company() {
+  return `${pageHead({ eyebrow: 'Account', title: 'Your company',
+    sub: 'The facts about your company that every quote and takeoff starts from. Add as much as you like; you can change it any time.' })}
+  ${companyShell()}`;
 }
 
 export async function platforms({ api } = {}) {
