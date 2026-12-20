@@ -998,7 +998,6 @@ def test_reuse_never_crosses_businesses(world):
     assert b.owner('GET', f"{S}/posts/{n['id']}").status_code == 404
 
 
-<<<<<<< HEAD
 def test_reuse_acts_on_the_version_the_person_saw(world):
     a = world['a']
     p = _new(a)
@@ -1020,7 +1019,7 @@ def test_reuse_acts_on_the_version_the_person_saw(world):
     # fresh control: the current version copies, and it is the NEW words
     r = a.owner('POST', path, json={'version': 2})
     assert r.status_code == 201 and r.get_json()['content']['caption'] == 'Second words'
-=======
+
 # ── repeating posts (series): windows, the server's random day, approval, management ────────────
 import random as _random                                    # noqa: E402
 from datetime import date as _date                          # noqa: E402
@@ -1287,4 +1286,3 @@ def test_series_agent_cannot_set_up_or_approve(world, clock):
     assert a.agent('POST', f'{S}/series', json={'post_id': p['id'], 'cadence': 'weekly', 'source': SRC}).status_code == 403
     s = _series(a, p)
     assert a.agent('POST', f"{S}/series/{s['id']}/approve", json={}).status_code == 403
->>>>>>> 61843e27 (feat(social): repeating post series (weekly / monthly / range) with a management page [probation])
