@@ -235,10 +235,17 @@ def test_series_turn_left_without_its_version_is_repaired_by_the_pause(world, cl
     con.execute('UPDATE records SET data = ? WHERE id = ?', (json.dumps(data), pid))
     con.commit()
     con.close()
-    assert a.owner('GET', f'{S}/posts').status_code == 500  # the broken turn as an older engine could leave it
+    # A broken turn remains visible, but listing it must not silently repair it or confer approval.
+    [broken] = _series_posts(a, s['id'])
+    assert broken['id'] == pid and broken['read_only'] and broken['current_version'] is None
+    assert broken['view'] == 'problems' and broken['effective_state'] == 'failed'
+    detail = a.owner('GET', f'{S}/posts/{pid}')
+    assert detail.status_code == 500 and detail.get_json()['code'] == 'version_missing'
     r = a.owner('POST', f"{S}/series/{s['id']}/state", json={'state': 'paused'})
     assert r.status_code == 200 and r.get_json()['state'] == 'paused'
-    posts = _series_posts(a, s['id'])                      # 200 again, and the turn is withdrawn
+    posts = _series_posts(a, s['id'])
+    assert posts[0]['id'] == pid and posts[0]['current_version'] == data['current_version']
+    assert not posts[0].get('read_only')
     assert [p['state'] for p in posts] == ['withdrawn']
     assert _get(a, pid)['verdict']['verdict'] == 'NOT-APPROVED'
 
