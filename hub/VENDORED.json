@@ -4,7 +4,7 @@
  "fixtures_dropped": true,
  "repo": "MCERQUA/jamdash",
  "sha256": {
-  "assets/css/app.css": "01c2c41c44f5c9a37fd1a040c3d5cc9917fcb914058281dc2ea0a097efa5f67c",
+  "assets/css/app.css": "ec0975d605f858b81e0531b4b2f7abf4718193fb7b2678be3141538f1b3beae5",
   "assets/css/jamdash.css": "a93242218477e99ff93d55a16bf535a6731a166fd3e791344609226e0395307e",
   "assets/css/tokens.css": "b89964068f8397fc811651b7a01e229839bfebdea4eef800a8dc0e93c8608397",
   "assets/img/jambot-mark.jpg": "69919988bc830ea9c39c73d581f54a9c59476601556d1b3ef6242196f61ce5a0",
