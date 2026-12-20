@@ -724,13 +724,13 @@ class _Trace:
             t.colls.add('activity')
             return orig_tl(collection, rid)
 
-        def fv(fid):
+        def fv(fid, *, conn=None):
             t.colls.add('files')
-            return orig_fv(fid)
+            return orig_fv(fid, conn=conn)
 
-        def fm(fid):
+        def fm(fid, *, conn=None):
             t.colls.add('files')
-            return orig_fm(fid)
+            return orig_fm(fid, conn=conn)
         for name, fn in (('get', get), ('list', lst), ('timeline', tl), ('file_verified', fv), ('file_meta', fm)):
             mp.setattr(store, name, fn)
 
