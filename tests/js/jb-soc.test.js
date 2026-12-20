@@ -666,6 +666,68 @@ const LIST = 'GET /api/biz/v1/soc/posts?view=all';
         assert.ok(!w.soc.cardHtml(nofc, {}).includes('data-jbs-verb="release"'));
     });
 
+    await test('every post in every state is offered Reuse, Repost and Remix; limits are said in one plain sentence', async () => {
+        const w0 = world({});
+        const states = ['draft', 'awaiting_approval', 'approved', 'expired', 'withdrawn', 'rejected', 'published', 'failed'];
+        for (const st of states) {
+            const c = w0.soc.normalizeCard(post({ state: st, effective_state: st, view: 'all', you: { role: 'team', can_approve: false, can_edit: false } }));
+            const html = w0.soc.cardHtml(c, {});
+            for (const v of ['reuse', 'repost', 'remix']) assert.ok(html.includes('data-jbs-verb="' + v + '"'), st + ' offers ' + v);
+            const pending = ['draft', 'awaiting_approval', 'approved', 'expired'].includes(st);
+            assert.strictEqual(html.includes('data-jbs-why'), !pending && st !== 'withdrawn' ? true : st === 'withdrawn', st + ' says why its date cannot change');
+            if (pending) assert.ok(html.includes('data-jbs-verb="schedule"') && html.includes('data-jbs-verb="withdraw"'), st + ' keeps date + take-out');
+        }
+        // negative control: a read-only (agent / view-only) card gets none of them
+        const ro = w0.soc.normalizeCard(post({ you: { role: 'agent', can_approve: false, can_edit: false } }));
+        assert.ok(!w0.soc.cardHtml(ro, {}).includes('data-jbs-verb="reuse"'));
+    });
+
+    await test('reuse, repost and remix call the server copy route and never touch the browser', async () => {
+        const made = post({ id: 'p9', state: 'draft', effective_state: 'draft', view: 'drafts' });
+        const w = world({ [LIST]: [200, list([post({ state: 'published', effective_state: 'published', view: 'published' })])],
+            'POST /api/biz/v1/soc/posts/p1/reuse': [201, made] });
+        await w.ctl.load(false);
+        await w.ctl.act('p1', 'reuse');
+        await w.ctl.act('p1', 'remix', { notes: 'warmer' });
+        w.ctl.openForm('p1', 'repost');
+        assert.ok(w.last().includes('data-jbs-form="repost"'));
+        await w.ctl.act('p1', 'repost', { when: '2099-01-02T17:00:00Z' });
+        const bodies = w.calls.filter((c) => c.url.endsWith('/reuse')).map((c) => c.body);
+        assert.strictEqual(bodies.length, 3);
+        assert.ok(bodies.every((b) => b.version === 2), 'every copy names the version the person was looking at');
+        assert.strictEqual(bodies[0].mode, 'reuse');
+        assert.deepStrictEqual([bodies[1].mode, bodies[1].notes], ['remix', 'warmer']);
+        assert.deepStrictEqual([bodies[2].mode, bodies[2].scheduled_at], ['repost', '2099-01-02T17:00:00Z']);
+    });
+
+    await test('Repost / schedule refuse a time the clocks skip or repeat, keep what was typed, and never shift it silently', async () => {
+        const prev = process.env.TZ; process.env.TZ = 'America/Toronto';
+        try {
+            const w = world({ [LIST]: [200, list([post()])] });
+            assert.ok(/does not exist/.test(w.soc.momentProblem('2030-03-10', '02:30')), 'spring gap');
+            assert.ok(/happens twice/.test(w.soc.momentProblem('2030-11-03', '01:30')), 'autumn repeat');
+            assert.strictEqual(w.soc.momentProblem('2030-03-10', '03:30'), null);
+            assert.strictEqual(w.soc.momentProblem('2030-06-10', '02:30'), null, 'negative: an ordinary day is fine');
+            await w.ctl.load(false);
+            w.ctl.openForm('p1', 'repost');
+            w.ctl.formFail('p1', 'That time does not exist on that day because the clocks change. Pick another time.', { date: '2030-03-10', time: '02:30' });
+            assert.ok(w.last().includes('value="2030-03-10"') && w.last().includes('value="02:30"') && w.last().includes('does not exist'), 'typed input kept, reason shown');
+        } finally { if (prev === undefined) delete process.env.TZ; else process.env.TZ = prev; }
+    });
+
+    await test('a copy of a post that changed since it was opened is refused with the refresh guidance, nothing added', async () => {
+        let fresh = false;
+        const w = world({ [LIST]: () => [200, list([post({ current_version: fresh ? 3 : 2 })])],
+            'POST /api/biz/v1/soc/posts/p1/reuse': () => [409, { code: 'stale_version', error: 'This post changed since you opened it. Reload to see the new version.', current_version: 3 }] });
+        await w.ctl.load(false);
+        fresh = true;
+        await w.ctl.act('p1', 'reuse');
+        assert.strictEqual(w.calls.find((c) => c.url.endsWith('/reuse')).body.version, 2, 'sent the viewed version');
+        assert.ok(w.last().includes('This post changed while you were looking at it'), 'refresh guidance shown');
+        assert.strictEqual(w.ctl.state.cards.length, 1, 'no card added');
+        assert.strictEqual(w.ctl.state.cards[0].version, 3, 'the newest version was reloaded');
+    });
+
     await test('approve all shown: one approval per post with its own version; partial success is said', async () => {
         const p2 = post({ id: 'p2', current_version: 7 });
         const w = world({ [LIST]: [200, list([post(), p2])],
