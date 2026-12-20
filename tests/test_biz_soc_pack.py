@@ -145,6 +145,50 @@ def test_social_pack_is_enabled_by_default_on_new_container(tmp_path, platform, 
         c.close()
 
 
+@pytest.mark.parametrize('broken', ['absent', 'absent_both', 'dangling', 'wrong_post', 'wrong_number'])
+def test_posts_list_isolates_missing_current_version(world, broken):
+    a = world['a']
+    good = _new(a)
+    bad = _new(a, title='Incomplete post', caption='Do not substitute an older caption',
+               platforms=['instagram'], per_platform={})
+    assert _approve(a, bad).status_code == 200
+    with contextlib.closing(sqlite3.connect(a.db_dir / 'business.db')) as con:
+        data = json.loads(con.execute('SELECT data FROM records WHERE id = ?', (bad['id'],)).fetchone()[0])
+        assert not data.get('series')
+        if broken in ('absent', 'absent_both'):
+            data.pop('current_version_id')
+            if broken == 'absent_both':
+                data.pop('current_version')
+        elif broken == 'dangling':
+            data['current_version_id'] = '00000000-0000-4000-8000-000000000000'
+        elif broken == 'wrong_post':
+            other = con.execute('SELECT data FROM records WHERE id = ?', (good['id'],)).fetchone()[0]
+            data['current_version_id'] = json.loads(other)['current_version_id']
+        else:
+            data['current_version'] += 1
+        con.execute('UPDATE records SET data = ? WHERE id = ?', (json.dumps(data), bad['id']))
+        con.commit()
+
+    response = a.owner('GET', f'{S}/posts')
+    assert response.status_code == 200, response.get_json()
+    result = response.get_json()
+    cards = {post['id']: post for post in result['posts']}
+    assert result['counts']['all'] == 2 and result['counts']['problems'] == 1
+    assert result['counts']['approved'] == 0 and result['counts']['needs_me'] == 1
+    assert cards[good['id']]['content'] == good['content']
+    item = cards[bad['id']]
+    assert item['title'] == bad['title'] and item['view'] == 'problems'
+    assert item['state'] == 'approved' and item['content']['platforms'] == ['instagram']
+    assert item['read_only'] and item['effective_state'] == 'failed' and item['next_step']
+    assert item['current_version'] is None and item['approvals'] == []
+    assert item['content']['caption'] == '' and item['content']['media'] == []
+    assert not item['content']['content_hash'] and not item['content']['per_platform']
+    assert not item['you']['can_edit'] and not item['you']['can_approve']
+    assert a.owner('GET', f'{S}/posts?view=problems').get_json()['posts'] == [item]
+    assert a.owner('GET', f'{S}/posts?view=needs_me').get_json()['posts'] == [cards[good['id']]]
+    assert a.owner('GET', f'{B}/soc_post/{bad["id"]}').get_json()['data'] == data
+
+
 # ── the happy path, and who may do what ────────────────────────────────────────────────────────
 def test_agent_drafts_owner_approves_and_the_verdict_is_derived_from_the_timeline(world):
     a = world['a']
