@@ -14,7 +14,8 @@ No raw lead row, name, phone number or secret is written: counts, domain names, 
 two plan steps the Home preview shows, and the ads guard fields hub._ads_guard() already
 filters. The tenant always comes from the store (JAMBOT_TENANT, verified against meta.tenant).
 
-server.py starts a background pass every BIZ_HOME_REFRESH_S seconds (default 1800, "off" disables).
+server.py starts a background pass every BIZ_HOME_REFRESH_S seconds (default 1800, 300-3000, "off"
+disables), the first 20-300 s after start and each later one +-10%, so a fleet rolled together spreads out.
 Run one pass by hand inside a tenant container, from the app directory:
 
     python3 -m services.biz.home_refresh
@@ -26,6 +27,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import re
 import sys
 from datetime import datetime, timezone
@@ -33,6 +35,8 @@ from datetime import datetime, timezone
 from services.biz import hub, home
 
 # crm has no source in this backend yet; its card keeps saying it is waiting.
+# home.STALE_AFTER is one hour: even a +10% late pass at the cap lands inside it.
+MAX_INTERVAL_S = 3000
 SOURCES = ('leads', 'seo', 'site', 'ads', 'course')
 _LEADS = ('total', 'new', 'contacted', 'quoted', 'won', 'lost', 'spam')
 _SITE = ('sites', 'workspace_sites', 'domains', 'published_domains', 'with_ai', 'with_topical_map')
@@ -41,6 +45,7 @@ _ADS_COUNTS = ('campaigns', 'campaigns_enabled', 'spend', 'clicks', 'impressions
 _GUARD = ('limits', 'spend_watch', 'budget_guard')
 _EVENT = ('title', 'item', 'to', 'type', 'at')
 _MODULE_RE = re.compile(r'm[0-9]{1,3}')
+_TEXT_MAX = 240           # same cap home._plan puts on recent events
 
 
 class Skip(Exception):
@@ -57,6 +62,12 @@ def _measured(sec):
     if sec.get('source') != 'platform' or sec.get('state') not in ('live', 'empty'):
         raise Skip(sec.get('reason') or 'the source could not be read')
     return sec
+
+
+def _text(value, limit=_TEXT_MAX):
+    """Owner-facing free text from the course: capped like the recent events; non-text passes through
+    unchanged so home.snapshot() still refuses it."""
+    return value[:limit] if isinstance(value, str) else value
 
 
 def _domain_list(values):
@@ -128,10 +139,10 @@ def course_payload(status, body, tenant):
     for a in body.get('client_actions') or []:
         if not isinstance(a, dict) or not isinstance(a.get('module'), dict):
             continue
-        actions.append({'id': a.get('id'), 'title': a.get('title'), 'why': a.get('why') or '',
-                        'module': {'id': a['module'].get('id'), 'title': a['module'].get('title')},
+        actions.append({'id': a.get('id'), 'title': _text(a.get('title')), 'why': _text(a.get('why')) or '',
+                        'module': {'id': a['module'].get('id'), 'title': _text(a['module'].get('title'))},
                         'updated_at': a.get('updated_at') or ''})
-    events = [{k: e[k][:240] for k in _EVENT if isinstance(e.get(k), str)}
+    events = [{k: e[k][:_TEXT_MAX] for k in _EVENT if isinstance(e.get(k), str)}
               for e in (body.get('recent_events') or [])[:20] if isinstance(e, dict)]
     return {'counts': {'awaiting_client': waiting},
             'next': {'progress': {'modules': modules, 'overall_pct': progress.get('overall_pct')},
@@ -160,9 +171,11 @@ def read_payloads(base, tenant, now):
     attempt('site', lambda: site_payload(site))
 
     def ads():
-        sec = hub._ads(base, tenant, now)
-        meta = hub._get(base, '/api/ads/v1/meta', tenant) if _measured(sec)['state'] == 'live' else None
-        if meta is not None and meta.get('tenant') != tenant:
+        # one meta read: _ads judges it (and refuses another business's answer); the guard and run time
+        # come from the same answer
+        meta = hub._get(base, '/api/ads/v1/meta', tenant)
+        sec = hub._ads(base, tenant, now, meta=meta)
+        if isinstance(meta, dict) and meta.get('tenant') != tenant:
             raise Skip('the ads store answered for another business (refused)')
         return ads_payload(sec, meta)
 
@@ -231,18 +244,18 @@ def run_once():
 
 
 def interval_s():
-    """Seconds between background passes; 0 = off. BIZ_HOME_REFRESH_S, default 1800 (half-hourly,
+    """Seconds between background passes; 0 = off. BIZ_HOME_REFRESH_S, default 1800, clamped to 300-3000 (half-hourly,
     so one missed pass still leaves the figure inside home.STALE_AFTER)."""
     raw = os.getenv('BIZ_HOME_REFRESH_S', '1800').strip().lower()
     if raw in ('', 'off', 'none', '0', 'false'):
         return 0
     try:
-        return max(300, int(raw))
+        return min(MAX_INTERVAL_S, max(300, int(raw)))
     except ValueError:
         return 1800
 
 
-def start_background(first_after_s=20):
+def start_background(first_after_s=None):
     """Refresh in a daemon thread for the life of the server process (server.py __main__ only, never
     on a request). Each pass opens and closes its own store connection; a failed pass is logged and
     the next one runs on schedule."""
@@ -256,14 +269,15 @@ def start_background(first_after_s=20):
         return None
 
     def loop():
-        time.sleep(first_after_s)
+        # spread a fleet that restarts together: first pass 20-300 s in, every later sleep +-10%
+        time.sleep(random.uniform(20, 300) if first_after_s is None else first_after_s)
         while True:
             try:
                 code, result = run_once()
                 (log.info if code == 0 else log.warning)('biz home refresh: %s', json.dumps(result, sort_keys=True))
             except Exception:
                 log.exception('biz home refresh: pass failed')
-            time.sleep(every)
+            time.sleep(every * random.uniform(0.9, 1.1))
 
     t = threading.Thread(target=loop, name='biz-home-refresh', daemon=True)
     t.start()

@@ -495,12 +495,15 @@ def _num(v):
     return v if isinstance(v, (int, float)) and not isinstance(v, bool) and v == v and v not in (float('inf'), float('-inf')) else None
 
 
-def _ads(base, tenant, now):
-    """The ads section from the platform ads store. Every number is the store's; none is guessed."""
-    try:
-        meta = _get(base, '/api/ads/v1/meta', tenant)
-    except Unreachable as e:
-        return _unknown('ads', f'Advertising unknown: {e.why}')
+def _ads(base, tenant, now, *, meta=None):
+    """The ads section from the platform ads store. Every number is the store's; none is guessed.
+
+    meta = an /api/ads/v1/meta answer the caller already read (the Home refresh), else read here."""
+    if meta is None:
+        try:
+            meta = _get(base, '/api/ads/v1/meta', tenant)
+        except Unreachable as e:
+            return _unknown('ads', f'Advertising unknown: {e.why}')
     if not isinstance(meta, dict) or not isinstance(meta.get('tables'), list):
         return _unknown('ads', 'Advertising unknown: the ads store answered without its tables')
     if meta.get('tenant') != tenant:

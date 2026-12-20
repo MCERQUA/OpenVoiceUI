@@ -121,7 +121,8 @@ def test_no_platform_is_refused_without_writing(client, owner, env, monkeypatch)
     assert _envelopes(env) == {}
 
 
-@pytest.mark.parametrize('raw, expected', [('', 0), ('off', 0), ('0', 0), ('60', 300), ('3600', 3600), ('x', 1800)])
+@pytest.mark.parametrize('raw, expected', [('', 0), ('off', 0), ('0', 0), ('60', 300), ('2400', 2400),
+                                           ('3600', 3000), ('99999', 3000), ('x', 1800)])
 def test_refresh_interval(monkeypatch, raw, expected):
     from services.biz import home_refresh
     monkeypatch.setenv('BIZ_HOME_REFRESH_S', raw)
@@ -132,3 +133,51 @@ def test_default_interval_is_inside_the_stale_window(monkeypatch):
     from services.biz import home, home_refresh
     monkeypatch.delenv('BIZ_HOME_REFRESH_S', raising=False)
     assert 0 < home_refresh.interval_s() * 2 <= home.STALE_AFTER.total_seconds()
+    # the longest allowed pass, slept 10% late, still lands before the saved figure goes stale
+    assert home_refresh.MAX_INTERVAL_S * 1.1 < home.STALE_AFTER.total_seconds()
+
+
+def test_background_passes_are_spread_out(monkeypatch):
+    import time as _time
+    from services.biz import home_refresh
+    sleeps, passes = [], []
+
+    class Stop(BaseException):
+        pass
+
+    def fake_sleep(s):
+        sleeps.append(s)
+        if len(sleeps) > 3:
+            raise Stop
+
+    monkeypatch.setenv('BIZ_HOME_REFRESH_S', '1800')
+    monkeypatch.setattr(_time, 'sleep', fake_sleep)
+    monkeypatch.setattr(home_refresh, 'run_once', lambda: passes.append(1) or (0, {}))
+    monkeypatch.setattr('threading.Thread.start', lambda self: None)
+    drawn = []
+    monkeypatch.setattr(home_refresh.random, 'uniform', lambda lo, hi: drawn.append((lo, hi)) or hi)
+    t = home_refresh.start_background()
+    with pytest.raises(Stop):
+        t._target()
+    assert drawn == [(20, 300), (0.9, 1.1), (0.9, 1.1), (0.9, 1.1)]
+    assert sleeps[0] == 300 and all(s == pytest.approx(1980) for s in sleeps[1:]) and len(passes) == 3
+
+
+def test_one_ads_meta_read_per_pass(client, owner, env, sources):
+    client.get(HOME)
+    sources.calls.clear()
+    assert _refresh()[1]['ads'] == 'written'
+    assert [p for p, _ in sources.calls if p.startswith('/api/ads/v1/meta')] == ['/api/ads/v1/meta']
+
+
+def test_plan_free_text_is_capped_like_the_events(client, owner, env, sources):
+    client.get(HOME)
+    long = json.loads(json.dumps(COURSE))
+    long['client_actions'][0].update(title='T' * 5000, why='W' * 5000)
+    long['client_actions'][0]['module']['title'] = 'M' * 5000
+    sources.extra['/api/course/next'] = long
+    assert _refresh()[1]['course'] == 'written'
+    saved = json.loads(_envelopes(env)['hub.snapshot.v1.course'])['payload']['next']['client_actions'][0]
+    assert saved['title'] == 'T' * 240 and saved['why'] == 'W' * 240 and saved['module']['title'] == 'M' * 240
+    shown = client.get(HOME).get_json()['sections']['course']['next']['client_actions'][0]
+    assert len(shown['title']) == 240
