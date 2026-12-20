@@ -203,8 +203,8 @@ def role_of(by, agent, settings) -> str:
 
 
 # ── settings ────────────────────────────────────────────────────────────────────────────────────
-def _settings_rec(store):
-    recs = store.list(SETTINGS, limit=2)['records']
+def _settings_rec(store, *, conn=None):
+    recs = store.list(SETTINGS, limit=2, conn=conn)['records']
     return recs[0] if recs else None
 
 
@@ -214,8 +214,8 @@ def allowed_platforms() -> list:
     return [p for p in PLATFORMS if p in enabled_platforms()] or ['facebook']
 
 
-def settings_of(store) -> dict:
-    rec = _settings_rec(store)
+def settings_of(store, *, conn=None) -> dict:
+    rec = _settings_rec(store, conn=conn)
     out = dict(SETTINGS_DEFAULT)
     if rec:
         out.update({k: v for k, v in rec['data'].items() if k in SETTINGS_DEFAULT})
@@ -292,7 +292,7 @@ def _check_per_platform(pp):
     return out
 
 
-def _check_media_item(store, m):
+def _check_media_item(store, m, *, conn=None):
     if not isinstance(m, dict):
         raise _err(422, 'bad_media', 'Each picture or video is an object')
     out = {}
@@ -302,7 +302,7 @@ def _check_media_item(store, m):
                                      'link on this site, not both and not neither')
     if f:
         mm = BIZ_FILE_RE.fullmatch(str(f))
-        if not mm or not store.file_verified(mm.group(1)):
+        if not mm or not store.file_verified(mm.group(1), conn=conn):
             raise _err(422, 'media_not_stored', 'That picture is not in this business\'s file store; upload it '
                                                 'first (POST /api/biz/v1/files)')
         out['file'] = f
@@ -331,12 +331,12 @@ def _check_media_item(store, m):
     return out
 
 
-def _check_media(store, media):
+def _check_media(store, media, *, conn=None):
     if media in (None, []):
         return []
     if not isinstance(media, list) or len(media) > MAX_MEDIA:
         raise _err(422, 'bad_media', f'media is a list of up to {MAX_MEDIA} pictures or videos')
-    return [_check_media_item(store, m) for m in media]
+    return [_check_media_item(store, m, conn=conn) for m in media]
 
 
 def _check_hashtags(h):
@@ -358,15 +358,28 @@ def _all(store, collection, where=None):
             return
 
 
-def _post(store, pid):
-    return store.get(POST, pid)
+def _post(store, pid, *, conn=None):
+    return store.get(POST, pid) if conn is None else store.get_on(conn, POST, pid)
 
 
-def _version(store, post):
+def _version(store, post, *, conn=None):
     vid = post['data'].get('current_version_id')
     if not vid:
         raise _err(500, 'version_missing', 'This post has no current version')
-    return store.get(VERSION, vid)
+    version = store.get(VERSION, vid) if conn is None else store.get_on(conn, VERSION, vid)
+    v = version['data']
+    n = post['data'].get('current_version')
+    # A pointer alone is insufficient. JSON booleans and floats can compare equal to integer 1.
+    if v.get('post') != post['id'] or type(n) is not int or type(v.get('n')) is not int or v['n'] != n:
+        raise _err(500, 'version_missing', 'This post has no matching current version')
+    return version
+
+
+def _writable_post(store, conn, pid):
+    # Even actions that do not need the content must refuse an incomplete post before writing.
+    post = store.get_on(conn, POST, pid)
+    _version(store, post, conn=conn)
+    return post
 
 
 def effective_state(post, now=None):
@@ -377,17 +390,19 @@ def effective_state(post, now=None):
     return s
 
 
-def approval_verdict(store, post, settings=None, version=None, events=None) -> dict:
+def approval_verdict(store, post, settings=None, version=None, events=None, *, conn=None) -> dict:
     """The server-side verdict (module docstring). Never trusts `state` alone.
     events: the post's timeline when the caller already read it (inside a write transaction: store.timeline_on)."""
-    settings = settings or settings_of(store)
-    version = version or _version(store, post)
+    settings = settings or settings_of(store, conn=conn)
+    version = version or _version(store, post, conn=conn)
     state = effective_state(post)
     n = post['data'].get('current_version')
     appr, dele = approvers(settings), delegates(settings)
     if state not in APPROVED_LIKE:
         return {'verdict': 'NOT-APPROVED', 'reason': f'state is {state}', 'approved_by': []}
-    events = store.timeline(POST, post['id']) if events is None else events
+    if events is None:
+        pid = post['id']
+        events = store.timeline(POST, pid) if conn is None else store.timeline_on(conn, POST, pid)
     counted = {}
     for ev in events:
         t, d = ev['type'], ev.get('diff') or {}
@@ -567,9 +582,7 @@ def _list_card(store, post, by, role, settings):
         if (exc.status, exc.code) not in ((500, 'version_missing'), (404, 'not_found')):
             raise
     else:
-        v = version['data']
-        if v.get('post') == post['id'] and v.get('n') is not None and v['n'] == d.get('current_version'):
-            return card(store, post, by, role, settings, version=version)
+        return card(store, post, by, role, settings, version=version)
 
     # Project a read-only problem card. Never guess from sibling versions or change the stored post.
     problem = {**d, 'state': 'failed', 'current_version': None, 'approvals': []}
@@ -919,19 +932,26 @@ def register_routes(bp, api, ctx):
 
     base = f'{api}/soc'
 
-    def route(rule, methods, name):
+    def route(rule, methods, name, *, atomic=False):
         def deco(fn):
             def view(**kw):
                 ctx.require_pack(PACK)
+                if atomic:
+                    # Buffer input before locking. Read permissions, post and version under the same
+                    # lock as the writes, then build the response before committing. Exceptions roll
+                    # the whole action back. Bulk approval and series take their own per-step locks.
+                    request.get_data(cache=True)
+                    with ctx.store()._tx() as conn:
+                        return fn(conn=conn, **kw)
                 return fn(**kw)
             view.__name__ = 'soc_' + name
             bp.add_url_rule(base + rule, endpoint='soc_' + name, view_func=view, methods=methods)
             return fn
         return deco
 
-    def who():
+    def who(conn=None):
         store = ctx.store()
-        st = settings_of(store)
+        st = settings_of(store, conn=conn)
         by, agent = ctx.by(), ctx.is_agent()
         return store, st, by, agent, role_of(by, agent, st)
 
@@ -951,11 +971,11 @@ def register_routes(bp, api, ctx):
         v = body.get('version')
         if v is None:
             raise _err(428, 'version_required', 'Say which version you are acting on (version)')
-        if v != post['data'].get('current_version'):
+        if type(v) is not int or v != post['data'].get('current_version'):
             raise _err(409, 'stale_version', 'This post changed since you opened it. Reload to see the new version.',
                        current_version=post['data'].get('current_version'))
 
-    def move(store, post, patch, *, by, agent, source, event, diff, clear=None, conn=None):
+    def move(store, post, patch, *, by, agent, source, event, diff, conn, clear=None):
         """A post change and its event. conn = inside the caller's write transaction (both commit or neither)."""
         rec = store.update(POST, post['id'], patch, expected_version=post['version'], by=by, source=source,
                            agent=agent, via_pack=True, route=True, clear=clear, conn=conn)
@@ -963,11 +983,12 @@ def register_routes(bp, api, ctx):
                             conn=conn)
         return rec
 
-    def out(store, post, by, role, st, status=200, **extra):
-        return jsonify({**card(store, post, by, role, st), **extra}), status
+    def out(store, post, by, role, st, status=200, *, conn, **extra):
+        ver = _version(store, post, conn=conn)
+        return jsonify({**card(store, post, by, role, st, version=ver), **extra}), status
 
-    def new_version(store, post, st, changes, *, by, agent, source, made_how):
-        cur = _version(store, post)
+    def new_version(store, post, st, changes, *, by, agent, source, made_how, conn):
+        cur = _version(store, post, conn=conn)
         v = dict(cur['data'])
         for k in ('caption', 'hashtags', 'link', 'utm', 'media', 'per_platform', 'platforms'):
             if k in changes:
@@ -981,7 +1002,7 @@ def register_routes(bp, api, ctx):
             return None
         v['content_hash'] = h
         return store.create(VERSION, {k: val for k, val in v.items() if val not in (None, '')}, by=by,
-                            source=source, agent=agent, via_pack=True, route=True)
+                            source=source, agent=agent, via_pack=True, route=True, conn=conn)
 
     def after_edit_state(state):
         return 'draft' if state == 'draft' else 'awaiting_approval'
@@ -1049,9 +1070,9 @@ def register_routes(bp, api, ctx):
         return jsonify(checks(_version(store, p), settings_of(store)))
 
     # ── create + send ──
-    @route('/posts', ['POST'], 'create')
-    def create():
-        store, st, by, agent, role = who()
+    @route('/posts', ['POST'], 'create', atomic=True)
+    def create(*, conn):
+        store, st, by, agent, role = who(conn)
         need(role, ('agent', 'team', 'owner', 'delegate'), 'add posts')
         b = ctx.body()
         title = b.get('title')
@@ -1060,7 +1081,8 @@ def register_routes(bp, api, ctx):
         plats = _check_platforms(b.get('platforms') or list(st['platforms_enabled']), st)
         v = {'n': 1, 'caption': b.get('caption') or '', 'hashtags': _check_hashtags(b.get('hashtags')),
              'link': b.get('link') or '', 'utm': b.get('utm') if isinstance(b.get('utm'), dict) else None,
-             'media': _check_media(store, b.get('media')), 'per_platform': _check_per_platform(b.get('per_platform')),
+             'media': _check_media(store, b.get('media'), conn=conn),
+             'per_platform': _check_per_platform(b.get('per_platform')),
              'platforms': plats, 'made_how': 'agent' if agent else (b.get('made_how') if b.get('made_how') in
                                                                     ('upload', 'import') else 'upload')}
         v['content_hash'] = content_hash(v)
@@ -1077,33 +1099,33 @@ def register_routes(bp, api, ctx):
         for k in ('scheduled_at', 'tz', 'post_by', 'approve_by', 'occasion', 'labels', 'note', 'legacy_id'):
             if b.get(k) not in (None, '', []):
                 pdata[k] = b[k]
-        post = store.create(POST, pdata, by=by, source=source, agent=agent, via_pack=True, route=True)
+        post = store.create(POST, pdata, by=by, source=source, agent=agent, via_pack=True, route=True, conn=conn)
         ver = store.create(VERSION, {**{k: x for k, x in v.items() if x not in (None, '')}, 'post': post['id']},
-                           by=by, source=source, agent=agent, via_pack=True, route=True)
+                           by=by, source=source, agent=agent, via_pack=True, route=True, conn=conn)
         post = store.update(POST, post['id'], {'current_version_id': ver['id']}, expected_version=post['version'],
-                            by=by, source=source, agent=agent, via_pack=True, route=True)
+                            by=by, source=source, agent=agent, via_pack=True, route=True, conn=conn)
         store.note_activity(collection=POST, record_id=post['id'], type_='soc_created', by=by, source=source,
-                            diff={'version': 1, 'content_hash': v['content_hash'], 'title': pdata['title']})
+                            diff={'version': 1, 'content_hash': v['content_hash'], 'title': pdata['title']}, conn=conn)
         if b.get('send') is True:
             post = move(store, post, {'state': 'awaiting_approval'}, by=by, agent=agent, source=source,
-                        event='soc_sent', diff={'version': 1, 'from': 'draft'})
-        return out(store, post, by, role, st, 201)
+                        event='soc_sent', diff={'version': 1, 'from': 'draft'}, conn=conn)
+        return out(store, post, by, role, st, 201, conn=conn)
 
-    @route('/posts/<pid>/send', ['POST'], 'send')
-    def send(pid):
-        store, st, by, agent, role = who()
+    @route('/posts/<pid>/send', ['POST'], 'send', atomic=True)
+    def send(pid, *, conn):
+        store, st, by, agent, role = who(conn)
         need(role, ('agent', 'team', 'owner', 'delegate'), 'send posts for approval')
-        p, b = _post(store, pid), ctx.body()
+        p, b = _writable_post(store, conn, pid), ctx.body()
         s = effective_state(p)
         if s not in ('draft', 'revised', 'changes_requested'):
             raise _err(409, 'bad_state', f'Only a draft or a revised post is sent for approval (this one is {s})')
         p = move(store, p, {'state': 'awaiting_approval'}, by=by, agent=agent, source=src(b, agent), event='soc_sent',
                  diff={'version': p['data']['current_version'], 'from': s}, clear=['approvals'] if
-                 p['data'].get('approvals') else None)
-        return out(store, p, by, role, st)
+                 p['data'].get('approvals') else None, conn=conn)
+        return out(store, p, by, role, st, conn=conn)
 
     # ── owner decisions ──
-    def do_approve(store, st, p, by, role, b):
+    def do_approve(store, st, p, by, role, b, *, conn):
         need(role, ('owner', 'delegate'), 'approve a post')
         same_version(p, b)
         s = effective_state(p)
@@ -1114,7 +1136,7 @@ def register_routes(bp, api, ctx):
         self_approved = by == p.get('created_by')
         if self_approved and not may_self_approve(st, by):
             raise _err(403, 'approver_is_creator', 'The person who made a post does not approve it')
-        ver = _version(store, p)
+        ver = _version(store, p, conn=conn)
         if role == 'delegate' and by == ver.get('created_by'):
             raise _err(403, 'approver_is_creator', 'A delegate does not approve a version they made')
         n, h = p['data']['current_version'], ver['data']['content_hash']
@@ -1129,18 +1151,18 @@ def register_routes(bp, api, ctx):
         complete = st['approvers_rule'] != 'all' or all(o in {a['by'] for a in appr}
                                                         for o in owners if o != 'local:owner')
         p = store.update(POST, p['id'], {'approvals': appr, **({'state': 'approved'} if complete else {})},
-                         expected_version=p['version'], by=by, agent=False, via_pack=True, route=True)
+                         expected_version=p['version'], by=by, agent=False, via_pack=True, route=True, conn=conn)
         store.note_activity(collection=POST, record_id=p['id'], type_='soc_approved', by=by,
                             diff={'version': n, 'content_hash': h, 'role': role, 'complete': complete,
                                   'rule': st['approvers_rule'], 'self_approved': self_approved,
-                                  **({'on_behalf_of': owners} if role == 'delegate' else {})})
+                                  **({'on_behalf_of': owners} if role == 'delegate' else {})}, conn=conn)
         return p
 
-    @route('/posts/<pid>/approve', ['POST'], 'approve')
-    def approve(pid):
-        store, st, by, agent, role = who()
-        p = do_approve(store, st, _post(store, pid), by, role, ctx.body())
-        return out(store, p, by, role, st)
+    @route('/posts/<pid>/approve', ['POST'], 'approve', atomic=True)
+    def approve(pid, *, conn):
+        store, st, by, agent, role = who(conn)
+        p = do_approve(store, st, _post(store, pid, conn=conn), by, role, ctx.body(), conn=conn)
+        return out(store, p, by, role, st, conn=conn)
 
     @route('/posts/approve-bulk', ['POST'], 'approve_bulk')
     def approve_bulk():
@@ -1154,17 +1176,21 @@ def register_routes(bp, api, ctx):
         results = []
         for it in items:
             try:
-                p = do_approve(store, st, _post(store, str((it or {}).get('id'))), by, role, it or {})
+                # Each item can succeed or fail independently. Recheck authority after taking the lock.
+                with store._tx() as conn:
+                    store, st, by, agent, role = who(conn)
+                    p = _post(store, str(it.get('id')), conn=conn)
+                    p = do_approve(store, st, p, by, role, it, conn=conn)
                 results.append({'id': p['id'], 'ok': True, 'state': p['data']['state']})
             except SchemaError as exc:
                 results.append({'id': (it or {}).get('id'), 'ok': False, 'code': exc.code, 'error': exc.message})
         return jsonify({'results': results, 'approved': sum(r['ok'] for r in results)})
 
-    @route('/posts/<pid>/unapprove', ['POST'], 'unapprove')
-    def unapprove(pid):
-        store, st, by, agent, role = who()
+    @route('/posts/<pid>/unapprove', ['POST'], 'unapprove', atomic=True)
+    def unapprove(pid, *, conn):
+        store, st, by, agent, role = who(conn)
         need(role, ('owner', 'delegate'), 'take back an approval')
-        p = _post(store, pid)
+        p = _writable_post(store, conn, pid)
         mine = [a for a in (p['data'].get('approvals') or []) if a.get('by') == by
                 and a.get('version') == p['data']['current_version']]
         if not mine or effective_state(p) not in ('approved', 'awaiting_approval'):
@@ -1175,14 +1201,14 @@ def register_routes(bp, api, ctx):
         rest = [a for a in p['data']['approvals'] if a not in mine]
         p = move(store, p, {'state': 'awaiting_approval', 'approvals': rest} if rest else
                  {'state': 'awaiting_approval'}, by=by, agent=False, source=None, event='soc_unapproved',
-                 diff={'version': p['data']['current_version']}, clear=None if rest else ['approvals'])
-        return out(store, p, by, role, st)
+                 diff={'version': p['data']['current_version']}, clear=None if rest else ['approvals'], conn=conn)
+        return out(store, p, by, role, st, conn=conn)
 
-    @route('/posts/<pid>/reject', ['POST'], 'reject')
-    def reject(pid):
-        store, st, by, agent, role = who()
+    @route('/posts/<pid>/reject', ['POST'], 'reject', atomic=True)
+    def reject(pid, *, conn):
+        store, st, by, agent, role = who(conn)
         need(role, ('owner', 'delegate'), 'turn a post down')
-        p, b = _post(store, pid), ctx.body()
+        p, b = _writable_post(store, conn, pid), ctx.body()
         same_version(p, b)
         reason = b.get('reason')
         if not isinstance(reason, str) or not reason.strip():
@@ -1191,14 +1217,14 @@ def register_routes(bp, api, ctx):
         if s not in ('awaiting_approval', 'approved', 'changes_requested', 'revised'):
             raise _err(409, 'bad_state', f'This post cannot be turned down now (it is {s})')
         store.create(COMMENT, {'post': p['id'], 'on_version': p['data']['current_version'], 'text': reason[:4000],
-                               'kind': 'reject_reason'}, by=by, agent=False, via_pack=True, route=True)
+                               'kind': 'reject_reason'}, by=by, agent=False, via_pack=True, route=True, conn=conn)
         p = move(store, p, {'state': 'rejected'}, by=by, agent=False, source=None, event='soc_rejected',
                  diff={'version': p['data']['current_version'], 'from': s, 'reason': reason[:4000]},
-                 clear=['approvals'] if p['data'].get('approvals') else None)
-        return out(store, p, by, role, st)
+                 clear=['approvals'] if p['data'].get('approvals') else None, conn=conn)
+        return out(store, p, by, role, st, conn=conn)
 
     # ── change requests ──
-    def file_request(store, st, p, by, agent, role, b, kind, event, extra=None, conn=None):
+    def file_request(store, st, p, by, agent, role, b, kind, event, extra=None, *, conn):
         """conn: inside the caller's write transaction (the request, the move and the caller's own writes commit
         together, or none of them)."""
         same_version(p, b)
@@ -1222,21 +1248,22 @@ def register_routes(bp, api, ctx):
                  clear=['approvals'] if p['data'].get('approvals') else None)
         return p, req
 
-    @route('/posts/<pid>/request-changes', ['POST'], 'request_changes')
-    def request_changes(pid):
-        store, st, by, agent, role = who()
+    @route('/posts/<pid>/request-changes', ['POST'], 'request_changes', atomic=True)
+    def request_changes(pid, *, conn):
+        store, st, by, agent, role = who(conn)
         need(role, ('owner', 'delegate', 'team', 'agent'), 'ask for changes')
         b = ctx.body()
         kind = b.get('kind') or 'change_text'
         if kind not in ('change_text', 'change_image', 'replace_image', 'reschedule', 'other', 'regenerate_image'):
             raise _err(422, 'bad_kind', 'kind is change_text, change_image, replace_image, regenerate_image, '
                                         'reschedule or other')
-        p, req = file_request(store, st, _post(store, pid), by, agent, role, b, kind, 'soc_changes_requested')
-        return out(store, p, by, role, st, request_id=req['id'])
+        p = _writable_post(store, conn, pid)
+        p, req = file_request(store, st, p, by, agent, role, b, kind, 'soc_changes_requested', conn=conn)
+        return out(store, p, by, role, st, request_id=req['id'], conn=conn)
 
-    @route('/posts/<pid>/image-request', ['POST'], 'image_request')
-    def image_request(pid):
-        store, st, by, agent, role = who()
+    @route('/posts/<pid>/image-request', ['POST'], 'image_request', atomic=True)
+    def image_request(pid, *, conn):
+        store, st, by, agent, role = who(conn)
         need(role, ('owner', 'delegate', 'team', 'agent'), 'ask for a new picture')
         b = ctx.body()
         mode = b.get('mode') or 'regenerate'
@@ -1247,21 +1274,22 @@ def register_routes(bp, api, ctx):
             raise _err(422, 'bad_reference', 'reference_files is a list of up to 5 stored pictures')
         for r in refs:
             mm = BIZ_FILE_RE.fullmatch(str(r))
-            if not mm or not store.file_verified(mm.group(1)):
+            if not mm or not store.file_verified(mm.group(1), conn=conn):
                 raise _err(422, 'media_not_stored', 'A reference picture is not in this business\'s file store')
         kind = 'regenerate_image' if mode == 'regenerate' else 'change_image'
-        p, req = file_request(store, st, _post(store, pid), by, agent, role, b, kind, 'soc_image_request',
-                              extra={'mode': mode, **({'reference_files': refs} if refs else {})})
-        return out(store, p, by, role, st, request_id=req['id'])
+        p = _writable_post(store, conn, pid)
+        p, req = file_request(store, st, p, by, agent, role, b, kind, 'soc_image_request',
+                              extra={'mode': mode, **({'reference_files': refs} if refs else {})}, conn=conn)
+        return out(store, p, by, role, st, request_id=req['id'], conn=conn)
 
     # ── edits (each makes a new immutable version) ──
-    def apply_edit(store, st, p, by, agent, role, b, changes, made_how):
+    def apply_edit(store, st, p, by, agent, role, b, changes, made_how, *, conn):
         same_version(p, b)
         s = effective_state(p)
         if s not in EDITABLE:
             raise _err(409, 'bad_state', f'This post cannot be edited now (it is {s})')
         source = src(b, agent)
-        ver = new_version(store, p, st, changes, by=by, agent=agent, source=source, made_how=made_how)
+        ver = new_version(store, p, st, changes, by=by, agent=agent, source=source, made_how=made_how, conn=conn)
         if ver is None:
             return p, False
         resolves = b.get('resolves') or []
@@ -1269,13 +1297,13 @@ def register_routes(bp, api, ctx):
             raise _err(422, 'bad_resolves', 'resolves is a list of request ids')
         done = []
         for rid in resolves:
-            r = store.get(REQUEST, str(rid))
+            r = store.get_on(conn, REQUEST, str(rid))
             if r['data'].get('post') != p['id']:
                 raise _err(404, 'not_found', 'No such request on this post')
             if r['data'].get('state') in ('open', 'in_work'):
                 store.update(REQUEST, r['id'], {'state': 'done', 'result_version': ver['data']['n']},
                              expected_version=r['version'], by=by, source=source, agent=agent, via_pack=True,
-                             route=True)
+                             route=True, conn=conn)
                 done.append(r['id'])
         to = after_edit_state(s)
         patch = {'current_version': ver['data']['n'], 'current_version_id': ver['id'], 'state': to}
@@ -1285,14 +1313,14 @@ def register_routes(bp, api, ctx):
                  diff={'version': ver['data']['n'], 'parent': ver['data']['parent'], 'from': s, 'to': to,
                        'made_how': made_how, 'content_hash': ver['data']['content_hash'], 'resolves': done,
                        'changed': sorted(k for k in changes if k != 'diff_summary')},
-                 clear=['approvals'] if p['data'].get('approvals') else None)
+                 clear=['approvals'] if p['data'].get('approvals') else None, conn=conn)
         return p, True
 
-    @route('/posts/<pid>/edit', ['POST'], 'edit')
-    def edit(pid):
-        store, st, by, agent, role = who()
+    @route('/posts/<pid>/edit', ['POST'], 'edit', atomic=True)
+    def edit(pid, *, conn):
+        store, st, by, agent, role = who(conn)
         need(role, ('owner', 'delegate', 'team', 'agent'), 'edit posts')
-        p, b = _post(store, pid), ctx.body()
+        p, b = _post(store, pid, conn=conn), ctx.body()
         changes = {}
         if 'caption' in b:
             if not isinstance(b['caption'], str) or len(b['caption']) > 50000:
@@ -1316,17 +1344,17 @@ def register_routes(bp, api, ctx):
             raise _err(422, 'nothing_to_change', 'Send caption, hashtags, link, per_platform or platforms')
         if b.get('approve') is True and role not in ('owner', 'delegate'):
             raise _err(403, 'owner_only', 'Only the business owner can approve a post')
-        p, changed = apply_edit(store, st, p, by, agent, role, b, changes, 'agent' if agent else 'edit')
+        p, changed = apply_edit(store, st, p, by, agent, role, b, changes, 'agent' if agent else 'edit', conn=conn)
         if b.get('approve') is True and changed:
-            p = do_approve(store, st, p, by, role, {'version': p['data']['current_version']})
-        return out(store, p, by, role, st, unchanged=not changed)
+            p = do_approve(store, st, p, by, role, {'version': p['data']['current_version']}, conn=conn)
+        return out(store, p, by, role, st, unchanged=not changed, conn=conn)
 
-    @route('/posts/<pid>/media', ['POST'], 'media')
-    def media(pid):
-        store, st, by, agent, role = who()
+    @route('/posts/<pid>/media', ['POST'], 'media', atomic=True)
+    def media(pid, *, conn):
+        store, st, by, agent, role = who(conn)
         need(role, ('owner', 'delegate', 'team', 'agent'), 'change pictures')
-        p, b = _post(store, pid), ctx.body()
-        cur = list(_version(store, p)['data'].get('media') or [])
+        p, b = _post(store, pid, conn=conn), ctx.body()
+        cur = list(_version(store, p, conn=conn)['data'].get('media') or [])
         if 'remove_index' in b and b.get('remove_index') is None:
             raise _err(400, 'bad_index', 'remove_index must be a picture position (a whole number), not null')
         idx = b.get('replace_index', b.get('remove_index'))
@@ -1336,7 +1364,7 @@ def register_routes(bp, api, ctx):
             cur.pop(idx)
         else:
             item = _check_media_item(store, {k: b.get(k) for k in ('file', 'url', 'kind', 'alt', 'cover',
-                                                                    'provenance')})
+                                                                    'provenance')}, conn=conn)
             if idx is None:
                 if len(cur) >= MAX_MEDIA:
                     raise _err(422, 'bad_media', f'A post carries up to {MAX_MEDIA} pictures or videos')
@@ -1345,15 +1373,15 @@ def register_routes(bp, api, ctx):
                 cur[idx] = item
         made_how = b.get('made_how') if b.get('made_how') in ('regenerate', 'upload', 'agent') else \
             ('agent' if agent else 'upload')
-        p, changed = apply_edit(store, st, p, by, agent, role, b, {'media': cur}, made_how)
-        return out(store, p, by, role, st, unchanged=not changed)
+        p, changed = apply_edit(store, st, p, by, agent, role, b, {'media': cur}, made_how, conn=conn)
+        return out(store, p, by, role, st, unchanged=not changed, conn=conn)
 
     # ── schedule, comment, withdraw/restore, final click ──
-    @route('/posts/<pid>/schedule', ['POST'], 'schedule')
-    def schedule(pid):
-        store, st, by, agent, role = who()
+    @route('/posts/<pid>/schedule', ['POST'], 'schedule', atomic=True)
+    def schedule(pid, *, conn):
+        store, st, by, agent, role = who(conn)
         need(role, ('owner', 'delegate', 'team', 'agent'), 'change the schedule')
-        p, b = _post(store, pid), ctx.body()
+        p, b = _writable_post(store, conn, pid), ctx.body()
         if b.get('clear') is True:
             # Take the date (and its must-go-out-by date) off the post: it is a post with no date, back in its stored
             # state. Works on a lapsed post too: this is how a "date passed" flag is cleared.
@@ -1363,8 +1391,8 @@ def register_routes(bp, api, ctx):
             source = src(b, agent)
             p = move(store, p, {}, by=by, agent=agent, source=source, event='soc_date_cleared',
                      diff={'from': p['data'].get('scheduled_at'), 'post_by_from': p['data'].get('post_by')},
-                     clear=['scheduled_at', 'post_by'])
-            return out(store, p, by, role, st)
+                     clear=['scheduled_at', 'post_by'], conn=conn)
+            return out(store, p, by, role, st, conn=conn)
         when = _dt(b.get('scheduled_at'))
         if when is None:
             raise _err(422, 'bad_datetime', 'scheduled_at must be an ISO date-time')
@@ -1389,59 +1417,59 @@ def register_routes(bp, api, ctx):
         if isinstance(note, str) and note.strip():
             store.create(COMMENT, {'post': p['id'], 'on_version': p['data']['current_version'], 'text': note[:4000],
                                    'kind': 'schedule_note'}, by=by, source=source, agent=agent, via_pack=True,
-                         route=True)
+                         route=True, conn=conn)
         p = move(store, p, patch, by=by, agent=agent, source=source, event='soc_rescheduled',
                  diff={'from': p['data'].get('scheduled_at'), 'to': patch['scheduled_at'], 'tz': patch.get('tz'),
-                       **({'note': note[:4000]} if isinstance(note, str) and note.strip() else {})})
-        return out(store, p, by, role, st)
+                       **({'note': note[:4000]} if isinstance(note, str) and note.strip() else {})}, conn=conn)
+        return out(store, p, by, role, st, conn=conn)
 
-    @route('/posts/<pid>/comment', ['POST'], 'comment')
-    def comment(pid):
-        store, st, by, agent, role = who()
-        p, b = _post(store, pid), ctx.body()
+    @route('/posts/<pid>/comment', ['POST'], 'comment', atomic=True)
+    def comment(pid, *, conn):
+        store, st, by, agent, role = who(conn)
+        p, b = _writable_post(store, conn, pid), ctx.body()
         text = b.get('text')
         if not isinstance(text, str) or not text.strip() or len(text) > 4000:
             raise _err(422, 'text_required', 'Write the comment (up to 4000 characters)')
         reply_to = b.get('reply_to')
         if reply_to:
-            r = store.get(COMMENT, str(reply_to))
+            r = store.get_on(conn, COMMENT, str(reply_to))
             if r['data'].get('post') != p['id']:
                 raise _err(404, 'not_found', 'No such comment on this post')
         source = src(b, agent)
         c = store.create(COMMENT, {'post': p['id'], 'on_version': p['data']['current_version'], 'text': text,
                                    'kind': 'comment', **({'reply_to': reply_to} if reply_to else {})},
-                         by=by, source=source, agent=agent, via_pack=True, route=True)
+                         by=by, source=source, agent=agent, via_pack=True, route=True, conn=conn)
         store.note_activity(collection=POST, record_id=p['id'], type_='soc_comment_added', by=by, source=source,
-                            diff={'comment': c['id'], 'text': text, 'version': p['data']['current_version']})
+                            conn=conn, diff={'comment': c['id'], 'text': text, 'version': p['data']['current_version']})
         return jsonify({'comment': dict(c['data'], id=c['id'], by=by, at=c['created_at'])}), 201
 
-    @route('/posts/<pid>/withdraw', ['POST'], 'withdraw')
-    def withdraw(pid):
-        store, st, by, agent, role = who()
+    @route('/posts/<pid>/withdraw', ['POST'], 'withdraw', atomic=True)
+    def withdraw(pid, *, conn):
+        store, st, by, agent, role = who(conn)
         need(role, ('owner', 'delegate', 'team', 'agent'), 'withdraw a post')
-        p, b = _post(store, pid), ctx.body()
+        p, b = _writable_post(store, conn, pid), ctx.body()
         s = p['data'].get('state')
         if s not in PRE_PUBLISH:
             raise _err(409, 'bad_state', f'This post cannot be withdrawn now (it is {s})')
         p = move(store, p, {'state': 'withdrawn', 'withdrawn_from': s}, by=by, agent=agent, source=src(b, agent),
                  event='soc_withdrawn', diff={'from': s, 'reason': str(b.get('reason') or '')[:2000]},
-                 clear=['approvals'] if p['data'].get('approvals') else None)
-        return out(store, p, by, role, st)
+                 clear=['approvals'] if p['data'].get('approvals') else None, conn=conn)
+        return out(store, p, by, role, st, conn=conn)
 
-    @route('/posts/<pid>/restore', ['POST'], 'restore')
-    def restore(pid):
-        store, st, by, agent, role = who()
+    @route('/posts/<pid>/restore', ['POST'], 'restore', atomic=True)
+    def restore(pid, *, conn):
+        store, st, by, agent, role = who(conn)
         need(role, ('owner', 'delegate', 'team', 'agent'), 'put a post back')
-        p, b = _post(store, pid), ctx.body()
+        p, b = _writable_post(store, conn, pid), ctx.body()
         s = p['data'].get('state')
         if s not in ('withdrawn', 'rejected'):
             raise _err(409, 'bad_state', 'Only a withdrawn or turned-down post is put back')
         p = move(store, p, {'state': 'draft'}, by=by, agent=agent, source=src(b, agent), event='soc_restored',
-                 diff={'from': s})
-        return out(store, p, by, role, st)
+                 diff={'from': s}, conn=conn)
+        return out(store, p, by, role, st, conn=conn)
 
-    @route('/posts/<pid>/reuse', ['POST'], 'reuse')
-    def reuse(pid):
+    @route('/posts/<pid>/reuse', ['POST'], 'reuse', atomic=True)
+    def reuse(pid, *, conn):
         """Reuse / repost / remix: copy ANY post (whatever its state) into a NEW draft in this same business.
         Body must carry `version` (the version the person was looking at); a newer one is refused, nothing is copied.
         mode=reuse  -> a draft with the same words, pictures and platforms, no date.
@@ -1449,9 +1477,9 @@ def register_routes(bp, api, ctx):
         mode=remix  -> the same, plus an open request on the new draft asking the business's own agent to rework the words
                        (the agent answers through its inbox, exactly like a change request; nothing is generated here).
         The original is never touched. Everything is read from and written to this business's own store."""
-        store, st, by, agent, role = who()
+        store, st, by, agent, role = who(conn)
         need(role, ('agent', 'team', 'owner', 'delegate'), 'reuse a post')
-        src_post, b = _post(store, pid), ctx.body()
+        src_post, b = _post(store, pid, conn=conn), ctx.body()
         same_version(src_post, b)          # the owner acts on the version they SAW: missing = 428, changed since = 409
         mode = b.get('mode') or 'reuse'
         if mode not in ('reuse', 'repost', 'remix'):
@@ -1469,7 +1497,7 @@ def register_routes(bp, api, ctx):
         source = src(b, agent)
         if mode == 'remix' and agent and not ((source or {}).get('words')):
             raise _err(422, 'words_required', 'A remix the agent files for someone carries their own words (source.words)')
-        cur = _version(store, src_post)['data']
+        cur = _version(store, src_post, conn=conn)['data']
         v = {'n': 1, 'caption': cur.get('caption') or '', 'hashtags': cur.get('hashtags') or [],
              'link': cur.get('link') or '', 'utm': cur.get('utm'), 'media': list(cur.get('media') or []),
              'per_platform': cur.get('per_platform') or {}, 'platforms': cur.get('platforms') or
@@ -1489,37 +1517,37 @@ def register_routes(bp, api, ctx):
             pdata['scheduled_at'] = _iso(when)
             if isinstance(b.get('tz'), str) and b['tz'].strip():
                 pdata['tz'] = b['tz'].strip()[:64]
-        post = store.create(POST, pdata, by=by, source=source, agent=agent, via_pack=True, route=True)
+        post = store.create(POST, pdata, by=by, source=source, agent=agent, via_pack=True, route=True, conn=conn)
         ver = store.create(VERSION, {**clean, 'post': post['id']}, by=by, source=source, agent=agent, via_pack=True,
-                           route=True)
+                           route=True, conn=conn)
         post = store.update(POST, post['id'], {'current_version_id': ver['id']}, expected_version=post['version'],
-                            by=by, source=source, agent=agent, via_pack=True, route=True)
+                            by=by, source=source, agent=agent, via_pack=True, route=True, conn=conn)
         store.note_activity(collection=POST, record_id=post['id'], type_='soc_created', by=by, source=source,
                             diff={'version': 1, 'content_hash': v['content_hash'], 'title': pdata['title'],
-                                  'reused_from': src_post['id'], 'mode': mode})
+                                  'reused_from': src_post['id'], 'mode': mode}, conn=conn)
         extra = {}
         if mode == 'remix':
             ask = (notes or '').strip() or 'Rework this post into a fresh version in our voice. Keep the facts true.'
             post, req = file_request(store, st, post, by, agent, role,
                                      {'version': 1, 'notes': 'Remix of an earlier post. ' + ask, 'source': source},
-                                     'change_text', 'soc_changes_requested')
+                                     'change_text', 'soc_changes_requested', conn=conn)
             extra['request_id'] = req['id']
-        return out(store, post, by, role, st, 201, reused_from=src_post['id'], mode=mode, **extra)
+        return out(store, post, by, role, st, 201, reused_from=src_post['id'], mode=mode, conn=conn, **extra)
 
-    @route('/posts/<pid>/release', ['POST'], 'release')
-    def release(pid):
+    @route('/posts/<pid>/release', ['POST'], 'release', atomic=True)
+    def release(pid, *, conn):
         """The final click (after_approve = final_click): a PERSON sends an approved post on to the publisher."""
-        store, st, by, agent, role = who()
+        store, st, by, agent, role = who(conn)
         need(role, ('owner', 'delegate', 'team'), 'send a post to Postiz')
-        p = _post(store, pid)
+        p = _post(store, pid, conn=conn)
         if st['after_approve'] != 'final_click':
             raise _err(409, 'not_needed', 'This business sends approved posts on without a final click')
-        v = approval_verdict(store, p, st)
+        v = approval_verdict(store, p, st, conn=conn)
         if effective_state(p) != 'approved' or v['verdict'] != 'OWNER-APPROVED':
             raise _err(409, 'not_owner_approved', 'Only a post the owner approved is sent on', reason=v['reason'])
         p = move(store, p, {'released_at': _iso(_now())}, by=by, agent=False, source=None, event='soc_released',
-                 diff={'version': p['data']['current_version'], 'content_hash': v['content_hash']})
-        return out(store, p, by, role, st)
+                 diff={'version': p['data']['current_version'], 'content_hash': v['content_hash']}, conn=conn)
+        return out(store, p, by, role, st, conn=conn)
 
     # ── repeating posts (series): one approved post, once per week / month / range, on a day the server picks ──
     def _d(raw):
@@ -2214,8 +2242,8 @@ def register_routes(bp, api, ctx):
 
     # ── settings ──
     @route('/settings', ['GET'], 'settings_get')
-    def settings_get():
-        store, st, by, agent, role = who()
+    def settings_get(*, conn=None):
+        store, st, by, agent, role = who(conn)
         owners, how = owner_logins()
         return jsonify({**{k: st[k] for k in SETTINGS_DEFAULT}, 'allowed_platforms': st['allowed_platforms'],
                         'record_version': st['_version'],
@@ -2224,9 +2252,9 @@ def register_routes(bp, api, ctx):
                         'approver_count': len([o for o in approvers(st) if o != 'local:owner']),
                         'you': {'role': role}})
 
-    @route('/settings', ['PUT'], 'settings_put')
-    def settings_put():
-        store, st, by, agent, role = who()
+    @route('/settings', ['PUT'], 'settings_put', atomic=True)
+    def settings_put(*, conn):
+        store, st, by, agent, role = who(conn)
         if agent:
             raise _err(403, 'agent_not_allowed', 'Only the owner changes these settings; the agent key cannot')
         if by not in owner_logins()[0] and not _is_admin():
@@ -2261,24 +2289,24 @@ def register_routes(bp, api, ctx):
         if st['_id'] is None:
             rec = store.create(SETTINGS, {**{k: v for k, v in SETTINGS_DEFAULT.items() if v not in ([],)},
                                          'platforms_enabled': allowed_platforms(), **patch},
-                               by=by, agent=False, via_pack=True, route=True)
+                               by=by, agent=False, via_pack=True, route=True, conn=conn)
         else:
             ver = b.get('record_version')
             if ver is None:
                 raise _err(428, 'version_required', 'Send record_version (the settings version you read)')
             rec = store.update(SETTINGS, st['_id'], patch, expected_version=ver, by=by, agent=False, via_pack=True,
-                               route=True)
+                               route=True, conn=conn)
         store.note_activity(collection=SETTINGS, record_id=rec['id'], type_='soc_settings_changed', by=by,
-                            diff={'set': patch})
-        return settings_get()
+                            diff={'set': patch}, conn=conn)
+        return settings_get(conn=conn)
 
     # ── the publisher's door (agent key only; verdict re-derived NOW) ──
-    def publishable(store, st, p):
+    def publishable(store, st, p, *, conn=None):
         if st['publisher_mode'] == 'off':
             raise _err(409, 'publisher_off', 'The Postiz publisher is off for this business')
         if st['pause_all']:
             raise _err(409, 'paused', 'Every push is on hold for this business (pause all)')
-        v = approval_verdict(store, p, st)
+        v = approval_verdict(store, p, st, conn=conn)
         if v['verdict'] != 'OWNER-APPROVED' or effective_state(p) != 'approved':
             raise _err(403, 'not_owner_approved', 'This post is not approved by the owner', reason=v['reason'])
         at = _approved_at(p)
@@ -2286,7 +2314,8 @@ def register_routes(bp, api, ctx):
             raise _err(409, 'undo_window', 'The owner can still take this approval back; try after the undo window',
                        until=_iso(at + timedelta(minutes=int(st['undo_window_min']))))
         if st['after_approve'] == 'final_click':
-            events = store.timeline(POST, p['id'])
+            pid = p['id']
+            events = store.timeline(POST, pid) if conn is None else store.timeline_on(conn, POST, pid)
             if not _last_type_after(events, ('soc_released',), RESET_TYPES + ('soc_approved',)):
                 raise _err(409, 'waiting_final_click', 'Waiting for the team\'s final "Send to Postiz" tap')
         return v
@@ -2339,22 +2368,22 @@ def register_routes(bp, api, ctx):
         return send_file(path, mimetype=meta['content_type'], as_attachment=True, download_name=f.group(1)[:16],
                          max_age=0, conditional=False, etag=False)
 
-    @route('/posts/<pid>/postiz', ['POST'], 'postiz')
-    def postiz(pid):
+    @route('/posts/<pid>/postiz', ['POST'], 'postiz', atomic=True)
+    def postiz(pid, *, conn):
         """What the publisher did. A DRY RUN (the payload it would have sent) is recorded everywhere the publisher is
         on. A REAL Postiz DRAFT (mode draft) is recorded only where the platform switch SOC_POSTIZ_DRAFT_TENANTS names
         this business and publisher_mode is dry_run: the post moves approved -> in_postiz with its Postiz ids, so the
         publisher never pushes it twice. Scheduled / published outcomes need publisher_mode = live, which settings
         refuse until Mike answers (409)."""
-        store, st, by, agent, role = who()
+        store, st, by, agent, role = who(conn)
         if not agent:
             raise _err(403, 'publisher_only', 'Only the publisher records what was sent to Postiz')
-        p, b = _post(store, pid), ctx.body()
+        p, b = _post(store, pid, conn=conn), ctx.body()
         mode = b.get('mode')
         if mode not in ('dry_run', 'draft', 'scheduled', 'published', 'failed'):
             raise _err(422, 'bad_mode', 'mode is dry_run, draft, scheduled, published or failed')
         if mode == 'draft' and st['publisher_mode'] == 'dry_run' and st.get('_draft_push'):
-            v = publishable(store, st, p)
+            v = publishable(store, st, p, conn=conn)
             if b.get('content_hash') != v['content_hash']:
                 raise _err(409, 'content_changed', 'The post changed after the bundle was read; read it again')
             pz = b.get('postiz') if isinstance(b.get('postiz'), dict) else {}
@@ -2367,11 +2396,11 @@ def register_routes(bp, api, ctx):
                       'content_hash': v['content_hash'], 'version': p['data']['current_version']}
             source = src(b, agent)
             move(store, p, {'state': 'in_postiz', 'postiz': rec_pz}, by=by, agent=True, source=source,
-                 event='soc_postiz_draft', diff={'from': 'approved', 'to': 'in_postiz', **rec_pz})
+                 event='soc_postiz_draft', diff={'from': 'approved', 'to': 'in_postiz', **rec_pz}, conn=conn)
             return jsonify({'recorded': 'draft', 'post': pid, 'state': 'in_postiz', 'postiz': rec_pz})
         if mode != 'dry_run' and st['publisher_mode'] != 'live':
             raise _err(409, 'live_not_enabled', 'Only a practice run is recorded: live posting is not switched on')
-        v = publishable(store, st, p)
+        v = publishable(store, st, p, conn=conn)
         if b.get('content_hash') != v['content_hash']:
             raise _err(409, 'content_changed', 'The post changed after the bundle was read; read it again')
         plan = b.get('plan') if isinstance(b.get('plan'), dict) else {}
@@ -2379,12 +2408,13 @@ def register_routes(bp, api, ctx):
             raise _err(413, 'plan_too_large', 'The plan is larger than 20 KB')
         source = src(b, agent)
         store.note_activity(collection=POST, record_id=p['id'], type_='soc_publish_dry_run', by=by, source=source,
-                            diff={'version': p['data']['current_version'], 'content_hash': v['content_hash'],
-                                  'after_approve': st['after_approve'], 'postiz_type': 'draft', 'plan': plan})
+                            conn=conn, diff={'version': p['data']['current_version'],
+                                             'content_hash': v['content_hash'], 'after_approve': st['after_approve'],
+                                             'postiz_type': 'draft', 'plan': plan})
         return jsonify({'recorded': 'dry_run', 'post': pid, 'version': p['data']['current_version']})
 
-    @route('/posts/<pid>/postiz-sync', ['POST'], 'postiz_sync')
-    def postiz_sync(pid):
+    @route('/posts/<pid>/postiz-sync', ['POST'], 'postiz_sync', atomic=True)
+    def postiz_sync(pid, *, conn):
         """Back-sync (host job, agent key only): what Postiz and the platform now say about a post already pushed.
 
         Body: {source, postiz_post_id, postiz_state: QUEUE|PUBLISHED|ERROR|DRAFT, release_url?, publish_date?,
@@ -2394,10 +2424,10 @@ def register_routes(bp, api, ctx):
         in_postiz -> drift (the text was edited inside Postiz). Never touches a post that was not pushed. Writes
         nothing when nothing changed. "Published" stays a Postiz claim until platform_check.verified is true
         (live_verified on the card)."""
-        store, st, by, agent, role = who()
+        store, st, by, agent, role = who(conn)
         if not agent:
             raise _err(403, 'publisher_only', 'Only the publisher records what Postiz says')
-        p, b = _post(store, pid), ctx.body()
+        p, b = _writable_post(store, conn, pid), ctx.body()
         pz_id = b.get('postiz_post_id')
         if not isinstance(pz_id, str) or not PZ_ID_RE.match(pz_id):
             raise _err(422, 'bad_postiz_post_id', 'postiz_post_id is a plain Postiz post id')
@@ -2475,5 +2505,5 @@ def register_routes(bp, api, ctx):
         rec = move(store, p, {'postiz': {**pz, 'sync': new_sync}, 'state': new_state}, by=by, agent=agent,
                    source=source, event=event,
                    diff={'postiz_post_id': pz_id, 'postiz_state': pstate, 'from': s, 'to': new_state,
-                         'release_url': url, 'metrics': metrics, 'verified': (check or {}).get('verified')})
-        return out(store, rec, by, role, st, changed=True)
+                         'release_url': url, 'metrics': metrics, 'verified': (check or {}).get('verified')}, conn=conn)
+        return out(store, rec, by, role, st, changed=True, conn=conn)
