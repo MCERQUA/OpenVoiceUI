@@ -1406,6 +1406,7 @@ def register_routes(bp, api, ctx):
     @route('/posts/<pid>/reuse', ['POST'], 'reuse')
     def reuse(pid):
         """Reuse / repost / remix: copy ANY post (whatever its state) into a NEW draft in this same business.
+        Body must carry `version` (the version the person was looking at); a newer one is refused, nothing is copied.
         mode=reuse  -> a draft with the same words, pictures and platforms, no date.
         mode=repost -> the same, with a new future date (scheduled_at, tz) already on it.
         mode=remix  -> the same, plus an open request on the new draft asking the business's own agent to rework the words
@@ -1414,6 +1415,7 @@ def register_routes(bp, api, ctx):
         store, st, by, agent, role = who()
         need(role, ('agent', 'team', 'owner', 'delegate'), 'reuse a post')
         src_post, b = _post(store, pid), ctx.body()
+        same_version(src_post, b)          # the owner acts on the version they SAW: missing = 428, changed since = 409
         mode = b.get('mode') or 'reuse'
         if mode not in ('reuse', 'repost', 'remix'):
             raise _err(422, 'bad_mode', 'mode is reuse, repost or remix')

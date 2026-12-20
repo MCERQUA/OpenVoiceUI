@@ -1101,9 +1101,9 @@
       else if (verb === 'picture') p = backend.imageRequest(id, c.version, extra.mode === 'edit' ? 'edit' : 'regenerate', extra.notes);
       else if (verb === 'media') p = backend.media(id, c.version, extra.media, c.media.length ? Math.min(u.slide || 0, c.media.length - 1) : undefined);
       else if (verb === 'reject') p = backend.reject(id, c.version, extra.reason);
-      else if (verb === 'reuse') p = backend.reuse(id, { mode: 'reuse' });
-      else if (verb === 'repost') p = backend.reuse(id, { mode: 'repost', scheduled_at: extra.when, tz: tzName() });
-      else if (verb === 'remix') p = backend.reuse(id, { mode: 'remix', notes: extra.notes });
+      else if (verb === 'reuse') p = backend.reuse(id, { mode: 'reuse', version: c.version });
+      else if (verb === 'repost') p = backend.reuse(id, { mode: 'repost', version: c.version, scheduled_at: extra.when, tz: tzName() });
+      else if (verb === 'remix') p = backend.reuse(id, { mode: 'remix', version: c.version, notes: extra.notes });
       else if (verb === 'unapprove' || verb === 'withdraw' || verb === 'restore' || verb === 'release') p = backend[verb](id);
       else return Promise.resolve();
       u.busy = verb; u.fail = null; u.notice = null; draw();

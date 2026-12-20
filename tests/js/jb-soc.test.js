@@ -694,9 +694,23 @@ const LIST = 'GET /api/biz/v1/soc/posts?view=all';
         await w.ctl.act('p1', 'repost', { when: '2099-01-02T17:00:00Z' });
         const bodies = w.calls.filter((c) => c.url.endsWith('/reuse')).map((c) => c.body);
         assert.strictEqual(bodies.length, 3);
+        assert.ok(bodies.every((b) => b.version === 2), 'every copy names the version the person was looking at');
         assert.strictEqual(bodies[0].mode, 'reuse');
         assert.deepStrictEqual([bodies[1].mode, bodies[1].notes], ['remix', 'warmer']);
         assert.deepStrictEqual([bodies[2].mode, bodies[2].scheduled_at], ['repost', '2099-01-02T17:00:00Z']);
+    });
+
+    await test('a copy of a post that changed since it was opened is refused with the refresh guidance, nothing added', async () => {
+        let fresh = false;
+        const w = world({ [LIST]: () => [200, list([post({ current_version: fresh ? 3 : 2 })])],
+            'POST /api/biz/v1/soc/posts/p1/reuse': () => [409, { code: 'stale_version', error: 'This post changed since you opened it. Reload to see the new version.', current_version: 3 }] });
+        await w.ctl.load(false);
+        fresh = true;
+        await w.ctl.act('p1', 'reuse');
+        assert.strictEqual(w.calls.find((c) => c.url.endsWith('/reuse')).body.version, 2, 'sent the viewed version');
+        assert.ok(w.last().includes('This post changed while you were looking at it'), 'refresh guidance shown');
+        assert.strictEqual(w.ctl.state.cards.length, 1, 'no card added');
+        assert.strictEqual(w.ctl.state.cards[0].version, 3, 'the newest version was reloaded');
     });
 
     await test('approve all shown: one approval per post with its own version; partial success is said', async () => {

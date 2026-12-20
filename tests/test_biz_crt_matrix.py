@@ -552,7 +552,7 @@ def _act(h, w, verb, t, actor, n):
                     'soc_schedule': ('/schedule', {'scheduled_at': iso(TODAY + timedelta(days=3)) + 'T15:00:00Z',
                                                    'note': claim}),
                     'soc_comment': ('/comment', {'text': claim}), 'soc_withdraw': ('/withdraw', {'reason': claim}),
-                    'soc_restore': ('/restore', {}), 'soc_reuse': ('/reuse', {'mode': 'reuse'}), 'soc_release': ('/release', {}),
+                    'soc_restore': ('/restore', {}), 'soc_reuse': ('/reuse', {'version': 1, 'mode': 'reuse'}), 'soc_release': ('/release', {}),
                     'soc_postiz': ('/postiz', {'mode': 'dry_run', 'content_hash': '0' * 64}),
                     'soc_postiz_sync': ('/postiz-sync', {'postiz_post_id': 'cmxmatrix0000', 'postiz_state': 'PUBLISHED'})}
             if verb == 'soc_approve_bulk':
