@@ -1223,6 +1223,35 @@ def _asset_grant_ok(token) -> bool:
         return False
 
 
+_UPLOADS_MEDIA_RECOVER_JS = None
+
+
+def _uploads_media_recover_script() -> bytes:
+    """The inline <script> that brings an owner's /uploads/ media back after their session went stale (SEC-062).
+
+    The owner-media cookie (ovu_upload_assets) lapses after its TTL and stops verifying when the instance's signing
+    key changes (a recreated container), and a top-level canvas page never refreshes the ~60 s __session token. The
+    server then answers the media 401, correctly, and nothing on the page used to notice. The script (one source,
+    src/core/uploadsMediaRecover.js, also used by the shell) probes a failed /uploads/ URL, and only on a 401 asks
+    POST /api/uploads/grant for a fresh grant with a fresh Clerk token, then reloads the element once; a top-level
+    page whose grant is refused goes through the sign-in shell once. Auth is unchanged: the server still mints only
+    for a session that verifies. Read once; b"" (no injection, page still served) while the file is unreadable."""
+    global _UPLOADS_MEDIA_RECOVER_JS
+    if _UPLOADS_MEDIA_RECOVER_JS is None:
+        try:
+            from services.paths import APP_ROOT
+            src = (APP_ROOT / 'src' / 'core' / 'uploadsMediaRecover.js').read_bytes()
+            if b'</script' in src.lower():
+                raise ValueError('script body would close its own <script> tag')
+            _UPLOADS_MEDIA_RECOVER_JS = (b'<script id="canvas-media-recover">' + src
+                                         + b'\n;globalThis.ovuInstallUploadsMediaRecover'
+                                           b'&&globalThis.ovuInstallUploadsMediaRecover(window);</script>')
+        except Exception as exc:                        # noqa: BLE001 -- never fail a page serve over it
+            logger.warning('[canvas] uploads media recovery script unavailable: %s', exc)
+            return b''
+    return _UPLOADS_MEDIA_RECOVER_JS
+
+
 def canvas_asset_rate_exempt() -> bool:
     """True when this request is a canvas-page ASSET GET the viewer is already allowed to load.
 
@@ -1508,7 +1537,11 @@ def canvas_pages_proxy(path):
                     if _grant:
                         _grant_js = (b'<script id="canvas-upload-grant">window._canvasUploadGrant="'
                                      + _grant.encode('ascii') + b'";</script>')
-                _inject = _base_css + _error_bridge + _grant_js
+                # Owner-media recovery (SEC-062): only for a viewer this serve verified, the same viewer the
+                # /uploads/ grant cookie below is minted for. Never on an anonymous or public serve, so a public
+                # page's visitor is never sent to sign-in. See src/core/uploadsMediaRecover.js.
+                _recover_js = _uploads_media_recover_script() if _viewer_id else b''
+                _inject = _base_css + _error_bridge + _grant_js + _recover_js
                 if b'</head>' in content:
                     content = content.replace(b'</head>', _inject + b'</head>', 1)
                 else:

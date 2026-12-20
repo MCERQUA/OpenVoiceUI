@@ -50,6 +50,11 @@ out first without the photo, and the photo message then hit /interject mid-reply
 now uploads on attach with progress on a thumbnail chip, text and chip stay until it was handed over, and a
 mid-reply photo message goes as its own turn. The test fails on an app.js without the change.
 
+tests/js/uploads-media-recover.test.js covers src/core/uploadsMediaRecover.js (SEC-062): an owner's /uploads/
+picture or video refused with a 401 after the session went stale probes the URL, asks /api/uploads/grant with a fresh
+token and loads once; a 404 is left alone, a refused grant never reloads, and a top-level page bounces through
+sign-in at most once. The test fails on a script without the 401 check, the bounce guard or the capture listener.
+
 Skips only when node is absent, and the skip is visible in pytest output. CI (ubuntu-latest)
 always has node.
 """
@@ -77,6 +82,7 @@ JS_TESTS = Path(__file__).resolve().parent / "js"
     "transcript-attach-flow.test.js",
     "takeoffs-previous.test.js",
     "takeoffs-proofs-answers.test.js",
+    "uploads-media-recover.test.js",
 ])
 def test_js_regression_suite(name: str) -> None:
     node = shutil.which("node")
