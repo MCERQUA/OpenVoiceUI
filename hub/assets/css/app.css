@@ -1,5 +1,4 @@
-/* ==========================================================================
-   JamDash — JamBot dashboard layout & components (Admin + Client Hub)
+/* ===================================================================   JamDash — JamBot dashboard layout & components (Admin + Client Hub)
    Design tokens (colors, typography, radii, shadows, spacing) live ONLY in:
      public/assets/css/tokens.css   (loaded before app.css in index.html)
    Do NOT define :root / [data-theme="dark"] token blocks here; edit tokens.css
@@ -1751,3 +1750,11 @@ tr.is-new,.row.is-new,.mediacard.is-new,.feedcard.is-new{animation:cform-flash 4
 .co-savebar__btn{min-height:44px;min-width:110px}
 .co-savebar__msg{font-size:14px;overflow-wrap:anywhere}
 .co-savebar__msg--ok{color:var(--ok,#1b7f3b)}.co-savebar__msg--bad{color:var(--bad,#b3261e)}.co-savebar__msg--warn{color:var(--warn,#8a5a00)}
+/* Post pop-up: change or clear the day (reschedule a past-day post) */
+.spop__date{display:flex;flex-direction:column;gap:10px;padding:12px;border:1px solid var(--outline-variant);border-radius:12px}
+.spop__sub{margin:0;font-size:15px;font-weight:700}
+.spop__when{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.spop__when .cform__ctl{width:100%;min-height:44px;font-size:16px}
+.spop__datebtns{display:flex;flex-wrap:wrap;gap:10px}
+.spop__datebtns .btn{min-height:44px}
+@media (max-width:520px){.spop__datebtns .btn{flex:1 1 100%}}

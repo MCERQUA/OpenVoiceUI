@@ -17,7 +17,7 @@ import { buildSearchIndex, filterSearchItems } from './search.js';
 import { applyEmbedMode, buildFullHubUrl } from './embed.js';
 import { loadHubExtensions } from './ext.js';
 import { hydrateJbMounts } from './jb-mount.js';
-import { wireCreate } from './create.js';
+import { wireCreate, ensureAddActions, applyPendingCompose } from './create.js';
 import { hydrateCompany } from './company.js';
 import { wireLightbox } from './lightbox.js';
 import { makeNavGuard } from './nav-seq.js';
@@ -256,6 +256,8 @@ async function route(opts = {}) {
     });
     if (stale()) return;
     if (r.view === 'account.company') { await hydrateCompany(viewEl); if (stale()) return; }
+    ensureAddActions(viewEl, r.path);          // an add / make button on every page that has something to add (create.js ROUTE_ADDS)
+    applyPendingCompose(viewEl);               // a "New post" button asked for the shared composer to open
   } catch (err) {
     if (stale()) return;
     // A view that throws shows plain client wording; technical reason is logged server-side only.

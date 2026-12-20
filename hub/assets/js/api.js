@@ -1006,7 +1006,7 @@ async function sha256Hex(buffer) {
     The server validates against the collection's schema and takes the business from its own container (no tenant is
     ever sent). Never throws: {ok, record} or {ok:false, status, error} with a plain reason. Clears the read caches so
     the list the person returns to shows the new row. */
-const CREATABLE = new Set(['contact', 'job', 'estimate', 'invoice', 'payment', 'product', 'event', 'task', 'person']);
+const CREATABLE = new Set(['contact', 'job', 'estimate', 'invoice', 'payment', 'product', 'event', 'task', 'person', 'lead', 'cost_entry']);
 export async function createRecord(collection, data, fetchImpl = globalThis.fetch) {
   if (MODE !== 'live') return { ok: false, status: 0, error: 'saving works on your own business hub; this is the demo' };
   if (!CREATABLE.has(collection)) return { ok: false, status: 400, error: 'that kind of record cannot be added here' };
@@ -1091,6 +1091,107 @@ export async function editPost(id, version, fields, fetchImpl = globalThis.fetch
       state: j && typeof (j.effective_state || j.state) === 'string' ? (j.effective_state || j.state) : null };
   } catch (_) {
     return { ok: false, status: 0, error: 'the server could not be reached' };
+  }
+}
+
+/** Change or clear the day of ONE social post: POST /api/biz/v1/soc/posts/<id>/schedule — the same server call Social >
+    Approvals uses. {iso, tz, note} sets the day ({scheduled_at, tz, note}); {clear:true} takes the day (and its
+    must-go-out-by day) off. The server decides who may and which states can change (a lapsed post comes back with a new
+    day; a 409/422 says why in plain words). Nothing is kept in the browser. Never throws:
+    {ok, scheduled_at, post_by, state} or {ok:false, status, error}. */
+export async function schedulePost(id, opts, fetchImpl = globalThis.fetch) {
+  if (MODE !== 'live') return { ok: false, status: 0, error: 'saving works on your own business hub; this is the demo' };
+  if (!/^[A-Za-z0-9_.-]{1,80}$/.test(String(id))) return { ok: false, status: 400, error: 'that post cannot be changed here' };
+  const o = opts || {};
+  let body;
+  if (o.clear === true) body = { clear: true };
+  else {
+    if (typeof o.iso !== 'string' || Number.isNaN(Date.parse(o.iso))) return { ok: false, status: 400, error: 'pick a day first' };
+    body = { scheduled_at: o.iso };
+    if (typeof o.tz === 'string' && o.tz.trim()) body.tz = o.tz.trim();
+    if (typeof o.note === 'string' && o.note.trim()) body.note = o.note.trim();
+  }
+  try {
+    const res = await fetchImpl(`${BIZ_BASE}/soc/posts/${encodeURIComponent(String(id))}/schedule`, {
+      method: 'POST', credentials: 'same-origin',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const j = await res.json().catch(() => null);
+    if (!res.ok) return { ok: false, status: res.status, error: (j && (j.error || j.message)) || plainHttp(res.status) };
+    cache.clear(); rawCache.clear();
+    const pick = k => (j && typeof j[k] === 'string' && j[k]) || null;
+    return { ok: true, status: res.status, scheduled_at: o.clear === true ? null : pick('scheduled_at'),
+      post_by: o.clear === true ? null : pick('post_by'),
+      state: pick('effective_state') || pick('state') };
+  } catch (_) {
+    return { ok: false, status: 0, error: 'the server could not be reached' };
+  }
+}
+
+/** Copy ONE social post into a NEW draft in this same business: POST /api/biz/v1/soc/posts/<id>/reuse.
+    mode 'reuse' = as it is; 'repost' = with a new future day ({iso, tz}); 'remix' = the business's own agent is asked to rework
+    the words (the new draft comes back through Approvals). The original is never changed. Nothing is kept in the browser.
+    The copy names the version the person was looking at (`version`): if the post changed since, the server refuses (409) and nothing is copied.
+    Never throws: {ok, id, state, request_id} or {ok:false, status, error}. */
+export async function reusePost(id, opts, fetchImpl = globalThis.fetch) {
+  if (MODE !== 'live') return { ok: false, status: 0, error: 'saving works on your own business hub; this is the demo' };
+  if (!/^[A-Za-z0-9_.-]{1,80}$/.test(String(id))) return { ok: false, status: 400, error: 'that post cannot be copied here' };
+  const o = opts || {};
+  if (!['reuse', 'repost', 'remix'].includes(o.mode)) return { ok: false, status: 400, error: 'say how to copy it' };
+  if (!Number.isInteger(Number(o.version)) || Number(o.version) < 1) return { ok: false, status: 400, error: 'reload the post first' };
+  const body = { mode: o.mode, version: Number(o.version) };
+  if (o.mode === 'repost') {
+    if (typeof o.iso !== 'string' || Number.isNaN(Date.parse(o.iso))) return { ok: false, status: 400, error: 'pick a day first' };
+    body.scheduled_at = o.iso;
+    if (typeof o.tz === 'string' && o.tz.trim()) body.tz = o.tz.trim();
+  }
+  if (o.mode === 'remix' && typeof o.notes === 'string' && o.notes.trim()) body.notes = o.notes.trim();
+  try {
+    const res = await fetchImpl(`${BIZ_BASE}/soc/posts/${encodeURIComponent(String(id))}/reuse`, {
+      method: 'POST', credentials: 'same-origin',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      body: JSON.stringify(body)
+    });
+    const j = await res.json().catch(() => null);
+    if (!res.ok) return { ok: false, status: res.status, code: (j && j.code) || null, error: (j && (j.error || j.message)) || plainHttp(res.status) };
+    // a success is only a success when the server NAMES the new post (and, for a remix, the request for the agent)
+    // the real 201 receipt: a new post id, linked to THIS post, the same mode, in the state that mode makes (a draft; a remix is a
+    // change request), a repost carrying its day, a remix naming the request for the agent
+    const wantState = o.mode === 'remix' ? 'changes_requested' : 'draft';
+    const made = j && typeof j.id === 'string' && j.id && j.id !== String(id) && j.reused_from === String(id) && j.mode === o.mode
+      && (j.effective_state || j.state) === wantState && (o.mode !== 'repost' || (typeof j.scheduled_at === 'string' && j.scheduled_at));
+    if (!made || (o.mode === 'remix' && !(typeof j.request_id === 'string' && j.request_id))) {
+      cache.clear(); rawCache.clear();
+      return { ok: false, status: res.status, uncertain: true, error: 'The server did not confirm the new post. Look in your drafts before trying again, so nothing is copied twice.' };
+    }
+    cache.clear(); rawCache.clear();
+    return { ok: true, status: res.status, id: j.id, state: j.effective_state || j.state || null, request_id: j.request_id || null };
+  } catch (_) {
+    return { ok: false, status: 0, uncertain: true, error: 'the server could not be reached. Look in your drafts before trying again, so nothing is copied twice.' };
+  }
+}
+
+/** Read ONE social post again (GET /api/biz/v1/soc/posts/<id>) in the shape the pop-up shows, so a stale copy can be
+    refreshed and the person can choose again. Never throws: {ok, post} or {ok:false, error}. */
+export async function refreshPost(id, fetchImpl = globalThis.fetch) {
+  if (MODE !== 'live') return { ok: false, error: 'this is the demo' };
+  if (!/^[A-Za-z0-9_.-]{1,80}$/.test(String(id))) return { ok: false, error: 'that post cannot be read here' };
+  try {
+    const res = await fetchImpl(`${BIZ_BASE}/soc/posts/${encodeURIComponent(String(id))}`, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+    const j = await res.json().catch(() => null);
+    if (!res.ok || !j || typeof j !== 'object' || !j.content) return { ok: false, error: 'the newest version could not be read' };
+    const c = j.content;
+    return { ok: true, post: {
+      caption: typeof c.caption === 'string' ? c.caption : '',
+      per_platform: c.per_platform && typeof c.per_platform === 'object' ? c.per_platform : {},
+      platforms_raw: Array.isArray(c.platforms) ? c.platforms.map(x => String(x || '').toLowerCase()) : [],
+      media: (Array.isArray(c.media) ? c.media : []).map(m => ({ src: String((m && (m.src || m.url)) || ''), kind: m && m.kind === 'video' ? 'video' : 'image' }))
+        .filter(m => /^\/(?!\/)[^\s"'<>\\]*$/.test(m.src)),
+      version: Number(j.current_version) > 0 ? Number(j.current_version) : 1,
+      state: j.effective_state || j.state, scheduled_at: j.scheduled_at || null, post_by: j.post_by || null } };
+  } catch (_) {
+    return { ok: false, error: 'the newest version could not be read' };
   }
 }
 

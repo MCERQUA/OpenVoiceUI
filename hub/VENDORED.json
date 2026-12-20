@@ -1,27 +1,27 @@
 {
- "commit": "0d9d291be55d135cc76c25f689422dbff814dd48",
+ "commit": "8a091a3ecb2101c628df326e4a391a5d0a10df72",
  "file_count": 50,
  "fixtures_dropped": true,
  "repo": "MCERQUA/jamdash",
  "sha256": {
-  "assets/css/app.css": "f349356f2a9f5af00b31ac34fe257351cab3629c88b36bd2a51051053e3ba804",
+  "assets/css/app.css": "65d75387369b9707432b373f84a3e6f69d24509e57c8ff6b29ab972bb4184f96",
   "assets/css/jamdash.css": "a93242218477e99ff93d55a16bf535a6731a166fd3e791344609226e0395307e",
   "assets/css/tokens.css": "b89964068f8397fc811651b7a01e229839bfebdea4eef800a8dc0e93c8608397",
   "assets/img/jambot-mark.jpg": "69919988bc830ea9c39c73d581f54a9c59476601556d1b3ef6242196f61ce5a0",
   "assets/js/account-popup.js": "2db5c20adee709d6a84f56f1dec2b5c53eba5cd9531f76b7d48e892b2f5ed0e2",
   "assets/js/adapters.js": "75fb5b99f3de323c145285d63a57b4ac7d19be335e165a22fc565144e08d61dc",
-  "assets/js/api.js": "3409fab4c76fd0ed29b49fb4c447e360babe3192f9d931ed169606b5aa2ccf66",
-  "assets/js/app.js": "0e24d0c2883cb1f307aad9079a93cff1d4b2c9613f1e553d6badef55ea17bab1",
+  "assets/js/api.js": "5786d786a30f1a4f5ebd6662ba727de34897c8046d82bd2af37c8554d1e8d665",
+  "assets/js/app.js": "b3930b995c5271ccabaebdade1706d4a3903bf0a8868500e89ba32d754beef7e",
   "assets/js/company.js": "c380f9cd3dec40f727367b193640e6f4125b51d600958f7399528da70b71b6b3",
   "assets/js/connector-card.js": "9ab3504ad4ff43845e6204f67cd77b382d3161bc1ab1e1db0554f6d0d298418a",
-  "assets/js/create.js": "ef5040c3acf345c755026c466702a85b0c7e989afc27947280bfea050c86704f",
+  "assets/js/create.js": "3ce83111762f32d3736589ea54a60e5a147f248b009ce50547429bb815f7ce28",
   "assets/js/embed.js": "15c337dcacef7b9eff296dcd3c985ffaed2620f1a0da60e9e5cb8e34780528fb",
   "assets/js/ext.js": "062a4a49e9bb1b8b5b8e8cbbe9ae74605a0dc4d799cc94ae4e5f3305df1bea76",
   "assets/js/jb-mount.js": "566e259515a584cc48b104447e350281ad05384d9f45f1b722de5645c2a47c8f",
   "assets/js/lightbox.js": "6f2b22e5859fc419633b30f7084f0ec57dd7a3b26eef7096cd79bbf0ef7e4957",
   "assets/js/nav-seq.js": "1ed07afe5cc23e98e6cd011a1c7bce9b8c0600180ada61c3667978b3139125a5",
   "assets/js/nav.js": "c38a7bac8be6b905c97c8aaac7a08fc101e0f2b22e62248f7d11c6ba36349522",
-  "assets/js/post-popup.js": "daf55e10677ac1809ac4e0fe9f9c5fec27870a38012d9217d14dec17ccc7b07c",
+  "assets/js/post-popup.js": "e5294ee7ac236a6e32cad326bbb34f3ab4eb36bd6a9df899edd041b390070e69",
   "assets/js/search.js": "530bdd8b04023ac39ad278ea2adf01c1db039dcb76a5ffc35aec714293980a72",
   "assets/js/theme.js": "1046c9f443e02ea7ac64dc9084d6848d3eceb67a1427d6c9022cf54c125d292f",
   "assets/js/ui.js": "2ebff372b309b79fc8caa2456a89b18d8c94529eb5ce7010a2319eed141ed8ff",
@@ -55,5 +55,5 @@
   "assets/js/views/website.js": "15056ea05bb4f8e777f24b2ba0de7886995dc8889e6ca758885f11a3f06a5d7d",
   "index.html": "84ed1e245e229effbf9752300812c26e08a0036806f33ea9578a89ce2fa5277b"
  },
- "vendored_at": "2026-12-20T03:12:13Z"
+ "vendored_at": "2026-12-20T06:36:24Z"
 }
