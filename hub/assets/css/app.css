@@ -1751,10 +1751,24 @@ tr.is-new,.row.is-new,.mediacard.is-new,.feedcard.is-new{animation:cform-flash 4
 .co-savebar__msg{font-size:14px;overflow-wrap:anywhere}
 .co-savebar__msg--ok{color:var(--ok,#1b7f3b)}.co-savebar__msg--bad{color:var(--bad,#b3261e)}.co-savebar__msg--warn{color:var(--warn,#8a5a00)}
 /* Post pop-up: change or clear the day (reschedule a past-day post) */
-.spop__date{display:flex;flex-direction:column;gap:10px;padding:12px;border:1px solid var(--outline-variant);border-radius:12px}
+.spop__date,.spop__again{display:flex;flex-direction:column;gap:10px;padding:12px;border:1px solid var(--outline-variant);border-radius:12px}
 .spop__sub{margin:0;font-size:15px;font-weight:700}
-.spop__when{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.spop__review{padding:12px;border:1px solid var(--outline-variant);border-radius:12px;overflow-wrap:anywhere}
+.spop__review summary{min-height:44px;line-height:1.5;cursor:pointer;font-weight:700}
+.spop__when{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.spop__when>div,.spop__when input{min-width:0}
+@media (max-width:430px){.spop__when{grid-template-columns:minmax(0,1fr)}}
 .spop__when .cform__ctl{width:100%;min-height:44px;font-size:16px}
 .spop__datebtns{display:flex;flex-wrap:wrap;gap:10px}
 .spop__datebtns .btn{min-height:44px}
 @media (max-width:520px){.spop__datebtns .btn{flex:1 1 100%}}
+
+/* Home company summary. Keep the last sync legible at every tile width. */
+.tiles--company .tile{display:flex;flex-direction:column}
+.tiles--company .tile__label{margin-bottom:10px}
+.tiles--company .tile__foot{flex:1;flex-direction:column;align-items:flex-start;line-height:1.45;color:var(--on-surface-variant)}
+.tiles.tiles--company .tile__foot>span{display:block;white-space:pre-line;overflow:visible;overflow-wrap:anywhere}
+.tiles--company .tile__link{margin:auto 0 0;min-height:44px}
+.home-company-row .row__meta{color:var(--on-surface-variant)}
+.home-review-link{padding:12px 18px}
+.home-review-link .btn{min-height:44px}

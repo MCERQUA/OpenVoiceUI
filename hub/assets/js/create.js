@@ -372,7 +372,13 @@ export function openNewPost(doc = globalThis.document, win = globalThis) {
 export function applyPendingCompose(root, win = globalThis) {
   if (!win.__jdOpenCompose) return false;
   const node = root && root.querySelector ? root.querySelector('[data-jb-soc]') : null;
-  const ctl = node && node.__jbSoc;
+  // A node that still needs to mount may satisfy the request on this calendar.
+  // An absent component or a different route must never open it later.
+  if (!node || (win.location && win.location.hash !== '#/social/calendar')) {
+    win.__jdOpenCompose = false;
+    return false;
+  }
+  const ctl = node.__jbSoc;
   if (!ctl || typeof ctl.openCompose !== 'function') return false;
   win.__jdOpenCompose = false;
   ctl.openCompose('');

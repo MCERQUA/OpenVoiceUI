@@ -1298,7 +1298,7 @@ function teamRoster(raw) {
   };
 }
 
-/* ---------- the hub summary (GET /api/biz/v1/hub/summary, OVU services/biz/hub.py) ---------- */
+/* ---------- the hub summary (GET /api/biz/v1/hub/home, OVU services/biz/hub.py) ---------- */
 const HUB_SECTIONS = ['customers', 'jobs', 'money', 'team', 'inventory', 'leads', 'seo', 'site', 'ads'];
 const VERDICTS = new Set(['ok', 'warn', 'bad', 'unknown']);
 const STATES = new Set(['live', 'empty', 'unreachable', 'not_built', 'sandbox']);   // HUB-SUMMARY-CONTRACT v1
@@ -1306,10 +1306,11 @@ const STATES = new Set(['live', 'empty', 'unreachable', 'not_built', 'sandbox'])
     ShapeError (the whole Home then says "can't read right now"), never a guessed tile.
     A section with no state (or one the contract does not name) is NOT treated as measured:
     state 'unknown' and verdict 'unknown', so it renders grey ("Can't tell"), never as a live tile. */
-function hubSummary(raw) {
+function hubSummary(raw, ctx = {}) {
   const K = 'hub.summary';
   const sections = need(K, raw, 'sections');
-  const order = Array.isArray(raw.order) && raw.order.length ? raw.order : HUB_SECTIONS;
+  const order = Array.isArray(raw.order) && raw.order.length ? raw.order
+    : [...HUB_SECTIONS, ...['crm', 'course', 'social', 'support'].filter(name => sections[name])];
   const out = {};
   for (const name of order) {
     const sct = sections[name];
@@ -1319,12 +1320,28 @@ function hubSummary(raw) {
     const state = STATES.has(sct.state) ? sct.state : 'unknown';
     const verdict = state === 'unknown' ? 'unknown' : served;
     out[name] = {
+      source: sct.source, stale: sct.stale === true,
+      as_of: typeof sct.as_of === 'string' && Number.isFinite(Date.parse(sct.as_of)) ? sct.as_of : null,
       label: sct.label || cap(name), verdict, state,
       reason: sct.reason || (state === 'unknown' ? 'Not confirmed as measured' : ''), counts: (sct.counts && typeof sct.counts === 'object') ? sct.counts : {},
       last_activity: sct.last_activity || null, domains: Array.isArray(sct.domains) ? sct.domains : [],
       // ads only: counts of this business's own ads work records ({unknown:true} = could not be counted); null = pack not on
       work: sct.work && typeof sct.work === 'object' ? sct.work : null
     };
+    if (name === 'course' && state === 'live' && sct.next) {
+      try {
+        // The Plan endpoint historically excludes recurring modules. Home's verified
+        // total includes them, even when only the first two actions are in the preview.
+        const next = courseNext(sct.next, ctx);
+        const waiting = out[name].counts.awaiting_client;
+        if (Number.isSafeInteger(waiting) && waiting >= 0) {
+          out[name].next = { ...next, awaiting_client: waiting };
+        }
+      } catch {
+        // A bad preview must not hide independent, verified company sections.
+        out[name].next = null;
+      }
+    }
   }
   const overall = raw.overall && typeof raw.overall === 'object' ? raw.overall : {};
   return {
@@ -1348,8 +1365,8 @@ function paymentsSummary(raw) {
     state: m.state, verdict: m.verdict, reason: m.reason, empty,
     summary: {
       collectedThisMonth: num(c.payments_30d_value), collectedCount: num(c.payments_30d),
-      pending: num(c.invoices_unpaid_value), pendingCount: num(c.invoices_unpaid),
-      overdue: num(c.invoices_overdue_value), overdueCount: num(c.invoices_overdue),
+      pending: c.invoices_review > 0 ? null : num(c.invoices_unpaid_value), pendingCount: num(c.invoices_unpaid),
+      overdue: c.invoices_review > 0 ? null : num(c.invoices_overdue_value), overdueCount: num(c.invoices_overdue),
       estimatesOpen: num(c.estimates_open), estimatesOpenValue: num(c.estimates_open_value),
       nextPayout: null, avgDaysToPay: null, sharePaidByCard: null
     },

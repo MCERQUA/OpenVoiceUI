@@ -124,8 +124,9 @@ export function dateHtml(post, now = new Date(), draft = null) {
   const lp = draft || localParts(post.scheduled_at);
   const passed = datePassed(post, now);
   const has = Boolean(post.scheduled_at || post.post_by);
+  const validDay = post.scheduled_at && Number.isFinite(Date.parse(post.scheduled_at));
   const flag = passed
-    ? `<p class="spop__line spop__line--bad" data-spop-passed>The day on this post has passed${post.scheduled_at ? ` (${esc(new Date(post.scheduled_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }))})` : ''}. Pick a new day, or clear it.</p>`
+    ? `<p class="spop__line spop__line--bad" data-spop-passed>The day on this post has passed${validDay ? ` (${esc(new Date(post.scheduled_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }))})` : ''}. Pick a new day, or clear it.</p>`
     : '';
   return `<div class="spop__date" data-spop-date>
       <h3 class="spop__sub">${post.scheduled_at ? 'Day it goes out' : 'No day set'}</h3>
@@ -145,7 +146,9 @@ export function momentProblem(date, time) {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(date || '')), t = /^(\d{2}):(\d{2})$/.exec(String(time || ''));
   if (!m || !t) return 'Pick a day and a time.';
   const d = +m[3], h = +t[1], mi = +t[2], x = new Date(+m[1], +m[2] - 1, d, h, mi);
-  if (Number.isNaN(x.getTime()) || x.getHours() !== h || x.getMinutes() !== mi || x.getDate() !== d) return 'That time does not exist on that day because the clocks change. Pick another time.';
+  if (Number.isNaN(x.getTime()) || x.getFullYear() !== +m[1] || x.getMonth() !== +m[2] - 1 || x.getDate() !== d) return 'Pick a valid calendar date.';
+  if (h > 23 || mi > 59) return 'Pick a valid time.';
+  if (x.getHours() !== h || x.getMinutes() !== mi) return 'That time does not exist on that day because the clocks change. Pick another time.';
   // the same wall time at another instant within 3 hours = the clocks repeat it (whole-hour or half-hour changes alike)
   for (let k = -12; k <= 12; k++) {
     if (!k) continue;
@@ -173,13 +176,30 @@ export function againHtml(post, note = null, draft = null) {
     </div>`;
 }
 
-export function popupHtml(post, active, drafts = {}, note = null, dateDraft = null, copyDraft = null) {
+/** Compare a retained draft with the version just read after a conflict. */
+function comparisonHtml(post, drafts, dateDraft) {
+  const saved = localParts(post.scheduled_at);
+  const day = parts => parts.date ? esc(`${parts.date} ${parts.time}`) : 'No day set';
+  const words = Object.entries(drafts).map(([platform, text]) => {
+    const current = wordsFor(post, platform).text;
+    if (current === text) return '';
+    return `<h4 class="spop__sub">${esc(platformName(platform))}</h4>
+      <p class="spop__text"><strong>Saved</strong> ${esc(current)}</p>
+      <p class="spop__text"><strong>Your draft</strong> ${esc(text)}</p>`;
+  }).join('');
+  return `<details class="spop__review"><summary>Compare your edits with the saved post</summary>
+    <p><strong>Saved day</strong> ${day(saved)}</p>
+    ${dateDraft ? `<p><strong>Your day</strong> ${day(dateDraft)}</p>` : ''}
+    ${words}</details>`;
+}
+
+export function popupHtml(post, active, drafts = {}, note = null, dateDraft = null, copyDraft = null, comparing = false) {
   const plats = post.platforms_raw && post.platforms_raw.length ? post.platforms_raw : ['facebook'];
   const cur = plats.includes(active) ? active : plats[0];
   const w = wordsFor(post, cur);
   const line = postedLine(post);
   const editable = canEditWords(post);
-  const text = Object.prototype.hasOwnProperty.call(drafts, cur) ? drafts[cur] : w.text;
+  const text = editable && Object.prototype.hasOwnProperty.call(drafts, cur) ? drafts[cur] : w.text;
   const tabs = plats.length > 1
     ? `<div class="spop__tabs" role="tablist" aria-label="Platform">${plats.map(p =>
         `<button type="button" role="tab" class="spop__tab${p === cur ? ' is-active' : ''}" aria-selected="${p === cur}" data-spop-tab="${esc(p)}">${esc(platformName(p))}</button>`).join('')}</div>`
@@ -193,11 +213,12 @@ export function popupHtml(post, active, drafts = {}, note = null, dateDraft = nu
     <p class="spop__line spop__line--${esc(line.kind)}">${esc(line.text)}</p>
     ${tabs}
     <p class="spop__hint">${plats.length > 1 ? `These are the words for ${esc(platformName(cur))}. Each platform has its own version.` : ''}${w.own || plats.length < 2 ? '' : ' This platform has no separate words yet, so it uses the shared text.'}</p>
+    ${comparing ? comparisonHtml(post, drafts, dateDraft) : ''}
     ${previewHtml(post, cur, text, { editable })}
     ${editable ? '' : '<p class="spop__hint">These words can no longer be changed here.</p>'}
     ${dateHtml(post, new Date(), dateDraft)}
     ${againHtml(post, note && note.where === 'again' ? note : null, copyDraft)}
-    <p class="spop__msg${note && note.kind === 'bad' && note.where !== 'again' ? ' spop__msg--bad' : ''}" role="status" data-spop-msg${note && note.where !== 'again' ? '' : ' hidden'}>${note && note.where !== 'again' ? esc(note.text) : ''}</p>
+    <p class="spop__msg${note && note.kind === 'bad' && note.where !== 'again' ? ' spop__msg--bad' : ''}" role="status" aria-live="polite" tabindex="-1" data-spop-msg${note && note.where !== 'again' ? '' : ' hidden'}>${note && note.where !== 'again' ? esc(note.text) : ''}</p>
     <div class="spop__foot">
       <a class="btn" href="#/social/approvals" data-spop-close>${canChangeDate(post) ? 'Open in Approvals' : 'Approve or change the day'}</a>
       ${editable ? '<button type="button" class="btn btn--primary" data-spop-save disabled>Save the words</button>' : ''}
@@ -221,6 +242,8 @@ export function editFields(post, platform, words) {
 }
 
 let POSTS = new Map();
+// Only pending operations survive closing and reopening the same post.
+const writing = new WeakMap();
 /** The view hands over the posts it listed so a row click can find its own (in memory only). */
 export function rememberPosts(list) { POSTS = new Map((list || []).map(p => [String(p.id), p])); }
 
@@ -232,9 +255,17 @@ const refreshFromServer = (...a) => import('./api.js').then(m => m.refreshPost(.
 const myZone = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (_) { return ''; } };
 
 export function openPostPopup(id, doc = globalThis.document, save = saveToServer, dates = dateToServer, copy = copyToServer, refresh = refreshFromServer) {
-  const post = POSTS.get(String(id));
+  const key = String(id), post = POSTS.get(key);
   if (!post || !doc) return false;
   closePostPopup(doc);
+  const pending = writing.get(doc) || new Map();
+  writing.set(doc, pending);
+  if (pending.has(key)) {
+    const previous = pending.get(key);
+    doc.body.appendChild(previous);
+    previous.querySelector('.spop__panel')?.focus();
+    return true;
+  }
   const host = doc.createElement('div');
   host.className = 'spop';
   host.setAttribute('data-spop', '1');
@@ -243,7 +274,12 @@ export function openPostPopup(id, doc = globalThis.document, save = saveToServer
   const drafts = {};
   let dateDraft = null;
   let copyDraft = null;     // the day / time typed for a repost, kept when it is refused
-  let confirmSaved = null;  // a copy asked while the words had unsaved changes: the person must say "use the saved version"   // what was typed in the Day / Time boxes but not saved (kept when a save is refused)
+  let busy = false;
+  let comparing = false;
+  let needsRefresh = false;
+  let confirmSaved = null;
+  let lastCopy = null;
+  let copyUncertain = false;
   const current = () => { const plats = post.platforms_raw && post.platforms_raw.length ? post.platforms_raw : ['facebook']; return plats.includes(active) ? active : plats[0]; };
   /* Save is only live when the words differ from what is saved */
   const sync = () => {
@@ -252,11 +288,11 @@ export function openPostPopup(id, doc = globalThis.document, save = saveToServer
     btn.disabled = box.value === wordsFor(post, current()).text;
   };
   const draw = (focusPanel = true) => {
-    host.innerHTML = popupHtml(post, active, drafts, note, dateDraft, copyDraft);
+    host.innerHTML = popupHtml(post, active, drafts, note, dateDraft, copyDraft, comparing);
     const panel = host.querySelector('.spop__panel');
-    const status = note && note.where === 'again' ? host.querySelector('[data-spop-again-msg]') : null;
+    const status = note && host.querySelector(note.where === 'again' ? '[data-spop-again-msg]' : '[data-spop-msg]');
     if (status) {
-      // the answer to a copy is the thing to see: focus it WITHOUT scrolling, then centre it so the sticky footer never covers it
+      // Keep the result visible above the sticky footer.
       if (status.focus) { try { status.focus({ preventScroll: true }); } catch (_) { status.focus(); } }
       const center = () => { if (status.scrollIntoView) { try { status.scrollIntoView({ block: 'center' }); } catch (_) { /* no layout */ } } };
       center();
@@ -276,88 +312,184 @@ export function openPostPopup(id, doc = globalThis.document, save = saveToServer
     else { const box = host.querySelector('[data-spop-words]'); if (box && box.focus) { box.focus(); try { box.setSelectionRange(box.value.length, box.value.length); } catch (_) { /* not a text box */ } } else if (panel && panel.focus) panel.focus(); }
     sync();
   };
-  host.addEventListener('input', e => {
-    const box = e.target.closest ? e.target.closest('[data-spop-words]') : null;
-    if (box) { drafts[current()] = box.value; sync(); }
+  const readDate = (prefix = '') => ({
+    date: host.querySelector(`[data-spop-${prefix}day]`)?.value || '',
+    time: host.querySelector(`[data-spop-${prefix}time]`)?.value || ''
   });
-  let moved = false;     // a day was saved or cleared: the list behind re-reads when the pop-up closes
-  const done = () => { closePostPopup(doc); if (moved && doc.defaultView && doc.defaultView.dispatchEvent) { try { doc.defaultView.dispatchEvent(new doc.defaultView.HashChangeEvent('hashchange')); } catch (_) { /* no window */ } } };
-  host.addEventListener('click', async e => {
-    const t = e.target.closest ? e.target.closest('[data-spop-tab],[data-spop-close],[data-spop-save],[data-spop-setdate],[data-spop-cleardate],[data-spop-reuse],[data-spop-remix],[data-spop-repost]') : null;
-    if (e.target === host || (t && t.hasAttribute('data-spop-close'))) return done();
-    if (t && (t.hasAttribute('data-spop-reuse') || t.hasAttribute('data-spop-remix') || t.hasAttribute('data-spop-repost'))) {
-      const mode = t.hasAttribute('data-spop-repost') ? 'repost' : t.hasAttribute('data-spop-remix') ? 'remix' : 'reuse';
-      const say = (kind, text) => { note = { kind, text, where: 'again' }; draw(false); };
-      const arg = { mode, version: post.version };
-      if (mode === 'repost') {
-        const dv = (host.querySelector('[data-spop-rday]') || {}).value || '', tv = (host.querySelector('[data-spop-rtime]') || {}).value || '';
-        copyDraft = { date: dv, time: tv };
-        const iso = localIso(dv, tv);
-        if (!iso) return say('bad', 'Pick a day to repost on.');
-        const bad = momentProblem(dv, tv);
-        if (bad) return say('bad', bad);
-        arg.iso = iso; arg.tz = myZone();
-      }
-      // a copy is made from the SAVED post: words typed but not saved are never silently left out
-      const unsaved = Object.keys(drafts).some(p => drafts[p] !== wordsFor(post, p).text);
-      if (unsaved && confirmSaved !== mode) {
-        confirmSaved = mode;
-        return say('bad', 'You changed the words but have not saved them. A copy is made from the saved post. Save the words first, or press this button again to copy the saved version.');
-      }
-      confirmSaved = null;
-      t.disabled = true; t.textContent = 'Saving';
+  const hasWordDraft = () => Object.keys(drafts).some(p => drafts[p] !== wordsFor(post, p).text);
+  host.addEventListener('input', e => {
+    if (busy) return;
+    confirmSaved = null;
+    const box = e.target.closest?.('[data-spop-words]');
+    if (box) { drafts[current()] = box.value; sync(); }
+    else if (e.target.closest?.('[data-spop-day],[data-spop-time]')) dateDraft = readDate();
+    else if (e.target.closest?.('[data-spop-rday],[data-spop-rtime]')) copyDraft = readDate('r');
+  });
+
+  let moved = false;
+  const refreshList = () => {
+    if (!moved || !doc.defaultView?.dispatchEvent) return;
+    moved = false;
+    doc.defaultView.dispatchEvent(new doc.defaultView.HashChangeEvent('hashchange'));
+  };
+  const done = () => { closePostPopup(doc); if (!busy) refreshList(); };
+  const show = (text, where) => { note = { kind: 'bad', text, where }; draw(false); };
+
+  // Refresh only. The user must choose again after a conflict.
+  const readLatest = async where => {
+    needsRefresh = true;
+    const fresh = await refresh(post.id);
+    const action = where === 'again' ? 'Nothing was copied.' : 'Your edit was not saved.';
+    if (!fresh?.ok || !fresh.post || !Number.isSafeInteger(fresh.post.version) || fresh.post.version <= post.version) {
+      note = { kind: 'bad', where, text: `${action} The latest post could not be read. Try again to refresh it.` };
+      return;
+    }
+    Object.assign(post, fresh.post);
+    needsRefresh = false;
+    moved = true;
+    comparing = hasWordDraft() || !!dateDraft;
+    const next = comparing
+      ? 'Your unsaved edits are still here. Compare them with the saved post above before choosing again.'
+      : 'The newest words and day are shown above. Review them before choosing again.';
+    note = { kind: 'bad', where, text: `This post changed since you opened it. ${action} ${next}` };
+  };
+
+  // Every mutation shares a lock, including the refresh after a conflict. A
+  // dismissal never cancels the response or writes into a replacement dialog.
+  const submit = async (button, where, operation) => {
+    busy = true;
+    confirmSaved = null;
+    pending.set(key, host);
+    host.setAttribute('aria-busy', 'true');
+    host.querySelectorAll?.('button:not([data-spop-close]),input,textarea').forEach(el => { el.disabled = true; });
+    button.disabled = true;
+    button.textContent = 'Saving';
+    try {
+      if (needsRefresh) await readLatest(where);
+      else await operation();
+    } catch (_) {
+      moved = true;
+      if (where === 'again') copyUncertain = true;
+      const text = needsRefresh ? 'The latest post could not be read. Try again to refresh it.'
+        : where === 'again' ? 'The copy could not be confirmed. Check your drafts before trying again.'
+          : 'The change could not be confirmed. Check the saved post before trying again.';
+      note = { kind: 'bad', where, text };
+    } finally {
+      pending.delete(key);
+      busy = false;
+      host.setAttribute('aria-busy', 'false');
+      if (host.isConnected === false) refreshList();
+      else draw(false);
+    }
+  };
+
+  const copyPost = (button, mode) => {
+    const arg = { mode, version: post.version };
+    if (mode === 'repost') {
+      copyDraft = readDate('r');
+      const { date, time } = copyDraft;
+      const problem = momentProblem(date, time);
+      if (problem) return show(problem, 'again');
+      arg.iso = localIso(date, time);
+      arg.tz = myZone();
+    }
+    const warn = [];
+    if (copyUncertain) warn.push('The last copy was not confirmed. Check your drafts first.');
+    else if (lastCopy === mode) warn.push('You just made a copy.');
+    if (hasWordDraft()) warn.push('You changed the words but have not saved them. A copy uses the saved words.');
+    if (!needsRefresh && warn.length && confirmSaved !== mode) {
+      confirmSaved = mode;
+      return show(`${warn.join(' ')} Press again only if you want a new copy of the saved post.`, 'again');
+    }
+    return submit(button, 'again', async () => {
       const r = await copy(post.id, arg);
       if (!r.ok) {
-        if (r.status === 409) {
-          const f = await refresh(post.id);
-          if (f && f.ok) { Object.assign(post, f.post); say('bad', 'This post changed since you opened it. Nothing was copied. The newest words and day are shown above: look them over, then choose again.'); }
-          else say('bad', 'This post changed since you opened it. Nothing was copied. Close this and open it again to see the newest version.');
-          return;
-        }
-        return say('bad', r.uncertain ? r.error : `Not copied: ${r.error}`);
+        if (r.status === 409 && (!r.code || r.code === 'stale_version')) return readLatest('again');
+        if (r.uncertain) { moved = true; copyUncertain = true; }
+        note = { kind: 'bad', where: 'again', text: r.uncertain ? r.error : `Not copied: ${r.error}` };
+        return;
       }
-      moved = true; copyDraft = null;
-      return say('ok', mode === 'remix' ? 'A new draft is saved and your agent was asked to rework the words. It comes back for approval.'
-        : mode === 'repost' ? 'A new post is saved for that day. It needs approval before it goes out.' : 'A copy is saved as a new draft.');
+      moved = true;
+      lastCopy = mode;
+      copyUncertain = false;
+      if (mode === 'repost') copyDraft = null;
+      const text = mode === 'remix' ? 'A new draft is saved and your agent was asked to rework the words. It comes back for approval.'
+        : mode === 'repost' ? 'A new post is saved for that day. It needs approval before it goes out.' : 'A copy is saved as a new draft.';
+      note = { kind: 'ok', where: 'again', text };
+    });
+  };
+
+  const saveDate = (button, clearing) => {
+    let arg = { clear: true };
+    if (!clearing) {
+      dateDraft = readDate();
+      const { date, time } = dateDraft;
+      const problem = momentProblem(date, time);
+      if (problem) return show(problem);
+      arg = { iso: localIso(date, time), tz: myZone() };
     }
-    if (t && (t.hasAttribute('data-spop-setdate') || t.hasAttribute('data-spop-cleardate'))) {
-      const clearing = t.hasAttribute('data-spop-cleardate');
-      let arg;
-      if (clearing) arg = { clear: true };
-      else {
-        const iso = localIso((host.querySelector('[data-spop-day]') || {}).value, (host.querySelector('[data-spop-time]') || {}).value);
-        if (!iso) { note = { kind: 'bad', text: 'Pick a day first.' }; draw(false); return; }
-        const badMoment = momentProblem((host.querySelector('[data-spop-day]') || {}).value, (host.querySelector('[data-spop-time]') || {}).value);
-        if (badMoment) { dateDraft = { date: (host.querySelector('[data-spop-day]') || {}).value || '', time: (host.querySelector('[data-spop-time]') || {}).value || '' }; note = { kind: 'bad', text: badMoment }; draw(false); return; }
-        arg = { iso, tz: myZone() };
-      }
-      t.disabled = true; t.textContent = 'Saving';
+    const intent = clearing ? 'clear' : 'date';
+    if (comparing && !needsRefresh && confirmSaved !== intent) {
+      confirmSaved = intent;
+      return show('The saved post changed. Review its day above, then press the same button again to confirm.');
+    }
+    return submit(button, 'day', async () => {
       const r = await dates(post.id, arg);
-      if (!r.ok) { if (!clearing) dateDraft = { date: (host.querySelector('[data-spop-day]') || {}).value || '', time: (host.querySelector('[data-spop-time]') || {}).value || '' }; note = { kind: 'bad', text: `Day not saved: ${r.error}` }; draw(false); return; }
-      post.scheduled_at = r.scheduled_at; post.post_by = r.post_by; dateDraft = null;
+      if (!r.ok) {
+        if (r.uncertain) moved = true;
+        note = { kind: 'bad', text: r.uncertain ? `Day unconfirmed. ${r.error}` : `Day not saved: ${r.error}` };
+        return;
+      }
+      post.scheduled_at = r.scheduled_at;
+      post.post_by = r.post_by;
+      dateDraft = null;
       if (r.state) post.state = r.state;
       moved = true;
+      comparing = comparing && hasWordDraft();
       note = { kind: 'ok', text: clearing ? 'The day is cleared. It is saved on the server.' : 'The new day is saved on the server.' };
-      draw(false);
-      return;
+    });
+  };
+
+  const saveWords = button => {
+    const plat = current(), box = host.querySelector('[data-spop-words]');
+    if (!box || button.disabled) return;
+    if (comparing && !needsRefresh && confirmSaved !== 'words') {
+      confirmSaved = 'words';
+      return show('The saved words changed. Compare your draft above, then press Save the words again to replace them.');
     }
-    if (t && t.hasAttribute('data-spop-save')) {
-      const plat = current(), box = host.querySelector('[data-spop-words]');
-      if (!box || t.disabled) return;
-      const words = box.value;
-      const fields = editFields(post, plat, words);
-      t.disabled = true; t.textContent = 'Saving';
+    const words = box.value, fields = editFields(post, plat, words);
+    return submit(button, 'words', async () => {
       const r = await save(post.id, post.version, fields);
-      if (!r.ok) { note = { kind: 'bad', text: `Not saved: ${r.error}` }; draw(false); return; }
+      if (!r.ok) {
+        if (r.status === 409 && (!r.code || r.code === 'stale_version')) return readLatest('words');
+        if (r.uncertain) moved = true;
+        note = { kind: 'bad', text: r.uncertain ? `Words unconfirmed. ${r.error}` : `Not saved: ${r.error}` };
+        return;
+      }
+      if (!Number.isSafeInteger(r.version) || r.version < post.version) throw new Error('Missing saved version');
       if (fields.per_platform) post.per_platform = fields.per_platform; else post.caption = words;
-      post.version = r.version != null ? r.version : (Number(post.version) || 1) + 1;
+      post.version = r.version;
       if (r.state) post.state = r.state;
       delete drafts[plat];
+      moved = true;
+      comparing = comparing && (hasWordDraft() || !!dateDraft);
       note = { kind: 'ok', text: 'Saved. The new words are on the server.' };
-      draw(false);
-      return;
+    });
+  };
+
+  host.addEventListener('click', e => {
+    const t = e.target.closest?.('[data-spop-tab],[data-spop-close],[data-spop-save],[data-spop-setdate],[data-spop-cleardate],[data-spop-reuse],[data-spop-remix],[data-spop-repost]');
+    if (e.target === host || t?.hasAttribute('data-spop-close')) return done();
+    if (!t || busy || t.disabled) return;
+    if (t.hasAttribute('data-spop-tab')) {
+      active = t.getAttribute('data-spop-tab');
+      confirmSaved = null;
+      note = null;
+      return draw();
     }
-    if (t) { active = t.getAttribute('data-spop-tab'); note = null; draw(); }
+    if (t.hasAttribute('data-spop-save')) return saveWords(t);
+    if (t.hasAttribute('data-spop-setdate') || t.hasAttribute('data-spop-cleardate')) return saveDate(t, t.hasAttribute('data-spop-cleardate'));
+    return copyPost(t, t.hasAttribute('data-spop-repost') ? 'repost' : t.hasAttribute('data-spop-remix') ? 'remix' : 'reuse');
   });
   host.addEventListener('keydown', e => { if (e.key === 'Escape') done(); });
   doc.body.appendChild(host);

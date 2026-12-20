@@ -6,6 +6,7 @@
 
 import { NAV, NAV_GROUPS, TABS, resolve, setTools, setBrandVisionVisible } from './nav.js';
 import * as api from './api.js';
+import { showMoreNeeds } from './views/home-live.js';
 import { isDefaultVisibleTool } from './adapters.js';
 import { icon, esc } from './ui.js';
 import { initTheme, syncControls } from './theme.js';
@@ -209,11 +210,21 @@ function syncEmbedHeader(r) {
 const navGuard = makeNavGuard();   // the newest navigation wins; an older, slower page must never overwrite it
 let lastRouteAt = 0;
 async function route(opts = {}) {
+  const firstDraw = !navGuard.current();
   const { stale } = navGuard.begin();
   // revisit = ask the server again (the server is the truth); within ONE draw reads still share a single fetch
   if (!opts.keepCache && api.revalidate) api.revalidate();
   lastRouteAt = Date.now();
   const r = resolve(location.hash);
+  // Refresh the badges from this draw's company summary. A previous visit cannot set them.
+  if (!ADMIN && api.isLive && (firstDraw || r.path === 'home' || r.path === 'customers')) {
+    badges = {};
+    api.badges().then(b => {
+      if (stale()) return;
+      badges = b;
+      renderRail(r.section, r.path);
+    }).catch(() => {});
+  }
   renderRail(r.section, r.path);
   renderBreadcrumbs(r);
   renderTabs(r.section);
@@ -533,17 +544,60 @@ document.addEventListener('click', async e => {
 /* demo-only affordance: the approve buttons acknowledge, so the flow reads as
    real without pretending to write anywhere. */
 /* Home "Your turn": the real feed actions. The buttons show what the SERVER answered, never what was merely tapped. */
+function hasPendingFeedWork() {
+  return viewEl.querySelector('[data-feed-pending]') ||
+    Array.from(viewEl.querySelectorAll('[data-feed-form] textarea')).some(field => field.value !== '');
+}
+
 async function feedAction(b, verb, text) {
-  const id = b.dataset.feedId, ver = Number(b.dataset.feedVer) || 0;
-  const note = viewEl.querySelector(`[data-feed-note="${CSS.escape(id)}"]`);
-  const say = t => { if (note) note.textContent = t; };
-  b.disabled = true; say('Saving…');
-  const res = await api.feedAct(id, verb, ver, { text });
-  if (!res.ok) { b.disabled = false; say(res.error || 'Could not save that. Try again.'); return; }
-  say(verb === 'approve' ? 'Approved.' : 'Sent. Your assistant will make the change.');
-  if (typeof route === 'function') setTimeout(() => route({ keepScroll: true }), 600);
+  const box = b.closest('[data-home-item]');
+  if (!box || !viewEl.contains(box) || b.disabled || box.dataset.feedPending || box.dataset.feedBlocked) return;
+  const page = navGuard.current();
+  const { feedId:id, feedVer, feedType:type, feedRef:ref } = b.dataset;
+  const version = /^(0|[1-9]\d*)$/.test(feedVer) ? Number(feedVer) : null;
+  const note = box.querySelector('[data-feed-note]');
+  const field = box.querySelector('textarea');
+  const approve = box.querySelector('[data-feed-act="approve"]');
+  const submit = box.querySelector('button[type="submit"]');
+  const controls = [approve, submit].filter(Boolean);
+  const say = message => { if (note) note.textContent = message; };
+  box.dataset.feedPending = '1';
+  for (const control of controls) control.disabled = true;
+  say('Saving…');
+  const res = await api.feedAct(id, verb, version, { text, source:{ type, ref } });
+  if (page !== navGuard.current() || !viewEl.contains(box)) return;
+  delete box.dataset.feedPending;
+  if (!res.ok) {
+    say(res.message || res.error || 'Check the latest activity before trying again.');
+    if (res.kind === 'input') {
+      for (const control of controls) control.disabled = false;
+    } else {
+      // A lost reply can follow a write. Do not repeat it with a fresh action ID.
+      box.dataset.feedBlocked = '1';
+    }
+    return;
+  }
+  say(res.message);
+  if (verb === 'comment' && field && field.value === text) field.value = '';
+  for (const button of box.querySelectorAll('[data-feed-ver]')) button.dataset.feedVer = String(res.stateVersion);
+  if (approve) approve.disabled = !res.canApprove;
+  if (submit) submit.disabled = !res.canComment;
+  // Preserve edits to this item and all other visible or collapsed editors.
+  setTimeout(() => {
+    if (page === navGuard.current() && !hasPendingFeedWork() && !viewEl.querySelector('[data-feed-blocked]')) route({ keepScroll: true });
+  }, 600);
 }
 document.addEventListener('click', e => {
+  const more = e.target.closest && e.target.closest('[data-home-more]');
+  if (more && viewEl.contains(more)) {
+    e.preventDefault();
+    if (more.dataset.homeRefresh && hasPendingFeedWork()) {
+      const tip = viewEl.querySelector('[data-home-notice]');
+      if (tip) tip.textContent = 'Finish or copy your comments before refreshing this list.';
+    } else if (more.dataset.homeRefresh) route({ keepScroll: true });
+    else showMoreNeeds(more, api);
+    return;
+  }
   const fb = e.target.closest && e.target.closest('[data-feed-act]');
   if (fb) {
     e.preventDefault();
@@ -1735,11 +1789,10 @@ async function liveShell() {
   } else {
     $('#railTenant').textContent = 'demo workspace';
   }
-  if (!location.hash) location.hash = '#/home';
-  // badges: fixture returns the demo counts at once; live only shows a count a real feed measured
-  const bp = api.badges().then(b => { badges = b; });
+  if (!location.hash && api.isLive) history.replaceState(null, '', '#/home');
+  else if (!location.hash) location.hash = '#/home';
   if (api.isLive) { liveShell().catch(() => {}); }
-  else await bp;
+  else badges = await api.badges();
   if (api.isLive) {
     const bvPromise = shouldProbeBrandVision(api.tenant())
       ? api.get('brand.vision')
@@ -1752,8 +1805,8 @@ async function liveShell() {
     setBrandVisionVisible(isBrandVisionEnabledResponse(bv));
   }
   await loadHubExtensions();   // optional extension views from /hub/ext/manifest.json; fail-open, no-op when none
-  await route();
-  if (api.isLive) { await bp.catch(() => {}); const r = resolve(location.hash); renderRail(r.section, r.path); }
+  // The first Home render shares the shell's in-flight company profile. Revisits still revalidate.
+  await route({ keepCache: api.isLive && !lastRouteAt && location.hash === '#/home' });
 })();
 
 document.addEventListener('submit', e => {

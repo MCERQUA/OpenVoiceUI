@@ -63,11 +63,11 @@ export function tenant() {
      'none'    nothing behind it yet — must render unknown, never a number
    -------------------------------------------------------------------------- */
 export const SOURCES = {
-  /* THE HUB SUMMARY (OVU services/biz/hub.py, GET /api/biz/v1/hub/summary): one call, a tile per
+  /* THE HUB SUMMARY (OVU services/biz/hub.py, GET /api/biz/v1/hub/home): one call, a tile per
      section (customers jobs money team inventory leads seo site), each with counts + verdict
      ok|warn|bad|unknown + state live|empty|unreachable|not_built|sandbox + a plain reason.
      Live mode only: the fixture Home keeps its demo layout (fixture:null). */
-  'hub.summary':     { live:`${BIZ_BASE}/hub/summary`,    fixture:null,                 ready:'live' },
+  'hub.summary':     { live:`${BIZ_BASE}/hub/home`,    fixture:null,                 ready:'live' },
   // the business's own name + brand colours (biz/v1 company record); display only
   'business.profile':{ live:[[`${BIZ_BASE}/company`, { limit: 1 }]], fixture:null,    ready:'live' },
   'account.state':   { live:null,                         fixture:'account-state.json', ready:'partial',
@@ -240,7 +240,7 @@ export const SOURCES = {
   /* payments.summary: live = the hub summary's money section (server-side sums over EVERY invoice
      and payment, not a page of rows). nextPayout/avgDaysToPay/sharePaidByCard have no backing
      (no payout/banking collection) and come back null -> rendered "not connected". */
-  'payments.summary':  { live:`${BIZ_BASE}/hub/summary`, fixture:'payments.json', ready:'partial',
+  'payments.summary':  { live:`${BIZ_BASE}/hub/home`, fixture:'payments.json', ready:'partial',
                        note:'collected/awaiting/overdue come from your invoices and payments; payouts and ' +
                             'card share are ready once a payment processor is linked' },
   'payments.recent':   { live:[[`${BIZ_BASE}/payment`, { limit: 6, sort: '-paid_at' }]], fixture:null, ready:'live' },
@@ -604,9 +604,14 @@ export function unknownMetric(label, res, extra = {}) {
 export async function badges() {
   if (MODE !== 'live') return { yourTurn: 25, approvals: 3, newLeads: 12 };
   const hub = await get('hub.summary');
-  const leads = hub.ok ? hub.data.sections.leads : null;
-  const n = leads && leads.state === 'live' ? leads.counts.new : null;
-  return { newLeads: Number.isInteger(n) && n > 0 ? n : null };
+  const s = hub.ok ? hub.data.sections : {};
+  // Badges have no room for a timestamp. A stale count belongs on Home with its date.
+  const count = (section, field) => {
+    const n = section?.counts?.[field];
+    return section?.state === 'live' && !section.stale && section.verdict !== 'unknown'
+      && Number.isSafeInteger(n) && n > 0 ? n : null;
+  };
+  return { newLeads:count(s.leads, 'new'), yourTurn:count(s.course, 'awaiting_client') };
 }
 
 /** Owner marks a lead Booked / Junk / No answer (null clears a mis-click). Same-origin PUT to the platform lead store,
@@ -1067,15 +1072,60 @@ export async function saveCompany(record, data, clear = [], fetchImpl = globalTh
   }
 }
 
+/* Schedule, edit and refresh return the same post card. Never replace the
+   displayed post based only on a successful HTTP status. */
+const postObject = value => !!value && typeof value === 'object' && !Array.isArray(value);
+const postStates = new Set(['draft', 'awaiting_approval', 'changes_requested', 'revised', 'approved',
+  'expired', 'withdrawn', 'rejected', 'scheduled', 'in_postiz', 'published', 'failed', 'drift']);
+
+function postInstant(value) {
+  if (typeof value !== 'string') return NaN;
+  const m = /^(\d{4}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.exec(value);
+  if (!m) return NaN;
+  const day = new Date(m[1]);
+  if (!Number.isFinite(day.getTime()) || day.toISOString().slice(0, 10) !== m[1]) return NaN;
+  // The server converts to UTC and drops fractional seconds.
+  return Math.floor(Date.parse(value) / 1000);
+}
+
+function postCard(res, card, id) {
+  const date = v => v === null || Number.isFinite(postInstant(v));
+  return res.status === 200 && !res.redirected && postObject(card) && card.id === String(id)
+    && Number.isSafeInteger(card.current_version) && card.current_version > 0
+    && postStates.has(card.effective_state || card.state)
+    && date(card.scheduled_at) && date(card.post_by);
+}
+
+function confirmsWords(card, sent) {
+  const content = card.content;
+  if (typeof card.unchanged !== 'boolean' || card.current_version !== sent.version + (card.unchanged ? 0 : 1)) return false;
+  if (!postObject(content) || (sent.caption !== undefined && content.caption !== sent.caption)) return false;
+  if (!sent.per_platform) return true;
+  // Field order is immaterial. The values are strings or an ordered array of tags.
+  return postObject(content.per_platform) && Object.entries(sent.per_platform).every(([platform, fields]) => {
+    const saved = content.per_platform[platform];
+    return postObject(fields) && postObject(saved) && Object.entries(fields).every(([key, value]) =>
+      Array.isArray(value) ? Array.isArray(saved[key]) && value.length === saved[key].length &&
+        value.every((tag, i) => tag === saved[key][i]) : value === saved[key]);
+  });
+}
+
+function unconfirmedPostChange(status, error) {
+  // A write may have reached the server. Re-read the list when the popup closes.
+  cache.clear(); rawCache.clear();
+  return { ok: false, status, uncertain: true, error };
+}
+
 /** Save new words for ONE social post: POST /api/biz/v1/soc/posts/<id>/edit {version, caption | per_platform} — the same
     server call Social > Approvals uses. Nothing is kept in the browser. The server decides who may edit and which states
     can change (a 409 says the post moved on). Never throws: {ok, version, state} or {ok:false, status, error}. */
 export async function editPost(id, version, fields, fetchImpl = globalThis.fetch) {
   if (MODE !== 'live') return { ok: false, status: 0, error: 'saving works on your own business hub; this is the demo' };
   if (!/^[A-Za-z0-9_.-]{1,80}$/.test(String(id))) return { ok: false, status: 400, error: 'that post cannot be changed here' };
-  const body = { version: Number(version) || 1 };
+  if (!Number.isSafeInteger(version) || version < 1) return { ok: false, status: 400, error: 'reload the post first' };
+  const body = { version };
   if (fields && typeof fields.caption === 'string') body.caption = fields.caption;
-  if (fields && fields.per_platform && typeof fields.per_platform === 'object') body.per_platform = fields.per_platform;
+  if (fields && postObject(fields.per_platform)) body.per_platform = fields.per_platform;
   if (body.caption === undefined && body.per_platform === undefined) return { ok: false, status: 400, error: 'there is nothing to save' };
   try {
     const res = await fetchImpl(`${BIZ_BASE}/soc/posts/${encodeURIComponent(String(id))}/edit`, {
@@ -1084,13 +1134,14 @@ export async function editPost(id, version, fields, fetchImpl = globalThis.fetch
       body: JSON.stringify(body)
     });
     const j = await res.json().catch(() => null);
-    if (!res.ok) return { ok: false, status: res.status, error: (j && (j.error || j.message)) || plainHttp(res.status) };
+    if (!res.ok) return { ok: false, status: res.status, code: j?.code, error: (j && (j.error || j.message)) || plainHttp(res.status) };
+    if (!postCard(res, j, id) || !confirmsWords(j, body)) {
+      return unconfirmedPostChange(res.status, 'The server did not confirm your words.');
+    }
     cache.clear(); rawCache.clear();
-    const v = j && Number(j.current_version);
-    return { ok: true, status: res.status, version: Number.isFinite(v) && v > 0 ? v : null,
-      state: j && typeof (j.effective_state || j.state) === 'string' ? (j.effective_state || j.state) : null };
+    return { ok: true, status: res.status, version: j.current_version, state: j.effective_state || j.state };
   } catch (_) {
-    return { ok: false, status: 0, error: 'the server could not be reached' };
+    return unconfirmedPostChange(0, 'the server could not be reached');
   }
 }
 
@@ -1106,7 +1157,7 @@ export async function schedulePost(id, opts, fetchImpl = globalThis.fetch) {
   let body;
   if (o.clear === true) body = { clear: true };
   else {
-    if (typeof o.iso !== 'string' || Number.isNaN(Date.parse(o.iso))) return { ok: false, status: 400, error: 'pick a day first' };
+    if (!Number.isFinite(postInstant(o.iso))) return { ok: false, status: 400, error: 'pick a day first' };
     body = { scheduled_at: o.iso };
     if (typeof o.tz === 'string' && o.tz.trim()) body.tz = o.tz.trim();
     if (typeof o.note === 'string' && o.note.trim()) body.note = o.note.trim();
@@ -1119,13 +1170,15 @@ export async function schedulePost(id, opts, fetchImpl = globalThis.fetch) {
     });
     const j = await res.json().catch(() => null);
     if (!res.ok) return { ok: false, status: res.status, error: (j && (j.error || j.message)) || plainHttp(res.status) };
+    const confirmed = postCard(res, j, id) && (o.clear === true
+      ? j.scheduled_at === null && j.post_by === null
+      : postInstant(j.scheduled_at) === postInstant(body.scheduled_at));
+    if (!confirmed) return unconfirmedPostChange(res.status, 'The server did not confirm the day.');
     cache.clear(); rawCache.clear();
-    const pick = k => (j && typeof j[k] === 'string' && j[k]) || null;
-    return { ok: true, status: res.status, scheduled_at: o.clear === true ? null : pick('scheduled_at'),
-      post_by: o.clear === true ? null : pick('post_by'),
-      state: pick('effective_state') || pick('state') };
+    return { ok: true, status: res.status, scheduled_at: j.scheduled_at, post_by: j.post_by,
+      state: j.effective_state || j.state };
   } catch (_) {
-    return { ok: false, status: 0, error: 'the server could not be reached' };
+    return unconfirmedPostChange(0, 'the server could not be reached');
   }
 }
 
@@ -1139,10 +1192,10 @@ export async function reusePost(id, opts, fetchImpl = globalThis.fetch) {
   if (!/^[A-Za-z0-9_.-]{1,80}$/.test(String(id))) return { ok: false, status: 400, error: 'that post cannot be copied here' };
   const o = opts || {};
   if (!['reuse', 'repost', 'remix'].includes(o.mode)) return { ok: false, status: 400, error: 'say how to copy it' };
-  if (!Number.isInteger(Number(o.version)) || Number(o.version) < 1) return { ok: false, status: 400, error: 'reload the post first' };
-  const body = { mode: o.mode, version: Number(o.version) };
+  if (!Number.isSafeInteger(o.version) || o.version < 1) return { ok: false, status: 400, error: 'reload the post first' };
+  const body = { mode: o.mode, version: o.version };
   if (o.mode === 'repost') {
-    if (typeof o.iso !== 'string' || Number.isNaN(Date.parse(o.iso))) return { ok: false, status: 400, error: 'pick a day first' };
+    if (!Number.isFinite(postInstant(o.iso))) return { ok: false, status: 400, error: 'pick a day first' };
     body.scheduled_at = o.iso;
     if (typeof o.tz === 'string' && o.tz.trim()) body.tz = o.tz.trim();
   }
@@ -1159,16 +1212,18 @@ export async function reusePost(id, opts, fetchImpl = globalThis.fetch) {
     // the real 201 receipt: a new post id, linked to THIS post, the same mode, in the state that mode makes (a draft; a remix is a
     // change request), a repost carrying its day, a remix naming the request for the agent
     const wantState = o.mode === 'remix' ? 'changes_requested' : 'draft';
-    const made = j && typeof j.id === 'string' && j.id && j.id !== String(id) && j.reused_from === String(id) && j.mode === o.mode
-      && (j.effective_state || j.state) === wantState && (o.mode !== 'repost' || (typeof j.scheduled_at === 'string' && j.scheduled_at));
-    if (!made || (o.mode === 'remix' && !(typeof j.request_id === 'string' && j.request_id))) {
+    const made = res.status === 201 && !res.redirected && postObject(j)
+      && typeof j.id === 'string' && /^[A-Za-z0-9_.-]{1,80}$/.test(j.id) && j.id !== String(id)
+      && j.reused_from === String(id) && j.mode === o.mode
+      && (j.effective_state || j.state) === wantState && (o.mode !== 'repost' || postInstant(j.scheduled_at) === postInstant(body.scheduled_at));
+    if (!made || (o.mode === 'remix' && !(typeof j.request_id === 'string' && j.request_id.trim()))) {
       cache.clear(); rawCache.clear();
       return { ok: false, status: res.status, uncertain: true, error: 'The server did not confirm the new post. Look in your drafts before trying again, so nothing is copied twice.' };
     }
     cache.clear(); rawCache.clear();
     return { ok: true, status: res.status, id: j.id, state: j.effective_state || j.state || null, request_id: j.request_id || null };
   } catch (_) {
-    return { ok: false, status: 0, uncertain: true, error: 'the server could not be reached. Look in your drafts before trying again, so nothing is copied twice.' };
+    return unconfirmedPostChange(0, 'the server could not be reached. Look in your drafts before trying again, so nothing is copied twice.');
   }
 }
 
@@ -1180,15 +1235,18 @@ export async function refreshPost(id, fetchImpl = globalThis.fetch) {
   try {
     const res = await fetchImpl(`${BIZ_BASE}/soc/posts/${encodeURIComponent(String(id))}`, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
     const j = await res.json().catch(() => null);
-    if (!res.ok || !j || typeof j !== 'object' || !j.content) return { ok: false, error: 'the newest version could not be read' };
-    const c = j.content;
+    const c = j?.content;
+    if (!res.ok || !postCard(res, j, id) || !postObject(c) || typeof c.caption !== 'string'
+        || !postObject(c.per_platform) || !Array.isArray(c.platforms) || !Array.isArray(c.media)
+        || !c.platforms.every(p => typeof p === 'string' && p.trim())) {
+      return { ok: false, error: 'the newest version could not be read' };
+    }
     return { ok: true, post: {
-      caption: typeof c.caption === 'string' ? c.caption : '',
-      per_platform: c.per_platform && typeof c.per_platform === 'object' ? c.per_platform : {},
-      platforms_raw: Array.isArray(c.platforms) ? c.platforms.map(x => String(x || '').toLowerCase()) : [],
-      media: (Array.isArray(c.media) ? c.media : []).map(m => ({ src: String((m && (m.src || m.url)) || ''), kind: m && m.kind === 'video' ? 'video' : 'image' }))
+      caption: c.caption, per_platform: c.per_platform,
+      platforms_raw: c.platforms.map(p => p.toLowerCase()),
+      media: c.media.map(m => ({ src: String((m && (m.src || m.url)) || ''), kind: m && m.kind === 'video' ? 'video' : 'image' }))
         .filter(m => /^\/(?!\/)[^\s"'<>\\]*$/.test(m.src)),
-      version: Number(j.current_version) > 0 ? Number(j.current_version) : 1,
+      version: j.current_version,
       state: j.effective_state || j.state, scheduled_at: j.scheduled_at || null, post_by: j.post_by || null } };
   } catch (_) {
     return { ok: false, error: 'the newest version could not be read' };
@@ -1631,44 +1689,127 @@ export function revalidate() {
 
 /* ---- Home "needs you": the real client feed (GET /feed?view=needs) and the real action on a card.
    Never throws. {ok:true, cards, total} or {ok:false, error}. An unreadable feed is UNKNOWN, never "nothing needs you". */
-export async function getNeedsFeed(limit = 5, fetchImpl = globalThis.fetch) {
+export async function getNeedsFeed(limit = 5, fetchImpl = globalThis.fetch, offset = 0) {
   if (MODE !== 'live') return { ok: false, error: 'the feed is live-only' };
+  if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(limit) || limit < 1 || limit > 200)
+    return { ok: false, error: 'This part of the list is unavailable.' };
   try {
-    const res = await fetchImpl(`${BIZ_BASE}/feed?view=needs&limit=${encodeURIComponent(String(limit))}`,
+    const url = BIZ_BASE + '/feed?view=needs&source=company&limit=' + limit + (offset ? '&cursor=' + offset : '');
+    const res = await fetchImpl(url,
       { credentials: 'same-origin', headers: { Accept: 'application/json' }, cache: 'no-store' });
     if (!res.ok) return { ok: false, status: res.status, error: plainHttp(res.status) };
     const j = await res.json().catch(() => null);
-    if (!j || !Array.isArray(j.cards || j.items)) return { ok: false, error: 'the feed answer was not understood' };
-    const cards = (j.cards || j.items);
-    const total = j.counts && Number.isFinite(Number(j.counts.needs)) ? Number(j.counts.needs) : cards.length;
-    return { ok: true, cards, total };
+    const cards = j?.cards ?? j?.items;
+    if (!Array.isArray(cards) || cards.length > limit
+      || cards.some(c => !c || typeof c.id !== 'string' || !/^c-[0-9a-f]{10}$/.test(c.id))
+      || new Set(cards.map(c => c.id)).size !== cards.length)
+      return { ok: false, error: 'The list changed. Refresh Home to see the latest items.' };
+
+    // The server counts source omissions separately from the cards beyond this page.
+    const n = j.counts?.needs, omitted = j.counts?.needs_not_shown;
+    const end = offset + cards.length;
+    const valid = v => Number.isSafeInteger(v) && v >= 0;
+    const available = j.total === undefined && j.next_cursor == null ? end : j.total;
+    const hasInventory = valid(available) && available >= end && valid(end);
+    const hasCount = hasInventory && valid(n) && valid(omitted) && available + omitted === n;
+    const canContinue = hasInventory && available > end && cards.length === limit && j.next_cursor === end;
+    const pageComplete = canContinue || (hasInventory && available === end && j.next_cursor == null);
+    const sources = ['records', 'course', 'deliverables'].map(name => j.sources?.[name]);
+    const incomplete = j.partial === true || !hasCount || !pageComplete
+      || sources.some(s => !s || !['live', 'empty'].includes(s.status) || s.stale || s.partial
+        || (s.truncated && !(s.needs_not_shown > 0)));
+    const hidden = hasCount ? n - end : 0;
+    return { ok: true, cards, total: hasCount ? n : null, available: hasInventory ? available : null,
+      next: canContinue ? end : null, hidden, incomplete, partial: incomplete || hidden > 0 };
   } catch (_) { return { ok: false, error: 'the server could not be reached' }; }
 }
 
-/* verb: approve | comment ({text}). Sends If-Match = the card's state_version and a fresh idempotency key.
-   The result says what the SERVER answered; a 409 (card changed) is reported, never overwritten. */
-export async function feedAct(cardId, verb, stateVersion = 0, { text } = {}, fetchImpl = globalThis.fetch) {
-  if (MODE !== 'live') return { ok: false, error: 'actions run only on a live business hub' };
-  if (!/^c-[0-9a-f]{10}$/.test(String(cardId))) return { ok: false, error: 'this item has no id' };
-  if (!['approve', 'comment'].includes(verb)) return { ok: false, error: 'not an action available here' };
-  const body = { verb, idem: (globalThis.crypto && globalThis.crypto.randomUUID) ? globalThis.crypto.randomUUID()
-    : `k${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}` };
-  if (verb === 'comment') {
-    const t = String(text ?? '').trim();
-    if (!t) return { ok: false, error: 'write what you would like changed' };
-    body.text = t.slice(0, 2000);
+// A write may succeed even when the follow-up read fails. Only the matching
+// receipt and updated card can confirm a first save or a proven replay.
+const feedPending = new Set();
+const feedVersion = n => Number.isSafeInteger(n) && n >= 0 && n < Number.MAX_SAFE_INTEGER;
+const feedField = s => typeof s === 'string' && s.length > 0 && s.trim() === s;
+function feedTime(at) {
+  if (typeof at !== 'string' || !/^\d{4}-\d\d-\d\dT(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?Z$/.test(at)) return false;
+  const date = new Date(at);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 19) === at.slice(0, 19);
+}
+
+function confirmsFeedAction(result, id, version, source, body) {
+  const { card, receipt, state_version, replayed } = result || {};
+  if (typeof replayed !== 'boolean' || result.ok === false || result.error || !card || !receipt
+    || state_version !== version + 1 || card.state_version !== state_version || card.id !== id
+    || card.source?.type !== source.type || card.source?.ref !== source.ref
+    || !feedTime(receipt.at)) return false;
+  if (body.verb === 'comment') {
+    return receipt.system === 'feed' && feedField(receipt.comment_id) && Array.isArray(card.updates)
+      && card.updates.some(u => u?.by === 'you' && u.id === 'p' + receipt.comment_id.slice(0, 12)
+        && u.text === body.text);
   }
+  if (card.mine?.approved_at !== receipt.at || card.needs_you !== false
+    || !Array.isArray(card.verbs) || card.verbs.includes('approve')) return false;
+  if (source.type === 'deliverable')
+    return receipt.system === 'feed' && receipt.decision === 'approved' && receipt.post_id === source.ref;
+  return source.type === 'course' && receipt.system === 'course'
+    && receipt.item_id === source.ref.split('/')[1] && receipt.changed === true
+    && ['done', 'awaiting_verify'].includes(receipt.status);
+}
+
+function feedRefusal(status, code) {
+  const refusal = error => ({ ok:false, status, kind:'refused', error });
+  if (status === 409) {
+    if (code === 'version_conflict') return { ok:false, status, kind:'changed',
+      error:'This item changed since you opened it. Check the latest version before acting.' };
+    if (code === 'already_confirmed') return refusal('This step was already confirmed. Check your plan for the latest status.');
+    if (code === 'not_approvable') return refusal('This item is not awaiting approval. Check the latest list.');
+    if (code === 'not_confirmable') return refusal('This step cannot be confirmed yet. Check your plan first.');
+  }
+  if (status === 401 || status === 403) return refusal(plainHttp(status));
+  if ([400, 422, 428].includes(status)) return refusal('The request was refused. Check the item and your input.');
+  return { ok:false, status, kind:'unknown',
+    error:'We could not confirm the save. Check the latest activity before trying again.' };
+}
+
+export async function feedAct(cardId, verb, stateVersion, { text, source } = {}, fetchImpl = globalThis.fetch) {
+  if (MODE !== 'live') return { ok:false, error:'Actions are available on the live dashboard.' };
+  const invalid = { ok:false, kind:'invalid', error:'Check the latest version of this item before acting.' };
+  if (typeof cardId !== 'string' || !/^c-[0-9a-f]{10}$/.test(cardId) || !feedVersion(stateVersion)
+    || !['approve','comment'].includes(verb) || !feedField(source?.type) || !feedField(source?.ref)) return invalid;
+  const target = { type:source.type, ref:source.ref };
+  if (verb === 'approve' && !(target.type === 'deliverable' ||
+    (target.type === 'course' && /^[^/\s]+\/[^/\s]+$/.test(target.ref)))) return invalid;
+  if (feedPending.has(cardId)) return { ok:false, kind:'busy', error:'This item is still saving.' };
+  const body = { verb, idem: globalThis.crypto?.randomUUID?.()
+    || ('k' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10)) };
+  if (verb === 'comment') {
+    const t = typeof text === 'string' ? text.trim() : '';
+    if (!t || t.length > 2000)
+      return { ok:false, kind:'input', error:'Write a comment of up to 2,000 characters.' };
+    body.text = t;
+  }
+  feedPending.add(cardId);
   try {
-    const res = await fetchImpl(`${BIZ_BASE}/feed/${encodeURIComponent(cardId)}/actions`, {
-      method: 'POST', credentials: 'same-origin',
-      headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'If-Match': `"${Number(stateVersion) || 0}"` },
-      body: JSON.stringify(body)
+    const res = await fetchImpl(BIZ_BASE + '/feed/' + encodeURIComponent(cardId) + '/actions', {
+      method:'POST', credentials:'same-origin',
+      headers:{ Accept:'application/json', 'Content-Type':'application/json', 'If-Match':'"' + stateVersion + '"' },
+      body:JSON.stringify(body)
     });
-    if (res.status === 409) return { ok: false, status: 409, error: 'This changed since you opened it. Reloading shows the latest.' };
-    if (!res.ok) return { ok: false, status: res.status, error: plainHttp(res.status) };
+    const result = await res.json().catch(() => null);
+    if (!res.ok || res.status !== 200 || !confirmsFeedAction(result, cardId, stateVersion, target, body))
+      return feedRefusal(res.status, result?.code);
     revalidate();
-    return { ok: true };
-  } catch (_) { return { ok: false, error: 'the server could not be reached' }; }
+    if (result.replayed) return { ok:false, status:200, kind:'already',
+      message:verb === 'comment' ? 'Your comment was already saved.' : 'This approval was already recorded.' };
+    return { ok:true, status:200, kind:'confirmed', stateVersion:result.state_version,
+      canApprove:result.card.verbs?.includes?.('approve') === true,
+      canComment:result.card.verbs?.includes?.('comment') === true,
+      message:verb === 'comment' ? 'Your comment was saved.'
+        : result.receipt.status === 'awaiting_verify' ? 'Approved. Awaiting verification.' : 'Approved.' };
+  } catch (_) {
+    return feedRefusal(0);
+  } finally {
+    feedPending.delete(cardId);
+  }
 }
 
 export function clearCache() {
