@@ -24,6 +24,7 @@ import * as quotes from './quotes.js';
 import * as tools from './tools.js';
 import * as takeoffs from './takeoffs.js';
 import { spamPage } from './spam-caught.js';
+import { spamFolderPage } from './spam-folder.js';
 
 export const VIEWS = {
   'home': home,
@@ -33,6 +34,7 @@ export const VIEWS = {
   'plan.modules':  plan.modules,
   'plan.wins':     plan.wins,
   'plan.spam':     spamPage,
+  'plan.spamFolder': spamFolderPage,
 
   'found.overview':  found.overview,
   'found.rankings':  found.rankings,
@@ -86,6 +88,7 @@ export const VIEWS = {
   'ask.history':  ask.history,
 
   'account.business':  account.business,
+  'account.company':   account.company,
   'account.platforms': account.platforms,
   'account.autonomy':  account.autonomy,
   'account.team':      account.team,
