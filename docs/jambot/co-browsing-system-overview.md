@@ -74,14 +74,14 @@ Files (in the OVU repo):
 | GET | `/health` | `{ok,sessions,max_sessions,mem_percent}` |
 
 **Guards baked in Phase 1:**
-- **SSRF** — every navigation URL is DNS-resolved; refused if any A/AAAA record is private/loopback/link-local/reserved/multicast (blocks `169.254.169.254` cloud-metadata and sibling containers). http/https only.
+- **SSRF** — two layers. (1) Every URL the API is asked to open (start, goto, new_tab) is DNS-resolved and refused with a 400 if ANY record is non-public: private/loopback/link-local/CGNAT/reserved/multicast/documentation ranges, IPv4-mapped IPv6 (judged by the embedded IPv4), 6to4, Teredo, NAT64, IPv4-compatible and site-local IPv6. http/https only. `/session/start` validates before it replaces or evicts any session. (2) Sessions with no egress proxy are forced through `EgressGuardProxy`, a loopback HTTP/CONNECT proxy inside the service that applies the same policy to EVERY connection the browser makes (redirect hops, client-side navigation, clicks/back/forward/reload, iframes, subresources, fetch/XHR, WebSockets) and connects to the exact address it vetted, so DNS rebinding cannot swap the target. WebRTC is limited to proxied UDP. Tests: `tests/test_browse_ssrf_guard.py` (the end-to-end Chromium cases run where Playwright + Chromium are installed).
 - **Session cap** (`BROWSE_MAX_SESSIONS`, default 6) — new session over cap evicts the most-idle one.
 - **Idle reaper** (`BROWSE_IDLE_TIMEOUT_S`, default 300s) — background task closes stale contexts.
 - **Memory guard** (`BROWSE_MEM_GUARD_PCT`, default 85) — refuses *new* tenants under system memory pressure.
 - **Auth** — shared secret `BROWSE_SERVICE_KEY` (from `.platform-keys.env`); runs OPEN only if unset (dev).
 - **Per-tenant lock** — actions on one session serialize; one session per tenant (starting a new one replaces the old).
 
-**The `proxy` seam:** `/session/start` accepts an optional `proxy` object `{server,username,password}` passed straight to `browser.new_context(proxy=…)`. Phase 4 (IP masking) populates it per-tenant; **nothing in `server.py` changes** — the seam already exists.
+**The `proxy` seam:** `/session/start` accepts an optional `proxy` object `{server,username,password}` passed to `browser.new_context(proxy=…)`. The service refuses one whose host is non-public unless the host is listed in `BROWSE_ALLOWED_PROXY_HOSTS` (comma-separated), because the proxy decides where all of the session's traffic goes. OVU's `/api/browse/start` does NOT forward a caller-supplied `proxy`; egress proxying is service config (`BROWSE_PROXY_SERVER`).
 
 **Run it:**
 ```bash

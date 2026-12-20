@@ -137,32 +137,104 @@ def _build_proxy(sticky_session: str) -> dict | None:
     return proxy
 
 # ── SSRF guard ──────────────────────────────────────────────────────────────
+# Two layers:
+#   1. _validate_url / _host_is_blocked — a fast up-front check on every URL the
+#      API is asked to open (start, goto, new_tab), so a bad request fails with a
+#      clear 400 instead of a browser error page.
+#   2. EgressGuardProxy — a loopback-only forward proxy that EVERY direct-egress
+#      browser context is forced through. The up-front check alone only sees the
+#      first URL: redirects, client-side navigation (location=..., clicks,
+#      back/forward/reload), iframes, subresources, fetch()/XHR, WebSockets and
+#      DNS rebinding (the browser re-resolving a name to a new IP) never pass
+#      through it. The proxy sees every connection the browser makes, resolves
+#      the host itself, refuses if ANY resolved address is non-public, and then
+#      connects to the exact address it vetted (no second lookup to rebind).
 _BLOCKED_NETS = [
     ipaddress.ip_network(n) for n in (
+        # IPv4 special-purpose ranges (RFC 6890 + friends)
         "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8",
-        "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.168.0.0/16",
-        "198.18.0.0/15", "::1/128", "fc00::/7", "fe80::/10",
+        "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24",
+        "192.88.99.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24",
+        "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4",
+        # IPv6: unspecified/loopback, IPv4-compatible + mapped (handled by
+        # unwrapping below, listed so nothing falls through), NAT64, discard,
+        # Teredo, documentation, 6to4, ULA, link-local, site-local, multicast.
+        "::/128", "::1/128", "::/96", "::ffff:0:0/96", "64:ff9b::/96",
+        "64:ff9b:1::/48", "100::/64", "2001::/32", "2001:db8::/32", "2002::/16",
+        "fc00::/7", "fe80::/10", "fec0::/10", "ff00::/8",
     )
 ]
+
+
+class EgressBlocked(Exception):
+    """Raised when a host/address is not allowed as a browser egress target."""
+
+
+def _ip_is_blocked(ip) -> bool:
+    """True if `ip` (an ipaddress object) is anything but a plain public address.
+
+    IPv6 forms that EMBED an IPv4 address are unwrapped first: an IPv4-mapped
+    address (::ffff:a.b.c.d) is judged by its IPv4 address; 6to4 and Teredo are
+    transition mechanisms nobody browses to on purpose, so they are refused
+    outright rather than trusting whatever they embed.
+    """
+    if isinstance(ip, ipaddress.IPv6Address):
+        mapped = ip.ipv4_mapped
+        if mapped is not None:
+            return _ip_is_blocked(mapped)
+        if ip.sixtofour is not None or ip.teredo is not None:
+            return True
+        if ip.is_site_local:
+            return True
+    if any(ip.version == net.version and ip in net for net in _BLOCKED_NETS):
+        return True
+    return (
+        not ip.is_global
+        or ip.is_private or ip.is_loopback or ip.is_link_local
+        or ip.is_multicast or ip.is_reserved or ip.is_unspecified
+    )
+
+
+def _parse_ip(ip_str: str):
+    # Strip an IPv6 zone id (fe80::1%eth0) and any [brackets].
+    return ipaddress.ip_address(ip_str.strip("[]").split("%")[0])
+
+
+def _vet_addrinfo(host: str, infos) -> list[str]:
+    """Check every resolved address for `host`; return them if ALL are public.
+
+    Raises EgressBlocked if any is non-public or unparseable. Blocking on ANY
+    (not just the first) record is deliberate: the caller cannot control which
+    record the connection would use.
+    """
+    out: list[str] = []
+    for info in infos:
+        ip_str = info[4][0]
+        try:
+            ip = _parse_ip(ip_str)
+        except ValueError:
+            raise EgressBlocked(f"unparseable address for {host}: {ip_str!r}")
+        if _ip_is_blocked(ip):
+            raise EgressBlocked(f"{host} resolves to non-public address {ip}")
+        if str(ip) not in out:
+            out.append(str(ip))
+    if not out:
+        raise EgressBlocked(f"{host} did not resolve")
+    return out
 
 
 def _host_is_blocked(host: str) -> bool:
     """True if `host` resolves to any non-public address (SSRF defense)."""
     if not host:
         return True
-    # Resolve every A/AAAA record; block if ANY is private/loopback/link-local.
     try:
-        infos = socket.getaddrinfo(host, None)
-    except socket.gaierror:
+        infos = socket.getaddrinfo(host.strip("[]"), None)
+    except (socket.gaierror, UnicodeError, ValueError):
         return True  # unresolvable → refuse
-    for info in infos:
-        ip_str = info[4][0]
-        try:
-            ip = ipaddress.ip_address(ip_str.split("%")[0])
-        except ValueError:
-            return True
-        if any(ip in net for net in _BLOCKED_NETS) or ip.is_multicast or ip.is_reserved:
-            return True
+    try:
+        _vet_addrinfo(host, infos)
+    except EgressBlocked:
+        return True
     return False
 
 
@@ -178,6 +250,240 @@ def _validate_url(url: str) -> tuple[bool, str]:
     if _host_is_blocked(parsed.hostname):
         return False, f"host blocked (private/internal): {parsed.hostname}"
     return True, parsed.geturl()
+
+
+def _validate_start_url(url) -> tuple[bool, str]:
+    """Navigation target for start/goto: about:blank (an empty page, no network)
+    is allowed; anything else must pass _validate_url."""
+    if not url or url == "about:blank":
+        return True, "about:blank"
+    return _validate_url(url)
+
+
+# Optional allowlist for a caller-supplied per-session proxy whose host is on a
+# private network (e.g. an operator-run proxy on the docker network/tailnet).
+# Empty by default: a caller-supplied proxy must be a public host.
+_ALLOWED_PROXY_HOSTS = {
+    h.strip().lower() for h in os.getenv("BROWSE_ALLOWED_PROXY_HOSTS", "").split(",")
+    if h.strip()
+}
+
+
+def _validate_caller_proxy(proxy) -> tuple[bool, str]:
+    """A caller-supplied proxy decides where ALL of the session's traffic goes,
+    so pointing it at an internal host is the same SSRF by another door."""
+    if not isinstance(proxy, dict) or not isinstance(proxy.get("server"), str):
+        return False, "proxy must be an object with a 'server' string"
+    server = proxy["server"].strip()
+    parsed = urlparse(server if "://" in server else f"http://{server}")
+    if parsed.scheme not in ("http", "https", "socks5"):
+        return False, f"proxy scheme not allowed: {parsed.scheme}"
+    host = (parsed.hostname or "").lower()
+    if not host:
+        return False, "proxy has no host"
+    if host in _ALLOWED_PROXY_HOSTS:
+        return True, server
+    if _host_is_blocked(host):
+        return False, f"proxy host blocked (private/internal): {host}"
+    return True, server
+
+
+class EgressGuardProxy:
+    """Loopback HTTP/CONNECT forward proxy that enforces the SSRF policy on
+    every connection a direct-egress browser context makes.
+
+    - CONNECT host:port (https, wss, and anything else Chromium tunnels):
+      resolve → vet every address → connect to a vetted address → splice.
+    - Absolute-form plain-http requests (GET http://host/path): same vetting,
+      then ONE request is forwarded in origin-form with `Connection: close`
+      and the response is streamed back; the client connection is then closed,
+      so a kept-alive proxy connection can never carry a second request to a
+      different host past the check.
+    Refusals answer 403 and are logged; the page sees a network error.
+    """
+
+    _HOP_HEADERS = {
+        "proxy-connection", "proxy-authorization", "connection", "keep-alive",
+        "te", "trailer", "upgrade",
+    }
+
+    def __init__(self, host: str = "127.0.0.1", port: int = 0,
+                 connect_timeout: float = 15.0):
+        self.host = host
+        self.port = port
+        self.connect_timeout = connect_timeout
+        self.server = None
+        self.refused = 0
+
+    @property
+    def url(self) -> str:
+        return f"http://{self.host}:{self.port}"
+
+    def playwright_proxy(self) -> dict:
+        # "<-loopback>" removes Chromium's implicit proxy bypass for localhost /
+        # 127.0.0.1 / [::1] — without it the browser would talk to loopback
+        # directly and never ask the guard.
+        return {"server": self.url, "bypass": "<-loopback>"}
+
+    async def start(self):
+        self.server = await asyncio.start_server(self._handle, self.host, self.port)
+        self.port = self.server.sockets[0].getsockname()[1]
+        logger.info("egress guard proxy listening on %s", self.url)
+
+    async def stop(self):
+        if self.server:
+            self.server.close()
+            try:
+                await self.server.wait_closed()
+            except Exception:
+                pass
+
+    async def _resolve(self, host: str, port: int) -> list[str]:
+        loop = asyncio.get_running_loop()
+        try:
+            infos = await loop.getaddrinfo(host.strip("[]"), port,
+                                           type=socket.SOCK_STREAM)
+        except (socket.gaierror, UnicodeError, ValueError) as e:
+            raise EgressBlocked(f"cannot resolve {host}: {e}")
+        return _vet_addrinfo(host, infos)
+
+    async def _open(self, host: str, port: int):
+        """Resolve + vet, then connect to a vetted address (pinned: no re-lookup)."""
+        last = None
+        for ip in await self._resolve(host, port):
+            try:
+                return await asyncio.wait_for(
+                    asyncio.open_connection(ip, port), self.connect_timeout)
+            except (OSError, asyncio.TimeoutError) as e:
+                last = e
+        raise ConnectionError(f"connect {host}:{port} failed: {last}")
+
+    @staticmethod
+    def _split_hostport(target: str, default_port: int) -> tuple[str, int]:
+        if target.startswith("["):
+            host, _, rest = target[1:].partition("]")
+            port = rest[1:] if rest.startswith(":") else ""
+        else:
+            host, _, port = target.rpartition(":")
+            if not host:
+                host, port = target, ""
+        return host, int(port) if port else default_port
+
+    async def _reply(self, writer, status: str, body: str = ""):
+        data = body.encode()
+        writer.write(
+            f"HTTP/1.1 {status}\r\nContent-Type: text/plain\r\n"
+            f"Content-Length: {len(data)}\r\nConnection: close\r\n\r\n".encode() + data)
+        try:
+            await writer.drain()
+        except Exception:
+            pass
+
+    @staticmethod
+    async def _pipe(reader, writer):
+        try:
+            while True:
+                chunk = await reader.read(65536)
+                if not chunk:
+                    break
+                writer.write(chunk)
+                await writer.drain()
+        except (ConnectionError, asyncio.CancelledError, OSError):
+            pass
+        finally:
+            try:
+                writer.close()
+            except Exception:
+                pass
+
+    async def _handle(self, reader, writer):
+        up_writer = None
+        try:
+            try:
+                head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 30)
+            except (asyncio.IncompleteReadError, asyncio.LimitOverrunError,
+                    asyncio.TimeoutError, ConnectionError):
+                return
+            lines = head.decode("latin-1").split("\r\n")
+            try:
+                method, target, version = lines[0].split(" ", 2)
+            except ValueError:
+                await self._reply(writer, "400 Bad Request")
+                return
+            headers = [l for l in lines[1:] if l]
+
+            if method.upper() == "CONNECT":
+                try:
+                    host, port = self._split_hostport(target, 443)
+                    up_reader, up_writer = await self._open(host, port)
+                except EgressBlocked as e:
+                    self.refused += 1
+                    logger.warning("egress refused (CONNECT %s): %s", target, e)
+                    await self._reply(writer, "403 Forbidden", "egress refused\n")
+                    return
+                except (ConnectionError, ValueError) as e:
+                    await self._reply(writer, "502 Bad Gateway", f"{e}\n")
+                    return
+                writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                await writer.drain()
+                await asyncio.gather(self._pipe(reader, up_writer),
+                                     self._pipe(up_reader, writer))
+                return
+
+            parts = urlsplit(target)
+            if parts.scheme != "http" or not parts.hostname:
+                await self._reply(writer, "400 Bad Request",
+                                  "absolute http:// URL required\n")
+                return
+            try:
+                up_reader, up_writer = await self._open(parts.hostname,
+                                                        parts.port or 80)
+            except EgressBlocked as e:
+                self.refused += 1
+                logger.warning("egress refused (%s %s): %s", method, target, e)
+                await self._reply(writer, "403 Forbidden", "egress refused\n")
+                return
+            except (ConnectionError, ValueError) as e:
+                await self._reply(writer, "502 Bad Gateway", f"{e}\n")
+                return
+
+            length = 0
+            fwd = []
+            for h in headers:
+                name, _, value = h.partition(":")
+                lname = name.strip().lower()
+                if lname in self._HOP_HEADERS:
+                    continue
+                if lname == "transfer-encoding":
+                    await self._reply(writer, "411 Length Required")
+                    return
+                if lname == "content-length":
+                    try:
+                        length = int(value.strip())
+                    except ValueError:
+                        await self._reply(writer, "400 Bad Request")
+                        return
+                fwd.append(h)
+            path = parts.path or "/"
+            if parts.query:
+                path += "?" + parts.query
+            req = f"{method} {path} {version}\r\n" + "".join(
+                f"{h}\r\n" for h in fwd) + "Connection: close\r\n\r\n"
+            up_writer.write(req.encode("latin-1"))
+            if length:
+                up_writer.write(await reader.readexactly(length))
+            await up_writer.drain()
+            # Response only: never read another request off this connection.
+            await self._pipe(up_reader, writer)
+        except Exception as e:  # never let one bad connection kill the server
+            logger.debug("egress guard connection error: %s", e)
+        finally:
+            for w in (writer, up_writer):
+                if w is not None:
+                    try:
+                        w.close()
+                    except Exception:
+                        pass
 
 
 async def _safe_title(page) -> str:
@@ -251,8 +557,11 @@ class BrowseService:
         self.browser = None
         self.sessions: dict[str, Session] = {}
         self._start_lock = asyncio.Lock()
+        # Every direct-egress context goes through this (see EgressGuardProxy).
+        self.egress_guard = EgressGuardProxy()
 
     async def startup(self):
+        await self.egress_guard.start()
         self.pw = await async_playwright().start()
         self.browser = await self.pw.chromium.launch(
             headless=True,
@@ -260,6 +569,8 @@ class BrowseService:
                 "--no-sandbox",
                 "--disable-dev-shm-usage",
                 "--disable-blink-features=AutomationControlled",
+                # WebRTC must not open UDP paths that skip the egress proxy.
+                "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
             ],
         )
         # Align the advertised UA major with the browser that actually renders,
@@ -283,6 +594,7 @@ class BrowseService:
             await self.browser.close()
         if self.pw:
             await self.pw.stop()
+        await self.egress_guard.stop()
 
     # ── lifecycle ───────────────────────────────────────────────────────────
     async def start_session(self, tenant, url, width, height, proxy):
@@ -303,19 +615,22 @@ class BrowseService:
                 user_agent=USER_AGENT,
                 accept_downloads=True,   # capture downloads → tenant uploads (#154 P5)
             )
-            # Proxy precedence: an explicit per-request proxy (from OVU) wins;
-            # otherwise fall back to the service-level env proxy (#154 Phase 4).
-            # Sticky session token pins one exit IP for this session's lifetime.
+            # Proxy precedence: an explicit per-request proxy (validated by
+            # h_start) wins; otherwise the service-level env proxy (#154 Phase
+            # 4). Sticky session token pins one exit IP for this session's
+            # lifetime. With neither, the session egresses DIRECTLY from this
+            # host — so it is forced through the loopback egress guard, which
+            # enforces the SSRF policy on every connection (redirects,
+            # subresources, client-side navigation, DNS rebinding).
             sticky = f"{tenant}-{uuid.uuid4().hex[:10]}"
-            eff_proxy = proxy or _build_proxy(sticky)
-            if eff_proxy:
-                ctx_kwargs["proxy"] = eff_proxy
+            residential = proxy or _build_proxy(sticky)
+            ctx_kwargs["proxy"] = residential or self.egress_guard.playwright_proxy()
 
             context = await self.browser.new_context(**ctx_kwargs)
             context.set_default_navigation_timeout(NAV_TIMEOUT_MS)
             page = await context.new_page()
             cdp = await context.new_cdp_session(page)
-            sess = Session(tenant, context, page, cdp, proxied=bool(eff_proxy))
+            sess = Session(tenant, context, page, cdp, proxied=bool(residential))
             self.sessions[tenant] = sess
             self._wire_frame_handler(sess, cdp)
             self._wire_downloads(sess, page)
@@ -355,6 +670,11 @@ class BrowseService:
 
     # ── tabs (#154 Phase 5) ───────────────────────────────────────────────────
     async def new_tab(self, sess, url=None, switch=True):
+        norm = None
+        if url:
+            ok, norm = _validate_url(url)
+            if not ok:
+                raise web.HTTPBadRequest(reason=f"navigation refused: {norm}")
         async with sess.lock:
             page = await sess.context.new_page()
             cdp = await sess.context.new_cdp_session(page)
@@ -363,10 +683,8 @@ class BrowseService:
             sess.tabs.append(tab)
             self._wire_frame_handler(sess, cdp)
             self._wire_downloads(sess, page)
-            if url:
-                ok, norm = _validate_url(url)
-                if ok:
-                    await page.goto(norm, wait_until="domcontentloaded")
+            if norm:
+                await page.goto(norm, wait_until="domcontentloaded")
             if switch:
                 await self._activate(sess, len(sess.tabs) - 1)
             sess.touch()
@@ -443,7 +761,7 @@ class BrowseService:
 
     # ── navigation + actions ──────────────────────────────────────────────────
     async def _navigate(self, sess: Session, url: str):
-        ok, norm = _validate_url(url)
+        ok, norm = _validate_start_url(url)
         if not ok:
             raise web.HTTPBadRequest(reason=f"navigation refused: {norm}")
         await sess.page.goto(norm, wait_until="domcontentloaded")
@@ -702,12 +1020,19 @@ async def h_start(request):
         raise web.HTTPBadRequest(reason="tenant required")
     if psutil.virtual_memory().percent > MEM_GUARD_PCT and tenant not in svc.sessions:
         raise web.HTTPServiceUnavailable(reason="server memory pressure — try later")
-    ok, norm = _validate_url(body.get("url", "about:blank")
-                             if body.get("url") else "about:blank")
+    # Validate BEFORE start_session: it replaces this tenant's live session
+    # (and may evict another tenant's) before navigating.
     url = body.get("url") or "about:blank"
+    ok, norm = _validate_start_url(url)
+    if not ok:
+        raise web.HTTPBadRequest(reason=f"navigation refused: {norm}")
+    proxy = body.get("proxy") or None
+    if proxy is not None:
+        pok, preason = _validate_caller_proxy(proxy)
+        if not pok:
+            raise web.HTTPBadRequest(reason=f"proxy refused: {preason}")
     width = int(body.get("width", DEFAULT_W))
     height = int(body.get("height", DEFAULT_H))
-    proxy = body.get("proxy") or None
     sess = await svc.start_session(tenant, url, width, height, proxy)
     return web.json_response({
         "ok": True, "tenant": tenant,

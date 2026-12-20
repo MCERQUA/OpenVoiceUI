@@ -118,7 +118,10 @@ def browse_start():
         "tenant": _tenant(),
         "url": body.get("url", "about:blank"),
     }
-    for k in ("width", "height", "proxy"):
+    # `proxy` is deliberately NOT forwarded: it decides where all of the
+    # session's traffic goes, so it is service config (BROWSE_PROXY_SERVER),
+    # never something an end user or agent picks per request.
+    for k in ("width", "height"):
         if body.get(k) is not None:
             payload[k] = body[k]
     try:
