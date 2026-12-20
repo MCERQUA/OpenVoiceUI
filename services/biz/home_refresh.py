@@ -1,0 +1,280 @@
+"""The writer half of the company Home (services/biz/home.py).
+
+GET /api/biz/v1/hub/home never calls the platform service while a page loads: it reads the
+last good envelope saved at meta key ``hub.snapshot.v1.<section>`` and shows "Waiting for the
+first verified update" until one exists. This module is the separate refresh that writes those
+envelopes. It reads the platform service for THIS store's own tenant (the same reads that
+/hub/summary makes), projects each answer into exactly the payload home.snapshot() accepts,
+and re-reads the envelope through home.snapshot() inside the same write transaction. Only an
+envelope that verifies is committed. A section whose source cannot be read, or whose answer
+does not verify, keeps its previous envelope; the Home dates it and marks it out of date once
+it is older than home.STALE_AFTER.
+
+No raw lead row, name, phone number or secret is written: counts, domain names, dates, the
+two plan steps the Home preview shows, and the ads guard fields hub._ads_guard() already
+filters. The tenant always comes from the store (JAMBOT_TENANT, verified against meta.tenant).
+
+server.py starts a background pass every BIZ_HOME_REFRESH_S seconds (default 1800, "off" disables).
+Run one pass by hand inside a tenant container, from the app directory:
+
+    python3 -m services.biz.home_refresh
+
+stdout is one JSON object: section -> outcome. Exit 0 = every section with a source was
+written; 1 = at least one was kept as it was; 2 = refused (no store, no platform, wrong company).
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+from datetime import datetime, timezone
+
+from services.biz import hub, home
+
+# crm has no source in this backend yet; its card keeps saying it is waiting.
+SOURCES = ('leads', 'seo', 'site', 'ads', 'course')
+_LEADS = ('total', 'new', 'contacted', 'quoted', 'won', 'lost', 'spam')
+_SITE = ('sites', 'workspace_sites', 'domains', 'published_domains', 'with_ai', 'with_topical_map')
+_ADS_COUNTS = ('campaigns', 'campaigns_enabled', 'spend', 'clicks', 'impressions', 'conversions_google',
+               'window_from', 'window_to', 'last_run_status')
+_GUARD = ('limits', 'spend_watch', 'budget_guard')
+_EVENT = ('title', 'item', 'to', 'type', 'at')
+_MODULE_RE = re.compile(r'm[0-9]{1,3}')
+
+
+class Skip(Exception):
+    """This section is not written this pass; the previous envelope (if any) stays."""
+
+
+def _clock(value):
+    """A source timestamp in the one format an envelope accepts, or None."""
+    dt = hub._parse_ts(value) if value else None
+    return dt.astimezone(timezone.utc).strftime(home.CLOCK) if dt else None
+
+
+def _measured(sec):
+    if sec.get('source') != 'platform' or sec.get('state') not in ('live', 'empty'):
+        raise Skip(sec.get('reason') or 'the source could not be read')
+    return sec
+
+
+def _domain_list(values):
+    return sorted({d for d in values or [] if isinstance(d, str) and hub._DOMAIN_LIKE_RE.fullmatch(d)})
+
+
+def leads_payload(sec):
+    counts = _measured(sec)['counts']
+    if set(counts) != set(_LEADS):
+        raise Skip('the lead system answered without every count')
+    return {'counts': {k: counts[k] for k in _LEADS}, 'last_activity': _clock(sec.get('last_activity'))}
+
+
+def seo_payload(sec):
+    _measured(sec)
+    domains = _domain_list(sec.get('domains'))
+    counts = dict(sec['counts'], domains=len(domains))
+    if set(counts) != {'projects', 'reports', 'domains'}:
+        raise Skip('the SEO service answered without every count')
+    return {'counts': counts, 'domains': domains, 'last_activity': _clock(sec.get('last_activity'))}
+
+
+def site_payload(sec):
+    _measured(sec)
+    domains = _domain_list(sec.get('domains'))
+    published = [d for d in _domain_list(sec.get('published_domains')) if d in domains]
+    counts = dict(sec['counts'], domains=len(domains), published_domains=len(published))
+    if set(counts) != set(_SITE):
+        raise Skip('the website catalog answered without every count')
+    return {'counts': counts, 'domains': domains, 'published_domains': published}
+
+
+def ads_payload(sec, meta):
+    if _measured(sec)['state'] == 'empty':
+        return {'counts': {}, 'guard': None, 'run_at': None, 'last_activity': None}
+    if not isinstance(meta, dict) or meta.get('tenant') is None:
+        raise Skip('the ads store did not answer for this business')
+    run = meta.get('last_run') if isinstance(meta.get('last_run'), dict) else {}
+    guard = {k: meta[k] for k in _GUARD if isinstance(meta.get(k), dict)}
+    return {'counts': {k: v for k, v in sec['counts'].items() if k in _ADS_COUNTS},
+            'guard': guard or None,
+            'run_at': _clock(run.get('finished_at') or run.get('started_at')),
+            'last_activity': _clock(sec.get('last_activity'))}
+
+
+def course_payload(status, body, tenant):
+    if status == 404:
+        raise Skip('this business has no course set up')
+    if status != 200 or not isinstance(body, dict):
+        raise Skip('the course service could not be read')
+    try:
+        # On the raw answer, before projection drops any field: a marker naming another
+        # business anywhere in it refuses the whole plan (home._check_nested_owner on read).
+        home._check_nested_owner(body, tenant)
+    except ValueError:
+        raise Skip('the course service answered for a different business') from None
+    progress = body.get('progress') if isinstance(body.get('progress'), dict) else {}
+    raw = progress.get('modules') if isinstance(progress.get('modules'), dict) else {}
+    modules = {}
+    for key, row in raw.items():
+        if not (isinstance(key, str) and _MODULE_RE.fullmatch(key) and isinstance(row, dict)):
+            raise Skip('the course answered a module this Home cannot read')
+        modules[key] = {'awaiting_client': row.get('awaiting_client'), 'pct': row.get('pct'),
+                        'recurring': row.get('recurring')}
+    if not modules:
+        raise Skip('this business has no course set up')
+    waiting = sum(m['awaiting_client'] for m in modules.values() if type(m['awaiting_client']) is int)
+    actions = []
+    for a in body.get('client_actions') or []:
+        if not isinstance(a, dict) or not isinstance(a.get('module'), dict):
+            continue
+        actions.append({'id': a.get('id'), 'title': a.get('title'), 'why': a.get('why') or '',
+                        'module': {'id': a['module'].get('id'), 'title': a['module'].get('title')},
+                        'updated_at': a.get('updated_at') or ''})
+    events = [{k: e[k][:240] for k in _EVENT if isinstance(e.get(k), str)}
+              for e in (body.get('recent_events') or [])[:20] if isinstance(e, dict)]
+    return {'counts': {'awaiting_client': waiting},
+            'next': {'progress': {'modules': modules, 'overall_pct': progress.get('overall_pct')},
+                     'client_actions': actions[:min(waiting, 2)], 'recent_events': events}}
+
+
+def read_payloads(base, tenant, now):
+    """section -> payload, or section -> Skip. Platform reads only; nothing is written here."""
+    from services.biz import feed
+    out = {}
+
+    def attempt(name, fn):
+        try:
+            out[name] = fn()
+        except Skip as exc:
+            out[name] = exc
+        except (hub.Unreachable, KeyError, TypeError, ValueError, AttributeError) as exc:
+            out[name] = Skip(getattr(exc, 'why', None) or f'the {name} answer could not be read')
+
+    attempt('leads', lambda: leads_payload(hub._leads(base, tenant, now)))
+    try:
+        seo, site = hub._seo_and_site(base, tenant, now)
+    except (KeyError, TypeError, ValueError, AttributeError):
+        seo = site = {'source': 'platform', 'state': 'unreachable', 'reason': 'the SEO answer could not be read'}
+    attempt('seo', lambda: seo_payload(seo))
+    attempt('site', lambda: site_payload(site))
+
+    def ads():
+        sec = hub._ads(base, tenant, now)
+        meta = hub._get(base, '/api/ads/v1/meta', tenant) if _measured(sec)['state'] == 'live' else None
+        if meta is not None and meta.get('tenant') != tenant:
+            raise Skip('the ads store answered for another business (refused)')
+        return ads_payload(sec, meta)
+
+    attempt('ads', ads)
+    attempt('course', lambda: course_payload(
+        *feed._platform('GET', base, f'/api/course/next?tenant={tenant}', tenant), tenant))
+    return out
+
+
+def write(store, payloads, now):
+    """Commit each payload whose envelope verifies through home.snapshot(); report every section."""
+    stamp = now.astimezone(timezone.utc).strftime(home.CLOCK)
+    at = datetime.strptime(stamp, home.CLOCK).replace(tzinfo=timezone.utc)
+    report = {}
+    for name in SOURCES:
+        payload = payloads.get(name)
+        if isinstance(payload, Skip) or payload is None:
+            report[name] = 'kept: ' + (str(payload) if payload else 'not read')
+            continue
+        envelope = json.dumps({'tenant': store.tenant, 'section': name, 'as_of': stamp, 'payload': payload},
+                              separators=(',', ':'), sort_keys=True)
+        try:
+            with store._tx() as conn:
+                home.require_owner(conn, store.tenant)
+                conn.execute('INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)',
+                             ('hub.snapshot.v1.' + name, envelope))
+                seen = home.snapshot(conn, store.tenant, name, at)
+                if seen.get('source') != 'snapshot' or seen.get('state') not in ('live', 'empty'):
+                    raise Skip(seen.get('reason') or 'the update did not verify')
+        except Skip as exc:
+            report[name] = 'kept: ' + str(exc)
+            continue
+        report[name] = 'written'
+    report['crm'] = 'kept: no CRM source in this backend'
+    return report
+
+
+def refresh(store, *, now=None, base=None):
+    now = now or datetime.now(timezone.utc)
+    base = base or hub.platform_base()
+    if not base:
+        raise Skip('the platform service is not connected to this server')
+    with store._read() as conn:
+        home.require_owner(conn, store.tenant)
+    return write(store, read_payloads(base, store.tenant, now), now)
+
+
+def run_once():
+    """One pass against this container's own store. Returns (exit code, JSON-able result)."""
+    from services.biz.schema import SchemaError
+    from services.biz.store import BizStore, resolve_location
+    hosted = os.getenv('CANVAS_REQUIRE_AUTH', '').strip().lower() == 'true' or bool(os.getenv('CLERK_PUBLISHABLE_KEY'))
+    try:
+        tenant, db_dir = resolve_location(hosted=hosted)
+        store = BizStore(db_dir, tenant)
+    except SchemaError as exc:
+        return 2, {'refused': str(exc)}
+    try:
+        report = refresh(store)
+    except (Skip, SchemaError) as exc:
+        return 2, {'tenant': tenant, 'refused': str(exc)}
+    finally:
+        store.close()
+    code = 0 if all(v == 'written' for k, v in report.items() if k != 'crm') else 1
+    return code, {'tenant': tenant, 'sections': report}
+
+
+def interval_s():
+    """Seconds between background passes; 0 = off. BIZ_HOME_REFRESH_S, default 1800 (half-hourly,
+    so one missed pass still leaves the figure inside home.STALE_AFTER)."""
+    raw = os.getenv('BIZ_HOME_REFRESH_S', '1800').strip().lower()
+    if raw in ('', 'off', 'none', '0', 'false'):
+        return 0
+    try:
+        return max(300, int(raw))
+    except ValueError:
+        return 1800
+
+
+def start_background(first_after_s=20):
+    """Refresh in a daemon thread for the life of the server process (server.py __main__ only, never
+    on a request). Each pass opens and closes its own store connection; a failed pass is logged and
+    the next one runs on schedule."""
+    import logging
+    import threading
+    import time
+    every = interval_s()
+    log = logging.getLogger(__name__)
+    if not every:
+        log.info('biz home refresh: off (BIZ_HOME_REFRESH_S)')
+        return None
+
+    def loop():
+        time.sleep(first_after_s)
+        while True:
+            try:
+                code, result = run_once()
+                (log.info if code == 0 else log.warning)('biz home refresh: %s', json.dumps(result, sort_keys=True))
+            except Exception:
+                log.exception('biz home refresh: pass failed')
+            time.sleep(every)
+
+    t = threading.Thread(target=loop, name='biz-home-refresh', daemon=True)
+    t.start()
+    return t
+
+
+def main(argv=None):
+    code, result = run_once()
+    print(json.dumps(result, sort_keys=True))
+    return code
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

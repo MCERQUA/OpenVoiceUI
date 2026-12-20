@@ -1,0 +1,134 @@
+"""The Home refresh writes the verified updates that GET /hub/home reads, and nothing else."""
+import json
+import sqlite3
+
+import pytest
+
+from tests.test_biz_hub import (B, _ads_live, anon, app_client, client, dirs, env,  # noqa: F401
+                                owner, platform)
+from tests.test_biz_home import HOME, NEEDS, STAMP
+
+COURSE = {
+    'tenant': 'tenant-a',
+    'progress': {'overall_pct': 42.7, 'modules': {
+        'm0': {'recurring': False, 'total': 15, 'done': 15, 'awaiting_client': 0, 'pct': 100},
+        'm2': {'recurring': False, 'total': 7, 'done': 4, 'awaiting_client': 1, 'pct': 57.1},
+        'm4': {'recurring': False, 'total': 30, 'done': 2, 'awaiting_client': 22, 'pct': 6.7}}},
+    'client_actions': [
+        {'id': 'm2.domain.email', 'num': '2.6', 'title': 'Email on the domain', 'owner': 'together',
+         'why': 'Domain quotes win', 'micro_lesson': 'A long lesson', 'status': 'awaiting_client',
+         'module': {'id': 'm2', 'title': 'Going Live: Your Domain'}, 'updated_at': STAMP},
+        {'id': 'm4.nap.apple', 'num': '4.2', 'title': 'Apple Maps listing', 'owner': 'client', 'why': None,
+         'micro_lesson': '', 'status': 'awaiting_client',
+         'module': {'id': 'm4', 'title': 'The NAP Web'}, 'updated_at': STAMP}],
+    'recent_events': [{'at': STAMP, 'type': 'achievement', 'item': 'fifty-keywords', 'from': '', 'to': 'earned',
+                       'source': 'sync', 'evidence': {'url': '', 'value': '50'}, 'note': 'Fifty', 'title': 'Fifty'}],
+}
+SITES = {'tenant': 'tenant-a', 'websites': [{'folder': 'example-a.com', 'domain': 'example-a.com'}]}
+
+
+def _refresh():
+    from services.biz import home_refresh
+    code, result = home_refresh.run_once()
+    return code, result.get('sections', result)
+
+
+def _envelopes(env):
+    with sqlite3.connect(env['a'] / 'business.db') as conn:
+        return dict(conn.execute("SELECT key, value FROM meta WHERE key LIKE 'hub.snapshot.v1.%'").fetchall())
+
+
+@pytest.fixture()
+def sources(platform):
+    platform.extra.update({'/api/course/next': COURSE, '/api/websites/available': SITES})
+    platform.ads.update(_ads_live())
+    return platform
+
+
+def test_refresh_fills_the_home_and_page_loads_stay_offline(client, owner, env, sources):
+    before = client.get(HOME).get_json()['sections']
+    assert all(before[s]['state'] == 'not_built' for s in ('leads', 'seo', 'site', 'ads', 'course'))
+    code, report = _refresh()
+    assert code == 0, report
+    assert {k: v for k, v in report.items() if k != 'crm'} == {
+        'leads': 'written', 'seo': 'written', 'site': 'written', 'ads': 'written', 'course': 'written'}
+    sources.calls.clear()
+    s = client.get(HOME).get_json()['sections']
+    assert s['leads']['source'] == 'snapshot' and s['leads']['counts']['new'] == 2
+    assert s['seo']['counts']['reports'] == 1 and s['seo']['domains'] == ['example-a.com']
+    assert s['site']['primary_url'] == 'https://example-a.com'
+    assert s['ads']['counts']['clicks'] == 8 and s['ads']['state'] == 'live'
+    assert s['course']['counts']['awaiting_client'] == 23
+    assert [a['id'] for a in s['course']['next']['client_actions']] == ['m2.domain.email', 'm4.nap.apple']
+    assert s['crm']['state'] == 'not_built'          # no CRM source: still says it is waiting
+    assert all(s[k]['as_of'] and not s[k]['stale'] for k in ('leads', 'seo', 'site', 'ads', 'course'))
+    needs = client.get(NEEDS).get_json()
+    assert needs['counts']['needs'] == 23 and len(needs['cards']) == 2
+    assert needs['sources']['course']['status'] == 'live'
+    assert not sources.calls                         # the page loads read the saved updates only
+
+
+def test_saved_updates_hold_counts_not_people(client, owner, env, sources):
+    client.get(HOME)
+    _refresh()
+    saved = json.dumps(_envelopes(env))
+    for private in ('Lead Person Secret', '555-0100', 'Ads Campaign Secret Name', 'A long lesson'):
+        assert private not in saved
+
+
+@pytest.mark.parametrize('mode', ['refuse', 'garbage'])
+def test_unreadable_source_keeps_the_last_good_update(client, owner, env, sources, mode):
+    client.get(HOME)
+    assert _refresh()[0] == 0
+    good = _envelopes(env)
+    sources.mode = mode
+    code, report = _refresh()
+    assert code == 1
+    assert all(report[k].startswith("kept:") for k in ("leads", "seo", "site", "ads", "course")), report
+    assert _envelopes(env) == good
+    assert client.get(HOME).get_json()['sections']['leads']['counts']['new'] == 2
+
+
+def test_another_companys_plan_is_never_saved(client, owner, env, sources):
+    client.get(HOME)
+    sources.extra['/api/course/next'] = dict(COURSE, tenant='tenant-b')
+    _, report = _refresh()
+    assert report['course'].startswith('kept:')
+    assert 'hub.snapshot.v1.course' not in _envelopes(env)
+    foreign = json.loads(json.dumps(COURSE))
+    foreign['client_actions'][0]['module']['tenant'] = 'tenant-b'
+    sources.extra['/api/course/next'] = foreign
+    _, report = _refresh()
+    assert report['course'].startswith('kept:')
+    assert 'hub.snapshot.v1.course' not in _envelopes(env)
+
+
+def test_a_plan_that_does_not_add_up_is_not_saved(client, owner, env, sources):
+    client.get(HOME)
+    short = json.loads(json.dumps(COURSE))
+    short['client_actions'] = short['client_actions'][:1]          # 23 waiting but one preview row
+    sources.extra['/api/course/next'] = short
+    _, report = _refresh()
+    assert report['course'].startswith('kept:')
+    assert 'hub.snapshot.v1.course' not in _envelopes(env)
+
+
+def test_no_platform_is_refused_without_writing(client, owner, env, monkeypatch):
+    client.get(HOME)
+    monkeypatch.setenv('BIZ_PLATFORM_API_URL', 'off')
+    code, result = _refresh()
+    assert code == 2 and 'refused' in result
+    assert _envelopes(env) == {}
+
+
+@pytest.mark.parametrize('raw, expected', [('', 0), ('off', 0), ('0', 0), ('60', 300), ('3600', 3600), ('x', 1800)])
+def test_refresh_interval(monkeypatch, raw, expected):
+    from services.biz import home_refresh
+    monkeypatch.setenv('BIZ_HOME_REFRESH_S', raw)
+    assert home_refresh.interval_s() == expected
+
+
+def test_default_interval_is_inside_the_stale_window(monkeypatch):
+    from services.biz import home, home_refresh
+    monkeypatch.delenv('BIZ_HOME_REFRESH_S', raising=False)
+    assert 0 < home_refresh.interval_s() * 2 <= home.STALE_AFTER.total_seconds()
