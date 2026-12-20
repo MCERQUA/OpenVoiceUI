@@ -570,9 +570,28 @@ const LIST = 'GET /api/biz/v1/soc/posts?view=all';
         assert.ok(!w.soc.cardHtml(out, {}).includes('data-jbs-verb="schedule"'), 'a post that went out cannot be moved');
     });
 
+    await test('customer view vs manager view: the customer never sees Edit the words, Change the picture, Send to a customer', async () => {
+        const VERBS = ['edit', 'picture', 'share'], KEEP = ['approve', 'changes', 'comment', 'reject', 'withdraw'];
+        const has = (html, v) => html.includes('data-jbs-verb="' + v + '"');
+        const w = world({ [LIST]: [200, list([post()])] });
+        ['owner', 'delegate'].forEach((role) => {
+            const c = w.soc.normalizeCard(post({ you: { role, can_approve: true, can_edit: true } }));
+            const html = w.soc.cardHtml(c, {});
+            VERBS.forEach((v) => assert.ok(!has(html, v), role + ' must not see ' + v));
+            assert.ok(!html.includes('Edit the words') && !html.includes('Change the picture') && !html.includes('Send to a customer'), role + ' sees none of the three labels');
+            KEEP.forEach((v) => assert.ok(has(html, v), role + ' keeps ' + v));
+            assert.ok(html.includes('Notes and history'), role + ' keeps Notes and history');
+        });
+        const m = w.soc.normalizeCard(post({ you: { role: 'team', can_approve: false, can_edit: true } }));
+        const mh = w.soc.cardHtml(m, {});
+        VERBS.forEach((v) => assert.ok(has(mh, v), 'the manager keeps ' + v));
+        ['changes', 'comment', 'withdraw'].forEach((v) => assert.ok(has(mh, v), 'the manager keeps ' + v));
+    });
+
     await test('Edit the words: the shown platform\'s own text, else the shared caption, sent with the version', async () => {
         const edited = post({ current_version: 3 });
-        const w = world({ [LIST]: [200, list([post()])], 'POST /api/biz/v1/soc/posts/p1/edit': [200, edited] });
+        const mgr = { you: { role: 'team', can_approve: false, can_edit: true } };
+        const w = world({ [LIST]: [200, list([post(mgr)], 'team')], 'POST /api/biz/v1/soc/posts/p1/edit': [200, edited] });
         await w.ctl.load(false);
         assert.ok(w.last().includes('data-jbs-verb="edit"') && w.last().includes('data-jbs-verb="picture"'));
         w.ctl.openForm('p1', 'edit');
@@ -629,7 +648,7 @@ const LIST = 'GET /api/biz/v1/soc/posts?view=all';
             'POST /api/biz/v1/soc/posts/p1/restore': [200, post({ state: 'draft', effective_state: 'draft', view: 'drafts' })] });
         await w.ctl.load(false);
         const html = w.soc.cardHtml(w.ctl.state.cards[0], {});
-        assert.ok(html.includes('data-jbs-verb="reject"') && html.includes('data-jbs-verb="withdraw"') && html.includes('data-jbs-verb="share"'));
+        assert.ok(html.includes('data-jbs-verb="reject"') && html.includes('data-jbs-verb="withdraw"') && !html.includes('data-jbs-verb="share"'), 'a customer is not offered Send to a customer');
         assert.ok(w.soc.cardHtml(w.ctl.state.cards[1], {}).includes('data-jbs-verb="unapprove"'), 'the person who approved can take it back');
         const other = w.soc.annotate(w.soc.normalizeCard(approvedMine), 'clerk:someone_else', {});
         assert.ok(!w.soc.cardHtml(other, {}).includes('data-jbs-verb="unapprove"'), 'nobody else is offered the undo');
@@ -702,6 +721,15 @@ const LIST = 'GET /api/biz/v1/soc/posts?view=all';
         assert.ok(!team.includes('data-jbs-practice'), 'only the owner sends posts to Postiz');
         const agent = w.soc.headHtml(Object.assign({}, w.ctl.state, { role: 'agent' }), 'page');
         assert.ok(!agent.includes('data-jbs-practice'), 'the agent never switches it');
+    });
+
+    await test('390px: the toolbar (Pause all posting, Postiz, New post) wraps instead of running off the left edge', async () => {
+        const w = world({ [LIST]: [200, list([post()])] });
+        const css = [].concat(w.soc.CSS).join('');
+        const rule = (css.match(/\.jbs-sync\{[^}]*\}/) || [''])[0];
+        assert.ok(/flex-wrap:wrap/.test(rule), 'the toolbar row wraps on a phone: ' + rule);
+        assert.ok(/max-width:100%/.test(rule) && /min-width:0/.test(rule), 'the toolbar never grows past its column');
+        assert.ok(/\.jbs-sync \.jbs-btn\{[^}]*white-space:normal/.test(css), 'a long toolbar label may wrap inside its button');
     });
 
     await test('GPT-1 pause: the button promises a target state and a stale click never flips the other way', async () => {

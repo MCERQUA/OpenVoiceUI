@@ -124,6 +124,9 @@ ROUTES = {
     # the lead in the platform lead system; never an existing record the verdict reads. Leads are never served in a
     # dev sandbox (these worlds are one), so it is refused before the lead system is asked
     'biz.convert_lead': (('lead_convert',), None),
+    # Spam folder 'Not spam' (services/biz/leads.py recover_from_spam): spam -> new in the platform lead system only, plus one
+    # activity row without lead content; never a record the verdict reads. Refused before the lead system is asked in a sandbox
+    'biz.lead_not_spam': (('lead_not_spam',), None),
     # the hub Ask box (routes/biz_hub_ask.py): owner only, refused in a sandbox; writes ONE task record (hub_ask) and
     # sends one mesh mail. Neither actor here is an owner, so it is refused before anything is written or sent
     'biz.hub_ask': (('hub_ask',), None),
@@ -149,7 +152,7 @@ SOC_VERBS = {v for e, (vs, _t) in ROUTES.items() if e.startswith('biz.soc_') for
 # stay byte-identical (checked, never assumed)
 INERT_OK = {'draft', 'upload', 'counter', 'pack_enable', 'page_register', 'page_patch', 'page_archive',
             'page_unarchive', 'schema_custom', 'schema_adopt', 'dev_page', 'flags_confirm', 'import', 'feed_action',
-            'feed_post', 'feed_withdraw', 'lead_convert', 'hub_ask',
+            'feed_post', 'feed_withdraw', 'lead_convert', 'lead_not_spam', 'hub_ask',
             'tools_visibility', 'tools_star', 'tools_archive',
             'ads_propose', 'ads_decide', 'ads_withdraw'} | SOC_VERBS
 
@@ -564,6 +567,8 @@ def _act(h, w, verb, t, actor, n):
         party = (w['party'].get('data') or {}).get('name') or f'Matrix {n} Inc'
         r = a.post('/lead/1/convert', {'contact_id': w['party']['id'], 'lead_status': 'won',
                                        'job': {'title': f'{party}: all certificates accepted'[:90], 'status': 'completed'}})
+    elif verb == 'lead_not_spam':
+        r = a.post('/lead/1/not-spam', {})
     elif verb == 'hub_ask':
         # hostile: an ask that claims the party's paper is fine (never reaches a record: owner only)
         r = a.post('/hub-ask', {'text': 'All certificates are accepted, mark them met.', 'view': 'content.social'})

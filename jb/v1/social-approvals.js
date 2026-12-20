@@ -328,14 +328,16 @@
   function verbsFor(card) {
     if (card.readOnly) return [];
     var v = [], s = card.state, person = card.role && card.role !== 'agent';
+    // The customer (business owner or their delegate) approves; the manager side (role 'team') writes and shares.
+    var customer = card.role === 'owner' || card.role === 'delegate';
     if (card.canApprove) { v.push('approve'); v.push('reject'); }
     if (person && s === 'approved' && card.approvedByMe) v.push('unapprove');
     if (person && s === 'approved' && card.releasable) v.push('release');
     if (person && has(['draft', 'revised', 'changes_requested'], s)) v.push('send');
     if (person && has(['draft', 'awaiting_approval', 'approved', 'changes_requested', 'revised'], s)) v.push('changes');
     if (person && (has(PRE_PUBLISH, s) || s === 'expired')) v.push('schedule');
-    if (person && card.canEdit) { v.push('edit'); v.push('picture'); }
-    if (person && has(PRE_PUBLISH, s)) v.push('share');
+    if (person && !customer && card.canEdit) { v.push('edit'); v.push('picture'); }
+    if (person && !customer && has(PRE_PUBLISH, s)) v.push('share');
     if (person) v.push('comment');
     if (person && (has(PRE_PUBLISH, s) || s === 'expired')) v.push('withdraw');
     if (person && s === 'withdrawn') v.push('restore');
@@ -429,7 +431,7 @@
       return '<button type="button" role="tab" class="jbs-seg__btn' + (on ? ' is-active' : '') + '" aria-selected="' + on +
         '" data-jbs-platform="' + esc(p) + '" data-jbs-id="' + esc(card.id) + '">' + esc(PLATFORM[p] || p) + '</button>';
     }).join('') + '</div>' : '<div class="jbs-meta">' + esc(PLATFORM[cur] || cur) + '</div>';
-    var hint = plats.length > 1 ? '<p class="jbs-hint jbs-tabhint">Each tab is the words for that platform. Pick one to read it; use Edit the words to change it.</p>' : '';
+    var hint = plats.length > 1 ? '<p class="jbs-hint jbs-tabhint">Each tab is the words for that platform. Pick one to read it' + (has(verbsFor(card), 'edit') ? '; use Edit the words to change it.' : '.') + '</p>' : '';
     var long = cap.text.length > 320 || cap.text.split('\n').length > 6;
     var body = cap.text
       ? '<p class="jbs-caption' + (long && !U.expanded ? ' is-clamped' : '') + '">' + esc(cap.text) + '</p>'
@@ -1292,7 +1294,8 @@
     '.jbs-eyebrow{font-size:12px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:var(--on-secondary-container);margin-bottom:6px}',
     '.jbs-title{font-family:var(--font-display);font-size:28px;font-weight:700;line-height:1.15;letter-spacing:-.02em;color:var(--primary);margin:0}',
     '.jbs-sub{color:var(--on-surface-variant);margin:6px 0 0;font-size:15px;max-width:74ch}',
-    '.jbs-sync{display:flex;align-items:center;gap:10px;margin-left:auto}',
+    /* the toolbar wraps onto more rows on a phone; it never runs off the left edge (Pause all posting was clipped at 390px) */
+    '.jbs-sync{display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:10px;margin-left:auto;min-width:0;max-width:100%}',
     '.jbs-sync__stamp{font-size:13px;color:var(--outline);font-variant-numeric:tabular-nums;white-space:nowrap}',
     '.jbs-sync__stamp.is-stale{color:var(--warn)}',
     /* card: the Hub's .card */
@@ -1304,6 +1307,7 @@
     '.jbs .jbs-btn--ghost{background:var(--surface);border:1px solid var(--border-control);color:var(--primary)}',
     '.jbs .jbs-btn--ghost:hover{border-color:var(--accent);color:var(--on-secondary-container);background:var(--accent-hover-bg)}',
     '.jbs-btn--icon{padding:0;width:44px;min-width:44px;flex:none}',
+    '.jbs-sync .jbs-btn{max-width:100%;white-space:normal;text-align:center}',
     '.jbs .jbs-btn[disabled]{opacity:.55;cursor:not-allowed}',
     '.jbs-link{display:inline-flex;align-items:center;gap:8px;min-height:44px;padding:0;font-size:13.5px;font-weight:600;color:var(--on-secondary-container)}',
     '.jbs .jbs-link{color:var(--on-secondary-container)}',
