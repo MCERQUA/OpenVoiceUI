@@ -36,6 +36,7 @@ static_files_bp = Blueprint('static_files', __name__)
 
 from services.paths import APP_ROOT, SOUNDS_DIR, UPLOADS_DIR, KNOWN_FACES_DIR, STATIC_DIR
 from services.safe_open import Anchored, UnsafePath, send_file_beneath  # noqa: F401 (re-exported)
+from services.safe_open import atomic_write_beneath, lstat_beneath, read_beneath, rel_under
 
 BASE_DIR = APP_ROOT
 
@@ -1595,28 +1596,26 @@ _PREVIEW_WIDTHS = (320, 640, 960)
 _PREVIEW_EXTS = {'.png', '.jpg', '.jpeg', '.webp'}
 
 
-def _preview_path(upload_path, width):
-    """Return the persisted preview Path for an upload (creating it if stale/missing), or None
-    when the original should be served as-is (not a raster we shrink, already small, unreadable)."""
+def _preview_rel(upload_path, width):
+    """Return the uploads-relative path of the persisted preview (creating it if stale/missing), or
+    None when the original should be served as-is (not a raster we shrink, already small, unreadable).
+    Every read/write is no-follow and beneath UPLOADS_DIR (services/safe_open)."""
+    import io
+    import stat as _stat
     try:
         if upload_path.suffix.lower() not in _PREVIEW_EXTS:
             return None
-        root = UPLOADS_DIR.resolve()
-        rel = upload_path.resolve().relative_to(root)
-        if upload_path.is_symlink() or not upload_path.is_file():
+        src_rel = rel_under(UPLOADS_DIR, upload_path)
+        dest_rel = '.previews/%d/%s.webp' % (width, src_rel)
+        src_st = lstat_beneath(UPLOADS_DIR, src_rel)
+        if src_st is None or not _stat.S_ISREG(src_st.st_mode):
             return None
-        dest = root / '.previews' / str(width) / (str(rel) + '.webp')
-        # never write through a symlinked cache dir
-        d = root
-        for part in dest.parent.relative_to(root).parts:
-            d = d / part
-            if d.is_symlink():
-                return None
-        src_mtime = upload_path.stat().st_mtime
-        if dest.is_file() and not dest.is_symlink() and dest.stat().st_mtime >= src_mtime:
-            return dest
+        dst_st = lstat_beneath(UPLOADS_DIR, dest_rel)
+        if dst_st is not None and _stat.S_ISREG(dst_st.st_mode) and dst_st.st_mtime >= src_st.st_mtime:
+            return dest_rel
         from PIL import Image, ImageOps
-        with Image.open(upload_path) as im:
+        data = read_beneath(UPLOADS_DIR, src_rel, max_bytes=64 * 1024 * 1024)
+        with Image.open(io.BytesIO(data)) as im:
             im = ImageOps.exif_transpose(im)
             if im.width <= width:
                 return None
@@ -1624,11 +1623,10 @@ def _preview_path(upload_path, width):
             im = im.resize((width, h), Image.LANCZOS)
             if im.mode not in ('RGB', 'RGBA'):
                 im = im.convert('RGBA' if 'transparency' in im.info or im.mode in ('LA', 'PA') else 'RGB')
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            tmp = dest.with_name(dest.name + '.%d.tmp' % os.getpid())
-            im.save(tmp, 'WEBP', quality=72, method=4)
-            os.replace(tmp, dest)
-        return dest
+            out = io.BytesIO()
+            im.save(out, 'WEBP', quality=72, method=4)
+        atomic_write_beneath(UPLOADS_DIR, dest_rel, out.getvalue(), create_dirs=True)
+        return dest_rel
     except Exception:
         logging.getLogger(__name__).warning('preview failed for %s', upload_path, exc_info=True)
         return None
@@ -1677,9 +1675,9 @@ def serve_upload(filename):
     resp = None
     _w = request.args.get('w', type=int)
     if _w in _PREVIEW_WIDTHS and not request.args.get('download'):
-        _pv = _preview_path(upload_path, _w)
+        _pv = _preview_rel(upload_path, _w)
         if _pv is not None:
-            resp = send_file(str(_pv), mimetype='image/webp')
+            resp = send_file_beneath(UPLOADS_DIR, _pv, mimetype='image/webp')
     if resp is None:
         resp = send_file_beneath(UPLOADS_DIR, filename)
     if resp is None:
