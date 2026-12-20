@@ -514,3 +514,257 @@ def test_e2e_redirect_to_internal_host_is_refused(monkeypatch):
     assert SECRET.decode() not in text
     assert received == []
     assert refused >= 1
+
+
+# ── 6. sessions WITH an egress proxy (prod: BROWSE_PROXY_SERVER is set) ─────
+# The residential proxy sits on OUR private network (a tailnet node), so a
+# page that can make it connect to a private address reaches that network:
+# the proxy box's own loopback, its LAN, other tailnet nodes. And Chromium
+# implicitly sends loopback traffic DIRECT, around any configured proxy. So a
+# proxied session must still go through the guard, which vets every address
+# and hands the upstream proxy only the vetted IP literal.
+async def _fake_socks5(targets, require_auth=None):
+    """Minimal SOCKS5 server (RFC 1928/1929). Records every CONNECT target as
+    'host:port' ('name:<host>:port' when sent as a domain name) and connects
+    onward only to 127.0.0.x / localhost (nothing else exists in the test)."""
+    async def handle(reader, writer):
+        up_w = None
+        try:
+            ver, n = await reader.readexactly(2)
+            methods = await reader.readexactly(n)
+            if require_auth:
+                if 2 not in methods:
+                    writer.write(b"\x05\xff"); await writer.drain(); return
+                writer.write(b"\x05\x02"); await writer.drain()
+                _v, ul = await reader.readexactly(2)
+                user = (await reader.readexactly(ul)).decode()
+                (pl,) = await reader.readexactly(1)
+                pw = (await reader.readexactly(pl)).decode()
+                ok = (user, pw) == require_auth
+                writer.write(b"\x01\x00" if ok else b"\x01\x01"); await writer.drain()
+                if not ok:
+                    return
+            else:
+                writer.write(b"\x05\x00"); await writer.drain()
+            _v, cmd, _r, atyp = await reader.readexactly(4)
+            if atyp == 1:
+                host = socket.inet_ntop(socket.AF_INET, await reader.readexactly(4))
+            elif atyp == 4:
+                host = socket.inet_ntop(socket.AF_INET6, await reader.readexactly(16))
+            else:
+                (ln,) = await reader.readexactly(1)
+                host = "name:" + (await reader.readexactly(ln)).decode()
+            port = int.from_bytes(await reader.readexactly(2), "big")
+            targets.append(f"{host}:{port}")
+            # Like the real box: it connects wherever it is told (names are
+            # resolved on the proxy side). Only loopback exists in the test.
+            dest = host[len("name:"):] if host.startswith("name:") else host
+            if dest == "localhost":
+                dest = "127.0.0.1"
+            if not dest.startswith("127.0.0."):
+                writer.write(b"\x05\x05\x00\x01" + b"\x00" * 6); await writer.drain()
+                return
+            up_r, up_w = await asyncio.open_connection(dest, port)
+            writer.write(b"\x05\x00\x00\x01" + b"\x00" * 6); await writer.drain()
+            await asyncio.gather(bs.EgressGuardProxy._pipe(reader, up_w),
+                                 bs.EgressGuardProxy._pipe(up_r, writer))
+        except Exception:
+            pass
+        finally:
+            for w in (writer, up_w):
+                if w is not None:
+                    w.close()
+    srv = await asyncio.start_server(handle, "127.0.0.3", 0)
+    return srv, srv.sockets[0].getsockname()[1]
+
+
+def _allow(monkeypatch, *ips):
+    real = bs._ip_is_blocked
+    monkeypatch.setattr(bs, "_ip_is_blocked",
+                        lambda ip: False if str(ip) in ips else real(ip))
+
+
+@pytest.mark.parametrize("auth", [None, ("u-sess", "pw")])
+def test_guard_chains_to_socks5_upstream_with_vetted_ip(monkeypatch, auth):
+    """Positive + negative control at the proxy level: an allowed CONNECT is
+    tunneled through the SOCKS5 upstream as the vetted IP literal (never the
+    name, so the upstream cannot re-resolve it); a blocked one never reaches
+    the upstream at all."""
+    _allow(monkeypatch, "127.0.0.1")
+
+    async def go():
+        received, targets = [], []
+        srv, oport = await _origin(received)
+        ssrv, sport = await _fake_socks5(targets, require_auth=auth)
+        up = {"server": f"socks5://127.0.0.3:{sport}"}
+        if auth:
+            up.update(username=auth[0], password=auth[1])
+        guard = bs.EgressGuardProxy(upstream=up)
+        await guard.start()
+        try:
+            r, w = await asyncio.open_connection("127.0.0.1", guard.port)
+            w.write(f"CONNECT 127.0.0.1:{oport} HTTP/1.1\r\n\r\n".encode())
+            await w.drain()
+            established = await asyncio.wait_for(r.readuntil(b"\r\n\r\n"), 5)
+            w.write(b"GET /tunnel HTTP/1.1\r\nHost: x\r\n\r\n")
+            await w.drain()
+            tunneled = await asyncio.wait_for(r.read(-1), 5)
+            w.close()
+            plain = await _raw(guard.port, (
+                f"GET http://127.0.0.1:{oport}/plain HTTP/1.1\r\nHost: x\r\n\r\n").encode())
+            refused = await _raw(guard.port,
+                                 b"CONNECT 169.254.169.254:80 HTTP/1.1\r\n\r\n")
+        finally:
+            await guard.stop()
+            srv.close()
+            ssrv.close()
+        return established, tunneled, plain, refused, targets, received
+    established, tunneled, plain, refused, targets, received = _run(go())
+    assert established.startswith(b"HTTP/1.1 200")
+    assert SECRET in tunneled and SECRET in plain
+    assert refused.startswith(b"HTTP/1.1 403")
+    # only vetted IP literals reached the upstream, and never the blocked one
+    assert all(t.startswith("127.0.0.1:") for t in targets), targets
+    assert len(targets) == 2
+    assert [h.split(" ")[1] for h in received] == ["/tunnel", "/plain"]
+
+
+def test_guard_chains_to_http_upstream(monkeypatch):
+    """HTTP upstream: CONNECT to the vetted IP literal, with Proxy-Authorization."""
+    _allow(monkeypatch, "127.0.0.1")
+
+    async def go():
+        received, heads = [], []
+        srv, oport = await _origin(received)
+
+        async def http_proxy(reader, writer):
+            head = (await reader.readuntil(b"\r\n\r\n")).decode("latin-1")
+            heads.append(head)
+            target = head.split(" ")[1]
+            h, _, p = target.rpartition(":")
+            ur, uw = await asyncio.open_connection(h, int(p))
+            writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+            await writer.drain()
+            await asyncio.gather(bs.EgressGuardProxy._pipe(reader, uw),
+                                 bs.EgressGuardProxy._pipe(ur, writer))
+        psrv = await asyncio.start_server(http_proxy, "127.0.0.3", 0)
+        pport = psrv.sockets[0].getsockname()[1]
+        guard = bs.EgressGuardProxy(upstream={
+            "server": f"http://127.0.0.3:{pport}", "username": "u", "password": "p"})
+        await guard.start()
+        try:
+            plain = await _raw(guard.port, (
+                f"GET http://127.0.0.1:{oport}/plain HTTP/1.1\r\nHost: x\r\n\r\n").encode())
+        finally:
+            await guard.stop()
+            srv.close()
+            psrv.close()
+        return plain, heads
+    plain, heads = _run(go())
+    assert SECRET in plain
+    assert len(heads) == 1
+    assert heads[0].startswith("CONNECT 127.0.0.1:")
+    assert "Proxy-Authorization: Basic dTpw" in heads[0]
+
+
+def test_proxied_sessions_are_routed_through_a_guard(monkeypatch):
+    """A session with a residential/caller proxy must NOT hand the proxy to
+    Chromium directly (that skips every check and bypasses loopback)."""
+    monkeypatch.setattr(bs, "PROXY_SERVER", "socks5://203.0.113.9:1080")
+    seen = {}
+
+    class _Ctx:
+        def set_default_navigation_timeout(self, _ms):
+            pass
+
+        async def new_page(self):
+            return object()
+
+        async def new_cdp_session(self, _p):
+            return types.SimpleNamespace(on=lambda *_a: None)
+
+        async def close(self):
+            pass
+
+    class _Browser:
+        async def new_context(self, **kw):
+            seen.update(kw)
+            return _Ctx()
+
+    async def go():
+        svc = bs.BrowseService()
+        svc.browser = _Browser()
+        svc._wire_downloads = lambda *_a: None
+        async def _nav(*_a):
+            pass
+        svc._navigate = _nav
+        sess = await svc.start_session("t", "about:blank", 800, 600, None)
+        guard = getattr(sess, "egress_guard", None)
+        port_open = guard is not None and guard.server is not None
+        await svc.stop_session("t")
+        closed = guard is not None and not guard.server.is_serving()
+        return sess, guard, port_open, closed
+    sess, guard, port_open, closed = _run(go())
+    assert seen["proxy"]["server"].startswith("http://127.0.0.1:"), seen["proxy"]
+    assert "<-loopback>" in seen["proxy"]["bypass"]
+    assert sess.proxied is True
+    assert guard.upstream["server"] == "socks5://203.0.113.9:1080"
+    assert port_open and closed, "per-session guard must start and stop with the session"
+
+
+@pytest.mark.skipif(not _chromium_available(), reason="playwright chromium not installed")
+def test_e2e_proxied_session_cannot_reach_internal_hosts(monkeypatch):
+    """Real Chromium with a (fake) residential SOCKS5 proxy configured, as in
+    prod. A 'public' page (127.0.0.2) embeds an iframe to a loopback service
+    and an image from 10.0.0.1. Neither may be contacted: not directly (the
+    loopback bypass) and not via the upstream proxy. Positive control: the
+    public page itself loads, through the upstream, as a vetted IP literal."""
+    _allow(monkeypatch, "127.0.0.2")
+
+    async def go():
+        received, targets, pub_hits = [], [], []
+        srv, oport = await _origin(received)
+        ssrv, sport = await _fake_socks5(targets)
+
+        async def public(reader, writer):
+            pub_hits.append(await reader.readuntil(b"\r\n\r\n"))
+            body = (f'<html><body><p>PUBLIC-PAGE-OK</p>'
+                    f'<iframe src="http://127.0.0.1:{oport}/secret"></iframe>'
+                    f'<img src="http://10.0.0.1/x.png"></body></html>').encode()
+            writer.write(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n"
+                         b"Content-Length: " + str(len(body)).encode() +
+                         b"\r\nConnection: close\r\n\r\n" + body)
+            await writer.drain()
+            writer.close()
+        psrv = await asyncio.start_server(public, "127.0.0.2", 0)
+        pport = psrv.sockets[0].getsockname()[1]
+        monkeypatch.setattr(bs, "PROXY_SERVER", f"socks5://127.0.0.3:{sport}")
+        svc = bs.BrowseService()
+        await svc.startup()
+        try:
+            sess = await svc.start_session("e2e", "about:blank", 800, 600, None)
+            try:
+                await svc.do_action(sess, {"action": "goto",
+                                           "url": f"http://127.0.0.2:{pport}/"})
+            except Exception:
+                pass
+            await sess.page.wait_for_timeout(2000)
+            frame_text = ""
+            for fr in sess.page.frames[1:]:
+                try:
+                    frame_text += await fr.content()
+                except Exception:
+                    pass
+            dom = await svc.extract_dom(sess)
+            return dom.get("text", ""), frame_text, received, list(targets), pub_hits
+        finally:
+            await svc.shutdown()
+            srv.close()
+            ssrv.close()
+            psrv.close()
+    text, frame_text, received, targets, pub_hits = _run(go())
+    assert "PUBLIC-PAGE-OK" in text, "positive control: the public page loads"
+    assert pub_hits, "positive control: the public origin was reached"
+    assert received == [], f"internal origin was contacted: {received!r}"
+    assert SECRET.decode() not in frame_text
+    assert targets and all(t.startswith("127.0.0.2:") for t in targets), targets

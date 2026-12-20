@@ -300,6 +300,16 @@ class EgressGuardProxy:
       so a kept-alive proxy connection can never carry a second request to a
       different host past the check.
     Refusals answer 403 and are logged; the page sees a network error.
+
+    With an `upstream` proxy (the residential proxy, or a validated caller
+    proxy) the guard sits IN FRONT of it: it still resolves and vets the target
+    here, then asks the upstream to connect to the vetted IP LITERAL (SOCKS5
+    CONNECT to an address, or HTTP CONNECT ip:port), never the name, so the
+    upstream cannot re-resolve it. This matters because our residential proxy
+    is a box on our own private network: handed straight to Chromium, a page
+    could make it connect to its own loopback, its LAN or other tailnet nodes.
+    Cost: DNS is answered from this host, not the exit's location, so a geo-DNS
+    site may pick a CDN edge near the VPS. The exit IP is still the proxy's.
     """
 
     _HOP_HEADERS = {
@@ -308,12 +318,33 @@ class EgressGuardProxy:
     }
 
     def __init__(self, host: str = "127.0.0.1", port: int = 0,
-                 connect_timeout: float = 15.0):
+                 connect_timeout: float = 15.0, upstream: dict | None = None):
         self.host = host
         self.port = port
         self.connect_timeout = connect_timeout
         self.server = None
         self.refused = 0
+        self.upstream = upstream
+        self._up = self._parse_upstream(upstream) if upstream else None
+
+    @staticmethod
+    def _parse_upstream(upstream: dict) -> dict:
+        server = str(upstream.get("server", "")).strip()
+        parsed = urlsplit(server if "://" in server else f"http://{server}")
+        scheme = parsed.scheme.lower()
+        if scheme == "socks5h":
+            scheme = "socks5"
+        if scheme not in ("http", "https", "socks5"):
+            raise ValueError(f"unsupported upstream proxy scheme: {parsed.scheme}")
+        if not parsed.hostname:
+            raise ValueError("upstream proxy has no host")
+        default = {"http": 80, "https": 443, "socks5": 1080}[scheme]
+        return {
+            "scheme": scheme, "host": parsed.hostname,
+            "port": parsed.port or default,
+            "username": upstream.get("username") or parsed.username or "",
+            "password": upstream.get("password") or parsed.password or "",
+        }
 
     @property
     def url(self) -> str:
@@ -334,8 +365,10 @@ class EgressGuardProxy:
         if self.server:
             self.server.close()
             try:
-                await self.server.wait_closed()
-            except Exception:
+                # 3.12+ wait_closed() waits for open connections too; never let
+                # a lingering tunnel hang stop_session (it runs under a lock).
+                await asyncio.wait_for(self.server.wait_closed(), 5)
+            except (Exception, asyncio.TimeoutError):
                 pass
 
     async def _resolve(self, host: str, port: int) -> list[str]:
@@ -348,15 +381,91 @@ class EgressGuardProxy:
         return _vet_addrinfo(host, infos)
 
     async def _open(self, host: str, port: int):
-        """Resolve + vet, then connect to a vetted address (pinned: no re-lookup)."""
+        """Resolve + vet, then connect to a vetted address (pinned: no re-lookup),
+        directly or through the upstream proxy as an IP literal."""
         last = None
         for ip in await self._resolve(host, port):
             try:
                 return await asyncio.wait_for(
-                    asyncio.open_connection(ip, port), self.connect_timeout)
-            except (OSError, asyncio.TimeoutError) as e:
+                    self._connect_ip(ip, port), self.connect_timeout)
+            except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError,
+                    asyncio.LimitOverrunError) as e:
                 last = e
         raise ConnectionError(f"connect {host}:{port} failed: {last}")
+
+    async def _connect_ip(self, ip: str, port: int):
+        up = self._up
+        if up is None:
+            return await asyncio.open_connection(ip, port)
+        ssl_ctx = None
+        if up["scheme"] == "https":
+            import ssl
+            ssl_ctx = ssl.create_default_context()
+        r, w = await asyncio.open_connection(
+            up["host"], up["port"], ssl=ssl_ctx,
+            server_hostname=up["host"] if ssl_ctx else None)
+        try:
+            if up["scheme"] == "socks5":
+                await self._socks5_connect(r, w, ip, port, up)
+            else:
+                await self._http_connect(r, w, ip, port, up)
+        except BaseException:
+            w.close()
+            raise
+        return r, w
+
+    @staticmethod
+    async def _socks5_connect(r, w, ip: str, port: int, up: dict):
+        user = up["username"].encode()
+        pw = up["password"].encode()
+        if len(user) > 255 or len(pw) > 255:
+            raise OSError("socks5 credentials too long")
+        w.write(b"\x05\x02\x00\x02" if user else b"\x05\x01\x00")
+        await w.drain()
+        ver, method = await r.readexactly(2)
+        if ver != 5:
+            raise OSError("upstream is not a SOCKS5 proxy")
+        if method == 2:
+            if not user:
+                raise OSError("socks5 upstream requires credentials")
+            w.write(b"\x01" + bytes([len(user)]) + user + bytes([len(pw)]) + pw)
+            await w.drain()
+            _v, status = await r.readexactly(2)
+            if status != 0:
+                raise OSError("socks5 upstream rejected the credentials")
+        elif method != 0:
+            raise OSError("socks5 upstream offered no acceptable auth method")
+        addr = ipaddress.ip_address(ip)
+        atyp = b"\x01" if addr.version == 4 else b"\x04"
+        w.write(b"\x05\x01\x00" + atyp + addr.packed + port.to_bytes(2, "big"))
+        await w.drain()
+        _v, rep, _rsv, ratyp = await r.readexactly(4)
+        if ratyp == 1:
+            await r.readexactly(4 + 2)
+        elif ratyp == 4:
+            await r.readexactly(16 + 2)
+        elif ratyp == 3:
+            (ln,) = await r.readexactly(1)
+            await r.readexactly(ln + 2)
+        else:
+            raise OSError("socks5 upstream sent a bad reply")
+        if rep != 0:
+            raise OSError(f"socks5 upstream refused the connection (code {rep})")
+
+    @staticmethod
+    async def _http_connect(r, w, ip: str, port: int, up: dict):
+        target = f"[{ip}]:{port}" if ":" in ip else f"{ip}:{port}"
+        req = f"CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n"
+        if up["username"]:
+            cred = base64.b64encode(
+                f"{up['username']}:{up['password']}".encode()).decode()
+            req += f"Proxy-Authorization: Basic {cred}\r\n"
+        w.write((req + "\r\n").encode("latin-1"))
+        await w.drain()
+        head = await asyncio.wait_for(r.readuntil(b"\r\n\r\n"), 30)
+        status = head.split(b"\r\n", 1)[0].split(b" ")
+        if len(status) < 2 or status[1] != b"200":
+            raise OSError(f"upstream proxy refused CONNECT: {head[:80]!r}")
 
     @staticmethod
     def _split_hostport(target: str, default_port: int) -> tuple[str, int]:
@@ -528,6 +637,7 @@ class Session:
         self.active = 0
         self._next_tab_id = 1
         self.proxied = proxied     # egressing through a residential proxy (#154 P4)
+        self.egress_guard = None   # the EgressGuardProxy this context goes through
         self.egress_ip = None      # cached egress IP from the last /session/ip probe
         self.last_download = None  # filename of the most recent captured download (P5)
         self.last_activity = time.time()
@@ -623,14 +733,27 @@ class BrowseService:
             # enforces the SSRF policy on every connection (redirects,
             # subresources, client-side navigation, DNS rebinding).
             sticky = f"{tenant}-{uuid.uuid4().hex[:10]}"
+            # A proxied session gets its OWN guard chained to that proxy (the
+            # upstream credentials are per-session: sticky username). Chromium
+            # is never handed the upstream itself — see EgressGuardProxy.
             residential = proxy or _build_proxy(sticky)
-            ctx_kwargs["proxy"] = residential or self.egress_guard.playwright_proxy()
+            guard = self.egress_guard
+            if residential:
+                guard = EgressGuardProxy(upstream=residential)
+                await guard.start()
+            ctx_kwargs["proxy"] = guard.playwright_proxy()
 
-            context = await self.browser.new_context(**ctx_kwargs)
-            context.set_default_navigation_timeout(NAV_TIMEOUT_MS)
-            page = await context.new_page()
-            cdp = await context.new_cdp_session(page)
+            try:
+                context = await self.browser.new_context(**ctx_kwargs)
+                context.set_default_navigation_timeout(NAV_TIMEOUT_MS)
+                page = await context.new_page()
+                cdp = await context.new_cdp_session(page)
+            except BaseException:
+                if guard is not self.egress_guard:
+                    await guard.stop()
+                raise
             sess = Session(tenant, context, page, cdp, proxied=bool(residential))
+            sess.egress_guard = guard
             self.sessions[tenant] = sess
             self._wire_frame_handler(sess, cdp)
             self._wire_downloads(sess, page)
@@ -757,6 +880,9 @@ class BrowseService:
             await sess.context.close()
         except Exception as e:
             logger.debug("context close error tenant=%s: %s", tenant, e)
+        guard = getattr(sess, "egress_guard", None)
+        if guard is not None and guard is not self.egress_guard:
+            await guard.stop()
         logger.info("session stopped tenant=%s", tenant)
 
     # ── navigation + actions ──────────────────────────────────────────────────
