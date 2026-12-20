@@ -430,26 +430,26 @@ def _site_section(base, tenant, seo_domains):
                     if workspace_sites else '')
         return section(
             'site', verdict='ok', state='live', source='platform', counts=counts,
-            domains=all_domains, primary_url=f'https://{primary}',
+            domains=all_domains, published_domains=pub_sorted, primary_url=f'https://{primary}',
             reason=f'{len(pub_sorted)} published domain{"s" if len(pub_sorted) != 1 else ""} configured '
                    f'({primary}){extra_ws}; live uptime is not polled here',
         )
     if workspace_sites:
         return section(
             'site', verdict='warn', state='live', source='platform', counts=counts,
-            domains=all_domains, primary_url=None,
+            domains=all_domains, published_domains=pub_sorted, primary_url=None,
             reason=f'{len(workspace_sites)} static site dir{"s" if len(workspace_sites) != 1 else ""} in workspace; '
                    'no published domain configured yet',
         )
     if all_domains:
         return section(
             'site', verdict='warn', state='live', source='platform', counts=counts,
-            domains=all_domains, primary_url=f'https://{all_domains[0]}',
+            domains=all_domains, published_domains=pub_sorted, primary_url=f'https://{all_domains[0]}',
             reason=f'Domain on file via SEO ({all_domains[0]}); no site folder in website catalog yet',
         )
     return section(
         'site', verdict='unknown', state='empty', source='platform', counts=counts,
-        domains=[], primary_url=None, reason='No website configured yet',
+        domains=[], published_domains=[], primary_url=None, reason='No website configured yet',
     )
 
 
@@ -460,6 +460,11 @@ def _seo_and_site(base, tenant, now):
     except Unreachable as e:
         return (_unknown('seo', f'SEO unknown: {e.why}'),
                 _unknown('site', f'Website unknown: {e.why}'))
+    if not (isinstance(proj, dict) and isinstance(proj.get('projects'), list)
+            and isinstance(rep, dict) and isinstance(rep.get('reports'), list)):
+        # an answer without its lists is not a measured "no SEO yet"
+        return (_unknown('seo', 'SEO unknown: the SEO service answered without its project and report lists'),
+                _site_section(base, tenant, []))
     projects = [p for p in (proj.get('projects') if isinstance(proj, dict) else None) or [] if isinstance(p, dict)]
     reports = [r for r in (rep.get('reports') if isinstance(rep, dict) else None) or [] if isinstance(r, dict)]
     domains = sorted({str(x.get('domain')).strip().lower() for x in projects + reports
@@ -481,6 +486,7 @@ def _seo_and_site(base, tenant, now):
             seo = section('seo', verdict='ok', state='live', source='platform', counts=counts, last_activity=last,
                           reason=f'{len(reports)} SEO report{"s" if len(reports) != 1 else ""}, newest '
                                  f'{age if age is not None else "?"} days old')
+    seo['domains'] = domains          # the Home refresh (services/biz/home_refresh.py) snapshots this list
     site = _site_section(base, tenant, domains)
     return seo, site
 
@@ -489,12 +495,15 @@ def _num(v):
     return v if isinstance(v, (int, float)) and not isinstance(v, bool) and v == v and v not in (float('inf'), float('-inf')) else None
 
 
-def _ads(base, tenant, now):
-    """The ads section from the platform ads store. Every number is the store's; none is guessed."""
-    try:
-        meta = _get(base, '/api/ads/v1/meta', tenant)
-    except Unreachable as e:
-        return _unknown('ads', f'Advertising unknown: {e.why}')
+def _ads(base, tenant, now, *, meta=None):
+    """The ads section from the platform ads store. Every number is the store's; none is guessed.
+
+    meta = an /api/ads/v1/meta answer the caller already read (the Home refresh), else read here."""
+    if meta is None:
+        try:
+            meta = _get(base, '/api/ads/v1/meta', tenant)
+        except Unreachable as e:
+            return _unknown('ads', f'Advertising unknown: {e.why}')
     if not isinstance(meta, dict) or not isinstance(meta.get('tables'), list):
         return _unknown('ads', 'Advertising unknown: the ads store answered without its tables')
     if meta.get('tenant') != tenant:
