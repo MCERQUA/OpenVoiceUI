@@ -318,24 +318,85 @@ JINGLE_STYLE_PRESETS = {
 _JINGLE_GENDER_WORD = {'m': 'male', 'f': 'female'}
 
 
+_MAX_DOWNLOAD_REDIRECTS = 3
+_V6_TRANSITION_NETS = tuple(ipaddress.ip_network(n) for n in (
+    '2002::/16',     # 6to4: embeds an arbitrary IPv4 (e.g. 2002:7f00:1::)
+    '2001::/32',     # Teredo: embeds an arbitrary IPv4
+    '64:ff9b::/96',  # NAT64: embeds an arbitrary IPv4
+    '64:ff9b:1::/48',
+    'fec0::/10',     # deprecated site-local
+    '::/96',         # IPv4-compatible (::127.0.0.1)
+))
+
+
+def _resolve_download_host(host: str, port: int) -> list:
+    """Every address `host` resolves to. A seam so tests never touch real DNS."""
+    return [i[4][0] for i in socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)]
+
+
+def _addr_is_public(addr: str) -> bool:
+    """True only for a globally routable address. Reuses the connectors guard
+    (is_global, mapped IPv4 unwrapped, CGNAT/Tailscale refused) and also refuses
+    IPv6 transition ranges that can smuggle a private IPv4."""
+    from services.connectors import _is_public_address
+    try:
+        ip = ipaddress.ip_address(addr.split('%', 1)[0])
+    except ValueError:
+        return False
+    if ip.version == 6 and any(ip in n for n in _V6_TRANSITION_NETS):
+        return False
+    return _is_public_address(addr)
+
+
 def _is_safe_download_url(url: str) -> bool:
-    """Reject URLs that point to private/reserved IP ranges (SSRF protection)."""
+    """Reject URLs whose host resolves to ANY non-public address (SSRF protection)."""
     try:
         parsed = urlparse(url)
         hostname = parsed.hostname
         if not hostname or parsed.scheme not in ('http', 'https'):
             return False
-        # Resolve hostname to IP and check if private/reserved
-        for info in socket.getaddrinfo(hostname, parsed.port or 443, proto=socket.IPPROTO_TCP):
-            addr = info[4][0]
-            ip = ipaddress.ip_address(addr)
-            if ip.is_private or ip.is_reserved or ip.is_loopback or ip.is_link_local:
-                logger.warning(f'SSRF blocked: {url} resolves to private IP {addr}')
+        port = parsed.port or (80 if parsed.scheme == 'http' else 443)
+        addrs = _resolve_download_host(hostname, port)
+        if not addrs:
+            return False
+        for addr in addrs:
+            if not _addr_is_public(addr):
+                logger.warning(f'SSRF blocked: {url} resolves to non-public IP {addr}')
                 return False
         return True
-    except (ValueError, socket.gaierror, OSError) as exc:
+    except (ValueError, UnicodeError, socket.gaierror, OSError) as exc:
         logger.warning(f'SSRF check failed for {url}: {exc}')
         return False
+
+
+def _safe_get(url: str, timeout=60, stream=False, require_https=False):
+    """GET `url`, following redirects BY HAND so every hop is re-validated
+    (scheme, https if required, all resolved addresses public). At most
+    _MAX_DOWNLOAD_REDIRECTS hops. Raises ValueError for a refused URL/hop.
+
+    Known residual risk: validation resolves the name and `requests` resolves it
+    again, so a DNS-rebinding host could answer public then private between the
+    two lookups. Redirects can no longer reach internal hosts, and the body is
+    only saved as audio; pinning the socket to the checked address is not done
+    because it breaks TLS SNI/cert checks under requests.
+    """
+    from urllib.parse import urljoin
+    current = url
+    for _hop in range(_MAX_DOWNLOAD_REDIRECTS + 1):
+        if require_https and not current.lower().startswith('https://'):
+            raise ValueError('non-https URL refused')
+        if not _is_safe_download_url(current):
+            raise ValueError('unsafe download URL refused')
+        resp = http_requests.get(current, timeout=timeout, stream=stream, allow_redirects=False)
+        if resp.status_code in (301, 302, 303, 307, 308):
+            loc = resp.headers.get('Location')
+            resp.close()
+            if not loc:
+                raise ValueError('redirect without Location')
+            current = urljoin(current, loc)
+            continue
+        return resp
+    raise ValueError('too many redirects')
 
 
 # ---------------------------------------------------------------------------
@@ -1304,9 +1365,10 @@ def _action_status(job_id: str):
                         save_path = _dir / filename
 
                         if not save_path.exists():
-                            if not _is_safe_download_url(audio_url):
+                            try:
+                                audio_resp = _safe_get(audio_url, timeout=60, stream=True)
+                            except ValueError:
                                 continue
-                            audio_resp = http_requests.get(audio_url, timeout=60, stream=True)
                             if audio_resp.status_code == 200:
                                 content_length = int(audio_resp.headers.get('Content-Length', 0))
                                 if content_length > SUNO_MAX_DOWNLOAD_BYTES:
@@ -2063,7 +2125,7 @@ def _persist_stem_urls(urls: dict, name_stem: str) -> dict:
         p = stems_dir / f'{name_stem}-{kind_key}.mp3'
         if not p.exists():
             try:
-                r = http_requests.get(url, timeout=120)
+                r = _safe_get(url, timeout=120, require_https=True)
                 if r.status_code == 200 and 0 < len(r.content) <= SUNO_MAX_DOWNLOAD_BYTES:
                     Anchored(_CANVAS_ROOT, p).write_bytes(r.content)
                     logger.info(f'stems: downloaded {kind_key} → {p.name} ({len(r.content)} bytes)')
@@ -2487,7 +2549,7 @@ def _download_capped(url: str, save_path: Path, require_https: bool = False) -> 
         logger.warning('Unsigned Suno callback: rejecting non-https result URL')
         return False
     try:
-        r = http_requests.get(url, timeout=120, stream=True)
+        r = _safe_get(url, timeout=120, stream=True, require_https=require_https)
         if r.status_code != 200:
             logger.warning(f'Suno result download failed: HTTP {r.status_code}')
             return False
@@ -3202,7 +3264,7 @@ def suno_callback():
                             logger.warning('Unsigned Suno callback: rejecting non-https audioUrl')
                             continue
                         try:
-                            audio_resp = http_requests.get(audio_url, timeout=60, stream=True)
+                            audio_resp = _safe_get(audio_url, timeout=60, stream=True, require_https=_require_https)
                             if audio_resp.status_code == 200:
                                 content_length = int(audio_resp.headers.get('Content-Length', 0))
                                 if content_length > SUNO_MAX_DOWNLOAD_BYTES:
