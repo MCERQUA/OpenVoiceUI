@@ -422,6 +422,11 @@
       more + '</div>';
   }
 
+  // Use the same hashtag spelling in the feed and the customer's plain-text review.
+  function tagLine(tags) {
+    return tags.map(function (t) { return t.charAt(0) === '#' ? t : '#' + t; }).join(' ');
+  }
+
   function captionHtml(card, U) {
     var plats = card.platforms.length ? card.platforms : ['facebook'];
     var cur = has(plats, U.platform) ? U.platform : plats[0];
@@ -436,9 +441,7 @@
     var body = cap.text
       ? '<p class="jbs-caption' + (long && !U.expanded ? ' is-clamped' : '') + '">' + esc(cap.text) + '</p>'
       : '<p class="jbs-caption jbs-caption--none">No words written for ' + esc(PLATFORM[cur] || cur) + ' yet.</p>';
-    var tags = cap.tags.length ? '<p class="jbs-tags">' + cap.tags.map(function (t) {
-      return esc(t.charAt(0) === '#' ? t : '#' + t);
-    }).join(' ') + '</p>' : '';
+    var tags = cap.tags.length ? '<p class="jbs-tags">' + esc(tagLine(cap.tags)) + '</p>' : '';
     var toggle = long ? '<button type="button" class="jbs-link" data-jbs-expand="' + esc(card.id) + '" aria-expanded="' +
       !!U.expanded + '">' + (U.expanded ? 'Show less' : 'Read the whole post') + '</button>' : '';
     // like a real Facebook post: the words come first and can be edited right where they are
@@ -450,7 +453,7 @@
 
   function factsHtml(card, now) {
     var f = [];
-    if (card.scheduledAt) f.push(['Goes out', timeLabel(card.scheduledAt, now)]);
+    if (card.scheduledAt) f.push([card.state === 'in_postiz' ? 'Planned for' : 'Goes out', timeLabel(card.scheduledAt, now)]);
     else if (card.postBy) f.push(['Post by', dayLabel(card.postBy, now)]);
     if (card.approveBy && card.state === 'awaiting_approval') f.push(['Answer by', dayLabel(card.approveBy, now)]);
     if (card.occasion) f.push(['For', card.occasion]);
@@ -1212,9 +1215,27 @@
       var c = card(id), u = ui(id);
       if (!c || u.busy) return Promise.resolve();
       var LIM = 50000, cut = false;
-      function fit(t) { t = String(t || ''); if (t.length > LIM) { cut = true; return t.slice(0, LIM); } return t; }
-      var caps = {};
-      (c.platforms.length ? c.platforms : ['facebook']).forEach(function (p) { caps[p] = fit(captionFor(c, p).text); });
+      function fit(t) {
+        t = String(t || '');
+        if (t.length <= LIM) return t;
+        // The review service counts Unicode characters, including in the shared fallback.
+        var chars = Array.from(t);
+        if (chars.length <= LIM) return t;
+        cut = true;
+        return chars.slice(0, LIM).join('');
+      }
+      var caps = {}, tooLong = false;
+      (c.platforms.length ? c.platforms : ['facebook']).forEach(function (p) {
+        var cap = captionFor(c, p);
+        if (!cap.tags.length) { caps[p] = fit(cap.text); return; }
+        caps[p] = [cap.text, tagLine(cap.tags)].filter(Boolean).join('\n\n');
+        // Match the receiver's character limit without slicing off a hashtag or splitting a Unicode character.
+        if (Array.from(caps[p]).length > LIM) tooLong = true;
+      });
+      if (tooLong) {
+        u.fail = 'The caption and hashtags exceed 50,000 characters. Shorten them before making a review link.';
+        draw(); return Promise.resolve();
+      }
       var body = { post_id: c.id, title: c.title.slice(0, 200), caption: fit(c.caption), captions: caps };
       var urls = c.media.map(function (m) { return m.src; }).filter(function (x) { return x && x.indexOf('/uploads/') === 0; }).slice(0, 10);
       if (urls.length) { body.media_urls = urls; body.media_url = urls[0]; }
