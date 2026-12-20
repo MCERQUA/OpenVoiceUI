@@ -786,6 +786,15 @@ def hub_summary():
     return jsonify(_hub.summary(g.biz_store, sandbox=g.biz_sandbox))
 
 
+@biz_bp.get(f'{API}/hub/home')
+def hub_home():
+    """Company-only projection. The separate SDK summary keeps its read-through contract."""
+    data = _hub.summary(g.biz_store, sandbox=g.biz_sandbox, company_only=True)
+    if g.biz_role != 'owner' or getattr(g, 'biz_admin', False):
+        data['sections']['course'].pop('next', None)
+    return jsonify(data)
+
+
 @biz_bp.get(f'{API}/spam/checklist')
 def spam_checklist():
     """Per-business, tenant-scoped spam-reduction checklist status (read-only, host 444).

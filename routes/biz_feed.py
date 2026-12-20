@@ -79,9 +79,11 @@ def register(bp, api, ctx):
         if refused:
             return refused
         try:
-            return jsonify(_feed.view(ctx.store(), view_name=request.args.get('view', 'needs'),
-                                      limit=request.args.get('limit', 50), cursor=request.args.get('cursor'),
-                                      sandbox=g.biz_sandbox))
+            company = request.args.get('source') == 'company'
+            result = _feed.view(ctx.store(), view_name=request.args.get('view', 'needs'),
+                                limit=request.args.get('limit', 50), cursor=request.args.get('cursor'),
+                                sandbox=g.biz_sandbox, company_only=company)
+            return jsonify(result)
         except _feed.FeedError as exc:
             return _err(exc)
 

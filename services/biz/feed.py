@@ -604,16 +604,25 @@ def _mine(state) -> dict:
 
 
 # ── the projection ───────────────────────────────────────────────────────────────────────────
-def project(store, *, sandbox=None, now=None) -> dict:
+def project(store, *, sandbox=None, now=None, company_only=False) -> dict:
     now = now or datetime.now(timezone.utc)
-    srcs = {'records': records_source(store, now), 'course': course_source(store, now, sandbox=sandbox),
-            'canvas': canvas_source(now, sandbox=sandbox), 'social': social_source(store, now, sandbox=sandbox),
-            'promises': promises_source(store, now, sandbox=sandbox), 'deliverables': deliverables_source(store, now)}
+    if company_only:
+        # Only these three sources produce actionable cards. No platform or
+        # filesystem reads while opening Home. Actions still recheck live state.
+        from services.biz.home import plan_source, require_owner
+        with store._read() as conn:
+            require_owner(conn, store.tenant)
+        srcs = {'records': records_source(store, now), 'course': plan_source(store, now, sandbox=sandbox),
+                'deliverables': deliverables_source(store, now)}
+    else:
+        srcs = {'records': records_source(store, now), 'course': course_source(store, now, sandbox=sandbox),
+                'canvas': canvas_source(now, sandbox=sandbox), 'social': social_source(store, now, sandbox=sandbox),
+                'promises': promises_source(store, now, sandbox=sandbox), 'deliverables': deliverables_source(store, now)}
     replies = srcs['deliverables'].pop('replies', {}) or {}
     states = _state_rows(store)
     cards = {}
-    for name in SOURCES:
-        for c in srcs[name]['cards']:
+    for name, source in srcs.items():
+        for c in source['cards']:
             if c['id'] in cards:                    # one card per source row; a collision is logged, never merged
                 logger.warning('biz feed: card id collision %s (%s)', c['id'], name)
                 continue
@@ -659,7 +668,9 @@ def header(store) -> dict:
     return {'logo': raw.get('logo'), 'name': raw.get('name'), 'logo_height': h}
 
 
-def view(store, *, view_name='needs', limit=50, cursor=None, sandbox=None, now=None) -> dict:
+def view(store, *, view_name='needs', limit=50, cursor=None, sandbox=None, now=None, company_only=False) -> dict:
+    if company_only and view_name != 'needs':
+        raise FeedError(400, 'bad_view', 'The Home preview supports only the needs view')
     if view_name not in VIEWS:
         raise FeedError(400, 'bad_view', 'view must be one of: ' + ', '.join(VIEWS))
     try:
@@ -667,7 +678,7 @@ def view(store, *, view_name='needs', limit=50, cursor=None, sandbox=None, now=N
         offset = max(0, int(cursor or 0))
     except (TypeError, ValueError):
         raise FeedError(400, 'bad_query', 'limit and cursor are whole numbers')
-    p = project(store, sandbox=sandbox, now=now)
+    p = project(store, sandbox=sandbox, now=now, company_only=company_only)
     cutoff = _iso(p['now'] - timedelta(hours=RECENT_HOURS))
     allc = list(p['cards'].values())
 
