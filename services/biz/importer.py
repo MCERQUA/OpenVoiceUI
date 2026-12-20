@@ -21,7 +21,7 @@ Rules this module keeps (they are the point of it):
     checkpoint, no migration), so the live db dir is byte-identical afterwards.
 
 Sources are keyed by their path relative to the tenant root (<clients-root>/<tenant>/):
-  openclaw/workspace/business/jobs.json              -> contact, job, cost_entry, document, invoice
+  openclaw/workspace/business/jobs.json              -> contact, job, estimate, line_item, cost_entry, document, invoice
   openclaw/workspace/field/field-data.json           -> person (roster)
   openvoiceui/canvas-pages/_data/field-dock/inventory.json   -> product (+ stock_move counts)
   openvoiceui/canvas-pages/_data/field-dock/extractions.json -> document (extracted fields)
@@ -32,17 +32,20 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
 import sqlite3
 import tempfile
 import threading
+from datetime import datetime
+from decimal import Decimal
 from pathlib import Path
 
 from services.biz import importer_canvas as _canvas
 
-IMPORTER_VERSION = '1.2.0'
+IMPORTER_VERSION = '1.3.0'
 REF_PREFIX = 'import:'
 BY = 'import:biz-importer'
 MAX_KEY = 500                   # activity.ref / source.ref limit: every stored key fits, never truncated
@@ -117,6 +120,10 @@ class Plan:
         # key -> {location: {source id value, ...}}: the values that ARE the source row's own id, which the
         # card-number check leaves out (importer_canvas._id_locations; schema._without_identifiers)
         self.id_values = {}
+        self.jobs_tenant = None
+        self.quotes = {}
+        self.quoted_jobs = set()
+        self.required_links = set()
 
     def add(self, key, collection, data, words=None, id_values=None):
         self.items.append((norm_key(key), collection, {k: v for k, v in data.items() if v is not None}, words))
@@ -170,30 +177,166 @@ def _confirmed_total(job, costs):
     return None, None
 
 
+def _jobs_owner(doc: dict) -> str | None:
+    """An owner-marked jobs file is required for the quote engine's nested records.
+
+    The command's expected tenant checks the destination only. Conflicting
+    declarations anywhere in the input are refused before applying any row.
+    """
+    owner = doc.get('tenant', doc.get('owner_tenant'))
+    pending = [doc]
+    while pending:
+        value = pending.pop()
+        if isinstance(value, dict):
+            for field in ('tenant', 'owner_tenant'):
+                if field in value and (not isinstance(owner, str) or not owner or value[field] != owner):
+                    raise ImportRefused('tenant_mismatch', 'The jobs file has conflicting business ownership')
+            pending.extend(value.values())
+        elif isinstance(value, list):
+            pending.extend(value)
+    if not owner and any(isinstance(j, dict) and isinstance(j.get('customer'), dict) for j in doc['jobs']):
+        raise ImportRefused('source_owner_required', 'A quoting jobs file must identify its business')
+    return owner
+
+
+def _quote_time(value: object) -> datetime | None:
+    if isinstance(value, str):
+        try:
+            stamp = datetime.fromisoformat(value)
+            return stamp if stamp.tzinfo else None
+        except ValueError:
+            pass
+    return None
+
+
+def _frozen_quote(q: dict) -> bool:
+    """Check the producer's issued text and totals without pricing, rounding or editing any line."""
+    def number(v):
+        return type(v) in (int, float) and abs(v) < 2**53 and math.isfinite(v)
+
+    body, digest = q.get('body'), q.get('hash')
+    if not _text(body) or not _quote_time(q.get('issued_at')):
+        return False
+    # The issuing engine records the first 12 hex characters of the body digest.
+    actual = hashlib.sha256(body.encode()).hexdigest()
+    if digest not in (actual[:12], actual):
+        return False
+    lines, adders = q.get('lines'), q.get('adders', [])
+    if not isinstance(lines, list) or not lines or not isinstance(adders, list):
+        return False
+    if not all(isinstance(r, dict) and _text(r.get('name')) and _text(r.get('unit'))
+               and number(r.get('quantity')) and number(r.get('rate')) and number(r.get('amount'))
+               for r in lines):
+        return False
+    if not all(isinstance(a, dict) and _text(a.get('label')) and number(a.get('amount')) for a in adders):
+        return False
+    if not number(q.get('total')) or not number(q.get('subtotal')):
+        return False
+    subtotal = sum(Decimal(str(r['amount'])) for r in lines)
+    extras = sum(Decimal(str(a['amount'])) for a in adders)
+    if subtotal != Decimal(str(q['subtotal'])) or subtotal + extras != Decimal(str(q['total'])):
+        return False
+    if 'adders_total' in q and (not number(q['adders_total']) or extras != Decimal(str(q['adders_total']))):
+        return False
+    # Check the ordered amounts and the TOTAL in the issued text. A matching
+    # body digest alone would leave the separate JSON numbers unverified.
+    printed = re.findall(r'^[^\r\n]*?[ \t]+\$([0-9,.-]+)[ \t]*$', body, re.M)
+    total = re.findall(r'^[ \t]*TOTAL[ \t]+\$([0-9,.-]+)[ \t]*$', body, re.M)
+    expected = [f"{r['amount']:,.2f}" for r in lines + adders]
+    return total == [f"{q['total']:,.2f}"] and printed == expected + total
+
+
+def _plan_quotes(src: str, job: dict, plan: Plan, base: str, jkey: str, ckey: str, customer: str) -> None:
+    quotes = job.get('quotes')
+    if quotes is None or quotes == []:
+        return
+    jid = job['id'].strip()
+    def gap(why):
+        plan.gap(src, f'{jid} quotes', len(quotes) if isinstance(quotes, list) else 1, why)
+
+    if not plan.jobs_tenant:
+        return gap('The jobs file has no business identifier for its frozen quotes')
+    if not isinstance(quotes, list) or any(not isinstance(q, dict) or not _frozen_quote(q) for q in quotes):
+        return gap('Incomplete or inconsistent issued quote. No estimates or lines imported for this job')
+    labels = [q.get('no') for q in quotes]
+    if not all(isinstance(label, str) and re.fullmatch(r'Q[1-9][0-9]*', label) for label in labels):
+        return gap('Missing or invalid quote number')
+    if len(set(labels)) != len(labels):
+        raise ImportRefused('quote_identity_conflict', 'A job repeats a quote version')
+    if quotes[-1].get('superseded_by') or any(q.get('superseded_by') != labels[i + 1]
+                                             for i, q in enumerate(quotes[:-1])):
+        return gap('Quote history does not identify one current version')
+    if jkey in plan.quoted_jobs:
+        raise ImportRefused('quote_identity_conflict', 'Duplicate quoted job in one import')
+    plan.quoted_jobs.add(jkey)
+    activity = job.get('activity', [])
+    if not isinstance(activity, list):
+        plan.gap(src, f'{jid} activity', 1, 'Invalid activity list. No send date was inferred')
+        activity = []
+    for q in quotes:
+        no = q['no']
+        key = norm_key(f'{base}estimate:{jid}:{no}')
+        stage = 'superseded' if q.get('superseded_by') else 'issued'
+        sent_at = None
+        for event in activity:
+            if isinstance(event, dict) and event.get('type') == 'sent' and event.get('quote') == no:
+                sent = _quote_time(event.get('at'))
+                if sent and sent >= _quote_time(q['issued_at']):
+                    sent_at = event['at']
+                    if stage == 'issued':
+                        stage = 'sent'
+        lines = [{k: line[k] for k in ('name', 'unit', 'quantity', 'rate', 'amount', 'product') if k in line}
+                 for line in q['lines']]
+        estimate = {'title': _clip(f'{jid} - {customer}', 1000), 'job_id': Ref(jkey), 'contact_id': Ref(ckey),
+                    'version_label': no, 'content_hash': q['hash'], 'frozen': True, 'status': stage,
+                    'sent_at': sent_at, 'rate_card_version': _text(q.get('ratecard_version')),
+                    'subtotal': q['subtotal'], 'total': q['total'], 'lines': lines,
+                    'pricing_inputs': {'issued_at': q['issued_at'],
+                                       'adders': [{'label': a['label'], 'amount': a['amount']}
+                                                  for a in q.get('adders', [])]}}
+        plan.quotes[key] = estimate
+        plan.required_links.add(key)
+        plan.add(key, 'estimate', estimate, words=f'frozen {no} on {jid}')
+        for i, line in enumerate(lines, 1):
+            line_key = norm_key(f'{base}estimate-line:{jid}:{no}:{i}')
+            plan.required_links.add(line_key)
+            plan.add(line_key, 'line_item', {
+                'parent_collection': 'estimate', 'parent_id': Ref(key), 'order': i,
+                'description': _clip(line['name'], 1000), 'qty': line['quantity'], 'unit': line['unit'],
+                'rate': line['rate'], 'amount': line['amount']}, words=f'line {i} of {no} on {jid}')
+
+
 def adapt_jobs(src, doc, plan: Plan):
     jobs = doc.get('jobs') if isinstance(doc, dict) else None
     if not isinstance(jobs, list):
         plan.gap(src, 'whole file', 1, 'no "jobs" list in this file (shape not recognised)')
         return
+    plan.jobs_tenant = _jobs_owner(doc)
     plan.source_rows[src] = len(jobs)
     unknown_cost_keys = {}
     for job in jobs:
-        jid, customer = (_text(job.get(k)) if isinstance(job, dict) else None for k in ('id', 'customer'))
+        jid = _text(job.get('id')) if isinstance(job, dict) else None
+        raw = job.get('customer') if isinstance(job, dict) else None
+        contact = raw if isinstance(raw, dict) else {}
+        customer = _text(contact.get('name')) or _text(raw)
         if not jid or not customer:
             plan.gap(src, 'job row without id or customer', 1, 'a job needs an id and a customer name to be placed')
             continue
         base = f'{REF_PREFIX}{src}#'
-        phone = _text(job.get('customer_phone'))
+        phone = _text(contact.get('phone')) or _text(job.get('customer_phone'))
+        address = _text(job.get('address')) or _text(contact.get('address'))
         ckey = base + 'contact:' + (_digits(phone) or _slug(customer))
         cnotes = [n for n in (_text(job.get('customer_name_note')),
                               ('Customer type as recorded: ' + job['customer_type']) if _text(job.get('customer_type')) else None) if n]
         plan.add(ckey, 'contact', {'name': _clip(customer, 1000), 'phone': phone if phone and len(phone) <= 40 else None,
-                                   'address': _clip(_text(job.get('address')), 1000),
+                                   'address': _clip(address, 1000), 'email': _text(contact.get('email')),
+                                   'city': _text(contact.get('city')),
                                    'notes': '\n'.join(cnotes) or None},
                  words=f'customer on {jid}')
 
         costs = job.get('costs') if isinstance(job.get('costs'), dict) else {}
-        status = job.get('status') if job.get('status') in _JOB_STATUS else None
+        status = _text(job.get('status'))
+        status = status if status in _JOB_STATUS else None
         if job.get('status') and not status:
             plan.gap(src, f'{jid} status', 1, f'status {job.get("status")!r} is not a job status; left unset')
         st = _text(job.get('service_type'))
@@ -218,21 +361,30 @@ def adapt_jobs(src, doc, plan: Plan):
         if _text(job.get('source')):
             notes.append('Recorded from: ' + job['source'])
         notes.append(f'Imported from {src} ({jid}).')
+        inv = job.get('invoice')
+        if contact and inv is not None and not (_text(inv) or type(inv) is int):
+            if inv != '':
+                plan.gap(src, f'{jid} invoice', 1, 'No explicit invoice number')
+            inv = None
         jkey = base + 'job:' + jid
         worked = job.get('worked_dates') if isinstance(job.get('worked_dates'), list) else None
         plan.add(jkey, 'job', {
             'title': _clip(customer + (' - ' + st if st else ''), 1000),
             'contact_id': Ref(ckey),
-            'address': _clip(_text(job.get('address')) or _text(job.get('location')), 1000),
+            'address': _clip(address or _text(job.get('location')), 1000),
             'service_type': _clip(st, 1000),
             'status': status,
             'completed_at': job.get('completed_date') if isinstance(job.get('completed_date'), str) else None,
             'worked_dates': [d for d in worked if isinstance(d, str)] if worked else None,
             'work_order_no': str(job['work_order']) if job.get('work_order') not in (None, '') else None,
-            'invoice_no': str(job['invoice']) if job.get('invoice') not in (None, '') else None,
+            'invoice_no': str(inv) if inv not in (None, '') else None,
             'gen_contract_price': _num(job.get('revenue_billed')),
             'notes': _clip('\n'.join(notes), 50000),
         }, words=f'job {jid}')
+
+        if contact:
+            plan.required_links.add(norm_key(jkey))
+        _plan_quotes(src, job, plan, base, jkey, ckey, customer)
 
         # costs: itemised lines only when they reconcile with the confirmed total, else one roll-up line
         lines = []
@@ -274,7 +426,6 @@ def adapt_jobs(src, doc, plan: Plan):
                 'file_url': _clip(photo, 1000), 'kind': 'photo', 'title': _clip(f'{jid} photo - {customer}', 1000),
                 'job_id': Ref(jkey), 'contact_id': Ref(ckey)}, words=f'photo on {jid}')
 
-        inv = job.get('invoice')
         if inv not in (None, ''):
             plan.add(f'{base}invoice:{jid}', 'invoice', {
                 'number': _clip(str(inv), 1000), 'job_id': Ref(jkey), 'contact_id': Ref(ckey),
@@ -489,8 +640,27 @@ def _resolve(data, ids, dropped):
 
 def apply_plan(store, plan: Plan, *, run_by: str | None = None, outcomes: dict | None = None) -> dict:
     from services.biz.schema import SchemaError
+    if plan.jobs_tenant is not None and plan.jobs_tenant != store.tenant:
+        raise ImportRefused('tenant_mismatch', 'The jobs file belongs to a different business')
     have = existing_keys(store)
     ids = {k: rid for k, (_c, rid) in have.items()}
+    if plan.quotes:
+        # Imports are additive. Never silently amend a frozen version or add
+        # a second open estimate when an earlier revision is still current.
+        with store._read() as conn:
+            for key, q in plan.quotes.items():
+                job_id = ids.get(q['job_id'].key)
+                if key in ids:
+                    old = conn.execute("SELECT data FROM records WHERE collection='estimate' AND id=?",
+                                       (ids[key],)).fetchone()
+                    previous = json.loads(old[0]) if old else {}
+                    if any(previous.get(k) != q[k] for k in ('content_hash', 'total', 'subtotal', 'lines')):
+                        raise ImportRefused('quote_identity_conflict', 'A frozen quote changed under the same version')
+                elif job_id and q['status'] in ('issued', 'sent') and conn.execute(
+                    "SELECT 1 FROM records WHERE collection='estimate' AND archived_at IS NULL "
+                    "AND json_extract(data,'$.job_id')=? AND json_extract(data,'$.status') IN ('issued','sent')",
+                    (job_id,)).fetchone():
+                    raise ImportRefused('quote_revision_conflict', 'A previous estimate is still open on this job')
     per = {}
     rejects = []
     if any(c == 'job' and 'gen_contract_price' in d for _k, c, d, _w in plan.items):
@@ -516,6 +686,12 @@ def apply_plan(store, plan: Plan, *, run_by: str | None = None, outcomes: dict |
             continue
         dropped = []
         clean = _resolve(data, ids, dropped)
+        if dropped and key in plan.required_links:
+            row['rejected'] += 1
+            if outcomes is not None:
+                outcomes[key] = 'rejected'
+            rejects.append({'key': key, 'collection': coll, 'code': 'quote_parent_missing', 'fields': dropped})
+            continue
         try:
             rec = store.create(coll, clean, by=BY, identifiers=plan.id_values.get(key),
                                source={'channel': 'import', 'ref': key,
