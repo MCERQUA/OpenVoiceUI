@@ -28,14 +28,18 @@ Docs this is built against (verified 2026-09-27):
   https://api.supabase.com/api/v1-json  (Management API OpenAPI spec)
 """
 import base64
+import fcntl
 import hashlib
+import hmac
 import ipaddress
 import json
 import logging
 import os
 import re
 import socket
+import tempfile
 import time
+from pathlib import Path
 from typing import Optional
 from urllib.parse import urlencode, urlparse
 
@@ -531,10 +535,15 @@ def pkce_pair() -> tuple[str, str]:
 
 
 # ---------------------------------------------------------------------------
-# Single-callback relay
+# Single-callback relay (HMAC-signed, expiring, single-use state — PR 1 / 538)
 # ---------------------------------------------------------------------------
+RELAY_STATE_PREFIX = 'v1.'
+RELAY_STATE_DEFAULT_TTL_SEC = 600
+_RELAY_MAX_CLOCK_SKEW_SEC = 60
+
+
 def relay_base_url() -> str:
-    """OAUTH_RELAY_BASE_URL, e.g. https://oauth.jam-bot.com. Empty = relay off."""
+    """OAUTH_RELAY_BASE_URL, e.g. https://connect.jam-bot.com. Empty = relay off."""
     v = os.environ.get('OAUTH_RELAY_BASE_URL', '').strip().rstrip('/')
     if v and not v.startswith('https://') and not v.startswith('http://localhost') \
             and not v.startswith('http://127.0.0.1'):
@@ -546,6 +555,30 @@ def relay_base_url() -> str:
 def relay_redirect_uri(provider: str) -> str:
     base = relay_base_url()
     return f'{base}/api/vault/oauth/relay/{provider}' if base else ''
+
+
+def load_relay_signing_key() -> Optional[bytes]:
+    """Load the HMAC-SHA256 relay signing key (host-only file preferred).
+
+    Holds ONLY the signing key — never reads vault keys or OAuth client secrets.
+    """
+    key_file = os.environ.get('OAUTH_RELAY_SIGNING_KEY_FILE', '').strip()
+    if key_file:
+        p = Path(key_file)
+        if not p.is_file():
+            logger.warning('[connectors] OAUTH_RELAY_SIGNING_KEY_FILE does not exist: %s', p)
+            return None
+        try:
+            raw = p.read_bytes().strip()
+        except OSError as exc:
+            logger.warning('[connectors] Cannot read OAUTH_RELAY_SIGNING_KEY_FILE: %s', exc)
+            return None
+        return raw if len(raw) >= 16 else None
+    env_val = os.environ.get('OAUTH_RELAY_SIGNING_KEY', '').strip()
+    if env_val:
+        raw = env_val.encode('utf-8')
+        return raw if len(raw) >= 16 else None
+    return None
 
 
 def _relay_allowed(domain: str) -> bool:
@@ -563,18 +596,205 @@ def _relay_allowed(domain: str) -> bool:
     return False
 
 
-def relay_target(provider: str, args) -> tuple[Optional[str], str]:
-    """Where the relay sends the browser: (url, '') or (None, reason)."""
-    if not _PROVIDER_RE.match(provider or ''):
-        return None, 'Unknown provider.'
+def _b64u_encode(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).decode('ascii').rstrip('=')
+
+
+def _b64u_decode(text: str) -> Optional[bytes]:
+    if not text or not isinstance(text, str):
+        return None
+    pad = '=' * (-len(text) % 4)
     try:
-        state = json.loads(args.get('state', '') or '{}')
-    except (json.JSONDecodeError, TypeError):
-        state = {}
-    domain = str(state.get('d', '') if isinstance(state, dict) else '').strip().lower()
+        return base64.urlsafe_b64decode(text + pad)
+    except Exception:
+        return None
+
+
+def _default_relay_nonce_store_path() -> Path:
+    override = os.environ.get('OAUTH_RELAY_NONCE_STORE', '').strip()
+    if override:
+        return Path(override)
+    from services.private_dir import private_subdir
+    return private_subdir('oauth-relay-nonces') / 'used-nonces.json'
+
+
+class RelayNonceStore:
+    """Server-side single-use nonce store (flock-protected JSON) preventing state replay."""
+
+    def __init__(self, path: Optional[Path] = None):
+        self.path = Path(path) if path is not None else _default_relay_nonce_store_path()
+
+    def consume_once(self, nonce: str, exp: int, now: Optional[float] = None) -> bool:
+        """Record `sha256(nonce)` once. Returns True on first use, False on replay."""
+        if not nonce or not isinstance(nonce, str):
+            return False
+        now_ts = time.time() if now is None else float(now)
+        digest = hashlib.sha256(nonce.encode('utf-8')).hexdigest()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        lock_path = self.path.with_suffix('.lock')
+        fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            store = {}
+            if self.path.is_file():
+                try:
+                    loaded = json.loads(self.path.read_text(encoding='utf-8'))
+                    if isinstance(loaded, dict):
+                        store = loaded
+                except Exception:
+                    store = {}
+            # Prune expired entries
+            store = {k: v for k, v in store.items() if isinstance(v, (int, float)) and v >= now_ts}
+            if digest in store:
+                return False
+            store[digest] = int(exp)
+            tmp_fd, tmp_name = tempfile.mkstemp(dir=str(self.path.parent), prefix='.nonces.', suffix='.tmp')
+            try:
+                os.fchmod(tmp_fd, 0o600)
+                with os.fdopen(tmp_fd, 'w', encoding='utf-8') as f:
+                    json.dump(store, f)
+                    f.flush()
+                    os.fsync(f.fileno())
+                os.replace(tmp_name, str(self.path))
+            except Exception:
+                raise
+            return True
+        finally:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)
+
+
+def sign_relay_state(
+    domain: str,
+    cred_id: str,
+    username: str,
+    nonce: str,
+    *,
+    ttl_s: Optional[int] = None,
+    now: Optional[float] = None,
+    signing_key: Optional[bytes] = None,
+) -> str:
+    """Create an HMAC-SHA256 signed, expiring, single-use OAuth relay state token."""
+    key = signing_key if signing_key is not None else load_relay_signing_key()
+    if not key:
+        raise ValueError('OAUTH_RELAY_SIGNING_KEY(_FILE) is required to sign relay state')
+    clean_domain = (domain or '').strip().lower()
+    if not clean_domain or not _HOST_RE.match(clean_domain):
+        raise ValueError(f'Invalid tenant domain for relay state: {domain!r}')
+    if not nonce:
+        raise ValueError('Single-use nonce is required for relay state')
+    now_ts = int(time.time() if now is None else now)
+    if ttl_s is None:
+        try:
+            ttl_s = int(os.environ.get('OAUTH_RELAY_STATE_TTL_SEC', str(RELAY_STATE_DEFAULT_TTL_SEC)))
+        except ValueError:
+            ttl_s = RELAY_STATE_DEFAULT_TTL_SEC
+    payload = {
+        'v': 1,
+        'd': clean_domain,
+        'cred_id': cred_id,
+        'username': username,
+        'nonce': nonce,
+        'iat': now_ts,
+        'exp': now_ts + max(1, int(ttl_s)),
+    }
+    payload_b64 = _b64u_encode(json.dumps(payload, separators=(',', ':'), sort_keys=True).encode('utf-8'))
+    sig = hmac.new(key, f'v1.{payload_b64}'.encode('ascii'), hashlib.sha256).digest()
+    return f'{RELAY_STATE_PREFIX}{payload_b64}.{_b64u_encode(sig)}'
+
+
+def verify_relay_state(
+    state_raw: str,
+    *,
+    now: Optional[float] = None,
+    signing_key: Optional[bytes] = None,
+    nonce_store: Optional[RelayNonceStore] = None,
+    consume_nonce: bool = True,
+    check_domain_allowlist: bool = True,
+) -> tuple[Optional[dict], str]:
+    """Verify HMAC signature, expiry, host allowlist, and (optionally) single-use replay."""
+    key = signing_key if signing_key is not None else load_relay_signing_key()
+    if not key:
+        return None, 'OAuth relay signing key is not configured.'
+    if not isinstance(state_raw, str) or not state_raw.startswith(RELAY_STATE_PREFIX):
+        return None, 'Unsigned or malformed OAuth state rejected.'
+    parts = state_raw.split('.')
+    if len(parts) != 3 or parts[0] != 'v1' or not parts[1] or not parts[2]:
+        return None, 'Malformed signed OAuth state rejected.'
+
+    payload_b64, sig_b64 = parts[1], parts[2]
+    expected_sig = hmac.new(key, f'v1.{payload_b64}'.encode('ascii'), hashlib.sha256).digest()
+    presented_sig = _b64u_decode(sig_b64)
+    if presented_sig is None or not hmac.compare_digest(expected_sig, presented_sig):
+        return None, 'Invalid OAuth state signature.'
+
+    raw_payload = _b64u_decode(payload_b64)
+    if raw_payload is None:
+        return None, 'Corrupted OAuth state payload.'
+    try:
+        payload = json.loads(raw_payload.decode('utf-8'))
+    except Exception:
+        return None, 'Unparseable OAuth state payload.'
+    if not isinstance(payload, dict) or payload.get('v') != 1:
+        return None, 'Unsupported OAuth state version.'
+
+    now_ts = time.time() if now is None else float(now)
+    iat = payload.get('iat')
+    exp = payload.get('exp')
+    if not isinstance(iat, (int, float)) or not isinstance(exp, (int, float)):
+        return None, 'OAuth state missing expiry timestamps.'
+    if now_ts > exp:
+        return None, 'OAuth state has expired. Start the connection again.'
+    if iat > now_ts + _RELAY_MAX_CLOCK_SKEW_SEC:
+        return None, 'OAuth state timestamp is invalid.'
+
+    nonce = str(payload.get('nonce', '') or '').strip()
+    if not nonce:
+        return None, 'OAuth state missing single-use nonce.'
+
+    domain = str(payload.get('d', '') or '').strip().lower()
     if not domain or not _HOST_RE.match(domain):
         return None, 'The sign-in came back without a valid return address. Start the connection again.'
-    if not _relay_allowed(domain):
+    if check_domain_allowlist and not _relay_allowed(domain):
         return None, 'That return address is not one of ours. Start the connection again from your own admin page.'
+
+    if consume_nonce:
+        store = nonce_store if nonce_store is not None else RelayNonceStore()
+        if not store.consume_once(nonce, int(exp), now=now_ts):
+            return None, 'OAuth state has already been used (replay rejected).'
+
+    return payload, ''
+
+
+def relay_target(
+    provider: str,
+    args,
+    *,
+    now: Optional[float] = None,
+    signing_key: Optional[bytes] = None,
+    nonce_store: Optional[RelayNonceStore] = None,
+) -> tuple[Optional[str], str]:
+    """Where the relay sends the browser: (url, '') or (None, reason).
+
+    Fail-closed: requires valid provider, HMAC-signed non-expired single-use
+    state, and an allowlisted tenant return host. Unsigned/expired/replayed
+    state returns (None, reason) so the HTTP layer responds 403 with 0 redirects.
+    """
+    if not _PROVIDER_RE.match(provider or ''):
+        return None, 'Unknown provider.'
+    state_raw = args.get('state', '') or ''
+    payload, why = verify_relay_state(
+        state_raw,
+        now=now,
+        signing_key=signing_key,
+        nonce_store=nonce_store,
+        consume_nonce=True,
+        check_domain_allowlist=True,
+    )
+    if not payload:
+        return None, why
+    domain = payload['d']
     qs = {k: args.get(k) for k in ('code', 'state', 'error', 'error_description') if args.get(k)}
     return f'https://{domain}/api/vault/oauth/callback/{provider}?' + urlencode(qs), ''
