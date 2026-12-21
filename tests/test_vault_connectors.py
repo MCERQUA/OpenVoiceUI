@@ -882,3 +882,14 @@ def test_admin_inline_js_parses(tmp_path):
     f.write_text(js)
     r = subprocess.run([node, '--check', str(f)], capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr[:1200]
+
+
+def test_builtin_catalog_has_agencyzoom_login_entry(env):
+    entry = next(c for c in env.vault.get_platform_catalog() if c['id'] == 'agencyzoom')
+    assert entry['type'] == 'multi_field'
+    fields = {f['id']: f for f in entry['fields']}
+    assert set(fields) == {'username', 'password'}
+    assert fields['username']['secret'] is False
+    assert fields['password']['secret'] is True
+    env.vault.set_credential(env.user, 'agencyzoom', fields={'username': 'a@example.com', 'password': 'pw'})
+    assert env.vault.get_credential_fields(env.user, 'agencyzoom') == {'username': 'a@example.com', 'password': 'pw'}
