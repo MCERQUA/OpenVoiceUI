@@ -6,12 +6,21 @@ refresh_token values to the agent filesystem (.openclaw.env), env vars,
 logs, or LLM tool outputs.
 
 Security invariants:
-  - Tenant identity comes ONLY from server-side JAMBOT_TENANT (never caller params).
+  - Tenant identity comes ONLY from server-side JAMBOT_TENANT / DOMAIN
+    (resolved via shared resolve_vault_tenant(), never caller params).
   - Read-only default: write and destructive tools are DISABLED until explicitly
     enabled per-connector in the tenant's server-side mcp-connector-policy.json
-    (which is only writable via owner-authenticated /api/vault/ routes, never X-Agent-Key).
+    (strict JSON booleans only; writable only via owner-gated /api/vault/ routes,
+    never X-Agent-Key).
   - Fresh tokens are fetched on-demand via services.vault.get_fresh_oauth_token()
     and injected strictly into outbound Authorization: Bearer headers.
+  - Outbound HTTPS requests enforce a per-tool upstream host allowlist, resolve
+    DNS via services.connectors._resolve_addresses, refuse if ANY resolved IP is
+    non-public, pin the TCP connection to the vetted IP with TLS SNI + cert
+    hostname verification preserved, and disable redirects.
+  - Metrics and notifications/tools/list_changed events are persisted atomically
+    under flock in mcp-connector-state.json so multi-worker Gunicorn processes
+    share consistent counters and notifications.
   - Every tool response and error string is scrubbed for raw access/refresh
     tokens (plus URL-encoded and Bearer-prefixed echoes), followed by a
     fail-closed final containment assertion before returning to the caller.
@@ -29,24 +38,30 @@ import os
 import re
 import tempfile
 import threading
-import time
-from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, urlparse, urlunparse
 
 import requests
+from requests.adapters import HTTPAdapter
 
 logger = logging.getLogger(__name__)
 
 _TENANT_RE = re.compile(r'^[a-z0-9][a-z0-9-]{0,62}$')
 _CRED_ID_RE = re.compile(r'^[a-z0-9_-]{1,64}$')
 _SAFE_SLUG_RE = re.compile(r'^[A-Za-z0-9_.-]{1,100}$')
+_SAFE_HOST_RE = re.compile(
+    r'^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?'
+    r'(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$'
+)
 _BEARER_ECHO_RE = re.compile(r'(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}')
 _REDACTED = '[REDACTED_SECRET]'
 _POLICY_FILENAME = 'mcp-connector-policy.json'
 _POLICY_LOCK_FILENAME = 'mcp-connector-policy.lock'
+_STATE_FILENAME = 'mcp-connector-state.json'
+_STATE_LOCK_FILENAME = 'mcp-connector-state.lock'
+_MAX_NOTIFICATIONS = 50
 _VALID_ACCESS_LEVELS = frozenset({'read', 'write', 'destructive'})
 
 
@@ -58,6 +73,32 @@ def is_proxy_disabled() -> bool:
     """Kill switch: MCP_CONNECTORS_PROXY_OFF=1|true|yes disables proxy cleanly."""
     val = (os.getenv('MCP_CONNECTORS_PROXY_OFF') or '').strip().lower()
     return val in ('1', 'true', 'yes', 'on')
+
+
+def resolve_vault_tenant() -> Optional[str]:
+    """Canonical server-side tenant slug resolver shared by MCP proxy & vault routes.
+
+    Resolution order (matches routes/vault.py DOMAIN convention while prioritizing
+    JAMBOT_TENANT when set):
+      1. JAMBOT_TENANT
+      2. DOMAIN prefix before '.jam-bot.com'
+      3. VAULT_USERNAME (when explicitly set and valid)
+    Returns None when unbound or malformed (fail closed; never defaults to 'default').
+    """
+    candidates: list[str] = []
+    jt = (os.getenv('JAMBOT_TENANT') or '').strip()
+    if jt:
+        candidates.append(jt)
+    domain = (os.getenv('DOMAIN') or '').strip().lower()
+    if domain and '.jam-bot.com' in domain:
+        candidates.append(domain.split('.', 1)[0])
+    vu = (os.getenv('VAULT_USERNAME') or '').strip()
+    if vu:
+        candidates.append(vu)
+    for raw in candidates:
+        if _TENANT_RE.fullmatch(raw):
+            return raw
+    return None
 
 
 def _validate_tenant(tenant: str) -> str:
@@ -74,6 +115,19 @@ def _validate_cred_id(cred_id: str) -> str:
     return c
 
 
+def _require_bool(value: Any, field_name: str) -> bool:
+    """Accept ONLY real Python/JSON booleans (never bool('false') -> True)."""
+    if not isinstance(value, bool):
+        raise ValueError(f'{field_name} must be a JSON boolean (true or false)')
+    return value
+
+
+def _require_str_list(value: Any, field_name: str) -> list[str]:
+    if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
+        raise ValueError(f'{field_name} must be a list of strings')
+    return sorted({x.strip() for x in value if x.strip()})
+
+
 def _policy_path(tenant: str) -> Path:
     from services import vault as _vault
     return _vault._vault_dir(_validate_tenant(tenant)) / _POLICY_FILENAME
@@ -84,11 +138,20 @@ def _policy_lock_path(tenant: str) -> Path:
     return _vault._vault_dir(_validate_tenant(tenant)) / _POLICY_LOCK_FILENAME
 
 
+def _state_path(tenant: str) -> Path:
+    from services import vault as _vault
+    return _vault._vault_dir(_validate_tenant(tenant)) / _STATE_FILENAME
+
+
+def _state_lock_path(tenant: str) -> Path:
+    from services import vault as _vault
+    return _vault._vault_dir(_validate_tenant(tenant)) / _STATE_LOCK_FILENAME
+
+
 @contextlib.contextmanager
-def _policy_lock(tenant: str):
-    lp = _policy_lock_path(tenant)
-    lp.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(str(lp), os.O_CREAT | os.O_RDWR, 0o600)
+def _file_lock(lock_path: Path):
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
         yield
@@ -97,6 +160,24 @@ def _policy_lock(tenant: str):
             fcntl.flock(fd, fcntl.LOCK_UN)
         finally:
             os.close(fd)
+
+
+def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f'.{path.name}.', suffix='.tmp')
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            json.dump(payload, f, indent=2, sort_keys=True)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_name, str(path))
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 def _default_policy_doc() -> dict[str, Any]:
@@ -124,7 +205,6 @@ def _read_policy_unlocked(tenant: str) -> dict[str, Any]:
     try:
         data = json.loads(p.read_text(encoding='utf-8'))
     except Exception:
-        # Fail safe on corrupt policy: default read-only, never escalate privileges.
         logger.warning('mcp_connectors_proxy: corrupt policy file for tenant; using read-only defaults')
         return _default_policy_doc()
     if not isinstance(data, dict):
@@ -142,36 +222,22 @@ def _read_policy_unlocked(tenant: str) -> dict[str, Any]:
     }
 
 
-def _write_policy_unlocked(tenant: str, doc: dict[str, Any]) -> None:
-    p = _policy_path(tenant)
-    p.parent.mkdir(parents=True, exist_ok=True)
-    fd, tmp_name = tempfile.mkstemp(dir=str(p.parent), prefix='.mcp-policy.', suffix='.tmp')
-    try:
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, 'w', encoding='utf-8') as f:
-            json.dump(doc, f, indent=2, sort_keys=True)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp_name, str(p))
-    except Exception:
-        try:
-            os.unlink(tmp_name)
-        except OSError:
-            pass
-        raise
-
-
 def get_connector_policy(tenant: str, cred_id: str) -> dict[str, Any]:
     cid = _validate_cred_id(cred_id)
     doc = _read_policy_unlocked(tenant)
     raw = doc.get('connectors', {}).get(cid)
     base = _default_connector_policy()
     if isinstance(raw, dict):
-        base['enabled'] = bool(raw.get('enabled', True))
-        base['allow_write'] = bool(raw.get('allow_write', False))
-        base['allow_destructive'] = bool(raw.get('allow_destructive', False))
-        base['allowed_tools'] = [str(x) for x in raw.get('allowed_tools', []) if isinstance(x, str)]
-        base['denied_tools'] = [str(x) for x in raw.get('denied_tools', []) if isinstance(x, str)]
+        if isinstance(raw.get('enabled'), bool):
+            base['enabled'] = raw['enabled']
+        if isinstance(raw.get('allow_write'), bool):
+            base['allow_write'] = raw['allow_write']
+        if isinstance(raw.get('allow_destructive'), bool):
+            base['allow_destructive'] = raw['allow_destructive']
+        if isinstance(raw.get('allowed_tools'), list):
+            base['allowed_tools'] = [str(x) for x in raw['allowed_tools'] if isinstance(x, str)]
+        if isinstance(raw.get('denied_tools'), list):
+            base['denied_tools'] = [str(x) for x in raw['denied_tools'] if isinstance(x, str)]
         if raw.get('updated_at'):
             base['updated_at'] = str(raw['updated_at'])
     return {
@@ -191,35 +257,47 @@ def set_connector_policy(
     allowed_tools: Optional[list[str]] = None,
     denied_tools: Optional[list[str]] = None,
 ) -> dict[str, Any]:
-    """Persist per-connector scope policy atomically and emit tools/list_changed."""
+    """Persist per-connector scope policy atomically and emit tools/list_changed.
+
+    Strictly validates JSON booleans (rejects strings like 'false' or ints with ValueError).
+    """
     t = _validate_tenant(tenant)
     cid = _validate_cred_id(cred_id)
-    with _policy_lock(t):
+    parsed_enabled = _require_bool(enabled, 'enabled') if enabled is not None else None
+    parsed_write = _require_bool(allow_write, 'allow_write') if allow_write is not None else None
+    parsed_destr = _require_bool(allow_destructive, 'allow_destructive') if allow_destructive is not None else None
+    parsed_allowed = _require_str_list(allowed_tools, 'allowed_tools') if allowed_tools is not None else None
+    parsed_denied = _require_str_list(denied_tools, 'denied_tools') if denied_tools is not None else None
+
+    with _file_lock(_policy_lock_path(t)):
         doc = _read_policy_unlocked(t)
         entry = dict(_default_connector_policy())
         existing = doc['connectors'].get(cid)
         if isinstance(existing, dict):
-            entry.update({
-                'enabled': bool(existing.get('enabled', True)),
-                'allow_write': bool(existing.get('allow_write', False)),
-                'allow_destructive': bool(existing.get('allow_destructive', False)),
-                'allowed_tools': [str(x) for x in existing.get('allowed_tools', []) if isinstance(x, str)],
-                'denied_tools': [str(x) for x in existing.get('denied_tools', []) if isinstance(x, str)],
-            })
-        if enabled is not None:
-            entry['enabled'] = bool(enabled)
-        if allow_write is not None:
-            entry['allow_write'] = bool(allow_write)
-        if allow_destructive is not None:
-            entry['allow_destructive'] = bool(allow_destructive)
-        if allowed_tools is not None:
-            entry['allowed_tools'] = sorted({str(x).strip() for x in allowed_tools if isinstance(x, str) and x.strip()})
-        if denied_tools is not None:
-            entry['denied_tools'] = sorted({str(x).strip() for x in denied_tools if isinstance(x, str) and x.strip()})
+            if isinstance(existing.get('enabled'), bool):
+                entry['enabled'] = existing['enabled']
+            if isinstance(existing.get('allow_write'), bool):
+                entry['allow_write'] = existing['allow_write']
+            if isinstance(existing.get('allow_destructive'), bool):
+                entry['allow_destructive'] = existing['allow_destructive']
+            if isinstance(existing.get('allowed_tools'), list):
+                entry['allowed_tools'] = [str(x) for x in existing['allowed_tools'] if isinstance(x, str)]
+            if isinstance(existing.get('denied_tools'), list):
+                entry['denied_tools'] = [str(x) for x in existing['denied_tools'] if isinstance(x, str)]
+        if parsed_enabled is not None:
+            entry['enabled'] = parsed_enabled
+        if parsed_write is not None:
+            entry['allow_write'] = parsed_write
+        if parsed_destr is not None:
+            entry['allow_destructive'] = parsed_destr
+        if parsed_allowed is not None:
+            entry['allowed_tools'] = parsed_allowed
+        if parsed_denied is not None:
+            entry['denied_tools'] = parsed_denied
         entry['updated_at'] = _now_iso()
         doc['connectors'][cid] = entry
         doc['tools_list_version'] = int(doc.get('tools_list_version', 1)) + 1
-        _write_policy_unlocked(t, doc)
+        _atomic_write_json(_policy_path(t), doc)
         new_ver = doc['tools_list_version']
 
     _record_notification(t, new_ver, reason='policy_updated', connector_id=cid)
@@ -231,53 +309,65 @@ def set_connector_policy(
 
 
 def notify_tools_list_changed(tenant: str, *, reason: str, connector_id: str = '') -> int:
-    """Bump tools_list_version and queue a notifications/tools/list_changed event.
-
-    Called when a connector is connected, disconnected, or policy-toggled so MCP
-    clients refresh their tool catalog without restarting any container.
-    """
+    """Bump tools_list_version and persist a notifications/tools/list_changed event."""
     t = _validate_tenant(tenant)
     cid = str(connector_id or '').strip()
-    with _policy_lock(t):
+    with _file_lock(_policy_lock_path(t)):
         doc = _read_policy_unlocked(t)
         doc['tools_list_version'] = int(doc.get('tools_list_version', 1)) + 1
-        _write_policy_unlocked(t, doc)
+        _atomic_write_json(_policy_path(t), doc)
         new_ver = doc['tools_list_version']
     _record_notification(t, new_ver, reason=reason, connector_id=cid)
     return new_ver
 
 
 # ---------------------------------------------------------------------------
-# Per-tenant runtime telemetry & notifications ring buffer (in-memory)
+# Multi-worker file-backed per-tenant telemetry & notifications
 # ---------------------------------------------------------------------------
 
-_STATE_LOCK = threading.Lock()
-_TENANT_METRICS: dict[str, dict[str, Any]] = {}
-_TENANT_NOTIFICATIONS: dict[str, deque] = {}
+def _default_state_doc() -> dict[str, Any]:
+    return {
+        'version': 1,
+        'calls_ok': 0,
+        'calls_refused': 0,
+        'scrubber_trips': 0,
+        'notifications_sent': 0,
+        'last_event_at': None,
+        'notifications': [],
+    }
 
 
-def _metrics_for(tenant: str) -> dict[str, Any]:
-    m = _TENANT_METRICS.get(tenant)
-    if m is None:
-        m = {
-            'calls_ok': 0,
-            'calls_refused': 0,
-            'scrubber_trips': 0,
-            'notifications_sent': 0,
-            'last_event_at': None,
-        }
-        _TENANT_METRICS[tenant] = m
-    return m
+def _read_state_unlocked(tenant: str) -> dict[str, Any]:
+    p = _state_path(tenant)
+    if not p.is_file():
+        return _default_state_doc()
+    try:
+        data = json.loads(p.read_text(encoding='utf-8'))
+    except Exception:
+        return _default_state_doc()
+    if not isinstance(data, dict):
+        return _default_state_doc()
+    out = _default_state_doc()
+    for k in ('calls_ok', 'calls_refused', 'scrubber_trips', 'notifications_sent'):
+        v = data.get(k, 0)
+        out[k] = int(v) if isinstance(v, int) and v >= 0 else 0
+    out['last_event_at'] = data.get('last_event_at') if isinstance(data.get('last_event_at'), str) else None
+    notifs = data.get('notifications')
+    out['notifications'] = list(notifs[-_MAX_NOTIFICATIONS:]) if isinstance(notifs, list) else []
+    return out
 
 
 def _inc_metric(tenant: str, key: str, delta: int = 1) -> None:
-    with _STATE_LOCK:
-        m = _metrics_for(tenant)
-        m[key] = int(m.get(key, 0)) + delta
-        m['last_event_at'] = _now_iso()
+    t = _validate_tenant(tenant)
+    with _file_lock(_state_lock_path(t)):
+        st = _read_state_unlocked(t)
+        st[key] = int(st.get(key, 0)) + int(delta)
+        st['last_event_at'] = _now_iso()
+        _atomic_write_json(_state_path(t), st)
 
 
 def _record_notification(tenant: str, version: int, *, reason: str, connector_id: str = '') -> dict[str, Any]:
+    t = _validate_tenant(tenant)
     event = {
         'jsonrpc': '2.0',
         'method': 'notifications/tools/list_changed',
@@ -288,40 +378,36 @@ def _record_notification(tenant: str, version: int, *, reason: str, connector_id
             'ts': _now_iso(),
         },
     }
-    with _STATE_LOCK:
-        buf = _TENANT_NOTIFICATIONS.get(tenant)
-        if buf is None:
-            buf = deque(maxlen=100)
-            _TENANT_NOTIFICATIONS[tenant] = buf
-        buf.append(event)
-        m = _metrics_for(tenant)
-        m['notifications_sent'] = int(m.get('notifications_sent', 0)) + 1
-        m['last_event_at'] = event['params']['ts']
+    with _file_lock(_state_lock_path(t)):
+        st = _read_state_unlocked(t)
+        notifs = list(st.get('notifications') or [])
+        notifs.append(event)
+        st['notifications'] = notifs[-_MAX_NOTIFICATIONS:]
+        st['notifications_sent'] = int(st.get('notifications_sent', 0)) + 1
+        st['last_event_at'] = event['params']['ts']
+        _atomic_write_json(_state_path(t), st)
     return event
 
 
 def get_notifications(tenant: str, since_version: int = 0) -> list[dict[str, Any]]:
     t = _validate_tenant(tenant)
-    with _STATE_LOCK:
-        buf = _TENANT_NOTIFICATIONS.get(t)
-        if not buf:
-            return []
-        return [
-            dict(ev)
-            for ev in buf
-            if int(ev.get('params', {}).get('version', 0)) > int(since_version)
-        ]
+    st = _read_state_unlocked(t)
+    return [
+        dict(ev)
+        for ev in st.get('notifications', [])
+        if isinstance(ev, dict) and int(ev.get('params', {}).get('version', 0)) > int(since_version)
+    ]
 
 
 def reset_runtime_state_for_tests(tenant: Optional[str] = None) -> None:
-    """Clear in-memory counters/notifications (used by unit tests)."""
-    with _STATE_LOCK:
-        if tenant is None:
-            _TENANT_METRICS.clear()
-            _TENANT_NOTIFICATIONS.clear()
-        else:
-            _TENANT_METRICS.pop(tenant, None)
-            _TENANT_NOTIFICATIONS.pop(tenant, None)
+    """Reset state file for a synthetic test tenant (no-op if tenant is None)."""
+    if not tenant:
+        return
+    t = _validate_tenant(tenant)
+    p = _state_path(t)
+    if p.parent.is_dir():
+        with _file_lock(_state_lock_path(t)):
+            _atomic_write_json(p, _default_state_doc())
 
 
 # ---------------------------------------------------------------------------
@@ -349,7 +435,6 @@ def _expand_secret_variants(secrets: list[str]) -> list[str]:
             if cand and cand not in seen:
                 seen.add(cand)
                 variants.append(cand)
-    # Longest first so partial overlaps don't leave fragments.
     variants.sort(key=len, reverse=True)
     return variants
 
@@ -400,7 +485,7 @@ def _contains_any_secret(serialized: str, secrets: list[str]) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# Tool Definitions & Outbound HTTP Execution
+# Tool Definitions & SSRF-Safe Pinned-IP Outbound HTTPS Execution
 # ---------------------------------------------------------------------------
 
 HttpCallable = Callable[..., Any]
@@ -414,6 +499,7 @@ class ConnectorTool:
     access_level: str  # 'read' | 'write' | 'destructive'
     input_schema: dict[str, Any]
     executor: Callable[[str, dict[str, Any], HttpCallable], dict[str, Any]]
+    allowed_hosts: tuple[str, ...]
     required_scope: str = ''
 
     def to_mcp_descriptor(self) -> dict[str, Any]:
@@ -430,26 +516,101 @@ class ConnectorTool:
         }
 
 
-def _default_ssrf_safe_http(method: str, url: str, *, headers: dict[str, str],
-                            params: Optional[dict[str, Any]] = None,
-                            json_body: Optional[dict[str, Any]] = None,
-                            timeout: float = 15.0) -> tuple[int, Any]:
-    """SSRF-guarded outbound HTTPS request with redirects disabled."""
+class _PinnedIPHTTPSAdapter(HTTPAdapter):
+    """HTTPAdapter pinning TCP connections to a vetted public IP while keeping
+    original TLS SNI (`server_hostname`) and cert hostname check (`assert_hostname`)."""
+
+    def __init__(self, target_host: str, pinned_ip: str, **kwargs: Any):
+        self.target_host = target_host
+        self.pinned_ip = pinned_ip
+        super().__init__(**kwargs)
+
+    def init_poolmanager(self, connections, maxsize, block=False, **pool_kwargs):
+        pool_kwargs['assert_hostname'] = self.target_host
+        pool_kwargs['server_hostname'] = self.target_host
+        return super().init_poolmanager(connections, maxsize, block=block, **pool_kwargs)
+
+
+def _pin_url_to_ip(url: str, host: str, port: int, pinned_ip: str) -> str:
+    parsed = urlparse(url)
+    ip_host = f'[{pinned_ip}]' if ':' in pinned_ip else pinned_ip
+    netloc = ip_host if port == 443 else f'{ip_host}:{port}'
+    return urlunparse((parsed.scheme, netloc, parsed.path, parsed.params, parsed.query, ''))
+
+
+def _resolve_and_vet_host(host: str, port: int, allowed_hosts: Optional[tuple[str, ...]] = None) -> str:
+    """Enforce host allowlist + resolve DNS + verify EVERY resolved IP is public.
+
+    Returns the first vetted public IP string; raises PermissionError on any violation.
+    """
+    clean_host = (host or '').strip().lower()
+    if not clean_host or not _SAFE_HOST_RE.fullmatch(clean_host):
+        raise PermissionError('Invalid or disallowed upstream connector hostname')
+    if allowed_hosts is not None:
+        normalized_allow = {h.strip().lower() for h in allowed_hosts if h and h.strip()}
+        if clean_host not in normalized_allow:
+            raise PermissionError(f'Upstream host {clean_host} is not on the tool allowlist')
+
+    from services import connectors as _connectors
+    try:
+        addrs = _connectors._resolve_addresses(clean_host, port)
+    except (OSError, UnicodeError, ValueError) as exc:
+        raise PermissionError(f'Upstream host {clean_host} failed DNS resolution') from exc
+    if not addrs:
+        raise PermissionError(f'Upstream host {clean_host} resolved to no addresses')
+
+    bad = [a for a in addrs if not _connectors._is_public_address(a)]
+    if bad:
+        raise PermissionError(f'Blocked non-public upstream connector address for {clean_host}')
+    return addrs[0]
+
+
+def _default_ssrf_safe_http(
+    method: str,
+    url: str,
+    *,
+    headers: dict[str, str],
+    params: Optional[dict[str, Any]] = None,
+    json_body: Optional[dict[str, Any]] = None,
+    timeout: float = 15.0,
+    allowed_hosts: Optional[tuple[str, ...]] = None,
+) -> tuple[int, Any]:
+    """SSRF-guarded outbound HTTPS request:
+      1. Requires https:// and valid public hostname.
+      2. Enforces per-tool allowed_hosts allowlist when provided.
+      3. Resolves DNS via services.connectors._resolve_addresses and refuses if ANY
+         resolved address is non-public (loopback, RFC1918, CGNAT, link-local, etc.).
+      4. Pins the connection to the vetted public IP (prevents DNS rebinding) while
+         preserving Host header, TLS SNI, and cert hostname verification.
+      5. Disables HTTP redirects (allow_redirects=False).
+    """
     parsed = urlparse(url)
     if parsed.scheme != 'https' or not parsed.hostname:
         raise ValueError('Only HTTPS upstream connector URLs are permitted')
-    from services.connectors import _is_public_address
-    if not _is_public_address(parsed.hostname):
-        raise PermissionError('Blocked non-public upstream connector host')
-    resp = requests.request(
-        method.upper(),
-        url,
-        headers=headers,
-        params=params,
-        json=json_body,
-        timeout=timeout,
-        allow_redirects=False,
-    )
+    host = parsed.hostname.lower()
+    port = parsed.port or 443
+    pinned_ip = _resolve_and_vet_host(host, port, allowed_hosts=allowed_hosts)
+    pinned_url = _pin_url_to_ip(url, host, port, pinned_ip)
+
+    req_headers = dict(headers or {})
+    req_headers['Host'] = host if port == 443 else f'{host}:{port}'
+
+    session = requests.Session()
+    adapter = _PinnedIPHTTPSAdapter(target_host=host, pinned_ip=pinned_ip)
+    session.mount('https://', adapter)
+    try:
+        resp = session.request(
+            method.upper(),
+            pinned_url,
+            headers=req_headers,
+            params=params,
+            json=json_body,
+            timeout=timeout,
+            allow_redirects=False,
+            verify=True,
+        )
+    finally:
+        session.close()
     try:
         payload = resp.json()
     except ValueError:
@@ -556,6 +717,7 @@ _BUILTIN_TOOLS: tuple[ConnectorTool, ...] = (
         access_level='read',
         input_schema={'type': 'object', 'properties': {}, 'additionalProperties': False},
         executor=_exec_github_get_user,
+        allowed_hosts=('api.github.com',),
     ),
     ConnectorTool(
         name='github.list_repos',
@@ -568,6 +730,7 @@ _BUILTIN_TOOLS: tuple[ConnectorTool, ...] = (
             'additionalProperties': False,
         },
         executor=_exec_github_list_repos,
+        allowed_hosts=('api.github.com',),
     ),
     ConnectorTool(
         name='github.create_issue',
@@ -586,6 +749,7 @@ _BUILTIN_TOOLS: tuple[ConnectorTool, ...] = (
             'additionalProperties': False,
         },
         executor=_exec_github_create_issue,
+        allowed_hosts=('api.github.com',),
     ),
     ConnectorTool(
         name='netlify.list_sites',
@@ -598,6 +762,7 @@ _BUILTIN_TOOLS: tuple[ConnectorTool, ...] = (
             'additionalProperties': False,
         },
         executor=_exec_netlify_list_sites,
+        allowed_hosts=('api.netlify.com',),
     ),
     ConnectorTool(
         name='netlify.trigger_build',
@@ -611,6 +776,7 @@ _BUILTIN_TOOLS: tuple[ConnectorTool, ...] = (
             'additionalProperties': False,
         },
         executor=_exec_netlify_trigger_build,
+        allowed_hosts=('api.netlify.com',),
     ),
     ConnectorTool(
         name='supabase.list_projects',
@@ -619,6 +785,7 @@ _BUILTIN_TOOLS: tuple[ConnectorTool, ...] = (
         access_level='read',
         input_schema={'type': 'object', 'properties': {}, 'additionalProperties': False},
         executor=_exec_supabase_list_projects,
+        allowed_hosts=('api.supabase.com',),
     ),
     ConnectorTool(
         name='supabase.list_orgs',
@@ -627,6 +794,7 @@ _BUILTIN_TOOLS: tuple[ConnectorTool, ...] = (
         access_level='read',
         input_schema={'type': 'object', 'properties': {}, 'additionalProperties': False},
         executor=_exec_supabase_list_orgs,
+        allowed_hosts=('api.supabase.com',),
     ),
 )
 
@@ -637,6 +805,11 @@ _EXTRA_TOOLS: dict[str, ConnectorTool] = {}
 def register_tool(tool: ConnectorTool) -> None:
     if tool.access_level not in _VALID_ACCESS_LEVELS:
         raise ValueError(f'Invalid access_level: {tool.access_level}')
+    if not tool.allowed_hosts or not all(
+        isinstance(h, str) and _SAFE_HOST_RE.fullmatch(h.strip().lower())
+        for h in tool.allowed_hosts
+    ):
+        raise ValueError('Tool must declare at least one valid public hostname in allowed_hosts')
     with _TOOL_REGISTRY_LOCK:
         _EXTRA_TOOLS[tool.name] = tool
 
@@ -668,11 +841,11 @@ def is_tool_allowed(policy: dict[str, Any], tool: ConnectorTool) -> tuple[bool, 
     if tool.access_level == 'read':
         return True, ''
     if tool.access_level == 'write':
-        if policy.get('allow_write') or tool.name in allowed:
+        if policy.get('allow_write') is True or tool.name in allowed:
             return True, ''
         return False, 'scope_disabled'
     if tool.access_level == 'destructive':
-        if policy.get('allow_destructive') or tool.name in allowed:
+        if policy.get('allow_destructive') is True or tool.name in allowed:
             return True, ''
         return False, 'scope_disabled'
     return False, 'scope_disabled'
@@ -718,11 +891,7 @@ def _collect_secrets_for_scrubbing(tenant: str, cred_id: str, access_token: str)
     from services import vault as _vault
     secrets = [access_token] if access_token else []
     try:
-        # Read-only lookup strictly to feed the scrubber; never logged or returned.
-        if hasattr(_vault, '_read_oauth_token'):
-            raw = _vault._read_oauth_token(tenant, cred_id, auto_migrate=False)
-        else:
-            raw = _vault._read_json(_vault._vault_oauth_path(tenant, cred_id))
+        raw = _vault._read_oauth_token(tenant, cred_id, auto_migrate=False)
         if isinstance(raw, dict):
             for k in ('access_token', 'refresh_token', 'id_token'):
                 v = raw.get(k)
@@ -740,10 +909,7 @@ def call_tool(
     *,
     http_request: Optional[HttpCallable] = None,
 ) -> tuple[int, dict[str, Any]]:
-    """Execute one MCP tool for the bound tenant with zero-trust token custody.
-
-    Returns (http_status, payload_dict).
-    """
+    """Execute one MCP tool for the bound tenant with zero-trust token custody."""
     t = _validate_tenant(tenant)
     if is_proxy_disabled():
         _inc_metric(t, 'calls_refused')
@@ -789,11 +955,26 @@ def call_tool(
 
     secrets = _collect_secrets_for_scrubbing(t, tool.connector_id, access_token)
     caller_args = arguments if isinstance(arguments, dict) else {}
-    http_fn = http_request or _default_ssrf_safe_http
+
+    def _bound_http(method: str, url: str, *, headers: dict[str, str],
+                    params: Optional[dict[str, Any]] = None,
+                    json_body: Optional[dict[str, Any]] = None,
+                    timeout: float = 15.0):
+        if http_request is not None:
+            return http_request(method, url, headers=headers, params=params, json_body=json_body, timeout=timeout)
+        return _default_ssrf_safe_http(
+            method,
+            url,
+            headers=headers,
+            params=params,
+            json_body=json_body,
+            timeout=timeout,
+            allowed_hosts=tool.allowed_hosts,
+        )
 
     is_error = False
     try:
-        raw_result = tool.executor(access_token, caller_args, http_fn)
+        raw_result = tool.executor(access_token, caller_args, _bound_http)
     except ValueError as exc:
         is_error = True
         raw_result = {'error': str(exc), 'code': 'invalid_arguments'}
@@ -845,26 +1026,25 @@ def call_tool(
 
 
 def get_health(tenant: str) -> dict[str, Any]:
-    """Honest per-tenant proxy telemetry snapshot (counts only, zero secrets/names)."""
+    """Honest multi-worker per-tenant proxy telemetry snapshot (counts only, zero secrets/names)."""
     t = _validate_tenant(tenant)
     doc = _read_policy_unlocked(t)
     connected = _connected_connectors(t)
     listed = list_tools(t)['tools']
-    with _STATE_LOCK:
-        m = dict(_metrics_for(t))
-        pending_notifs = len(_TENANT_NOTIFICATIONS.get(t, ()))
+    st = _read_state_unlocked(t)
     return {
         'ok': not is_proxy_disabled(),
         'service': 'jambot-connector-mcp',
+        'scope': 'tenant_shared_file',
         'kill_switch_active': is_proxy_disabled(),
         'tools_list_version': doc['tools_list_version'],
         'connected_connectors_count': len(connected),
         'enabled_tools_count': len(listed),
-        'calls_ok': m['calls_ok'],
-        'calls_refused': m['calls_refused'],
-        'scrubber_trips': m['scrubber_trips'],
-        'notifications_sent': m['notifications_sent'],
-        'pending_notifications': pending_notifs,
-        'last_event_at': m['last_event_at'],
+        'calls_ok': st['calls_ok'],
+        'calls_refused': st['calls_refused'],
+        'scrubber_trips': st['scrubber_trips'],
+        'notifications_sent': st['notifications_sent'],
+        'pending_notifications': len(st.get('notifications', [])),
+        'last_event_at': st['last_event_at'],
         'checked_at': _now_iso(),
     }

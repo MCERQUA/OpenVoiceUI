@@ -524,8 +524,8 @@ def oauth_status(cred_id):
 @vault_bp.route('/api/vault/connectors/<cred_id>/policy', methods=['GET'])
 def connector_policy_get(cred_id):
     """Read per-connector MCP scope policy (owner/admin only; never reachable by X-Agent-Key)."""
-    from services.mcp_connectors_proxy import get_connector_policy
-    username = _get_username()
+    from services.mcp_connectors_proxy import get_connector_policy, resolve_vault_tenant
+    username = resolve_vault_tenant() or _get_username()
     try:
         policy = get_connector_policy(username, cred_id)
     except ValueError as exc:
@@ -535,12 +535,22 @@ def connector_policy_get(cred_id):
 
 @vault_bp.route('/api/vault/connectors/<cred_id>/policy', methods=['PUT'])
 def connector_policy_put(cred_id):
-    """Toggle per-connector MCP read/write/destructive policy (owner/admin only)."""
-    from services.mcp_connectors_proxy import set_connector_policy
-    username = _get_username()
+    """Toggle per-connector MCP read/write/destructive policy (owner/admin only).
+
+    Accepts ONLY real JSON booleans for enabled/allow_write/allow_destructive
+    (never coerces strings like 'false' to True).
+    """
+    from services.mcp_connectors_proxy import resolve_vault_tenant, set_connector_policy
+    username = resolve_vault_tenant() or _get_username()
     body = request.get_json(silent=True)
     if not isinstance(body, dict):
         return jsonify({'error': 'JSON object body required', 'code': 'invalid_body'}), 400
+    for bool_key in ('enabled', 'allow_write', 'allow_destructive'):
+        if bool_key in body and not isinstance(body[bool_key], bool):
+            return jsonify({
+                'error': f'{bool_key} must be a JSON boolean (true or false)',
+                'code': 'invalid_policy_value',
+            }), 400
     try:
         policy = set_connector_policy(
             username,
@@ -552,7 +562,7 @@ def connector_policy_put(cred_id):
             denied_tools=body['denied_tools'] if 'denied_tools' in body else None,
         )
     except ValueError as exc:
-        return jsonify({'error': str(exc), 'code': 'invalid_connector'}), 400
+        return jsonify({'error': str(exc), 'code': 'invalid_policy_value'}), 400
     return jsonify({'ok': True, 'policy': policy})
 
 

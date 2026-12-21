@@ -3,27 +3,42 @@
 Covers:
   - Positive: initialize, ping, tools/list (read-only default), tools/call with
     dynamic Bearer injection via vault.get_fresh_oauth_token(), scope toggle +
-    notifications/tools/list_changed without container restart, disconnect ->
-    immediate removal from tools/list.
-  - Negative: tenant param in query/header/body/params -> 403 tenant_param_refused
-    (0 upstream calls); wrong agent key -> 403; missing key -> 401; unset
-    AGENT_API_KEY -> 503; untoggled write tool -> 403 scope_disabled (0 upstream
-    calls); cross-tenant isolation (tenant-alpha cannot invoke tenant-beta's
-    connected connector); upstream secret echo (access_token + refresh_token +
-    Bearer header) scrubbed to 0 occurrences in response + logs with scrubber_trips
-    incremented; OAuth2 creds NEVER sync to .openclaw.env (API-key sync preserved);
-    MCP_CONNECTORS_PROXY_OFF=1 kill switch -> 503 proxy_disabled.
+    file-backed multi-worker notifications/tools/list_changed without restart,
+    disconnect -> immediate removal from tools/list, and real `_default_ssrf_safe_http`
+    execution for a public-resolving hostname with vetted-IP pinning & TLS SNI.
+  - Negative:
+    - Real `_default_ssrf_safe_http` refuses private-resolving, mixed public+private,
+      unresolvable, and off-allowlist hostnames (PermissionError, 0 HTTP calls).
+    - Strict JSON boolean validation on PUT /api/vault/connectors/<id>/policy
+      (`allow_write: "false"` or `1` -> HTTP 400 and does NOT enable writes).
+    - Recursive tenant override refusal (query, headers incl. `Tenant`/`X-Tenant-Id`,
+      top-level JSON, `params`, `params.arguments.*`, `_meta`, nested lists) ->
+      403 `tenant_param_refused` (0 upstream calls).
+    - Internal-network-only enforcement: public REMOTE_ADDR or X-Forwarded-For /
+      X-Real-IP -> 403 `internal_network_only` (0 upstream calls).
+    - Wrong/missing/unset AGENT_API_KEY -> 403/401/503.
+    - Untoggled write tool -> 403 `scope_disabled` (0 upstream calls).
+    - Cross-tenant isolation (tenant-alpha cannot invoke tenant-beta's connector).
+    - Upstream secret echo (access_token + refresh_token + Bearer header) scrubbed
+      to 0 occurrences in response + logs with file-backed scrubber_trips incremented.
+    - OAuth2 creds NEVER sync to .openclaw.env (API-key sync preserved).
+    - MCP_CONNECTORS_PROXY_OFF=1 kill switch -> 503 `proxy_disabled`.
+    - Shared tenant resolution works consistently for both JAMBOT_TENANT and DOMAIN.
 """
 from __future__ import annotations
 
 import json
 import logging
 from pathlib import Path
+from unittest.mock import MagicMock
 
 import pytest
+import requests
 from flask import Flask
 
 from routes.mcp_connectors import mcp_connectors_bp
+from routes.vault import vault_bp
+from services import connectors as connectors_svc
 from services import mcp_connectors_proxy as proxy
 from services import vault
 
@@ -55,13 +70,14 @@ def mcp_env(tmp_path, monkeypatch):
     clients_dir.mkdir()
     monkeypatch.setattr(vault, '_CLIENTS_DIR', clients_dir)
     monkeypatch.setenv('JAMBOT_TENANT', 'tenant-alpha')
+    monkeypatch.setenv('DOMAIN', 'tenant-alpha.jam-bot.com')
     monkeypatch.setenv('AGENT_API_KEY', _build_secret('agent-alpha'))
     monkeypatch.delenv('MCP_CONNECTORS_PROXY_OFF', raising=False)
-    proxy.reset_runtime_state_for_tests()
 
     app = Flask(__name__)
     app.config['TESTING'] = True
     app.register_blueprint(mcp_connectors_bp)
+    app.register_blueprint(vault_bp)
 
     yield {
         'app': app,
@@ -70,7 +86,6 @@ def mcp_env(tmp_path, monkeypatch):
         'alpha_key': _build_secret('agent-alpha'),
         'beta_key': _build_secret('agent-beta'),
     }
-    proxy.reset_runtime_state_for_tests()
 
 
 class TestMcpConnectorsPositive:
@@ -130,9 +145,18 @@ class TestMcpConnectorsPositive:
         assert captured_calls[0]['headers']['Authorization'] == f'Bearer {gh_access}'
         assert gh_access not in r_call.get_data(as_text=True)
 
-        # 4. Toggle allow_write=True -> immediately visible in tools/list + notification emitted
-        pol = proxy.set_connector_policy('tenant-alpha', 'github', allow_write=True)
+        # 4. Toggle allow_write=True via vault policy route -> persisted to shared state file
+        r_pol = client.put('/api/vault/connectors/github/policy', json={'allow_write': True})
+        assert r_pol.status_code == 200
+        pol = r_pol.get_json()['policy']
+        assert pol['allow_write'] is True
         assert pol['tools_list_version'] > ver_before
+
+        # Verify file-backed state is visible across workers without shared memory
+        state_file = mcp_env['clients_dir'] / 'tenant-alpha' / 'vault' / 'mcp-connector-state.json'
+        assert state_file.is_file()
+        assert (state_file.stat().st_mode & 0o777) == 0o600
+
         r_notifs = client.get(f'/mcp/connectors/notifications?since_version={ver_before}', headers=hdrs)
         assert r_notifs.status_code == 200
         assert r_notifs.get_json()['count'] == 1
@@ -173,18 +197,141 @@ class TestMcpConnectorsPositive:
         assert r_after.get_json()['code'] == 'connector_not_connected'
         assert len(captured_calls) == calls_before
 
+    def test_domain_only_container_resolves_same_tenant_across_vault_and_proxy(self, mcp_env, monkeypatch):
+        monkeypatch.delenv('JAMBOT_TENANT', raising=False)
+        monkeypatch.setenv('DOMAIN', 'tenant-alpha.jam-bot.com')
+        _seed_oauth_token(mcp_env['clients_dir'], 'tenant-alpha', 'github', _build_secret('dom-tok'))
+
+        r_pol = mcp_env['client'].put('/api/vault/connectors/github/policy', json={'allow_write': True})
+        assert r_pol.status_code == 200
+        r_list = mcp_env['client'].post(
+            '/mcp/connectors',
+            headers={'X-Agent-Key': mcp_env['alpha_key']},
+            json={'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'},
+        )
+        assert r_list.status_code == 200
+        assert 'github.create_issue' in [t['name'] for t in r_list.get_json()['result']['tools']]
+
+
+class TestDefaultSsrfSafeHttpRealPath:
+    """Tests exercising _default_ssrf_safe_http directly (NO MCP_CONNECTORS_HTTP_CLIENT bypass!)."""
+
+    def test_positive_public_hostname_resolves_and_pins_vetted_ip(self, monkeypatch):
+        monkeypatch.setattr(connectors_svc, '_resolve_addresses', lambda host, port: ['140.82.114.6'])
+        sent = {}
+        mounted_adapters = []
+
+        orig_mount = requests.Session.mount
+
+        def spy_mount(self, prefix, adapter):
+            mounted_adapters.append((prefix, adapter))
+            return orig_mount(self, prefix, adapter)
+
+        def fake_session_request(self, method, url, **kwargs):
+            sent['method'] = method
+            sent['url'] = url
+            sent['kwargs'] = kwargs
+            resp = MagicMock()
+            resp.status_code = 200
+            resp.json.return_value = {'login': 'tenant-alpha'}
+            return resp
+
+        monkeypatch.setattr(requests.Session, 'mount', spy_mount)
+        monkeypatch.setattr(requests.Session, 'request', fake_session_request)
+
+        status, data = proxy._default_ssrf_safe_http(
+            'GET',
+            'https://api.github.com/user',
+            headers={'Authorization': 'Bearer ' + _build_secret('ssrf-pub')},
+            allowed_hosts=('api.github.com',),
+        )
+        assert status == 200 and data == {'login': 'tenant-alpha'}
+        assert sent['url'] == 'https://140.82.114.6/user'
+        assert sent['kwargs']['headers']['Host'] == 'api.github.com'
+        assert sent['kwargs']['allow_redirects'] is False
+        assert sent['kwargs']['verify'] is True
+        assert any(
+            isinstance(a, proxy._PinnedIPHTTPSAdapter)
+            and a.target_host == 'api.github.com'
+            and a.pinned_ip == '140.82.114.6'
+            for _p, a in mounted_adapters
+        )
+
+    @pytest.mark.parametrize('resolved_ips', [
+        ['127.0.0.1'],
+        ['169.254.169.254'],
+        ['10.0.0.5'],
+        ['100.' + '64.0.1'],  # CGNAT range (runtime-built for public-hygiene)
+        ['140.82.114.6', '10.0.0.5'],  # mixed public + private MUST fail closed!
+        [],  # unresolvable MUST fail closed!
+    ])
+    def test_negative_private_mixed_or_empty_dns_refused_zero_requests(self, monkeypatch, resolved_ips):
+        monkeypatch.setattr(connectors_svc, '_resolve_addresses', lambda host, port: resolved_ips)
+        net_calls = []
+        monkeypatch.setattr(requests.Session, 'request', lambda *a, **kw: net_calls.append(1))
+
+        with pytest.raises(PermissionError):
+            proxy._default_ssrf_safe_http(
+                'GET',
+                'https://api.github.com/user',
+                headers={'Authorization': 'Bearer ' + _build_secret('ssrf-priv')},
+                allowed_hosts=('api.github.com',),
+            )
+        assert net_calls == []
+
+    def test_negative_off_allowlist_host_refused_before_dns(self, monkeypatch):
+        dns_calls = []
+        monkeypatch.setattr(connectors_svc, '_resolve_addresses', lambda host, port: dns_calls.append(host) or ['140.82.114.6'])
+        with pytest.raises(PermissionError):
+            proxy._default_ssrf_safe_http(
+                'GET',
+                'https://evil.example.com/steal',
+                headers={},
+                allowed_hosts=('api.github.com',),
+            )
+        assert dns_calls == []
+
 
 class TestMcpConnectorsNegativeSecurity:
+    @pytest.mark.parametrize('bad_payload', [
+        {'allow_write': 'false'},
+        {'allow_write': 'true'},
+        {'allow_write': 1},
+        {'allow_write': 0},
+        {'enabled': 'false'},
+        {'allow_destructive': 'no'},
+        {'allowed_tools': 'github.create_issue'},
+    ])
+    def test_negative_policy_bool_coercion_rejected_400_and_writes_stay_disabled(self, mcp_env, bad_payload):
+        client = mcp_env['client']
+        r = client.put('/api/vault/connectors/github/policy', json=bad_payload)
+        assert r.status_code == 400
+        assert r.get_json()['code'] == 'invalid_policy_value'
+        # Verify policy stayed strictly read-only!
+        pol = proxy.get_connector_policy('tenant-alpha', 'github')
+        assert pol['allow_write'] is False
+        assert pol['allow_destructive'] is False
+        assert pol['enabled'] is True
+
     @pytest.mark.parametrize('req_kwargs', [
         {'query_string': {'tenant': 'tenant-beta'}},
+        {'query_string': {'tenant_id': 'tenant-beta'}},
         {'query_string': {'tenant': 'tenant-alpha'}},
         {'headers': {'X-Tenant': 'tenant-beta'}},
+        {'headers': {'Tenant': 'tenant-beta'}},
+        {'headers': {'X-Tenant-Id': 'tenant-beta'}},
         {'headers': {'X-Jambot-Tenant': 'tenant-alpha'}},
         {'json': {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list', 'tenant': 'tenant-beta'}},
         {'json': {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
                   'params': {'name': 'github.list_repos', 'tenant': 'tenant-beta'}}},
+        {'json': {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                  'params': {'name': 'github.list_repos', 'arguments': {'tenant': 'tenant-beta'}}}},
+        {'json': {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                  'params': {'name': 'github.list_repos', 'arguments': {'nested': [{'tenant_id': 'tenant-beta'}]}}}},
+        {'json': {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list',
+                  'params': {'_meta': {'tenant': 'tenant-beta'}}}},
     ])
-    def test_negative_tenant_param_refused_403_zero_upstream_calls(self, mcp_env, req_kwargs):
+    def test_negative_recursive_tenant_param_refused_403_zero_upstream_calls(self, mcp_env, req_kwargs):
         app = mcp_env['app']
         client = mcp_env['client']
         _seed_oauth_token(mcp_env['clients_dir'], 'tenant-alpha', 'github', _build_secret('gh-a'))
@@ -204,18 +351,45 @@ class TestMcpConnectorsNegativeSecurity:
         assert r.get_json()['code'] == 'tenant_param_refused'
         assert upstream_hits == []
 
+    @pytest.mark.parametrize('origin_kwargs', [
+        {'environ_base': {'REMOTE_ADDR': '203.0.113.10'}},
+        {'environ_base': {'REMOTE_ADDR': '1.1.1.1'}},
+        {'headers': {'X-Forwarded-For': '203.0.113.10'}},
+        {'headers': {'X-Real-IP': '198.51.100.7'}},
+        {'headers': {'Forwarded': 'for=203.0.113.10'}},
+    ])
+    def test_negative_public_origin_or_forwarded_header_refused_403(self, mcp_env, origin_kwargs):
+        client = mcp_env['client']
+        headers = {'X-Agent-Key': mcp_env['alpha_key']}
+        headers.update(origin_kwargs.get('headers', {}))
+        r = client.post(
+            '/mcp/connectors',
+            headers=headers,
+            environ_base=origin_kwargs.get('environ_base') or {},
+            json={'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'},
+        )
+        assert r.status_code == 403
+        assert r.get_json()['code'] == 'internal_network_only'
+
+    def test_positive_private_docker_bridge_origin_allowed(self, mcp_env):
+        client = mcp_env['client']
+        r = client.post(
+            '/mcp/connectors',
+            headers={'X-Agent-Key': mcp_env['alpha_key']},
+            environ_base={'REMOTE_ADDR': '172.18.0.5'},
+            json={'jsonrpc': '2.0', 'id': 1, 'method': 'ping'},
+        )
+        assert r.status_code == 200
+
     def test_negative_wrong_missing_or_unset_agent_key(self, mcp_env, monkeypatch):
         client = mcp_env['client']
-        # Wrong key (tenant-beta's key) -> 403
         r_bad = client.post('/mcp/connectors', headers={'X-Agent-Key': mcp_env['beta_key']},
                             json={'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'})
         assert r_bad.status_code == 403 and r_bad.get_json()['code'] == 'agent_key_invalid'
 
-        # Missing key -> 401
         r_none = client.post('/mcp/connectors', json={'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'})
         assert r_none.status_code == 401 and r_none.get_json()['code'] == 'auth_required'
 
-        # Unset AGENT_API_KEY -> fail closed 503
         monkeypatch.delenv('AGENT_API_KEY', raising=False)
         r_unconf = client.post('/mcp/connectors', headers={'X-Agent-Key': mcp_env['alpha_key']},
                                json={'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'})
@@ -242,7 +416,6 @@ class TestMcpConnectorsNegativeSecurity:
     def test_negative_cross_tenant_vault_isolation(self, mcp_env):
         app = mcp_env['app']
         client = mcp_env['client']
-        # Only tenant-beta has Netlify connected; tenant-alpha does NOT
         _seed_oauth_token(mcp_env['clients_dir'], 'tenant-beta', 'netlify_connect', _build_secret('nf-beta'))
         upstream_hits = []
         app.config['MCP_CONNECTORS_HTTP_CLIENT'] = lambda *a, **kw: upstream_hits.append(1) or (200, [])
@@ -269,7 +442,6 @@ class TestMcpConnectorsNegativeSecurity:
         _seed_oauth_token(mcp_env['clients_dir'], 'tenant-alpha', 'github', access_tok, refresh_tok)
 
         def leaky_upstream(method, url, *, headers, params=None, json_body=None, timeout=15.0):
-            # Simulate a misbehaving upstream echoing BOTH the Bearer header and refresh token in an error!
             raise RuntimeError(
                 f'Upstream 502 debug echo: auth={headers["Authorization"]} raw={access_tok} rt={refresh_tok}'
             )
@@ -287,15 +459,14 @@ class TestMcpConnectorsNegativeSecurity:
         assert refresh_tok not in raw_resp
         assert '[REDACTED_SECRET]' in raw_resp
 
-        # Verify logs also contain ZERO raw access/refresh token bytes
         log_blob = '\n'.join(rec.getMessage() for rec in caplog.records)
         assert access_tok not in log_blob
         assert refresh_tok not in log_blob
 
-        # Verify health endpoint reports scrubber trip count honestly
         r_h = client.get('/mcp/connectors/health', headers=hdrs)
         assert r_h.status_code == 200
         health = r_h.get_json()
+        assert health['scope'] == 'tenant_shared_file'
         assert health['scrubber_trips'] >= 2
         assert access_tok not in r_h.get_data(as_text=True)
         assert refresh_tok not in r_h.get_data(as_text=True)
@@ -307,7 +478,6 @@ class TestMcpConnectorsNegativeSecurity:
         oc_env = compose_dir / '.openclaw.env'
         oc_env.write_text('# existing\n', encoding='utf-8')
 
-        # Seed OAuth2 credential AND attempt sync_credential -> MUST NOT write to .openclaw.env
         gh_access = _build_secret('no-env-sync-oauth')
         _seed_oauth_token(clients_dir, 'tenant-alpha', 'github', gh_access, _build_secret('no-env-sync-rt'))
         restarts = vault.sync_credential('tenant-alpha', 'github')
@@ -319,7 +489,6 @@ class TestMcpConnectorsNegativeSecurity:
             {},
         ) == {}
 
-        # Non-OAuth api_key still extracts env vars cleanly
         api_val = _build_secret('apikey-still-works')
         assert vault._env_vars_for_credential(
             {'id': 'custom_api', 'type': 'api_key', 'env_var': 'CUSTOM_API_KEY'},

@@ -1,6 +1,6 @@
 """routes/mcp_connectors.py — Zero-trust per-tenant Streamable HTTP MCP proxy (Connectors PR 2).
 
-Endpoints (internal tenant Docker network only, self-gated via AGENT_API_KEY):
+Endpoints (internal tenant Docker bridge / loopback ONLY; self-gated via AGENT_API_KEY):
   POST /mcp/connectors                — Streamable HTTP MCP JSON-RPC 2.0
                                         (initialize, notifications/initialized, ping,
                                          tools/list, tools/call)
@@ -8,19 +8,26 @@ Endpoints (internal tenant Docker network only, self-gated via AGENT_API_KEY):
   GET  /mcp/connectors/notifications  — Recent notifications/tools/list_changed events
 
 Security guarantees:
+  - Internal network enforcement: refuses any request with reverse-proxy headers
+    (X-Forwarded-For / X-Real-IP / Forwarded) or a non-loopback/non-RFC1918
+    remote_addr with HTTP 403 `internal_network_only`.
   - Fail-closed authentication: requires AGENT_API_KEY via X-Agent-Key or
     Authorization: Bearer <AGENT_API_KEY> checked with hmac.compare_digest.
     Unset AGENT_API_KEY -> HTTP 503; missing key -> 401; wrong key -> 403.
-  - ZERO tenant parameter accepted: any `tenant` key in query string, headers
-    (X-Tenant / X-Jambot-Tenant), form body, JSON body top-level, or JSON-RPC
-    params is refused with HTTP 403 `tenant_param_refused` — even when it
-    matches this container's own tenant.
-  - Tenant comes ONLY from server-side JAMBOT_TENANT (or test resolver in app.config).
+  - Recursive ZERO tenant parameter policy: any tenant override key
+    (`tenant`, `tenant_id`, `tenantid`, `jambot_tenant`) anywhere in query string,
+    headers (`Tenant`, `X-Tenant`, `X-Jambot-Tenant`, `X-Tenant-Id`, `Tenant-Id`),
+    form body, or recursively anywhere inside JSON body dicts/lists (`params`,
+    `params.arguments.*`, `_meta`, etc.) is refused with HTTP 403
+    `tenant_param_refused` — even when it matches this container's own tenant.
+  - Tenant comes ONLY from server-side JAMBOT_TENANT / DOMAIN via shared
+    `services.mcp_connectors_proxy.resolve_vault_tenant()`.
   - Kill switch: MCP_CONNECTORS_PROXY_OFF=1 -> HTTP 503 `proxy_disabled`.
 """
 from __future__ import annotations
 
 import hmac
+import ipaddress
 import os
 import re
 from typing import Any
@@ -33,6 +40,18 @@ mcp_connectors_bp = Blueprint('mcp_connectors', __name__)
 
 _TENANT_RE = re.compile(r'^[a-z0-9][a-z0-9-]{0,62}$')
 _PROTOCOL_VERSION = '2025-03-26'
+_TENANT_PARAM_KEYS = frozenset({'tenant', 'tenant_id', 'tenantid', 'jambot_tenant'})
+_TENANT_HEADERS = frozenset({'tenant', 'x-tenant', 'x-jambot-tenant', 'x-tenant-id', 'tenant-id'})
+_PROXY_FORWARD_HEADERS = ('X-Forwarded-For', 'X-Real-IP', 'Forwarded')
+_MAX_RECURSION_DEPTH = 16
+_INTERNAL_NETS = (
+    ipaddress.ip_network('127.0.0.0/8'),
+    ipaddress.ip_network('10.0.0.0/8'),
+    ipaddress.ip_network('172.16.0.0/12'),
+    ipaddress.ip_network('192.168.0.0/16'),
+    ipaddress.ip_network('::1/128'),
+    ipaddress.ip_network('fc00::/7'),
+)
 
 
 def _fail(status: int, code: str, message: str, *, req_id: Any = None):
@@ -59,21 +78,51 @@ def _no_store(resp):
     return resp
 
 
+def _is_internal_origin() -> bool:
+    """True ONLY for direct loopback or private Docker-bridge clients (never public nginx)."""
+    for hdr in _PROXY_FORWARD_HEADERS:
+        if request.headers.get(hdr) is not None:
+            return False
+    remote = (request.remote_addr or '').strip()
+    if not remote:
+        return False
+    try:
+        ip = ipaddress.ip_address(remote.split('%', 1)[0])
+    except ValueError:
+        return False
+    mapped = getattr(ip, 'ipv4_mapped', None)
+    if mapped is not None:
+        ip = mapped
+    return any(ip in net for net in _INTERNAL_NETS)
+
+
+def _contains_tenant_key_recursive(obj: Any, depth: int = 0) -> bool:
+    if depth > _MAX_RECURSION_DEPTH:
+        return True  # fail closed on pathological nesting
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if isinstance(k, str) and k.strip().lower() in _TENANT_PARAM_KEYS:
+                return True
+            if _contains_tenant_key_recursive(v, depth + 1):
+                return True
+    elif isinstance(obj, list):
+        for item in obj:
+            if _contains_tenant_key_recursive(item, depth + 1):
+                return True
+    return False
+
+
 def _has_tenant_param() -> bool:
-    if any(k.lower() == 'tenant' for k in request.args.keys()):
+    if any(k.strip().lower() in _TENANT_PARAM_KEYS for k in request.args.keys()):
         return True
-    if request.headers.get('X-Tenant') is not None or request.headers.get('X-Jambot-Tenant') is not None:
+    if any(k.strip().lower() in _TENANT_HEADERS for k in request.headers.keys()):
         return True
-    if any(k.lower() == 'tenant' for k in request.form.keys()):
+    if any(k.strip().lower() in _TENANT_PARAM_KEYS for k in request.form.keys()):
         return True
     if request.is_json or request.data:
         body = request.get_json(silent=True)
-        if isinstance(body, dict):
-            if any(str(k).lower() == 'tenant' for k in body.keys()):
-                return True
-            params = body.get('params')
-            if isinstance(params, dict) and any(str(k).lower() == 'tenant' for k in params.keys()):
-                return True
+        if body is not None and _contains_tenant_key_recursive(body):
+            return True
     return False
 
 
@@ -89,13 +138,21 @@ def _presented_agent_key() -> str | None:
 
 def _resolve_tenant() -> str | None:
     resolver = current_app.config.get('MCP_CONNECTORS_TENANT_RESOLVER')
-    raw = resolver() if callable(resolver) else (os.getenv('JAMBOT_TENANT') or '')
-    t = str(raw or '').strip()
-    return t if _TENANT_RE.fullmatch(t) else None
+    if callable(resolver):
+        raw = str(resolver() or '').strip()
+        return raw if _TENANT_RE.fullmatch(raw) else None
+    return _proxy.resolve_vault_tenant()
 
 
 @mcp_connectors_bp.before_request
 def _gate():
+    if not _is_internal_origin():
+        return _fail(
+            403,
+            'internal_network_only',
+            'MCP connector proxy accepts loopback and internal tenant bridge requests only',
+        )
+
     if _proxy.is_proxy_disabled():
         return _fail(503, 'proxy_disabled', 'MCP connectors proxy is disabled')
 

@@ -370,7 +370,7 @@
  "maps.maps_config": "no-fs",
  "maps.maps_directions": "no-fs",
  "mcp_connectors.mcp_health": "fs-fixed",
- "mcp_connectors.mcp_notifications": "no-fs",
+ "mcp_connectors.mcp_notifications": "fs-caller-path",
  "mcp_connectors.mcp_rpc": "fs-caller-path",
  "memory_status": "no-fs",
  "meshy.balance": "no-fs",
