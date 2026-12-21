@@ -1,10 +1,10 @@
 """
 Connectors PR 1 (host 2026-12-21-538) controls:
-  1. HMAC-signed, expiring, single-use OAuth relay `state` (unsigned/expired/replayed -> 403, 0 redirects).
-  2. AES-256-GCM per-tenant DEK wrapped by a host-only KEK OUTSIDE /mnt/clients/<t>/vault.
+  1. HMAC-signed, expiring, single-use OAuth relay `state` (unsigned/expired/replayed/corrupt nonce store -> 403, 0 redirects).
+  2. AES-256-GCM per-tenant DEK wrapped by a host-only KEK OUTSIDE `<clients-root>/<tenant>/vault`.
      - Cross-tenant negative control: tenant-alpha key CANNOT decrypt tenant-beta ciphertext.
-     - KEK-inside-vault negative control: refused fail-closed.
-     - Legacy plaintext migration writes immutable `.bak-<stamp>`, never overwrites or deletes.
+     - KEK-inside-vault and KEK-inside-clients-root negative controls: refused fail-closed.
+     - Legacy plaintext migration writes immutable `.bak-<stamp>` strictly inside `_oauth_refresh_lock`, never overwrites or deletes.
   3. Per-tenant per-credential `fcntl.flock` refresh-token rotation lock (4 concurrent threads -> 1 upstream refresh).
   4. Synthetic tenant IDs ONLY (`tenant-alpha`, `tenant-beta`); zero secrets or real client names.
 """
@@ -209,6 +209,16 @@ class TestSignedRelayState:
         pr1_env.monkeypatch.delenv('OAUTH_RELAY_SIGNING_KEY', raising=False)
         assert pr1_env.vault.build_oauth_url('quickbooks', 'tenant-alpha', 'tenant-alpha.jam-bot.com') is None
 
+    @pytest.mark.parametrize('corrupt_content', ['{not valid json', '["a-list-not-dict"]', ''])
+    def test_negative_corrupt_nonce_store_fails_closed_403(self, pr1_env, corrupt_content):
+        pr1_env.nonce_store_file.write_text(corrupt_content, encoding='utf-8')
+        st = pr1_env.connectors.sign_relay_state(
+            'tenant-alpha.jam-bot.com', 'quickbooks', 'tenant-alpha', 'nonce-corrupt-001', ttl_s=300
+        )
+        r = pr1_env.client.get('/api/vault/oauth/relay/intuit', query_string={'code': 'c', 'state': st})
+        assert r.status_code == 403
+        assert 'Location' not in r.headers
+
 
 # ---------------------------------------------------------------------------
 # 2. AES-256-GCM per-tenant DEK + host-only KEK + .bak-<stamp> migration
@@ -269,6 +279,15 @@ class TestVaultEncryptionAndIsolation:
         alpha_dir = pr1_env.vault._vault_dir('tenant-alpha')
         bad_kek = alpha_dir / 'vault-kek.key'
         bad_kek.write_text(_runtime_hex_key(b'bad-kek-inside-vault'), encoding='utf-8')
+        pr1_env.monkeypatch.setenv('VAULT_KEK_PATH', str(bad_kek))
+        with pytest.raises(pr1_env.vault_crypto.VaultCryptoError, match='OUTSIDE'):
+            pr1_env.vault_crypto.load_kek(alpha_dir)
+
+    def test_negative_kek_inside_configured_clients_root_is_refused(self, pr1_env):
+        alpha_dir = pr1_env.vault._vault_dir('tenant-alpha')
+        pr1_env.monkeypatch.setenv('OVU_CLIENTS_ROOT', str(pr1_env.clients))
+        bad_kek = pr1_env.clients / 'shared-kek.key'
+        bad_kek.write_text(_runtime_hex_key(b'bad-kek-inside-clients-root'), encoding='utf-8')
         pr1_env.monkeypatch.setenv('VAULT_KEK_PATH', str(bad_kek))
         with pytest.raises(pr1_env.vault_crypto.VaultCryptoError, match='OUTSIDE'):
             pr1_env.vault_crypto.load_kek(alpha_dir)
@@ -373,3 +392,55 @@ class TestRefreshRotationFlock:
         decrypted = pr1_env.vault_crypto.read_oauth_token_file('tenant-alpha', 'quickbooks', token_path, alpha_dir)
         assert decrypted['refresh_token'] == 'single-use-rt-v2'
         assert decrypted['access_token'] == 'fresh-access-v2'
+
+    def test_negative_legacy_migrate_on_read_runs_inside_lock_never_loses_rotated_rt(self, pr1_env):
+        """Regression guard (host 560 #6): a legacy plaintext token hit concurrently
+        by get_oauth_status() and 4 expired get_fresh_oauth_token() callers must
+        migrate strictly inside _oauth_refresh_lock so the rotated refresh_token
+        is NEVER overwritten by a stale unlocked migration."""
+        alpha_dir = pr1_env.vault._vault_dir('tenant-alpha')
+        token_path = pr1_env.vault._vault_oauth_path('tenant-alpha', 'quickbooks')
+        legacy = {
+            'access_token': 'legacy-expired-v1',
+            'refresh_token': 'legacy-rt-v1',
+            'expires_at': '2000-01-01T00:00:00+00:00',
+            'connected_account': 'books@alpha.example',
+        }
+        token_path.write_text(json.dumps(legacy, indent=2), encoding='utf-8')
+
+        # Read-only status check MUST NOT migrate/write outside lock
+        st = pr1_env.vault.get_oauth_status('tenant-alpha', 'quickbooks')
+        assert st['connected'] is True
+        assert 'legacy-expired-v1' in token_path.read_text(encoding='utf-8')
+        assert list(token_path.parent.glob('quickbooks.json.bak-*')) == []
+
+        # Concurrent get_fresh_oauth_token callers must serialize migration + refresh
+        calls = []
+        call_lock = threading.Lock()
+
+        def fake_post(url, data=None, **kwargs):
+            time.sleep(0.06)
+            with call_lock:
+                calls.append((data or {}).get('refresh_token'))
+            return _FakeResp(200, {
+                'access_token': 'fresh-access-after-legacy',
+                'refresh_token': 'rotated-rt-after-legacy',
+                'expires_in': 3600,
+            })
+
+        pr1_env.monkeypatch.setattr(pr1_env.vault.requests, 'post', fake_post)
+        barrier = threading.Barrier(4)
+
+        def worker():
+            barrier.wait()
+            return pr1_env.vault.get_fresh_oauth_token('tenant-alpha', 'quickbooks')
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            res = list(pool.map(lambda _: worker(), range(4)))
+
+        assert res == ['fresh-access-after-legacy'] * 4
+        assert calls == ['legacy-rt-v1']
+        assert len(list(token_path.parent.glob('quickbooks.json.bak-*'))) == 1
+        final = pr1_env.vault_crypto.read_oauth_token_file('tenant-alpha', 'quickbooks', token_path, alpha_dir)
+        assert final['refresh_token'] == 'rotated-rt-after-legacy'
+        assert final['access_token'] == 'fresh-access-after-legacy'

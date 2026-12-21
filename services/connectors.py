@@ -639,10 +639,13 @@ class RelayNonceStore:
             if self.path.is_file():
                 try:
                     loaded = json.loads(self.path.read_text(encoding='utf-8'))
-                    if isinstance(loaded, dict):
-                        store = loaded
-                except Exception:
-                    store = {}
+                except Exception as exc:
+                    logger.error('[connectors] Corrupt/unreadable relay nonce store %s — failing closed: %s', self.path, exc)
+                    return False
+                if not isinstance(loaded, dict):
+                    logger.error('[connectors] Non-dict relay nonce store %s — failing closed', self.path)
+                    return False
+                store = loaded
             # Prune expired entries
             store = {k: v for k, v in store.items() if isinstance(v, (int, float)) and v >= now_ts}
             if digest in store:

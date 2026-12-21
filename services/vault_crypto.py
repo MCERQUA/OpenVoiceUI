@@ -6,10 +6,11 @@ Security invariants (Connectors PR 1 / host 2026-12-21-538):
     stored wrapped inside `<vault_dir>/.dek-wrap.json` (mode 0600) with
     tenant-bound AAD (`jambot-dek-wrap:v1:<tenant>`).
   - The Key Encryption Key (KEK) lives at a host-only path OUTSIDE
-    `/mnt/clients/<t>/vault` (configured via `VAULT_KEK_PATH`, default
-    `/etc/jambot/vault-kek.key`). It is NEVER read from a tenant compose `.env`,
-    repo, or fixture, and `validate_kek_path()` refuses any KEK path inside the
-    vault directory or `/mnt/clients`.
+    `<clients-root>/<tenant>/vault` (configured via `VAULT_KEK_PATH`, default
+    `/etc/jambot/vault-kek/vault-kek.key`). It is NEVER read from a tenant
+    compose `.env`, repo, or fixture, and `validate_kek_path()` refuses any KEK
+    path inside the tenant vault directory or configured `<clients-root>`
+    (`OVU_CLIENTS_ROOT` / `VAULT_FORBIDDEN_KEK_ROOT`).
   - Every encrypted OAuth token blob authenticates BOTH `tenant` and `cred_id`
     via AES-256-GCM AAD (`jambot-oauth-token:v1:<tenant>:<cred_id>`), so
     `tenant-alpha`'s key can NEVER decrypt `tenant-beta`'s ciphertext even if
@@ -35,8 +36,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 ENVELOPE_FORMAT = 'aes-256-gcm-v1'
 DEK_WRAP_FORMAT = 'jambot-dek-wrap-v1'
-DEFAULT_KEK_PATH = '/etc/jambot/vault-kek.key'
-_CLIENTS_FORBIDDEN_PREFIX = Path('/mnt/clients')
+DEFAULT_KEK_PATH = '/etc/jambot/vault-kek/vault-kek.key'
 
 
 class VaultCryptoError(RuntimeError):
@@ -104,8 +104,27 @@ def _is_relative_to(child: Path, parent: Path) -> bool:
         return False
 
 
+def _forbidden_kek_roots() -> list[Path]:
+    """Return configured client data roots that must NEVER hold the host KEK."""
+    roots: list[Path] = []
+    try:
+        from services.paths import clients_root
+        cr = clients_root()
+        if cr is not None:
+            roots.append(cr.resolve(strict=False))
+    except Exception:
+        pass
+    extra = os.environ.get('VAULT_FORBIDDEN_KEK_ROOT', '').strip()
+    if extra:
+        for item in extra.split(os.pathsep):
+            item = item.strip()
+            if item:
+                roots.append(Path(item).resolve(strict=False))
+    return roots
+
+
 def validate_kek_path(kek_path: Path, vault_dir: Path) -> Path:
-    """Refuse any KEK stored inside the tenant vault or under /mnt/clients."""
+    """Refuse any KEK stored inside the tenant vault or configured <clients-root>."""
     resolved_kek = kek_path.resolve(strict=False)
     resolved_vault = vault_dir.resolve(strict=False)
     vault_parent = resolved_vault.parent  # <clients-root>/<tenant>
@@ -118,10 +137,11 @@ def validate_kek_path(kek_path: Path, vault_dir: Path) -> Path:
         raise VaultCryptoError(
             f'KEK path {resolved_kek} must live OUTSIDE tenant directory {vault_parent}'
         )
-    if _is_relative_to(resolved_kek, _CLIENTS_FORBIDDEN_PREFIX):
-        raise VaultCryptoError(
-            f'KEK path {resolved_kek} must live OUTSIDE {_CLIENTS_FORBIDDEN_PREFIX}'
-        )
+    for forbidden_root in _forbidden_kek_roots():
+        if _is_relative_to(resolved_kek, forbidden_root):
+            raise VaultCryptoError(
+                f'KEK path {resolved_kek} must live OUTSIDE clients root {forbidden_root}'
+            )
     return resolved_kek
 
 

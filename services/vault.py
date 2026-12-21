@@ -326,8 +326,12 @@ def _oauth_refresh_lock(username: str, cred_id: str):
             os.close(fd)
 
 
-def _read_oauth_token(username: str, cred_id: str, *, auto_migrate: bool = True) -> dict:
-    """Read + decrypt a per-tenant OAuth token (fail-closed on crypto errors)."""
+def _read_oauth_token(username: str, cred_id: str, *, auto_migrate: bool = False) -> dict:
+    """Read + decrypt a per-tenant OAuth token (fail-closed on crypto errors).
+
+    Defaults to `auto_migrate=False` so read-only callers outside
+    `_oauth_refresh_lock` NEVER write to disk or race a concurrent refresh.
+    """
     token_path = _vault_oauth_path(username, cred_id)
     if not _safe_exists(token_path):
         return {}
@@ -343,6 +347,30 @@ def _read_oauth_token(username: str, cred_id: str, *, auto_migrate: bool = True)
     except VaultCryptoError as exc:
         logger.error('[vault] Failed to decrypt OAuth token %s/%s: %s', username, cred_id, exc)
         return {}
+
+
+def _needs_plaintext_migration(username: str, cred_id: str) -> bool:
+    """True when the on-disk token file is legacy plaintext and a host KEK is active."""
+    token_path = _vault_oauth_path(username, cred_id)
+    if not _safe_exists(token_path):
+        return False
+    from services.vault_crypto import VaultCryptoError, is_encrypted_envelope, load_kek
+    try:
+        if load_kek(_vault_dir(username)) is None:
+            return False
+        raw = json.loads(token_path.read_text(encoding='utf-8'))
+    except (VaultCryptoError, OSError, ValueError):
+        return False
+    return isinstance(raw, dict) and bool(raw) and not is_encrypted_envelope(raw)
+
+
+def _migrate_oauth_token_locked(username: str, cred_id: str) -> dict:
+    """Migrate a legacy plaintext token to AES-256-GCM strictly inside _oauth_refresh_lock.
+
+    Re-reads inside the lock so a concurrent refresh rotation is never overwritten.
+    """
+    with _oauth_refresh_lock(username, cred_id):
+        return _read_oauth_token(username, cred_id, auto_migrate=True)
 
 
 def _write_oauth_token(username: str, cred_id: str, token_file: dict) -> Path:
@@ -1956,23 +1984,29 @@ def get_fresh_oauth_token(username: str, cred_id: str) -> Optional[str]:
     """
     Get a fresh OAuth access token, auto-refreshing if expired.
     Uses per-tenant per-credential fcntl.flock with double-checked re-read so
-    concurrent callers never race rotating refresh tokens (e.g. Intuit QBO).
+    concurrent callers never race rotating refresh tokens (e.g. Intuit QBO)
+    and legacy plaintext migration NEVER runs outside the lock.
     Returns the access_token string or None.
     """
     token_path = _vault_oauth_path(username, cred_id)
     if not _safe_exists(token_path):
         return None
 
-    token_data = _read_oauth_token(username, cred_id)
+    # Read-only fast path (NEVER mutates disk outside _oauth_refresh_lock).
+    token_data = _read_oauth_token(username, cred_id, auto_migrate=False)
     fresh, access = _token_fresh(token_data)
     if fresh:
+        if _needs_plaintext_migration(username, cred_id):
+            token_data = _migrate_oauth_token_locked(username, cred_id)
+            _, access = _token_fresh(token_data)
         return access
     if not token_data.get('access_token'):
         return None
 
     with _oauth_refresh_lock(username, cred_id):
         # Double-check after acquiring lock: another worker may have rotated/refreshed already.
-        token_data = _read_oauth_token(username, cred_id)
+        # Legacy plaintext migration (if any) happens safely here inside the lock.
+        token_data = _read_oauth_token(username, cred_id, auto_migrate=True)
         fresh, access = _token_fresh(token_data)
         if fresh:
             return access
