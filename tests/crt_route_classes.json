@@ -491,6 +491,7 @@
  "vault.sync_all_endpoint": "no-fs",
  "vault.sync_one_endpoint": "no-fs",
  "vault.test_credential_endpoint": "no-fs",
+ "vault.toggle_connector_enabled": "no-fs",
  "vault.update_credential": "no-fs",
  "vision.delete_face": "fs-caller-path",
  "vision.identify_face": "fs-caller-path",
