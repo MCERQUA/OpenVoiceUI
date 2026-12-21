@@ -2166,8 +2166,51 @@ def disconnect_oauth(username: str, cred_id: str):
         pass
 
 
+def _read_vault_strict(username: str) -> tuple[Optional[dict], bool]:
+    """Read credentials.json distinguishing missing vs corrupt/unreadable.
+
+    Returns (vault_dict_or_None, is_corrupt):
+      - Missing file -> ({}, False)
+      - Non-regular path (dir/symlink), unreadable, bad JSON, or non-dict -> (None, True)
+    """
+    p = _vault_creds_path(username)
+    try:
+        st = os.lstat(p)
+    except FileNotFoundError:
+        return {}, False
+    except OSError:
+        return None, True
+    if not stat.S_ISREG(st.st_mode):
+        return None, True
+    try:
+        data = json.loads(p.read_text(encoding='utf-8'))
+    except Exception:
+        return None, True
+    if not isinstance(data, dict):
+        return None, True
+    if 'credentials' in data and not isinstance(data['credentials'], dict):
+        return None, True
+    return data, False
+
+
+def _entry_enabled_strict(vault_data: dict, cred_id: str) -> bool:
+    creds = vault_data.get('credentials', {})
+    if cred_id not in creds:
+        return True
+    entry = creds[cred_id]
+    if not isinstance(entry, dict):
+        return False
+    if 'enabled' not in entry:
+        return True
+    return entry['enabled'] is True
+
+
 def get_oauth_status(username: str, cred_id: str) -> dict:
-    """Get the status of an OAuth connection."""
+    """Get the status of an OAuth connection.
+
+    Fails closed (enabled=False, vault_corrupt=True) if credentials.json is corrupt
+    or unreadable so a paused connector can never quietly resume on disk corruption.
+    """
     token_path = _vault_oauth_path(username, cred_id)
     if not _safe_exists(token_path):
         return {'connected': False}
@@ -2176,11 +2219,24 @@ def get_oauth_status(username: str, cred_id: str) -> dict:
     if not _oauth_token_connected(token_data):
         return {'connected': False}
 
-    vault = read_vault(username)
-    vault_entry = vault.get('credentials', {}).get(cred_id, {}) or {}
+    vault_data, vault_corrupt = _read_vault_strict(username)
+    if vault_corrupt or vault_data is None:
+        logger.error('vault: credentials.json corrupt/unreadable for %s; failing closed on enabled state', cred_id)
+        out = {
+            'connected': True,
+            'enabled': False,
+            'vault_corrupt': True,
+            'account': token_data.get('connected_account', ''),
+            'connected_at': token_data.get('connected_at', ''),
+            'scopes': token_data.get('scopes', []),
+        }
+        if token_data.get('account_detail'):
+            out['account_detail'] = token_data['account_detail']
+        return out
+
     out = {
         'connected': True,
-        'enabled': bool(vault_entry.get('enabled', True)),
+        'enabled': _entry_enabled_strict(vault_data, cred_id),
         'account': token_data.get('connected_account', ''),
         'connected_at': token_data.get('connected_at', ''),
         'scopes': token_data.get('scopes', []),
@@ -2191,15 +2247,9 @@ def get_oauth_status(username: str, cred_id: str) -> dict:
 
 
 def is_connector_enabled(username: str, cred_id: str) -> bool:
-    """Return True iff the OAuth connector is connected and not paused."""
-    token_path = _vault_oauth_path(username, cred_id)
-    if not _safe_exists(token_path):
-        return False
-    if not _oauth_token_connected(_read_json(token_path)):
-        return False
-    vault = read_vault(username)
-    entry = vault.get('credentials', {}).get(cred_id, {}) or {}
-    return bool(entry.get('enabled', True))
+    """Return True iff the OAuth connector is connected, vault is intact, and not paused."""
+    st = get_oauth_status(username, cred_id)
+    return bool(st.get('connected') and st.get('enabled') is True and not st.get('vault_corrupt'))
 
 
 def set_connector_enabled(username: str, cred_id: str, enabled: bool) -> dict:
@@ -2218,7 +2268,7 @@ def set_connector_enabled(username: str, cred_id: str, enabled: bool) -> dict:
         }
 
     token_path = _vault_oauth_path(username, cred_id)
-    if not _safe_exists(token_path) or not _oauth_token_connected(_read_json(token_path)):
+    if not _safe_exists(token_path) or not _oauth_token_connected(_read_oauth_token(username, cred_id, auto_migrate=False)):
         return {
             'ok': False,
             'code': 'not_connected',
@@ -2235,6 +2285,18 @@ def set_connector_enabled(username: str, cred_id: str, enabled: bool) -> dict:
     entry.setdefault('source', 'oauth')
     creds[cred_id] = entry
     _write_vault(username, vault)
+
+    try:
+        from services.mcp_connectors_proxy import _policy_path, notify_tools_list_changed
+        if _policy_path(username).exists():
+            notify_tools_list_changed(
+                username,
+                reason='connector_enabled' if enabled else 'connector_paused',
+                connector_id=cred_id,
+            )
+    except Exception:
+        pass
+
     return {
         'ok': True,
         'id': cred_id,

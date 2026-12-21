@@ -36,6 +36,7 @@ import json
 import logging
 import os
 import re
+import stat
 import tempfile
 import threading
 from datetime import datetime, timezone
@@ -202,8 +203,16 @@ def _corrupt_policy_doc() -> dict[str, Any]:
 
 def _read_policy_unlocked(tenant: str) -> dict[str, Any]:
     p = _policy_path(tenant)
-    if not p.is_file():
+    try:
+        st_pol = os.lstat(p)
+    except FileNotFoundError:
         return _default_policy_doc()
+    except OSError:
+        logger.error('mcp_connectors_proxy: policy path unreadable for tenant; failing closed')
+        return _corrupt_policy_doc()
+    if not stat.S_ISREG(st_pol.st_mode):
+        logger.error('mcp_connectors_proxy: policy path is not a regular file (dir/symlink); failing closed')
+        return _corrupt_policy_doc()
     try:
         data = json.loads(p.read_text(encoding='utf-8'))
     except Exception:
@@ -361,7 +370,7 @@ def set_connector_policy(
         }
         _atomic_write_json(_policy_path(t), to_write)
 
-    _record_notification(t, new_ver, reason='policy_updated', connector_id=cid)
+    _record_notification_best_effort(t, new_ver, reason='policy_updated', connector_id=cid)
     return {
         'connector_id': cid,
         'tools_list_version': new_ver,
@@ -395,7 +404,7 @@ def notify_tools_list_changed(tenant: str, *, reason: str, connector_id: str = '
                 'connectors': doc['connectors'],
             }
             _atomic_write_json(_policy_path(t), to_write)
-    _record_notification(t, cur_ver, reason=reason, connector_id=cid)
+    _record_notification_best_effort(t, cur_ver, reason=reason, connector_id=cid)
     return cur_ver
 
 
@@ -477,6 +486,18 @@ def _record_notification(tenant: str, version: int, *, reason: str, connector_id
         st['last_event_at'] = event['params']['ts']
         _atomic_write_json(_state_path(t), st)
     return event
+
+
+def _record_notification_best_effort(tenant: str, version: int, *, reason: str, connector_id: str = '') -> None:
+    """Persist notification without turning an already-saved policy/vault update into HTTP 500."""
+    try:
+        _record_notification(tenant, version, reason=reason, connector_id=connector_id)
+    except Exception as exc:  # noqa: BLE001
+        logger.error(
+            'mcp_connectors_proxy: failed to persist notification for %s (%s); policy save preserved',
+            reason,
+            exc.__class__.__name__,
+        )
 
 
 def get_notifications(tenant: str, since_version: int = 0) -> list[dict[str, Any]]:
@@ -950,13 +971,14 @@ def is_tool_allowed(policy: dict[str, Any], tool: ConnectorTool) -> tuple[bool, 
 
 
 def _connected_connectors(tenant: str) -> set[str]:
+    """Return connector IDs that are connected, unpaused (enabled is True), and have intact vault."""
     from services import vault as _vault
     connected: set[str] = set()
     connector_ids = {t.connector_id for t in all_registered_tools().values()}
     for cid in connector_ids:
         try:
             st = _vault.get_oauth_status(tenant, cid)
-            if st.get('connected'):
+            if st.get('connected') and st.get('enabled') is True and not st.get('vault_corrupt'):
                 connected.add(cid)
         except Exception:
             continue
@@ -1022,11 +1044,25 @@ def call_tool(
     from services import vault as _vault
     st = _vault.get_oauth_status(t, tool.connector_id)
     if not st.get('connected'):
-        _inc_metric(t, 'calls_refused')
+        _inc_metric_best_effort(t, 'calls_refused')
         return 403, {
             'ok': False,
             'code': 'connector_not_connected',
             'error': f'Connector {tool.connector_id} is not connected for this business',
+        }
+    if st.get('vault_corrupt'):
+        _inc_metric_best_effort(t, 'calls_refused')
+        return 403, {
+            'ok': False,
+            'code': 'vault_corrupt',
+            'error': f'Vault metadata is corrupt; refusing {tool.connector_id} tool call (fail-closed)',
+        }
+    if st.get('enabled') is not True:
+        _inc_metric_best_effort(t, 'calls_refused')
+        return 403, {
+            'ok': False,
+            'code': 'connector_paused',
+            'error': f'Connector {tool.connector_id} is paused by the owner',
         }
 
     pol = get_connector_policy(t, tool.connector_id)

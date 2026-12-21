@@ -708,6 +708,112 @@ class TestMcpConnectorsNegativeSecurity:
         r_put = client.put('/api/vault/connectors/github/policy', json={'enabled': True})
         assert r_put.status_code == 503 and r_put.get_json()['code'] == 'policy_corrupt'
 
+    def test_pause_resume_and_corrupt_credentials_json_fail_closed(self, mcp_env):
+        """BLOCKER (host 695): owner Pause (PUT .../enabled {'enabled': false}) MUST omit tools
+        from tools/list and refuse tools/call with 403 connector_paused (0 upstream calls);
+        Resume restores access; corrupt credentials.json fails closed (0 upstream calls)."""
+        app = mcp_env['app']
+        client = mcp_env['client']
+        hdrs = {'X-Agent-Key': mcp_env['alpha_key']}
+        gh_tok = _build_secret('pause-resume-gh')
+        _seed_oauth_token(mcp_env['clients_dir'], 'tenant-alpha', 'github', gh_tok)
+        upstream_hits = []
+        app.config['MCP_CONNECTORS_HTTP_CLIENT'] = (
+            lambda method, url, *, headers, **kw: (upstream_hits.append(url) or (200, {'login': 'tenant-alpha'}))
+        )
+
+        # 1. Pause GitHub via the real #820 route PUT /api/vault/connectors/github/enabled
+        r_pause = client.put('/api/vault/connectors/github/enabled', json={'enabled': False})
+        assert r_pause.status_code == 200 and r_pause.get_json()['enabled'] is False
+
+        # tools/list omits GitHub completely
+        r_list_paused = client.post('/mcp/connectors', headers=hdrs, json={
+            'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list',
+        })
+        assert r_list_paused.status_code == 200
+        assert r_list_paused.get_json()['result']['tools'] == []
+
+        # tools/call refuses with 403 connector_paused and 0 upstream calls
+        r_call_paused = client.post('/mcp/connectors', headers=hdrs, json={
+            'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call',
+            'params': {'name': 'github.get_user', 'arguments': {}},
+        })
+        assert r_call_paused.status_code == 403
+        assert r_call_paused.get_json()['code'] == 'connector_paused'
+        assert upstream_hits == []
+
+        # 2. Resume GitHub -> tools/list and tools/call succeed again
+        r_resume = client.put('/api/vault/connectors/github/enabled', json={'enabled': True})
+        assert r_resume.status_code == 200 and r_resume.get_json()['enabled'] is True
+
+        r_list_resumed = client.post('/mcp/connectors', headers=hdrs, json={
+            'jsonrpc': '2.0', 'id': 3, 'method': 'tools/list',
+        })
+        assert 'github.get_user' in [t['name'] for t in r_list_resumed.get_json()['result']['tools']]
+
+        r_call_resumed = client.post('/mcp/connectors', headers=hdrs, json={
+            'jsonrpc': '2.0', 'id': 4, 'method': 'tools/call',
+            'params': {'name': 'github.get_user', 'arguments': {}},
+        })
+        assert r_call_resumed.status_code == 200
+        assert len(upstream_hits) == 1
+
+        # 3. Corrupt credentials.json MUST fail closed (0 additional upstream calls)
+        creds_path = mcp_env['clients_dir'] / 'tenant-alpha' / 'vault' / 'credentials.json'
+        creds_path.write_text('{corrupt vault json', encoding='utf-8')
+        assert vault.get_oauth_status('tenant-alpha', 'github')['enabled'] is False
+        assert vault.is_connector_enabled('tenant-alpha', 'github') is False
+
+        r_list_corrupt = client.post('/mcp/connectors', headers=hdrs, json={
+            'jsonrpc': '2.0', 'id': 5, 'method': 'tools/list',
+        })
+        assert r_list_corrupt.get_json()['result']['tools'] == []
+
+        r_call_corrupt = client.post('/mcp/connectors', headers=hdrs, json={
+            'jsonrpc': '2.0', 'id': 6, 'method': 'tools/call',
+            'params': {'name': 'github.get_user', 'arguments': {}},
+        })
+        assert r_call_corrupt.status_code == 403
+        assert r_call_corrupt.get_json()['code'] == 'vault_corrupt'
+        assert len(upstream_hits) == 1
+
+    def test_negative_policy_path_dir_or_dangling_symlink_fails_closed(self, mcp_env):
+        """Non-blocking cleanup (host 695): directory or dangling symlink at policy path fails closed."""
+        app = mcp_env['app']
+        client = mcp_env['client']
+        hdrs = {'X-Agent-Key': mcp_env['alpha_key']}
+        _seed_oauth_token(mcp_env['clients_dir'], 'tenant-alpha', 'github', _build_secret('dir-sym-pol'))
+        pol_path = mcp_env['clients_dir'] / 'tenant-alpha' / 'vault' / 'mcp-connector-policy.json'
+        upstream_hits = []
+        app.config['MCP_CONNECTORS_HTTP_CLIENT'] = lambda *a, **kw: upstream_hits.append(1) or (200, {})
+
+        # Case A: directory at policy path
+        pol_path.mkdir(parents=True)
+        r_dir = client.post('/mcp/connectors', headers=hdrs, json={
+            'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+            'params': {'name': 'github.get_user', 'arguments': {}},
+        })
+        assert r_dir.status_code == 403 and r_dir.get_json()['code'] == 'policy_corrupt'
+        assert upstream_hits == []
+
+        # Case B: dangling symlink at policy path (use separate tenant-beta subdir inside tmp_path)
+        beta_pol = mcp_env['clients_dir'] / 'tenant-beta' / 'vault' / 'mcp-connector-policy.json'
+        beta_pol.parent.mkdir(parents=True, exist_ok=True)
+        beta_pol.symlink_to(mcp_env['clients_dir'] / 'nonexistent-target.json')
+        pol_beta = proxy.get_connector_policy('tenant-beta', 'github')
+        assert pol_beta['enabled'] is False and pol_beta.get('corrupt_policy') is True
+
+    def test_state_write_failure_after_policy_save_returns_200_not_500(self, mcp_env, monkeypatch, caplog):
+        """Non-blocking cleanup (host 695): state-file failure after policy save logs error & returns 200."""
+        client = mcp_env['client']
+        monkeypatch.setattr(proxy, '_record_notification', lambda *a, **kw: (_ for _ in ()).throw(OSError('disk full')))
+        with caplog.at_level(logging.ERROR):
+            r = client.put('/api/vault/connectors/github/policy', json={'allow_write': True})
+        assert r.status_code == 200
+        assert r.get_json()['policy']['allow_write'] is True
+        assert proxy.get_connector_policy('tenant-alpha', 'github')['allow_write'] is True
+        assert any('failed to persist notification' in rec.getMessage() for rec in caplog.records)
+
     @pytest.mark.parametrize('bad_enabled', ['false', 'true', 1, 0, None, {}])
     def test_negative_non_bool_enabled_on_disk_reads_as_disabled(self, mcp_env, bad_enabled):
         """Item #2 (host 639): stored non-boolean `enabled` (e.g. 'false' or 1) MUST read as disabled."""
