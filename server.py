@@ -2987,5 +2987,13 @@ if __name__ == "__main__":
     logger.info(f"  Gateway   → {os.getenv('CLAWDBOT_GATEWAY_URL', 'ws://127.0.0.1:18791')}")
     logger.info(f"  Tested OpenClaw version: {_oc_ver}")
 
+    # The company Home reads saved, verified updates and never calls the platform on a page
+    # load; this background pass writes them (services/biz/home_refresh.py, BIZ_HOME_REFRESH_S).
+    try:
+        from services.biz.home_refresh import start_background as _start_home_refresh
+        _start_home_refresh()
+    except Exception:
+        logger.exception("biz home refresh could not start; the Home shows its last saved update")
+
     host = os.getenv("HOST", "127.0.0.1")  # Docker sets HOST=0.0.0.0; VPS stays loopback
     app.run(host=host, port=port, debug=False, threaded=True)

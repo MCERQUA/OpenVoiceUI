@@ -41,6 +41,16 @@ function switchModeBody(src) {
     return src.slice(start, end);
 }
 
+function clawdbotPlayNextBody(src) {
+    const playAudioAt = src.indexOf('playAudio(base64Audio,');
+    assert.ok(playAudioAt >= 0, 'app.js has no ClawdbotMode.playAudio()');
+    const pn = src.indexOf('async playNextAudio()', playAudioAt);
+    assert.ok(pn >= 0, 'app.js has no ClawdbotMode.playNextAudio()');
+    const stopAt = src.indexOf('stopAudio() {', pn);
+    assert.ok(stopAt > pn, 'app.js has no ClawdbotMode.stopAudio() after playNextAudio()');
+    return { pn, stopAt, body: src.slice(pn, stopAt) };
+}
+
 // ---- Part 2: the module ------------------------------------------------------
 function loadModule() {
     assert.ok(fs.existsSync(MOD), `missing ${path.relative(ROOT, MOD)}`);
@@ -127,8 +137,8 @@ function harness(m, extra = {}) {
         assert.match(handler, /this\.playAudio\(data\.audio/, 'push audio must use ClawdbotMode.playAudio');
         assert.doesNotMatch(handler, /new Audio\(|SpeechRecognition|\.recognition\b/,
             'push audio must not bypass the TTS queue or touch recognition');
-        const pn = appSrc.indexOf('async playNextAudio()', appSrc.indexOf('playAudio(base64Audio, format = \'wav\')'));
-        assert.match(appSrc.slice(pn, pn + 4000), /this\.callbacks\.onSpeaking\(\)/,
+        const { body: playNext } = clawdbotPlayNextBody(appSrc);
+        assert.match(playNext, /this\.callbacks\.onSpeaking\(\)/,
             'ClawdbotMode playback must fire onSpeaking');
         const cb = appSrc.indexOf('this.clawdbotMode.setCallbacks({');
         const speaking = appSrc.slice(cb, appSrc.indexOf('onListening:', cb));
@@ -150,10 +160,9 @@ function harness(m, extra = {}) {
         assert.match(g, /getDetector:\s*\(\)\s*=>\s*window\.wakeDetector/, 'must reuse the existing detector');
         assert.match(g, /inCall:[^\n]*_voiceActive/);
         assert.match(g, /pttActive:[^\n]*pttMode/);
-        const pn = appSrc.indexOf('async playNextAudio()', appSrc.indexOf("playAudio(base64Audio, format = 'wav')"));
-        assert.match(appSrc.slice(pn, pn + 5000), /Truly done[\s\S]{0,300}try \{[\s\S]{0,200}onListening\(\)[\s\S]{0,200}\} finally \{[\s\S]{0,240}_pushWake\?\.resume\(\)/,
+        const { pn, stopAt: sa, body: playNext } = clawdbotPlayNextBody(appSrc);
+        assert.match(playNext, /Truly done[\s\S]{0,300}try \{[\s\S]{0,200}onListening\(\)[\s\S]{0,200}\} finally \{[\s\S]{0,240}_pushWake\?\.resume\(\)/,
             'the drained queue must restore wake word even if onListening throws');
-        const sa = appSrc.indexOf('stopAudio() {', pn);
         assert.match(appSrc.slice(sa, appSrc.indexOf('base64ToBlob(', sa)), /_pushWake\?\.resume\(\)/,
             'stopAudio must restore wake word (HTMLAudio never fires onended after pause)');
         const sv = appSrc.indexOf('// Stop wake word detector before starting STT');

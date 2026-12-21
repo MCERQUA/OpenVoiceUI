@@ -4077,10 +4077,14 @@ connectAiradio();
                 this.config = config;
                 this.ws = null;
                 this.sessionKey = 'main';
-                this.audioQueue = [];       // stores {base64, format} objects
+                this.audioQueue = [];       // stores {base64, format, sampleRate?} objects
                 this.currentAudio = null;   // HTMLAudioElement (fallback path only)
                 this.currentSource = null;  // AudioBufferSourceNode (AudioContext path)
                 this._audioCtx = null;      // AudioContext — unlocked in startVoiceInput()
+                this._pcmScheduledSources = []; // Active scheduled AudioBufferSourceNodes for raw PCM stream
+                this._pcmNextTime = 0;      // Sample-accurate WebAudio schedule cursor for PCM streaming
+                this._pcmActiveCount = 0;   // In-flight scheduled PCM buffers
+                this._greetingInFlight = false; // True while __session_start__ greeting fetch is pending
                 this.isPlaying = false;
                 this.isConnected = false;
                 this.isConnecting = false;
@@ -4310,29 +4314,35 @@ connectAiradio();
                 window._activeSessionId = this.sessionId;
                 console.log('New conversation session:', this.sessionId);
 
-                // Show thinking state immediately so user sees feedback before any async work
+                const _parallelCallStart = window._activeProfileData?.conversation?.parallel_call_start !== false;
+
+                // Show connecting/thinking state immediately so user sees feedback before any async work
                 FaceModule.setMood('thinking');
                 StatusModule.update('thinking', 'CONNECTING...');
                 document.getElementById('thought-bubbles')?.classList.add('active');
                 window.HaloSmokeFace?.setThinking(true);
                 window.BigHeadFace?.setThinking(true);
 
-                // Guard mic from the start — greeting fetch + TTS play will set this properly
-                // via onSpeaking, but setting it here prevents any STT results that arrive
-                // between stt.start() and the first onSpeaking callback from slipping through
-                this._ttsPlaying = true;
+                // In parallel-start mode (default), do NOT lock _ttsPlaying=true during
+                // the 5-10s pre-audio greeting LLM+TTS wait: echo suppression activates
+                // via onSpeaking() the instant audio actually starts playing, while users
+                // can speak immediately on Call click. Legacy serial mode keeps the old
+                // upfront guard for rollback safety (conversation.parallel_call_start=false).
+                this._ttsPlaying = !_parallelCallStart;
 
                 // Hard safety timeout: if _ttsPlaying stays true for 20s, force-clear it.
                 // Prevents permanent muting if greeting hangs or errors silently.
                 if (this._ttsGuardTimer) clearTimeout(this._ttsGuardTimer);
-                this._ttsGuardTimer = setTimeout(() => {
-                    if (this._ttsPlaying && this._voiceActive) {
-                        console.warn('[STT] Hard timeout: _ttsPlaying stuck for 20s — force-clearing');
-                        this._ttsPlaying = false;
-                        if (this.stt?.resume) this.stt.resume();
-                        this.callbacks.onListening();
-                    }
-                }, 20000);
+                if (this._ttsPlaying) {
+                    this._ttsGuardTimer = setTimeout(() => {
+                        if (this._ttsPlaying && this._voiceActive) {
+                            console.warn('[STT] Hard timeout: _ttsPlaying stuck for 20s — force-clearing');
+                            this._ttsPlaying = false;
+                            if (this.stt?.resume) this.stt.resume();
+                            this.callbacks.onListening();
+                        }
+                    }, 20000);
+                }
 
                 // Unlock AudioContext for iOS — MUST happen synchronously within the user
                 // gesture call stack, before any await. iOS suspends AudioContext by default
@@ -4408,7 +4418,7 @@ connectAiradio();
                         // owner said during it. The words are already on screen
                         // (onListenFinal); nothing is sent mid-turn, so a running turn
                         // is never steered or aborted by it.
-                        if (this._holdSpeechEnabled() && this._fetchAbortController) {
+                        if (this._holdSpeechEnabled() && this._fetchAbortController && !this._greetingInFlight) {
                             this._heldSpeech.push(transcript.trim());
                             console.log(`🕒 Held while the agent is thinking: "${transcript.trim().substring(0, 60)}"`);
                             ActionConsole.addEntry('stt', 'Heard you — sending as soon as this reply finishes');
@@ -4438,40 +4448,100 @@ connectAiradio();
                     }
                 };
 
-                // Auto-send greeting trigger so agent greets immediately
-                // AWAIT the greeting so STT doesn't start until TTS finishes
-                if (!this._sessionGreeted) {
-                    this._sessionGreeted = true;
-                    await this._sendGreetingTrigger();
-                }
-
-                // Start STT (muted — mute() was called during greeting's onSpeaking)
-                if (await this.stt.start()) {
-                    console.log('Voice input started');
-                    ActionConsole.addEntry('stt', 'Microphone active — listening');
-                    // Only fire onListening if no audio is playing and no fetch is in-flight.
-                    // If the greeting is still streaming/playing, the audio playback chain
-                    // will fire onListening (with echo guard delay) when TTS actually finishes.
-                    if (!this.isPlaying && this.audioQueue.length === 0 && !this._fetchAbortController) {
-                        this._ttsPlaying = false;
-                        if (this._ttsGuardTimer) { clearTimeout(this._ttsGuardTimer); this._ttsGuardTimer = null; }
-                        if (this.stt.resume) this.stt.resume();
-                        this.callbacks.onListening();
+                // Start mic/STT IMMEDIATELY in parallel with the greeting trigger instead
+                // of blocking getUserMedia + Deepgram WS behind 12-17s of greeting LLM+TTS.
+                // Echo suppression still engages via onSpeaking() -> stt.mute() the instant
+                // greeting audio actually starts playing; before audio starts, the user can
+                // speak right away (barge-in aborts the pending greeting cleanly).
+                if (_parallelCallStart) {
+                    const sttPromise = this.stt.start();
+                    if (!this._sessionGreeted) {
+                        this._sessionGreeted = true;
+                        this._greetingInFlight = true;
+                        this._sendGreetingTrigger()
+                            .catch((err) => console.warn('[Session] Greeting trigger failed:', err))
+                            .finally(() => { this._greetingInFlight = false; });
+                    }
+                    const sttStarted = await sttPromise;
+                    if (!this._voiceActive) {
+                        // User hung up while mic permission / WS handshake was pending
+                        if (sttStarted && this.stt?.stop) this.stt.stop();
+                        this._startingSession = false;
+                        return;
+                    }
+                    if (sttStarted) {
+                        console.log('Voice input started (parallel call start)');
+                        ActionConsole.addEntry('stt', 'Microphone active — listening');
+                        if (this._ttsPlaying || this.isPlaying || this.audioQueue.length > 0) {
+                            // Greeting audio already started playing while STT was initializing:
+                            // enforce echo mute until playback finishes.
+                            if (this.stt.mute) this.stt.mute();
+                        } else if (!this.stt._micMuted) {
+                            // Ready for immediate user speech (no TTS has played yet, so do NOT
+                            // arm _ttsEchoCooldownUntil here).
+                            this._ttsPlaying = false;
+                            if (this._ttsGuardTimer) { clearTimeout(this._ttsGuardTimer); this._ttsGuardTimer = null; }
+                            StatusModule.update('listening', 'LISTENING');
+                            FaceModule.setMood('listening');
+                            document.getElementById('thought-bubbles')?.classList.remove('active');
+                            window.HaloSmokeFace?.setThinking(false);
+                            window.BigHeadFace?.setThinking(false);
+                        }
+                    } else {
+                        console.log('Voice input not started (likely muted by user — text input still works)');
+                        ActionConsole.addEntry('system', 'Mic is muted — text input active');
                     }
                 } else {
-                    // stt.start() returning false is almost always "user muted their
-                    // mic before the call fully started" (common pattern for text-only
-                    // reply in a noisy room), NOT an actual device failure. Don't show
-                    // an error popup for this — the text input still works fine.
-                    console.log('Voice input not started (likely muted by user — text input still works)');
-                    ActionConsole.addEntry('system', 'Mic is muted — text input active');
+                    // Legacy serial rollback path (profile conversation.parallel_call_start=false)
+                    if (!this._sessionGreeted) {
+                        this._sessionGreeted = true;
+                        await this._sendGreetingTrigger();
+                    }
+
+                    if (await this.stt.start()) {
+                        console.log('Voice input started');
+                        ActionConsole.addEntry('stt', 'Microphone active — listening');
+                        if (!this.isPlaying && this.audioQueue.length === 0 && !this._fetchAbortController) {
+                            this._ttsPlaying = false;
+                            if (this._ttsGuardTimer) { clearTimeout(this._ttsGuardTimer); this._ttsGuardTimer = null; }
+                            if (this.stt.resume) this.stt.resume();
+                            this.callbacks.onListening();
+                        }
+                    } else {
+                        console.log('Voice input not started (likely muted by user — text input still works)');
+                        ActionConsole.addEntry('system', 'Mic is muted — text input active');
+                    }
                 }
                 this._startingSession = false;
+            }
+
+            /**
+             * Post-TTS echo cooldown window (ms).
+             * DeepgramStreamingSTT mutes its PCM audio pipeline during TTS playback and
+             * uses server-side VAD/browser AEC (no Chrome SpeechRecognition buffered-result
+             * lag), so 600ms suffices vs 2500ms required for Chrome WebSpeech (issue #78).
+             * Profile override: stt.tts_echo_cooldown_ms.
+             */
+            _getTtsEchoCooldownMs() {
+                const override = window._activeProfileData?.stt?.tts_echo_cooldown_ms;
+                if (typeof override === 'number' && Number.isFinite(override) && override >= 0) {
+                    return override;
+                }
+                const stt = this.stt;
+                const isDeepgramStreaming = !!(
+                    stt
+                    && !stt._usingFallback
+                    && (typeof DeepgramStreamingSTT !== 'undefined'
+                        ? stt instanceof DeepgramStreamingSTT
+                        : stt.constructor?.name === 'DeepgramStreamingSTT')
+                );
+                return isDeepgramStreaming ? 600 : 2500;
             }
 
             stopVoiceInput() {
                 this._startingSession = false;
                 this._voiceActive = false;  // Mark call as ended — prevents safety-net restart
+                this._greetingInFlight = false;
                 this._heldSpeech = [];      // never sent after hang-up
                 this._ttsPlaying = false;
                 if (this._ttsGuardTimer) { clearTimeout(this._ttsGuardTimer); this._ttsGuardTimer = null; }
@@ -4689,6 +4759,21 @@ connectAiradio();
                             body: JSON.stringify({ source: 'post-text_done-refresh', text: text.substring(0, 50) }),
                         }).catch(() => {});
                         this.stopAudio();
+                    } else if (this._greetingInFlight && !text.startsWith('__session_start__')) {
+                        // User spoke right after clicking Call while the greeting was still
+                        // generating: abort the greeting cleanly and handle the user's real
+                        // utterance immediately instead of interjecting into __session_start__.
+                        console.log(`⚡ Barge-in during greeting — sending user message: "${text.substring(0, 40)}"`);
+                        this._greetingInFlight = false;
+                        this._abortReason = 'greeting-barge-in';
+                        this._fetchAbortController.abort();
+                        this._fetchAbortController = null;
+                        fetch(`${this.config.serverUrl}${convPath('abort')}`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ source: 'greeting-barge-in', text: text.substring(0, 50) }),
+                        }).catch(() => {});
+                        this.stopAudio();
                     } else if (this._ttsPlaying) {
                         // Agent already responded, TTS playing → ABORT
                         this._abortReason = 'user';
@@ -4827,7 +4912,9 @@ connectAiradio();
                             // Not asked for by the user (untagged canvas auto-speak): the server
                             // shows it as text only when the profile sets speak_unprompted=false.
                             ...(opts.unprompted ? { unprompted: true } : {}),
-                            ...(window.TranscriptPanel?.textMode ? { skip_tts: true } : {})
+                            ...(window.TranscriptPanel?.textMode ? { skip_tts: true } : {}),
+                            // Advertise raw PCM WebAudio chunk streaming support (rollback: voice.pcm_stream=false)
+                            ...(window._activeProfileData?.voice?.pcm_stream !== false ? { pcm_stream: true } : {})
                         })
                     });
 
@@ -5468,11 +5555,11 @@ connectAiradio();
                                 // Audio: TTS ready to play
                                 if (data.type === 'audio') {
                                     if (data.audio) {
-                                        console.log(`TTS ready (${data.timing?.tts_ms}ms, total: ${data.timing?.total_ms}ms)`);
+                                        console.log(`TTS ready (${data.timing?.tts_ms}ms, total: ${data.timing?.total_ms}ms, fmt=${data.audio_format || 'wav'})`);
                                         ActionConsole.addEntry('tts', `Playing TTS (TTS: ${data.timing?.tts_ms}ms)`);
                                         AgentActivityChip.show('🔊', 'Speaking...');
                                         this._clearTTSErrorBanner();
-                                        this.playAudio(data.audio, data.audio_format || 'wav');
+                                        this.playAudio(data.audio, data.audio_format || 'wav', data.sample_rate || 24000);
                                     } else {
                                         console.warn('No audio in TTS response');
                                         ActionConsole.addEntry('error', 'No audio generated');
@@ -5692,6 +5779,7 @@ connectAiradio();
                     // own controller — a newer send may have already replaced it (FE-6).
                     if (this._fetchAbortController === _localAbortController) {
                         this._fetchAbortController = null;
+                        if (isSystemTrigger) this._greetingInFlight = false;
                     }
                     // Stream is done. Future drain timer fires should use the short
                     // 800ms wait again. If an extended-wait drain timer is currently
@@ -5699,16 +5787,17 @@ connectAiradio();
                     // so the mic returns promptly after the response ends.
                     // See constructor note on _streamingResponseActive.
                     this._streamingResponseActive = false;
-                    if (this._drainTimer && this.audioQueue.length === 0) {
+                    if (this._drainTimer && this.audioQueue.length === 0 && !this._pcmActiveCount) {
                         clearTimeout(this._drainTimer);
                         this._drainTimer = null;
                         this.playNextAudio();  // re-run drain logic with short wait now
                     }
                     // Safety net: if no audio was queued/played, STT never gets restarted
                     // via onListening callback. Ensure mic comes back after a short delay.
-                    // Only fires if call is still active (_voiceActive) — prevents restart after hang-up.
+                    // Only fires if call is still active (_voiceActive) and no newer turn
+                    // is in flight — prevents restart after hang-up or greeting barge-in.
                     setTimeout(() => {
-                        if (this._voiceActive && this.stt && !this.isPlaying) {
+                        if (this._voiceActive && this.stt && !this.isPlaying && !this._fetchAbortController) {
                             console.log('🎤 Safety net: restarting STT (no audio played)');
                             this._ttsPlaying = false;
                             if (this._ttsGuardTimer) { clearTimeout(this._ttsGuardTimer); this._ttsGuardTimer = null; }
@@ -6042,11 +6131,135 @@ connectAiradio();
                 AgentActivityChip.show('🔇', 'Click Play Audio');
             }
 
-            playAudio(base64Audio, format = 'wav') {
+            _pcmBase64ToBytes(base64Pcm) {
+                const binary = atob(base64Pcm);
+                const bytes = new Uint8Array(binary.length);
+                for (let i = 0; i < binary.length; i++) {
+                    bytes[i] = binary.charCodeAt(i);
+                }
+                return bytes;
+            }
+
+            _pcmBase64ToWavBase64(base64Pcm, sampleRate = 24000) {
+                const pcmBytes = this._pcmBase64ToBytes(base64Pcm);
+                const dataSize = pcmBytes.byteLength & ~1;
+                const wav = new Uint8Array(44 + dataSize);
+                const view = new DataView(wav.buffer);
+                const writeStr = (off, s) => { for (let i = 0; i < s.length; i++) wav[off + i] = s.charCodeAt(i); };
+                writeStr(0, 'RIFF');
+                view.setUint32(4, 36 + dataSize, true);
+                writeStr(8, 'WAVE');
+                writeStr(12, 'fmt ');
+                view.setUint32(16, 16, true);
+                view.setUint16(20, 1, true); // PCM
+                view.setUint16(22, 1, true); // mono
+                view.setUint32(24, sampleRate, true);
+                view.setUint32(28, sampleRate * 2, true);
+                view.setUint16(32, 2, true);
+                view.setUint16(34, 16, true);
+                writeStr(36, 'data');
+                view.setUint32(40, dataSize, true);
+                wav.set(pcmBytes.subarray(0, dataSize), 44);
+                let bin = '';
+                for (let i = 0; i < wav.length; i++) bin += String.fromCharCode(wav[i]);
+                return btoa(bin);
+            }
+
+            async _schedulePcmChunk(base64Pcm, sampleRate = 24000) {
+                // Sample-accurate WebAudio scheduling for raw s16le PCM streaming chunks.
+                // Falls back cleanly to buffered WAV playback if AudioContext is unavailable
+                // or errors so audio is never silently dropped.
+                if (!this._audioCtx) {
+                    const wavB64 = this._pcmBase64ToWavBase64(base64Pcm, sampleRate);
+                    this.playAudio(wavB64, 'wav');
+                    return;
+                }
+                try {
+                    if (this._audioCtx.state === 'suspended') {
+                        try { await this._audioCtx.resume(); } catch (_) {}
+                    }
+                    if (this._audioCtx.state !== 'running') {
+                        const wavB64 = this._pcmBase64ToWavBase64(base64Pcm, sampleRate);
+                        this._showAudioBlockedBanner(wavB64, 'wav');
+                        return;
+                    }
+                    const bytes = this._pcmBase64ToBytes(base64Pcm);
+                    const numSamples = Math.floor(bytes.byteLength / 2);
+                    if (numSamples === 0) return;
+
+                    const view = new DataView(bytes.buffer, bytes.byteOffset, numSamples * 2);
+                    const audioBuffer = this._audioCtx.createBuffer(1, numSamples, sampleRate);
+                    const channel = audioBuffer.getChannelData(0);
+                    for (let i = 0; i < numSamples; i++) {
+                        channel[i] = view.getInt16(i * 2, true) / 32768.0;
+                    }
+
+                    if (!this._pcmScheduledSources) this._pcmScheduledSources = [];
+                    const wasPlaying = this.isPlaying;
+                    this.isPlaying = true;
+                    if (!wasPlaying || !this._ttsPlaying) {
+                        this.callbacks.onSpeaking();
+                    }
+                    this._clearTTSErrorBanner();
+
+                    const source = this._audioCtx.createBufferSource();
+                    source.buffer = audioBuffer;
+                    source.connect(this._analyser || this._audioCtx.destination);
+                    const now = this._audioCtx.currentTime;
+                    const startAt = Math.max(now + 0.015, this._pcmNextTime || 0);
+                    this._pcmNextTime = startAt + audioBuffer.duration;
+                    this._pcmActiveCount = (this._pcmActiveCount || 0) + 1;
+                    this._pcmScheduledSources.push(source);
+
+                    source.onended = () => {
+                        const idx = this._pcmScheduledSources.indexOf(source);
+                        if (idx >= 0) this._pcmScheduledSources.splice(idx, 1);
+                        this._pcmActiveCount = Math.max(0, (this._pcmActiveCount || 1) - 1);
+                        if (this._pcmActiveCount === 0 && this.isPlaying) {
+                            this._pcmNextTime = 0;
+                            this.playNextAudio();
+                        }
+                    };
+                    source.start(startAt);
+                } catch (err) {
+                    console.warn('[ClawdBot] PCM chunk scheduling failed, falling back to WAV:', err);
+                    try {
+                        const wavB64 = this._pcmBase64ToWavBase64(base64Pcm, sampleRate);
+                        this.playAudio(wavB64, 'wav');
+                    } catch (fbErr) {
+                        console.error('[ClawdBot] PCM->WAV fallback failed:', fbErr);
+                    }
+                }
+            }
+
+            playAudio(base64Audio, format = 'wav', sampleRate = 24000) {
                 try {
                     // Skip audio if user switched to text mode mid-stream
                     if (window.TranscriptPanel?.textMode) {
                         console.log('[ClawdbotMode] Skipping audio chunk — text mode active');
+                        return;
+                    }
+                    if (format === 'pcm_s16le') {
+                        if (this._drainTimer) {
+                            clearTimeout(this._drainTimer);
+                            this._drainTimer = null;
+                        }
+                        // If a buffered WAV/MP3 element is currently playing (e.g. fallback),
+                        // queue PCM behind it so voices never overlap. Otherwise schedule
+                        // immediately onto the continuous WebAudio PCM timeline.
+                        const bufferedActive = !!(this.currentSource || this.currentAudio || this.audioQueue.length > 0);
+                        if (!bufferedActive && this._audioCtx) {
+                            this._schedulePcmChunk(base64Audio, sampleRate);
+                            return;
+                        }
+                        if (!this._audioCtx) {
+                            // No AudioContext: wrap PCM in WAV header for HTMLAudioElement path
+                            const wavB64 = this._pcmBase64ToWavBase64(base64Audio, sampleRate);
+                            this.audioQueue.push({ base64: wavB64, format: 'wav' });
+                        } else {
+                            this.audioQueue.push({ base64: base64Audio, format: 'pcm_s16le', sampleRate });
+                        }
+                        if (!this.isPlaying) this.playNextAudio();
                         return;
                     }
                     // Queue audio - if already playing, it will play after current finishes
@@ -6130,7 +6343,16 @@ connectAiradio();
                     this._drainTimer = null;
                 }
 
-                const { base64, format } = this.audioQueue.shift();
+                const { base64, format, sampleRate } = this.audioQueue.shift();
+                if (format === 'pcm_s16le') {
+                    // Drain any consecutive queued PCM chunks onto the WebAudio schedule
+                    this._schedulePcmChunk(base64, sampleRate || 24000);
+                    while (this.audioQueue.length > 0 && this.audioQueue[0].format === 'pcm_s16le') {
+                        const nextPcm = this.audioQueue.shift();
+                        this._schedulePcmChunk(nextPcm.base64, nextPcm.sampleRate || 24000);
+                    }
+                    return;
+                }
                 this.isPlaying = true;
                 this.callbacks.onSpeaking();
 
@@ -6235,6 +6457,19 @@ connectAiradio();
             }
 
             stopAudio() {
+                // Stop any scheduled streaming PCM buffers
+                if (this._pcmScheduledSources && this._pcmScheduledSources.length > 0) {
+                    for (const src of this._pcmScheduledSources) {
+                        try { src.onended = null; src.stop(); } catch (_) {}
+                    }
+                    this._pcmScheduledSources = [];
+                }
+                this._pcmActiveCount = 0;
+                this._pcmNextTime = 0;
+                if (this._drainTimer) {
+                    clearTimeout(this._drainTimer);
+                    this._drainTimer = null;
+                }
                 // Stop AudioContext source if active
                 if (this.currentSource) {
                     try { this.currentSource.stop(); } catch (_) {}
@@ -6338,9 +6573,12 @@ connectAiradio();
                         // Cancel guard timer — TTS finished normally
                         if (this.clawdbotMode._ttsGuardTimer) { clearTimeout(this.clawdbotMode._ttsGuardTimer); this.clawdbotMode._ttsGuardTimer = null; }
                         // Set echo cooldown: Chrome SpeechRecognition can deliver buffered
-                        // results up to 2-3s after TTS ends. Block STT results for 2.5s
-                        // to prevent TTS audio from being re-submitted as user speech.
-                        this.clawdbotMode._ttsEchoCooldownUntil = Date.now() + 2500;
+                        // results up to 2-3s after TTS ends (2500ms); Deepgram streaming
+                        // mutes its PCM pipeline during TTS so 600ms suffices.
+                        const _echoCooldownMs = this.clawdbotMode._getTtsEchoCooldownMs
+                            ? this.clawdbotMode._getTtsEchoCooldownMs()
+                            : 2500;
+                        this.clawdbotMode._ttsEchoCooldownUntil = Date.now() + _echoCooldownMs;
                         // _ttsPlaying stays true through brief delay to block echo.
                         // 300ms for UI state updates — _ttsEchoCooldownUntil handles
                         // the longer STT delivery lag independently.
