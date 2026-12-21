@@ -29,6 +29,11 @@ export class TTSPlayer {
         this.currentAudio = null;   // HTMLAudioElement
         this.isPlaying = false;
 
+        // Raw PCM streaming path (sample-accurate WebAudio buffer scheduling)
+        this._pcmScheduledSources = [];
+        this._pcmNextTime = 0;
+        this._pcmActiveCount = 0;
+
         // Volume boost — iOS Safari web audio is quieter than native apps.
         // GainNode values > 1.0 amplify the signal. Default 1.5x on mobile, 1.0x desktop.
         this._isMobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent);
@@ -214,6 +219,105 @@ export class TTSPlayer {
     }
 
     // -------------------------------------------------------------------------
+    // Raw PCM streaming path — schedule s16le chunks gaplessly via AudioContext
+    // -------------------------------------------------------------------------
+
+    /**
+     * Schedule a base64-encoded raw s16le mono PCM chunk for gapless WebAudio
+     * playback. Automatically wraps into WAV and falls back to queue() if
+     * AudioContext is unavailable or fails, so audio is never silently dropped.
+     * @param {string} base64Pcm
+     * @param {number} [sampleRate=24000]
+     */
+    async queuePcmChunk(base64Pcm, sampleRate = 24000) {
+        try {
+            await this.ensureRunning();
+            if (!this.audioContext || this.audioContext.state !== 'running') {
+                const wavB64 = this._pcmBase64ToWavBase64(base64Pcm, sampleRate);
+                this.queue(wavB64, 'audio/wav');
+                return;
+            }
+            const arrayBuffer = this._base64ToArrayBuffer(base64Pcm);
+            const numSamples = Math.floor(arrayBuffer.byteLength / 2);
+            if (numSamples === 0) return;
+
+            const view = new DataView(arrayBuffer, 0, numSamples * 2);
+            const audioBuffer = this.audioContext.createBuffer(1, numSamples, sampleRate);
+            const channel = audioBuffer.getChannelData(0);
+            for (let i = 0; i < numSamples; i++) {
+                channel[i] = view.getInt16(i * 2, true) / 32768.0;
+            }
+
+            const wasPlaying = this.isPlaying;
+            this.isPlaying = true;
+            if (!wasPlaying) {
+                this._notifySpeaking(true);
+                this._startAnalyserAnimation();
+            }
+
+            const source = this.audioContext.createBufferSource();
+            source.buffer = audioBuffer;
+            source.connect(this.gainNode);
+
+            const now = this.audioContext.currentTime;
+            const startAt = Math.max(now + 0.015, this._pcmNextTime || 0);
+            this._pcmNextTime = startAt + audioBuffer.duration;
+            this._pcmActiveCount++;
+            this._pcmScheduledSources.push(source);
+
+            source.onended = () => {
+                const idx = this._pcmScheduledSources.indexOf(source);
+                if (idx >= 0) this._pcmScheduledSources.splice(idx, 1);
+                this._pcmActiveCount = Math.max(0, this._pcmActiveCount - 1);
+                if (this._pcmActiveCount === 0 && this.audioQueue.length === 0) {
+                    this._pcmNextTime = 0;
+                    this.isPlaying = false;
+                    this._stopAnalyserAnimation();
+                    if (this.onAmplitude) this.onAmplitude(0);
+                    this._notifySpeaking(false);
+                } else if (this._pcmActiveCount === 0 && this.audioQueue.length > 0) {
+                    this._pcmNextTime = 0;
+                    this._playNext();
+                }
+            };
+            source.start(startAt);
+        } catch (error) {
+            console.warn('[TTSPlayer] queuePcmChunk failed, falling back to WAV queue:', error);
+            try {
+                const wavB64 = this._pcmBase64ToWavBase64(base64Pcm, sampleRate);
+                this.queue(wavB64, 'audio/wav');
+            } catch (fbErr) {
+                console.error('[TTSPlayer] PCM->WAV fallback failed:', fbErr);
+            }
+        }
+    }
+
+    _pcmBase64ToWavBase64(base64Pcm, sampleRate = 24000) {
+        const pcmBytes = new Uint8Array(this._base64ToArrayBuffer(base64Pcm));
+        const dataSize = pcmBytes.byteLength & ~1;
+        const wav = new Uint8Array(44 + dataSize);
+        const view = new DataView(wav.buffer);
+        const writeStr = (off, s) => { for (let i = 0; i < s.length; i++) wav[off + i] = s.charCodeAt(i); };
+        writeStr(0, 'RIFF');
+        view.setUint32(4, 36 + dataSize, true);
+        writeStr(8, 'WAVE');
+        writeStr(12, 'fmt ');
+        view.setUint32(16, 16, true);
+        view.setUint16(20, 1, true);
+        view.setUint16(22, 1, true);
+        view.setUint32(24, sampleRate, true);
+        view.setUint32(28, sampleRate * 2, true);
+        view.setUint16(32, 2, true);
+        view.setUint16(34, 16, true);
+        writeStr(36, 'data');
+        view.setUint32(40, dataSize, true);
+        wav.set(pcmBytes.subarray(0, dataSize), 44);
+        let bin = '';
+        for (let i = 0; i < wav.length; i++) bin += String.fromCharCode(wav[i]);
+        return btoa(bin);
+    }
+
+    // -------------------------------------------------------------------------
     // Stop / clear
     // -------------------------------------------------------------------------
 
@@ -221,6 +325,16 @@ export class TTSPlayer {
      * Stop all current and queued audio.
      */
     stop() {
+        // Stop scheduled PCM sources
+        if (this._pcmScheduledSources.length > 0) {
+            for (const src of this._pcmScheduledSources) {
+                try { src.onended = null; src.stop(); } catch (_) {}
+            }
+            this._pcmScheduledSources = [];
+        }
+        this._pcmActiveCount = 0;
+        this._pcmNextTime = 0;
+
         // Stop AudioContext source
         if (this.currentSource) {
             try { this.currentSource.stop(); } catch (_) {}

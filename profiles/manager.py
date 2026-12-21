@@ -64,6 +64,8 @@ class VoiceConfig:
     # profile (e.g. the tailnet stream host is down). Unset = the global chain.
     fallback_provider: Optional[str] = None
     fallback_voice: Optional[str] = None
+    # Opt-out kill switch for raw PCM chunk streaming on qwen3-mlx (null/true = enabled).
+    pcm_stream: Optional[bool] = None
 
 
 @dataclass
@@ -71,6 +73,8 @@ class STTConfig:
     provider: str = "webspeech"
     language: str = "en-US"
     silence_timeout_ms: Optional[int] = None
+    accumulation_delay_ms: Optional[int] = None
+    tts_echo_cooldown_ms: Optional[int] = None
     continuous: Optional[bool] = None
     wake_words: Optional[list] = None
     wake_word_required: Optional[bool] = None
@@ -126,6 +130,9 @@ class ConversationConfig:
     # pushes (sub-agent completions) and untagged canvas auto-speaks are shown as text
     # with no TTS. Replies to what the user says/asks still speak. null/true = speak.
     speak_unprompted: Optional[bool] = None
+    # False = revert to legacy serial call startup (await greeting before stt.start()).
+    # null/true = start STT in parallel with greeting so users can talk immediately.
+    parallel_call_start: Optional[bool] = None
 
 
 @dataclass
