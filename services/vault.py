@@ -10,6 +10,7 @@ Architecture:
   - Per-client vault (vault/credentials.json) stores actual values
   - Sync engine pushes credentials to consumers (openclaw.json, plugin .env files, etc.)
 """
+import fcntl
 import json
 import logging
 import os
@@ -17,6 +18,7 @@ import re
 import stat
 import tempfile
 import time
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -303,6 +305,85 @@ def _vault_oauth_dir(username: str) -> Path:
 
 def _vault_oauth_path(username: str, provider: str) -> Path:
     return _vault_oauth_dir(username) / f'{provider}.json'
+
+
+@contextmanager
+def _oauth_refresh_lock(username: str, cred_id: str):
+    """Per-tenant, per-credential exclusive fcntl.flock preventing concurrent
+    refresh-token rotation races (e.g. Intuit QuickBooks invalid_grant)."""
+    oauth_dir = _vault_oauth_dir(username)
+    oauth_dir.mkdir(parents=True, exist_ok=True)
+    safe_id = re.sub(r'[^A-Za-z0-9_.-]+', '_', cred_id or 'default')
+    lock_path = oauth_dir / f'.{safe_id}.lock'
+    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
+def _read_oauth_token(username: str, cred_id: str, *, auto_migrate: bool = False) -> dict:
+    """Read + decrypt a per-tenant OAuth token (fail-closed on crypto errors).
+
+    Defaults to `auto_migrate=False` so read-only callers outside
+    `_oauth_refresh_lock` NEVER write to disk or race a concurrent refresh.
+    """
+    token_path = _vault_oauth_path(username, cred_id)
+    if not _safe_exists(token_path):
+        return {}
+    from services.vault_crypto import VaultCryptoError, read_oauth_token_file
+    try:
+        return read_oauth_token_file(
+            username,
+            cred_id,
+            token_path,
+            _vault_dir(username),
+            auto_migrate=auto_migrate,
+        )
+    except VaultCryptoError as exc:
+        logger.error('[vault] Failed to decrypt OAuth token %s/%s: %s', username, cred_id, exc)
+        return {}
+
+
+def _needs_plaintext_migration(username: str, cred_id: str) -> bool:
+    """True when the on-disk token file is legacy plaintext and a host KEK is active."""
+    token_path = _vault_oauth_path(username, cred_id)
+    if not _safe_exists(token_path):
+        return False
+    from services.vault_crypto import VaultCryptoError, is_encrypted_envelope, load_kek
+    try:
+        if load_kek(_vault_dir(username)) is None:
+            return False
+        raw = json.loads(token_path.read_text(encoding='utf-8'))
+    except (VaultCryptoError, OSError, ValueError):
+        return False
+    return isinstance(raw, dict) and bool(raw) and not is_encrypted_envelope(raw)
+
+
+def _migrate_oauth_token_locked(username: str, cred_id: str) -> dict:
+    """Migrate a legacy plaintext token to AES-256-GCM strictly inside _oauth_refresh_lock.
+
+    Re-reads inside the lock so a concurrent refresh rotation is never overwritten.
+    """
+    with _oauth_refresh_lock(username, cred_id):
+        return _read_oauth_token(username, cred_id, auto_migrate=True)
+
+
+def _write_oauth_token(username: str, cred_id: str, token_file: dict) -> Path:
+    """Encrypt (when KEK is active) + atomically write a per-tenant OAuth token."""
+    from services.vault_crypto import write_oauth_token_file
+    token_path = _vault_oauth_path(username, cred_id)
+    return write_oauth_token_file(
+        username,
+        cred_id,
+        token_file,
+        token_path,
+        _vault_dir(username),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -843,10 +924,10 @@ def get_credentials_status(username: str) -> list[dict]:
         account_detail = None
         resolved = {}
         if cred_type == 'oauth2':
-            # Check for OAuth token file
+            # Check for OAuth token file (supports AES-256-GCM envelope & legacy migration)
             token_path = _vault_oauth_path(username, cred_id)
             if _safe_exists(token_path):
-                token_data = _read_json(token_path)
+                token_data = _read_oauth_token(username, cred_id)
                 has_value = _oauth_token_connected(token_data)
                 masked_value = token_data.get('connected_account', '') or 'Connected'
                 account_detail = token_data.get('account_detail')
@@ -1661,23 +1742,38 @@ def build_oauth_url(cred_id: str, username: str, domain: str) -> Optional[str]:
 
     oauth_cfg = cat_entry.get('oauth', {})
     import urllib.parse
+    from services.connectors import load_relay_signing_key, relay_base_url, sign_relay_state
+
     code_verifier, code_challenge = '', ''
     if oauth_cfg.get('pkce'):
         from services.connectors import pkce_pair
         code_verifier, code_challenge = pkce_pair()
+
+    nonce = _mint_oauth_nonce(username, cred_id, code_verifier)
+    using_relay = oauth_cfg.get('redirect') == 'relay' and bool(relay_base_url())
+    signing_key = load_relay_signing_key()
+    if signing_key is not None:
+        state_val = sign_relay_state(domain, cred_id, username, nonce, signing_key=signing_key)
+    elif using_relay:
+        logger.warning(
+            "OAuth relay enabled for '%s' without OAUTH_RELAY_SIGNING_KEY(_FILE) — refusing unsigned relay state",
+            cred_id,
+        )
+        return None
+    else:
+        state_val = json.dumps({
+            'cred_id': cred_id,
+            'username': username,
+            'nonce': nonce,
+            'd': domain,
+        })
+
     params = {
         'client_id': app_creds['client_id'],
         'redirect_uri': app_creds['redirect_uri'],
         'response_type': 'code',
-        # F-6: state carries a single-use, server-persisted CSRF nonce verified on callback.
-        # `d` is this tenant's domain: the single-callback relay forwards the browser
-        # there and nowhere else (allow-listed); the tenant then checks the nonce.
-        'state': json.dumps({
-            'cred_id': cred_id,
-            'username': username,
-            'nonce': _mint_oauth_nonce(username, cred_id, code_verifier),
-            'd': domain,
-        }),
+        # F-6 + PR 1 (538): signed, expiring, single-use state when relay signing key is configured.
+        'state': state_val,
     }
     scopes = oauth_cfg.get('scopes', [])
     if scopes:
@@ -1792,11 +1888,8 @@ def exchange_oauth_code(cred_id: str, code: str, username: str,
         token_file['account_detail'] = detail['detail']
 
     ensure_vault(username)
-    _write_json(_vault_oauth_path(username, cred_id), token_file)
-    try:
-        os.chmod(str(_vault_oauth_path(username, cred_id)), 0o600)
-    except OSError:
-        pass
+    with _oauth_refresh_lock(username, cred_id):
+        _write_oauth_token(username, cred_id, token_file)
 
     # Also mark in vault credentials
     vault = read_vault(username)
@@ -1869,39 +1962,63 @@ def _get_oauth_account_detail(provider: str, access_token: str) -> dict:
     return {'account': ''}
 
 
+def _token_fresh(token_data: dict, now: Optional[float] = None) -> tuple[bool, Optional[str]]:
+    """Return (is_fresh_or_non_expiring, access_token_or_None)."""
+    access = token_data.get('access_token')
+    if not access:
+        return False, None
+    expires_at = token_data.get('expires_at', '')
+    if not expires_at:
+        return True, access  # non-expiring token
+    try:
+        exp_ts = datetime.fromisoformat(expires_at).timestamp()
+    except ValueError:
+        exp_ts = 0
+    now_ts = time.time() if now is None else now
+    if exp_ts > now_ts + 60:
+        return True, access
+    return False, None
+
+
 def get_fresh_oauth_token(username: str, cred_id: str) -> Optional[str]:
     """
     Get a fresh OAuth access token, auto-refreshing if expired.
+    Uses per-tenant per-credential fcntl.flock with double-checked re-read so
+    concurrent callers never race rotating refresh tokens (e.g. Intuit QBO)
+    and legacy plaintext migration NEVER runs outside the lock.
     Returns the access_token string or None.
     """
     token_path = _vault_oauth_path(username, cred_id)
     if not _safe_exists(token_path):
         return None
 
-    token_data = _read_json(token_path)
+    # Read-only fast path (NEVER mutates disk outside _oauth_refresh_lock).
+    token_data = _read_oauth_token(username, cred_id, auto_migrate=False)
+    fresh, access = _token_fresh(token_data)
+    if fresh:
+        if _needs_plaintext_migration(username, cred_id):
+            token_data = _migrate_oauth_token_locked(username, cred_id)
+            _, access = _token_fresh(token_data)
+        return access
     if not token_data.get('access_token'):
         return None
 
-    expires_at = token_data.get('expires_at', '')
-    if not expires_at:
-        return token_data.get('access_token')  # non-expiring token
-    try:
-        exp_ts = datetime.fromisoformat(expires_at).timestamp()
-    except ValueError:
-        exp_ts = 0
-    # Refresh 60s BEFORE expiry. (Was `exp < now - 60`: refreshed only once the
-    # token had been dead for a minute, and handed out a dying token until then.)
-    if exp_ts > time.time() + 60:
+    with _oauth_refresh_lock(username, cred_id):
+        # Double-check after acquiring lock: another worker may have rotated/refreshed already.
+        # Legacy plaintext migration (if any) happens safely here inside the lock.
+        token_data = _read_oauth_token(username, cred_id, auto_migrate=True)
+        fresh, access = _token_fresh(token_data)
+        if fresh:
+            return access
+        rt = token_data.get('refresh_token', '')
+        if not rt:
+            return None
+        refreshed = _refresh_oauth_token(cred_id, rt)
+        if not refreshed:
+            return None
+        token_data.update(refreshed)
+        _write_oauth_token(username, cred_id, token_data)
         return token_data.get('access_token')
-    rt = token_data.get('refresh_token', '')
-    if not rt:
-        return None
-    refreshed = _refresh_oauth_token(cred_id, rt)
-    if not refreshed:
-        return None
-    token_data.update(refreshed)
-    _write_json(token_path, token_data)
-    return token_data.get('access_token')
 
 
 def _refresh_oauth_token(cred_id: str, refresh_token: str) -> Optional[dict]:
@@ -1968,12 +2085,14 @@ def disconnect_oauth(username: str, cred_id: str):
     then move the token file aside (never deleted)."""
     token_path = _vault_oauth_path(username, cred_id)
     if _safe_exists(token_path):
-        cat_entry = get_catalog_credential(cred_id)
-        if cat_entry:
-            _revoke_provider_grant(cat_entry, _read_json(token_path))
-        # Rename to .revoked instead of deleting
-        revoked_path = token_path.with_suffix('.revoked')
-        token_path.rename(revoked_path)
+        with _oauth_refresh_lock(username, cred_id):
+            if _safe_exists(token_path):
+                cat_entry = get_catalog_credential(cred_id)
+                if cat_entry:
+                    _revoke_provider_grant(cat_entry, _read_oauth_token(username, cred_id, auto_migrate=False))
+                # Rename to .revoked instead of deleting
+                revoked_path = token_path.with_suffix('.revoked')
+                token_path.rename(revoked_path)
 
     vault = read_vault(username)
     creds = vault.get('credentials', {})
@@ -1988,7 +2107,7 @@ def get_oauth_status(username: str, cred_id: str) -> dict:
     if not _safe_exists(token_path):
         return {'connected': False}
 
-    token_data = _read_json(token_path)
+    token_data = _read_oauth_token(username, cred_id)
     if not _oauth_token_connected(token_data):
         return {'connected': False}
 

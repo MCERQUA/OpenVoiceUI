@@ -318,10 +318,23 @@ def oauth_callback(provider):
     if not code:
         return _oauth_callback_html(False, 'No authorization code received')
 
-    try:
-        state = json.loads(state_raw)
-    except json.JSONDecodeError:
-        state = {}
+    if state_raw.startswith('v1.'):
+        from services.connectors import verify_relay_state
+        state, why = verify_relay_state(
+            state_raw,
+            consume_nonce=False,
+            check_domain_allowlist=False,
+        )
+        if state is None:
+            return _oauth_callback_html(False, f'OAuth state verification failed ({why}) — please retry the connection.')
+    else:
+        from services.connectors import load_relay_signing_key
+        if load_relay_signing_key() is not None:
+            return _oauth_callback_html(False, 'Unsigned OAuth state rejected (CSRF check failed) — please retry the connection.')
+        try:
+            state = json.loads(state_raw)
+        except json.JSONDecodeError:
+            state = {}
 
     cred_id = state.get('cred_id', provider)
     username = state.get('username', '')
@@ -350,18 +363,17 @@ def oauth_callback(provider):
 @vault_bp.route('/api/vault/oauth/relay/<provider>', methods=['GET'])
 def oauth_relay(provider):
     """Single platform callback for providers that accept one (or a few)
-    redirect URIs. Forwards the browser, with code + state untouched, to the
-    tenant named in state — only if that tenant's domain is on the
-    OAUTH_RELAY_ALLOWED_DOMAINS list. Public (like the callback): the provider
-    redirects here without a Clerk session. It holds no secret, reads no vault
-    and exchanges nothing; the tenant callback still checks its own single-use
-    nonce (F-6) and PKCE verifier.
+    redirect URIs. Verifies the HMAC-signed, expiring, single-use state token
+    and checks the tenant return host against OAUTH_RELAY_ALLOWED_DOMAINS
+    before issuing a 302 with code + state untouched. Unsigned, tampered,
+    expired, replayed, or off-allowlist state fails closed with HTTP 403 and
+    0 redirects. Holds ONLY the signing key — never vault or OAuth secrets.
     """
     from services.connectors import relay_target
     target, why = relay_target(provider, request.args)
     if not target:
         body, _status, headers = _oauth_callback_html(False, why)
-        return body, 400, headers
+        return body, 403, headers
     resp = redirect(target, code=302)
     resp.headers['Cache-Control'] = 'no-store'
     resp.headers['Referrer-Policy'] = 'no-referrer'

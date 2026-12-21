@@ -1,0 +1,400 @@
+"""
+Per-tenant OAuth token envelope encryption (AES-256-GCM) with host-only KEK.
+
+Security invariants (Connectors PR 1 / host 2026-12-21-538):
+  - Each tenant gets its own random 32-byte AES-256 Data Encryption Key (DEK),
+    stored wrapped inside `<vault_dir>/.dek-wrap.json` (mode 0600) with
+    tenant-bound AAD (`jambot-dek-wrap:v1:<tenant>`).
+  - The Key Encryption Key (KEK) lives at a host-only path OUTSIDE
+    `<clients-root>/<tenant>/vault` (configured via `VAULT_KEK_PATH`, default
+    `/etc/jambot/vault-kek/vault-kek.key`). It is NEVER read from a tenant
+    compose `.env`, repo, or fixture, and `validate_kek_path()` refuses any KEK
+    path inside the tenant vault directory or configured `<clients-root>`
+    (`OVU_CLIENTS_ROOT` / `VAULT_FORBIDDEN_KEK_ROOT`).
+  - Every encrypted OAuth token blob authenticates BOTH `tenant` and `cred_id`
+    via AES-256-GCM AAD (`jambot-oauth-token:v1:<tenant>:<cred_id>`), so
+    `tenant-alpha`'s key can NEVER decrypt `tenant-beta`'s ciphertext even if
+    the file is copied across vaults.
+  - Legacy plaintext migration ALWAYS writes an immutable `<file>.bak-<stamp>`
+    copy (mode 0600, byte-verified) BEFORE atomically replacing the token file
+    with ciphertext — never overwrites or deletes legacy plaintext.
+"""
+from __future__ import annotations
+
+import base64
+import fcntl
+import json
+import os
+import tempfile
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Optional
+
+from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+ENVELOPE_FORMAT = 'aes-256-gcm-v1'
+DEK_WRAP_FORMAT = 'jambot-dek-wrap-v1'
+DEFAULT_KEK_PATH = '/etc/jambot/vault-kek/vault-kek.key'
+
+
+class VaultCryptoError(RuntimeError):
+    """Raised on any fail-closed vault crypto violation (bad KEK, wrong tenant, tamper)."""
+
+
+def _b64e(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).decode('ascii')
+
+
+def _b64d(text: str) -> bytes:
+    if not isinstance(text, str) or not text:
+        raise VaultCryptoError('Invalid base64 field in encrypted envelope')
+    pad = '=' * (-len(text) % 4)
+    try:
+        return base64.urlsafe_b64decode(text + pad)
+    except Exception as exc:
+        raise VaultCryptoError(f'Corrupted base64 encoding: {exc}') from exc
+
+
+def _chmod_0600(path: Path) -> None:
+    try:
+        os.chmod(str(path), 0o600)
+    except OSError:
+        pass
+
+
+def _atomic_write_json(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=f'.{path.name}.', suffix='.tmp')
+    tmp_path = Path(tmp_name)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            json.dump(data, f, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(str(tmp_path), str(path))
+        _chmod_0600(path)
+    except Exception:
+        try:
+            if tmp_path.exists():
+                tmp_path.rename(tmp_path.with_suffix('.failed'))
+        except OSError:
+            pass
+        raise
+
+
+def resolve_kek_path() -> Optional[Path]:
+    """Return configured host-only KEK file path, or None if encryption is unconfigured."""
+    explicit = os.environ.get('VAULT_KEK_PATH', '').strip()
+    if explicit:
+        return Path(explicit)
+    default = Path(DEFAULT_KEK_PATH)
+    if default.is_file():
+        return default
+    return None
+
+
+def _is_relative_to(child: Path, parent: Path) -> bool:
+    try:
+        child.relative_to(parent)
+        return True
+    except ValueError:
+        return False
+
+
+def _forbidden_kek_roots() -> list[Path]:
+    """Return configured client data roots that must NEVER hold the host KEK."""
+    roots: list[Path] = []
+    try:
+        from services.paths import clients_root
+        cr = clients_root()
+        if cr is not None:
+            roots.append(cr.resolve(strict=False))
+    except Exception:
+        pass
+    extra = os.environ.get('VAULT_FORBIDDEN_KEK_ROOT', '').strip()
+    if extra:
+        for item in extra.split(os.pathsep):
+            item = item.strip()
+            if item:
+                roots.append(Path(item).resolve(strict=False))
+    return roots
+
+
+def validate_kek_path(kek_path: Path, vault_dir: Path) -> Path:
+    """Refuse any KEK stored inside the tenant vault or configured <clients-root>."""
+    resolved_kek = kek_path.resolve(strict=False)
+    resolved_vault = vault_dir.resolve(strict=False)
+    vault_parent = resolved_vault.parent  # <clients-root>/<tenant>
+
+    if _is_relative_to(resolved_kek, resolved_vault):
+        raise VaultCryptoError(
+            f'KEK path {resolved_kek} must live OUTSIDE tenant vault {resolved_vault}'
+        )
+    if vault_parent.name and resolved_vault.name == 'vault' and _is_relative_to(resolved_kek, vault_parent):
+        raise VaultCryptoError(
+            f'KEK path {resolved_kek} must live OUTSIDE tenant directory {vault_parent}'
+        )
+    for forbidden_root in _forbidden_kek_roots():
+        if _is_relative_to(resolved_kek, forbidden_root):
+            raise VaultCryptoError(
+                f'KEK path {resolved_kek} must live OUTSIDE clients root {forbidden_root}'
+            )
+    return resolved_kek
+
+
+def _parse_key_bytes(raw: bytes) -> bytes:
+    """Accept raw 32 bytes, 64-char hex, or base64/urlsafe-base64 decoding to 32 bytes."""
+    if len(raw) == 32:
+        return raw
+    text = raw.decode('utf-8', errors='strict').strip()
+    if len(text) == 64:
+        try:
+            decoded = bytes.fromhex(text)
+            if len(decoded) == 32:
+                return decoded
+        except ValueError:
+            pass
+    for decoder in (base64.urlsafe_b64decode, base64.b64decode):
+        try:
+            pad = '=' * (-len(text) % 4)
+            decoded = decoder(text + pad)
+            if len(decoded) == 32:
+                return decoded
+        except Exception:
+            pass
+    raise VaultCryptoError('KEK file must hold a 32-byte (256-bit) key in raw, hex, or base64 format')
+
+
+def load_kek(vault_dir: Path) -> Optional[bytes]:
+    """Load the host-only 256-bit KEK from VAULT_KEK_PATH (never from raw env).
+
+    Returns None only when no KEK path is configured AND VAULT_REQUIRE_ENCRYPTION != '1'.
+    If VAULT_KEK_PATH is set but missing/unreadable/invalid/inside-vault, fails closed.
+    """
+    require = os.environ.get('VAULT_REQUIRE_ENCRYPTION', '').strip().lower() in ('1', 'true', 'yes')
+    kek_path = resolve_kek_path()
+    if kek_path is None:
+        if require:
+            raise VaultCryptoError('VAULT_REQUIRE_ENCRYPTION is set but VAULT_KEK_PATH is not configured')
+        return None
+
+    resolved = validate_kek_path(kek_path, vault_dir)
+    if not resolved.is_file():
+        raise VaultCryptoError(f'KEK file does not exist: {resolved}')
+    try:
+        raw = resolved.read_bytes()
+    except OSError as exc:
+        raise VaultCryptoError(f'Cannot read KEK file {resolved}: {exc}') from exc
+    return _parse_key_bytes(raw)
+
+
+@contextmanager
+def _dek_lock(vault_dir: Path):
+    vault_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = vault_dir / '.dek-wrap.lock'
+    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+
+def _dek_aad(tenant: str) -> bytes:
+    return f'jambot-dek-wrap:v1:{tenant}'.encode('utf-8')
+
+
+def _token_aad(tenant: str, cred_id: str) -> bytes:
+    return f'jambot-oauth-token:v1:{tenant}:{cred_id}'.encode('utf-8')
+
+
+def _get_or_create_tenant_dek(tenant: str, vault_dir: Path, kek: bytes, *, create: bool = True) -> bytes:
+    """Return the unwrapped 32-byte per-tenant DEK, creating and wrapping it on first use."""
+    if not tenant:
+        raise VaultCryptoError('Tenant identifier is required for per-tenant DEK')
+    wrap_path = vault_dir / '.dek-wrap.json'
+    aes_kek = AESGCM(kek)
+
+    with _dek_lock(vault_dir):
+        if wrap_path.is_file():
+            try:
+                blob = json.loads(wrap_path.read_text(encoding='utf-8'))
+            except Exception as exc:
+                raise VaultCryptoError(f'Corrupted wrapped DEK file {wrap_path}: {exc}') from exc
+            if not isinstance(blob, dict) or blob.get('format') != DEK_WRAP_FORMAT:
+                raise VaultCryptoError(f'Unsupported wrapped DEK format in {wrap_path}')
+            if blob.get('tenant') != tenant:
+                raise VaultCryptoError(
+                    f'Tenant DEK mismatch: expected {tenant!r}, wrapped for {blob.get("tenant")!r}'
+                )
+            nonce = _b64d(blob.get('nonce', ''))
+            ct = _b64d(blob.get('wrapped_dek', ''))
+            try:
+                dek = aes_kek.decrypt(nonce, ct, _dek_aad(tenant))
+            except InvalidTag as exc:
+                raise VaultCryptoError(f'Failed to unwrap DEK for tenant {tenant!r} (wrong KEK or tampered)') from exc
+            if len(dek) != 32:
+                raise VaultCryptoError('Unwrapped DEK has invalid length')
+            return dek
+
+        if not create:
+            raise VaultCryptoError(f'Wrapped DEK missing for tenant {tenant!r}')
+
+        dek = os.urandom(32)
+        nonce = os.urandom(12)
+        wrapped = aes_kek.encrypt(nonce, dek, _dek_aad(tenant))
+        _atomic_write_json(wrap_path, {
+            'format': DEK_WRAP_FORMAT,
+            'v': 1,
+            'tenant': tenant,
+            'nonce': _b64e(nonce),
+            'wrapped_dek': _b64e(wrapped),
+            'created_at': datetime.now(timezone.utc).isoformat(),
+        })
+        return dek
+
+
+def is_encrypted_envelope(data: Any) -> bool:
+    return isinstance(data, dict) and data.get('enc') == ENVELOPE_FORMAT
+
+
+def encrypt_oauth_token(tenant: str, cred_id: str, payload: dict, vault_dir: Path) -> dict:
+    """Encrypt an OAuth token payload using the tenant's wrapped DEK (AES-256-GCM)."""
+    kek = load_kek(vault_dir)
+    if kek is None:
+        return payload
+    dek = _get_or_create_tenant_dek(tenant, vault_dir, kek, create=True)
+    nonce = os.urandom(12)
+    plaintext = json.dumps(payload, separators=(',', ':'), sort_keys=True).encode('utf-8')
+    ct = AESGCM(dek).encrypt(nonce, plaintext, _token_aad(tenant, cred_id))
+    return {
+        'enc': ENVELOPE_FORMAT,
+        'v': 1,
+        'tenant': tenant,
+        'cred_id': cred_id,
+        'nonce': _b64e(nonce),
+        'ct': _b64e(ct),
+    }
+
+
+def decrypt_oauth_token(tenant: str, cred_id: str, raw_data: dict, vault_dir: Path) -> dict:
+    """Decrypt an AES-256-GCM OAuth token envelope. Fails closed on any mismatch or tamper."""
+    if not is_encrypted_envelope(raw_data):
+        return raw_data
+    kek = load_kek(vault_dir)
+    if kek is None:
+        raise VaultCryptoError(
+            f'Encrypted OAuth token for {tenant}/{cred_id} cannot be decrypted without VAULT_KEK_PATH'
+        )
+    if raw_data.get('tenant') != tenant or raw_data.get('cred_id') != cred_id:
+        raise VaultCryptoError(
+            f'Envelope identity mismatch: expected {tenant}/{cred_id}, '
+            f'got {raw_data.get("tenant")}/{raw_data.get("cred_id")}'
+        )
+    dek = _get_or_create_tenant_dek(tenant, vault_dir, kek, create=False)
+    nonce = _b64d(raw_data.get('nonce', ''))
+    ct = _b64d(raw_data.get('ct', ''))
+    try:
+        plaintext = AESGCM(dek).decrypt(nonce, ct, _token_aad(tenant, cred_id))
+    except InvalidTag as exc:
+        raise VaultCryptoError(
+            f'AES-256-GCM authentication failed for {tenant}/{cred_id} (wrong tenant key or tampered ciphertext)'
+        ) from exc
+    try:
+        parsed = json.loads(plaintext.decode('utf-8'))
+    except Exception as exc:
+        raise VaultCryptoError(f'Decrypted payload is not valid JSON: {exc}') from exc
+    if not isinstance(parsed, dict):
+        raise VaultCryptoError('Decrypted OAuth token payload must be a JSON object')
+    return parsed
+
+
+def backup_legacy_plaintext(token_path: Path) -> Path:
+    """Copy a legacy plaintext token file to `<file>.bak-<UTCstamp>` before migration.
+
+    Never overwrites an existing backup and never deletes the original.
+    """
+    raw_bytes = token_path.read_bytes()
+    stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
+    candidate = Path(f'{token_path}.bak-{stamp}')
+    seq = 1
+    while candidate.exists():
+        candidate = Path(f'{token_path}.bak-{stamp}-{seq}')
+        seq += 1
+    fd = os.open(str(candidate), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    try:
+        with os.fdopen(fd, 'wb') as f:
+            f.write(raw_bytes)
+            f.flush()
+            os.fsync(f.fileno())
+    except Exception:
+        raise
+    _chmod_0600(candidate)
+    if candidate.read_bytes() != raw_bytes:
+        raise VaultCryptoError(f'Legacy plaintext backup verification failed for {candidate}')
+    return candidate
+
+
+def read_oauth_token_file(
+    tenant: str,
+    cred_id: str,
+    token_path: Path,
+    vault_dir: Path,
+    *,
+    auto_migrate: bool = True,
+) -> dict:
+    """Read and decrypt a per-tenant OAuth token file.
+
+    If the file holds legacy plaintext and a host KEK is active, automatically
+    preserves a `.bak-<stamp>` backup and atomically migrates the file to
+    AES-256-GCM ciphertext.
+    """
+    if not token_path.is_file():
+        return {}
+    try:
+        raw_data = json.loads(token_path.read_text(encoding='utf-8'))
+    except Exception as exc:
+        raise VaultCryptoError(f'Cannot parse OAuth token file {token_path}: {exc}') from exc
+    if not isinstance(raw_data, dict):
+        raise VaultCryptoError(f'Invalid OAuth token object in {token_path}')
+
+    if is_encrypted_envelope(raw_data):
+        return decrypt_oauth_token(tenant, cred_id, raw_data, vault_dir)
+
+    if auto_migrate and raw_data and load_kek(vault_dir) is not None:
+        backup_legacy_plaintext(token_path)
+        encrypted = encrypt_oauth_token(tenant, cred_id, raw_data, vault_dir)
+        _atomic_write_json(token_path, encrypted)
+    return raw_data
+
+
+def write_oauth_token_file(
+    tenant: str,
+    cred_id: str,
+    payload: dict,
+    token_path: Path,
+    vault_dir: Path,
+) -> Path:
+    """Atomically write a per-tenant OAuth token file (AES-256-GCM when KEK is active).
+
+    If `token_path` currently exists as legacy plaintext and encryption is active,
+    writes `<file>.bak-<stamp>` first so legacy plaintext is never overwritten.
+    """
+    kek = load_kek(vault_dir)
+    if kek is not None and token_path.is_file():
+        try:
+            existing = json.loads(token_path.read_text(encoding='utf-8'))
+        except Exception:
+            existing = None
+        if isinstance(existing, dict) and existing and not is_encrypted_envelope(existing):
+            backup_legacy_plaintext(token_path)
+
+    to_write = encrypt_oauth_token(tenant, cred_id, payload, vault_dir) if kek is not None else payload
+    _atomic_write_json(token_path, to_write)
+    return token_path
