@@ -60,6 +60,19 @@
         "redirect": "relay"
       },
       "docs_url": "https://docs.netlify.com/api-and-cli-guides/api-guides/get-started-with-api/"
+    },
+    {
+      "id": "agencyzoom",
+      "name": "AgencyZoom",
+      "description": "Your AgencyZoom login (email and password). Stored in your private vault; your agent reads it only when it needs to sign in for you.",
+      "unlocks": "Your agent can sign in to AgencyZoom on your behalf.",
+      "type": "multi_field",
+      "group": "Services",
+      "fields": [
+        {"id": "username", "name": "AgencyZoom email", "secret": false},
+        {"id": "password", "name": "AgencyZoom password", "secret": true}
+      ],
+      "docs_url": "https://app.agencyzoom.com/"
     }
   ]
 }

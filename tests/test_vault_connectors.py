@@ -211,6 +211,12 @@ def _platform_on(env, provider):
 def _relay_on(env):
     env.monkeypatch.setenv('OAUTH_RELAY_BASE_URL', 'https://oauth.jam-bot.com')
     env.monkeypatch.setenv('OAUTH_RELAY_ALLOWED_DOMAINS', '.jam-bot.com')
+    key_file = env.clients.parent / 'host-only-keys' / 'relay-signing.key'
+    key_file.parent.mkdir(parents=True, exist_ok=True)
+    if not key_file.is_file():
+        key_file.write_text(hashlib.sha256(b'test-relay-signing-seed-v1').hexdigest(), encoding='utf-8')
+    env.monkeypatch.setenv('OAUTH_RELAY_SIGNING_KEY_FILE', str(key_file))
+    env.monkeypatch.setenv('OAUTH_RELAY_NONCE_STORE', str(env.clients.parent / 'relay-nonces.json'))
 
 
 def _probe_ok(env, ref=REF_A):
@@ -544,7 +550,13 @@ def _authorize(env, cred_id):
     url = env.vault.build_oauth_url(cred_id, env.user, 'alice.jam-bot.com')
     assert url, f'{cred_id} authorize URL not built'
     q = {k: v[0] for k, v in parse_qs(urlparse(url).query).items()}
-    return url, q, json.loads(q['state'])
+    raw_state = q['state']
+    if raw_state.startswith('v1.'):
+        import services.connectors as connectors
+        parsed, why = connectors.verify_relay_state(raw_state, consume_nonce=False, check_domain_allowlist=False)
+        assert parsed is not None, f'signed state failed verify: {why}'
+        return url, q, parsed
+    return url, q, json.loads(raw_state)
 
 
 class TestOAuth:
@@ -688,8 +700,13 @@ class TestOAuth:
 # D. The single-callback relay
 # ---------------------------------------------------------------------------
 class TestRelay:
-    def _state(self, d):
-        return json.dumps({'cred_id': 'supabase_connect', 'username': 'alice', 'nonce': 'n', 'd': d})
+    def _state(self, d, nonce=None):
+        import secrets as _sec
+        import services.connectors as connectors
+        n = nonce or _sec.token_urlsafe(12)
+        if not d or not connectors._HOST_RE.match(d.strip().lower()):
+            return json.dumps({'cred_id': 'supabase_connect', 'username': 'alice', 'nonce': n, 'd': d})
+        return connectors.sign_relay_state(d, 'supabase_connect', 'alice', n)
 
     def test_forwards_code_and_state_to_allowed_tenant(self, env, client):
         _relay_on(env)
@@ -713,13 +730,14 @@ class TestRelay:
     def test_refuses_domains_off_the_allow_list(self, env, client, d):
         _relay_on(env)
         r = client.get('/api/vault/oauth/relay/supabase', query_string={'code': 'c', 'state': self._state(d)})
-        assert r.status_code == 400 and 'Location' not in r.headers
+        assert r.status_code == 403 and 'Location' not in r.headers
 
     def test_empty_allow_list_fails_closed(self, env, client):
-        env.monkeypatch.setenv('OAUTH_RELAY_BASE_URL', 'https://oauth.jam-bot.com')
+        _relay_on(env)
+        env.monkeypatch.delenv('OAUTH_RELAY_ALLOWED_DOMAINS', raising=False)
         r = client.get('/api/vault/oauth/relay/supabase', query_string={
             'code': 'c', 'state': self._state('alice.jam-bot.com')})
-        assert r.status_code == 400
+        assert r.status_code == 403 and 'Location' not in r.headers
 
     def test_relay_is_public_but_connectors_api_is_not(self, env, monkeypatch):
         """With Clerk on, the provider's redirect (no session) must reach the
@@ -882,3 +900,14 @@ def test_admin_inline_js_parses(tmp_path):
     f.write_text(js)
     r = subprocess.run([node, '--check', str(f)], capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr[:1200]
+
+
+def test_builtin_catalog_has_agencyzoom_login_entry(env):
+    entry = next(c for c in env.vault.get_platform_catalog() if c['id'] == 'agencyzoom')
+    assert entry['type'] == 'multi_field'
+    fields = {f['id']: f for f in entry['fields']}
+    assert set(fields) == {'username', 'password'}
+    assert fields['username']['secret'] is False
+    assert fields['password']['secret'] is True
+    env.vault.set_credential(env.user, 'agencyzoom', fields={'username': 'a@example.com', 'password': 'pw'})
+    assert env.vault.get_credential_fields(env.user, 'agencyzoom') == {'username': 'a@example.com', 'password': 'pw'}
