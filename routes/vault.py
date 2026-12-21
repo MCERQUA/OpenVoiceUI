@@ -521,6 +521,41 @@ def oauth_status(cred_id):
     return jsonify(status)
 
 
+@vault_bp.route('/api/vault/connectors/<cred_id>/policy', methods=['GET'])
+def connector_policy_get(cred_id):
+    """Read per-connector MCP scope policy (owner/admin only; never reachable by X-Agent-Key)."""
+    from services.mcp_connectors_proxy import get_connector_policy
+    username = _get_username()
+    try:
+        policy = get_connector_policy(username, cred_id)
+    except ValueError as exc:
+        return jsonify({'error': str(exc), 'code': 'invalid_connector'}), 400
+    return jsonify({'ok': True, 'policy': policy})
+
+
+@vault_bp.route('/api/vault/connectors/<cred_id>/policy', methods=['PUT'])
+def connector_policy_put(cred_id):
+    """Toggle per-connector MCP read/write/destructive policy (owner/admin only)."""
+    from services.mcp_connectors_proxy import set_connector_policy
+    username = _get_username()
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({'error': 'JSON object body required', 'code': 'invalid_body'}), 400
+    try:
+        policy = set_connector_policy(
+            username,
+            cred_id,
+            enabled=body['enabled'] if 'enabled' in body else None,
+            allow_write=body['allow_write'] if 'allow_write' in body else None,
+            allow_destructive=body['allow_destructive'] if 'allow_destructive' in body else None,
+            allowed_tools=body['allowed_tools'] if 'allowed_tools' in body else None,
+            denied_tools=body['denied_tools'] if 'denied_tools' in body else None,
+        )
+    except ValueError as exc:
+        return jsonify({'error': str(exc), 'code': 'invalid_connector'}), 400
+    return jsonify({'ok': True, 'policy': policy})
+
+
 # ---------------------------------------------------------------------------
 # Sync
 # ---------------------------------------------------------------------------

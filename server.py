@@ -334,6 +334,9 @@ app.register_blueprint(hub_bp)
 from routes.hub_connectors import hub_connectors_bp
 app.register_blueprint(hub_connectors_bp)
 
+from routes.mcp_connectors import mcp_connectors_bp
+app.register_blueprint(mcp_connectors_bp)
+
 # Camera Capture — flagship photo/album system (CompanyCam competitor)
 from routes.capture import capture_bp
 app.register_blueprint(capture_bp, url_prefix='/api/capture')

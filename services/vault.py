@@ -798,6 +798,12 @@ def delete_credential(username: str, cred_id: str):
         del creds[cred_id]
         _write_vault(username, vault)
 
+    try:
+        from services.mcp_connectors_proxy import notify_tools_list_changed
+        notify_tools_list_changed(username, reason='oauth_disconnected', connector_id=cred_id)
+    except Exception:
+        pass
+
 
 def add_custom_credential(username: str, name: str, env_var: str, value: str,
                           group: str = 'Custom'):
@@ -1078,6 +1084,12 @@ def sync_credential(username: str, cred_id: str) -> set[str]:
         logger.debug(f"No catalog entry for {cred_id}, skipping sync")
         return set()
 
+    # Connectors PR 2 zero-trust boundary: OAuth2 tokens NEVER sync into
+    # .openclaw.env or any agent env file (served strictly via the loopback MCP proxy).
+    if cat_entry.get('type') == 'oauth2':
+        logger.debug(f"Skipping env sync for OAuth2 connector {cred_id} (zero-trust MCP proxy custody)")
+        return set()
+
     vault = read_vault(username)
     vault_entry = vault.get('credentials', {}).get(cred_id, {})
     raw_value = vault_entry.get('value', '')
@@ -1140,9 +1152,12 @@ def _env_vars_for_credential(cat_entry: dict, raw_value: str,
                               raw_fields: dict) -> dict:
     """Extract the env var name → value mapping for a credential.
     Handles single-value (env_var), multi_field, and basic_auth types.
+    Never extracts env vars for OAuth2 connectors (zero-trust token custody).
     """
     result = {}
     cred_type = cat_entry.get('type', 'api_key')
+    if cred_type == 'oauth2':
+        return result
     if cred_type in ('multi_field', 'basic_auth'):
         for fdef in cat_entry.get('fields', []):
             fval = raw_fields.get(fdef.get('id', ''), '')
@@ -1918,6 +1933,12 @@ def exchange_oauth_code(cred_id: str, code: str, username: str,
     }
     _write_vault(username, vault)
 
+    try:
+        from services.mcp_connectors_proxy import notify_tools_list_changed
+        notify_tools_list_changed(username, reason='oauth_connected', connector_id=cred_id)
+    except Exception:
+        pass
+
     return {'ok': True, 'account': account_email}
 
 
@@ -2114,6 +2135,12 @@ def disconnect_oauth(username: str, cred_id: str):
     if cred_id in creds:
         del creds[cred_id]
         _write_vault(username, vault)
+
+    try:
+        from services.mcp_connectors_proxy import notify_tools_list_changed
+        notify_tools_list_changed(username, reason='oauth_disconnected', connector_id=cred_id)
+    except Exception:
+        pass
 
 
 def get_oauth_status(username: str, cred_id: str) -> dict:
