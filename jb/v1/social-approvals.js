@@ -930,8 +930,10 @@
         return '<button type="button" class="' + cls + '" data-jbs-day="' + k + '" aria-pressed="' + (k === cal.sel) + '" aria-label="' + esc(label) + '">' +
           '<span class="jbs-day__n">' + d.getDate() + '</span>' +
           (list.length ? '<span class="jbs-day__count" aria-hidden="true">' + list.length + '</span>' : '') +
-          '<span class="jbs-day__items" aria-hidden="true">' + list.slice(0, max).map(function (it) {
-            return '<span class="jbs-ev jbs-ev--' + stageKind(it.state) + '"><b>' + esc(hourLabel(it.at)) + '</b> ' + esc(it.title) + '</span>';
+          '<span class="jbs-day__items">' + list.slice(0, max).map(function (it) {
+            // a line for one of our own posts opens that post's card (the same card Approvals draws, same role gating)
+            var openAttrs = it.source === 'post' ? ' role="button" tabindex="0" data-jbs-evpick="' + esc(it.id) + '" data-jbs-evday="' + k + '" aria-label="' + esc('Open post: ' + it.title) + '"' : ' aria-hidden="true"';
+            return '<span class="jbs-ev jbs-ev--' + stageKind(it.state) + '"' + openAttrs + '><b>' + esc(hourLabel(it.at)) + '</b> ' + esc(it.title) + '</span>';
           }).join('') + (list.length > max ? '<span class="jbs-ev jbs-ev--more">' + (list.length - max) + ' more</span>' : '') + '</span></button>';
       }).join('') + '</div>';
     var selDate = fromYmd(cal.sel) || now, sel = items[cal.sel] || [];
@@ -1563,6 +1565,7 @@
         });
       },
       calSelect: function (k) { S.cal.sel = k; S.cal.picked = null; draw(); },
+      calOpen: function (k, id) { S.cal.sel = k; S.cal.picked = id; draw(); },
       calPick: function (id) { S.cal.picked = S.cal.picked === id ? null : id; draw(); },
       openCompose: function (date) { S.compose = { open: true, date: date || '' }; S.flash = null; draw(); return loadChannels().then(draw); },
       closeCompose: function () { S.compose = { open: false }; draw(); },
@@ -1747,6 +1750,8 @@
     '.jbs-day__count{min-width:20px;height:20px;padding:0 6px;border-radius:var(--radius-pill);background:var(--accent-tint);color:var(--on-secondary-container);font-size:12px;font-weight:700;display:inline-flex;align-items:center;justify-content:center}',
     '.jbs-day__items{display:none;flex-direction:column;gap:3px;min-width:0}',
     '.jbs-ev{display:block;font-size:12px;line-height:1.35;padding:2px 6px;border-radius:4px;border-left:3px solid var(--outline);background:var(--surface-container-low);color:var(--on-surface);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+    '.jbs-ev[data-jbs-evpick]{cursor:pointer;min-height:44px;display:flex;align-items:center;gap:4px}',
+    '.jbs-ev[data-jbs-evpick]:hover{filter:brightness(.96)}',
     '.jbs-ev b{font-weight:700;font-variant-numeric:tabular-nums}',
     '.jbs-ev--ok{border-left-color:var(--ok);background:var(--ok-bg)}.jbs-ev--warn{border-left-color:var(--warn);background:var(--warn-bg)}',
     '.jbs-ev--bad{border-left-color:var(--bad);background:var(--bad-bg)}.jbs-ev--info{border-left-color:var(--accent);background:var(--accent-tint)}',
@@ -1851,7 +1856,7 @@
     function cssId(id) { return global.CSS && global.CSS.escape ? global.CSS.escape(id) : id; }
     function focusIn(sel) { var f = el.querySelector(sel); if (f && f.focus) f.focus(); }
     el.addEventListener('click', function (e) {
-      var t = e.target.closest && e.target.closest('[data-jbs-view],[data-jbs-verb],[data-jbs-platform],[data-jbs-expand],[data-jbs-cancel],[data-jbs-thread],[data-jbs-refresh],[data-jbs-mode],[data-jbs-compose],[data-jbs-compose-close],[data-jbs-unpick],[data-jbs-cal],[data-jbs-span],[data-jbs-day],[data-jbs-pick],[data-jbs-slide],[data-jbs-bulk],[data-jbs-pause],[data-jbs-practice],[data-jbs-cleardate],[data-jbs-mint],[data-jbs-copy],[data-jbs-sact],[data-jbs-ssort],[data-jbs-sbulk]');
+      var t = e.target.closest && e.target.closest('[data-jbs-view],[data-jbs-verb],[data-jbs-platform],[data-jbs-expand],[data-jbs-cancel],[data-jbs-thread],[data-jbs-refresh],[data-jbs-mode],[data-jbs-compose],[data-jbs-compose-close],[data-jbs-unpick],[data-jbs-cal],[data-jbs-span],[data-jbs-evpick],[data-jbs-day],[data-jbs-pick],[data-jbs-slide],[data-jbs-bulk],[data-jbs-pause],[data-jbs-practice],[data-jbs-cleardate],[data-jbs-mint],[data-jbs-copy],[data-jbs-sact],[data-jbs-ssort],[data-jbs-sbulk]');
       if (!t || t === el || !el.contains(t)) return;
       var d = t.dataset;
       if (d.jbsSact) return d.jbsSact === 'reload' ? ctl.loadSeries() : ctl.seriesAct(d.jbsSid, d.jbsSact);
@@ -1869,6 +1874,12 @@
       if (d.jbsCal === 'today') return ctl.calToday();
       if (d.jbsCal) return ctl.calMove(d.jbsCal === 'next' ? 1 : -1);
       if (d.jbsSpan) return ctl.calSpan(d.jbsSpan);
+      if (d.jbsEvpick) {
+        ctl.calOpen(d.jbsEvday, d.jbsEvpick);
+        var opened = el.querySelector('[data-jbs-card="' + cssId(d.jbsEvpick) + '"]');
+        if (opened && opened.scrollIntoView) opened.scrollIntoView({ block: 'start', behavior: 'auto' });
+        return;
+      }
       if (d.jbsDay) return ctl.calSelect(d.jbsDay);
       if (d.jbsPick) return ctl.calPick(d.jbsPick);
       if (d.jbsSlide) return ctl.slide(d.jbsSlide, +d.jbsDir || 1);
@@ -1900,6 +1911,7 @@
     el.addEventListener('keydown', function (e) {
       var step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[e.key];
       var t = e.target;
+      if ((e.key === 'Enter' || e.key === ' ') && t && t.getAttribute && t.getAttribute('data-jbs-evpick')) { e.preventDefault(); t.click(); return; }
       if (!step || !t || !t.getAttribute || !t.getAttribute('data-jbs-day')) return;
       var days = Array.prototype.slice.call(el.querySelectorAll('[data-jbs-day]'));
       var to = days[days.indexOf(t) + step];
