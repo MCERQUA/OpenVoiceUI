@@ -54,14 +54,11 @@ def _platform_admin_only(view):
 
 def _get_username() -> str:
     """
-    Determine the current client username.
-    In multi-tenant JamBot, this comes from the DOMAIN env var (e.g., tenant-l.jam-bot.com → tenant-l).
-    In single-user mode, defaults to 'default'.
+    Determine the current client username via the single canonical resolver
+    (DOMAIN first, then JAMBOT_TENANT / VAULT_USERNAME / 'default').
     """
-    domain = os.getenv('DOMAIN', '')
-    if domain and '.jam-bot.com' in domain:
-        return domain.split('.')[0]
-    return os.getenv('VAULT_USERNAME', 'default')
+    from services.vault import resolve_vault_tenant
+    return resolve_vault_tenant(allow_default=True) or 'default'
 
 
 # ---------------------------------------------------------------------------
@@ -524,8 +521,8 @@ def oauth_status(cred_id):
 @vault_bp.route('/api/vault/connectors/<cred_id>/policy', methods=['GET'])
 def connector_policy_get(cred_id):
     """Read per-connector MCP scope policy (owner/admin only; never reachable by X-Agent-Key)."""
-    from services.mcp_connectors_proxy import get_connector_policy, resolve_vault_tenant
-    username = resolve_vault_tenant() or _get_username()
+    from services.mcp_connectors_proxy import get_connector_policy
+    username = _get_username()
     try:
         policy = get_connector_policy(username, cred_id)
     except ValueError as exc:
@@ -540,8 +537,8 @@ def connector_policy_put(cred_id):
     Accepts ONLY real JSON booleans for enabled/allow_write/allow_destructive
     (never coerces strings like 'false' to True).
     """
-    from services.mcp_connectors_proxy import resolve_vault_tenant, set_connector_policy
-    username = resolve_vault_tenant() or _get_username()
+    from services.mcp_connectors_proxy import set_connector_policy
+    username = _get_username()
     body = request.get_json(silent=True)
     if not isinstance(body, dict):
         return jsonify({'error': 'JSON object body required', 'code': 'invalid_body'}), 400

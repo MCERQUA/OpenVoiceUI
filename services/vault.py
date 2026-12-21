@@ -55,6 +55,29 @@ def _platform_config_dir() -> Path:
 
 
 _PLATFORM_CONFIG_DIR = _platform_config_dir()
+_TENANT_SLUG_RE = re.compile(r'^[a-z0-9][a-z0-9-]{0,62}$')
+
+
+def resolve_vault_tenant(*, allow_default: bool = False) -> Optional[str]:
+    """Canonical server-side tenant resolver shared by vault routes & MCP proxy.
+
+    Resolves DOMAIN FIRST (matching all existing stored vault keys so no
+    previously encrypted key can ever become unreadable when DOMAIN and
+    JAMBOT_TENANT differ), falling back to JAMBOT_TENANT then VAULT_USERNAME
+    only when DOMAIN is absent or not a *.jam-bot.com host.
+    Returns 'default' ONLY when allow_default=True (single-user local mode);
+    MCP proxy calls with allow_default=False so unbound containers fail closed.
+    """
+    domain = (os.getenv('DOMAIN') or '').strip().lower()
+    if domain and '.jam-bot.com' in domain:
+        slug = domain.split('.', 1)[0].strip()
+        if _TENANT_SLUG_RE.fullmatch(slug):
+            return slug
+    for env_name in ('JAMBOT_TENANT', 'VAULT_USERNAME'):
+        raw = (os.getenv(env_name) or '').strip().lower()
+        if raw and _TENANT_SLUG_RE.fullmatch(raw):
+            return raw
+    return 'default' if allow_default else None
 _PLATFORM_CATALOG_PATH = _PLATFORM_CONFIG_DIR / 'platform-credentials.json'
 _PLATFORM_OAUTH_PATH = _PLATFORM_CONFIG_DIR / 'platform-oauth.json'  # legacy
 _PLATFORM_OAUTH_ENV = _PLATFORM_CONFIG_DIR / '.platform-oauth.env'   # Phase 1.5

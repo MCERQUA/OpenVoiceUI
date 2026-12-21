@@ -212,6 +212,81 @@ class TestMcpConnectorsPositive:
         assert r_list.status_code == 200
         assert 'github.create_issue' in [t['name'] for t in r_list.get_json()['result']['tools']]
 
+    def test_domain_and_jambot_tenant_mismatch_uses_single_domain_first_resolver(self, mcp_env, monkeypatch):
+        """BLOCKER (host 639): when DOMAIN != JAMBOT_TENANT, vault encrypt/store AND proxy MUST agree
+        and resolve DOMAIN first so existing DOMAIN-stored keys stay 100% readable."""
+        from routes import vault as vault_routes
+        monkeypatch.setenv('DOMAIN', 'tenant-a.jam-bot.com')
+        monkeypatch.setenv('JAMBOT_TENANT', 'tenant-b')
+
+        assert vault_routes._get_username() == 'tenant-a'
+        assert vault.resolve_vault_tenant(allow_default=False) == 'tenant-a'
+        assert proxy.resolve_vault_tenant(allow_default=False) == 'tenant-a'
+
+        # Store token encrypted under the vault's resolved tenant (tenant-a)
+        kek_file = mcp_env['clients_dir'].parent / 'host-kek.key'
+        kek_file.write_text('a' * 64 + '\n', encoding='utf-8')
+        monkeypatch.setenv('VAULT_ENCRYPTION_KEY_FILE', str(kek_file))
+        tok_val = _build_secret('mismatch-domain-first')
+        vault.ensure_vault('tenant-a')
+        vault._write_oauth_token('tenant-a', 'github', {
+            'access_token': tok_val,
+            'refresh_token': '',
+            'token_type': 'Bearer',
+            'expires_at': '',
+            'connected_account': 'owner@tenant-a.test',
+            'connected_at': '2026-12-21T00:00:00+00:00',
+        })
+
+        # Proxy reads via SAME DOMAIN-first resolver -> sees connected & invokes tool cleanly
+        seen_auth = []
+        mcp_env['app'].config['MCP_CONNECTORS_HTTP_CLIENT'] = (
+            lambda method, url, *, headers, **kw: (seen_auth.append(headers['Authorization']) or (200, {'login': 'tenant-a'}))
+        )
+        hdrs = {'X-Agent-Key': mcp_env['alpha_key']}
+        r_list = mcp_env['client'].post('/mcp/connectors', headers=hdrs, json={
+            'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list',
+        })
+        assert r_list.status_code == 200
+        assert 'github.get_user' in [t['name'] for t in r_list.get_json()['result']['tools']]
+
+        r_call = mcp_env['client'].post('/mcp/connectors', headers=hdrs, json={
+            'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call',
+            'params': {'name': 'github.get_user', 'arguments': {}},
+        })
+        assert r_call.status_code == 200
+        assert seen_auth == [f'Bearer {tok_val}']
+
+    def test_post_upstream_state_write_failure_returns_success_never_500(self, mcp_env, monkeypatch, caplog):
+        """Item #3 (host 639): state/metric write failure AFTER upstream write succeeds must return 200 + log error."""
+        app = mcp_env['app']
+        client = mcp_env['client']
+        hdrs = {'X-Agent-Key': mcp_env['alpha_key']}
+        _seed_oauth_token(mcp_env['clients_dir'], 'tenant-alpha', 'github', _build_secret('state-fail-tok'))
+        proxy.set_connector_policy('tenant-alpha', 'github', allow_write=True)
+
+        upstream_calls = []
+
+        def ok_upstream(method, url, *, headers, params=None, json_body=None, timeout=15.0):
+            upstream_calls.append(url)
+            return 201, {'id': 777, 'title': json_body['title']}
+
+        app.config['MCP_CONNECTORS_HTTP_CLIENT'] = ok_upstream
+        monkeypatch.setattr(proxy, '_inc_metric', lambda *a, **kw: (_ for _ in ()).throw(OSError('disk full')))
+
+        with caplog.at_level(logging.ERROR):
+            r = client.post('/mcp/connectors', headers=hdrs, json={
+                'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                'params': {
+                    'name': 'github.create_issue',
+                    'arguments': {'owner': 'tenant-alpha', 'repo': 'site', 'title': 'Created once'},
+                },
+            })
+        assert r.status_code == 200
+        assert r.get_json()['result']['structuredContent']['data']['id'] == 777
+        assert len(upstream_calls) == 1
+        assert any('failed to persist metric' in rec.getMessage() for rec in caplog.records)
+
 
 class TestDefaultSsrfSafeHttpRealPath:
     """Tests exercising _default_ssrf_safe_http directly (NO MCP_CONNECTORS_HTTP_CLIENT bypass!)."""
@@ -504,3 +579,122 @@ class TestMcpConnectorsNegativeSecurity:
         assert r1.status_code == 503 and r1.get_json()['code'] == 'proxy_disabled'
         r2 = client.get('/mcp/connectors/health', headers=hdrs)
         assert r2.status_code == 503 and r2.get_json()['code'] == 'proxy_disabled'
+
+    @pytest.mark.parametrize('corrupt_content', [
+        '{broken json',
+        '["list-not-object"]',
+        '{"version": 1, "connectors": "not-a-dict"}',
+    ])
+    def test_negative_corrupt_policy_file_fails_closed_refuses_all_tools(self, mcp_env, corrupt_content):
+        """Item #1 (host 639): corrupt policy file must NEVER re-enable read tools or drop denied_tools."""
+        app = mcp_env['app']
+        client = mcp_env['client']
+        hdrs = {'X-Agent-Key': mcp_env['alpha_key']}
+        _seed_oauth_token(mcp_env['clients_dir'], 'tenant-alpha', 'github', _build_secret('corrupt-pol'))
+        pol_path = mcp_env['clients_dir'] / 'tenant-alpha' / 'vault' / 'mcp-connector-policy.json'
+        pol_path.write_text(corrupt_content, encoding='utf-8')
+        upstream_hits = []
+        app.config['MCP_CONNECTORS_HTTP_CLIENT'] = lambda *a, **kw: upstream_hits.append(1) or (200, {})
+
+        r_list = client.post('/mcp/connectors', headers=hdrs, json={
+            'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list',
+        })
+        assert r_list.status_code == 200
+        assert r_list.get_json()['result']['tools'] == []
+
+        r_call = client.post('/mcp/connectors', headers=hdrs, json={
+            'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call',
+            'params': {'name': 'github.get_user', 'arguments': {}},
+        })
+        assert r_call.status_code == 403
+        assert r_call.get_json()['code'] == 'policy_corrupt'
+        assert upstream_hits == []
+
+    @pytest.mark.parametrize('bad_enabled', ['false', 'true', 1, 0, None, {}])
+    def test_negative_non_bool_enabled_on_disk_reads_as_disabled(self, mcp_env, bad_enabled):
+        """Item #2 (host 639): stored non-boolean `enabled` (e.g. 'false' or 1) MUST read as disabled."""
+        app = mcp_env['app']
+        client = mcp_env['client']
+        hdrs = {'X-Agent-Key': mcp_env['alpha_key']}
+        _seed_oauth_token(mcp_env['clients_dir'], 'tenant-alpha', 'github', _build_secret('disk-nonbool'))
+        pol_path = mcp_env['clients_dir'] / 'tenant-alpha' / 'vault' / 'mcp-connector-policy.json'
+        pol_path.write_text(json.dumps({
+            'version': 1,
+            'tools_list_version': 2,
+            'connectors': {'github': {'enabled': bad_enabled, 'allow_write': 'true'}},
+        }), encoding='utf-8')
+        upstream_hits = []
+        app.config['MCP_CONNECTORS_HTTP_CLIENT'] = lambda *a, **kw: upstream_hits.append(1) or (200, {})
+
+        pol = proxy.get_connector_policy('tenant-alpha', 'github')
+        assert pol['enabled'] is False
+        assert pol['allow_write'] is False
+
+        r_list = client.post('/mcp/connectors', headers=hdrs, json={'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'})
+        assert r_list.get_json()['result']['tools'] == []
+
+        r_call = client.post('/mcp/connectors', headers=hdrs, json={
+            'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call',
+            'params': {'name': 'github.get_user', 'arguments': {}},
+        })
+        assert r_call.status_code == 403
+        assert r_call.get_json()['code'] == 'connector_disabled'
+        assert upstream_hits == []
+
+    def test_negative_allow_write_false_wins_over_allowed_tools(self, mcp_env):
+        """Item #4 (host 639): allow_write: false MUST win even if write tool is in allowed_tools."""
+        app = mcp_env['app']
+        client = mcp_env['client']
+        hdrs = {'X-Agent-Key': mcp_env['alpha_key']}
+        _seed_oauth_token(mcp_env['clients_dir'], 'tenant-alpha', 'github', _build_secret('write-wins'))
+        proxy.set_connector_policy(
+            'tenant-alpha', 'github',
+            allow_write=False,
+            allowed_tools=['github.create_issue'],
+        )
+        upstream_hits = []
+        app.config['MCP_CONNECTORS_HTTP_CLIENT'] = lambda *a, **kw: upstream_hits.append(1) or (201, {})
+
+        r_list = client.post('/mcp/connectors', headers=hdrs, json={'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'})
+        assert 'github.create_issue' not in [t['name'] for t in r_list.get_json()['result']['tools']]
+
+        r_call = client.post('/mcp/connectors', headers=hdrs, json={
+            'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call',
+            'params': {
+                'name': 'github.create_issue',
+                'arguments': {'owner': 'tenant-alpha', 'repo': 'site', 'title': 'Must refuse'},
+            },
+        })
+        assert r_call.status_code == 403
+        assert r_call.get_json()['code'] == 'scope_disabled'
+        assert upstream_hits == []
+
+    @pytest.mark.parametrize('tool_name,bad_args', [
+        ('github.create_issue', {'owner': '..', 'repo': 'site', 'title': 'Traversal'}),
+        ('github.create_issue', {'owner': 'tenant-alpha', 'repo': '..', 'title': 'Traversal'}),
+        ('github.create_issue', {'owner': 'a..b', 'repo': 'site', 'title': 'Dotdot'}),
+        ('github.create_issue', {'owner': '.', 'repo': 'site', 'title': 'Dot'}),
+        ('netlify.trigger_build', {'site_id': '..'}),
+        ('netlify.trigger_build', {'site_id': 'site..123'}),
+    ])
+    def test_negative_dotdot_slug_refused_zero_upstream_calls(self, mcp_env, tool_name, bad_args):
+        """Item #5 (host 639): slug validator must refuse '..' / '.' path traversal with 0 upstream calls."""
+        app = mcp_env['app']
+        client = mcp_env['client']
+        hdrs = {'X-Agent-Key': mcp_env['alpha_key']}
+        _seed_oauth_token(mcp_env['clients_dir'], 'tenant-alpha', 'github', _build_secret('slug-gh'))
+        _seed_oauth_token(mcp_env['clients_dir'], 'tenant-alpha', 'netlify_connect', _build_secret('slug-nf'))
+        proxy.set_connector_policy('tenant-alpha', 'github', allow_write=True)
+        proxy.set_connector_policy('tenant-alpha', 'netlify_connect', allow_write=True)
+        upstream_hits = []
+        app.config['MCP_CONNECTORS_HTTP_CLIENT'] = lambda *a, **kw: upstream_hits.append(1) or (201, {})
+
+        r = client.post('/mcp/connectors', headers=hdrs, json={
+            'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+            'params': {'name': tool_name, 'arguments': bad_args},
+        })
+        assert r.status_code == 200
+        res = r.get_json()['result']
+        assert res['isError'] is True
+        assert res['structuredContent']['code'] == 'invalid_arguments'
+        assert upstream_hits == []

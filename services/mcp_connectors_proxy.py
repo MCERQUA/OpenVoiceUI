@@ -75,30 +75,19 @@ def is_proxy_disabled() -> bool:
     return val in ('1', 'true', 'yes', 'on')
 
 
-def resolve_vault_tenant() -> Optional[str]:
-    """Canonical server-side tenant slug resolver shared by MCP proxy & vault routes.
+def resolve_vault_tenant(*, allow_default: bool = False) -> Optional[str]:
+    """Re-export single canonical DOMAIN-first resolver from services.vault."""
+    from services.vault import resolve_vault_tenant as _resolve
+    return _resolve(allow_default=allow_default)
 
-    Resolution order (matches routes/vault.py DOMAIN convention while prioritizing
-    JAMBOT_TENANT when set):
-      1. JAMBOT_TENANT
-      2. DOMAIN prefix before '.jam-bot.com'
-      3. VAULT_USERNAME (when explicitly set and valid)
-    Returns None when unbound or malformed (fail closed; never defaults to 'default').
-    """
-    candidates: list[str] = []
-    jt = (os.getenv('JAMBOT_TENANT') or '').strip()
-    if jt:
-        candidates.append(jt)
-    domain = (os.getenv('DOMAIN') or '').strip().lower()
-    if domain and '.jam-bot.com' in domain:
-        candidates.append(domain.split('.', 1)[0])
-    vu = (os.getenv('VAULT_USERNAME') or '').strip()
-    if vu:
-        candidates.append(vu)
-    for raw in candidates:
-        if _TENANT_RE.fullmatch(raw):
-            return raw
-    return None
+
+def _is_safe_slug(value: str) -> bool:
+    """Validate path-segment slugs (owner/repo/site_id), strictly refusing '.' / '..'."""
+    if not value or not _SAFE_SLUG_RE.fullmatch(value):
+        return False
+    if value in ('.', '..') or '..' in value:
+        return False
+    return True
 
 
 def _validate_tenant(tenant: str) -> str:
@@ -198,6 +187,15 @@ def _default_connector_policy() -> dict[str, Any]:
     }
 
 
+def _corrupt_policy_doc() -> dict[str, Any]:
+    return {
+        'version': 1,
+        'tools_list_version': 1,
+        'connectors': {},
+        '_corrupt': True,
+    }
+
+
 def _read_policy_unlocked(tenant: str) -> dict[str, Any]:
     p = _policy_path(tenant)
     if not p.is_file():
@@ -205,41 +203,61 @@ def _read_policy_unlocked(tenant: str) -> dict[str, Any]:
     try:
         data = json.loads(p.read_text(encoding='utf-8'))
     except Exception:
-        logger.warning('mcp_connectors_proxy: corrupt policy file for tenant; using read-only defaults')
-        return _default_policy_doc()
+        # Fail CLOSED on corrupt/unparseable policy: never re-enable disabled
+        # connectors or drop denied_tools.
+        logger.error('mcp_connectors_proxy: corrupt policy file for tenant; failing closed (all tools refused)')
+        return _corrupt_policy_doc()
     if not isinstance(data, dict):
-        return _default_policy_doc()
+        logger.error('mcp_connectors_proxy: non-object policy file for tenant; failing closed')
+        return _corrupt_policy_doc()
     connectors = data.get('connectors')
     if not isinstance(connectors, dict):
-        connectors = {}
+        logger.error('mcp_connectors_proxy: invalid connectors map in policy file; failing closed')
+        return _corrupt_policy_doc()
     ver = data.get('tools_list_version', 1)
-    if not isinstance(ver, int) or ver < 1:
+    if not isinstance(ver, int) or isinstance(ver, bool) or ver < 1:
         ver = 1
     return {
         'version': 1,
         'tools_list_version': ver,
         'connectors': connectors,
+        '_corrupt': False,
     }
 
 
 def get_connector_policy(tenant: str, cred_id: str) -> dict[str, Any]:
     cid = _validate_cred_id(cred_id)
     doc = _read_policy_unlocked(tenant)
+    if doc.get('_corrupt'):
+        return {
+            'connector_id': cid,
+            'tools_list_version': doc['tools_list_version'],
+            'enabled': False,
+            'allow_write': False,
+            'allow_destructive': False,
+            'allowed_tools': [],
+            'denied_tools': [],
+            'corrupt_policy': True,
+        }
     raw = doc.get('connectors', {}).get(cid)
     base = _default_connector_policy()
     if isinstance(raw, dict):
-        if isinstance(raw.get('enabled'), bool):
-            base['enabled'] = raw['enabled']
-        if isinstance(raw.get('allow_write'), bool):
-            base['allow_write'] = raw['allow_write']
-        if isinstance(raw.get('allow_destructive'), bool):
-            base['allow_destructive'] = raw['allow_destructive']
+        # Non-boolean values stored on disk (e.g. "false" or 1) MUST read as disabled (False).
+        if 'enabled' in raw:
+            base['enabled'] = raw['enabled'] is True
+        if 'allow_write' in raw:
+            base['allow_write'] = raw['allow_write'] is True
+        if 'allow_destructive' in raw:
+            base['allow_destructive'] = raw['allow_destructive'] is True
         if isinstance(raw.get('allowed_tools'), list):
             base['allowed_tools'] = [str(x) for x in raw['allowed_tools'] if isinstance(x, str)]
         if isinstance(raw.get('denied_tools'), list):
             base['denied_tools'] = [str(x) for x in raw['denied_tools'] if isinstance(x, str)]
         if raw.get('updated_at'):
             base['updated_at'] = str(raw['updated_at'])
+    elif raw is not None:
+        # Malformed per-connector entry fails closed.
+        base['enabled'] = False
     return {
         'connector_id': cid,
         'tools_list_version': doc['tools_list_version'],
@@ -274,12 +292,12 @@ def set_connector_policy(
         entry = dict(_default_connector_policy())
         existing = doc['connectors'].get(cid)
         if isinstance(existing, dict):
-            if isinstance(existing.get('enabled'), bool):
-                entry['enabled'] = existing['enabled']
-            if isinstance(existing.get('allow_write'), bool):
-                entry['allow_write'] = existing['allow_write']
-            if isinstance(existing.get('allow_destructive'), bool):
-                entry['allow_destructive'] = existing['allow_destructive']
+            if 'enabled' in existing:
+                entry['enabled'] = existing['enabled'] is True
+            if 'allow_write' in existing:
+                entry['allow_write'] = existing['allow_write'] is True
+            if 'allow_destructive' in existing:
+                entry['allow_destructive'] = existing['allow_destructive'] is True
             if isinstance(existing.get('allowed_tools'), list):
                 entry['allowed_tools'] = [str(x) for x in existing['allowed_tools'] if isinstance(x, str)]
             if isinstance(existing.get('denied_tools'), list):
@@ -364,6 +382,18 @@ def _inc_metric(tenant: str, key: str, delta: int = 1) -> None:
         st[key] = int(st.get(key, 0)) + int(delta)
         st['last_event_at'] = _now_iso()
         _atomic_write_json(_state_path(t), st)
+
+
+def _inc_metric_best_effort(tenant: str, key: str, delta: int = 1) -> None:
+    """Persist metrics without turning a completed upstream call into HTTP 500."""
+    try:
+        _inc_metric(tenant, key, delta)
+    except Exception as exc:  # noqa: BLE001 -- never fail caller after upstream write
+        logger.error(
+            'mcp_connectors_proxy: failed to persist metric %s (%s); returning upstream result cleanly',
+            key,
+            exc.__class__.__name__,
+        )
 
 
 def _record_notification(tenant: str, version: int, *, reason: str, connector_id: str = '') -> dict[str, Any]:
@@ -654,7 +684,7 @@ def _exec_github_create_issue(token: str, args: dict[str, Any], http_fn: HttpCal
     repo = str(args.get('repo', '')).strip()
     title = str(args.get('title', '')).strip()
     body = str(args.get('body', ''))
-    if not _SAFE_SLUG_RE.fullmatch(owner) or not _SAFE_SLUG_RE.fullmatch(repo):
+    if not _is_safe_slug(owner) or not _is_safe_slug(repo):
         raise ValueError('Invalid owner or repo slug')
     if not title:
         raise ValueError('title is required')
@@ -680,7 +710,7 @@ def _exec_netlify_list_sites(token: str, args: dict[str, Any], http_fn: HttpCall
 
 def _exec_netlify_trigger_build(token: str, args: dict[str, Any], http_fn: HttpCallable) -> dict[str, Any]:
     site_id = str(args.get('site_id', '')).strip()
-    if not _SAFE_SLUG_RE.fullmatch(site_id):
+    if not _is_safe_slug(site_id):
         raise ValueError('Invalid site_id')
     status, data = http_fn(
         'POST',
@@ -831,8 +861,10 @@ def all_registered_tools() -> dict[str, ConnectorTool]:
 # ---------------------------------------------------------------------------
 
 def is_tool_allowed(policy: dict[str, Any], tool: ConnectorTool) -> tuple[bool, str]:
-    """Evaluate per-tenant policy for one tool (default: read-only)."""
-    if not policy.get('enabled', True):
+    """Evaluate per-tenant policy for one tool (default: read-only, fail-closed on corrupt)."""
+    if policy.get('corrupt_policy'):
+        return False, 'policy_corrupt'
+    if policy.get('enabled') is not True:
         return False, 'connector_disabled'
     denied = set(policy.get('denied_tools') or ())
     if tool.name in denied:
@@ -841,13 +873,19 @@ def is_tool_allowed(policy: dict[str, Any], tool: ConnectorTool) -> tuple[bool, 
     if tool.access_level == 'read':
         return True, ''
     if tool.access_level == 'write':
-        if policy.get('allow_write') is True or tool.name in allowed:
-            return True, ''
-        return False, 'scope_disabled'
+        # allow_write: false MUST win even if a write tool is listed in allowed_tools.
+        if policy.get('allow_write') is not True:
+            return False, 'scope_disabled'
+        if allowed and tool.name not in allowed:
+            return False, 'scope_disabled'
+        return True, ''
     if tool.access_level == 'destructive':
-        if policy.get('allow_destructive') is True or tool.name in allowed:
-            return True, ''
-        return False, 'scope_disabled'
+        # allow_destructive: false MUST win even if listed in allowed_tools.
+        if policy.get('allow_destructive') is not True:
+            return False, 'scope_disabled'
+        if allowed and tool.name not in allowed:
+            return False, 'scope_disabled'
+        return True, ''
     return False, 'scope_disabled'
 
 
@@ -990,7 +1028,7 @@ def call_tool(
 
     scrubbed, trips = scrub_secrets(raw_result, secrets)
     if trips > 0:
-        _inc_metric(t, 'scrubber_trips', trips)
+        _inc_metric_best_effort(t, 'scrubber_trips', trips)
         logger.warning(
             'mcp_connectors_proxy: scrubbed %d leaked secret occurrence(s) on connector=%s tool=%s',
             trips,
@@ -1000,7 +1038,7 @@ def call_tool(
 
     serialized = json.dumps(scrubbed, separators=(',', ':'), default=str)
     if _contains_any_secret(serialized, secrets):
-        _inc_metric(t, 'scrubber_trips', 1)
+        _inc_metric_best_effort(t, 'scrubber_trips', 1)
         logger.error(
             'mcp_connectors_proxy: fail-closed containment tripped on connector=%s tool=%s',
             tool.connector_id,
@@ -1011,9 +1049,9 @@ def call_tool(
         is_error = True
 
     if is_error:
-        _inc_metric(t, 'calls_refused')
+        _inc_metric_best_effort(t, 'calls_refused')
     else:
-        _inc_metric(t, 'calls_ok')
+        _inc_metric_best_effort(t, 'calls_ok')
 
     return 200, {
         'ok': not is_error,
