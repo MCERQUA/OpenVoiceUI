@@ -2,22 +2,22 @@
 """Non-destructive migration helper for legacy OpenVoiceUI STT silence_timeout_ms profiles.
 
 Why:
-  25/25 tenant profiles inherited the legacy default ``stt.silence_timeout_ms = 3500``
-  from ``profiles/default.json``, overriding ``WebSpeechSTT.silenceDelayMs`` (1400ms)
-  and adding ~2.1s of dead wait on every WebSpeech voice turn.
+  Legacy profiles inherited ``stt.silence_timeout_ms = 3500`` from older
+  ``profiles/default.json`` templates, overriding ``WebSpeechSTT.silenceDelayMs``
+  (1400ms) and adding ~2.1s of dead wait on every WebSpeech voice turn.
 
 Safety guarantees:
   * Dry-run by default (pass ``--apply`` to write changes).
   * Only updates profiles whose ``stt.silence_timeout_ms`` equals ``--from-ms`` (default 3500),
-    preserving any tenant's explicit custom timeout (e.g. 2000 or 5000).
+    preserving any profile's explicit custom timeout (e.g. 2000 or 5000).
   * Creates a timestamped backup copy (``<file>.bak-<stamp>``) BEFORE modifying any file;
     never deletes files.
   * Supports ``--rollback <stamp>`` to restore every backup from that run.
 
 Usage:
-  python3 tools/migrate_stt_silence_timeout.py --root /mnt/clients
-  python3 tools/migrate_stt_silence_timeout.py --root /mnt/clients --apply
-  python3 tools/migrate_stt_silence_timeout.py --root /mnt/clients --rollback 20261221T080000Z
+  python3 tools/migrate_stt_silence_timeout.py --root /path/to/clients
+  python3 tools/migrate_stt_silence_timeout.py --root /path/to/clients --apply
+  python3 tools/migrate_stt_silence_timeout.py --root /path/to/clients --rollback 20261221T080000Z
 """
 
 from __future__ import annotations
@@ -181,7 +181,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(
         description="Migrate legacy OpenVoiceUI stt.silence_timeout_ms=3500 profiles safely."
     )
-    parser.add_argument("--root", type=Path, required=True, help="Root directory (/mnt/clients or profiles dir)")
+    parser.add_argument("--root", type=Path, required=True, help="Root directory (<clients-root> or profiles dir)")
     parser.add_argument("--from-ms", type=int, default=DEFAULT_LEGACY_MS, help="Only migrate profiles pinned to this ms")
     parser.add_argument("--to-ms", type=int, default=DEFAULT_TARGET_MS, help="Target silence_timeout_ms (500..10000)")
     parser.add_argument("--apply", action="store_true", help="Write changes (default is dry-run)")
