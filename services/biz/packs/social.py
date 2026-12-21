@@ -99,7 +99,8 @@ VIEW_ALIASES = {'needs_you': 'needs_me'}
 SETTINGS_DEFAULT = {'approval_authority': 'owner_only', 'delegates': [], 'approvers': [], 'approvers_rule': 'any',
                     'after_approve': 'postiz_draft', 'meta_visibility': 'dev_mode',
                     'platforms_enabled': ['facebook'], 'publisher_mode': 'off',   # real default = allowed_platforms()
-                    'undo_window_min': 10, 'pause_all': False, 'owner_may_approve_own': False}
+                    'undo_window_min': 10, 'pause_all': False, 'owner_may_approve_own': False,
+                    'overview_simple': False}   # per-business: simple Social Overview (no dials/cadence/donut)
 ADMIN_ONLY_SETTINGS = ('owner_may_approve_own',)
 CAPTION_LIMITS = {'facebook': 63206, 'instagram': 2200, 'google_business': 1500, 'youtube': 5000, 'tiktok': 2200,
                   'linkedin': 3000, 'x': 280}
@@ -2267,6 +2268,8 @@ def register_routes(bp, api, ctx):
             raise _err(403, 'admin_only', 'Only the platform admin changes who may approve their own posts')
         if 'owner_may_approve_own' in patch and not isinstance(patch['owner_may_approve_own'], bool):
             raise _err(422, 'bad_setting', 'owner_may_approve_own is true or false')
+        if 'overview_simple' in patch and not isinstance(patch['overview_simple'], bool):
+            raise _err(422, 'bad_setting', 'overview_simple is true or false')
         if patch.get('publisher_mode') == 'live':
             raise _err(409, 'live_not_available', 'Live posting to Postiz is not switched on in this version: it '
                                                   'waits on decisions still open and a publisher with a clean record')

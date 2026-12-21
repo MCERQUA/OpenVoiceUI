@@ -1584,3 +1584,16 @@ def test_series_a_delegates_approval_keeps_the_delegate_and_who_they_acted_for(t
         assert full['verdict']['verdict'] == 'OWNER-APPROVED'
     finally:
         c.close()
+
+
+def test_overview_simple_setting_default_off_per_business_and_owner_settable(tmp_path, platform, clerk):  # noqa: F811
+    c = SocContainer('initech', tmp_path / 'c', platform, clerk)
+    try:
+        c.owner('POST', f'{B}/packs/social/enable', json={})
+        assert c.owner('GET', f'{S}/settings').get_json()['overview_simple'] is False            # default OFF for everyone
+        r = c.owner('PUT', f'{S}/settings', json={'overview_simple': 'yes'})
+        assert r.status_code == 422 and r.get_json()['code'] == 'bad_setting'                    # only a real boolean
+        r = c.owner('PUT', f'{S}/settings', json={'overview_simple': True})
+        assert r.status_code == 200 and r.get_json()['overview_simple'] is True
+    finally:
+        c.close()

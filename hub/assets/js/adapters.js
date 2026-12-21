@@ -2460,7 +2460,8 @@ function socSettings(raw) {
     publisher_mode: typeof s.publisher_mode === 'string' ? s.publisher_mode : 'off',
     approval_authority: typeof s.approval_authority === 'string' ? s.approval_authority : 'owner_only',
     approvers_rule: typeof s.approvers_rule === 'string' ? s.approvers_rule : 'any',
-    undo_window_min: Number.isFinite(Number(s.undo_window_min)) ? Number(s.undo_window_min) : null
+    undo_window_min: Number.isFinite(Number(s.undo_window_min)) ? Number(s.undo_window_min) : null,
+    overview_simple: s.overview_simple === true
   };
 }
 
@@ -3774,7 +3775,7 @@ export const ADAPTERS = {
   'soc.posts':          { fn: socPosts,          provides: ['posts','counts','role','total','has_data','platforms','series','approval_rate_pct','scheduled_share_pct'], unbacked: [] },
   'soc.calendar':       { fn: socCalendar,       provides: ['items','postiz_connected','has_data','scheduled_count'], unbacked: [] },
   'soc.integrations':   { fn: socIntegrations,   provides: ['connected','status','accounts','has_data'], unbacked: [] },
-  'soc.settings':       { fn: socSettings,       provides: ['exists','paused','publisher_mode','approval_authority','approvers_rule','undo_window_min'], unbacked: [] },
+  'soc.settings':       { fn: socSettings,       provides: ['exists','paused','publisher_mode','approval_authority','approvers_rule','undo_window_min','overview_simple'], unbacked: [] },
   'content.articles':   { fn: contentArticles,   provides: ['domain','articles','counts','completion_pct','stages','has_data'], unbacked: [] },
   'content.qc':         { fn: contentQc,         provides: ['total','complete','score_pct','has_data','items'], unbacked: [] },
   'content.calendar':   { fn: contentCalendar,   provides: ['items','has_data'], unbacked: [] },

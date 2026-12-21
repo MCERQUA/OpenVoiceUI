@@ -108,6 +108,10 @@ export async function overview({ api }) {
   const ad = acctOk ? acctRes.data : null;
   const connectedCount = ad && ad.connected ? ad.accounts.filter(a => a.connected).length : null;
 
+  /* Per-business server setting (soc.settings.overview_simple, default off): a simple Overview drops the dials,
+     the cadence graph and the pipeline donut. Off = everyone else keeps the full page. */
+  const simple = settingsRes.ok && settingsRes.data?.overview_simple === true;
+
   const pausedBanner = settingsRes.ok && settingsRes.data?.paused
     ? note('Social publishing is currently paused in your settings. Approved posts are held until you unpause.', 'warn')
     : '';
@@ -244,7 +248,7 @@ export async function overview({ api }) {
     ${pausedBanner}
     ${accountStatusLine}
     ${kpiTiles}
-    <div class="social-gauges-grid">
+    ${simple ? '' : `<div class="social-gauges-grid" data-overview-extra="gauges">
       <div class="card social-gauge-card">${approvalGauge}</div>
       <div class="card social-gauge-card">${scheduleGauge}</div>
       <div class="card social-gauge-card">
@@ -252,9 +256,9 @@ export async function overview({ api }) {
         <div class="social-cadence__spark">${cadenceSpark}</div>
         <div class="social-cadence__note">${postsOk && pd.series.length >= 2 ? `${pd.series.length} active days in feed` : 'Needs at least 2 dated posts'}</div>
       </div>
-    </div>
+    </div>`}
     <div class="social-charts-grid">
-      ${block({ title: 'Pipeline breakdown', icon: 'donut_large', body: stageDonut })}
+      ${simple ? '' : block({ title: 'Pipeline breakdown', icon: 'donut_large', body: stageDonut })}
       ${block({ title: 'Posts by platform', icon: 'bar_chart', body: platformBars })}
     </div>
     ${recentPostsBlock}`;
