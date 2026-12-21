@@ -610,6 +610,104 @@ class TestMcpConnectorsNegativeSecurity:
         assert r_call.get_json()['code'] == 'policy_corrupt'
         assert upstream_hits == []
 
+    def test_negative_corrupt_policy_never_overwritten_by_delete_disconnect_or_policy_put(self, mcp_env):
+        """BLOCKER (host 648): exact 3-trigger repro — NO code path may overwrite a corrupt policy file.
+        1. Disable GitHub -> write '{truncated' to policy file
+        2. Trigger (a) delete_credential(t, 'custom_x') — credential IS deleted, policy bytes untouched, GitHub STILL blocked
+        3. Trigger (b) disconnect_oauth(t, 'netlify_connect') — Netlify removed, policy bytes untouched, GitHub STILL blocked
+        4. Trigger (c) PUT /api/vault/connectors/netlify_connect/policy — refused 503 policy_corrupt, policy bytes untouched, GitHub STILL blocked
+        """
+        app = mcp_env['app']
+        client = mcp_env['client']
+        hdrs = {'X-Agent-Key': mcp_env['alpha_key']}
+        _seed_oauth_token(mcp_env['clients_dir'], 'tenant-alpha', 'github', _build_secret('gh-corrupt-repro'))
+        _seed_oauth_token(mcp_env['clients_dir'], 'tenant-alpha', 'netlify_connect', _build_secret('nf-corrupt-repro'))
+        vault.ensure_vault('tenant-alpha')
+        vdata = vault.read_vault('tenant-alpha')
+        vdata.setdefault('credentials', {})['custom_x'] = {'value': 'v', 'custom': True}
+        vault._write_vault('tenant-alpha', vdata)
+
+        # Step 1: disable GitHub, then corrupt the policy file
+        proxy.set_connector_policy('tenant-alpha', 'github', enabled=False)
+        pol_path = mcp_env['clients_dir'] / 'tenant-alpha' / 'vault' / 'mcp-connector-policy.json'
+        corrupt_raw = b'{truncated'
+        pol_path.write_bytes(corrupt_raw)
+
+        upstream_hits = []
+        app.config['MCP_CONNECTORS_HTTP_CLIENT'] = lambda *a, **kw: upstream_hits.append(1) or (200, {})
+
+        def _assert_github_still_blocked():
+            assert pol_path.read_bytes() == corrupt_raw
+            r_l = client.post('/mcp/connectors', headers=hdrs, json={'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'})
+            assert r_l.get_json()['result']['tools'] == []
+            r_c = client.post('/mcp/connectors', headers=hdrs, json={
+                'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call',
+                'params': {'name': 'github.get_user', 'arguments': {}},
+            })
+            assert r_c.status_code == 403 and r_c.get_json()['code'] == 'policy_corrupt'
+            assert upstream_hits == []
+
+        _assert_github_still_blocked()
+
+        # Trigger (a): delete_credential MUST still delete custom_x AND preserve corrupt bytes
+        vault.delete_credential('tenant-alpha', 'custom_x')
+        assert 'custom_x' not in vault.read_vault('tenant-alpha').get('credentials', {})
+        _assert_github_still_blocked()
+
+        # Trigger (b): disconnect Netlify MUST still disconnect Netlify AND preserve corrupt bytes
+        vault.disconnect_oauth('tenant-alpha', 'netlify_connect')
+        assert vault.get_oauth_status('tenant-alpha', 'netlify_connect')['connected'] is False
+        _assert_github_still_blocked()
+
+        # Trigger (c): PUT Netlify policy MUST be refused (503 policy_corrupt) AND preserve corrupt bytes
+        r_put = client.put('/api/vault/connectors/netlify_connect/policy', json={'allow_write': True})
+        assert r_put.status_code == 503
+        assert r_put.get_json()['code'] == 'policy_corrupt'
+        _assert_github_still_blocked()
+
+    @pytest.mark.parametrize('malformed_entry', [
+        None,  # `"github": null` on disk MUST fail closed!
+        'disabled',
+        123,
+        [],
+        {'enabled': True, 'denied_tools': 'github.get_user'},  # non-list denied_tools MUST fail closed!
+        {'enabled': True, 'denied_tools': 123},
+        {'enabled': True, 'denied_tools': {'github.get_user': True}},
+        {'enabled': True, 'denied_tools': [123]},
+        {'enabled': True, 'allowed_tools': 'github.get_user'},
+    ])
+    def test_negative_null_or_non_list_denied_tools_on_disk_fails_closed(self, mcp_env, malformed_entry):
+        """Same-class schema bugs (host 648): `"github": null` and non-list `denied_tools` MUST fail closed."""
+        app = mcp_env['app']
+        client = mcp_env['client']
+        hdrs = {'X-Agent-Key': mcp_env['alpha_key']}
+        _seed_oauth_token(mcp_env['clients_dir'], 'tenant-alpha', 'github', _build_secret('schema-failclosed'))
+        pol_path = mcp_env['clients_dir'] / 'tenant-alpha' / 'vault' / 'mcp-connector-policy.json'
+        pol_path.write_text(json.dumps({
+            'version': 1,
+            'tools_list_version': 2,
+            'connectors': {'github': malformed_entry},
+        }), encoding='utf-8')
+        upstream_hits = []
+        app.config['MCP_CONNECTORS_HTTP_CLIENT'] = lambda *a, **kw: upstream_hits.append(1) or (200, {})
+
+        pol = proxy.get_connector_policy('tenant-alpha', 'github')
+        assert pol['enabled'] is False and pol.get('corrupt_policy') is True
+
+        r_list = client.post('/mcp/connectors', headers=hdrs, json={'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'})
+        assert r_list.get_json()['result']['tools'] == []
+
+        r_call = client.post('/mcp/connectors', headers=hdrs, json={
+            'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call',
+            'params': {'name': 'github.get_user', 'arguments': {}},
+        })
+        assert r_call.status_code == 403 and r_call.get_json()['code'] == 'policy_corrupt'
+        assert upstream_hits == []
+
+        # Also verify PUT refuses to silently overwrite malformed entry
+        r_put = client.put('/api/vault/connectors/github/policy', json={'enabled': True})
+        assert r_put.status_code == 503 and r_put.get_json()['code'] == 'policy_corrupt'
+
     @pytest.mark.parametrize('bad_enabled', ['false', 'true', 1, 0, None, {}])
     def test_negative_non_bool_enabled_on_disk_reads_as_disabled(self, mcp_env, bad_enabled):
         """Item #2 (host 639): stored non-boolean `enabled` (e.g. 'false' or 1) MUST read as disabled."""

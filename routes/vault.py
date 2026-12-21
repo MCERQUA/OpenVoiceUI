@@ -537,7 +537,7 @@ def connector_policy_put(cred_id):
     Accepts ONLY real JSON booleans for enabled/allow_write/allow_destructive
     (never coerces strings like 'false' to True).
     """
-    from services.mcp_connectors_proxy import set_connector_policy
+    from services.mcp_connectors_proxy import PolicyCorruptError, set_connector_policy
     username = _get_username()
     body = request.get_json(silent=True)
     if not isinstance(body, dict):
@@ -558,6 +558,8 @@ def connector_policy_put(cred_id):
             allowed_tools=body['allowed_tools'] if 'allowed_tools' in body else None,
             denied_tools=body['denied_tools'] if 'denied_tools' in body else None,
         )
+    except PolicyCorruptError as exc:
+        return jsonify({'error': str(exc), 'code': 'policy_corrupt'}), 503
     except ValueError as exc:
         return jsonify({'error': str(exc), 'code': 'invalid_policy_value'}), 400
     return jsonify({'ok': True, 'policy': policy})

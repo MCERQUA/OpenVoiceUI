@@ -65,6 +65,10 @@ _MAX_NOTIFICATIONS = 50
 _VALID_ACCESS_LEVELS = frozenset({'read', 'write', 'destructive'})
 
 
+class PolicyCorruptError(RuntimeError):
+    """Raised when mcp-connector-policy.json on disk is corrupt/malformed and must not be overwritten."""
+
+
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
@@ -225,23 +229,46 @@ def _read_policy_unlocked(tenant: str) -> dict[str, Any]:
     }
 
 
+def _connector_entry_valid_lists(raw: dict[str, Any]) -> bool:
+    """True iff optional allowed_tools / denied_tools fields are valid lists of strings."""
+    for key in ('allowed_tools', 'denied_tools'):
+        if key in raw:
+            val = raw[key]
+            if not isinstance(val, list) or not all(isinstance(x, str) for x in val):
+                return False
+    return True
+
+
+def _corrupt_connector_policy(cid: str, version: int) -> dict[str, Any]:
+    return {
+        'connector_id': cid,
+        'tools_list_version': version,
+        'enabled': False,
+        'allow_write': False,
+        'allow_destructive': False,
+        'allowed_tools': [],
+        'denied_tools': [],
+        'corrupt_policy': True,
+    }
+
+
 def get_connector_policy(tenant: str, cred_id: str) -> dict[str, Any]:
     cid = _validate_cred_id(cred_id)
     doc = _read_policy_unlocked(tenant)
     if doc.get('_corrupt'):
-        return {
-            'connector_id': cid,
-            'tools_list_version': doc['tools_list_version'],
-            'enabled': False,
-            'allow_write': False,
-            'allow_destructive': False,
-            'allowed_tools': [],
-            'denied_tools': [],
-            'corrupt_policy': True,
-        }
-    raw = doc.get('connectors', {}).get(cid)
+        return _corrupt_connector_policy(cid, doc['tools_list_version'])
+    connectors = doc.get('connectors', {})
     base = _default_connector_policy()
-    if isinstance(raw, dict):
+    if cid in connectors:
+        raw = connectors[cid]
+        # Malformed connector entry on disk (e.g. `"github": null`, list, string, or
+        # non-list denied_tools/allowed_tools) MUST fail closed — never default to enabled!
+        if not isinstance(raw, dict) or not _connector_entry_valid_lists(raw):
+            logger.error(
+                'mcp_connectors_proxy: malformed policy entry for connector=%s on disk; failing closed',
+                cid,
+            )
+            return _corrupt_connector_policy(cid, doc['tools_list_version'])
         # Non-boolean values stored on disk (e.g. "false" or 1) MUST read as disabled (False).
         if 'enabled' in raw:
             base['enabled'] = raw['enabled'] is True
@@ -249,15 +276,12 @@ def get_connector_policy(tenant: str, cred_id: str) -> dict[str, Any]:
             base['allow_write'] = raw['allow_write'] is True
         if 'allow_destructive' in raw:
             base['allow_destructive'] = raw['allow_destructive'] is True
-        if isinstance(raw.get('allowed_tools'), list):
-            base['allowed_tools'] = [str(x) for x in raw['allowed_tools'] if isinstance(x, str)]
-        if isinstance(raw.get('denied_tools'), list):
-            base['denied_tools'] = [str(x) for x in raw['denied_tools'] if isinstance(x, str)]
+        if 'allowed_tools' in raw:
+            base['allowed_tools'] = list(raw['allowed_tools'])
+        if 'denied_tools' in raw:
+            base['denied_tools'] = list(raw['denied_tools'])
         if raw.get('updated_at'):
             base['updated_at'] = str(raw['updated_at'])
-    elif raw is not None:
-        # Malformed per-connector entry fails closed.
-        base['enabled'] = False
     return {
         'connector_id': cid,
         'tools_list_version': doc['tools_list_version'],
@@ -278,6 +302,8 @@ def set_connector_policy(
     """Persist per-connector scope policy atomically and emit tools/list_changed.
 
     Strictly validates JSON booleans (rejects strings like 'false' or ints with ValueError).
+    NEVER overwrites a corrupt policy file on disk (raises PolicyCorruptError and leaves
+    the original bytes untouched so disabled connectors/denied_tools cannot be resurrected).
     """
     t = _validate_tenant(tenant)
     cid = _validate_cred_id(cred_id)
@@ -289,8 +315,21 @@ def set_connector_policy(
 
     with _file_lock(_policy_lock_path(t)):
         doc = _read_policy_unlocked(t)
+        if doc.get('_corrupt'):
+            raise PolicyCorruptError(
+                'Connector policy file is corrupt; refusing write to preserve fail-closed state'
+            )
+        connectors = doc['connectors']
+        if cid in connectors:
+            existing = connectors[cid]
+            if not isinstance(existing, dict) or not _connector_entry_valid_lists(existing):
+                raise PolicyCorruptError(
+                    f'Stored policy entry for {cid} is malformed; refusing overwrite to preserve fail-closed state'
+                )
+        else:
+            existing = None
+
         entry = dict(_default_connector_policy())
-        existing = doc['connectors'].get(cid)
         if isinstance(existing, dict):
             if 'enabled' in existing:
                 entry['enabled'] = existing['enabled'] is True
@@ -298,10 +337,10 @@ def set_connector_policy(
                 entry['allow_write'] = existing['allow_write'] is True
             if 'allow_destructive' in existing:
                 entry['allow_destructive'] = existing['allow_destructive'] is True
-            if isinstance(existing.get('allowed_tools'), list):
-                entry['allowed_tools'] = [str(x) for x in existing['allowed_tools'] if isinstance(x, str)]
-            if isinstance(existing.get('denied_tools'), list):
-                entry['denied_tools'] = [str(x) for x in existing['denied_tools'] if isinstance(x, str)]
+            if 'allowed_tools' in existing:
+                entry['allowed_tools'] = list(existing['allowed_tools'])
+            if 'denied_tools' in existing:
+                entry['denied_tools'] = list(existing['denied_tools'])
         if parsed_enabled is not None:
             entry['enabled'] = parsed_enabled
         if parsed_write is not None:
@@ -313,10 +352,14 @@ def set_connector_policy(
         if parsed_denied is not None:
             entry['denied_tools'] = parsed_denied
         entry['updated_at'] = _now_iso()
-        doc['connectors'][cid] = entry
-        doc['tools_list_version'] = int(doc.get('tools_list_version', 1)) + 1
-        _atomic_write_json(_policy_path(t), doc)
-        new_ver = doc['tools_list_version']
+        connectors[cid] = entry
+        new_ver = int(doc.get('tools_list_version', 1)) + 1
+        to_write = {
+            'version': 1,
+            'tools_list_version': new_ver,
+            'connectors': connectors,
+        }
+        _atomic_write_json(_policy_path(t), to_write)
 
     _record_notification(t, new_ver, reason='policy_updated', connector_id=cid)
     return {
@@ -327,16 +370,33 @@ def set_connector_policy(
 
 
 def notify_tools_list_changed(tenant: str, *, reason: str, connector_id: str = '') -> int:
-    """Bump tools_list_version and persist a notifications/tools/list_changed event."""
+    """Bump tools_list_version and persist a notifications/tools/list_changed event.
+
+    NEVER overwrites a corrupt policy file on disk: if mcp-connector-policy.json is
+    corrupt/unparseable, original bytes stay untouched, an error is logged, and the
+    caller (e.g. credential delete / OAuth disconnect) completes cleanly.
+    """
     t = _validate_tenant(tenant)
     cid = str(connector_id or '').strip()
     with _file_lock(_policy_lock_path(t)):
         doc = _read_policy_unlocked(t)
-        doc['tools_list_version'] = int(doc.get('tools_list_version', 1)) + 1
-        _atomic_write_json(_policy_path(t), doc)
-        new_ver = doc['tools_list_version']
-    _record_notification(t, new_ver, reason=reason, connector_id=cid)
-    return new_ver
+        if doc.get('_corrupt'):
+            logger.error(
+                'mcp_connectors_proxy: policy file is corrupt; skipping policy rewrite during %s (connector=%s)',
+                reason,
+                cid,
+            )
+            cur_ver = int(doc.get('tools_list_version', 1))
+        else:
+            cur_ver = int(doc.get('tools_list_version', 1)) + 1
+            to_write = {
+                'version': 1,
+                'tools_list_version': cur_ver,
+                'connectors': doc['connectors'],
+            }
+            _atomic_write_json(_policy_path(t), to_write)
+    _record_notification(t, cur_ver, reason=reason, connector_id=cid)
+    return cur_ver
 
 
 # ---------------------------------------------------------------------------

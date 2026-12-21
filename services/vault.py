@@ -823,7 +823,7 @@ def delete_credential(username: str, cred_id: str):
 
     try:
         from services.mcp_connectors_proxy import notify_tools_list_changed
-        notify_tools_list_changed(username, reason='oauth_disconnected', connector_id=cred_id)
+        notify_tools_list_changed(username, reason='credential_deleted', connector_id=cred_id)
     except Exception:
         pass
 
