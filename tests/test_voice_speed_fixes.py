@@ -315,3 +315,12 @@ def test_migrate_stt_silence_timeout_dry_run_apply_and_rollback(tmp_path):
     assert rb["restored_count"] == 1
     assert json.loads(p1.read_text())["stt"]["silence_timeout_ms"] == 3500
     assert bak.is_file()
+
+
+def test_migrate_stt_silence_timeout_uses_neutral_example_paths():
+    """Public repo hygiene: helper CLI help/usage must use neutral path examples."""
+    src = (REPO_ROOT / "tools" / "migrate_stt_silence_timeout.py").read_text(encoding="utf-8")
+    assert "/path/to/clients" in src
+    assert "<clients-root>" in src
+    assert ("/mnt/" + "clients") not in src
+
