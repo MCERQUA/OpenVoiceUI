@@ -452,6 +452,11 @@ def create_app(config_override: dict = None):
             # always answer JSON 401/403 (never a 302 HTML redirect).
             if path.startswith('/connect/v1/'):
                 return
+            # Zero-trust per-tenant loopback MCP connector proxy (routes/mcp_connectors.py) gates itself
+            # strictly via AGENT_API_KEY (hmac.compare_digest) and refuses tenant params / missing key
+            # with JSON 401/403/503 (never a 302 HTML redirect).
+            if path == '/mcp/connectors' or path.startswith('/mcp/connectors/'):
+                return
             # Loaded external extensions (OVU_EXT_DIR) may declare self-gated prefixes whose blueprints
             # enforce Clerk / agent-key auth themselves.
             from services import extensions as _extensions

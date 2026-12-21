@@ -54,14 +54,11 @@ def _platform_admin_only(view):
 
 def _get_username() -> str:
     """
-    Determine the current client username.
-    In multi-tenant JamBot, this comes from the DOMAIN env var (e.g., tenant-l.jam-bot.com → tenant-l).
-    In single-user mode, defaults to 'default'.
+    Determine the current client username via the single canonical resolver
+    (DOMAIN first, then JAMBOT_TENANT / VAULT_USERNAME / 'default').
     """
-    domain = os.getenv('DOMAIN', '')
-    if domain and '.jam-bot.com' in domain:
-        return domain.split('.')[0]
-    return os.getenv('VAULT_USERNAME', 'default')
+    from services.vault import resolve_vault_tenant
+    return resolve_vault_tenant(allow_default=True) or 'default'
 
 
 # ---------------------------------------------------------------------------
@@ -519,6 +516,53 @@ def oauth_status(cred_id):
     username = _get_username()
     status = get_oauth_status(username, cred_id)
     return jsonify(status)
+
+
+@vault_bp.route('/api/vault/connectors/<cred_id>/policy', methods=['GET'])
+def connector_policy_get(cred_id):
+    """Read per-connector MCP scope policy (owner/admin only; never reachable by X-Agent-Key)."""
+    from services.mcp_connectors_proxy import get_connector_policy
+    username = _get_username()
+    try:
+        policy = get_connector_policy(username, cred_id)
+    except ValueError as exc:
+        return jsonify({'error': str(exc), 'code': 'invalid_connector'}), 400
+    return jsonify({'ok': True, 'policy': policy})
+
+
+@vault_bp.route('/api/vault/connectors/<cred_id>/policy', methods=['PUT'])
+def connector_policy_put(cred_id):
+    """Toggle per-connector MCP read/write/destructive policy (owner/admin only).
+
+    Accepts ONLY real JSON booleans for enabled/allow_write/allow_destructive
+    (never coerces strings like 'false' to True).
+    """
+    from services.mcp_connectors_proxy import PolicyCorruptError, set_connector_policy
+    username = _get_username()
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({'error': 'JSON object body required', 'code': 'invalid_body'}), 400
+    for bool_key in ('enabled', 'allow_write', 'allow_destructive'):
+        if bool_key in body and not isinstance(body[bool_key], bool):
+            return jsonify({
+                'error': f'{bool_key} must be a JSON boolean (true or false)',
+                'code': 'invalid_policy_value',
+            }), 400
+    try:
+        policy = set_connector_policy(
+            username,
+            cred_id,
+            enabled=body['enabled'] if 'enabled' in body else None,
+            allow_write=body['allow_write'] if 'allow_write' in body else None,
+            allow_destructive=body['allow_destructive'] if 'allow_destructive' in body else None,
+            allowed_tools=body['allowed_tools'] if 'allowed_tools' in body else None,
+            denied_tools=body['denied_tools'] if 'denied_tools' in body else None,
+        )
+    except PolicyCorruptError as exc:
+        return jsonify({'error': str(exc), 'code': 'policy_corrupt'}), 503
+    except ValueError as exc:
+        return jsonify({'error': str(exc), 'code': 'invalid_policy_value'}), 400
+    return jsonify({'ok': True, 'policy': policy})
 
 
 # ---------------------------------------------------------------------------
