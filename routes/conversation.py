@@ -40,7 +40,11 @@ from services.gateway_manager import gateway_manager
 from services.gateways.compat import is_system_response
 from services.interim_status import DelegatedStatus
 from services import push_turn_hold
-from services.tts import generate_tts_b64 as _tts_generate_b64
+from services.tts import (
+    generate_tts_b64 as _tts_generate_b64,
+    is_pcm_stream_enabled as _is_pcm_stream_enabled,
+    stream_tts_chunks as _tts_stream_chunks,
+)
 from services.voice_markup import (
     VoiceMarkupState as _VoiceMarkupState, has_markup as _has_voice_markup,
     render_segments as _render_voice_segments, strip_markup as _strip_voice_markup,
@@ -590,6 +594,27 @@ def drain_pending_tts_on_exit(tts_pending, chunks_sent, audio_event_fn, error_ev
         return events, dropped
     deadline = time.time() + cap_seconds
     for i, (done_evt, res) in enumerate(tts_pending):
+        if res.get('streaming'):
+            sq = res['stream_chunks']
+            while True:
+                remaining = max(0.0, deadline - time.time())
+                try:
+                    ch = sq.get(timeout=min(0.05, remaining)) if not done_evt.is_set() else sq.get_nowait()
+                    events.append(audio_event_fn(
+                        ch['audio'], chunks_sent + i,
+                        fmt=ch.get('audio_format'), sample_rate=ch.get('sample_rate'),
+                    ))
+                    continue
+                except queue.Empty:
+                    pass
+                if done_evt.is_set() and sq.empty():
+                    if res.get('error'):
+                        events.append(error_event_fn(res['error']))
+                    break
+                if time.time() >= deadline:
+                    dropped += 1
+                    break
+            continue
         remaining = max(0.0, deadline - time.time())
         if done_evt.wait(timeout=remaining):
             if res.get('error'):
@@ -1829,6 +1854,7 @@ def _conversation_inner():
     max_response_chars = data.get('max_response_chars') or None  # profile cap, truncates at sentence boundary
     image_path = data.get('image_path') or None  # uploaded image for vision analysis
     skip_tts = data.get('skip_tts', False)  # browser extension skips TTS during task steps
+    pcm_stream = bool(data.get('pcm_stream', False))  # browser advertises raw PCM WebAudio streaming support
     metrics['session_id'] = session_id
     metrics['user_message_len'] = len(user_message)
     metrics['tts_provider'] = tts_provider
@@ -2358,12 +2384,14 @@ def _conversation_inner():
     # Inject active profile's custom system_prompt (admin editor → runtime)
     # Also read min_sentence_chars for TTS sentence extraction.
     _min_sentence_chars = 40  # default — prevents choppy short TTS fragments
-    # First-audio latency cap (2026-07-16): the reply's FIRST spoken chunk is
-    # extracted at min(_min_sentence_chars, this) so audio starts fast even on
-    # profiles with large character-pacing minimums (kyle's 200-char min made
-    # the first Resemble chunk 200-310 chars = 6-10s of synthesis while the
-    # text was already on screen). Later chunks keep the profile minimum.
-    _first_chunk_min_chars = 60
+    # First-audio latency cap (2026-07-16, tightened 2026-12-21 from 60 -> 30):
+    # the reply's FIRST spoken chunk is extracted at min(_min_sentence_chars, this)
+    # so short opening phrases synthesize immediately instead of waiting for a
+    # second sentence. Later chunks keep the profile minimum.
+    try:
+        _first_chunk_min_chars = max(1, int(os.getenv('TTS_FIRST_CHUNK_MIN_CHARS', '30')))
+    except ValueError:
+        _first_chunk_min_chars = 30
     _parallel_sentences = True  # default — fire all TTS in parallel threads
     _inter_sentence_gap_ms = 0  # default — no gap between audio chunks
     _prof = None  # default — referenced again in __session_start__ greeting branch below
@@ -2904,6 +2932,8 @@ def _conversation_inner():
                             return "Going through a few steps, almost there."
                         return "Still on it, one moment."
 
+                    _tts_serial_lock = threading.Lock()
+
                     def _fire_tts(raw_text, _presplit=None):
                         """Start TTS for raw_text. Parallel or sequential per profile config.
                         Returns (done_event, result). ``_presplit`` = voice-tool segments
@@ -2918,6 +2948,18 @@ def _conversation_inner():
                         _segments = _presplit
                         if _segments is None and (_voice_markup_state.active or _has_voice_markup(raw_text)):
                             _segments = _voice_markup_state.split(raw_text)
+                        _use_pcm_stream = (
+                            pcm_stream
+                            and tts_provider == 'qwen3-mlx'
+                            and _segments is None
+                            and _is_pcm_stream_enabled()
+                            and not _tts_fallback_state.get('provider')
+                        )
+                        if _use_pcm_stream:
+                            result['streaming'] = True
+                            result['stream_chunks'] = queue.Queue()
+                            result['emitted'] = 0
+
                         def _run():
                             try:
                                 t0 = time.time()
@@ -2940,16 +2982,46 @@ def _conversation_inner():
                                     cleaned = clean_for_tts(raw_text)
                                     t_clean = time.time()
                                 if _segments is None and cleaned and cleaned.strip():
-                                    result['audio'] = _tts_generate_b64(
-                                        cleaned, voice=voice or 'M1',
-                                        tts_provider=tts_provider,
-                                        fallback_state=_tts_fallback_state
-                                    )
-                                    _log_voice_timing({
-                                        'kind': 'chunk', 'provider': tts_provider, 'used': voice,
-                                        'host': _voice_host_of(tts_provider), 'chars': len(cleaned),
-                                        'gen_ms': int((time.time() - t_clean) * 1000),
-                                        'ok': bool(result['audio'])})
+                                    if _use_pcm_stream:
+                                        first_chunk_ms = None
+                                        lock_ctx = _tts_serial_lock if not _parallel_sentences else None
+                                        if lock_ctx is not None:
+                                            lock_ctx.acquire()
+                                        try:
+                                            for ch in _tts_stream_chunks(
+                                                cleaned, voice=voice or 'M1',
+                                                tts_provider=tts_provider,
+                                                fallback_state=_tts_fallback_state,
+                                            ):
+                                                if first_chunk_ms is None:
+                                                    first_chunk_ms = int((time.time() - t_clean) * 1000)
+                                                result['emitted'] += 1
+                                                result['stream_chunks'].put(ch)
+                                                try:
+                                                    event_queue.put({'type': 'tts_ready'})
+                                                except Exception:
+                                                    pass
+                                        finally:
+                                            if lock_ctx is not None:
+                                                lock_ctx.release()
+                                        _log_voice_timing({
+                                            'kind': 'chunk', 'provider': tts_provider, 'used': voice,
+                                            'host': _voice_host_of(tts_provider), 'chars': len(cleaned),
+                                            'gen_ms': int((time.time() - t_clean) * 1000),
+                                            'first_chunk_ms': first_chunk_ms,
+                                            'stream_chunks': result['emitted'],
+                                            'ok': result['emitted'] > 0})
+                                    else:
+                                        result['audio'] = _tts_generate_b64(
+                                            cleaned, voice=voice or 'M1',
+                                            tts_provider=tts_provider,
+                                            fallback_state=_tts_fallback_state
+                                        )
+                                        _log_voice_timing({
+                                            'kind': 'chunk', 'provider': tts_provider, 'used': voice,
+                                            'host': _voice_host_of(tts_provider), 'chars': len(cleaned),
+                                            'gen_ms': int((time.time() - t_clean) * 1000),
+                                            'ok': bool(result['audio'])})
                                 t_done = time.time()
                                 logger.info(
                                     f"### TTS TIMING: clean={int((t_clean-t0)*1000)}ms "
@@ -2970,7 +3042,10 @@ def _conversation_inner():
                                     event_queue.put({'type': 'tts_ready'})
                                 except Exception:
                                     pass
-                        if _parallel_sentences:
+                        if _parallel_sentences or _use_pcm_stream:
+                            # Even with parallel_sentences=false, streaming PCM runs on
+                            # a worker thread (serialized by _tts_serial_lock) so chunk 0
+                            # yields to the browser in ~700ms instead of blocking the loop.
                             threading.Thread(target=_run, daemon=True).start()
                         else:
                             _run()  # sequential — block until this sentence is done
@@ -2988,7 +3063,7 @@ def _conversation_inner():
 
                     _first_audio_logged = {'done': False}
 
-                    def _audio_event(audio_b64, chunk_idx, tts_ms=0, fmt=None):
+                    def _audio_event(audio_b64, chunk_idx, tts_ms=0, fmt=None, sample_rate=None):
                         """Build an audio SSE event dict with gap config."""
                         if not _first_audio_logged['done']:
                             _first_audio_logged['done'] = True
@@ -2997,7 +3072,8 @@ def _conversation_inner():
                                 'provider': tts_provider, 'used': voice,
                                 'markup': _voice_turn_marked['v']})
                         _fmt = fmt or _detect_audio_fmt(audio_b64)
-                        _saved_url = _save_generated_audio(
+                        _is_pcm = (_fmt == 'pcm_s16le')
+                        _saved_url = None if _is_pcm else _save_generated_audio(
                             audio_b64,
                             provider=tts_provider,
                             voice=voice or 'default',
@@ -3015,11 +3091,55 @@ def _conversation_inner():
                                 'total_ms': int((time.time() - t_request_start) * 1000),
                             },
                         }
+                        if _is_pcm:
+                            evt['sample_rate'] = int(sample_rate or 24000)
+                            evt['stream_chunk'] = True
                         if _saved_url:
                             evt['audio_url'] = _saved_url
-                        if _inter_sentence_gap_ms:
+                        if _inter_sentence_gap_ms and not _is_pcm:
                             evt['gap_ms'] = _inter_sentence_gap_ms
                         return json.dumps(evt) + '\n'
+
+                    def _drain_ready_tts():
+                        """Yield ready buffered and streaming TTS chunks from the head
+                        of _tts_pending in strict order. Returns (events, yielded_audio)."""
+                        nonlocal _chunks_sent, _last_audio_time
+                        out = []
+                        got_audio = False
+                        while _tts_pending:
+                            _done_evt, _res = _tts_pending[0]
+                            if _res.get('streaming'):
+                                sq = _res['stream_chunks']
+                                while True:
+                                    try:
+                                        ch = sq.get_nowait()
+                                    except queue.Empty:
+                                        break
+                                    out.append(_audio_event(
+                                        ch['audio'], _chunks_sent,
+                                        fmt=ch.get('audio_format'),
+                                        sample_rate=ch.get('sample_rate'),
+                                    ))
+                                    _chunks_sent += 1
+                                    _last_audio_time = time.time()
+                                    got_audio = True
+                                if _done_evt.is_set() and sq.empty():
+                                    _tts_pending.pop(0)
+                                    if _res.get('error'):
+                                        out.append(_tts_error_event(_res['error']))
+                                    continue
+                                break  # head sentence still streaming — keep order
+                            if not _done_evt.is_set():
+                                break
+                            _tts_pending.pop(0)
+                            if _res.get('error'):
+                                out.append(_tts_error_event(_res['error']))
+                            elif _res.get('audio'):
+                                out.append(_audio_event(_res['audio'], _chunks_sent))
+                                _chunks_sent += 1
+                                _last_audio_time = time.time()
+                                got_audio = True
+                        return out, got_audio
 
                     # Mid-stream TTS state
                     _tts_buf = ''       # raw incremental text buffer
@@ -3102,16 +3222,12 @@ def _conversation_inner():
                             continue
 
                         if evt['type'] == 'tts_ready':
-                            # A TTS thread finished — flush any audio that's ready,
-                            # in order, without waiting for gateway event cadence.
-                            while _tts_pending and _tts_pending[0][0].is_set():
-                                _done_evt, _res = _tts_pending.pop(0)
-                                if _res.get('error'):
-                                    yield _tts_error_event(_res['error'])
-                                elif _res.get('audio'):
-                                    yield _audio_event(_res['audio'], _chunks_sent)
-                                    _chunks_sent += 1
-                                    _last_audio_time = time.time()
+                            # A TTS thread finished (or emitted a streaming PCM chunk) —
+                            # flush any audio that's ready, in order, without waiting for
+                            # gateway event cadence.
+                            _evts, _ = _drain_ready_tts()
+                            for _e in _evts:
+                                yield _e
                             continue
 
                         if evt['type'] == 'heartbeat':
@@ -3120,16 +3236,9 @@ def _conversation_inner():
                             # Flush any TTS that finished during tool execution —
                             # without this, audio sits in _tts_pending for the
                             # entire duration of tool calls (30-60s+ silence).
-                            _flushed_audio = False
-                            while _tts_pending and _tts_pending[0][0].is_set():
-                                _done_evt, _res = _tts_pending.pop(0)
-                                if _res.get('error'):
-                                    yield _tts_error_event(_res['error'])
-                                elif _res.get('audio'):
-                                    yield _audio_event(_res['audio'], _chunks_sent)
-                                    _chunks_sent += 1
-                                    _last_audio_time = time.time()
-                                    _flushed_audio = True
+                            _evts, _flushed_audio = _drain_ready_tts()
+                            for _e in _evts:
+                                yield _e
                             # ── Spoken status: break silence during long tool execution ──
                             # If tools are running and user has heard nothing for too long,
                             # speak a brief status so they know the agent is alive.
@@ -3191,14 +3300,9 @@ def _conversation_inner():
                             yield json.dumps({'type': 'delta', 'text': evt['text']}) + '\n'
                             # Flush any TTS chunks that finished while text was streaming —
                             # play audio as soon as it's ready instead of waiting for text_done
-                            while _tts_pending and _tts_pending[0][0].is_set():
-                                _done_evt, _res = _tts_pending.pop(0)
-                                if _res.get('error'):
-                                    yield _tts_error_event(_res['error'])
-                                elif _res.get('audio'):
-                                    yield _audio_event(_res['audio'], _chunks_sent)
-                                    _chunks_sent += 1
-                                    _last_audio_time = time.time()
+                            _evts, _ = _drain_ready_tts()
+                            for _e in _evts:
+                                yield _e
                             continue
 
                         if evt['type'] == 'action':
@@ -3211,14 +3315,9 @@ def _conversation_inner():
                             # avoids silence during long tool calls (the first
                             # sentence TTS completes ~1s in but would otherwise
                             # wait until text_done which can be minutes away).
-                            while _tts_pending and _tts_pending[0][0].is_set():
-                                _done_evt, _res = _tts_pending.pop(0)
-                                if _res.get('error'):
-                                    yield _tts_error_event(_res['error'])
-                                elif _res.get('audio'):
-                                    yield _audio_event(_res['audio'], _chunks_sent)
-                                    _chunks_sent += 1
-                                    _last_audio_time = time.time()
+                            _evts, _ = _drain_ready_tts()
+                            for _e in _evts:
+                                yield _e
                             yield json.dumps({'type': 'action', 'action': evt['action']}) + '\n'
                             _ds_text = _delegated_status_text()
                             if _ds_text:
@@ -3275,6 +3374,31 @@ def _conversation_inner():
                             # flush; a failed chunk is skipped, not fatal (already if/elif).
                             _interim_timeout = int(os.getenv('TTS_SENTENCE_TIMEOUT', '20'))
                             for _done_i, _res_i in _tts_pending:
+                                if _res_i.get('streaming'):
+                                    _sq = _res_i['stream_chunks']
+                                    _dl = time.time() + _interim_timeout
+                                    while True:
+                                        _rem = max(0.0, _dl - time.time())
+                                        try:
+                                            _ch = _sq.get(timeout=min(0.05, _rem)) if not _done_i.is_set() else _sq.get_nowait()
+                                            yield _audio_event(
+                                                _ch['audio'], _chunks_sent,
+                                                fmt=_ch.get('audio_format'),
+                                                sample_rate=_ch.get('sample_rate'),
+                                            )
+                                            _chunks_sent += 1
+                                            _last_audio_time = time.time()
+                                            _status_tts_count += 1
+                                            continue
+                                        except queue.Empty:
+                                            pass
+                                        if _done_i.is_set() and _sq.empty():
+                                            if _res_i.get('error'):
+                                                yield _tts_error_event(_res_i['error'])
+                                            break
+                                        if time.time() >= _dl:
+                                            break
+                                    continue
                                 _done_i.wait(timeout=_interim_timeout)
                                 if _res_i.get('error'):
                                     yield _tts_error_event(_res_i['error'])
@@ -4124,6 +4248,40 @@ def _conversation_inner():
                             _tts_deferred_grace = int(os.getenv('TTS_DEFERRED_GRACE', '10'))
                             _deferred = []
                             for i, (done_evt, res) in enumerate(_tts_pending):
+                                if res.get('streaming'):
+                                    _sq = res['stream_chunks']
+                                    _dl = time.time() + _tts_sentence_timeout
+                                    _finished = False
+                                    while True:
+                                        _rem = max(0.0, _dl - time.time())
+                                        try:
+                                            _ch = _sq.get(timeout=min(0.05, _rem)) if not done_evt.is_set() else _sq.get_nowait()
+                                            yield _audio_event(
+                                                _ch['audio'], _chunks_sent,
+                                                tts_ms=int((time.time() - t_tts_start) * 1000),
+                                                fmt=_ch.get('audio_format'),
+                                                sample_rate=_ch.get('sample_rate'),
+                                            )
+                                            _chunks_sent += 1
+                                            continue
+                                        except queue.Empty:
+                                            pass
+                                        if done_evt.is_set() and _sq.empty():
+                                            if res.get('error'):
+                                                metrics['tts_success'] = 0
+                                                metrics['tts_error'] = res['error']
+                                                yield _tts_error_event(res['error'])
+                                            _finished = True
+                                            break
+                                        if time.time() >= _dl:
+                                            break
+                                    if not _finished:
+                                        logger.warning(
+                                            f"### TTS streaming chunk {i} not finished after "
+                                            f"{_tts_sentence_timeout}s — skipping ahead (provider hung)"
+                                        )
+                                        _deferred.append((i, done_evt, res))
+                                    continue
                                 if done_evt.wait(timeout=_tts_sentence_timeout):
                                     if res['error']:
                                         metrics['tts_success'] = 0
@@ -4140,6 +4298,34 @@ def _conversation_inner():
                                     _deferred.append((i, done_evt, res))
                             # Second pass — deliver late-completing chunks if they land.
                             for i, done_evt, res in _deferred:
+                                if res.get('streaming'):
+                                    _sq = res['stream_chunks']
+                                    _dl = time.time() + _tts_deferred_grace
+                                    while True:
+                                        _rem = max(0.0, _dl - time.time())
+                                        try:
+                                            _ch = _sq.get(timeout=min(0.05, _rem)) if not done_evt.is_set() else _sq.get_nowait()
+                                            yield _audio_event(
+                                                _ch['audio'], _chunks_sent,
+                                                tts_ms=int((time.time() - t_tts_start) * 1000),
+                                                fmt=_ch.get('audio_format'),
+                                                sample_rate=_ch.get('sample_rate'),
+                                            )
+                                            _chunks_sent += 1
+                                            continue
+                                        except queue.Empty:
+                                            pass
+                                        if done_evt.is_set() and _sq.empty():
+                                            if res.get('error'):
+                                                yield _tts_error_event(res['error'])
+                                            break
+                                        if time.time() >= _dl:
+                                            metrics['tts_success'] = 0
+                                            logger.error(
+                                                f"### TTS streaming chunk {i} never completed within grace"
+                                            )
+                                            break
+                                    continue
                                 if done_evt.wait(timeout=_tts_deferred_grace):
                                     if res['error']:
                                         yield _tts_error_event(res['error'])

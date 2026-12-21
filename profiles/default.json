@@ -35,7 +35,7 @@
   "stt": {
     "provider": "webspeech",
     "language": "en-US",
-    "silence_timeout_ms": 3500,
+    "silence_timeout_ms": 1400,
     "continuous": true,
     "wake_words": ["wake up"],
     "wake_word_required": null,

@@ -204,6 +204,14 @@
           ],
           "default": null,
           "description": "Voice id on fallback_provider. null = the chain's same-gender mapping."
+        },
+        "pcm_stream": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "default": null,
+          "description": "Stream raw PCM audio chunks for streaming TTS providers (qwen3-mlx) instead of buffering full WAV. null/true = enabled, false = force buffered WAV."
         }
       }
     },
@@ -234,7 +242,27 @@
           "minimum": 500,
           "maximum": 10000,
           "default": null,
-          "description": "Ms of silence after final result before dispatching to AI. Maps to WebSpeechSTT.silenceDelayMs. null = platform default (3000ms)."
+          "description": "Ms of silence after final result before dispatching to AI. Maps to WebSpeechSTT.silenceDelayMs. null = platform default (1400ms)."
+        },
+        "accumulation_delay_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 100,
+          "maximum": 5000,
+          "default": null,
+          "description": "Ms of extra accumulation wait after Deepgram speech_final/UtteranceEnd before dispatching. null = platform default (700ms)."
+        },
+        "tts_echo_cooldown_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 5000,
+          "default": null,
+          "description": "Post-TTS echo cooldown window (ms) before accepting STT results. null = provider default (600ms Deepgram streaming, 2500ms WebSpeech)."
         },
         "vad_threshold": {
           "type": [
@@ -540,6 +568,14 @@
           ],
           "default": null,
           "description": "false = the agent never speaks unprompted: the session-start greeting, background pushes (sub-agent completions) and untagged canvas auto-speaks appear as text only, with no TTS. Replies to what the user says or asks still speak. null/true = speak (platform default). Read on every turn; a profile update takes effect at once."
+        },
+        "parallel_call_start": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "default": null,
+          "description": "Start mic/STT in parallel with the session-start greeting instead of blocking behind greeting completion. null/true = parallel (default), false = legacy serial."
         }
       }
     },

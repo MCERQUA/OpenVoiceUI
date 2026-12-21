@@ -473,11 +473,79 @@ def generate_tts_b64(
     return None
 
 
+def is_pcm_stream_enabled() -> bool:
+    """Kill switch for raw PCM chunk streaming on streaming TTS providers (qwen3-mlx).
+    Enabled by default; set QWEN_MLX_STREAM_PCM=0 to force buffered WAV playback."""
+    return os.getenv('QWEN_MLX_STREAM_PCM', '1').strip().lower() not in ('0', 'false', 'no', 'off')
+
+
+def stream_tts_chunks(
+    text: str,
+    voice: Optional[str] = None,
+    tts_provider: str = 'groq',
+    fallback_state: Optional[dict] = None,
+    **kwargs,
+):
+    """Yield audio chunks for ``text`` as dicts:
+    ``{'audio': b64_str, 'audio_format': 'pcm_s16le'|None, 'sample_rate': int|None}``.
+
+    For ``qwen3-mlx`` (when ``QWEN_MLX_STREAM_PCM`` is enabled and no sticky fallback
+    is active), streams raw s16le PCM chunks as they arrive from the upstream server
+    (~700ms TTFB instead of waiting for a full multi-sentence WAV). If streaming fails
+    BEFORE any chunk is emitted, automatically falls back to ``generate_tts_b64()``
+    (which walks the profile fallback + global chain to Groq/Supertonic) so audio is
+    never silently dropped.
+    """
+    voice = voice or 'M1'
+    use_stream = (
+        is_pcm_stream_enabled()
+        and tts_provider == 'qwen3-mlx'
+        and not (fallback_state and fallback_state.get('provider'))
+        and not voice_mismatch(tts_provider, voice)
+    )
+    if use_stream:
+        emitted = 0
+        try:
+            provider = get_provider(tts_provider)
+            stream_fn = getattr(provider, 'stream_speech', None)
+            if callable(stream_fn):
+                for pcm_bytes, sample_rate in stream_fn(text=text, voice=voice, **kwargs):
+                    if not pcm_bytes:
+                        continue
+                    emitted += 1
+                    yield {
+                        'audio': base64.b64encode(pcm_bytes).decode('utf-8'),
+                        'audio_format': 'pcm_s16le',
+                        'sample_rate': sample_rate,
+                    }
+                if emitted > 0:
+                    return
+        except Exception as e:
+            if emitted > 0:
+                logger.warning(
+                    f"TTS PCM stream interrupted after {emitted} chunk(s) "
+                    f"(provider={tts_provider}, voice={voice}): {e}"
+                )
+                return
+            logger.warning(
+                f"TTS PCM stream failed before first chunk (provider={tts_provider}, voice={voice}): "
+                f"{e} — falling back to buffered path"
+            )
+
+    audio_b64 = generate_tts_b64(
+        text, voice=voice, tts_provider=tts_provider, fallback_state=fallback_state, **kwargs
+    )
+    if audio_b64:
+        yield {'audio': audio_b64, 'audio_format': None, 'sample_rate': None}
+
+
 __all__ = [
     'get_groq_client',
     'generate_groq_tts',
     'generate_tts_chunked',
     'generate_tts_b64',
+    'is_pcm_stream_enabled',
+    'stream_tts_chunks',
     'get_provider',
     'list_providers',
 ]
