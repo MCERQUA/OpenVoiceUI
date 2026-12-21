@@ -8137,6 +8137,7 @@ connectAiradio();
             await MusicModule.init();
             CanvasControl.init();
             TranscriptPanel.init();
+            window.ConnectorsMenu?.init();
             ActionConsole.init();
 
             // Initialize ModeManager EARLY so transcript text input works immediately.

@@ -118,11 +118,21 @@ return `
             </div>
         </div>
         <div class="tp-messages" id="transcript-messages"></div>
+        <div class="tp-active-connectors" id="tp-active-connectors" style="display:none" aria-label="Active connectors"></div>
         <!-- A FORM, so Enter, a phone keyboard's Send/Go key and the send icon all take ONE path (submit),
              and an IME composition Enter does not send half a word. Every other button in here MUST be
              type="button" or it submits the form. -->
         <form class="tp-input-bar" id="tp-input-form" autocomplete="off"
               onsubmit="event.preventDefault();TranscriptPanel.sendText()">
+            <button type="button" class="tp-plus-btn" id="tp-plus-btn"
+                    aria-label="Open tools and connectors menu"
+                    aria-expanded="false" aria-haspopup="menu"
+                    title="Attach files or manage connectors">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <line x1="12" y1="5" x2="12" y2="19"></line>
+                    <line x1="5" y1="12" x2="19" y2="12"></line>
+                </svg>
+            </button>
             <label class="tp-upload-btn" title="Attach file">
                 📎
                 <input type="file" id="tp-file-input" style="display:none" multiple

@@ -384,11 +384,28 @@ def oauth_relay(provider):
 # One-click connectors
 # ---------------------------------------------------------------------------
 
+def _connector_category(cred: dict) -> str:
+    """Derive a human-readable tree category strictly from catalog metadata."""
+    cid = (cred.get('id') or '').lower()
+    provider = ((cred.get('oauth') or {}).get('provider') or '').lower()
+    if cid in ('google_calendar', 'gmail', 'microsoft_365') or 'calendar' in cid or 'mail' in cid:
+        return 'Email & Calendar'
+    if cid in ('google_analytics', 'google_search_console'):
+        return 'Analytics & Search'
+    if cid in ('facebook', 'instagram', 'google_business') or provider in ('facebook', 'instagram'):
+        return 'Social & Marketing'
+    if cid in ('quickbooks', 'stripe', 'jobber', 'housecall_pro', 'servicetitan') or provider == 'quickbooks':
+        return 'Accounting & Trades'
+    if cid in ('github', 'netlify_connect', 'supabase_connect') or provider in ('github', 'netlify', 'supabase'):
+        return 'Developer & Apps'
+    return cred.get('group') or 'Connections'
+
+
 @vault_bp.route('/api/vault/connectors', methods=['GET'])
 def list_connectors():
     """Card data for the Connectors view: every OAuth service, its connected
-    account, and — for connectors that fill another credential (Supabase) —
-    that credential's current verdict."""
+    account, enabled toggle state, and — for connectors that fill another
+    credential (Supabase) — that credential's current verdict."""
     from services.vault import get_credentials_status
     from services.connectors import relay_base_url
     username = _get_username()
@@ -398,16 +415,23 @@ def list_connectors():
     for c in creds:
         if c.get('type') != 'oauth2':
             continue
+        connected = bool(c.get('has_value'))
         item = {
             'id': c['id'],
             'name': c.get('name', c['id']),
             'description': c.get('description', ''),
             'unlocks': c.get('unlocks', '') or c.get('description', ''),
             'icon': c.get('icon', ''),
+            'group': c.get('group', 'Connections'),
+            'category': _connector_category(c),
             'provider': (c.get('oauth') or {}).get('provider', ''),
-            'connected': bool(c.get('has_value')),
-            'account': c.get('masked_value', '') if c.get('has_value') else '',
+            'connected': connected,
+            'enabled': bool(c.get('enabled', True)) if connected else False,
+            'account': c.get('masked_value', '') if connected else '',
             'account_detail': c.get('account_detail'),
+            'connected_at': c.get('connected_at', '') if connected else '',
+            'scopes': c.get('scopes', []),
+            'docs_url': c.get('docs_url', ''),
             'platform_configured': bool(c.get('platform_configured')),
             'fills': c.get('fills', ''),
         }
@@ -430,6 +454,24 @@ def list_connectors():
         p = urlparse(relay)
         relay_origin = f'{p.scheme}://{p.netloc}'
     return jsonify({'connectors': out, 'relay_origin': relay_origin})
+
+
+@vault_bp.route('/api/vault/connectors/<cred_id>/enabled', methods=['PUT', 'PATCH'])
+def toggle_connector_enabled(cred_id):
+    """Toggle whether a connected OAuth connector is active in chat/agent
+    sessions. Persists directly to vault/credentials.json so the chat + menu,
+    Plugin & Connector Explorer, and Admin Panel stay in sync."""
+    from services.vault import set_connector_enabled
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get('enabled'), bool):
+        return jsonify({
+            'ok': False,
+            'code': 'invalid_body',
+            'error': 'JSON body with boolean "enabled" is required.',
+        }), 400
+    result = set_connector_enabled(_get_username(), cred_id, data['enabled'])
+    status = result.pop('status', 200) if not result.get('ok') else 200
+    return jsonify(result), status
 
 
 def _connector_error(exc):

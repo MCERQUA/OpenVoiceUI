@@ -922,6 +922,8 @@ def get_credentials_status(username: str) -> list[dict]:
         masked_value = ''
 
         account_detail = None
+        connected_at = ''
+        token_scopes = []
         resolved = {}
         if cred_type == 'oauth2':
             # Check for OAuth token file (supports AES-256-GCM envelope & legacy migration)
@@ -931,6 +933,12 @@ def get_credentials_status(username: str) -> list[dict]:
                 has_value = _oauth_token_connected(token_data)
                 masked_value = token_data.get('connected_account', '') or 'Connected'
                 account_detail = token_data.get('account_detail')
+                connected_at = token_data.get('connected_at', '') or ''
+                raw_scopes = token_data.get('scopes')
+                if isinstance(raw_scopes, list):
+                    token_scopes = [str(s) for s in raw_scopes if s]
+                elif isinstance(raw_scopes, str) and raw_scopes.strip():
+                    token_scopes = [s for s in raw_scopes.split() if s]
         elif cred_type in ('multi_field', 'basic_auth'):
             fields = vault_entry.get('fields', {})
             field_defs = entry.get('fields', [])
@@ -985,9 +993,16 @@ def get_credentials_status(username: str) -> list[dict]:
         }
 
         if cred_type == 'oauth2':
-            item['oauth'] = {k: v for k, v in (entry.get('oauth') or {}).items()
+            oauth_cfg = entry.get('oauth') or {}
+            item['oauth'] = {k: v for k, v in oauth_cfg.items()
                              if k in ('provider', 'scopes', 'app_scopes', 'redirect')}
             item['fills'] = entry.get('fills', '')
+            # Single source of truth for connector ON/OFF state: stored on the
+            # same credentials.json entry. Defaults to True while connected.
+            item['enabled'] = bool(vault_entry.get('enabled', True)) if has_value else False
+            item['connected_at'] = connected_at if has_value else ''
+            fallback_scopes = oauth_cfg.get('scopes') or oauth_cfg.get('app_scopes') or []
+            item['scopes'] = token_scopes or [str(s) for s in fallback_scopes if s]
             if account_detail:
                 item['account_detail'] = account_detail
 
@@ -2111,8 +2126,11 @@ def get_oauth_status(username: str, cred_id: str) -> dict:
     if not _oauth_token_connected(token_data):
         return {'connected': False}
 
+    vault = read_vault(username)
+    vault_entry = vault.get('credentials', {}).get(cred_id, {}) or {}
     out = {
         'connected': True,
+        'enabled': bool(vault_entry.get('enabled', True)),
         'account': token_data.get('connected_account', ''),
         'connected_at': token_data.get('connected_at', ''),
         'scopes': token_data.get('scopes', []),
@@ -2120,6 +2138,59 @@ def get_oauth_status(username: str, cred_id: str) -> dict:
     if token_data.get('account_detail'):
         out['account_detail'] = token_data['account_detail']
     return out
+
+
+def is_connector_enabled(username: str, cred_id: str) -> bool:
+    """Return True iff the OAuth connector is connected and not paused."""
+    token_path = _vault_oauth_path(username, cred_id)
+    if not _safe_exists(token_path):
+        return False
+    if not _oauth_token_connected(_read_json(token_path)):
+        return False
+    vault = read_vault(username)
+    entry = vault.get('credentials', {}).get(cred_id, {}) or {}
+    return bool(entry.get('enabled', True))
+
+
+def set_connector_enabled(username: str, cred_id: str, enabled: bool) -> dict:
+    """Toggle a connected OAuth connector ON or OFF in vault/credentials.json.
+
+    Single source of truth shared across the chat + menu, Plugin & Connector
+    Explorer, and Admin Panel. Fails closed on unknown or unconnected ids.
+    """
+    cat = get_catalog_credential(cred_id)
+    if not cat or cat.get('type') != 'oauth2':
+        return {
+            'ok': False,
+            'code': 'unknown_connector',
+            'error': f'Unknown connector: {cred_id}',
+            'status': 404,
+        }
+
+    token_path = _vault_oauth_path(username, cred_id)
+    if not _safe_exists(token_path) or not _oauth_token_connected(_read_json(token_path)):
+        return {
+            'ok': False,
+            'code': 'not_connected',
+            'error': 'Connect this service before toggling it on or off.',
+            'status': 409,
+        }
+
+    ensure_vault(username)
+    vault = read_vault(username)
+    creds = vault.setdefault('credentials', {})
+    entry = dict(creds.get(cred_id, {}) or {})
+    entry['enabled'] = bool(enabled)
+    entry['updated'] = _now_iso()
+    entry.setdefault('source', 'oauth')
+    creds[cred_id] = entry
+    _write_vault(username, vault)
+    return {
+        'ok': True,
+        'id': cred_id,
+        'connected': True,
+        'enabled': bool(enabled),
+    }
 
 
 # ---------------------------------------------------------------------------
