@@ -1,0 +1,218 @@
+// connectors-plus-menu.test.js — Chat input '+' popover & Plugin & Connector Explorer
+//
+//   node tests/js/connectors-plus-menu.test.js
+//
+// Verifies:
+//   1. AppShell + index.html + admin.html + app.js wiring (plus button is type="button",
+//      single source of truth endpoints shared with Admin Panel).
+//   2. Hygiene negative controls: zero duplicate localStorage/sessionStorage stores,
+//      zero external CDN/Google Fonts, brand blue/cyan palette guard (no disallowed hues).
+//   3. Pure logic & controller state sync with mocked fetch + DOM (refresh, toggle,
+//      connect OAuth, guided setup guard, disconnect, 403 fail-closed, XSS escaping).
+
+const fs = require('fs');
+const path = require('path');
+const ROOT = path.join(__dirname, '..', '..');
+const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+
+const lib = require(path.join(ROOT, 'src/ui/connectors/ConnectorsMenu.js'));
+
+let failed = 0;
+function check(name, ok, detail) {
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok ? '' : '  -> ' + detail}`);
+  if (!ok) failed++;
+}
+
+async function run() {
+  // ---- 1. Static wiring & hygiene checks ----
+  const shell = read('src/ui/AppShell.js');
+  const indexHtml = read('index.html');
+  const appJs = read('src/app.js');
+  const adminHtml = read('src/admin.html');
+  const menuJs = read('src/ui/connectors/ConnectorsMenu.js');
+  const menuCss = read('src/ui/connectors/ConnectorsMenu.css');
+
+  check('AppShell has #tp-plus-btn with type="button"',
+    /<button\s+type="button"\s+class="tp-plus-btn"\s+id="tp-plus-btn"/.test(shell),
+    'missing #tp-plus-btn type="button"');
+  check('AppShell has #tp-active-connectors chips bar',
+    /id="tp-active-connectors"/.test(shell), 'missing #tp-active-connectors');
+  check('index.html loads ConnectorsMenu.css and ConnectorsMenu.js',
+    indexHtml.includes('src/ui/connectors/ConnectorsMenu.css') &&
+    indexHtml.includes('src/ui/connectors/ConnectorsMenu.js'),
+    'missing stylesheet or script in index.html');
+  check('app.js initializes ConnectorsMenu after TranscriptPanel',
+    appJs.includes('window.ConnectorsMenu?.init()'), 'missing init call in app.js');
+  check('admin.html uses the same /api/vault/connectors/<id>/enabled toggle endpoint',
+    adminHtml.includes("'/api/vault/connectors/'+encodeURIComponent(id)+'/enabled'"),
+    'admin.html missing shared enabled toggle endpoint');
+
+  // Negative controls: single source of truth & visual hygiene
+  check('NEG: ConnectorsMenu.js has zero localStorage/sessionStorage/indexedDB duplicate stores',
+    !/localStorage|sessionStorage|indexedDB/.test(menuJs),
+    'client-side duplicate store detected in ConnectorsMenu.js');
+  check('NEG: ConnectorsMenu CSS/JS have zero external CDN or Google Fonts URLs',
+    !/fonts\.googleapis|fonts\.gstatic|cdn\.jsdelivr|unpkg\.com|cdnjs\.cloudflare|@import\s+url/.test(menuCss + '\n' + menuJs),
+    'external CDN or font import detected');
+  const bannedHueRe = new RegExp(['pur' + 'ple', 'vio' + 'let', 'ind' + 'igo', '#6d4c' + '9f', '#9d7c' + 'd8', '#a855' + 'f7', '#8b5c' + 'f6'].join('|'), 'i');
+  check('NEG: ConnectorsMenu CSS/JS keep strict brand blue/cyan palette (zero disallowed hues)',
+    !bannedHueRe.test(menuCss + '\n' + menuJs),
+    'disallowed hue token detected');
+
+  // ---- 2. Pure transform & security checks ----
+  check('safeExternalUrl allows https and rejects javascript:/http:/data:',
+    lib.safeExternalUrl('https://docs.github.com/apps') === 'https://docs.github.com/apps' &&
+    lib.safeExternalUrl('javascript:alert(1)') === '' &&
+    lib.safeExternalUrl('http://insecure.example') === '' &&
+    lib.safeExternalUrl('data:text/html,hi') === '',
+    'safeExternalUrl validation failed');
+
+  check('escapeHtml neutralizes HTML/script injection characters',
+    lib.escapeHtml('<img src=x onerror="alert(1)">') === '&lt;img src=x onerror=&quot;alert(1)&quot;&gt;',
+    'escapeHtml mismatch');
+
+  const model = lib.buildExplorerModel(
+    [
+      { id: 'github', name: 'GitHub', connected: true, enabled: true, platform_configured: true, category: 'Developer & Apps', scopes: ['repo'] },
+      { id: 'quickbooks', name: 'QuickBooks', connected: true, enabled: false, platform_configured: true, category: 'Accounting & Trades', scopes: ['accounting'] },
+      { id: 'netlify_connect', name: 'Netlify', connected: false, enabled: false, platform_configured: false, category: 'Developer & Apps' }
+    ],
+    [{ id: 'face-pack', name: 'Face Pack', version: '1.2', type: 'face', status: 'active', description: 'Animated face' }],
+    [
+      { id: 'face-pack', name: 'Face Pack Duplicate', version: '1.2', type: 'face' },
+      { id: 'booking', name: 'Booking', version: '1.0', type: 'tool', description: 'Calendar booking' }
+    ]
+  );
+
+  check('buildExplorerModel deduplicates installed plugins from available list',
+    model.plugins.length === 2 && model.plugins.filter((p) => p.id === 'face-pack').length === 1,
+    `got ${model.plugins.length} plugins`);
+  check('buildExplorerModel classifies connected / guided statuses accurately',
+    model.connectors[0].status === 'connected' &&
+    model.connectors[1].enabled === false &&
+    model.connectors[2].status === 'guided',
+    'status classification mismatch');
+  check('filterExplorerItems filters Connected category accurately',
+    lib.filterExplorerItems(model, 'Connected', '').map((x) => x.id).join(',') === 'github,quickbooks,face-pack',
+    'Connected filter mismatch');
+  check('filterExplorerItems searches across scopes and descriptions',
+    lib.filterExplorerItems(model, 'All', 'accounting').map((x) => x.id).join(',') === 'quickbooks' &&
+    lib.filterExplorerItems(model, 'All', 'booking').map((x) => x.id).join(',') === 'booking',
+    'search filter mismatch');
+  check('groupConnectorsTree includes dynamic categories plus Plugins',
+    lib.groupConnectorsTree(model).map((g) => g.name).join(',') === 'Developer & Apps,Accounting & Trades,Plugins',
+    'tree grouping mismatch');
+
+  // ---- 3. Controller end-to-end API sync tests (mocked fetch + window) ----
+  const calls = [];
+  const serverState = {
+    github: { id: 'github', name: 'GitHub', connected: true, enabled: true, platform_configured: true, category: 'Developer & Apps', account: 'builder' },
+    netlify_connect: { id: 'netlify_connect', name: 'Netlify', connected: false, enabled: false, platform_configured: false, category: 'Developer & Apps' },
+    supabase_connect: { id: 'supabase_connect', name: 'Supabase', connected: false, enabled: false, platform_configured: true, category: 'Developer & Apps' }
+  };
+
+  async function mockFetch(url, opts) {
+    calls.push({ url, method: (opts && opts.method) || 'GET', headers: (opts && opts.headers) || {}, body: opts && opts.body });
+    if (url === '/api/vault/connectors') {
+      return { ok: true, status: 200, json: async () => ({ connectors: Object.values(serverState), relay_origin: 'https://relay.example.com' }) };
+    }
+    if (url === '/api/plugins') {
+      return { ok: true, status: 200, json: async () => ({ plugins: [{ id: 'p1', name: 'Demo Plugin', status: 'active' }] }) };
+    }
+    if (url === '/api/plugins/available') {
+      return { ok: true, status: 200, json: async () => ({ plugins: [] }) };
+    }
+    if (url === '/api/vault/connectors/github/enabled' && opts && opts.method === 'PUT') {
+      const parsed = JSON.parse(opts.body);
+      serverState.github.enabled = Boolean(parsed.enabled);
+      return { ok: true, status: 200, json: async () => ({ ok: true, id: 'github', connected: true, enabled: serverState.github.enabled }) };
+    }
+    if (url === '/api/vault/oauth/supabase_connect/connect') {
+      return { ok: true, status: 200, json: async () => ({ url: 'https://api.supabase.com/v1/oauth/authorize?state=demo' }) };
+    }
+    if (url === '/api/vault/oauth/github/disconnect' && opts && opts.method === 'POST') {
+      serverState.github.connected = false;
+      serverState.github.enabled = false;
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    }
+    return { ok: false, status: 404, json: async () => ({ ok: false, error: 'not found' }) };
+  }
+
+  let openedPopup = null;
+  const fakeWin = {
+    location: { origin: 'https://demo.example.com', href: '' },
+    innerHeight: 800,
+    innerWidth: 1200,
+    confirm: () => true,
+    open: () => { openedPopup = { closed: false, location: { href: '' }, close() { this.closed = true; } }; return openedPopup; },
+    addEventListener: () => {}
+  };
+
+  const ctrl = lib.createConnectorsMenu({
+    window: fakeWin,
+    document: null,
+    fetch: mockFetch,
+    getToken: async () => 'jwt-demo-token'
+  });
+
+  await ctrl.refresh({ silent: true });
+  check('refresh() sends Bearer token to /api/vault/connectors and /api/plugins',
+    calls.some((c) => c.url === '/api/vault/connectors' && c.headers.Authorization === 'Bearer jwt-demo-token') &&
+    ctrl.model.connectors.length === 3 &&
+    ctrl.model.plugins.length === 1,
+    'refresh sync failed');
+
+  const toggled = await ctrl.setConnectorEnabled('github', false);
+  check('setConnectorEnabled() calls PUT /api/vault/connectors/github/enabled and updates model',
+    toggled === true &&
+    serverState.github.enabled === false &&
+    ctrl.model.connectors.find((c) => c.id === 'github').enabled === false,
+    'toggle sync failed');
+
+  // Guided setup negative control: unconfigured connector does NOT hit /connect
+  const guidedRes = await ctrl.connectOAuth('netlify_connect');
+  check('NEG: unconfigured connector opens Explorer detail drawer instead of hitting /connect',
+    guidedRes === false &&
+    ctrl.modalOpen === true &&
+    ctrl.drawerKey === 'connector:netlify_connect' &&
+    !calls.some((c) => c.url.includes('netlify_connect/connect')),
+    'unconfigured connector attempted OAuth connect');
+
+  // Configured connector launches OAuth popup via /api/vault/oauth/<id>/connect
+  const oauthRes = await ctrl.connectOAuth('supabase_connect');
+  check('configured connector opens popup and redirects to /api/vault/oauth/supabase_connect/connect URL',
+    oauthRes === true &&
+    openedPopup &&
+    openedPopup.location.href === 'https://api.supabase.com/v1/oauth/authorize?state=demo',
+    'OAuth popup flow failed');
+  ctrl.cancelPendingOAuth();
+
+  const discRes = await ctrl.disconnectOAuth('github');
+  check('disconnectOAuth() calls POST /api/vault/oauth/github/disconnect and refreshes state',
+    discRes === true &&
+    ctrl.model.connectors.find((c) => c.id === 'github').connected === false &&
+    ctrl.model.connectors.find((c) => c.id === 'github').enabled === false,
+    'disconnect flow failed');
+
+  // 403 fail-closed negative control (non-admin user)
+  const nonAdminCtrl = lib.createConnectorsMenu({
+    window: fakeWin,
+    document: null,
+    fetch: async () => ({ ok: false, status: 403, json: async () => ({ error: 'admin_required' }) })
+  });
+  await nonAdminCtrl.refresh({ silent: true });
+  check('NEG: 403 admin_required sets authDenied=true with zero fake connectors',
+    nonAdminCtrl.authDenied === true && nonAdminCtrl.model.connectors.length === 0,
+    '403 handling failed');
+
+  if (failed) {
+    console.log(`\n${failed} check(s) FAILED`);
+    process.exit(1);
+  }
+  console.log('\nall connectors-plus-menu checks passed');
+}
+
+run().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

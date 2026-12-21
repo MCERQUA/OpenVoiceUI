@@ -2743,12 +2743,14 @@ const Connectors={
   card(c){
     let pill,body='',actions='';
     if(c.connected){
-      pill='<span class="cx-pill on">Connected</span>';
+      const isOn=c.enabled!==false;
+      pill=isOn?'<span class="cx-pill on">Connected</span>':'<span class="cx-pill off">Paused</span>';
       const orgs=(c.account_detail&&c.account_detail.orgs)||[];
       body+='<div class="cx-account">'+(c.account?'Signed in as <b>'+esc(c.account)+'</b>':'Connected')+
         (orgs.length?'<br>Organization: <b>'+esc(orgs.map(o=>o.name||o.slug).join(', '))+'</b>':'')+'</div>';
       if(c.fills==='supabase') body+=this.supabaseBlock(c);
-      actions='<button class="cx-btn ghost" onclick="Connectors.disconnect(\''+esc(c.id)+'\')">Disconnect</button>';
+      actions='<button class="cx-btn '+(isOn?'ghost':'primary')+'" onclick="Connectors.toggleEnabled(\''+esc(c.id)+'\','+(!isOn)+')">'+(isOn?'Pause in chat':'Enable in chat')+'</button>'+
+        '<button class="cx-btn ghost" onclick="Connectors.disconnect(\''+esc(c.id)+'\')">Disconnect</button>';
     }else if(c.platform_configured){
       pill='<span class="cx-pill off">Not connected</span>';
       actions='<button class="cx-btn primary" onclick="Connectors.connect(\''+esc(c.id)+'\')">Connect</button>';
@@ -2906,6 +2908,20 @@ const Connectors={
       setTimeout(tick,3000);
     };
     setTimeout(tick,3000);
+  },
+  async toggleEnabled(id,enabled){
+    const c=this._find(id)||{};
+    try{
+      const r=await fetch('/api/vault/connectors/'+encodeURIComponent(id)+'/enabled',{
+        method:'PUT',
+        headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({enabled:!!enabled})
+      });
+      const d=await r.json();
+      if(!r.ok||!d.ok) throw new Error(d.error||'Could not update connector state');
+      toast((c.name||id)+(d.enabled?' enabled in chat':' paused in chat'),'green');
+      this.load();
+    }catch(e){toast(e.message,'red')}
   },
   async disconnect(id){
     const c=this._find(id)||{};
