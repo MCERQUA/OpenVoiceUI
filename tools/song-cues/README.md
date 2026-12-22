@@ -14,7 +14,13 @@ rotary-embedding-torch einops` and `ffmpeg`). One `--work` folder per tenant; ne
     python3 make_cues.py --music <audio dir + generated_metadata.json> --singalong <lyrics-*.json dir> \
         --work <tenant work dir> --styles <{filename: style prompt}.json> --jobs 6 --threads 6
     python3 make_cues.py ... --stage build      # re-tune cuelib without re-analysing
-    python3 make_cues.py ... --missing          # only songs with no sheet yet
+    python3 make_cues.py ... --missing          # only songs with no sheet for this exact audio
+
+A sheet carries `src_bytes`, the size of the audio it was made from, and counts only while the file on disk
+has that size (names get reused). The server opens each sheet once and re-reads it when it changes.
+Features are cached as `<slug>.<bytes>.json`; a stale sheet is renamed `*.old`. A lyric-based sheet is not
+replaced by an audio-only one without `--allow-lyric-downgrade`. A file that decodes shorter than its header
+says is refused.
 
 Sheets carry numbers and fixed labels only (no lyrics, titles or prompts).
 `sections[].kind` is null where only audio was available and it cannot say verse or hook.

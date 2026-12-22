@@ -1,5 +1,8 @@
 """Cue sheets: pure logic (tools/song-cues/cuelib.py), the request record and the API fields."""
 import json
+import os
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -7,6 +10,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools" / "song-cues"))
 import cuelib  # noqa: E402
+import make_cues  # noqa: E402
 from services import song_cues  # noqa: E402
 
 
@@ -150,7 +154,7 @@ def cue_dirs(tmp_path, monkeypatch):
 
 
 def test_request_record_holds_only_the_slug(cue_dirs):
-    assert song_cues.request("My Client Song.mp3") is True
+    assert song_cues.request("My Client Song.mp3", cue_dirs / "absent.mp3") is True
     rec = json.loads((cue_dirs / "requests" / "My_Client_Song.json").read_text())
     assert set(rec) == {"v", "slug", "requested_at"}
 
@@ -158,7 +162,7 @@ def test_request_record_holds_only_the_slug(cue_dirs):
 def test_request_fails_quiet(cue_dirs):
     cue_dirs.parent.mkdir(parents=True)
     cue_dirs.write_text("a file where the folder should be")
-    assert song_cues.request("x.mp3") is False
+    assert song_cues.request("x.mp3", cue_dirs / "absent.mp3") is False
 
 
 def test_api_track_fields(cue_dirs, tmp_path, monkeypatch):
@@ -170,10 +174,160 @@ def test_api_track_fields(cue_dirs, tmp_path, monkeypatch):
     (gen / "generated_metadata.json").write_text(json.dumps(
         {"has one.mp3": {"title": "t", "kind": "song", "lyrics": "[Verse]\nprivate words"}}))
     cue_dirs.mkdir(parents=True)
-    (cue_dirs / "cues-has_one.json").write_text("{}")
+    (cue_dirs / "cues-has_one.json").write_text(json.dumps({"src_bytes": 1}))
     monkeypatch.setattr(music, "GENERATED_MUSIC_DIR", gen)
     tracks = {t["filename"]: t for t in music.get_music_files("generated")}
     a, b = tracks["has one.mp3"], tracks["has none.mp3"]
     assert (a["kind"], a["has_cues"], a["cues_url"]) == ("song", True, "/api/canvas/data/song-cues/cues-has_one.json")
     assert (b["kind"], b["has_cues"], b["cues_url"]) == (None, False, None)
     assert "private words" not in json.dumps(tracks)  # the list is readable without login
+
+
+# ── a sheet belongs to one exact audio file ──────────────────────────────────
+def music_dir(tmp_path, monkeypatch, files):
+    from routes import music
+    gen = tmp_path / "gen"
+    gen.mkdir(exist_ok=True)
+    for name, data in files.items():
+        (gen / name).write_bytes(data)
+    monkeypatch.setattr(music, "GENERATED_MUSIC_DIR", gen)
+    return music, gen
+
+
+def put_sheet(cue_dirs, slug, **extra):
+    cue_dirs.mkdir(parents=True, exist_ok=True)
+    (cue_dirs / f"cues-{slug}.json").write_text(json.dumps(extra))
+
+
+def tracks_of(music):
+    return {t["filename"]: t for t in music.get_music_files("generated")}
+
+
+def test_reused_name_does_not_get_the_old_sheet(cue_dirs, tmp_path, monkeypatch):
+    music, gen = music_dir(tmp_path, monkeypatch, {"song.mp3": b"old take"})
+    put_sheet(cue_dirs, "song", src_bytes=8)
+    assert tracks_of(music)["song.mp3"]["has_cues"] is True
+    assert song_cues.request("song.mp3", gen / "song.mp3") is False
+    (gen / "song.mp3").rename(gen / "song.mp3.deleted")
+    (gen / "song.mp3").write_bytes(b"a different new song")
+    t = tracks_of(music)["song.mp3"]
+    assert (t["has_cues"], t["cues_url"]) == (False, None)
+    assert music.get_latest_generated_track()["has_cues"] is False
+    assert song_cues.request("song.mp3", gen / "song.mp3") is True
+    put_sheet(cue_dirs, "song", src_bytes=20, padding="rewritten")  # the new sheet is noticed
+    assert tracks_of(music)["song.mp3"]["has_cues"] is True
+
+
+def test_sheet_without_src_bytes_does_not_count(cue_dirs, tmp_path, monkeypatch):
+    music, _ = music_dir(tmp_path, monkeypatch, {"song.mp3": b"x"})
+    put_sheet(cue_dirs, "song")
+    assert tracks_of(music)["song.mp3"]["has_cues"] is False
+
+
+@pytest.mark.parametrize("names", [("song.mp3", "song.wav"), ("canci\u00f3n.mp3", "canci\u00e9n.mp3")])
+def test_slug_collision_advertises_only_the_analysed_file(cue_dirs, tmp_path, monkeypatch, names):
+    a, b = names
+    assert cuelib.slugify(a) == cuelib.slugify(b)
+    music, _ = music_dir(tmp_path, monkeypatch, {a: b"analysed", b: b"the other file"})
+    put_sheet(cue_dirs, cuelib.slugify(a), src_bytes=8)
+    got = tracks_of(music)
+    assert got[a]["has_cues"] is True and got[b]["has_cues"] is False
+
+
+def test_latest_track_carries_the_new_fields(cue_dirs, tmp_path, monkeypatch):
+    music, gen = music_dir(tmp_path, monkeypatch, {"new.mp3": b"abc"})
+    (gen / "generated_metadata.json").write_text(json.dumps({"new.mp3": {"kind": "jingle"}}))
+    put_sheet(cue_dirs, "new", src_bytes=3)
+    t = music.get_latest_generated_track()
+    assert (t["kind"], t["has_cues"], t["cues_url"]) == ("jingle", True, "/api/canvas/data/song-cues/cues-new.json")
+
+
+def test_a_fifo_or_link_in_the_sheet_folder_is_ignored(cue_dirs, tmp_path):
+    cue_dirs.mkdir(parents=True)
+    os.mkfifo(cue_dirs / "cues-pipe.json")
+    (tmp_path / "outside.json").write_text('{"src_bytes": 5}')
+    (cue_dirs / "cues-link.json").symlink_to(tmp_path / "outside.json")
+    assert song_cues.existing() == {"cues-pipe.json": None, "cues-link.json": None}
+
+
+def test_src_bytes_in_schema():
+    assert cuelib.validate(dict(good_cue(), src_bytes=10)) == []
+    assert cuelib.validate(dict(good_cue(), src_bytes="10")) == ["src_bytes"]
+
+
+# ── analysis script ──────────────────────────────────────────────────────────
+FEAT = {"duration": 10.0}
+
+
+def run_main(tmp_path, monkeypatch, *extra, lyric=False):
+    """main() build stage with the pure build_cue swapped for a stub (audio features not needed)."""
+    def stub(slug, feat, meta, timing, style):
+        sec = [{"t0": 0, "t1": 10, "kind": "verse" if lyric else None, "energy": 0.5,
+                "src": "lyrics" if lyric else "audio"}]
+        return dict(good_cue(), slug=slug, sections=sec)
+    monkeypatch.setattr(make_cues, "build_cue", stub)
+    monkeypatch.setattr(sys, "argv", ["make_cues", "--music", str(tmp_path / "audio"), "--work",
+                                      str(tmp_path / "work"), "--stage", "build", *extra])
+    make_cues.main()
+
+
+def put_audio(tmp_path, data):
+    (tmp_path / "audio").mkdir(exist_ok=True)
+    (tmp_path / "audio" / "s.mp3").write_bytes(data)
+    feats = tmp_path / "work" / "features"
+    feats.mkdir(parents=True, exist_ok=True)
+    (feats / f"s.{len(data)}.json").write_text(json.dumps(FEAT))
+
+
+def test_audio_only_never_replaces_a_lyric_sheet_without_the_flag(tmp_path, monkeypatch):
+    put_audio(tmp_path, b"abcd")
+    sheet = tmp_path / "work" / "out" / "cues-s.json"
+    run_main(tmp_path, monkeypatch, lyric=True)
+    run_main(tmp_path, monkeypatch)
+    assert cuelib.lyric_based(json.loads(sheet.read_text()))
+    run_main(tmp_path, monkeypatch, "--allow-lyric-downgrade")
+    assert not cuelib.lyric_based(json.loads(sheet.read_text()))
+
+
+def test_missing_rebuilds_a_reused_name_and_keeps_the_old_sheet(tmp_path, monkeypatch):
+    out = tmp_path / "work" / "out"
+    put_audio(tmp_path, b"abcd")
+    run_main(tmp_path, monkeypatch, lyric=True)
+    put_audio(tmp_path, b"new song")
+    run_main(tmp_path, monkeypatch, "--missing")
+    assert json.loads((out / "cues-s.json").read_text())["src_bytes"] == 8
+    old = list(out.glob("cues-s.json.stale-*.old"))
+    assert len(old) == 1 and json.loads(old[0].read_text())["src_bytes"] == 4
+
+
+def test_features_of_the_old_audio_are_not_reused(tmp_path, monkeypatch):
+    put_audio(tmp_path, b"abcd")
+    (tmp_path / "audio" / "s.mp3").write_bytes(b"new song")  # no features for this one
+    (tmp_path / "work" / "features" / "s.json").write_text(json.dumps(FEAT))  # old slug-only cache
+    run_main(tmp_path, monkeypatch)
+    assert not (tmp_path / "work" / "out" / "cues-s.json").exists()
+
+
+def broken_init(threads):
+    raise ImportError("no torch here")
+
+
+def test_worker_that_cannot_start_stops_the_run(tmp_path):
+    with pytest.raises(SystemExit, match="could not start"):
+        list(make_cues.run_pool([("a", "b")], 2, 1, init=broken_init, work=str))
+
+
+@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="needs ffmpeg")
+def test_half_copied_mp3_is_refused(tmp_path):
+    whole, half = tmp_path / "whole.mp3", tmp_path / "half.mp3"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=duration=20", "-codec:a", "libmp3lame",
+                    str(whole)], check=True, timeout=120)
+    half.write_bytes(whole.read_bytes()[: whole.stat().st_size // 2])
+
+    def decoded(p):
+        raw = subprocess.run(["ffmpeg", "-v", "quiet", "-i", str(p), "-f", "s16le", "-ac", "1", "-ar", "8000", "-"],
+                             capture_output=True, timeout=120).stdout
+        return len(raw) / 16000
+    make_cues.check_length(whole, decoded(whole))
+    with pytest.raises(ValueError, match="truncated"):
+        make_cues.check_length(half, decoded(half))

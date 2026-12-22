@@ -253,7 +253,7 @@ def get_music_files(playlist="library"):
 
     files = []
     # Per-song context for the reacting avatar. NO lyrics here: GET /api/music needs no login.
-    cues_on_disk = song_cues.existing() if playlist == "generated" else set()
+    cues_on_disk = song_cues.existing() if playlist == "generated" else {}
     for f in music_dir.iterdir():
         if f.is_file() and f.suffix.lower() in music_extensions:
             track_info = {
@@ -293,7 +293,7 @@ def get_music_files(playlist="library"):
                 })
             if playlist == "generated":
                 track_info["kind"] = (metadata.get(f.name) or {}).get("kind")
-                track_info.update(song_cues.fields(f.name, cues_on_disk))
+                track_info.update(song_cues.fields(f.name, track_info["size_bytes"], cues_on_disk))
             files.append(track_info)
 
     # Apply saved order if present; unordered tracks fall to end alphabetically
@@ -336,7 +336,7 @@ def get_latest_generated_track():
         "created_date": meta.get("created_date", ""),
         "mtime": newest.stat().st_mtime,
         "kind": meta.get("kind"),
-        **song_cues.fields(newest.name, song_cues.existing()),
+        **song_cues.fields(newest.name, newest.stat().st_size, song_cues.existing()),
     }
 
 

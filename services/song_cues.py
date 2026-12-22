@@ -7,7 +7,9 @@ here ever fakes a sheet, and nothing here may slow or block song delivery.
 """
 import json
 import logging
+import os
 import re
+import stat
 import time
 
 from services.paths import CANVAS_PAGES_DIR
@@ -26,24 +28,55 @@ def slugify(filename: str) -> str:
     return re.sub(r'[^a-zA-Z0-9\-_]', '_', stem)[:80]
 
 
-def existing() -> set:
-    """File names of the sheets on disk (one listing per track list, not one stat per track)."""
+# A sheet belongs to one exact audio file: file names get reused (delete only renames to *.deleted), so a
+# sheet counts only when its src_bytes equals the size of the file now on disk. Each sheet is opened once
+# and then only stat'ed until it changes: {path: (mtime_ns, size, inode, src_bytes)}.
+_SEEN: dict = {}
+_MAX_SHEET = 64 * 1024
+
+
+def _src_bytes(path):
+    """src_bytes of one sheet, or None (no sheet, unreadable, not a regular file, or no field)."""
     try:
-        return {p.name for p in CUES_DIR.glob('cues-*.json')}
+        st = path.lstat()  # agent-writable folder: never open a link or a FIFO
+        if not stat.S_ISREG(st.st_mode) or st.st_size > _MAX_SHEET:
+            return None
+        key = (st.st_mtime_ns, st.st_size, st.st_ino)
+        hit = _SEEN.get(str(path))
+        if hit and hit[:3] == key:
+            return hit[3]
+        value = json.loads(Anchored(CANVAS_PAGES_DIR, path).read_bytes(max_bytes=_MAX_SHEET)).get('src_bytes')
+        _SEEN[str(path)] = key + (value,)
+        return value
+    except Exception:  # noqa: BLE001 -- a bad sheet is no sheet
+        return None
+
+
+def existing() -> dict:
+    """{sheet file name: src_bytes} for the sheets on disk (once per track list)."""
+    try:
+        return {p.name: _src_bytes(p) for p in CUES_DIR.glob('cues-*.json')}
     except OSError:
-        return set()
+        return {}
 
 
-def fields(filename: str, have: set) -> dict:
+def fields(filename: str, size: int, have: dict) -> dict:
     name = f'cues-{slugify(filename)}.json'
-    return {'has_cues': name in have, 'cues_url': _URL + name if name in have else None}
+    ok = size is not None and have.get(name) == size
+    return {'has_cues': ok, 'cues_url': _URL + name if ok else None}
 
 
-def request(filename: str) -> bool:
-    """Record that a new song needs a sheet. Fails quiet; the record holds the slug only."""
+def request(filename: str, audio_path) -> bool:
+    """Record that a song needs a sheet. Fails quiet; the record holds the slug only."""
     try:
         slug = slugify(filename)
-        if not slug or (CUES_DIR / f'cues-{slug}.json').exists():
+        if not slug:
+            return False
+        try:
+            size = os.stat(audio_path).st_size
+        except OSError:
+            size = None
+        if size is not None and _src_bytes(CUES_DIR / f'cues-{slug}.json') == size:
             return False
         Anchored(CANVAS_PAGES_DIR, REQUESTS_DIR / f'{slug}.json').atomic_write_text(
             json.dumps({'v': 1, 'slug': slug, 'requested_at': int(time.time())}), create_dirs=True)

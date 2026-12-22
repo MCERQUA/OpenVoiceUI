@@ -370,6 +370,7 @@ def find_hits(energy, onset, limit=24, spacing=2.0):
 # ── schema ───────────────────────────────────────────────────────────────────
 TOP_KEYS = ("v", "slug", "duration", "bpm", "bpm_conf", "beat0", "beats", "downbeat", "style",
             "instruments", "energy", "sections", "leads", "hits", "sources")
+OPTIONAL_KEYS = ("src_bytes",)  # size of the audio analysed; the server ignores a sheet without a match
 
 
 def validate(cue):
@@ -377,9 +378,11 @@ def validate(cue):
     if not isinstance(cue, dict):
         return ["not an object"]
     bad = [f"missing {k}" for k in TOP_KEYS if k not in cue]
-    bad += [f"unexpected key {k}" for k in cue if k not in TOP_KEYS]
+    bad += [f"unexpected key {k}" for k in cue if k not in TOP_KEYS + OPTIONAL_KEYS]
     if bad:
         return bad
+    if "src_bytes" in cue and (type(cue["src_bytes"]) is not int or cue["src_bytes"] <= 0):
+        bad.append("src_bytes")
     if cue["v"] != 1:
         bad.append("v")
     if not re.fullmatch(r"[a-zA-Z0-9\-_]{1,80}", str(cue["slug"])):
@@ -417,6 +420,15 @@ def validate(cue):
     if not isinstance(cue["sources"], dict) or any(len(str(v)) > 40 for v in cue["sources"].values()):
         bad.append("sources")  # short fixed labels only: no room for lyrics or prompts
     return bad
+
+
+def lyric_based(cue):
+    return any(s.get("src") == "lyrics" for s in (cue or {}).get("sections") or [])
+
+
+def short_decode(decoded, container):
+    """True when the audio that decodes is clearly shorter than the header says (half-copied file)."""
+    return bool(container) and container - decoded > max(1.0, 0.02 * container)
 
 
 def dumps(cue):

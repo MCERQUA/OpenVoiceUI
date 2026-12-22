@@ -217,7 +217,7 @@ def _schedule_lyrics_fetch(task_id: str, audio_id: str, filename: str, lyrics: s
     completes, in the background. Called from BOTH completion legs (status poll + webhook);
     services/suno_lyrics.py's per-audioId marker makes the second leg a no-op. Every
     get-timestamped-lyrics call is paid — see that module's header."""
-    song_cues.request(filename)  # own try inside: never raises
+    song_cues.request(filename, GENERATED_MUSIC_DIR / filename)  # own try inside: never raises
     try:
         suno_lyrics.schedule(task_id=task_id, audio_id=audio_id, filename=filename,
                              lyrics=lyrics or '', instrumental=bool(instrumental), kind=kind,

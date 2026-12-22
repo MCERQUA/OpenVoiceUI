@@ -18,6 +18,8 @@ import subprocess
 import sys
 import time
 import traceback
+from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -44,6 +46,22 @@ def load_audio(path, sr, channels):
     raw = subprocess.run(["ffmpeg", "-v", "error", "-i", str(path), "-f", "f32le", "-ac", str(channels),
                           "-ar", str(sr), "-"], check=True, capture_output=True, timeout=600).stdout
     return np.frombuffer(raw, dtype=np.float32).reshape(-1, channels).T.copy()
+
+
+def container_seconds(path):
+    """Duration the file's header claims, or None."""
+    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0",
+                          str(path)], capture_output=True, text=True, timeout=120).stdout.strip()
+    try:
+        return float(out)
+    except ValueError:
+        return None
+
+
+def check_length(path, decoded_seconds):
+    claimed = container_seconds(path)
+    if cuelib.short_decode(decoded_seconds, claimed):
+        raise ValueError(f"truncated audio: {decoded_seconds:.1f}s decodes of {claimed:.1f}s; copy it again")
 
 
 def envelope(x, sr):
@@ -103,6 +121,7 @@ def extract(path):
     wav = load_audio(path, SR, 2)
     mono = wav.mean(0)
     dur = wav.shape[1] / SR
+    check_length(path, dur)
     model = _M["demucs"]
     x = torch.from_numpy(wav)
     ref = x.mean(0)
@@ -184,10 +203,39 @@ def build_cue(slug, feat, meta, timing, style_prompt):
 def _extract_one(job):
     path, dest = job
     try:
-        atomic_write(dest, json.dumps(extract(path)))
+        size = path.stat().st_size
+        feat = extract(path)
+        if path.stat().st_size != size:
+            raise ValueError("audio changed while it was analysed (still being copied?)")
+        atomic_write(dest, json.dumps(feat))
         return path.name, None
     except Exception:
         return path.name, traceback.format_exc(limit=3)
+
+
+def run_pool(todo, jobs, threads, init=init_worker, work=_extract_one):
+    """Yield work() results. A worker that cannot start (or dies) stops the run: multiprocessing.Pool
+    would respawn it for ever."""
+    pool = ProcessPoolExecutor(min(jobs, len(todo)), mp_context=mp.get_context("spawn"),
+                               initializer=init, initargs=(threads,))
+    try:
+        for done in as_completed([pool.submit(work, job) for job in todo]):
+            yield done.result()
+    except BrokenProcessPool:
+        raise SystemExit("ERROR: an analysis worker could not start or died (see the traceback above: "
+                         "missing package or model, or out of memory). Finished songs are kept.")
+    finally:
+        pool.shutdown(cancel_futures=True)
+
+
+def feature_path(feats, slug, path):
+    """Cache key = slug + audio size: a reused file name never gets the old song's features."""
+    return feats / f"{slug}.{path.stat().st_size}.json"
+
+
+def retire(sheet):
+    """Keep a stale sheet under another name; nothing is deleted."""
+    os.replace(sheet, sheet.with_name(f"{sheet.name}.stale-{time.time_ns()}.old"))
 
 
 def read_json(path, default):
@@ -207,7 +255,9 @@ def main():
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--only", nargs="*")
-    ap.add_argument("--missing", action="store_true", help="only songs with no cue sheet yet")
+    ap.add_argument("--missing", action="store_true", help="only songs with no sheet for this exact audio")
+    ap.add_argument("--allow-lyric-downgrade", action="store_true",
+                    help="let an audio-only sheet replace a lyric-based one for the same audio")
     a = ap.parse_args()
     feats, out = a.work / "features", a.work / "out"
     feats.mkdir(parents=True, exist_ok=True)
@@ -221,28 +271,31 @@ def main():
             skipped[p.name] = f"slug collides with {seen[slug]}"
             continue
         seen[slug] = p.name
-        if not (a.missing and (out / f"cues-{slug}.json").exists()):
+        sheet = out / f"cues-{slug}.json"
+        old = read_json(sheet, None)
+        if old and old.get("src_bytes") not in (None, p.stat().st_size):
+            retire(sheet)  # the name now holds other audio
+            old = None
+        if not (a.missing and old and old.get("src_bytes")):
             songs.append((p, slug))
 
     if a.stage in ("all", "extract"):
-        todo = [(p, feats / f"{s}.json") for p, s in songs if not (feats / f"{s}.json").exists()]
+        todo = [(p, feature_path(feats, s, p)) for p, s in songs if not feature_path(feats, s, p).exists()]
         # longest first, so one long track does not finish alone at the end
         todo.sort(key=lambda j: -j[0].stat().st_size)
         print(f"extract: {len(todo)} of {len(songs)}", flush=True)
         if todo:
-            ctx = mp.get_context("spawn")
-            with ctx.Pool(min(a.jobs, len(todo)), init_worker, (a.threads,)) as pool:
-                for n, (name, err) in enumerate(pool.imap_unordered(_extract_one, todo), 1):
-                    print(f"[{n}/{len(todo)}] {name} {'FAIL ' + err if err else 'ok'}", flush=True)
-                    if err:
-                        skipped[name] = "extract failed: " + err.strip().splitlines()[-1][:160]
+            for n, (name, err) in enumerate(run_pool(todo, a.jobs, a.threads), 1):
+                print(f"[{n}/{len(todo)}] {name} {'FAIL ' + err if err else 'ok'}", flush=True)
+                if err:
+                    skipped[name] = "extract failed: " + err.strip().splitlines()[-1][:160]
 
     if a.stage in ("all", "build"):
         meta = read_json(a.music / "generated_metadata.json", {})
         styles = read_json(a.styles, {}) if a.styles else {}
         built = 0
         for p, slug in songs:
-            feat = read_json(feats / f"{slug}.json", None)
+            feat = read_json(feature_path(feats, slug, p), None)
             if not feat:
                 skipped.setdefault(p.name, "no features (decode/extract failed)")
                 continue
@@ -252,13 +305,19 @@ def main():
                     timing = timing or read_json(a.singalong / f"lyrics-{s}.json", None)
             try:
                 cue = build_cue(slug, feat, meta.get(p.name), timing, styles.get(p.name))
+                cue["src_bytes"] = p.stat().st_size
                 problems = cuelib.validate(cue)
             except Exception as exc:
                 problems = [repr(exc)]
             if problems:
                 skipped[p.name] = "invalid: " + ", ".join(problems)[:160]
                 continue
-            atomic_write(out / f"cues-{slug}.json", cuelib.dumps(cue))
+            sheet = out / f"cues-{slug}.json"
+            if not a.allow_lyric_downgrade and cuelib.lyric_based(read_json(sheet, None)) \
+                    and not cuelib.lyric_based(cue):
+                skipped[p.name] = "kept the lyric-based sheet (no lyrics or timings this time)"
+                continue
+            atomic_write(sheet, cuelib.dumps(cue))
             built += 1
         print(f"build: {built} cue sheets, {len(skipped)} skipped", flush=True)
     atomic_write(a.work / "skipped.json", json.dumps(skipped, indent=1))
