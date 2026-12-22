@@ -496,6 +496,20 @@ def check_health(base: str, force: bool = False) -> Dict[str, Any]:
         return _set_health(base, state="bad", error=f"bad health reply: {type(e).__name__}")
 
 
+def _voice_refused(base: str, voice: str) -> bool:
+    """True only when the host says this caller may not use `voice` (`voice_permitted: false` on
+    /health?voice=). A host that does not answer that question is never read as a refusal."""
+    timeout = httpx.Timeout(connect=_float_env("QWEN_MLX_TTS_CONNECT_TIMEOUT", 2.0),
+                            read=_float_env("QWEN_MLX_TTS_HEALTH_TIMEOUT", 2.0),
+                            write=2.0, pool=2.0)
+    try:
+        with httpx.Client(timeout=timeout) as c:
+            r = c.get(f"{base}/health", params={"voice": voice}, headers=_auth_headers())
+        return r.status_code == 200 and r.json().get("voice_permitted") is False
+    except Exception:  # the caller is already failing over; this only picks the wording
+        return False
+
+
 def _any_host_ok() -> bool:
     return any(check_health(b)["state"] in ("ok", "busy") for b, _ in stream_hosts())
 
@@ -821,6 +835,9 @@ class Qwen3MlxProvider(TTSProvider):
                 PROVIDER_ID, f"{len(demoted)} stream host(s) demoted after a no-audio real line; "
                              "sticky fallback until an off-path recheck speaks")
         if misses:
+            if any(_voice_refused(base, voice) for base in misses):
+                raise TTSVoiceNotFoundError(
+                    PROVIDER_ID, f"voice {voice!r} is not permitted for this tenant")
             raise TTSVoiceNotFoundError(
                 PROVIDER_ID, f"voice {voice!r} is not served by any reachable stream host")
         raise TTSGenerationError(PROVIDER_ID, "server unavailable (" + "; ".join(errors) + ")")
