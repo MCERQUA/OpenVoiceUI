@@ -201,6 +201,20 @@ console.log('PELVIS OK');
     assert "PELVIS OK" in out
 
 
+def test_the_engine_layer_leaves_a_recorded_dance_as_it_was_recorded():
+    """on the real skeleton: with the body layer (feet, hips, arms, spine) the joints stay where the recording puts them"""
+    names = ("Head", "Spine2", "LeftHand", "RightHand", "LeftForeArm", "RightForeArm", "Hips", "LeftFoot", "RightFoot")
+
+    def worst(force):
+        kw = {"force": force, "raw": True, "lead": 4, "seconds": 8}
+        a = _harness(str(DANCE_JS), "groove", json.dumps(kw))["pos"]
+        b = _harness(str(DANCE_JS), "groove", json.dumps({**kw, "bare": True}))["pos"]
+        return max(max(abs(x - y) for x, y in zip(p, q)) for n in names for p, q in zip(a[n], b[n])) * 100
+
+    assert worst("cap:dance_groove") < 6.5      # cm: at most the carried foot offset, nothing on arms or spine
+    assert worst("raise") > 20                  # control: a move of his own does change the joints
+
+
 # ── tempo, clip choice, fallbacks ──────────────────────────────────────────────────────────────────────────────────────
 def test_tempo_matching_is_inside_a_natural_range_and_folds_octaves():
     out = _node(
@@ -233,13 +247,23 @@ import {{ MusicDance }} from 'file://{DANCE_JS}';
 const T = (meta, bpm, energy, extra = {{}}) => ({{ active: true, track: meta.genre + '.mp3', meta, bass: .5, subBass: .5, lowMid: .3, mid: .3, highMid: .2, treble: .2, fullBass: .5, energy, isBeat: false, beatCount: 0, bpm, currentTime: 20, duration: 200, ...extra }});
 function drive(tel, {{ voice = false, accept = true, steps = 3600, has = () => true }} = {{}}) {{
   globalThis.window = {{ __musicTelemetry: tel }};
-  const d = new MusicDance(), asked = new Set(), moves = new Set(); let last = null;
+  const d = new MusicDance(), asked = new Set(), moves = new Set(); let last = null, still = 0, run = 0;
   const rig = {{ bones: {{}}, oneShot: null, cap: {{ e: 0 }}, has, fits: () => true, play: () => 0, rot() {{}}, setCapture: (n) => {{ last = n; if (n) asked.add(n); return !!n && accept; }} }};
-  for (let i = 0; i < steps; i++) {{ tel.currentTime = 20 + i / 30 % 150; d.step(1 / 30, voice, rig); moves.add(d.choreo.move); }}
-  return {{ asked, moves, last, d }};
+  for (let i = 0; i < steps; i++) {{ tel.currentTime = 20 + i / 30 % 150; d.step(1 / 30, voice, rig); moves.add(d.choreo.move); run = d.choreo.capture && !d.capture ? run + 1 / 30 : 0; still = Math.max(still, run); }}
+  return {{ asked, moves, last, d, still }};
 }}
 const hh = drive(T({{ genre: 'Hip-Hop' }}, 92, .7)); assert.ok(hh.asked.has('dance_hiphop')); assert.ok(!hh.asked.has('dance_goofy'));
 assert.ok(hh.moves.size >= 6, 'two minutes of one song show many moves: ' + [...hh.moves]);
+const pop = drive(T({{ genre: 'Pop' }}, 112, .7)); assert.ok(pop.asked.has('dance_groove')); assert.ok(!pop.asked.has('dance_hiphop'));
+const el = drive(T({{ genre: 'Electronic' }}, 126, .8)); assert.ok(el.asked.has('dance_goofy')); assert.ok(!el.asked.has('dance_hiphop'));
+const jazz = drive(T({{ genre: 'Jazz' }}, 84, .8), {{ steps: 7200 }}); assert.deepEqual([...jazz.asked], ['dance_groove']);
+// the same song quiet and loud is danced differently
+const quiet = drive(T({{ genre: 'Pop' }}, 112, .2)), loud = drive(T({{ genre: 'Pop' }}, 112, .9)); assert.equal(quiet.asked.size, 0, 'no big recorded dance in a quiet song'); assert.ok(loud.moves.has('raise') || loud.moves.has('pump')); assert.ok(!quiet.moves.has('raise') && !quiet.moves.has('pump'));
+// the engine refuses the clip although it said it fits: he does not stand still, he goes on with his own moves
+{{ const r = drive(T({{ genre: 'Hip-Hop' }}, 92, .7), {{ accept: false }}); assert.ok(r.still < 0.2, 'stood still for ' + r.still + ' s'); assert.ok(r.moves.size >= 5); }}
+// the frame gets too narrow in the middle of a recorded dance
+{{ globalThis.window = {{ __musicTelemetry: T({{ genre: 'Hip-Hop' }}, 92, .7) }}; let fits = true; const d = new MusicDance(), rig = {{ bones: {{}}, oneShot: null, cap: {{ e: 0 }}, has: () => true, fits: () => fits, play: () => 0, rot() {{}}, setCapture: (n) => !!n && fits }};
+  let i = 0; while (!d.choreo.capture && i++ < 9000) {{ window.__musicTelemetry.currentTime = 20 + i / 30 % 150; d.step(1 / 30, false, rig); }} assert.ok(d.choreo.capture); fits = false; d.step(1 / 30, false, rig); d.step(1 / 30, false, rig); assert.equal(d.choreo.capture, ''); }}
 // guitar song: air guitar, never one of the recorded club dances
 const g = drive(T({{ genre: 'Rock', description: 'acoustic guitar' }}, 100, .45)); assert.ok(g.moves.has('airGuitar')); assert.equal(g.asked.size, 0);
 // clip missing from the model: never asked, he dances with his own moves

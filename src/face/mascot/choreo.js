@@ -252,7 +252,7 @@ export function candidates(N, feel, soft) {
   if (k === 'hook') return N.energy > 0.35 ? F.high.concat(N.sing ? ['point'] : []) : F.mid;
   if (k === 'bridge') return N.sing ? F.sing.concat(F.low) : F.low;
   if (N.sing) return N.energy > 0.7 ? F.sing.concat(F.mid) : F.sing;
-  if (soft) return F.low.concat(F.mid);
+  if (soft) return N.energy > 0.6 ? F.mid.concat(F.high) : F.low.concat(F.mid);
   return N.energy > 0.68 ? F.high : N.energy > 0.3 ? F.mid : F.low;
 }
 
@@ -268,7 +268,7 @@ export class Choreo {
   force(name) { this.forced = MOVES[name] || String(name).startsWith('cap:') ? name : ''; this.until = -1; this.key = ''; return !!this.forced; }
 
   pick(N, feel, soft, canCapture) {
-    if (this.forced) return this.forced;
+    if (this.forced && !(this.forced.startsWith('cap:') && !canCapture(this.forced.slice(4)))) return this.forced;
     let list = candidates(N, feel, soft).filter((m) => (m.startsWith('cap:') ? canCapture(m.slice(4)) && !this.recent.slice(-3).some((r) => r.startsWith('cap:')) : MOVES[m]));
     if (!list.length) list = ['groove'];
     // the longer ago he did it, the likelier
@@ -289,7 +289,8 @@ export class Choreo {
     const newKey = key !== this.key, beatEdge = Math.floor(b) !== Math.floor(this.lastB === undefined ? b - 1 : this.lastB), jump = this.lastB !== undefined && (b < this.lastB - 2 || b > this.lastB + 4);
     this.lastB = b;
     const held = this.time - (this.since || 0) > 2.4 || N.left < 3.4 || !!this.forced;      // a person finishes what he started
-    if (!this.cur || jump || (held && beatEdge && (newKey || b >= this.until))) {
+    const lost = !!this.cur && this.cur.name.startsWith('cap:') && !(s.canCapture && s.canCapture(this.cur.name.slice(4)));      // the recording cannot play (any more)
+    if (!this.cur || jump || lost || (held && beatEdge && (newKey || b >= this.until))) {
       this.since = this.time;
       const name = this.pick(N, s.feel, s.soft, s.canCapture || (() => false)); this.key = key;
       const long = LEAD[N.lead] === name || name.startsWith('cap:'), bar = Math.floor(b / 4) * 4;

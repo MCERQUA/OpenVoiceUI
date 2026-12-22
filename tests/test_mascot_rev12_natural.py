@@ -43,6 +43,13 @@ def test_feet_stay_where_they_stand_in_every_move():
         assert r["metrics"]["planted_drift_max_cm"] <= MAX_DRIFT_CM, (m, r["metrics"]["planted_drift_max_cm"])
         assert r["max_step_cm"] < 14.0, (m, r["max_step_cm"])
         assert r["metrics"]["min_toe_height_cm"] > 0.5, (m, "foot through the floor")
+    # the intro nod reaches the bones: the foot taps, the head bobs
+    nod = _play(MASCOT / "music-dance.js", force="nod", raw=True)["pos"]
+
+    def span(n):
+        return (max(p[1] for p in nod[n]) - min(p[1] for p in nod[n])) * 100
+
+    assert max(span("LeftToe_End"), span("RightToe_End")) > 1.0 and span("Head") > 0.8, (span("LeftToe_End"), span("RightToe_End"), span("Head"))
     assert old["metrics"]["planted_drift_max_cm"] > MAX_DRIFT_CM, "control: the old dance slides"
 
 
@@ -68,6 +75,37 @@ const ctx = new SongContext(); assert.ok(!ctx.setCues({{ v: 99, beats: [1, 2] }}
 console.log('SONG OK');
 """)
     assert "SONG OK" in out
+
+
+def test_a_pause_is_not_a_slow_device_and_a_slow_device_is_noticed():
+    out = _node(f"""
+import assert from 'node:assert/strict';
+import {{ Governor }} from 'file://{MASCOT}/governor.js';
+const g = new Governor(); let now = 1000, last = 0, slow = 0; const run = (ms, step) => {{ for (let t = 0; t < ms; t += step) {{ now += step; if (g.frame(now, last)) slow++; last = now; }} }};
+run(5000, 34); now += 60000; last = 0; run(5000, 34); now += 60000; last = 0; run(5000, 34); assert.equal(slow, 0, 'a canvas page was open: not slow');
+run(5000, 70); assert.ok(slow >= 1, 'control: 14 frames a second is slow');
+console.log('GOVERNOR OK');
+""")
+    assert "GOVERNOR OK" in out
+    assert "governor.frame(now, last)" in (MASCOT / "engine.js").read_text()
+
+
+def test_nothing_of_one_song_stays_for_the_next():
+    out = _node(f"""
+import assert from 'node:assert/strict';
+import {{ MusicDance }} from 'file://{MASCOT}/music-dance.js';
+const sheet = {{ v: 1, duration: 120, bpm: 100, beats: Array.from({{ length: 200 }}, (_, i) => i * 0.6), sections: [{{ t0: 0, t1: 120, kind: 'solo' }}], leads: [{{ t0: 0, t1: 120, inst: 'guitar' }}], hits: [] }};
+const tel = {{ active: true, track: 'a.mp3', meta: {{ genre: 'Rock' }}, bass: .5, subBass: .5, lowMid: .3, mid: .3, highMid: .2, treble: .2, fullBass: .5, energy: .5, isBeat: false, beatCount: 0, bpm: 100, currentTime: 30, duration: 120 }};
+globalThis.window = {{ __musicTelemetry: tel }}; const rig = {{ bones: {{}}, has: () => true, fits: () => true, rot() {{}}, play: () => 0, setCapture: () => false }};
+const d = new MusicDance(); d.step(.033, false, rig); assert.ok(d.song.setCues(sheet)); d.step(.033, false, rig); assert.equal(d.song.now.lead, 'guitar'); assert.ok(d.song.now.exact);
+// another recording under the same name (other length): the sheet is not its own; back to the right length: used again
+tel.duration = 171; d.step(.033, false, rig); assert.equal(d.song.now.lead, ''); assert.ok(!d.song.now.exact);
+tel.duration = 121; d.step(.033, false, rig); assert.equal(d.song.now.lead, 'guitar');
+// a track with no name: an unknown song, not the previous one
+tel.track = ''; tel.meta = null; d.step(.033, false, rig); assert.equal(d.song.cues, null); assert.equal(d.song.now.lead, '');
+console.log('SONG CHANGE OK');
+""")
+    assert "SONG CHANGE OK" in out
 
 
 def test_he_only_laughs_at_something_funny():

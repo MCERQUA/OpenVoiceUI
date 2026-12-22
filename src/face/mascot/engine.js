@@ -37,6 +37,7 @@ import { CaptureLayer } from './capture-layer.js?v=1';
 import { makePose, mix, copy, fade } from './pose.js?v=1';
 import { BodyLayer } from './body.js?v=1';
 import { Acting } from './acting.js?v=1';
+import { Governor } from './governor.js?v=1';
 import { studioEnv, addLights, dress, Ground, screenGlow } from './look.js?v=1';
 
 const DEG = Math.PI / 180;
@@ -1059,7 +1060,7 @@ export async function mount(opts) {
   };
   layout();
 
-  const st = { frames: 0, ttffMs: 0, lastQuad: '', dpr, longFrames: 0, winStart: 0, winFrames: 0, faceVisible: true, lastStateKey: '', tier: 0 };
+  const st = { frames: 0, ttffMs: 0, lastQuad: '', dpr, longFrames: 0, faceVisible: true, lastStateKey: '', tier: 0 };
   let last = 0;
   const placeFace = () => {
     if (!rig.screenQuad()) {
@@ -1197,6 +1198,7 @@ export async function mount(opts) {
   let crect = canvas.getBoundingClientRect();
   const onPointer = (e) => { ptr.x = e.clientX - crect.left; ptr.y = e.clientY - crect.top; ptr.dirty = true; if (e.type === 'pointerdown') ptr.down = true; };
 
+  const governor = new Governor();
   const frame = (now) => {
     raf = null;
     if (stopped) return;
@@ -1208,15 +1210,9 @@ export async function mount(opts) {
     raf = requestAnimationFrame(frame);
     if (last && now - last < FRAME_MS) return;
     const dt = last ? (now - last) / 1000 : 0;
-    // frame-time governor: two seconds of long frames at DPR > 1 -> DPR 1
-    if (st.tier < 2 && last) {
-      if (!st.winStart) { st.winStart = now; st.winFrames = 0; }
-      st.winFrames++;
-      if (now - st.winStart > 2000) {
-        const avg = (now - st.winStart) / st.winFrames;
-        if (avg > 45) { if (st.tier === 0 && dpr > 1) { dpr = 1; dprDropped = true; st.dpr = 1; rig.setSize(FW, FH, 1, OBS); st.tier = 1; } else { rig.dropShadows(); st.tier = 2; } }
-        st.winStart = now; st.winFrames = 0;
-      }
+    // a device that cannot keep up: first the resolution goes to 1, then the shadow map
+    if (governor.frame(now, last) && st.tier < 2) {
+      if (st.tier === 0 && dpr > 1) { dpr = 1; dprDropped = true; st.dpr = 1; rig.setSize(FW, FH, 1, OBS); st.tier = 1; } else { rig.dropShadows(); st.tier = 2; }
     }
     last = now;
     if (st.frames % 30 === 29 && freeRect().key !== chromeKey) { layout(); crect = canvas.getBoundingClientRect(); st.lastQuad = ''; }

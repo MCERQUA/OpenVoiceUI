@@ -334,6 +334,7 @@ export class MusicDance {
     this.time = 0;
     this.capture = '';         // captured dance clip the layer currently asks for ('' = none)
     this.captureRate = 1;
+    this.refusedAt = {};
     this.song = new SongContext();
     this.choreo = new Choreo();
     this.pose = null;          // the eased Pose of this frame (engine.js puts it on the body)
@@ -485,8 +486,8 @@ export class MusicDance {
     }
 
     // Track change -> load sing-along lyrics
-    if (tel.track && tel.track !== this.trackKey) {
-      this._loadLyrics(tel.track, tel.meta);
+    if ((tel.track || '') !== this.trackKey) {      // (no name = an unknown song: nothing of the previous one may stay)
+      this._loadLyrics(tel.track || '', tel.meta);
     }
 
     // Smooth audio feature averages for unknown-genre classification
@@ -574,7 +575,7 @@ export class MusicDance {
     const cues = this.song.cues, N = this.song.step(dt, tel, lyr, { beat: this.beatPhase, bpm: this.bpm, energy: this.audioAvg.energy }, 0.07);
     if (N.exact) this.bpm = N.tempo;
     const feel = this.overrideStyle !== 'auto' ? feelOf(this.style, '', this.slow) : feelOf(this.style, this.styleSource === 'override' ? '' : cues && cues.style, this.slow);
-    const can = (n) => !!rig && typeof rig.setCapture === 'function' && rig.has(n) && rig.fits(n) && wantActive;
+    const can = (n) => !!rig && typeof rig.setCapture === 'function' && rig.has(n) && rig.fits(n) && wantActive && this.time - (this.refusedAt[n] === undefined ? -99 : this.refusedAt[n]) > 5;
     this.pose = this.choreo.step(dt, N, { feel, slow: this.slow, soft: this.slow || feel === 'ballad' || feel === 'chill', word: this.wordPulse, amp: this.singAmp, canCapture: can });
     this.feel = feel;
     this._driveCapture(rig, wantActive);
@@ -586,6 +587,7 @@ export class MusicDance {
     if (!rig || typeof rig.setCapture !== 'function') { this.capture = ''; return; }
     const rate = want ? captureRate(want, this.bpm, this.style) : 1;
     this.capture = rig.setCapture(want, rate) ? want : '';
+    if (want && !this.capture) this.refusedAt[want] = this.time;      // the clip cannot play now: the director picks a move of his own
     this.captureRate = rate;
   }
 

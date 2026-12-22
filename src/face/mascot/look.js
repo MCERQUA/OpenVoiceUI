@@ -71,7 +71,7 @@ export function dress(mesh, m, ctx) {
   });
   s.name = name; if (s.map) s.map.anisotropy = ctx.aniso;
   if (m.emissive) { s.emissive.copy(m.emissive); s.emissiveIntensity = m.emissiveIntensity === undefined ? 1 : m.emissiveIntensity; }
-  if (/^body$/i.test(name)) {
+  if (/^body$/i.test(name) && s.map) {      // (without its texture he is drawn plain, not lost)
     s.envMapIntensity = 0.62; if (s.normalMap) { s.normalScale.set(1.25, 1.25); s.normalMap.anisotropy = ctx.aniso; }
     const weave = weaveTexture(ctx.aniso); s.userData.weave = weave; ctx.own.push(weave);
     const post = new Color(0x26262b), neck = neckMask(mesh);

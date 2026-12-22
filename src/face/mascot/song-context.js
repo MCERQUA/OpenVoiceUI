@@ -59,10 +59,12 @@ export function readCues(raw) {
 export class SongContext {
   constructor() { this.reset(); }
   reset() {
-    this.cues = null; this.bi = 0; this.clock = 0; this.seen = -1;
+    this.cues = null; this.sheet = null; this.bi = 0; this.clock = 0; this.seen = -1;
     this.now = { beat: 0, tempo: 104, exact: false, energy: 0.4, kind: '', next: '', toNext: Infinity, build: 0, lead: '', hit: 0, sing: false, left: Infinity, sec: 0, section: -1, down: 0 };
   }
-  setCues(raw) { this.cues = readCues(raw); this.bi = 0; return !!this.cues; }
+  setCues(raw) { this.sheet = this.cues = readCues(raw); this.bi = 0; return !!this.cues; }
+  /** a sheet of another length belongs to another recording under the same name: not used while the lengths disagree */
+  _fit(duration) { const s = this.sheet, d = s && s.duration; this.cues = !s || (d > 0 && duration > 0 && isFinite(duration) && Math.abs(d - duration) > Math.max(2.5, d * 0.02)) ? null : s; }
 
   /** song position in beats, from the tracked beats (exact whatever the live detector hears) */
   beatAt(t) {
@@ -78,6 +80,7 @@ export class SongContext {
    * `lead` seconds are added to the song clock so a movement arrives on the beat and not after it.
    */
   step(dt, tel, lyr, live, lead) {
+    this._fit(tel && tel.duration);
     const N = this.now, C = this.cues;
     // audio.currentTime moves in jumps on some browsers: run our own clock and pull it to the song
     if (this.seen < 0 || Math.abs(tel.currentTime - this.clock) > 0.25) this.clock = tel.currentTime;
