@@ -60,6 +60,8 @@ for (const [lead, move] of [['guitar', 'airGuitar'], ['drums', 'airDrums'], ['pi
 for (const feel of ['hiphop', 'rock', 'dance', 'chill']) for (const m of Object.keys(run({{ kind: 'intro', energy: 0.2 }}, feel))) assert.ok(['nod', 'thighTap', 'snap', 'hips', 'groove', 'shoulders', 'sing', 'heart'].includes(m), feel + ' intro: ' + m);
 // a loud hook is not one motion repeated
 assert.ok(Object.keys(run({{ kind: 'hook', energy: 0.9 }}, 'dance')).length >= 5);
+// a tempo that hovers around the half-time limit, and a lead that flickers: he still finishes what he started
+{{ const c = new Choreo(); let beat = 0, last = '', since = 0, shortest = 1e9; for (let i = 0; i < 3600; i++) {{ const tempo = 138 + 4 * Math.sin(i / 9); beat += tempo / 60 / 30; c.step(1 / 30, {{ ...base, kind: 'intro', energy: 0.3, tempo, beat, lead: i % 40 < 20 ? 'bass' : '' }}, {{ feel: 'dance', slow: false, soft: false, word: 0, amp: 0, canCapture: () => true }}); if (c.move !== last) {{ if (last) shortest = Math.min(shortest, (i - since) / 30); last = c.move; since = i; }} }} assert.ok(shortest >= 2, 'changed his mind after ' + shortest.toFixed(2) + ' s'); }}
 // cue sheet: good one read, broken ones refused
 assert.equal(readCues(null), null); assert.equal(readCues('x'), null); assert.equal(readCues({{ v: 99 }}), null); assert.equal(readCues([]), null);
 const ctx = new SongContext(); assert.ok(!ctx.setCues({{ v: 99, beats: [1, 2] }})); assert.equal(ctx.cues, null);

@@ -281,10 +281,16 @@ export class Choreo {
   step(dt, N, s) {
     this.time += dt;
     // nobody dances double time: fast songs are danced at half, very slow ones at double
-    const f = N.tempo > 138 ? 0.5 : N.tempo < 62 ? 2 : 1, b = (N.beat - N.down) * f, key = N.kind + N.section + '|' + N.lead + (N.left < 3.4 ? '|end' : '');
+    // (the switch has slack on both sides: a tempo that hovers around the limit must not flip him back and forth)
+    let f = this.f || 1; f = f === 0.5 ? (N.tempo < 128 ? 1 : 0.5) : f === 2 ? (N.tempo > 70 ? 1 : 2) : N.tempo > 138 ? 0.5 : N.tempo < 62 ? 2 : 1;
+    if (this.f && f !== this.f) { const nb = (N.beat - N.down) * f; this.until = this.cur ? nb + Math.max(0, this.until - this.lastB) * f / this.f : -1; this.xb = nb - this.x * 1.5; if (this.cur) this.cur.b0 = nb; this.lastB = nb; }
+    this.f = f;
+    const b = (N.beat - N.down) * f, key = N.kind + N.section + '|' + N.lead + (N.left < 3.4 ? '|end' : '');
     const newKey = key !== this.key, beatEdge = Math.floor(b) !== Math.floor(this.lastB === undefined ? b - 1 : this.lastB), jump = this.lastB !== undefined && (b < this.lastB - 2 || b > this.lastB + 4);
     this.lastB = b;
-    if (!this.cur || jump || (newKey && beatEdge) || (b >= this.until && beatEdge)) {
+    const held = this.time - (this.since || 0) > 2.4 || N.left < 3.4 || !!this.forced;      // a person finishes what he started
+    if (!this.cur || jump || (held && beatEdge && (newKey || b >= this.until))) {
+      this.since = this.time;
       const name = this.pick(N, s.feel, s.soft, s.canCapture || (() => false)); this.key = key;
       const long = LEAD[N.lead] === name || name.startsWith('cap:'), bar = Math.floor(b / 4) * 4;
       this.until = bar + (long ? 16 : Math.random() < 0.3 ? 4 : 8) + (newKey ? 0 : 0); if (this.until <= b + 1.5) this.until += 4;
