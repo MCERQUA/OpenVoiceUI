@@ -1,15 +1,18 @@
 // Headless harness for the 3D mascot: three-lite's GLTFLoader + AnimationMixer on the shipped GLB (textures stripped, no renderer),
 // the engine's own CaptureLayer, and the MusicDance module under test driving the pose layer through the same rotate-in-character
 // math as engine.js. Used by tests/test_mascot_rev11_mocap_dance.py; prints one JSON document.
+// rev12: a MusicDance that returns a Pose (dance.pose) is put on the skeleton by the engine's own BodyLayer; `force` holds one move.
 //   node mascot-harness.mjs <music-dance.js> <glb> <scenario-json>
-import * as T from '../../src/face/mascot/three-lite.min.js';
+import * as T from '../../src/face/mascot/three-lite.min.js?v=2';
 import { CaptureLayer } from '../../src/face/mascot/capture-layer.js';
+import { BodyLayer } from '../../src/face/mascot/body.js';
 import fs from 'node:fs';
 
 const [danceJs, glbPath, scenarioJson] = process.argv.slice(2);
 const sc = JSON.parse(scenarioJson);
 const { MusicDance } = await import(danceJs);
 const useCapture = sc.capture !== false;
+const pose = await import('../../src/face/mascot/pose.js'), blended = pose.makePose(), still = pose.makePose();
 
 // strip the images (the loader needs a DOM for them; the pose does not)
 function stripImages(buf) {
@@ -57,12 +60,20 @@ const rig = {
     const d = tmp.d.copy(pq).invert().multiply(q).multiply(pq);
     bone.quaternion.premultiply(d); bone.updateMatrixWorld(true);
   },
+  // what BodyLayer needs from engine.js Rig
+  model, modelInv, lift: 0,
+  refreshModelInv() { model.updateMatrixWorld(true); modelInv.copy(model.matrixWorld).invert(); },
+  mpos: (b, out) => out.setFromMatrixPosition(b.matrixWorld).applyMatrix4(modelInv),
+  mquat,
+  rotateInChar(bone, q) { const pq = mquat(bone.parent, tmp.pq), d = tmp.d.copy(pq).invert().multiply(q).multiply(pq); bone.quaternion.premultiply(d); bone.updateMatrixWorld(true); },
   setCapture(n, r) { return this.cap ? this.cap.setCapture(n, r) : false; },
 };
 if (useCapture) rig.cap = new CaptureLayer({ action: (n) => { const a = mixer.clipAction(clips.get(n)); a.setLoop(T.LoopRepeat, Infinity); return a; }, has: rig.has, fits: rig.fits, loop });
 else rig.setCapture = () => false;
 
 const dance = new MusicDance();
+const body = dance.choreo ? new BodyLayer(rig) : null;
+if (sc.force) dance.choreo.force(sc.force);
 const voiceAt = sc.voice || [];
 const tel = { active: true, track: 'sim.mp3', meta: sc.meta, bass: 0.55, subBass: 0.6, lowMid: 0.3, mid: 0.3, highMid: 0.2, treble: 0.2, fullBass: 0.55, energy: sc.energy, isBeat: false, beatCount: 0, bpm: sc.bpm, currentTime: 10, duration: 180 };
 globalThis.window = { __musicTelemetry: tel };
@@ -71,26 +82,32 @@ let seed = 1234567; Math.random = () => { seed = (seed * 1664525 + 1013904223) >
 const dt = 1 / 30, lead = sc.lead * 30, meas = sc.seconds * 30;
 const names = ['Hips', 'Spine', 'Spine1', 'Spine2', 'Neck', 'Head', 'LeftShoulder', 'RightShoulder', 'LeftArm', 'RightArm', 'LeftForeArm', 'RightForeArm', 'LeftHand', 'RightHand',
   'LeftUpLeg', 'RightUpLeg', 'LeftLeg', 'RightLeg', 'LeftFoot', 'RightFoot', 'LeftToeBase', 'RightToeBase', 'LeftToe_End', 'RightToe_End'];
-const out = { pos: Object.fromEntries(names.map((n) => [n, []])), capture: [], weight: [], rate: [], loopw: [], active: [], headYaw: [], style: '' };
+const out = { pos: Object.fromEntries(names.map((n) => [n, []])), capture: [], weight: [], rate: [], loopw: [], active: [], headYaw: [], headPitch: [], style: '' };
 const v = new T.Vector3(); let lastBeat = -1;
 const clipPose = [];
-for (const n of names) if (bones[n]) clipPose.push([bones[n], bones[n].quaternion.clone()]);
+const hipClip = bones.Hips.position.clone();
+for (const n of body ? Object.keys(bones) : names) if (bones[n]) clipPose.push([bones[n], bones[n].quaternion.clone()]);
 const scaleToM = 1;   // the GLB is in metres
 model.updateMatrixWorld(true); modelInv.copy(model.matrixWorld).invert();
 for (let k = 0; k < lead + meas; k++) {
-  for (const ev of sc.events || []) if (ev.at === k) Object.assign(tel, ev.set);
+  for (const ev of sc.events || []) if (ev.at === k) { Object.assign(tel, ev.set || {}); if (ev.force !== undefined) dance.choreo.force(ev.force); }
   const t = k * dt; tel.currentTime = 10 + t; const b = Math.floor(t * sc.bpm / 60); tel.isBeat = b !== lastBeat; if (tel.isBeat) { tel.beatCount = b + 1; lastBeat = b; }
   dance.step(dt, voiceAt.some(([a, b]) => k >= a && k < b), rig);
   if (rig.cap) rig.cap.drive(dt, rig.oneShot);
   for (const [bn, q] of clipPose) bn.quaternion.copy(q);   // engine.js: the joints the pose layer writes go back to last frame's clip pose,
-  mixer.update(dt);                                        // then the clip, then the layer again
+  if (body) bones.Hips.position.copy(hipClip);
+  mixer.update(dt); hipClip.copy(bones.Hips.position);                      // then the clip, then the layer again
   for (const [bn, q] of clipPose) q.copy(bn.quaternion);
   model.updateMatrixWorld(true); modelInv.copy(model.matrixWorld).invert();
-  if (dance.danceW > 0.004) dance.applyPose(rig, X, Y, Z);
+  if (body) {
+    body.readClip(); const lw = loop.getEffectiveWeight(), P = pose.fade(pose.copy(blended, dance.pose || pose.zero(still)), dance.pose ? dance.danceW : 0);
+    if (!sc.bare) body.apply(P, dt, { clip: rig.cap && rig.cap.e > 0.002 && rig.cap.cur ? rig.cap.cur.getClip().name : '', fading: lw > 0.02 && lw < 0.98, arms: 1 });
+    (out.move || (out.move = [])).push(dance.choreo.move);
+  } else if (dance.danceW > 0.004) dance.applyPose(rig, X, Y, Z);
   model.updateMatrixWorld(true);
   {
     for (const n of names) { v.setFromMatrixPosition(bones[n].matrixWorld).applyMatrix4(modelInv); out.pos[n].push([+v.x.toFixed(5), +v.y.toFixed(5), +v.z.toFixed(5)]); }
-    { const f = new T.Vector3(0, 0, 1).transformDirection(bones.Head.matrixWorld).transformDirection(modelInv); out.headYaw.push(Math.atan2(f.x, f.z) * 180 / Math.PI); }
+    { const f = new T.Vector3(0, 0, 1).transformDirection(bones.Head.matrixWorld).transformDirection(modelInv); out.headYaw.push(Math.atan2(f.x, f.z) * 180 / Math.PI); out.headPitch.push(Math.asin(Math.max(-1, Math.min(1, f.y))) * 180 / Math.PI); }
     out.capture.push(dance.capture); out.loopw.push(+loop.getEffectiveWeight().toFixed(3)); out.active.push(dance.active); out.weight.push(rig.cap ? +rig.cap.e.toFixed(3) : 0); out.rate.push(rig.cap ? +rig.cap.curRate.toFixed(3) : 1);
   }
 }
@@ -105,7 +122,7 @@ for (const nm of names) for (let i = 1; i < out.pos[nm].length; i++) { const d =
 out.max_step_cm = maxStep; out.max_step_frame = maxStepAt;
 const cut = (a) => a.slice(lead);
 for (const nm of names) out.pos[nm] = cut(out.pos[nm]);
-out.capture_all = out.capture; out.capture = cut(out.capture); out.weight_all = out.weight; out.weight = cut(out.weight); out.loopw_all = out.loopw; out.rate = cut(out.rate); out.headYaw = cut(out.headYaw);
+out.capture_all = out.capture; out.capture = cut(out.capture); out.weight_all = out.weight; out.weight = cut(out.weight); out.loopw_all = out.loopw; out.rate = cut(out.rate); out.headPitch = cut(out.headPitch); out.headYaw = cut(out.headYaw);
 const P = out.pos, n = P.Hips.length, DEGR = 180 / Math.PI;
 const range = (arr) => Math.max(...arr) - Math.min(...arr);
 function unwrap(a) { const o = [a[0]]; for (let i = 1; i < a.length; i++) { let d = a[i] - a[i - 1]; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI; o.push(o[i - 1] + d); } return o; }

@@ -20,28 +20,36 @@
  * matrix3d (Heckbert square-to-quad, as the site does). So the eyes, eyelids, moods, blink and the sound-reactive
  * mouth are exactly the eyes face's own.
  *
- * Phone budget: DPR <= 1.5 (drops to 1.0 when frames run long), <= 30 fps, no shadows / post / tone mapping,
- * Lambert materials with one key light + a hemisphere fill, no per-frame allocations in the hot path (bar the
- * matrix3d string), paused while the tab is hidden or the canvas covers the face, everything disposed on stop.
+ * Movement (rev12): the clips are the base; on top of them one Pose per frame says what the body does (acting.js: standing, listening,
+ * thinking, talking; choreo.js: music, chosen by what song-context.js knows about the song) and body.js puts it on the skeleton from the
+ * floor up, feet planted. look.js owns light and materials.
+ *
+ * Budget: DPR 1.5 (2 on a computer with a fine screen), <= 30 fps, one 1024 shadow map, no post-processing. When frames run long the resolution drops to 1.0 first,
+ * then the shadow map goes; paused while the tab is hidden or the canvas covers the face, everything disposed on stop.
  * prefers-reduced-motion: one still pose (the eyes and mouth keep working).
  */
 import {
-  WebGLRenderer, Scene, PerspectiveCamera, HemisphereLight, DirectionalLight, AnimationMixer, LoopOnce, LoopRepeat,
-  Box3, Vector3, Quaternion, Matrix4, MeshLambertMaterial, MeshBasicMaterial, Color, SRGBColorSpace, NoToneMapping,
-  Group, Mesh, PlaneGeometry, CanvasTexture, BufferAttribute, TextureLoader, GLTFLoader, MeshoptDecoder,
-} from './three-lite.min.js';
-import { MusicDance } from './music-dance.js?v=2';
+  WebGLRenderer, Scene, PerspectiveCamera, AnimationMixer, LoopOnce, LoopRepeat,
+  Box3, Vector3, Quaternion, Matrix4, SRGBColorSpace, NeutralToneMapping, Group, TextureLoader, GLTFLoader, MeshoptDecoder,
+} from './three-lite.min.js?v=2';
+import { MusicDance } from './music-dance.js?v=3';
 import { CaptureLayer } from './capture-layer.js?v=1';
+import { makePose, mix, copy, fade } from './pose.js?v=1';
+import { BodyLayer } from './body.js?v=1';
+import { Acting } from './acting.js?v=1';
+import { Governor } from './governor.js?v=1';
+import { studioEnv, addLights, dress, Ground, screenGlow } from './look.js?v=1';
 
 const DEG = Math.PI / 180;
-const TIE_SATIN_GAIN = 2;
-const TIE_SATIN_SHEEN = 0.2;
 const X = new Vector3(1, 0, 0);
 const Y = new Vector3(0, 1, 0);
 const Z = new Vector3(0, 0, 1);
 const FOV = 20;
 const FRAME_MS = 32;            // <= 30 fps
-const DPR_MAX = 1.5;
+// No hardware antialiasing: with it, slow frames now and then came out without the monitor (measured: 18 of 420 frames, 0 of 300 without).
+// Edges are smoothed by drawing at more than screen resolution instead: at least 1.5 everywhere, 2 on a computer with a fine screen.
+const DPR_MIN = 1.5, DPR_MAX = 1.5, DPR_MAX_DESKTOP = 2;
+const startDpr = () => Math.max(DPR_MIN, Math.min(window.devicePixelRatio || 1, window.matchMedia && matchMedia('(pointer: fine)').matches ? DPR_MAX_DESKTOP : DPR_MAX));
 const MODE = 'mascot-full-mode';
 /** the site's readability scale for the lab's rev4+ monitor (rig.ts HEAD_SCALE_LAB) */
 const HEAD_SCALE = 1.3;
@@ -131,13 +139,14 @@ const BEATS = {
 };
 const REACTIONS = {
   greet: { beats: ['greet'], priority: 3, cooldown: R(9999, 9999), chance: 1, delay: R(0.5, 0.9) },
-  listen: { beats: ['cupEar', 'notice'], priority: 4, cooldown: R(7, 11), chance: 1, delay: R(0.1, 0.3) },
-  think: { beats: ['typing', 'clipboard', 'texting'], priority: 4, cooldown: R(0.3, 0.6), chance: 1, delay: R(0.1, 0.25) },
-  speak: { beats: ['talk', 'talk', 'talk', 'talk', 'pointUp', 'proud', 'tieRub', 'fingerGuns', 'laugh'], priority: 4, cooldown: R(0.2, 0.5), chance: 1, delay: R(0, 0.15) },
+  listen: { beats: ['cupEar', 'notice'], priority: 4, cooldown: R(50, 90), chance: 0.3, delay: R(0.1, 0.3) },
+  think: { beats: ['typing', 'clipboard'], priority: 4, cooldown: R(7, 12), chance: 0.45, delay: R(2.2, 4) },
+// talking has no random clips: acting.js moves him with the voice and asks for a big gesture only when the words call for it ('words')
+  words: { beats: ['laugh'], priority: 5, cooldown: R(0, 0), chance: 1, delay: R(0, 0) },
   ambient: {
-    beats: ['shift', 'shift', 'watch', 'salute', 'tieRub', 'fingerGuns', 'airGuitar', 'juggle', 'ladderFlex', 'proud', 'peerDown',
-      'adjustTie', 'spin', 'tieFlip', 'phoneCall', 'textIdle', 'dustOff', 'waveBye', 'hero', 'laugh', 'dizzy'],
-    priority: 0, cooldown: R(9, 16), chance: 0.7, delay: R(0, 0),
+// only things a person does while waiting; the gags (juggling, spinning, flexing, laughing at nothing) are for clicks and cues
+    beats: ['shift', 'shift', 'watch', 'tieRub', 'adjustTie', 'dustOff', 'textIdle', 'peerDown'],
+    priority: 0, cooldown: R(14, 26), chance: 0.6, delay: R(0, 0),
   },
   glance: { beats: ['glance', 'glanceSide'], priority: 0, cooldown: R(6, 11), chance: 0.8, delay: R(0, 0.2) },
   still: { beats: ['watch'], priority: 1, cooldown: R(40, 60), chance: 1, delay: R(0, 0.3) },
@@ -145,7 +154,7 @@ const REACTIONS = {
   wake: { beats: ['startle'], priority: 5, cooldown: R(3, 4), chance: 1, delay: R(0.05, 0.12) },
   click: { beats: ['spin', 'salute', 'tieFlip', 'fingerGuns'], priority: 5, cooldown: R(1.4, 1.8), chance: 1, delay: R(0.05, 0.12) },
 };
-const TIMING = { gap: R(1.6, 3.0), stillAfter: R(24, 32), dozeAfter: R(52, 66), ambientEvery: R(8, 14), glanceEvery: R(7, 13) };
+const TIMING = { gap: R(1.6, 3.0), stillAfter: R(24, 32), dozeAfter: R(52, 66), ambientEvery: R(13, 24), glanceEvery: R(7, 13) };
 /** every clip a beat can play (the reach of these sets the framing) */
 const PLAYED = new Set(['idle_breathe']);
 for (const steps of Object.values(BEATS)) for (const s of steps) if (s.clip) PLAYED.add(s.clip);
@@ -228,26 +237,18 @@ class Rig {
   constructor(canvas, screenCss) {
     this.renderer = new WebGLRenderer({ canvas, antialias: false, alpha: true, powerPreference: 'default', stencil: false });
     this.renderer.outputColorSpace = SRGBColorSpace;
-    this.renderer.toneMapping = NoToneMapping;
+    this.renderer.toneMapping = NeutralToneMapping;
+    this.renderer.toneMappingExposure = 1;
     this.renderer.setClearColor(0x000000, 0);
     this.scene = new Scene();
     this.camera = new PerspectiveCamera(FOV, 1, 0.1, 30);
-    this.scene.add(new HemisphereLight(new Color('#fff1e6'), new Color('#3a3f52'), 1.9));
-    const key = new DirectionalLight(new Color('#fff3e6'), 2.6);
-    key.position.set(-1.2, 2.2, 3);
-    this.scene.add(key);
+    this.lights = addLights(this.scene, this.renderer);
+    this.env = studioEnv(this.renderer);
+    this.own = [];
     this.char = new Group();
     this.scene.add(this.char);
-    this.screenColor = new Color();
-    try { this.screenColor.setStyle(screenCss || '#0d0f1a'); } catch (e) { this.screenColor.set('#0d0f1a'); }
-    // soft contact shadow under the feet (one quad)
-    const sc = document.createElement('canvas'); sc.width = sc.height = 64;
-    const sx = sc.getContext('2d'); const gr = sx.createRadialGradient(32, 32, 2, 32, 32, 31);
-    gr.addColorStop(0, 'rgba(0,0,0,0.5)'); gr.addColorStop(0.55, 'rgba(0,0,0,0.2)'); gr.addColorStop(1, 'rgba(0,0,0,0)');
-    sx.fillStyle = gr; sx.fillRect(0, 0, 64, 64);
-    this.shadow = new Mesh(new PlaneGeometry(0.62, 0.2), new MeshBasicMaterial({ map: new CanvasTexture(sc), transparent: true, depthWrite: false }));
-    this.shadow.rotation.x = -Math.PI / 2; this.shadow.position.y = 0.002; this.shadow.renderOrder = -1;
-    this.scene.add(this.shadow);
+    this.ground = new Ground(this.scene);
+    void screenCss;
 
     this.model = null; this.mixer = null; this.clips = new Map(); this.actions = new Map(); this.bones = {};
     this.loop = null; this.oneShot = null; this.authored = new Set(); this.authoredList = []; this.lastOut = { name: '', a: null, t: -10 };
@@ -255,7 +256,7 @@ class Rig {
     this.screen = null; this.base = new Vector3(); this.lift = 0; this.toeRest = 0; this.fixOn = false;
     this.hull = null; this.headPts = null; this.modelInv = new Matrix4();
     this.aimW = { x: 1, v: 0 }; this.yaw = { x: 0, v: 0 }; this.pitch = { x: 0, v: 0 };
-    this.eyeX = { x: 0, v: 0 }; this.eyeY = { x: 0, v: 0 }; this.bodyYaw = { x: BASE_YAW, v: 0 }; this.lean = { x: 0, v: 0 }; this.leanTo = 0;
+    this.eyeX = { x: 0, v: 0 }; this.eyeY = { x: 0, v: 0 }; this.bodyYaw = { x: BASE_YAW, v: 0 };
     this.lookMode = 'user'; this.side = 1; this.pointer = null; this.pointerV = new Vector3();
     this.reach = null; this.reachByClip = {}; this.halfByClip = {}; this.ptsByClip = {}; this.fitSet = null; this.obs = []; this.sIdle = 0; this.sNeed = {}; this.scale = 0;
     this.cam = { s: 0, from: 0, to: 0, t0: 0, dur: 0 }; this.camP = { visH: 1, dist: 1, cyc: 0.5 }; this.pendingUntil = 0; this.visHalf = 1; this._want = { yaw: 0, pitch: 0, rawYaw: 0 };
@@ -303,36 +304,16 @@ class Rig {
       o.frustumCulled = false;   // skinned bounds are bind-pose bounds
       const conv = (m) => {
         old.push(m);
-        if (/screenface/i.test(m.name || '')) {
-          const s = new MeshBasicMaterial({ color: this.screenColor });
-          s.name = 'ScreenFace(glass)';
-          if (!this.screen) this.screen = { mesh: o, corners: [], aspect: 4 / 3 };
-          return s;
-        }
-        // Lambert + one key light (fast on phones); carry rev10 satin Accent gain + sheen so tie & pocket square pop
-        const baseColor = m.color ? m.color.clone() : new Color(1, 1, 1);
-        const isSatinAccent = /^accent$/i.test(m.name || '') && !!m.map;
-        if (isSatinAccent) baseColor.multiplyScalar(TIE_SATIN_GAIN);
-        const l = new MeshLambertMaterial({ color: baseColor, map: m.map || null, side: m.side });
-        if (isSatinAccent) {
-          l.emissive.copy(m.color || new Color(0x0b3a9e)).multiplyScalar(TIE_SATIN_SHEEN);
-          l.emissiveMap = m.map;
-          l.emissiveIntensity = 1;
-        } else if (m.emissive) {
-          l.emissive.copy(m.emissive); l.emissiveIntensity = m.emissiveIntensity ?? 1;
-        }
-        // Dispose PBR-only maps not used by Lambert so zero unused GPU textures linger
-        for (const k of ['normalMap', 'roughnessMap', 'metalnessMap']) if (m[k] && m[k] !== m.map) m[k].dispose();
-        l.name = m.name;
-        return l;
+        return dress(o, m, { env: this.env.texture, own: this.own, aniso: Math.min(4, this.renderer.capabilities.getMaxAnisotropy()),
+          onGlass: (mesh) => { if (!this.screen) this.screen = { mesh, corners: [], aspect: 4 / 3 }; mesh.castShadow = false; mesh.receiveShadow = true; } });
       };
+      o.castShadow = true; o.receiveShadow = true;
       o.material = Array.isArray(o.material) ? o.material.map(conv) : conv(o.material);
     });
     old.forEach((m) => m.dispose());
     // bigger head first (the site's readability scale), then the neck post, the screen corners, normalisation
     this.bones.Head && this.bones.Head.scale.setScalar(HEAD_SCALE);
     model.updateMatrixWorld(true);
-    this.neckPost(model);
     this.findScreenCorners();
     model.updateMatrixWorld(true);
     const box = new Box3().setFromObject(model, true);
@@ -360,43 +341,17 @@ class Rig {
       touched.push(side + 'Shoulder', side + 'Arm', side + 'ForeArm', side + 'Hand',
         side + 'UpLeg', side + 'Leg', side + 'Foot', side + 'ToeBase');
     }
+    for (const side of ['Left', 'Right']) for (const f of ['Index', 'Middle', 'Ring', 'Pinky', 'Thumb']) for (let k = 1; k <= 3; k++) touched.push(side + 'Hand' + f + k);
     for (const n of touched) { const b = this.bones[n]; if (b) this.clipPose.push([b, b.quaternion.clone()]); }
     const B = this.bones;
-    if (B.LeftToeBase && B.RightToeBase) this.toeRest = Math.min(this.mpos(B.LeftToeBase, this.fx.v).y, this.mpos(B.RightToeBase, this.fx.v).y);
-  }
-
-  /** rig.ts neckPostLab: the Body skin's neck (Neck+Head weighted vertices) shaded as a dark monitor stand */
-  neckPost(model) {
-    const body = model.getObjectByName('Body');
-    const geo = body && body.geometry;
-    if (!body || !body.isSkinnedMesh || !geo || Array.isArray(body.material)) return;
-    const si = geo.attributes.skinIndex, sw = geo.attributes.skinWeight;
-    if (!si || !sw) return;
-    const bones = body.skeleton.bones;
-    const iNeck = bones.findIndex((b) => /Neck$/.test(b.name)), iHead = bones.findIndex((b) => /Head$/.test(b.name));
-    if (iNeck < 0 || iHead < 0) return;
-    const mask = new Float32Array(si.count);
-    let n = 0;
-    for (let i = 0; i < si.count; i++) {
-      let w = 0;
-      for (let k = 0; k < 4; k++) { const j = si.getComponent(i, k); if (j === iNeck || j === iHead) w += sw.getComponent(i, k); }
-      const t = Math.min(1, Math.max(0, (w - 0.35) / 0.4));
-      mask[i] = t * t * (3 - 2 * t);
-      if (mask[i] > 0) n++;
+    this.hipClip = B.Hips ? B.Hips.position.clone() : null;
+    this.body = new BodyLayer(this);
+    this.pose = makePose();
+    if (this.screen && B.Head) {
+      const m = this.screen.mesh, c = new Vector3(); for (const k of this.screen.corners) c.add(m.getVertexPosition(k, this.fx.v).applyMatrix4(m.matrixWorld)); c.multiplyScalar(1 / this.screen.corners.length);
+      c.z += 0.05; c.y -= 0.05; this.glow = screenGlow(B.Head, B.Head.worldToLocal(c));
     }
-    if (!n) return;
-    geo.setAttribute('neckPost', new BufferAttribute(mask, 1));
-    const c = new Color(0x26262b);
-    const mat = body.material;
-    mat.onBeforeCompile = (sh) => {
-      sh.vertexShader = sh.vertexShader
-        .replace('#include <common>', '#include <common>\nattribute float neckPost;\nvarying float vNeckPost;')
-        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvNeckPost = neckPost;');
-      sh.fragmentShader = sh.fragmentShader
-        .replace('#include <common>', '#include <common>\nvarying float vNeckPost;')
-        .replace('#include <map_fragment>', `#include <map_fragment>\ndiffuseColor.rgb = mix(diffuseColor.rgb, vec3(${c.r.toFixed(4)}, ${c.g.toFixed(4)}, ${c.b.toFixed(4)}), vNeckPost);`);
-    };
-    mat.customProgramCacheKey = () => 'neckPost';
+    if (B.LeftToeBase && B.RightToeBase) this.toeRest = Math.min(this.mpos(B.LeftToeBase, this.fx.v).y, this.mpos(B.RightToeBase, this.fx.v).y);
   }
 
   /** screen mesh vertices nearest the four UV corners (TL, TR, BR, BL as seen from the front) */
@@ -838,7 +793,7 @@ class Rig {
   }
 
   /** rig.ts update, one standing character. dt in seconds. */
-  update(dtRaw, still, dance) {
+  update(dtRaw, still, dance, acting) {
     if (!this.mixer) return;
     const dt = Math.min(Math.max(dtRaw, 0), 0.05);
     this.time += dt;
@@ -854,9 +809,11 @@ class Rig {
     // 1. joints this layer writes back to last frame's clip pose, 2. the clip
     const cp = this.clipPose;
     for (let i = 0; i < cp.length; i++) cp[i][0].quaternion.copy(cp[i][1]);
+    if (this.hipClip) this.bones.Hips.position.copy(this.hipClip);
     if (!still) this.driveCapture(dt);
     this.mixer.update(still ? 0 : dt);
     for (let i = 0; i < cp.length; i++) cp[i][1].copy(cp[i][0].quaternion);
+    if (this.hipClip) this.hipClip.copy(this.bones.Hips.position);
     this.bones.Head && this.bones.Head.scale.setScalar(HEAD_SCALE);
     let aw = 0;
     const al = this.authoredList;
@@ -875,19 +832,16 @@ class Rig {
     this.char.rotation.y = this.bodyYaw.x;
     this.refreshModelInv();
 
-    // 3. procedural "alive" layer on the idle loop: breathing, weight sway, relaxed arms; a lean while listening
+    // 3. breathing and the relaxed arms of the idle loop
     const idleW = still ? 1 : Math.min(1, this.loop ? this.loop.getEffectiveWeight() : 1);
     const B = this.bones;
+    if (this.body) this.body.readClip();
     if (!still) {
-      const breath = Math.sin((t * 2 * Math.PI) / 4.4), sway = drift(t, 0.71, 0.43, 1.13);
-      this.rot(B.Hips, Z, sway * 0.9 * DEG * idleW);
-      this.rot(B.Spine1, Z, -sway * 0.6 * DEG * idleW);
+      const breath = Math.sin((t * 2 * Math.PI) / 4.4);
       this.rot(B.Spine1, X, -breath * 0.7 * DEG);
       this.rot(B.Spine2, X, -breath * 1.0 * DEG);
       this.rot(B.LeftShoulder, Z, breath * 0.6 * DEG);
       this.rot(B.RightShoulder, Z, -breath * 0.6 * DEG);
-      springStep(this.lean, this.leanTo, 4, dt);
-      if (Math.abs(this.lean.x) > 0.01) { this.rot(B.Spine1, X, this.lean.x * 0.5 * DEG * idleW); this.rot(B.Spine2, X, this.lean.x * 0.5 * DEG * idleW); }
     }
     this.rot(B.LeftArm, Z, -ARM.inward * idleW);
     this.rot(B.RightArm, Z, ARM.inward * idleW);
@@ -896,10 +850,15 @@ class Rig {
     this.rot(B.LeftForeArm, X, -ARM.elbow * idleW);
     this.rot(B.RightForeArm, X, -ARM.elbow * idleW);
 
-    // 3b. music-reactive dance, head-bob, foot-tap & guitar/singing choreography layer
-    const danceOn = !still && dance && dance.danceW > 0.004;
-    if (danceOn) {
-      dance.applyPose(this, X, Y, Z);
+    // 3b. body language: acting, handed over to the dance as the music takes him; a recorded clip keeps its own body and hands
+    if (!still && this.body && acting) {
+      const dw = dance && dance.pose ? dance.danceW : 0, P = this.pose;
+      if (dw > 0.004) mix(P, acting, dance.pose, dw); else copy(P, acting);
+      const ow = this.oneShot || this.time - this.lastOut.t < 0.6 ? Math.min(1, Math.max(0, 1 - idleW - (this.cap ? this.cap.e * (1 - (this.oneShot ? this.oneShot.getEffectiveWeight() : 0)) : 0))) : 0;
+      if (ow > 0.004) fade(P, 1 - ow * 0.85);
+      this.body.limitX = this.visHalf / this.model.scale.x - 0.17;
+      const lead = this.oneShot || (this.capActive ? this.cap.cur : null);
+      this.body.apply(P, dt, { clip: lead ? lead.getClip().name : '', fading: idleW > 0.02 && idleW < 0.98, arms: 1 - ow });
       this.fixOn = true;
     }
 
@@ -935,7 +894,16 @@ class Rig {
     else { springStep(this.eyeX, Math.max(-1, Math.min(1, ex)), LOOK.eyeOmega, dt); springStep(this.eyeY, Math.max(-1, Math.min(1, ey)), LOOK.eyeOmega, dt); }
   }
 
-  render() { this.renderer.render(this.scene, this.camera); }
+  render() {
+    const B = this.bones, a = this.tmp.v, b = this.tmp.v2, f = this.fx;
+    if (B.LeftFoot && B.LeftToeBase) {      // contact shadows follow the shoes
+      const k = this.model.scale.x, at = (s, o) => { B[s + 'Foot'].getWorldPosition(o); B[s + 'ToeBase'].getWorldPosition(f.u); const y = Math.min(o.y - 0.14 * k, f.u.y - 0.035 * k); o.add(f.u).multiplyScalar(0.5); o.y = y; };
+      at('Left', a); at('Right', b); B.Hips.getWorldPosition(f.s); this.ground.update(a, b, f.s.x, f.s.z);
+    }
+    this.renderer.render(this.scene, this.camera);
+  }
+  /** slow device: stop drawing the shadow map (the baked occlusion and the floor shadows stay) */
+  dropShadows() { const k = this.lights.key; if (!k.castShadow) return false; k.castShadow = false; return true; }
 
   /** screen glass corners TL, TR, BR, BL in canvas CSS px into this.quad; false when the glass faces away */
   screenQuad() {
@@ -984,8 +952,9 @@ class Rig {
     this.scene.traverse((o) => {
       if (o.geometry) o.geometry.dispose();
       const mats = o.material ? (Array.isArray(o.material) ? o.material : [o.material]) : [];
-      for (const m of mats) { if (m.map) m.map.dispose(); m.dispose(); }
+      for (const m of mats) { for (const k of ['map', 'normalMap', 'roughnessMap']) if (m[k]) m[k].dispose(); m.dispose(); }
     });
+    this.own.forEach((t) => t.dispose()); this.env.dispose(); if (this.lights.key.shadow) this.lights.key.shadow.dispose();
     this.renderer.dispose();
     this.renderer.forceContextLoss();
   }
@@ -993,10 +962,10 @@ class Rig {
 
 // ── STYLE: the face-box on the glass ────────────────────────────────────────────────────────────────────
 const STYLE = `
-.face-box.${MODE}{transform-origin:0 0;will-change:transform;border:0;box-shadow:none;box-sizing:border-box;padding-bottom:0;overflow:hidden;border-radius:7%}
+.face-box.${MODE}{transform-origin:0 0;will-change:transform;border:0;box-shadow:0 0 0 10px var(--dark-bg,#0a0a0f);box-sizing:border-box;padding-bottom:0;overflow:hidden;border-radius:0;z-index:1}
 .face-box.${MODE}.shake{animation:none}
 .face-box.${MODE} .side-visualizer,.face-box.${MODE} .visualizer-container{display:none!important}
-canvas.mf-stage{position:absolute;left:0;top:0;z-index:0;pointer-events:none;display:block}
+canvas.mf-stage{position:absolute;left:0;top:0;z-index:2;pointer-events:none;display:block}
 `;
 
 /**
@@ -1040,7 +1009,7 @@ export async function mount(opts) {
   if (!styleEl) { styleEl = document.createElement('style'); styleEl.id = 'mascot-full-css'; styleEl.textContent = STYLE; document.head.appendChild(styleEl); }
   container.insertBefore(canvas, container.firstChild);
 
-  let W = 0, H = 0, OX = 0, OY = 0, dpr = Math.min(window.devicePixelRatio || 1, DPR_MAX), dprDropped = false;
+  let W = 0, H = 0, OX = 0, OY = 0, dpr = startDpr(), dprDropped = false;
   /** The face area the app's own chrome leaves clear. The transcript panel across the bottom ends the canvas above
    *  it; the edge-tab columns at the sides only cover part of the height, so they are passed to the fit as obstacles
    *  (he may be wider than the gap between them above and below, never across them). Re-read about once a second,
@@ -1091,7 +1060,7 @@ export async function mount(opts) {
   };
   layout();
 
-  const st = { frames: 0, ttffMs: 0, lastQuad: '', dpr, longFrames: 0, winStart: 0, winFrames: 0, faceVisible: true, lastStateKey: '' };
+  const st = { frames: 0, ttffMs: 0, lastQuad: '', dpr, longFrames: 0, faceVisible: true, lastStateKey: '', tier: 0 };
   let last = 0;
   const placeFace = () => {
     if (!rig.screenQuad()) {
@@ -1106,6 +1075,28 @@ export async function mount(opts) {
   // ── behaviour driver (Companion.tsx startBeat / fire, re-pointed at the app's state) ──
   const sched = new Scheduler((n) => rig.has(n) && rig.fits(n), (n) => rig.clipLen(n));
   const dance = new MusicDance();
+  const acting = new Acting();
+  let voiceBuf = null, voice = 0, said = '', saidAt = 0;
+  /** how loud he is speaking right now, 0..1 (the same signal as the mouth) */
+  const voiceLevel = () => {
+    const an = window.audioAnalyser; if (appState !== 'speaking') return 0;
+    if (!an || !an.getByteTimeDomainData) return 0.25 + 0.3 * Math.max(0, Math.sin(rig.time * 9)) * Math.max(0, Math.sin(rig.time * 1.7) + 0.5);
+    if (!voiceBuf || voiceBuf.length !== an.fftSize) voiceBuf = new Uint8Array(an.fftSize);
+    an.getByteTimeDomainData(voiceBuf); let s = 0; for (let i = 0; i < voiceBuf.length; i += 2) { const v = (voiceBuf[i] - 128) / 128; s += v * v; }
+    return Math.min(1, Math.sqrt((2 * s) / voiceBuf.length) * 4.5);
+  };
+  /** what he is saying: his last message in the transcript (read a few times a second) */
+  const saying = () => {
+    if (appState !== 'speaking') return ''; if (rig.time - saidAt < 0.3) return said; saidAt = rig.time;
+    const l = document.querySelectorAll('.tp-msg.assistant:not(.tp-thinking) .tp-text'); said = l.length ? l[l.length - 1].textContent.trim() : ''; return said;
+  };
+  const act = (dt) => {
+    voice = voiceLevel();
+    const P = acting.step(dt, { state: appState, amp: voice, text: saying(), busy: !!rig.oneShot });
+    if (acting.wantClip && rig.has(acting.wantClip) && rig.fits(acting.wantClip) && !dance.active) { rig.play([acting.wantClip]); sched.started('words', rig.time, rig.clipLen(acting.wantClip)); }
+    if (rig.glow) rig.glow.intensity = 0.035 + 0.10 * Math.max(voice, dance.singAmp || 0);
+    return P;
+  };
   const timeline = [], queued = [];
   let cur = null, lookUntil = 0, lastActive = 0, stillFired = false, dozing = false;
   let stillAfter = rand(TIMING.stillAfter), dozeAfter = rand(TIMING.dozeAfter);
@@ -1157,10 +1148,8 @@ export async function mount(opts) {
       lastActive = now; stillFired = false;
       if (dozing) { dozing = false; interrupt(); rig.stopClip(); fire('wake'); }
       if (was === 'speaking' || was === 'thinking' || s !== 'idle') { interrupt(); if (was !== 'idle') rig.stopClip(); }
-      rig.leanTo = s === 'listening' ? 6 : 0;
-      if (s === 'listening') fire('listen');
+      if (s === 'listening' && !dance.active) fire('listen');
       else if (s === 'thinking') fire('think');
-      else if (s === 'speaking') fire('speak');
     }
     if (s !== 'idle') lastActive = now;
     // pointer: glances, clicks, wakes him
@@ -1182,9 +1171,8 @@ export async function mount(opts) {
     if (!lookUntil && !cur) rig.setLookMode(dozing ? 'down' : 'user');
     // a state that lasts keeps him busy with its own beats
     if (!cur && !queued.length) {
-      if (s === 'speaking') fire('speak');
-      else if (s === 'thinking') fire('think');
-      else if (s === 'listening') fire('listen');
+      if (s === 'thinking') fire('think');
+      else if (s === 'listening' && !dance.active) fire('listen');
     }
     if (s === 'idle') {
       if (dance.active) {
@@ -1210,6 +1198,7 @@ export async function mount(opts) {
   let crect = canvas.getBoundingClientRect();
   const onPointer = (e) => { ptr.x = e.clientX - crect.left; ptr.y = e.clientY - crect.top; ptr.dirty = true; if (e.type === 'pointerdown') ptr.down = true; };
 
+  const governor = new Governor();
   const frame = (now) => {
     raf = null;
     if (stopped) return;
@@ -1221,27 +1210,22 @@ export async function mount(opts) {
     raf = requestAnimationFrame(frame);
     if (last && now - last < FRAME_MS) return;
     const dt = last ? (now - last) / 1000 : 0;
-    // frame-time governor: two seconds of long frames at DPR > 1 -> DPR 1
-    if (!dprDropped && last) {
-      if (!st.winStart) { st.winStart = now; st.winFrames = 0; }
-      st.winFrames++;
-      if (now - st.winStart > 2000) {
-        const avg = (now - st.winStart) / st.winFrames;
-        if (avg > 45 && dpr > 1) { dpr = 1; dprDropped = true; st.dpr = 1; rig.setSize(FW, FH, 1, OBS); }
-        st.winStart = now; st.winFrames = 0;
-      }
+    // a device that cannot keep up: first the resolution goes to 1, then the shadow map
+    if (governor.frame(now, last) && st.tier < 2) {
+      if (st.tier === 0 && dpr > 1) { dpr = 1; dprDropped = true; st.dpr = 1; rig.setSize(FW, FH, 1, OBS); st.tier = 1; } else { rig.dropShadows(); st.tier = 2; }
     }
     last = now;
     if (st.frames % 30 === 29 && freeRect().key !== chromeKey) { layout(); crect = canvas.getBoundingClientRect(); st.lastQuad = ''; }
     behave();
     dance.step(dt, appState === 'speaking' || appState === 'thinking', rig);   // 'listening' (open call, mic hot) is passive: music keeps dancing; only a voice turn yields
-    rig.update(dt, false, dance);
+    rig.update(dt, false, dance, act(dt));
     rig.render();
     placeFace();
     st.frames++;
     if (st.frames === 1) st.ttffMs = performance.now() - t0;
   };
-  const onVis = () => { if (!document.hidden && !stopped && !raf && !reduced) { last = 0; raf = requestAnimationFrame(frame); } };
+  // back from another tab: the browser held our frame the whole time (raf is still set), so the pause must be forgotten either way
+  const onVis = () => { if (document.hidden || stopped || reduced) return; last = 0; if (!raf) raf = requestAnimationFrame(frame); };
   const still = () => {
     rig.setLookMode('user');
     rig.update(0, true);
@@ -1292,7 +1276,7 @@ export async function mount(opts) {
       for (let k = 0; k < frames; k++) {
         if (hook) hook(k);
         dance.step(dt, false, rig);
-        rig.update(dt, false, dance);
+        rig.update(dt, false, dance, act(dt));
         rig.refreshModelInv();
         for (const n of names) {
           const b = rig.bones[n];
@@ -1306,10 +1290,13 @@ export async function mount(opts) {
       return out;
     },
     setDanceStyle(style) { return dance.setStyleOverride(style); },
+    /** test hooks: hold one dance move ('' = let him choose); act a state without the app being in it */
+    setMove(name) { return dance.choreo.force(name || ''); },
+    actingState() { return { gesture: acting.ges ? acting.ges.name : '', rest: acting.rest, env: +acting.env.toFixed(2) }; },
     state() {
       const os = rig.oneShot;
       return {
-        status: 'running', frames: st.frames, ttffMs: Math.round(st.ttffMs), dpr: st.dpr, dprDropped,
+        status: 'running', frames: st.frames, ttffMs: Math.round(st.ttffMs), dpr: st.dpr, dprDropped, tier: st.tier, body: rig.body && rig.body.stats,
         appState, clip: os ? os.getClip().name : (rig.loop ? rig.loop.getClip().name : ''), look: rig.lookMode, dozing,
         music: dance.state(),
         boxPx: [Math.round(W), Math.round(H)], glassAspect: rig.screen ? +rig.screen.aspect.toFixed(3) : null,
