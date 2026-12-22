@@ -18,8 +18,8 @@
 window.MascotFullFace = (function () {
     'use strict';
 
-    const ENGINE = '/src/face/mascot/engine.js?v=6';
-    const GLB = '/src/face/mascot/jambot-mascot.glb?v=4';
+    const ENGINE = '/src/face/mascot/engine.js?v=7';
+    const GLB = '/src/face/mascot/jambot-mascot.glb?v=5';
 
     let _run = null, _token = 0, _status = 'idle', _error = '';
 
@@ -69,7 +69,10 @@ window.MascotFullFace = (function () {
     function probe(names, frames, dt, hook) { return _run && _run.probe ? _run.probe(names, frames, dt, hook) : null; }   // test hook
     function setDanceStyle(style) { return _run && _run.setDanceStyle ? _run.setDanceStyle(style) : false; }
 
-    return { start, stop, setMood, setThinking, _state, beat, musicState, setDanceStyle, probe };
+    function setMove(name) { return _run && _run.setMove ? _run.setMove(name) : false; }   // test hook
+    function actingState() { return _run && _run.actingState ? _run.actingState() : null; }
+
+    return { setMove, actingState, start, stop, setMood, setThinking, _state, beat, musicState, setDanceStyle, probe };
 })();
 
 // Self-register with the FaceRenderer plugin system (same pattern as HaloSmokeFace / MonitorHeadFace)
