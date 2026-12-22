@@ -85,7 +85,7 @@ export class SongContext {
     // audio.currentTime moves in jumps on some browsers: run our own clock and pull it to the song
     if (this.seen < 0 || Math.abs(tel.currentTime - this.clock) > 0.25) this.clock = tel.currentTime;
     else { this.clock += dt; this.clock += (tel.currentTime - this.clock) * Math.min(1, dt * 4); }
-    this.seen = tel.currentTime;
+    const opening = this.seen < 0; this.seen = tel.currentTime;
     const t = this.clock + (lead || 0); N.sec = t;
     const eb = this.beatAt(t);
     N.exact = eb !== null; N.beat = N.exact ? eb : live.beat; N.tempo = N.exact ? clamp(this.tempo, 40, 220) : live.bpm; N.down = C && N.exact ? C.downbeat : 0;
@@ -94,7 +94,7 @@ export class SongContext {
 
     let e = clamp((live.energy - 0.12) / 0.5, 0, 1);
     if (C && C.energy) { const x = clamp(t * 2, 0, C.energy.length - 1.001), i = Math.floor(x), f = x - i; e = clamp((C.energy[i] * (1 - f) + C.energy[i + 1] * f) / 100, 0, 1); }
-    N.energy += (e - N.energy) * Math.min(1, dt * 3);
+    N.energy = opening ? e : N.energy + (e - N.energy) * Math.min(1, dt * 3);      // (a quiet song starts quiet, not at the middle)
 
     let kind = '', next = '', toNext = Infinity, idx = -1, lead2 = '';
     if (C && C.sections.length) {

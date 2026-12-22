@@ -82,7 +82,7 @@ let seed = 1234567; Math.random = () => { seed = (seed * 1664525 + 1013904223) >
 const dt = 1 / 30, lead = sc.lead * 30, meas = sc.seconds * 30;
 const names = ['Hips', 'Spine', 'Spine1', 'Spine2', 'Neck', 'Head', 'LeftShoulder', 'RightShoulder', 'LeftArm', 'RightArm', 'LeftForeArm', 'RightForeArm', 'LeftHand', 'RightHand',
   'LeftUpLeg', 'RightUpLeg', 'LeftLeg', 'RightLeg', 'LeftFoot', 'RightFoot', 'LeftToeBase', 'RightToeBase', 'LeftToe_End', 'RightToe_End'];
-const out = { pos: Object.fromEntries(names.map((n) => [n, []])), capture: [], weight: [], rate: [], loopw: [], active: [], headYaw: [], style: '' };
+const out = { pos: Object.fromEntries(names.map((n) => [n, []])), capture: [], weight: [], rate: [], loopw: [], active: [], headYaw: [], headPitch: [], style: '' };
 const v = new T.Vector3(); let lastBeat = -1;
 const clipPose = [];
 const hipClip = bones.Hips.position.clone();
@@ -107,7 +107,7 @@ for (let k = 0; k < lead + meas; k++) {
   model.updateMatrixWorld(true);
   {
     for (const n of names) { v.setFromMatrixPosition(bones[n].matrixWorld).applyMatrix4(modelInv); out.pos[n].push([+v.x.toFixed(5), +v.y.toFixed(5), +v.z.toFixed(5)]); }
-    { const f = new T.Vector3(0, 0, 1).transformDirection(bones.Head.matrixWorld).transformDirection(modelInv); out.headYaw.push(Math.atan2(f.x, f.z) * 180 / Math.PI); }
+    { const f = new T.Vector3(0, 0, 1).transformDirection(bones.Head.matrixWorld).transformDirection(modelInv); out.headYaw.push(Math.atan2(f.x, f.z) * 180 / Math.PI); out.headPitch.push(Math.asin(Math.max(-1, Math.min(1, f.y))) * 180 / Math.PI); }
     out.capture.push(dance.capture); out.loopw.push(+loop.getEffectiveWeight().toFixed(3)); out.active.push(dance.active); out.weight.push(rig.cap ? +rig.cap.e.toFixed(3) : 0); out.rate.push(rig.cap ? +rig.cap.curRate.toFixed(3) : 1);
   }
 }
@@ -122,7 +122,7 @@ for (const nm of names) for (let i = 1; i < out.pos[nm].length; i++) { const d =
 out.max_step_cm = maxStep; out.max_step_frame = maxStepAt;
 const cut = (a) => a.slice(lead);
 for (const nm of names) out.pos[nm] = cut(out.pos[nm]);
-out.capture_all = out.capture; out.capture = cut(out.capture); out.weight_all = out.weight; out.weight = cut(out.weight); out.loopw_all = out.loopw; out.rate = cut(out.rate); out.headYaw = cut(out.headYaw);
+out.capture_all = out.capture; out.capture = cut(out.capture); out.weight_all = out.weight; out.weight = cut(out.weight); out.loopw_all = out.loopw; out.rate = cut(out.rate); out.headPitch = cut(out.headPitch); out.headYaw = cut(out.headYaw);
 const P = out.pos, n = P.Hips.length, DEGR = 180 / Math.PI;
 const range = (arr) => Math.max(...arr) - Math.min(...arr);
 function unwrap(a) { const o = [a[0]]; for (let i = 1; i < a.length; i++) { let d = a[i] - a[i - 1]; while (d > Math.PI) d -= 2 * Math.PI; while (d < -Math.PI) d += 2 * Math.PI; o.push(o[i - 1] + d); } return o; }

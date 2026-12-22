@@ -1224,7 +1224,8 @@ export async function mount(opts) {
     st.frames++;
     if (st.frames === 1) st.ttffMs = performance.now() - t0;
   };
-  const onVis = () => { if (!document.hidden && !stopped && !raf && !reduced) { last = 0; raf = requestAnimationFrame(frame); } };
+  // back from another tab: the browser held our frame the whole time (raf is still set), so the pause must be forgotten either way
+  const onVis = () => { if (document.hidden || stopped || reduced) return; last = 0; if (!raf) raf = requestAnimationFrame(frame); };
   const still = () => {
     rig.setLookMode('user');
     rig.update(0, true);

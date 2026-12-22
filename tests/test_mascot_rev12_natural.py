@@ -44,12 +44,18 @@ def test_feet_stay_where_they_stand_in_every_move():
         assert r["max_step_cm"] < 14.0, (m, r["max_step_cm"])
         assert r["metrics"]["min_toe_height_cm"] > 0.5, (m, "foot through the floor")
     # the intro nod reaches the bones: the foot taps, the head bobs
-    nod = _play(MASCOT / "music-dance.js", force="nod", raw=True)["pos"]
+    full = _play(MASCOT / "music-dance.js", force="nod", raw=True)
+    bare = _play(MASCOT / "music-dance.js", force="nod", raw=True, bare=True)
+    nod = full["pos"]
 
     def span(n):
         return (max(p[1] for p in nod[n]) - min(p[1] for p in nod[n])) * 100
 
-    assert max(span("LeftToe_End"), span("RightToe_End")) > 1.0 and span("Head") > 0.8, (span("LeftToe_End"), span("RightToe_End"), span("Head"))
+    def tilt(run):
+        return max(run["headPitch"]) - min(run["headPitch"])
+
+    assert max(span("LeftToe_End"), span("RightToe_End")) > 1.0
+    assert tilt(full) > tilt(bare) + 4, (tilt(full), tilt(bare), "degrees: the bob is his own, not the idle clip's")
     assert old["metrics"]["planted_drift_max_cm"] > MAX_DRIFT_CM, "control: the old dance slides"
 
 
@@ -83,11 +89,41 @@ import assert from 'node:assert/strict';
 import {{ Governor }} from 'file://{MASCOT}/governor.js';
 const g = new Governor(); let now = 1000, last = 0, slow = 0; const run = (ms, step) => {{ for (let t = 0; t < ms; t += step) {{ now += step; if (g.frame(now, last)) slow++; last = now; }} }};
 run(5000, 34); now += 60000; last = 0; run(5000, 34); now += 60000; last = 0; run(5000, 34); assert.equal(slow, 0, 'a canvas page was open: not slow');
+now += 900; run(1000, 34); assert.equal(slow, 0, 'one stall (shaders compiling) is not slow');
 run(5000, 70); assert.ok(slow >= 1, 'control: 14 frames a second is slow');
+slow = 0; run(9000, 600); assert.ok(slow >= 1, 'control: two frames a second is slow, not a row of stalls');
 console.log('GOVERNOR OK');
 """)
     assert "GOVERNOR OK" in out
-    assert "governor.frame(now, last)" in (MASCOT / "engine.js").read_text()
+
+
+def test_leaving_the_tab_or_opening_a_page_keeps_the_picture_quality():
+    """the engine's own frame() and onVis(), with a browser that holds the requested frame while the tab is hidden"""
+    out = _node(f"""
+import assert from 'node:assert/strict'; import fs from 'node:fs';
+import {{ Governor }} from 'file://{MASCOT}/governor.js';
+const src = fs.readFileSync('{MASCOT}/engine.js', 'utf8'), a = src.indexOf('  const governor = new Governor();'), b = src.indexOf('\\n', src.indexOf('  const onVis = ')); assert.ok(a > 0 && b > a);
+const make = new Function('Governor', 'env', `let raf = null, stopped = false, pollT = null, last = 0, dpr = 2, dprDropped = false, FW = 1, FH = 1, OBS = [], chromeKey = '', crect, appState = 'idle'; const FRAME_MS = 32, reduced = false, t0 = 0;
+ const {{ document, requestAnimationFrame, setTimeout, performance }} = env, st = {{ tier: 0, frames: 0, dpr: 2 }}, rig = {{ setSize() {{}}, dropShadows() {{}}, update() {{}}, render() {{}} }}, dance = {{ step() {{}} }}, canvas = {{}};
+ const behave = () => {{}}, act = () => {{}}, placeFace = () => {{}}, layout = () => {{}}, freeRect = () => ({{ key: '' }});
+ ${{src.slice(a, b)}}
+ return {{ onVis, st, start() {{ raf = requestAnimationFrame(frame); }} }};`);
+for (const mode of ['tab', 'page', 'slow']) {{
+  let q = null, poll = null, now = 1000; const cls = new Set(), document = {{ hidden: false, body: {{ classList: {{ contains: (c) => cls.has(c) }} }} }};
+  const h = make(Governor, {{ document, requestAnimationFrame: (f) => {{ q = f; return 1; }}, setTimeout: (f) => {{ poll = f; return 2; }}, performance: {{ now: () => now }} }});
+  const play = (ms, step = 34) => {{ for (let t = 0; t < ms; t += step) {{ now += step; if (poll) {{ const p = poll; poll = null; p(); }} if (q) {{ const f = q; q = null; f(now); }} }} }};
+  h.start(); play(5000);
+  for (let n = 0; n < 3; n++) {{
+    if (mode === 'tab') {{ document.hidden = true; h.onVis(); now += 60000; document.hidden = false; h.onVis(); }}
+    if (mode === 'page') {{ cls.add('canvas-active'); play(60000); cls.delete('canvas-active'); }}
+    play(3000, mode === 'slow' ? 80 : 34);
+  }}
+  assert.ok(h.st.frames > 200 || mode === 'slow', mode + ': he keeps moving');
+  if (mode === 'slow') assert.ok(h.st.tier >= 1, 'control: a slow device is noticed'); else assert.equal(h.st.tier, 0, mode + ': quality kept');
+}}
+console.log('PAUSES OK');
+""")
+    assert "PAUSES OK" in out
 
 
 def test_nothing_of_one_song_stays_for_the_next():

@@ -118,6 +118,7 @@ def test_cache_busters_and_hooks_wired():
 
     eng_src = ENGINE_JS.read_text(encoding="utf-8")
     assert "BodyLayer" in eng_src and "Acting" in eng_src
+    assert "/^accent$/i.test(name)" in (ENGINE_JS.parent / "look.js").read_text(encoding="utf-8")      # the tie and pocket square keep their silk
     assert "RightToeBase" in eng_src
     assert "MusicDance" in eng_src
 

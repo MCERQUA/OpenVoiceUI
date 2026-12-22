@@ -245,6 +245,8 @@ def test_recorded_dances_are_featured_by_feel_and_released_when_they_must_be():
 import assert from 'node:assert/strict';
 import {{ MusicDance }} from 'file://{DANCE_JS}';
 const T = (meta, bpm, energy, extra = {{}}) => ({{ active: true, track: meta.genre + '.mp3', meta, bass: .5, subBass: .5, lowMid: .3, mid: .3, highMid: .2, treble: .2, fullBass: .5, energy, isBeat: false, beatCount: 0, bpm, currentTime: 20, duration: 200, ...extra }});
+// the director picks by chance: every run of this test draws the same numbers, and the 'never' rules are tried on many draws
+let seed = 7; Math.random = () => {{ seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }};
 function drive(tel, {{ voice = false, accept = true, steps = 3600, has = () => true }} = {{}}) {{
   globalThis.window = {{ __musicTelemetry: tel }};
   const d = new MusicDance(), asked = new Set(), moves = new Set(); let last = null, still = 0, run = 0;
@@ -259,6 +261,7 @@ const el = drive(T({{ genre: 'Electronic' }}, 126, .8)); assert.ok(el.asked.has(
 const jazz = drive(T({{ genre: 'Jazz' }}, 84, .8), {{ steps: 7200 }}); assert.deepEqual([...jazz.asked], ['dance_groove']);
 // the same song quiet and loud is danced differently
 const quiet = drive(T({{ genre: 'Pop' }}, 112, .2)), loud = drive(T({{ genre: 'Pop' }}, 112, .9)); assert.equal(quiet.asked.size, 0, 'no big recorded dance in a quiet song'); assert.ok(loud.moves.has('raise') || loud.moves.has('pump')); assert.ok(!quiet.moves.has('raise') && !quiet.moves.has('pump'));
+for (let s = 1; s <= 25; s++) {{ seed = s * 7919; const q = drive(T({{ genre: 'Pop' }}, 112, .2), {{ steps: 900 }}); assert.equal(q.asked.size, 0, 'draw ' + s + ': a quiet song also opens quietly'); }}
 // the engine refuses the clip although it said it fits: he does not stand still, he goes on with his own moves
 {{ const r = drive(T({{ genre: 'Hip-Hop' }}, 92, .7), {{ accept: false }}); assert.ok(r.still < 0.2, 'stood still for ' + r.still + ' s'); assert.ok(r.moves.size >= 5); }}
 // the frame gets too narrow in the middle of a recorded dance
