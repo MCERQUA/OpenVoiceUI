@@ -30,6 +30,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 import requests as http_requests
+import urllib3
 from flask import Blueprint, jsonify, request
 
 # ---------------------------------------------------------------------------
@@ -417,7 +418,37 @@ def _is_safe_download_url(url: str) -> bool:
         return False
 
 
-def _safe_get(url: str, timeout=60, stream=False, require_https=False):
+# Where a webhook may point a download. A webhook body is not proven to come from Suno
+# (no signature secret), so it may name only the provider's own file hosts. Seen:
+# tempfile.aiquickdraw.com (audioUrl in real callbacks), file.aiquickdraw.com
+# (docs.sunoapi.org vocal-separation callback), musicfile.sunoapi.org (cover images in
+# real callbacks). The status poller is not restricted: its URLs come from Suno's own
+# API over our key, so a host missing here delays a song and does not lose it.
+_SUNO_FILE_DOMAINS = ('aiquickdraw.com', 'sunoapi.org')
+
+
+class _HostRefused(ValueError):
+    """A webhook named (or redirected to) a host outside _SUNO_FILE_DOMAINS."""
+
+
+def _require_suno_file_url(url: str) -> None:
+    """https, port 443, no userinfo, a provider host. Parsed with urllib3, the parser
+    `requests` connects with: urlparse reads `https://other\\@host/` differently."""
+    host = ''
+    ok = isinstance(url, str) and '\\' not in url and not any(ord(c) <= 32 for c in url)
+    if ok:
+        try:
+            parts = urllib3.util.parse_url(url)
+            host = (parts.host or '').lower().rstrip('.')
+            ok = (parts.scheme == 'https' and not parts.auth and parts.port in (None, 443)
+                  and any(host == d or host.endswith('.' + d) for d in _SUNO_FILE_DOMAINS))
+        except ValueError:
+            ok = False
+    if not ok:
+        raise _HostRefused(f'download refused, not an https Suno file host: {host[:100] or "?"}')
+
+
+def _safe_get(url: str, timeout=60, stream=False, require_https=False, suno_only=False):
     """GET `url`, following redirects BY HAND so every hop is re-validated
     (scheme, https if required, all resolved addresses public). At most
     _MAX_DOWNLOAD_REDIRECTS hops. Raises ValueError for a refused URL/hop.
@@ -431,6 +462,8 @@ def _safe_get(url: str, timeout=60, stream=False, require_https=False):
     from urllib.parse import urljoin
     current = url
     for _hop in range(_MAX_DOWNLOAD_REDIRECTS + 1):
+        if suno_only:
+            _require_suno_file_url(current)
         if require_https and not current.lower().startswith('https://'):
             raise ValueError('non-https URL refused')
         if not _is_safe_download_url(current):
@@ -2257,7 +2290,7 @@ def _find_stem_urls(obj, found: dict):
             _find_stem_urls(item, found)
 
 
-def _persist_stem_urls(urls: dict, name_stem: str) -> dict:
+def _persist_stem_urls(urls: dict, name_stem: str, suno_only: bool = False) -> dict:
     """Download remote stem URLs into the stems dir. Returns local URLs saved."""
     stems_dir = _stems_dir()
     stems_dir.mkdir(parents=True, exist_ok=True)
@@ -2268,10 +2301,12 @@ def _persist_stem_urls(urls: dict, name_stem: str) -> dict:
         p = stems_dir / f'{name_stem}-{kind_key}.mp3'
         if not p.exists():
             try:
-                r = _safe_get(url, timeout=120, require_https=True)
+                r = _safe_get(url, timeout=120, require_https=True, suno_only=suno_only)
                 if r.status_code == 200 and 0 < len(r.content) <= SUNO_MAX_DOWNLOAD_BYTES:
                     Anchored(_CANVAS_ROOT, p).write_bytes(r.content)
                     logger.info(f'stems: downloaded {kind_key} → {p.name} ({len(r.content)} bytes)')
+            except _HostRefused:
+                raise
             except Exception as exc:
                 logger.warning(f'stems: download failed ({kind_key}): {exc}')
                 continue
@@ -2685,17 +2720,20 @@ def _existing_process_file(kind: str, task_id: str):
     return None
 
 
-def _download_capped(url: str, save_path: Path, require_https: bool = False) -> Path | None:
+def _download_capped(url: str, save_path: Path, require_https: bool = False,
+                     suno_only: bool = False) -> Path | None:
     """Download url to save_path with the same SSRF check and size cap as song downloads.
 
     Returns the path really used (never writes over a file), or None."""
+    if url and suno_only:
+        _require_suno_file_url(url)
     if not url or not _is_safe_download_url(url):
         return None
     if require_https and not url.lower().startswith('https://'):
         logger.warning('Unsigned Suno callback: rejecting non-https result URL')
         return None
     try:
-        r = _safe_get(url, timeout=120, stream=True, require_https=require_https)
+        r = _safe_get(url, timeout=120, stream=True, require_https=require_https, suno_only=suno_only)
         if r.status_code != 200:
             logger.warning(f'Suno result download failed: HTTP {r.status_code}')
             return None
@@ -2716,13 +2754,15 @@ def _download_capped(url: str, save_path: Path, require_https: bool = False) -> 
                                  lambda out: out.write(data), paid=True,
                                  expected=_expected_size(r, data))
         return save_path.with_name(used)
+    except _HostRefused:
+        raise
     except (http_requests.RequestException, OSError, ValueError) as exc:
         logger.warning(f'Suno result download error: {exc}')
         return None
 
 
 def _save_process_result(kind: str, task_id: str, payload, src_filename: str = '',
-                         require_https: bool = False):
+                         require_https: bool = False, suno_only: bool = False):
     """Persist a finished process result. Returns the public URL (media) or the
     lyrics list (lyrics), or None when nothing could be saved."""
     spec = _PROCESS_RESULTS[kind]
@@ -2745,7 +2785,7 @@ def _save_process_result(kind: str, task_id: str, payload, src_filename: str = '
     if not existing:
         base = _slugify_title(Path(src_filename).stem) if src_filename else kind.replace('_', '-')
         save_path = _process_dir(kind) / f'{base}-{_process_tid(task_id)}{spec["ext"]}'
-        existing = _download_capped(payload, save_path, require_https=require_https)
+        existing = _download_capped(payload, save_path, require_https=require_https, suno_only=suno_only)
         if not existing:
             return None
         logger.info(f'Suno {kind} saved: {existing.name}')
@@ -2836,7 +2876,7 @@ def _process_status(job_id: str, job: dict):
 def _process_callback(data: dict, require_https: bool) -> bool:
     """Handle a webhook for a WAV / video / lyrics task. True when it was one."""
     d = data.get('data') if isinstance(data.get('data'), dict) else {}
-    task_id = d.get('task_id') or d.get('taskId') or ''
+    task_id = _callback_task_id(data)   # the id that was checked, never the other spelling
     items = d.get('data')
     if 'audioWavUrl' in d or 'audio_wav_url' in d:
         kind, payload = 'wav_convert', d.get('audioWavUrl') or d.get('audio_wav_url')
@@ -2856,7 +2896,8 @@ def _process_callback(data: dict, require_https: bool) -> bool:
         _task_log('failed', op=kind, task_id=task_id, reason=data.get('msg', ''), leg='callback')
         return True
     result = _save_process_result(kind, task_id, payload,
-                                  (job or {}).get('src_filename', ''), require_https=require_https)
+                                  (job or {}).get('src_filename', ''), require_https=require_https,
+                                  suno_only=True)
     if result is not None and job:
         _finish_process_job(job, kind, task_id, result)
     elif result is not None:
@@ -3298,13 +3339,17 @@ def suno_callback():
         # may have timed out or lost its session while waiting.
         vri = (data.get('data') or {}).get('vocal_removal_info')
         if data.get('code') == 200 and vri:
-            cb_task = (data.get('data') or {}).get('task_id') or (data.get('data') or {}).get('taskId', '')
+            cb_task = cb_task_id   # the id that was checked, never the other spelling
             name_stem = _stem_name_from_marker(cb_task) or _stem_name_for('', cb_task or 'stems')
             urls = {}
             _find_stem_urls(vri, urls)
+            for url in urls.values():
+                _require_suno_file_url(url)
             try:
-                saved = _persist_stem_urls(urls, name_stem)
+                saved = _persist_stem_urls(urls, name_stem, suno_only=True)
                 logger.info(f'Suno callback: persisted vocal-removal stems for {name_stem}: {list(saved)}')
+            except _HostRefused:
+                raise
             except Exception as exc:
                 logger.warning(f'Suno callback: stem persist failed ({name_stem}): {exc}')
             return jsonify({'status': 'ok'})
@@ -3410,14 +3455,12 @@ def suno_callback():
                             continue
 
                     if audio_url and not (filename and (GENERATED_MUSIC_DIR / filename).exists()):
+                        _require_suno_file_url(audio_url)
                         if not _is_safe_download_url(audio_url):
                             continue
-                        # Unsigned callbacks: only https audio URLs are allowed.
-                        if _require_https and not audio_url.lower().startswith('https://'):
-                            logger.warning('Unsigned Suno callback: rejecting non-https audioUrl')
-                            continue
                         try:
-                            audio_resp = _safe_get(audio_url, timeout=60, stream=True, require_https=_require_https)
+                            audio_resp = _safe_get(audio_url, timeout=60, stream=True,
+                                                   require_https=True, suno_only=True)
                             if audio_resp.status_code == 200:
                                 content_length = int(audio_resp.headers.get('Content-Length', 0))
                                 if content_length > SUNO_MAX_DOWNLOAD_BYTES:
@@ -3438,6 +3481,9 @@ def suno_callback():
                                     if not filename:
                                         continue  # deleted while it was downloading
                                     logger.info(f'Callback downloaded: {song_title} → {filename}')
+
+                                if not filename:
+                                    continue  # over the size cap: nothing was saved
 
                                 # Find matching job
                                 prompt = ''
@@ -3496,10 +3542,21 @@ def suno_callback():
                                 })
                                 _notify_job('done', job_id or task_id, {'kind': kind},
                                             title=song_title)
+                        except _HostRefused:
+                            raise
                         except Exception as exc:
                             logger.warning(f'Callback download error: {exc}')
 
         return jsonify({'status': 'ok'})
+
+    except _HostRefused as exc:
+        # Loud, and not answered "ok": nothing was saved or marked done, so a later
+        # callback or status poll can still fetch the song. cb_task_id is what
+        # action=song_details needs to recover it by hand.
+        logger.error('Suno callback REFUSED for task %s: %s. If that is a real Suno host, '
+                     'add it to _SUNO_FILE_DOMAINS.', cb_task_id, exc)
+        _task_log('refused', task_id=cb_task_id, reason=str(exc), leg='callback')
+        return jsonify({'status': 'retry', 'reason': 'download_refused'}), 503
 
     except Exception as exc:
         logger.error(f'Suno callback error: {exc}')

@@ -185,16 +185,16 @@ def test_wav_convert_result_is_fetched_saved_and_served(env):
     _age(job_id)
     env.provider.records['/api/v1/wav/record-info'] = {
         'taskId': 'wav-task-1', 'successFlag': 'SUCCESS',
-        'response': {'audioWavUrl': 'https://cdn.example/x.wav'}}
+        'response': {'audioWavUrl': 'https://tempfile.aiquickdraw.com/x.wav'}}
     s = env.client.get(f'/api/suno?action=status&job_id={job_id}').get_json()
     assert s['status'] == 'complete', s
     assert s['url'].startswith('/generated_music/wav/my-song-') and s['url'].endswith('.wav')
     served = env.client.get(s['url'])
     assert served.status_code == 200 and served.mimetype == 'audio/wav'
     # A second poll does not download again.
-    downloads = [c for c in env.provider.calls if c == ('GET', 'https://cdn.example/x.wav')]
+    downloads = [c for c in env.provider.calls if c == ('GET', 'https://tempfile.aiquickdraw.com/x.wav')]
     env.client.get(f'/api/suno?action=status&job_id={job_id}')
-    assert [c for c in env.provider.calls if c == ('GET', 'https://cdn.example/x.wav')] == downloads
+    assert [c for c in env.provider.calls if c == ('GET', 'https://tempfile.aiquickdraw.com/x.wav')] == downloads
 
 
 def test_music_video_result_is_fetched_saved_and_served(env):
@@ -203,7 +203,7 @@ def test_music_video_result_is_fetched_saved_and_served(env):
     _age(job_id)
     env.provider.records['/api/v1/mp4/record-info'] = {
         'taskId': 'mp4-task-1', 'successFlag': 'SUCCESS',
-        'response': {'videoUrl': 'https://cdn.example/v.mp4'}}
+        'response': {'videoUrl': 'https://tempfile.aiquickdraw.com/v.mp4'}}
     s = env.client.get(f'/api/suno?action=status&job_id={job_id}').get_json()
     assert s['status'] == 'complete', s
     assert s['url'].startswith('/generated_music/video/') and s['url'].endswith('.mp4')
@@ -242,7 +242,7 @@ def test_wav_callback_saves_the_file_and_completes_the_job(env):
     job_id = env.client.post('/api/suno', json={'action': 'wav_convert',
                                                 'filename': 'my-song.mp3'}).get_json()['job_id']
     cb = {'code': 200, 'msg': 'success',
-          'data': {'task_id': 'wav-task-1', 'audioWavUrl': 'https://cdn.example/x.wav'}}
+          'data': {'task_id': 'wav-task-1', 'audioWavUrl': 'https://tempfile.aiquickdraw.com/x.wav'}}
     assert env.client.post('/api/suno/callback', json=cb).status_code == 200
     files = list((env.gm / 'wav').glob('*.wav'))
     assert len(files) == 1
@@ -253,7 +253,7 @@ def test_wav_callback_saves_the_file_and_completes_the_job(env):
 def test_video_callback_saves_the_file(env):
     suno._task_log('submitted', op='music_video', task_id='mp4-task-9')   # only submitted tasks complete
     cb = {'code': 200, 'msg': 'MP4 generated successfully.',
-          'data': {'task_id': 'mp4-task-9', 'video_url': 'https://cdn.example/v.mp4'}}
+          'data': {'task_id': 'mp4-task-9', 'video_url': 'https://tempfile.aiquickdraw.com/v.mp4'}}
     assert env.client.post('/api/suno/callback', json=cb).status_code == 200
     assert len(list((env.gm / 'video').glob('*-mp4task9.mp4'))) == 1
 
@@ -283,7 +283,7 @@ def test_song_callbacks_are_not_mistaken_for_process_results(env):
     # A normal song "complete" callback still goes down the song path (audio saved to the root).
     suno._task_log('submitted', op='song', task_id='gen-9')
     cb = {'code': 200, 'msg': 'ok', 'data': {'callbackType': 'complete', 'task_id': 'gen-9', 'data': [
-        {'id': 'aud-9', 'audio_url': 'https://cdn.example/s.mp3', 'title': 'Song Nine',
+        {'id': 'aud-9', 'audio_url': 'https://tempfile.aiquickdraw.com/s.mp3', 'title': 'Song Nine',
          'prompt': '[Verse]\nla', 'duration': 30}]}}
     env.client.post('/api/suno/callback', json=cb)
     assert (env.gm / 'song-nine.mp3').exists()
