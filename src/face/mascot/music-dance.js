@@ -21,8 +21,8 @@
 
 import { SongContext } from './song-context.js?v=2';
 import { Choreo, feelOf } from './choreo.js?v=5';
-import { Performer } from './perform.js?v=5';
-import { CLIPS, dancesFor, tempoOf } from './dances.js?v=1';
+import { Performer } from './perform.js?v=6';
+import { CLIPS, dancesFor, tempoOf } from './dances.js?v=2';
 
 
 const STYLE_PATTERNS = {

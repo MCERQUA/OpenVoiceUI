@@ -14,8 +14,8 @@
  * Without word timings (or with guessed ones) nothing is matched to words: live() lets the audible voice trigger delivery only.
  */
 import { makePose, zero, mix } from './pose.js?v=3';
-import { HANDS, OFF, FingerLayer } from './hands.js?v=2';
-import { CONCEPTS, LIGHT, conceptOf, grave, idiomAt, norm, syllables, stressAt } from './lyric-words.js?v=2';
+import { HANDS, OFF, FingerLayer } from './hands.js?v=3';
+import { CONCEPTS, LIGHT, conceptOf, grave, idiomAt, norm, syllables, stressAt } from './lyric-words.js?v=3';
 import { groove } from './choreo.js?v=5';
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);

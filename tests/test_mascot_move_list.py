@@ -45,7 +45,7 @@ def run_node(body):
 import {{ MOVES }} from 'file://{MASCOT}/choreo.js';
 import {{ HANDS }} from 'file://{MASCOT}/hands.js';
 import {{ GESTURES, RESTS }} from 'file://{MASCOT}/acting.js';
-import {{ CLIPS }} from 'file://{MASCOT}/dances.js';
+import {{ CLIPS, RETIRED }} from 'file://{MASCOT}/dances.js';
 import {{ NOTES }} from 'file://{MOVES_DIR}/notes.js';
 import {{ listIds, groupOf, GROUPS, STATES }} from 'file://{MOVES_DIR}/catalog.js';
 {body}
@@ -63,7 +63,7 @@ const from = {{ moves: MOVES, hands: HANDS, gestures: GESTURES, rests: RESTS, da
   clips: {json.dumps(clips)}, beats: {json.dumps(beats())}, states: STATES }};
 const ids = listIds(from);
 console.log(JSON.stringify({{ ids, notes: NOTES, states: STATES, groups: GROUPS.map((g) => g.key),
-  used: ids.map((i) => groupOf(i.split(':')[0])), clips: from.clips, dances: Object.keys(CLIPS) }}));
+  used: ids.map((i) => groupOf(i.split(':')[0])), retired: RETIRED, clips: from.clips, dances: Object.keys(CLIPS) }}));
 """)
 
 
@@ -88,9 +88,17 @@ def test_the_check_above_can_fail(data):
 
 def test_every_clip_in_the_model_files_is_listed(data):
     listed = {i.split(":", 1)[1] for i in data["ids"] if i.split(":")[0] in ("clip", "dance")}
-    assert set(data["clips"]) == listed
+    assert set(data["clips"]) - set(data["retired"]) == listed
     assert set(data["dances"]) <= set(data["clips"])
     assert set(data["used"]) <= set(data["groups"])
+
+
+def test_the_dances_he_was_asked_to_drop_are_not_offered(data):
+    assert set(data["retired"]) == {"dance_hiphop", "dance_groove", "dance_goofy"}
+    assert not [i for i in data["ids"] if i.split(":", 1)[1] in data["retired"] or i == "hand:robot"]
+    assert not [k for k in data["notes"] if k.split(":", 1)[1] in data["retired"] or k == "hand:robot"]
+    # and the engine does not even load them, so no list, command or lyric can start one
+    assert "if (!RETIRED.includes(c.name)) this.clips.set(c.name, c);" in (MASCOT / "engine.js").read_text(encoding="utf-8")
 
 
 def test_descriptions_are_plain_and_complete(data):
