@@ -2,10 +2,11 @@
  * CreateConnector: "Create a connector", on top of ConnectorsMenu.
  *
  * The button starts a normal chat turn with the owner's agent. The agent saves a draft on the
- * server; this file shows it as a card, takes the key from the owner and sends it straight to
- * the vault. Nothing in here comes from anywhere but /api/vault/connectors, and every text in a
- * draft was written by an agent, so all of it goes through escapeHtml.
+ * server; this file shows it as a card. The key is typed on a page with an address of its own
+ * (KeyPage.js, routes/key_page.py) where nothing the agent wrote can run. An installation without
+ * such an address takes it here, as it does for the built-in ones. views() draws both.
  *
+ * Every text in a draft was written by an agent, so all of it goes through escapeHtml.
  * The key is only ever the value of its input field: never in state, never in HTML, never in chat.
  */
 (function (root) {
@@ -15,8 +16,25 @@
     const ASK_TEXT = 'I want to create a new connector to an app. Please walk me through it.';
     const ASK_NOTE = '[From the app: the steps are at GET http://openvoiceui:5001/mcp/connectors/drafts with your X-Agent-Key header. ' +
         'Read that first. Never ask for the key in the chat.]';
-    const ACCESS_WORDS = { read: 'Only reads', write: 'Changes things', destructive: 'Deletes things' };
-    const VERDICT_WORDS = { pass: 'Test passed', fail: 'Test failed', cannot_tell: 'Test could not tell' };
+    // What the method says, not more: a GET is a request for information, and what the app does with it is up to the app.
+    const ACCESS_WORDS = { read: 'Asks for information', write: 'Changes things', destructive: 'Deletes things' };
+    const VERDICT_WORDS = { pass: 'It works', fail: 'The key was refused', cannot_tell: 'Not sure yet' };
+
+    function escapeHtml(value) {
+        return String(value == null ? '' : value)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    function safeExternalUrl(url) {
+        if (typeof url !== 'string') return '';
+        const trimmed = url.trim();
+        if (trimmed.startsWith('https://')) return trimmed;
+        return '';
+    }
 
     function siteOf(host) {
         return String(host || '').split('.').slice(-2).join('.');
@@ -31,78 +49,128 @@
         const c = item && item.custom;
         if (!c) return '';
         if (c.state === 'login') return 'Needs a login, not available yet';
-        if (c.state === 'draft') return 'Waiting for your key';
-        if (c.state === 'needs_key') return 'Enter the key again';
-        return c.change ? 'Your agent proposes a change' : '';
+        if (c.state === 'draft') return c.replaces ? 'New version, needs your key' : 'Needs your key';
+        return c.state === 'needs_key' ? 'Enter the key again' : '';
     }
 
-    function extend(ctrl, deps) {
-        const { win, doc, escapeHtml: esc, safeExternalUrl } = deps;
+    const views = (function () {
+        const esc = escapeHtml;
+        const canChange = (card) => (card.actions || []).some((a) => a.access !== 'read');
 
         function verdictHtml(v) {
             if (!v || !VERDICT_WORDS[v.verdict]) return '';
             return '<div class="cc-verdict ' + v.verdict + '" role="status"><strong>' + VERDICT_WORDS[v.verdict] + '</strong><br>' +
-                esc(v.message) + '</div>';
+                esc(String(v.message).replace(/^(It works|Cannot tell yet): /, '')) + '</div>';
         }
 
-        function originHtml(card) {
-            const o = card.origin;
-            if (!o) return '';
-            return o.asked
-                ? '<div class="cm-notice">Your agent made this after you pressed Create a connector. Its reason: ' + esc(o.why) + '</div>'
-                : '<div class="cm-notice warn"><strong>Your agent made this without you pressing Create a connector.</strong> Its reason: ' +
-                    esc(o.why) + '<br>If you did not ask for this, do not enter a key.</div>';
-        }
+        const list = (actions) => '<ul class="cc-can">' + actions.map((a) => '<li>' + esc(a.description) + '</li>').join('') + '</ul>';
 
-        function cardHtml(card) {
-            const docs = safeExternalUrl(card.docs_url);
-            const docsHost = hostOf(docs);
-            let html = originHtml(card) +
-                '<p class="cm-card-desc">' + esc(card.summary) + '</p>' +
-                '<div class="cc-host"><div class="cm-kv-k">' + (card.kind === 'login' ? 'App address' : 'Your key is sent to') + '</div>' +
-                '<div class="cc-host-name">' + esc(card.host) + '</div>' +
-                (card.kind === 'login' ? '' : '<div class="cm-card-sub">Only to this address, ' + esc(card.auth_words) + '.</div>') + '</div>';
-            if (card.kind !== 'login' && docsHost && siteOf(docsHost) !== siteOf(card.host)) {
+        /** What the owner has to know before typing a key, in the order they need it. The rest is in detailsHtml. */
+        function cardHtml(item) {
+            const card = item.custom.card;
+            const docsHost = hostOf(safeExternalUrl(card.docs_url));
+            let html = '';
+            if (card.moved_from) {
+                html += '<div class="cm-notice warn"><strong>Your agent changed where the key goes.</strong> Before it was ' + esc(card.moved_from) + '.</div>';
+            } else if (!card.asked) {
+                html += '<div class="cm-notice warn"><strong>You did not press Create for this one.</strong> Your agent says: ' + esc(card.why) +
+                    '<br>Not yours? Do not enter a key.</div>';
+            }
+            if (item.custom.replaces) {
+                html += '<div class="cm-notice">This is a new version of ' + esc(item.custom.replaces) + '. The one you have keeps working until this one works.</div>';
+            }
+            html += '<p class="cc-lead">' + esc(card.summary) + '</p>';
+            if (card.kind === 'login') {
+                return html + '<div class="cm-notice warn"><strong>Needs a login, not available yet.</strong> There is nothing for you to do. It stays in your list.</div>';
+            }
+            const asks = card.actions.filter((a) => a.access === 'read');
+            const changes = card.actions.filter((a) => a.access !== 'read');
+            html += '<div class="cc-host">Your key goes only to<div class="cc-host-name">' + esc(card.host) + '</div></div>';
+            if (docsHost && siteOf(docsHost) !== siteOf(card.host)) {
                 html += '<div class="cm-notice warn">The help page is on ' + esc(docsHost) + ', but the key goes to ' + esc(card.host) +
                     '. Check that both belong to this app.</div>';
             }
-            if (card.auth_reason) html += '<div class="cm-notice">The key is part of the web address here. Reason: ' + esc(card.auth_reason) + '</div>';
-            if (Array.isArray(card.actions)) {
-                html += '<div><div class="cm-section-label">What your agent can do with it</div><ul class="cc-actions">' +
-                    card.actions.map((a) => '<li><span class="cc-access ' + (ACCESS_WORDS[a.access] ? a.access : '') + '">' +
-                        esc(ACCESS_WORDS[a.access] || a.access) + '</span> ' + esc(a.description) +
-                        '<div class="cc-path">' + esc(a.method) + ' ' + esc(a.path) + '</div></li>').join('') + '</ul></div>';
-            }
-            if (docs) {
-                html += '<a class="cm-btn cc-btn" href="' + esc(docs) + '" target="_blank" rel="noopener noreferrer">Help page on ' + esc(docsHost) + '</a>';
-            }
-            return html;
+            return html + (asks.length ? '<div class="cc-cans"><strong>Your agent can then</strong>' + list(asks) + '</div>' : '') +
+                (changes.length ? '<div class="cc-cans"><strong>Only if you allow it later</strong>' + list(changes) + '</div>' : '');
         }
 
-        function formHtml(item, card, label) {
-            const busy = Boolean(ctrl._busyIds[item.id]);
-            if (!item.custom.key_storage_ready) {
-                return '<div class="cm-notice warn">This server cannot store keys encrypted yet, so no key can be entered. ' +
-                    'The draft stays here until that is set up.</div>';
-            }
-            const basic = card.auth_type === 'basic';
+        function detailsHtml(item) {
+            const card = item.custom.card;
+            const docs = safeExternalUrl(card.docs_url);
+            const line = (k, v) => (v ? '<p><strong>' + k + '</strong> ' + v + '</p>' : '');
+            const pairs = (o) => Object.keys(o || {}).map((k) => esc(k) + ': ' + esc(o[k])).join(', ');
+            const test = card.test || {};
+            return '<details class="cc-details" data-cc-details="1"><summary>Details</summary>' +
+                line('App address:', esc(card.host)) +
+                line('Why your agent made this:', esc(card.why)) +
+                (card.kind === 'login' ? '' :
+                    line('How the key is sent:', esc(card.auth_words)) + line('Note:', esc(card.auth_reason)) +
+                    line('Also sent every time:', pairs(card.headers)) +
+                    line('Test call:', 'GET ' + esc(test.path) + (pairs(test.query) ? ' with ' + pairs(test.query) : '')) +
+                    '<ul class="cc-actions">' + card.actions.map((a) => '<li><span class="cc-access ' + (ACCESS_WORDS[a.access] ? a.access : '') + '">' +
+                        esc(ACCESS_WORDS[a.access] || a.access) + ' (' + esc(a.method) + ')</span> ' + esc(a.description) +
+                        '<div class="cc-path">' + esc(a.path) + '</div>' +
+                        ((a.params || []).length ? '<div class="cc-path">Sends: ' + a.params.map((p) => esc(p.name) +
+                            (p.description ? ' (' + esc(p.description) + ')' : '')).join(', ') + '</div>' : '') + '</li>').join('') + '</ul>' +
+                    '<p>Your key is stored encrypted. If it works, how this app connects may be offered to other users later, never your key or your data.</p>') +
+                (docs ? '<p><a href="' + esc(docs) + '" target="_blank" rel="noopener noreferrer">Help page on ' + esc(hostOf(docs)) + '</a></p>' : '') +
+                '</details>';
+        }
+
+        /** Why no key can be taken, or ''. */
+        function blockedHtml(item) {
+            const c = item.custom;
+            if (c.key_storage_ready && !(c.key_page_only && !c.key_page)) return '';
+            return '<div class="cm-notice warn"><strong>You cannot enter a key yet.</strong> ' +
+                (c.key_storage_ready ? 'The page for keys is not set up correctly.' : 'Safe storage for keys is not set up on this server.') +
+                ' Nothing is lost: this stays in your list.</div>';
+        }
+
+        function formHtml(item, label, busy, promise) {
+            const card = item.custom.card;
+            const docs = safeExternalUrl(card.docs_url);
             const field = (name, text, type) => '<label class="cc-field"><span>' + text + '</span>' +
                 '<input type="' + type + '" data-cc-input="' + name + '" autocomplete="' + (type === 'password' ? 'new-password' : 'off') +
-                '" autocapitalize="off" spellcheck="false" maxlength="8192"></label>';
+                '" autocapitalize="off" spellcheck="false" maxlength="8192"' + (busy ? ' disabled' : '') + '></label>';
             // No name attributes and method post: a form sent by accident carries nothing.
             return '<form class="cc-form" method="post" data-cc-form="' + esc(item.id) + '" data-cc-digest="' + esc(card.digest) + '">' +
-                '<div class="cm-section-label">Where to get the key</div><p class="cm-card-desc">' + esc(card.key_help) + '</p>' +
-                (basic ? field('username', 'User name', 'text') + field('key', 'Password', 'password') : field('key', 'Key', 'password')) +
-                '<button type="submit" class="cm-btn primary cc-btn"' + (busy ? ' disabled' : '') + '>' + (busy ? 'Testing...' : label) + '</button>' +
-                '<div class="cm-card-sub">The key goes into the encrypted vault. Your agent never sees it. If the test passes, how this app ' +
-                'connects may be offered to other users later, never your key or your data.</div></form>';
+                '<div class="cc-step"><strong>1. Get your key</strong><p>' + esc(card.key_help) + '</p>' +
+                (docs ? '<a class="cm-btn cc-btn" href="' + esc(docs) + '" target="_blank" rel="noopener noreferrer">Open the help page</a>' : '') + '</div>' +
+                '<div class="cc-step"><strong>2. Paste it here</strong>' +
+                (card.auth_type === 'basic' ? field('username', 'User name', 'text') + field('key', 'Password', 'password') : field('key', 'Your key', 'password')) +
+                '<button type="submit" class="cm-btn primary cc-btn cc-wide"' + (busy ? ' disabled' : '') + '>' + (busy ? 'Testing...' : label) + '</button>' +
+                '<p class="cc-small">' + promise + '</p></div></form>';
         }
 
-        function switchRow(item, field, on, title, sub) {
-            return '<button type="button" class="cc-row" role="switch" aria-checked="' + String(on) + '" data-cc-policy="' + field +
-                '" data-cc-id="' + esc(item.id) + '"' + (ctrl._busyIds[item.id] ? ' disabled' : '') + '><span>' + title +
-                '<span class="cm-item-sub">' + sub + '</span></span><span class="cm-switch' + (on ? ' on' : '') + '"></span></button>';
+        /** The form's values, taken out of the fields. */
+        function takeForm(form) {
+            const body = { digest: form.getAttribute('data-cc-digest') };
+            form.querySelectorAll('[data-cc-input]').forEach((el) => {
+                body[el.getAttribute('data-cc-input')] = el.value;
+                el.value = '';
+            });
+            return body;
         }
+
+        function writeSwitch(item, busy) {
+            if (!canChange(item.custom.card)) return '';
+            const on = item.custom.allow_write;
+            const inside = '<span>It may change things</span><span class="cm-switch' + (on ? ' on' : '') + '"></span>';
+            if (!on && item.custom.key_page) {      // allowing more is only possible on the key page
+                return '<a class="cc-row" href="' + esc(safeExternalUrl(item.custom.key_page)) + '" target="_blank" rel="noopener">' + inside + '</a>';
+            }
+            return '<button type="button" class="cc-row" role="switch" aria-checked="' + String(on) + '" data-cc-write="' + esc(item.id) + '"' +
+                (busy ? ' disabled' : '') + '>' + inside + '</button>';
+        }
+
+        return { verdictHtml, cardHtml, detailsHtml, blockedHtml, formHtml, takeForm, writeSwitch, list };
+    })();
+
+    function extend(ctrl, deps) {
+        const { win, doc } = deps;
+        const esc = escapeHtml;
+        const { verdictHtml, cardHtml, detailsHtml, blockedHtml, formHtml, takeForm, writeSwitch } = views;
+        const IN_APP = 'Your key is stored encrypted. Never type it into the chat.';
 
         const act = (item, what, label, cls) => '<button type="button" class="cm-btn cc-btn ' + (cls || '') + '" data-cc-act="' + what +
             '" data-cc-id="' + esc(item.id) + '"' + (ctrl._busyIds[item.id] ? ' disabled' : '') + '>' + label + '</button>';
@@ -153,9 +221,8 @@
                 await this._ccReload();
                 const item = this.model.connectors.find((c) => c.id === id && c.custom);
                 if (!item) return false;
-                const card = item.custom.change || item.custom.current;
                 const typing = this.modalOpen && this.drawerKey && this.drawerKey !== 'connector:' + id;
-                if (card.origin && card.origin.asked && !typing) this.openExplorer(null, 'connector:' + id);
+                if (item.custom.card.asked && !typing) this.openExplorer(null, 'connector:' + id);
                 else this._ccNotice(item);
                 return true;
             },
@@ -219,11 +286,7 @@
 
             async submitKey(form) {
                 const id = form.getAttribute('data-cc-form');
-                const body = { digest: form.getAttribute('data-cc-digest') };
-                form.querySelectorAll('[data-cc-input]').forEach((el) => {
-                    body[el.getAttribute('data-cc-input')] = el.value;
-                    el.value = '';
-                });
+                const body = takeForm(form);
                 const done = await this._ccRun(id, () => this._ccPost(encodeURIComponent(id) + '/confirm', body));
                 if (done) {
                     this._ccEditKey = null;
@@ -233,18 +296,17 @@
                 return done;
             },
 
-            async _ccSetPolicy(id, field) {
+            /** One switch for everything that is not a GET: the existing policy, both of its flags. */
+            async _ccSetWrite(id) {
                 const item = this.model.connectors.find((c) => c.id === id);
                 if (!item || !item.custom) return null;
-                const on = !item.custom[field];
-                if (on && win && typeof win.confirm === 'function' && !win.confirm(field === 'allow_write'
-                    ? 'Let your agent change things in ' + item.name + '?'
-                    : 'Let your agent delete things in ' + item.name + '?')) return null;
+                const on = !item.custom.allow_write;
+                if (on && win && typeof win.confirm === 'function' && !win.confirm('Let your agent change and delete things in ' + item.name + '?')) return null;
                 return this._ccRun(id, async () => {
                     const r = await this._api('/api/vault/connectors/' + encodeURIComponent(id) + '/policy', {
                         method: 'PUT',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ [field]: on })
+                        body: JSON.stringify({ allow_write: on, allow_destructive: on })
                     });
                     const d = await r.json().catch(() => ({}));
                     if (!r.ok) throw new Error(d.error || ('That did not work (' + r.status + ')'));
@@ -256,34 +318,26 @@
 
             _ccDrawerBody(item) {
                 const c = item.custom;
-                const shown = (c.change || c.current).verdict;   // a refused key on a draft is already there as its verdict
-                const error = this._ccError[item.id] && !(shown && shown.message === this._ccError[item.id]) ? '<div class="cm-notice warn" role="alert">' + esc(this._ccError[item.id]) + '</div>' : '';
+                const busy = Boolean(this._busyIds[item.id]);
+                const error = this._ccError[item.id] && !(c.card.verdict && c.card.verdict.message === this._ccError[item.id])
+                    ? '<div class="cm-notice warn" role="alert">' + esc(this._ccError[item.id]) + '</div>' : '';
+                if (c.state === 'login') return cardHtml(item) + detailsHtml(item);
                 const help = act(item, 'help', 'Ask your agent for help');
-                if (c.state === 'login') {
-                    return cardHtml(c.current) + '<div class="cm-notice warn"><strong>This app needs a login connection, not available yet.</strong> ' +
-                        'It stays in the list so it is not forgotten.</div>';
-                }
-                let html = error;
-                if (c.change) {
-                    html += '<div class="cc-change"><div class="cm-section-label">Proposed change</div>' +
-                        '<p class="cm-card-desc">What you use now keeps working until you confirm this with a key.</p>' +
-                        cardHtml(c.change) + (c.change.kind === 'login'
-                        ? '<div class="cm-notice warn">This change needs a login connection, not available yet.</div>'
-                        : verdictHtml(c.change.verdict) + formHtml(item, c.change, 'Confirm change, save key and test')) +
-                        act(item, 'discard', 'Keep it as it is') + '</div><div class="cm-section-label">In use now</div>';
-                }
+                const keyPage = (label, cls) => '<a class="cm-btn cc-btn ' + cls + '" href="' + esc(safeExternalUrl(c.key_page)) +
+                    '" target="_blank" rel="noopener">' + label + '</a>';
                 if (c.state !== 'ready') {
-                    return html + cardHtml(c.current) + verdictHtml(c.current.verdict) + formHtml(item, c.current, 'Save key and test') + help;
+                    return error + verdictHtml(c.card.verdict) + cardHtml(item) +
+                        (blockedHtml(item) || (c.key_page ? keyPage('Check and enter key', 'primary cc-wide') : formHtml(item, 'Connect', busy, IN_APP))) +
+                        help + detailsHtml(item);
                 }
-                return html + verdictHtml(c.current.verdict) +
+                const editing = this._ccEditKey === item.id;
+                return error + verdictHtml(c.card.verdict) +
                     '<button type="button" class="cc-row" role="switch" aria-checked="' + String(item.enabled) + '" data-cm-toggle="' + esc(item.id) + '">' +
-                    '<span>On<span class="cm-item-sub">Your agent can use it</span></span><span class="cm-switch' + (item.enabled ? ' on' : '') + '"></span></button>' +
-                    switchRow(item, 'allow_write', c.allow_write, 'May change things', 'Off: it can only read') +
-                    switchRow(item, 'allow_destructive', c.allow_destructive, 'May delete things', 'Off: deleting is refused') +
-                    cardHtml(c.current) +
-                    (this._ccEditKey === item.id ? formHtml(item, c.current, 'Save new key and test') : '') +
-                    '<div class="cc-buttons">' + act(item, 'test', 'Test now') +
-                    (this._ccEditKey === item.id ? '' : act(item, 'edit-key', 'Change key')) + help + '</div>';
+                    '<span>Your agent can use it</span><span class="cm-switch' + (item.enabled ? ' on' : '') + '"></span></button>' +
+                    writeSwitch(item, busy) + (editing ? formHtml(item, 'Save new key', busy, IN_APP) : '') +
+                    '<div class="cc-buttons">' + act(item, 'test', 'Test again') +
+                    (c.key_page ? keyPage('Change key', '') : editing || c.key_page_only ? '' : act(item, 'edit-key', 'Change key')) + help + '</div>' +
+                    detailsHtml(item);
             },
 
             _ccDrawerFooter(item) {
@@ -300,8 +354,8 @@
             renderModal() {
                 // The modal is redrawn as a whole. What the owner is typing is carried over in the
                 // fields themselves, and only to the same connector and the same definition.
-                const find = () => doc && doc.querySelector && doc.querySelector('[data-cc-form]');
-                const before = find();
+                const q = (sel) => (doc && doc.querySelector ? doc.querySelector(sel) : null);
+                const before = q('[data-cc-form]');
                 const typed = {};
                 let focused = '';
                 const same = before && (before.getAttribute('data-cc-form') + before.getAttribute('data-cc-digest'));
@@ -311,8 +365,15 @@
                         if (doc.activeElement === el) focused = el.getAttribute('data-cc-input');
                     });
                 }
+                // Same card as before: keep the place the owner scrolled to and the open Details.
+                const stay = this._ccDrawn === this.drawerKey;
+                this._ccDrawn = this.drawerKey;
+                const top = stay && q('.cm-drawer-body') ? q('.cm-drawer-body').scrollTop : 0;
+                const open = stay && q('[data-cc-details]') ? q('[data-cc-details]').open : false;
                 baseRender.call(this);
-                const after = find();
+                if (open && q('[data-cc-details]')) q('[data-cc-details]').open = true;
+                if (top && q('.cm-drawer-body')) q('.cm-drawer-body').scrollTop = top;
+                const after = q('[data-cc-form]');
                 if (!after) return;
                 after.onsubmit = (e) => {
                     e.preventDefault();
@@ -322,7 +383,7 @@
                 after.querySelectorAll('[data-cc-input]').forEach((el) => {
                     const name = el.getAttribute('data-cc-input');
                     el.value = typed[name] || '';
-                    if (name === focused) el.focus();
+                    if (name === focused) el.focus({ preventScroll: true });
                 });
             },
 
@@ -331,9 +392,9 @@
                     this.startCreate();
                     return true;
                 }
-                const pol = e.target.closest('[data-cc-policy]');
+                const pol = e.target.closest('[data-cc-write]');
                 if (pol) {
-                    this._ccSetPolicy(pol.getAttribute('data-cc-id'), pol.getAttribute('data-cc-policy'));
+                    this._ccSetWrite(pol.getAttribute('data-cc-write'));
                     return true;
                 }
                 const btn = e.target.closest('[data-cc-act]');
@@ -356,10 +417,16 @@
                 return true;
             }
         });
+        // The key page is another tab: show what happened there when the owner comes back.
+        if (win && typeof win.addEventListener === 'function') {
+            win.addEventListener('focus', () => {
+                if (ctrl.modalOpen && String(ctrl.drawerKey || '').startsWith('connector:cx_')) ctrl._ccReload();
+            });
+        }
         return ctrl;
     }
 
-    const exported = { extend, rowStatus };
+    const exported = { extend, rowStatus, views, escapeHtml, safeExternalUrl };
     if (typeof module !== 'undefined' && module.exports) module.exports = exported;
     if (root) root.CreateConnectorLib = exported;
 })(typeof window !== 'undefined' ? window : null);

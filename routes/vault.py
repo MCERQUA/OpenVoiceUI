@@ -443,8 +443,11 @@ def list_connectors():
             }
         out.append(item)
     # Connectors the owner created with their agent: same rows, same switch.
+    from routes.key_page import needs_key_page, page_url
     from services.custom_connectors import list_items
     mine = list_items(username)
+    for item in mine['items']:
+        item['custom'].update(key_page_only=needs_key_page(), key_page=page_url(item['id']))
     out.extend(mine['items'])
     # Connected first, then available, then not yet enabled; catalog order within.
     out.sort(key=lambda x: (0 if x['connected'] else 1 if x['platform_configured'] else 2))
@@ -553,6 +556,13 @@ def connector_policy_put(cred_id):
                 'error': f'{bool_key} must be a JSON boolean (true or false)',
                 'code': 'invalid_policy_value',
             }), 400
+    from routes.key_page import needs_key_page
+    from services.custom_connectors import ID_PREFIX
+    if cred_id.startswith(ID_PREFIX) and needs_key_page() and (
+            body.get('allow_write') or body.get('allow_destructive') or 'allowed_tools' in body or 'denied_tools' in body):
+        # One the owner created: narrowing it is fine from here, widening it takes the owner's own page.
+        return jsonify({'error': 'This is allowed on the page where the key is entered. Open it from the connector.',
+                        'code': 'key_page_only'}), 403
     try:
         policy = set_connector_policy(
             username,

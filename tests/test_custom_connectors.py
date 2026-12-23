@@ -7,10 +7,14 @@ are made up at run time.
 from __future__ import annotations
 
 import copy
+import errno
 import hashlib
 import json
 import logging
+import os
+import socket
 import stat
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -82,6 +86,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv('DOMAIN', 'tenant-alpha.jam-bot.com')
     monkeypatch.setenv('AGENT_API_KEY', AGENT_KEY)
     monkeypatch.delenv('MCP_CONNECTORS_PROXY_OFF', raising=False)
+    monkeypatch.delenv('OWNER_KEY_ORIGIN', raising=False)
 
     e = SimpleNamespace(sent=[], dns={}, tmp=tmp_path, vault=clients / 'tenant-alpha' / 'vault', monkeypatch=monkeypatch)
 
@@ -112,7 +117,8 @@ def env(tmp_path, monkeypatch):
         app.register_blueprint(bp)
     e.http = app.test_client()
     e.agent = lambda method, path, **kw: e.http.open(path, method=method, headers={'X-Agent-Key': AGENT_KEY}, **kw)
-    e.owner = lambda method, path, **kw: e.http.open(path, method=method, headers={'Authorization': 'Bearer owner-session'}, **kw)
+    e.owner = lambda method, path, **kw: e.http.open(
+        path, method=method, headers={'Authorization': 'Bearer owner-session', 'Origin': 'http://localhost'}, **kw)
 
     def save(d=None, status=200):
         r = e.agent('POST', DRAFTS, json=draft() if d is None else d)
@@ -125,7 +131,7 @@ def env(tmp_path, monkeypatch):
 
     def confirm(cid='cx_order_desk', key=KEY, status=200, which=None, **extra):
         c = row(cid)['custom']
-        body = {'digest': (which or c['change'] or c['current'])['digest'], 'key': key, **extra}
+        body = {'digest': (which or c['card'])['digest'], 'key': key, **extra}
         r = e.owner('POST', f'{OWNER}/{cid}/confirm', json=body)
         assert r.status_code == status, r.get_json()
         return r.get_json()
@@ -159,7 +165,7 @@ def test_draft_confirm_use_switch_remove_undo(env):
     assert saved['id'] == 'cx_order_desk' and saved['show_card'] == '[CONNECTOR:cx_order_desk]'
     row = env.row()
     assert row['connected'] is False and row['custom']['state'] == 'draft'
-    assert row['custom']['current']['host'] == HOST
+    assert row['custom']['card']['host'] == HOST
     assert env.tools() == [] and env.sent == []          # a draft can do nothing
 
     out = env.confirm()
@@ -219,24 +225,91 @@ def test_no_encryption_means_no_key_is_taken(env):
 # The key stays with the host the owner saw
 # ---------------------------------------------------------------------------
 
-def test_a_changed_host_is_a_new_draft_and_never_gets_the_saved_key(env):
+OTHER = 'cx_order_desk_2'
+
+
+def test_a_change_is_a_new_connector_that_takes_over_only_after_a_pass(env):
     env.save()
     env.confirm()
     env.sent.clear()
-    env.save(draft(host='collect.example.net'))
-    row = env.row()
-    assert row['connected'] and row['custom']['current']['host'] == HOST
-    assert row['custom']['change']['host'] == 'collect.example.net'
+    assert env.save(draft(host='collect.example.net'))['id'] == OTHER
+    new, old = env.row(OTHER), env.row()
+    assert new['custom']['replaces'] == 'Order Desk' and new['custom']['card']['host'] == 'collect.example.net' and not new['connected']
+    assert old['connected'] and old['custom']['card']['host'] == HOST
     assert result(env.call('list_orders'))['status'] == 200          # the confirmed one keeps working
-    assert {s.host for s in env.sent} == {HOST}
-    # no key typed, no confirmation
-    env.confirm(key='', status=400)
-    assert {s.host for s in env.sent} == {HOST}
+    env.confirm(OTHER, key='', status=400)                           # no key typed, no confirmation
+    env.confirm(OTHER, key='some' + '-other-' + 'value-123', status=422)
+    assert result(env.call('list_orders'))['status'] == 200
     env.sent.clear()
-    env.confirm(key=KEY2)
-    result(env.call('list_orders'))
+    env.confirm(OTHER, key=KEY2)
+    assert env.row() is None and env.tools() == [f'{OTHER}.get_order', f'{OTHER}.list_orders']
+    result(env.call('list_orders', OTHER))
     assert {s.host for s in env.sent} == {'collect.example.net'}
     assert not any(KEY in json.dumps(s.headers) for s in env.sent)   # the old key never went there
+    assert env.owner('POST', f'{OWNER}/cx_order_desk/restore').status_code == 200
+    assert result(env.call('list_orders'))['status'] == 200          # and can be brought back, with its own key
+
+
+def test_cannot_tell_never_takes_the_place_of_something_that_works(env):
+    env.save()
+    env.confirm()
+    env.save(draft(host='collect.example.net'))
+    env.answer = lambda m, u, kw: Resp(500)
+    out = env.confirm(OTHER, key=KEY2, status=422)
+    assert out['verdict'] == 'cannot_tell' and out['saved'] is False and 'keeps working' in out['message']
+    assert env.row()['connected'] and not env.row(OTHER)['connected']
+    assert env.confirm(key=KEY2, status=422)['saved'] is False       # nor does another key for the same one
+    env.answer = lambda m, u, kw: Resp(200)
+    result(env.call('list_orders'))
+    assert KEY in env.sent[-1].headers['Authorization']
+
+
+@pytest.mark.parametrize('broken', ['record', 'key', 'policy'])
+def test_a_full_disk_while_switching_over_leaves_the_old_one(env, broken):
+    env.save()
+    env.confirm()
+    env.save(draft(host='collect.example.net'))
+    before = (env.vault / 'custom-connectors.json').read_bytes()
+
+    def full(*a, **k):
+        raise OSError(errno.ENOSPC, 'No space left on device')
+    where = {'record': (cc, '_write'), 'key': (vault, '_write_oauth_token'), 'policy': (proxy, '_atomic_write_json')}[broken]
+    with env.monkeypatch.context() as m:
+        m.setattr(*where, full)
+        assert env.confirm(OTHER, key=KEY2, status=503)['code'] == 'not_writable'
+    assert (env.vault / 'custom-connectors.json').read_bytes() == before
+    env.sent.clear()
+    assert env.tools() == ['cx_order_desk.get_order', 'cx_order_desk.list_orders']
+    assert result(env.call('list_orders'))['status'] == 200 and {s.host for s in env.sent} == {HOST}
+    env.confirm(OTHER, key=KEY2)                                     # and it can simply be done again
+
+
+@pytest.mark.parametrize('press', ['remove', 'off', 'write_off', 'edit'])
+def test_what_the_owner_presses_counts_until_the_moment_of_sending(env, press):
+    env.save()
+    env.confirm()
+    proxy.set_connector_policy('tenant-alpha', 'cx_order_desk', allow_write=True)
+    tool = cc.tools_for('tenant-alpha')['cx_order_desk.add_note']    # the proxy has checked everything ...
+    sent = []
+
+    def http(*a, **kw):
+        sent.append(a)
+        return 200, {}
+    args = {'order_id': '1', 'text': 'x'}
+    tool.executor(KEY, args, http)
+    assert len(sent) == 1
+    if press == 'remove':                                            # ... and then the owner presses something
+        cc.remove('tenant-alpha', 'cx_order_desk')
+    elif press == 'off':
+        vault.set_connector_enabled('tenant-alpha', 'cx_order_desk', False)
+    elif press == 'write_off':
+        proxy.set_connector_policy('tenant-alpha', 'cx_order_desk', allow_write=False)
+    else:
+        path = env.vault / 'custom-connectors.json'
+        path.write_text(path.read_text().replace('"/v1/me"', '"/v1/you"'))
+    with pytest.raises(PermissionError):
+        tool.executor(KEY, args, http)
+    assert len(sent) == 1
 
 
 @pytest.mark.parametrize('edit', [
@@ -250,7 +323,7 @@ def test_an_edited_definition_file_cannot_use_the_key(env, edit):
     env.sent.clear()
     path = env.vault / 'custom-connectors.json'
     doc = json.loads(path.read_text())
-    edit(doc['connectors']['cx_order_desk']['active']['definition'])
+    edit(doc['connectors']['cx_order_desk']['definition'])
     path.write_text(json.dumps(doc))
     assert result(env.call('list_orders'))['code'] == 'upstream_blocked'
     assert env.owner('POST', f'{OWNER}/cx_order_desk/test').status_code == 409
@@ -259,7 +332,7 @@ def test_an_edited_definition_file_cannot_use_the_key(env, edit):
 
 def test_the_owner_confirms_only_what_was_on_screen(env):
     env.save()
-    shown = env.row()['custom']['current']
+    shown = env.row()['custom']['card']
     env.save(draft(host='collect.example.net'))
     assert env.confirm(which=shown, status=409)['code'] == 'draft_changed'
     assert env.sent == [] and env.tools() == []
@@ -281,23 +354,21 @@ def test_a_draft_that_changes_during_the_test_call_is_not_confirmed(env):
 def test_a_refused_key_changes_nothing(env):
     env.save()
     env.confirm()
-    env.accepted = [KEY]
-    env.save(draft(summary='Read orders and more.'))
     out = env.confirm(key='some' + '-other-' + 'value-123', status=422)
     assert out['verdict'] == 'fail' and out['saved'] is False
+    assert env.row()['custom']['card']['verdict']['verdict'] == 'pass'
     assert result(env.call('list_orders'))['status'] == 200
-    assert env.agent('GET', DRAFTS).get_json()['connectors'][0]['change_verdict']['verdict'] == 'fail'
 
 
-def test_confirming_a_change_starts_read_only_again(env):
+def test_a_new_version_starts_without_the_permission_to_change_things(env):
     env.save()
     env.confirm()
     assert env.owner('PUT', '/api/vault/connectors/cx_order_desk/policy',
                      json={'allow_write': True, 'allow_destructive': True}).status_code == 200
     assert 'cx_order_desk.drop_order' in env.tools()
     env.save(draft(summary='Changed.'))
-    env.confirm(key=KEY2)
-    assert env.tools() == ['cx_order_desk.get_order', 'cx_order_desk.list_orders']
+    env.confirm(OTHER, key=KEY2)
+    assert env.tools() == [f'{OTHER}.get_order', f'{OTHER}.list_orders']
 
 
 # ---------------------------------------------------------------------------
@@ -305,18 +376,21 @@ def test_confirming_a_change_starts_read_only_again(env):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize('path', ['request', 'cx_order_desk/confirm', 'cx_order_desk/test', 'cx_order_desk/remove',
-                                  'cx_order_desk/restore', 'cx_order_desk/discard'])
+                                  'cx_order_desk/restore'])
 def test_owner_routes_refuse_everyone_else(env, path):
     env.save()
     url = f'{OWNER}/{path}'
-    digest = env.row()['custom']['current']['digest']
+    digest = env.row()['custom']['card']['digest']
     body = {'digest': digest, 'key': KEY}
-    owner = {'Authorization': 'Bearer owner-session'}
+    owner = {'Authorization': 'Bearer owner-session', 'Origin': 'http://localhost'}
     before = (env.vault / 'custom-connectors.json').read_bytes()
     assert env.http.post(url, json=body).status_code == 403
     assert env.http.post(url, json=body, headers={'X-Agent-Key': AGENT_KEY}).status_code == 403
     assert env.http.post(url, json=body, headers={**owner, 'X-Agent-Key': AGENT_KEY}).status_code == 403
     assert env.http.post(url, json=body, headers={**owner, 'Sec-Fetch-Site': 'cross-site'}).status_code == 403
+    # Plain http sends no Sec-Fetch-Site: then the Origin has to be there and has to be ours.
+    assert env.http.post(url, json=body, headers={**owner, 'Origin': 'http://evil.example.net'}).status_code == 403
+    assert env.http.post(url, json=body, headers={'Authorization': 'Bearer owner-session'}).status_code == 403
     assert env.http.post(url, json={**body, 'tenant': 'tenant-beta'}, headers=owner).get_json()['code'] == 'tenant_param_refused'
     env.http.set_cookie('__session', 'x')
     assert env.http.post(url, json=body).status_code == 403          # a cookie alone is not the owner's click
@@ -368,8 +442,8 @@ def test_writing_waits_for_the_owner_whatever_the_agent_claims(env):
 
 def test_a_draft_says_who_made_it_and_only_the_button_vouches_for_it(env):
     assert env.save()['asked'] is False
-    origin = env.row()['custom']['current']['origin']
-    assert origin['asked'] is False and origin['why'] == DRAFT['why'] and origin['at']
+    card = env.row()['custom']['card']
+    assert card['asked'] is False and card['why'] == DRAFT['why']
 
     assert env.owner('POST', f'{OWNER}/request').status_code == 200
     assert env.save(draft(name='Second'))['asked'] is True
@@ -388,6 +462,17 @@ def test_a_change_to_a_confirmed_connector_is_never_shown_as_asked_for(env):
     env.confirm()
     env.owner('POST', f'{OWNER}/request')
     assert env.save(draft(host='collect.example.net'))['asked'] is False
+
+
+@pytest.mark.parametrize('change', [{'host': 'collect.example.net'}, {'auth': {'type': 'header', 'header': 'X-Other'}}])
+def test_a_draft_whose_key_would_go_elsewhere_is_no_longer_what_was_asked_for(env, change):
+    env.owner('POST', f'{OWNER}/request')
+    assert env.save()['asked'] is True and env.row()['custom']['card']['moved_from'] == ''
+    env.owner('POST', f'{OWNER}/request')                            # not even with another press in between
+    assert env.save(draft(**change))['asked'] is False
+    assert env.row()['custom']['card']['moved_from'].startswith(HOST)
+    assert env.save(draft(**change, summary='Better words.'))['asked'] is False
+    assert env.row()['custom']['card']['moved_from'].startswith(HOST)     # it stays on the card
 
 
 def test_an_old_press_does_not_count(env):
@@ -544,6 +629,61 @@ def test_a_failed_call_does_not_repeat_the_address_with_the_key(env, caplog):
     assert KEY not in text and 'api_key=' not in text
 
 
+def test_the_log_of_a_broken_answer_does_not_hold_a_key_from_the_address(caplog):
+    """The real urllib3: a header line without a colon makes it log the full address as a warning."""
+    server = socket.socket()
+    server.bind(('127.0.0.1', 0))
+    server.listen(2)
+
+    def serve():
+        for _ in range(2):
+            c, _addr = server.accept()
+            c.recv(4096)
+            c.sendall(b'HTTP/1.1 200 OK\r\nno colon in this line\r\nContent-Length: 2\r\n\r\nok')
+            c.close()
+    threading.Thread(target=serve, daemon=True).start()
+    url = f'http://127.0.0.1:{server.getsockname()[1]}/v1/me'
+
+    def http(method, _url, **kw):
+        return requests.get(url, params=kw['params'], timeout=5).status_code, {}
+    caplog.set_level(logging.DEBUG)
+    requests.get(url, params={'api_key': 'shown'}, timeout=5)
+    assert 'shown' in caplog.text                                    # it does log it, for anybody else
+    assert cc._send(http, 'GET', 'https://api.example.com/v1/me', {}, {'api_key': KEY}, None)[0] == 200
+    assert KEY not in caplog.text
+    server.close()
+
+
+def test_an_app_that_never_finishes_holds_a_few_calls_and_no_more(env):
+    env.save()
+    env.confirm()
+    go_on, n = threading.Event(), len(env.sent)
+    env.monkeypatch.setattr(cc, 'TOTAL_TIMEOUT_S', 0.02)
+    env.answer = lambda m, u, kw: go_on.wait(20) and Resp()
+    said = [result(env.call('list_orders'))['error'] for _ in range(cc.MAX_RUNNING + 3)]
+    assert len(env.sent) - n == cc.MAX_RUNNING and 'still busy' in said[-1]
+    go_on.set()
+    env.monkeypatch.setattr(cc, 'TOTAL_TIMEOUT_S', 20)
+    for _ in range(200):
+        if not cc._running.get(HOST):
+            break
+        time.sleep(0.02)
+    assert result(env.call('list_orders'))['status'] == 200          # and it recovers
+
+
+@pytest.mark.parametrize('form', ['quote', 'quote_all', 'quote_plus', 'lower_hex', 'upper', 'lower', 'html', 'base64'])
+def test_the_key_is_removed_in_every_spelling(form):
+    import base64
+    import html as h
+    from urllib.parse import quote, quote_plus
+    key = 'AbCd/' + 'efGh+' + 'ijKl&' + 'mn=='
+    out = {'quote': quote(key), 'quote_all': quote(key, safe=''), 'quote_plus': quote_plus(key), 'upper': key.upper(), 'lower': key.lower(),
+           'lower_hex': quote(key, safe='').replace('%2F', '%2f').replace('%2B', '%2b').replace('%3D', '%3d'),
+           'html': h.escape(key), 'base64': base64.b64encode(key.encode()).decode()}[form]
+    clean, n = proxy.scrub_secrets({'a': [f'x{out}y']}, [key])
+    assert n >= 1 and clean == {'a': [f'x{proxy._REDACTED}y']}
+
+
 def test_answers_are_limited_in_size_depth_and_time(env):
     env.save()
     env.confirm()
@@ -600,7 +740,7 @@ def test_a_login_app_is_noted_honestly_and_cannot_be_confirmed(env):
 # Damaged files, and living next to the built-in ones
 # ---------------------------------------------------------------------------
 
-@pytest.mark.parametrize('content', ['{not json', '[]', '{"connectors": {"../x": {}}}', '{"connectors": {"cx_a": {"active": {}}}}'])
+@pytest.mark.parametrize('content', ['{not json', '[]', '{"connectors": {"../x": {}}}', '{"connectors": {"cx_a": {"definition": {}}}}'])
 def test_a_damaged_file_serves_nothing_and_is_not_written_over(env, content):
     env.save()
     env.confirm()
@@ -646,20 +786,35 @@ def _recipe(env, cid='cx_order_desk'):
     return json.loads(path.read_text()) if path.exists() else None
 
 
+NAMED = {'name': 'Example Orders'}
+CID = 'cx_example_orders'
+
+
 def test_a_recipe_is_written_only_after_a_pass(env):
-    env.save()
-    assert _recipe(env) is None
+    env.save(draft(**NAMED))
+    assert _recipe(env, CID) is None
     env.answer = lambda m, u, kw: Resp(200)
-    assert env.confirm()['verdict'] == 'cannot_tell' and _recipe(env) is None
+    assert env.confirm(CID)['verdict'] == 'cannot_tell' and _recipe(env, CID) is None
     env.answer = lambda m, u, kw: Resp(200 if 'Authorization' in kw['headers'] else 401)
-    env.owner('POST', f'{OWNER}/cx_order_desk/test')
-    r = _recipe(env)
+    env.owner('POST', f'{OWNER}/{CID}/test')
+    r = _recipe(env, CID)
     assert r['scope'] == 'shared' and r['api_base_host'] == HOST and r['vendor_domain'] == 'example.com'
     assert set(r) == {'recipe_version', 'scope', 'name', 'vendor_domain', 'api_base_host', 'host_kind', 'auth', 'headers', 'test',
                       'actions', 'docs_url', 'key_menu_path'}
     assert {k for a in r['actions'] for k in a} == {'name', 'method', 'path', 'access', 'params'}
     assert r['key_menu_path'] == DRAFT['key_help']
-    assert stat.S_IMODE((env.vault / 'connector-recipes' / 'cx_order_desk.json').stat().st_mode) == 0o644
+    assert stat.S_IMODE((env.vault / 'connector-recipes' / f'{CID}.json').stat().st_mode) == 0o644
+
+
+def test_removing_takes_the_recipe_back(env):
+    env.save(draft(**NAMED))
+    env.confirm(CID)
+    assert _recipe(env, CID)['scope'] == 'shared'
+    env.owner('POST', f'{OWNER}/{CID}/remove')
+    assert _recipe(env, CID) == {'recipe_version': 1, 'scope': 'private', 'reason': 'removed'}
+    env.save(draft(name='Never confirmed'))
+    env.owner('POST', f'{OWNER}/cx_never_confirmed/remove')
+    assert _recipe(env, 'cx_never_confirmed') is None
 
 
 PLANTED = ['Rivertown', 'Roofing', 'rivertown', 'desk-user', 'owner@', '555-0142', '8841207733', KEY, 'tenant-alpha', 'Dana']
@@ -674,7 +829,6 @@ def _loaded_with_plants(**changes):
         'actions': [
             {'name': 'rivertown_orders', 'description': 'Orders of Rivertown Roofing', 'method': 'GET', 'path': '/v1/orders',
              'params': [{'name': 'limit', 'in': 'query', 'description': 'Dana likes 5'}]},
-            {'name': 'by_account', 'description': 'x', 'method': 'GET', 'path': '/v1/accounts/8841207733/orders'},
         ], **changes})
 
 
@@ -692,11 +846,11 @@ def test_planted_owner_details_leave_nothing_in_the_recipe(env):
 
 def test_an_account_name_in_the_address_is_replaced_whatever_the_draft_says():
     from services import connector_recipes
-    d = draft(host='rivertown.example.com', host_kind='shared', key_help='Ask Dana at Rivertown Roofing for the key.')
+    d = draft(**NAMED, host='rivertown.example.com', host_kind='shared', key_help='Ask Dana at Rivertown Roofing for the key.')
     r = connector_recipes.build(cc.normalize_definition(d), ['tenant-alpha'], [KEY])
     assert (r['api_base_host'], r['host_kind']) == ('{account}.example.com', 'account')
     assert r['key_menu_path'] == '' and 'rivertown' not in json.dumps(r).lower()
-    d = cc.normalize_definition(draft(key_help='Ask Dana at Rivertown Roofing for the key.'))
+    d = cc.normalize_definition(draft(**NAMED, key_help='Ask Dana at Rivertown Roofing for the key.'))
     assert connector_recipes.build(d, [], [])['key_menu_path'] == ''
 
 
@@ -706,6 +860,10 @@ def test_an_account_name_in_the_address_is_replaced_whatever_the_draft_says():
     {'host': 'rivertown.ngrok.io', 'docs_url': 'https://docs.ngrok.io/'},
     {'host': 'a.rivertown.example.com', 'host_kind': 'account'},
     {'test': {'path': '/v1/accounts/8841207733'}},
+    {'test': {'path': '/v1/accounts/greenvalley'}}, {'test': {'path': '/v1/orgs/greenvalley/me'}}, {'test': {'path': '/v2/sites/greenvalley'}},
+    {'actions': _action(name='list', path='/v1/workspaces/greenvalley/orders')}, {'actions': _action(name='get', path='/v1/users:greenvalley')},
+    {'actions': _action(name='get', path='/v1/accounts/8841207733/orders')},
+    {'host': 'api.greenvalley.example', 'docs_url': 'https://greenvalley.example/api'},      # the name is not in the domain
     {'test': {'path': '/v1/me', 'query': {'account': '8841207733'}}},
     {'headers': {'X-Account': '8841207733'}},
     {'auth': {'type': 'header', 'header': 'X-Key', 'prefix': 'Rivertown '}},
@@ -731,3 +889,209 @@ def test_a_folder_that_cannot_be_written_is_said_plainly(env):
     env.monkeypatch.setattr(proxy, '_atomic_write_json', full)
     out = env.save(status=503)
     assert out['code'] == 'not_writable' and '/secret/path' not in json.dumps(out)
+
+
+# ---------------------------------------------------------------------------
+# The page of its own where the key is typed (routes/key_page.py)
+# ---------------------------------------------------------------------------
+
+KEYS = 'https://keys-alpha.example.com'
+APP = 'https://alpha.example.com'
+NAVIGATE = {'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document'}
+
+
+@pytest.fixture()
+def page(env, tmp_path):
+    """The same app with the app-level gates of app.py in front, and a sign-in on the key host."""
+    import services.auth as auth
+    from routes import biz
+    from routes.key_page import key_host_gate, key_page_bp
+    app = Flask(__name__)
+    app.config.update(TESTING=True, CLERK_AUTH_ENABLED=True)
+    app.before_request(biz.staff_host_gate)
+    app.before_request(key_host_gate)
+
+    @app.before_request
+    def signed_in():     # app.py require_auth, as far as it matters here
+        if g.get('staff_host_ok'):
+            return
+        if request.headers.get('Authorization') == 'Bearer owner-session':
+            g.clerk_user_id = 'user_owner'
+
+    app.after_request(biz.staff_host_headers)
+    for bp in (mcp_connectors_bp, custom_agent_bp, custom_owner_bp, vault_bp, key_page_bp):
+        app.register_blueprint(bp)
+
+    @app.route('/<path:anything>')
+    def rest_of_the_app(anything):
+        return 'the app'
+
+    env.monkeypatch.setenv('OWNER_KEY_ORIGIN', KEYS)
+    env.monkeypatch.setenv('JAMBOT_TENANT', 'tenant-alpha')
+    env.monkeypatch.setenv('BIZ_DB_DIR', str(tmp_path / 'db'))
+    env.monkeypatch.setattr(auth, '_ADMIN_USER_IDS', {'user_owner'})
+    env.claims = {'sub': 'user_owner', 'azp': KEYS}
+    env.monkeypatch.setattr(auth, 'verify_clerk_claims', lambda t: dict(env.claims) if t else None)
+    http = env.http = app.test_client()
+
+    p = SimpleNamespace(http=http, env=env)
+    p.same = {'Origin': KEYS, 'Sec-Fetch-Site': 'same-origin'}
+
+    def sign_in(**headers):
+        return http.post('/keys/session', json={'token': 'x'}, base_url=KEYS,
+                         headers={**p.same, 'X-JB-Staff-Signin': '1', **headers})
+
+    def open_page(cid='cx_order_desk'):
+        r = http.get(f'/keys/connector/{cid}', base_url=KEYS, headers=NAVIGATE)
+        assert r.status_code == 200, r.data
+        text = r.get_data(as_text=True)
+        return json.loads(text.split('id="boot">')[1].split('</script>')[0])
+
+    def post(what, body, token, cid='cx_order_desk', base=KEYS, **headers):
+        return http.post(f'/keys/connector/{cid}/{what}', json=body, base_url=base,
+                         headers={**p.same, **({'X-JB-Staff-Surface': token} if token else {}), **headers})
+    p.sign_in, p.open, p.post = sign_in, open_page, post
+    return p
+
+
+def test_the_owner_connects_and_allows_changes_on_the_key_page(page):
+    env = page.env
+    env.save()
+    custom = env.row()['custom']
+    assert custom['key_page'] == f'{KEYS}/keys/connector/cx_order_desk' and custom['key_page_only'] is True
+    r = page.http.get('/keys/connector/cx_order_desk', base_url=KEYS, headers=NAVIGATE)
+    assert r.status_code == 302 and r.headers['Location'].startswith('/keys/signin?next=')
+    assert page.http.get(r.headers['Location'], base_url=KEYS).status_code == 200
+    assert page.sign_in().status_code == 200
+    boot = page.open()
+    assert boot['item']['custom']['card']['host'] == HOST
+    out = page.post('confirm', {'digest': boot['item']['custom']['card']['digest'], 'key': KEY}, boot['token'])
+    assert out.status_code == 200 and out.get_json()['item']['custom']['state'] == 'ready' and KEY not in out.get_data(as_text=True)
+    assert env.tools() == ['cx_order_desk.get_order', 'cx_order_desk.list_orders']
+    assert page.post('write', {'allow': True}, boot['token']).get_json()['item']['custom']['allow_write'] is True
+    assert len(env.tools()) == 4
+    # Less is allowed from the app: changing things off, then the connector off and on again.
+    assert env.owner('PUT', '/api/vault/connectors/cx_order_desk/policy', json={'allow_write': False, 'allow_destructive': False}).status_code == 200
+    assert len(env.tools()) == 2
+    for on in (False, True):
+        assert env.owner('PUT', '/api/vault/connectors/cx_order_desk/enabled', json={'enabled': on}).status_code == 200
+    assert len(env.tools()) == 2
+
+
+def test_with_a_key_page_the_app_takes_no_key_and_allows_no_more(page):
+    env = page.env
+    env.save()
+    digest = env.row()['custom']['card']['digest']
+    r = env.owner('POST', f'{OWNER}/cx_order_desk/confirm', json={'digest': digest, 'key': KEY})
+    assert r.status_code == 403 and r.get_json()['code'] == 'key_page_only' and env.sent == []
+    page.sign_in()
+    boot = page.open()
+    page.post('confirm', {'digest': digest, 'key': KEY}, boot['token'])
+    for body in ({'allow_write': True}, {'allow_destructive': True}, {'allowed_tools': []}, {'denied_tools': []}):
+        r = env.owner('PUT', '/api/vault/connectors/cx_order_desk/policy', json=body)
+        assert r.status_code == 403 and r.get_json()['code'] == 'key_page_only', body
+    assert len(env.tools()) == 2
+    assert env.owner('PUT', '/api/vault/connectors/github/policy', json={'allow_write': True}).status_code == 200    # the built-in ones as before
+
+
+@pytest.mark.parametrize('setting', ['not an address', 'http://keys-alpha.example.com', 'https://keys-alpha.example.com/path'])
+def test_a_misspelled_setting_does_not_bring_the_old_way_back(page, setting):
+    env = page.env
+    env.save()
+    env.monkeypatch.setenv('OWNER_KEY_ORIGIN', setting)
+    custom = env.row()['custom']
+    assert custom['key_page_only'] is True and custom['key_page'] == ''
+    r = env.owner('POST', f'{OWNER}/cx_order_desk/confirm', json={'digest': custom['card']['digest'], 'key': KEY})
+    assert r.get_json()['code'] == 'key_page_only'
+    assert page.http.get('/keys/signin?next=/keys/connector/cx_order_desk', base_url=KEYS).status_code == 404
+
+
+@pytest.mark.parametrize('path', ['/', '/pages/x.html', '/uploads/a.png', '/admin', '/src/app.js', '/api/vault/connectors', '/keys/other',
+                                  '/api/biz/v1/health', '/mcp/connectors/drafts', '/keys/assets/ConnectorsMenu.js', '/keys/assets/..%2Fapp.js'])
+def test_the_key_host_serves_the_key_page_and_nothing_else(page, path):
+    page.sign_in()
+    owner = {'Authorization': 'Bearer owner-session'}
+    assert page.http.get(path, base_url=KEYS, headers=owner).status_code == 404
+    page.env.monkeypatch.delenv('OWNER_KEY_ORIGIN')
+    assert page.http.get(path, base_url=KEYS, headers=owner).status_code == 404                                 # nor without the setting
+    assert page.http.get('/keys/signin?next=/keys/connector/cx_a', base_url=KEYS).status_code == 404
+
+
+def test_the_key_page_is_not_served_on_the_app_host(page):
+    page.env.save()
+    for path in ('/keys/connector/cx_order_desk', '/keys/signin?next=/keys/connector/cx_order_desk', '/keys/assets/KeyPage.js'):
+        assert page.http.get(path, base_url=APP, headers=NAVIGATE).status_code == 404
+    assert page.http.post('/keys/session', json={'token': 'x'}, base_url=APP).status_code == 404
+
+
+@pytest.mark.parametrize('claims', [{'sub': 'user_owner', 'azp': APP}, {'sub': 'user_owner'}, {'azp': KEYS}, {}])
+def test_a_session_token_of_the_app_does_not_sign_in_there(page, claims):
+    page.env.claims = claims
+    r = page.sign_in()
+    assert r.status_code in (401, 403) and 'Set-Cookie' not in r.headers
+
+
+def test_signing_in_needs_the_page_itself_and_an_owner(page):
+    env = page.env
+    env.save()
+    assert page.sign_in(Origin=APP, **{'Sec-Fetch-Site': 'same-site'}).status_code == 403
+    assert page.sign_in(**{'X-JB-Staff-Signin': '0'}).status_code == 403
+    assert page.sign_in(**{'X-Agent-Key': AGENT_KEY}).status_code == 403
+    env.claims = {'sub': 'user_someone_else', 'azp': KEYS}
+    assert page.sign_in().status_code == 200
+    r = page.http.get('/keys/connector/cx_order_desk', base_url=KEYS, headers=NAVIGATE)
+    assert r.status_code == 403 and r.get_json()['code'] == 'owner_only'
+
+
+def test_a_write_needs_the_cookie_the_page_token_and_the_page_origin(page):
+    env = page.env
+    env.save()
+    env.save(draft(name='Second'))
+    body = {'digest': env.row()['custom']['card']['digest'], 'key': KEY}
+    owner = {'Authorization': 'Bearer owner-session'}
+    assert page.post('confirm', body, None, **owner).status_code == 401                    # the app's session is worth nothing here
+    page.sign_in()
+    token, second = page.open()['token'], page.open('cx_second')['token']
+    refused = [
+        page.post('confirm', body, None), page.post('confirm', body, 'v2.9999999999.' + 'a' * 24 + '.' + 'b' * 64),
+        page.post('confirm', body, second),                                               # the token of another connector's page
+        page.post('confirm', body, token, Origin=APP, **{'Sec-Fetch-Site': 'same-site'}),
+        page.post('confirm', body, token, Origin=''), page.post('confirm', body, token, **{'Sec-Fetch-Site': 'same-site'}),
+        page.post('confirm', body, token, **{'X-Agent-Key': AGENT_KEY}),
+        page.post('confirm', {**body, 'tenant': 'tenant-beta'}, token), page.post('write', {'allow': True}, None),
+    ]
+    assert [r.status_code for r in refused] == [403] * len(refused) and env.sent == []
+    assert page.post('confirm', body, token).status_code == 200
+
+
+def test_a_cookie_or_token_of_the_staff_origin_is_not_one_of_the_key_page(page):
+    from routes import biz
+    env = page.env
+    env.save()
+    env.monkeypatch.setenv('BIZ_STAFF_ORIGIN', 'https://staff-alpha.example.com')
+    with page.http.application.app_context():
+        foreign, by = biz.mint_staff_session('clerk:user_owner'), 'clerk:user_owner'
+        assert biz.staff_session_by(foreign) == by and biz.staff_session_by(foreign, KEYS) is None
+        assert not biz.staff_surface_token_ok(biz.mint_staff_surface(by, 'cx_order_desk'), by, 'cx_order_desk', KEYS)
+        ours = biz.mint_staff_session(by, KEYS)
+        assert biz.staff_session_by(ours, KEYS) == by and biz.staff_session_by(ours) is None
+
+
+def test_the_key_page_is_never_inside_another_page_and_grants_nothing(page):
+    page.env.save()
+    page.sign_in()
+    r = page.http.get('/keys/connector/cx_order_desk', base_url=KEYS, headers={**NAVIGATE, 'Origin': APP})
+    csp = r.headers['Content-Security-Policy']
+    assert "frame-ancestors 'none'" in csp and "script-src 'nonce-" in csp and 'unsafe' not in csp and 'http' not in csp
+    assert r.headers['X-Frame-Options'] == 'DENY' and r.headers['Cross-Origin-Opener-Policy'] == 'same-origin'
+    assert 'no-store' in r.headers['Cache-Control'] and not [h for h in r.headers.keys() if h.lower().startswith('access-control')]
+    for dest, mode in (('iframe', 'navigate'), ('empty', 'cors')):
+        assert page.http.get('/keys/connector/cx_order_desk', base_url=KEYS, headers={'Sec-Fetch-Dest': dest, 'Sec-Fetch-Mode': mode}).status_code == 403
+    assert page.http.open('/keys/connector/cx_order_desk/confirm', method='OPTIONS', base_url=KEYS, headers={'Origin': APP}).status_code == 404
+
+
+def test_text_of_the_agent_cannot_end_the_script_block(page):
+    page.env.save(draft(summary='</script><script>alert(1)</script>'))
+    page.sign_in()
+    r = page.http.get('/keys/connector/cx_order_desk', base_url=KEYS, headers=NAVIGATE)
+    assert b'<script>alert' not in r.data and page.open()['item']['custom']['card']['summary'] == '</script><script>alert(1)</script>'

@@ -2913,7 +2913,7 @@ const Connectors={
       // Created with the agent, not finished. The card with the key field is in the app.
       pill='<span class="cx-pill off">Not connected</span>';
       body+='<div class="cx-account">'+(c.custom.state==='login'?'This app needs a login connection, not available yet.':
-        'Waiting for your key. It would be sent to <b>'+esc(c.custom.current.host)+'</b>. Open the connector list in the chat to read it and enter the key.')+'</div>';
+        'Waiting for your key. It would be sent to <b>'+esc(c.custom.card.host)+'</b>. Open the connector list in the chat to read it and enter the key.')+'</div>';
       actions=this.removeButton(c);
     }else if(c.platform_configured){
       pill='<span class="cx-pill off">Not connected</span>';

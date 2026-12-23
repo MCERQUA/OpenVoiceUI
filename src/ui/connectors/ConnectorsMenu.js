@@ -12,7 +12,8 @@
 (function (root) {
     'use strict';
 
-    // Connectors the owner creates with their agent (card, key field, button): CreateConnector.js
+    // Connectors the owner creates with their agent (card, key field, button) and the two
+    // helpers for untrusted text: CreateConnector.js
     const create = root && root.CreateConnectorLib
         ? root.CreateConnectorLib
         : (typeof require === 'function' ? require('./CreateConnector.js') : null);
@@ -41,21 +42,7 @@
         netlify_connect: 'netlify'
     };
 
-    function escapeHtml(value) {
-        return String(value == null ? '' : value)
-            .replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;')
-            .replace(/"/g, '&quot;')
-            .replace(/'/g, '&#39;');
-    }
-
-    function safeExternalUrl(url) {
-        if (typeof url !== 'string') return '';
-        const trimmed = url.trim();
-        if (trimmed.startsWith('https://')) return trimmed;
-        return '';
-    }
+    const { escapeHtml, safeExternalUrl } = create;
 
     /**
      * Pure helper: normalize connector & plugin payloads from /api/vault/connectors
@@ -1076,7 +1063,7 @@
             }
         };
 
-        return create.extend(ctrl, { win, doc, escapeHtml, safeExternalUrl });
+        return create.extend(ctrl, { win, doc });
     }
 
     const exported = {

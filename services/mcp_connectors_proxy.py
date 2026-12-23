@@ -32,6 +32,7 @@ import base64
 import contextlib
 import dataclasses
 import fcntl
+import html
 import json
 import logging
 import os
@@ -42,7 +43,7 @@ import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
-from urllib.parse import quote, urlparse, urlunparse
+from urllib.parse import quote, quote_plus, urlparse, urlunparse
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -535,7 +536,8 @@ def _expand_secret_variants(secrets: list[str]) -> list[str]:
         s = raw.strip()
         if len(s) < 6:
             continue
-        candidates = [s, quote(s, safe='')]
+        encoded = [quote(s, safe=''), quote(s), quote_plus(s), quote_plus(s, safe='/')]
+        candidates = [s, *encoded, html.escape(s)]
         try:
             b64 = base64.b64encode(s.encode('utf-8')).decode('ascii')
             if len(b64) >= 8:
@@ -562,10 +564,10 @@ def scrub_secrets(value: Any, secrets: list[str]) -> tuple[Any, int]:
         nonlocal trips
         out = text
         for v in variants:
-            if v in out:
-                count = out.count(v)
-                out = out.replace(v, _REDACTED)
-                trips += count
+            # Any letter case: %2f for %2F, or an app that answers in capitals.
+            if v.lower() in out.lower():
+                out, n = re.subn(re.escape(v), _REDACTED, out, flags=re.IGNORECASE)
+                trips += n
         if _BEARER_ECHO_RE.search(out):
             out, n = _BEARER_ECHO_RE.subn(f'Bearer {_REDACTED}', out)
             trips += n
@@ -590,7 +592,7 @@ def scrub_secrets(value: Any, secrets: list[str]) -> tuple[Any, int]:
 
 def _contains_any_secret(serialized: str, secrets: list[str]) -> bool:
     for v in _expand_secret_variants(secrets):
-        if v in serialized:
+        if v.lower() in serialized.lower():
             return True
     return False
 

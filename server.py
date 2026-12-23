@@ -343,6 +343,8 @@ app.register_blueprint(mcp_connectors_bp)
 from routes.custom_connectors import custom_agent_bp, custom_owner_bp
 app.register_blueprint(custom_agent_bp)
 app.register_blueprint(custom_owner_bp)
+from routes.key_page import key_page_bp
+app.register_blueprint(key_page_bp)
 
 # Camera Capture — flagship photo/album system (CompanyCam competitor)
 from routes.capture import capture_bp

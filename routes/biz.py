@@ -221,20 +221,23 @@ _secret_lock = threading.Lock()
 _secrets: dict = {}
 
 
-def staff_origin() -> str | None:
+# The functions below that take `so` also serve a second protected origin (routes/key_page.py): same sign-in,
+# same cookie, same page token, each signed for its own origin and worth nothing on the other one.
+
+def staff_origin(setting: str = 'BIZ_STAFF_ORIGIN') -> str | None:
     """The configured staff origin ('https://crt-staff-<tenant>.jam-bot.com'), or None (no staff surface)."""
-    raw = (os.getenv('BIZ_STAFF_ORIGIN') or '').strip().rstrip('/')
+    raw = (os.getenv(setting) or '').strip().rstrip('/')
     if not raw:
         return None
     u = urlparse(raw)
     if u.scheme not in ('https', 'http') or not u.netloc or u.path or u.query:
-        logger.error('biz: BIZ_STAFF_ORIGIN %r is not an origin; the staff surface is off', raw[:80])
+        logger.error('biz: %s %r is not an origin; that surface is off', setting, raw[:80])
         return None
     return f'{u.scheme}://{u.netloc.lower()}'
 
 
-def is_staff_host() -> bool:
-    so = staff_origin()
+def is_staff_host(so: str | None = None) -> bool:
+    so = so or staff_origin()
     return bool(so) and (request.host or '').lower() == urlparse(so).netloc
 
 
@@ -268,13 +271,13 @@ def _mac(*parts) -> str:
     return hmac.new(_surface_secret(), '|'.join(str(p) for p in parts).encode(), hashlib.sha256).hexdigest()
 
 
-def mint_staff_surface(by: str, sandbox: str | None) -> str:
+def mint_staff_surface(by: str, sandbox: str | None, so: str | None = None) -> str:
     exp = int(time.time()) + STAFF_SURFACE_TTL_S
     rnd = secrets.token_hex(12)
-    return f'v2.{exp}.{rnd}.{_mac("page", "v2", staff_origin(), by, sandbox or "", exp, rnd)}'
+    return f'v2.{exp}.{rnd}.{_mac("page", "v2", so or staff_origin(), by, sandbox or "", exp, rnd)}'
 
 
-def staff_surface_token_ok(token, by, sandbox) -> bool:
+def staff_surface_token_ok(token, by, sandbox, so=None) -> bool:
     """Minted for THIS staff user, THIS sandbox and THIS staff origin, and unexpired."""
     try:
         v, exp, rnd, mac = str(token).split('.')
@@ -285,17 +288,17 @@ def staff_surface_token_ok(token, by, sandbox) -> bool:
         return False
     if exp < time.time():
         return False
-    return hmac.compare_digest(mac, _mac('page', 'v2', staff_origin(), by, sandbox or '', exp, rnd))
+    return hmac.compare_digest(mac, _mac('page', 'v2', so or staff_origin(), by, sandbox or '', exp, rnd))
 
 
-def mint_staff_session(by: str) -> str:
+def mint_staff_session(by: str, so: str | None = None) -> str:
     exp = int(time.time()) + STAFF_SURFACE_TTL_S
     rnd = secrets.token_hex(12)
     who = by.encode().hex()
-    return f's2.{exp}.{rnd}.{who}.{_mac("session", "s2", staff_origin(), by, exp, rnd)}'
+    return f's2.{exp}.{rnd}.{who}.{_mac("session", "s2", so or staff_origin(), by, exp, rnd)}'
 
 
-def staff_session_by(cookie) -> str | None:
+def staff_session_by(cookie, so=None) -> str | None:
     """Who the `__Host-jb_staff` cookie names, if this tenant's secret signed it for THIS origin and unexpired."""
     try:
         v, exp, rnd, who, mac = str(cookie or '').split('.')
@@ -307,12 +310,12 @@ def staff_session_by(cookie) -> str | None:
         return None
     if exp < time.time():
         return None
-    if not hmac.compare_digest(mac, _mac('session', 's2', staff_origin(), by, exp, rnd)):
+    if not hmac.compare_digest(mac, _mac('session', 's2', so or staff_origin(), by, exp, rnd)):
         return None
     return by if by.startswith(('clerk:', 'local:')) else None
 
 
-def _site_refusal():
+def _site_refusal(so=None):
     """A write on the staff origin comes from the staff origin's own page: never another site's, never opaque."""
     site = request.headers.get('Sec-Fetch-Site')
     if site is not None and site != 'same-origin':
@@ -320,7 +323,7 @@ def _site_refusal():
     origin = request.headers.get('Origin')
     if origin == 'null':
         return 'Staff changes come only from the staff origin\'s own pages (opaque origin)'
-    if origin and origin.rstrip('/').lower() != staff_origin():
+    if origin and origin.rstrip('/').lower() != (so or staff_origin()):
         return 'Staff changes come only from the staff origin\'s own pages (Origin)'
     return None
 
@@ -401,19 +404,19 @@ def _safe_next(raw) -> str:
     return _STAFF_PAGE_PREFIX + 'cca-crt-book.html'
 
 
-def staff_signin_page():
+def staff_signin_page(title='Staff sign-in', ask='Sign in to open the staff pages.', next_url=None, session=None):
     """GET <staff origin>/api/biz/v1/crt/staff/signin?next=<staff page>: Clerk sign-in ON the staff origin, then
     the session token Clerk mints here (azp = the staff origin) is exchanged for the httpOnly staff cookie."""
     nonce = secrets.token_urlsafe(18)
     fapi = _clerk_fapi()
     pk = (os.getenv('CLERK_PUBLISHABLE_KEY') or os.getenv('VITE_CLERK_PUBLISHABLE_KEY', '')).strip()
-    boot = json.dumps({'next': _safe_next(request.args.get('next')), 'pk': pk, 'fapi': fapi,
-                       'session': _STAFF_PAGE_PREFIX + 'session'}).replace('</', '<\\/')
+    boot = json.dumps({'next': next_url or _safe_next(request.args.get('next')), 'pk': pk, 'fapi': fapi, 'ask': ask,
+                       'session': session or _STAFF_PAGE_PREFIX + 'session'}).replace('</', '<\\/')
     page = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>Staff sign-in</title>
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>{title}</title>
 <style>body{{font:16px system-ui,sans-serif;margin:0;padding:24px;background:#f8fafc;color:#0f172a}}
 main{{max-width:420px;margin:0 auto}}p{{line-height:1.5}}</style></head><body><main>
-<h1>Staff sign-in</h1><p id="msg">Checking your sign-in&hellip;</p><div id="signin"></div></main>
+<h1>{title}</h1><p id="msg">Checking your sign-in&hellip;</p><div id="signin"></div></main>
 <script nonce="{nonce}">
 (function () {{
   var B = {boot};
@@ -439,7 +442,7 @@ main{{max-width:420px;margin:0 auto}}p{{line-height:1.5}}</style></head><body><m
   s.onload = function () {{
     window.Clerk.load().then(function () {{
       if (!window.Clerk.session) {{
-        say('Sign in to open the staff pages.');
+        say(B.ask);
         window.Clerk.mountSignIn(document.getElementById('signin'), {{forceRedirectUrl: location.href}});
         return;
       }}
@@ -459,14 +462,14 @@ main{{max-width:420px;margin:0 auto}}p{{line-height:1.5}}</style></head><body><m
         f"worker-src 'self' blob:; form-action 'self' {src}; base-uri 'none'; frame-ancestors 'none'"))
 
 
-def staff_session_exchange():
+def staff_session_exchange(so=None):
     """POST <staff origin>/api/biz/v1/crt/staff/session {token}: a Clerk session JWT minted FOR THE STAFF ORIGIN
     (azp == BIZ_STAFF_ORIGIN) becomes the httpOnly staff cookie. A JWT a canvas page got (azp = the tenant
     origin), a JWT without azp, or any request not from the staff origin's own page is refused (R1)."""
-    so = staff_origin()
-    if not so or not is_staff_host():
+    so = so or staff_origin()
+    if not so or not is_staff_host(so):
         return _fail(404, 'not_found', 'Not found')
-    why = _site_refusal()
+    why = _site_refusal(so)
     if why or request.headers.get('X-JB-Staff-Signin') != '1':
         return _fail(403, 'staff_signin_refused', why or 'Sign in from the staff sign-in page')
     body = request.get_json(silent=True)
@@ -488,7 +491,7 @@ def staff_session_exchange():
         by = 'local:owner'                    # single-user local install: no Clerk, everything is the owner
     resp = jsonify({'ok': True, 'by': by})
     resp.status_code = 200
-    resp.set_cookie(STAFF_COOKIE, mint_staff_session(by), max_age=STAFF_SURFACE_TTL_S, path='/',
+    resp.set_cookie(STAFF_COOKIE, mint_staff_session(by, so), max_age=STAFF_SURFACE_TTL_S, path='/',
                     secure=True, httponly=True, samesite='Strict')
     return resp
 

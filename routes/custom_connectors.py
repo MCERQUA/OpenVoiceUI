@@ -10,13 +10,15 @@ Owner side (signed-in owner session; a request with X-Agent-Key is refused):
   POST /api/vault/connectors/custom/<id>/test        run the test again with the saved key
   POST /api/vault/connectors/custom/<id>/remove      hide it (kept, can be undone)
   POST /api/vault/connectors/custom/<id>/restore     undo that
-  POST /api/vault/connectors/custom/<id>/discard     turn down a proposed change
 
 On/off and "may change things" use the existing /api/vault/connectors/<id>/enabled and /policy.
+With OWNER_KEY_ORIGIN set, confirm here is refused: keys are typed on their own page (routes/key_page.py).
 """
 from __future__ import annotations
 
 import logging
+
+from urllib.parse import urlparse
 
 from flask import Blueprint, current_app, g, jsonify, request
 
@@ -100,7 +102,9 @@ def _owner_only():
     if current_app.config.get('CLERK_AUTH_ENABLED', _auth._CLERK_CONFIGURED):
         if not getattr(g, 'clerk_user_id', None) or not request.headers.get('Authorization', '').startswith('Bearer '):
             return _refuse(403, 'owner_only', 'Please sign in again, then try once more.')
-    if request.headers.get('Sec-Fetch-Site', 'same-origin') != 'same-origin':
+    # Plain http and older browsers send no Sec-Fetch-Site; every browser names the origin of a POST.
+    site = request.headers.get('Sec-Fetch-Site')
+    if site != 'same-origin' and (site is not None or urlparse(request.headers.get('Origin', '')).netloc != request.host):
         return _refuse(403, 'owner_only', 'This can only be done from the app itself.')
     if _has_tenant_param():
         return _refuse(403, 'tenant_param_refused', 'A tenant parameter is never accepted.')
@@ -136,6 +140,9 @@ def create_request():
 
 @custom_owner_bp.route('/<cid>/confirm', methods=['POST'])
 def confirm(cid):
+    from routes.key_page import needs_key_page
+    if needs_key_page():
+        return _refuse(403, 'key_page_only', 'Keys are entered on their own page. Open it from the connector.')
     body = request.get_json(silent=True)
     return _run(_custom.confirm, cid, body if isinstance(body, dict) else {}, _http_override())
 
@@ -153,8 +160,3 @@ def remove(cid):
 @custom_owner_bp.route('/<cid>/restore', methods=['POST'])
 def restore(cid):
     return _run(_custom.restore, cid)
-
-
-@custom_owner_bp.route('/<cid>/discard', methods=['POST'])
-def discard(cid):
-    return _run(_custom.discard_draft, cid)

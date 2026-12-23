@@ -1,0 +1,185 @@
+"""routes/key_page.py: the page where an owner types a key, on an address of its own.
+
+Why it is not in the app: canvas pages are written by the agent and run on the app's origin with the
+owner's session. A script in one of them can read a field the owner types into, and can press the
+buttons the owner can press. What must be the owner's alone therefore needs another origin.
+
+  OWNER_KEY_ORIGIN=https://keys-<tenant>.example.com
+
+  set      On that host this app serves the paths below and nothing else, and the app itself no longer
+           takes keys or widens what a connector of the owner's own may do (needs_key_page()).
+  not set  Nothing changes in the app (self-hosted: the key is typed there, as for the built-in ones).
+           A host called keys-* answers 404 to everything, so a DNS name alone never opens the app twice.
+
+  GET  /keys/connector/<id>           the card, the key field, the "may change things" switch
+  POST /keys/connector/<id>/confirm   {digest, key[, username]}
+  POST /keys/connector/<id>/write     {allow}
+  GET  /keys/signin, POST /keys/session, GET /keys/assets/<file>
+
+Signing in, cookie, page token and headers are the ones of the staff origin (routes/biz.py): a session
+token issued to this origin (azp) becomes a host-only httpOnly cookie, and every write also carries a
+token that only the page itself was given. Other key fields can move here as further pages.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import secrets
+from pathlib import Path
+from urllib.parse import quote, urlparse
+
+from flask import Blueprint, Response, current_app, g, jsonify, redirect, request
+
+from routes import biz
+from routes import custom_connectors as _routes
+from services import custom_connectors as _custom
+from services import mcp_connectors_proxy as _proxy
+
+SETTING = 'OWNER_KEY_ORIGIN'
+PREFIX = '/keys/'
+_UI = Path(__file__).resolve().parent.parent / 'src' / 'ui' / 'connectors'
+_ASSETS = {'ConnectorsMenu.css': 'text/css', 'CreateConnector.js': 'text/javascript', 'KeyPage.js': 'text/javascript'}
+
+key_page_bp = Blueprint('key_page', __name__, url_prefix='/keys')
+
+
+def key_origin() -> str | None:
+    so = biz.staff_origin(SETTING)
+    return so if so and so.startswith('https://') else None
+
+
+def needs_key_page() -> bool:
+    """True as soon as the setting is there, also when it is misspelled: then keys can be entered nowhere."""
+    return bool((os.getenv(SETTING) or '').strip())
+
+
+def page_url(cid: str) -> str:
+    return f'{key_origin()}{PREFIX}connector/{cid}' if key_origin() else ''
+
+
+def _refuse(status: int, code: str, message: str):
+    return jsonify({'ok': False, 'code': code, 'error': message}), status
+
+
+def key_host_gate():
+    """App-level before_request, after the staff origin's: the key host serves the key page only, and the
+    key page is served only there."""
+    host = (request.host or '').lower()
+    so = key_origin()
+    here = bool(so) and host == urlparse(so).netloc
+    if here or host.startswith('keys-'):
+        g.staff_host = True                       # biz.staff_host_headers: no framing, no CORS, no caching
+    if here and request.blueprint == key_page_bp.name and request.method in ('GET', 'POST'):
+        g.staff_host_ok = True                    # app.py: signed in by this origin's cookie, checked below
+        g.key_host = True
+        return None
+    if here or host.startswith('keys-') or request.path.startswith(PREFIX):
+        return _refuse(404, 'not_found', 'Not found')
+    return None
+
+
+@key_page_bp.before_request
+def _owner_on_this_page():
+    if not g.get('key_host'):
+        return _refuse(404, 'not_found', 'Not found')
+    if request.headers.get('X-Agent-Key') is not None:
+        return _refuse(403, 'owner_only', 'This page is for the owner, not for the agent.')
+    if _routes._has_tenant_param():
+        return _refuse(403, 'tenant_param_refused', 'A tenant parameter is never accepted.')
+    if _routes._too_large():
+        return _routes._too_large()
+    if request.endpoint in ('key_page.signin', 'key_page.session', 'key_page.asset'):
+        return None
+    so = key_origin()
+    by = biz.staff_session_by(request.cookies.get(biz.STAFF_COOKIE), so)
+    if not by:
+        if request.method == 'GET':
+            return redirect(f'{PREFIX}signin?next={quote(request.path, safe="")}')
+        return _refuse(401, 'signed_out', 'You were signed out. Reload this page.')
+    from services.auth import is_admin_user
+    if by.startswith('clerk:') and not is_admin_user(by[len('clerk:'):]):
+        return _refuse(403, 'owner_only', 'Only the owner of this app can enter keys.')
+    if request.method == 'POST':
+        token = request.headers.get(biz.STAFF_SURFACE_HEADER)
+        if request.headers.get('Origin') != so or biz._site_refusal(so) or \
+                not biz.staff_surface_token_ok(token, by, request.view_args.get('cid'), so):
+            return _refuse(403, 'not_this_page', 'This did not come from this page. Reload it and try again.')
+    g.key_page_by = by
+    return None
+
+
+@key_page_bp.errorhandler(biz.SchemaError)
+def _no_secret(exc):
+    return _refuse(exc.status, exc.code, 'This page cannot check who you are at the moment.')
+
+
+@key_page_bp.route('/signin', methods=['GET'])
+def signin():
+    wanted = request.args.get('next', '')
+    if not re.fullmatch(r'/keys/connector/cx_[a-z0-9_]{1,40}', wanted):
+        return _refuse(404, 'not_found', 'Not found')
+    return biz.staff_signin_page('Sign in', 'Sign in to enter a key. It is the same sign-in as in the app.', wanted, PREFIX + 'session')
+
+
+@key_page_bp.route('/session', methods=['POST'])
+def session():
+    return biz.staff_session_exchange(key_origin())
+
+
+@key_page_bp.route('/assets/<name>', methods=['GET'])
+def asset(name):
+    if name not in _ASSETS:
+        return _refuse(404, 'not_found', 'Not found')
+    return Response((_UI / name).read_bytes(), mimetype=_ASSETS[name])
+
+
+def _item(cid: str) -> dict | None:
+    return next((i for i in _custom.list_items(_routes._tenant())['items'] if i['id'] == cid), None)
+
+
+@key_page_bp.route('/connector/<cid>', methods=['GET'])
+def connector(cid):
+    if request.headers.get('Sec-Fetch-Dest', 'document') != 'document' or request.headers.get('Sec-Fetch-Mode', 'navigate') != 'navigate':
+        return _refuse(403, 'navigation_only', 'This page only opens by itself, never inside another page.')
+    item = _item(cid)
+    if item is None:
+        return _refuse(404, 'not_found', 'This connector is not there any more.')
+    nonce = secrets.token_urlsafe(18)
+    boot = {'item': item, 'token': biz.mint_staff_surface(g.key_page_by, cid, key_origin())}
+    html = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Enter a key</title>
+<link rel="stylesheet" href="{PREFIX}assets/ConnectorsMenu.css"></head>
+<body class="cc-page"><main id="page"></main>
+<script nonce="{nonce}" type="application/json" id="boot">{json.dumps(boot).replace("<", chr(92) + "u003c")}</script>
+<script nonce="{nonce}" src="{PREFIX}assets/CreateConnector.js"></script>
+<script nonce="{nonce}" src="{PREFIX}assets/KeyPage.js"></script></body></html>"""
+    return biz._staff_headers(Response(html, mimetype='text/html'), (
+        f"default-src 'none'; script-src 'nonce-{nonce}'; style-src 'self'; connect-src 'self'; form-action 'none'; "
+        "base-uri 'none'; frame-ancestors 'none'"))
+
+
+def _with_item(answer, cid):
+    """The page draws itself again from what the server says now."""
+    response = current_app.make_response(answer)
+    response.set_data(json.dumps({**response.get_json(), 'item': _item(cid)}))
+    return response
+
+
+@key_page_bp.route('/connector/<cid>/confirm', methods=['POST'])
+def confirm(cid):
+    body = request.get_json(silent=True)
+    return _with_item(_routes._run(_custom.confirm, cid, body if isinstance(body, dict) else {}, _routes._http_override()), cid)
+
+
+@key_page_bp.route('/connector/<cid>/write', methods=['POST'])
+def write(cid):
+    body = request.get_json(silent=True)
+    allow = body.get('allow') if isinstance(body, dict) else None
+    if not isinstance(allow, bool) or not _custom.is_active(_routes._tenant(), cid):
+        return _refuse(400, 'invalid_body', 'That did not work. Reload this page.')
+
+    def change(tenant):
+        _proxy.set_connector_policy(tenant, cid, allow_write=allow, allow_destructive=allow)
+        return {'ok': True}
+    return _with_item(_routes._run(change), cid)
