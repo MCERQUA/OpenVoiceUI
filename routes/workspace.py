@@ -246,10 +246,20 @@ def tree():
     if target is None or not target.exists() or not target.is_dir():
         return jsonify({'dirs': []})
 
+    # As browse does: nothing hidden on the way, and no symlink is followed or listed.
+    if any(_is_hidden(part) for part in rel.split('/') if part):
+        return jsonify({'dirs': []})
+    try:
+        if rel.strip('/'):
+            _ws(rel).iterdir()   # refuses a symlink anywhere on the way
+    except (OSError, UnsafePath):
+        return jsonify({'dirs': []})
+
     try:
         dirs = []
         for item in sorted(target.iterdir(), key=lambda p: p.name.lower()):
-            if item.is_dir() and not _is_hidden(item.name) and not _is_seam(item):
+            if (item.is_dir() and not item.is_symlink() and not _is_hidden(item.name)
+                    and not _is_seam(item)):
                 try:
                     rel_p = str(item.relative_to(WORKSPACE_DIR.resolve()))
                 except ValueError:
@@ -257,7 +267,7 @@ def tree():
                 # Check if this dir has subdirectories (for expand arrow)
                 try:
                     has_subdirs = any(
-                        c.is_dir() and not _is_hidden(c.name) and not _is_seam(c)
+                        c.is_dir() and not c.is_symlink() and not _is_hidden(c.name) and not _is_seam(c)
                         for c in item.iterdir()
                     )
                 except PermissionError:
@@ -322,6 +332,18 @@ def read_file():
         return jsonify({'error': str(e)}), 500
 
 
+@workspace_bp.after_request
+def _raw_is_never_a_page(response):
+    """/raw serves files the agent writes, from the app's own address. Opened directly, an HTML or
+    SVG file would run with the signed-in admin's session; `sandbox` stops that. <img>, <audio> and
+    <video> are unaffected. PDF is left out: the browser's PDF viewer does not run sandboxed."""
+    if request.path == '/api/workspace/raw':
+        response.headers['X-Content-Type-Options'] = 'nosniff'
+        if response.mimetype != 'application/pdf':
+            response.headers['Content-Security-Policy'] = 'sandbox'
+    return response
+
+
 @workspace_bp.route('/api/workspace/raw')
 def raw_file():
     """Serve a raw file (images, audio, video, PDF) with correct content-type."""
@@ -331,7 +353,8 @@ def raw_file():
     if target is None:
         return jsonify({'error': 'Invalid path'}), 400
 
-    if not target.exists():
+    # What browse does not list is not opened either.
+    if any(_is_hidden(part) for part in rel.split('/') if part) or not target.exists():
         return jsonify({'error': 'File not found'}), 404
 
     if target.is_dir():
