@@ -63,7 +63,7 @@ function setup(rows, answers) {
     return ok({ ok: true });
   };
   const ctrl = lib.createConnectorsMenu({ window: win, document: doc, fetch, getToken: async () => 'session' });
-  return { ctrl, calls, sent, els, win, added, state };
+  return { ctrl, calls, sent, els, win, doc, added, state };
 }
 const ok = (body) => ({ ok: true, status: 200, json: async () => body });
 const no = (status, body) => ({ ok: false, status, json: async () => body });
@@ -230,8 +230,16 @@ async function run() {
     /data-cm-toggle="cx_order_desk"/.test(html) && /aria-checked="false" data-cc-write="cx_order_desk"/.test(html) && /It works/.test(html));
 
   s = await show(row(), (url) => (url.endsWith('/confirm') ? no(409, { error: 'This connector changed while you were looking at it.' }) : null));
+  const log = [];
+  const place = { get scrollTop() { return 400; }, set scrollTop(v) { log.push(v); } };
+  s.doc.querySelector = (sel) => (sel === '.cm-drawer-body' ? place : null);
+  const drawAll = s.ctrl.renderAll;
+  s.ctrl.renderAll = function () { log.push('draw'); return drawAll.call(this); };
   await s.ctrl.submitKey(form('cx_order_desk', 'd1', { key: KEY }));
   check('a refusal is shown on the card', /changed while you were looking/.test(s.els['cm-explorer-modal'].innerHTML));
+  check('and the card is drawn from its top, where the refusal is', log.includes(400) && log[log.length - 1] === 'draw', JSON.stringify(log));
+  s.ctrl.closeExplorer();
+  check('a closed window keeps nothing that was typed', s.els['cm-explorer-modal'].innerHTML === '');
 
   // Redraw while typing: the value goes back only into the same definition's field
   const withQuery = async (digestAfter) => {

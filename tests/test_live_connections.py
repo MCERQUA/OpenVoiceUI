@@ -292,6 +292,56 @@ def test_a_proven_connection_does_not_vanish_when_its_source_gives_no_time(env):
     assert state_of(env.rows()['live_google_ads']) == ('unknown', stamp())
 
 
+def test_the_agent_hears_only_what_a_check_found_connected(env):
+    check = Check(True)
+    env.plugin(check)
+    env.says('google_ads', stamp())
+    assert live.set_up(env.app, 'alpha') == []                                 # not waited for, so not claimed
+    env.settle()
+    assert live.set_up(env.app, 'alpha') == ['google_ads', 'housecall_pro']    # nobody opened the list
+    env.clock.s = live.FRESH_S
+    live.set_up(env.app, 'alpha')
+    env.settle()
+    assert check.calls == 1                                                    # a talk looks once an hour, not more
+    env.clock.s = live.SHOWN_S
+    assert live.set_up(env.app, 'alpha') == ['google_ads', 'housecall_pro']
+    env.settle()
+    assert check.calls == 2
+
+
+def test_the_agent_does_not_call_an_unconnected_plugin_connected(env):
+    check = Check(False)
+    env.plugin(check)
+    for _ in range(2):
+        assert live.set_up(env.app, 'alpha') == []
+        env.settle()
+    check.answer = ValueError('no way in')                                     # could not check: nothing is known
+    env.clock.s = live.SHOWN_S
+    live.set_up(env.app, 'alpha')
+    env.settle()
+    assert live.set_up(env.app, 'alpha') == [] and check.calls == 2
+
+
+def test_what_was_connected_stays_named_until_a_check_says_no(env):
+    check = Check(True)
+    env.plugin(check)
+    seen = []
+    for n, answer in enumerate((True, ValueError('no way in'), False)):
+        check.answer, env.clock.s = answer, n * live.SHOWN_S
+        live.set_up(env.app, 'alpha')
+        env.settle()
+        seen.append(live.set_up(env.app, 'alpha'))
+    assert seen == [['housecall_pro'], ['housecall_pro'], []]
+
+
+def test_the_agent_of_another_account_hears_nothing_of_it(env):
+    env.says('google_ads', stamp())
+    for tenant in ('alpha', 'beta', None):
+        live.set_up(env.app, tenant)
+    env.settle()
+    assert [live.set_up(env.app, t) for t in ('alpha', 'beta', None)] == [['google_ads'], [], []]
+
+
 def test_the_page_is_told_to_look_again_while_only_our_own_sources_are_asked(env):
     env.says('google_ads', stamp())
     first = env.client.get('/api/vault/connectors').get_json()

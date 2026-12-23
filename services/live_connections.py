@@ -139,11 +139,11 @@ def _run(app, record: dict, check) -> None:
             record['seen'] = show or (answer is None and record['seen'])      # once proven, it does not vanish unsaid
 
 
-def _look(app, key, check) -> dict:
+def _look(app, key, check, fresh=FRESH_S) -> dict:
     """What is known now; starts a check when that is old. Never waits for one."""
     with _lock:
         record = _records.setdefault(key, {'started': None, 'tried': None, 'answer': None, 'at': '', 'seen': False})
-        if record['started'] is None and (record['tried'] is None or _clock() - record['tried'] >= FRESH_S):
+        if record['started'] is None and (record['tried'] is None or _clock() - record['tried'] >= fresh):
             record['started'] = _clock()
             record['thread'] = threading.Thread(target=_run, args=(app, record, check), daemon=True,
                                                 name=f'live-connection-{key[1]}')
@@ -162,15 +162,27 @@ def _look(app, key, check) -> dict:
         return {'state': state, 'checked_at': record['at'], 'seen': record['seen']}
 
 
-def add_rows(rows: list, app, tenant) -> bool:
-    """Add this account's rows to the connectors list; True = an answer is on its way, look again soon.
-    `tenant` is the server's own, never the caller's; without one, only the account's own plugins are asked."""
-    checking = False
+def _sources(tenant) -> list:
     sources = [(cid, meta, check, False) for cid, (meta, check, _) in list(_plugins.items())]
     if tenant:
         sources += [(cid, {**meta, 'managed_by': 'JamBot'}, _managed_check(cid, tenant), True)
                     for cid, meta in MANAGED.items()]
-    for cid, meta, check, managed in sources:
+    return sources
+
+
+def set_up(app, tenant) -> list:
+    """Ids of the services a check has found connected on this account, for the agent. One that has not been checked
+    yet is not named; its check starts here and is never waited for, so the next turn knows. It stays named while a
+    later check gets no answer, and goes when a check says it is not connected."""
+    return sorted(cid for cid, _, check, _ in _sources(tenant)
+                  if _look(app, (tenant or '', cid), check, SHOWN_S)['checked_at'])
+
+
+def add_rows(rows: list, app, tenant) -> bool:
+    """Add this account's rows to the connectors list; True = an answer is on its way, look again soon.
+    `tenant` is the server's own, never the caller's; without one, only the account's own plugins are asked."""
+    checking = False
+    for cid, meta, check, managed in _sources(tenant):
         known = _look(app, (tenant or '', cid), check)
         state = known['state']
         checking = checking or state == 'checking'
