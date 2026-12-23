@@ -72,6 +72,8 @@ JS_TESTS = Path(__file__).resolve().parent / "js"
     "safe-redirect.test.js",
     "push-channel.test.js",
     "hold-speech-while-thinking.test.js",
+    "typed-reply-status.test.js",
+    "player-playlist-select.test.js",
     "proactive-canvas-url.test.js",
     "canvas-page-case.test.js",
     "transcript-attach-flow.test.js",

@@ -1250,7 +1250,7 @@ connectAiradio();
 
                 // Crossfading into a local track — dismiss any SC/BC embed first
                 this._clearExternalEmbed();
-                if (this.currentPlaylist === 'external') this.currentPlaylist = 'all';
+                if (this.currentPlaylist === 'external') this.currentPlaylist = 'library';
 
                 this.crossfadeInProgress = true;
                 const outgoing = this.activeAudio === 1 ? this.audio1 : this.audio2;
@@ -1361,20 +1361,17 @@ connectAiradio();
                 this._songs?.open();
             },
 
+            // The player's own list stays as it is; playlists made in the popup are added below it.
             _fillPlaylistSelect(playlists) {
                 const select = document.getElementById('playlist-select');
                 if (!select) return;
-                const choices = playlists.filter(p => p.kind !== 'deleted');
-                select.replaceChildren(...choices.map(p => new Option(p.name, p.id)));
-                const current = this.currentPlaylist;
-                if (choices.some(p => p.id === current)) {
-                    select.value = current;
-                } else if (String(current).startsWith('pl_')) {
-                    // the chosen playlist was deleted
-                    this.currentPlaylist = select.value = 'all';
-                } else {
-                    select.value = 'all';
+                [...select.options].filter(o => o.value.startsWith('pl_')).forEach(o => o.remove());
+                playlists.filter(p => String(p.id).startsWith('pl_')).forEach(p => select.add(new Option(p.name, p.id)));
+                const has = (id) => [...select.options].some(o => o.value === id);
+                if (String(this.currentPlaylist).startsWith('pl_') && !has(this.currentPlaylist)) {
+                    this.currentPlaylist = 'generated';   // the chosen playlist was deleted
                 }
+                select.value = has(this.currentPlaylist) ? this.currentPlaylist : 'generated';
             },
 
             // Play exactly this song (from the Songs popup). Called inside the tap, so
@@ -1532,13 +1529,13 @@ connectAiradio();
                 // Switching to library/generated — tear down any SC/BC external embed
                 // that may still be on-screen from a prior [SOUNDCLOUD:...] / [BANDCAMP:...]
                 this._clearExternalEmbed();
-                if (this.currentPlaylist === 'external') this.currentPlaylist = 'all';
+                if (this.currentPlaylist === 'external') this.currentPlaylist = 'library';
 
                 const playId = ++this._playId;
                 try {
                     const url = new URL(`${CONFIG.serverUrl}/api/music`);
                     url.searchParams.set('action', 'play');
-                    url.searchParams.set('playlist', this.currentPlaylist || 'all');
+                    url.searchParams.set('playlist', this.currentPlaylist || 'generated');
                     if (trackName) url.searchParams.set('track', trackName);
 
                     const response = await fetch(url);
@@ -2029,8 +2026,8 @@ connectAiradio();
                 }).join('\n');
             },
 
-            // Playlist support: 'all', 'other', an own playlist id, or the older 'library' / 'generated'
-            currentPlaylist: 'all',
+            // Playlist support: 'generated', 'library', 'other', 'all', or an own playlist id
+            currentPlaylist: 'generated',
 
             async switchPlaylist(playlist) {
                 console.log('Switching playlist to:', playlist);
@@ -4296,6 +4293,19 @@ connectAiradio();
                 this.callbacks = { ...this.callbacks, ...callbacks };
             }
 
+            // A typed reply has no call to go back to: outside a call nothing runs
+            // onListening, and in text mode the voice is skipped altogether. The first
+            // words of the answer set the status to 'speaking', and it stayed there until
+            // the next reload, so the faces kept waiting for a voice (the 3D character does
+            // not dance or sing while he speaks). Called when a reply or its sound is over.
+            _settleAfterReply() {
+                if (this._voiceActive || this.isPlaying || this._drainTimer || this._fetchAbortController) return false;
+                if (!StatusModule.dot?.classList.contains('speaking')) return false;
+                StatusModule.update('idle', 'READY');
+                FaceModule.setMood('neutral');
+                return true;
+            }
+
             _holdSpeechEnabled() {
                 return window._activeProfileData?.conversation?.hold_speech_while_thinking === true;
             }
@@ -5898,6 +5908,7 @@ connectAiradio();
                         this._drainTimer = null;
                         this.playNextAudio();  // re-run drain logic with short wait now
                     }
+                    this._settleAfterReply();
                     // Safety net: if no audio was queued/played, STT never gets restarted
                     // via onListening callback. Ensure mic comes back after a short delay.
                     // Only fires if call is still active (_voiceActive) and no newer turn
@@ -6863,6 +6874,7 @@ connectAiradio();
                 if (this.clawdbotMode) {
                     this.clawdbotMode.stopAudio();
                     this.clawdbotMode._ttsPlaying = false;
+                    this.clawdbotMode._settleAfterReply();
                 }
                 // Un-duck music if it was ducked for TTS
                 MusicModule.duck(false);
