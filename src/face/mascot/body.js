@@ -26,7 +26,7 @@ export class BodyLayer {
     const B = rig.bones;
     const n = () => new Vector3(), q = () => new Quaternion();
     this.feet = SIDES.map((s, i) => ({
-      s, sign: i ? -1 : 1, clip: n(), clipQ: q(), knee: n(), toe: n(), lock: n(), has: false, down: true, off: n(), last: n(), lastDown: true,
+      s, sign: i ? -1 : 1, clip: n(), clipQ: q(), hip: n(), knee: n(), toe: n(), lock: n(), has: false, down: true, off: n(), last: n(), lastDown: true,
       step: 0, from: n(), tgt: n(), q: q(), restAnkle: 0.14, restToe: 0.035,
     }));
     this.v = Array.from({ length: 14 }, n); this.q = Array.from({ length: 8 }, q); this.m = new Matrix4();
@@ -39,13 +39,14 @@ export class BodyLayer {
     }
     if (B.Spine2) rig.mquat(B.Spine2, this.chestRest).invert();
     this.fingerRest = [];
+    this.trunk = ['Hips', 'Spine', 'Spine1', 'Spine2', 'Neck'].filter((k) => B[k]).map((k) => [B[k], B[k].quaternion.clone()]);
   }
 
   /** read the clip's own feet, before anything procedural touches the skeleton */
   readClip() {
     const rig = this.rig, B = rig.bones;
     for (const f of this.feet) {
-      rig.mpos(B[f.s + 'Foot'], f.clip); rig.mquat(B[f.s + 'Foot'], f.clipQ); rig.mpos(B[f.s + 'Leg'], f.knee); rig.mpos(B[f.s + 'ToeBase'], f.toe);
+      rig.mpos(B[f.s + 'Foot'], f.clip); rig.mquat(B[f.s + 'Foot'], f.clipQ); rig.mpos(B[f.s + 'UpLeg'], f.hip); rig.mpos(B[f.s + 'Leg'], f.knee); rig.mpos(B[f.s + 'ToeBase'], f.toe);
     }
   }
 
@@ -79,13 +80,16 @@ export class BodyLayer {
       f.last.copy(f.clip);
       want.applyMatrix4(M);
       if (!f.has) { f.lock.copy(want); f.has = true; }
-      if (!fading && clipName.startsWith('dance_')) {
+      const far = Math.hypot(f.lock.x - want.x, f.lock.z - want.z) > 0.06, goes = airborne || (moved > PLANT.follow && !fading), rec = !fading && clipName.startsWith('dance_');
+      if (f.step <= 0 && far && ((rec && !f.rec) || (!rec && goes && !f.goes))) { f.from.copy(f.lock); f.step = 1; this.stats.steps++; }      // it stands somewhere else: it steps over, it never snaps
+      f.goes = goes && f.step <= 0;
+      if (rec && f.step <= 0) {
         // a recorded dance knows its own footwork (the ankle rolls over planted toes): follow it, shifted by what he stood off by when it
         // took over; the shift wears off in the air only, so a planted foot never creeps
-        if (!f.rec) { f.rec = true; f.off.subVectors(f.lock, want); f.off.y = 0; if (f.off.length() > 0.06) f.off.setLength(0.06); }
+        if (!f.rec) { f.rec = true; f.off.subVectors(f.lock, want); f.off.y = 0; }
         if (airborne) f.off.multiplyScalar(Math.exp(-dt * 9));
-        f.lock.copy(want).add(f.off); f.step = 0; f.down = !airborne;
-      } else if ((airborne || (moved > PLANT.follow && !fading)) && f.step <= 0) {      // the clip itself is moving this foot: go with it, easing out any offset
+        f.lock.copy(want).add(f.off); f.down = !airborne;
+      } else if (goes && f.step <= 0) {      // the clip itself is moving this foot: go with it, easing out any offset
         f.rec = false;
         const keep = Math.exp(-dt * 9);
         f.off.subVectors(f.lock, want).multiplyScalar(keep); f.off.y = 0;
@@ -114,11 +118,13 @@ export class BodyLayer {
     }
   }
 
-  /** P: a Pose. arms 0..1 scales the hands (a clip that uses its own hands keeps them). */
+  /** P: a Pose. arms 0..1 scales the hands (a clip that uses its own hands keeps them). calm 0..1: how much of the clip's bending and
+   *  turning of the trunk is taken back, so that hands that tell something can be read while legs and hips dance on. */
   apply(P, dt, opt) {
     const rig = this.rig, B = rig.bones, v = this.v;
     if (!B.Hips || !B.LeftUpLeg) return;
     this.plantFeet(P, dt, opt.clip || '', !!opt.fading);
+    if (opt.calm > 0.004) { for (const [b, r] of this.trunk) b.quaternion.slerp(r, opt.calm); B.Hips.updateMatrixWorld(true); }
     // pelvis: moves over the feet; leans a little onto the standing leg while the other one steps
     let sx = 0; for (const f of this.feet) if (f.step > 0) sx -= f.sign * 0.022 * Math.sin(Math.PI * (1 - f.step));
     const hip = B.Hips.position; hip.x += P.px + sx; hip.y += P.py; hip.z += P.pz;
@@ -141,6 +147,10 @@ export class BodyLayer {
       const pole = v[11].set(0, 0, 1).applyQuaternion(this.q[2].copy(f.q)); pole.y = 0;
       v[12].subVectors(f.toe, f.clip); v[12].y = 0; if (v[12].lengthSq() > 1e-6) pole.copy(v[12]).normalize();
       pole.addScaledVector(X, f.sign * 0.12);
+      if ((opt.clip || '').startsWith('dance_')) {      // a dancer's knee goes where he took it, also with the foot in the air; a straight leg says nothing about it
+        const d = v[12].subVectors(f.clip, f.hip), k = v[13].subVectors(f.knee, f.hip); k.addScaledVector(d, -k.dot(d) / Math.max(1e-6, d.lengthSq()));
+        const l = k.length(), w = smooth(clamp((l - 0.012) / 0.03, 0, 1)); if (w > 0) pole.normalize().multiplyScalar(1 - w).addScaledVector(k, w / l);
+      }
       this.chain(up, lo, ft, f.tgt, pole);
       const cur = rig.mquat(ft, this.q[3]).invert(); rig.rotateInChar(ft, this.q[4].copy(f.q).multiply(cur));
       const tb = B[f.s + 'ToeBase']; if (tb && f.heel > 1e-4) rig.rot(tb, X, -f.heel);

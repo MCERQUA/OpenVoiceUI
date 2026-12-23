@@ -18,12 +18,17 @@ const SIDES = ['Left', 'Right'];
 export const LIMITS = { twist: 88, flex: 58, tilt: 24 };
 /** the thumb stands this far out of the palm; less when it closes */
 const THUMB_OUT = 32;
+/** how far a thumb is folded (degrees at its middle joint) when `c` is asked for: in a loose hand it stays nearly straight, a fist (or a
+ *  sign that lays it across the palm) gets all of it. The recorded hands fold it a little with the fingers, which looks squeezed */
+export const thumbFold = (c) => (c <= 8 ? c : 8 + (c - 8) * sstep(c, 15, 34));
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const sstep = (v, a, b) => { const u = clamp((v - a) / (b - a), 0, 1); return u * u * (3 - 2 * u); };
 /** 0..1 stays as it is up to 0.7, then runs into 1 without a corner */
 const soft = (r) => (r <= 0.7 ? r : 0.7 + 0.3 * Math.tanh((r - 0.7) / 0.3));
 /** the turn of q about its own Y, in (-pi, pi] */
 const turnY = (q) => { let a = 2 * Math.atan2(q.y, q.w); if (a > Math.PI) a -= PI2; else if (a <= -Math.PI) a += PI2; return a; };
+/** the same about X */
+const turnX = (q) => { let a = 2 * Math.atan2(q.x, q.w); if (a > Math.PI) a -= PI2; else if (a <= -Math.PI) a += PI2; return a; };
 /** The turn a forearm makes when `a` is asked for: as asked, softly held at the limit, and when more is asked than any wrist can do
  *  the turn is left out bit by bit, down to none straight behind (180). So the way round is one smooth line without a side to get stuck on. */
 export const palmTurn = (a) => { const m = Math.abs(a), l = LIMITS.twist * DEG; return Math.sign(a) * soft(m / l) * l * (1 - sstep(m, 125 * DEG, Math.PI)); };
@@ -53,7 +58,7 @@ export class ArmLayer {
     SIDES.forEach((s, i) => {
       const up = B[s + 'Arm'], lo = B[s + 'ForeArm'], hd = B[s + 'Hand']; if (!up || !lo || !hd) return;
       const help = (p, n) => { const b = new p.constructor(); b.name = p.name + 'Turn' + n; p.add(b); return b; };
-      const a = { s, sg: i ? -1 : 1, up, lo, hd, th: B[s + 'HandThumb1'], th2: B[s + 'HandThumb2'], u0: help(up, 0), u1: help(up, 1), f1: help(lo, 1), f2: help(lo, 2),
+      const a = { s, sg: i ? -1 : 1, up, lo, hd, th: B[s + 'HandThumb1'], th2: B[s + 'HandThumb2'], th3: B[s + 'HandThumb3'], u0: help(up, 0), u1: help(up, 1), f1: help(lo, 1), f2: help(lo, 2),
         restUp: rest(up), restLo: rest(lo), restHd: rest(hd), lenU: lo.position.length(), lenF: hd.position.length(), hinge: new Vector3(), bend: 0, inUp: new Quaternion(), roll: 0, at: 0, tw0: 0, live: false, stats: { twist: 0, flex: 0, tilt: 0 } };
       // the hinge as the sleeve was cut: across the slight bend of the bind pose
       const f = new Vector3(0, 1, 0).applyQuaternion(a.restLo); a.bend = Math.acos(clamp(f.y, -1, 1)); a.hinge.crossVectors(Y, f).normalize();
@@ -108,7 +113,12 @@ export class ArmLayer {
     const d = tw - a.tw0; a.f1.quaternion.setFromAxisAngle(Y, d * 0.5); a.f2.quaternion.setFromAxisAngle(Y, d);
     a.roll = turnY(q[6].copy(a.restUp).invert().multiply(a.up.quaternion));
     a.u0.quaternion.setFromAxisAngle(Y, -a.roll); a.u1.quaternion.setFromAxisAngle(Y, -a.roll * 0.5 * (1 - sstep(Math.abs(a.roll), 140 * DEG, Math.PI)));
-    if (a.th && !again) { const cl = a.th2 ? 2 * Math.atan2(a.th2.quaternion.x, a.th2.quaternion.w) / DEG : 10; a.th.quaternion.multiply(q[6].setFromAxisAngle(Z, a.sg * THUMB_OUT * (1 - 0.6 * sstep(cl, 16, 40)) * DEG)); }
+    if (a.th && !again) { let cl = 10;
+      if (a.th2) {
+        const was = turnX(a.th2.quaternion) / DEG; cl = thumbFold(was);
+        if (cl < was - 0.01) { a.th2.quaternion.multiply(q[6].setFromAxisAngle(X, (cl - was) * DEG)); if (a.th3) { const w3 = turnX(a.th3.quaternion); if (w3 > 0) a.th3.quaternion.multiply(q[6].setFromAxisAngle(X, w3 * (cl / was - 1))); } }
+      }
+      a.th.quaternion.multiply(q[6].setFromAxisAngle(Z, a.sg * THUMB_OUT * (1 - 0.6 * sstep(cl, 16, 40)) * DEG)); }
     a.up.updateMatrixWorld(true);
   }
 }

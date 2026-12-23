@@ -19,10 +19,10 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 - Parakeet STT image now bakes the idle-memory fix: `MALLOC_MMAP_THRESHOLD_`/`MALLOC_TRIM_THRESHOLD_` pinned at 128 KiB so the
   model is really returned to the OS after the idle unload, and `PARAKEET_WARM_ON_START=0` so a restart no longer loads ~2 GB
   before anyone asks (first request loads it).
-- 3D JamBot ("AI Eyes Character") dances with real full-body movement: three motion-captured dances (hip-hop, groove, goofy;
-  see `src/face/mascot/NOTICE-mocap.md` for the credit) are chosen by the song style, played at a speed matched to the detected
-  tempo and blended in and out of idle, between dances and at the loop point. The procedural layers no longer sway the pelvis on
-  top of them and still run as the fallback (guitar style, narrow frames, no clip).
+- 3D JamBot ("AI Eyes Character") dances what real dancers danced: recorded dances (CC BY 4.0, credit in
+  `src/face/mascot/NOTICE-dances.md`) are chosen by the song's style, energy and tempo, start at the song's place in the bar and
+  stay on its beat. While his hands perform the words a recorded dancer's hips and legs keep moving underneath. The three earlier
+  clips are no longer used. The dances load after he is on screen; without them he dances his own moves as before.
 - Repository organization pass: root docs moved into `docs/`, stale duplicates moved into
   `archive/`, README rewritten, community files added (Code of Conduct, this changelog,
   `.editorconfig`, issue-template config). See [docs/REPO-ORGANIZATION.md](docs/REPO-ORGANIZATION.md).

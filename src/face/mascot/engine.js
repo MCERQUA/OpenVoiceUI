@@ -31,14 +31,14 @@ import {
   WebGLRenderer, Scene, PerspectiveCamera, AnimationMixer, LoopOnce, LoopRepeat,
   Box3, Vector3, Quaternion, Matrix4, SRGBColorSpace, NeutralToneMapping, Group, TextureLoader, GLTFLoader, MeshoptDecoder,
 } from './three-lite.min.js?v=2';
-import { MusicDance } from './music-dance.js?v=5';
-import { CaptureLayer } from './capture-layer.js?v=1';
+import { MusicDance } from './music-dance.js?v=6';
+import { CaptureLayer } from './capture-layer.js?v=2';
 import { makePose, mix, copy, fade } from './pose.js?v=2';
-import { BodyLayer } from './body.js?v=2';
+import { BodyLayer } from './body.js?v=3';
 import { Acting } from './acting.js?v=2';
 import { Governor } from './governor.js?v=1';
 import { studioEnv, addLights, dress, Ground, screenGlow } from './look.js?v=3';
-import { ArmLayer } from './limbs.js?v=2';
+import { ArmLayer } from './limbs.js?v=3';
 import { CrtHead, crtUniforms } from './crt.js?v=1';
 
 const DEG = Math.PI / 180;
@@ -65,6 +65,10 @@ const FACE_FILL = 0.65;
 // bone points (sleeves, shoes, finger pads); a clip that needs the camera pulled back further than minZoom x the idle
 // scale is skipped on that screen
 const FIT = { padTop: 34, padBottom: 4, side: 2, sleeve: 0.04, minZoom: 0.5 };
+/** a recorded dance is filmed in one steady shot, the same for the whole song: an arm may pass behind the see-through side buttons and
+ *  reach `over` x the width past the edge for a moment, but he never gets smaller than `min` x his idle size for it */
+const SHOT = { over: 0.07, min: 0.7 };
+const isDance = (n) => n.startsWith('dance_');
 const ARM = { inward: 3.5 * DEG, forward: 4 * DEG, elbow: 16 * DEG };
 const CLIP_FIX = { headPad: 0.012, floorTol: 0.002 };
 const HAND_PTS = ['Hand', 'HandIndex1', 'HandIndex3', 'HandIndex4', 'HandMiddle1', 'HandMiddle3', 'HandMiddle4', 'HandRing3', 'HandRing4', 'HandPinky3', 'HandPinky4', 'HandThumb2', 'HandThumb3', 'HandThumb4'];
@@ -159,9 +163,6 @@ const TIMING = { gap: R(1.6, 3.0), stillAfter: R(24, 32), dozeAfter: R(52, 66), 
 /** every clip a beat can play (the reach of these sets the framing) */
 const PLAYED = new Set(['idle_breathe']);
 for (const steps of Object.values(BEATS)) for (const s of steps) if (s.clip) PLAYED.add(s.clip);
-/** motion-captured dances (src/face/mascot/music-dance.js picks one per song style); their reach sets the framing like any clip */
-export const CAPTURED = ['dance_groove', 'dance_hiphop', 'dance_goofy'];
-for (const n of CAPTURED) PLAYED.add(n);
 
 /** behaviour.ts clipStepLen */
 function clipStepLen(clip, st, len) {
@@ -387,26 +388,26 @@ class Rig {
   }
 
   /** once at load: how far every clip the behaviour plays reaches (char space), for the framing */
-  measureReach() {
+  measureReach(names = PLAYED, mixer = this.mixer, clips = this.clips) {
     const B = this.bones, head = B.Head, v = this.fx.v;
     const all = new Box3();
     const cy = Math.cos(BASE_YAW), sy = Math.sin(BASE_YAW);
     const add = (box, p) => { const x = p.x * cy + p.z * sy, z = -p.x * sy + p.z * cy; v.set(x, p.y, z); box.expandByPoint(v); };
-    const names = ['Hand', ...HAND_PTS.slice(1)];
+    const pts0 = ['Hand', ...HAND_PTS.slice(1)];
     const bonesToTrack = [];
-    for (const s of ['Left', 'Right']) for (const n of names) if (B[s + n]) bonesToTrack.push(B[s + n]);
+    for (const s of ['Left', 'Right']) for (const n of pts0) if (B[s + n]) bonesToTrack.push(B[s + n]);
     for (const n of ['LeftToe_End', 'RightToe_End', 'LeftFoot', 'RightFoot', 'Hips', 'LeftShoulder', 'RightShoulder',
       'LeftArm', 'RightArm', 'LeftForeArm', 'RightForeArm']) if (B[n]) bonesToTrack.push(B[n]);
     const p = new Vector3();
-    for (const name of PLAYED) {
-      const clip = this.clips.get(name);
+    for (const name of names) {
+      const clip = clips.get(name);
       if (!clip) continue;
       const box = new Box3();
       const pts = [];
-      const a = this.mixer.clipAction(clip);
+      const a = mixer.clipAction(clip);
       a.reset(); a.play();
       for (let k = 0; k <= 12; k++) {
-        this.mixer.setTime((clip.duration * k) / 12 - (k === 12 ? 1e-3 : 0));
+        mixer.setTime((clip.duration * k) / 12 - (k === 12 ? 1e-3 : 0));
         head && head.scale.setScalar(HEAD_SCALE);
         this.char.updateMatrixWorld(true);
         for (const b of bonesToTrack) { add(box, p.setFromMatrixPosition(b.matrixWorld)); pts.push(v.x, v.y, v.z); }
@@ -418,9 +419,29 @@ class Rig {
       this.halfByClip[name] = Math.max(-box.min.x, box.max.x);
       all.union(box);
     }
-    this.mixer.stopAllAction();
-    this.mixer.setTime(0);
-    this.reach = all;
+    mixer.stopAllAction();
+    mixer.setTime(0);
+    if (mixer === this.mixer) this.reach = all;
+  }
+
+  /**
+   * The recorded dances: a file of their own (animation only), fetched when he already stands there, so they never delay him.
+   * One clip at a time is measured for the framing between two frames; the skeleton is put back as it was.
+   */
+  async loadDances(url, alive) {
+    const loader = new GLTFLoader(); loader.setMeshoptDecoder(MeshoptDecoder);
+    const gltf = await loader.loadAsync(url);
+    for (const c of gltf.animations) {
+      await new Promise((r) => setTimeout(r, 40)); if (!alive()) return;
+      const keep = [], ch = this.char, m = this.model, cq = ch.quaternion.clone(), cp = ch.position.clone(), mp = m.position.clone();
+      m.traverse((o) => keep.push([o, o.position.clone(), o.quaternion.clone(), o.scale.clone()]));
+      ch.quaternion.identity(); ch.position.set(0, 0, 0); m.position.copy(this.base);
+      try { this.measureReach([c.name], new AnimationMixer(m), new Map([[c.name, c]])); } finally {
+      for (const [o, p, q, s] of keep) { o.position.copy(p); o.quaternion.copy(q); o.scale.copy(s); }
+      ch.quaternion.copy(cq); ch.position.copy(cp); m.position.copy(mp); this.refreshModelInv(); }
+      this.clips.set(c.name, c);
+      this.fitClips([c.name]);
+    }
   }
 
   action(name, loop) {
@@ -509,16 +530,14 @@ class Rig {
   }
   // ── captured-dance layer (capture-layer.js) ───────────────────────────────────────────────────────────────────
   /** the dance layer wants clip `name` at playback `rate` ('' = let it go); true = it will play, false = keep the procedural fallback */
-  setCapture(name, rate) { return this.cap ? this.cap.setCapture(name, rate) : false; }
-  /** weights of idle / dance this frame, and the dolly to the dance's own frame (a wide dance on a narrow frame is skipped by fits()) */
-  driveCapture(dt) {
+  setCapture(name, rate, beat) { return this.cap ? this.cap.setCapture(name, rate, beat) : false; }
+  /** weights of idle / dance this frame, and the dolly to the steady shot of the dances (one that is too wide for it is skipped by fits()) */
+  driveCapture(dt, music) {
     const c = this.cap;
     if (!c) return;
     c.drive(dt, this.oneShot);
-    if (c.want && c.cur && !this.oneShot && this.cam.dur === 0 && this.time > this.pendingUntil) {
-      const need = this.sNeed[c.name];
-      if (need && Math.abs(need - this.cam.s) > 0.5) this.zoomTo(Math.min(this.sIdle || need, need));
-    }
+    this.shot = !!(music && this.sDance);
+    if (this.shot && !this.oneShot && this.cam.dur === 0 && this.time > this.pendingUntil && Math.abs(this.sDance - this.cam.s) > 0.5) this.zoomTo(this.sDance);
   }
   get capActive() { return !!this.cap && this.cap.active; }
   setLookMode(m) { if (m === 'side' && this.lookMode !== 'side') this.side = Math.random() < 0.5 ? -1 : 1; this.lookMode = m; }
@@ -537,7 +556,7 @@ class Rig {
     this.obs = obs || [];
     const r = this.reach, tanH = Math.tan((FOV / 2) * DEG);
     const y0 = r ? Math.min(r.min.y, 0) : 0;
-    const names = [...PLAYED].filter((n) => this.ptsByClip[n]);
+    const names = Object.keys(this.ptsByClip);
     const idle = this.ptsByClip.idle_breathe;
     const place = (sc, out) => {     // camera for px-per-unit sc: centred on his axis, lowest idle point on the bottom pad
       const visH = cssH / sc, dist = visH / 2 / tanH;
@@ -551,11 +570,11 @@ class Rig {
       return out;
     };
     const fitsAt = (name, sc, P, why) => {
-      const pts = this.ptsByClip[name], mg = FIT.sleeve * sc, o = this.obs;
+      const free = isDance(name), pts = this.ptsByClip[name], mg = free ? 0 : FIT.sleeve * sc, o = free ? [] : this.obs, side = free ? -SHOT.over * cssW : FIT.side;
       for (let i = 0; i < pts.length; i += 3) {
         const k = P.dist / (P.dist - pts[i + 2]);
         const px = cssW / 2 + pts[i] * sc * k, py = cssH / 2 - (pts[i + 1] - P.cyc) * sc * k;
-        if (py - mg < FIT.padTop || py > cssH + mg || px - mg < FIT.side || px + mg > cssW - FIT.side) {
+        if (py - mg < FIT.padTop || py > cssH + mg || px - mg < side || px + mg > cssW - side) {
           if (why) why.r = py - mg < FIT.padTop ? 'top' : py > cssH + mg ? 'bottom' : 'side';
           return false;
         }
@@ -570,18 +589,21 @@ class Rig {
       let sc = (cssH - FIT.padTop - FIT.padBottom) / Math.max(0.5, top - y0);
       while (sc > 20 && !fitsAt('idle_breathe', sc, place(sc, this.camP))) sc *= 0.97;
       this.sIdle = sc;
-      // each clip's frame: the largest scale at or under the idle one where all of it fits
       this.sNeed = {}; this.fitSet = new Set();
-      for (const n of names) {
-        for (let k = sc; k >= sc * FIT.minZoom; k *= 0.97) if (fitsAt(n, k, place(k, this.camP))) { this.sNeed[n] = k; this.fitSet.add(n); break; }
-      }
+      this.fitClips(names);
       const cur = this.oneShot ? this.sNeed[this.oneShot.getClip().name] : 0;
       this.cam.dur = 0;
-      this.applyCam(Math.min(sc, cur || sc));
+      this.applyCam(Math.min(sc, cur || (this.shot && this.sDance) || sc));
     } else {         // no reach yet: a whole-body frame
       this.fitSet = null; this.sIdle = 0;
       this.applyCam(cssH / Math.max(1.16, (2 * 0.37 * 1.08) / aspect));
     }
+  }
+  /** each clip's own frame: the largest scale at or under the idle one where all of it fits */
+  fitClips(names) {
+    const f = this._fit, sc = this.sIdle, P = {}; if (!f || !sc || !this.fitSet) return;
+    for (const n of names) for (let k = sc, lo = sc * (isDance(n) ? SHOT.min : FIT.minZoom); k >= lo; k *= 0.97) if (f.fitsAt(n, k, f.place(k, P))) { this.sNeed[n] = k; this.fitSet.add(n); break; }
+    this.sDance = sc; for (const n of this.fitSet) if (isDance(n)) this.sDance = Math.min(this.sDance, this.sNeed[n]);
   }
   /** camera for px-per-unit sc (feet held on the bottom pad, centred on his axis); no allocation */
   applyCam(sc) {
@@ -794,13 +816,13 @@ class Rig {
       const u = Math.min(1, (t - c.t0) / c.dur), e = u * u * (3 - 2 * u);
       this.applyCam(c.from + (c.to - c.from) * e);
       if (u >= 1) c.dur = 0;
-    } else if (this.sIdle && c.s < this.sIdle - 0.5 && !this.oneShot && !this.capActive && t > this.pendingUntil
+    } else if (this.sIdle && c.s < this.sIdle - 0.5 && !this.oneShot && !this.capActive && !this.shot && t > this.pendingUntil
       && t - this.lastOut.t > ((CLIP_PLAY[this.lastOut.name] || {}).fadeOut ?? 0.2) + 0.15) this.zoomTo(this.sIdle);
     // 1. joints this layer writes back to last frame's clip pose, 2. the clip
     const cp = this.clipPose;
     for (let i = 0; i < cp.length; i++) cp[i][0].quaternion.copy(cp[i][1]);
     if (this.hipClip) this.bones.Hips.position.copy(this.hipClip);
-    if (!still) this.driveCapture(dt);
+    if (!still) this.driveCapture(dt, !!dance && dance.danceW > 0.3);
     this.mixer.update(still ? 0 : dt);
     for (let i = 0; i < cp.length; i++) cp[i][1].copy(cp[i][0].quaternion);
     if (this.hipClip) this.hipClip.copy(this.bones.Hips.position);
@@ -848,7 +870,7 @@ class Rig {
       if (ow > 0.004) fade(P, 1 - ow * 0.85);
       this.body.limitX = this.visHalf / this.model.scale.x - 0.17;
       const lead = this.oneShot || (this.capActive ? this.cap.cur : null);
-      this.body.apply(P, dt, { clip: lead ? lead.getClip().name : '', fading: idleW > 0.02 && idleW < 0.98, arms: 1 - ow });
+      this.body.apply(P, dt, { clip: lead ? lead.getClip().name : '', fading: (idleW > 0.02 && idleW < 0.98) || (this.capActive && this.cap.changing), arms: 1 - ow, calm: dw * dance.calm });
       if (dw > 0.004) dance.performer.applyFingers(this.body, P, dw * (1 - ow));      // counting, the phone, the horns: shapes the Pose has no channel for
       this.fixOn = true;
     }
@@ -969,7 +991,7 @@ canvas.mf-stage{position:absolute;left:0;top:0;z-index:2;pointer-events:none;dis
  * opts: { box (.face-box), container (.face-container), glbUrl, reduced, t0 }
  */
 export async function mount(opts) {
-  const { box, container, glbUrl, reduced } = opts;
+  const { box, container, glbUrl, dancesUrl, reduced } = opts;
   const t0 = opts.t0 || performance.now();
   let stopped = false, raf = null, pollT = null, ro = null, styleEl = null, rig = null;
   const canvas = document.createElement('canvas');
@@ -1054,7 +1076,7 @@ export async function mount(opts) {
   };
   layout();
 
-  const st = { frames: 0, ttffMs: 0, dpr, longFrames: 0, lastStateKey: '', tier: 0 };
+  const st = { frames: 0, ttffMs: 0, dpr, longFrames: 0, lastStateKey: '', tier: 0, dances: 0 };
   let last = 0;
   let mouthTill = 0;
   /** the mouth is moving: his voice, or singing along */
@@ -1241,6 +1263,8 @@ export async function mount(opts) {
     document.addEventListener('visibilitychange', onVis);
     fire('greet');
     raf = requestAnimationFrame(frame);
+    // he is there; now the recorded dances (without them he dances his own moves)
+    if (dancesUrl) setTimeout(() => { if (!stopped) rig.loadDances(dancesUrl, () => !stopped).then(() => { st.dances = 1; }, (e) => { st.dances = -1; console.warn('[mascot-full] no recorded dances: ' + ((e && e.message) || e)); }); }, 900);
   }
 
   return {

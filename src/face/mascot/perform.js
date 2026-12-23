@@ -16,7 +16,7 @@
 import { makePose, zero, mix } from './pose.js?v=2';
 import { HANDS, OFF, FingerLayer } from './hands.js?v=1';
 import { CONCEPTS, LIGHT, conceptOf, grave, idiomAt, norm, syllables, stressAt } from './lyric-words.js?v=1';
-import { groove } from './choreo.js?v=3';
+import { groove } from './choreo.js?v=4';
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const sm = (u) => { u = clamp(u, 0, 1); return u * u * (3 - 2 * u); };
@@ -284,7 +284,8 @@ export class Performer {
     const tb = t + BODY_LEAD, u = tb - e.h; let acc = u < 0 ? -0.45 * sm((u + Math.min(0.3, e.T)) / 0.18) : Math.exp(-u * 6); if (u >= 0) for (let i = 0; i < e.pul.length; i++) { const v = tb - e.pul[i].t; if (v >= 0 && v < 0.6) acc = Math.max(acc, 0.55 * e.pul[i].a * Math.exp(-v * 8)); }
     if (e.why === 'pause' || e.why === 'rest' || e.why === 'quiet') acc = 0; if (D.soft) acc *= 0.35; acc *= e.k;
     o.py -= 0.011 * acc; o.s2x += 2.6 * acc; o.hx += 4.5 * acc; o.nx += 1.5 * acc; o.s1z -= 1.2 * acc * e.m; o[a === 'L_' ? 'shl' : 'shr'] -= 2.5 * acc;
-    groove(o, c, GROOVE[this.delivery]);
+    const G = GROOVE[this.delivery], k = 1 - (c.cap || 0), a0 = c.a;      // where a recorded dance is the body, nothing sways on top of it
+    if (k >= 1) groove(o, c, G); else if (k > 0.004) { c.a *= k; groove(o, c, { ...G, lean: (G.lean || 0) * k, look: (G.look || 0) * k }); c.a = a0; }
     return o;
   }
   /** engine.js: after the body is posed, the real finger shapes. P = the pose that was applied, w = how much of it is the dance */

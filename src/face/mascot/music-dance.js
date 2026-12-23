@@ -20,8 +20,9 @@
  */
 
 import { SongContext } from './song-context.js?v=1';
-import { Choreo, feelOf } from './choreo.js?v=3';
-import { Performer } from './perform.js?v=2';
+import { Choreo, feelOf } from './choreo.js?v=4';
+import { Performer } from './perform.js?v=3';
+import { CLIPS, dancesFor, tempoOf } from './dances.js?v=1';
 
 
 const STYLE_PATTERNS = {
@@ -32,29 +33,6 @@ const STYLE_PATTERNS = {
 };
 
 const SLOW_HINTS = /\b(slow|ballad|acoustic|soft|gentle|tender|mellow|quiet|unplugged|soulful|lullaby|chill|downtempo)\b/i;
-
-/** Step cadence of each recording, steps per minute (counted from the foot lifts of the clip). The takes are free dances with no
- *  beat grid, so this is the speed at which they read as natural, not a tempo they were played at. */
-const CAPTURE_BPM = { dance_groove: 100, dance_hiphop: 100, dance_goofy: 110 };
-/** natural playback range: faster looks frantic, slower looks like slow motion */
-const CAPTURE_RATE = { min: 0.8, max: 1.3 };
-const CAPTURE_RATE_CHILL = { min: 0.75, max: 1.0 };
-
-/**
- * Playback speed of a captured dance for a song at `bpm`: the song's tempo is folded to the octave (x0.5, x1, x2) whose speed
- * is closest to the recording's own cadence, then kept inside the natural range.
- */
-export function captureRate(clip, bpm, style) {
-  const nominal = CAPTURE_BPM[clip] || 100;
-  const b = clamp(Number(bpm) || nominal, 50, 200);
-  let best = 1, bestErr = Infinity;
-  for (const m of [0.5, 1, 2]) {
-    const err = Math.abs(Math.log((b * m) / nominal));
-    if (err < bestErr) { bestErr = err; best = (b * m) / nominal; }
-  }
-  const r = style === 'chill' ? CAPTURE_RATE_CHILL : CAPTURE_RATE;
-  return clamp(best, r.min, r.max);
-}
 
 /** Exact same slug rule as default-pages/sing-along.html */
 export function slugifyTrack(filename) {
@@ -308,6 +286,9 @@ function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
 /**
  * Main controller owned by engine.js mount().
  */
+/** measured on a rapped verse: the hands land on their words as well as standing still, and the hips still travel 14 to 24 cm */
+const CALM = 0.75;
+
 export class MusicDance {
   constructor() {
     this.overrideStyle = 'auto';
@@ -583,17 +564,23 @@ export class MusicDance {
     // the words' performer. Its style is only what is known about the song (sheet, metadata, a choice by hand), never the live guess: the plan must not change while he performs
     const known = this.overrideStyle !== 'auto' ? this.overrideStyle : (cues && cues.style) || (this.styleSource === 'meta' ? this.style : '');
     const perf = this.performer; perf.setSong(this.lyricTrack, cues, known); VOICE.mid = tel.mid; perf.step(dt, N, VOICE);
-    this.pose = this.choreo.step(dt, N, { perf, feel, slow: this.slow, soft: this.slow || feel === 'ballad' || feel === 'chill', word: this.wordPulse, amp: this.singAmp, canCapture: can });
+    this.pose = this.choreo.step(dt, N, { perf, feel, slow: this.slow, soft: this.slow || feel === 'ballad' || feel === 'chill', word: this.wordPulse, amp: this.singAmp, canCapture: can,
+      dances: (under) => dancesFor(feel, N.energy, this.bpm, this.style, under), capBeats: (n) => CLIPS[n] ? CLIPS[n].beats / tempoOf(n, this.bpm, this.style).fold : 16, capW: rig && rig.cap ? rig.cap.e : 0 });
     this.feel = feel;
-    this._driveCapture(rig, wantActive);
+    this._driveCapture(rig, wantActive, N);
+    // let go as slowly as the dance itself fades, or the bend it holds back would come out in one frame
+    const calm = this.capture ? CALM * this.choreo.pw : 0, was = this._calm || 0; this._calm = was + clamp(calm - was, -dt * 1.3, dt * 1.3);
   }
 
+  /** while the hands perform the words over a recorded dance: how much the trunk holds still */
+  get calm() { return this._calm || 0; }
+
   /** Ask the rig for the recorded dance the director features, or release the layer. */
-  _driveCapture(rig, on) {
+  _driveCapture(rig, on, N) {
     const want = on ? this.choreo.capture : '';
     if (!rig || typeof rig.setCapture !== 'function') { this.capture = ''; return; }
-    const rate = want ? captureRate(want, this.bpm, this.style) : 1;
-    this.capture = rig.setCapture(want, rate) ? want : '';
+    const { rate, fold } = want ? tempoOf(want, this.bpm, this.style) : { rate: 1, fold: 1 };
+    this.capture = rig.setCapture(want, rate, CLIPS[want] ? { pos: (N.beat - N.down) * fold, bpm: CLIPS[want].bpm } : null) ? want : '';
     if (want && !this.capture) this.refusedAt[want] = this.time;      // the clip cannot play now: the director picks a move of his own
     this.captureRate = rate;
   }
