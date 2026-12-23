@@ -968,7 +968,9 @@ def _classify(app, rule):
     params = bool(rule.arguments)
     # read-only helpers of routes/biz.py other routes may call (page names a pack ships; the menu shell tags; active sections; social channels slice)
     # (+ social_connect_url, 2026-12-19: this tenant's own minted Postiz connect link from its feed-inbound slice; read-only)
-    _ro = r'(?:platform_page_names|shell_injection|active_company_sections|social_channels_slice|social_connect_url)'
+    # (+ social_channels_checked_at, 2026-12-23: the time in that same channels slice; reads one file, writes nothing)
+    _ro = (r'(?:platform_page_names|shell_injection|active_company_sections|social_channels_slice|social_channels_checked_at|'
+           r'social_connect_url)')
     helper = re.compile(r'^\s*from routes\.biz import ' + _ro + r'(?:\s*,\s*' + _ro + r')*\s*$', re.M)
     uses_helper = bool(helper.search(src))
     # routes/forms.py (anonymous form capture, SEC-062) keeps its own store in the SAME durable db dir, so it borrows

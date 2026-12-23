@@ -37,14 +37,14 @@ Every plugin must have a `plugin.json` file in its root directory. This manifest
 
 ### Full Example
 
-Below is the manifest from the BHB Animated Characters plugin, which demonstrates all available fields:
+Below is the manifest from the Animated Characters plugin, which demonstrates all available fields:
 
 ```json
 {
   "id": "bhb-animated-characters",
-  "name": "BHB Animated Characters",
+  "name": "Animated Characters",
   "version": "1.0.0",
-  "description": "Animated BigHead Billionaires character avatars with lip-sync, mood expressions, character builder, and show lore",
+  "description": "Animated character faces with lip-sync, mood expressions and a character builder",
   "author": "bhaleyart",
   "type": "face",
   "license": "MIT",
@@ -53,7 +53,7 @@ Below is the manifest from the BHB Animated Characters plugin, which demonstrate
 
   "faces": [{
     "id": "bighead",
-    "name": "BigHead Avatar",
+    "name": "Character Avatar",
     "script": "faces/BigHeadFace.js",
     "css": "faces/bighead.css",
     "preview": "faces/previews/bighead.svg",
@@ -190,9 +190,9 @@ Returns all installed plugins with their status, face IDs, and page names.
   "plugins": [
     {
       "id": "bhb-animated-characters",
-      "name": "BHB Animated Characters",
+      "name": "Animated Characters",
       "version": "1.0.0",
-      "description": "Animated BigHead Billionaires character avatars...",
+      "description": "Animated character faces...",
       "type": "face",
       "author": "bhaleyart",
       "status": "active",
@@ -241,7 +241,7 @@ Installs a plugin from the catalog. Returns `201` on success, `409` if already i
 ```json
 {
   "ok": true,
-  "plugin": "BHB Animated Characters",
+  "plugin": "Animated Characters",
   "status": "installed_pending_restart",
   "note": "Restart the container to activate routes and face scripts"
 }
@@ -375,11 +375,11 @@ def echo():
 
 ### Combining Types
 
-A single plugin can include faces, pages, and routes together. The BHB Animated Characters plugin is a real-world example: it provides a face (animated BigHead avatar), a canvas page (character builder), Flask routes (profile and asset APIs), and profile data -- all in one package.
+A single plugin can include faces, pages, and routes together. The Animated Characters plugin is a real-world example: it provides a face (animated BigHead avatar), a canvas page (character builder), Flask routes (profile and asset APIs), and profile data -- all in one package.
 
 ### Additional Content
 
-Plugins can include arbitrary additional data that the face scripts, pages, or routes reference. The BHB plugin includes:
+Plugins can include arbitrary additional data that the face scripts, pages, or routes reference. The Animated Characters plugin includes:
 
 - **`profiles/`** -- Character preset JSON files copied to the runtime profiles directory.
 - **`lore/`** -- Show transcripts, character descriptions, and episode memories that the agent can access for character knowledge.
@@ -398,7 +398,7 @@ In a multi-tenant deployment, each client has their own `/app/plugins/` director
 
 ## Community Plugins
 
-The [openvoiceui-plugins](https://github.com/MCERQUA/openvoiceui-plugins) repository is the home for community-contributed plugins. The BHB Animated Characters plugin -- featuring animated BigHead Billionaires character avatars with lip-sync, mood expressions, and a character builder -- is the first community plugin and serves as the reference implementation.
+The [openvoiceui-plugins](https://github.com/MCERQUA/openvoiceui-plugins) repository is the home for community-contributed plugins. The Animated Characters plugin -- featuring animated BigHead Billionaires character avatars with lip-sync, mood expressions, and a character builder -- is the first community plugin and serves as the reference implementation.
 
 To submit a plugin:
 

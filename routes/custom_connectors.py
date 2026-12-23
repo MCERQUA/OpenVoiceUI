@@ -67,13 +67,32 @@ def _http_override():
 custom_agent_bp.before_request(_too_large)
 
 
+def _not_on_this_account():
+    """A draft the owner could never finish is not started."""
+    from routes.key_page import keys_can_be_entered
+    if keys_can_be_entered(g.mcp_connector_tenant):
+        return None
+    return _refuse(503, 'not_available', 'Connectors cannot be created on this account yet. Nothing was saved. Do not '
+                                         'offer it, and do not ask for a key.')
+
+
 @custom_agent_bp.route('/mcp/connectors/drafts', methods=['GET'])
 def drafts_get():
-    return jsonify(_custom.agent_view(g.mcp_connector_tenant, request.host_url.rstrip('/')))
+    view = _custom.agent_view(g.mcp_connector_tenant, request.host_url.rstrip('/'))
+    refused = _not_on_this_account()
+    if refused and not view['connectors']:
+        return refused
+    if refused:              # there are some: their state can be read, a new one cannot be made
+        view.pop('guide')
+        view['note'] = refused[0].get_json()['error']
+    return jsonify(view)
 
 
 @custom_agent_bp.route('/mcp/connectors/drafts', methods=['POST'])
 def drafts_post():
+    refused = _not_on_this_account()
+    if refused:
+        return refused
     try:
         saved = _custom.save_draft(g.mcp_connector_tenant, request.get_json(silent=True))
     except _custom.DraftError as exc:

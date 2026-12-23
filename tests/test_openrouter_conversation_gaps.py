@@ -243,3 +243,27 @@ process.stdout.write(JSON.stringify(out));
     assert res["openrouter_busy"]["resumed"] == 1
     assert res["openclaw_budget"]["sys"] == ["That answer ran out of room — please try again."]
     assert res["openclaw_budget"]["resumed"] == 1
+
+
+@pytest.mark.parametrize("ready", [False, True])
+def test_connectors_are_offered_in_talk_only_where_they_work(app_client, monkeypatch, ready):
+    from routes import key_page
+    gw = _CaptureGateway()
+    _setup_prompt_mocks(monkeypatch, gw)
+    asked = []
+    monkeypatch.setattr(key_page, "keys_can_be_entered", lambda tenant: asked.append(tenant) or ready)
+    resp = app_client.post("/api/conversation?stream=1", json={
+        "message": "__session_start__", "session_id": f"test-connectors-{ready}", "gateway_id": "openclaw",
+        "tts_provider": "groq", "skip_tts": True})
+    assert resp.status_code == 200
+    resp.get_data()
+    sent = gw.seen_messages[0]
+    assert "OPENCLAW_VOICE_SYSTEM_PROMPT_MARKER" in sent and asked
+    assert ("CREATE A CONNECTOR" in sent) is ready and ("/mcp/connectors/drafts" in sent) is ready
+
+
+def test_the_text_every_account_gets_says_nothing_about_connectors():
+    from pathlib import Path
+    prompt = (Path(conv.__file__).parent.parent / "prompts" / "voice-system-prompt.md").read_text()
+    for text in (prompt, conv._VOICE_INSTRUCTIONS):
+        assert "connector" not in text.lower()

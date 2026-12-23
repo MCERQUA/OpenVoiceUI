@@ -68,8 +68,10 @@ def test_connectors_list_exposes_ssot_fields_and_categories(tmp_path, monkeypatc
     assert gh["scopes"] == ["repo", "read:user"]
     assert gh["platform_configured"] is True
 
-    # Unconfigured provider stays honestly disconnected & disabled
-    nl = by_id["netlify_connect"]
+    # An unconfigured provider is not listed; in our own test view it is honestly disconnected & disabled
+    assert "netlify_connect" not in by_id
+    monkeypatch.setenv("CONNECTORS_TEST_VIEW", "1")
+    nl = {c["id"]: c for c in client.get("/api/vault/connectors").get_json()["connectors"]}["netlify_connect"]
     assert nl["connected"] is False
     assert nl["enabled"] is False
     assert nl["platform_configured"] is False

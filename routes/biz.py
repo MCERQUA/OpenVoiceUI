@@ -1850,6 +1850,19 @@ def social_channels_slice(tenant: str):
     return load_social_channels_slice(db_dir, tenant)
 
 
+def social_channels_checked_at(tenant: str) -> str:
+    """When the accounts in this tenant's slice were last read, or ''. `as_of` is only when the slice was written."""
+    from services.safe_open import Anchored, UnsafePath
+
+    try:
+        db_dir = (current_app.config.get('BIZ_DB_DIR') or os.getenv('BIZ_DB_DIR') or '').strip() \
+            or str(resolve_location(hosted=_hosted())[1])
+        raw = json.loads(Anchored(db_dir, 'feed-inbound/social-channels.json').read_text(encoding='utf-8'))
+        return str(raw.get('read_at') or '') if raw.get('tenant') == tenant else ''
+    except (OSError, ValueError, AttributeError, UnsafePath, SchemaError):
+        return ''
+
+
 def social_connect_url(tenant: str):
     """Read-only helper for routes/hub_connectors.py: THIS tenant's first usable Postiz connect link (an absolute
     https platform OAuth URL from its own feed-inbound/social-connect.json), or None. Same db_dir resolution and

@@ -62,7 +62,7 @@ SETTING = 'OWNER_KEY_ORIGIN'
 PREFIX = '/keys/'
 HOST_START = 'keys-'
 TTL_S = 15 * 60
-NOT_READY = 'You cannot enter a key at the moment. Safe storage for keys is not ready on this server.'
+NOT_READY = 'You cannot enter a key at the moment.'
 LOOKS_LIKE = 0.7
 _UI = Path(__file__).resolve().parent.parent / 'src' / 'ui' / 'connectors'
 _ASSETS = {'ConnectorsMenu.css': 'text/css', 'CreateConnector.js': 'text/javascript', 'KeyPage.js': 'text/javascript'}
@@ -95,6 +95,14 @@ def check_setting() -> None:
 def needs_key_page() -> bool:
     """True as soon as the setting is there, also when it is misspelled: then keys can be entered nowhere."""
     return bool((os.getenv(SETTING) or '').strip())
+
+
+def keys_can_be_entered(tenant: str) -> bool:
+    """True when the owner can finish a connector here and the agent can use it: the vault encrypts the key, there
+    is a place to type it, and the agent's way in is open."""
+    from services.custom_connectors import key_storage_ready
+    return key_storage_ready(tenant) and not (needs_key_page() and not key_origin()) and \
+        not _proxy.is_proxy_disabled() and bool((os.getenv('AGENT_API_KEY') or '').strip())
 
 
 def page_url(cid: str) -> str:

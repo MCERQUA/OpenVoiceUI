@@ -834,7 +834,7 @@ List all installed plugins with status.
   "plugins": [
     {
       "id": "bighead-avatar",
-      "name": "BigHead Avatar",
+      "name": "Character Avatar",
       "version": "1.0.0",
       "type": "face",
       "status": "active",

@@ -11,6 +11,7 @@ from functools import wraps
 
 from flask import Blueprint, current_app, g, jsonify, redirect, request
 
+from services import live_connections
 from services.custom_connectors import is_custom_id, reads_as_custom_id
 from services.mcp_connectors_proxy import refuse_other_spellings
 
@@ -43,9 +44,23 @@ _CUSTOM_CONNECTOR_VIEWS = frozenset({
 
 
 @vault_bp.before_request
+def _live_rows_are_read_only():
+    if live_connections.is_live_id((request.view_args or {}).get('cred_id')):
+        return jsonify({'ok': False, 'code': 'read_only_connection',
+                        'error': 'This connection is shown for information. It cannot be changed here.'}), 404
+
+
+@vault_bp.before_request
 def _connectors_with_their_own_routes():
     if is_custom_id((request.view_args or {}).get('cred_id')) and request.endpoint not in _CUSTOM_CONNECTOR_VIEWS:
         return jsonify({'ok': False, 'code': 'custom_connector', 'error': 'Open this connector in the list to change it.'}), 404
+
+
+def _is_operator() -> bool:
+    """The rule of _platform_admin_only, as an answer: may this caller register the platform's sign-ins?"""
+    import services.auth as _auth
+    return not current_app.config.get('CLERK_AUTH_ENABLED', _auth._CLERK_CONFIGURED) or \
+        _auth.is_platform_admin(getattr(g, 'clerk_user_id', None))
 
 
 def _platform_admin_only(view):
@@ -69,17 +84,13 @@ def _platform_admin_only(view):
     """
     @wraps(view)
     def wrapped(*args, **kwargs):
-        import services.auth as _auth
-        gate_on = current_app.config.get('CLERK_AUTH_ENABLED', _auth._CLERK_CONFIGURED)
-        if gate_on:
-            user_id = getattr(g, 'clerk_user_id', None)
-            if not _auth.is_platform_admin(user_id):
-                logger.warning('Platform-setup denied: user_id=%s path=%s (tenant admin is not platform admin)',
-                               user_id, request.path)
-                return jsonify({
-                    'error': 'Platform OAuth setup is managed by the platform operator, not per tenant.',
-                    'code': 'platform_admin_only',
-                }), 403
+        if not _is_operator():
+            logger.warning('Platform-setup denied: user_id=%s path=%s (tenant admin is not platform admin)',
+                           getattr(g, 'clerk_user_id', None), request.path)
+            return jsonify({
+                'error': 'Platform OAuth setup is managed by the platform operator, not per tenant.',
+                'code': 'platform_admin_only',
+            }), 403
         return view(*args, **kwargs)
     return wrapped
 
@@ -323,7 +334,7 @@ def oauth_connect(cred_id):
 
     url = build_oauth_url(cred_id, username, domain)
     if not url:
-        return jsonify({'error': 'OAuth not configured for this credential'}), 400
+        return jsonify({'error': 'This cannot be connected at the moment.'}), 400
 
     return jsonify({'url': url})
 
@@ -430,11 +441,37 @@ def _connector_category(cred: dict) -> str:
     return cred.get('group') or 'Connections'
 
 
+def _connectors_test_view() -> bool:
+    """CONNECTORS_TEST_VIEW=1: also list what cannot be connected on this server yet. For our own test accounts."""
+    return os.environ.get('CONNECTORS_TEST_VIEW', '').strip().lower() in ('1', 'true', 'yes')
+
+
+def _sign_in_can_be_stored() -> bool:
+    """False when the vault key is broken or missing where it is required: the sign-in would be lost at the end."""
+    from services.vault import _vault_dir
+    from services.vault_crypto import VaultCryptoError, load_kek
+    try:
+        load_kek(_vault_dir(_get_username()))
+        return True
+    except VaultCryptoError:
+        return False
+
+
+def _usable(item: dict, can_create: bool) -> bool:
+    """Is this row more than a promise here? Connected, or it can be connected now. A connector the owner had
+    finished stays listed when its key is gone, so that they see it."""
+    if item['connected']:
+        return True
+    if item.get('custom'):
+        return can_create or item['custom']['state'] == 'needs_key'
+    return item['platform_configured'] and _sign_in_can_be_stored()
+
+
 @vault_bp.route('/api/vault/connectors', methods=['GET'])
 def list_connectors():
-    """Card data for the Connectors view: every OAuth service, its connected
-    account, enabled toggle state, and — for connectors that fill another
-    credential (Supabase) — that credential's current verdict."""
+    """Card data for the Connectors view: the OAuth services that can be used on this server, their connected
+    account, enabled toggle state, and — for connectors that fill another credential (Supabase) — that
+    credential's current verdict. `can_create`: the owner can finish a connector of their own here."""
     from services.vault import get_credentials_status
     from services.connectors import relay_base_url
     username = _get_username()
@@ -475,12 +512,24 @@ def list_connectors():
             }
         out.append(item)
     # Connectors the owner created with their agent: same rows, same switch.
-    from routes.key_page import needs_key_page, page_url
+    from routes.key_page import keys_can_be_entered, needs_key_page, page_url
     from services.custom_connectors import list_items
     mine = list_items(username)
     for item in mine['items']:
         item['custom'].update(key_page_only=needs_key_page(), key_page=page_url(item['id']))
     out.extend(mine['items'])
+    can_create, test_view = keys_can_be_entered(username), _connectors_test_view()
+    if not test_view:
+        out = [item for item in out if _usable(item, can_create)]
+        if not can_create:          # no Undo that ends at a card without a key field
+            mine['removed'] = [r for r in mine['removed'] if r['finished']]
+    # What is connected already (our own sign-ins and the account's plugins). Only where the hub runs:
+    # its server-side tenant and checks are what these rows come from.
+    tenant = None
+    if 'hub_connectors' in current_app.blueprints:
+        from routes.hub_connectors import _resolve_tenant
+        tenant = _resolve_tenant()
+    checking = live_connections.add_rows(out, current_app._get_current_object(), tenant)
     # Connected first, then available, then not yet enabled; catalog order within.
     out.sort(key=lambda x: (0 if x['connected'] else 1 if x['platform_configured'] else 2))
     relay = relay_base_url()
@@ -490,7 +539,8 @@ def list_connectors():
         p = urlparse(relay)
         relay_origin = f'{p.scheme}://{p.netloc}'
     return jsonify({'connectors': out, 'relay_origin': relay_origin,
-                    'removed': mine['removed'], 'custom_error': mine['error']})
+                    'removed': mine['removed'], 'custom_error': mine['error'],
+                    'can_create': can_create, 'live_checking': checking, 'test_view': test_view, 'operator': _is_operator()})
 
 
 @vault_bp.route('/api/vault/connectors/<cred_id>/enabled', methods=['PUT', 'PATCH'])

@@ -17,6 +17,8 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 - Canvas page PATCH (`/api/canvas/manifest/page/<id>`) no longer answers `ok` while dropping data: an unknown field name, a wrong
   type or an unreadable body is a 400, and manifest names it does not set are listed in `ignored`. `is_public: false` is always
   applied. `deliver_to_owner` (JSON boolean; `true` is admin only) and `voice_aliases` are accepted and saved.
+- Connectors: services an account is already connected to (through the platform's own sign-in or a plugin that declares a
+  `connection`) are listed as connected, each with the time of its last read-only check. A check that fails says so.
 - Admin panel in the JamBot look: the hub's dark colours and blue accent, DM Sans and Epilogue served by the app (`src/fonts/`,
   SIL OFL), one inline line-icon set (Lucide, ISC) instead of emoji, status in words as well as colour, 44px touch targets
   on phones. Profiles says which agent is answering now.
@@ -25,6 +27,10 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 - Admin > Workspace Files no longer damages files on save: text that is not UTF-8 is not opened, CRLF stays CRLF, mixed line ends
   and byte-order marks open read only, and a file that changed since it was opened is not overwritten. Late answers and late
   saves no longer replace or discard typed text. File and item names can no longer run script from a button in the panel.
+- Connectors show only where they work: the plus menu has a connector part when the account can store a key encrypted (own
+  connectors) or a sign-in service is set up, and each appears by itself once that is there. The agent is told how to create a
+  connector only on such an account; elsewhere `/mcp/connectors/drafts` answers 503 `not_available`. `CONNECTORS_TEST_VIEW=1`
+  lists everything, marked as a test. "Platform Setup" is in the admin menu only for the operator.
 - Create a connector: a button in the plus menu and in the connector window lets the owner add any app that takes an API key,
   by voice or by typing. The agent looks up how the app connects and saves a draft (`GET`/`POST /mcp/connectors/drafts`, agent key;
   the answer explains itself). The owner reads on a card which address receives the key and what the agent can do, and enters the

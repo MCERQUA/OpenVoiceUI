@@ -1141,7 +1141,7 @@ def call_tool(
         return 503, {
             'ok': False,
             'code': 'vault_unavailable',
-            'error': f'Connector {tool.connector_id}: the stored sign-in could not be saved safely. Ask your operator to check the vault key.',
+            'error': f'Connector {tool.connector_id}: the stored sign-in cannot be used at the moment.',
         }
     if not access_token:
         _inc_metric(t, 'calls_refused')

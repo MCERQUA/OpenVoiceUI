@@ -167,7 +167,12 @@ def _is_oauth_platform_configured(catalog_entry: dict) -> bool:
            os.environ.get(f'{provider.upper()}_OAUTH_APP_ID', '')).strip()
     csec = (os.environ.get(csec_var, '') or
             os.environ.get(f'{provider.upper()}_OAUTH_APP_SECRET', '')).strip()
-    return bool(cid and csec)
+    if not (cid and csec):
+        return False
+    if oauth.get('redirect') == 'relay':        # comes back over the shared address: that has to be complete as well
+        from services.connectors import load_relay_signing_key, relay_base_url
+        return not relay_base_url() or load_relay_signing_key() is not None
+    return True
 
 
 # ---------------------------------------------------------------------------
@@ -1910,7 +1915,8 @@ def exchange_oauth_code(cred_id: str, code: str, username: str,
     oauth_cfg = cat_entry.get('oauth', {})
     provider = oauth_cfg.get('provider', '')
     if not app_creds:
-        return {'ok': False, 'error': f'No OAuth app configured for provider {provider}'}
+        logger.error('[vault] No OAuth app configured for provider %s', provider)
+        return {'ok': False, 'error': 'This cannot be connected at the moment.'}
 
     data = {
         'code': code,
@@ -1948,7 +1954,7 @@ def exchange_oauth_code(cred_id: str, code: str, username: str,
     except VaultCryptoError as exc:
         logger.error('[vault] Sign-in for %s/%s not stored: %s', username, cred_id, exc)
         return {'ok': False, 'error': 'The sign-in could not be stored safely, so nothing was saved. '
-                                      'Please ask your operator to check the vault key.'}
+                                      'Please try again later.'}
 
     # Also mark in vault credentials
     vault = read_vault(username)

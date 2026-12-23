@@ -217,11 +217,162 @@ def test_the_key_is_nowhere_but_encrypted(env, caplog):
 def test_no_encryption_means_no_key_is_taken(env):
     env.monkeypatch.setenv('VAULT_KEK_PATH', '')
     env.monkeypatch.setattr('services.vault_crypto.DEFAULT_KEK_PATH', str(env.tmp / 'absent'))
-    env.save()
-    assert env.row()['custom']['key_storage_ready'] is False
-    assert env.agent('GET', DRAFTS).get_json()['key_storage_ready'] is False
-    assert env.confirm(status=503)['code'] == 'vault_not_encrypted'
+    r = env.agent('GET', DRAFTS)
+    assert r.status_code == 503 and r.get_json()['code'] == 'not_available'
+    assert env.save(status=503)['code'] == 'not_available' and cc.list_items('tenant-alpha')['items'] == []
+    cc.save_draft('tenant-alpha', draft())       # one that was saved when there was a vault key
+    c = cc.list_items('tenant-alpha')['items'][0]['custom']
+    assert c['key_storage_ready'] is False
+    r = env.owner('POST', f'{OWNER}/cx_order_desk/confirm', json={'digest': c['card']['digest'], 'key': KEY, 'share': True})
+    assert r.status_code == 503 and r.get_json()['code'] == 'vault_not_encrypted'
     assert env.sent == [] and not (env.vault / 'oauth' / 'cx_order_desk.json').exists()
+
+
+# ---------------------------------------------------------------------------
+# Shown and offered only where it works
+# ---------------------------------------------------------------------------
+
+SERVICES = ('GOOGLE', 'FACEBOOK', 'QUICKBOOKS', 'GITHUB', 'NETLIFY', 'SUPABASE')
+
+
+@pytest.fixture()
+def bare(env):
+    """An account with nothing set up: no vault key, no registered sign-in."""
+    env.kek = os.environ['VAULT_KEK_PATH']
+    env.monkeypatch.setenv('VAULT_KEK_PATH', '')
+    env.monkeypatch.setattr('services.vault_crypto.DEFAULT_KEK_PATH', str(env.tmp / 'absent'))
+    for name in SERVICES:
+        for end in ('CLIENT_ID', 'CLIENT_SECRET', 'APP_ID', 'APP_SECRET'):
+            env.monkeypatch.delenv(f'{name}_OAUTH_{end}', raising=False)
+    for name in ('OAUTH_RELAY_BASE_URL', 'OAUTH_RELAY_SIGNING_KEY', 'OAUTH_RELAY_SIGNING_KEY_FILE', 'CONNECTORS_TEST_VIEW'):
+        env.monkeypatch.delenv(name, raising=False)
+    env.listing = lambda: env.owner('GET', '/api/vault/connectors').get_json()
+    env.ids = lambda: [c['id'] for c in env.listing()['connectors']]
+    return env
+
+
+def _told():
+    from routes.conversation import _NO_KEYS_IN_CHAT, _connector_instructions
+    told = _connector_instructions()
+    assert told.startswith(_NO_KEYS_IN_CHAT)              # holds for every account
+    return told[len(_NO_KEYS_IN_CHAT):].strip()
+
+
+def test_an_account_with_nothing_set_up_is_shown_and_offered_nothing(bare):
+    d = bare.listing()
+    assert d['connectors'] == [] and d['removed'] == [] and d['can_create'] is False and d['test_view'] is False
+    assert _told() == ''
+    for r in (bare.agent('GET', DRAFTS), bare.agent('POST', DRAFTS, json=draft())):
+        assert r.status_code == 503 and r.get_json()['code'] == 'not_available' and 'guide' not in r.get_json()
+    assert not (bare.vault / 'custom-connectors.json').exists()
+
+
+def test_with_a_vault_key_everything_is_there_without_a_restart(bare):
+    assert _told() == '' and bare.agent('GET', DRAFTS).status_code == 503
+    bare.monkeypatch.setenv('VAULT_KEK_PATH', bare.kek)
+    assert bare.listing()['can_create'] is True and '/mcp/connectors/drafts' in _told()
+    assert bare.agent('GET', DRAFTS).get_json()['guide']
+    bare.save()
+    assert bare.ids() == ['cx_order_desk']
+
+
+def test_a_vault_key_without_a_usable_key_page_is_not_enough(bare):
+    bare.monkeypatch.setenv('VAULT_KEK_PATH', bare.kek)
+    bare.monkeypatch.setenv('OWNER_KEY_ORIGIN', 'http://keys-alpha.example.com')
+    assert bare.listing()['can_create'] is False and _told() == '' and bare.agent('POST', DRAFTS, json=draft()).status_code == 503
+    bare.monkeypatch.setenv('OWNER_KEY_ORIGIN', 'https://keys-alpha.example.com')
+    assert bare.listing()['can_create'] is True and _told()
+
+
+def test_nothing_new_is_offered_when_the_agents_way_in_is_shut(bare):
+    bare.monkeypatch.setenv('VAULT_KEK_PATH', bare.kek)
+    assert bare.listing()['can_create'] is True
+    bare.monkeypatch.setenv('MCP_CONNECTORS_PROXY_OFF', '1')
+    assert bare.listing()['can_create'] is False and _told() == ''
+    bare.monkeypatch.delenv('MCP_CONNECTORS_PROXY_OFF')
+    bare.monkeypatch.setenv('AGENT_API_KEY', '')
+    assert bare.listing()['can_create'] is False
+
+
+def test_the_agent_can_still_read_the_connectors_that_exist(bare):
+    bare.monkeypatch.setenv('VAULT_KEK_PATH', bare.kek)
+    bare.save()
+    bare.monkeypatch.setenv('OWNER_KEY_ORIGIN', 'http://keys-alpha.example.com')      # cannot be used
+    d = bare.agent('GET', DRAFTS).get_json()
+    assert [c['id'] for c in d['connectors']] == ['cx_order_desk'] and 'guide' not in d and 'cannot be created' in d['note']
+    assert bare.agent('POST', DRAFTS, json=draft()).status_code == 503
+
+
+def test_a_sign_in_that_could_not_be_stored_is_not_offered(bare):
+    bare.monkeypatch.setenv('GITHUB_OAUTH_CLIENT_ID', 'app')
+    bare.monkeypatch.setenv('GITHUB_OAUTH_CLIENT_SECRET', 'made' + '-up')
+    assert bare.ids() == ['github']
+    bare.monkeypatch.setenv('VAULT_KEK_PATH', str(bare.tmp / 'gone'))
+    assert bare.ids() == [] and bare.listing()['can_create'] is False
+
+
+def test_no_undo_for_what_cannot_be_finished_here(bare):
+    bare.monkeypatch.setenv('VAULT_KEK_PATH', bare.kek)
+    bare.save()
+    assert bare.owner('POST', '/api/vault/connectors/custom/cx_order_desk/remove').status_code == 200
+    assert bare.listing()['removed']
+    bare.monkeypatch.setenv('OWNER_KEY_ORIGIN', 'http://keys-alpha.example.com')
+    assert bare.listing()['removed'] == []
+
+
+def test_a_finished_connector_can_still_be_brought_back(bare):
+    bare.monkeypatch.setenv('VAULT_KEK_PATH', bare.kek)
+    bare.save()
+    bare.confirm()
+    assert bare.owner('POST', '/api/vault/connectors/custom/cx_order_desk/remove').status_code == 200
+    bare.monkeypatch.setenv('OWNER_KEY_ORIGIN', 'http://keys-alpha.example.com')
+    d = bare.listing()
+    assert d['can_create'] is False and [r['id'] for r in d['removed']] == ['cx_order_desk']
+    assert bare.owner('POST', '/api/vault/connectors/custom/cx_order_desk/restore').status_code == 200
+
+
+def test_only_the_operator_is_told_so(bare):
+    bare.monkeypatch.setattr('services.auth.is_platform_admin', lambda uid: False)
+    assert bare.listing()['operator'] is False
+    bare.monkeypatch.setattr('services.auth.is_platform_admin', lambda uid: True)
+    assert bare.listing()['operator'] is True
+
+
+def test_a_service_is_listed_when_its_sign_in_is_set_up_and_only_that_one(bare):
+    bare.monkeypatch.setenv('GITHUB_OAUTH_CLIENT_ID', 'app')
+    assert bare.ids() == []                                    # half of it is not set up
+    bare.monkeypatch.setenv('GITHUB_OAUTH_CLIENT_SECRET', 'made' + '-up')
+    assert bare.ids() == ['github'] and bare.listing()['can_create'] is False and _told() == ''
+    bare.monkeypatch.setenv('OAUTH_RELAY_BASE_URL', 'https://connect.example.com')
+    assert bare.ids() == []                                    # the shared sign-in address without its key
+    bare.monkeypatch.setenv('OAUTH_RELAY_SIGNING_KEY', 'made' + '-up-' + 'relay-key-0001')
+    assert bare.ids() == ['github']
+
+
+def test_a_connected_service_stays_listed_when_its_sign_in_is_gone(bare):
+    token = vault._vault_oauth_path('tenant-alpha', 'github')
+    token.parent.mkdir(parents=True, exist_ok=True)
+    token.write_text(json.dumps({'access_token': 'made' + '-up', 'connected_account': 'demo'}))
+    assert bare.ids() == ['github'] and bare.listing()['connectors'][0]['connected'] is True
+
+
+def test_a_finished_connector_stays_listed_when_the_vault_key_is_gone(env):
+    env.save()
+    env.confirm()
+    env.save(draft(name='Second App'))
+    env.monkeypatch.setenv('VAULT_KEK_PATH', str(env.tmp / 'absent'))
+    row = env.row()
+    assert row and row['connected'] is False and row['custom']['state'] == 'needs_key'
+    assert env.row('cx_second_app') is None                    # a draft nobody can finish
+
+
+def test_the_test_view_lists_everything_and_offers_no_more(bare):
+    bare.monkeypatch.setenv('CONNECTORS_TEST_VIEW', '1')
+    d = bare.listing()
+    assert d['test_view'] is True and d['can_create'] is False
+    assert {'github', 'netlify_connect', 'supabase_connect'} <= {c['id'] for c in d['connectors']}
+    assert not any(c['platform_configured'] or c['connected'] for c in d['connectors'])
+    assert _told() == '' and bare.agent('GET', DRAFTS).status_code == 503
 
 
 # ---------------------------------------------------------------------------
@@ -974,6 +1125,7 @@ def test_a_damaged_file_serves_nothing_and_is_not_written_over(env, content):
     path = env.vault / 'custom-connectors.json'
     path.write_text(content)
     assert env.tools() == []
+    env.monkeypatch.setenv('CONNECTORS_TEST_VIEW', '1')               # lists the built-in ones without a sign-in service
     listing = env.owner('GET', '/api/vault/connectors')
     assert listing.status_code == 200 and listing.get_json()['custom_error']
     assert any(c['id'] == 'github' for c in listing.get_json()['connectors'])
@@ -1494,6 +1646,9 @@ def test_a_misspelled_setting_does_not_bring_the_old_way_back(page, setting):
     env = page.env
     env.save()
     env.monkeypatch.setenv('OWNER_KEY_ORIGIN', setting)
+    assert env.row() is None and env.agent('POST', DRAFTS, json=draft()).status_code == 503       # no card without a place for the key
+    assert 'guide' not in env.agent('GET', DRAFTS).get_json()
+    env.monkeypatch.setenv('CONNECTORS_TEST_VIEW', '1')
     custom = env.row()['custom']
     assert custom['key_page_only'] is True and custom['key_page'] == ''
     r = env.owner('POST', f'{OWNER}/cx_order_desk/confirm', json={'digest': custom['card']['digest'], 'key': KEY})
@@ -1585,7 +1740,7 @@ def test_without_a_vault_key_the_page_says_so_and_signs_nobody_in(page, missing)
     else:
         env.monkeypatch.setenv('VAULT_KEK_PATH', '' if missing == 'not set' else str(env.tmp / 'absent'))
         env.monkeypatch.setattr('services.vault_crypto.DEFAULT_KEK_PATH', str(env.tmp / 'absent'))
-    sentence = 'You cannot enter a key at the moment. Safe storage for keys is not ready on this server.'
+    sentence = 'You cannot enter a key at the moment.'
     for r in (page.sign_in(), page.post('write', {'allow': True}, token)):
         assert r.status_code == 503 and r.get_json()['error'] == sentence and 'Set-Cookie' not in r.headers
     for path in ('/keys/signin?next=/keys/connector/cx_order_desk', '/keys/connector/cx_order_desk'):
@@ -1679,7 +1834,7 @@ def test_a_vault_key_that_cannot_be_read_breaks_neither_the_list_nor_the_page(pa
     env.monkeypatch.setenv('VAULT_KEK_PATH', str(path))
     items = cc.list_items('tenant-alpha')['items']
     assert [(i['id'], i['custom']['key_storage_ready']) for i in items] == [('cx_order_desk', False)]
-    assert env.row()['id'] == 'cx_order_desk'
+    assert env.owner('GET', '/api/vault/connectors').status_code == 200 and env.row() is None
     assert page.http.get('/keys/connector/cx_order_desk', base_url=KEYS, headers=NAVIGATE).status_code == 503
     with pytest.raises(VaultCryptoError) as refused:
         load_kek(env.vault)

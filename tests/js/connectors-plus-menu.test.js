@@ -223,6 +223,153 @@ async function run() {
     nonAdminCtrl.authDenied === true && nonAdminCtrl.model.connectors.length === 0,
     '403 handling failed');
 
+  const admin = read('src/admin.html');
+  check('the owner\'s admin page does not send anybody to the operator\'s page',
+    /id="nav-platform-setup" style="display:none"/.test(admin) && (admin.match(/show\(\\?'platform-setup\\?'\)/g) || []).length === 1 &&
+    /if\(d\.operator\) \$\('nav-platform-setup'\)\.style\.display='';/.test(admin) && !/operator-level|routes\/vault\.py/.test(admin.slice(0, admin.indexOf('<script>'))) &&
+    !/Not enabled by platform|platform admin has not|b\.error\|\|'Platform OAuth/.test(admin), 'an operator text is back');
+
+  // ---- 4. Shown only where it works: each state of an account ----
+  const TECH = /Platform OAuth|Platform Setup|Operator|OAuth|via relay|\/api\/|platform-setup|vault/i;
+  async function menuFor(answer) {
+    const box = {};
+    const el = (id) => (box[id] = box[id] || { id, innerHTML: '', style: { setProperty() {} }, classList: { toggle() {} }, setAttribute() {},
+      addEventListener() {}, getBoundingClientRect: () => ({ top: 500, left: 10 }), querySelector: () => null });
+    const d = { getElementById: (id) => (/^(cm-popover|tp-plus-btn|cm-explorer-modal)$/.test(id) ? el(id) : null), querySelector: () => null };
+    const c = lib.createConnectorsMenu({ window: fakeWin, document: d, getToken: async () => 'jwt', fetch: async (url) => {
+      if (url !== '/api/vault/connectors') return { ok: true, status: 200, json: async () => ({ plugins: [] }) };
+      if (answer && answer.answer) { const now = answer.answer; return typeof now === 'number' ? { ok: false, status: now, json: async () => ({}) } : { ok: true, status: 200, json: async () => now }; }
+      return typeof answer === 'number' ? { ok: false, status: answer, json: async () => ({}) } : { ok: true, status: 200, json: async () => answer };
+    } });
+    c.openMenu();
+    const before = box['cm-popover'].innerHTML;            // the list is still on its way
+    for (let i = 0; i < 100 && (c.loading || i < 3); i++) await new Promise((go) => setTimeout(go, 5));
+    if (c.loading || (typeof answer !== 'number' && !answer.answer && !c.loaded)) throw new Error('the list never arrived');
+    const menu = box['cm-popover'].innerHTML;
+    let rest = '';
+    for (const item of c.model.connectors) { c.openExplorer('All', 'connector:' + item.id); c.drawerKey = 'connector:' + item.id; c.renderModal(); rest += box['cm-explorer-modal'].innerHTML; }
+    return { before, menu, rest, all: before + menu + rest, c, box };
+  }
+  const svc = (id, over) => Object.assign({ id, name: id, connected: false, enabled: false, platform_configured: true, category: 'Developer & Apps' }, over);
+  const quickOnly = (h) => /cm-quick-row/.test(h) && (h.match(/cm-quick-btn/g) || []).length === 3 && !/onnector|cm-tree-header|See all/.test(h);
+  let m = await menuFor({ connectors: [], can_create: false, test_view: false });
+  check('nothing usable: only the quick actions are there', quickOnly(m.menu) && quickOnly(m.before), m.menu);
+  for (const code of [401, 403, 500]) check('list refused or failed (' + code + '): only the quick actions', quickOnly((await menuFor(code)).menu), 'connector part shown');
+  m = await menuFor({ connectors: [] });
+  check('a server that does not say it can: only the quick actions', quickOnly(m.menu), m.menu);
+  m = await menuFor({ connectors: [], can_create: true });
+  check('a vault key: the connector part with the button to create one', /Create a connector/.test(m.menu) && /Nothing connected yet/.test(m.menu) && !TECH.test(m.all), m.menu);
+  m = await menuFor({ connectors: [svc('github')], can_create: false });
+  check('a sign-in service without a vault key: that service, no button to create one',
+    /data-cm-connect="github"/.test(m.menu) && !/Create a connector|data-cc-create/.test(m.all) && !TECH.test(m.all), (m.all.match(TECH) || [m.menu])[0]);
+  m = await menuFor({ connectors: [svc('github', { connected: true, enabled: true, platform_configured: false, scopes: ['repo'] })], can_create: false });
+  check('a connected service keeps its switch', /data-cm-toggle="github"/.test(m.menu) && !TECH.test(m.all), (m.all.match(TECH) || [m.menu])[0]);
+  // the page stays open: what changed in between has to show the next time the menu opens
+  const settle = async (c) => { for (let i = 0; i < 100 && (c.loading || i < 3); i++) await new Promise((go) => setTimeout(go, 5)); };
+  const live = { answer: 401 };
+  m = await menuFor(live);
+  check('a refused list hides the connector part', quickOnly(m.menu), m.menu);
+  live.answer = { connectors: [], can_create: true };
+  m.c.closeMenu(); m.c.openMenu(); await settle(m.c);
+  check('a key that arrived later shows without reloading the page', /Create a connector/.test(m.box['cm-popover'].innerHTML), m.box['cm-popover'].innerHTML);
+  live.answer = 500;
+  m.c.closeMenu(); m.c.openMenu(); await settle(m.c);
+  check('a failed reload keeps the last list', /Create a connector/.test(m.box['cm-popover'].innerHTML), m.box['cm-popover'].innerHTML);
+
+  // a switch flipped while the list is on its way: the older answer must not flip it back
+  let release; const gate = new Promise((go) => { release = go; }); let reads = 0, on = true;
+  const race = lib.createConnectorsMenu({ window: fakeWin, document: null, getToken: async () => 'jwt', fetch: async (url, o) => {
+    if (o && o.method === 'PUT') { on = false; return { ok: true, status: 200, json: async () => ({ ok: true, enabled: false }) }; }
+    if (url !== '/api/vault/connectors') return { ok: true, status: 200, json: async () => ({ plugins: [] }) };
+    const was = on; if (++reads === 2) await gate;
+    return { ok: true, status: 200, json: async () => ({ connectors: [svc('github', { connected: true, enabled: was })] }) };
+  } });
+  await race.refresh({ silent: true });
+  const slowRead = race.refresh({ silent: true });
+  await new Promise((go) => setTimeout(go, 5));
+  await race.setConnectorEnabled('github', false); release(); await slowRead;
+  check('an older list does not undo a switch', race.model.connectors[0].enabled === false && reads === 3, `reads ${reads}`);
+
+  // the owner's admin page, run for real: its Connectors object with a page made of plain objects
+  const cxSrc = admin.slice(admin.indexOf('const Connectors={'), admin.indexOf('\n};', admin.indexOf('const Connectors={')) + 3);
+  const page = {};
+  const $ = (id) => (page[id] = page[id] || { innerHTML: '', style: {} });
+  const Cx = new Function('$', 'esc', 'CX_ICONS', 'CX_ICON_BY_ID', cxSrc + ';return Connectors')($, String, {}, {});
+  const adminFor = (data) => { Cx.data = data; Cx.render(); return { text: page['connectors-content'].innerHTML, intro: page['cx-intro'].style.display !== 'none' }; };
+  let a = adminFor({ connectors: [], can_create: false });
+  check('admin page, nothing usable: one plain sentence and no "Press Connect"', /nothing to connect/.test(a.text) && !a.intro && !/server/.test(a.text), a.text);
+  a = adminFor({ connectors: [], can_create: true });
+  check('admin page, only own connectors possible: it says where', /Create a connector/.test(a.text) && !a.intro && !/nothing to connect/.test(a.text), a.text);
+  a = adminFor({ connectors: [svc('github')], can_create: false });
+  check('admin page, a sign-in service: the card and how it works', /cx-card-github/.test(a.text) && a.intro && !/Create a connector|Test view/.test(a.text), a.text);
+  a = adminFor({ connectors: [svc('netlify_connect', { platform_configured: false })], can_create: false, test_view: true });
+  check('admin page, test view: marked as a test', /Test view: clients do not see/.test(a.text), a.text);
+
+  m = await menuFor({ connectors: [svc('netlify_connect', { platform_configured: false })], can_create: false, test_view: true });
+  check('the window with all connectors is marked as a test as well', /Test view: clients do not see/.test(m.rest), 'no mark');
+  check('the test view is marked as a test', /Test view: clients do not see/.test(m.menu) && /Create a connector/.test(m.menu) && /Not ready yet/.test(m.all) && !TECH.test(m.all),
+    (m.all.match(TECH) || [m.menu])[0]);
+
+  // ---- 5. Connections an account already has: only a real check makes them "Connected" ----
+  const at = (min) => new Date(Date.now() - min * 60000).toISOString();
+  const own = (live, over) => svc('live_field_app', Object.assign({ name: 'Field App', connected: live.state === 'connected', enabled: true, live }, over));
+  const says = lib.liveStatus;
+  check('a check says when it was', says({ state: 'connected', checked_at: at(2.5) }) === 'Connected · checked 2 min ago' &&
+    says({ state: 'connected', checked_at: at(0.2) }) === 'Connected · checked just now' && says({ state: 'connected', checked_at: at(200), managed_by: 'JamBot' }) === 'Connected · managed by JamBot · checked 3 h ago',
+    says({ state: 'connected', checked_at: at(2.5) }));
+  check('NEG: never "Connected" without the time of a check, or after a failed one', !/^Connected/.test(says({ state: 'connected', checked_at: '' })) &&
+    !/^Connected/.test(says({ state: 'connected', checked_at: 'yesterday' })) && says({ state: 'unknown', checked_at: at(130) }) === 'We could not check this just now · last worked 2 h ago', says({ state: 'connected', checked_at: '' }));
+  m = await menuFor({ connectors: [own({ state: 'connected', checked_at: at(3) })], can_create: false });
+  check('a connection made elsewhere shows as connected, also where nothing can be created', /cm-section-label">Connected</.test(m.menu) && /Field App/.test(m.menu) && /checked 3 min ago/.test(m.menu) && !TECH.test(m.all), m.menu);
+  check('it has no switch, no connect and no disconnect', !/data-cm-(toggle|connect|disconnect|check-status|pause)=/.test(m.menu + m.rest), m.rest);
+  m = await menuFor({ connectors: [own({ state: 'unknown', checked_at: at(90) })], can_create: false });
+  check('NEG: could not be checked: not under "Connected", and it says so', !/cm-section-label">Connected</.test(m.menu) && /We could not check this just now/.test(m.menu) && /0 connected/.test(m.menu) && !/cm-card connected/.test(m.rest), m.menu);
+  m = await menuFor({ connectors: [own({ state: 'unknown', checked_at: at(90) }, { connected: true })], can_create: false });
+  check('NEG: a "connected" beside a failed check does not count', /0 connected/.test(m.menu), m.menu);
+  const slow = { answer: { connectors: [own({ state: 'checking', checked_at: '' })], can_create: false, live_checking: true } };
+  m = await menuFor(slow);
+  check('while it is checked it says so', /Checking now/.test(m.menu) && Boolean(m.c._checkTimer), m.menu);
+  m.c.closeMenu(); clearTimeout(m.c._checkTimer);
+  slow.answer = { connectors: [own({ state: 'connected', checked_at: at(0) })], can_create: false };
+  m.c.openMenu(); await settle(m.c);
+  check('and shows the result when it is there', /Connected · checked just now/.test(m.box['cm-popover'].innerHTML), m.box['cm-popover'].innerHTML);
+  check('a device clock that is behind does not turn a good check into a failed one', says({ state: 'connected', checked_at: at(-30) }) === 'Connected · checked just now', says({ state: 'connected', checked_at: at(-30) }));
+  m = await menuFor({ connectors: [], can_create: false, live_checking: true });
+  check('an answer that is on its way is fetched, also with an empty list', Boolean(m.c._checkTimer), 'no second look');
+  let looks = 0; while (m.c._checkTimer && looks < 20) { clearTimeout(m.c._checkTimer); m.c._checkTimer = null; looks++; await m.c.refresh({ silent: true }); }
+  check('but not for ever', looks === 8, `${looks} looks`); m.c.closeMenu();
+  const bar = { innerHTML: '', style: {} };
+  const chips = lib.createConnectorsMenu({ window: fakeWin, document: { getElementById: (id) => (id === 'tp-active-connectors' ? bar : null), querySelector: () => null }, getToken: async () => 'jwt', fetch: async () => ({ ok: false }) });
+  chips.model = lib.buildExplorerModel([svc('github', { connected: true, enabled: true }), own({ state: 'connected', checked_at: at(1) })], [], []);
+  chips.renderActiveChips();
+  check('no pause chip for a connection made elsewhere', /data-cm-pause="github"/.test(bar.innerHTML) && !/Field App/.test(bar.innerHTML), bar.innerHTML);
+  m = await menuFor({ connectors: [own({ state: 'connected', checked_at: at(1), managed_by: '<b>x</b>' }, { name: '<img src=x>' })], can_create: false });
+  check('names are text, never markup', !/<img src=x>|<b>x<\/b>/.test(m.all), 'markup got through');
+
+  a = adminFor({ connectors: [own({ state: 'connected', checked_at: at(3), managed_by: 'JamBot' })], can_create: false });
+  check('admin page: an existing connection with the time of its check, no buttons', /cx-pill on">Connected</.test(a.text) && /Checked /.test(a.text) && /Managed by JamBot/.test(a.text) && !/<button/.test(a.text) && !a.intro, a.text);
+  a = adminFor({ connectors: [own({ state: 'unknown', checked_at: at(90) }, { connected: true })], can_create: false });
+  check('NEG: admin page: a failed check is not "Connected"', !/cx-pill on|cx-on/.test(a.text) && /could not check this just now/.test(a.text), a.text);
+
+  // ---- 6. The window says what is going on, in plain words ----
+  const winFor = async (list) => {
+    const seen = {}; const node = (id) => (seen[id] = seen[id] || { innerHTML: '', style: { setProperty() {} }, classList: { toggle() {} }, setAttribute() {}, addEventListener() {}, querySelector: () => null });
+    const asked = [];
+    const w = lib.createConnectorsMenu({ window: fakeWin, document: { getElementById: (id) => (id === 'cm-explorer-modal' ? node(id) : null), querySelector: () => null }, getToken: async () => 'jwt',
+      fetch: async (url) => { asked.push(url); return url === '/api/vault/connectors' ? list() : { ok: true, status: 200, json: async () => ({ plugins: [] }) }; } });
+    w.modalOpen = true; w.renderModal(); const first = seen['cm-explorer-modal'].innerHTML;
+    await w.refresh({ silent: true });
+    return { first, then: seen['cm-explorer-modal'].innerHTML, asked, w, seen };
+  };
+  const okList = () => ({ ok: true, status: 200, json: async () => ({ connectors: [svc('github')] }) });
+  let x = await winFor(okList);
+  check('the window says it is loading, then shows the list', /Loading\.\.\./.test(x.first) && !/No connectors/.test(x.first) && /github/.test(x.then), x.first);
+  check('the menu does not ask for the catalogue of plugins', !x.asked.some((u) => /plugins\/available/.test(u)), x.asked.join(' '));
+  for (const [what, bad] of [['an error', () => ({ ok: false, status: 500, json: async () => ({}) })], ['no network', () => { throw new Error('Failed to fetch'); }], ['a page instead of data', () => ({ ok: true, status: 200, json: async () => JSON.parse('<html>') })]]) {
+    x = await winFor(bad);
+    check('the window after ' + what + ': one plain sentence', /could not be loaded just now/.test(x.then) && !/No connectors|token|fetch|\(500\)/.test(x.then), x.then.slice(0, 1500));
+  }
+
   if (failed) {
     console.log(`\n${failed} check(s) FAILED`);
     process.exit(1);
