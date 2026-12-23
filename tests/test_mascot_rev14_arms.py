@@ -53,42 +53,61 @@ def test_wrists_bend_and_turn_only_as_far_as_wrists_do(runs):
     assert max(max(f["wrist"]) for f in old) > 75 or max(max(abs(x) for x in f["turn"]) for f in old) > 120, "control: the arms before this did what no wrist can"
 
 
-def test_a_big_turn_leaves_no_trace_in_the_next_move():
-    # every move and gesture in shuffled orders: the hand shown is the one a layer without a memory would show, but for the moments it
-    # takes to get there and the last degrees straight behind
+SEEDS = (1, 3, 5, 7, 11, 23, 42, 99, 1234)
+
+
+@pytest.fixture(scope="module")
+def shuffled():
+    # every move and gesture, three seconds each, in nine shuffled orders
     names = json.loads(_node(f"import {{ HANDS }} from 'file://{MASCOT}/hands.js'; console.log(JSON.stringify(Object.keys(HANDS)));"))
     allm = list(DANCES) + ["nod", "thighTap"] + ["g:" + n for n in names]
 
     def run(seed):
         order = allm[:]
         random.Random(seed).shuffle(order)
-        return _play(tuple(order[:60]), each=60, fresh=True)["fresh"]
+        return _play(tuple(order), each=90, fresh=True)
 
-    with ThreadPoolExecutor(4) as ex:
-        for seed, f in zip((1, 3, 5, 7), ex.map(run, (1, 3, 5, 7))):
-            for side in (0, 1):
-                off = [x[side] > 40 for x in f]
-                longest = run_ = 0
-                for o in off:
-                    run_ = run_ + 1 if o else 0
-                    longest = max(longest, run_)
-                assert longest <= 15, (seed, side, longest)
+    with ThreadPoolExecutor(5) as ex:
+        return dict(zip(SEEDS, ex.map(run, SEEDS)))
 
 
-def test_a_hand_that_went_all_the_way_round_comes_back():
+def _longest(flags):
+    best = now = 0
+    for f in flags:
+        now = now + 1 if f else 0
+        best = max(best, now)
+    return best
+
+
+def test_a_big_turn_leaves_no_trace_in_the_next_move(shuffled):
+    # the hand shown is the one a layer without a memory would show, but for the moment it takes to get there
+    for seed, r in shuffled.items():
+        for side in (0, 1):
+            assert _longest([x[side] > 40 for x in r["fresh"]]) <= 6, (seed, side)
+
+
+def test_a_second_pass_changes_nothing_when_nothing_was_moved(runs):
+    # the engine puts the arms right once more after it cleared the monitor; palms, wrists and thumbs may not move on by that
+    a, b = runs["dances", True]["joints"], _play(DANCES, twice=True)["joints"]
+    for k, tol in (("wrist", 0.5), ("turn", 0.5), ("thumb", 0.1)):
+        assert max(abs(x - y) for f, g in zip(a, b) for x, y in zip(f[k], g[k])) < tol, k
+
+
+def test_a_turn_no_wrist_can_do_is_left_out():
     out = _node(
         f"""
-import * as T from 'file://{MASCOT}/three-lite.min.js?v=2';
-import {{ ArmLayer }} from 'file://{MASCOT}/limbs.js';
+import {{ palmTurn, LIMITS }} from 'file://{MASCOT}/limbs.js';
 import assert from 'node:assert/strict';
-const near = new Function('return ' + /const near = ([^;]+);/.exec((await import('node:fs')).readFileSync('{MASCOT}/limbs.js', 'utf8'))[1].replace(/PI2/g, '(Math.PI * 2)'))();
-const D = Math.PI / 180; let t = 0; for (const a of [60, 165, 180, -175, -160]) t = near(a * D, t); assert.ok(t > 180 * D, 'stays on its side straight behind');
-for (const a of [-140, -90, -45, -1, 20]) assert.ok(Math.abs(near(a * D, t) - a * D) < 1e-9, 'and lets go: ' + a);
-assert.ok(Math.abs(near(-150 * D, 60 * D) + 150 * D) < 1e-9, 'a jump is a jump');
-console.log(typeof ArmLayer, 'BACK OK');
+const D = Math.PI / 180, at = (d) => palmTurn(d * D) / D;
+for (const d of [0, 20, -45, 60]) assert.ok(Math.abs(at(d) - d) < 1.5, 'what a wrist can do is done: ' + d);
+assert.ok(at(100) > 75 && at(-125) < -80, 'held at the limit, an open palm stays open');
+for (const [d, most] of [[165, 20], [-165, 20], [174, 5], [180, 0.01], [-179, 1]]) assert.ok(Math.abs(at(d)) < most, 'left out: ' + d + ' gives ' + at(d));
+let worst = 0; for (let d = -180; d < 180; d++) {{ assert.ok(Math.abs(at(d)) <= LIMITS.twist); worst = Math.max(worst, Math.abs(at(d + 1) - at(d))); }}
+assert.ok(worst < 2.5 && Math.abs(at(180) - at(-180)) < 0.01, 'one smooth line all the way round: ' + worst);
+console.log('ROUND OK');
 """
     )
-    assert "BACK OK" in out
+    assert "ROUND OK" in out
 
 
 def test_elbows_fold_like_hinges(runs):
@@ -136,6 +155,8 @@ def test_the_skin_is_shared_out_without_losing_any():
 
 def test_the_engine_runs_it_last_and_the_head_fits_the_shoulders():
     e = (MASCOT / "engine.js").read_text()
-    assert e.index("this.clearHead();") < e.index("this.arms.update(")
+    first, arms = e.index("this.clearHead();"), e.index("this.arms.update(still ? 0 : dt);")
+    again = e.index("this.clearHead(); this.arms.update(0, true);")
+    assert first < arms < again < e.index("this.floorStep();")      # turning the palm moves the fingers: the monitor is checked after it too
     scale = float(e.split("HEAD_SCALE = ")[1].split(",")[0])
     assert 1.0 <= scale <= 1.12      # the site's portrait is 1.0

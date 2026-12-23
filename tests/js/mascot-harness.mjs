@@ -103,7 +103,7 @@ if (sc.weights) {      // the helper bones' share of the skin
 const HINGE = Object.fromEntries(['Left', 'Right'].map((s) => { const f = new T.Vector3(0, 1, 0).applyQuaternion(bones[s + 'ForeArm'].quaternion.clone()); const m = []; model.traverse((o) => { if (o.isSkinnedMesh && !m.length && o.skeleton.bones.includes(bones[s + 'Arm'])) m.push(o.skeleton); }); const k = m[0], a = k.boneInverses[k.bones.indexOf(bones[s + 'Arm'])], b = k.boneInverses[k.bones.indexOf(bones[s + 'ForeArm'])], q = new T.Quaternion(); a.clone().multiply(b.clone().invert()).decompose(new T.Vector3(), q, new T.Vector3()); f.set(0, 1, 0).applyQuaternion(q); return [s, new T.Vector3(0, 1, 0).cross(f).normalize()]; }));
 const LAST = {};
 // the same pose solved by a layer that remembers nothing: degrees between its hand and the one shown
-function fresh() { return arms.arms.map((a) => { const sv = [a.up, a.lo, a.hd, a.th, a.u0, a.u1, a.f1, a.f2].map((b) => [b, b.quaternion.clone()]), st = { twist: a.twist, roll: a.roll, at: a.at, live: a.live, stats: { ...a.stats } }; for (const [b, q] of before[a.s]) b.quaternion.copy(q); a.up.updateMatrixWorld(true); a.live = false; a.twist = a.roll = 0; arms.arm(a, 0); const t = a.stats.twist; Object.assign(a, st); for (const [b, q] of sv) b.quaternion.copy(q); a.up.updateMatrixWorld(true); return Math.abs(t - a.stats.twist); }); }
+function fresh() { return arms.arms.map((a) => { const sv = [a.up, a.lo, a.hd, a.th, a.u0, a.u1, a.f1, a.f2].map((b) => [b, b.quaternion.clone()]), st = { roll: a.roll, at: a.at, live: a.live, stats: { ...a.stats } }; for (const [b, q] of before[a.s]) b.quaternion.copy(q); a.up.updateMatrixWorld(true); a.live = false; a.roll = 0; arms.arm(a, 0); const t = a.stats.twist; Object.assign(a, st); for (const [b, q] of sv) b.quaternion.copy(q); a.up.updateMatrixWorld(true); return Math.abs(t - a.stats.twist); }); }
 const before = {};
 function readArms() {
   const D = 180 / Math.PI, at = (n) => new T.Vector3().setFromMatrixPosition(bones[n].matrixWorld), o = { wrist: [], turn: [], hinge: [], thumb: [] };
@@ -148,7 +148,7 @@ for (let k = 0; k < lead + meas; k++) {
     body.readClip(); const lw = loop.getEffectiveWeight(), P = pose.fade(pose.copy(blended, dance.pose || pose.zero(still)), dance.pose ? dance.danceW : 0);
     if (!sc.bare) body.apply(P, dt, { clip: rig.cap && rig.cap.e > 0.002 && rig.cap.cur ? rig.cap.cur.getClip().name : '', fading: lw > 0.02 && lw < 0.98, arms: 1 });
     if (!sc.bare && dance.performer) dance.performer.applyFingers(body, P, dance.danceW);
-    if (arms) { model.updateMatrixWorld(true); if (sc.fresh) for (const a of arms.arms) before[a.s] = [a.up, a.lo, a.hd, a.th].map((b) => [b, b.quaternion.clone()]); arms.update(dt); if (sc.fresh) (out.fresh || (out.fresh = [])).push(fresh()); }
+    if (arms) { model.updateMatrixWorld(true); if (sc.fresh) for (const a of arms.arms) before[a.s] = [a.up, a.lo, a.hd, a.th].map((b) => [b, b.quaternion.clone()]); arms.update(dt); if (sc.twice) arms.update(0, true); if (sc.fresh) (out.fresh || (out.fresh = [])).push(fresh()); }
     if (sc.arms) { model.updateMatrixWorld(true); (out.joints || (out.joints = [])).push(readArms()); }
     (out.move || (out.move = [])).push(dance.choreo.move);
   } else if (dance.danceW > 0.004) dance.applyPose(rig, X, Y, Z);

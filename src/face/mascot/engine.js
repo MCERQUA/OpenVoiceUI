@@ -38,7 +38,7 @@ import { BodyLayer } from './body.js?v=2';
 import { Acting } from './acting.js?v=2';
 import { Governor } from './governor.js?v=1';
 import { studioEnv, addLights, dress, Ground, screenGlow } from './look.js?v=3';
-import { ArmLayer } from './limbs.js?v=1';
+import { ArmLayer } from './limbs.js?v=2';
 import { CrtHead, crtUniforms } from './crt.js?v=1';
 
 const DEG = Math.PI / 180;
@@ -877,7 +877,10 @@ class Rig {
     }
     // 5. hands outside the monitor, toes never through the floor (only while an authored clip shows)
     if (this.fixOn) this.clearHead();
-    if (this.arms) this.arms.update(still ? 0 : dt);      // elbows, forearms, wrists and thumbs as a body has them
+    if (this.arms) {      // elbows, forearms, wrists and thumbs as a body has them; that turns the fingers, so the monitor is checked once more
+      this.arms.update(still ? 0 : dt);
+      if (this.fixOn) { this.clearHead(); this.arms.update(0, true); }
+    }
     if (this.fixOn || this.lift !== 0) this.floorStep();
     // the eyes lead the head
     const ex = want ? (want.yaw - this.yaw.x) / (LOOK.maxYaw * DEG) + (want.yaw / (LOOK.maxYaw * DEG)) * 0.35 : 0;

@@ -24,9 +24,9 @@ const sstep = (v, a, b) => { const u = clamp((v - a) / (b - a), 0, 1); return u 
 const soft = (r) => (r <= 0.7 ? r : 0.7 + 0.3 * Math.tanh((r - 0.7) / 0.3));
 /** the turn of q about its own Y, in (-pi, pi] */
 const turnY = (q) => { let a = 2 * Math.atan2(q.y, q.w); if (a > Math.PI) a -= PI2; else if (a <= -Math.PI) a += PI2; return a; };
-/** Straight behind (180) an angle changes its sign. A hand that comes there from one side stays on that side for the last 30 degrees, so it
- *  cannot flicker between the two; anywhere else the angle is simply what it is, whatever came before. */
-const near = (a, last) => (Math.abs(a) > Math.PI * 5 / 6 && a * last < 0 && Math.abs(last) > Math.PI / 2 ? a + Math.sign(last) * PI2 : a);
+/** The turn a forearm makes when `a` is asked for: as asked, softly held at the limit, and when more is asked than any wrist can do
+ *  the turn is left out bit by bit, down to none straight behind (180). So the way round is one smooth line without a side to get stuck on. */
+export const palmTurn = (a) => { const m = Math.abs(a), l = LIMITS.twist * DEG; return Math.sign(a) * soft(m / l) * l * (1 - sstep(m, 125 * DEG, Math.PI)); };
 
 /** share the weights of `bone` over [none, half, full] turn along its length; s0..s1 = where the turning happens */
 function shareWeights(mesh, bone, three, s0, s1, len) {
@@ -54,7 +54,7 @@ export class ArmLayer {
       const up = B[s + 'Arm'], lo = B[s + 'ForeArm'], hd = B[s + 'Hand']; if (!up || !lo || !hd) return;
       const help = (p, n) => { const b = new p.constructor(); b.name = p.name + 'Turn' + n; p.add(b); return b; };
       const a = { s, sg: i ? -1 : 1, up, lo, hd, th: B[s + 'HandThumb1'], th2: B[s + 'HandThumb2'], u0: help(up, 0), u1: help(up, 1), f1: help(lo, 1), f2: help(lo, 2),
-        restUp: rest(up), restLo: rest(lo), restHd: rest(hd), lenU: lo.position.length(), lenF: hd.position.length(), hinge: new Vector3(), bend: 0, inUp: new Quaternion(), twist: 0, roll: 0, at: 0, tw0: 0, live: false, stats: { twist: 0, flex: 0, tilt: 0 } };
+        restUp: rest(up), restLo: rest(lo), restHd: rest(hd), lenU: lo.position.length(), lenF: hd.position.length(), hinge: new Vector3(), bend: 0, inUp: new Quaternion(), roll: 0, at: 0, tw0: 0, live: false, stats: { twist: 0, flex: 0, tilt: 0 } };
       // the hinge as the sleeve was cut: across the slight bend of the bind pose
       const f = new Vector3(0, 1, 0).applyQuaternion(a.restLo); a.bend = Math.acos(clamp(f.y, -1, 1)); a.hinge.crossVectors(Y, f).normalize();
       a.inUp.setFromRotationMatrix(this.m.makeBasis(a.hinge, Y, new Vector3().crossVectors(a.hinge, Y))).invert();
@@ -76,11 +76,12 @@ export class ArmLayer {
   /** the neutral hand for a forearm along f, folded around hinge h: fingers on, palm to the body's middle */
   neutral(a, h, f, out) { const n = this.v[6].copy(h).multiplyScalar(a.sg).addScaledVector(f, -f.dot(h) * a.sg).normalize(); return out.setFromRotationMatrix(this.m.makeBasis(this.v[7].crossVectors(f, n), f, n)); }
 
-  update(dt) {
-    for (const a of this.arms) this.arm(a, dt || 0);
+  /** again: the elbows and wrists were moved after this layer had its turn; put the arms right once more, palms and thumbs as they are */
+  update(dt, again) {
+    for (const a of this.arms) this.arm(a, dt || 0, again);
   }
 
-  arm(a, dt) {
+  arm(a, dt, again) {
     const rig = this.rig, v = this.v, q = this.q, L = LIMITS;
     const A = rig.mpos(a.up, v[0]), E = rig.mpos(a.lo, v[1]), W = rig.mpos(a.hd, v[2]), hq = rig.mquat(a.hd, q[0]), uq = rig.mquat(a.up, q[1]), pq = rig.mquat(a.up.parent, q[2]).invert();
     const u = v[3].subVectors(E, A).normalize(), f = v[4].subVectors(W, E).normalize(), th = Math.acos(clamp(u.dot(f), -1, 1));
@@ -92,22 +93,22 @@ export class ArmLayer {
     a.lo.quaternion.setFromAxisAngle(a.hinge, th - a.bend).multiply(a.restLo);
     // the hand, seen from the neutral one: first the turn of the forearm, then the bend of the wrist
     const N = this.neutral(a, h, f, q[4]), rel = q[5].copy(N).invert().multiply(hq); if (rel.w < 0) rel.set(-rel.x, -rel.y, -rel.z, -rel.w);
-    let tw = turnY(rel); if (a.live) tw = near(tw, a.twist);
+    let tw = turnY(rel);
     const S = rel.premultiply(q[6].setFromAxisAngle(Y, -tw)); if (S.w < 0) S.set(-S.x, -S.y, -S.z, -S.w);
     const sn = Math.hypot(S.x, S.z), ang = 2 * Math.atan2(sn, S.w) / DEG, fx = sn > 1e-6 ? ang * S.x / sn : 0, tz = sn > 1e-6 ? ang * S.z / sn : 0;
-    let r = Math.hypot(fx / L.flex, tz / L.tilt); const c = r > 1e-6 ? soft(r) / r : 1;
-    a.twist = tw; tw = Math.sign(tw) * soft(Math.abs(tw) / (L.twist * DEG)) * L.twist * DEG;
+    let r = Math.hypot(fx / L.flex, tz / L.tilt); const c = again ? (r > 1 ? 1 / r : 1) : r > 1e-6 ? soft(r) / r : 1;      // softened once, not twice
+    tw = again ? a.at : palmTurn(tw);
     // a hand asked to be on the other side in one frame takes a moment to get there
-    if (a.live && dt > 0) { const m = 14 * dt; tw = a.at + clamp(tw - a.at, -m, m); } a.at = tw; a.live = true;
+    if (!again && a.live && dt > 0) { const m = 14 * dt; tw = a.at + clamp(tw - a.at, -m, m); } a.at = tw; a.live = true;
     const fl = fx * c, ti = tz * c, an = Math.hypot(fl, ti) * DEG; if (an > 1e-6) q[7].setFromAxisAngle(v[6].set(fl * DEG / an, 0, ti * DEG / an), an); else q[7].identity();
     const H = N.multiply(q[6].setFromAxisAngle(Y, tw)).multiply(q[7]);
     a.hd.quaternion.copy(Q.multiply(a.lo.quaternion).invert().multiply(H));
     a.stats.twist = tw / DEG; a.stats.flex = fl; a.stats.tilt = ti;
     // the skin along the way
     const d = tw - a.tw0; a.f1.quaternion.setFromAxisAngle(Y, d * 0.5); a.f2.quaternion.setFromAxisAngle(Y, d);
-    a.roll = near(turnY(q[6].copy(a.restUp).invert().multiply(a.up.quaternion)), a.roll);
-    a.u0.quaternion.setFromAxisAngle(Y, -a.roll); a.u1.quaternion.setFromAxisAngle(Y, -a.roll * 0.5);
-    if (a.th) { const cl = a.th2 ? 2 * Math.atan2(a.th2.quaternion.x, a.th2.quaternion.w) / DEG : 10; a.th.quaternion.multiply(q[6].setFromAxisAngle(Z, a.sg * THUMB_OUT * (1 - 0.6 * sstep(cl, 16, 40)) * DEG)); }
+    a.roll = turnY(q[6].copy(a.restUp).invert().multiply(a.up.quaternion));
+    a.u0.quaternion.setFromAxisAngle(Y, -a.roll); a.u1.quaternion.setFromAxisAngle(Y, -a.roll * 0.5 * (1 - sstep(Math.abs(a.roll), 140 * DEG, Math.PI)));
+    if (a.th && !again) { const cl = a.th2 ? 2 * Math.atan2(a.th2.quaternion.x, a.th2.quaternion.w) / DEG : 10; a.th.quaternion.multiply(q[6].setFromAxisAngle(Z, a.sg * THUMB_OUT * (1 - 0.6 * sstep(cl, 16, 40)) * DEG)); }
     a.up.updateMatrixWorld(true);
   }
 }
