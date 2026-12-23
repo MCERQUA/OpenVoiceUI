@@ -392,11 +392,22 @@ def _saved_supabase_ref(username: str) -> tuple[str, str]:
     return base, ref
 
 
+def _supabase_token(username: str) -> Optional[str]:
+    from services.vault import get_fresh_oauth_token
+    from services.vault_crypto import VaultCryptoError
+    try:
+        return get_fresh_oauth_token(username, SUPABASE_CONNECTOR_ID)
+    except VaultCryptoError as exc:
+        logger.error('[connectors] Supabase sign-in for %s not stored: %s', username, exc)
+        raise ConnectorError('The sign-in could not be stored safely, so nothing was saved. '
+                             'Please ask your operator to check the vault key.', 'vault_unavailable', 503) from exc
+
+
 def supabase_list_projects(username: str, http=None) -> dict:
     """Account, organizations and projects the connection can see, plus how the
     currently saved Project URL relates to them."""
-    from services.vault import get_fresh_oauth_token, read_vault
-    token = get_fresh_oauth_token(username, SUPABASE_CONNECTOR_ID)
+    from services.vault import read_vault
+    token = _supabase_token(username)
     if not token:
         raise ConnectorError('Connect Supabase first.', 'not_connected', 409)
     info = supabase_account_info(token, http=http)
@@ -458,7 +469,7 @@ def _pick_key_pairs(keys: list) -> list[tuple[str, str, str]]:
 def supabase_select_project(username: str, ref: str, http=None) -> dict:
     """Fill the `supabase` credential from the picked project. The ref must be
     one the connection can see — never trust the browser's list."""
-    from services.vault import get_fresh_oauth_token, set_credential
+    from services.vault import set_credential
     ref = (ref or '').strip()
     if not _REF_RE.match(ref):
         raise ConnectorError('That is not a Supabase project reference.', 'bad_ref', 400)
@@ -466,7 +477,7 @@ def supabase_select_project(username: str, ref: str, http=None) -> dict:
     project = next((p for p in listing['projects'] if p['ref'] == ref), None)
     if not project:
         raise ConnectorError('That project is not in the Supabase organization you connected.', 'not_found', 404)
-    token = get_fresh_oauth_token(username, SUPABASE_CONNECTOR_ID)
+    token = _supabase_token(username)
     if not token:
         raise ConnectorError('Connect Supabase first.', 'not_connected', 409)
     keys = _mgmt_get(token, f'/v1/projects/{ref}/api-keys', params={'reveal': 'true'}, http=http)

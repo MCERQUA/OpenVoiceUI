@@ -1941,8 +1941,14 @@ def exchange_oauth_code(cred_id: str, code: str, username: str,
         token_file['account_detail'] = detail['detail']
 
     ensure_vault(username)
-    with _oauth_refresh_lock(username, cred_id):
-        _write_oauth_token(username, cred_id, token_file)
+    from services.vault_crypto import VaultCryptoError
+    try:
+        with _oauth_refresh_lock(username, cred_id):
+            _write_oauth_token(username, cred_id, token_file)
+    except VaultCryptoError as exc:
+        logger.error('[vault] Sign-in for %s/%s not stored: %s', username, cred_id, exc)
+        return {'ok': False, 'error': 'The sign-in could not be stored safely, so nothing was saved. '
+                                      'Please ask your operator to check the vault key.'}
 
     # Also mark in vault credentials
     vault = read_vault(username)
@@ -2069,6 +2075,10 @@ def get_fresh_oauth_token(username: str, cred_id: str) -> Optional[str]:
         fresh, access = _token_fresh(token_data)
         if fresh:
             return access
+        if _needs_plaintext_migration(username, cred_id):
+            # the vault cannot be written: a refresh would spend the old refresh token and lose the new one
+            logger.error('[vault] %s/%s not refreshed: the vault cannot be written', username, cred_id)
+            return None
         rt = token_data.get('refresh_token', '')
         if not rt:
             return None

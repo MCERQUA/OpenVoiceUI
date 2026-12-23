@@ -12,6 +12,8 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 - A newer default page no longer overwrites an installed one without keeping the old copy as a page version.
 - Workspace files opened directly (`/api/workspace/raw`) can no longer run script in your session (sandboxed, PDF excepted),
   and hidden files are not served.
+- Stored sign-ins: the app refuses when the vault key is missing, unset or does not fit what is already stored, instead of
+  making a new data key over it or writing plain text next to encrypted entries. Installs without a key behave as before.
 - Canvas page PATCH (`/api/canvas/manifest/page/<id>`) no longer answers `ok` while dropping data: an unknown field name, a wrong
   type or an unreadable body is a 400, and manifest names it does not set are listed in `ignored`. `is_public: false` is always
   applied. `deliver_to_owner` (JSON boolean; `true` is admin only) and `voice_aliases` are accepted and saved.

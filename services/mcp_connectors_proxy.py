@@ -1078,7 +1078,17 @@ def call_tool(
             ),
         }
 
-    access_token = _vault.get_fresh_oauth_token(t, tool.connector_id)
+    from services.vault_crypto import VaultCryptoError
+    try:
+        access_token = _vault.get_fresh_oauth_token(t, tool.connector_id)
+    except VaultCryptoError as exc:
+        logger.error('mcp_connectors_proxy: vault refused connector=%s: %s', tool.connector_id, exc)
+        _inc_metric_best_effort(t, 'calls_refused')
+        return 503, {
+            'ok': False,
+            'code': 'vault_unavailable',
+            'error': f'Connector {tool.connector_id}: the stored sign-in could not be saved safely. Ask your operator to check the vault key.',
+        }
     if not access_token:
         _inc_metric(t, 'calls_refused')
         return 401, {
