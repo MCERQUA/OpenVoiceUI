@@ -372,3 +372,21 @@ console.log(best);
         assert "localStorage" not in t and "sessionStorage" not in t and "fetch(" not in t
     md, eng = (MASCOT / "music-dance.js").read_text(), (MASCOT / "engine.js").read_text()
     assert "from './perform.js?v=5'" in md and "performer.applyFingers(" in eng
+
+
+def test_his_strokes_read_a_long_songs_loudness_at_the_songs_own_speed():
+    """A long song's sheet keeps one loudness value per second instead of two; the strokes must be as big as with the full curve."""
+    out = _node(
+        f"""
+import {{ planSong }} from 'file://{MASCOT}/perform.js';
+import {{ readCues }} from 'file://{MASCOT}/song-context.js';
+import {{ normalizeLyricTrack }} from 'file://{MASCOT}/music-dance.js';
+const lyrics = normalizeLyricTrack({json.dumps(song(RAP))}), len = 60;
+const cues = (hz) => readCues({{ v: 1, duration: len, energy: Array.from({{ length: len * hz }}, (_, i) => Math.floor(i / hz)), sources: hz === 1 ? {{ energy_hz: '1' }} : {{}} }});
+const loud = (hz) => planSong(lyrics, {{ style: '', cues: cues(hz) }}).events.map((e) => e.e);
+console.log(JSON.stringify([loud(2), loud(1)]));
+"""
+    )
+    full, halved = json.loads(out)
+    assert len(full) == len(halved) > 10 and max(full) > 0.3
+    assert all(abs(a - b) <= 0.011 for a, b in zip(full, halved))      # (at most one step of the coarser curve apart)

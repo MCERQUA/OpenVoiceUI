@@ -81,7 +81,7 @@ function readLine(line, offset, C) {
 }
 const NB = { d: 9, strong: false };
 function nearBeat(C, t) { const b = C.beats; let lo = 0, hi = b.length - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (b[m] <= t) lo = m; else hi = m - 1; } const j = lo + 1 < b.length && b[lo + 1] - t < t - b[lo] ? lo + 1 : lo; NB.d = Math.abs(b[j] - t); NB.strong = (((j - C.downbeat) % 2) + 2) % 2 === 0; return NB; }
-function energyAt(C, t, dflt) { if (!C || !C.energy) return dflt; return clamp(C.energy[clamp(Math.round(t * 2), 0, C.energy.length - 1)] / 100, 0, 1); }
+function energyAt(C, t, dflt) { if (!C || !C.energy) return dflt; return clamp(C.energy[clamp(Math.round(t * (C.energyHz || 2)), 0, C.energy.length - 1)] / 100, 0, 1); }
 function kindAt(C, t) { if (C) for (const s of C.sections) if (t >= s.t0 && t < s.t1) return s.kind; return ''; }
 
 /**
