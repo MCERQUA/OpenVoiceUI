@@ -378,3 +378,27 @@ def test_bad_mesh_domain_is_refused(monkeypatch, bad):
 def test_good_mesh_domain_is_kept(monkeypatch):
     monkeypatch.setenv('OVU_MESH_DOMAIN', 'lanes-1.example.test')
     assert hb.mesh_domain() == 'lanes-1.example.test'
+
+
+# -- a saved key that did not arrive ----------------------------------------
+
+def test_key_not_active_sends_id_and_consumers_with_the_tenant_token(broker):
+    assert hb.report_key_not_active(TENANT, "demo", ["openclaw"]) is True
+    call = broker.calls[0]
+    assert call["url"] == f"http://10.99.0.1:5200/key-not-active/{TENANT}"
+    assert call["json"] == {"id": "demo", "consumers": ["openclaw"]} and call["headers"] == {"X-Tenant-Token": TOKEN}
+    assert call["timeout"] <= 10
+
+
+@pytest.mark.parametrize("fake", [FakeHTTP(FakeResp(404, {"error": "Not found"})),
+                                  FakeHTTP(raise_exc=real_requests.ConnectionError("down")),
+                                  FakeHTTP(raise_exc=real_requests.ReadTimeout("slow")),
+                                  FakeHTTP(raise_exc=UnicodeError("odd"))])
+def test_key_not_active_is_not_told_when_the_host_does_not_answer_ok(broker, monkeypatch, fake):
+    monkeypatch.setattr(hb.requests, "post", fake.post)
+    assert hb.report_key_not_active(TENANT, "demo", ["openclaw"]) is False
+
+
+def test_key_not_active_without_a_token_sends_nothing(broker):
+    broker.token_path.unlink()
+    assert hb.report_key_not_active(TENANT, "demo", ["openclaw"]) is False and broker.calls == []

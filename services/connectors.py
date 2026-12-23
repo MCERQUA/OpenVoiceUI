@@ -469,7 +469,7 @@ def _pick_key_pairs(keys: list) -> list[tuple[str, str, str]]:
 def supabase_select_project(username: str, ref: str, http=None) -> dict:
     """Fill the `supabase` credential from the picked project. The ref must be
     one the connection can see — never trust the browser's list."""
-    from services.vault import set_credential
+    from services.vault import set_credential, not_active, read_vault
     ref = (ref or '').strip()
     if not _REF_RE.match(ref):
         raise ConnectorError('That is not a Supabase project reference.', 'bad_ref', 400)
@@ -510,7 +510,7 @@ def supabase_select_project(username: str, ref: str, http=None) -> dict:
                                 'organization': project['organization_name'] or project['organization_slug'],
                                 'key_type': chosen[0], 'filled_at': time.time()}},
     )
-    return {
+    result = {
         'ok': True,
         'project': project,
         'key_type': chosen[0],
@@ -518,6 +518,10 @@ def supabase_select_project(username: str, ref: str, http=None) -> dict:
         'message': verdict['message'],
         'restarting': sorted(to_restart),
     }
+    pending = not_active(read_vault(username).get('credentials', {}).get(SUPABASE_CREDENTIAL_ID))
+    if pending:
+        result.update(pending, restarting=[])
+    return result
 
 
 def validation_record(v: dict, fields: dict) -> dict:

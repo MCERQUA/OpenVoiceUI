@@ -154,7 +154,7 @@ def update_credential(cred_id):
     """
     from services.vault import (
         set_credential, get_catalog_credential, get_merged_catalog,
-        saves_as_one_setting, set_model_selection, ensure_vault
+        saves_as_one_setting, set_model_selection, ensure_vault, not_active, read_vault
     )
     username = _get_username()
     ensure_vault(username)
@@ -219,6 +219,10 @@ def update_credential(cred_id):
     if check is not None:
         extra = {'verdict': check['verdict'], 'verdict_message': check['message'],
                  'note': check.get('note', '')}
+
+    pending = not_active(read_vault(username).get('credentials', {}).get(cred_id))
+    if pending:
+        return jsonify({'ok': True, **extra, **pending, 'restarting': [], 'eta_seconds': 0})
 
     if to_restart:
         containers = sorted(to_restart)
@@ -522,6 +526,7 @@ def list_connectors():
                 'has_value': bool(target.get('has_value')),
                 'validation': target.get('validation'),
                 'oauth_project': target.get('oauth_project'),
+                'not_active': target.get('not_active'),
             }
         out.append(item)
     # Connectors the owner created with their agent: same rows, same switch.

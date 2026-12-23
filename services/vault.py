@@ -813,6 +813,7 @@ def set_credential(username: str, cred_id: str, value: str = None,
     # Sync to consumers — this writes env vars to the per-client env files
     # and returns the set of containers that need to be restarted.
     to_restart = sync_credential(username, cred_id)
+    _tell_host_if_not_delivered(username, cred_id)
 
     # Schedule debounced restart so rapid successive writes collapse.
     for container_name in to_restart:
@@ -1059,6 +1060,10 @@ def get_credentials_status(username: str) -> list[dict]:
             item['plugin_id'] = entry['_plugin_id']
             item['plugin_name'] = entry['_plugin_name']
 
+        pending = not_active(vault_entry)
+        if pending:
+            item['not_active'] = pending['message']
+
         result.append(item)
 
     # Add custom vault credentials not in catalog
@@ -1101,6 +1106,10 @@ def get_credentials_status(username: str) -> list[dict]:
 #
 # Returns the set of container names that should be restarted.
 # ---------------------------------------------------------------------------
+# The consumers that load a saved value from an env file.
+_ENV_FILES = {'openclaw': '.openclaw.env', 'openvoiceui': '.env'}
+
+
 def sync_credential(username: str, cred_id: str) -> set[str]:
     """Push a credential to all its declared consumers. Returns set of
     container names that should be restarted for the new values to apply."""
@@ -1133,19 +1142,17 @@ def sync_credential(username: str, cred_id: str) -> set[str]:
         return set()
 
     containers_to_restart: set[str] = set()
+    missed: list[str] = []      # env file consumers this value did not reach
     for consumer_name, consumer_cfg in cat_entry.get('consumers', {}).items():
         try:
-            if consumer_name == 'openclaw':
-                # openclaw consumer (regardless of consumer_type) → .openclaw.env
-                env_path = _CLIENTS_DIR / username / 'compose' / '.openclaw.env'
-                if _update_env_file(env_path, env_vars):
-                    containers_to_restart.add(f'openclaw-{username}')
-                    logger.info(f"Synced {cred_id} → {env_path.name} ({len(env_vars)} var(s))")
-            elif consumer_name == 'openvoiceui':
-                # openvoiceui consumer → .env (per-client)
-                env_path = _CLIENTS_DIR / username / 'compose' / '.env'
-                if _update_env_file(env_path, env_vars):
-                    containers_to_restart.add(f'openvoiceui-{username}')
+            if consumer_name in _ENV_FILES:
+                # whatever the consumer_type: these two load the value from their env file
+                env_path = _CLIENTS_DIR / username / 'compose' / _ENV_FILES[consumer_name]
+                written = _update_env_file(env_path, env_vars)
+                if written is None or not all(one_setting(v) for v in env_vars.values()):
+                    missed.append(consumer_name)
+                if written:
+                    containers_to_restart.add(f'{consumer_name}-{username}')
                     logger.info(f"Synced {cred_id} → {env_path.name} ({len(env_vars)} var(s))")
             else:
                 # Plugin consumer (e.g., "hermes") — route credential updates
@@ -1175,8 +1182,51 @@ def sync_credential(username: str, cred_id: str) -> set[str]:
                     logger.debug(f"Unhandled consumer {consumer_name} (type={consumer_type}) for {cred_id}")
         except Exception as exc:
             logger.error(f"Sync {cred_id} → {consumer_name} failed: {exc}")
+            if consumer_name in _ENV_FILES:
+                missed.append(consumer_name)
 
+    _note_delivery(username, cred_id, missed)
     return containers_to_restart
+
+
+NOT_ACTIVE_TOLD = 'Saved. It is not active yet; we have been told and will switch it on.'
+NOT_ACTIVE = 'Saved. It is not active yet. Please ask whoever looks after your account to switch it on.'
+
+
+def _note_delivery(username: str, cred_id: str, missed: list):
+    """Keep on the vault entry which consumers the saved value did not reach, and since when. Never a value."""
+    vault = read_vault(username)
+    entry = vault.get('credentials', {}).get(cred_id)
+    if entry is None:
+        return
+    before = entry.get('not_delivered') or {}
+    if missed:
+        entry['not_delivered'] = {c: before.get(c) or _now_iso() for c in missed}
+    elif before:
+        del entry['not_delivered']
+        entry.pop('host_told', None)
+    else:
+        return
+    _write_vault(username, vault)
+
+
+def _tell_host_if_not_delivered(username: str, cred_id: str):
+    vault = read_vault(username)
+    entry = vault.get('credentials', {}).get(cred_id) or {}
+    missed = entry.get('not_delivered')
+    if missed and host_broker.report_key_not_active(username, cred_id, sorted(missed)):
+        entry['host_told'] = True
+        _write_vault(username, vault)
+
+
+def not_active(entry: dict) -> Optional[dict]:
+    """What to answer and show while a saved value has not reached every env file that needs it, else None."""
+    missed = (entry or {}).get('not_delivered')
+    if not missed:
+        return None
+    told = bool(entry.get('host_told'))
+    return {'saved': True, 'active': False, 'not_delivered': sorted(missed), 'told_host': told,
+            'message': NOT_ACTIVE_TOLD if told else NOT_ACTIVE}
 
 
 def _env_vars_for_credential(cat_entry: dict, raw_value: str,
@@ -1222,14 +1272,15 @@ def saves_as_one_setting(cred_id: str, value: str = None, fields: dict = None) -
     return not entry or all(one_setting(v) for v in _env_vars_for_credential(entry, value or '', fields or {}).values())
 
 
-def _update_env_file(path: Path, updates: dict) -> bool:
+def _update_env_file(path: Path, updates: dict) -> Optional[bool]:
     """Update an env file in place, preserving comments, blank lines, and order.
 
     Any key in `updates` that already exists gets its value replaced.
     Keys not present in the file are appended at the end.
     Writes atomically via tmp + rename.
     A value that would become more than one setting is left out.
-    Returns True if the file was actually changed, False otherwise.
+    Returns True if the file was changed, False if it already said the same,
+    None if nothing could be delivered (no folder, not writable, value refused).
     """
     refused = [k for k, v in updates.items()
                if not _ENV_NAME_RE.fullmatch(k) or not one_setting(v)]
@@ -1238,10 +1289,10 @@ def _update_env_file(path: Path, updates: dict) -> bool:
                      ', '.join(k if _ENV_NAME_RE.fullmatch(k) else '(name with odd characters)' for k in refused))
         updates = {k: v for k, v in updates.items() if k not in refused}
     if not updates:
-        return False
+        return None if refused else False
     if not path.parent.exists():
         logger.warning(f"Parent dir missing for env file {path}")
-        return False
+        return None
 
     # No symlink is ever followed here, for read or write (review 2 of PR #597,
     # H-A): the file is opened O_NOFOLLOW, the temp name is random + O_EXCL.
@@ -1257,14 +1308,14 @@ def _update_env_file(path: Path, updates: dict) -> bool:
                 _mode = stat.S_IMODE(_st.st_mode)
                 if not stat.S_ISREG(_st.st_mode):
                     logger.error(f"Refusing env file {path}: not a regular file")
-                    return False
+                    return None
                 with os.fdopen(os.dup(_rfd), 'r', newline='') as _f:
                     existing_text = _f.read()
             finally:
                 os.close(_rfd)
     except (PermissionError, OSError) as exc:
         logger.error(f"Cannot read env file {path} (or it is a symlink): {exc}")
-        return False
+        return None
 
     # Lines as docker compose sees them. splitlines() also breaks at characters compose reads as part of a value, and would
     # write what stands behind them back as a line, so a setting, of its own.
@@ -1332,7 +1383,7 @@ def _update_env_file(path: Path, updates: dict) -> bool:
             logger.info(f"Wrote env file {path} via direct write (parent dir not writable: {exc})")
         except (PermissionError, OSError) as exc2:
             logger.error(f"Cannot write env file {path}: {exc2}")
-            return False
+            return None
     return True
 
 

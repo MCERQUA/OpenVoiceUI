@@ -29,7 +29,8 @@ def app(tmp_path, monkeypatch):
         {'id': 'demo', 'name': 'Demo', 'type': 'api_key', 'env_var': 'DEMO_KEY', 'consumers': {'openvoiceui': {}, 'openclaw': {}}},
         {'id': 'demo_two', 'name': 'Demo two', 'type': 'multi_field', 'consumers': {'openvoiceui': {}},
          'fields': [{'id': 'user', 'env_var': 'DEMO_USER'}, {'id': 'word', 'env_var': 'DEMO_WORD'}]},
-        {'id': 'demo_file', 'name': 'Demo file', 'type': 'api_key'}]}))
+        {'id': 'demo_file', 'name': 'Demo file', 'type': 'api_key'},
+        {'id': 'demo_box', 'name': 'Demo box', 'type': 'api_key', 'env_var': 'DEMO_BOX', 'consumers': {'elsewhere': {'type': 'off_box_file'}}}]}))
     for attr, value in (('_CLIENTS_DIR', clients), ('_RUNTIME_VAULT_DIR', tmp_path / 'no-runtime-vault'),
                         ('_PLATFORM_CATALOG_PATH', platform / 'platform-credentials.json'),
                         ('_PLATFORM_OAUTH_PATH', platform / 'platform-oauth.json'),
@@ -92,7 +93,7 @@ def test_the_writer_itself_leaves_such_a_value_out_and_keeps_the_rest(tmp_path, 
     from services.vault import _update_env_file
     env = tmp_path / '.env'
     env.write_text('A=1\n')
-    assert _update_env_file(env, {'A': value, f'C\n{SECOND}': '4', 'E=5': '6', f'export {SECOND}': 'x'}) is False
+    assert _update_env_file(env, {'A': value, f'C\n{SECOND}': '4', 'E=5': '6', f'export {SECOND}': 'x'}) is None
     assert env.read_text() == 'A=1\n'
     assert _update_env_file(env, {'A': value, 'G': '7'}) is True
     assert env.read_text().split() == ['A=1', 'G=7']
@@ -123,3 +124,144 @@ def test_the_log_names_the_setting_that_was_left_out_and_never_its_value(tmp_pat
     _update_env_file(tmp_path / '.env', {'DEMO_KEY': f'secret\n{SECOND}', f'X\n{SECOND}': '1'})
     text = '\n'.join(r.getMessage() for r in caplog.records)
     assert 'DEMO_KEY' in text and 'secret' not in text and 'user_intruder' not in text
+
+
+# -- a key that is stored but does not arrive is never called a normal save -------------------------------------------
+
+@pytest.fixture
+def cut_off(app, monkeypatch, tmp_path):
+    """The owner signed in, the compose folder not there, the host broker a list of what it was asked."""
+    import services.host_broker as hb
+    import services.vault as vault
+    asked = []
+    restarts = []
+    token = tmp_path / 'broker-token'
+    monkeypatch.setenv('SEC059_TOKEN_FILE', str(token))
+    monkeypatch.setenv('PROVISION_SERVICE_HOST', '10.99.0.1')
+    monkeypatch.setattr(vault, '_schedule_container_restart', restarts.append)
+
+    class Broker:
+        status, body = 200, {'ok': True}
+
+        def post(self, url, json=None, headers=None, timeout=None):
+            asked.append((url, json))
+            return type('R', (), {'status_code': self.status, 'text': '', 'json': lambda _: self.body})()
+
+    broker = Broker()
+    monkeypatch.setattr(hb.requests, 'post', broker.post)
+    compose = app.clients / TENANT / 'compose'
+    compose.rename(compose.with_name('compose.aside'))
+    app.as_user(LOGIN)
+
+    def put(cred='demo', value='made-up-key-1234'):
+        r = app.test_client().put(f'/api/vault/credentials/{cred}', json={'value': value})
+        assert r.status_code == 200
+        return r.get_json()
+
+    return type('C', (), {'put': staticmethod(put), 'asked': asked, 'restarts': restarts, 'token': token,
+                          'broker': broker, 'back': staticmethod(lambda: compose.with_name('compose.aside').rename(compose)),
+                          'entry': staticmethod(lambda c='demo': vault.read_vault(TENANT)['credentials'][c])})
+
+
+def _row(app, cred='demo'):
+    rows = app.test_client().get('/api/vault/credentials').get_json()['groups']
+    return next(c for g in rows for c in g['credentials'] if c['id'] == cred)
+
+
+def test_a_key_that_cannot_arrive_is_answered_as_not_active(app, cut_off, monkeypatch):
+    from services.vault import NOT_ACTIVE
+    monkeypatch.setenv('VAULT_USERNAME', TENANT)
+    d = cut_off.put()
+    assert d['ok'] is True and d['saved'] is True and d['active'] is False and d['told_host'] is False
+    assert d['message'] == NOT_ACTIVE and d['restarting'] == [] and d['eta_seconds'] == 0
+    assert d['not_delivered'] == ['openclaw', 'openvoiceui'] and cut_off.restarts == []
+    assert 'restart' not in d['message'].lower() and 'connect' not in d['message'].lower()
+    assert cut_off.asked == []                       # no broker token: not a brokered install, nothing is sent
+    entry = cut_off.entry()
+    assert set(entry['not_delivered']) == {'openclaw', 'openvoiceui'} and all(entry['not_delivered'].values())
+    assert 'made-up' not in json.dumps(entry['not_delivered'])
+    assert _row(app)['not_active'] == NOT_ACTIVE     # still said after a reload
+    from routes.services import _credential_status  # the voice keys page reads this one
+    with app.test_request_context():
+        assert _credential_status()['demo']['not_active'] == NOT_ACTIVE
+
+
+def test_it_stays_until_a_save_arrives_and_keeps_its_first_time(app, cut_off):
+    cut_off.put()
+    first = cut_off.entry()['not_delivered']
+    cut_off.put(value='made-up-key-5678')
+    assert cut_off.entry()['not_delivered'] == first
+    cut_off.back()
+    d = cut_off.put(value='made-up-key-5678')
+    assert 'active' not in d and d['restarting'] == [f'openclaw-{TENANT}', f'openvoiceui-{TENANT}']
+    assert 'not_delivered' not in cut_off.entry() and 'not_active' not in _row(app)
+
+
+def test_a_file_that_already_says_the_same_counts_as_arrived(app, cut_off):
+    cut_off.put()
+    cut_off.back()
+    for f in _files(app):
+        f.write_text('DEMO_KEY=made-up-key-1234\n')
+    d = cut_off.put()
+    assert 'active' not in d and d['restarting'] == [] and 'not_delivered' not in cut_off.entry()
+
+
+def test_the_host_is_told_the_id_and_the_consumers_only(app, cut_off):
+    from services.vault import NOT_ACTIVE_TOLD
+    cut_off.token.write_text('t' * 64)
+    d = cut_off.put()
+    assert d['told_host'] is True and d['message'] == NOT_ACTIVE_TOLD
+    assert cut_off.asked == [(f'http://10.99.0.1:5200/key-not-active/{TENANT}',
+                              {'id': 'demo', 'consumers': ['openclaw', 'openvoiceui']})]
+    assert _row(app)['not_active'] == NOT_ACTIVE_TOLD
+    cut_off.back()
+    cut_off.put()
+    assert 'host_told' not in cut_off.entry() and len(cut_off.asked) == 1
+
+
+@pytest.mark.parametrize('status, body', [(400, {'error': 'Expected /provision/...'}), (404, {'error': 'Not found'}),
+                                          (502, {'ok': False, 'error': 'mesh-send failed'}), (200, {}), (200, ['other'])])
+def test_a_host_that_does_not_take_it_is_never_claimed_as_told(app, cut_off, status, body):
+    from services.vault import NOT_ACTIVE
+    cut_off.token.write_text('t' * 64)
+    cut_off.broker.status, cut_off.broker.body = status, body
+    d = cut_off.put()
+    assert d['told_host'] is False and d['message'] == NOT_ACTIVE and _row(app)['not_active'] == NOT_ACTIVE
+
+
+@pytest.mark.parametrize('cred', ['demo_file', 'demo_box'])
+def test_a_key_that_needs_no_env_file_gets_no_such_message(app, cut_off, cred):
+    cut_off.token.write_text('t' * 64)
+    d = cut_off.put(cred)
+    assert 'active' not in d and 'no container restart needed' in d['message'] and cut_off.asked == []
+    assert 'not_delivered' not in cut_off.entry(cred) and 'not_active' not in _row(app, cred)
+
+
+def test_a_stored_value_the_writer_refuses_or_a_write_that_breaks_is_not_delivered(app, monkeypatch):
+    import services.vault as vault
+    vault_data = vault.read_vault(TENANT)
+    vault_data['credentials']['demo_two'] = {'fields': {'user': 'a', 'word': f'x\n{SECOND}'}}
+    vault._write_vault(TENANT, vault_data)
+    vault.sync_credential(TENANT, 'demo_two')          # the other field still reaches the file
+    assert 'DEMO_USER=a' in _files(app)[0].read_text()
+    assert set(vault.read_vault(TENANT)['credentials']['demo_two']['not_delivered']) == {'openvoiceui'}
+
+    def broken(path, updates):
+        raise PermissionError('no')
+
+    monkeypatch.setattr(vault, '_update_env_file', broken)
+    monkeypatch.setattr(vault, '_schedule_container_restart', lambda name: None)
+    vault.set_credential(TENANT, 'demo', value='made-up-key')
+    assert set(vault.read_vault(TENANT)['credentials']['demo']['not_delivered']) == {'openclaw', 'openvoiceui'}
+
+
+def test_the_writer_tells_written_same_and_not_delivered_apart(tmp_path):
+    from services.vault import _update_env_file
+    env = tmp_path / '.env'
+    assert _update_env_file(env, {'A': '1'}) is True
+    assert _update_env_file(env, {'A': '1'}) is False
+    assert _update_env_file(tmp_path / 'gone' / '.env', {'A': '1'}) is None
+    (tmp_path / 'folder').mkdir()
+    assert _update_env_file(tmp_path / 'folder', {'A': '1'}) is None
+    (tmp_path / 'link').symlink_to(env)
+    assert _update_env_file(tmp_path / 'link', {'A': '2'}) is None and env.read_text() == 'A=1\n'

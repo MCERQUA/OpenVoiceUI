@@ -7,6 +7,8 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 ## [Unreleased]
 
+- Saved keys: when a key is stored but could not be written where the app or the agent loads it, the page says it is
+  saved and not active yet (also after a reload), instead of reporting a normal save.
 - Connected apps: the agent is told which of the owner's connectors are on and how to use them, and which services a check
   found connected already. An error inside an answer with a success code counts as not done. After a refused key the card shows the reason, also on a phone; closing the window drops a key that was not sent.
 - 3D character: the mouth on his screen opens as far as he speaks loud (normal speech hardly moved it), and is drawn a

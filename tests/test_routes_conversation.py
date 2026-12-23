@@ -257,3 +257,10 @@ class TestConversationResetEndpoint:
         )
         # History should be cleared
         assert conversation_histories.get("test-clear", []) == []
+
+
+@pytest.mark.parametrize("tag", ["MUSIC_STOP", "MUSIC_NEXT", "MUSIC_MINIMIZE", "MUSIC_EXPAND"])
+def test_music_tags_are_never_spoken(tag):
+    from routes.conversation import clean_for_tts
+    said = clean_for_tts(f"Done. [{tag}] Enjoy.")
+    assert "MUSIC" not in said and "Enjoy" in said
