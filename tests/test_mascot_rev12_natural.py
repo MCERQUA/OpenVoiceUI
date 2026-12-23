@@ -92,6 +92,7 @@ run(5000, 34); now += 60000; last = 0; run(5000, 34); now += 60000; last = 0; ru
 now += 900; run(1000, 34); assert.equal(slow, 0, 'one stall (shaders compiling) is not slow');
 run(5000, 70); assert.ok(slow >= 1, 'control: 14 frames a second is slow');
 slow = 0; run(9000, 600); assert.ok(slow >= 1, 'control: two frames a second is slow, not a row of stalls');
+for (const beat of [[600, 33], [450, 33], [900, 33, 33], [500, ...Array(20).fill(70)]]) {{ slow = 0; for (let t = 0, i = 0; t < 20000; i++) {{ const d = beat[i % beat.length]; run(d, d); t += d; }} assert.ok(slow >= 1, 'stalls that keep coming are a slow device: ' + beat.slice(0, 3)); }}
 console.log('GOVERNOR OK');
 """)
     assert "GOVERNOR OK" in out
@@ -104,7 +105,7 @@ import assert from 'node:assert/strict'; import fs from 'node:fs';
 import {{ Governor }} from 'file://{MASCOT}/governor.js';
 const src = fs.readFileSync('{MASCOT}/engine.js', 'utf8'), a = src.indexOf('  const governor = new Governor();'), b = src.indexOf('\\n', src.indexOf('  const onVis = ')); assert.ok(a > 0 && b > a);
 const make = new Function('Governor', 'env', `let raf = null, stopped = false, pollT = null, last = 0, dpr = 2, dprDropped = false, FW = 1, FH = 1, OBS = [], chromeKey = '', crect, appState = 'idle'; const FRAME_MS = 32, reduced = false, t0 = 0;
- const {{ document, requestAnimationFrame, setTimeout, performance }} = env, st = {{ tier: 0, frames: 0, dpr: 2 }}, rig = {{ setSize() {{}}, dropShadows() {{}}, update() {{}}, render() {{}} }}, dance = {{ step() {{}} }}, canvas = {{}};
+ const {{ document, requestAnimationFrame, setTimeout, performance }} = env, st = {{ tier: 0, frames: 0, dpr: 2 }}, rig = {{ setSize() {{}}, dropShadows() {{}}, update() {{}}, render() {{}} }}, dance = {{ step(dt) {{ st.jump = Math.max(st.jump || 0, dt); }} }}, canvas = {{}};
  const behave = () => {{}}, act = () => {{}}, placeFace = () => {{}}, layout = () => {{}}, freeRect = () => ({{ key: '' }});
  ${{src.slice(a, b)}}
  return {{ onVis, st, start() {{ raf = requestAnimationFrame(frame); }} }};`);
@@ -119,7 +120,7 @@ for (const mode of ['tab', 'page', 'slow']) {{
     play(3000, mode === 'slow' ? 80 : 34);
   }}
   assert.ok(h.st.frames > 200 || mode === 'slow', mode + ': he keeps moving');
-  if (mode === 'slow') assert.ok(h.st.tier >= 1, 'control: a slow device is noticed'); else assert.equal(h.st.tier, 0, mode + ': quality kept');
+  if (mode === 'slow') assert.ok(h.st.tier >= 1, 'control: a slow device is noticed'); else assert.equal(h.st.tier, 0, mode + ': quality kept'); assert.ok(h.st.jump < 1, mode + ': the time away is not played back in one frame: ' + h.st.jump);
 }}
 console.log('PAUSES OK');
 """)
