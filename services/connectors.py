@@ -400,7 +400,7 @@ def _supabase_token(username: str) -> Optional[str]:
     except VaultCryptoError as exc:
         logger.error('[connectors] Supabase sign-in for %s not stored: %s', username, exc)
         raise ConnectorError('The sign-in could not be stored safely, so nothing was saved. '
-                             'Please ask your operator to check the vault key.', 'vault_unavailable', 503) from exc
+                             'Please try again later.', 'vault_unavailable', 503) from exc
 
 
 def supabase_list_projects(username: str, http=None) -> dict:

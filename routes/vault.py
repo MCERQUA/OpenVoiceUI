@@ -48,6 +48,13 @@ def _connectors_with_their_own_routes():
         return jsonify({'ok': False, 'code': 'custom_connector', 'error': 'Open this connector in the list to change it.'}), 404
 
 
+def _is_operator() -> bool:
+    """The rule of _platform_admin_only, as an answer: may this caller register the platform's sign-ins?"""
+    import services.auth as _auth
+    return not current_app.config.get('CLERK_AUTH_ENABLED', _auth._CLERK_CONFIGURED) or \
+        _auth.is_platform_admin(getattr(g, 'clerk_user_id', None))
+
+
 def _platform_admin_only(view):
     """SEC-069: the platform-setup surface edits .platform-oauth.env — the
     PLATFORM's shared OAuth app credentials, consumed by every tenant's OVU.
@@ -69,17 +76,13 @@ def _platform_admin_only(view):
     """
     @wraps(view)
     def wrapped(*args, **kwargs):
-        import services.auth as _auth
-        gate_on = current_app.config.get('CLERK_AUTH_ENABLED', _auth._CLERK_CONFIGURED)
-        if gate_on:
-            user_id = getattr(g, 'clerk_user_id', None)
-            if not _auth.is_platform_admin(user_id):
-                logger.warning('Platform-setup denied: user_id=%s path=%s (tenant admin is not platform admin)',
-                               user_id, request.path)
-                return jsonify({
-                    'error': 'Platform OAuth setup is managed by the platform operator, not per tenant.',
-                    'code': 'platform_admin_only',
-                }), 403
+        if not _is_operator():
+            logger.warning('Platform-setup denied: user_id=%s path=%s (tenant admin is not platform admin)',
+                           getattr(g, 'clerk_user_id', None), request.path)
+            return jsonify({
+                'error': 'Platform OAuth setup is managed by the platform operator, not per tenant.',
+                'code': 'platform_admin_only',
+            }), 403
         return view(*args, **kwargs)
     return wrapped
 
@@ -323,7 +326,7 @@ def oauth_connect(cred_id):
 
     url = build_oauth_url(cred_id, username, domain)
     if not url:
-        return jsonify({'error': 'OAuth not configured for this credential'}), 400
+        return jsonify({'error': 'This cannot be connected at the moment.'}), 400
 
     return jsonify({'url': url})
 
@@ -435,6 +438,17 @@ def _connectors_test_view() -> bool:
     return os.environ.get('CONNECTORS_TEST_VIEW', '').strip().lower() in ('1', 'true', 'yes')
 
 
+def _sign_in_can_be_stored() -> bool:
+    """False when the vault key is broken or missing where it is required: the sign-in would be lost at the end."""
+    from services.vault import _vault_dir
+    from services.vault_crypto import VaultCryptoError, load_kek
+    try:
+        load_kek(_vault_dir(_get_username()))
+        return True
+    except VaultCryptoError:
+        return False
+
+
 def _usable(item: dict, can_create: bool) -> bool:
     """Is this row more than a promise here? Connected, or it can be connected now. A connector the owner had
     finished stays listed when its key is gone, so that they see it."""
@@ -442,8 +456,7 @@ def _usable(item: dict, can_create: bool) -> bool:
         return True
     if item.get('custom'):
         return can_create or item['custom']['state'] == 'needs_key'
-    from services.connectors import load_relay_signing_key, relay_base_url
-    return item['platform_configured'] and (not relay_base_url() or load_relay_signing_key() is not None)
+    return item['platform_configured'] and _sign_in_can_be_stored()
 
 
 @vault_bp.route('/api/vault/connectors', methods=['GET'])
@@ -500,6 +513,8 @@ def list_connectors():
     can_create, test_view = keys_can_be_entered(username), _connectors_test_view()
     if not test_view:
         out = [item for item in out if _usable(item, can_create)]
+        if not can_create:          # an Undo that ends at a card without a key field
+            mine['removed'] = []
     # Connected first, then available, then not yet enabled; catalog order within.
     out.sort(key=lambda x: (0 if x['connected'] else 1 if x['platform_configured'] else 2))
     relay = relay_base_url()
@@ -510,7 +525,7 @@ def list_connectors():
         relay_origin = f'{p.scheme}://{p.netloc}'
     return jsonify({'connectors': out, 'relay_origin': relay_origin,
                     'removed': mine['removed'], 'custom_error': mine['error'],
-                    'can_create': can_create, 'test_view': test_view})
+                    'can_create': can_create, 'test_view': test_view, 'operator': _is_operator()})
 
 
 @vault_bp.route('/api/vault/connectors/<cred_id>/enabled', methods=['PUT', 'PATCH'])

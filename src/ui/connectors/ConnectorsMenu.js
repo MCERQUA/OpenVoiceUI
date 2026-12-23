@@ -43,6 +43,7 @@
     };
 
     const { escapeHtml, safeExternalUrl } = create;
+    const TEST_VIEW = 'Test view: clients do not see what cannot be connected yet';
 
     /**
      * Pure helper: normalize connector & plugin payloads from /api/vault/connectors
@@ -500,7 +501,7 @@
 
             openMenu() {
                 this.menuOpen = true;
-                if (!this.loaded && !this.loading) this.refresh({ silent: true });
+                if (!this.loading) this.refresh({ silent: true });     // every time: a key can have arrived since
                 this.renderMenu();
                 this._positionPopover();
             },
@@ -601,7 +602,7 @@
                 const enabled = connected.filter((c) => c.enabled);
                 const isTextMode = Boolean(win && win.TranscriptPanel && win.TranscriptPanel.textMode);
 
-                const subText = this.testView ? 'Test view: clients do not see what cannot be connected yet'
+                const subText = this.testView ? TEST_VIEW
                     : (enabled.length + ' active · ' + connected.length + ' connected');
 
                 const icon = (paths) => '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">' + paths + '</svg>';
@@ -800,7 +801,7 @@
                     '<div class="cm-modal-header">' +
                     '<div><div class="cm-modal-title-row">' +
                     '<h2 id="cm-modal-title">Connectors and plugins</h2>' +
-                    '</div><p class="cm-modal-sub">What your agent can work with</p></div>' +
+                    '</div><p class="cm-modal-sub">' + (this.testView ? TEST_VIEW : 'What your agent can work with') + '</p></div>' +
                     '<div class="cm-modal-controls">' +
                     (this.authDenied || !(this.canCreate || this.testView) ? '' : '<button type="button" class="cm-btn primary cc-btn" data-cc-create="1">Create a connector</button>') +
                     '<input type="search" class="cm-search-input" id="cm-modal-search" placeholder="Search connectors or plugins..." value="' + escapeHtml(this.searchQuery) + '">' +

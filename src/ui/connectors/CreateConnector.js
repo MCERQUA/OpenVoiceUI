@@ -126,9 +126,7 @@
         function blockedHtml(item) {
             const c = item.custom;
             if (c.key_storage_ready && !(c.key_page_only && !c.key_page)) return '';
-            return '<div class="cm-notice warn"><strong>You cannot enter a key yet.</strong> ' +
-                (c.key_storage_ready ? 'The page for keys is not set up correctly.' : 'Safe storage for keys is not set up on this server.') +
-                ' Nothing is lost: this stays in your list.</div>';
+            return '<div class="cm-notice warn"><strong>You cannot enter a key at the moment.</strong> Nothing is lost: this stays in your list.</div>';
         }
 
         /** The owner's choice whether the recipe may be offered to others. */

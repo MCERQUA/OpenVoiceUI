@@ -78,7 +78,14 @@ def _not_on_this_account():
 
 @custom_agent_bp.route('/mcp/connectors/drafts', methods=['GET'])
 def drafts_get():
-    return _not_on_this_account() or jsonify(_custom.agent_view(g.mcp_connector_tenant, request.host_url.rstrip('/')))
+    view = _custom.agent_view(g.mcp_connector_tenant, request.host_url.rstrip('/'))
+    refused = _not_on_this_account()
+    if refused and not view['connectors']:
+        return refused
+    if refused:              # there are some: their state can be read, a new one cannot be made
+        view.pop('guide')
+        view['note'] = refused[0].get_json()['error']
+    return jsonify(view)
 
 
 @custom_agent_bp.route('/mcp/connectors/drafts', methods=['POST'])

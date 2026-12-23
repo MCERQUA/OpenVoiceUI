@@ -282,6 +282,49 @@ def test_a_vault_key_without_a_usable_key_page_is_not_enough(bare):
     assert bare.listing()['can_create'] is True and _told()
 
 
+def test_nothing_new_is_offered_when_the_agents_way_in_is_shut(bare):
+    bare.monkeypatch.setenv('VAULT_KEK_PATH', bare.kek)
+    assert bare.listing()['can_create'] is True
+    bare.monkeypatch.setenv('MCP_CONNECTORS_PROXY_OFF', '1')
+    assert bare.listing()['can_create'] is False and _told() == ''
+    bare.monkeypatch.delenv('MCP_CONNECTORS_PROXY_OFF')
+    bare.monkeypatch.setenv('AGENT_API_KEY', '')
+    assert bare.listing()['can_create'] is False
+
+
+def test_the_agent_can_still_read_the_connectors_that_exist(bare):
+    bare.monkeypatch.setenv('VAULT_KEK_PATH', bare.kek)
+    bare.save()
+    bare.monkeypatch.setenv('OWNER_KEY_ORIGIN', 'http://keys-alpha.example.com')      # cannot be used
+    d = bare.agent('GET', DRAFTS).get_json()
+    assert [c['id'] for c in d['connectors']] == ['cx_order_desk'] and 'guide' not in d and 'cannot be created' in d['note']
+    assert bare.agent('POST', DRAFTS, json=draft()).status_code == 503
+
+
+def test_a_sign_in_that_could_not_be_stored_is_not_offered(bare):
+    bare.monkeypatch.setenv('GITHUB_OAUTH_CLIENT_ID', 'app')
+    bare.monkeypatch.setenv('GITHUB_OAUTH_CLIENT_SECRET', 'made' + '-up')
+    assert bare.ids() == ['github']
+    bare.monkeypatch.setenv('VAULT_KEK_PATH', str(bare.tmp / 'gone'))
+    assert bare.ids() == [] and bare.listing()['can_create'] is False
+
+
+def test_no_undo_for_what_cannot_be_finished_here(bare):
+    bare.monkeypatch.setenv('VAULT_KEK_PATH', bare.kek)
+    bare.save()
+    assert bare.owner('POST', '/api/vault/connectors/custom/cx_order_desk/remove').status_code == 200
+    assert bare.listing()['removed']
+    bare.monkeypatch.setenv('OWNER_KEY_ORIGIN', 'http://keys-alpha.example.com')
+    assert bare.listing()['removed'] == []
+
+
+def test_only_the_operator_is_told_so(bare):
+    bare.monkeypatch.setattr('services.auth.is_platform_admin', lambda uid: False)
+    assert bare.listing()['operator'] is False
+    bare.monkeypatch.setattr('services.auth.is_platform_admin', lambda uid: True)
+    assert bare.listing()['operator'] is True
+
+
 def test_a_service_is_listed_when_its_sign_in_is_set_up_and_only_that_one(bare):
     bare.monkeypatch.setenv('GITHUB_OAUTH_CLIENT_ID', 'app')
     assert bare.ids() == []                                    # half of it is not set up
@@ -1682,7 +1725,7 @@ def test_without_a_vault_key_the_page_says_so_and_signs_nobody_in(page, missing)
     else:
         env.monkeypatch.setenv('VAULT_KEK_PATH', '' if missing == 'not set' else str(env.tmp / 'absent'))
         env.monkeypatch.setattr('services.vault_crypto.DEFAULT_KEK_PATH', str(env.tmp / 'absent'))
-    sentence = 'You cannot enter a key at the moment. Safe storage for keys is not ready on this server.'
+    sentence = 'You cannot enter a key at the moment.'
     for r in (page.sign_in(), page.post('write', {'allow': True}, token)):
         assert r.status_code == 503 and r.get_json()['error'] == sentence and 'Set-Cookie' not in r.headers
     for path in ('/keys/signin?next=/keys/connector/cx_order_desk', '/keys/connector/cx_order_desk'):

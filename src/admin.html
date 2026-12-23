@@ -766,7 +766,7 @@ SOFTWARE.
   <div class="panel" id="panel-connectors">
     <div class="panel-inner">
       <div class="ph"><div class="ph-title">Connectors</div><div class="ph-sub">Connect your accounts in one click.</div></div>
-      <p class="cx-intro">Press Connect, sign in with the service and approve access. That is it: no keys to find or paste. You can disconnect at any time.</p>
+      <p class="cx-intro" id="cx-intro" style="display:none">Press Connect, sign in with the service and approve access. That is it: no keys to find or paste. You can disconnect at any time.</p>
       <div id="connectors-content"><div class="loading"><div class="spin"></div>Loading...</div></div>
     </div>
   </div>
@@ -784,7 +784,7 @@ SOFTWARE.
     <div class="panel-inner">
       <div class="ph">
         <div class="ph-title">Platform Setup</div>
-        <div class="ph-sub">Register OAuth apps with Google, Facebook, QuickBooks, and LinkedIn so your clients can connect their accounts. This is operator-level configuration — done once, applies to every client on this instance. OAuth is optional; if you skip this, the OAuth section of the Connections page stays disabled and everything else works.</div>
+        <div class="ph-sub" id="platform-setup-sub"></div>
       </div>
       <div id="platform-setup-content"><div class="loading"><div class="spin"></div>Loading...</div></div>
     </div>
@@ -2895,8 +2895,12 @@ const Connectors={
   render(){
     const list=(this.data&&this.data.connectors)||[];
     const el=$('connectors-content');
-    if(!list.length){el.innerHTML='<div class="empty">No connectors are available on this server yet.</div>';return}
-    el.innerHTML='<div class="cx-grid">'+list.map(c=>this.card(c)).join('')+'</div>';
+    const d=this.data||{};
+    $('cx-intro').style.display=list.some(c=>!c.custom)?'':'none';
+    const test=d.test_view?'<div class="cx-note">Test view: clients do not see what cannot be connected yet.</div>':'';
+    const add=d.can_create?'<p class="cx-intro">To add an app of your own, open the plus menu in the chat and press Create a connector.</p>':'';
+    if(!list.length){el.innerHTML=test+(add||'<div class="empty">There is nothing to connect on this account yet.</div>');return}
+    el.innerHTML=test+add+'<div class="cx-grid">'+list.map(c=>this.card(c)).join('')+'</div>';
   },
   card(c){
     let pill,body='',actions='';
@@ -3126,7 +3130,7 @@ const Connections={
       this.render();
     }catch(e){
       el.innerHTML='<div class="empty"><div class="empty-icon">'+ic('triangle-alert')+'</div>'+esc(e.message)+
-        '<br><br><span style="color:var(--dim);font-size:12px">Vault service may not be available. Check that routes/vault.py is loaded.</span></div>';
+        '</div>';
     }
   },
   render(){
@@ -3436,7 +3440,7 @@ const Connections={
         this._oauthCredId=id;
         window.open(d.url,'oauth_popup','width=600,height=700,scrollbars=yes');
       }else{
-        toast(d.error||'OAuth not configured','red');
+        toast(d.error||'This cannot be connected at the moment.','red');
       }
     }catch(e){toast(e.message,'red')}
   },
@@ -3447,7 +3451,7 @@ const Connections={
       if(e.data.status==='success'){
         toast('Connected: '+e.data.message,'green');
       }else{
-        toast('OAuth failed: '+e.data.message,'red');
+        toast('Could not connect: '+e.data.message,'red');
       }
       setTimeout(()=>Connections.load(),500);
     }
@@ -3519,6 +3523,7 @@ const PlatformSetup={
   render(d){
     const el=$('platform-setup-content');
     const providers=d.providers||[];
+    $('platform-setup-sub').textContent='Register OAuth apps with Google, Facebook, QuickBooks, and LinkedIn so your clients can connect their accounts. This is operator-level configuration — done once, applies to every client on this instance. OAuth is optional; if you skip this, the OAuth section of the Connections page stays disabled and everything else works.';
     let html='<div style="display:flex;flex-direction:column;gap:16px">';
 
     // Top-of-page summary
@@ -4501,8 +4506,12 @@ addEventListener('DOMContentLoaded', async function(){
   fetch('/api/admin/clients').then(r=>{if(r.ok)return r.json();throw 0}).then(d=>{
     if(d.clients?.length)$('nav-section-platform').style.display=''
   }).catch(()=>{});
-  // Registering the sign-ins is the operator's work: nobody else gets the menu entry.
-  fetch('/api/vault/platform-setup').then(r=>{if(r.ok)$('nav-platform-setup').style.display=''}).catch(()=>{});
+  // Registering the sign-ins is the operator's work; nothing to connect = no entry for it either.
+  fetch('/api/vault/connectors').then(r=>r.ok?r.json():null).then(d=>{
+    if(!d) return;
+    if(d.operator) $('nav-platform-setup').style.display='';
+    if(!d.connectors.length&&!d.can_create) $('nav-connectors').style.display='none';
+  }).catch(()=>{});
   const hash=location.hash.slice(1);
   const valid=['agents','builder','tests','providers','system','canvas','plugins','workspace','music','clients','faces','connectors','connections','platform-setup','framework','tts','stt','health','sessions','updates','tools'];
   show(valid.includes(hash)?hash:'agents');

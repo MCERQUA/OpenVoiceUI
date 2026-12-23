@@ -932,8 +932,7 @@ def confirm(tenant: str, cid: str, body: dict, http_override=None) -> dict:
     if definition['kind'] != 'key':
         raise ConnectorActionError('needs_login', 'This app needs a login connection, which is not available yet.', 409)
     if not key_storage_ready(tenant):
-        raise ConnectorActionError('vault_not_encrypted', 'Encrypted key storage is not switched on for this '
-                                   'server yet, so no key was saved.', 503)
+        raise ConnectorActionError('vault_not_encrypted', 'You cannot enter a key at the moment. Nothing was saved.', 503)
     secret = _secret_from(definition, body)
     typed = secret.get('basic_password') or secret['access_token']
     if typed in json.dumps(record, ensure_ascii=False):

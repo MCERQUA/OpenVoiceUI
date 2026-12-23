@@ -133,7 +133,7 @@ async function run() {
   s = await show(row());
   check('the card says that we cannot check what a GET does', /We cannot check whether the app also changes something/.test(s.html));
   s = await show(row({ key_storage_ready: false }));
-  check('no key field when keys cannot be stored encrypted', !/data-cc-input/.test(s.html) && /You cannot enter a key yet/.test(s.html));
+  check('no key field when keys cannot be stored encrypted', !/data-cc-input/.test(s.html) && /You cannot enter a key at the moment/.test(s.html));
   s = await show(row({ state: 'login', card: card({ kind: 'login', actions: undefined }) }));
   check('a login app is shown honestly, without a key field', /Needs a login, not available yet/.test(s.html) && !/data-cc-input/.test(s.html));
 
@@ -154,7 +154,7 @@ async function run() {
     s.html.includes('href="' + PAGE + '" target="_blank" rel="noopener">Check and enter key</a>') && !/data-cc-input/.test(s.html));
   check('before the button: what the right address looks like', /The address must start with keys- and be exactly <strong>keys-alpha\.example\.com<\/strong><\/p><a [^>]*>Check and enter key</.test(s.html));
   s = await show(row({ key_page_only: true, key_page: '' }));
-  check('NEG: a key page that is not set up right does not bring the field back', !/data-cc-input/.test(s.html) && /You cannot enter a key yet/.test(s.html));
+  check('NEG: a key page that is not set up right does not bring the field back', !/data-cc-input/.test(s.html) && /You cannot enter a key at the moment/.test(s.html));
   s = await show(row({ key_page_only: true, key_page: PAGE, state: 'ready' }, { connected: true, enabled: true }));
   check('allowing changes and another key both lead to the key page',
     s.html.includes('<a class="cc-row" href="' + PAGE + '"') && !/data-cc-write|edit-key/.test(s.html) && /Change key<\/a>/.test(s.html));

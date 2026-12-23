@@ -226,7 +226,7 @@ async function run() {
   const admin = read('src/admin.html');
   check('the owner\'s admin page does not send anybody to the operator\'s page',
     /id="nav-platform-setup" style="display:none"/.test(admin) && (admin.match(/show\(\\?'platform-setup\\?'\)/g) || []).length === 1 &&
-    /fetch\('\/api\/vault\/platform-setup'\)\.then\(r=>\{if\(r\.ok\)\$\('nav-platform-setup'\)\.style\.display=''\}\)/.test(admin) &&
+    /if\(d\.operator\) \$\('nav-platform-setup'\)\.style\.display='';/.test(admin) && !/operator-level|routes\/vault\.py/.test(admin.slice(0, admin.indexOf('<script>'))) &&
     !/Not enabled by platform|platform admin has not|b\.error\|\|'Platform OAuth/.test(admin), 'an operator text is back');
 
   // ---- 4. Shown only where it works: each state of an account ----
@@ -238,16 +238,17 @@ async function run() {
     const d = { getElementById: (id) => (/^(cm-popover|tp-plus-btn|cm-explorer-modal)$/.test(id) ? el(id) : null), querySelector: () => null };
     const c = lib.createConnectorsMenu({ window: fakeWin, document: d, getToken: async () => 'jwt', fetch: async (url) => {
       if (url !== '/api/vault/connectors') return { ok: true, status: 200, json: async () => ({ plugins: [] }) };
+      if (answer && answer.answer) { const now = answer.answer; return typeof now === 'number' ? { ok: false, status: now, json: async () => ({}) } : { ok: true, status: 200, json: async () => now }; }
       return typeof answer === 'number' ? { ok: false, status: answer, json: async () => ({}) } : { ok: true, status: 200, json: async () => answer };
     } });
     c.openMenu();
     const before = box['cm-popover'].innerHTML;            // the list is still on its way
     for (let i = 0; i < 100 && (c.loading || i < 3); i++) await new Promise((go) => setTimeout(go, 5));
-    if (c.loading || (typeof answer !== 'number' && !c.loaded)) throw new Error('the list never arrived');
+    if (c.loading || (typeof answer !== 'number' && !answer.answer && !c.loaded)) throw new Error('the list never arrived');
     const menu = box['cm-popover'].innerHTML;
     let rest = '';
     for (const item of c.model.connectors) { c.openExplorer('All', 'connector:' + item.id); c.drawerKey = 'connector:' + item.id; c.renderModal(); rest += box['cm-explorer-modal'].innerHTML; }
-    return { before, menu, rest, all: before + menu + rest };
+    return { before, menu, rest, all: before + menu + rest, c, box };
   }
   const svc = (id, over) => Object.assign({ id, name: id, connected: false, enabled: false, platform_configured: true, category: 'Developer & Apps' }, over);
   const quickOnly = (h) => /cm-quick-row/.test(h) && (h.match(/cm-quick-btn/g) || []).length === 3 && !/onnector|cm-tree-header|See all/.test(h);
@@ -263,7 +264,35 @@ async function run() {
     /data-cm-connect="github"/.test(m.menu) && !/Create a connector|data-cc-create/.test(m.all) && !TECH.test(m.all), (m.all.match(TECH) || [m.menu])[0]);
   m = await menuFor({ connectors: [svc('github', { connected: true, enabled: true, platform_configured: false, scopes: ['repo'] })], can_create: false });
   check('a connected service keeps its switch', /data-cm-toggle="github"/.test(m.menu) && !TECH.test(m.all), (m.all.match(TECH) || [m.menu])[0]);
+  // the page stays open: what changed in between has to show the next time the menu opens
+  const settle = async (c) => { for (let i = 0; i < 100 && (c.loading || i < 3); i++) await new Promise((go) => setTimeout(go, 5)); };
+  const live = { answer: 401 };
+  m = await menuFor(live);
+  check('a refused list hides the connector part', quickOnly(m.menu), m.menu);
+  live.answer = { connectors: [], can_create: true };
+  m.c.closeMenu(); m.c.openMenu(); await settle(m.c);
+  check('a key that arrived later shows without reloading the page', /Create a connector/.test(m.box['cm-popover'].innerHTML), m.box['cm-popover'].innerHTML);
+  live.answer = 500;
+  m.c.closeMenu(); m.c.openMenu(); await settle(m.c);
+  check('a failed reload keeps the last list', /Create a connector/.test(m.box['cm-popover'].innerHTML), m.box['cm-popover'].innerHTML);
+
+  // the owner's admin page, run for real: its Connectors object with a page made of plain objects
+  const cxSrc = admin.slice(admin.indexOf('const Connectors={'), admin.indexOf('\n};', admin.indexOf('const Connectors={')) + 3);
+  const page = {};
+  const $ = (id) => (page[id] = page[id] || { innerHTML: '', style: {} });
+  const Cx = new Function('$', 'esc', 'CX_ICONS', 'CX_ICON_BY_ID', cxSrc + ';return Connectors')($, String, {}, {});
+  const adminFor = (data) => { Cx.data = data; Cx.render(); return { text: page['connectors-content'].innerHTML, intro: page['cx-intro'].style.display !== 'none' }; };
+  let a = adminFor({ connectors: [], can_create: false });
+  check('admin page, nothing usable: one plain sentence and no "Press Connect"', /nothing to connect/.test(a.text) && !a.intro && !/server/.test(a.text), a.text);
+  a = adminFor({ connectors: [], can_create: true });
+  check('admin page, only own connectors possible: it says where', /Create a connector/.test(a.text) && !a.intro && !/nothing to connect/.test(a.text), a.text);
+  a = adminFor({ connectors: [svc('github')], can_create: false });
+  check('admin page, a sign-in service: the card and how it works', /cx-card-github/.test(a.text) && a.intro && !/Create a connector|Test view/.test(a.text), a.text);
+  a = adminFor({ connectors: [svc('netlify_connect', { platform_configured: false })], can_create: false, test_view: true });
+  check('admin page, test view: marked as a test', /Test view: clients do not see/.test(a.text), a.text);
+
   m = await menuFor({ connectors: [svc('netlify_connect', { platform_configured: false })], can_create: false, test_view: true });
+  check('the window with all connectors is marked as a test as well', /Test view: clients do not see/.test(m.rest), 'no mark');
   check('the test view is marked as a test', /Test view: clients do not see/.test(m.menu) && /Create a connector/.test(m.menu) && /Not ready yet/.test(m.all) && !TECH.test(m.all),
     (m.all.match(TECH) || [m.menu])[0]);
 
