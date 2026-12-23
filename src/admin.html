@@ -545,10 +545,10 @@ select{cursor:pointer}
               <button id="ws-del-btn" class="btn btn-d btn-sm" style="display:none" onclick="Workspace.deleteFile(Workspace.currentFile)">Delete</button>
             </div>
           </div>
-          <textarea id="ws-editor"
+          <textarea id="ws-editor" readonly
             style="flex:1;background:var(--bg);border:none;outline:none;resize:none;padding:16px;font-family:var(--mono);font-size:13px;color:var(--text);line-height:1.6;min-height:0"
             placeholder="Select a file from the tree to view/edit..."
-            oninput="Workspace.dirty=true;$('ws-save-btn').style.display=''"
+            oninput="if(Workspace.loadedFile){Workspace.dirty=true;$('ws-save-btn').style.display=''}"
           ></textarea>
           <div id="ws-media" style="display:none;flex:1;padding:16px;overflow-y:auto;background:var(--bg);text-align:center"></div>
         </div>
@@ -1735,7 +1735,7 @@ const Plugins={
 
 // Workspace Browser
 const Workspace={
-  currentPath:'',currentFile:null,dirty:false,
+  currentPath:'',currentFile:null,dirty:false,loadedFile:null, // loadedFile: the text in the editor is this file's, so it may be saved
   async load(path){
     path=path||'';
     this.currentPath=path;
@@ -1765,7 +1765,9 @@ const Workspace={
 
   async openFile(path){
     if(this.dirty&&!confirm('Unsaved changes. Discard?'))return;
-    this.currentFile=path;this.dirty=false;
+    this.currentFile=path;this.dirty=false;this.loadedFile=null;
+    $('ws-editor').value='';$('ws-editor').readOnly=true;
+    $('ws-file-size').textContent='';
     const name=path.split('/').pop();
     const ext='.'+name.split('.').pop().toLowerCase();
     $('ws-file-title').textContent=name;
@@ -1809,18 +1811,23 @@ const Workspace={
 
     // Text files — show editor
     editor.style.display='';media.style.display='none';
-    editor.value='Loading...';
+    $('ws-file-size').textContent='loading...';
+    // A failure is reported beside the file name, never typed into the editor.
+    const fail=msg=>{$('ws-file-size').textContent='not opened';toast('Could not open '+name+': '+msg,'red')};
     try{
-      const d=await(await fetch('/api/workspace/file?path='+encodeURIComponent(path))).json();
-      if(d.error){editor.value='Error: '+d.error;return}
-      editor.value=d.content||'';
-      $('ws-file-size').textContent=(d.content||'').length+' chars';
-      editor.disabled=false;
+      const r=await fetch('/api/workspace/read?path='+encodeURIComponent(path));
+      const d=await r.json();
+      if(this.currentFile!==path)return; // another file was picked meanwhile
+      if(!r.ok||d.error||typeof d.content!=='string'){fail(d.error||'HTTP '+r.status);return}
+      editor.value=d.content;
+      editor.readOnly=false;
+      this.loadedFile=path;
+      $('ws-file-size').textContent=d.content.length+' chars';
       this.load(this.currentPath);
-    }catch(e){editor.value='Error: '+e.message}
+    }catch(e){if(this.currentFile===path)fail(e.message)}
   },
   async save(){
-    if(!this.currentFile)return;
+    if(!this.currentFile||this.loadedFile!==this.currentFile)return;
     try{
       const r=await fetch('/api/workspace/file?path='+encodeURIComponent(this.currentFile),{
         method:'PUT',headers:{'Content-Type':'application/json'},
@@ -1838,7 +1845,7 @@ const Workspace={
       const d=await r.json();
       if(d.ok){
         toast('Archived: '+name,'green');
-        if(this.currentFile===path){this.currentFile=null;$('ws-editor').value='';$('ws-file-title').textContent='Select a file'}
+        if(this.currentFile===path){this.currentFile=null;this.loadedFile=null;this.dirty=false;$('ws-editor').value='';$('ws-editor').readOnly=true;$('ws-save-btn').style.display='none';$('ws-file-title').textContent='Select a file'}
         this.load(this.currentPath);
       }else toast(d.error||'Failed','red');
     }catch(e){toast(e.message,'red')}

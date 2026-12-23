@@ -264,6 +264,10 @@ def tree():
         return jsonify({'dirs': []})
 
 
+# Also served as /api/workspace/read: GET /api/workspace/file is answered by routes/canvas.py
+# (the code workspace), so a caller that lists with /api/workspace/browse reads here to open
+# the file from the same folder that list, save and delete use.
+@workspace_bp.route('/api/workspace/read')
 @workspace_bp.route('/api/workspace/file')
 def read_file():
     rel = request.args.get('path', '')
