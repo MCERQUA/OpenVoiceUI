@@ -834,22 +834,31 @@ def _save_recipe(path: Path, recipe: dict) -> None:
     os.chmod(path, 0o644)     # nothing secret in it; the collector is another user
 
 
-def _take_back_locked(tenant: str, cid: str, reason: str) -> None:
-    """Caller holds the lock and has stored nothing yet: an existing recipe becomes private, or nothing
-    else happens."""
+def _take_back_locked(tenant: str, cid: str, reason: str) -> bool:
+    """Caller holds the lock. An existing recipe becomes private; one that is already private is not
+    touched. False when it could not be written: a no then stops, removing goes on all the same."""
     path = _recipe_path(tenant, cid)
     try:
-        if path.exists():
+        if path.exists() and not _is_private(path):
             _save_recipe(path, _recipes.private(reason))
     except OSError as exc:
         logger.error('custom_connectors: recipe not taken back (%s)', exc.__class__.__name__)
-        raise ConnectorActionError('not_writable', 'Your choice could not be saved. Please try again.', 503) from exc
+        return False
+    return True
+
+
+def _is_private(path: Path) -> bool:
+    try:
+        return json.loads(path.read_text(encoding='utf-8'))['scope'] == 'private'
+    except (ValueError, KeyError, TypeError):
+        return False
 
 
 def _say_no_locked(tenant: str, records: dict, ids: list) -> None:
     """Caller holds the lock. The one way a no is taken: the files first, then the choice."""
     for cid in ids:
-        _take_back_locked(tenant, cid, 'owner')
+        if not _take_back_locked(tenant, cid, 'owner'):
+            raise ConnectorActionError('not_writable', 'Your choice could not be saved. Please try again.', 503)
     for cid in ids:
         records[cid]['share'] = False
     _write(tenant, records)
@@ -1032,7 +1041,7 @@ def remove(tenant: str, cid: str) -> dict:
     with _locked(tenant):
         records = _read(tenant)
         record = _live(records, cid)
-        _take_back_locked(tenant, cid, 'removed')     # offers nothing any more; first, like a no
+        _take_back_locked(tenant, cid, 'removed')     # offers nothing any more
         record['removed_at'] = _proxy._now_iso()
         _write(tenant, records)
     take_back_writing(tenant, cid)

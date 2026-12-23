@@ -1194,18 +1194,26 @@ def test_a_no_that_could_not_be_saved_can_be_said_again(env):
     assert _recipe(env, CID) == PRIVATE and env.row(CID)['custom']['share'] is False
 
 
-def test_nothing_is_removed_while_its_recipe_cannot_be_taken_back(env):
+@pytest.mark.parametrize('how', ['remove', 'replace'])
+def test_a_recipe_that_cannot_be_written_never_stops_a_removal(env, how):
     env.save(draft(**NAMED))
     env.confirm(CID)
-    mend = _no_recipe_writes(env)
-    r = env.owner('POST', f'{OWNER}/{CID}/remove')
-    assert r.status_code == 503 and not _stored(env)['removed_at']
     env.save(draft(host='api2.example.com', **NAMED))
-    env.confirm(f'{CID}_2', status=503)
-    assert not _stored(env)['removed_at'] and not _stored(env, f'{CID}_2')['confirmed_at']
-    mend()
-    env.confirm(f'{CID}_2')
-    assert _recipe(env, CID)['scope'] == 'private' and _stored(env)['removed_at']
+    _no_recipe_writes(env)
+    if how == 'remove':
+        assert env.owner('POST', f'{OWNER}/{CID}/remove').status_code == 200
+    else:
+        env.confirm(f'{CID}_2')
+    assert _stored(env)['removed_at']
+
+
+def test_after_a_no_the_key_can_still_be_changed_when_recipes_cannot_be_written(env):
+    env.save(draft(**NAMED))
+    env.confirm(CID, share=False)
+    assert _recipe(env, CID) == PRIVATE
+    _no_recipe_writes(env)
+    env.confirm(CID, key=KEY2, share=False)
+    assert _recipe(env, CID) == PRIVATE and _stored(env)['share'] is False
 
 
 def _while_testing(env, press):
