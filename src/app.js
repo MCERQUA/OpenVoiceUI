@@ -13,6 +13,7 @@ import { initUpdateChecker } from './ui/UpdateBanner.js';
 import { connectAiradio } from './shell/airadio-bridge.js';
 import { safeRedirectTarget } from './core/safeRedirect.js';
 import { PushChannel, PushWakeGuard, makeProactiveDeduper } from './core/pushChannel.js';
+import { SongJobs } from './core/songJobs.js';
 
 // A push frame can arrive on /ws/push AND /ws/clawdbot; play each one once.
 const isNewProactivePush = makeProactiveDeduper();
@@ -2051,8 +2052,7 @@ connectAiradio();
 
         // ===== SUNO AI SONG GENERATION MODULE =====
         const SunoModule = {
-            activeJobId: null,
-            pollInterval: null,
+            jobs: null,     // SongJobs: every song being made, whoever started it
             statusEl: null,
             // Dedup guard — any prompt fired in the last DEDUP_WINDOW_MS is ignored.
             // The agent's [SUNO_GENERATE:...] tag gets re-parsed on every streaming
@@ -2065,15 +2065,41 @@ connectAiradio();
                 // Create a status banner element for generation feedback
                 const el = document.createElement('div');
                 el.id = 'suno-status';
+                el.setAttribute('role', 'status');
                 el.style.cssText = [
-                    'display:none', 'position:fixed', 'bottom:80px', 'left:50%',
-                    'transform:translateX(-50%)', 'background:var(--bg-elevated)', 'color:var(--blue-bright)',
-                    'border:1px solid var(--blue)', 'border-radius:8px', 'padding:8px 16px',
-                    'font-size:13px', 'z-index:9999', 'white-space:nowrap',
-                    'box-shadow:0 4px 12px rgba(0,136,255,0.3)',
+                    // under the agent activity chip (top:34px): a song takes minutes, at the bottom the
+                    // banner covered the message box all that time
+                    'display:none', 'position:fixed', 'top:72px', 'left:50%', 'pointer-events:none',
+                    'transform:translateX(-50%)', 'background:var(--bg-elevated)', 'color:#3b82f6',
+                    'border:1px solid #3b82f6', 'border-radius:8px', 'padding:8px 16px',
+                    'font-size:13px', 'z-index:9999', 'box-sizing:border-box',
+                    // wraps inside a phone screen instead of running off it
+                    'width:max-content', 'max-width:calc(100vw - 24px)', 'text-align:center',
+                    'overflow-wrap:anywhere',
+                    'box-shadow:0 4px 12px rgba(59,130,246,0.3)',
                 ].join(';');
                 document.body.appendChild(el);
                 this.statusEl = el;
+
+                const getJson = async (query) => {
+                    const resp = await fetch(`${CONFIG.serverUrl}/api/suno?${query}`);
+                    if (!resp.ok) throw new Error(`suno ${resp.status}`);
+                    return resp.json();
+                };
+                this.jobs = new SongJobs({
+                    getActive: async () => (await getJson('action=active')).jobs,
+                    getStatus: (id) => getJson(`action=status&job_id=${encodeURIComponent(id)}`),
+                    show: (text) => (text === null ? this._hideStatus() : this._showStatus(text)),
+                    onDone: (job) => this._onComplete(job),
+                    onFailed: (job) => this._onFailed(job),
+                    onNoAudio: (job) => this._onNoAudio(job),
+                    onStale: () => this._refreshLists(),
+                    isVisible: () => document.visibilityState === 'visible',
+                });
+                document.addEventListener('visibilitychange', () => {
+                    if (document.visibilityState === 'visible') this.jobs.shown();
+                });
+                this.jobs.sync();
             },
 
             _showStatus(msg) {
@@ -2100,7 +2126,7 @@ connectAiradio();
                 this._recentPrompts.set(dedupKey, now);
 
                 console.log('[Suno] Generating jingle:', { brand, style, gender, instrumental });
-                this._showStatus(`🎵 Jingle: cooking "${brand}" (~45-60s)...`);
+                this._showStatus(`Sending the jingle request for '${brand}'...`);
 
                 try {
                     const resp = await fetch(`${CONFIG.serverUrl}/api/suno`, {
@@ -2119,20 +2145,17 @@ connectAiradio();
                     });
                     const data = await resp.json();
                     if (data.action === 'generating' && data.job_id) {
-                        this.activeJobId = data.job_id;
-                        this._startPolling(data.job_id);
+                        this._startPolling(data.job_id, `${brand} Jingle`, 'jingle');
                     } else {
                         const err = data.response || 'unknown error';
-                        ActionConsole?.addEntry('error', `🎵 Jingle failed to start: ${err}`);
-                        this._showStatus(`🎵 Jingle: ${err}`);
-                        setTimeout(() => this._hideStatus(), 12000);
+                        ActionConsole?.addEntry('error', `Jingle failed to start: ${err}`);
+                        this._notice(`Jingle: ${err}`, 12000);
                         this._announceFailure('jingle');
                     }
                 } catch (err) {
                     console.error('[Suno] jingle error:', err);
-                    ActionConsole?.addEntry('error', `🎵 Jingle: connection error — ${err.message || err}`);
-                    this._showStatus('🎵 Jingle: connection error');
-                    setTimeout(() => this._hideStatus(), 8000);
+                    ActionConsole?.addEntry('error', `Jingle: connection error: ${err.message || err}`);
+                    this._notice('Jingle: connection error', 8000);
                     this._announceFailure('jingle');
                 }
             },
@@ -2150,7 +2173,7 @@ connectAiradio();
                 this._recentPrompts.set(prompt, now);
 
                 console.log('[Suno] Generating:', prompt);
-                this._showStatus('🎵 Suno: submitting song request...');
+                this._showStatus('Sending the song request...');
 
                 // Parse optional fields from prompt: "prompt | style:hip hop | title:My Song | voice"
                 // The bare "voice" flag = sing in this tenant's cloned voice (the server
@@ -2179,82 +2202,68 @@ connectAiradio();
                     const data = await resp.json();
 
                     if (data.action === 'generating' && data.job_id) {
-                        this.activeJobId = data.job_id;
-                        this._showStatus('🎵 Suno: cooking your track (~45s)...');
-                        this._startPolling(data.job_id);
+                        this._startPolling(data.job_id, title, 'song');
                     } else {
                         const err = data.response || 'Error starting generation';
-                        ActionConsole?.addEntry('error', `🎵 Suno failed to start: ${err}`);
-                        this._showStatus(`🎵 Suno: ${err}`);
-                        setTimeout(() => this._hideStatus(), 12000);
+                        ActionConsole?.addEntry('error', `Suno failed to start: ${err}`);
+                        this._notice(`Suno: ${err}`, 12000);
                         this._announceFailure('song');
                     }
                 } catch (err) {
                     console.error('[Suno] generate error:', err);
-                    this._showStatus('🎵 Suno: connection error');
-                    setTimeout(() => this._hideStatus(), 8000);
+                    this._notice('Suno: connection error', 8000);
                     this._announceFailure('song');
                 }
             },
 
-            _startPolling(jobId) {
-                this._stopPolling();
-                let attempts = 0;
-                this.pollInterval = setInterval(async () => {
-                    attempts++;
-                    if (attempts > 30) {  // max ~5 minutes
-                        this._stopPolling();
-                        this._showStatus('🎵 Suno: timed out — check generated playlist manually');
-                        setTimeout(() => this._hideStatus(), 6000);
-                        return;
-                    }
-                    try {
-                        const resp = await fetch(`${CONFIG.serverUrl}/api/suno?action=status&job_id=${jobId}`);
-                        const data = await resp.json();
-                        if (data.action === 'complete' || data.status === 'complete') {
-                            this._stopPolling();
-                            this._onComplete(data);
-                        } else if (data.action === 'failed' || data.status === 'failed') {
-                            this._stopPolling();
-                            const reason = data.reason || data.response || 'unknown error';
-                            ActionConsole?.addEntry('error', `🎵 Suno generation failed: ${reason}`);
-                            this._showStatus(`🎵 Suno failed: ${reason}`);
-                            setTimeout(() => this._hideStatus(), 12000);
-                            this._announceFailure(data.kind === 'jingle' ? 'jingle' : 'song');
-                        } else if (data.status === 'not_found' || data.status === 'no_jobs') {
-                            this._stopPolling();
-                            this._hideStatus();
-                        } else {
-                            const elapsed = data.elapsed_seconds || 0;
-                            this._showStatus(`🎵 Suno: generating... (${elapsed}s)`);
-                        }
-                    } catch (err) {
-                        console.warn('[Suno] poll error:', err);
-                    }
-                }, 10000);  // poll every 10s
+            // A song this page asked for.
+            _startPolling(jobId, title, kind) {
+                this.jobs.follow(jobId, { title, kind });
             },
 
-            _stopPolling() {
-                if (this.pollInterval) {
-                    clearInterval(this.pollInterval);
-                    this.pollInterval = null;
+            _notice(msg, ms) {
+                this.jobs.notice(msg, ms);
+            },
+
+            // Player list, Generated panel and the open song manager.
+            _refreshLists() {
+                window.musicPlayer?.loadMetadata();
+                window.SettingsPanel?._playlistEditor?.refreshIfGenerated?.();
+                window.musicPlayer?._songs?.refresh?.();
+            },
+
+            _onComplete(job) {
+                const title = job.title || 'your track';
+                console.log('[Suno] Complete:', title);
+                this._notice(`'${title}' is ready in the Generated playlist`, 8000);
+                this._refreshLists();
+                // Only the page that asked for it speaks; the others just write it down.
+                if (job.own) {
+                    this._notifyAgent(title);
+                } else {
+                    TranscriptPanel?.addMessage('system', `Song ready: "${title}"`);
+                    ActionConsole?.addEntry('system', `Song ready: "${title}"`);
                 }
             },
 
-            _onComplete(data) {
-                const title = data.title || 'your track';
-                console.log('[Suno] Complete:', title, data.url);
-                this._showStatus(`🎵 "${title}" is ready in the Generated playlist`);
-                setTimeout(() => this._hideStatus(), 8000);
-                // Refresh music player so the agent and UI see the new track immediately
-                window.musicPlayer?.loadMetadata();
-                // Also refresh the Generated playlist panel if it's open, so the new
-                // song appears there without a manual reload (no-op when the panel is
-                // closed or showing Library). Fixes the panel-not-auto-refreshing bug.
-                window.SettingsPanel?._playlistEditor?.refreshIfGenerated?.();
-                // Notify the agent so it can proactively respond
-                ActionConsole?.addEntry('system', `🎵 Song ready: "${title}"`);
-                this._notifyAgent(title);
+            // Made at Suno, but no audio file here. Written, not spoken.
+            _onNoAudio(job) {
+                const name = job.title ? `'${job.title}'` : `The ${job.kind === 'jingle' ? 'jingle' : 'song'}`;
+                let line = `${name} was made but could not be downloaded yet. It will show up if the server gets it.`;
+                if (job.deleted) line = `${name} was deleted.`;
+                else if (job.final) line = `${name} was made but could not be saved.`;
+                this._notice(line, 12000);
+                TranscriptPanel?.addMessage('system', line);
+                ActionConsole?.addEntry(job.deleted ? 'system' : 'error', line);
+            },
+
+            _onFailed(job) {
+                const what = job.kind === 'jingle' ? 'jingle' : 'song';
+                const name = job.title ? ` '${job.title}'` : '';
+                ActionConsole?.addEntry('error', `Suno generation failed: ${job.reason || 'unknown error'}`);
+                this._notice(`The ${what}${name} did not go through`, 12000);
+                if (job.own) this._announceFailure(what);
+                else TranscriptPanel?.addMessage('system', `The ${what}${name} did not go through.`);
             },
 
             // Play an announcement audio blob through the SAME STT-mute / _ttsPlaying
@@ -2324,7 +2333,7 @@ connectAiradio();
             async _announceFailure(kind) {
                 const what = kind === 'jingle' ? 'jingle' : 'song';
                 const line = `Heads up, that ${what} didn't go through.`;
-                TranscriptPanel?.addMessage('system', `🎵 ${line}`);
+                TranscriptPanel?.addMessage('system', line);
                 const cm = (typeof ModeManager !== 'undefined') ? ModeManager?.clawdbotMode : null;
                 const deadline = Date.now() + 45000;
                 while (cm?._ttsPlaying && Date.now() < deadline) {
@@ -2352,8 +2361,8 @@ connectAiradio();
                 // NEXT real user turn, conversation.py injects it as a [SYSTEM] prefix so
                 // the agent has full context when the user says "yeah" / "play it".
                 const line = `Your song "${title}" is ready. Just say play it to hear it.`;
-                TranscriptPanel?.addMessage('system', `🎵 ${line}`);
-                ActionConsole?.addEntry('system', `🎵 Song ready: "${title}"`);
+                TranscriptPanel?.addMessage('system', line);
+                ActionConsole?.addEntry('system', `Song ready: "${title}"`);
                 try {
                     const provider = window.voiceAgent?.selectedProvider || 'groq';
                     const voice = window.voiceAgent?.currentVoice || 'autumn';
@@ -4706,6 +4715,10 @@ connectAiradio();
                         // Agent-initiated push — a background sub-agent finished
                         // AFTER the original turn ended. Server pre-generated TTS.
                         if (isNewProactivePush(data.id)) this._handleProactiveMessage(data);
+                        break;
+
+                    case 'song_job':
+                        window.sunoModule?.jobs?.onFrame(data);
                         break;
 
                     case 'keepalive':
@@ -8318,6 +8331,8 @@ connectAiradio();
                 url: `${_wsProto}//${window.location.host}/ws/push`,
                 WebSocketImpl: window.WebSocket,
                 onPush: (data) => ModeManager.clawdbotMode?.handleMessage(data),
+                onSongJob: (data) => window.sunoModule?.jobs?.onFrame(data),
+                onReady: (reconnect) => window.sunoModule?.jobs?.connected(reconnect),
                 beforeConnect: () => AuthModule.refreshSessionCookie(),
                 isVisible: () => document.visibilityState === 'visible',
                 log: (msg) => console.log(`[push] ${msg}`),

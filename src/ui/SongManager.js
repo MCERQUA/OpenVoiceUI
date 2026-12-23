@@ -987,5 +987,10 @@ export function createSongManager(hooks) {
         try { await load(); } catch (e) { console.warn('[SongManager] playlists not loaded:', e.message); }
     }
 
-    return { open, close, refreshPlaylists, isOpen: () => !!root };
+    /** A song arrived while the popup is open (load() yields to a change in flight). */
+    function refresh() {
+        if (root) reload();
+    }
+
+    return { open, close, refresh, refreshPlaylists, isOpen: () => !!root };
 }
