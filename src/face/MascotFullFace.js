@@ -3,9 +3,9 @@
  * variety, glances, fidgets and gestures, reactions to listening / thinking / speaking, a greeting when the face
  * is picked), with the classic AI Eyes face on his monitor screen.
  *
- * The face on the screen is NOT redrawn: it is the app's own .face-box (the eyes, eyelids, moods, blink and the
- * original thin sound-reactive waveform mouth, driven by FaceModule / WaveformModule in app.js), mapped onto the
- * projected screen glass every frame with one CSS matrix3d.
+ * The face on the screen is the app's own .face-box (the eyes, eyelids, moods, blink and the original thin
+ * sound-reactive waveform mouth, driven by FaceModule / WaveformModule in app.js): its live state is read every
+ * frame and shown on the curved tube of the monitor (mascot/crt.js).
  *
  * This file is tiny and always loaded; it only registers the face. The 3D part (src/face/mascot/engine.js +
  * three-lite.min.js + jambot-mascot.glb) is fetched with a dynamic import() the first time the face starts, so
@@ -18,7 +18,7 @@
 window.MascotFullFace = (function () {
     'use strict';
 
-    const ENGINE = '/src/face/mascot/engine.js?v=8';
+    const ENGINE = '/src/face/mascot/engine.js?v=9';
     const GLB = '/src/face/mascot/jambot-mascot.glb?v=6';
 
     let _run = null, _token = 0, _status = 'idle', _error = '';
