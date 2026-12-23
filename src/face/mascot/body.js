@@ -176,10 +176,6 @@ export class BodyLayer {
       if (n.lengthSq() > 1e-4) {
         n.normalize(); const x = v[3].crossVectors(f, n);
         const Q = this.q[2].setFromRotationMatrix(this.m.makeBasis(x, f, n));
-        // a real wrist does not twist: the forearm turns with it
-        const rel = this.q[3].copy(rig.mquat(lo, this.q[4]).invert()).multiply(Q); let tw = 2 * Math.atan2(rel.y, rel.w); if (tw > Math.PI) tw -= 2 * Math.PI; if (tw < -Math.PI) tw += 2 * Math.PI;
-        const rest = 2 * Math.atan2(h0y, h0w); let d = tw - rest; if (d > Math.PI) d -= 2 * Math.PI; if (d < -Math.PI) d += 2 * Math.PI;
-        this.local(lo, Y, (clamp(d, -2.6, 2.6) * 0.55) / DEG); lo.updateMatrixWorld(true);
         const cur = rig.mquat(hd, this.q[3]).invert(); rig.rotateInChar(hd, this.q[4].copy(Q).multiply(cur));
       }
     }

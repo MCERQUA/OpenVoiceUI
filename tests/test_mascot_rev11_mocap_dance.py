@@ -257,6 +257,7 @@ def test_recorded_dances_are_featured_by_feel_and_released_when_they_must_be():
         f"""
 import assert from 'node:assert/strict';
 import {{ MusicDance }} from 'file://{DANCE_JS}';
+const {{ FEEL }} = await import('file://{DANCE_JS.parent}/' + /choreo\.js\?v=\d+/.exec(await (await import('node:fs/promises')).readFile('{DANCE_JS}', 'utf8'))[0]);      // the very module he uses
 const T = (meta, bpm, energy, extra = {{}}) => ({{ active: true, track: meta.genre + '.mp3', meta, bass: .5, subBass: .5, lowMid: .3, mid: .3, highMid: .2, treble: .2, fullBass: .5, energy, isBeat: false, beatCount: 0, bpm, currentTime: 20, duration: 200, ...extra }});
 // the director picks by chance: every run of this test draws the same numbers, and the 'never' rules are tried on many draws
 let seed = 7; Math.random = () => {{ seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }};
@@ -267,6 +268,10 @@ function drive(tel, {{ voice = false, accept = true, steps = 3600, has = () => t
   for (let i = 0; i < steps; i++) {{ tel.currentTime = 20 + i / 30 % 150; d.step(1 / 30, voice, rig); moves.add(d.choreo.move); run = d.choreo.capture && !d.capture ? run + 1 / 30 : 0; still = Math.max(still, run); }}
   return {{ asked, moves, last, d, still }};
 }}
+// the three takes of the first session (novelty dances) are in nobody's list
+for (const g of ['Hip-Hop', 'Pop', 'Electronic', 'Jazz', 'Rock', 'Reggae']) for (const e of [.3, .6, .9]) {{ const r = drive(T({{ genre: g }}, 110, e)); for (const n of ['dance_hiphop', 'dance_groove', 'dance_goofy']) assert.ok(!r.asked.has(n), g + ' ' + n); assert.ok(!r.moves.has('robot')); }}
+// how a recording is used, shown with those three put in the lists for this test only
+FEEL.hiphop.mid.push('cap:dance_hiphop'); FEEL.hiphop.high.push('cap:dance_hiphop'); FEEL.dance.mid.push('cap:dance_groove'); FEEL.dance.high.push('cap:dance_goofy', 'cap:dance_groove'); FEEL.chill.high.push('cap:dance_groove');
 const hh = drive(T({{ genre: 'Hip-Hop' }}, 92, .7)); assert.ok(hh.asked.has('dance_hiphop')); assert.ok(!hh.asked.has('dance_goofy'));
 assert.ok(hh.moves.size >= 6, 'two minutes of one song show many moves: ' + [...hh.moves]);
 const pop = drive(T({{ genre: 'Pop' }}, 112, .7)); assert.ok(pop.asked.has('dance_groove')); assert.ok(!pop.asked.has('dance_hiphop'));
@@ -322,11 +327,11 @@ def test_blends_in_and_out_switches_at_the_loop_and_never_pops():
 # ── wiring: cache busters, versions, credit ─────────────────────────────────────────────────────────────────────────────
 def test_every_changed_file_has_a_fresh_version_in_its_url():
     face = (REPO_ROOT / "src" / "face" / "MascotFullFace.js").read_text()
-    assert "/src/face/mascot/engine.js?v=10" in face and "/src/face/mascot/jambot-mascot.glb?v=6" in face
-    assert 'src/face/MascotFullFace.js?v=8' in (REPO_ROOT / "index.html").read_text()
+    assert "/src/face/mascot/engine.js?v=11" in face and "/src/face/mascot/jambot-mascot.glb?v=6" in face
+    assert 'src/face/MascotFullFace.js?v=9' in (REPO_ROOT / "index.html").read_text()
     assert "const VERSION = 'v4';" in (REPO_ROOT / "static" / "sw.js").read_text()
     eng = "\n".join(p.read_text() for p in sorted(MASCOT.glob("*.js")) if "three-lite" not in p.name)
-    assert "from './music-dance.js?v=4'" in eng and "from './capture-layer.js?v=1'" in eng
+    assert "from './music-dance.js?v=5'" in eng and "from './capture-layer.js?v=1'" in eng
     # every local module the engine imports carries a version (a returning browser must never keep an old dance); three-lite too: one URL, or there would be two copies of three
     for m in re.finditer(r"from '(\./[^']+)'", eng):
         assert "?v=" in m.group(1), f"unversioned import {m.group(1)}"

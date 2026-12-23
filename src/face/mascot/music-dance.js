@@ -20,8 +20,8 @@
  */
 
 import { SongContext } from './song-context.js?v=1';
-import { Choreo, feelOf } from './choreo.js?v=2';
-import { Performer } from './perform.js?v=1';
+import { Choreo, feelOf } from './choreo.js?v=3';
+import { Performer } from './perform.js?v=2';
 
 
 const STYLE_PATTERNS = {
@@ -476,7 +476,7 @@ export class MusicDance {
     // Smooth blend weight in/out so transitions to/from speech or stop are never jerky
     const targetW = wantActive ? 1 : 0;
     const rate = wantActive ? 5.5 : 8.5;
-    this.danceW += (targetW - this.danceW) * Math.min(1, dt * rate);
+    this.danceW += Math.max(-4 * dt, (targetW - this.danceW) * Math.min(1, dt * rate));      // raised arms come down, they do not drop in one frame
     if (this.danceW < 0.004 && !wantActive) this.danceW = 0;
 
     if (!tel || !tel.active) {

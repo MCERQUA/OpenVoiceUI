@@ -46,6 +46,21 @@ export function groove(o, c, g) {
 /** toes come up between beats and slap down on the beat, heel planted */
 function toeTap(o, k, c, deg) { o[k + 'toe'] += deg * Math.pow(1 - dn(c.b), 1.2); }
 
+/**
+ * What free hands do while he dances: up where people hold them, never hanging at the hips. Four ways, changed every two bars:
+ * both pumping in turn at the chest; one up beside his head while the other keeps time; both sweeping across; both opening from low to high.
+ */
+function busyHands(o, c, size) {
+  const bar = Math.floor(Math.max(0, c.pb) / 8), kind = Math.floor(rnd(bar, c.seed + 11) * 4), s = alt(c.b) * c.m, d = dn(c.b), z = size === undefined ? 1 : size, [a, b] = side(rnd(bar, c.seed + 5) > 0.5 ? 1 : -1), sw = Math.sin(c.b * Math.PI * 0.5) * c.m, w = c.a * z;
+  if (kind === 0) for (const [h, g] of [['L_', 1], ['R_', -1]]) hand(o, h, 1, 0.09 + 0.03 * g * s, -0.15 + 0.1 * s * g * w, 0.31 - 0.05 * s * g, 0.2, -0.85, -0.25, 0, -0.2, 0.55, 0.8, 0.7);
+  else if (kind === 1) {
+    hand(o, a, 1, 0.2 + 0.03 * sw, 0.06 + 0.09 * (1 - d) * w, 0.2, 0.6, -0.2, 0, 1, -0.1, 1, 0.1, -0.1);
+    hand(o, b, 1, 0.08, -0.17 + 0.05 * d * w, 0.31, 0.2, -0.85, -0.3, 0, -0.25, 0.4, 0.9, 0.6);
+  } else if (kind === 2) for (const [h, g] of [['L_', 1], ['R_', -1]]) hand(o, h, 1, 0.08 + 0.12 * sw * g * w, -0.1 + 0.07 * Math.abs(sw) + 0.03 * (1 - d), 0.32 - 0.03 * Math.abs(sw), 0.28, -0.3, -0.75, 0.3, 0.55 * sw * g, 0.45, 0.8, 0.1);
+  else { const k = sm(0.5 - 0.5 * Math.cos(c.b * Math.PI * 0.5)); for (const h of ['L_', 'R_']) hand(o, h, 1, 0.09 + 0.17 * k, -0.24 + 0.27 * k * z + 0.03 * (1 - d), 0.3 - 0.06 * k, 0.2 + 0.25 * k, -0.6 + 0.4 * k, -0.1, 0.3 + 0.6 * k, 0.2 * k, 0.55 + 0.4 * k, 0.8 - 0.5 * k, 0.35 - 0.55 * k); }
+  o.shl += (3 * s + 2 * (1 - d)) * w; o.shr += (-3 * s + 2 * (1 - d)) * w;
+}
+
 export const MOVES = {
   /** standing on one leg, head going, foot tapping: someone who has just started to like the song */
   nod(o, c) {
@@ -63,18 +78,15 @@ export const MOVES = {
   /** weight side to side, loose arms */
   groove(o, c) {
     groove(o, c, { knee: 0.026, sway: 0.05, roll: 3.6, twist: 4, nod: 7.5, tilt: 3.5, look: 7, chest: 3 });
-    const s = alt(c.b) * c.m, d = dn(c.b);
-    hand(o, 'L_', 0.85, 0.075, -0.36 + 0.045 * s + 0.02 * d, 0.2 + 0.05 * s, 0.22, -0.9, -0.2, 0, -0.15, -0.2, 1, 0.55);
-    hand(o, 'R_', 0.85, 0.075, -0.36 - 0.045 * s + 0.02 * d, 0.2 - 0.05 * s, 0.22, -0.9, -0.2, 0, -0.15, -0.2, 1, 0.55);
-    o.shl += 3.5 * s * c.a; o.shr -= 3.5 * s * c.a;
+    busyHands(o, c);
   },
   /** shoulders lead, body low */
   shoulders(o, c) {
     groove(o, c, { knee: 0.03, sway: 0.03, roll: 2, twist: 6, nod: 5.5, tilt: 4.5, look: 5, chest: 3.5, lean: 3 });
     const s = alt(c.b) * c.m, q = Math.sin(c.b * PI2);
     o.shl += (8 * s + 2 * q) * c.a; o.shr += (-8 * s + 2 * q) * c.a;
-    hand(o, 'L_', 1, 0.05, -0.31 + 0.035 * s, 0.24 - 0.04 * s, 0.35, -0.8, -0.4, 0, -0.35, 0.1, 1, 0.85);
-    hand(o, 'R_', 1, 0.05, -0.31 - 0.035 * s, 0.24 + 0.04 * s, 0.35, -0.8, -0.4, 0, -0.35, 0.1, 1, 0.85);
+    hand(o, 'L_', 1, 0.07, -0.16 + 0.07 * s, 0.31 - 0.05 * s, 0.28, -0.8, -0.4, 0, -0.3, 0.5, 0.85, 0.75);
+    hand(o, 'R_', 1, 0.07, -0.16 - 0.07 * s, 0.31 + 0.05 * s, 0.28, -0.8, -0.4, 0, -0.3, 0.5, 0.85, 0.75);
   },
   /** step out, bring the other foot in, back again */
   stepTouch(o, c) {
@@ -89,17 +101,16 @@ export const MOVES = {
     const p = u < 1.5 ? 1 : u < 3.5 ? 1 - 2 * out(1.5, 2.1) : -1 + 2 * out(3.5, 4.1), d = dn(c.b);
     o.px += (w + 0.03) * p * m * 1.05; o.py -= 0.012 + 0.024 * d; o.prz += 2.5 * p * m; o.s1z -= 2.4 * p * m; o.s2z -= 2 * p * m; o.pry -= 5 * p * m; o.s2y += 7 * p * m;
     o.hx += 6 * dn(c.b - 0.05); o.nx += 2.5 * d; o.hz -= 3.5 * p * m; o.hy += 6 * c.w1; o.s2x += 2.5 * d;
-    const s = Math.sin((c.b + 0.15) * Math.PI) * m, cl = c.v1 > 0.5 ? Math.pow(dn((c.b - 1) / 2), 3) : 0;   // half the time he claps on 2 and 4
-    const ax = 0.1 - 0.29 * cl, ay = -0.33 + 0.16 * cl, az = 0.2 + 0.14 * cl;
-    hand(o, 'L_', 0.95, ax, ay + 0.05 * s * (1 - cl), az + 0.09 * s * (1 - cl), 0.3, -1, 0, 0, -0.15, 0.1 + 0.7 * cl, 1, 0.5 - 0.5 * cl);
-    hand(o, 'R_', 0.95, ax, ay - 0.05 * s * (1 - cl), az - 0.09 * s * (1 - cl), 0.3, -1, 0, 0, -0.15, 0.1 + 0.7 * cl, 1, 0.5 - 0.5 * cl);
+    if (c.v1 <= 0.4) { busyHands(o, c); return; }
+    const s = Math.sin((c.b + 0.15) * Math.PI) * m, cl = Math.pow(dn((c.b - 1) / 2), 3);      // claps on 2 and 4
+    for (const [h, g] of [['L_', 1], ['R_', -1]]) hand(o, h, 1, 0.12 - 0.31 * cl, -0.14 + 0.05 * s * g * (1 - cl), 0.31 + 0.04 * cl, 0.22 + 0.15 * cl, -1, 0, 0.1, -0.15, 0.6 + 0.15 * cl, 0.8, 0.35 - 0.35 * cl);
   },
   /** snaps on 2 and 4 */
   snap(o, c) {
     groove(o, c, { knee: 0.018, sway: 0.045, roll: 3.2, twist: 3, nod: 6, tilt: 5, look: 8, chest: 2 });
     const k = dn((c.b - 1) / 2), hit = Math.pow(k, 5), s = alt(c.b) * c.m, both = c.v1 > 0.45;
-    const one = (h, sg) => hand(o, h, 1, 0.13 + 0.035 * hit, -0.23 + 0.06 * hit + 0.015 * s * sg, 0.24 + 0.03 * hit, 0.4, -0.5, 0.75, -0.2, 0.25, 0.45, 0.8, 0.75 - 0.35 * hit);
-    const [a, b] = side(c.m); one(a, 1); if (both) one(b, -1); else hand(o, b, 0.6, 0.06, -0.42, 0.12, 0.15, -1, 0, 0, 0, -0.8, 0.6, 0.35);
+    const one = (h, sg) => hand(o, h, 1, 0.13 + 0.035 * hit, -0.13 + 0.07 * hit + 0.02 * s * sg, 0.29 + 0.03 * hit, 0.26, -0.5, 0.75, -0.2, 0.25, 0.45, 0.8, 0.75 - 0.35 * hit);
+    const [a, b] = side(c.m); one(a, 1); if (both) one(b, -1); else hand(o, b, 1, 0.07, -0.2 + 0.03 * hit, 0.3, 0.2, -0.85, -0.3, 0, -0.25, 0.35, 0.9, 0.55);
   },
   clap(o, c) {
     groove(o, c, { knee: 0.024, sway: 0.045, roll: 3, twist: 3, nod: 7, tilt: 3, look: 7, chest: 2.5 });
@@ -110,21 +121,21 @@ export const MOVES = {
   raise(o, c) {
     groove(o, c, { knee: 0.036, sway: 0.03, roll: 2.4, twist: 0, nod: -4, tilt: 3, look: 5, chest: -3 });
     const d = Math.pow(dn(c.b + 0.5), 1.1), y = 0.02 + 0.2 * (1 - d);
-    hand(o, 'L_', 1, 0.2 + 0.04 * (1 - d), y, 0.21, 0.55, 0, 1, 0.25, 0.75, 0.25, -0.3, -0.1); hand(o, 'R_', 1, 0.2 + 0.04 * (1 - d), y, 0.21, 0.55, 0, 1, 0.25, 0.75, 0.25, -0.3, -0.1);
+    hand(o, 'L_', 1, 0.2 + 0.04 * (1 - d), y, 0.21, 0.6, -0.25, 0, 1, 0.2, 1, 0.05, -0.35); hand(o, 'R_', 1, 0.2 + 0.04 * (1 - d), y, 0.21, 0.6, -0.25, 0, 1, 0.2, 1, 0.05, -0.35);
     o.hx -= 5; o.shl += 6 * (1 - d); o.shr += 6 * (1 - d);
   },
   /** one arm in the air, the hall sways */
   wave(o, c) {
     groove(o, c, { knee: 0.012, sway: 0.06, roll: 4, twist: 0, nod: 3, tilt: 6, look: 4, chest: 1.5, half: true });
     const s = Math.sin(c.b * Math.PI * 0.5), [a, b] = side(c.m);
-    const up = (h, sg) => hand(o, h, 1, 0.21 + 0.07 * s * sg, 0.25 - 0.03 * Math.abs(s), 0.16, 0.6, 0, 0.1, 1, 0.3 * s * sg, 1, 0.05, -0.15);
-    up(a, a === 'L_' ? 1 : -1); if (c.e > 0.6 || c.v1 > 0.6) up(b, b === 'L_' ? 1 : -1); else hand(o, b, 0.7, 0.05, -0.4, 0.15, 0.2, -1, 0, 0, 0, -0.7, 0.7, 0.4);
+    const up = (h, sg) => hand(o, h, 1, 0.21 + 0.07 * s * sg, 0.25 - 0.03 * Math.abs(s), 0.16, 0.6, 0, 0.1, 1, 0.3 * s * sg, 1, 0.05, -0.35);
+    up(a, a === 'L_' ? 1 : -1); if (c.e > 0.6 || c.v1 > 0.6) up(b, b === 'L_' ? 1 : -1); else hand(o, b, 1, 0.07, -0.2 + 0.03 * s, 0.3, 0.2, -0.85, -0.3, 0, -0.2, 0.35, 0.9, 0.45);
   },
   pump(o, c) {
     groove(o, c, { knee: 0.04, sway: 0.03, roll: 2.5, twist: 5, nod: 9, tilt: 2, look: 4, chest: 4 });
     const [a, b] = side(c.m), d = dn(c.b);
     hand(o, a, 1, 0.19, 0.03 + 0.21 * d, 0.24, 0.55, -0.6, 0, 0.8, 0, 1, 0.15, 1);
-    hand(o, b, 0.9, 0.08, -0.34 - 0.03 * d, 0.18, 0.3, -1, 0, 0, -0.1, 0, 1, 0.9); o[a === 'L_' ? 'shl' : 'shr'] += 7 * d;
+    hand(o, b, 1, 0.08, -0.19 - 0.05 * d, 0.29, 0.22, -0.9, -0.2, 0, -0.2, 0.45, 0.9, 0.9); o[a === 'L_' ? 'shl' : 'shr'] += 7 * d;
   },
   /** points at whoever is watching on the 1, then takes it back */
   point(o, c) {
@@ -136,7 +147,7 @@ export const MOVES = {
     groove(o, c, { knee: 0.03, sway: 0.04, roll: 2.8, twist: 5, nod: 6.5, tilt: 4, look: 8, chest: 3, lean: 4 });
     const [a, b] = side(mod(Math.floor(c.pb / 4), 2) ? -c.m : c.m), w = c.word, i = Math.floor(c.b * 0.5), v = rnd(i, c.seed) - 0.5, d = dn(c.b);
     hand(o, a, 1, 0.02 + 0.16 * v, -0.13 + 0.05 * v - 0.09 * Math.max(w, d * 0.6), 0.36 + 0.05 * w, 0.42, v > 0.1 ? 0.2 : -0.7, v > 0.1 ? 0.8 : -0.35, -0.2, -0.05, 0.25 - 0.5 * w, 1, v > 0 ? 0.15 : 0.5); if (v < -0.2) o[a + 'pt'] = 0.8;
-    hand(o, b, 1, 0.07, -0.34 + 0.05 * d, 0.19 + 0.04 * d, 0.28, -1, -0.1, 0, -0.2, 0, 1, 0.7);
+    hand(o, b, 1, 0.08, -0.22 + 0.06 * d, 0.29 + 0.03 * d, 0.2, -0.9, -0.2, 0, -0.2, 0.3, 1, 0.6);
   },
   /** a hand near an imaginary microphone, the other tells the story */
   sing(o, c) {
@@ -150,7 +161,7 @@ export const MOVES = {
   heart(o, c) {
     groove(o, c, { knee: 0.008, sway: 0.05, roll: 3, twist: 3, nod: 2.5, tilt: 6, look: 7, chest: 1, half: true });
     const [a, b] = side(c.m), A = c.amp, p = sm(0.5 + 0.5 * Math.sin(c.b * Math.PI * 0.25));
-    hand(o, a, 1, -0.16, -0.13, 0.205, 0.3, 0, 0, -1, -1, 0.3, 0, 0.05); hand(o, b, 0.85, 0.06 + 0.16 * p, -0.38 + 0.2 * p, 0.17 + 0.13 * p, 0.25, 0, 0.75, 0.6, 0.4, 0, 0.8, 0.05);
+    hand(o, a, 1, -0.16, -0.13, 0.205, 0.3, 0, 0, -1, -1, 0.3, 0, 0.05); hand(o, b, 0.95, 0.07 + 0.16 * p, -0.25 + 0.15 * p, 0.27 + 0.05 * p, 0.2, 0, 0.75, 0.6, 0.4, 0, 0.8, 0.05);
     o.hx -= 3 * A; o.s2x -= 2 * A;
   },
   /** slow hips, nothing to prove */
@@ -159,21 +170,16 @@ export const MOVES = {
     o.px += 0.052 * s * c.a; o.pz += 0.014 * s2 * c.a; o.py -= 0.014 + 0.012 * (1 - Math.abs(s)); o.prz += 4.4 * s * c.a; o.pry += 5 * Math.cos(u) * c.a * c.m;
     o.s1z -= 3.6 * s * c.a; o.s2z -= 2.6 * s * c.a; o.s2y -= 5.5 * Math.cos(u) * c.a * c.m; o.hz += 4 * Math.sin(u - 0.5) * c.m; o.hy += 7 * c.w1; o.hx += 2.5 * dn(c.b) + 2 * c.w2; o.nx += 1.5;
     o[s > 0 ? 'R_heel' : 'L_heel'] += 15 * Math.max(0, Math.abs(s) - 0.4);
-    hand(o, 'L_', 0.75, 0.1 + 0.02 * s, -0.4 + 0.04 * Math.sin(u - 0.7), 0.15 + 0.05 * Math.cos(u - 0.4), 0.25, -0.8, -0.45, 0, 0.1, -0.5, 0.8, 0.15);
-    hand(o, 'R_', 0.75, 0.1 - 0.02 * s, -0.4 - 0.04 * Math.sin(u - 0.7), 0.15 - 0.05 * Math.cos(u - 0.4), 0.25, -0.8, -0.45, 0, 0.1, -0.5, 0.8, 0.15);
-  },
-  /** held poses that click over on the beat: made for a man with a monitor for a head */
-  robot(o, c) {
-    const i = Math.floor(c.b), u = frac(c.b), k = sm(u / 0.22), P = (j, s) => rnd(j, c.seed * 9 + s) - 0.5;
-    const L = (s, z) => (P(i - 1, s) * (1 - k) + P(i, s) * k) * z + Math.sin(Math.min(1, u * 3) * Math.PI * 3) * 0.03 * z * (1 - Math.min(1, u * 3));
-    o.hy += L(1, 46); o.hx += L(2, 14); o.s2y += L(3, 26); o.pry -= L(3, 9); o.px += L(4, 0.07); o.py -= 0.02; o.s2z += L(5, 8);
-    for (const [h, q] of [['L_', 10], ['R_', 20]]) hand(o, h, 1, 0.13 + L(q, 0.12), -0.2 + L(q + 1, 0.34), 0.27, 0.5, -1, 0, 0, 0, L(q + 2, 1.6), 1, -0.1);
+    // one hand rides along at chest height, the other opens and comes back
+    const [a, b] = side(c.m), p = 0.5 + 0.5 * Math.sin(u * 0.5 + 0.6);
+    hand(o, a, 0.95, 0.09 + 0.03 * s, -0.2 + 0.05 * Math.sin(u - 0.7), 0.3, 0.18, -0.7, -0.5, 0, -0.2, 0.4, 0.9, 0.3);
+    hand(o, b, 0.95, 0.1 + 0.13 * p, -0.26 + 0.2 * p, 0.27, 0.18 + 0.15 * p, -0.3, -0.5 + 0.4 * p, 0.6 * p, 0.2 * p, 0.35 + 0.4 * p, 0.8 - 0.3 * p, 0.2 - 0.3 * p);
   },
   /** off-beat bounce: knees up on the "and" */
   skank(o, c) {
     const u = dn(c.b + 0.5), s = alt(c.b) * c.m, [a, b] = side(s);
     o.py -= 0.034 * (1 - u) + 0.008; o.px += 0.03 * s; o.prz += 2.5 * s; o.s1x += 5; o.hx += 5 * (1 - u) - 2; o.hz += 5 * s; o.hy += 6 * c.w1; o[b + 'heel'] += 24 * u; o[b + 'fl'] += 0.02 * u; void a;
-    hand(o, 'L_', 1, 0.08, -0.27 + 0.08 * u * (s > 0 ? 1 : 0.3), 0.25, 0.42, -0.9, -0.3, 0, -0.2, 0.2, 1, 0.8); hand(o, 'R_', 1, 0.08, -0.27 + 0.08 * u * (s > 0 ? 0.3 : 1), 0.25, 0.42, -0.9, -0.3, 0, -0.2, 0.2, 1, 0.8);
+    hand(o, 'L_', 1, 0.09, -0.18 + 0.13 * u * (s > 0 ? 1 : 0.35), 0.3, 0.26, -0.85, -0.25, 0, -0.15, 0.55, 0.8, 0.75); hand(o, 'R_', 1, 0.09, -0.18 + 0.13 * u * (s > 0 ? 0.35 : 1), 0.3, 0.26, -0.85, -0.25, 0, -0.15, 0.55, 0.8, 0.75);
   },
 
   /** air guitar. c.solo: leans back and runs up the neck; c.soft: a quiet acoustic strum; otherwise riffs with the head banging */
@@ -225,11 +231,11 @@ export const MOVES = {
 };
 
 /** what fits where: [move, weight]. A `cap:` entry is a recorded full-body dance. */
-const FEEL = {
-  hiphop: { low: ['nod', 'thighTap', 'snap', 'hips'], mid: ['groove', 'shoulders', 'groove', 'snap', 'point', 'cap:dance_hiphop'], high: ['shoulders', 'pump', 'cap:dance_hiphop', 'point', 'raise', 'stepTouch'], sing: ['rap', 'rap', 'groove', 'point', 'shoulders'] },
+export const FEEL = {
+  hiphop: { low: ['nod', 'thighTap', 'snap', 'hips'], mid: ['groove', 'shoulders', 'groove', 'snap', 'point'], high: ['shoulders', 'pump', 'point', 'raise', 'stepTouch'], sing: ['rap', 'rap', 'groove', 'point', 'shoulders'] },
   rock: { low: ['nod', 'thighTap', 'airGuitar'], mid: ['airGuitar', 'groove', 'airDrums', 'airGuitar', 'nod'], high: ['airGuitar', 'airDrums', 'pump', 'airGuitar', 'raise'], sing: ['sing', 'airGuitar', 'groove', 'airDrums'] },
-  dance: { low: ['nod', 'snap', 'hips', 'thighTap'], mid: ['stepTouch', 'groove', 'clap', 'snap', 'robot', 'cap:dance_groove'], high: ['cap:dance_goofy', 'raise', 'stepTouch', 'pump', 'clap', 'robot', 'cap:dance_groove', 'wave'], sing: ['stepTouch', 'sing', 'groove', 'point', 'clap'] },
-  chill: { low: ['hips', 'nod', 'thighTap'], mid: ['hips', 'snap', 'groove', 'airKeys', 'nod'], high: ['groove', 'stepTouch', 'cap:dance_groove', 'snap', 'wave'], sing: ['sing', 'heart', 'hips', 'snap'] },
+  dance: { low: ['nod', 'snap', 'hips', 'thighTap'], mid: ['stepTouch', 'groove', 'clap', 'snap'], high: ['raise', 'stepTouch', 'pump', 'clap', 'wave'], sing: ['stepTouch', 'sing', 'groove', 'point', 'clap'] },
+  chill: { low: ['hips', 'nod', 'thighTap'], mid: ['hips', 'snap', 'groove', 'airKeys', 'nod'], high: ['groove', 'stepTouch', 'snap', 'wave'], sing: ['sing', 'heart', 'hips', 'snap'] },
   reggae: { low: ['nod', 'hips', 'skank'], mid: ['skank', 'hips', 'groove', 'skank'], high: ['skank', 'stepTouch', 'wave', 'skank'], sing: ['skank', 'sing', 'hips'] },
   ballad: { low: ['hips', 'nod'], mid: ['hips', 'wave', 'heart', 'airKeys'], high: ['wave', 'heart', 'sing'], sing: ['heart', 'sing', 'hips', 'wave'] },
 };
@@ -249,7 +255,7 @@ export function candidates(N, feel, soft) {
   if (N.lead && LEAD[N.lead] && !(N.sing && N.lead !== 'guitar')) return [LEAD[N.lead]];
   if (k === 'solo') return [feel === 'rock' || feel === 'ballad' ? 'airGuitar' : feel === 'hiphop' ? 'shoulders' : 'airKeys'];
   if (k === 'intro' || k === 'build') return N.build > 0.75 && N.energy > 0.45 ? ['thighTap', 'snap', 'clap', 'shoulders'] : ['nod', 'thighTap', 'nod', 'snap'];
-  if (k === 'breakdown') return ['nod', 'hips', 'robot', 'snap'];
+  if (k === 'breakdown') return ['nod', 'hips', 'snap'];
   if (k === 'hook') return N.energy > 0.35 ? F.high.concat(N.sing ? ['point'] : []) : F.mid;
   if (k === 'bridge') return N.sing ? F.sing.concat(F.low) : F.low;
   if (N.sing) return N.energy > 0.7 ? F.sing.concat(F.mid) : F.sing;
@@ -321,6 +327,6 @@ export class Choreo {
     if (pw > 0) { c.m = 1; c.a = 0.72 + 0.5 * c.e; c.w1 = wander(this.time, this.seed); c.w2 = wander(this.time * 0.8, this.seed + 5); c.b = b; perf.write(this.p, c, dt); t = this.cur ? mix(this.t2, t, this.p, pw) : this.p; }
     // the whole body takes the big hits
     if (N.hit > 0.01) { t.py -= 0.022 * N.hit; t.nx += 5 * N.hit; t.s2x += 3 * N.hit; }
-    const snap = this.cur && this.cur.name === 'robot' && this.x > 0.6 ? 1.7 : 1; return this.out.step(t, dt, snap, snap + pw * 1.5);
+    return this.out.step(t, dt, 1, 1 + pw * 1.5);
   }
 }

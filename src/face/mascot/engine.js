@@ -10,7 +10,7 @@
  * Kept from the site: the clip table and how each clip plays (CLIP_PLAY: loops, held poses, made-to-go-together
  * chains, per-clip fades, S-curve fades), the reaction scheduler (priority, cooldowns, chance, "noticing" delay,
  * never the same beat twice), the look-at chain (Spine1/Spine2/Neck/Head) with the aim fading out on clips that
- * turn the head themselves, breathing + weight sway + relaxed arms on the idle loop, the 1.3x monitor with hands
+ * turn the head themselves, breathing + weight sway + relaxed arms on the idle loop, the monitor with hands
  * kept outside it (CLIP_FIX headPad), toes never pushed through the floor, the dark neck post.
  * Not ported: the procedural-gesture layer (every step here has a real clip) and the self-collision guard
  * (the maker checked the wrists on every frame of every clip; the guard was for the procedural arms).
@@ -31,13 +31,14 @@ import {
   WebGLRenderer, Scene, PerspectiveCamera, AnimationMixer, LoopOnce, LoopRepeat,
   Box3, Vector3, Quaternion, Matrix4, SRGBColorSpace, NeutralToneMapping, Group, TextureLoader, GLTFLoader, MeshoptDecoder,
 } from './three-lite.min.js?v=2';
-import { MusicDance } from './music-dance.js?v=4';
+import { MusicDance } from './music-dance.js?v=5';
 import { CaptureLayer } from './capture-layer.js?v=1';
 import { makePose, mix, copy, fade } from './pose.js?v=2';
-import { BodyLayer } from './body.js?v=1';
+import { BodyLayer } from './body.js?v=2';
 import { Acting } from './acting.js?v=2';
 import { Governor } from './governor.js?v=1';
 import { studioEnv, addLights, dress, Ground, screenGlow } from './look.js?v=3';
+import { ArmLayer } from './limbs.js?v=1';
 import { CrtHead, crtUniforms } from './crt.js?v=1';
 
 const DEG = Math.PI / 180;
@@ -51,8 +52,8 @@ const FRAME_MS = 32;            // <= 30 fps
 const DPR_MIN = 1.5, DPR_MAX = 1.5, DPR_MAX_DESKTOP = 2;
 const startDpr = () => Math.max(DPR_MIN, Math.min(window.devicePixelRatio || 1, window.matchMedia && matchMedia('(pointer: fine)').matches ? DPR_MAX_DESKTOP : DPR_MAX));
 const MODE = 'mascot-full-mode';
-/** the site's readability scale for the lab's rev4+ monitor (rig.ts HEAD_SCALE_LAB) */
-const HEAD_SCALE = 1.3;
+/** head against shoulders as on the site's portrait (1.0 there), a touch bigger so the eyes read on a phone; and set down on the collar */
+const HEAD_SCALE = 1.06, HEAD_DROP = 0.022;
 /** body turned a touch to one side at rest: a 3/4 reads more alive than dead-on */
 const BASE_YAW = -6 * DEG;
 /** the eyes + mouth group fills this share of the glass width (the site uses 0.65) */
@@ -299,7 +300,7 @@ class Rig {
     });
     old.forEach((m) => m.dispose());
     // bigger head first (the site's readability scale), then the neck post, the screen corners, normalisation
-    this.bones.Head && this.bones.Head.scale.setScalar(HEAD_SCALE);
+    if (this.bones.Head) { this.bones.Head.scale.setScalar(HEAD_SCALE); this.bones.Head.position.y -= HEAD_DROP; }
     model.updateMatrixWorld(true);
     this.findScreenCorners();
     model.updateMatrixWorld(true);
@@ -334,7 +335,7 @@ class Rig {
     for (const n of touched) { const b = this.bones[n]; if (b) this.clipPose.push([b, b.quaternion.clone()]); }
     const B = this.bones;
     this.hipClip = B.Hips ? B.Hips.position.clone() : null;
-    this.body = new BodyLayer(this);
+    this.body = new BodyLayer(this); this.arms = new ArmLayer(this);
     this.pose = makePose();
     if (this.screen && B.Head) {
       const m = this.screen.mesh, c = new Vector3(); for (const k of this.screen.corners) c.add(m.getVertexPosition(k, this.fx.v).applyMatrix4(m.matrixWorld)); c.multiplyScalar(1 / this.screen.corners.length);
@@ -674,7 +675,7 @@ class Rig {
     }
   }
 
-  /** rig.ts clearHead (CLIP_FIX): a hand point inside the 1.3x monitor (grown by headPad) is moved out along the
+  /** rig.ts clearHead (CLIP_FIX): a hand point inside the monitor (grown by headPad) is moved out along the
    *  line from the monitor's middle through the hand, by IK on the wrist; the wrist keeps the clip's orientation */
   clearHead() {
     const B = this.bones, head = B.Head;
@@ -874,8 +875,9 @@ class Rig {
       this.rotateInChar(b, step);
       prev = this.look.prev.copy(next);
     }
-    // 5. hands outside the 1.3x monitor, toes never through the floor (only while an authored clip shows)
+    // 5. hands outside the monitor, toes never through the floor (only while an authored clip shows)
     if (this.fixOn) this.clearHead();
+    if (this.arms) this.arms.update(still ? 0 : dt);      // elbows, forearms, wrists and thumbs as a body has them
     if (this.fixOn || this.lift !== 0) this.floorStep();
     // the eyes lead the head
     const ex = want ? (want.yaw - this.yaw.x) / (LOOK.maxYaw * DEG) + (want.yaw / (LOOK.maxYaw * DEG)) * 0.35 : 0;
