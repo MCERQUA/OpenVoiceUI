@@ -317,6 +317,30 @@ class TestOtherNeverPlaysByItself:
         data = env.client.get("/api/music?action=play&playlist=generated&track=song").get_json()
         assert data["track"]["filename"] == "song001.mp3"
 
+    @pytest.mark.parametrize("open_list", ["library", "generated", "all", "mine", "other"])
+    @pytest.mark.parametrize("where", ["generated", "library"])
+    def test_exact_name_plays_from_a_list_that_is_not_open(self, env, open_list, where):
+        env.songs(2, prefix="made")
+        env.songs(2, folder=env.library, prefix="lib")
+        if open_list == "mine":
+            open_list = env.playlist()
+        name, prefix = ("made001", "/generated_music/") if where == "generated" else ("lib001", "/music/")
+        for asked in (f"{name}.mp3", f"{name[:-3]}%201"):
+            data = env.client.get(f"/api/music?action=play&playlist={open_list}&track={asked}").get_json()
+            assert data.get("url") == f"{prefix}{name}.mp3", data
+        # only an exact name reaches over: half a name stays in the open list
+        if open_list == "library" and where == "generated":
+            assert env.client.get("/api/music?action=play&playlist=library&track=made").get_json()["action"] == "error"
+
+    def test_exact_name_prefers_the_open_list_and_leaves_other_for_last(self, env):
+        env.songs(1, prefix="same")
+        env.songs(1, folder=env.library, prefix="same")
+        play = lambda which: env.client.get(f"/api/music?action=play&playlist={which}&track=same000.mp3").get_json()["url"]
+        assert play("library") == "/music/same000.mp3"
+        assert play("generated") == "/generated_music/same000.mp3"
+        env.do("other", ["library/same000.mp3"])
+        assert play("library") == "/generated_music/same000.mp3"
+
     def test_asking_for_the_other_pile_plays_it(self, env):
         env.songs(2)
         env.do("other", ["generated/song000.mp3"])
