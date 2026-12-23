@@ -152,7 +152,7 @@ def _job(task_id, title='Test Song', instrumental=False, **extra):
 
 
 def _clip(audio_id='audio-1', title='Test Song', lyrics='[Verse]\nHello world'):
-    c = {'audioUrl': 'https://cdn.example/a.mp3', 'title': title, 'duration': 120,
+    c = {'audioUrl': 'https://tempfile.aiquickdraw.com/a.mp3', 'title': title, 'duration': 120,
          'prompt': lyrics}
     if audio_id is not None:
         c['id'] = audio_id

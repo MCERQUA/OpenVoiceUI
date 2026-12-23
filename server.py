@@ -238,7 +238,7 @@ app.register_blueprint(instructions_bp)
 from routes.greetings import greetings_bp
 app.register_blueprint(greetings_bp)
 
-from routes.suno import suno_bp
+from routes.suno import set_job_listener, start_collector, suno_bp
 app.register_blueprint(suno_bp)
 
 from routes.fal import fal_bp
@@ -1985,6 +1985,17 @@ def _serve_push_socket(ws, keepalive_s=None, user_id=None):
             pass
 
 
+def push_song_job(job: dict):
+    """A song started / finished / failed (routes/suno.py): tell every open page.
+
+    Not speech: no TTS, no receipt, no session scoping, never held for a voice turn."""
+    frame = json.dumps({**job, "type": "song_job"})
+    with _push_clients_lock:
+        targets = list(_push_clients.values())
+    for q in targets:
+        q.put_nowait(frame)
+
+
 def push_proactive_message(text: str, session_key: str = None, run_id: str = None):
     """Broadcast an agent-initiated message to connected browsers.
 
@@ -3009,6 +3020,12 @@ if __name__ == "__main__":
         _start_home_refresh()
     except Exception:
         logger.exception("biz home refresh could not start; the Home shows its last saved update")
+
+    # Only here, never at module level: the app runs as __main__, and `import server`
+    # (routes/conversation.py fallback) runs this file a second time with its own, empty
+    # set of push sockets.
+    set_job_listener(push_song_job)
+    start_collector()   # fetches songs no page or webhook brought in
 
     host = os.getenv("HOST", "127.0.0.1")  # Docker sets HOST=0.0.0.0; VPS stays loopback
     app.run(host=host, port=port, debug=False, threaded=True)

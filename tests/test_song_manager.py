@@ -328,8 +328,8 @@ class TestDeletedStaysDeleted:
     """A replayed Suno callback or a late status poll after the person deleted the song."""
 
     def arrange(self, env, monkeypatch, clip_id):
-        clip = {"id": clip_id, "title": "song000", "audioUrl": "https://cdn.example.com/a.mp3",
-                "audio_url": "https://cdn.example.com/a.mp3", "duration": 3}
+        clip = {"id": clip_id, "title": "song000", "audioUrl": "https://tempfile.aiquickdraw.com/a.mp3",
+                "audio_url": "https://tempfile.aiquickdraw.com/a.mp3", "duration": 3}
 
         class Audio:
             status_code = 200
