@@ -37,6 +37,10 @@ async function run() {
     'missing #tp-plus-btn type="button"');
   check('AppShell has #tp-active-connectors chips bar',
     /id="tp-active-connectors"/.test(shell), 'missing #tp-active-connectors');
+  const layer = (css, sel) => { const m = css.match(new RegExp('^\\s*' + sel + ' \\{[^}]*?z-index:\\s*(\\d+)', 'm')); return m ? Number(m[1]) : -1; };
+  const chat = layer(read('src/styles/base.css'), '#transcript-panel'), pop = layer(menuCss, '\\.cm-popover'), win = layer(menuCss, '\\.cm-modal-backdrop'), toast = layer(menuCss, '\\.cm-toast');
+  check('the menu, its window and its messages open above the chat panel', chat > 0 && pop > chat && win > pop && toast > win, 'layers: ' + [chat, pop, win, toast]);
+
   check('index.html loads ConnectorsMenu.css and ConnectorsMenu.js',
     indexHtml.includes('src/ui/connectors/ConnectorsMenu.css') &&
     indexHtml.includes('src/ui/connectors/ConnectorsMenu.js'),

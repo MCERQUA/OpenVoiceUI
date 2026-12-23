@@ -104,7 +104,7 @@
 /* Floating rounded '+' popover menu */
 .cm-popover {
     position: fixed;
-    z-index: 1200;
+    z-index: 10010; /* above the chat panel it opens from (9999) */
     display: none;
     align-items: flex-end;
     gap: 8px;
@@ -502,7 +502,7 @@
 .cm-modal-backdrop {
     position: fixed;
     inset: 0;
-    z-index: 1500;
+    z-index: 10020;
     display: none;
     align-items: center;
     justify-content: center;
@@ -983,7 +983,7 @@
     position: fixed;
     right: 18px;
     bottom: 18px;
-    z-index: 1700;
+    z-index: 10030;
     padding: 9px 14px;
     border-radius: 11px;
     background: rgba(15, 19, 31, 0.96);
