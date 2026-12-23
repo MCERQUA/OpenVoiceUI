@@ -2011,6 +2011,13 @@ def _page_not_found(page_id: str, file_on_disk: bool):
     }), 404
 
 
+# Everything PATCH on a page will save. Any other name is refused, never dropped.
+_PATCHABLE_PAGE_FIELDS = (
+    'display_name', 'description', 'category', 'tags', 'starred', 'is_public', 'is_locked',
+    'icon', 'style', 'deliver_to_owner',
+)
+
+
 @canvas_bp.route('/api/canvas/manifest/page/<page_id>', methods=['GET', 'PATCH', 'DELETE'])
 def handle_page_metadata(page_id):
     """Get, update, or delete page metadata.
@@ -2104,10 +2111,24 @@ def handle_page_metadata(page_id):
             return jsonify({'status': 'ok', 'message': 'Page archived', 'page_id': page_id, 'title': page_title})
 
         # PATCH — update metadata
-        data = request.get_json(silent=True) or {}
+        data = request.get_json(silent=True)
+        if data is None and not (request.content_length or request.get_data()):
+            data = {}
+        # A body that did not parse (bad JSON, or no JSON Content-Type) is None
+        # here and is refused: answering "ok" would drop every field in it.
         if not isinstance(data, dict):
             return jsonify({'error': 'Request body must be a JSON object', 'code': 'bad_request'}), 400
         page = manifest['pages'][page_id]
+
+        unknown = sorted(set(data) - set(_PATCHABLE_PAGE_FIELDS))
+        if unknown:
+            return jsonify({
+                'error': f'Unknown field(s): {", ".join(unknown)}. Nothing was saved. '
+                         f'Accepted fields: {", ".join(_PATCHABLE_PAGE_FIELDS)}.',
+                'code': 'unknown_field',
+                'field': unknown[0],
+                'fields': unknown,
+            }), 400
 
         # TYPE GATE, before any guard (#477 review, pre-existing on main). The
         # lock and cooldown guards below test `data.get('is_public') is True`,
@@ -2115,7 +2136,7 @@ def handle_page_metadata(page_id):
         # truthy — so {"is_public": 1}, "true", "no" or [1] from the agent key
         # PUBLISHED A LOCKED PAGE with no cooldown. Security flags are booleans
         # or the request is rejected; nothing below may see a non-bool.
-        for _flag in ('is_public', 'is_locked'):
+        for _flag in ('is_public', 'is_locked', 'deliver_to_owner'):
             if _flag in data and not isinstance(data[_flag], bool):
                 return jsonify({
                     'error': f'{_flag} must be a JSON boolean (true/false), got {type(data[_flag]).__name__}',
@@ -2212,7 +2233,7 @@ def handle_page_metadata(page_id):
                         'created': created_str,
                     }), 409
 
-        for field in ['display_name', 'description', 'category', 'tags', 'starred', 'is_public', 'is_locked', 'icon', 'style']:
+        for field in _PATCHABLE_PAGE_FIELDS:
             if field in data:
                 old_category = page.get('category')
                 page[field] = data[field]

@@ -429,3 +429,95 @@ class TestCooldownCreatedFormats:
         resp = _agent_patch(app_client, 'deliverable', {'is_public': True})
         assert resp.status_code == 409
         assert resp.get_json()['code'] == 'created_unverifiable'
+
+
+# ---------------------------------------------------------------------------
+# PATCH never answers "ok" while dropping a field
+# ---------------------------------------------------------------------------
+
+class TestPatchFields:
+    @pytest.fixture
+    def page(self, canvas_env):
+        _, pages_dir, manifest_path = canvas_env
+        (pages_dir / 'deliverable.html').write_text('<h1>d</h1>')
+        _write_manifest(manifest_path, {'deliverable': _entry(is_locked=False)})
+        return manifest_path
+
+    @staticmethod
+    def _stored(manifest_path):
+        return json.loads(manifest_path.read_text())['pages']['deliverable']
+
+    @pytest.mark.parametrize('value', [False, True])
+    def test_deliver_to_owner_saved_and_returned_by_get(self, app_client, page, value):
+        resp = _agent_patch(app_client, 'deliverable', {'deliver_to_owner': value})
+        assert resp.status_code == 200
+        assert resp.get_json()['page']['deliver_to_owner'] is value
+        assert self._stored(page)['deliver_to_owner'] is value
+        got = app_client.get('/api/canvas/manifest/page/deliverable',
+                             headers={'X-Agent-Key': AGENT_KEY})
+        assert got.get_json()['deliver_to_owner'] is value
+
+    def test_deliver_to_owner_survives_a_sync(self, app_client, canvas_env, page):
+        canvas, pages_dir, _ = canvas_env
+        _agent_patch(app_client, 'deliverable', {'deliver_to_owner': False})
+        (pages_dir / 'another.html').write_text('<h1>a</h1>')
+        assert canvas.sync_canvas_manifest()['pages']['deliverable']['deliver_to_owner'] is False
+
+    @pytest.mark.parametrize('value', ['false', 'true', 0, 1, None, []])
+    def test_deliver_to_owner_must_be_a_boolean(self, app_client, page, value):
+        resp = _agent_patch(app_client, 'deliverable', {'deliver_to_owner': value})
+        assert resp.status_code == 400
+        assert resp.get_json()['code'] == 'invalid_type'
+        assert resp.get_json()['field'] == 'deliver_to_owner'
+        assert 'deliver_to_owner' not in self._stored(page)
+
+    def test_unknown_field_is_refused_and_named(self, app_client, page):
+        resp = _agent_patch(app_client, 'deliverable', {'deliver_to_ownr': False})
+        assert resp.status_code == 400
+        body = resp.get_json()
+        assert body['code'] == 'unknown_field'
+        assert body['fields'] == ['deliver_to_ownr']
+        assert 'deliver_to_ownr' in body['error']
+        assert 'deliver_to_ownr' not in self._stored(page)
+
+    def test_known_and_unknown_mixed_saves_nothing(self, app_client, page):
+        before = page.read_text()
+        resp = _agent_patch(app_client, 'deliverable', {
+            'display_name': 'Changed', 'deliver_to_owner': False, 'colour': 'red'})
+        assert resp.status_code == 400
+        assert resp.get_json()['fields'] == ['colour']
+        assert page.read_text() == before
+
+    @pytest.mark.parametrize('raw,content_type', [
+        ('{"deliver_to_owner": false}', 'application/x-www-form-urlencoded'),
+        ('{"deliver_to_owner": false', 'application/json'),
+        ('[]', 'application/json'),
+    ])
+    def test_unreadable_body_is_refused(self, app_client, page, raw, content_type):
+        before = page.read_text()
+        resp = app_client.patch('/api/canvas/manifest/page/deliverable', data=raw,
+                                content_type=content_type,
+                                headers={'X-Agent-Key': AGENT_KEY})
+        assert resp.status_code == 400
+        assert resp.get_json()['code'] == 'bad_request'
+        assert page.read_text() == before
+
+    def test_empty_body_still_ok(self, app_client, page):
+        resp = app_client.patch('/api/canvas/manifest/page/deliverable',
+                                headers={'X-Agent-Key': AGENT_KEY})
+        assert resp.status_code == 200
+
+    @pytest.mark.parametrize('field,value', [
+        ('display_name', 'N'), ('description', 'D'), ('category', 'work'), ('tags', ['a']),
+        ('starred', True), ('icon', 'i'), ('style', 's'),
+    ])
+    def test_existing_fields_still_saved(self, app_client, page, field, value):
+        resp = _agent_patch(app_client, 'deliverable', {field: value})
+        assert resp.status_code == 200
+        assert self._stored(page)[field] == value
+
+    def test_no_credential_is_still_401(self, app_client, page):
+        resp = app_client.patch('/api/canvas/manifest/page/deliverable',
+                                json={'deliver_to_owner': False})
+        assert resp.status_code == 401
+        assert 'deliver_to_owner' not in self._stored(page)
