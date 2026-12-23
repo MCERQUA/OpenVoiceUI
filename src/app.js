@@ -956,13 +956,22 @@ connectAiradio();
 
                     const step = Math.max(1, Math.floor(td.length / 100));
                     const points = Math.floor(td.length / step);
+                    // A sample of normal speech reaches a fifth of the scale: about 7 of the 80 px, and on the
+                    // character's small screen that reads as a flat smile. For him the shape is drawn at full
+                    // size and the loudness says how far the mouth opens.
+                    let reach = Math.min(1, this.amplitude * 2.5);
+                    if (window.__mascotMouth) {
+                        let peak = 0;
+                        for (let i = 0; i < points; i++) peak = Math.max(peak, Math.abs(td[i * step] - 128) / 128);
+                        reach = Math.pow(this.amplitude, 0.6) / Math.max(peak, 0.03);
+                    }
                     for (let i = 0; i < points; i++) {
                         const x = (i / points) * w;
                         const normalizedX = i / points;
                         const edgeFade = Math.sin(normalizedX * Math.PI);
                         // Map sample: 128 = silence (center), 0/-128 = peaks
                         const sample = (td[i * step] - 128) / 128;
-                        const y = centerY + sample * halfH * edgeFade * Math.min(1, this.amplitude * 2.5);
+                        const y = centerY + sample * halfH * edgeFade * reach;
 
                         if (i === 0) this.ctx.moveTo(x, y);
                         else this.ctx.lineTo(x, y);

@@ -18,7 +18,7 @@
 window.MascotFullFace = (function () {
     'use strict';
 
-    const ENGINE = '/src/face/mascot/engine.js?v=15';
+    const ENGINE = '/src/face/mascot/engine.js?v=16';
     const GLB = '/src/face/mascot/jambot-mascot.glb?v=6';
     const DANCES = '/src/face/mascot/jambot-dances.glb?v=2';
 
@@ -47,6 +47,7 @@ window.MascotFullFace = (function () {
                 if (!run) return;
                 if (tok !== _token) { run.stop(); return; }    // switched away while loading
                 _run = run; _status = 'running';
+                window.__mascotMouth = true;                    // WaveformModule (app.js): open the mouth as far as he speaks loud
             })
             .catch((e) => {
                 if (tok !== _token) return;
@@ -57,6 +58,7 @@ window.MascotFullFace = (function () {
 
     function stop() {
         _token++;
+        window.__mascotMouth = false;
         if (_run) { try { _run.stop(); } catch (e) { /* ignore */ } _run = null; }
         if (_status !== 'fallback') _status = 'idle';
     }

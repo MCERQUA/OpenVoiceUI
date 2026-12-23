@@ -7,6 +7,8 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 ## [Unreleased]
 
+- 3D character: the mouth on his screen opens as far as he speaks loud (normal speech hardly moved it), and is drawn a
+  little bigger. Other faces draw it as before.
 - File Explorer: text previews and the folder tree work again. File contents, file names and folder names can no longer
   run script in the page.
 - A newer default page no longer overwrites an installed one without keeping the old copy as a page version.

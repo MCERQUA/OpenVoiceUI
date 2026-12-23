@@ -12,7 +12,7 @@ MASCOT = REPO / "src" / "face" / "mascot"
 JS = """
 import fs from 'node:fs';
 import * as T from '%(m)s/three-lite.min.js?v=2';
-import * as C from '%(m)s/crt.js?v=1';
+import * as C from '%(m)s/crt.js?v=2';
 const b = fs.readFileSync('%(m)s/jambot-mascot.glb'), jl = b.readUInt32LE(12), j = JSON.parse(b.subarray(20, 20 + jl)); delete j.images; delete j.textures;
 for (const m of j.materials) { delete m.normalTexture; delete m.emissiveTexture; const p = m.pbrMetallicRoughness || {}; delete p.baseColorTexture; delete p.metallicRoughnessTexture; }
 let s = Buffer.from(JSON.stringify(j)); while (s.length %% 4) s = Buffer.concat([s, Buffer.from(' ')]); const rest = b.subarray(20 + jl), o = Buffer.alloc(20 + s.length + rest.length);
@@ -76,6 +76,6 @@ def test_the_shader_hooks_all_landed(crt):
 
 def test_wired_and_versioned():
     eng, look, crt = ((MASCOT / f).read_text() for f in ("engine.js", "look.js", "crt.js"))
-    assert "from './crt.js?v=1'" in eng and "from './crt.js?v=1'" in look and "from './look.js?v=3'" in eng
+    assert "from './crt.js?v=2'" in eng and "from './crt.js?v=2'" in look and "from './look.js?v=4'" in eng
     assert "matrix3d" not in eng.split("const STYLE")[1], "the face is inside the glass, not a sheet behind it"
     assert not any(w in eng + look + crt for w in ("localStorage", "sessionStorage"))

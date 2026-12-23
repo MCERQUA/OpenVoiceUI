@@ -326,8 +326,8 @@ def test_blends_in_and_out_switches_at_the_loop_and_never_pops():
 # ── wiring: cache busters, versions, credit ─────────────────────────────────────────────────────────────────────────────
 def test_every_changed_file_has_a_fresh_version_in_its_url():
     face = (REPO_ROOT / "src" / "face" / "MascotFullFace.js").read_text()
-    assert "/src/face/mascot/engine.js?v=15" in face and "/src/face/mascot/jambot-mascot.glb?v=6" in face
-    assert 'src/face/MascotFullFace.js?v=13' in (REPO_ROOT / "index.html").read_text()
+    assert "/src/face/mascot/engine.js?v=16" in face and "/src/face/mascot/jambot-mascot.glb?v=6" in face
+    assert 'src/face/MascotFullFace.js?v=14' in (REPO_ROOT / "index.html").read_text()
     assert "const VERSION = 'v4';" in (REPO_ROOT / "static" / "sw.js").read_text()
     eng = "\n".join(p.read_text() for p in sorted(MASCOT.glob("*.js")) if "three-lite" not in p.name)
     assert "from './music-dance.js?v=8'" in eng and "from './capture-layer.js?v=2'" in eng and "from './dances.js?v=1'" in eng and "from './body.js?v=3'" in eng

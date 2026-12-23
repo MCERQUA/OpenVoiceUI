@@ -75,6 +75,7 @@ function roundBox(w, h, r) {
   p.ellipse(w - r[1] * w, r[1] * h, r[1] * w, r[1] * h, 0, -q, 0); p.ellipse(w - r[2] * w, h - r[2] * h, r[2] * w, r[2] * h, 0, 0, q);
   p.ellipse(r[3] * w, h - r[3] * h, r[3] * w, r[3] * h, 0, q, 2 * q); p.ellipse(r[0] * w, r[0] * h, r[0] * w, r[0] * h, 0, 2 * q, 3 * q); p.closePath(); return p;
 }
+const MOUTH = 1.3;      // his mouth is drawn this much bigger than the page has it: on a phone his screen is only some 100 px wide
 export class FacePicture {
   /** box: the .face-box;  aspect: width / height of the opening;  boxShare: the share of the opening's width the box covers */
   constructor(box, aspect, boxShare) {
@@ -147,7 +148,7 @@ export class FacePicture {
     }
     if (this.mouth && this.mouth.width) { 
       x.setTransform(k, 0, 0, k, this.ox, this.oy); if (!this.slow) { x.shadowColor = this.glow; x.shadowBlur = 16 * k; }      // the glow face.css gives the mouth
-      x.drawImage(this.mouth, this.mx, this.my, this.mw, this.mh); x.shadowColor = 'transparent'; x.shadowBlur = 0;
+      x.drawImage(this.mouth, this.mx - this.mw * (MOUTH - 1) / 2, this.my - this.mh * (MOUTH - 1) / 2, this.mw * MOUTH, this.mh * MOUTH); x.shadowColor = 'transparent'; x.shadowBlur = 0;
     }
     return true;
   }

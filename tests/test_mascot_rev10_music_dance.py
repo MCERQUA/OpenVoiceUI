@@ -5,9 +5,13 @@ unchanged and the rev11 specifics are in tests/test_mascot_rev11_mocap_dance.py.
 
 import hashlib
 import json
+import os
 import pathlib
+import shutil
 import struct
 import subprocess
+
+import pytest
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 GLB_PATH = REPO_ROOT / "src" / "face" / "mascot" / "jambot-mascot.glb"
@@ -96,16 +100,25 @@ def test_rev10_glb_integrity_and_armpit_rig():
         assert required in clips, f"Missing required clip {required}"
 
 
+def test_the_mouth_opens_as_far_as_he_speaks_loud():
+    if not shutil.which("node"):
+        if os.environ.get("CI"):
+            pytest.fail("node is needed for this test on CI")
+        pytest.skip("node not installed")
+    done = subprocess.run(["node", str(REPO_ROOT / "tests/js/mascot-mouth.test.js")], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
 def test_cache_busters_and_hooks_wired():
     idx = INDEX_HTML.read_text(encoding="utf-8")
-    assert "src/face/MascotFullFace.js?v=13" in idx
-    assert "src/app.js?v=39" in idx
+    assert "src/face/MascotFullFace.js?v=14" in idx
+    assert "src/app.js?v=40" in idx
 
     sw_src = SW_JS.read_text(encoding="utf-8")
     assert "const VERSION = 'v4';" in sw_src
 
     face_src = FACE_JS.read_text(encoding="utf-8")
-    assert "/src/face/mascot/engine.js?v=15" in face_src
+    assert "/src/face/mascot/engine.js?v=16" in face_src
     assert "/src/face/mascot/jambot-mascot.glb?v=6" in face_src
     assert "musicState" in face_src
     assert "setDanceStyle" in face_src
