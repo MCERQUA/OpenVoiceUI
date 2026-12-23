@@ -4,13 +4,13 @@
  *   - suit: the model's own normal + roughness maps, a fine weave, and the soft bright edge real wool has against the light
  *   - occlusion is baked in the model's vertices (tools/face-mascot/body/build-body.mjs, add-pbr-ao.mjs): free at run time
  *   - one soft shadow map from the key light, so the monitor and the arms shade the body; dropped by the engine on a slow device
- *   - the screen is real glass: it is drawn as a window onto the live face behind the canvas, plus the reflections on top, so a hand
- *     in front of the screen covers it and the highlights slide over the glass when he moves
+ *   - the monitor (bulging glass with the live face inside it, aged plastic) is crt.js
  */
 import {
-  Scene, Mesh, BoxGeometry, PlaneGeometry, MeshBasicMaterial, MeshStandardMaterial, Color, BackSide, NoBlending, RepeatWrapping, PMREMGenerator,
-  HemisphereLight, DirectionalLight, PointLight, PCFShadowMap, CanvasTexture, ShaderChunk, FrontSide,
+  Scene, Mesh, BoxGeometry, PlaneGeometry, MeshBasicMaterial, MeshStandardMaterial, Color, BackSide, RepeatWrapping, PMREMGenerator,
+  HemisphereLight, DirectionalLight, PointLight, PCFShadowMap, CanvasTexture, FrontSide,
 } from './three-lite.min.js?v=2';
+import { hiddenScreen, agedPlastic } from './crt.js?v=1';
 
 /** the studio, as a pre-filtered environment map (made once, about 1 MB on the GPU) */
 export function studioEnv(renderer) {
@@ -50,20 +50,11 @@ export function addLights(scene, renderer, group) {
 const FUZZ = (rgb, pow, k) => `#include <opaque_fragment>
   { float fz = pow(1.0 - clamp(dot(normalize(normal), normalize(vViewPosition)), 0.0, 1.0), ${pow}); gl_FragColor.rgb += vec3(${rgb}) * fz * ${k} * vColor.r * vColor.r; }`;
 
-/** three's GLTF material -> ours. ctx: { env, screenColor, aniso, onGlass(mesh), weave } */
+/** three's GLTF material -> ours. ctx: { env, aniso, own, onGlass(mesh), crt } */
 export function dress(mesh, m, ctx) {
   const name = m.name || '';
   if (/screenface/i.test(name)) {
-    ctx.onGlass(mesh);
-    const g = new MeshStandardMaterial({ color: 0x000000, roughness: 0.09, metalness: 0, envMap: ctx.env, envMapIntensity: 1.25 });
-    g.name = 'ScreenFace(glass)'; g.blending = NoBlending; g.transparent = false;
-    // alpha 0 = a hole in the canvas (the live face shows through); the reflections are added light with a little cover of their own
-    // (his own screen light must not show as a dot on his own screen: no point lights in this shader)
-    const lights = ShaderChunk.lights_fragment_begin.replace(/NUM_POINT_LIGHTS/g, '0').replace(/NUM_POINT_LIGHT_SHADOWS/g, '0');
-    g.onBeforeCompile = (sh) => { sh.fragmentShader = sh.fragmentShader.replace('#include <lights_fragment_begin>', lights).replace('#include <dithering_fragment>', `#include <dithering_fragment>
-      { vec3 c = max(gl_FragColor.rgb - 0.035, 0.0); float l = dot(c, vec3(0.3, 0.55, 0.15)); gl_FragColor = vec4(c * 0.42, clamp(l * 0.4, 0.0, 0.5)); }`); };
-    g.customProgramCacheKey = () => 'jb-glass';
-    return g;
+    ctx.onGlass(mesh); return hiddenScreen(mesh);
   }
   const s = new MeshStandardMaterial({
     color: m.color ? m.color.clone() : new Color(1, 1, 1), map: m.map || null, side: m.side === undefined ? FrontSide : m.side, vertexColors: true, metalness: 0,
@@ -95,7 +86,7 @@ export function dress(mesh, m, ctx) {
   } else if (/^shirt$/i.test(name)) { s.roughness = 0.74; s.envMapIntensity = 0.5;
   } else if (/^shoes$/i.test(name)) { s.color.multiplyScalar(0.8); s.roughness = 0.2; s.envMapIntensity = 1.15;      // polished leather
   } else if (/^metal$/i.test(name)) { s.metalness = m.metalness; s.roughness = m.roughness; s.envMapIntensity = 1.1;
-  } else if (/plastic/i.test(name)) { s.envMapIntensity = 0.6; }
+  } else if (/plastic/i.test(name)) { agedPlastic(s, ctx.crt); }
   return s;
 }
 

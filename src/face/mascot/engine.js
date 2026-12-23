@@ -1,6 +1,6 @@
 /**
  * "AI Eyes Character" face engine: the full 3D JamBot mascot, with the app's own live eyes face (the same
- * DOM eyes + the original thin waveform mouth) laid onto his monitor-head screen.
+ * DOM eyes + the original thin waveform mouth) shown on his monitor-head screen.
  *
  * Loaded ONLY when the face is selected (dynamic import from src/face/MascotFullFace.js), together with
  * three-lite.min.js (three@0.187.0, tree-shaken) and jambot-mascot.glb. Other faces pay nothing.
@@ -16,16 +16,15 @@
  * (the maker checked the wrists on every frame of every clip; the guard was for the procedural arms).
  *
  * The face: the app's .face-box (eyes + #waveform-canvas mouth, driven by FaceModule / WaveformModule in app.js,
- * not edited) is sized to the glass aspect and mapped onto the projected screen quad each frame with one CSS
- * matrix3d (Heckbert square-to-quad, as the site does). So the eyes, eyelids, moods, blink and the sound-reactive
- * mouth are exactly the eyes face's own.
+ * not edited) is sized to the glass aspect and hidden; crt.js reads the live state of its elements each frame and paints
+ * the same eyes, eyelids, moods, blinks and sound-reactive mouth into the picture on the monitor's curved tube.
  *
  * Movement (rev12): the clips are the base; on top of them one Pose per frame says what the body does (acting.js: standing, listening,
  * thinking, talking; choreo.js: music, chosen by what song-context.js knows about the song) and body.js puts it on the skeleton from the
  * floor up, feet planted. look.js owns light and materials.
  *
  * Budget: DPR 1.5 (2 on a computer with a fine screen), <= 30 fps, one 1024 shadow map, no post-processing. When frames run long the resolution drops to 1.0 first,
- * then the shadow map goes; paused while the tab is hidden or the canvas covers the face, everything disposed on stop.
+ * (and the picture on the tube is painted every second frame), then the shadow map goes; paused while the tab is hidden or the canvas covers the face, everything disposed on stop.
  * prefers-reduced-motion: one still pose (the eyes and mouth keep working).
  */
 import {
@@ -38,7 +37,8 @@ import { makePose, mix, copy, fade } from './pose.js?v=1';
 import { BodyLayer } from './body.js?v=1';
 import { Acting } from './acting.js?v=1';
 import { Governor } from './governor.js?v=1';
-import { studioEnv, addLights, dress, Ground, screenGlow } from './look.js?v=2';
+import { studioEnv, addLights, dress, Ground, screenGlow } from './look.js?v=3';
+import { CrtHead, crtUniforms } from './crt.js?v=1';
 
 const DEG = Math.PI / 180;
 const X = new Vector3(1, 0, 0);
@@ -218,23 +218,10 @@ function easedInterpolate(i1, t0, t, t1) {
   r[0] = v[i1 - 1] * (1 - k) + v[i1] * k;
   return r;
 }
-/** CSS matrix3d mapping the rect (0,0)-(w,h) onto quad p (TL, TR, BR, BL), offset by (ox, oy). Heckbert. */
-function quadMatrix(w, h, p, ox, oy) {
-  const x0 = p[0] - ox, y0 = p[1] - oy, x1 = p[2] - ox, y1 = p[3] - oy, x2 = p[4] - ox, y2 = p[5] - oy, x3 = p[6] - ox, y3 = p[7] - oy;
-  const dx1 = x1 - x2, dx2 = x3 - x2, dx3 = x0 - x1 + x2 - x3, dy1 = y1 - y2, dy2 = y3 - y2, dy3 = y0 - y1 + y2 - y3;
-  let a, b, c, d, e, f, g, hh;
-  if (Math.abs(dx3) < 1e-9 && Math.abs(dy3) < 1e-9) { a = x1 - x0; b = x2 - x1; c = x0; d = y1 - y0; e = y2 - y1; f = y0; g = 0; hh = 0; }
-  else {
-    const den = dx1 * dy2 - dx2 * dy1;
-    g = (dx3 * dy2 - dx2 * dy3) / den; hh = (dx1 * dy3 - dx3 * dy1) / den;
-    a = x1 - x0 + g * x1; b = x3 - x0 + hh * x3; c = x0; d = y1 - y0 + g * y1; e = y3 - y0 + hh * y3; f = y0;
-  }
-  return `matrix3d(${(a / w).toFixed(6)},${(d / w).toFixed(6)},0,${(g / w).toFixed(8)},${(b / h).toFixed(6)},${(e / h).toFixed(6)},0,${(hh / h).toFixed(8)},0,0,1,0,${c.toFixed(3)},${f.toFixed(3)},0,1)`;
-}
 
 // ── the rig (rig.ts, trimmed to one standing character) ───────────────────────────────────────────────────
 class Rig {
-  constructor(canvas, screenCss) {
+  constructor(canvas, faceBox) {
     this.renderer = new WebGLRenderer({ canvas, antialias: false, alpha: true, powerPreference: 'default', stencil: false });
     this.renderer.outputColorSpace = SRGBColorSpace;
     this.renderer.toneMapping = NeutralToneMapping;
@@ -248,7 +235,7 @@ class Rig {
     this.char = new Group();
     this.scene.add(this.char);
     this.ground = new Ground(this.scene);
-    void screenCss;
+    this.faceBox = faceBox; this.crt = null;      // the monitor's glass and the picture in it (crt.js)
 
     this.model = null; this.mixer = null; this.clips = new Map(); this.actions = new Map(); this.bones = {};
     this.loop = null; this.oneShot = null; this.authored = new Set(); this.authoredList = []; this.lastOut = { name: '', a: null, t: -10 };
@@ -297,17 +284,17 @@ class Rig {
     this.texStats = { expected: texExpected, loaded: maps.size };
     if (maps.size < texExpected) console.warn('[mascot-full] textures loaded ' + maps.size + ' of ' + texExpected);
     this.model = model;
-    const old = [];
+    const old = [], crt = crtUniforms(); let monitor = null;
     model.traverse((o) => {
       if (o.isBone) this.bones[o.name.replace(/^mixamorig:?/, '')] = o;
       if (!o.isMesh) return;
       o.frustumCulled = false;   // skinned bounds are bind-pose bounds
       const conv = (m) => {
         old.push(m);
-        return dress(o, m, { env: this.env.texture, own: this.own, aniso: Math.min(4, this.renderer.capabilities.getMaxAnisotropy()),
-          onGlass: (mesh) => { if (!this.screen) this.screen = { mesh, corners: [], aspect: 4 / 3 }; mesh.castShadow = false; mesh.receiveShadow = true; } });
+        return dress(o, m, { env: this.env.texture, own: this.own, crt, aniso: Math.min(4, this.renderer.capabilities.getMaxAnisotropy()),
+          onGlass: (mesh) => { if (!this.screen) this.screen = { mesh, corners: [], aspect: 4 / 3 }; } });
       };
-      o.castShadow = true; o.receiveShadow = true;
+      o.castShadow = true; o.receiveShadow = true; if (!monitor && /plastic/i.test([].concat(o.material)[0].name)) monitor = o;
       o.material = Array.isArray(o.material) ? o.material.map(conv) : conv(o.material);
     });
     old.forEach((m) => m.dispose());
@@ -324,6 +311,8 @@ class Rig {
     this.base.copy(model.position);
     this.char.add(model);
     this.char.updateMatrixWorld(true);
+    if (!this.screen || !this.bones.Head) throw new Error('the model has no screen for the face');     // -> the plain eyes face, never a blank tube
+    this.crt = new CrtHead({ head: this.bones.Head, screen: this.screen.mesh, monitor, u: crt, env: this.env.texture, box: this.faceBox }); this.own.push(this.crt);
     this.refreshModelInv();
     this.headHull();
     for (const c of gltf.animations) this.clips.set(c.name, c);
@@ -377,7 +366,7 @@ class Rig {
     const inv = new Matrix4().copy(head.matrixWorld).invert();
     const pts = [];
     this.model.traverse((m) => {
-      if (!m.isMesh || !(/^(Monitor|Screen)$/i.test(m.name) || /^Monitor$/i.test((m.parent && m.parent.name) || ''))) return;
+      if (!m.isMesh || !(/^(Monitor|Screen|Tube)$/i.test(m.name) || /^Monitor$/i.test((m.parent && m.parent.name) || ''))) return;
       const n = m.geometry.attributes.position.count;
       for (let i = 0; i < n; i++) pts.push(m.getVertexPosition(i, new Vector3()).applyMatrix4(m.matrixWorld).applyMatrix4(inv));
     });
@@ -960,9 +949,9 @@ class Rig {
   }
 }
 
-// ── STYLE: the face-box on the glass ────────────────────────────────────────────────────────────────────
+// ── STYLE: the face-box is measured and read, not shown: the picture on the tube is made from it (crt.js) ──
 const STYLE = `
-.face-box.${MODE}{transform-origin:0 0;will-change:transform;border:0;box-shadow:0 0 0 10px var(--dark-bg,#0a0a0f);box-sizing:border-box;padding-bottom:0;overflow:hidden;border-radius:0;z-index:1}
+.face-box.${MODE}{visibility:hidden;border:0;box-shadow:none;box-sizing:border-box;padding-bottom:0;overflow:hidden}
 .face-box.${MODE}.shake{animation:none}
 .face-box.${MODE} .side-visualizer,.face-box.${MODE} .visualizer-container{display:none!important}
 canvas.mf-stage{position:absolute;left:0;top:0;z-index:2;pointer-events:none;display:block}
@@ -980,16 +969,15 @@ export async function mount(opts) {
   const canvas = document.createElement('canvas');
   canvas.className = 'mf-stage';
   canvas.setAttribute('aria-hidden', 'true');
-  const boxCss = getComputedStyle(box).backgroundColor;
   const cleanupDom = () => {
     if (canvas.parentNode) canvas.parentNode.removeChild(canvas);
     box.classList.remove(MODE);
     const s = box.style;
-    s.transform = ''; s.width = ''; s.height = ''; s.paddingTop = ''; s.visibility = '';
+    s.width = ''; s.height = ''; s.paddingTop = '';
     if (styleEl && styleEl.parentNode) styleEl.parentNode.removeChild(styleEl);
   };
   try {
-    rig = new Rig(canvas, boxCss);
+    rig = new Rig(canvas, box);
     await rig.load(glbUrl);
   } catch (e) {
     if (rig) try { rig.dispose(); } catch (_) { /* ignore */ }
@@ -1009,7 +997,7 @@ export async function mount(opts) {
   if (!styleEl) { styleEl = document.createElement('style'); styleEl.id = 'mascot-full-css'; styleEl.textContent = STYLE; document.head.appendChild(styleEl); }
   container.insertBefore(canvas, container.firstChild);
 
-  let W = 0, H = 0, OX = 0, OY = 0, dpr = startDpr(), dprDropped = false;
+  let W = 0, H = 0, dpr = startDpr(), dprDropped = false;
   /** The face area the app's own chrome leaves clear. The transcript panel across the bottom ends the canvas above
    *  it; the edge-tab columns at the sides only cover part of the height, so they are passed to the fit as obstacles
    *  (he may be wider than the gap between them above and below, never across them). Re-read about once a second,
@@ -1055,22 +1043,17 @@ export async function mount(opts) {
     box.classList.add(MODE);
     box.style.width = W.toFixed(1) + 'px'; box.style.height = H.toFixed(1) + 'px';
     box.style.paddingTop = ((H - gh) / 2).toFixed(1) + 'px';
-    OX = box.offsetLeft; OY = box.offsetTop;            // layout position (transforms do not move it): read once here
+    if (rig.crt) rig.crt.measure();
     rig.setSize(FW, FH, dpr, OBS);
   };
   layout();
 
-  const st = { frames: 0, ttffMs: 0, lastQuad: '', dpr, longFrames: 0, faceVisible: true, lastStateKey: '', tier: 0 };
+  const st = { frames: 0, ttffMs: 0, dpr, longFrames: 0, lastStateKey: '', tier: 0 };
   let last = 0;
-  const placeFace = () => {
-    if (!rig.screenQuad()) {
-      if (st.faceVisible) { box.style.visibility = 'hidden'; st.faceVisible = false; }
-      return;
-    }
-    if (!st.faceVisible) { box.style.visibility = ''; st.faceVisible = true; }
-    const m = quadMatrix(W, H, rig.quad, OX - FX, OY - FY);
-    if (m !== st.lastQuad) { box.style.transform = m; st.lastQuad = m; }
-  };
+  let mouthTill = 0;
+  /** the mouth is moving: his voice, or singing along */
+  const mouthMoves = () => readState() === 'speaking' || (window.ttsAmplitude || 0) > 0 || (window.__mascotSingAmp || 0) > 0.02 ? (mouthTill = performance.now() + 700, true) : performance.now() < mouthTill;
+  const paintFace = () => (rig.crt ? rig.crt.update(mouthMoves()) : false);
 
   // ── behaviour driver (Companion.tsx startBeat / fire, re-pointed at the app's state) ──
   const sched = new Scheduler((n) => rig.has(n) && rig.fits(n), (n) => rig.clipLen(n));
@@ -1212,15 +1195,16 @@ export async function mount(opts) {
     const dt = last ? (now - last) / 1000 : 0;
     // a device that cannot keep up: first the resolution goes to 1, then the shadow map
     if (governor.frame(now, last) && st.tier < 2) {
-      if (st.tier === 0 && dpr > 1) { dpr = 1; dprDropped = true; st.dpr = 1; rig.setSize(FW, FH, 1, OBS); st.tier = 1; } else { rig.dropShadows(); st.tier = 2; }
+      if (st.tier === 0 && dpr > 1) { dpr = 1; dprDropped = true; st.dpr = 1; rig.setSize(FW, FH, 1, OBS); st.tier = 1; if (rig.crt) rig.crt.slow = rig.crt.picture.slow = true; } else { rig.dropShadows(); st.tier = 2; }
     }
     last = now;
-    if (st.frames % 30 === 29 && freeRect().key !== chromeKey) { layout(); crect = canvas.getBoundingClientRect(); st.lastQuad = ''; }
+    if (st.frames % 60 === 44 && rig.crt && rig.crt.picture.themeChanged()) rig.crt.measure();
+    if (st.frames % 30 === 29 && freeRect().key !== chromeKey) { layout(); crect = canvas.getBoundingClientRect(); }
     behave();
     dance.step(dt, appState === 'speaking' || appState === 'thinking', rig);   // 'listening' (open call, mic hot) is passive: music keeps dancing; only a voice turn yields
     rig.update(dt, false, dance, act(dt));
+    paintFace();
     rig.render();
-    placeFace();
     st.frames++;
     if (st.frames === 1) st.ttffMs = performance.now() - t0;
   };
@@ -1229,17 +1213,23 @@ export async function mount(opts) {
   const still = () => {
     rig.setLookMode('user');
     rig.update(0, true);
+    paintFace();
     rig.render();
-    placeFace();
     if (!st.frames) st.ttffMs = performance.now() - t0;
     st.frames++;
   };
-  const onResize = () => { layout(); crect = canvas.getBoundingClientRect(); st.lastQuad = ''; if (reduced) still(); };
+  const onResize = () => { layout(); crect = canvas.getBoundingClientRect(); if (reduced) still(); };
   if (window.ResizeObserver) { ro = new ResizeObserver(onResize); ro.observe(container); }
   else window.addEventListener('resize', onResize, { passive: true });
 
-  if (reduced) still();
-  else {
+  if (reduced) {      // he stands still, his face does not: draw again whenever the picture changed
+    let ticks = 0;
+    still(); pollT = setInterval(() => {
+      if (document.hidden || document.body.classList.contains('canvas-active')) return;
+      if (++ticks % 40 === 0 && rig.crt && rig.crt.picture.themeChanged()) rig.crt.measure();      // a new colour theme reaches the tube here too
+      if (paintFace()) rig.render();
+    }, 50);
+  } else {
     window.addEventListener('pointermove', onPointer, { passive: true });
     window.addEventListener('pointerdown', onPointer, { passive: true });
     document.addEventListener('visibilitychange', onVis);
@@ -1252,7 +1242,7 @@ export async function mount(opts) {
       if (stopped) return;
       stopped = true;
       if (raf) cancelAnimationFrame(raf);
-      if (pollT) clearTimeout(pollT);
+      if (pollT) { clearTimeout(pollT); clearInterval(pollT); }
       raf = null; pollT = null;
       window.removeEventListener('pointermove', onPointer);
       window.removeEventListener('pointerdown', onPointer);
@@ -1300,7 +1290,7 @@ export async function mount(opts) {
         appState, clip: os ? os.getClip().name : (rig.loop ? rig.loop.getClip().name : ''), look: rig.lookMode, dozing,
         music: dance.state(),
         boxPx: [Math.round(W), Math.round(H)], glassAspect: rig.screen ? +rig.screen.aspect.toFixed(3) : null,
-        quad: Array.from(rig.quad, (x) => +x.toFixed(1)), clips: rig.clips.size, played: PLAYED.size,
+        quad: (rig.screenQuad(), Array.from(rig.quad, (x) => +x.toFixed(1))), clips: rig.clips.size, played: PLAYED.size,
         reach: rig.reach ? [rig.reach.min.x, rig.reach.max.x, rig.reach.min.y, rig.reach.max.y].map((x) => +x.toFixed(3)) : null,
         frame: [FX, FY, FW, FH], obs: OBS.map((o) => [o.l, o.t, o.r, o.b].map(Math.round)), reachByClip: rig.reachByClip, skipped: [...PLAYED].filter((n) => !rig.fits(n)), visHalf: +rig.visHalf.toFixed(3), fix: rig.fixStats, tex: rig.texStats, anchors: rig.anchors(), fitReport: rig.fitReport(), scale: +(rig.scale || 0).toFixed(1), sIdle: +rig.sIdle.toFixed(1), sNeedMin: Object.entries(rig.sNeed).sort((a, b) => a[1] - b[1]).slice(0, 4).map(([n, v]) => n + ":" + Math.round(v)), pxPerUnit: +rig.pxPerUnit.toFixed(1), reduced: !!reduced,
       };
