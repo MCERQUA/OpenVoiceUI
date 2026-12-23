@@ -22,6 +22,9 @@ export const CLIPS = {
 };
 export const DANCES = Object.keys(CLIPS);
 
+/** takes still inside jambot-mascot.glb that he was asked to stop doing: the engine does not load them, so nothing can start them */
+export const RETIRED = ['dance_hiphop', 'dance_groove', 'dance_goofy'];
+
 /** natural playback range: faster looks frantic, slower looks like slow motion */
 const RATE = { min: 0.78, max: 1.3 };
 const RATE_CHILL = { min: 0.75, max: 1.1 };
