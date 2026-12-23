@@ -38,7 +38,7 @@ import { makePose, mix, copy, fade } from './pose.js?v=1';
 import { BodyLayer } from './body.js?v=1';
 import { Acting } from './acting.js?v=1';
 import { Governor } from './governor.js?v=1';
-import { studioEnv, addLights, dress, Ground, screenGlow } from './look.js?v=1';
+import { studioEnv, addLights, dress, Ground, screenGlow } from './look.js?v=2';
 
 const DEG = Math.PI / 180;
 const X = new Vector3(1, 0, 0);

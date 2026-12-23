@@ -18,8 +18,8 @@ APP_JS = REPO_ROOT / "src" / "app.js"
 INDEX_HTML = REPO_ROOT / "index.html"
 SW_JS = REPO_ROOT / "static" / "sw.js"
 
-EXPECTED_REV10_SHA256 = "b026fa4ad9dcf83aaa9e26494c7321e09362cc3412106b78f0f2f2879c4a7c3a"   # rev10 GLB + 3 captured dances (rev11) + normal / roughness maps + baked occlusion (rev12)
-EXPECTED_REV10_SIZE = 1959820
+EXPECTED_REV10_SHA256 = "43ad1f1cb71824a9de080ad4596bf656da7729aa902976e96760c0f1f8422e66"   # rev13: the fitted suit body on the same skeleton, head and clips
+EXPECTED_REV10_SIZE = 1821776
 ALLOWED_IMAGE_MIMES = {"image/webp", "image/png"}
 
 
@@ -70,7 +70,7 @@ def test_rev10_glb_integrity_and_armpit_rig():
     assert len(bad_errs) == 4, f"Negative control should flag all 4 KTX2 violations, got {bad_errs}"
 
     mesh_nodes = {n.get("name") for n in g.get("nodes", []) if "mesh" in n}
-    assert {"Accent", "Body", "Hands", "Monitor", "Screen"}.issubset(mesh_nodes)
+    assert {"Accent", "Body", "Hands", "Shirt", "Shoes", "Stand", "Monitor", "Screen"}.issubset(mesh_nodes)
 
     mat_by_name = {m.get("name"): m for m in g.get("materials", [])}
     assert "Accent" in mat_by_name
@@ -79,14 +79,12 @@ def test_rev10_glb_integrity_and_armpit_rig():
     assert "baseColorTexture" in mat_by_name["M_CRT_Plastic"].get("pbrMetallicRoughness", {})
 
     images = g.get("images", [])
-    assert len(g.get("textures", [])) == 6
-    assert len(images) == 6
+    assert len(g.get("textures", [])) == 4
+    assert len(images) == 4
     assert {img.get("name") for img in images} == {
-        "T_Body_BaseColor_v2",
+        "T_Suit_Color",
+        "T_Suit_Normal",
         "T_CRT_Body_BaseColor_1024",
-        "T_Accent_Silk",
-        "T_Body_Normal_v2",
-        "T_Body_ORM_v2",
         "T_CRT_Body_Roughness_1024",
     }
     assert all(img.get("mimeType") == "image/webp" for img in images)
@@ -100,15 +98,15 @@ def test_rev10_glb_integrity_and_armpit_rig():
 
 def test_cache_busters_and_hooks_wired():
     idx = INDEX_HTML.read_text(encoding="utf-8")
-    assert "src/face/MascotFullFace.js?v=5" in idx
+    assert "src/face/MascotFullFace.js?v=6" in idx
     assert "src/app.js?v=36" in idx
 
     sw_src = SW_JS.read_text(encoding="utf-8")
     assert "const VERSION = 'v4';" in sw_src
 
     face_src = FACE_JS.read_text(encoding="utf-8")
-    assert "/src/face/mascot/engine.js?v=7" in face_src
-    assert "/src/face/mascot/jambot-mascot.glb?v=5" in face_src
+    assert "/src/face/mascot/engine.js?v=8" in face_src
+    assert "/src/face/mascot/jambot-mascot.glb?v=6" in face_src
     assert "musicState" in face_src
     assert "setDanceStyle" in face_src
 
@@ -118,7 +116,7 @@ def test_cache_busters_and_hooks_wired():
 
     eng_src = ENGINE_JS.read_text(encoding="utf-8")
     assert "BodyLayer" in eng_src and "Acting" in eng_src
-    assert "/^accent$/i.test(name)" in (ENGINE_JS.parent / "look.js").read_text(encoding="utf-8")      # the tie and pocket square keep their silk
+    assert "/^accent/i.test(name)" in (ENGINE_JS.parent / "look.js").read_text(encoding="utf-8")      # the tie and pocket square keep their silk
     assert "RightToeBase" in eng_src
     assert "MusicDance" in eng_src
 

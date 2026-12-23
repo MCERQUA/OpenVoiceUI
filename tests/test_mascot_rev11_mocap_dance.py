@@ -33,8 +33,9 @@ NOTICE = MASCOT / "NOTICE-mocap.md"
 
 REV10_GLB_SIZE = 1653208
 MAX_ADDED_BYTES = 320_000      # three dances (rev11) + normal / roughness maps and baked occlusion (rev12)
-# sha256 of the 71 nodes (name, translation, rotation, scale, children) of the rev10 GLB: the skeleton and rest pose the dances are baked on
-REV10_NODES_SHA256 = "07e18c627ef81ea36cb331bb32815472bfb811f3fdc2b05e22af10b3e6d85c96"
+# sha256 of the 65 joints (translation, rotation, scale, parent) of the rev10 GLB: the skeleton and rest pose the dances are baked on.
+# The finger joints are compared without their lengths: rev13 has hands of a natural size, the clips only turn those joints.
+REV10_NODES_SHA256 = "58ed3c3834361bec3921223e0e5b50b6303b2102e541b67419894dd510b20286"
 DANCES = ("dance_hiphop", "dance_groove", "dance_goofy")
 JOINTS_65 = 65
 
@@ -115,13 +116,25 @@ const g = await new Promise((res, rej) => l.parse(buf.buffer.slice(buf.byteOffse
 """
 
 
+def _skeleton_sha(j):
+    parent = {c: i for i, n in enumerate(j["nodes"]) for c in n.get("children", [])}
+    r = lambda v: [round(x, 5) + 0.0 for x in v] if v else None
+    out = {}
+    for i in j["skins"][0]["joints"]:
+        n = j["nodes"][i]
+        finger = re.search(r"Hand(Thumb|Index|Middle|Ring|Pinky)\d", n["name"])
+        out[n["name"]] = [None if finger else r(n.get("translation")), r(n.get("rotation")), r(n.get("scale")), j["nodes"][parent[i]]["name"] if i in parent else None]
+    return hashlib.sha256(json.dumps(out, sort_keys=True).encode()).hexdigest()
+
+
 # ── the GLB ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 def test_glb_has_the_captured_dances_on_the_unchanged_rev10_skeleton():
     j, _ = _glb()
     # skeleton, rest pose, hierarchy: byte for byte what rev10 shipped
-    nodes = [[n.get("name"), n.get("translation"), n.get("rotation"), n.get("scale"), n.get("children")] for n in j["nodes"]]
-    assert len(nodes) == 71
-    assert hashlib.sha256(json.dumps(nodes, sort_keys=True).encode()).hexdigest() == REV10_NODES_SHA256
+    assert _skeleton_sha(j) == REV10_NODES_SHA256
+    moved = json.loads(json.dumps(j))      # control: one bone a millimetre longer is noticed
+    next(n for n in moved["nodes"] if n["name"] == "LeftForeArm")["translation"][1] += 0.001
+    assert _skeleton_sha(moved) != REV10_NODES_SHA256
     joint_names = [j["nodes"][i]["name"] for i in j["skins"][0]["joints"]]
     assert len(joint_names) == JOINTS_65 and joint_names[0] == "Hips"
 
@@ -309,8 +322,8 @@ def test_blends_in_and_out_switches_at_the_loop_and_never_pops():
 # ── wiring: cache busters, versions, credit ─────────────────────────────────────────────────────────────────────────────
 def test_every_changed_file_has_a_fresh_version_in_its_url():
     face = (REPO_ROOT / "src" / "face" / "MascotFullFace.js").read_text()
-    assert "/src/face/mascot/engine.js?v=7" in face and "/src/face/mascot/jambot-mascot.glb?v=5" in face
-    assert 'src/face/MascotFullFace.js?v=5' in (REPO_ROOT / "index.html").read_text()
+    assert "/src/face/mascot/engine.js?v=8" in face and "/src/face/mascot/jambot-mascot.glb?v=6" in face
+    assert 'src/face/MascotFullFace.js?v=6' in (REPO_ROOT / "index.html").read_text()
     assert "const VERSION = 'v4';" in (REPO_ROOT / "static" / "sw.js").read_text()
     eng = "\n".join(p.read_text() for p in sorted(MASCOT.glob("*.js")) if "three-lite" not in p.name)
     assert "from './music-dance.js?v=3'" in eng and "from './capture-layer.js?v=1'" in eng
