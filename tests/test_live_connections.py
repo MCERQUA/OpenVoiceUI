@@ -283,6 +283,24 @@ def test_an_uninstalled_plugin_is_gone(env):
     assert 'live_housecall_pro' not in env.rows()
 
 
+def test_a_proven_connection_does_not_vanish_when_its_source_gives_no_time(env):
+    env.says('google_ads', stamp())
+    assert env.load()['live_google_ads']['connected']
+    env.says('google_ads')                                   # the next run is still going
+    env.clock.s = live.FRESH_S
+    env.load()
+    assert state_of(env.rows()['live_google_ads']) == ('unknown', stamp())
+
+
+def test_the_page_is_told_to_look_again_while_only_our_own_sources_are_asked(env):
+    env.says('google_ads', stamp())
+    first = env.client.get('/api/vault/connectors').get_json()
+    assert first['live_checking'] is True and not [r for r in first['connectors'] if 'live' in r]
+    env.settle()
+    second = env.client.get('/api/vault/connectors').get_json()
+    assert second['live_checking'] is False and [r['id'] for r in second['connectors'] if 'live' in r] == ['live_google_ads']
+
+
 def test_a_failed_collector_run_is_could_not_check(env):
     env.says('google_ads', check_failed=True)
     assert state_of(env.load()['live_google_ads']) == ('unknown', '')

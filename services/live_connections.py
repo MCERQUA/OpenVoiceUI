@@ -136,7 +136,7 @@ def _run(app, record: dict, check) -> None:
         if at or answer is False:
             record['at'] = '' if answer is False else at      # when it last worked
         if returned:
-            record['seen'] = show
+            record['seen'] = show or (answer is None and record['seen'])      # once proven, it does not vanish unsaid
 
 
 def _look(app, key, check) -> dict:

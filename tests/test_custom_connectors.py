@@ -252,8 +252,10 @@ def bare(env):
 
 
 def _told():
-    from routes.conversation import _connector_instructions
-    return _connector_instructions()
+    from routes.conversation import _NO_KEYS_IN_CHAT, _connector_instructions
+    told = _connector_instructions()
+    assert told.startswith(_NO_KEYS_IN_CHAT)              # holds for every account
+    return told[len(_NO_KEYS_IN_CHAT):].strip()
 
 
 def test_an_account_with_nothing_set_up_is_shown_and_offered_nothing(bare):

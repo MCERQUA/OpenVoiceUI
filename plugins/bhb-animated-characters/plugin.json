@@ -17,7 +17,7 @@
   "faces": [
     {
       "id": "bighead",
-      "name": "BigHead Avatar",
+      "name": "Character Avatar",
       "script": "faces/BigHeadFace.js",
       "css": "faces/bighead.css",
       "preview": "faces/previews/bighead.svg",
