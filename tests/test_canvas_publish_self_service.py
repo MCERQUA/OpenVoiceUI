@@ -449,7 +449,11 @@ class TestPatchFields:
 
     @pytest.mark.parametrize('value', [False, True])
     def test_deliver_to_owner_saved_and_returned_by_get(self, app_client, page, value):
-        resp = _agent_patch(app_client, 'deliverable', {'deliver_to_owner': value})
+        if value:      # releasing a held page is the admin path
+            with _as_admin():
+                resp = _agent_patch(app_client, 'deliverable', {'deliver_to_owner': value})
+        else:
+            resp = _agent_patch(app_client, 'deliverable', {'deliver_to_owner': value})
         assert resp.status_code == 200
         assert resp.get_json()['page']['deliver_to_owner'] is value
         assert self._stored(page)['deliver_to_owner'] is value
@@ -521,3 +525,213 @@ class TestPatchFields:
                                 json={'deliver_to_owner': False})
         assert resp.status_code == 401
         assert 'deliver_to_owner' not in self._stored(page)
+
+
+# ---------------------------------------------------------------------------
+# Making a page private is never refused
+# ---------------------------------------------------------------------------
+
+def _pages(manifest_path):
+    return json.loads(manifest_path.read_text())['pages']
+
+
+@pytest.fixture
+def public_page(canvas_env):
+    _, pages_dir, manifest_path = canvas_env
+    (pages_dir / 'deliverable.html').write_text('<h1>d</h1>')
+    _write_manifest(manifest_path, {'deliverable': _entry(is_locked=False, is_public=True)})
+    return manifest_path
+
+
+class TestPrivateIsAlwaysApplied:
+    @pytest.mark.parametrize('extra,status,code', [
+        ({'colour': 'red'}, 400, 'unknown_field'),
+        ({'display_name': None}, 400, 'invalid_type'),
+        ({'deliver_to_owner': 'no'}, 400, 'invalid_type'),
+        ({'voice_aliases': 'd'}, 400, 'invalid_type'),
+        ({'is_locked': True}, 403, 'admin_only'),
+        ({'deliver_to_owner': True}, 403, 'admin_only'),
+    ])
+    def test_a_refused_request_still_makes_the_page_private(self, app_client, public_page, extra, status, code):
+        resp = _agent_patch(app_client, 'deliverable', {**extra, 'is_public': False})
+        assert resp.status_code == status, resp.get_json()
+        body = resp.get_json()
+        assert body['code'] == code
+        assert body['applied'] == ['is_public']
+        assert 'private' in body['error'] and 'Nothing was saved' not in body['error']
+        entry = _pages(public_page)['deliverable']
+        assert entry['is_public'] is False
+        assert entry['display_name'] == 'Deliverable' and 'colour' not in entry    # nothing else
+
+    def test_body_without_a_json_content_type_still_makes_the_page_private(self, app_client, public_page):
+        resp = app_client.patch('/api/canvas/manifest/page/deliverable', data='{"is_public": false}',
+                                content_type='application/x-www-form-urlencoded',
+                                headers={'X-Agent-Key': AGENT_KEY})
+        assert resp.status_code == 400
+        assert resp.get_json()['applied'] == ['is_public']
+        assert _pages(public_page)['deliverable']['is_public'] is False
+
+    def test_page_listed_only_under_its_file_name(self, canvas_env, app_client):
+        _, pages_dir, manifest_path = canvas_env
+        (pages_dir / 'foo.html').write_text('<p>x</p>')
+        _write_manifest(manifest_path, {'foo.html': _entry(filename='foo.html', is_locked=False, is_public=True)})
+        resp = _agent_patch(app_client, 'foo', {'is_public': False, 'colour': 'red'})
+        assert resp.status_code == 400
+        assert [e['is_public'] for e in _pages(manifest_path).values()] == [False]
+
+    def test_refusal_without_it_says_nothing_was_saved(self, app_client, public_page):
+        resp = _agent_patch(app_client, 'deliverable', {'colour': 'red'})
+        assert 'Nothing was saved' in resp.get_json()['error']
+        assert 'applied' not in resp.get_json()
+        assert _pages(public_page)['deliverable']['is_public'] is True
+
+
+class TestKnownNamesAreSkippedNotRefused:
+    def test_names_the_route_does_not_save_are_listed_in_ignored(self, app_client, public_page):
+        resp = _agent_patch(app_client, 'deliverable', {
+            'display_name': 'New', 'filename': 'other.html', 'title': 'T', 'created': 'x', 'is_public': False})
+        assert resp.status_code == 200, resp.get_json()
+        assert resp.get_json()['ignored'] == ['created', 'filename', 'title']
+        entry = _pages(public_page)['deliverable']
+        assert entry['display_name'] == 'New' and entry['is_public'] is False
+        assert entry['filename'] == 'deliverable.html' and entry['created'] == OLD and 'title' not in entry
+
+    def test_no_ignored_key_when_nothing_was_skipped(self, app_client, public_page):
+        assert 'ignored' not in _agent_patch(app_client, 'deliverable', {'starred': True}).get_json()
+
+    def test_a_record_read_with_get_can_be_sent_back(self, canvas_env, app_client):
+        canvas, pages_dir, manifest_path = canvas_env
+        (pages_dir / 'deliverable.html').write_text('<p>x</p>')
+        canvas.sync_canvas_manifest()
+        _agent_patch(app_client, 'deliverable', {'deliver_to_owner': False})
+        record = app_client.get('/api/canvas/manifest/page/deliverable',
+                                headers={'X-Agent-Key': AGENT_KEY}).get_json()
+        record.pop('is_locked')     # admin only, sent by nobody else
+        resp = _agent_patch(app_client, 'deliverable', record)
+        assert resp.status_code == 200, resp.get_json()
+
+    def test_voice_aliases_are_saved(self, app_client, public_page):
+        resp = _agent_patch(app_client, 'deliverable', {
+            'category': 'work', 'display_name': 'New', 'is_public': False, 'voice_aliases': ['my page', 'plan']})
+        assert resp.status_code == 200, resp.get_json()
+        entry = _pages(public_page)['deliverable']
+        assert entry['voice_aliases'] == ['my page', 'plan'] and entry['is_public'] is False
+
+    @pytest.mark.parametrize('value', ['a', None, 1, {'a': 1}, ['a', 2], [None]])
+    def test_voice_aliases_take_a_list_of_strings_only(self, app_client, public_page, value):
+        resp = _agent_patch(app_client, 'deliverable', {'voice_aliases': value})
+        assert resp.status_code == 400
+        assert resp.get_json()['code'] == 'invalid_type'
+        assert 'voice_aliases' not in _pages(public_page)['deliverable']
+
+
+class TestTextFieldsTakeStrings:
+    @pytest.mark.parametrize('field', ['display_name', 'description', 'category', 'icon', 'style'])
+    @pytest.mark.parametrize('value', [None, 5])
+    def test_not_a_string_is_400(self, app_client, public_page, field, value):
+        before = public_page.read_text()
+        resp = _agent_patch(app_client, 'deliverable', {field: value})
+        assert resp.status_code == 400
+        assert resp.get_json()['code'] == 'invalid_type' and resp.get_json()['field'] == field
+        assert public_page.read_text() == before
+
+
+class TestEchoedNamesAreCapped:
+    def test_many_long_names(self, app_client, public_page):
+        body = {f'{i:03d}' + 'x' * 5000: 1 for i in range(100)}
+        resp = _agent_patch(app_client, 'deliverable', body)
+        assert resp.status_code == 400
+        got = resp.get_json()
+        assert len(got['fields']) == 20 and max(map(len, got['fields'])) <= 67
+        assert got['fields_total'] == 100 and 'and 80 more' in got['error']
+        assert len(resp.get_data()) < 10_000
+
+
+class TestRefusedRequestDoesNotRegisterAPage:
+    @pytest.mark.parametrize('body,status', [
+        ({'colour': 'red'}, 400),
+        ({'starred': True, 'display_name': None}, 400),
+        ([1], 400),
+        ({'is_locked': True}, 403),
+        ({'deliver_to_owner': True}, 403),
+        ({'is_public': True}, 429),           # the file was written a moment ago
+        ({'is_public': False, 'colour': 'red'}, 400),
+    ])
+    def test_manifest_is_untouched(self, canvas_env, app_client, body, status):
+        _, pages_dir, manifest_path = canvas_env
+        _write_manifest(manifest_path, {})
+        (pages_dir / 'fresh.html').write_text('<p>x</p>')
+        before = manifest_path.read_text()
+        resp = _agent_patch(app_client, 'fresh', body)
+        assert resp.status_code == status, resp.get_json()
+        assert manifest_path.read_text() == before
+
+    def test_accepted_request_still_registers_it(self, canvas_env, app_client):
+        _, pages_dir, manifest_path = canvas_env
+        _write_manifest(manifest_path, {})
+        (pages_dir / 'fresh.html').write_text('<p>x</p>')
+        assert _agent_patch(app_client, 'fresh', {'deliver_to_owner': False}).status_code == 200
+        assert _pages(manifest_path)['fresh']['deliver_to_owner'] is False
+
+
+# ---------------------------------------------------------------------------
+# The owner-delivery hold: agent sets it, admin releases it, it is not lost
+# ---------------------------------------------------------------------------
+
+class TestDeliveryHold:
+    @pytest.fixture
+    def held(self, canvas_env, app_client):
+        canvas, pages_dir, manifest_path = canvas_env
+        (pages_dir / 'draft.html').write_text('<h1>the draft</h1>')
+        canvas.sync_canvas_manifest()
+        assert _agent_patch(app_client, 'draft', {'deliver_to_owner': False}).status_code == 200
+        return canvas, pages_dir, manifest_path
+
+    def test_agent_key_cannot_release(self, app_client, held):
+        resp = _agent_patch(app_client, 'draft', {'deliver_to_owner': True})
+        assert resp.status_code == 403
+        assert resp.get_json()['code'] == 'admin_only'
+        assert _pages(held[2])['draft']['deliver_to_owner'] is False
+
+    def test_admin_can_release(self, app_client, held):
+        with _as_admin():
+            resp = _agent_patch(app_client, 'draft', {'deliver_to_owner': True})
+        assert resp.status_code == 200
+        assert _pages(held[2])['draft']['deliver_to_owner'] is True
+
+    def test_kept_when_the_file_is_renamed(self, held):
+        canvas, pages_dir, manifest_path = held
+        (pages_dir / 'draft.html').rename(pages_dir / 'final.html')
+        canvas.sync_canvas_manifest()
+        pages = _pages(manifest_path)
+        assert 'draft' not in pages and pages['final']['deliver_to_owner'] is False
+
+    def test_kept_when_edited_then_renamed_after_a_sync(self, held):
+        canvas, pages_dir, manifest_path = held
+        (pages_dir / 'draft.html').write_text('<h1>second version</h1>')
+        canvas.sync_canvas_manifest()
+        (pages_dir / 'draft.html').rename(pages_dir / 'final.html')
+        canvas.sync_canvas_manifest()
+        assert _pages(manifest_path)['final']['deliver_to_owner'] is False
+
+    def test_kept_when_the_first_request_names_the_new_file(self, app_client, held):
+        _, pages_dir, manifest_path = held
+        (pages_dir / 'draft.html').rename(pages_dir / 'final.html')
+        assert _agent_patch(app_client, 'final', {'starred': True}).status_code == 200
+        assert _pages(manifest_path)['final']['deliver_to_owner'] is False
+
+    def test_a_different_new_page_is_not_held(self, held):
+        canvas, pages_dir, manifest_path = held
+        (pages_dir / 'draft.html').rename(pages_dir / 'draft.bak')
+        (pages_dir / 'unrelated.html').write_text('<h1>something else</h1>')
+        canvas.sync_canvas_manifest()
+        assert 'deliver_to_owner' not in _pages(manifest_path)['unrelated']
+
+    @pytest.mark.parametrize('stem,duplicate', [(True, False), (False, True)])
+    def test_false_wins_when_duplicate_keys_merge(self, canvas_env, stem, duplicate):
+        canvas, pages_dir, manifest_path = canvas_env
+        (pages_dir / 'foo.html').write_text('<p>x</p>')
+        _write_manifest(manifest_path, {
+            'foo': _entry(filename='foo.html', deliver_to_owner=stem),
+            'foo.html': _entry(filename='foo.html', deliver_to_owner=duplicate)})
+        assert canvas.sync_canvas_manifest()['pages']['foo']['deliver_to_owner'] is False
