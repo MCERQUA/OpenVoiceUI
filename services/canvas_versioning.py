@@ -86,6 +86,16 @@ def _save_version(filename: str, old_content: bytes) -> Path | None:
         return None
 
 
+def overwrite_keeping_old(dest: Anchored, name: str, new_content: bytes) -> bool:
+    """Replace a page only once its present bytes are saved as a version.
+
+    False, with the page untouched, when they cannot be saved."""
+    if _save_version(name, dest.read_bytes()) is None:
+        return False
+    dest.write_bytes(new_content)
+    return True
+
+
 def _cleanup_versions(page_stem: str, suffix: str = '.html') -> None:
     """Keep only the latest MAX_VERSIONS_PER_PAGE versions for a page+type.
 
