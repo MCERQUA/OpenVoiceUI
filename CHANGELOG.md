@@ -37,7 +37,7 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
   a connector takes its permission to change things back. A tick box on the card (on by default), and later on the finished connector,
   lets the owner say no to that recipe: without a clear yes, also for a connector saved before the box existed, it only says "private".
 - `OWNER_KEY_ORIGIN` (optional, an https origin of its own whose name starts with `keys-`, for example `https://keys-app.example.com`)
-  moves entering a key for such a connector, and allowing it to change things, to a page on that address that canvas pages cannot
+  moves entering a key for such a connector, allowing it to change things, and saying yes to its recipe again, to a page on that address that canvas pages cannot
   read, frame or call. The address serves nothing else, and needs the same Clerk instance. Being signed in there lasts 15 minutes and
   ends when signing out of the app. Known limit: a copy of its cookie made before signing out stays valid until the 15 minutes end.
   It signs with a secret derived from the vault key; without a usable vault key it lets nobody enter a key (503). Without the setting the key is entered in the app, as for the other connectors; a canvas page,

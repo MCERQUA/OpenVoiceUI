@@ -12,7 +12,8 @@ Owner side (signed-in owner session; a request with X-Agent-Key is refused):
   POST /api/vault/connectors/custom/<id>/restore     undo that
 
 On/off and "may change things" use the existing /api/vault/connectors/<id>/enabled and /policy.
-With OWNER_KEY_ORIGIN set, confirm here is refused: keys are typed on their own page (routes/key_page.py).
+With OWNER_KEY_ORIGIN set, confirm and {share: true} are refused here: keys are typed, and more is allowed,
+on their own page (routes/key_page.py).
 """
 from __future__ import annotations
 
@@ -159,8 +160,13 @@ def test_again(cid):
 
 @custom_owner_bp.route('/<cid>/share', methods=['POST'])
 def share(cid):
+    from routes.key_page import needs_key_page
     body = request.get_json(silent=True)
-    return _run(_custom.set_share, cid, body if isinstance(body, dict) else {})
+    body = body if isinstance(body, dict) else {}
+    # As with "may change things": saying no is fine from here, saying yes takes the owner's own page.
+    if body.get('share') is True and needs_key_page():
+        return _refuse(403, 'key_page_only', 'This is allowed on the page where the key is entered. Open it from the connector.')
+    return _run(_custom.set_share, cid, body)
 
 
 @custom_owner_bp.route('/<cid>/remove', methods=['POST'])

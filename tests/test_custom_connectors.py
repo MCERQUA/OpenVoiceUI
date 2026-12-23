@@ -1328,11 +1328,48 @@ def test_the_owner_connects_and_allows_changes_on_the_key_page(page):
     assert len(env.tools()) == 2
 
 
+def _connected_on_the_key_page(page):
+    env = page.env
+    env.save(draft(**NAMED))
+    assert page.sign_in().status_code == 200
+    boot = page.open(CID)
+    body = {'digest': boot['item']['custom']['card']['digest'], 'key': KEY, 'share': True}
+    assert page.post('confirm', body, boot['token'], cid=CID).status_code == 200
+    assert _recipe(env, CID)['scope'] == 'shared'
+    return boot['token']
+
+
+def test_with_a_key_page_the_app_can_say_no_but_not_yes(page):
+    env = page.env
+    _connected_on_the_key_page(page)
+    _say(env, False)
+    assert _recipe(env, CID) == PRIVATE
+    r = env.owner('POST', f'{OWNER}/{CID}/share', json={'share': True})
+    assert r.status_code == 403 and r.get_json()['code'] == 'key_page_only'
+    assert _recipe(env, CID) == PRIVATE and env.row(CID)['custom']['share'] is False
+
+
+def test_the_key_page_takes_both_answers_and_only_from_the_page(page):
+    env = page.env
+    token = _connected_on_the_key_page(page)
+    for share, scope in ((False, 'private'), (True, 'shared'), (False, 'private')):
+        r = page.post('share', {'share': share}, token, cid=CID)
+        assert r.status_code == 200 and r.get_json()['item']['custom']['share'] is share
+        assert _recipe(env, CID)['scope'] == scope
+    for r in (page.post('share', {'share': True}, None, cid=CID),
+              page.post('share', {'share': True}, token, cid=CID, Origin='https://evil.example.net')):
+        assert r.status_code == 403 and r.get_json()['code'] == 'not_this_page'
+    assert page.post('share', {'share': 'true'}, token, cid=CID).status_code == 400
+    assert _recipe(env, CID) == PRIVATE
+
+
 def test_with_a_key_page_the_app_takes_no_key_and_allows_no_more(page):
     env = page.env
     env.save()
     digest = env.row()['custom']['card']['digest']
     r = env.owner('POST', f'{OWNER}/cx_order_desk/confirm', json={'digest': digest, 'key': KEY})
+    assert r.status_code == 403 and r.get_json()['code'] == 'key_page_only' and env.sent == []
+    r = env.owner('POST', f'{OWNER}/cx_order_desk/confirm', json={'digest': digest, 'key': KEY, 'share': True})
     assert r.status_code == 403 and r.get_json()['code'] == 'key_page_only' and env.sent == []
     page.sign_in()
     boot = page.open()

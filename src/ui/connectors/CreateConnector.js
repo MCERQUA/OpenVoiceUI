@@ -137,6 +137,16 @@
                 '><span>' + SHARE_WORDS + '</span></label>';
         }
 
+        /** The box on a finished connector. With a key page, ticking it is only possible there. */
+        function shareSwitch(item, busy) {
+            const on = item.custom.share === true;
+            if (!on && item.custom.key_page) {
+                return '<a class="cc-row cc-share" href="' + esc(safeExternalUrl(item.custom.key_page)) + '" target="_blank" rel="noopener">' +
+                    '<span class="cc-box" role="img" aria-label="Not ticked."></span><span>' + SHARE_WORDS + '</span></a>';
+            }
+            return shareBox('data-cc-share="' + esc(item.id) + '"', on, busy);
+        }
+
         /** `share`: what the owner last ticked, when the card is drawn again. */
         function formHtml(item, label, busy, promise, share) {
             const card = item.custom.card;
@@ -181,13 +191,13 @@
                 (on ? '<p class="cc-small">Switching the connector off also takes this back.</p>' : '');
         }
 
-        return { verdictHtml, cardHtml, detailsHtml, keyPageHtml, blockedHtml, shareBox, formHtml, takeForm, writeSwitch, list };
+        return { verdictHtml, cardHtml, detailsHtml, keyPageHtml, blockedHtml, shareSwitch, formHtml, takeForm, writeSwitch, list };
     })();
 
     function extend(ctrl, deps) {
         const { win, doc } = deps;
         const esc = escapeHtml;
-        const { verdictHtml, cardHtml, detailsHtml, keyPageHtml, blockedHtml, shareBox, formHtml, takeForm, writeSwitch } = views;
+        const { verdictHtml, cardHtml, detailsHtml, keyPageHtml, blockedHtml, shareSwitch, formHtml, takeForm, writeSwitch } = views;
         const IN_APP = 'Your key is stored encrypted. Never type it into the chat.';
 
         const act = (item, what, label, cls) => '<button type="button" class="cm-btn cc-btn ' + (cls || '') + '" data-cc-act="' + what +
@@ -354,7 +364,7 @@
                     '<span>Your agent can use it</span><span class="cm-switch' + (item.enabled ? ' on' : '') + '"></span></button>' +
                     writeSwitch(item, busy) +
                     // The key form has the same box: one at a time.
-                    (editing ? formHtml(item, 'Save new key', busy, IN_APP) : shareBox('data-cc-share="' + esc(item.id) + '"', c.share, busy)) +
+                    (editing ? formHtml(item, 'Save new key', busy, IN_APP) : shareSwitch(item, busy)) +
                     '<div class="cc-buttons">' + act(item, 'test', 'Test again') +
                     (editing || c.key_page_only ? '' : act(item, 'edit-key', 'Change key')) + help + '</div>' +
                     (c.key_page ? keyPageHtml(item, 'Change key', '') : '') +

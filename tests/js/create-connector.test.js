@@ -277,6 +277,29 @@ async function run() {
     check('pressing it saves the other value: ' + !share, sent && sent.method === 'POST' && sent.body === JSON.stringify({ share: !share }), sent && sent.body);
   }
 
+  // ---- with a key page, yes is only said there ----
+  const custom = (share, keyPageUrl) => row({ state: 'ready', share, key_page: keyPageUrl, key_page_only: !!keyPageUrl }, { connected: true, enabled: true });
+  s = await show(custom(false, PAGE));
+  check('with a key page, an unticked box in the app is a link to it, with no box to press',
+    s.html.includes('<a class="cc-row cc-share" href="' + PAGE + '" target="_blank" rel="noopener"><span class="cc-box" role="img" aria-label="Not ticked."></span><span>' + WORDS) &&
+    !/data-cc-share/.test(s.html));
+  s = await show(custom(true, PAGE));
+  check('a ticked one can still be unticked from the app', /data-cc-share="cx_order_desk" checked/.test(s.html));
+  s = await show(custom(false, ''));
+  check('without a key page it stays a box', /data-cc-share="cx_order_desk"/.test(s.html) && !/<a class="cc-row cc-share"/.test(s.html));
+  for (const share of [true, false]) {
+    const on = [], sent3 = [], el3 = { innerHTML: '', addEventListener: (n, fn) => { on[n] = fn; } };
+    keyPage.start({ getElementById: (id) => (id === 'boot' ? { textContent: JSON.stringify({ item: custom(share, PAGE), token: 't' }), parentNode: { removeChild() {} } } : el3) },
+      async (url, o) => { sent3.push({ url, o }); return ok({ ok: true, item: custom(!share, PAGE) }); });
+    check('on the key page it is a box, both ways: ' + share,
+      el3.innerHTML.includes('<input type="checkbox" data-cc-share="cx_order_desk"' + (share ? ' checked' : '') + '>') && !/<a class="cc-row cc-share"/.test(el3.innerHTML));
+    on.click(click({ 'data-cc-share': 'cx_order_desk' }));
+    await settle();
+    check('and pressing it saves the other value there: ' + !share, sent3.length === 1 && sent3[0].url === '/keys/connector/cx_order_desk/share' &&
+      sent3[0].o.body === JSON.stringify({ share: !share }) && sent3[0].o.headers['X-JB-Staff-Surface'] === 't', JSON.stringify(sent3));
+    check('then the key form follows it: ' + !share, el3.innerHTML.includes('data-cc-input="share"' + (share ? '>' : ' checked>')));
+  }
+
   // ---- the tag ----
   t = setup([row()]);
   check('the tag is recognised', t.ctrl.showConnectorTag('Ready. [CONNECTOR:cx_order_desk]') === true);

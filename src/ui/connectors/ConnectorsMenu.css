@@ -1096,6 +1096,16 @@ a.cc-btn {
     accent-color: #3b82f6;
 }
 
+.cc-box {
+    box-sizing: border-box;
+    flex: none;
+    width: 20px;
+    height: 20px;
+    border: 1px solid #64748b;
+    border-radius: 4px;
+    background: #0d111c;
+}
+
 .cc-share input:focus-visible {
     outline: 2px solid #3b82f6;
     outline-offset: 2px;
