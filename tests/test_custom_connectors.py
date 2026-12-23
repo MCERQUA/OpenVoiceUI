@@ -1125,6 +1125,7 @@ def test_a_damaged_file_serves_nothing_and_is_not_written_over(env, content):
     path = env.vault / 'custom-connectors.json'
     path.write_text(content)
     assert env.tools() == []
+    env.monkeypatch.setenv('CONNECTORS_TEST_VIEW', '1')               # lists the built-in ones without a sign-in service
     listing = env.owner('GET', '/api/vault/connectors')
     assert listing.status_code == 200 and listing.get_json()['custom_error']
     assert any(c['id'] == 'github' for c in listing.get_json()['connectors'])
@@ -1645,7 +1646,8 @@ def test_a_misspelled_setting_does_not_bring_the_old_way_back(page, setting):
     env = page.env
     env.save()
     env.monkeypatch.setenv('OWNER_KEY_ORIGIN', setting)
-    assert env.row() is None and env.agent('GET', DRAFTS).status_code == 503       # no card without a place for the key
+    assert env.row() is None and env.agent('POST', DRAFTS, json=draft()).status_code == 503       # no card without a place for the key
+    assert 'guide' not in env.agent('GET', DRAFTS).get_json()
     env.monkeypatch.setenv('CONNECTORS_TEST_VIEW', '1')
     custom = env.row()['custom']
     assert custom['key_page_only'] is True and custom['key_page'] == ''
