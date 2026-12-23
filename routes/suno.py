@@ -708,6 +708,14 @@ def handle_suno():
 # ---------------------------------------------------------------------------
 
 
+def _expected_size(response, data: bytes) -> int:
+    """What a whole download measures: the announced length, else what arrived."""
+    announced = response.headers.get('Content-Length')
+    if announced and not response.headers.get('Content-Encoding'):
+        return int(announced)
+    return len(data)
+
+
 def _songs():
     """The player's song manager (routes/music.py owns where it lives)."""
     from routes import music
@@ -1413,10 +1421,12 @@ def _action_status(job_id: str):
                                     if _is_sfx:
                                         _data = b''.join(chunks)
                                         filename = _songs().add_file(
-                                            GENERATED_MUSIC_DIR, f'sfx/{filename}', lambda out: out.write(_data))
+                                            GENERATED_MUSIC_DIR, f'sfx/{filename}', lambda out: out.write(_data),
+                                            paid=True, expected=_expected_size(audio_resp, _data))
                                     else:
                                         filename = _songs().publish(b''.join(chunks), slug, song_id, task_id,
-                                                                    GENERATED_METADATA_FILE)
+                                                                    GENERATED_METADATA_FILE,
+                                                                    expected=_expected_size(audio_resp, b''.join(chunks)))
                                     if filename:
                                         logger.info(f'Suno downloaded: {song_title} → {filename}')
                             else:
@@ -2609,7 +2619,8 @@ def _download_capped(url: str, save_path: Path, require_https: bool = False) -> 
             return save_path
         data = b''.join(chunks)
         used = _songs().add_file(GENERATED_MUSIC_DIR, save_path.relative_to(GENERATED_MUSIC_DIR).as_posix(),
-                                 lambda out: out.write(data))
+                                 lambda out: out.write(data), paid=True,
+                                 expected=_expected_size(r, data))
         return save_path.with_name(used)
     except (http_requests.RequestException, OSError, ValueError) as exc:
         logger.warning(f'Suno result download error: {exc}')
@@ -3327,7 +3338,8 @@ def suno_callback():
                                     chunks.append(chunk)
                                 else:
                                     filename = _songs().publish(b''.join(chunks), slug, song_id, task_id,
-                                                                GENERATED_METADATA_FILE)
+                                                                GENERATED_METADATA_FILE,
+                                                                    expected=_expected_size(audio_resp, b''.join(chunks)))
                                     if not filename:
                                         continue  # deleted while it was downloading
                                     logger.info(f'Callback downloaded: {song_title} → {filename}')

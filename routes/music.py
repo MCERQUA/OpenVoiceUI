@@ -1002,7 +1002,7 @@ def upload_music():
 
     try:
         # never over a song that is there (or a deleted one): the next free name is used
-        safe_name = song_manager().add_file(MUSIC_DIR, safe_name, file.save)
+        safe_name = song_manager().add_file(MUSIC_DIR, safe_name, file.save, copy_ok=True)
     except (OSError, UnsafePath):
         return jsonify({"error": "Cannot save that file name"}), 400
 

@@ -23,6 +23,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import stat
 import threading
 import time
@@ -47,6 +48,7 @@ MAX_SONGS_PER_REQUEST = 5000
 MAX_PLAYLISTS = 200
 MAX_NAME = 60
 MAX_TITLE = 200
+HASH_SAVE_SECONDS = 3
 
 _thread_lock = threading.RLock()
 _held = set()    # roots whose file lock this process holds (guarded by _thread_lock)
@@ -55,6 +57,17 @@ _DAMAGED = 'The song lists could not be read, so nothing was changed.'
 
 GONE = 'That song is not here any more.'
 IS_DELETED = 'That song is deleted. Restore it first.'
+
+
+NO_SAFE_RENAME = ('This storage cannot rename a file without risking another one, '
+                  'so nothing was changed.')
+
+
+class NoSafeRename(OSError):
+    """Neither a hard link nor a no-replace rename works here."""
+
+    def __init__(self):
+        super().__init__(errno.EOPNOTSUPP, NO_SAFE_RENAME)
 
 
 def rename_no_replace(dir_fd, old, new):
@@ -79,13 +92,8 @@ def _rename_noreplace_syscall(dir_fd, old, new):
         code = ctypes.get_errno()
         if code not in (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP):
             raise OSError(code, os.strerror(code), new)
-    # last resort where neither exists: look, then rename
-    try:
-        os.stat(new, dir_fd=dir_fd, follow_symlinks=False)
-    except FileNotFoundError:
-        os.rename(old, new, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
-        return
-    raise FileExistsError(errno.EEXIST, 'name is taken', new)
+    # never "look, then rename": another writer could take the name in between
+    raise NoSafeRename()
 
 
 def deleted_name(name, taken):
@@ -96,14 +104,69 @@ def deleted_name(name, taken):
     return f'{name}.{stamp}-{number}.deleted'
 
 
-def _claim(dir_fd, temp, name, reserved):
-    """Give the finished file `temp` the name `name`, or name-2, name-3, ...; returns it."""
+def _copy_new(dir_fd, source, name):
+    """Write `source` out again as `name`, which must not exist; synced and size-checked."""
+    with os.fdopen(os.open(source, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=dir_fd), 'rb') as data:
+        size = os.fstat(data.fileno()).st_size
+        fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=dir_fd)
+        try:
+            with os.fdopen(fd, 'wb') as out:
+                shutil.copyfileobj(data, out)
+                out.flush()
+                os.fsync(out.fileno())
+            if os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_size != size:
+                raise OSError(errno.EIO, 'the copy is not complete', name)
+        except BaseException:
+            os.unlink(name, dir_fd=dir_fd)  # our own half-written copy; the source stays
+            raise
+
+
+def _write(out, data):
+    out.write(data)
+
+
+def _keep_download(dir_fd, temp, stem, expected, folder):
+    """A paid download that could not be saved: keep it only if complete, and once.
+
+    True = leave `temp` where it is. False = it is a half file, or a second copy."""
+    size = os.stat(temp, dir_fd=dir_fd, follow_symlinks=False).st_size
+    if size != expected:
+        logger.error('a download did not arrive whole (%s of %s bytes); not kept', size, expected)
+        return False
+    fcntl.flock(dir_fd, fcntl.LOCK_EX)  # two retries must not each drop the other's copy
+    try:
+        other = re.compile(rf'unsaved-download-{re.escape(stem)}-[0-9a-f]{{8}}\.part')
+        for name in sorted(os.listdir(dir_fd)):
+            if name != temp and other.fullmatch(name) \
+                    and os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_size == size:
+                logger.error('could not save a new song; it is already kept at %s',
+                             os.path.join(folder, name))
+                os.unlink(temp, dir_fd=dir_fd)  # our own second copy, gone before the lock is
+                return False
+    finally:
+        fcntl.flock(dir_fd, fcntl.LOCK_UN)
+    logger.error('could not save a new song; it is kept at %s', os.path.join(folder, temp))
+    return True
+
+
+def _claim(dir_fd, temp, name, reserved, copy_ok=False):
+    """Give the finished file `temp` the name `name`, or name-2, name-3, ...; returns it.
+
+    copy_ok: where no safe rename works, write a NEW file instead (the caller then
+    lets `temp` go). Neither way ever replaces anything."""
     stem, ext = os.path.splitext(name)
     number, candidate = 1, name
     while True:
         if candidate not in reserved:
             try:
-                rename_no_replace(dir_fd, temp, candidate)
+                try:
+                    rename_no_replace(dir_fd, temp, candidate)
+                except FileExistsError:
+                    raise
+                except OSError:
+                    if not copy_ok:
+                        raise
+                    _copy_new(dir_fd, temp, candidate)
                 return candidate
             except FileExistsError:
                 pass
@@ -234,28 +297,37 @@ class SongManager:
         if not library:
             return songs
         cache = self._read_hashes()
-        for item in sorted(items.values(), key=lambda i: i.id):
-            if item.source != 'generated':
-                continue
-            candidates = library.get((item.name, item.size), [])
-            for other in candidates:
-                key = f'{item.disk}/{other.disk}'
-                stamp = [item.size, item.mtime, other.mtime]
-                hit = cache.get(key)
-                if isinstance(hit, list) and len(hit) == 4 and hit[:3] == stamp:
-                    same = hit[3] is True
-                else:
-                    try:
-                        same = self._digest(item) == self._digest(other)
-                    except OSError:
-                        continue
-                    cache[key] = stamp + [same]
-                    self._save_hashes(cache)  # a request cut short does not start over
-                if same:
-                    pair = [item, other]
-                    songs[item.id] = songs[other.id] = pair
-                    candidates.remove(other)
-                    break
+        unsaved, saved = False, time.monotonic()
+        # saved every few seconds and at the end, so a request cut short does not start over
+        try:
+            for item in sorted(items.values(), key=lambda i: i.id):
+                if item.source != 'generated':
+                    continue
+                candidates = library.get((item.name, item.size), [])
+                for other in candidates:
+                    key = f'{item.disk}/{other.disk}'
+                    stamp = [item.size, item.mtime, other.mtime]
+                    hit = cache.get(key)
+                    if isinstance(hit, list) and len(hit) == 4 and hit[:3] == stamp:
+                        same = hit[3] is True
+                    else:
+                        try:
+                            same = self._digest(item) == self._digest(other)
+                        except OSError:
+                            continue
+                        cache[key] = stamp + [same]
+                        unsaved = True
+                        if time.monotonic() - saved >= HASH_SAVE_SECONDS:
+                            self._save_hashes(cache)
+                            unsaved, saved = False, time.monotonic()
+                    if same:
+                        pair = [item, other]
+                        songs[item.id] = songs[other.id] = pair
+                        candidates.remove(other)
+                        break
+        finally:
+            if unsaved:
+                self._save_hashes(cache)
         return songs
 
     def _save_hashes(self, cache):
@@ -492,36 +564,51 @@ class SongManager:
                 names.add(match.group(1))
         return names
 
-    def add_file(self, folder, rel, write):
+    def add_file(self, folder, rel, write, copy_ok=False, paid=False, expected=None):
         """Save a NEW file at folder/rel without ever writing over one.
 
         write(file) fills it. If the name is taken, or belongs to a deleted song, the
-        next free name is used. Returns the name really used."""
+        next free name is used. Returns the name really used.
+        paid: a download that cost money; it is copied where renaming is not possible,
+        and if it cannot be saved at all it stays in the folder as unsaved-download-*."""
         parent, _, name = rel.rpartition('/')
         dfd = open_dir_beneath(folder, parent or None, create=bool(parent))
-        temp = f'.upload-{uuid.uuid4().hex}.part'
+        temp = (f'unsaved-download-{os.path.splitext(name)[0][:60]}-{uuid.uuid4().hex[:8]}.part'
+                if paid else f'.upload-{uuid.uuid4().hex}.part')
+        keep = False
         try:
             fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=dfd)
             with os.fdopen(fd, 'wb') as out:
                 write(out)
-            with self.locked():
-                return _claim(dfd, temp, name, self._reserved(folder if not parent else None, dfd))
-        finally:
             try:
-                os.unlink(temp, dir_fd=dfd)  # our own temporary file, if it was not used
-            except FileNotFoundError:
-                pass
+                with self.locked():
+                    return _claim(dfd, temp, name, self._reserved(folder if not parent else None, dfd),
+                                  copy_ok=copy_ok or paid)
+            except OSError:
+                if paid:
+                    stem = os.path.splitext(name)[0][:60]
+                    keep = _keep_download(dfd, temp, stem, expected, os.path.join(str(folder), parent))
+                raise
+        finally:
+            if not keep:
+                try:
+                    os.unlink(temp, dir_fd=dfd)  # our own temporary file, if it was not used
+                except FileNotFoundError:
+                    pass
             os.close(dfd)
 
-    def publish(self, content, slug, suno_id, task_id, meta_file):
+    def publish(self, content, slug, suno_id, task_id, meta_file, expected=None):
         """Save a downloaded song under a name nothing else has, and return the name.
 
         Never replaces a file, and never takes the name of a deleted song. Returns the
         existing name if this suno_id is already saved, None if the person deleted it."""
         folder = self.dirs['generated']
-        temp = f'.download-{uuid.uuid4().hex}.part'
-        Anchored(folder, temp).write_bytes(content)
+        temp = f'unsaved-download-{slug[:60]}-{uuid.uuid4().hex[:8]}.part'
+        saved = keep = written = False
         try:
+            with Anchored(folder, temp).open('wb') as out:
+                _write(out, content)
+            written = True
             with self.locked():
                 if self.was_deleted(suno_id):
                     return None
@@ -534,7 +621,8 @@ class SongManager:
                             return name
                 dfd = open_dir_beneath(folder, None)
                 try:
-                    name = _claim(dfd, temp, f'{slug}.mp3', self._reserved(folder, dfd))
+                    name = _claim(dfd, temp, f'{slug}.mp3', self._reserved(folder, dfd), copy_ok=True)
+                    saved = True
                 finally:
                     os.close(dfd)
                 # hold the ids under this name at once, replacing anything stale there
@@ -542,8 +630,17 @@ class SongManager:
                                      lambda m: m.__setitem__(name, {'suno_id': suno_id, 'task_id': task_id}),
                                      set_aside_damaged=True)
                 return name
+        except OSError:
+            if written and not saved:  # paid for: a whole download is never dropped
+                dfd = open_dir_beneath(folder, None)
+                try:
+                    keep = _keep_download(dfd, temp, slug[:60], len(content) if expected is None
+                                          else expected, str(folder))
+                finally:
+                    os.close(dfd)
+            raise
         finally:
-            if self._taken('generated', temp):
+            if not keep and self._taken('generated', temp):
                 self._drop_name('generated', temp)  # our own unused temporary file
 
     def keep_for_deleted(self, filename, suno_id, entry):
@@ -743,6 +840,8 @@ class SongManager:
                 match = _DELETED_RE.match(disk)
                 if folder == source and match and match.group(1) == filename:
                     return disk, result['gone']
+            if any(s['reason'] == NO_SAFE_RENAME for s in result['skipped']):
+                raise ManagerError(NO_SAFE_RENAME, 409)
             raise OSError(errno.EIO, 'could not archive the file')
 
     def _pick(self, songs, ids, dead, skipped):
@@ -798,8 +897,9 @@ class SongManager:
             except OSError as e:
                 logger.error('could not archive %s: %s', item.id, e)
                 del state['deleted'][dead_id]
-                failed.append(asked)
-        skipped += [{'id': a, 'reason': 'That song could not be deleted.'} for a in dict.fromkeys(failed)]
+                failed.append((asked, NO_SAFE_RENAME if isinstance(e, NoSafeRename)
+                               else 'That song could not be deleted.'))
+        skipped += [{'id': a, 'reason': why} for a, why in dict(failed).items()]
         for source in SOURCES:
             names = [i.name for _, _, i, _, _ in done if i.source == source]
             if names:
@@ -869,6 +969,7 @@ class SongManager:
                 except OSError as e:
                     logger.error('could not restore %s: %s', item.id, e)
                     skipped.append({'id': asked, 'reason': clash if isinstance(e, FileExistsError)
+                                    else NO_SAFE_RENAME if isinstance(e, NoSafeRename)
                                     else 'That song could not be restored.'})
                     for left in song[n:]:  # still deleted: take the details back out
                         if left.id in kept:
