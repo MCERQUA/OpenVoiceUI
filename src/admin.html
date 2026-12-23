@@ -1080,7 +1080,7 @@ const Builder = {
   renderList(){
     // Desktop sidebar
     $('builder-agent-list').innerHTML=this.profiles.map(p=>
-      '<div class="agent-list-item'+(p.id===this.currentId?' active':'')+'" id="ali-'+p.id+'" data-a="'+esc(p.id)+'" onclick="Builder.selectAgent(this.dataset.a)">' +
+      '<div class="agent-list-item'+(p.id===this.currentId?' active':'')+'" id="ali-'+esc(p.id)+'" data-a="'+esc(p.id)+'" onclick="Builder.selectAgent(this.dataset.a)">' +
       '<div style="display:flex;align-items:center;gap:6px">' +
         '<div class="ali-name">'+esc(p.name)+'</div>' +
         (p.id===this.activeId?'<span style="font-size:9px;background:var(--green-dark);color:#fff;padding:1px 5px;border-radius:3px;font-weight:700">LIVE</span>':'') +
@@ -2367,7 +2367,7 @@ const Providers={
         '<div class="prov-col-hdr">'+label+(this.sel[type]?' <span style="font-size:10px;color:var(--green);font-weight:400">'+esc(this.sel[type])+'</span>':'')+'</div>'+
         '<div class="prov-list">'+
           items.map(p=>
-            '<div class="prov-item'+(this.sel[type]===p.id?' sel':'')+'" id="pi-'+type+'-'+p.id+'" data-a="'+esc(type)+'" data-b="'+esc(p.id)+'" onclick="Providers.select(this.dataset.a,this.dataset.b)">'+
+            '<div class="prov-item'+(this.sel[type]===p.id?' sel':'')+'" id="pi-'+esc(type)+'-'+esc(p.id)+'" data-a="'+esc(type)+'" data-b="'+esc(p.id)+'" onclick="Providers.select(this.dataset.a,this.dataset.b)">'+
               '<div class="prov-radio"></div>'+
               '<div style="flex:1;min-width:0">'+
                 '<div class="prov-info-name">'+esc(p.name)+'</div>'+

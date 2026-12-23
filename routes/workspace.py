@@ -7,6 +7,7 @@ GET /api/workspace/raw?path=<relative>      → raw file (images, PDFs, etc.)
 GET /api/workspace/tree?path=<relative>     → dirs only (for sidebar tree)
 """
 
+import errno
 import hashlib
 import os
 from pathlib import Path
@@ -277,7 +278,8 @@ def read_file():
     if target is None:
         return jsonify({'error': 'Invalid path'}), 400
 
-    if not target.exists():
+    # What browse does not list is not opened either.
+    if any(_is_hidden(part) for part in rel.split('/') if part) or not target.exists():
         return jsonify({'error': 'File not found'}), 404
 
     if target.is_dir():
@@ -420,9 +422,9 @@ def write_file():
         if base:
             try:
                 now = hashlib.sha256(target.read_bytes(max_bytes=MAX_FILE_SIZE)).hexdigest()
-            except UnsafePath:
-                raise
-            except (OSError, ValueError):
+            except (OSError, ValueError) as exc:
+                if isinstance(exc, UnsafePath) and exc.errno != errno.EFBIG:
+                    raise    # a symlink on the way: refused below
                 now = None   # gone, or grown past what could have been opened
             if now != base:
                 return jsonify({'error': 'The file changed since you opened it. Nothing was saved. '

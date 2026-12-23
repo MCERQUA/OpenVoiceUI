@@ -102,3 +102,8 @@ def test_every_dataset_value_a_handler_reads_is_on_its_element():
     uses = len(re.findall(r'\bon[a-z]+="[^"\n]*this\.dataset\.', PAGE))
     builder = len(re.findall(r"""\?'[\w.]+\(this\.dataset\.a\)'|:'[\w.]+\(this\.dataset\.a\)'""", PAGE))
     assert seen >= 60 and uses <= seen and builder == 2
+
+
+def test_ids_made_from_data_are_escaped():
+    assert 'id="ali-\'+esc(p.id)+\'"' in PAGE
+    assert 'id="pi-\'+esc(type)+\'-\'+esc(p.id)+\'"' in PAGE

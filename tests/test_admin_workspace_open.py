@@ -89,6 +89,29 @@ def test_save_is_refused_when_the_file_changed_since_it_was_opened(monkeypatch, 
     assert c.put(url, json={"content": "no hash, as before"}).status_code == 200
 
 
+def test_a_file_grown_past_the_limit_counts_as_changed(monkeypatch, tmp_path):
+    import routes.workspace as ws
+    app, listed, _ = _app(monkeypatch, tmp_path)
+    f = listed / "Uploads" / "a.txt"
+    f.write_text("one")
+    c = app.test_client()
+    opened = c.get("/api/workspace/read?path=Uploads/a.txt").get_json()["sha256"]
+    grown = "x" * (ws.MAX_FILE_SIZE + 1)
+    f.write_text(grown)
+    r = c.put("/api/workspace/file?path=Uploads/a.txt", json={"content": "mine", "base_sha256": opened})
+    assert r.status_code == 409 and r.get_json()["changed"] and f.read_text() == grown
+
+
+@pytest.mark.parametrize("name", [".env", ".git/config", "node_modules/a.js", "sub/.secret.txt"])
+def test_what_the_list_hides_is_not_opened(monkeypatch, tmp_path, name):
+    app, listed, _ = _app(monkeypatch, tmp_path)
+    f = listed / "Uploads" / name
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text("hidden")
+    r = app.test_client().get("/api/workspace/read", query_string={"path": "Uploads/" + name})
+    assert r.status_code == 404 and "content" not in r.get_json()
+
+
 def test_editor_in_the_browser():
     if not shutil.which("node"):
         if os.environ.get("CI"):
