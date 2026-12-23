@@ -1371,7 +1371,8 @@ connectAiradio();
                 if (String(this.currentPlaylist).startsWith('pl_') && !has(this.currentPlaylist)) {
                     this.currentPlaylist = 'generated';   // the chosen playlist was deleted
                 }
-                select.value = has(this.currentPlaylist) ? this.currentPlaylist : 'generated';
+                const want = this.currentPlaylist === 'library' ? 'music' : this.currentPlaylist;   // the same list under two names
+                select.value = has(want) ? want : 'generated';
             },
 
             // Play exactly this song (from the Songs popup). Called inside the tap, so
@@ -6246,6 +6247,7 @@ connectAiradio();
                     }
                 );
                 AgentActivityChip.show('🔇', 'Click Play Audio');
+                this._settleAfterReply();   // nothing is playing: do not stay on SPEAKING
             }
 
             _pcmBase64ToBytes(base64Pcm) {
