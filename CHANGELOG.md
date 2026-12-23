@@ -28,6 +28,9 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 - The music player looks and works as it did before the song manager; the manager opens from one small list button in it.
 - After a typed message the status goes back to READY when the answer is complete. It stayed on SPEAKING until a reload, and the 3D
   character neither danced nor sang.
+- A new song gets a quick cue sheet seconds after it is saved: tempo, beats, energy and sections, so the 3D character follows it at once.
+  Beats that are not certain are left out. The style asked for is now kept with the song. Needs numpy; without it the step stays off.
+- Song files: a second delete is refused, unclear paths get a clear answer, and a downloaded song that cannot be saved is kept.
 - Songs can be managed in a popup in the music player: search, select several, move them to a playlist or to "Other", rename, delete.
   Nothing is erased: a deleted song goes to "Deleted" and can be put back. "Other" songs stay out of the library and of shuffle.
   Saving song details is safe when several things happen at once, and a late download no longer overwrites a song or its new title.
