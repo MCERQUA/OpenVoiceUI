@@ -98,14 +98,14 @@ def test_rev10_glb_integrity_and_armpit_rig():
 
 def test_cache_busters_and_hooks_wired():
     idx = INDEX_HTML.read_text(encoding="utf-8")
-    assert "src/face/MascotFullFace.js?v=8" in idx
+    assert "src/face/MascotFullFace.js?v=11" in idx
     assert "src/app.js?v=36" in idx
 
     sw_src = SW_JS.read_text(encoding="utf-8")
     assert "const VERSION = 'v4';" in sw_src
 
     face_src = FACE_JS.read_text(encoding="utf-8")
-    assert "/src/face/mascot/engine.js?v=10" in face_src
+    assert "/src/face/mascot/engine.js?v=13" in face_src
     assert "/src/face/mascot/jambot-mascot.glb?v=6" in face_src
     assert "musicState" in face_src
     assert "setDanceStyle" in face_src

@@ -8,7 +8,9 @@
 import * as T from '../../src/face/mascot/three-lite.min.js?v=2';
 import { CaptureLayer } from '../../src/face/mascot/capture-layer.js';
 import { BodyLayer } from '../../src/face/mascot/body.js';
+import { ArmLayer } from '../../src/face/mascot/limbs.js';
 import fs from 'node:fs';
+const ENGINE = fs.readFileSync(new URL('../../src/face/mascot/engine.js', import.meta.url), 'utf8');
 
 const [danceJs, glbPath, scenarioJson] = process.argv.slice(2);
 const sc = JSON.parse(scenarioJson);
@@ -42,6 +44,8 @@ const gltf = await new Promise((res, rej) => loader.parse(buf.buffer.slice(buf.b
 const model = gltf.scene, bones = {};
 model.traverse((o) => { if (o.isBone) bones[o.name] = o; });
 const clips = new Map(gltf.animations.map((c) => [c.name, c]));
+// the recorded dances: a file of their own beside the model, animation only
+{ const f = new URL('../../src/face/mascot/jambot-dances.glb', import.meta.url); if (fs.existsSync(f)) { const b = fs.readFileSync(f), g = await new Promise((res, rej) => loader.parse(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength), '', res, rej)); for (const c of g.animations) clips.set(c.name, c); } }
 const mixer = new T.AnimationMixer(model);
 const loop = mixer.clipAction(clips.get('idle_breathe')); loop.setLoop(T.LoopRepeat, Infinity); loop.play();
 mixer.update(0);
@@ -68,7 +72,7 @@ const rig = {
   mpos: (b, out) => out.setFromMatrixPosition(b.matrixWorld).applyMatrix4(modelInv),
   mquat,
   rotateInChar(bone, q) { const pq = mquat(bone.parent, tmp.pq), d = tmp.d.copy(pq).invert().multiply(q).multiply(pq); bone.quaternion.premultiply(d); bone.updateMatrixWorld(true); },
-  setCapture(n, r) { return this.cap ? this.cap.setCapture(n, r) : false; },
+  setCapture(n, r, b) { return this.cap ? this.cap.setCapture(n, r, b) : false; },
 };
 if (useCapture) rig.cap = new CaptureLayer({ action: (n) => { const a = mixer.clipAction(clips.get(n)); a.setLoop(T.LoopRepeat, Infinity); return a; }, has: rig.has, fits: rig.fits, loop });
 else rig.setCapture = () => false;
@@ -84,7 +88,7 @@ function hullOf(bone, take) {
 }
 let headHull = null, chestHull = null; const out0 = {};
 if (sc.hulls) {
-  bones.Head.scale.setScalar(1.3); model.updateMatrixWorld(true);
+  bones.Head.scale.setScalar(+/HEAD_SCALE = ([\d.]+)/.exec(ENGINE)[1]); bones.Head.position.y -= +/HEAD_DROP = ([\d.]+)/.exec(ENGINE)[1]; model.updateMatrixWorld(true);
   headHull = hullOf(bones.Head, (m) => /monitor|screen/i.test(m.name) || /monitor/i.test(m.parent.name));
   const trunk = new Set(['Spine', 'Spine1', 'Spine2']);
   chestHull = hullOf(bones.Spine2, (m, i) => { if (!m.isSkinnedMesh) return false; const si = m.geometry.attributes.skinIndex, sw = m.geometry.attributes.skinWeight; let b = 0, bi = 0; for (let k = 0; k < 4; k++) if (sw.getComponent(i, k) > b) { b = sw.getComponent(i, k); bi = si.getComponent(i, k); } return trunk.has(m.skeleton.bones[bi].name); });
@@ -92,7 +96,29 @@ if (sc.hulls) {
   const q = new T.Vector3(); out0.probeHead = +(headHull.depth(headHull.mid(q)) * 100).toFixed(1); out0.probeChest = +(chestHull.depth(q.setFromMatrixPosition(bones.Spine1.matrixWorld)) * 100).toFixed(1);
 }
 const dance = new MusicDance();
-const body = dance.choreo ? new BodyLayer(rig) : null;
+const body = dance.choreo ? new BodyLayer(rig) : null, arms = body && !sc.bare && !sc.noArms ? new ArmLayer(rig) : null;
+if (sc.weights) {      // the helper bones' share of the skin
+  const w = out0.weights = { verts: 0, worst_sum: 0, shared: 0, bad_index: 0 };
+  model.traverse((m) => { if (!m.isSkinnedMesh) return; const I = m.geometry.attributes.skinIndex, W = m.geometry.attributes.skinWeight, B = m.skeleton.bones; for (let i = 0; i < I.count; i++) { let t = 0, h = false; for (let k = 0; k < 4; k++) { const x = W.getComponent(i, k), b = B[I.getComponent(i, k)]; t += x; if (!b) w.bad_index++; else if (x > 0 && /Turn\d$/.test(b.name)) h = true; } w.verts++; if (h) w.shared++; w.worst_sum = Math.max(w.worst_sum, Math.abs(t - 1)); } });
+}
+// what a viewer can see of an arm, read from the joints alone (hinge = the way the sleeve's elbow was made, from the bind pose)
+const HINGE = Object.fromEntries(['Left', 'Right'].map((s) => { const f = new T.Vector3(0, 1, 0).applyQuaternion(bones[s + 'ForeArm'].quaternion.clone()); const m = []; model.traverse((o) => { if (o.isSkinnedMesh && !m.length && o.skeleton.bones.includes(bones[s + 'Arm'])) m.push(o.skeleton); }); const k = m[0], a = k.boneInverses[k.bones.indexOf(bones[s + 'Arm'])], b = k.boneInverses[k.bones.indexOf(bones[s + 'ForeArm'])], q = new T.Quaternion(); a.clone().multiply(b.clone().invert()).decompose(new T.Vector3(), q, new T.Vector3()); f.set(0, 1, 0).applyQuaternion(q); return [s, new T.Vector3(0, 1, 0).cross(f).normalize()]; }));
+const LAST = {};
+// the same pose solved by a layer that remembers nothing: degrees between its hand and the one shown
+function fresh() { return arms.arms.map((a) => { const sv = [a.up, a.lo, a.hd, a.th, a.u0, a.u1, a.f1, a.f2].map((b) => [b, b.quaternion.clone()]), st = { roll: a.roll, at: a.at, live: a.live, stats: { ...a.stats } }; for (const [b, q] of before[a.s]) b.quaternion.copy(q); a.up.updateMatrixWorld(true); a.live = false; a.roll = 0; arms.arm(a, 0); const t = a.stats.twist; Object.assign(a, st); for (const [b, q] of sv) b.quaternion.copy(q); a.up.updateMatrixWorld(true); return Math.abs(t - a.stats.twist); }); }
+const before = {};
+function readArms() {
+  const D = 180 / Math.PI, at = (n) => new T.Vector3().setFromMatrixPosition(bones[n].matrixWorld), o = { wrist: [], turn: [], hinge: [], thumb: [] };
+  for (const [s, g] of [['Left', 1], ['Right', -1]]) {
+    const A = at(s + 'Arm'), E = at(s + 'ForeArm'), W = at(s + 'Hand'), u = E.clone().sub(A).normalize(), f = W.clone().sub(E).normalize(), q = new T.Quaternion().setFromRotationMatrix(new T.Matrix4().extractRotation(bones[s + 'Hand'].matrixWorld)), hd = new T.Vector3(0, 1, 0).applyQuaternion(q), palm = new T.Vector3(0, 0, 1).applyQuaternion(q), h = u.clone().cross(f), bent = Math.asin(Math.min(1, h.length())) * D > 25; h.normalize();
+    o.wrist.push(f.angleTo(hd) * D);
+    const uq = new T.Quaternion().setFromRotationMatrix(new T.Matrix4().extractRotation(bones[s + 'Arm'].matrixWorld)); o.hinge.push(bent ? HINGE[s].clone().applyQuaternion(uq).angleTo(h) * D : null);
+    // the palm's turn: bring the hand back in line with the forearm, then read the palm around it
+    palm.applyQuaternion(new T.Quaternion().setFromUnitVectors(hd, f)); const n = h.clone().multiplyScalar(g); o.turn.push(bent ? Math.atan2(new T.Vector3().crossVectors(n, palm).dot(f), n.dot(palm)) * D : (LAST[s] || 0)); LAST[s] = o.turn[o.turn.length - 1];
+    { const i1 = at(s + 'HandIndex1'), ac = i1.clone().sub(at(s + 'HandPinky1')).normalize(); o.thumb.push(at(s + 'HandThumb4').sub(i1).dot(ac) * 100); }      // cm the thumb's tip stands out beside the index finger
+  }
+  return o;
+}
 if (sc.force) dance.choreo.force(sc.force);
 const voiceAt = sc.voice || [];
 const tel = { active: true, track: 'sim.mp3', meta: sc.meta, bass: 0.55, subBass: 0.6, lowMid: 0.3, mid: 0.3, highMid: 0.2, treble: 0.2, fullBass: 0.55, energy: sc.energy, isBeat: false, beatCount: 0, bpm: sc.bpm, currentTime: sc.start ?? 10, duration: sc.duration || 180 };
@@ -122,8 +148,10 @@ for (let k = 0; k < lead + meas; k++) {
   model.updateMatrixWorld(true); modelInv.copy(model.matrixWorld).invert();
   if (body) {
     body.readClip(); const lw = loop.getEffectiveWeight(), P = pose.fade(pose.copy(blended, dance.pose || pose.zero(still)), dance.pose ? dance.danceW : 0);
-    if (!sc.bare) body.apply(P, dt, { clip: rig.cap && rig.cap.e > 0.002 && rig.cap.cur ? rig.cap.cur.getClip().name : '', fading: lw > 0.02 && lw < 0.98, arms: 1 });
+    if (!sc.bare) body.apply(P, dt, { clip: rig.cap && rig.cap.e > 0.002 && rig.cap.cur ? rig.cap.cur.getClip().name : '', fading: (lw > 0.02 && lw < 0.98) || !!(rig.cap && rig.cap.cur && rig.cap.changing), arms: 1, calm: dance.danceW * (sc.calm ?? dance.calm ?? 0) });
     if (!sc.bare && dance.performer) dance.performer.applyFingers(body, P, dance.danceW);
+    if (arms) { model.updateMatrixWorld(true); if (sc.fresh) for (const a of arms.arms) before[a.s] = [a.up, a.lo, a.hd, a.th].map((b) => [b, b.quaternion.clone()]); arms.update(dt); if (sc.twice) arms.update(0, true); if (sc.fresh) (out.fresh || (out.fresh = [])).push(fresh()); }
+    if (sc.arms) { model.updateMatrixWorld(true); (out.joints || (out.joints = [])).push(readArms()); }
     (out.move || (out.move = [])).push(dance.choreo.move);
   } else if (dance.danceW > 0.004) dance.applyPose(rig, X, Y, Z);
   model.updateMatrixWorld(true);
@@ -132,7 +160,7 @@ for (let k = 0; k < lead + meas; k++) {
     { const f = new T.Vector3(0, 0, 1).transformDirection(bones.Head.matrixWorld).transformDirection(modelInv); out.headYaw.push(Math.atan2(f.x, f.z) * 180 / Math.PI); out.headPitch.push(Math.asin(Math.max(-1, Math.min(1, f.y))) * 180 / Math.PI); }
     if (sc.hulls) { let a = -9, b = -9, an = '', bn = ''; for (const s of ['Left', 'Right']) for (const j of HANDPTS) { v.setFromMatrixPosition(bones[s + j].matrixWorld); const x = headHull.depth(v) * 100, y = chestHull.depth(v) * 100; if (x > a) { a = x; an = s + j; } if (y > b) { b = y; bn = s + j; } } let c = -9; for (const s of ['Left', 'Right']) c = Math.max(c, chestHull.depth(v.setFromMatrixPosition(bones[s + 'ForeArm'].matrixWorld)) * 100); (out.elbowInChest || (out.elbowInChest = [])).push(+c.toFixed(2)); (out.inHead || (out.inHead = [])).push(+a.toFixed(2)); (out.inChest || (out.inChest = [])).push(+b.toFixed(2)); }
     if (dance.performer) (out.gesture || (out.gesture = [])).push(dance.choreo.pw > 0.5 ? dance.performer.gesture : '');
-    out.capture.push(dance.capture); out.loopw.push(+loop.getEffectiveWeight().toFixed(3)); out.active.push(dance.active); out.weight.push(rig.cap ? +rig.cap.e.toFixed(3) : 0); out.rate.push(rig.cap ? +rig.cap.curRate.toFixed(3) : 1);
+    out.capture.push(dance.capture); out.loopw.push(+loop.getEffectiveWeight().toFixed(3)); out.active.push(dance.active); out.weight.push(rig.cap ? +rig.cap.e.toFixed(3) : 0); (out.offbeat || (out.offbeat = [])).push(rig.cap && rig.cap.cur && rig.cap.beat ? +rig.cap.off.toFixed(3) : null); out.rate.push(rig.cap ? +rig.cap.curRate.toFixed(3) : 1);
   }
 }
 Object.assign(out, out0); out.style = dance.style; out.state = dance.state();

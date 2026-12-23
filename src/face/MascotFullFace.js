@@ -18,8 +18,9 @@
 window.MascotFullFace = (function () {
     'use strict';
 
-    const ENGINE = '/src/face/mascot/engine.js?v=10';
+    const ENGINE = '/src/face/mascot/engine.js?v=13';
     const GLB = '/src/face/mascot/jambot-mascot.glb?v=6';
+    const DANCES = '/src/face/mascot/jambot-dances.glb?v=2';
 
     let _run = null, _token = 0, _status = 'idle', _error = '';
 
@@ -39,7 +40,7 @@ window.MascotFullFace = (function () {
         import(ENGINE)
             .then((m) => {
                 if (tok !== _token) return null;
-                return m.mount({ box: container, container: container.parentElement, glbUrl: GLB, reduced, t0 });
+                return m.mount({ box: container, container: container.parentElement, glbUrl: GLB, dancesUrl: DANCES, reduced, t0 });
             })
             .then((run) => {
                 if (!run) return;
