@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="page-icon" content="video">
+<title>JamBot moves</title>
+<style>html, body { margin: 0; background: #0d0f14; color: #e8eaf0; }</style>
+</head>
+<body>
+<!-- A canvas page that only loads the movement list that ships with the app (src/face/mascot/moves/), so it can never go stale. -->
+<main id="app">Loading</main>
+<script src="/src/face/MascotFullFace.js"></script>
+<script>
+  import('/src/face/mascot/moves/page.js')
+    .then((m) => m.mount(document.getElementById('app')))
+    .catch((e) => { document.getElementById('app').textContent = 'The movement list could not load: ' + (e && e.message); });
+</script>
+</body>
+</html>

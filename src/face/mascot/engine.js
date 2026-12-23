@@ -1290,6 +1290,86 @@ export async function mount(opts) {
     },
     /** test / demo hook: play a beat now (as if its reaction fired) */
     beat(name) { if (!BEATS[name]) return false; interrupt(); startBeat('click', sched.resolve(name)); return true; },
+    /** the movement list page (moves/page.js): every movement on demand, frozen or slowed, seen from any side. Never called by the app.
+     *  It takes over this one mounted character: nothing starts by itself afterwards. opts.before(dt) runs ahead of each frame. */
+    demo(opts) {
+      if (rig.demoApi) return rig.demoApi;
+      const view = { yaw: 0, hands: false }, cam = rig.camera;
+      let speed = 1, gesture = '', rest = '', pose = null, near = null, alone = false;
+      sched.request = () => false;                 // no idle fidgets, glances, dozing or click reactions of its own
+      // the clips too wide for a phone play as well (the viewer is here to see them); a hand sign is shown alone, with no recorded dance under it
+      rig.fits = (n) => !(alone && n.startsWith('dance_'));
+      const step = dance.step.bind(dance), update = rig.update.bind(rig), actStep = acting.step.bind(acting), draw = rig.render.bind(rig);
+      dance.step = (dt, busy, r) => { if (opts && opts.before) opts.before(dt * speed); if (speed > 0) step(dt * speed, busy, r); };
+      rig.update = (dt, still, d, a) => { if (speed > 0) update(dt * speed, still, d, a); };
+      acting.step = (dt, s) => {
+        if (speed <= 0 && pose) { acting.wantClip = ''; return pose; }
+        if (gesture) { acting.nextG = 1e9; if (!acting.ges || acting.ges.name !== gesture) acting._start(gesture, 1e9); }
+        if (rest) { acting.nextRest = 1e9; if (acting.rest !== rest) { acting.restPrev = acting.rest; acting.restPM = acting.restM; acting.rest = rest; acting.restM = acting.leg; acting.restK = 0; } }
+        return (pose = actStep(dt * speed, s));
+      };
+      const a = new Vector3(), b = new Vector3(), at = new Vector3(), pos = new Vector3(), quat = new Quaternion();
+      rig.render = () => {                          // he is turned (not the lights and not the camera), so every side is lit
+        const ch = rig.char, ry = ch.rotation.y, B = rig.bones;
+        ch.rotation.y = ry + view.yaw; ch.updateMatrixWorld(true);
+        const close = view.hands && B.LeftHandMiddle1 && B.RightHandMiddle1;
+        if (close) {
+          pos.copy(cam.position); quat.copy(cam.quaternion);
+          B.LeftHandMiddle1.getWorldPosition(a); B.RightHandMiddle1.getWorldPosition(b);
+          const tall = Math.max(0.3, (Math.abs(a.x - b.x) + 0.17) / cam.aspect, Math.abs(a.y - b.y) + 0.17);
+          a.add(b).multiplyScalar(0.5);
+          if (!near) near = { p: a.clone(), h: tall };
+          near.p.lerp(a, 0.25); near.h += (tall - near.h) * 0.25;
+          at.copy(near.p); cam.position.set(at.x, at.y, at.z + near.h / 2 / Math.tan((FOV / 2) * DEG)); cam.lookAt(at); cam.updateMatrixWorld();
+        }
+        draw();
+        if (close) { cam.position.copy(pos); cam.quaternion.copy(quat); cam.updateMatrixWorld(); }
+        ch.rotation.y = ry; ch.updateMatrixWorld(true);
+      };
+      const clear = () => { alone = false; gesture = ''; rest = ''; acting.ges = null; acting.nextG = 0.4; acting.nextRest = 1; dance.choreo.force(''); interrupt(); rig.timers.length = 0; rig.stopClip(); };
+      clear();
+      return (rig.demoApi = {
+        catalog: () => ({ clips: [...rig.clips.keys()], beats: BEATS, reactions: REACTIONS }),
+        /** play one recorded clip; returns its length in seconds (0 = there is no such clip) */
+        clip(name) {
+          if (!rig.has(name)) return 0;
+          clear();
+          const len = clipStepLen(name, { dur: [3, 3] }, rig.clipLen(name));
+          if (rig.loop && rig.loop.getClip().name === name) return rig.clipLen(name);
+          rig.play([name], { dur: len });
+          return len;
+        },
+        /** a whole chain (greet, hero, glance ...) as its reaction would play it */
+        beat(name) {
+          if (!BEATS[name]) return 0;
+          clear();
+          const steps = sched.resolve(name);
+          startBeat('click', steps);
+          return steps.reduce((s, x) => s + x.dur, 0);
+        },
+        /** a dance move ('cap:x' = a recorded dance, 'g:x' = a hand sign); it shows only while music telemetry is active */
+        move(name) { clear(); alone = name.startsWith('g:'); return dance.choreo.force(name); },
+        /** a talking gesture: shows while the app looks like it is speaking or thinking */
+        gesture(name) { clear(); gesture = name; },
+        /** where the hands rest while standing */
+        rest(name) { clear(); rest = name; },
+        stop: clear,
+        speed(k) { speed = Math.max(0, +k || 0); },
+        view(v) { Object.assign(view, v); if (!view.hands) near = null; return { ...view }; },
+        /** where the named bones are now (model space, metres): read by the page's tests */
+        bones(names) {
+          const v = new Vector3(), out = {};
+          rig.refreshModelInv();
+          for (const n of names) if (rig.bones[n]) { rig.mpos(rig.bones[n], v); out[n] = [+v.x.toFixed(4), +(v.y + rig.lift).toFixed(4), +v.z.toFixed(4)]; }
+          return out;
+        },
+        info: () => ({
+          clip: rig.oneShot ? rig.oneShot.getClip().name : '', capture: rig.cap && rig.cap.e > 0.05 ? rig.cap.name : '', danceWeight: +dance.danceW.toFixed(2),
+          move: dance.active ? dance.choreo.move : '', sign: dance.active && dance.choreo.pw > 0.5 ? dance.performer.gesture : '',
+          gesture: acting.ges ? acting.ges.name : '', rest: acting.rest, state: appState, time: +rig.time.toFixed(2),
+        }),
+      });
+    },
     musicState() { return dance.state(); },
     /** test hook (never called by the app): advance the rig `frames` steps of `dt` s without rendering, `hook(k)` may set
      *  window.__musicTelemetry first, and return each named bone's model-space position (metres, y above the floor) per step */

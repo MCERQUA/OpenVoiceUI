@@ -13,7 +13,7 @@
  * shows (never a blank).
  *
  * Exposes: window.MascotFullFace.start(container), .stop(), .setMood(), .setThinking(),
- *          ._state() and .beat(name) (test / demo hooks).
+ *          ._state(), .beat(name) and .demo() (test / demo hooks; the movement list page is mascot/moves/).
  */
 window.MascotFullFace = (function () {
     'use strict';
@@ -24,7 +24,8 @@ window.MascotFullFace = (function () {
 
     let _run = null, _token = 0, _status = 'idle', _error = '';
 
-    function start(container) {
+    /** opts.motion: move even when the system asks for less motion (the movement list page, where playing them is the point) */
+    function start(container, opts) {
         stop();
         if (!container) return;
         // exactly what the 'eyes' face does: the classic eyes are shown (also the loading / fallback state)
@@ -35,7 +36,7 @@ window.MascotFullFace = (function () {
 
         const tok = ++_token;
         const t0 = performance.now();
-        const reduced = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+        const reduced = !(opts && opts.motion) && !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
         _status = 'loading'; _error = '';
         import(ENGINE)
             .then((m) => {
@@ -71,9 +72,10 @@ window.MascotFullFace = (function () {
     function setDanceStyle(style) { return _run && _run.setDanceStyle ? _run.setDanceStyle(style) : false; }
 
     function setMove(name) { return _run && _run.setMove ? _run.setMove(name) : false; }   // test hook
+    function demo(opts) { return _run && _run.demo ? _run.demo(opts) : null; }   // movement list page (mascot/moves/)
     function actingState() { return _run && _run.actingState ? _run.actingState() : null; }
 
-    return { setMove, actingState, start, stop, setMood, setThinking, _state, beat, musicState, setDanceStyle, probe };
+    return { demo, setMove, actingState, start, stop, setMood, setThinking, _state, beat, musicState, setDanceStyle, probe };
 })();
 
 // Self-register with the FaceRenderer plugin system (same pattern as HaloSmokeFace / MonitorHeadFace)

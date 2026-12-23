@@ -1,0 +1,48 @@
+/* The movement list page (page.js). Dark, blue accent, phone first. */
+html:root { padding: 0 !important; height: auto; overflow: auto; }
+html:root body { padding: 16px !important; margin: 0; height: auto; min-height: 100%; overflow: visible; display: block; background: #0d0f14; color: #e8eaf0; font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+.jm button, .jm input, .jm textarea { font: inherit; color: inherit; }
+.jm button { min-height: 44px; min-width: 44px; padding: 0 12px; border: 1px solid #2f3442; border-radius: 10px; background: #1a1d26; cursor: pointer; }
+.jm button:focus-visible, .jm input:focus-visible, .jm textarea:focus-visible { outline: 2px solid #60a5fa; outline-offset: 1px; }
+.jm button[aria-pressed="true"] { background: #3b82f6; border-color: #3b82f6; color: #fff; }
+.jm-left { position: sticky; top: 0; z-index: 5; background: #0d0f14; padding-bottom: 8px; }
+.jm-stage { position: relative; height: 40vh; min-height: 260px; border-radius: 14px; overflow: hidden; background: radial-gradient(ellipse at 50% 30%, #222a3b, #10131b 75%); }
+.jm-stage .face-container { position: absolute; inset: 0; padding: 0; }
+.jm-drag { position: absolute; inset: 0; z-index: 30; touch-action: pan-y; cursor: ew-resize; }
+.jm-loading { position: absolute; left: 12px; right: 12px; top: 12px; z-index: 31; text-align: center; color: #b8bdcd; }
+.jm-views { position: absolute; left: 6px; right: 6px; bottom: 6px; z-index: 32; display: flex; gap: 6px; justify-content: center; }
+.jm-views button { background: rgba(20, 23, 32, 0.82); padding: 0 10px; font-size: 13px; }
+.jm-name { font-size: 18px; margin: 8px 0 2px; }
+.jm-looks { margin: 0 0 8px; color: #b8bdcd; font-size: 14px; min-height: 40px; }
+.jm-marks, .jm-transport { display: grid; gap: 8px; margin-top: 6px; }
+.jm-marks { grid-template-columns: 1fr 1fr; }
+.jm-transport { grid-template-columns: 1fr 1.4fr 1fr; }
+.jm .jm-marks button[data-verdict="good"][aria-pressed="true"] { background: #15803d; border-color: #22c55e; }
+.jm .jm-marks button[data-verdict="fix"][aria-pressed="true"] { background: #b45309; border-color: #f59e0b; }
+.jm .jm-transport .jm-primary { border-color: #3b82f6; background: #1d3a66; }
+.jm-note, .jm-search { display: block; width: 100%; box-sizing: border-box; padding: 10px 12px; border: 1px solid #2f3442; border-radius: 10px; background: #14171f; font-size: 16px; }
+.jm-note { resize: vertical; margin-top: 4px; }
+.jm-saved { min-height: 20px; margin: 2px 0; font-size: 13px; color: #86efac; }
+.jm-saved.bad { color: #fca5a5; }
+.jm-when { margin: 0 0 12px; }
+.jm-when dt { font-size: 12px; color: #8b90a3; }
+.jm-when dd { margin: 0; }
+.jm-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 8px; }
+.jm-row > span { min-width: 76px; color: #b8bdcd; }
+.jm-tempo input { flex: 1; min-width: 160px; height: 44px; accent-color: #3b82f6; }
+.jm-search { height: 44px; margin: 4px 0 8px; }
+.jm-filters button b { font-weight: 700; }
+.jm-list h2 { font-size: 13px; color: #8b90a3; margin: 14px 0 6px; }
+.jm .jm-item { display: flex; width: 100%; box-sizing: border-box; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; text-align: left; padding: 6px 12px; }
+.jm .jm-item[aria-current="true"] { border-color: #3b82f6; background: #172238; }
+.jm-item em { flex: none; font-style: normal; font-size: 12px; padding: 2px 8px; border-radius: 99px; }
+.jm-item em.good { background: #14532d; color: #bbf7d0; }
+.jm-item em.fix { background: #78350f; color: #fde68a; }
+@media (min-width: 900px) {
+  html:root body { padding: 20px !important; }
+  .jm { display: grid; grid-template-columns: minmax(0, 1fr) 420px; gap: 20px; height: calc(100vh - 40px); }
+  .jm-left { position: static; display: flex; flex-direction: column; min-height: 0; padding: 0; }
+  .jm-stage { flex: 1; height: auto; min-height: 0; }
+  .jm-right { overflow: auto; min-height: 0; padding-right: 4px; }
+  .jm-marks, .jm-transport, .jm-note { max-width: 560px; }
+}

@@ -27,7 +27,7 @@ const BODY_LEAD = 0.05;
 /** a silence shorter than this belongs to the performance; in a longer one he dances or plays */
 const GAP = 3;
 
-const STYLE = {
+export const STYLE = {
   //        meaning gestures at least this far apart, delivery ones, longest stretch without a stroke, travel time, follow the syllables
   rap: { gap: 0.58, flowGap: 0.4, fill: 0.95, travel: 0.43, pulse: 0.17, flow: ['chop', 'jab', 'pat', 'scoop', 'across', 'sideOut', 'twoChop'], hook: ['hype', 'slam', 'crowdPoint', 'bounceHigh', 'fistUp', 'twoChop'], long: ['armsWide', 'pullDown', 'reachHigh'], rest: ['settle', 'settleOpen'], off: ['counter', 'low', 'belt', 'counter'] },
   sing: { gap: 0.85, flowGap: 0.75, fill: 1.9, travel: 0.62, pulse: 0.34, flow: ['offer', 'sideHand', 'reach', 'heartOne', 'offerBoth', 'smooth'], hook: ['armsWide', 'reachHigh', 'offerBoth', 'offer', 'pullDown', 'reach'], long: ['reachHigh', 'armsWide', 'reach', 'pullDown'], rest: ['settleOpen', 'settle'], off: ['low', 'mic', 'chest', 'low'] },
