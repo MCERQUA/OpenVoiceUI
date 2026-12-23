@@ -7,6 +7,9 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 ## [Unreleased]
 
+- File Explorer: text previews and the folder tree work again. File contents, file names and folder names can no longer
+  run script in the page.
+- A newer default page no longer overwrites an installed one without keeping the old copy as a page version.
 - Canvas page PATCH (`/api/canvas/manifest/page/<id>`) no longer answers `ok` while dropping data: an unknown field name, a wrong
   type or an unreadable body is a 400, and manifest names it does not set are listed in `ignored`. `is_public: false` is always
   applied. `deliver_to_owner` (JSON boolean; `true` is admin only) and `voice_aliases` are accepted and saved.

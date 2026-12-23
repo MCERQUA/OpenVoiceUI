@@ -232,6 +232,8 @@ def browse():
     return jsonify({'path': rel_path, 'entries': entries})
 
 
+# Also served as /api/workspace/dirs, for the same reason as /read: routes/canvas.py answers /tree.
+@workspace_bp.route('/api/workspace/dirs')
 @workspace_bp.route('/api/workspace/tree')
 def tree():
     """Return only directories for the sidebar tree (one level deep)."""
