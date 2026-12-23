@@ -6,7 +6,7 @@
  * markup, and drives it through MascotFullFace.demo(). The catalogue comes from the movement code itself (catalog.js).
  *
  * Marks: canvas data file MARKS_FILE, one JSON object { updated, marks: { "<kind>:<name>": { verdict: "good"|"fix"|"", note, name, group, at } } }.
- * Nothing is kept in the browser.
+ * Saving is marks.js: only what changed is sent, and the server merges it. Nothing is kept in the browser.
  */
 import { MOVES, FEEL } from '../choreo.js?v=5';
 import { HANDS } from '../hands.js?v=2';
@@ -15,7 +15,8 @@ import { CLIPS } from '../dances.js?v=1';
 import { CONCEPTS, IDIOMS } from '../lyric-words.js?v=2';
 import { STYLE } from '../perform.js?v=5';
 import { NOTES } from './notes.js';
-import { GROUPS, groupOf, listIds, STATES } from './catalog.js';
+import { GROUPS, groupOf, listIds, nextIn, STATES } from './catalog.js';
+import { createMarks, saveLine } from './marks.js';
 
 export const MARKS_FILE = 'mascot-move-marks.json';
 const API = '/api/canvas/data/' + MARKS_FILE;
@@ -28,6 +29,7 @@ export const FACE_HTML = `<div class="face-container"><div class="face-box" id="
 const HTML = `
 <div class="jm">
   <section class="jm-left">
+    <div class="jm-pin">
     <div class="jm-stage">
       ${FACE_HTML}
       <span class="status-dot" id="status-dot" hidden></span>
@@ -37,17 +39,19 @@ const HTML = `
         <button data-view="front">Front</button><button data-view="side">Side</button><button data-view="back">Back</button><button data-view="hands" aria-pressed="false">Hands</button>
       </div>
     </div>
+      <div class="jm-marks">
+        <button data-verdict="good" aria-pressed="false" disabled>Good</button>
+        <button data-verdict="fix" aria-pressed="false" disabled>Needs fixing</button>
+      </div>
+      <div class="jm-trouble" role="alert" hidden><span></span><button data-retry>Try again</button></div>
+    </div>
     <div class="jm-now">
       <h1 class="jm-name">Movements</h1>
       <p class="jm-looks"></p>
-      <div class="jm-marks">
-        <button data-verdict="good" aria-pressed="false">Good</button>
-        <button data-verdict="fix" aria-pressed="false">Needs fixing</button>
-      </div>
       <div class="jm-transport">
         <button data-go="prev">Previous</button><button data-go="play" class="jm-primary">Play</button><button data-go="next">Next</button>
       </div>
-      <textarea class="jm-note" rows="2" maxlength="600" placeholder="Note: what looks wrong?" aria-label="Note about this movement"></textarea>
+      <textarea class="jm-note" rows="2" maxlength="600" placeholder="Note: what looks wrong?" aria-label="Note about this movement" disabled></textarea>
       <p class="jm-saved" role="status"></p>
     </div>
   </section>
@@ -110,7 +114,7 @@ export function whenFromCode(id, beats, reactions) {
 }
 
 async function css(urls) {
-  const texts = await Promise.all(urls.map((u) => fetch(u, { cache: 'no-cache' }).then((r) => (r.ok ? r.text() : ''))));
+  const texts = await Promise.all(urls.map((u) => fetch(u, { cache: 'no-cache' }).then((r) => (r.ok ? r.text() : '')).catch(() => '')));
   const s = document.createElement('style'); s.textContent = texts.join('\n'); document.head.appendChild(s);
 }
 
@@ -122,7 +126,6 @@ export async function mount(root) {
 
   const ui = { sel: '', filter: 'all', q: '', loop: true, speed: 1, playing: false, bpm: 104, ownBpm: false, yaw: 0, hands: false };
   let demo = null, ids = [], beats = {}, reactions = {};
-  let marks = {};
 
   // ── the music he hears (silent): a steady beat, published the way the app's visualizer publishes it ──
   const tel = (window.__musicTelemetry = { active: false });
@@ -203,61 +206,47 @@ export async function mount(root) {
   pad.addEventListener('pointermove', (e) => { if (drag) { ui.yaw = drag.yaw + (e.clientX - drag.x) * 0.014; view(); } });
   for (const ev of ['pointerup', 'pointercancel']) pad.addEventListener(ev, () => { drag = null; });
 
-  // ── marks on the server ──
+  // ── marks on the server (marks.js holds what is not confirmed yet) ──
   const askToken = () => { if (window.parent !== window) window.parent.postMessage({ type: 'canvas-action', action: 'request-auth-token' }, '*'); };
-  async function call(method, body) {
-    const opt = (token) => ({ method, cache: 'no-store', credentials: 'same-origin', body, headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(token ? { Authorization: 'Bearer ' + token } : {}) } });
-    let r = await fetch(API, opt(window._canvasAuthToken));
-    if (r.status === 401) { askToken(); await new Promise((res) => setTimeout(res, 900)); r = await fetch(API, opt(window._canvasAuthToken)); if (r.status === 401) r = await fetch(API, opt(null)); }
-    if (!r.ok) throw new Error(r.status === 401 ? 'sign in again' : 'server said ' + r.status);
+  async function request(method, body, { signal, keepalive } = {}) {
+    const url = method === 'POST' ? API + '?merge=1' : API;
+    const opt = (token) => ({ method, cache: 'no-store', credentials: 'same-origin', body, signal, keepalive, headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(token ? { Authorization: 'Bearer ' + token } : {}) } });
+    let r = await fetch(url, opt(window._canvasAuthToken));
+    if (r.status === 401) { askToken(); await new Promise((res) => setTimeout(res, 900)); r = await fetch(url, opt(window._canvasAuthToken)); if (r.status === 401) r = await fetch(url, opt(null)); }
+    if (!r.ok) throw new Error('refused');
     return r.json();
   }
-  const newer = (a, b) => { const out = { ...a }; for (const [k, v] of Object.entries(b || {})) if (!out[k] || String(v.at) >= String(out[k].at)) out[k] = v; return out; };
-  const said = (text, bad) => { const p = $('.jm-saved'); p.textContent = text; p.classList.toggle('bad', !!bad); };
-  let chain = Promise.resolve(), unsaved = false, loaded = false;
-  async function load() {
-    try { const d = await call('GET'); marks = newer(d.marks || {}, marks); loaded = true; said(''); } catch (e) { said('Could not read your marks (' + e.message + ').', true); }
-    paint(); list();
-  }
-  function store() {
-    unsaved = true; said('Saving');
-    chain = chain.then(async () => {
-      try {
-        const d = await call('GET');             // another tab or phone may have added marks: keep the newest of each
-        marks = newer(d.marks || {}, marks);
-        await call('POST', JSON.stringify({ updated: new Date().toISOString(), marks }));
-        unsaved = false; loaded = true; said('Saved'); list();
-      } catch (e) { said('NOT SAVED (' + e.message + '). Tap Good or Needs fixing again.', true); }
-    });
-    return chain;
-  }
-  function setMark(id, patch) {
-    const old = marks[id] || { verdict: '', note: '' }, n = NOTES[id] || [id];
-    marks[id] = { ...old, ...patch, name: n[0], group: (GROUPS.find((g) => g.key === groupOf(id.split(':')[0])) || {}).title, at: new Date().toISOString() };
-    paint(); list(); store();
-  }
+  let painted = false;
+  const store = createMarks({ request, changed: () => { if (painted) { paint(); list(); } } });
+  const about = (id) => ({ name: nameOf(id), group: (GROUPS.find((g) => g.key === groupOf(id.split(':')[0])) || {}).title });
   let noteT = null, noteFor = '';
   function flushNote() {
     if (!noteT) return;
     clearTimeout(noteT); noteT = null;
-    setMark(noteFor, { note: $('.jm-note').value.trim() });
+    store.set(noteFor, { note: $('.jm-note').value.trim() }, about(noteFor));
   }
   $('.jm-note').addEventListener('input', () => { noteFor = ui.sel; clearTimeout(noteT); noteT = setTimeout(flushNote, 700); });
   $('.jm-note').addEventListener('blur', flushNote);
   for (const b of $$('[data-verdict]')) b.addEventListener('click', () => {
-    if (!ui.sel) return;
+    const id = ui.sel, v = b.dataset.verdict;
+    if (!id) return;
     flushNote();
-    const v = b.dataset.verdict;
-    setMark(ui.sel, { verdict: marks[ui.sel] && marks[ui.sel].verdict === v && !unsaved ? '' : v, note: $('.jm-note').value.trim() });
+    // tapping the mark that is already saved takes it off again (a second tap while it is still being saved does not)
+    store.set(id, { verdict: store.of(id).verdict === v && !store.isPending(id, 'verdict') ? '' : v }, about(id));
   });
-  window.addEventListener('beforeunload', (e) => { if (noteT || unsaved) { flushNote(); e.preventDefault(); e.returnValue = ''; } });
+  $('[data-retry]').addEventListener('click', () => store.retry());
+  const going = () => { flushNote(); store.leave(); };
+  window.addEventListener('pagehide', going);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') going(); });
+  window.addEventListener('beforeunload', (e) => { flushNote(); const s = store.state(); if (s.waiting && s.failed) { e.preventDefault(); e.returnValue = ''; } });
 
   // ── the list ──
-  const verdict = (id) => (marks[id] && marks[id].verdict) || '';
+  const verdict = (id) => store.of(id).verdict;
   const nameOf = (id) => (NOTES[id] ? NOTES[id][0] : id.slice(id.indexOf(':') + 1) + ' (no description yet)');
   const looksOf = (id) => (NOTES[id] ? NOTES[id][1] : '');
-  const whenOf = (id) => [...whenFromCode(id, beats, reactions), NOTES[id] && NOTES[id][2]].filter(Boolean).join(' ') || 'Nothing in the app plays this now.';
-  const shown = () => ids.filter((id) => {
+  const whenOf = (id) => [...whenFromCode(id, beats, reactions), NOTES[id] && NOTES[id][2]].filter(Boolean).join(' ') || (demo ? 'Nothing in the app plays this now.' : '');
+  const ordered = () => GROUPS.flatMap((g) => ids.filter((id) => groupOf(id.split(':')[0]) === g.key));      // the whole list, top to bottom
+  const shown = () => ordered().filter((id) => {
     const f = ui.filter, v = verdict(id);
     if (f === 'fix' && v !== 'fix') return false; if (f === 'good' && v !== 'good') return false; if (f === 'open' && v) return false;
     const q = ui.q.trim().toLowerCase();
@@ -285,9 +274,13 @@ export async function mount(root) {
   function paint() {
     const id = ui.sel;
     if (id) { $('.jm-name').textContent = nameOf(id); $('.jm-looks').textContent = looksOf(id); $('.jm-when dd').textContent = whenOf(id); }
-    for (const b of $$('[data-verdict]')) b.setAttribute('aria-pressed', String(verdict(id) === b.dataset.verdict));
+    const m = store.of(id), st = store.state(), line = saveLine(st);
+    for (const b of $$('[data-verdict]')) { b.disabled = !st.loaded || !id; b.setAttribute('aria-pressed', String(m.verdict === b.dataset.verdict)); }
     const note = $('.jm-note');
-    if (document.activeElement !== note && !noteT) note.value = (marks[id] && marks[id].note) || '';
+    note.disabled = !st.loaded || !id;
+    if (document.activeElement !== note && !noteT) note.value = m.note;
+    $('.jm-saved').textContent = line.bad ? '' : line.text;
+    $('.jm-trouble').hidden = !line.bad; $('.jm-trouble span').textContent = line.bad ? line.text : '';
     $('[data-go="play"]').textContent = ui.playing ? 'Pause' : 'Play';
     for (const b of $$('[data-speed]')) b.setAttribute('aria-pressed', String(+b.dataset.speed === ui.speed));
     $('[data-loop]').setAttribute('aria-pressed', String(ui.loop));
@@ -296,14 +289,13 @@ export async function mount(root) {
   }
   function select(id) {
     flushNote();
-    ui.sel = id; said('');
-    $('.jm-note').value = (marks[id] && marks[id].note) || '';
+    ui.sel = id;
+    $('.jm-note').value = store.of(id).note;
     start(id); paint();
   }
   function step(d) {
-    const rows = shown(); if (!rows.length) return;
-    const i = rows.indexOf(ui.sel);
-    select(rows[i < 0 ? 0 : (i + d + rows.length) % rows.length]);
+    const id = nextIn(ordered(), shown(), ui.sel, d); if (!id) return;
+    select(id);
     const el = $('.jm-item[aria-current="true"]'); if (el && window.matchMedia('(min-width: 900px)').matches) el.scrollIntoView({ block: 'nearest' });
   }
   $('.jm-list').addEventListener('click', (e) => { const b = e.target.closest('.jm-item'); if (b) select(b.dataset.id); });
@@ -331,30 +323,41 @@ export async function mount(root) {
   (function blink() { setTimeout(() => { for (const e of eyes()) e.classList.add('blinking'); setTimeout(() => { for (const e of eyes()) e.classList.remove('blinking'); }, 150); blink(); }, 2000 + Math.random() * 4000); })();
 
   // ── start ──
-  list(); load();
+  // the list does not wait for him: everything the code and the descriptions name is there at once, and stays if he cannot be shown
+  ids = listIds({ moves: MOVES, hands: HANDS, gestures: GESTURES, rests: RESTS, dances: CLIPS, clips: [], beats: {}, states: STATES });
+  ids.push(...Object.keys(NOTES).filter((k) => /^(clip|chain|dance):/.test(k) && !ids.includes(k)));
+  painted = true; list(); paint(); store.load();
+  root.jm = { ui, select, ids: () => ids.slice(), marks: () => store.all(), loaded: () => store.state().loaded };      // for the page's tests
   const loading = $('.jm-loading');
-  face.start($('.face-box'), { motion: true });
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-  for (;;) {
-    const s = face._state();
-    if (s.status === 'fallback') { loading.textContent = 'The 3D character could not start here: ' + s.error; return; }
-    if (s.status === 'running') break;
-    await wait(150);
+  try {
+    face.start($('.face-box'), { motion: true });
+    for (let i = 0; ; i++) {
+      const s = face._state();
+      if (s.status === 'running') break;
+      if (s.status === 'fallback' || i > 400) throw new Error(s.error || 'no start');
+      await wait(150);
+    }
+    demo = face.demo({ before });
+    demo.speed(1);
+    view();
+    const fill = () => {
+      const c = demo.catalog(); beats = c.beats; reactions = c.reactions;
+      ids = listIds({ moves: MOVES, hands: HANDS, gestures: GESTURES, rests: RESTS, dances: CLIPS, clips: c.clips, beats, states: STATES });
+      return c.clips;
+    };
+    // the recorded dances arrive a moment after him
+    for (let i = 0; i < 100 && !Object.keys(CLIPS).every((n) => fill().includes(n)); i++) await wait(200);
+    fill(); list();
+    loading.hidden = true;
+    root.jm.demo = demo;
+    if (ui.sel) select(ui.sel); else select(ids.includes('clip:greet') ? 'clip:greet' : ids[0]);
+  } catch (e) {
+    console.warn('[moves] the character did not start', e);
+    loading.textContent = 'He could not be shown here. The list and your marks still work.';
+    $('.jm-stage').classList.add('jm-off');      // no stand-in face, and no controls for a character who is not there
+    for (const el of $$('[data-go="play"], [data-speeds] button, .jm-tempo input')) el.disabled = true;
+    if (!ui.sel) select(ids[0]); else paint();
   }
-  demo = face.demo({ before });
-  demo.speed(1);
-  view();
-  const fill = () => {
-    const c = demo.catalog(); beats = c.beats; reactions = c.reactions;
-    ids = listIds({ moves: MOVES, hands: HANDS, gestures: GESTURES, rests: RESTS, dances: CLIPS, clips: c.clips, beats, states: STATES });
-    list();
-    return c.clips;
-  };
-  // the recorded dances arrive a moment after him
-  for (let i = 0; i < 100 && !Object.keys(CLIPS).every((n) => fill().includes(n)); i++) await wait(200);
-  fill();
-  loading.hidden = true;
   root.dataset.ready = '1';
-  root.jm = { ui, select, demo, ids: () => ids.slice(), marks: () => marks, loaded: () => loaded };      // for the page's tests
-  if (!ui.sel) select(ids.includes('clip:greet') ? 'clip:greet' : ids[0]);
 }

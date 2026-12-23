@@ -132,6 +132,6 @@ def test_page_imports_the_same_module_versions_as_the_engine():
 def test_page_keeps_nothing_in_the_browser_and_saves_through_the_canvas_data_route():
     page = (MOVES_DIR / "page.js").read_text(encoding="utf-8")
     assert not re.search(r"localStorage|sessionStorage|indexedDB", page)
-    assert "'/api/canvas/data/' + MARKS_FILE" in page
+    assert "'/api/canvas/data/' + MARKS_FILE" in page and "'?merge=1'" in page
     html = (ROOT / "tools" / "face-mascot" / "canvas" / "jambot-moves.html").read_text(encoding="utf-8")
     assert "/src/face/mascot/moves/page.js" in html and "/src/face/MascotFullFace.js" in html

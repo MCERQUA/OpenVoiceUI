@@ -24,4 +24,10 @@ export function listIds(from) {
   add('talk', Object.keys(from.gestures));
   return out;
 }
+/** the movement Next (d = 1) or Previous (d = -1) goes to: from sel's place in the whole list, to the next one the filter shows */
+export function nextIn(order, shown, sel, d) {
+  const show = new Set(shown), n = order.length, at = order.indexOf(sel), from = at >= 0 ? at : d > 0 ? -1 : n;
+  for (let i = 1; i <= n; i++) { const id = order[(((from + d * i) % n) + n) % n]; if (show.has(id)) return id; }
+  return '';
+}
 export const STATES = ['idle', 'listening', 'thinking', 'speaking'];

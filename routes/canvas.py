@@ -6,6 +6,7 @@ and manifest management helpers that other modules (e.g. server.py's
 conversation handler) need via direct import.
 """
 
+import fcntl
 import hashlib
 import html as html_module
 import json
@@ -50,7 +51,7 @@ from services.safe_open import Anchored  # noqa: E402
 # sees the route's real file I/O (tests/test_biz_crt_matrix.py follows module globals only).
 import services.canvas_storage_findings as _storage_findings  # noqa: E402
 from services.safe_open import (
-    UnsafePath, open_beneath as safe_open_beneath, open_dir_beneath as safe_open_dir_beneath,
+    UnsafePath, atomic_write_beneath, open_beneath as safe_open_beneath, open_dir_beneath as safe_open_dir_beneath,
     read_fd as safe_read_fd, split_rel as safe_split_rel, write_beneath as safe_write_beneath)
 CANVAS_SSE_PORT = int(os.getenv('CANVAS_SSE_PORT', '3030'))
 CANVAS_SESSION_PORT = int(os.getenv('CANVAS_SESSION_PORT', '3002'))
@@ -2768,9 +2769,78 @@ def _ovu_merge_preserve(base, incoming):
     return incoming
 
 
+def _merge_keys(base, incoming):
+    """Objects merge key by key; anything else (an empty string too) replaces what was there."""
+    if isinstance(base, dict) and isinstance(incoming, dict):
+        out = dict(base)
+        for k, v in incoming.items():
+            out[k] = _merge_keys(base[k], v) if k in base else v
+        return out
+    return incoming
+
+
+_MERGE_LOCK_WAIT_S = 5.0
+
+
+def _canvas_data_merge(target, data):
+    """POST ...?merge=1: merge the sent object into the stored one and return the result.
+
+    The read and the write happen under an flock on the file's folder, so two devices, or two
+    worker processes, cannot each write over what the other just saved (a folder needs no lock
+    file, so there is nothing whose owner or mode could shut a writer out). A stored file that
+    cannot be read or parsed is left exactly as it is: treating it as empty would throw it away.
+    """
+    if not isinstance(data, dict):
+        return jsonify({'error': 'merge needs a JSON object'}), 400
+    parent_rel = target.rel.rsplit('/', 1)[0]
+    lock_fd = safe_open_dir_beneath(target.root, parent_rel)
+    try:
+        deadline = time.monotonic() + _MERGE_LOCK_WAIT_S
+        while True:
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() > deadline:      # never hang a worker on a held lock
+                    return jsonify({'error': 'busy, try again'}), 503
+                time.sleep(0.02)
+        raw, stored = None, {}
+        try:
+            raw = target.read_bytes(max_bytes=32 * 1024 * 1024)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:                       # UnsafePath included
+            logger.error(f'canvas_data merge: cannot read {target.name}: {exc}')
+            return jsonify({'error': 'the stored file cannot be read; nothing was changed'}), 409
+        if raw is not None:
+            try:
+                stored = json.loads(raw.decode('utf-8'))
+            except ValueError:
+                stored = None
+            if not isinstance(stored, dict):
+                logger.error(f'canvas_data merge: {target.name} is not a JSON object; left alone')
+                return jsonify({'error': 'the stored file is damaged; nothing was changed'}), 409
+            try:                                     # at most one copy an hour, none ever removed
+                backup = Anchored(target.root, f'{parent_rel}/.backups/{target.stem}.merge-{datetime.now():%Y%m%dT%H}.json')
+                if not backup.exists():
+                    backup.atomic_write_bytes(raw, create_dirs=True)
+            except OSError as exc:
+                logger.warning(f'canvas_data merge backup failed (non-fatal): {exc}')
+        merged = _merge_keys(stored, data)
+        # atomic (a reader never sees half a file) and 0666 like canvas pages, so the agent,
+        # another uid, can still edit it in place
+        atomic_write_beneath(target.root, target.rel, json.dumps(merged, indent=2).encode('utf-8'),
+                             mode=0o666, fsync=True)
+        return jsonify(merged)
+    finally:
+        os.close(lock_fd)                            # closing releases the lock
+
+
 @canvas_bp.route('/api/canvas/data/<path:filename>', methods=['POST'])
 def canvas_data_write(filename):
-    """Write JSON data from canvas pages (e.g. approval actions)."""
+    """Write JSON data from canvas pages (e.g. approval actions).
+
+    With ?merge=1 the sent object is merged into the stored one (_canvas_data_merge)."""
     if not filename.endswith('.json'):
         return jsonify({'error': 'only .json files'}), 400
     data = request.get_json(silent=True)
@@ -2786,6 +2856,8 @@ def canvas_data_write(filename):
         # swapped target symlink is refused; review 2 of PR #597, H-C).
         parent_rel = target.rel.rsplit('/', 1)[0]
         Anchored(target.root, parent_rel).mkdir(parents=True, exist_ok=True)
+        if request.args.get('merge') == '1':
+            return _canvas_data_merge(target, data)
         # Scoped protection for the website-setup record: timestamped backup + a merge
         # that never blanks already-populated fields (prevents a full-record save from
         # wiping the stitch design block). All other canvas data keys keep replace.

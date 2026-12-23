@@ -14,7 +14,7 @@
 <script>
   import('/src/face/mascot/moves/page.js')
     .then((m) => m.mount(document.getElementById('app')))
-    .catch((e) => { document.getElementById('app').textContent = 'The movement list could not load: ' + (e && e.message); });
+    .catch((e) => { console.warn(e); document.getElementById('app').textContent = 'The movement list could not load. Check your connection and reload the page.'; });
 </script>
 </body>
 </html>
