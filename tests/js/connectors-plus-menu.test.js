@@ -42,7 +42,11 @@ async function run() {
   check('the menu, its window and its messages open above the chat panel', chat > 0 && pop > chat && win > pop && toast > win, 'layers: ' + [chat, pop, win, toast]);
 
   const phone = menuCss.slice(menuCss.indexOf('@media (max-width: 760px)'));
-  check('the menu keeps its desktop size on a phone', !/\.cm-popover \{[^}]*(left|right|stretch)/.test(phone) && !/\.cm-panel[^{]*\{[^}]*width/.test(phone), 'the phone rules widen the menu');
+  check('the menu keeps its desktop size on a phone', !/\.cm-popover \{[^}]*(left|right|stretch)/.test(phone) && !/\.cm-tree-panel[^{]*\{[^}]*width/.test(phone), 'the phone rules widen the menu');
+  check('connectors come first and the quick actions are one row under them, in one box',
+    (menuJs.match(/class="cm-tree-panel"/g) || []).length === 1 && !/class="cm-panel"|toggle-tree/.test(menuJs) &&
+    menuJs.indexOf('class="cm-tree-scroll"') < menuJs.indexOf('class="cm-quick-row"') &&
+    ['upload', 'toggle-mode', 'toggle-canvas'].every((a) => menuJs.includes("quick('" + a + "'")), 'the menu is not one box with connectors first');
 
   check('index.html loads ConnectorsMenu.css and ConnectorsMenu.js',
     indexHtml.includes('src/ui/connectors/ConnectorsMenu.css') &&
@@ -175,6 +179,13 @@ async function run() {
     serverState.github.enabled === false &&
     ctrl.model.connectors.find((c) => c.id === 'github').enabled === false,
     'toggle sync failed');
+
+  // The list in the menu: a connected app stands at the top with its switch, and only there
+  const body = ctrl._renderTreeBody(ctrl.model.connectors.filter((c) => c.connected));
+  const times = (text) => body.split(text).length - 1;
+  check('a connected app is listed once, an unconnected one stays under its category',
+    times('data-cm-toggle="github"') === 1 && times('data-cm-connect="supabase_connect"') === 1 && !/data-cm-connect="github"/.test(body),
+    'github ' + times('data-cm-toggle="github"') + ', supabase ' + times('data-cm-connect="supabase_connect"'));
 
   // Guided setup negative control: unconfigured connector does NOT hit /connect
   const guidedRes = await ctrl.connectOAuth('netlify_connect');
