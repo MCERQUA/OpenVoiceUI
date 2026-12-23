@@ -172,3 +172,25 @@ console.log('OK');"""], capture_output=True, text=True, timeout=60)
     assert sum(min((x - mid) % 15, (mid - x) % 15) <= 1 for x in phase) >= 0.9 * len(phase), phase
     at, beats = pops(100)      # slower: two normal ones and four quick ones in a bar
     assert 1.35 <= len(at) / beats <= 1.6, (len(at), beats)
+
+
+def test_he_sings_songs_without_word_times():
+    # a cue sheet that knows a singer moves the mouth with the voice; no singer, a solo or silence keeps it closed
+    r = subprocess.run(["node", "--no-warnings", "--input-type=module", "-e", f"""
+import assert from 'node:assert/strict';
+import {{ MusicDance }} from 'file://{MASCOT}/music-dance.js';
+const rig = {{ bones: {{}}, oneShot: null, has: () => true, fits: () => true, play: () => 0, rot() {{}}, setCapture: () => false }};
+const beats = Array.from({{ length: 200 }}, (_, i) => i * 0.6);
+async function mouth(vocals, mid, leads) {{
+  globalThis.fetch = async (u) => (u.includes('song-cues') ? {{ ok: true, json: async () => ({{ v: 1, duration: 120, bpm: 100, beats, instruments: {{ vocals }}, leads: leads || [] }}) }} : {{ ok: false }});
+  const tel = {{ active: true, track: 'a.mp3', meta: {{ genre: 'Country guitar' }}, bass: 0.4, subBass: 0.4, lowMid: 0.3, mid: 0, highMid: 0.2, treble: 0.2, fullBass: 0.4, energy: 0.4, isBeat: false, beatCount: 1, bpm: 100, currentTime: 20, duration: 120 }};
+  globalThis.window = {{ __musicTelemetry: tel }}; const d = new MusicDance(), out = []; d.step(1 / 30, false, rig); await new Promise((r) => setTimeout(r, 20));
+  for (let i = 0; i < 300; i++) {{ tel.currentTime += 1 / 30; tel.mid = mid(i / 30); d.step(1 / 30, false, rig); if (i > 60) out.push(window.__mascotSingAmp); }}
+  return out;
+}}
+const voice = (t) => 0.4 + 0.15 * Math.sin(t * Math.PI * 2 * 3);      // three syllables a second
+const sung = await mouth(0.9, voice), opens = sung.filter((v, i) => i && v >= 0.45 && sung[i - 1] < 0.45).length;
+assert.ok(Math.max(...sung) > 0.6 && Math.min(...sung) < 0.3, [Math.min(...sung), Math.max(...sung)]); assert.ok(opens >= 20 && opens <= 26, 'opens ' + opens);
+assert.equal(Math.max(...await mouth(0.05, voice)), 0, 'an instrumental'); assert.equal(Math.max(...await mouth(0.9, voice, [{{ t0: 15, t1: 60, inst: 'guitar' }}])), 0, 'a solo'); assert.equal(Math.max(...await mouth(0.9, () => 0.02)), 0, 'silence');
+console.log('OK');"""], capture_output=True, text=True, timeout=60)
+    assert "OK" in r.stdout, r.stderr[-900:]
