@@ -110,7 +110,8 @@ def aligned_path(audio_id: str) -> Path:
     return CACHE_DIR / ALIGNED_DIRNAME / f'{safe}.json'
 
 
-def save_aligned(audio_id: str, task_id: str, aligned: list, filename: str = '') -> None:
+def save_aligned(audio_id: str, task_id: str, aligned: list, filename: str = '',
+                 extra: dict | None = None) -> None:
     """Keep the raw word timings Suno was paid to produce, keyed by audioId (atomic).
 
     WHY: the sing-along cache stores only derived `lines`, so a second caller that wanted the
@@ -122,9 +123,14 @@ def save_aligned(audio_id: str, task_id: str, aligned: list, filename: str = '')
     try:
         _c(p).atomic_write_text(json.dumps({'audio_id': audio_id, 'task_id': task_id,
                                             'filename': filename or None, 'saved': _now_iso(),
-                                            'alignedWords': aligned}), create_dirs=True)
+                                            'alignedWords': aligned, **(extra or {})}), create_dirs=True)
     except OSError as exc:
         logger.warning(f'suno aligned words not saved ({p}): {exc}')
+
+
+def extra_from(data: dict) -> dict:
+    """What else the same paid answer carries (loudness curve, alignment score): keep it too."""
+    return {k: data[k] for k in ('waveformData', 'hootCer') if data.get(k) is not None}
 
 
 def load_aligned(audio_id: str) -> list | None:
@@ -371,10 +377,11 @@ def saved_result(filename: str, audio_id: str) -> dict | None:
     return None
 
 
-def record_paid_result(*, task_id: str, audio_id: str, filename: str, aligned: list, via: str) -> None:
+def record_paid_result(*, task_id: str, audio_id: str, filename: str, aligned: list, via: str,
+                       extra: dict | None = None) -> None:
     """After ANY paid fetch outside fetch_once (the explicit action): keep the words and mark the
     clip handled so the generation leg and the host sync do not buy it again."""
-    save_aligned(audio_id, task_id, aligned, filename)
+    save_aligned(audio_id, task_id, aligned, filename, extra)
     try:
         marker_path(audio_id).parent.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
@@ -453,7 +460,7 @@ def fetch_once(*, task_id: str, audio_id: str, filename: str, lyrics: str = '',
                     state = 'instrumental'              # Suno: nothing to align
                 else:
                     n_aligned = len(aw)
-                    save_aligned(audio_id, task_id, aw, filename)     # paid for: keep it
+                    save_aligned(audio_id, task_id, aw, filename, extra_from(data))     # paid for: keep it
                     lines = lines_from_aligned(aw)
                     if not lines:
                         state = 'instrumental'          # only [Section] tags aligned
@@ -491,11 +498,16 @@ def _start_background(fn, name: str):
     return t
 
 
-def schedule(**kwargs):
+def schedule(*, then=None, **kwargs):
     """Run fetch_once() off the request thread. Song delivery never waits on it."""
     def _run():
         try:
             fetch_once(**kwargs)
         except Exception:  # noqa: BLE001
             logger.exception('suno lyrics background fetch crashed')
+        if then:
+            try:
+                then()
+            except Exception:  # noqa: BLE001
+                logger.exception('suno lyrics follow-up crashed')
     return _start_background(_run, name=f"suno-lyrics-{str(kwargs.get('audio_id', ''))[:8]}")

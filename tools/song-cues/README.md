@@ -25,5 +25,9 @@ says is refused.
 Sheets carry numbers and fixed labels only (no lyrics, titles or prompts).
 `sections[].kind` is null where only audio was available and it cannot say verse or hook.
 
+Quick sheets: `services/quick_cues.py` writes one (`"made_by":"quick"`, ffmpeg + numpy, in the app) when a Suno
+song is saved or a song is uploaded: tempo and beats (left out when uncertain), energy, lyric-mark sections, no
+leads. `make_cues.py --missing` still replaces it.
+
 New songs: `routes/suno.py` leaves `song-cues/requests/<slug>.json`. A scheduled job run by the operator, outside
 this repo, takes those records to the analysis box, runs these scripts and installs the sheets.

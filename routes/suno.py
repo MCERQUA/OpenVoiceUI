@@ -39,6 +39,7 @@ from flask import Blueprint, jsonify, request
 from services.paths import GENERATED_MUSIC_DIR
 from services import song_cues
 from services import suno_lyrics
+from services import quick_cues
 from services.suno_prompt_sanitizer import sanitize_suno_inputs, sanitize_suno_payload
 from services.safe_open import Anchored  # no-follow I/O under agent-writable roots
 from services.paths import CANVAS_PAGES_DIR as _CANVAS_ROOT  # stems live in canvas-pages/_data
@@ -218,8 +219,9 @@ def _schedule_lyrics_fetch(task_id: str, audio_id: str, filename: str, lyrics: s
     services/suno_lyrics.py's per-audioId marker makes the second leg a no-op. Every
     get-timestamped-lyrics call is paid — see that module's header."""
     song_cues.request(filename, GENERATED_MUSIC_DIR / filename)  # own try inside: never raises
+    then = quick_cues.on_song_saved(GENERATED_MUSIC_DIR / filename, kind)
     try:
-        suno_lyrics.schedule(task_id=task_id, audio_id=audio_id, filename=filename,
+        suno_lyrics.schedule(then=then, task_id=task_id, audio_id=audio_id, filename=filename,
                              lyrics=lyrics or '', instrumental=bool(instrumental), kind=kind,
                              api_key=SUNO_API_KEY, receipt=_provider_receipt)
     except Exception as exc:  # never let this touch song delivery
@@ -426,7 +428,7 @@ def _load_generated_metadata() -> dict:
 def _add_song_to_metadata(filename: str, title: str, prompt: str, style: str,
                           duration: float = 0, song_id: str = '',
                           kind: str = 'song', extra: dict = None,
-                          task_id: str = '') -> None:
+                          task_id: str = '', suno_tags: str = '') -> None:
     """Write a new song entry to generated_metadata.json in the format music.py expects.
 
     `kind` is 'song' (full track) or 'jingle' (10-15s logo jingle). `extra` is merged
@@ -450,12 +452,20 @@ def _add_song_to_metadata(filename: str, title: str, prompt: str, style: str,
     }
     if extra:
         entry.update(extra)
+    # The style text that was asked for (else Suno's own description of the result). Not shown
+    # anywhere and no part of `genre`, which is only a guess: the quick cue sheet reads it.
+    asked = (style if style != 'sfx' else '').strip()
+    if asked or suno_tags:
+        entry['style_prompt'] = (asked or suno_tags.strip())[:500]
+
     def mutate(metadata):
         # NEVER lose Suno ids: if a previous entry for this filename already carries a
         # non-empty task_id / suno_id and the incoming write would blank it, keep the
         # old value. (2026-07-14: a metadata rewrite path blanked task_id on same-day
         # tracks, killing vocal-stem separation for them.)
         prev = metadata.get(filename) or {}
+        if not asked and prev.get('style_prompt'):
+            entry['style_prompt'] = prev['style_prompt']
         for id_key in ('task_id', 'suno_id'):
             if not entry.get(id_key) and prev.get(id_key):
                 entry[id_key] = prev[id_key]
@@ -1444,6 +1454,7 @@ def _action_status(job_id: str):
                                 kind=kind,
                                 extra=extra,
                                 task_id=task_id,
+                                suno_tags=song.get('tags', ''),
                             )
                             # audioId is the clip's own id — never the task_id fallback.
                             _schedule_lyrics_fetch(task_id, song.get('id', ''), filename,
@@ -2006,7 +2017,8 @@ def _paid_timestamped_lyrics(task_id: str, audio_id: str, src: dict, _log: dict)
                               'aligned_words': len(_aw) or None,
                               'credits': suno_lyrics.credits_from(data)})
         suno_lyrics.record_paid_result(task_id=task_id, audio_id=audio_id, filename=src['filename'],
-                                       aligned=_aw, via='action')
+                                       aligned=_aw, via='action', extra=suno_lyrics.extra_from(_d))
+        quick_cues.add_sections(src['filename'])
         _provider_receipt('timestamped_lyrics')
         return jsonify({
             'action': 'timestamped_lyrics',
@@ -3354,7 +3366,7 @@ def suno_callback():
 
                                 _add_song_to_metadata(filename, song_title, prompt, style,
                                                       duration, song_id, kind=kind, extra=extra,
-                                                      task_id=task_id)
+                                                      task_id=task_id, suno_tags=song.get('tags', ''))
                                 # The job may live in another worker's memory; then the
                                 # "[Instrumental]" lyrics are the instrumental signal.
                                 _schedule_lyrics_fetch(task_id, song.get('id', ''), filename,

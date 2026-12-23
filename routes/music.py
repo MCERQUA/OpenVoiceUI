@@ -36,6 +36,7 @@ from routes.static_files import _safe_path
 # ---------------------------------------------------------------------------
 
 from services import song_cues
+from services import quick_cues
 from services.paths import DB_PATH, MUSIC_DIR, GENERATED_MUSIC_DIR
 from services.safe_open import Anchored, UnsafePath  # no-follow I/O (agent-writable dirs)
 from services.song_manager import ManagerError, SongManager
@@ -1005,6 +1006,7 @@ def upload_music():
     except (OSError, UnsafePath):
         return jsonify({"error": "Cannot save that file name"}), 400
 
+    quick_cues.on_song_saved(MUSIC_DIR / safe_name)  # background; never raises
     return jsonify({
         "status": "success",
         "filename": safe_name,

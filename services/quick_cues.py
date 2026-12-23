@@ -1,0 +1,277 @@
+"""A quick cue sheet (schema v1, tools/song-cues) for a song the moment it is saved or uploaded.
+
+Tempo, beats, energy and accents come from services/quick_dsp.py (ffmpeg + numpy); sections come from the
+lyric [Verse]/[Chorus] marks timed by the word timings. It does not separate instruments, so it names no
+lead. An uncertain tempo is left out: the character then listens live, which beats a wrong beat.
+
+A sheet made here says "made_by": "quick". A sheet of the heavy job (no such mark) is never overwritten.
+One song at a time, in a niced subprocess with a time limit; nothing here delays or fails a song.
+"""
+import importlib.util
+import json
+import logging
+import os
+import queue
+import re
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+from services import song_cues, suno_lyrics
+from services.paths import APP_ROOT, CANVAS_PAGES_DIR, DB_PATH, GENERATED_MUSIC_DIR, MUSIC_DIR
+from services.safe_open import Anchored
+
+logger = logging.getLogger(__name__)
+
+DSP = Path(__file__).with_name('quick_dsp.py')
+TIME_LIMIT_S = 180
+MARK = 'quick'
+
+_queue: queue.Queue = queue.Queue(maxsize=200)
+_queued: set = set()
+_guard = threading.Lock()      # the queue bookkeeping
+_write = threading.Lock()      # every read-then-write of a sheet
+_worker = None
+_cuelib = None
+_available = None
+
+
+def cuelib():
+    global _cuelib
+    if _cuelib is None:
+        spec = importlib.util.spec_from_file_location('song_cuelib', APP_ROOT / 'tools' / 'song-cues' / 'cuelib.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _cuelib = module
+    return _cuelib
+
+
+def _sheet_path(filename: str) -> Path:
+    return song_cues.CUES_DIR / f'cues-{song_cues.slugify(filename)}.json'
+
+
+def _read_json(root, path, limit=8 * 1024 * 1024) -> dict:
+    """A JSON object from an agent-writable folder, read no-follow. {} when absent or bad."""
+    try:
+        if not path.is_file():
+            return {}
+        value = json.loads(Anchored(root, path).read_bytes(max_bytes=limit))
+        return value if isinstance(value, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _may_write(path: Path, audio: Path, size: int) -> bool:
+    """False when the sheet there is already good, or belongs to another song of the same name."""
+    if not path.exists():
+        return True
+    old = _read_json(CANVAS_PAGES_DIR, path)
+    if not old:
+        return False                      # unreadable: not ours to replace
+    owned = old.get('src_bytes')
+    if owned == size:
+        return False
+    for folder in (GENERATED_MUSIC_DIR, MUSIC_DIR):
+        other = folder / audio.name
+        if other != audio and other.is_file() and other.stat().st_size == owned:
+            return False
+    # a sheet with no size is the heavy job's and stays; a stale one (name reused) is set aside below
+    return old.get('made_by') == MARK or owned is not None
+
+
+def _song_facts(audio: Path):
+    """-> (metadata, word timing, lyrics text)."""
+    meta = {}
+    if audio.parent == GENERATED_MUSIC_DIR:
+        meta = _read_json(GENERATED_MUSIC_DIR, GENERATED_MUSIC_DIR / 'generated_metadata.json').get(audio.name) or {}
+    timing = {}
+    if audio.parent == GENERATED_MUSIC_DIR:
+        root = suno_lyrics.CACHE_DIR.parent.parent
+        timing = _read_json(root, suno_lyrics.cache_path(audio.name))
+    return meta, timing, str(meta.get('lyrics') or '')
+
+
+def _lyric_fields(cue: dict, audio: Path, energy_2hz: list) -> None:
+    """Fill what the lyrics tell: sections, and whether somebody sings."""
+    lib = cuelib()
+    meta, timing, lyrics = _song_facts(audio)
+    sections = lib.lyric_sections(lyrics, timing, cue['duration'])
+    if sections:
+        sections = lib.section_energy(lib.add_build(sections, energy_2hz), energy_2hz)
+    cue['sections'] = sections
+    cue['sources']['sections'] = 'lyrics+word-timings' if sections else 'none'
+    instrumental = (suno_lyrics.is_instrumental_lyrics(lyrics) or bool(meta.get('instrumental'))
+                    or (audio.parent == GENERATED_MUSIC_DIR and suno_lyrics.known_instrumental(audio.name)))
+    # a yes/no flag, not a measured share: the character opens his mouth from 0.4 up
+    if instrumental:
+        cue['instruments'] = {'vocals': 0.0}
+    elif lib.timed_words(timing) or any(b['tokens'] for b in lib.parse_lyrics(lyrics)):
+        cue['instruments'] = {'vocals': 0.6}
+    else:
+        cue['instruments'] = {}
+
+
+def _make_cue(audio: Path, found: dict) -> dict:
+    lib = cuelib()
+    duration = found['duration']
+    beats = [round(b, 2) for b in found['beats'] if 0 <= b <= duration]
+    if not found['certain'] or len(beats) < 8:
+        beats = []
+    bpm, conf, _ = lib.beat_stats(beats, [])
+    energy = lib.normalise_energy(found['mix'])
+    meta = _song_facts(audio)[0]
+    style, style_src = lib.pick_style(meta.get('style_prompt') or meta.get('style'), meta.get('genre'))
+    cue = {'v': 1, 'slug': song_cues.slugify(audio.name), 'duration': duration, 'bpm': bpm, 'bpm_conf': conf,
+           'beat0': beats[0] if beats else None, 'beats': beats,
+           'downbeat': found['downbeat'] if beats else None, 'style': style, 'instruments': {},
+           'energy': energy, 'sections': [], 'leads': [], 'hits': lib.find_hits(energy, found['onset']),
+           'sources': {'beats': 'quick onset tracker' if beats else 'none', 'style': style_src},
+           'made_by': MARK}
+    return cue
+
+
+def _save(path: Path, cue: dict) -> None:
+    Anchored(CANVAS_PAGES_DIR, path).atomic_write_text(cuelib().dumps(cue), mode=0o644, create_dirs=True)
+
+
+def _analyse(audio: Path) -> dict:
+    cmd = ['nice', '-n', '15', sys.executable, '-I', str(DSP), str(audio)]
+    env = dict(os.environ, OMP_NUM_THREADS='1', OPENBLAS_NUM_THREADS='1')
+    done = subprocess.run(cmd, capture_output=True, timeout=TIME_LIMIT_S, env=env)
+    if done.returncode:
+        raise RuntimeError(done.stderr.decode(errors='replace').strip()[-200:])
+    return json.loads(done.stdout)
+
+
+def available() -> bool:
+    """numpy is not in every app image. Without it the quick step is off, with one log line."""
+    global _available
+    if _available is None:
+        _available = importlib.util.find_spec('numpy') is not None
+        if not _available:
+            logger.warning('quick cues: off, numpy is not installed (songs are not affected)')
+    return _available
+
+
+def _shelved(audio: Path) -> bool:
+    """A deleted song, or one the person put in "Other", gets no sheet."""
+    if not audio.is_file():
+        return True                       # delete renames the file
+    try:
+        from services.song_manager import SongManager
+    except ImportError:
+        return False                      # this build has no song manager, so no "Other"
+    try:
+        source = 'generated' if audio.parent == GENERATED_MUSIC_DIR else 'library'
+        return (source, audio.name) in SongManager(MUSIC_DIR, GENERATED_MUSIC_DIR, DB_PATH.parent).hidden()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f'quick cues: cannot read the song lists: {exc}')
+        return False
+
+
+def _ask_for_full_sheet(audio: Path) -> None:
+    """The heavy job reads generated_music only; a quick sheet must not stop it."""
+    if audio.parent == GENERATED_MUSIC_DIR \
+            and not (song_cues.REQUESTS_DIR / f'{song_cues.slugify(audio.name)}.json').exists():
+        song_cues.request(audio.name, audio)
+
+
+def on_song_saved(audio_path, kind: str = 'song'):
+    """THE hook for every place that saves or uploads a song. Never raises.
+
+    -> a function to call once the word timings are there (None when there is nothing to do)."""
+    if kind == 'sfx':
+        return None
+    schedule(audio_path)
+    name = Path(audio_path).name
+    return lambda: add_sections(name)
+
+
+def make(audio) -> str:
+    """Build the sheet for one audio file now. -> written | skipped | invalid"""
+    audio = Path(audio)
+    if not available() or _shelved(audio):
+        return 'skipped'
+    size = audio.stat().st_size
+    path = _sheet_path(audio.name)
+    if not song_cues.slugify(audio.name) or not _may_write(path, audio, size):
+        return 'skipped'
+    found = _analyse(audio)
+    if audio.stat().st_size != size:
+        return 'skipped'                  # still being written
+    cue = _make_cue(audio, found)
+    cue['src_bytes'] = size
+    with _write:
+        if not _may_write(path, audio, size):    # the heavy job may have installed one meanwhile
+            return 'skipped'
+        _lyric_fields(cue, audio, cue['energy'])
+        cue = cuelib().fit_size(cue)
+        problems = cuelib().validate(cue)
+        if problems:
+            logger.warning(f'quick cues: {audio.name} not written, invalid: {problems}')
+            return 'invalid'
+        if path.exists() and _read_json(CANVAS_PAGES_DIR, path).get('made_by') != MARK:
+            os.replace(path, path.with_name(f'{path.name}.stale-{time.time_ns()}.old'))
+        _save(path, cue)
+    _ask_for_full_sheet(audio)
+    return 'written'
+
+
+def add_sections(filename: str) -> bool:
+    """The word timings arrived after the sheet: put the sections into a quick sheet. Never raises."""
+    try:
+        audio = GENERATED_MUSIC_DIR / filename
+        path = _sheet_path(filename)
+        with _write:
+            cue = _read_json(CANVAS_PAGES_DIR, path)
+            if cue.get('made_by') != MARK or not audio.is_file() or cue.get('src_bytes') != audio.stat().st_size:
+                return False
+            energy = cue['energy']
+            if cue['sources'].get('energy_hz') == '1':
+                energy = [e for e in energy for _ in (0, 1)]
+            _lyric_fields(cue, audio, energy)
+            cue = cuelib().fit_size(cue)
+            if cuelib().validate(cue):
+                return False
+            _save(path, cue)
+        return True
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f'quick cues: sections for {filename} not added: {exc}')
+        return False
+
+
+def _work() -> None:
+    while True:
+        audio = _queue.get()
+        try:
+            result = make(audio)
+            logger.info(f'quick cues: {Path(audio).name} -> {result}')
+        except Exception as exc:  # noqa: BLE001
+            logger.warning(f'quick cues: {Path(audio).name} failed: {type(exc).__name__}: {exc}')
+        finally:
+            with _guard:
+                _queued.discard(audio)
+            _queue.task_done()
+
+
+def schedule(audio_path) -> bool:
+    """Queue one song and return at once. Never raises: song delivery must not notice this."""
+    global _worker
+    try:
+        if not available():
+            return False
+        audio = str(audio_path)
+        with _guard:
+            if audio in _queued:
+                return False
+            _queue.put_nowait(audio)
+            _queued.add(audio)
+            if _worker is None or not _worker.is_alive():
+                _worker = threading.Thread(target=_work, name='quick-cues', daemon=True)
+                _worker.start()
+        return True
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f'quick cues: not queued: {exc}')
+        return False

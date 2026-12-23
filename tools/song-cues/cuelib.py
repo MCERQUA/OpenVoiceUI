@@ -370,7 +370,9 @@ def find_hits(energy, onset, limit=24, spacing=2.0):
 # ── schema ───────────────────────────────────────────────────────────────────
 TOP_KEYS = ("v", "slug", "duration", "bpm", "bpm_conf", "beat0", "beats", "downbeat", "style",
             "instruments", "energy", "sections", "leads", "hits", "sources")
-OPTIONAL_KEYS = ("src_bytes",)  # size of the audio analysed; the server ignores a sheet without a match
+# src_bytes: size of the audio analysed; the server ignores a sheet without a match.
+# made_by: "quick" on a sheet of services/quick_cues.py, absent on a sheet of make_cues.py.
+OPTIONAL_KEYS = ("src_bytes", "made_by")
 
 
 def validate(cue):
