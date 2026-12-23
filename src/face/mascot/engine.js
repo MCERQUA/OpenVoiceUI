@@ -38,7 +38,7 @@ import { BodyLayer } from './body.js?v=3';
 import { Acting } from './acting.js?v=2';
 import { Governor } from './governor.js?v=1';
 import { studioEnv, addLights, dress, Ground, screenGlow } from './look.js?v=3';
-import { ArmLayer } from './limbs.js?v=2';
+import { ArmLayer } from './limbs.js?v=3';
 import { CrtHead, crtUniforms } from './crt.js?v=1';
 
 const DEG = Math.PI / 180;
@@ -388,7 +388,7 @@ class Rig {
   }
 
   /** once at load: how far every clip the behaviour plays reaches (char space), for the framing */
-  measureReach(names = PLAYED, mixer = this.mixer) {
+  measureReach(names = PLAYED, mixer = this.mixer, clips = this.clips) {
     const B = this.bones, head = B.Head, v = this.fx.v;
     const all = new Box3();
     const cy = Math.cos(BASE_YAW), sy = Math.sin(BASE_YAW);
@@ -400,7 +400,7 @@ class Rig {
       'LeftArm', 'RightArm', 'LeftForeArm', 'RightForeArm']) if (B[n]) bonesToTrack.push(B[n]);
     const p = new Vector3();
     for (const name of names) {
-      const clip = this.clips.get(name);
+      const clip = clips.get(name);
       if (!clip) continue;
       const box = new Box3();
       const pts = [];
@@ -436,9 +436,10 @@ class Rig {
       const keep = [], ch = this.char, m = this.model, cq = ch.quaternion.clone(), cp = ch.position.clone(), mp = m.position.clone();
       m.traverse((o) => keep.push([o, o.position.clone(), o.quaternion.clone(), o.scale.clone()]));
       ch.quaternion.identity(); ch.position.set(0, 0, 0); m.position.copy(this.base);
-      this.clips.set(c.name, c); this.measureReach([c.name], new AnimationMixer(m));
+      try { this.measureReach([c.name], new AnimationMixer(m), new Map([[c.name, c]])); } finally {
       for (const [o, p, q, s] of keep) { o.position.copy(p); o.quaternion.copy(q); o.scale.copy(s); }
-      ch.quaternion.copy(cq); ch.position.copy(cp); m.position.copy(mp); this.refreshModelInv();
+      ch.quaternion.copy(cq); ch.position.copy(cp); m.position.copy(mp); this.refreshModelInv(); }
+      this.clips.set(c.name, c);
       this.fitClips([c.name]);
     }
   }
@@ -592,7 +593,7 @@ class Rig {
       this.fitClips(names);
       const cur = this.oneShot ? this.sNeed[this.oneShot.getClip().name] : 0;
       this.cam.dur = 0;
-      this.applyCam(Math.min(sc, cur || sc));
+      this.applyCam(Math.min(sc, cur || (this.shot && this.sDance) || sc));
     } else {         // no reach yet: a whole-body frame
       this.fitSet = null; this.sIdle = 0;
       this.applyCam(cssH / Math.max(1.16, (2 * 0.37 * 1.08) / aspect));

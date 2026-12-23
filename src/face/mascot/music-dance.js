@@ -287,7 +287,7 @@ function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
  * Main controller owned by engine.js mount().
  */
 /** measured on a rapped verse: the hands land on their words as well as standing still, and the hips still travel 14 to 24 cm */
-const CALM = 0.65;
+const CALM = 0.75;
 
 export class MusicDance {
   constructor() {
@@ -568,10 +568,12 @@ export class MusicDance {
       dances: (under) => dancesFor(feel, N.energy, this.bpm, this.style, under), capBeats: (n) => CLIPS[n] ? CLIPS[n].beats / tempoOf(n, this.bpm, this.style).fold : 16, capW: rig && rig.cap ? rig.cap.e : 0 });
     this.feel = feel;
     this._driveCapture(rig, wantActive, N);
+    // let go as slowly as the dance itself fades, or the bend it holds back would come out in one frame
+    const calm = this.capture ? CALM * this.choreo.pw : 0, was = this._calm || 0; this._calm = was + clamp(calm - was, -dt * 1.3, dt * 1.3);
   }
 
   /** while the hands perform the words over a recorded dance: how much the trunk holds still */
-  get calm() { return this.capture ? CALM * this.choreo.pw : 0; }
+  get calm() { return this._calm || 0; }
 
   /** Ask the rig for the recorded dance the director features, or release the layer. */
   _driveCapture(rig, on, N) {

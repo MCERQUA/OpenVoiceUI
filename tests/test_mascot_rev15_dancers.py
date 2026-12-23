@@ -101,9 +101,36 @@ def test_he_does_what_the_dancer_did(alone):
             assert gap[int(len(gap) * 0.95)] < 0.05, (n, j, gap[int(len(gap) * 0.95)])
         # planted feet drift no more than the dancer's own did (he pivots and rolls over the ball of the foot)
         assert shown["metrics"]["planted_drift_max_cm"] <= bare["metrics"]["planted_drift_max_cm"] + 1.0, n
+        assert shown["metrics"]["planted_drift_max_cm"] < 6.0, (n, shown["metrics"]["planted_drift_max_cm"])      # and no foot skates
 
 
 def test_credit_for_the_recordings():
     t = (MASCOT / "NOTICE-dances.md").read_text(encoding="utf-8")
     assert "10.5281/zenodo.5838178" in t and "CC BY 4.0" in t and "Wallace" in t and "creativecommons.org/licenses/by/4.0" in t
     assert "changes" in t.lower()      # the licence asks to say that the material was changed
+
+
+def test_an_interrupted_verse_does_not_snap():
+    # the agent starts talking, or the song stops, while his trunk is held calm over a recorded dance
+    import test_mascot_rev13_performer as words
+
+    def step(at, **ev):
+        r = _play(meta={"genre": "Hip-Hop"}, bpm=92, lyrics=words.song(words.RAP), seconds=26, duration=120, **ev)
+        assert r["capture"][at - 2] and r["gesture"][at - 2], "he performs over a dance there"
+        return max(sum((a - b) ** 2 for a, b in zip(r["pos"][n][k], r["pos"][n][k - 1])) ** 0.5 * 100 for n in ("Head", "Spine2") for k in range(at, at + 20))
+
+    jobs = [(at, ev) for at in (150, 420, 630) for ev in ({"voice": [[at, 9999]]}, {"events": [{"at": at, "set": {"active": False}}]})]
+    with ThreadPoolExecutor(3) as ex:
+        steps = list(ex.map(lambda j: step(j[0], **j[1]), jobs))
+    assert max(steps) < 6.0, steps
+
+
+def test_a_loose_thumb_is_not_squeezed():
+    r = subprocess.run(["node", "--no-warnings", "--input-type=module", "-e", f"""
+import assert from 'node:assert/strict';
+import {{ thumbFold as f }} from 'file://{MASCOT}/limbs.js';
+let last = -40; for (let c = -30; c <= 60; c += .5) {{ assert.ok(f(c) >= last - 1e-9, 'one smooth way: ' + c); assert.ok(f(c) <= c + 1e-9); last = f(c); }}
+for (const c of [16, 18, 20, 22]) assert.ok(f(c) < 14, 'loose hand ' + c + ' -> ' + f(c));
+for (const c of [36, 46]) assert.equal(f(c), c, 'a fist keeps its thumb');
+console.log('OK');"""], capture_output=True, text=True, timeout=60)
+    assert "OK" in r.stdout, r.stderr[-800:]

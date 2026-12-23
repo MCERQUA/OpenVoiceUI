@@ -20,7 +20,7 @@ window.MascotFullFace = (function () {
 
     const ENGINE = '/src/face/mascot/engine.js?v=13';
     const GLB = '/src/face/mascot/jambot-mascot.glb?v=6';
-    const DANCES = '/src/face/mascot/jambot-dances.glb?v=1';
+    const DANCES = '/src/face/mascot/jambot-dances.glb?v=2';
 
     let _run = null, _token = 0, _status = 'idle', _error = '';
 

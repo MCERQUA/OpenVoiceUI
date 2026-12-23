@@ -245,7 +245,7 @@ assert.equal(tempoOf('dance_jazz_1', undefined, 'dance').rate, 1);      // no te
 assert.ok(!tempoOf('dance_hiphop_1', 97, 'dance').fits, 'too slow for this one: it is not offered');
 // whatever the tempo, there is a dance for a club song, and it is on the beat
 for (let bpm = 60; bpm <= 190; bpm++) for (const f of ['hiphop', 'dance']) assert.ok(dancesFor(f, .6, bpm, f).length >= 1, f + ' ' + bpm);
-assert.equal(dancesFor('dance', .2, 112, 'dance').length, 0, 'a quiet moment has no big dance'); assert.equal(dancesFor('ballad', .7, 80, 'chill').length, 0);
+assert.equal(dancesFor('dance', .2, 112, 'dance').length, 0, 'a quiet moment has no big dance'); assert.ok(dancesFor('dance', .2, 112, 'dance', true).every(([n]) => CLIPS[n].energy <= .32), 'nor under the words'); assert.equal(dancesFor('ballad', .7, 80, 'chill').length, 0);
 console.log('RATE OK');
 """
     )
@@ -257,6 +257,7 @@ def test_recorded_dances_are_featured_by_feel_and_released_when_they_must_be():
         f"""
 import assert from 'node:assert/strict';
 import {{ MusicDance }} from 'file://{DANCE_JS}';
+import {{ CLIPS }} from 'file://{MASCOT}/dances.js';
 const {{ FEEL }} = await import('file://{DANCE_JS.parent}/' + /choreo\.js\?v=\d+/.exec(await (await import('node:fs/promises')).readFile('{DANCE_JS}', 'utf8'))[0]);      // the very module he uses
 const T = (meta, bpm, energy, extra = {{}}) => ({{ active: true, track: meta.genre + '.mp3', meta, bass: .5, subBass: .5, lowMid: .3, mid: .3, highMid: .2, treble: .2, fullBass: .5, energy, isBeat: false, beatCount: 0, bpm, currentTime: 20, duration: 200, ...extra }});
 // the director picks by chance: every run of this test draws the same numbers, and the 'never' rules are tried on many draws
@@ -274,7 +275,7 @@ const own = (r) => [...r.asked];
 const hh = drive(T({{ genre: 'Hip-Hop' }}, 140, .7)); assert.ok(own(hh).length >= 3, own(hh)); 
 assert.ok(hh.moves.size >= 6, 'two minutes of one song show many moves: ' + [...hh.moves]);
 const pop = drive(T({{ genre: 'Pop' }}, 112, .7)); assert.ok(own(pop).length >= 3, own(pop));
-const jazz = drive(T({{ genre: 'Jazz' }}, 84, .8), {{ steps: 7200 }}); assert.deepEqual(own(jazz).sort(), ['dance_jazz_1', 'dance_slow_1']);
+const jazz = drive(T({{ genre: 'Jazz' }}, 84, .8), {{ steps: 7200 }}); assert.ok(own(jazz).length >= 3 && own(jazz).every((n) => CLIPS[n].feel.includes('chill') || CLIPS[n].feel.includes('dance')), own(jazz));
 // the same song quiet and loud is danced differently
 const quiet = drive(T({{ genre: 'Pop' }}, 112, .2)), loud = drive(T({{ genre: 'Pop' }}, 112, .9)); assert.equal(quiet.asked.size, 0, 'no big recorded dance in a quiet song'); assert.ok(loud.moves.has('raise') || loud.moves.has('pump')); assert.ok(!quiet.moves.has('raise') && !quiet.moves.has('pump'));
 for (let s = 1; s <= 25; s++) {{ seed = s * 7919; const q = drive(T({{ genre: 'Pop' }}, 112, .2), {{ steps: 900 }}); assert.equal(q.asked.size, 0, 'draw ' + s + ': a quiet song also opens quietly'); }}

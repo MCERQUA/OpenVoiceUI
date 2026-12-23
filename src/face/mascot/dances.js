@@ -9,10 +9,16 @@
 export const CLIPS = {
   dance_lock_1: { bpm: 138, beats: 16, energy: 0.68, feel: ['hiphop', 'dance'] },
   dance_hiphop_1: { bpm: 138, beats: 16, energy: 0.28, feel: ['hiphop', 'dance'], under: ['rock', 'reggae'] },
-  dance_hiphop_2: { bpm: 138, beats: 16, energy: 0.74, feel: ['hiphop', 'dance'] },
+  dance_hiphop_2: { bpm: 138, beats: 16, energy: 0.75, feel: ['hiphop', 'dance'] },
   dance_hiphop_3: { bpm: 138, beats: 16, energy: 0.45, feel: ['hiphop', 'dance'], under: ['rock'] },
-  dance_jazz_1: { bpm: 108, beats: 16, energy: 0.5, feel: ['hiphop', 'dance', 'chill'] },
+  dance_hiphop_4: { bpm: 108, beats: 16, energy: 0.49, feel: ['hiphop', 'dance'], under: ['rock'] },
+  dance_hiphop_5: { bpm: 108, beats: 16, energy: 0.54, feel: ['hiphop', 'dance'] },
+  dance_hiphop_6: { bpm: 108, beats: 16, energy: 0.28, feel: ['hiphop', 'chill'], under: ['dance', 'reggae'] },
+  dance_funk_1: { bpm: 108, beats: 16, energy: 0.46, feel: ['hiphop', 'dance'], under: ['rock'] },
+  dance_groove_1: { bpm: 108, beats: 16, energy: 0.26, feel: ['dance', 'chill', 'reggae'], under: ['hiphop', 'rock'] },
+  dance_jazz_1: { bpm: 108, beats: 16, energy: 0.5, feel: ['dance', 'chill'] },
   dance_slow_1: { bpm: 77, beats: 16, energy: 0.44, feel: ['hiphop', 'dance', 'chill', 'reggae'], under: ['rock'] },
+  dance_slow_2: { bpm: 74.5, beats: 16, energy: 0.2, feel: ['chill', 'reggae'], under: ['hiphop', 'ballad', 'rock'] },
 };
 export const DANCES = Object.keys(CLIPS);
 
@@ -34,11 +40,11 @@ export function tempoOf(clip, bpm, style) {
 
 /** [name, weight] of the dances that fit this moment. under: as the body below performing hands (calm to middling ones only) */
 export function dancesFor(feel, energy, bpm, style, under) {
-  if (energy < (under ? 0.2 : 0.32)) return [];
+  if (energy < (under ? 0.12 : 0.32)) return [];      // a quiet moment: he nods and taps, only the hands' words may have a calm body under them
   const out = [];
   for (const n of DANCES) {
     const c = CLIPS[n]; if (!c.feel.includes(feel) && !(under && c.under && c.under.includes(feel))) continue;
-    if (under && c.energy > 0.6) continue;
+    if (under && c.energy > (energy < 0.32 ? 0.32 : 0.6)) continue;
     if (!tempoOf(n, bpm, style).fits) continue;
     out.push([n, 0.15 + Math.max(0, 1 - Math.abs(c.energy - energy) * 1.6)]);
   }
