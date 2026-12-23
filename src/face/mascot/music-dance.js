@@ -555,7 +555,7 @@ export class MusicDance {
       // a song with a singer but without word times: the mouth follows the rise and fall of the voice's range, closed in solos
       const own = this.song.cues && this.song.cues.instruments; this.singer = this.lyricSource === 'none' && !!own && own.vocals > 0.4;
       const m = Number(tel.mid) || 0; this.midHi = Math.max(m, this.midHi + (m - this.midHi) * Math.min(1, dt * 0.9)); this.midLo = Math.min(m, this.midLo + (m - this.midLo) * Math.min(1, dt * 0.9));
-      if (this.singer) { const x = this.midHi - this.midLo > 0.03 ? (m - this.midLo) / (this.midHi - this.midLo) : 0; targetSing = this.phase !== 'instrumental' || this.song.now.lead || m < 0.08 ? 0 : x > 0.3 ? 0.2 + 0.7 * x : 0.1; }
+      if (this.singer) { const x = this.midHi - this.midLo > 0.03 ? (m - this.midLo) / (this.midHi - this.midLo) : 0; const nw = this.song.now, noVoice = nw.lead || (nw.section >= 0 && /^(solo|instrumental|breakdown)$/.test(nw.kind)); targetSing = this.phase !== 'instrumental' || noVoice || m < 0.08 ? 0 : x > 0.3 ? 0.2 + 0.7 * x : 0.1; }
       this.singAmp += (targetSing - this.singAmp) * Math.min(1, dt * 16);
       this._publishMouth(this.singAmp > 0.03 ? this.singAmp : 0);
     }

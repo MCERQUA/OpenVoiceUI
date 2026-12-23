@@ -260,6 +260,7 @@ export class Performer {
     zero(o); const D = HANDS[e.g], a = e.m > 0 ? 'L_' : 'R_', b = e.m > 0 ? 'R_' : 'L_', u = t - e.h, A = e.k;
     if (!D.two) OFF[e.off](o, b, e.m, d);
     D.f(o, a, b, e.m, A, u, clamp(u / e.dur, 0, 1)); o[a + 'y'] += e.hi; if (D.two) o[b + 'y'] += e.hi;
+    if (D.claps) { const op = sm((u - 0.1) / 0.15) * (1 - Math.pow(d, 1.6)); o[a + 'x'] += D.claps * op; o[b + 'x'] += D.claps * op; o.clap = sm(1.3 * (1 - op)); }
     // how he stands: weight on one leg for two lines, a step towards the people on the hook
     const f = e.st > 0 ? 'R_' : 'L_', s = f === 'L_' ? 1 : -1; o.px += 0.028 * e.st; o.prz += 1.8 * e.st; o.s1z -= 1.4 * e.st; o.s2z -= e.st; o[f + 'sx'] += 0.03 * s; o[f + 'sz'] += 0.05 + 0.05 * e.fw; o[f + 'fy'] += 8; o.pz += 0.022 * e.fw; o.s1x += 1.5 * e.fw;
     return o;
@@ -276,7 +277,7 @@ export class Performer {
     const pre = D.pre, pul = D.pul || this.zeroHand, a = e.m > 0 ? 'L_' : 'R_', b = e.m > 0 ? 'R_' : 'L_', q2 = D.preB || pre;
     o[a + 'x'] += pre[0] * W + pul[0] * P + px; o[a + 'y'] += pre[1] * W + pul[1] * P; o[a + 'z'] += pre[2] * W + pul[2] * P;
     if (D.two) { o[b + 'x'] += q2[0] * W + pul[0] * P; o[b + 'y'] += q2[1] * W + pul[1] * P; o[b + 'z'] += q2[2] * W + pul[2] * P; }
-    if (D.claps) { const op = sm((t - e.h - 0.1) / 0.15) * (1 - Math.pow(d, 1.6)); o[a + 'x'] += D.claps * op; o[b + 'x'] += D.claps * op; o.clap = sm(1.3 * (1 - Math.max(0, W) - op)) * s; }
+    if (D.claps) o.clap *= sm(1.3 * (1 - clamp(W, 0, 1)));      // winding up, the hands are apart
     // on the way the hand goes around the chest and the monitor, not through them
     if (s > 0 && s < 1) for (let i = 0; i < 2; i++) { const h = i ? 'R_' : 'L_', far = Math.abs(this.a[h + 'x'] - this.b[h + 'x']) + Math.abs(this.a[h + 'y'] - this.b[h + 'y']), arc = Math.sin(Math.PI * s) * Math.min(1, far * 2.2); o[h + 'z'] += (Math.min(this.a[h + 'z'], this.b[h + 'z']) < 0.25 && Math.min(this.a[h + 'x'], this.b[h + 'x']) < 0 ? 0.15 : 0.05) * arc; if (Math.max(this.a[h + 'y'], this.b[h + 'y']) > 0.05) o[h + 'x'] += 0.09 * arc; }
     const go = this.w > 0.05 && this.n - this.wrote < 3; this.wrote = this.n;      // (when he starts, the blend itself is the movement, and `last` is old)

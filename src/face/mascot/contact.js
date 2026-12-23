@@ -28,7 +28,7 @@ export class ContactLayer {
     this.rig = rig; this.body = body; const B = rig.bones; this.ok = false;
     this.v = Array.from({ length: 16 }, () => new Vector3()); this.q = Array.from({ length: 6 }, () => new Quaternion()); this.m = new Matrix4();
     this.stats = { palms: 9, hip: [9, 9], pair: 0, hipW: [0, 0], into: 0 };
-    if (!B.Hips || !B.Spine2 || !B.LeftHand || !B.RightHand) return;
+    if (!B.Hips || !B.Spine2 || !SIDES.every((s) => B[s + 'Arm'] && B[s + 'ForeArm'] && B[s + 'Hand'])) return;
     this.trunk = ['Hips', 'Spine', 'Spine1', 'Spine2'].filter((n) => B[n]).map((n) => ({ b: B[n], inv: new Matrix4(), cur: new Matrix4() }));
     rig.refreshModelInv(); const all = new Set(this.trunk.map((t) => t.b.name)), r = new Float32Array(NY * NA), p = this.v[0], hand = [[], []]; let zl = 9, zh = -9;
     for (const t of this.trunk) t.inv.multiplyMatrices(rig.modelInv, t.b.matrixWorld).invert();
@@ -48,7 +48,7 @@ export class ContactLayer {
     for (let j = 0; j < NY; j++) for (let k = 0; k < NA; k++) if (!r[j * NA + k]) { let s = 0, n = 0; for (let d = 1; d < 5 && n < 2; d++) for (const [a, b] of [[j, k + d], [j, k - d], [j + d, k], [j - d, k]]) if (a >= 0 && a < NY) { const x = r[a * NA + ((b % NA) + NA) % NA]; if (x > 0) { s += x; n++; } } r[j * NA + k] = n ? -s / n : 0; }
     this.r = r.map(Math.abs);
     // the skin of the palm, in the hand's own frame
-    this.arms = SIDES.map((s, i) => { let z = 0.02; for (const a of hand[i]) if (Math.abs(a[0]) < 0.025 && a[1] > 0.06 && a[1] < 0.1) z = Math.max(z, a[2]); return { s, i, k: 0, sg: i ? -1 : 1, up: B[s + 'Arm'], lo: B[s + 'ForeArm'], hd: B[s + 'Hand'], tip: B[s + 'HandMiddle3'], palm: new Vector3(0, 0.08, z), w: 0, goal: new Vector3(), pull: 0 }; });
+    this.arms = SIDES.map((s, i) => { let z = 0.02; for (const a of hand[i]) if (Math.abs(a[0]) < 0.025 && a[1] > 0.06 && a[1] < 0.1) z = Math.max(z, a[2]); return { s, i, k: 0, sg: i ? -1 : 1, up: B[s + 'Arm'], lo: B[s + 'ForeArm'], hd: B[s + 'Hand'], tip: B[s + 'HandMiddle3'] || B[s + 'Hand'], palm: new Vector3(0, 0.08, z), w: 0, goal: new Vector3(), pull: 0 }; });
     this.ok = true;
   }
 
@@ -107,7 +107,7 @@ export class ContactLayer {
         ax.normalize(); const d = v[5].subVectors(pr, pl), gap = d.dot(ax), off = Math.sqrt(Math.max(0, d.lengthSq() - gap * gap));
         const near = sstep(face, 0.45, 0.8) * (1 - sstep(Math.abs(gap), 0.05, 0.17)) * (1 - sstep(off, 0.09, 0.18)), w = Math.max(near, clap); st.pair = w;
         if (w > 0.002) {
-          if (near < 0.99 && clap > 0) { const c = v[6].set(1, 0, 0).transformDirection(this.trunk[3 % this.trunk.length].cur); if (c.dot(ax) < 0) c.negate(); ax.lerp(c, clap).normalize(); }      // a clap meets in front of the chest, square to it
+          if (near < 0.99 && clap > 0) { const c = v[6].set(-1, 0, 0).transformDirection(this.trunk[this.trunk.length - 1].cur); ax.lerp(c, clap).normalize(); }      // a clap meets in front of the chest, square to it
           const C = v[6].addVectors(pl, pr).multiplyScalar(0.5), f = v[7].set(0, 1, 0).applyQuaternion(ql).add(v[8].set(0, 1, 0).applyQuaternion(qr)); f.addScaledVector(ax, -f.dot(ax)).normalize();
           for (const a of this.arms) {
             const n = v[8].copy(ax).multiplyScalar(a.sg), F = v[9].copy(f).applyAxisAngle(ax, a.sg * 7 * DEG), Q = q[2].setFromRotationMatrix(this.m.makeBasis(v[13].crossVectors(F, n), F, n));
