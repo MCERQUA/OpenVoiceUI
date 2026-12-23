@@ -70,6 +70,10 @@ class NoSafeRename(OSError):
         super().__init__(errno.EOPNOTSUPP, NO_SAFE_RENAME)
 
 
+class OldNameLeft(OSError):
+    """The new name is made; the old one could not be removed."""
+
+
 def rename_no_replace(dir_fd, old, new):
     """Rename inside one folder; FileExistsError instead of ever replacing anything."""
     try:
@@ -81,7 +85,10 @@ def rename_no_replace(dir_fd, old, new):
         # no hard links (the volume, or another user's file): ask the kernel not to replace
         _rename_noreplace_syscall(dir_fd, old, new)
         return
-    os.unlink(old, dir_fd=dir_fd)  # the file itself stays, under its new name
+    try:
+        os.unlink(old, dir_fd=dir_fd)  # the file itself stays, under its new name
+    except OSError as e:
+        raise OldNameLeft(e.errno, e.strerror, old) from e
 
 
 def _rename_noreplace_syscall(dir_fd, old, new):
@@ -161,6 +168,9 @@ def _claim(dir_fd, temp, name, reserved, copy_ok=False):
             try:
                 try:
                     rename_no_replace(dir_fd, temp, candidate)
+                except OldNameLeft as e:   # saved: another round would only add another name
+                    logger.warning('saved as %s; the temporary name %s could not be removed: %s',
+                                   candidate, temp, e)
                 except FileExistsError:
                     raise
                 except OSError:
@@ -587,6 +597,7 @@ class SongManager:
             except OSError:
                 if paid:
                     stem = os.path.splitext(name)[0][:60]
+                    keep = True    # if the look below fails too, this is the only copy
                     keep = _keep_download(dfd, temp, stem, expected, os.path.join(str(folder), parent))
                 raise
         finally:
@@ -595,6 +606,8 @@ class SongManager:
                     os.unlink(temp, dir_fd=dfd)  # our own temporary file, if it was not used
                 except FileNotFoundError:
                     pass
+                except OSError as e:
+                    logger.warning('temporary file %s not removed: %s', temp, e)
             os.close(dfd)
 
     def publish(self, content, slug, suno_id, task_id, meta_file, expected=None):
@@ -634,6 +647,7 @@ class SongManager:
             if written and not saved:  # paid for: a whole download is never dropped
                 dfd = open_dir_beneath(folder, None)
                 try:
+                    keep = True    # if the look below fails too, this is the only copy
                     keep = _keep_download(dfd, temp, slug[:60], len(content) if expected is None
                                           else expected, str(folder))
                 finally:
@@ -641,7 +655,10 @@ class SongManager:
             raise
         finally:
             if not keep and self._taken('generated', temp):
-                self._drop_name('generated', temp)  # our own unused temporary file
+                try:
+                    self._drop_name('generated', temp)  # our own unused temporary file
+                except OSError as e:
+                    logger.warning('temporary file %s not removed: %s', temp, e)
 
     def keep_for_deleted(self, filename, suno_id, entry):
         """Details that arrive after their song was deleted go to its record. True if so."""

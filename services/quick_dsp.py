@@ -15,9 +15,10 @@ FPS = SR / HOP
 ENV_HZ = 2
 # calibration of the onset peak against a tracked reference beat (seconds added to every beat)
 LAG = 0.0105
+MAX_SECONDS = 600     # a longer song gets no sheet here: it would describe only its start
 
 
-def decode(path, timeout=30, max_seconds=600):
+def decode(path, timeout=30, max_seconds=MAX_SECONDS + 1):
     raw = subprocess.run(
         ['ffmpeg', '-v', 'error', '-nostdin', '-threads', '1', '-protocol_whitelist', 'file,pipe',
          '-i', str(path), '-t', str(max_seconds), '-vn', '-ac', '1', '-ar', str(SR), '-f', 'f32le', '-'],
@@ -217,6 +218,8 @@ def envelope(y):
 
 def analyse(path, timeout=60):
     y = decode(path, timeout=timeout)
+    if len(y) > SR * MAX_SECONDS:
+        return {'too_long': True}
     if len(y) < SR * 5:
         raise ValueError('too short')
     duration = len(y) / SR

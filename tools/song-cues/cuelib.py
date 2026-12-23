@@ -439,7 +439,7 @@ def dumps(cue):
 
 def fit_size(cue, limit=MAX_BYTES):
     """Very long tracks: halve the energy rate, then drop weakest leads, to stay under limit."""
-    if len(dumps(cue)) > limit:
+    if len(dumps(cue)) > limit and cue["sources"].get("energy_hz") != "1":   # halved once only
         cue["energy"] = cue["energy"][::2]
         cue["sources"]["energy_hz"] = "1"
     while len(dumps(cue)) > limit and cue["leads"]:

@@ -2,6 +2,9 @@
 import array
 import importlib.util
 import json
+import os
+import re
+import threading
 import sys
 import types
 import random
@@ -46,12 +49,23 @@ def box(tmp_path, monkeypatch):
     monkeypatch.setattr(song_cues, 'REQUESTS_DIR', pages / '_data' / 'song-cues' / 'requests')
     monkeypatch.setattr(song_cues, 'CANVAS_PAGES_DIR', pages)
     monkeypatch.setattr(quick_cues, '_available', None)
+    monkeypatch.setattr(quick_cues, 'DB_PATH', tmp_path / 'db' / 'usage.db')
     monkeypatch.setattr(quick_cues, 'CANVAS_PAGES_DIR', pages)
     monkeypatch.setattr(quick_cues, 'GENERATED_MUSIC_DIR', gen)
     monkeypatch.setattr(quick_cues, 'MUSIC_DIR', music)
     monkeypatch.setattr(suno_lyrics, 'CACHE_DIR', pages / '_data' / 'singalong')
     monkeypatch.setattr(suno_lyrics, 'GENERATED_MUSIC_DIR', gen)
     return pages, gen, music
+
+
+@pytest.fixture
+def stubbed(box, monkeypatch):
+    """No ffmpeg, no numpy: what the analysis would say is given. For all that is about files."""
+    found = {'duration': 40.0, 'mix': [0.1] * 80, 'beats': [i * 0.5 for i in range(1, 79)], 'downbeat': None,
+             'onset': [1.0] * 80, 'certain': True}
+    monkeypatch.setattr(quick_cues, '_analyse', lambda audio: dict(found))
+    monkeypatch.setattr(quick_cues, '_available', True)
+    return box
 
 
 def _sheet(pages, name='song'):
@@ -82,7 +96,7 @@ def test_uncertain_tempo_is_left_out(box):
     assert cue['beats'] == [] and cue['bpm'] is None and cue['downbeat'] is None and cue['energy']
 
 
-@needs_audio
+@pytest.mark.usefixtures('stubbed')
 @pytest.mark.parametrize('owned', ['size', None])
 def test_a_heavy_sheet_is_never_overwritten(box, owned):
     pages, _, music = box
@@ -97,7 +111,7 @@ def test_a_heavy_sheet_is_never_overwritten(box, owned):
     assert _sheet(pages) == heavy
 
 
-@needs_audio
+@pytest.mark.usefixtures('stubbed')
 def test_a_stale_heavy_sheet_is_set_aside_not_lost(box):
     pages, _, music = box
     _wav(music / 'song.wav')
@@ -108,7 +122,7 @@ def test_a_stale_heavy_sheet_is_set_aside_not_lost(box):
     assert len(list(d.glob('cues-song.json.stale-*.old'))) == 1
 
 
-@needs_audio
+@pytest.mark.usefixtures('stubbed')
 def test_sections_and_singing_arrive_with_the_word_times(box):
     pages, gen, _ = box
     _wav(gen / 'song.wav')
@@ -128,7 +142,7 @@ def test_sections_and_singing_arrive_with_the_word_times(box):
     assert quick_cues.cuelib().validate(cue) == []
 
 
-@needs_audio
+@pytest.mark.usefixtures('stubbed')
 def test_instrumental_says_nobody_sings(box):
     pages, gen, _ = box
     _wav(gen / 'song.wav')
@@ -165,12 +179,21 @@ def test_the_paid_answer_keeps_loudness_and_score(box, monkeypatch):
     assert kept['waveformData'] == [0.1, 0.9] and kept['hootCer'] == 0.2 and kept['alignedWords']
 
 
+def _no_numpy(monkeypatch):
+    real = quick_cues.subprocess.run
+
+    def run(cmd, *a, **k):
+        return types.SimpleNamespace(returncode=1) if cmd[-1] == 'import numpy' else real(cmd, *a, **k)
+    monkeypatch.setattr(quick_cues.subprocess, 'run', run)
+
+
 def test_without_numpy_the_step_is_off_with_one_line_and_songs_are_untouched(box, monkeypatch, caplog):
     pages, gen, _ = box
     (gen / 'song.wav').write_bytes(b'audio')
-    monkeypatch.setattr(importlib.util, 'find_spec', lambda n, *a: None if n == 'numpy' else _REAL_FIND_SPEC(n, *a))
+    _no_numpy(monkeypatch)
     for _ in range(3):
         then = quick_cues.on_song_saved(gen / 'song.wav')
+        quick_cues._queue.join()
         assert then() is False
     assert quick_cues.make(gen / 'song.wav') == 'skipped'
     assert caplog.text.count('numpy is not installed') == 1
@@ -180,10 +203,10 @@ def test_without_numpy_the_step_is_off_with_one_line_and_songs_are_untouched(box
 def test_the_app_modules_never_import_numpy():
     for name in ('quick_cues.py', 'song_cues.py', 'suno_lyrics.py'):
         text = (quick_cues.DSP.parent / name).read_text()
-        assert 'import numpy' not in text and 'import quick_dsp' not in text
+        assert not re.search(r'^\s*(import|from)\s+(numpy|quick_dsp|services\.quick_dsp)', text, re.M)
 
 
-@needs_audio
+@pytest.mark.usefixtures('stubbed')
 def test_a_quick_sheet_still_asks_for_the_full_one(box):
     pages, gen, music = box
     _wav(gen / 'song.mp3')
@@ -208,7 +231,7 @@ def _manager(box, monkeypatch):
     return SongManager(music, gen, state)
 
 
-@needs_audio
+@pytest.mark.usefixtures('stubbed')
 def test_deleted_and_other_songs_get_no_sheet(box, monkeypatch):
     pages, gen, _ = box
     manager = _manager(box, monkeypatch)
@@ -221,7 +244,7 @@ def test_deleted_and_other_songs_get_no_sheet(box, monkeypatch):
     assert quick_cues.make(gen / 'song.wav') == 'written'
 
 
-@needs_audio
+@pytest.mark.usefixtures('stubbed')
 def test_a_song_coming_back_is_queued_once_and_asks_for_the_full_sheet(box, monkeypatch):
     pages, gen, _ = box
     _wav(gen / 'song.wav')
@@ -260,7 +283,7 @@ def test_the_first_named_genre_wins(text, style):
     assert quick_cues.cuelib().style_from_text(text) == style
 
 
-@needs_audio
+@pytest.mark.usefixtures('stubbed')
 def test_the_asked_style_beats_the_guessed_genre(box):
     pages, gen, _ = box
     _wav(gen / 'song.wav')
@@ -363,3 +386,131 @@ def test_an_upload_queues_the_name_really_used(box, monkeypatch):
         reply = app.test_client().post('/api/music/upload', data={'file': (io.BytesIO(b'audio'), 'tune.mp3')})
         assert reply.status_code == 200
     assert saved[0] == music / 'tune.mp3' and saved[1] != saved[0] and saved[1].is_file()
+
+
+# ── another song, another process ────────────────────────────────────────────
+
+def _full(pages, name, size):
+    d = pages / '_data' / 'song-cues'
+    d.mkdir(parents=True, exist_ok=True)
+    sheet = {'v': 1, 'slug': name, 'src_bytes': size, 'full': True}
+    (d / f'cues-{name}.json').write_text(json.dumps(sheet))
+    return sheet
+
+
+@pytest.mark.parametrize('owner, newcomer, slug', [
+    ('My_Song.mp3', 'My Song.mp3', 'My_Song'), ('My_Song.mp3', 'My_Song.wav', 'My_Song'),
+    ('\u6b4c\u66f2.mp3', '\u97f3\u697d.mp3', '__')])
+def test_another_song_with_the_same_slug_keeps_its_full_sheet(stubbed, owner, newcomer, slug):
+    pages, gen, music = stubbed
+    (gen / owner).write_bytes(b'x' * 100)
+    (music / newcomer).write_bytes(b'y' * 55)
+    sheet = _full(pages, slug, 100)
+    assert quick_cues.make(music / newcomer) == 'skipped'
+    assert _sheet(pages, slug) == sheet
+
+
+@pytest.mark.usefixtures('stubbed')
+def test_a_full_sheet_installed_after_the_check_stays(box, monkeypatch):
+    pages, gen, _ = box
+    (gen / 'song.mp3').write_bytes(b'x' * 100)
+    real = quick_cues._lyric_fields
+    installed = []
+
+    def meanwhile(*args):
+        real(*args)
+        installed.append(_full(pages, 'song', 100))
+    monkeypatch.setattr(quick_cues, '_lyric_fields', meanwhile)
+    assert quick_cues.make(gen / 'song.mp3') == 'skipped'
+    assert _sheet(pages) == installed[-1]
+
+
+@pytest.mark.usefixtures('stubbed')
+def test_a_full_sheet_is_not_overwritten_by_the_sections(box, monkeypatch):
+    pages, gen, _ = box
+    (gen / 'song.mp3').write_bytes(b'x' * 100)
+    assert quick_cues.make(gen / 'song.mp3') == 'written'
+    real = quick_cues._lyric_fields
+    installed = []
+
+    def meanwhile(*args):
+        real(*args)
+        installed.append(_full(pages, 'song', 100))
+    monkeypatch.setattr(quick_cues, '_lyric_fields', meanwhile)
+    assert quick_cues.add_sections('song.mp3') is False
+    assert _sheet(pages) == installed[-1]
+
+
+@pytest.mark.usefixtures('stubbed')
+def test_a_new_sheet_never_lands_on_top_of_one(box, monkeypatch):
+    pages, gen, _ = box
+    (gen / 'song.mp3').write_bytes(b'x' * 100)
+    real = os.link
+    installed = []
+
+    def link(*args, **kwargs):              # the other process wins the last instant
+        installed.append(_full(pages, 'song', 100))
+        return real(*args, **kwargs)
+    monkeypatch.setattr(quick_cues.os, 'link', link)
+    assert quick_cues.make(gen / 'song.mp3') == 'skipped'
+    assert _sheet(pages) == installed[-1]
+    assert [p.name for p in (pages / '_data' / 'song-cues').iterdir()] == ['cues-song.json']
+
+
+def test_a_song_longer_than_the_analysis_reads_gets_no_sheet(stubbed, monkeypatch, caplog):
+    np = pytest.importorskip('numpy')
+    from services import quick_dsp
+    monkeypatch.setattr(quick_dsp, 'decode', lambda *a, **k: np.zeros(quick_dsp.SR * 600 + 100, dtype=np.float32))
+    assert quick_dsp.analyse('x') == {'too_long': True}
+    pages, gen, _ = stubbed
+    (gen / 'song.mp3').write_bytes(b'x')
+    monkeypatch.setattr(quick_cues, '_analyse', lambda audio: {'too_long': True})
+    caplog.set_level('INFO', logger='services.quick_cues')
+    assert quick_cues.make(gen / 'song.mp3') == 'skipped'
+    assert 'longer than' in caplog.text and not (pages / '_data').exists()
+
+
+def test_a_big_sheet_has_its_energy_halved_once():
+    lib = quick_cues.cuelib()
+    cue = {'energy': [50] * 1200, 'sources': {}, 'leads': [], 'beats': [1000.55] * 1500}
+    lib.fit_size(cue)
+    assert len(cue['energy']) == 600 and cue['sources']['energy_hz'] == '1'
+    cue['beats'] = [1000.55] * 1500
+    lib.fit_size(cue)                       # as add_sections does to a sheet read back
+    assert len(cue['energy']) == 600 and len(lib.dumps(cue)) <= lib.MAX_BYTES
+
+
+def test_numpy_is_asked_for_the_way_the_analysis_runs(monkeypatch):
+    monkeypatch.setattr(quick_cues, '_available', None)
+    _no_numpy(monkeypatch)                  # there for the app (--user), not for `python -I`
+    assert quick_cues.available() is False
+
+
+def test_the_lyrics_request_does_not_wait_for_the_sections(box, monkeypatch):
+    pytest.importorskip('flask')
+    from flask import Flask
+    import routes.suno as suno
+    release = threading.Event()
+    seen = []
+
+    def slow(filename):
+        release.wait(20)
+        seen.append(filename)
+    monkeypatch.setattr(quick_cues, 'add_sections', slow)
+    reply = types.SimpleNamespace(status_code=200, text='', json=lambda: {'code': 200, 'data': {'alignedWords': []}})
+    monkeypatch.setattr(suno.suno_lyrics, 'post_timestamped_lyrics', lambda *a, **k: reply)
+    monkeypatch.setattr(suno.suno_lyrics, 'record_paid_result', lambda **k: None)
+    monkeypatch.setattr(suno.suno_lyrics, 'log_call', lambda row: None)
+    monkeypatch.setattr(suno, '_provider_receipt', lambda op: None)
+
+    def ask():
+        with Flask('t').test_request_context():
+            suno._paid_timestamped_lyrics('t', 'a', {'filename': 'song.mp3'}, {})
+    request = threading.Thread(target=ask, daemon=True)
+    request.start()
+    request.join(5)
+    waited = request.is_alive()
+    release.set()
+    request.join(30)
+    quick_cues._queue.join()
+    assert not waited and seen == ['song.mp3']

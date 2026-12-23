@@ -17,12 +17,13 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from pathlib import Path
 
 from services import song_cues, suno_lyrics
 from services.paths import APP_ROOT, CANVAS_PAGES_DIR, DB_PATH, GENERATED_MUSIC_DIR, MUSIC_DIR
-from services.safe_open import Anchored
-from services.song_manager import SongManager
+from services.safe_open import Anchored, open_dir_beneath
+from services.song_manager import AUDIO_EXTENSIONS, SongManager
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +66,21 @@ def _read_json(root, path, limit=8 * 1024 * 1024) -> dict:
         return {}
 
 
+def _another_owns(path: Path, audio: Path, owned) -> bool:
+    """Different names can make one slug ("My Song", "My_Song", names with no Latin letters)."""
+    for folder in (GENERATED_MUSIC_DIR, MUSIC_DIR):
+        try:
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    if (os.path.splitext(entry.name)[1].lower() in AUDIO_EXTENSIONS and Path(entry.path) != audio
+                            and _sheet_path(entry.name) == path and entry.is_file(follow_symlinks=False)
+                            and entry.stat(follow_symlinks=False).st_size == owned):
+                        return True
+        except FileNotFoundError:
+            continue
+    return False
+
+
 def _may_write(path: Path, audio: Path, size: int) -> bool:
     """False when the sheet there is already good, or belongs to another song of the same name."""
     if not path.exists():
@@ -75,10 +91,8 @@ def _may_write(path: Path, audio: Path, size: int) -> bool:
     owned = old.get('src_bytes')
     if owned == size:
         return False
-    for folder in (GENERATED_MUSIC_DIR, MUSIC_DIR):
-        other = folder / audio.name
-        if other != audio and other.is_file() and other.stat().st_size == owned:
-            return False
+    if owned is not None and _another_owns(path, audio, owned):
+        return False
     # a sheet with no size is the heavy job's and stays; a stale one (name reused) is set aside below
     return old.get('made_by') == MARK or owned is not None
 
@@ -134,8 +148,41 @@ def _make_cue(audio: Path, found: dict) -> dict:
     return cue
 
 
-def _save(path: Path, cue: dict) -> None:
-    Anchored(CANVAS_PAGES_DIR, path).atomic_write_text(cuelib().dumps(cue), mode=0o644, create_dirs=True)
+def _save(path: Path, cue: dict, may_replace) -> bool:
+    """Put the sheet in place. The hourly job installs sheets from another process: a sheet that is there
+    is replaced only if may_replace() still says so, and a new one never lands on top of one."""
+    data = cuelib().dumps(cue).encode()
+    dfd = open_dir_beneath(CANVAS_PAGES_DIR, path.parent.relative_to(CANVAS_PAGES_DIR).as_posix(), create=True)
+    tmp = f'.{path.name}.{uuid.uuid4().hex[:8]}.tmp'
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+    try:
+        with os.fdopen(os.open(tmp, flags, 0o644, dir_fd=dfd), 'wb') as out:
+            os.fchmod(out.fileno(), 0o644)
+            out.write(data)
+        try:
+            os.stat(path.name, dir_fd=dfd, follow_symlinks=False)
+        except FileNotFoundError:
+            try:
+                os.link(tmp, path.name, src_dir_fd=dfd, dst_dir_fd=dfd)
+            except FileExistsError:
+                return False
+            except OSError:                 # storage without hard links: exclusive create instead
+                try:
+                    with os.fdopen(os.open(path.name, flags, 0o644, dir_fd=dfd), 'wb') as out:
+                        out.write(data)
+                except FileExistsError:
+                    return False
+            return True
+        if not may_replace():
+            return False
+        os.replace(tmp, path.name, src_dir_fd=dfd, dst_dir_fd=dfd)
+        return True
+    finally:
+        try:
+            os.unlink(tmp, dir_fd=dfd)      # our own temporary file, if it is still there
+        except OSError:
+            pass
+        os.close(dfd)
 
 
 def _analyse(audio: Path) -> dict:
@@ -151,7 +198,12 @@ def available() -> bool:
     """numpy is not in every app image. Without it the quick step is off, with one log line."""
     global _available
     if _available is None:
-        _available = importlib.util.find_spec('numpy') is not None
+        # as the analysis runs (-I): a `pip install --user` numpy would not be seen there
+        try:
+            done = subprocess.run([sys.executable, '-I', '-c', 'import numpy'], capture_output=True, timeout=120)
+        except (OSError, subprocess.TimeoutExpired):
+            return False                  # not an answer: ask again next time
+        _available = done.returncode == 0
         if not _available:
             logger.warning('quick cues: off, numpy is not installed (songs are not affected)')
     return _available
@@ -208,13 +260,16 @@ def make(audio) -> str:
     if not song_cues.slugify(audio.name) or not _may_write(path, audio, size):
         return 'skipped'
     found = _analyse(audio)
-    if audio.stat().st_size != size:
-        return 'skipped'                  # still being written
+    if found.get('too_long'):
+        logger.info(f'quick cues: {audio.name} is longer than the analysis reads, no sheet')
+        return 'skipped'
+    if _shelved(audio) or audio.stat().st_size != size:
+        return 'skipped'                  # deleted or put in "Other" meanwhile, or still being written
     cue = _make_cue(audio, found)
     cue['src_bytes'] = size
     with _write:
-        # meanwhile the song may be gone, or the heavy job may have installed a sheet
-        if _shelved(audio) or not _may_write(path, audio, size):
+        # meanwhile the heavy job may have installed a sheet
+        if not audio.is_file() or not _may_write(path, audio, size):
             return 'skipped'
         _lyric_fields(cue, audio, cue['energy'])
         cue = cuelib().fit_size(cue)
@@ -223,8 +278,11 @@ def make(audio) -> str:
             logger.warning(f'quick cues: {audio.name} not written, invalid: {problems}')
             return 'invalid'
         if path.exists() and _read_json(CANVAS_PAGES_DIR, path).get('made_by') != MARK:
+            if not _may_write(path, audio, size):
+                return 'skipped'
             os.replace(path, path.with_name(f'{path.name}.stale-{time.time_ns()}.old'))
-        _save(path, cue)
+        if not _save(path, cue, lambda: _may_write(path, audio, size)):
+            return 'skipped'
     _ask_for_full_sheet(audio)
     return 'written'
 
@@ -245,8 +303,11 @@ def add_sections(filename: str) -> bool:
             cue = cuelib().fit_size(cue)
             if cuelib().validate(cue):
                 return False
-            _save(path, cue)
-        return True
+
+            def still_quick():
+                now = _read_json(CANVAS_PAGES_DIR, path)
+                return now.get('made_by') == MARK and now.get('src_bytes') == cue['src_bytes']
+            return _save(path, cue, still_quick)
     except Exception as exc:  # noqa: BLE001
         logger.warning(f'quick cues: sections for {filename} not added: {exc}')
         return False
@@ -254,8 +315,12 @@ def add_sections(filename: str) -> bool:
 
 def _work() -> None:
     while True:
-        audio = _queue.get()
+        item = _queue.get()
+        job, audio = item
         try:
+            if job == 'sections':
+                add_sections(Path(audio).name)
+                continue
             key = (audio, os.path.getsize(audio))
             if key in _tried:
                 continue
@@ -269,22 +334,22 @@ def _work() -> None:
             logger.warning(f'quick cues: {Path(audio).name} failed: {type(exc).__name__}: {exc}')
         finally:
             with _guard:
-                _queued.discard(audio)
+                _queued.discard(item)
             _queue.task_done()
 
 
-def schedule(audio_path) -> bool:
-    """Queue one song and return at once. Never raises: song delivery must not notice this."""
+def _enqueue(job: str, audio_path) -> bool:
+    """Never raises: song delivery must not notice this."""
     global _worker
     try:
-        if not available():
+        if _available is False:           # found out by the worker; asking here would cost a process
             return False
-        audio = str(audio_path)
+        item = (job, str(audio_path))
         with _guard:
-            if audio in _queued:
+            if item in _queued:
                 return False
-            _queue.put_nowait(audio)
-            _queued.add(audio)
+            _queue.put_nowait(item)
+            _queued.add(item)
             if _worker is None or not _worker.is_alive():
                 _worker = threading.Thread(target=_work, name='quick-cues', daemon=True)
                 _worker.start()
@@ -292,3 +357,13 @@ def schedule(audio_path) -> bool:
     except Exception as exc:  # noqa: BLE001
         logger.warning(f'quick cues: not queued: {exc}')
         return False
+
+
+def schedule(audio_path) -> bool:
+    """Queue one song and return at once."""
+    return _enqueue('sheet', audio_path)
+
+
+def schedule_sections(filename: str) -> bool:
+    """add_sections() for a request thread: it must not wait for the worker's lock."""
+    return _enqueue('sections', GENERATED_MUSIC_DIR / filename)

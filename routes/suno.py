@@ -2040,7 +2040,7 @@ def _paid_timestamped_lyrics(task_id: str, audio_id: str, src: dict, _log: dict)
                               'credits': suno_lyrics.credits_from(data)})
         suno_lyrics.record_paid_result(task_id=task_id, audio_id=audio_id, filename=src['filename'],
                                        aligned=_aw, via='action', extra=suno_lyrics.extra_from(_d))
-        quick_cues.add_sections(src['filename'])
+        quick_cues.schedule_sections(src['filename'])
         _provider_receipt('timestamped_lyrics')
         return jsonify({
             'action': 'timestamped_lyrics',

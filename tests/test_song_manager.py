@@ -1213,3 +1213,58 @@ class TestPaidSongsAreNeverDropped:
                                                       lambda out: out.write(b"PAID"), paid=True, expected=4)
         [kept] = [p for p in env.generated.rglob("*") if p.is_file()]
         assert kept.name.startswith("unsaved-download-tune-") and kept.read_bytes() == b"PAID"
+
+
+class TestAPaidDownloadIsNeverLost:
+    def _manager(self, env):
+        return SongManager(env.library, env.generated, env.state)
+
+    @pytest.mark.parametrize("how", ["add_file", "publish"])
+    def test_kept_when_even_the_look_for_a_second_copy_fails(self, env, monkeypatch, how):
+        from services import song_manager as module
+
+        def fail(*a, **k):
+            raise OSError(5, "broken storage")
+        monkeypatch.setattr(module, "_claim", fail)
+        monkeypatch.setattr(module, "_keep_download", fail)
+        with pytest.raises(OSError):
+            if how == "add_file":
+                self._manager(env).add_file(env.generated, "a.mp3", lambda out: out.write(b"paid"),
+                                            paid=True, expected=4)
+            else:
+                self._manager(env).publish(b"paid", "a", "s-a", "t-a", env.generated / "generated_metadata.json")
+        assert [p.read_bytes() for p in env.generated.glob("unsaved-download-a-*.part")] == [b"paid"]
+
+    @pytest.mark.parametrize("how", ["add_file", "publish"])
+    def test_a_temporary_name_that_stays_does_not_multiply_the_song(self, env, monkeypatch, how):
+        real_unlink, real_link, links = os.unlink, os.link, []
+
+        def unlink(name, *a, **k):
+            if str(name).startswith("unsaved-download-"):
+                raise PermissionError(1, "not allowed")
+            return real_unlink(name, *a, **k)
+
+        def link(*a, **k):
+            links.append(a)
+            assert len(links) <= 3, "one name after another"
+            return real_link(*a, **k)
+        monkeypatch.setattr(os, "unlink", unlink)
+        monkeypatch.setattr(os, "link", link)
+        if how == "add_file":
+            name = self._manager(env).add_file(env.generated, "a.mp3", lambda out: out.write(b"paid"),
+                                               paid=True, expected=4)
+        else:
+            name = self._manager(env).publish(b"paid", "a", "s-a", "t-a", env.generated / "generated_metadata.json")
+        assert name == "a.mp3" and len(links) == 1
+        assert [p.name for p in env.generated.glob("*.mp3")] == ["a.mp3"]
+
+
+def test_uploads_in_these_tests_queue_no_cue_sheet(env, monkeypatch):
+    from services import quick_cues
+    queued = []
+    monkeypatch.setattr(quick_cues._queue, "put_nowait", queued.append)
+    monkeypatch.setattr(quick_cues, "_queued", set())
+    monkeypatch.setattr(quick_cues, "_available", None)
+    monkeypatch.setattr(quick_cues.threading.Thread, "start", lambda self: None)
+    assert upload(env, "tune.mp3", b"audio") == "tune.mp3"
+    assert queued == []
