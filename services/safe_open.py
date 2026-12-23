@@ -551,11 +551,12 @@ class Anchored:
         self.append_bytes(text.encode(encoding), mode=mode, create_dirs=create_dirs)
 
     def open(self, mode='r', encoding=None, errors=None, newline=None, perm=0o644, create_dirs=False):
-        """A file object on a no-follow fd. Modes: r, rb, w, wb, a, ab, r+, rb+."""
+        """A file object on a no-follow fd. Modes: r, rb, w, wb, x, xb, a, ab, r+, rb+."""
         binary = 'b' in mode
         base = mode.replace('b', '').replace('t', '')
         flags = {'r': os.O_RDONLY, 'w': os.O_WRONLY | os.O_CREAT | os.O_TRUNC,
                  'a': os.O_WRONLY | os.O_APPEND | os.O_CREAT, 'r+': os.O_RDWR,
+                 'x': os.O_WRONLY | os.O_CREAT | os.O_EXCL,
                  'w+': os.O_RDWR | os.O_CREAT | os.O_TRUNC, 'a+': os.O_RDWR | os.O_APPEND | os.O_CREAT}[base]
         fd = open_beneath(self.root, self.rel, flags, perm, create_dirs=create_dirs)
         try:

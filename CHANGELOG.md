@@ -7,9 +7,22 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 ## [Unreleased]
 
+- File Explorer: text previews and the folder tree work again. File contents, file names and folder names can no longer
+  run script in the page.
+- A newer default page no longer overwrites an installed one without keeping the old copy as a page version.
+- Workspace files opened directly (`/api/workspace/raw`) can no longer run script in your session (sandboxed, PDF excepted),
+  and hidden files are not served.
 - Canvas page PATCH (`/api/canvas/manifest/page/<id>`) no longer answers `ok` while dropping data: an unknown field name, a wrong
   type or an unreadable body is a 400, and manifest names it does not set are listed in `ignored`. `is_public: false` is always
   applied. `deliver_to_owner` (JSON boolean; `true` is admin only) and `voice_aliases` are accepted and saved.
+- Admin panel in the JamBot look: the hub's dark colours and blue accent, DM Sans and Epilogue served by the app (`src/fonts/`,
+  SIL OFL), one inline line-icon set (Lucide, ISC) instead of emoji, status in words as well as colour, 44px touch targets
+  on phones. Profiles says which agent is answering now.
+- Admin > Workspace Files opens text files again (they are read from the same folder the list, Save and Delete use, via
+  `GET /api/workspace/read`), and a file that could not be opened can no longer be saved over.
+- Admin > Workspace Files no longer damages files on save: text that is not UTF-8 is not opened, CRLF stays CRLF, mixed line ends
+  and byte-order marks open read only, and a file that changed since it was opened is not overwritten. Late answers and late
+  saves no longer replace or discard typed text. File and item names can no longer run script from a button in the panel.
 - Security: anonymous canvas manifest read closed. With `CANVAS_REQUIRE_AUTH=true`, `GET /api/canvas/manifest`,
   `GET /api/canvas/manifest/page/<id>` (including the desktop layout), `GET /api/canvas/manifest/category`,
   `GET /api/canvas/mtime/<file>` and `GET /api/canvas/storage-findings` now need a Clerk session or the agent key

@@ -1158,6 +1158,11 @@ Return directories only (one level deep) for sidebar navigation. Query param: `?
 
 Read a text file's content (max 500 KB). Query param: `?path=Agent/MEMORY.md`
 
+### GET /api/workspace/read
+
+Same answer as above, always from the folder that `browse`, `PUT` and `DELETE` use. `GET /api/workspace/file`
+is answered by the code-workspace route, so anything that lists with `browse` should open files here.
+
 ### PUT /api/workspace/file
 
 Write content to a file in a writable workspace area.
@@ -1165,6 +1170,9 @@ Write content to a file in a writable workspace area.
 **Query param:** `?path=Uploads/notes.txt`
 
 **Request body:** `{ "content": "File content..." }`
+
+Optional `base_sha256` (the `sha256` returned by `read`): the save is refused with 409 `{"changed": true}` if the file is no
+longer that text.
 
 ### DELETE /api/workspace/file
 

@@ -1765,6 +1765,7 @@ def serve_src(filepath):
         '.html': 'text/html',
         '.json': 'application/json',
         '.glb': 'model/gltf-binary',   # the 3D character face's model (src/face/mascot/)
+        '.woff2': 'font/woff2',        # the admin panel's own fonts (src/fonts/)
     }
     mime_type = mime_types.get(src_path.suffix.lower(), 'text/plain')
     resp = send_file(src_path, mimetype=mime_type)
