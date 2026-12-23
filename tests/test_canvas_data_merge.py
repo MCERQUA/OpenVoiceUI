@@ -117,3 +117,25 @@ def test_without_the_flag_the_file_is_replaced_as_before(store):
     assert reply.get_json() == {'ok': True}
     assert json.loads(path.read_text()) == {'marks': {'b': {}}}
     assert client.get(URL).get_json() == {'marks': {'b': {}}}
+
+
+@pytest.mark.parametrize('name', ['website-setup.json', 'website-creator.json'])
+def test_the_protected_records_cannot_be_merged_into(store, name):
+    client, path = store
+    url = '/api/canvas/data/' + name
+    assert client.post(url, json={'stitch': 'design'}).status_code == 200
+    reply = client.post(url + '?merge=1', json={'stitch': ''})
+    assert reply.status_code == 400
+    assert json.loads((path.parent / name).read_text()) == {'stitch': 'design'}
+    assert not list(path.parent.glob('.backups/*merge*'))
+
+
+def test_a_numbered_request_that_arrives_late_changes_nothing(store):
+    client, path = store
+    post = lambda body: client.post(URL + '?merge=1', json=body).get_json()
+    post({'_seq': {'p1': 2}, 'marks': {'a': {'note': 'new'}}})
+    assert post({'_seq': {'p1': 1}, 'marks': {'a': {'note': 'old'}}})['marks'] == {'a': {'note': 'new'}}
+    assert json.loads(path.read_text())['marks'] == {'a': {'note': 'new'}}
+    post({'_seq': {'p2': 1}, 'marks': {'b': {'note': 'another page'}}})   # each page counts for itself
+    post({'_seq': {'p1': 3}, 'marks': {'a': {'note': 'newest'}}})
+    assert json.loads(path.read_text()) == {'_seq': {'p1': 3, 'p2': 1}, 'marks': {'a': {'note': 'newest'}, 'b': {'note': 'another page'}}}

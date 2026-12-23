@@ -82,6 +82,53 @@ await scene('close', async () => {
   return { last: w.sent.at(-1), stored: w.stored.marks.a && w.stored.marks.a.note };
 });
 
+// the page is hidden while a save is in flight: two requests out at once. `ruled`: the server drops an older number
+function pair(ruled) {
+  const w = world({}); w.seen = {};
+  w.apply = (r) => {       // as the route does it: only a numbered request can be told to be out of date
+    const [p, n] = Object.entries(r._seq || {})[0] || [];
+    if (!(ruled && p && w.seen[p] >= n)) { w.stored = merge(w.stored, r); if (p) w.seen[p] = n; }
+    return structuredClone(w.stored);
+  };
+  w.out = [];
+  w.request = async (method, body) => {
+    if (method !== 'POST') return structuredClone(w.stored);
+    if (w.mode !== 'hold') return w.apply(JSON.parse(body));
+    return new Promise((res) => w.out.push({ run() { this.answer = w.apply(JSON.parse(body)); return this; }, reply() { res(this.answer); } }));
+  };
+  return w;
+}
+const note = async (w, t) => { t.load(); await tick(); w.mode = 'hold'; t.set('a', { note: 'hand' }, INFO); await tick(); t.set('a', { note: 'hands miss' }, INFO); t.leave(); await tick(); w.mode = 'ok'; return w.out.splice(0); };
+const end = (w, t) => ({ file: w.stored.marks?.a?.note, screen: t.of('a').note, text: saveLine(t.state()).text });
+
+// no server rule here: the page alone must get both orders right
+await scene('lateAnswer', async () => {
+  const w = pair(false), t = w.tab(), [old, last] = await note(w, t);
+  old.run(); last.run().reply(); await tick(); old.reply(); await tick();
+  return end(w, t);
+});
+await scene('reordered', async () => {
+  const w = pair(false), t = w.tab(), [old, last] = await note(w, t);
+  last.run().reply(); await tick(); old.run().reply(); await tick();
+  return end(w, t);
+});
+// given up on after the time limit, sent again, and only then does the first one reach the server
+await scene('timedOut', async () => {
+  const w = pair(true), t = w.tab(); t.load(); await tick();
+  w.mode = 'hold'; t.set('a', { note: 'hand' }, INFO); await tick(); t.set('a', { note: 'hands miss' }, INFO); await w.fire();
+  w.mode = 'ok'; await w.fire();
+  w.out[0].run(); await tick();
+  return end(w, t);
+});
+// hidden and shown again, then changed back: the older answer must not settle what a newer request still contradicts
+await scene('backAgain', async () => {
+  const w = pair(true), t = w.tab(); t.load(); await tick();
+  w.mode = 'hold'; t.set('a', { note: 'one' }, INFO); await tick(); t.set('a', { note: 'two' }, INFO); t.leave(); t.set('a', { note: 'one' }, INFO); await tick();
+  const [old, hidden] = w.out.splice(0);
+  w.mode = 'ok'; old.run().reply(); await tick(); hidden.run().reply(); await tick();
+  return end(w, t);
+});
+
 { const order = ['a', 'b', 'c', 'd'];
   out.next = [nextIn(order, ['a', 'c', 'd'], 'b', 1), nextIn(order, ['a', 'c', 'd'], 'b', -1), nextIn(order, ['a', 'b'], 'd', 1), nextIn(order, ['c'], '', 1), nextIn(order, [], 'a', 1)]; }
 console.log(JSON.stringify(out));
@@ -131,3 +178,12 @@ def test_closing_sends_what_is_not_saved(got):
 
 def test_next_under_a_filter_goes_on_from_its_place(got):
     assert got["next"] == ["c", "a", "a", "c", ""]
+
+
+@pytest.mark.parametrize("scene", ["lateAnswer", "reordered", "timedOut"])
+def test_an_older_request_never_wins(got, scene):
+    assert got[scene] == {"file": "hands miss", "screen": "hands miss", "text": "Saved"}
+
+
+def test_an_older_answer_does_not_settle_a_newer_change(got):
+    assert got["backAgain"] == {"file": "one", "screen": "one", "text": "Saved"}

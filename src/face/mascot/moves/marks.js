@@ -5,6 +5,11 @@
  * (POST ?merge=1), so an old tab or a second phone cannot blank what it did not touch. No device clock decides anything.
  * A field stays `pending` until the server has answered with it; failures are retried with growing pauses. No DOM in here.
  *
+ * Two requests can be under way at once (the page is hidden while one is in flight) and one given up on can still arrive
+ * late. Every request is therefore numbered within this page (`_seq`): the server ignores one older than what it has
+ * already taken from this page, and only the answer to the newest request counts here. A later request carries every
+ * unconfirmed field, so nothing is lost by ignoring an older one.
+ *
  * request(method, body, { signal, keepalive }) -> the parsed answer, or throws.
  */
 export const RETRY_MS = [2000, 5000, 15000, 30000, 60000];
@@ -13,6 +18,8 @@ export const LIMIT_MS = 15000;
 export function createMarks({ request, changed = () => {}, later = (f, ms) => setTimeout(f, ms), cancel = (t) => clearTimeout(t) }) {
   let server = {}, loaded = false, loading = false, sending = false, failed = false, saved = false, tries = 0, timer = null;
   const pending = {}, about = {};      // id -> { field: value }, id -> { name, group }
+  const page = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  let seq = 0;                         // of the newest request sent
   const isObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
   const waiting = () => Object.keys(pending).length > 0;
 
@@ -41,14 +48,17 @@ export function createMarks({ request, changed = () => {}, later = (f, ms) => se
   }
 
   const copy = () => Object.fromEntries(Object.entries(pending).map(([id, f]) => [id, { ...f }]));
-  const bodyOf = (sent) => JSON.stringify({ updated: new Date().toISOString(), marks: Object.fromEntries(Object.entries(sent).map(([id, f]) => [id, { ...f, ...about[id], at: new Date().toISOString() }])) });
-  function confirmed(sent, answer) {
+  const bodyOf = (sent) => JSON.stringify({ updated: new Date().toISOString(), _seq: { [page]: ++seq }, marks: Object.fromEntries(Object.entries(sent).map(([id, f]) => [id, { ...f, ...about[id], at: new Date().toISOString() }])) });
+  function confirmed(sent, answer, n) {
     if (!isObject(answer) || !isObject(answer.marks)) throw new Error('not the marks');
+    if (n !== seq) return false;       // something newer is on its way: this answer may be out of date
     server = answer.marks;
     for (const [id, fields] of Object.entries(sent)) {
       for (const [k, v] of Object.entries(fields)) if (pending[id] && pending[id][k] === v) delete pending[id][k];
       if (pending[id] && !Object.keys(pending[id]).length) delete pending[id];
     }
+    saved = true;
+    return true;
   }
 
   async function flush() {
@@ -57,8 +67,9 @@ export function createMarks({ request, changed = () => {}, later = (f, ms) => se
     const sent = copy();
     changed();
     try {
-      confirmed(sent, await limited('POST', bodyOf(sent)));
-      failed = false; tries = 0; saved = true;
+      const body = bodyOf(sent), n = seq;
+      confirmed(sent, await limited('POST', body), n);      // not counted: the fields stay pending and go again below
+      failed = false; tries = 0;
     } catch (e) { failed = true; }
     sending = false; changed();
     if (failed) again(flush); else flush();
@@ -75,7 +86,11 @@ export function createMarks({ request, changed = () => {}, later = (f, ms) => se
   function leave() {
     if (!waiting()) return;
     const sent = copy();
-    Promise.resolve(request('POST', bodyOf(sent), { keepalive: true })).then((a) => { confirmed(sent, a); saved = true; if (!waiting()) failed = false; changed(); }, () => {});
+    const body = bodyOf(sent), n = seq;
+    Promise.resolve(request('POST', body, { keepalive: true })).then((a) => {
+      if (sending) return;             // an older request is still out: leave the fields pending, they are sent again after it
+      if (confirmed(sent, a, n)) { if (!waiting()) failed = false; changed(); }
+    }).catch(() => {});
   }
   function retry() { cancel(timer); tries = 0; if (loaded) flush(); else load(); }
 

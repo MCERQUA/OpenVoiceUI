@@ -2780,6 +2780,17 @@ def _merge_keys(base, incoming):
 
 
 _MERGE_LOCK_WAIT_S = 5.0
+# records with their own protection on the plain write (backups, never blanked): merge=1 must not go round it
+_NO_MERGE_DATA_FILES = ('website-setup.json', 'website-creator.json')
+
+
+def _stale_write(stored, incoming):
+    """True when the sender numbers its requests ({"_seq": {sender: n}}) and this one is not
+    newer than one already taken from it: a request given up on can still arrive late."""
+    sent, seen = incoming.get('_seq'), stored.get('_seq')
+    if not (isinstance(sent, dict) and isinstance(seen, dict)):
+        return False
+    return any(isinstance(n, int) and isinstance(seen.get(k), int) and seen[k] >= n for k, n in sent.items())
 
 
 def _canvas_data_merge(target, data):
@@ -2789,6 +2800,7 @@ def _canvas_data_merge(target, data):
     worker processes, cannot each write over what the other just saved (a folder needs no lock
     file, so there is nothing whose owner or mode could shut a writer out). A stored file that
     cannot be read or parsed is left exactly as it is: treating it as empty would throw it away.
+    A numbered request that is out of date (_stale_write) changes nothing.
     """
     if not isinstance(data, dict):
         return jsonify({'error': 'merge needs a JSON object'}), 400
@@ -2826,6 +2838,8 @@ def _canvas_data_merge(target, data):
                     backup.atomic_write_bytes(raw, create_dirs=True)
             except OSError as exc:
                 logger.warning(f'canvas_data merge backup failed (non-fatal): {exc}')
+        if _stale_write(stored, data):
+            return jsonify(stored)
         merged = _merge_keys(stored, data)
         # atomic (a reader never sees half a file) and 0666 like canvas pages, so the agent,
         # another uid, can still edit it in place
@@ -2857,6 +2871,8 @@ def canvas_data_write(filename):
         parent_rel = target.rel.rsplit('/', 1)[0]
         Anchored(target.root, parent_rel).mkdir(parents=True, exist_ok=True)
         if request.args.get('merge') == '1':
+            if target.name in _NO_MERGE_DATA_FILES:
+                return jsonify({'error': 'merge is not available for this file'}), 400
             return _canvas_data_merge(target, data)
         # Scoped protection for the website-setup record: timestamped backup + a merge
         # that never blanks already-populated fields (prevents a full-record save from
