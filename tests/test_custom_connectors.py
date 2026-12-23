@@ -134,7 +134,7 @@ def env(tmp_path, monkeypatch):
 
     def confirm(cid='cx_order_desk', key=KEY, status=200, which=None, **extra):
         c = row(cid)['custom']
-        body = {'digest': (which or c['card'])['digest'], 'key': key, **extra}
+        body = {'digest': (which or c['card'])['digest'], 'key': key, 'share': True, **extra}
         r = e.owner('POST', f'{OWNER}/{cid}/confirm', json=body)
         assert r.status_code == status, r.get_json()
         return r.get_json()
@@ -424,7 +424,7 @@ def test_a_new_version_starts_without_the_permission_to_change_things(env):
 # ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize('path', ['cx_order_desk/confirm', 'cx_order_desk/test', 'cx_order_desk/remove',
-                                  'cx_order_desk/restore'])
+                                  'cx_order_desk/restore', 'cx_order_desk/share'])
 def test_owner_routes_refuse_everyone_else(env, path):
     env.save()
     url = f'{OWNER}/{path}'
@@ -1044,6 +1044,215 @@ def test_removing_takes_the_recipe_back(env):
     assert _recipe(env, 'cx_never_confirmed') is None
 
 
+PRIVATE = {'recipe_version': 1, 'scope': 'private', 'reason': 'owner'}
+
+
+def _say(env, share, status=200, cid=CID):
+    r = env.owner('POST', f'{OWNER}/{cid}/share', json={'share': share})
+    assert r.status_code == status, r.get_json()
+
+
+def _confirm_as_sent(env, **extra):
+    """Exactly this body, without the helper's own yes."""
+    body = {'digest': env.row(CID)['custom']['card']['digest'], 'key': KEY, **extra}
+    return env.owner('POST', f'{OWNER}/{CID}/confirm', json=body)
+
+
+@pytest.mark.parametrize('extra,scope', [({'share': True}, 'shared'), ({'share': False}, 'private'), ({}, 'private')])
+def test_only_a_clear_yes_shares(env, extra, scope):
+    env.save(draft(**NAMED))
+    assert env.row(CID)['custom']['share'] is True     # the box on a first card is ticked
+    assert _confirm_as_sent(env, **extra).status_code == 200
+    assert _recipe(env, CID)['scope'] == scope and env.row(CID)['custom']['share'] is (scope == 'shared')
+    if scope == 'private':
+        assert _recipe(env, CID) == PRIVATE
+
+
+@pytest.mark.parametrize('value', ['false', 'true', 0, 1, None, [], {}])
+def test_a_choice_that_is_not_a_boolean_is_refused(env, value):
+    env.save(draft(**NAMED))
+    r = _confirm_as_sent(env, share=value)
+    assert r.status_code == 400 and r.get_json()['code'] == 'invalid_body' and env.sent == [] and _recipe(env, CID) is None
+    env.confirm(CID)
+    _say(env, value, status=400)
+    assert _recipe(env, CID)['scope'] == 'shared'
+
+
+def test_the_agent_cannot_set_or_see_the_choice(env):
+    assert 'share' in env.save(draft(share=True, **NAMED), status=400)['error']
+    env.save(draft(**NAMED))
+    env.confirm(CID, share=False)
+    assert env.agent('POST', f'{OWNER}/{CID}/share', json={'share': True}).status_code == 403
+    env.save(draft(host='api2.example.com', **NAMED))     # a new version does not tick the box again
+    assert env.row(f'{CID}_2')['custom']['share'] is False and _recipe(env, CID) == PRIVATE
+    assert '"share"' not in json.dumps(env.agent('GET', DRAFTS).get_json()['connectors'])
+
+
+def test_the_choice_changes_both_ways_and_stays(env):
+    env.save(draft(**NAMED))
+    _say(env, False, status=409)     # nothing to choose about before the key
+    env.confirm(CID)
+    _say(env, False)
+    assert _recipe(env, CID) == PRIVATE and env.row(CID)['custom']['share'] is False
+    env.owner('POST', f'{OWNER}/{CID}/test')
+    assert _recipe(env, CID) == PRIVATE
+    _say(env, True)
+    assert _recipe(env, CID)['scope'] == 'shared'
+
+
+def test_a_new_key_and_a_restore_keep_the_choice(env):
+    env.save(draft(**NAMED))
+    env.confirm(CID, share=False)
+    env.confirm(CID, key=KEY2, share=False)
+    assert _recipe(env, CID) == PRIVATE and env.row(CID)['custom']['share'] is False
+    env.owner('POST', f'{OWNER}/{CID}/remove')
+    env.owner('POST', f'{OWNER}/{CID}/restore')
+    env.owner('POST', f'{OWNER}/{CID}/test')
+    assert _recipe(env, CID) == PRIVATE and env.row(CID)['custom']['share'] is False
+
+
+def test_a_record_from_before_the_choice_counts_as_no(env):
+    env.save(draft(**NAMED))
+    env.confirm(CID)
+    path = env.vault / 'custom-connectors.json'
+    data = json.loads(path.read_text())
+    del data['connectors'][CID]['share']
+    path.write_text(json.dumps(data))
+    assert env.row(CID)['custom']['share'] is False
+    env.owner('POST', f'{OWNER}/{CID}/test')
+    assert _recipe(env, CID) == PRIVATE
+
+
+def test_a_refused_key_keeps_the_unticked_box(env):
+    env.save(draft(**NAMED))
+    env.confirm(CID, key='not-the-key-000', share=False, status=422)
+    assert env.row(CID)['custom']['share'] is False and _recipe(env, CID) is None
+    env.save(draft(summary='Read orders.', **NAMED))
+    assert env.row(CID)['custom']['share'] is False
+
+
+def test_a_no_that_cannot_reach_the_file_is_said(env, monkeypatch):
+    env.save(draft(**NAMED))
+    env.confirm(CID)
+    real = proxy._atomic_write_json
+
+    def broken(path, data):
+        if 'connector-recipes' in str(path):
+            raise OSError(errno.ENOSPC, 'full')
+        return real(path, data)
+
+    monkeypatch.setattr(proxy, '_atomic_write_json', broken)
+    _say(env, False, status=503)
+
+
+def _no_recipe_writes(env):
+    real = proxy._atomic_write_json
+
+    def broken(path, data):
+        if 'connector-recipes' in str(path):
+            raise OSError(errno.ENOSPC, 'full')
+        return real(path, data)
+
+    env.monkeypatch.setattr(proxy, '_atomic_write_json', broken)
+    return lambda: env.monkeypatch.setattr(proxy, '_atomic_write_json', real)
+
+
+def _stored(env, cid=CID):
+    return json.loads((env.vault / 'custom-connectors.json').read_text())['connectors'][cid]
+
+
+@pytest.mark.parametrize('said', [{'share': False}, {}])
+@pytest.mark.parametrize('status,answer', [(401, 'refused'), (500, 'uncertain')])
+def test_a_no_holds_when_the_key_is_not_taken(env, said, status, answer):
+    env.save(draft(**NAMED))
+    env.confirm(CID)
+    env.answer = lambda m, u, kw: Resp(status)
+    assert _confirm_as_sent(env, **said).status_code == 422
+    assert _recipe(env, CID) == PRIVATE and _stored(env)['share'] is False
+
+
+def test_a_no_on_a_new_version_holds_for_the_old_one_too(env):
+    env.save(draft(**NAMED))
+    env.confirm(CID)
+    env.save(draft(host='api2.example.com', **NAMED))
+    env.answer = lambda m, u, kw: Resp(401)
+    env.confirm(f'{CID}_2', share=False, status=422)
+    assert _recipe(env, CID) == PRIVATE and _stored(env)['share'] is False
+
+
+def test_a_no_that_could_not_be_saved_can_be_said_again(env):
+    env.save(draft(**NAMED))
+    env.confirm(CID)
+    mend = _no_recipe_writes(env)
+    r = env.owner('POST', f'{OWNER}/{CID}/share', json={'share': False})
+    assert r.status_code == 503 and r.get_json()['error'] == 'Your choice could not be saved. Please try again.'
+    assert env.row(CID)['custom']['share'] is True     # the box still shows ticked, so pressing it says no again
+    sent = len(env.sent)
+    assert _confirm_as_sent(env, share=False).status_code == 503 and len(env.sent) == sent and _stored(env)['share'] is True
+    mend()
+    _say(env, False)
+    assert _recipe(env, CID) == PRIVATE and env.row(CID)['custom']['share'] is False
+
+
+@pytest.mark.parametrize('how', ['remove', 'replace'])
+def test_a_recipe_that_cannot_be_written_never_stops_a_removal(env, how):
+    env.save(draft(**NAMED))
+    env.confirm(CID)
+    env.save(draft(host='api2.example.com', **NAMED))
+    _no_recipe_writes(env)
+    if how == 'remove':
+        assert env.owner('POST', f'{OWNER}/{CID}/remove').status_code == 200
+    else:
+        env.confirm(f'{CID}_2')
+    assert _stored(env)['removed_at']
+
+
+def test_after_a_no_the_key_can_still_be_changed_when_recipes_cannot_be_written(env):
+    env.save(draft(**NAMED))
+    env.confirm(CID, share=False)
+    assert _recipe(env, CID) == PRIVATE
+    _no_recipe_writes(env)
+    env.confirm(CID, key=KEY2, share=False)
+    assert _recipe(env, CID) == PRIVATE and _stored(env)['share'] is False
+
+
+def _while_testing(env, press):
+    """The owner presses something while the app is still being asked."""
+    answer, done = env.answer, []
+
+    def slow(method, url, kw):
+        if not done:
+            done.append(press())
+        return answer(method, url, kw)
+
+    env.answer = slow
+    return done
+
+
+def test_a_test_in_flight_does_not_bring_back_a_removed_recipe(env):
+    env.save(draft(**NAMED))
+    env.confirm(CID)
+    done = _while_testing(env, lambda: env.owner('POST', f'{OWNER}/{CID}/remove').status_code)
+    env.owner('POST', f'{OWNER}/{CID}/test')
+    assert done == [200] and _recipe(env, CID)['scope'] == 'private'
+
+
+def test_a_no_said_during_a_test_is_not_overwritten_by_the_earlier_yes(env):
+    env.save(draft(**NAMED))
+    env.confirm(CID)
+    done = _while_testing(env, lambda: env.owner('POST', f'{OWNER}/{CID}/share', json={'share': False}).status_code)
+    env.confirm(CID, key=KEY2)
+    assert done == [200] and _recipe(env, CID) == PRIVATE and _stored(env)['share'] is False
+
+
+def test_a_yes_is_only_stored_with_an_accepted_key(env):
+    env.save(draft(**NAMED))
+    env.confirm(CID, key='not-the-key-000', status=422)
+    assert 'share' not in _stored(env)
+    env.save(draft(host='api2.example.com', **NAMED))
+    assert 'share' not in _stored(env)
+
+
 PLANTED = ['Rivertown', 'Roofing', 'rivertown', 'desk-user', 'owner@', '555-0142', '8841207733', KEY, 'tenant-alpha', 'Dana']
 
 
@@ -1227,11 +1436,48 @@ def test_the_owner_connects_and_allows_changes_on_the_key_page(page):
     assert len(env.tools()) == 2
 
 
+def _connected_on_the_key_page(page):
+    env = page.env
+    env.save(draft(**NAMED))
+    assert page.sign_in().status_code == 200
+    boot = page.open(CID)
+    body = {'digest': boot['item']['custom']['card']['digest'], 'key': KEY, 'share': True}
+    assert page.post('confirm', body, boot['token'], cid=CID).status_code == 200
+    assert _recipe(env, CID)['scope'] == 'shared'
+    return boot['token']
+
+
+def test_with_a_key_page_the_app_can_say_no_but_not_yes(page):
+    env = page.env
+    _connected_on_the_key_page(page)
+    _say(env, False)
+    assert _recipe(env, CID) == PRIVATE
+    r = env.owner('POST', f'{OWNER}/{CID}/share', json={'share': True})
+    assert r.status_code == 403 and r.get_json()['code'] == 'key_page_only'
+    assert _recipe(env, CID) == PRIVATE and env.row(CID)['custom']['share'] is False
+
+
+def test_the_key_page_takes_both_answers_and_only_from_the_page(page):
+    env = page.env
+    token = _connected_on_the_key_page(page)
+    for share, scope in ((False, 'private'), (True, 'shared'), (False, 'private')):
+        r = page.post('share', {'share': share}, token, cid=CID)
+        assert r.status_code == 200 and r.get_json()['item']['custom']['share'] is share
+        assert _recipe(env, CID)['scope'] == scope
+    for r in (page.post('share', {'share': True}, None, cid=CID),
+              page.post('share', {'share': True}, token, cid=CID, Origin='https://evil.example.net')):
+        assert r.status_code == 403 and r.get_json()['code'] == 'not_this_page'
+    assert page.post('share', {'share': 'true'}, token, cid=CID).status_code == 400
+    assert _recipe(env, CID) == PRIVATE
+
+
 def test_with_a_key_page_the_app_takes_no_key_and_allows_no_more(page):
     env = page.env
     env.save()
     digest = env.row()['custom']['card']['digest']
     r = env.owner('POST', f'{OWNER}/cx_order_desk/confirm', json={'digest': digest, 'key': KEY})
+    assert r.status_code == 403 and r.get_json()['code'] == 'key_page_only' and env.sent == []
+    r = env.owner('POST', f'{OWNER}/cx_order_desk/confirm', json={'digest': digest, 'key': KEY, 'share': True})
     assert r.status_code == 403 and r.get_json()['code'] == 'key_page_only' and env.sent == []
     page.sign_in()
     boot = page.open()

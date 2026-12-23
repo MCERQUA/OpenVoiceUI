@@ -5,13 +5,15 @@ Agent side (same gate as the connector proxy: internal network, X-Agent-Key, no 
   POST /mcp/connectors/drafts   save a draft. Cannot confirm, switch on, or carry a key.
 
 Owner side (signed-in owner session; a request with X-Agent-Key is refused):
-  POST /api/vault/connectors/custom/<id>/confirm     {digest, key[, username]}: test, save, connect
+  POST /api/vault/connectors/custom/<id>/confirm     {digest, key[, username, share]}: test, save, connect
+  POST /api/vault/connectors/custom/<id>/share       {share}: may how this app connects be offered to others
   POST /api/vault/connectors/custom/<id>/test        run the test again with the saved key
   POST /api/vault/connectors/custom/<id>/remove      hide it (kept, can be undone)
   POST /api/vault/connectors/custom/<id>/restore     undo that
 
 On/off and "may change things" use the existing /api/vault/connectors/<id>/enabled and /policy.
-With OWNER_KEY_ORIGIN set, confirm here is refused: keys are typed on their own page (routes/key_page.py).
+With OWNER_KEY_ORIGIN set, confirm and {share: true} are refused here: keys are typed, and more is allowed,
+on their own page (routes/key_page.py).
 """
 from __future__ import annotations
 
@@ -154,6 +156,17 @@ def confirm(cid):
 @custom_owner_bp.route('/<cid>/test', methods=['POST'])
 def test_again(cid):
     return _run(_custom.retest, cid, _http_override())
+
+
+@custom_owner_bp.route('/<cid>/share', methods=['POST'])
+def share(cid):
+    from routes.key_page import needs_key_page
+    body = request.get_json(silent=True)
+    body = body if isinstance(body, dict) else {}
+    # As with "may change things": saying no is fine from here, saying yes takes the owner's own page.
+    if body.get('share') is True and needs_key_page():
+        return _refuse(403, 'key_page_only', 'This is allowed on the page where the key is entered. Open it from the connector.')
+    return _run(_custom.set_share, cid, body)
 
 
 @custom_owner_bp.route('/<cid>/remove', methods=['POST'])

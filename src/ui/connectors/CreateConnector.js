@@ -20,6 +20,7 @@
     const ACCESS_WORDS = { read: 'Asks for information', write: 'Changes things', destructive: 'Deletes things' };
     const ASKS_NOTE = '<p class="cc-small">These calls ask for information. We cannot check whether the app also changes something when asked.</p>';
     const VERDICT_WORDS = { pass: 'It works', fail: 'The key was refused', cannot_tell: 'Not sure yet' };
+    const SHARE_WORDS = 'How this app connects may be offered to other users later. Never your key or your data.';
 
     function escapeHtml(value) {
         return String(value == null ? '' : value)
@@ -108,7 +109,7 @@
                         '<div class="cc-path">' + esc(a.path) + '</div>' +
                         ((a.params || []).length ? '<div class="cc-path">Sends: ' + a.params.map((p) => esc(p.name) +
                             (p.description ? ' (' + esc(p.description) + ')' : '')).join(', ') + '</div>' : '') + '</li>').join('') + '</ul>' +
-                    '<p>Your key is stored encrypted. If it works, how this app connects may be offered to other users later, never your key or your data.</p>') +
+                    '<p>Your key is stored encrypted.</p>') +
                 (docs ? '<p><a href="' + esc(docs) + '" target="_blank" rel="noopener noreferrer">Help page on ' + esc(hostOf(docs)) + '</a></p>' : '') +
                 '</details>';
         }
@@ -130,7 +131,24 @@
                 ' Nothing is lost: this stays in your list.</div>';
         }
 
-        function formHtml(item, label, busy, promise) {
+        /** The owner's choice whether the recipe may be offered to others. */
+        function shareBox(attr, on, busy) {
+            return '<label class="cc-row cc-share"><input type="checkbox" ' + attr + (on ? ' checked' : '') + (busy ? ' disabled' : '') +
+                '><span>' + SHARE_WORDS + '</span></label>';
+        }
+
+        /** The box on a finished connector. With a key page, ticking it is only possible there. */
+        function shareSwitch(item, busy) {
+            const on = item.custom.share === true;
+            if (!on && item.custom.key_page) {
+                return '<a class="cc-row cc-share" href="' + esc(safeExternalUrl(item.custom.key_page)) + '" target="_blank" rel="noopener">' +
+                    '<span class="cc-box" role="img" aria-label="Not ticked."></span><span>' + SHARE_WORDS + '</span></a>';
+            }
+            return shareBox('data-cc-share="' + esc(item.id) + '"', on, busy);
+        }
+
+        /** `share`: what the owner last ticked, when the card is drawn again. */
+        function formHtml(item, label, busy, promise, share) {
             const card = item.custom.card;
             const docs = safeExternalUrl(card.docs_url);
             const field = (name, text, type) => '<label class="cc-field"><span>' + text + '</span>' +
@@ -142,6 +160,7 @@
                 (docs ? '<a class="cm-btn cc-btn" href="' + esc(docs) + '" target="_blank" rel="noopener noreferrer">Open the help page</a>' : '') + '</div>' +
                 '<div class="cc-step"><strong>2. Paste it here</strong>' +
                 (card.auth_type === 'basic' ? field('username', 'User name', 'text') + field('key', 'Password', 'password') : field('key', 'Your key', 'password')) +
+                shareBox('data-cc-input="share"', share === undefined ? item.custom.share === true : share, busy) +
                 '<button type="submit" class="cm-btn primary cc-btn cc-wide"' + (busy ? ' disabled' : '') + '>' + (busy ? 'Testing...' : label) + '</button>' +
                 '<p class="cc-small">' + promise + '</p></div></form>';
         }
@@ -150,6 +169,10 @@
         function takeForm(form) {
             const body = { digest: form.getAttribute('data-cc-digest') };
             form.querySelectorAll('[data-cc-input]').forEach((el) => {
+                if (el.type === 'checkbox') {
+                    body[el.getAttribute('data-cc-input')] = el.checked === true;
+                    return;
+                }
                 body[el.getAttribute('data-cc-input')] = el.value;
                 el.value = '';
             });
@@ -168,13 +191,13 @@
                 (on ? '<p class="cc-small">Switching the connector off also takes this back.</p>' : '');
         }
 
-        return { verdictHtml, cardHtml, detailsHtml, keyPageHtml, blockedHtml, formHtml, takeForm, writeSwitch, list };
+        return { verdictHtml, cardHtml, detailsHtml, keyPageHtml, blockedHtml, shareSwitch, formHtml, takeForm, writeSwitch, list };
     })();
 
     function extend(ctrl, deps) {
         const { win, doc } = deps;
         const esc = escapeHtml;
-        const { verdictHtml, cardHtml, detailsHtml, keyPageHtml, blockedHtml, formHtml, takeForm, writeSwitch } = views;
+        const { verdictHtml, cardHtml, detailsHtml, keyPageHtml, blockedHtml, shareSwitch, formHtml, takeForm, writeSwitch } = views;
         const IN_APP = 'Your key is stored encrypted. Never type it into the chat.';
 
         const act = (item, what, label, cls) => '<button type="button" class="cm-btn cc-btn ' + (cls || '') + '" data-cc-act="' + what +
@@ -315,6 +338,12 @@
                 });
             },
 
+            async _ccSetShare(id) {
+                const item = this.model.connectors.find((c) => c.id === id);
+                if (!item || !item.custom) return null;
+                return this._ccRun(id, () => this._ccPost(encodeURIComponent(id) + '/share', { share: !item.custom.share }));
+            },
+
             // --- drawing --------------------------------------------------------------------
 
             _ccDrawerBody(item) {
@@ -333,7 +362,9 @@
                 return error + verdictHtml(c.card.verdict) +
                     '<button type="button" class="cc-row" role="switch" aria-checked="' + String(item.enabled) + '" data-cm-toggle="' + esc(item.id) + '">' +
                     '<span>Your agent can use it</span><span class="cm-switch' + (item.enabled ? ' on' : '') + '"></span></button>' +
-                    writeSwitch(item, busy) + (editing ? formHtml(item, 'Save new key', busy, IN_APP) : '') +
+                    writeSwitch(item, busy) +
+                    // The key form has the same box: one at a time.
+                    (editing ? formHtml(item, 'Save new key', busy, IN_APP) : shareSwitch(item, busy)) +
                     '<div class="cc-buttons">' + act(item, 'test', 'Test again') +
                     (editing || c.key_page_only ? '' : act(item, 'edit-key', 'Change key')) + help + '</div>' +
                     (c.key_page ? keyPageHtml(item, 'Change key', '') : '') +
@@ -361,7 +392,7 @@
                 const same = before && (before.getAttribute('data-cc-form') + before.getAttribute('data-cc-digest'));
                 if (before) {
                     before.querySelectorAll('[data-cc-input]').forEach((el) => {
-                        typed[el.getAttribute('data-cc-input')] = el.value;
+                        typed[el.getAttribute('data-cc-input')] = el.type === 'checkbox' ? el.checked : el.value;
                         if (doc.activeElement === el) focused = el.getAttribute('data-cc-input');
                     });
                 }
@@ -382,7 +413,8 @@
                 if (same !== after.getAttribute('data-cc-form') + after.getAttribute('data-cc-digest')) return;
                 after.querySelectorAll('[data-cc-input]').forEach((el) => {
                     const name = el.getAttribute('data-cc-input');
-                    el.value = typed[name] || '';
+                    if (el.type !== 'checkbox') el.value = typed[name] || '';
+                    else if (name in typed) el.checked = typed[name];
                     if (name === focused) el.focus({ preventScroll: true });
                 });
             },
@@ -395,6 +427,11 @@
                 const pol = e.target.closest('[data-cc-write]');
                 if (pol) {
                     this._ccSetWrite(pol.getAttribute('data-cc-write'));
+                    return true;
+                }
+                const share = e.target.closest('[data-cc-share]');
+                if (share) {
+                    this._ccSetShare(share.getAttribute('data-cc-share'));
                     return true;
                 }
                 const btn = e.target.closest('[data-cc-act]');

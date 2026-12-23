@@ -2,7 +2,7 @@
  * KeyPage: the one page where an owner types a key (routes/key_page.py), on an address of its own.
  *
  * It is alone there: no app, no canvas page, nothing an agent wrote except the escaped text of the
- * card. It draws with the same views as the app and talks to three routes of its own.
+ * card. It draws with the same views as the app and talks to routes of its own.
  */
 (function (root) {
     'use strict';
@@ -19,12 +19,14 @@
         const stay = '<p class="cc-small">This page works for ' + Number(ui.minutes) + ' minutes. After that, load it again.</p>';
         if (c.state !== 'ready') {
             return head('Connect') + v.verdictHtml(c.card.verdict) + v.cardHtml(item) +
-                (v.blockedHtml(item) || v.formHtml(item, 'Connect', ui.busy, PROMISE) + stay) + v.detailsHtml(item);
+                (v.blockedHtml(item) || v.formHtml(item, 'Connect', ui.busy, PROMISE, ui.share) + stay) + v.detailsHtml(item);
         }
         const changes = c.card.actions.filter((a) => a.access !== 'read');
+        const here = { id: item.id, custom: Object.assign({}, c, { key_page: '' }) };     // this is the key page
         return head(c.card.verdict && c.card.verdict.verdict === 'pass' ? 'Connected:' : 'Saved:') + v.verdictHtml(c.card.verdict) +
             (changes.length ? '<div class="cc-cans"><strong>Do you want your agent to do this too?</strong>' + v.list(changes) + '</div>' +
-                v.writeSwitch({ id: item.id, custom: Object.assign({}, c, { key_page: '' }) }, ui.busy) : '') +
+                v.writeSwitch(here, ui.busy) : '') +
+            v.shareSwitch(here, ui.busy) +
             '<p class="cc-lead">Done. You can close this page and go back to the app.</p>' +
             (v.blockedHtml(item) || '<details class="cc-details"><summary>Use another key</summary>' + v.formHtml(item, 'Save new key', ui.busy, PROMISE) + stay + '</details>') +
             v.detailsHtml(item);
@@ -46,6 +48,7 @@
             if (ui.busy) return;
             ui.busy = true;
             ui.error = '';
+            if (what === 'confirm') ui.share = body.share;     // a refused key must not tick the box again
             draw();
             try {
                 const r = await fetchFn('/keys/connector/' + encodeURIComponent(item.id) + '/' + what, {
@@ -73,6 +76,7 @@
         });
         page.addEventListener('click', (e) => {
             if (e.target.closest('[data-cc-write]')) send('write', { allow: !item.custom.allow_write });
+            if (e.target.closest('[data-cc-share]')) send('share', { share: !item.custom.share });
         });
         // A phone's keyboard takes half the screen: keep the field in the other half.
         const keep = () => {

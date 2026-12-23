@@ -7,7 +7,8 @@ buttons the owner can press. What must be the owner's alone therefore needs anot
   OWNER_KEY_ORIGIN=https://keys-<tenant>.example.com
 
   set      On that host this app serves the paths below and nothing else, and the app itself no longer
-           takes keys or widens what a connector of the owner's own may do (needs_key_page()).
+           takes keys or widens what a connector of the owner's own may do, or says yes to offering how
+           it connects (needs_key_page()).
            The name has to start with keys-: that is what the owner is told to look for, and it cannot be
            the address of the app by mistake. Anything else is refused with a line in the log, and then
            keys can be entered nowhere (check_setting()).
@@ -15,8 +16,9 @@ buttons the owner can press. What must be the owner's alone therefore needs anot
            A host called keys-* answers 404 to everything, so a DNS name alone never opens the app twice.
 
   GET  /keys/connector/<id>           the card, the key field, the "may change things" switch
-  POST /keys/connector/<id>/confirm   {digest, key[, username]}
+  POST /keys/connector/<id>/confirm   {digest, key[, username, share]}
   POST /keys/connector/<id>/write     {allow}
+  POST /keys/connector/<id>/share     {share}
   GET  /keys/signin, POST /keys/session, POST /keys/signout, GET /keys/assets/<file>
 
 Signing in, cookie, page token and headers are the ones of the staff origin (routes/biz.py): a session
@@ -259,3 +261,9 @@ def write(cid):
         _proxy.set_connector_policy(tenant, cid, allow_write=allow, allow_destructive=allow)
         return {'ok': True}
     return _with_item(_routes._run(change), cid)
+
+
+@key_page_bp.route('/connector/<cid>/share', methods=['POST'])
+def share(cid):
+    body = request.get_json(silent=True)
+    return _with_item(_routes._run(_custom.set_share, cid, body if isinstance(body, dict) else {}), cid)

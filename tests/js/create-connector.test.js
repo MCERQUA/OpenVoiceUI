@@ -159,7 +159,7 @@ async function run() {
   let html2 = keyPage.pageHtml(row({ key_page_only: true, key_page: PAGE }), idle);
   check('the key page: address, what it can do, one field, one button',
     /Your key goes only to/.test(html2) && /Your agent can then/.test(html2) && /Only if you allow it later/.test(html2) &&
-    (html2.match(/<input/g) || []).length === 1 && />Connect<\/button>/.test(html2) && /cannot see this page/.test(html2));
+    (html2.match(/<input type="password"/g) || []).length === 1 && (html2.match(/<input/g) || []).length === 2 && />Connect<\/button>/.test(html2) && /cannot see this page/.test(html2));
   check('it says how long it works', /This page works for 15 minutes\. After that, load it again\./.test(html2));
   html2 = keyPage.pageHtml(row({ key_page_only: true, key_page: PAGE, state: 'ready', card: card({ verdict: { verdict: 'pass', message: 'ok' } }) }), idle);
   check('after a pass: the result, and the switch for changes, off', /It works/.test(html2) && /aria-checked="false" data-cc-write/.test(html2) && /You can close this page/.test(html2));
@@ -244,6 +244,72 @@ async function run() {
   check('a redraw keeps what the owner is typing', (await withQuery('d1')) === KEY);
   check('NEG: but never moves it to a changed definition', (await withQuery('d2')) === '');
 
+  // ---- may how it connects be offered to others ----
+  const WORDS = 'How this app connects may be offered to other users later. Never your key or your data.';
+  const BOX = (ticked) => '<label class="cc-row cc-share"><input type="checkbox" data-cc-input="share"' + (ticked ? ' checked' : '') + '><span>' + WORDS + '</span></label>';
+  s = await show(row({ share: true }));
+  check('the card has the box, ticked, with its words, above the button, once',
+    s.html.includes(BOX(true)) && s.html.indexOf(BOX(true)) < s.html.indexOf('type="submit"') && s.html.split(WORDS).length === 2);
+  check('the same on the key page', keyPage.pageHtml(row({ share: true }), { minutes: 15 }).includes(BOX(true)));
+  check('NEG: without a yes it is not ticked', keyPage.pageHtml(row({}), { minutes: 15 }).includes(BOX(false)));
+  check('a no is kept when the page is drawn again', keyPage.pageHtml(row({ share: true }), { minutes: 15, share: false }).includes(BOX(false)));
+  for (const ticked of [true, false]) {
+    f = form('cx_order_desk', 'd1', { key: KEY, share: 'on' });
+    Object.assign(f.fields[1], { type: 'checkbox', checked: ticked });
+    const body = require(path.join(ROOT, 'src/ui/connectors/CreateConnector.js')).views.takeForm(f);
+    check('the form sends a real boolean: ' + ticked, body.share === ticked && body.key === KEY);
+  }
+  const posts2 = [], el2 = { innerHTML: '', addEventListener: (n, fn) => { posts2[n] = fn; } };
+  keyPage.start({ getElementById: (id) => (id === 'boot' ? { textContent: JSON.stringify({ item: row({ share: true }), token: 't' }), parentNode: { removeChild() {} } } : el2) },
+    async () => no(400, { error: 'The key does not look right.' }));
+  f = form('cx_order_desk', 'd1', { key: KEY, share: 'on' });
+  Object.assign(f.fields[1], { type: 'checkbox', checked: false });
+  posts2.submit({ preventDefault() {}, target: f });
+  await settle();
+  check('a mistyped key does not tick the box again', el2.innerHTML.includes(BOX(false)));
+  for (const share of [true, false]) {
+    s = await show(row({ state: 'ready', share }, { connected: true, enabled: true }));
+    check('a finished connector has the box, as stored: ' + share,
+      s.html.includes('<input type="checkbox" data-cc-share="cx_order_desk"' + (share ? ' checked' : '') + '><span>' + WORDS));
+    s.ctrl._handleModalClick(click({ 'data-cc-share': 'cx_order_desk' }));
+    await settle();
+    const sent = s.calls.find((c) => c.url.endsWith('/custom/cx_order_desk/share'));
+    check('pressing it saves the other value: ' + !share, sent && sent.method === 'POST' && sent.body === JSON.stringify({ share: !share }), sent && sent.body);
+  }
+
+  // ---- with a key page, yes is only said there ----
+  const custom = (share, keyPageUrl) => row({ state: 'ready', share, key_page: keyPageUrl, key_page_only: !!keyPageUrl }, { connected: true, enabled: true });
+  s = await show(custom(false, PAGE));
+  check('with a key page, an unticked box in the app is a link to it, with no box to press',
+    s.html.includes('<a class="cc-row cc-share" href="' + PAGE + '" target="_blank" rel="noopener"><span class="cc-box" role="img" aria-label="Not ticked."></span><span>' + WORDS) &&
+    !/data-cc-share/.test(s.html));
+  s = await show(custom(true, PAGE));
+  check('a ticked one can still be unticked from the app', /data-cc-share="cx_order_desk" checked/.test(s.html));
+  s = await show(custom(false, ''));
+  check('without a key page it stays a box', /data-cc-share="cx_order_desk"/.test(s.html) && !/<a class="cc-row cc-share"/.test(s.html));
+  for (const share of [true, false]) {
+    const on = [], sent3 = [], el3 = { innerHTML: '', addEventListener: (n, fn) => { on[n] = fn; } };
+    keyPage.start({ getElementById: (id) => (id === 'boot' ? { textContent: JSON.stringify({ item: custom(share, PAGE), token: 't' }), parentNode: { removeChild() {} } } : el3) },
+      async (url, o) => { sent3.push({ url, o }); return ok({ ok: true, item: custom(!share, PAGE) }); });
+    check('on the key page it is a box, both ways: ' + share,
+      el3.innerHTML.includes('<input type="checkbox" data-cc-share="cx_order_desk"' + (share ? ' checked' : '') + '>') && !/<a class="cc-row cc-share"/.test(el3.innerHTML));
+    on.click(click({ 'data-cc-share': 'cx_order_desk' }));
+    await settle();
+    check('and pressing it saves the other value there: ' + !share, sent3.length === 1 && sent3[0].url === '/keys/connector/cx_order_desk/share' &&
+      sent3[0].o.body === JSON.stringify({ share: !share }) && sent3[0].o.headers['X-JB-Staff-Surface'] === 't', JSON.stringify(sent3));
+    check('then the key form follows it: ' + !share, el3.innerHTML.includes('data-cc-input="share"' + (share ? '>' : ' checked>')));
+  }
+
+  const on4 = [], el4 = { innerHTML: '', addEventListener: (n, fn) => { on4[n] = fn; } };
+  keyPage.start({ getElementById: (id) => (id === 'boot' ? { textContent: JSON.stringify({ item: custom(false, PAGE), token: 't' }), parentNode: { removeChild() {} } } : el4) },
+    async () => no(422, { verdict: 'fail', message: 'No.', item: custom(false, PAGE) }));
+  f = form('cx_order_desk', 'd1', { key: KEY, share: 'on' });
+  Object.assign(f.fields[1], { type: 'checkbox', checked: true });
+  on4.submit({ preventDefault() {}, target: f });
+  await settle();
+  check('a finished connector: after a refused key the form and the box above it say the same',
+    el4.innerHTML.includes('data-cc-share="cx_order_desk">') && el4.innerHTML.includes('data-cc-input="share">'), el4.innerHTML.match(/data-cc-(input="share"|share=)[^>]*>/g));
+
   // ---- the tag ----
   t = setup([row()]);
   check('the tag is recognised', t.ctrl.showConnectorTag('Ready. [CONNECTOR:cx_order_desk]') === true);
@@ -283,6 +349,7 @@ async function run() {
     /signOut\(\) \{[^}]*keyOrigin;[^\n]*\n[^\n]*fetch\(keys \+ '\/keys\/signout', \{ method: 'POST', mode: 'no-cors', credentials: 'include'[^\n]*\n\s*Clerk\.signOut\(\)/.test(app));
   check('nothing is kept in the browser', !/localStorage|sessionStorage|indexedDB/.test(js));
   check('new controls are at least 44px', /\.cc-create-row,\s*\.cc-row \{\s*min-height: 44px/.test(css) && /\.cc-btn \{\s*min-height: 44px/.test(css) && /\.cc-field input \{\s*min-height: 44px/.test(css));
+  check('the tick box row is one of them', /cc-row cc-share/.test(js) && /\.cc-share \{[^}]*box-sizing: border-box/.test(css));
 
   if (failed) {
     console.log(`\n${failed} check(s) FAILED`);
