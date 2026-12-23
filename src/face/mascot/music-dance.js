@@ -11,7 +11,8 @@
  *   - /api/canvas/data/song-cues/cues-<slug>.json (the song's cue sheet: beats, sections, energy, leading instrument)
  *
  * Drives:
- *   - What he does to the music: song-context.js says where in the song we are, choreo.js picks and performs the move (this.pose),
+ *   - What he does while someone sings or raps: perform.js plans gestures for the words and lands them on their timings.
+ *   - What he does to the rest of the music: song-context.js says where in the song we are, choreo.js picks and performs the move (this.pose),
  *     and the recorded full-body dances (dance_hiphop / dance_groove / dance_goofy, see NOTICE-mocap.md) are asked from the engine
  *     when the director features one. This file listens: telemetry, style, tempo, lyrics, the singing mouth.
  *   - window.__mascotSingAmp (0..0.92), read by WaveformModule when the AI is NOT speaking so JamBot's
@@ -19,7 +20,8 @@
  */
 
 import { SongContext } from './song-context.js?v=1';
-import { Choreo, feelOf } from './choreo.js?v=1';
+import { Choreo, feelOf } from './choreo.js?v=2';
+import { Performer } from './perform.js?v=1';
 
 
 const STYLE_PATTERNS = {
@@ -300,6 +302,7 @@ export function sampleLyricState(track, sec, duration) {
   return { phase: 'instrumental', wordActive: false, word: '', wordProgress: 0, wordId: -1, lineText: '', section: '', singAmp: 0 };
 }
 
+const VOICE = { mid: 0 };
 function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
 /**
@@ -337,6 +340,7 @@ export class MusicDance {
     this.refusedAt = {};
     this.song = new SongContext();
     this.choreo = new Choreo();
+    this.performer = this.choreo.perf = new Performer();   // who sings: gestures on the words
     this.pose = null;          // the eased Pose of this frame (engine.js puts it on the body)
   }
 
@@ -576,7 +580,10 @@ export class MusicDance {
     if (N.exact) this.bpm = N.tempo;
     const feel = this.overrideStyle !== 'auto' ? feelOf(this.style, '', this.slow) : feelOf(this.style, this.styleSource === 'override' ? '' : cues && cues.style, this.slow);
     const can = (n) => !!rig && typeof rig.setCapture === 'function' && rig.has(n) && rig.fits(n) && wantActive && this.time - (this.refusedAt[n] === undefined ? -99 : this.refusedAt[n]) > 5;
-    this.pose = this.choreo.step(dt, N, { feel, slow: this.slow, soft: this.slow || feel === 'ballad' || feel === 'chill', word: this.wordPulse, amp: this.singAmp, canCapture: can });
+    // the words' performer. Its style is only what is known about the song (sheet, metadata, a choice by hand), never the live guess: the plan must not change while he performs
+    const known = this.overrideStyle !== 'auto' ? this.overrideStyle : (cues && cues.style) || (this.styleSource === 'meta' ? this.style : '');
+    const perf = this.performer; perf.setSong(this.lyricTrack, cues, known); VOICE.mid = tel.mid; perf.step(dt, N, VOICE);
+    this.pose = this.choreo.step(dt, N, { perf, feel, slow: this.slow, soft: this.slow || feel === 'ballad' || feel === 'chill', word: this.wordPulse, amp: this.singAmp, canCapture: can });
     this.feel = feel;
     this._driveCapture(rig, wantActive);
   }
@@ -612,7 +619,7 @@ export class MusicDance {
       track: this.trackKey,
       move: this.choreo.move, feel: this.feel || '', section: this.song.now.kind, lead: this.song.now.lead, build: +this.song.now.build.toFixed(2), energy: +this.song.now.energy.toFixed(2),
       beat: +this.song.now.beat.toFixed(2), cues: !!this.song.cues,
-      capture: this.capture,
+      capture: this.capture, gesture: this.choreo.pw > 0.5 ? this.performer.gesture : '', gestureWord: this.choreo.pw > 0.5 ? this.performer.word : '', delivery: this.performer.delivery, planned: this.performer.plan ? this.performer.plan.events.length : 0,
       captureRate: +this.captureRate.toFixed(2),
     };
   }

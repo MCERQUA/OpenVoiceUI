@@ -2,6 +2,8 @@
 // the engine's own CaptureLayer, and the MusicDance module under test driving the pose layer through the same rotate-in-character
 // math as engine.js. Used by tests/test_mascot_rev11_mocap_dance.py; prints one JSON document.
 // rev12: a MusicDance that returns a Pose (dance.pose) is put on the skeleton by the engine's own BodyLayer; `force` holds one move.
+// performer: `lyrics` (a word-timing file) and `cues` (a cue sheet) are served as the app would, `start` = where the song starts, `duration`;
+//            `hulls` reports how deep a wrist or finger joint is inside the monitor / the chest, and an elbow inside the chest (cm, before the engine's own correction).
 //   node mascot-harness.mjs <music-dance.js> <glb> <scenario-json>
 import * as T from '../../src/face/mascot/three-lite.min.js?v=2';
 import { CaptureLayer } from '../../src/face/mascot/capture-layer.js';
@@ -71,11 +73,29 @@ const rig = {
 if (useCapture) rig.cap = new CaptureLayer({ action: (n) => { const a = mixer.clipAction(clips.get(n)); a.setLoop(T.LoopRepeat, Infinity); return a; }, has: rig.has, fits: rig.fits, loop });
 else rig.setCapture = () => false;
 
+if (sc.lyrics || sc.cues) globalThis.fetch = async (u) => { const j = u.includes('/singalong/') ? sc.lyrics : sc.cues; return { ok: !!j, json: async () => j }; };
+// support planes of a set of vertices in a bone's frame (like the engine's headHull)
+const HANDPTS = ['Hand', 'HandIndex1', 'HandIndex3', 'HandIndex4', 'HandMiddle1', 'HandMiddle4', 'HandRing4', 'HandPinky4', 'HandThumb3', 'HandThumb4'];
+function hullOf(bone, take) {
+  const inv = new T.Matrix4().copy(bone.matrixWorld).invert(), pts = [], d = [], h = [];
+  model.traverse((m) => { if (!m.isMesh) return; const n = m.geometry.attributes.position.count; for (let i = 0; i < n; i++) if (take(m, i)) pts.push(m.getVertexPosition(i, new T.Vector3()).applyMatrix4(m.matrixWorld).applyMatrix4(inv)); });
+  for (let a = -2; a <= 2; a++) for (let b = -2; b <= 2; b++) for (let c = -2; c <= 2; c++) { if (!a && !b && !c) continue; const n = new T.Vector3(a, b, c).normalize(); d.push(n); h.push(pts.reduce((m, p) => Math.max(m, p.dot(n)), -Infinity)); }
+  return { bone, mid(o) { o.set(0, 0, 0); for (const p of pts) o.addScaledVector(p, 1 / pts.length); return o.applyMatrix4(bone.matrixWorld); }, depth(p) { const q = p.clone().applyMatrix4(new T.Matrix4().copy(bone.matrixWorld).invert()); let m = Infinity; for (let k = 0; k < d.length; k++) m = Math.min(m, h[k] - q.dot(d[k])); return m * bone.matrixWorld.getMaxScaleOnAxis(); } };
+}
+let headHull = null, chestHull = null; const out0 = {};
+if (sc.hulls) {
+  bones.Head.scale.setScalar(1.3); model.updateMatrixWorld(true);
+  headHull = hullOf(bones.Head, (m) => /monitor|screen/i.test(m.name) || /monitor/i.test(m.parent.name));
+  const trunk = new Set(['Spine', 'Spine1', 'Spine2']);
+  chestHull = hullOf(bones.Spine2, (m, i) => { if (!m.isSkinnedMesh) return false; const si = m.geometry.attributes.skinIndex, sw = m.geometry.attributes.skinWeight; let b = 0, bi = 0; for (let k = 0; k < 4; k++) if (sw.getComponent(i, k) > b) { b = sw.getComponent(i, k); bi = si.getComponent(i, k); } return trunk.has(m.skeleton.bones[bi].name); });
+  // control for the two instruments: a point that is certainly inside each
+  const q = new T.Vector3(); out0.probeHead = +(headHull.depth(headHull.mid(q)) * 100).toFixed(1); out0.probeChest = +(chestHull.depth(q.setFromMatrixPosition(bones.Spine1.matrixWorld)) * 100).toFixed(1);
+}
 const dance = new MusicDance();
 const body = dance.choreo ? new BodyLayer(rig) : null;
 if (sc.force) dance.choreo.force(sc.force);
 const voiceAt = sc.voice || [];
-const tel = { active: true, track: 'sim.mp3', meta: sc.meta, bass: 0.55, subBass: 0.6, lowMid: 0.3, mid: 0.3, highMid: 0.2, treble: 0.2, fullBass: 0.55, energy: sc.energy, isBeat: false, beatCount: 0, bpm: sc.bpm, currentTime: 10, duration: 180 };
+const tel = { active: true, track: 'sim.mp3', meta: sc.meta, bass: 0.55, subBass: 0.6, lowMid: 0.3, mid: 0.3, highMid: 0.2, treble: 0.2, fullBass: 0.55, energy: sc.energy, isBeat: false, beatCount: 0, bpm: sc.bpm, currentTime: sc.start ?? 10, duration: sc.duration || 180 };
 globalThis.window = { __musicTelemetry: tel };
 let seed = 1234567; Math.random = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
 
@@ -91,7 +111,8 @@ const scaleToM = 1;   // the GLB is in metres
 model.updateMatrixWorld(true); modelInv.copy(model.matrixWorld).invert();
 for (let k = 0; k < lead + meas; k++) {
   for (const ev of sc.events || []) if (ev.at === k) { Object.assign(tel, ev.set || {}); if (ev.force !== undefined) dance.choreo.force(ev.force); }
-  const t = k * dt; tel.currentTime = 10 + t; const b = Math.floor(t * sc.bpm / 60); tel.isBeat = b !== lastBeat; if (tel.isBeat) { tel.beatCount = b + 1; lastBeat = b; }
+  const t = k * dt; tel.currentTime = (sc.start ?? 10) + t; const b = Math.floor(t * sc.bpm / 60); tel.isBeat = b !== lastBeat; if (tel.isBeat) { tel.beatCount = b + 1; lastBeat = b; }
+  if (k === 1 && (sc.lyrics || sc.cues)) await new Promise((r) => setTimeout(r, 30));      // the two files arrive
   dance.step(dt, voiceAt.some(([a, b]) => k >= a && k < b), rig);
   if (rig.cap) rig.cap.drive(dt, rig.oneShot);
   for (const [bn, q] of clipPose) bn.quaternion.copy(q);   // engine.js: the joints the pose layer writes go back to last frame's clip pose,
@@ -102,16 +123,19 @@ for (let k = 0; k < lead + meas; k++) {
   if (body) {
     body.readClip(); const lw = loop.getEffectiveWeight(), P = pose.fade(pose.copy(blended, dance.pose || pose.zero(still)), dance.pose ? dance.danceW : 0);
     if (!sc.bare) body.apply(P, dt, { clip: rig.cap && rig.cap.e > 0.002 && rig.cap.cur ? rig.cap.cur.getClip().name : '', fading: lw > 0.02 && lw < 0.98, arms: 1 });
+    if (!sc.bare && dance.performer) dance.performer.applyFingers(body, P, dance.danceW);
     (out.move || (out.move = [])).push(dance.choreo.move);
   } else if (dance.danceW > 0.004) dance.applyPose(rig, X, Y, Z);
   model.updateMatrixWorld(true);
   {
     for (const n of names) { v.setFromMatrixPosition(bones[n].matrixWorld).applyMatrix4(modelInv); out.pos[n].push([+v.x.toFixed(5), +v.y.toFixed(5), +v.z.toFixed(5)]); }
     { const f = new T.Vector3(0, 0, 1).transformDirection(bones.Head.matrixWorld).transformDirection(modelInv); out.headYaw.push(Math.atan2(f.x, f.z) * 180 / Math.PI); out.headPitch.push(Math.asin(Math.max(-1, Math.min(1, f.y))) * 180 / Math.PI); }
+    if (sc.hulls) { let a = -9, b = -9, an = '', bn = ''; for (const s of ['Left', 'Right']) for (const j of HANDPTS) { v.setFromMatrixPosition(bones[s + j].matrixWorld); const x = headHull.depth(v) * 100, y = chestHull.depth(v) * 100; if (x > a) { a = x; an = s + j; } if (y > b) { b = y; bn = s + j; } } let c = -9; for (const s of ['Left', 'Right']) c = Math.max(c, chestHull.depth(v.setFromMatrixPosition(bones[s + 'ForeArm'].matrixWorld)) * 100); (out.elbowInChest || (out.elbowInChest = [])).push(+c.toFixed(2)); (out.inHead || (out.inHead = [])).push(+a.toFixed(2)); (out.inChest || (out.inChest = [])).push(+b.toFixed(2)); }
+    if (dance.performer) (out.gesture || (out.gesture = [])).push(dance.choreo.pw > 0.5 ? dance.performer.gesture : '');
     out.capture.push(dance.capture); out.loopw.push(+loop.getEffectiveWeight().toFixed(3)); out.active.push(dance.active); out.weight.push(rig.cap ? +rig.cap.e.toFixed(3) : 0); out.rate.push(rig.cap ? +rig.cap.curRate.toFixed(3) : 1);
   }
 }
-out.style = dance.style; out.state = dance.state();
+Object.assign(out, out0); out.style = dance.style; out.state = dance.state();
 
 const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
 const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2], len = (a) => Math.hypot(a[0], a[1], a[2]);

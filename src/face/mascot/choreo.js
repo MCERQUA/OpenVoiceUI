@@ -6,9 +6,10 @@
  *  - Every move is a function of the BEAT (c.b) and writes a Pose. It never runs as a loop of its own: the same move is danced with
  *    another size, side, detail and timing each time it comes up, and the director avoids what he did in the last phrases.
  *  - Moves change on phrase starts (bar lines), or on the next beat when the song itself changes (section, lead instrument, hit).
+ *  - Where somebody sings or raps, the Performer (perform.js) has the body: he does what the words do. The moves here are for the rest.
  *  - The recorded full-body dances (motion capture) are featured moves too: `cap:` names ask the engine for that clip.
  */
-import { makePose, zero, mix, PoseSpring } from './pose.js?v=1';
+import { makePose, zero, mix, PoseSpring } from './pose.js?v=2';
 
 const PI2 = Math.PI * 2;
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -32,7 +33,7 @@ function hand(o, k, w, x, y, z, el, nx, ny, nz, dx, dy, dz, cu) {
 const side = (m) => (m > 0 ? ['L_', 'R_'] : ['R_', 'L_']);
 
 /** the groove under almost every move: knees give on the beat, weight goes from foot to foot, chest answers the hips, the head follows */
-function groove(o, c, g) {
+export function groove(o, c, g) {
   const d = dn(c.b), s = alt(c.b * (g.half ? 0.5 : 1)) * c.m, A = c.a;
   o.py -= (0.006 + g.knee * d) * A; o.px += g.sway * s * A; o.pz += g.knee * 0.35 * d * A;
   o.prz += g.roll * s * A; o.s1z -= g.roll * 0.75 * s * A; o.s2z -= g.roll * 0.55 * s * A;
@@ -258,14 +259,15 @@ export function candidates(N, feel, soft) {
 
 export class Choreo {
   constructor() {
-    this.a = makePose(); this.b = makePose(); this.t = makePose(); this.out = new PoseSpring();
+    this.a = makePose(); this.b = makePose(); this.t = makePose(); this.p = makePose(); this.t2 = makePose(); this.pw = 0; this.out = new PoseSpring();
     this.cur = null; this.prev = null; this.x = 1; this.recent = []; this.until = -1; this.key = ''; this.forced = ''; this.time = 0; this.seed = Math.random() * 10; this.n = 0;
     this.c = { b: 0, m: 1, a: 1, e: 0.5, build: 0, w1: 0, w2: 0, v1: 0, v2: 0, seed: 0, pb: 0, word: 0, amp: 0, slow: false, fast: false, soft: false, solo: false, lead: '', hit: 0, left: 1e9 };
   }
   /** name of the recorded dance the current move wants, or '' */
   get capture() { return this.cur && this.cur.name.startsWith('cap:') ? this.cur.name.slice(4) : ''; }
-  get move() { return this.cur ? this.cur.name : ''; }
-  force(name) { this.forced = MOVES[name] || String(name).startsWith('cap:') ? name : ''; this.until = -1; this.key = ''; return !!this.forced; }
+  get move() { return this.pw > 0.5 ? 'perform' : this.cur ? this.cur.name : ''; }
+  /** hold one move; 'g:<gesture>' holds one of the performer's gestures (perf: set by music-dance.js) */
+  force(name) { if (this.perf && this.perf.hold(String(name).startsWith('g:') ? name.slice(2) : '')) { this.forced = ''; return true; } this.forced = MOVES[name] || String(name).startsWith('cap:') ? name : ''; this.until = -1; this.key = ''; return !!this.forced; }
 
   pick(N, feel, soft, canCapture) {
     if (this.forced && !(this.forced.startsWith('cap:') && !canCapture(this.forced.slice(4)))) return this.forced;
@@ -277,7 +279,7 @@ export class Choreo {
     return list[list.length - 1];
   }
 
-  /** N: SongContext.now;  s: { feel, slow, soft, word, amp, canCapture(name) }.  Returns the eased Pose. */
+  /** N: SongContext.now;  s: { feel, slow, soft, word, amp, canCapture(name), perf: Performer or none }.  Returns the eased Pose. */
   step(dt, N, s) {
     this.time += dt;
     // nobody dances double time: fast songs are danced at half, very slow ones at double
@@ -289,10 +291,12 @@ export class Choreo {
     const newKey = key !== this.key, beatEdge = Math.floor(b) !== Math.floor(this.lastB === undefined ? b - 1 : this.lastB), jump = this.lastB !== undefined && (b < this.lastB - 2 || b > this.lastB + 4);
     this.lastB = b;
     const held = this.time - (this.since || 0) > 2.4 || N.left < 3.4 || !!this.forced;      // a person finishes what he started
-    const lost = !!this.cur && this.cur.name.startsWith('cap:') && !(s.canCapture && s.canCapture(this.cur.name.slice(4)));      // the recording cannot play (any more)
-    if (!this.cur || jump || lost || (held && beatEdge && (newKey || b >= this.until))) {
+    const perf = this.forced ? null : s.perf, room = perf ? perf.room(N.sec) : 99, can = (n) => !!s.canCapture && s.canCapture(n), start = (n) => room > 6 && can(n);      // a recorded dance needs time before the next words
+    const lost = !!this.cur && this.cur.name.startsWith('cap:') && (room < 0.8 || !can(this.cur.name.slice(4)));      // the recording cannot play (any more)
+    const pw = this.pw = perf ? perf.w : 0; if (pw >= 0.999) { this.cur = this.prev = null; this.x = 1; this.key = ''; }      // the song's words have all of him; when they stop he starts something new
+    if (pw < 0.999 && (!this.cur || jump || lost || (held && beatEdge && (newKey || b >= this.until)))) {
       this.since = this.time;
-      const name = this.pick(N, s.feel, s.soft, s.canCapture || (() => false)); this.key = key;
+      const name = this.pick(N, s.feel, s.soft, start); this.key = key;
       const long = LEAD[N.lead] === name || name.startsWith('cap:'), bar = Math.floor(b / 4) * 4;
       this.until = bar + (long ? 16 : Math.random() < 0.3 ? 4 : 8) + (newKey ? 0 : 0); if (this.until <= b + 1.5) this.until += 4;
       this.prev = this.cur; this.x = this.prev ? 0 : 1; this.xb = b; this.n++;
@@ -312,10 +316,11 @@ export class Choreo {
       c.b = b + 0.018 * wander(this.time * 2.1, q.seed + 2);
       fn(o, c); return o;
     };
-    run(this.a, this.cur); let t = this.a;
+    let t = this.a; if (this.cur) run(t, this.cur); else c.b = b;
     if (this.prev) { run(this.b, this.prev); t = mix(this.t, this.b, this.a, sm(this.x)); }
+    if (pw > 0) { c.m = 1; c.a = 0.72 + 0.5 * c.e; c.w1 = wander(this.time, this.seed); c.w2 = wander(this.time * 0.8, this.seed + 5); c.b = b; perf.write(this.p, c, dt); t = this.cur ? mix(this.t2, t, this.p, pw) : this.p; }
     // the whole body takes the big hits
     if (N.hit > 0.01) { t.py -= 0.022 * N.hit; t.nx += 5 * N.hit; t.s2x += 3 * N.hit; }
-    return this.out.step(t, dt, this.cur.name === 'robot' && this.x > 0.6 ? 1.7 : 1);
+    const snap = this.cur && this.cur.name === 'robot' && this.x > 0.6 ? 1.7 : 1; return this.out.step(t, dt, snap, snap + pw * 1.5);
   }
 }

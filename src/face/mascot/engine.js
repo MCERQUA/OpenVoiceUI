@@ -31,11 +31,11 @@ import {
   WebGLRenderer, Scene, PerspectiveCamera, AnimationMixer, LoopOnce, LoopRepeat,
   Box3, Vector3, Quaternion, Matrix4, SRGBColorSpace, NeutralToneMapping, Group, TextureLoader, GLTFLoader, MeshoptDecoder,
 } from './three-lite.min.js?v=2';
-import { MusicDance } from './music-dance.js?v=3';
+import { MusicDance } from './music-dance.js?v=4';
 import { CaptureLayer } from './capture-layer.js?v=1';
-import { makePose, mix, copy, fade } from './pose.js?v=1';
+import { makePose, mix, copy, fade } from './pose.js?v=2';
 import { BodyLayer } from './body.js?v=1';
-import { Acting } from './acting.js?v=1';
+import { Acting } from './acting.js?v=2';
 import { Governor } from './governor.js?v=1';
 import { studioEnv, addLights, dress, Ground, screenGlow } from './look.js?v=3';
 import { CrtHead, crtUniforms } from './crt.js?v=1';
@@ -848,6 +848,7 @@ class Rig {
       this.body.limitX = this.visHalf / this.model.scale.x - 0.17;
       const lead = this.oneShot || (this.capActive ? this.cap.cur : null);
       this.body.apply(P, dt, { clip: lead ? lead.getClip().name : '', fading: idleW > 0.02 && idleW < 0.98, arms: 1 - ow });
+      if (dw > 0.004) dance.performer.applyFingers(this.body, P, dw * (1 - ow));      // counting, the phone, the horns: shapes the Pose has no channel for
       this.fixOn = true;
     }
 
