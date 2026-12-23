@@ -481,10 +481,16 @@ return `
                     <span class="track-label">NOW PLAYING</span>
                     <span class="track-name" id="track-name">-</span>
                 </div>
-                <select id="playlist-select" onchange="window.switchPlaylist?.(this.value)" title="Switch Playlist">
-                    <option value="generated" selected>Generated Tracks</option>
-                    <option value="music">Playlist 1</option>
+            </div>
+            <div class="mp-library-row">
+                <select id="playlist-select" onchange="window.switchPlaylist?.(this.value)" title="Switch Playlist" aria-label="Playlist">
+                    <option value="all" selected>All songs</option>
+                    <option value="other">Other</option>
                 </select>
+                <button type="button" class="mp-songs-btn" onclick="window.musicPlayer?.openSongs()" aria-haspopup="dialog" aria-label="Songs: manage songs and playlists">
+                    <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+                    <span>Songs</span>
+                </button>
             </div>
             <div class="mp-timeline-row">
                 <span class="mp-time" id="mp-time-cur">0:00</span>
@@ -514,6 +520,10 @@ return `
             <button onclick="window.musicPlayer?.next()" title="Next track">&#9197;</button>
             <input type="range" class="mp-vol mp-mini-vol" min="0" max="100" value="85"
                    onchange="window.musicPlayer?.setVolume(this.value)">
+            <button type="button" class="mp-songs-btn" onclick="window.musicPlayer?.openSongs()" aria-haspopup="dialog" aria-label="Songs: manage songs and playlists">
+                <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+                <span>Songs</span>
+            </button>
             <button class="mp-expand" onclick="window.musicPlayer?.expandPanel()" title="Expand">&#9650;</button>
         </div>
     </div>

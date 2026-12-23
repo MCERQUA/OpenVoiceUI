@@ -12,6 +12,8 @@ Registers routes:
   GET  /api/music/playlists           (CRUD: list playlists with track counts)
   DELETE /api/music/track/<playlist>/<filename>  (CRUD: delete a track)
   PUT  /api/music/track/<playlist>/<filename>/metadata  (CRUD: update track metadata)
+  GET/POST /api/music/manage, POST /api/music/manage/undo  (song manager)
+  POST/PATCH/DELETE /api/music/playlists[/<id>], POST /api/music/playlists/<id>/order
 """
 
 import html as _html
@@ -36,6 +38,7 @@ from routes.static_files import _safe_path
 from services import song_cues
 from services.paths import DB_PATH, MUSIC_DIR, GENERATED_MUSIC_DIR
 from services.safe_open import Anchored, UnsafePath  # no-follow I/O (agent-writable dirs)
+from services.song_manager import ManagerError, SongManager
 
 MUSIC_DIR.mkdir(parents=True, exist_ok=True)
 GENERATED_MUSIC_DIR.mkdir(parents=True, exist_ok=True)
@@ -143,16 +146,19 @@ def shuffle_pick(playlist, music_files, exclude_name=None, consume=True):
         return None
     with _shuffle_lock:
         bags = _load_shuffle_bags()
-        names = {t["name"] for t in music_files}
+        def key(t):  # own playlists can hold the same name from both folders
+            return t.get("id") or t["name"]
+
+        names = {key(t) for t in music_files}
         played = set(bags.get(playlist, [])) & names   # deleted tracks drop out
-        remaining = [t for t in music_files if t["name"] not in played]
+        remaining = [t for t in music_files if key(t) not in played]
         if not remaining:                              # cycle complete
             played = set()
             remaining = list(music_files)
         choices = [t for t in remaining if t["name"] != exclude_name] or remaining
         selected = random.choice(choices)
         if consume:
-            played.add(selected["name"])
+            played.add(key(selected))
             bags[playlist] = sorted(played)
             _save_shuffle_bags(bags)
     return selected
@@ -165,13 +171,42 @@ def shuffle_mark_played(playlist, track):
     with _shuffle_lock:
         bags = _load_shuffle_bags()
         played = set(bags.get(playlist, []))
-        played.add(track["name"])
+        played.add(track.get("id") or track["name"])
         bags[playlist] = sorted(played)
         _save_shuffle_bags(bags)
 
 # ---------------------------------------------------------------------------
 # Metadata helpers
 # ---------------------------------------------------------------------------
+
+
+def song_manager():
+    """Built per call so the folders are read at call time."""
+    return SongManager(MUSIC_DIR, GENERATED_MUSIC_DIR)
+
+
+def forget_songs(gone):
+    """Stop announcing songs that were deleted or put in Other. gone = [(source, filename)]."""
+    gone = set(gone)
+
+    def hit(track):
+        return bool(track) and (track.get("playlist") in ("library", "generated")
+                                and (track["playlist"], track.get("filename")) in gone)
+
+    if hit(current_music_state.get("next_track")):
+        current_music_state["next_track"] = None
+        current_music_state["dj_transition_pending"] = False
+    if hit(current_music_state.get("reserved_track")):
+        clear_reservation()
+
+
+def stop_deleted(gone):
+    """A deleted file cannot keep playing."""
+    current = current_music_state.get("current_track") or {}
+    if (current.get("playlist"), current.get("filename")) in set(gone):
+        current_music_state["current_track"] = None
+        current_music_state["playing"] = False
+    forget_songs(gone)
 
 def load_music_metadata():
     """Load library playlist metadata from JSON file."""
@@ -232,12 +267,27 @@ def save_playlist_order(playlist, order):
 def get_music_files(playlist="library"):
     """
     Return list of track dicts for the given playlist.
-    playlist: 'library' | 'generated' | 'spotify'
-    Respects saved order from order.json if present.
+    playlist: 'library' | 'generated' | 'spotify' | 'all' (both folders) | 'other' | an own playlist id
+    library / generated leave out the songs in Other, and respect order.json.
     """
     if playlist == "spotify":
         return []
+    if playlist in ("all", "other") or playlist.startswith("pl_"):
+        manager = song_manager()
+        items = manager.all_items() if playlist == "all" else manager.playlist_items(playlist) or []
+        by_key = {(source, t["filename"]): t
+                  for source in {s for s, _ in items} for t in _folder_tracks(source)}
+        tracks = [{**by_key[key], "id": f"{key[0]}/{key[1]}"} for key in items if key in by_key]
+        if playlist == "all":
+            tracks.sort(key=lambda t: (t["name"].lower(), t["id"]))
+        return tracks
+    source = "generated" if playlist == "generated" else "library"
+    hidden = {name for folder, name in song_manager().hidden() if folder == source}
+    return [t for t in _folder_tracks(source) if t["filename"] not in hidden]
 
+
+def _folder_tracks(playlist):
+    """Every song in one folder ('library' | 'generated'), Other included."""
     music_extensions = {".mp3", ".wav", ".ogg", ".m4a", ".webm"}
 
     if playlist == "generated":
@@ -309,16 +359,18 @@ def get_music_files(playlist="library"):
 
 def get_latest_generated_track():
     """Return the most-recently-generated track dict (by file mtime), or None.
+    Songs in Other are passed over (deleted ones are no longer audio files).
 
     'The last track you made' has no other authoritative source — metadata
     created_date is date-only, and the playlist is sorted alphabetically. File
     mtime is the only reliable recency signal. Adds 'url' + 'download_url'.
     """
     music_extensions = {".mp3", ".wav", ".ogg", ".m4a", ".webm"}
+    other = {name for source, name in song_manager().hidden() if source == "generated"}
     try:
         candidates = [
             f for f in GENERATED_MUSIC_DIR.iterdir()
-            if f.is_file() and f.suffix.lower() in music_extensions
+            if f.is_file() and f.suffix.lower() in music_extensions and f.name not in other
         ]
     except FileNotFoundError:
         return None
@@ -394,7 +446,8 @@ def _download_name_for(music_dir, music_path, metadata_loader):
 def serve_music_file(filename):
     """Serve library music files. ?download=1 forces a save-to-disk download."""
     music_path = _safe_path(MUSIC_DIR, filename)
-    if music_path is None or not music_path.exists():
+    # the state file holds the details of deleted songs; /music/ is public
+    if music_path is None or not music_path.exists() or music_path.name.startswith("song_manager"):
         return jsonify({"error": "Track not found"}), 404
     mime_type = _AUDIO_MIME_TYPES.get(music_path.suffix.lower(), "audio/mpeg")
     # music/ is agent-writable and /music/ is public: serve from ONE no-follow open
@@ -453,6 +506,13 @@ def serve_generated_subdir_file(subdir, filename):
     return resp if resp is not None else (jsonify({"error": "Generated file not found"}), 404)
 
 
+def _is_named(track, query):
+    """True when query is this song's exact title or file name (any case, smart quotes)."""
+    quotes = str.maketrans({'\u2018': "'", '\u2019': "'", '\u201c': '"', '\u201d': '"'})
+    wanted = query.lower().translate(quotes).strip()
+    return wanted in {str(track.get(k) or "").lower().translate(quotes) for k in ("name", "filename", "title")}
+
+
 @music_bp.route("/api/music", methods=["GET"])
 def handle_music():
     """
@@ -467,11 +527,23 @@ def handle_music():
     action = request.args.get("action", "list")
     track_param = request.args.get("track", "")
     volume_param = request.args.get("volume", "")
-    playlist = request.args.get(
-        "playlist", current_music_state.get("current_playlist", "library")
-    )
+    requested = request.args.get("playlist")
+    # Listening to one song (the popup, or a song named from Other) must not make
+    # that list the one that next / autoplay carry on with.
+    preview = bool(request.args.get("preview")) or bool(
+        action == "play" and track_param and requested == "other")
+    playlist = requested or current_music_state.get("current_playlist", "library")
 
-    if playlist in ("library", "generated", "spotify", "external"):
+    if playlist == "other" or playlist.startswith("pl_"):
+        if song_manager().playlist_exists(playlist):
+            if not preview:
+                current_music_state["current_playlist"] = playlist
+        elif requested:
+            message = "That playlist is not here any more."
+            return jsonify({"action": "error", "error": message, "response": message}), 404
+        else:
+            playlist = current_music_state["current_playlist"] = "library"
+    elif playlist in ("all", "library", "generated", "spotify", "external") and not preview:
         current_music_state["current_playlist"] = playlist
 
     # ── EXTERNAL (SoundCloud / Bandcamp iframe embeds) ────────────────────
@@ -565,7 +637,8 @@ def handle_music():
                     "count": 0,
                     "playlist": playlist,
                     "available_playlists": ["library", "generated", "spotify"],
-                    "response": "I don't have any music yet! Upload some MP3s to my music folder and I'll spin them for you.",
+                    "response": ("That playlist is empty." if playlist == "other" or playlist.startswith("pl_") else
+                                 "I don't have any music yet! Upload some MP3s to my music folder and I'll spin them for you."),
                 })
             track_names = [t["name"] for t in music_files]
             return jsonify({
@@ -581,7 +654,14 @@ def handle_music():
 
         # ── PLAY ──────────────────────────────────────────────────────────
         elif action == "play":
-            if not music_files:
+            # A song in Other is not in these lists but still plays when named exactly.
+            named_other = []
+            if track_param and playlist not in ("spotify", "external"):
+                hidden = song_manager().hidden()
+                folders = (playlist,) if playlist in ("library", "generated") else ("generated", "library")
+                named_other = [t for folder in folders for t in _folder_tracks(folder)
+                               if (folder, t["filename"]) in hidden and _is_named(t, track_param)]
+            if not music_files and not named_other:
                 return jsonify({"action": "error", "response": "No music files! My DJ booth is empty. Get me some tunes!"})
 
             selected = None
@@ -590,7 +670,10 @@ def handle_music():
                 # Normalize smart quotes to ASCII for matching
                 _quote_map = str.maketrans({'\u2018': "'", '\u2019': "'", '\u201c': '"', '\u201d': '"'})
                 track_norm = track_lower.translate(_quote_map)
-                for t in music_files:
+                exact = [t for t in music_files if _is_named(t, track_param)] or named_other
+                if exact:
+                    selected = exact[0]
+                for t in ([] if selected else music_files):
                     t_name = t["name"].lower()
                     t_file = t["filename"].lower()
                     t_title = t.get("title", "").lower().translate(_quote_map)
@@ -605,7 +688,8 @@ def handle_music():
                         "response": f"Can't find a track matching '{track_param}'. Try 'list music' to see what I have.",
                     })
                 print(f"🎵 PLAY matched: query='{track_param}' → file='{selected['filename']}' title='{selected.get('title', '')}'")
-                shuffle_mark_played(playlist, selected)
+                if selected not in named_other:
+                    shuffle_mark_played(playlist, selected)
             else:
                 current_name = (current_music_state.get("current_track") or {}).get("name")
                 selected = shuffle_pick(playlist, music_files, exclude_name=current_name)
@@ -791,7 +875,7 @@ def handle_music():
                 return jsonify({
                     "action": "play",
                     "track": reserved,
-                    "url": f"/music/{reserved['filename']}",
+                    "url": f"{reserved.get('url_prefix', '/music/')}{reserved['filename']}",
                     "duration_seconds": duration,
                     "reservation_id": current_music_state.get("reservation_id"),
                     "synced": True,
@@ -806,7 +890,7 @@ def handle_music():
                 return jsonify({
                     "action": "play",
                     "track": track,
-                    "url": f"/music/{track['filename']}",
+                    "url": f"{track.get('url_prefix', '/music/')}{track['filename']}",
                     "duration_seconds": duration,
                     "synced": True,
                     "response": f"Synced to '{title}'",
@@ -850,9 +934,13 @@ def handle_dj_transition():
         data = request.get_json() or {}
         remaining = data.get("remaining_seconds", 10)
 
-        music_files = get_music_files()
+        # All songs, an own playlist or Other that was asked for carries on; else the library.
+        source_list = current_music_state.get("current_playlist") or "library"
+        if not (source_list in ("all", "other") or source_list.startswith("pl_")):
+            source_list = "library"
+        music_files = get_music_files(source_list)
         current_name = (current_music_state.get("current_track") or {}).get("name")
-        selected = shuffle_pick("library", music_files, exclude_name=current_name, consume=False)
+        selected = shuffle_pick(source_list, music_files, exclude_name=current_name, consume=False)
 
         if selected:
             current_music_state["next_track"] = selected
@@ -931,7 +1019,9 @@ def list_playlists():
     playlists = []
     for name, music_dir in (("library", MUSIC_DIR), ("generated", GENERATED_MUSIC_DIR)):
         music_extensions = {".mp3", ".wav", ".ogg", ".m4a", ".webm"}
-        tracks = [f for f in music_dir.iterdir() if f.is_file() and f.suffix.lower() in music_extensions]
+        hidden = {n for folder, n in song_manager().hidden() if folder == name}
+        tracks = [f for f in music_dir.iterdir() if f.is_file() and f.suffix.lower() in music_extensions
+                  and f.name not in hidden]
         playlists.append({
             "name": name,
             "track_count": len(tracks),
@@ -947,60 +1037,104 @@ def list_playlists():
         "source": "spotify",
         "description": "Stream any song, album, or playlist from Spotify",
     })
+    for playlist_id, title, items in song_manager().user_playlists():
+        folders = {"library": MUSIC_DIR, "generated": GENERATED_MUSIC_DIR}
+        playlists.append({
+            "name": playlist_id,
+            "id": playlist_id,
+            "title": title,
+            "kind": "user",
+            "track_count": len(items),
+            "total_size_bytes": sum(Anchored(folders[s], n).lstat().st_size for s, n in items),
+            "active": current_music_state.get("current_playlist") == playlist_id,
+        })
     return jsonify({"playlists": playlists})
 
 
 @music_bp.route("/api/music/track/<playlist>/<filename>", methods=["DELETE"])
 def delete_track(playlist, filename):
-    """Delete a track from a playlist."""
-    if playlist == "generated":
-        music_dir = GENERATED_MUSIC_DIR
-        load_meta = load_generated_music_metadata
-        save_meta = save_generated_music_metadata
-    elif playlist == "library":
-        music_dir = MUSIC_DIR
-        load_meta = load_music_metadata
-        save_meta = save_music_metadata
-    else:
+    """Delete a track from a playlist. The file and its details are kept (Restore)."""
+    if playlist not in ("library", "generated"):
         return jsonify({"error": f"Unknown playlist '{playlist}'"}), 400
 
-    safe_filename = "".join(c for c in filename if c.isalnum() or c in "._- ")
-    track_path = music_dir / safe_filename
-
-    if not track_path.exists():
-        return jsonify({"error": "Track not found"}), 404
-
-    # Soft-delete: rename to a .deleted sibling instead of hard-removing (NEVER-DELETE
-    # house rule — matches routes/suno.py delete_song + routes/workspace.py). The
-    # .deleted suffix is not in the music-extension whitelist the list endpoints scan,
-    # so archived tracks are excluded automatically. Collision-safe: if a .deleted
-    # target already exists, append a timestamp so no prior archive is clobbered.
-    renamed = track_path.with_suffix(track_path.suffix + ".deleted")
-    if renamed.exists():
-        renamed = track_path.with_suffix(track_path.suffix + f".{int(time.time())}.deleted")
+    cleaned = "".join(c for c in filename if c.isalnum() or c in "._- ")
     try:
-        Anchored(music_dir, track_path).rename(renamed.name)  # no-follow
-        print(f"🎵 Archived track: {safe_filename} -> {renamed.name}")
-    except Exception as e:
-        print(f"Error archiving track {safe_filename}: {e}")
-        return jsonify({"error": str(e)}), 500
+        # the name as asked if it is on disk, else the cleaned name this route always used
+        for name in dict.fromkeys((filename, cleaned)):
+            archived, gone = song_manager().trash(playlist, name)
+            if archived:
+                stop_deleted(gone)
+                return jsonify({"status": "deleted", "filename": name, "playlist": playlist})
+    except ManagerError as e:
+        return jsonify({"error": e.message}), e.status
+    except OSError as e:
+        print(f"Error archiving track {cleaned}: {e}")
+        return jsonify({"error": "Could not delete that track"}), 500
+    return jsonify({"error": "Track not found"}), 404
 
-    # Remove from metadata if present
-    metadata = load_meta()
-    if safe_filename in metadata:
-        del metadata[safe_filename]
-        save_meta(metadata)
 
-    # Clear from state if this was the active/reserved track
-    current = current_music_state.get("current_track") or {}
-    if current.get("filename") == safe_filename:
-        current_music_state["current_track"] = None
-        current_music_state["playing"] = False
-    reserved = current_music_state.get("reserved_track") or {}
-    if reserved.get("filename") == safe_filename:
-        clear_reservation()
+# ---------------------------------------------------------------------------
+# Song manager (the player's "manage songs" screen)
+# ---------------------------------------------------------------------------
 
-    return jsonify({"status": "deleted", "filename": safe_filename, "playlist": playlist})
+def _managed(work):
+    try:
+        return work()
+    except ManagerError as e:
+        return jsonify({"error": e.message}), e.status
+    except (OSError, UnsafePath) as e:
+        print(f"Song manager error: {e}")
+        return jsonify({"error": "That did not work. Nothing else was changed."}), 409
+
+
+def _changed(result, deleted=False):
+    gone = result.pop("gone", [])
+    if deleted:
+        stop_deleted(gone)
+    else:
+        forget_songs(gone)
+    return jsonify(result)
+
+
+def _body():
+    data = request.get_json(silent=True)
+    return data if isinstance(data, dict) else {}
+
+
+@music_bp.route("/api/music/manage", methods=["GET", "POST"])
+def manage_songs():
+    if request.method == "GET":
+        return _managed(lambda: jsonify(song_manager().view()))
+    data = _body()
+    action = data.get("action")
+    return _managed(lambda: _changed(song_manager().change(
+        action, data.get("songs"), to=data.get("to"), source_list=data.get("from"),
+        title=data.get("title")), deleted=action == "delete"))
+
+
+@music_bp.route("/api/music/manage/undo", methods=["POST"])
+def undo_manage():
+    undo = _body().get("undo")
+    return _managed(lambda: _changed(song_manager().undo(undo),
+                                     deleted=isinstance(undo, dict) and "delete" in undo))
+
+
+@music_bp.route("/api/music/playlists", methods=["POST"])
+def create_user_playlist():
+    return _managed(lambda: jsonify({"playlist": song_manager().create_playlist(_body().get("name"))}))
+
+
+@music_bp.route("/api/music/playlists/<playlist_id>", methods=["PATCH", "DELETE"])
+def change_user_playlist(playlist_id):
+    if request.method == "DELETE":
+        return _managed(lambda: _changed(song_manager().delete_playlist(playlist_id)))
+    return _managed(lambda: jsonify(
+        {"playlist": song_manager().rename_playlist(playlist_id, _body().get("name"))}))
+
+
+@music_bp.route("/api/music/playlists/<playlist_id>/order", methods=["POST"])
+def order_user_playlist(playlist_id):
+    return _managed(lambda: _changed(song_manager().reorder(playlist_id, _body().get("songs"))))
 
 
 @music_bp.route("/api/music/playlist/<playlist>/order", methods=["GET", "POST"])
@@ -1028,19 +1162,14 @@ def playlist_order(playlist):
 def update_track_metadata(playlist, filename):
     """Update metadata for a track (title, artist, description, etc.)."""
     if playlist == "generated":
-        load_meta = load_generated_music_metadata
-        save_meta = save_generated_music_metadata
-        music_dir = GENERATED_MUSIC_DIR
+        music_dir, meta_name = GENERATED_MUSIC_DIR, "generated_metadata.json"
     elif playlist == "library":
-        load_meta = load_music_metadata
-        save_meta = save_music_metadata
-        music_dir = MUSIC_DIR
+        music_dir, meta_name = MUSIC_DIR, "music_metadata.json"
     else:
         return jsonify({"error": f"Unknown playlist '{playlist}'"}), 400
 
     safe_filename = "".join(c for c in filename if c.isalnum() or c in "._- ")
-    track_path = music_dir / safe_filename
-    if not track_path.exists():
+    if not (music_dir / safe_filename).exists():
         return jsonify({"error": "Track not found"}), 404
 
     data = request.get_json()
@@ -1049,13 +1178,17 @@ def update_track_metadata(playlist, filename):
 
     allowed_fields = {"title", "artist", "description", "duration_seconds", "phone_number",
                       "ad_copy", "fun_facts", "genre", "energy", "dj_intro_hints"}
-    metadata = load_meta()
-    entry = metadata.get(safe_filename, {})
-    for field in allowed_fields:
-        if field in data:
-            entry[field] = data[field]
-    metadata[safe_filename] = entry
-    save_meta(metadata)
+    entry = {}
+
+    def mutate(metadata):
+        entry.update(metadata.get(safe_filename, {}))
+        entry.update({field: data[field] for field in allowed_fields if field in data})
+        metadata[safe_filename] = dict(entry)
+
+    try:
+        song_manager().update_metadata(music_dir, meta_name, mutate)
+    except ManagerError as e:
+        return jsonify({"error": e.message}), e.status
 
     return jsonify({"status": "updated", "filename": safe_filename, "playlist": playlist, "metadata": entry})
 

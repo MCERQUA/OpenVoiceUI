@@ -423,13 +423,6 @@ def _load_generated_metadata() -> dict:
     return {}
 
 
-def _save_generated_metadata(metadata: dict) -> None:
-    """Persist generated music metadata (atomic write)."""
-    # random O_EXCL temp + rename (generated_music/ is agent-writable; the fixed '.tmp'
-    # name could be pre-planted as a symlink)
-    Anchored(GENERATED_MUSIC_DIR, GENERATED_METADATA_FILE).atomic_write_text(json.dumps(metadata, indent=2))
-
-
 def _add_song_to_metadata(filename: str, title: str, prompt: str, style: str,
                           duration: float = 0, song_id: str = '',
                           kind: str = 'song', extra: dict = None,
@@ -439,7 +432,6 @@ def _add_song_to_metadata(filename: str, title: str, prompt: str, style: str,
     `kind` is 'song' (full track) or 'jingle' (10-15s logo jingle). `extra` is merged
     into the entry — used by jingles to record brand, style_key, vocal_gender.
     """
-    metadata = _load_generated_metadata()
     entry = {
         'title': title,
         'artist': 'Clawdbot AI',
@@ -458,19 +450,30 @@ def _add_song_to_metadata(filename: str, title: str, prompt: str, style: str,
     }
     if extra:
         entry.update(extra)
-    # NEVER lose Suno ids: if a previous entry for this filename already carries a
-    # non-empty task_id / suno_id and the incoming write would blank it, keep the
-    # old value. (2026-07-14: a metadata rewrite path blanked task_id on same-day
-    # tracks, killing vocal-stem separation for them.)
-    prev = metadata.get(filename) or {}
-    for id_key in ('task_id', 'suno_id'):
-        if not entry.get(id_key) and prev.get(id_key):
-            entry[id_key] = prev[id_key]
+    def mutate(metadata):
+        # NEVER lose Suno ids: if a previous entry for this filename already carries a
+        # non-empty task_id / suno_id and the incoming write would blank it, keep the
+        # old value. (2026-07-14: a metadata rewrite path blanked task_id on same-day
+        # tracks, killing vocal-stem separation for them.)
+        prev = metadata.get(filename) or {}
+        for id_key in ('task_id', 'suno_id'):
+            if not entry.get(id_key) and prev.get(id_key):
+                entry[id_key] = prev[id_key]
+        # The same clip saved again (late poll / replayed callback): a title already
+        # there, possibly renamed by the owner, stays.
+        if song_id and prev.get('suno_id') == song_id and prev.get('title') not in (None, '', 'Generated Track'):
+            entry['title'] = prev['title']
+        metadata[filename] = entry
+
+    songs = _songs()
+    with songs.locked():
+        if songs.keep_for_deleted(filename, song_id, entry):
+            return
+        songs.update_metadata(GENERATED_METADATA_FILE.parent, GENERATED_METADATA_FILE.name, mutate,
+                              set_aside_damaged=True)
     if not entry.get('task_id'):
         logger.warning(f'_add_song_to_metadata: {filename} written WITHOUT task_id '
                        f'(song_id={song_id!r}, kind={kind}) — vocal separation will be unavailable')
-    metadata[filename] = entry
-    _save_generated_metadata(metadata)
     # Durable id ledger — append-only, survives any metadata rewrite. stem_separate
     # falls back to this when metadata is missing the ids.
     try:
@@ -695,12 +698,20 @@ def handle_suno():
 # ---------------------------------------------------------------------------
 
 
+def _songs():
+    """The player's song manager (routes/music.py owns where it lives)."""
+    from routes import music
+    from services.song_manager import SongManager
+    return SongManager(music.MUSIC_DIR, GENERATED_MUSIC_DIR)
+
+
 def _action_list():
-    """Return all generated songs with metadata."""
+    """Return all generated songs with metadata. Songs in Other are left out."""
+    other = {name for source, name in _songs().hidden() if source == 'generated'}
     metadata = _load_generated_metadata()
     songs = []
     for f in sorted(GENERATED_MUSIC_DIR.iterdir(), key=lambda p: p.stat().st_mtime, reverse=True):
-        if f.suffix.lower() in {'.mp3', '.wav', '.ogg', '.m4a'}:
+        if f.suffix.lower() in {'.mp3', '.wav', '.ogg', '.m4a'} and f.name not in other:
             meta = metadata.get(f.name, {})
             songs.append({
                 'filename': f.name,
@@ -1363,10 +1374,14 @@ def _action_status(job_id: str):
                                  if isinstance(md, dict) and md.get('suno_id') == song_id
                                  and (_dir / fn).exists()), '')
                         if not filename:
-                            filename = _unique_filename(_dir, slug)
-                        save_path = _dir / filename
+                            # a late poll must not bring back a song the person deleted
+                            if not _is_sfx and _songs().was_deleted(song_id):
+                                continue
+                            if _is_sfx:
+                                filename = _unique_filename(_dir, slug)
 
-                        if not save_path.exists():
+                        # a song gets its name only once the bytes are here (publish)
+                        if not filename or not (_dir / filename).exists():
                             try:
                                 audio_resp = _safe_get(audio_url, timeout=60, stream=True)
                             except ValueError:
@@ -1385,11 +1400,19 @@ def _action_status(job_id: str):
                                         break
                                     chunks.append(chunk)
                                 else:
-                                    Anchored(GENERATED_MUSIC_DIR, save_path).write_bytes(b''.join(chunks))
-                                    logger.info(f'Suno downloaded: {song_title} → {filename}')
+                                    if _is_sfx:
+                                        Anchored(GENERATED_MUSIC_DIR, _dir / filename).write_bytes(b''.join(chunks))
+                                    else:
+                                        filename = _songs().publish(b''.join(chunks), slug, song_id, task_id,
+                                                                    GENERATED_METADATA_FILE)
+                                    if filename:
+                                        logger.info(f'Suno downloaded: {song_title} → {filename}')
                             else:
                                 logger.warning(f'Suno download failed: {audio_resp.status_code}')
                                 continue
+
+                        if not filename:  # deleted while it was downloading, or nothing arrived
+                            continue
 
                         kind = job.get('kind', 'song')
                         song_lyrics = song.get('prompt', '') or song.get('lyrics', '')
@@ -3255,10 +3278,12 @@ def suno_callback():
                              if isinstance(md, dict) and md.get('suno_id') == song_id
                              and (GENERATED_MUSIC_DIR / fn).exists()), '')
                     if not filename:
-                        filename = _unique_filename(GENERATED_MUSIC_DIR, slug)
-                    save_path = GENERATED_MUSIC_DIR / filename
+                        # nor may a replayed callback
+                        if _songs().was_deleted(song_id):
+                            logger.info('Suno callback: that song was deleted; not saved again')
+                            continue
 
-                    if audio_url and not save_path.exists():
+                    if audio_url and not (filename and (GENERATED_MUSIC_DIR / filename).exists()):
                         if not _is_safe_download_url(audio_url):
                             continue
                         # Unsigned callbacks: only https audio URLs are allowed.
@@ -3281,7 +3306,10 @@ def suno_callback():
                                         break
                                     chunks.append(chunk)
                                 else:
-                                    Anchored(GENERATED_MUSIC_DIR, save_path).write_bytes(b''.join(chunks))
+                                    filename = _songs().publish(b''.join(chunks), slug, song_id, task_id,
+                                                                GENERATED_METADATA_FILE)
+                                    if not filename:
+                                        continue  # deleted while it was downloading
                                     logger.info(f'Callback downloaded: {song_title} → {filename}')
 
                                 # Find matching job
@@ -3402,16 +3430,19 @@ def delete_song(filename):
     if not re.match(r'^[\w\-. ]+\.(mp3|wav|ogg|m4a)$', filename):
         return jsonify({'error': 'Invalid filename'}), 400
 
-    target = GENERATED_MUSIC_DIR / filename
-    if not target.exists():
-        return jsonify({'error': 'File not found'}), 404
-
-    # Rename to .deleted instead of removing (NEVER DELETE rule)
-    renamed = target.with_suffix(target.suffix + '.deleted')
+    # Same shared delete as the player's: the file is renamed to .deleted (never
+    # removed) and its details are kept so Restore brings everything back.
+    from routes import music   # late: music owns the song manager and player state
+    from services.song_manager import ManagerError, SongManager
     try:
-        Anchored(GENERATED_MUSIC_DIR, target).rename(renamed.name)   # no-follow
-        logger.info(f'[suno] Archived song: {filename} -> {renamed.name}')
-        return jsonify({'ok': True, 'archived': renamed.name})
-    except Exception as e:
+        archived, gone = SongManager(music.MUSIC_DIR, GENERATED_MUSIC_DIR).trash('generated', filename)
+    except ManagerError as e:
+        return jsonify({'error': e.message}), e.status
+    except OSError as e:
         logger.error(f'[suno] Failed to archive {filename}: {e}')
-        return jsonify({'error': str(e)}), 500
+        return jsonify({'error': 'Could not delete that song'}), 500
+    if not archived:
+        return jsonify({'error': 'File not found'}), 404
+    music.stop_deleted(gone)
+    logger.info(f'[suno] Archived song: {filename} -> {archived}')
+    return jsonify({'ok': True, 'archived': archived})
