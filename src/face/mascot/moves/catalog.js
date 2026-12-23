@@ -2,6 +2,8 @@
  * Every movement the character has, read from the code that plays it (nothing is listed by hand here), as ids "<kind>:<name>".
  * from: { moves, hands, gestures, rests, clips (names in the glb files), dances (dances.js CLIPS), beats (engine.js BEATS), states }
  */
+import { RETIRED } from '../dances.js?v=2';
+
 export const GROUPS = [
   { key: 'dance', title: 'Dances' }, { key: 'move', title: 'His own moves' }, { key: 'hand', title: 'Hand signs on words' },
   { key: 'clip', title: 'Reactions' }, { key: 'talk', title: 'Talking and standing' },
@@ -13,7 +15,7 @@ export function listIds(from) {
   const add = (kind, names) => { for (const n of names) out.push(kind + ':' + n); };
   const isDance = (n) => n.startsWith('dance_');
   add('dance', Object.keys(from.dances));
-  add('dance', from.clips.filter((n) => isDance(n) && !from.dances[n]));
+  add('dance', from.clips.filter((n) => isDance(n) && !from.dances[n] && !RETIRED.includes(n)));
   add('move', Object.keys(from.moves));
   add('hand', Object.keys(from.hands));
   add('clip', from.clips.filter((n) => !isDance(n)));

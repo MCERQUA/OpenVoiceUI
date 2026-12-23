@@ -31,14 +31,15 @@ import {
   WebGLRenderer, Scene, PerspectiveCamera, AnimationMixer, LoopOnce, LoopRepeat,
   Box3, Vector3, Quaternion, Matrix4, SRGBColorSpace, NeutralToneMapping, Group, TextureLoader, GLTFLoader, MeshoptDecoder,
 } from './three-lite.min.js?v=2';
-import { MusicDance } from './music-dance.js?v=8';
+import { MusicDance } from './music-dance.js?v=9';
+import { RETIRED } from './dances.js?v=2';
 import { CaptureLayer } from './capture-layer.js?v=2';
 import { makePose, mix, copy, fade } from './pose.js?v=3';
 import { BodyLayer } from './body.js?v=3';
 import { Acting } from './acting.js?v=3';
 import { Governor } from './governor.js?v=1';
 import { studioEnv, addLights, dress, Ground, screenGlow } from './look.js?v=4';
-import { ArmLayer } from './limbs.js?v=3';
+import { ArmLayer } from './limbs.js?v=4';
 import { ContactLayer } from './contact.js?v=1';
 import { CrtHead, crtUniforms } from './crt.js?v=2';
 
@@ -318,7 +319,7 @@ class Rig {
     this.crt = new CrtHead({ head: this.bones.Head, screen: this.screen.mesh, monitor, u: crt, env: this.env.texture, box: this.faceBox }); this.own.push(this.crt);
     this.refreshModelInv();
     this.headHull();
-    for (const c of gltf.animations) this.clips.set(c.name, c);
+    for (const c of gltf.animations) if (!RETIRED.includes(c.name)) this.clips.set(c.name, c);
     this.mixer = new AnimationMixer(model);
     this.measureReach();
     this.loop = this.action('idle_breathe', true);

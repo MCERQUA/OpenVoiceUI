@@ -21,9 +21,6 @@ export const NOTES = {
   'dance:dance_jazz_1': ['Jazz dance', 'A jazz routine: hands go up over his head, then the arms open out.'],
   'dance:dance_slow_1': ['Slow dance 1', 'A slow, flowing dance with both arms stretched out wide.'],
   'dance:dance_slow_2': ['Slow dance 2, very calm', 'A very calm slow sway, feet nearly still.'],
-  'dance:dance_hiphop': ['Old hip-hop dance', 'An earlier hip-hop recording, about nine seconds.'],
-  'dance:dance_groove': ['Old groove dance', 'An earlier groove recording, about nine seconds.'],
-  'dance:dance_goofy': ['Old goofy dance', 'A silly dance: mostly upright, arms swinging across his chest.'],
 
   // ── his own dance moves ──
   'move:nod': ['Head nod and toe tap', 'Weight on one leg, head nods on every beat, the other foot taps its toes. Arms stay down.'],
@@ -130,7 +127,6 @@ export const NOTES = {
   'hand:wave': ['A wave of water', 'A flat hand travels sideways in an up-and-down wave.'],
   'hand:drink': ['Drink', 'A cupped hand comes to his face and tips, head going back.'],
   'hand:twist': ['Twist', 'A fist in front twists like turning a key or wrench.'],
-  'hand:robot': ['Robot', 'Stiff jerky arms, one up and one low, head clicking left and right.'],
   'hand:clap': ['Clap', 'Flat palms meet on each other in front of his chest, one sharp clap.'],
   'hand:strum': ['Strum', 'Left hand out holding a guitar neck, right hand strums at the waist.'],
   'hand:hello': ['Hello wave', 'A raised open hand waves beside his head.'],

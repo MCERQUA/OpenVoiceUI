@@ -74,7 +74,7 @@ export const CONCEPTS = {
   open: T('open', 1.35, 'open door gate window free freedom unfold reveal unlock'),
   close: T('close', 1.25, 'close shut merge meet fold connect join tight squeeze'),
   screen: T('frame', 1.4, 'screen monitor display picture frame photo camera tv'),
-  robot: T('robot tapHead', 1.6, 'robot machine bot ai computer agent system processor hardware server circuit'),
+  machine: T('tapHead type', 1.6, 'robot machine bot ai computer agent system processor hardware server circuit'),
   true: T('oath', 1.35, 'swear promise truth true honest vow real trust faith fact'),
   yes: T('yes', 1.25, 'yes yeah yep right sure okay ok good great perfect alright correct approve'),
   one: T('one', 1.35, 'one first single once only alone', 'keep'),
