@@ -12,7 +12,8 @@ from pathlib import Path
 from flask import Blueprint, jsonify, request, send_file
 from services.paths import RUNTIME_DIR
 from services.safe_open import Anchored, UnsafePath, open_dir_beneath  # no-follow I/O (agent-writable dirs)
-from services.song_manager import AUDIO_EXTENSIONS, deleted_name, rename_no_replace
+from services.song_manager import (AUDIO_EXTENSIONS, NO_SAFE_RENAME, NoSafeRename,
+                                   deleted_name, rename_no_replace)
 
 workspace_bp = Blueprint('workspace', __name__)
 
@@ -374,10 +375,15 @@ def write_file():
     rel = request.args.get('path', '')
     if not rel:
         return jsonify({'error': 'Missing path parameter'}), 400
+    if '\x00' in rel:
+        return jsonify({'error': 'That file name is not allowed'}), 400
 
     target = _writable_anchored(rel)
     if target is None:
         return jsonify({'error': 'Cannot write here (read-only area)'}), 403
+
+    if target.is_dir():   # "Music/./" is the folder itself
+        return jsonify({'error': 'That is a folder. Give a file name.'}), 400
 
     data = request.get_json(silent=True) or {}
     content = data.get('content')
@@ -405,6 +411,8 @@ def write_file():
         else:
             target.write_text(content, create_dirs=True)   # no-follow walk, creates parents
         return jsonify({'ok': True, 'path': rel, 'size': len(content)})
+    except NoSafeRename:
+        return jsonify({'error': NO_SAFE_RENAME}), 409
     except UnsafePath:
         return jsonify({'error': 'Cannot write here (symlinked path)'}), 403
     except PermissionError:
@@ -419,6 +427,8 @@ def delete_file():
     rel = request.args.get('path', '')
     if not rel:
         return jsonify({'error': 'Missing path parameter'}), 400
+    if '\x00' in rel:
+        return jsonify({'error': 'That file name is not allowed'}), 400
 
     target = _writable_anchored(rel)
     if target is None:
@@ -429,6 +439,10 @@ def delete_file():
 
     if target.is_dir():
         return jsonify({'error': 'Cannot delete directories'}), 400
+
+    if _is_song(target) and target.name.lower().endswith('.deleted'):
+        return jsonify({'error': 'This song is already deleted. It can be restored from the '
+                                 'Deleted list in the music player.'}), 409
 
     try:
         # A rename that never replaces, so an earlier deleted file stays. A song always
@@ -444,6 +458,8 @@ def delete_file():
         finally:
             os.close(dfd)
         return jsonify({'ok': True, 'archived': archived})
+    except NoSafeRename:
+        return jsonify({'error': NO_SAFE_RENAME}), 409
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 

@@ -370,7 +370,9 @@ def find_hits(energy, onset, limit=24, spacing=2.0):
 # ── schema ───────────────────────────────────────────────────────────────────
 TOP_KEYS = ("v", "slug", "duration", "bpm", "bpm_conf", "beat0", "beats", "downbeat", "style",
             "instruments", "energy", "sections", "leads", "hits", "sources")
-OPTIONAL_KEYS = ("src_bytes",)  # size of the audio analysed; the server ignores a sheet without a match
+# src_bytes: size of the audio analysed; the server ignores a sheet without a match.
+# made_by: "quick" on a sheet of services/quick_cues.py, absent on a sheet of make_cues.py.
+OPTIONAL_KEYS = ("src_bytes", "made_by")
 
 
 def validate(cue):
@@ -437,7 +439,7 @@ def dumps(cue):
 
 def fit_size(cue, limit=MAX_BYTES):
     """Very long tracks: halve the energy rate, then drop weakest leads, to stay under limit."""
-    if len(dumps(cue)) > limit:
+    if len(dumps(cue)) > limit and cue["sources"].get("energy_hz") != "1":   # halved once only
         cue["energy"] = cue["energy"][::2]
         cue["sources"]["energy_hz"] = "1"
     while len(dumps(cue)) > limit and cue["leads"]:

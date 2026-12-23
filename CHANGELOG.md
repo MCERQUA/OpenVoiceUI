@@ -22,12 +22,16 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 - Parakeet STT image now bakes the idle-memory fix: `MALLOC_MMAP_THRESHOLD_`/`MALLOC_TRIM_THRESHOLD_` pinned at 128 KiB so the
   model is really returned to the OS after the idle unload, and `PARAKEET_WARM_ON_START=0` so a restart no longer loads ~2 GB
   before anyone asks (first request loads it).
+- The chat's plus menu has the same size on a phone as on a desktop. It took the full width there.
 - The chat's plus menu, the connector window it opens and their messages show above the chat panel. They opened behind it.
 - 3D JamBot's hands touch what they are meant to touch: a clap is two flat palms that meet and part on the beat, and a hand on the
   hip lies on his jacket. His body is solid for his hands. He also sings songs that have no word times, when their sheet knows a singer.
 - The music player looks and works as it did before the song manager; the manager opens from one small list button in it.
 - After a typed message the status goes back to READY when the answer is complete. It stayed on SPEAKING until a reload, and the 3D
   character neither danced nor sang.
+- A new song gets a quick cue sheet seconds after it is saved: tempo, beats, energy and sections, so the 3D character follows it at once.
+  Beats that are not certain are left out. The style asked for is now kept with the song. Needs numpy; without it the step stays off.
+- Song files: a second delete is refused, unclear paths get a clear answer, and a downloaded song that cannot be saved is kept.
 - Songs can be managed in a popup in the music player: search, select several, move them to a playlist or to "Other", rename, delete.
   Nothing is erased: a deleted song goes to "Deleted" and can be put back. "Other" songs stay out of the library and of shuffle.
   Saving song details is safe when several things happen at once, and a late download no longer overwrites a song or its new title.

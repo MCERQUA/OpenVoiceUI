@@ -66,6 +66,14 @@ def fields(filename: str, size: int, have: dict) -> dict:
     return {'has_cues': ok, 'cues_url': _URL + name if ok else None}
 
 
+def _is_quick(path) -> bool:
+    """A sheet of services/quick_cues.py stands in until the full one comes."""
+    try:
+        return json.loads(Anchored(CANVAS_PAGES_DIR, path).read_bytes(max_bytes=_MAX_SHEET)).get('made_by') == 'quick'
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def request(filename: str, audio_path) -> bool:
     """Record that a song needs a sheet. Fails quiet; the record holds the slug only."""
     try:
@@ -76,7 +84,8 @@ def request(filename: str, audio_path) -> bool:
             size = os.stat(audio_path).st_size
         except OSError:
             size = None
-        if size is not None and _src_bytes(CUES_DIR / f'cues-{slug}.json') == size:
+        sheet = CUES_DIR / f'cues-{slug}.json'
+        if size is not None and _src_bytes(sheet) == size and not _is_quick(sheet):
             return False
         Anchored(CANVAS_PAGES_DIR, REQUESTS_DIR / f'{slug}.json').atomic_write_text(
             json.dumps({'v': 1, 'slug': slug, 'requested_at': int(time.time())}), create_dirs=True)

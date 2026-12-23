@@ -1001,17 +1001,14 @@
 }
 
 @media (max-width: 760px) {
+    /* the same menu as on a desktop, at the plus button; only the list of connectors
+       opens above or below it instead of beside it */
     .cm-popover {
-        left: 10px !important;
-        right: 10px !important;
         flex-direction: column;
-        align-items: stretch;
-    }
-    .cm-panel,
-    .cm-tree-panel {
-        width: 100%;
+        align-items: flex-start;
     }
     .cm-tree-panel {
+        width: min(326px, calc(100vw - 20px));
         max-height: 250px;
     }
     .cm-modal-body {

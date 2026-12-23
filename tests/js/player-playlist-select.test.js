@@ -24,6 +24,7 @@ assert.equal(names(), 'Generated Tracks|Playlist 1|Gym');                       
 player.currentPlaylist = 'pl_1'; player._fillPlaylistSelect([all, mine, other]); assert.equal(select.value, 'pl_1');
 player._fillPlaylistSelect([all, other]);                                             // the chosen playlist was deleted
 assert.equal(player.currentPlaylist, 'generated'); assert.equal(select.value, 'generated'); assert.equal(names(), 'Generated Tracks|Playlist 1');
+player.currentPlaylist = 'library'; player._fillPlaylistSelect([all, other]); assert.equal(select.value, 'music');   // Playlist 1 after SoundCloud
 
 assert(/currentPlaylist: 'generated',/.test(src));
 assert.equal(shell.split('class="mp-songs-btn"').length - 1, 1);

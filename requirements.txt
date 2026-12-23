@@ -18,6 +18,9 @@ httpx==0.29.0
 # Environment & config
 python-dotenv==1.2.4
 
+# Quick song cue sheets (services/quick_dsp.py: tempo and beats)
+numpy>=2.0
+
 # System monitoring
 psutil==7.2.2
 

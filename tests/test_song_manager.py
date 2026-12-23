@@ -904,7 +904,7 @@ class TestNoSongIsOverwritten:
 
         monkeypatch.setattr(os, "link", refused)
         if not kernel:
-            monkeypatch.setattr(manager_mod.ctypes, "CDLL", lambda *a, **k: object())
+            return self.refuses_without_a_safe_rename(env, monkeypatch)
         [song] = env.songs(1)
         env.undo(env.do("delete", [song]))
         assert (env.generated / "song000.mp3").read_bytes() == b"generated-song000.mp3"
@@ -917,6 +917,28 @@ class TestNoSongIsOverwritten:
         finally:
             os.close(dfd)
         assert every_content(env.library) == [b"first", b"second"]
+
+    def refuses_without_a_safe_rename(self, env, monkeypatch):
+        [song] = env.songs(1)
+        real = manager_mod.ctypes.CDLL
+        deleted = env.do("delete", [song])
+        monkeypatch.setattr(manager_mod.ctypes, "CDLL", lambda *a, **k: object())
+        said = manager_mod.NO_SAFE_RENAME
+        result = env.client.post("/api/music/manage", json={
+            "action": "restore", "songs": deleted["undo"]["restore"]}).get_json()
+        assert result["changed"] == 0 and result["skipped"][0]["reason"] == said
+        assert env.count("deleted") == 1
+        monkeypatch.setattr(manager_mod.ctypes, "CDLL", real)
+        env.undo(deleted)
+        monkeypatch.setattr(manager_mod.ctypes, "CDLL", lambda *a, **k: object())
+
+        result = env.do("delete", [song])
+        assert result["changed"] == 0 and result["skipped"][0]["reason"] == said
+        for url in ("/api/music/track/generated/song000.mp3", "/api/suno/song/song000.mp3"):
+            response = env.client.delete(url)
+            assert response.status_code == 409 and response.get_json()["error"] == said
+        assert (env.generated / "song000.mp3").read_bytes() == b"generated-song000.mp3"
+        assert every_content(env.library) == [] and env.meta()["song000.mp3"] == details("song 0")
 
     def test_restore_checks_every_name_before_touching_anything(self, env):
         env.songs(1)
@@ -963,24 +985,39 @@ class TestSmallThings:
         [song] = env.songs(1)
         assert env.do("add", [song], to="all", **{"from": bad})["ok"]
 
-    def test_hash_cache_is_saved_as_it_goes(self, env, monkeypatch):
-        env.songs(3)
-        env.songs(3, folder=env.library)
-        for i in range(3):
+    def pairs(self, env, count=3):
+        env.songs(count)
+        env.songs(count, folder=env.library)
+        for i in range(count):
             name = f"song{i:03d}.mp3"
             (env.library / name).write_bytes((env.generated / name).read_bytes())
-        real, calls = SongManager._digest, []
 
-        def cut_short(self, item):
-            calls.append(1)
-            if len(calls) == 5:
-                raise Crash()
-            return real(self, item)
+    def cached(self, env):
+        file = env.state / "song_manager_hashes.json"
+        return len(json.loads(file.read_text())) if file.exists() else 0
 
-        monkeypatch.setattr(SongManager, "_digest", cut_short)
-        with pytest.raises(Crash):
-            music_mod.song_manager().view()
-        assert len(json.loads((env.state / "song_manager_hashes.json").read_text())) == 2
+    def test_hash_cache_is_written_once_when_quick(self, env, monkeypatch):
+        self.pairs(env)
+        real, writes = SongManager._save_hashes, []
+        monkeypatch.setattr(SongManager, "_save_hashes",
+                            lambda self, cache: (writes.append(len(cache)), real(self, cache)))
+        music_mod.song_manager().view()
+        assert writes == [3] and self.cached(env) == 3
+
+    def test_hash_cache_is_written_along_the_way_when_slow(self, env, monkeypatch):
+        self.pairs(env)
+        clock, on_disk = [0], []
+        monkeypatch.setattr(manager_mod.time, "monotonic", lambda: clock[0])
+        real = SongManager._digest
+
+        def slow(self_, item):
+            on_disk.append(self.cached(env))
+            clock[0] += 5
+            return real(self_, item)
+
+        monkeypatch.setattr(SongManager, "_digest", slow)
+        music_mod.song_manager().view()
+        assert on_disk == [0, 0, 1, 1, 2, 2] and self.cached(env) == 3
 
 
 class TestWritesNeedLogin:
@@ -1064,3 +1101,196 @@ class TestConversionResultNames:
             assert url == f"/generated_music/{sub}/tune-task1-2{ext}"
             assert (folder / url.rsplit("/", 1)[1]).read_bytes() == b"new"
         assert len(downloads) == 1
+
+
+class TestExplorerRefusals:
+    @pytest.mark.parametrize("name", ["theme.mp3.deleted", "theme.mp3.1-1.deleted", "clip.mp4.1-1.deleted"])
+    def test_deleted_song_cannot_be_deleted_again(self, env, explorer, name):
+        (env.library / name).write_bytes(b"ORIGINAL")
+        response = explorer.delete(f"/api/workspace/file?path=Music/{name}")
+        assert response.status_code == 409 and "already deleted" in response.get_json()["error"]
+        assert [p.name for p in env.library.iterdir()] == [name]
+
+    def test_popup_can_still_restore_it(self, env, explorer):
+        [song] = env.songs(1)
+        [deleted] = env.do("delete", [song])["undo"]["restore"]
+        explorer.delete("/api/workspace/file?path=AI-Music/" + deleted.split("/", 1)[1])
+        assert env.do("restore", [deleted])["changed"] == 1
+
+    @pytest.mark.parametrize("path", ["Music/a%00.mp3", "Music/%00", "Music/./", "Music/.", "Music"])
+    def test_bad_save_path_is_a_clear_400(self, env, explorer, path):
+        response = explorer.put(f"/api/workspace/file?path={path}", json={"content": "text"})
+        assert response.status_code == 400 and response.get_json()["error"]
+        assert list(env.library.iterdir()) == []
+
+    def test_nul_in_a_delete_path_is_a_clear_400(self, env, explorer):
+        assert explorer.delete("/api/workspace/file?path=Music/a%00.mp3").status_code == 400
+
+
+def no_safe_rename(monkeypatch):
+    def refused(*a, **k):
+        raise PermissionError(errno.EPERM, "no links")
+
+    monkeypatch.setattr(os, "link", refused)
+    monkeypatch.setattr(manager_mod.ctypes, "CDLL", lambda *a, **k: object())
+
+
+class TestPaidSongsAreNeverDropped:
+    """A volume with no safe rename: a new song is still saved, or at least kept."""
+
+    def publish(self, env, content=b"PAID"):
+        return music_mod.song_manager().publish(content, "tune", "clip-1", "task-1",
+                                                env.generated / "generated_metadata.json")
+
+    def test_new_song_is_saved_by_copy_without_replacing(self, env, monkeypatch):
+        (env.generated / "tune.mp3").write_bytes(b"ORIGINAL")
+        no_safe_rename(monkeypatch)
+        assert self.publish(env) == "tune-2.mp3"
+        assert every_content(env.generated) == [b"ORIGINAL", b"PAID"]
+        assert env.meta()["tune-2.mp3"]["suno_id"] == "clip-1"
+
+    @pytest.mark.parametrize("fault", ["sync fails", "copy is short"])
+    def test_kept_under_a_clear_name_when_even_the_copy_fails(self, env, monkeypatch, caplog, fault):
+        no_safe_rename(monkeypatch)
+        if fault == "sync fails":
+            def broken(fd):
+                raise OSError(errno.ENOSPC, "full")
+            monkeypatch.setattr(manager_mod.os, "fsync", broken)
+        else:
+            monkeypatch.setattr(manager_mod.shutil, "copyfileobj", lambda src, dst: dst.write(src.read(1)))
+        with pytest.raises(OSError):
+            self.publish(env)
+        [kept] = env.generated.iterdir()  # no half-written song beside it
+        assert kept.name.startswith("unsaved-download-tune-") and kept.read_bytes() == b"PAID"
+        assert str(kept) in caplog.text
+
+    def test_sounds_and_conversions_are_saved_too(self, env, monkeypatch):
+        no_safe_rename(monkeypatch)
+
+        class Answer:
+            status_code, headers = 200, {}
+
+            def iter_content(self, chunk_size=1):
+                return [b"PAID"]
+
+        monkeypatch.setattr(suno_mod, "_is_safe_download_url", lambda url: True)
+        monkeypatch.setattr(suno_mod, "_safe_get", lambda *a, **k: Answer())
+        url = suno_mod._save_process_result("wav_convert", "task1", "https://x/a", src_filename="tune.mp3")
+        assert (env.generated / "wav" / url.rsplit("/", 1)[1]).read_bytes() == b"PAID"
+
+    def test_upload_is_saved_by_copy(self, env, monkeypatch):
+        (env.library / "a.mp3").write_bytes(b"ORIGINAL")
+        no_safe_rename(monkeypatch)
+        assert upload(env, "a.mp3", b"new") == "a-2.mp3"
+        assert sorted(p.name for p in env.library.iterdir()) == ["a-2.mp3", "a.mp3"]
+        assert every_content(env.library) == [b"ORIGINAL", b"new"]
+
+    def test_a_half_written_download_is_not_kept(self, env, monkeypatch):
+        def full_disk(out, data):
+            out.write(data[:2])
+            out.flush()
+            raise OSError(errno.ENOSPC, "full")
+
+        monkeypatch.setattr(manager_mod, "_write", full_disk)
+        with pytest.raises(OSError):
+            self.publish(env)
+        assert list(env.generated.iterdir()) == []
+
+    @pytest.mark.parametrize("path", ["song", "conversion"])
+    def test_three_retries_keep_one_copy(self, env, monkeypatch, path):
+        no_safe_rename(monkeypatch)
+
+        def full(fd):
+            raise OSError(errno.ENOSPC, "full")
+
+        monkeypatch.setattr(manager_mod.os, "fsync", full)
+        for _ in range(3):
+            with pytest.raises(OSError):
+                if path == "song":
+                    self.publish(env)
+                else:
+                    music_mod.song_manager().add_file(env.generated, "wav/tune.wav",
+                                                      lambda out: out.write(b"PAID"), paid=True, expected=4)
+        [kept] = [p for p in env.generated.rglob("*") if p.is_file()]
+        assert kept.name.startswith("unsaved-download-tune-") and kept.read_bytes() == b"PAID"
+
+
+class TestAPaidDownloadIsNeverLost:
+    def _manager(self, env):
+        return SongManager(env.library, env.generated, env.state)
+
+    @pytest.mark.parametrize("how", ["add_file", "publish"])
+    def test_kept_when_even_the_look_for_a_second_copy_fails(self, env, monkeypatch, how):
+        from services import song_manager as module
+
+        def fail(*a, **k):
+            raise OSError(5, "broken storage")
+        monkeypatch.setattr(module, "_claim", fail)
+        monkeypatch.setattr(module, "_keep_download", fail)
+        with pytest.raises(OSError):
+            if how == "add_file":
+                self._manager(env).add_file(env.generated, "a.mp3", lambda out: out.write(b"paid"),
+                                            paid=True, expected=4)
+            else:
+                self._manager(env).publish(b"paid", "a", "s-a", "t-a", env.generated / "generated_metadata.json")
+        assert [p.read_bytes() for p in env.generated.glob("unsaved-download-a-*.part")] == [b"paid"]
+
+    @pytest.mark.parametrize("how", ["add_file", "publish"])
+    def test_a_temporary_name_that_stays_does_not_multiply_the_song(self, env, monkeypatch, how):
+        real_unlink, real_link, links = os.unlink, os.link, []
+
+        def unlink(name, *a, **k):
+            if str(name).startswith("unsaved-download-"):
+                raise PermissionError(1, "not allowed")
+            return real_unlink(name, *a, **k)
+
+        def link(*a, **k):
+            links.append(a)
+            assert len(links) <= 3, "one name after another"
+            return real_link(*a, **k)
+        monkeypatch.setattr(os, "unlink", unlink)
+        monkeypatch.setattr(os, "link", link)
+        if how == "add_file":
+            name = self._manager(env).add_file(env.generated, "a.mp3", lambda out: out.write(b"paid"),
+                                               paid=True, expected=4)
+        else:
+            name = self._manager(env).publish(b"paid", "a", "s-a", "t-a", env.generated / "generated_metadata.json")
+        assert name == "a.mp3" and len(links) == 1
+        assert [p.name for p in env.generated.glob("*.mp3")] == ["a.mp3"]
+
+    def test_another_song_of_the_same_size_is_kept_too(self, env, monkeypatch):
+        def fail(*a, **k):
+            raise OSError(28, "full")
+        monkeypatch.setattr(manager_mod, "_claim", fail)
+        for content in (b"one!", b"two!", b"one!"):
+            with pytest.raises(OSError):
+                self._manager(env).publish(content, "a", "s", "t", env.generated / "generated_metadata.json")
+        assert every_content(env.generated) == [b"one!", b"two!"]
+
+    def test_kept_when_the_folder_cannot_be_opened_for_a_moment(self, env, monkeypatch):
+        real, calls = manager_mod.open_dir_beneath, []
+
+        def shaky(*a, **k):
+            calls.append(a)
+            if len(calls) == 1:
+                raise OSError(24, "too many open files")
+            return real(*a, **k)
+
+        def fail(*a, **k):
+            monkeypatch.setattr(manager_mod, "open_dir_beneath", shaky)
+            raise OSError(28, "full")
+        monkeypatch.setattr(manager_mod, "_claim", fail)
+        with pytest.raises(OSError):
+            self._manager(env).publish(b"paid", "a", "s", "t", env.generated / "generated_metadata.json")
+        assert calls and every_content(env.generated) == [b"paid"]
+
+
+def test_uploads_in_these_tests_queue_no_cue_sheet(env, monkeypatch):
+    from services import quick_cues
+    queued = []
+    monkeypatch.setattr(quick_cues._queue, "put_nowait", queued.append)
+    monkeypatch.setattr(quick_cues, "_queued", set())
+    monkeypatch.setattr(quick_cues, "_available", None)
+    monkeypatch.setattr(quick_cues.threading.Thread, "start", lambda self: None)
+    assert upload(env, "tune.mp3", b"audio") == "tune.mp3"
+    assert queued == []

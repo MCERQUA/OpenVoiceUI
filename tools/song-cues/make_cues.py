@@ -276,7 +276,7 @@ def main():
         if old and old.get("src_bytes") not in (None, p.stat().st_size):
             retire(sheet)  # the name now holds other audio
             old = None
-        if not (a.missing and old and old.get("src_bytes")):
+        if not (a.missing and old and old.get("src_bytes") and old.get("made_by") != "quick"):
             songs.append((p, slug))
 
     if a.stage in ("all", "extract"):
@@ -313,7 +313,8 @@ def main():
                 skipped[p.name] = "invalid: " + ", ".join(problems)[:160]
                 continue
             sheet = out / f"cues-{slug}.json"
-            if not a.allow_lyric_downgrade and cuelib.lyric_based(read_json(sheet, None)) \
+            old = read_json(sheet, None)
+            if not a.allow_lyric_downgrade and cuelib.lyric_based(old) and old.get("made_by") != "quick" \
                     and not cuelib.lyric_based(cue):
                 skipped[p.name] = "kept the lyric-based sheet (no lyrics or timings this time)"
                 continue

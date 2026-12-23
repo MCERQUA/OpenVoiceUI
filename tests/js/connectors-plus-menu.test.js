@@ -41,6 +41,9 @@ async function run() {
   const chat = layer(read('src/styles/base.css'), '#transcript-panel'), pop = layer(menuCss, '\\.cm-popover'), win = layer(menuCss, '\\.cm-modal-backdrop'), toast = layer(menuCss, '\\.cm-toast');
   check('the menu, its window and its messages open above the chat panel', chat > 0 && pop > chat && win > pop && toast > win, 'layers: ' + [chat, pop, win, toast]);
 
+  const phone = menuCss.slice(menuCss.indexOf('@media (max-width: 760px)'));
+  check('the menu keeps its desktop size on a phone', !/\.cm-popover \{[^}]*(left|right|stretch)/.test(phone) && !/\.cm-panel[^{]*\{[^}]*width/.test(phone), 'the phone rules widen the menu');
+
   check('index.html loads ConnectorsMenu.css and ConnectorsMenu.js',
     indexHtml.includes('src/ui/connectors/ConnectorsMenu.css') &&
     indexHtml.includes('src/ui/connectors/ConnectorsMenu.js'),
