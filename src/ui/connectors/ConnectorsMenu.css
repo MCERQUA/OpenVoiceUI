@@ -122,17 +122,6 @@
     to { opacity: 1; transform: translateY(0) scale(1); }
 }
 
-.cm-panel {
-    width: 268px;
-    background: rgba(15, 19, 31, 0.97);
-    backdrop-filter: blur(18px);
-    -webkit-backdrop-filter: blur(18px);
-    border: 1px solid #2e3650;
-    border-radius: 16px;
-    padding: 7px;
-    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(255, 255, 255, 0.04) inset;
-}
-
 .cm-section-label {
     font-size: 10px;
     font-weight: 700;
@@ -140,56 +129,6 @@
     text-transform: uppercase;
     color: #7c87a6;
     padding: 5px 9px 4px;
-}
-
-.cm-item {
-    width: 100%;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 9px;
-    padding: 8px 9px;
-    border-radius: 10px;
-    border: none;
-    background: transparent;
-    color: #edf0f7;
-    font-size: 12.5px;
-    font-weight: 500;
-    text-align: left;
-    cursor: pointer;
-    transition: background 0.13s ease;
-}
-
-.cm-item:hover,
-.cm-item.active {
-    background: #1e253b;
-}
-
-.cm-item-left {
-    display: flex;
-    align-items: center;
-    gap: 9px;
-    min-width: 0;
-}
-
-.cm-item-icon {
-    width: 26px;
-    height: 26px;
-    border-radius: 8px;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    background: #171c2d;
-    border: 1px solid #2a3149;
-    color: #94a3b8;
-    flex-shrink: 0;
-}
-
-.cm-item:hover .cm-item-icon,
-.cm-item.active .cm-item-icon {
-    color: #60a5fa;
-    background: rgba(59, 130, 246, 0.14);
-    border-color: rgba(59, 130, 246, 0.36);
 }
 
 .cm-item-sub {
@@ -203,16 +142,6 @@
     height: 1px;
     background: #252c42;
     margin: 6px 5px;
-}
-
-.cm-badge {
-    font-size: 10.5px;
-    font-weight: 600;
-    padding: 2px 7px;
-    border-radius: 999px;
-    color: #60a5fa;
-    background: rgba(59, 130, 246, 0.15);
-    border: 1px solid rgba(59, 130, 246, 0.34);
 }
 
 .cm-cta-btn {
@@ -237,11 +166,12 @@
     border-color: rgba(96, 165, 250, 0.55);
 }
 
-/* Expandable Connectors Tree Flyout */
+/* The one box of the '+' menu: connectors, with the quick actions as a slim row below */
 .cm-tree-panel {
-    width: 326px;
-    max-height: 430px;
-    display: none;
+    width: min(326px, calc(100vw - 20px));
+    max-height: min(560px, var(--cm-room, 70vh));
+    box-sizing: border-box;
+    display: flex;
     flex-direction: column;
     background: rgba(15, 19, 31, 0.98);
     backdrop-filter: blur(18px);
@@ -252,9 +182,62 @@
     overflow: hidden;
 }
 
-.cm-tree-panel.open {
+.cm-tree-header,
+.cm-tree-footer,
+.cm-quick-row {
+    flex: none;
+}
+
+.cm-all-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 44px;
+    margin: -6px -6px -6px 0;
+    padding: 0 8px;
+    border: none;
+    border-radius: 10px;
+    background: none;
+    color: #60a5fa;
+    font-size: 13px;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+.cm-all-btn:hover {
+    background: rgba(59, 130, 246, 0.14);
+}
+
+.cm-quick-row {
     display: flex;
-    animation: cmPopIn 0.14s ease both;
+    padding: 0 4px;
+    border-top: 1px solid #252c42;
+}
+
+.cm-quick-btn {
+    flex: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 44px;
+    border: none;
+    border-radius: 10px;
+    background: none;
+    color: #94a3b8;
+    font-size: 12px;
+    cursor: pointer;
+    white-space: nowrap;
+}
+
+.cm-quick-btn:hover {
+    color: #edf0f7;
+    background: rgba(255, 255, 255, 0.06);
+}
+
+.cm-quick-btn[aria-checked="true"] {
+    color: #60a5fa;
+    background: rgba(59, 130, 246, 0.16);
 }
 
 .cm-tree-header {
@@ -267,18 +250,21 @@
 }
 
 .cm-tree-title {
-    font-size: 12px;
+    font-size: 15px;
     font-weight: 700;
     color: #edf0f7;
 }
 
 .cm-tree-sub {
-    font-size: 10.5px;
+    font-size: 12px;
     color: #7c87a6;
 }
 
 .cm-tree-scroll {
+    flex: 1 1 auto;
+    min-height: 0;
     overflow-y: auto;
+    overscroll-behavior: contain;
     padding: 6px;
     display: flex;
     flex-direction: column;
@@ -431,6 +417,10 @@
 .cm-icon-btn:hover {
     color: #edf0f7;
     background: rgba(255, 255, 255, 0.08);
+}
+
+.cm-tree-footer .cm-cta-btn {
+    justify-content: center;
 }
 
 .cm-tree-footer {
@@ -1359,17 +1349,42 @@ a.cc-btn {
     font-size: 13px;
 }
 
+/* phones, also held sideways */
+@media (max-width: 760px), (pointer: coarse) {
+    /* the same box as on a desktop, with rows and buttons a finger can hit */
+    .cm-popover .cm-tree-group-btn,
+    .cm-popover .cm-leaf {
+        min-height: 46px;
+        padding-top: 0;
+        padding-bottom: 0;
+        font-size: 14px;
+    }
+    .cm-popover .cm-tree-scroll {
+        gap: 0;
+    }
+    .cm-popover .cm-leaf-name {
+        font-size: 14px;
+    }
+    .cm-popover .cm-leaf-meta {
+        font-size: 12px;
+    }
+    .cm-popover .cm-tree-children {
+        margin-left: 6px;
+        padding-left: 4px;
+    }
+    .cm-popover .cm-mini-btn,
+    .cm-popover .cm-icon-btn {
+        min-width: 44px;
+        min-height: 44px;
+    }
+    .cm-popover .cm-leaf-actions .cm-switch::before {   /* looks the same, 44px for the finger */
+        content: "";
+        position: absolute;
+        inset: -14px -6px;
+    }
+}
+
 @media (max-width: 760px) {
-    /* the same menu as on a desktop, at the plus button; only the list of connectors
-       opens above or below it instead of beside it */
-    .cm-popover {
-        flex-direction: column;
-        align-items: flex-start;
-    }
-    .cm-tree-panel {
-        width: min(326px, calc(100vw - 20px));
-        max-height: 250px;
-    }
     .cm-modal-body {
         flex-direction: column;
     }
