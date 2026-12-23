@@ -96,9 +96,10 @@ def resolve_kek_path() -> Optional[Path]:
     if explicit:
         return Path(explicit)
     default = Path(DEFAULT_KEK_PATH)
-    if default.is_file():
-        return default
-    return None
+    try:
+        return default if default.is_file() else None
+    except OSError as exc:                # a folder this user may not enter: nobody can say there is no key
+        raise VaultCryptoError('Cannot look for the default KEK file') from exc
 
 
 def _is_relative_to(child: Path, parent: Path) -> bool:
@@ -156,8 +157,6 @@ def validate_kek_path(kek_path: Path, vault_dir: Path) -> Path:
 def _parse_key_bytes(raw: bytes) -> bytes:
     """Accept raw 32 bytes, 64-char hex, or base64/urlsafe-base64 decoding to 32 bytes."""
     if len(raw) == 32:
-        if all(c in b'0123456789abcdefABCDEF\r\n' for c in raw):
-            raise VaultCryptoError('KEK file holds at most 32 hex digits, a hex key has 64: it was probably cut short')
         return raw
     try:
         text = raw.decode('utf-8').strip()
@@ -262,9 +261,9 @@ def load_kek(vault_dir: Path) -> Optional[bytes]:
         return None
 
     resolved = validate_kek_path(kek_path, vault_dir)
-    if not resolved.is_file():
-        raise VaultCryptoError(f'KEK file does not exist: {resolved}')
     try:
+        if not resolved.is_file():
+            raise VaultCryptoError(f'KEK file does not exist: {resolved}')
         raw = resolved.read_bytes()
     except OSError as exc:
         raise VaultCryptoError(f'Cannot read KEK file {resolved}: {exc}') from exc
