@@ -536,7 +536,8 @@
                 const rect = btn.getBoundingClientRect();
                 const bottomOffset = Math.max(12, win.innerHeight - rect.top + 8);
                 pop.style.bottom = bottomOffset + 'px';
-                const estWidth = this.treeOpen ? 604 : 272;
+                const stacked = win.innerWidth <= 760;   // as in ConnectorsMenu.css
+                const estWidth = this.treeOpen ? (stacked ? 326 : 604) : 272;
                 const left = Math.max(10, Math.min(rect.left, win.innerWidth - estWidth - 10));
                 pop.style.left = left + 'px';
             },

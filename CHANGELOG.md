@@ -22,6 +22,7 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 - Parakeet STT image now bakes the idle-memory fix: `MALLOC_MMAP_THRESHOLD_`/`MALLOC_TRIM_THRESHOLD_` pinned at 128 KiB so the
   model is really returned to the OS after the idle unload, and `PARAKEET_WARM_ON_START=0` so a restart no longer loads ~2 GB
   before anyone asks (first request loads it).
+- The chat's plus menu has the same size on a phone as on a desktop. It took the full width there.
 - The chat's plus menu, the connector window it opens and their messages show above the chat panel. They opened behind it.
 - 3D JamBot's hands touch what they are meant to touch: a clap is two flat palms that meet and part on the beat, and a hand on the
   hip lies on his jacket. His body is solid for his hands. He also sings songs that have no word times, when their sheet knows a singer.
