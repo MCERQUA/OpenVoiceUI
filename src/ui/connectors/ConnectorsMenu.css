@@ -1081,6 +1081,26 @@ a.cc-btn {
     cursor: pointer;
 }
 
+.cc-share {
+    box-sizing: border-box;
+    justify-content: flex-start;
+    font-weight: 400;
+    line-height: 1.45;
+}
+
+.cc-share input {
+    flex: none;
+    width: 20px;
+    height: 20px;
+    margin: 0;
+    accent-color: #3b82f6;
+}
+
+.cc-share input:focus-visible {
+    outline: 2px solid #3b82f6;
+    outline-offset: 2px;
+}
+
 /* Names and addresses come from outside and can be one long word. */
 .cm-card,
 .cm-drawer-body .cm-notice,

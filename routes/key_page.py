@@ -15,7 +15,7 @@ buttons the owner can press. What must be the owner's alone therefore needs anot
            A host called keys-* answers 404 to everything, so a DNS name alone never opens the app twice.
 
   GET  /keys/connector/<id>           the card, the key field, the "may change things" switch
-  POST /keys/connector/<id>/confirm   {digest, key[, username]}
+  POST /keys/connector/<id>/confirm   {digest, key[, username, share]}
   POST /keys/connector/<id>/write     {allow}
   GET  /keys/signin, POST /keys/session, POST /keys/signout, GET /keys/assets/<file>
 

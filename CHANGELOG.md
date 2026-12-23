@@ -34,7 +34,8 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
   accepted when the vault is encrypted (`VAULT_KEK_PATH`). Apps that only offer a login are noted as not available yet. A connector
   whose test passed also leaves a recipe in `vault/connector-recipes/`: how the app connects, built from an allowlist, without
   anything about the owner; for an app or a word that is not on the list it only says "private". Removing, replacing or switching off
-  a connector takes its permission to change things back.
+  a connector takes its permission to change things back. A tick box on the card (on by default), and later on the finished connector,
+  lets the owner say no to that recipe: without a clear yes, also for a connector saved before the box existed, it only says "private".
 - `OWNER_KEY_ORIGIN` (optional, an https origin of its own whose name starts with `keys-`, for example `https://keys-app.example.com`)
   moves entering a key for such a connector, and allowing it to change things, to a page on that address that canvas pages cannot
   read, frame or call. The address serves nothing else, and needs the same Clerk instance. Being signed in there lasts 15 minutes and

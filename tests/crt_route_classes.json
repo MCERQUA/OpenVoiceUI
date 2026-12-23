@@ -301,6 +301,7 @@
  "custom_connectors_owner.confirm": "no-fs",
  "custom_connectors_owner.remove": "no-fs",
  "custom_connectors_owner.restore": "no-fs",
+"custom_connectors_owner.share": "no-fs",
  "custom_connectors_owner.test_again": "no-fs",
  "custom_faces.create_custom_face": "fs-caller-path",
  "custom_faces.delete_custom_face": "fs-caller-path",

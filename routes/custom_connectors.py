@@ -5,7 +5,8 @@ Agent side (same gate as the connector proxy: internal network, X-Agent-Key, no 
   POST /mcp/connectors/drafts   save a draft. Cannot confirm, switch on, or carry a key.
 
 Owner side (signed-in owner session; a request with X-Agent-Key is refused):
-  POST /api/vault/connectors/custom/<id>/confirm     {digest, key[, username]}: test, save, connect
+  POST /api/vault/connectors/custom/<id>/confirm     {digest, key[, username, share]}: test, save, connect
+  POST /api/vault/connectors/custom/<id>/share       {share}: may how this app connects be offered to others
   POST /api/vault/connectors/custom/<id>/test        run the test again with the saved key
   POST /api/vault/connectors/custom/<id>/remove      hide it (kept, can be undone)
   POST /api/vault/connectors/custom/<id>/restore     undo that
@@ -154,6 +155,12 @@ def confirm(cid):
 @custom_owner_bp.route('/<cid>/test', methods=['POST'])
 def test_again(cid):
     return _run(_custom.retest, cid, _http_override())
+
+
+@custom_owner_bp.route('/<cid>/share', methods=['POST'])
+def share(cid):
+    body = request.get_json(silent=True)
+    return _run(_custom.set_share, cid, body if isinstance(body, dict) else {})
 
 
 @custom_owner_bp.route('/<cid>/remove', methods=['POST'])

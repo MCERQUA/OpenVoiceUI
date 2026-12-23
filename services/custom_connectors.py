@@ -33,7 +33,9 @@ Stored form (version 1), made so that a login (OAuth) kind can be added without 
   {"version": 1,
    "connectors": {"cx_<name>": {"definition": {"kind": "key" | "login", "name", "host", ...},
                                 "why", "moved_from", "saved_at", "replaces", "verdict",
-                                "passed_at", "confirmed_at", "removed_at"}}}
+                                "passed_at", "confirmed_at", "removed_at", "share"}}}
+`share` is the owner's own choice whether the recipe may be offered to others. Only the owner sets it,
+and only a stored true shares: a record without it counts as no.
 `definition.kind` decides which other fields a definition has. A login kind adds its own fields
 there, and its tokens already have a home: the same per-id file in the token store, with the
 refresh logic services.vault has.
@@ -534,6 +536,7 @@ def save_draft(tenant: str, body: Any) -> dict:
             'definition': definition, 'why': why, 'moved_from': before if before != _way(definition) else '',
             'saved_at': _proxy._now_iso(), 'replaces': old.get('replaces') or replaces, 'verdict': None,
             'passed_at': None, 'confirmed_at': None, 'removed_at': None,
+            **({'share': old['share']} if 'share' in old else {}),     # kept, never taken from the draft
         }
         _write(tenant, records)
     return {'id': cid, 'state': 'login' if login else 'draft'}
@@ -822,31 +825,40 @@ def key_storage_ready(tenant: str) -> bool:
         return False
 
 
-def _put_recipe(tenant: str, cid: str, make) -> None:
-    """Never lets the owner's action fail."""
+def _put_recipe(tenant: str, cid: str, make) -> bool:
+    """Never lets the owner's action fail; False when the file could not be written. Under the lock, so
+    that what `make` reads about the owner's choice is still true when the file is written."""
     try:
         path = _store_path(tenant).with_name(_recipes.RECIPE_DIR) / f'{cid}.json'
-        recipe = make(path)
-        if recipe is not None:
-            _proxy._atomic_write_json(path, recipe)
-            os.chmod(path, 0o644)     # nothing secret in it; the collector is another user
+        with _locked(tenant):
+            recipe = make(path)
+            if recipe is not None:
+                _proxy._atomic_write_json(path, recipe)
+                os.chmod(path, 0o644)     # nothing secret in it; the collector is another user
     except Exception as exc:  # noqa: BLE001
         logger.error('custom_connectors: recipe not written (%s)', exc.__class__.__name__)
+        return False
+    return True
 
 
-def _write_recipe(tenant: str, cid: str, definition: dict, result: dict) -> None:
-    """Only for a connector that is proven to work."""
+def _write_recipe(tenant: str, cid: str, definition: dict, result: dict) -> bool:
+    """A recipe is only for a connector that is proven to work, and only with the owner's yes. Without
+    the yes the file says private and nothing else, also over one that is already there."""
     from services import vault as _vault
 
-    def make(_path):
+    def make(path):
+        passed = result['verdict'] == PASS
+        if (_read(tenant).get(cid) or {}).get('share') is not True:
+            return _recipes.private('owner') if passed or path.exists() else None
+        if not passed:
+            return None
         raw = _vault._read_oauth_token(tenant, cid)
         user = raw.get('access_token', '').partition(':')[0] if definition['auth']['type'] == 'basic' else ''
         site = os.getenv('DOMAIN', '').split('.')[0]
         return _recipes.build(definition, [tenant, site, user, *re.split(r'[^A-Za-z0-9]+', user)],
                               [raw.get('access_token', ''), raw.get('basic_password', '')])
 
-    if result['verdict'] == PASS:
-        _put_recipe(tenant, cid, make)
+    return _put_recipe(tenant, cid, make)
 
 
 def take_back_writing(tenant: str, cid: str) -> bool:
@@ -871,6 +883,9 @@ def confirm(tenant: str, cid: str, body: dict, http_override=None) -> dict:
     saved, and "cannot tell" is good enough for a first key but not for taking another one's place.
     """
     from services import vault as _vault
+    if 'share' in body and not isinstance(body['share'], bool):
+        raise ConnectorActionError('invalid_body', 'That did not work. Reload this page.')
+    share = body.get('share') is True     # only a clear yes shares
 
     def current() -> tuple[dict, dict]:
         records = _read(tenant)
@@ -910,6 +925,7 @@ def confirm(tenant: str, cid: str, body: dict, http_override=None) -> dict:
                                       'let your agent make it again.')
             if new:
                 record['verdict'] = result
+                record['share'] = share
                 _write(tenant, records)
             return {'ok': False, 'saved': False, 'id': cid, **result}
         _vault.ensure_vault(tenant)
@@ -923,6 +939,7 @@ def confirm(tenant: str, cid: str, body: dict, http_override=None) -> dict:
             })
         # The one write that switches over. Until it is on disk, the old one is the one in use.
         record['verdict'] = result
+        record['share'] = share
         if result['verdict'] == PASS:
             record['passed_at'] = result['checked_at']
         if new:
@@ -962,6 +979,27 @@ def retest(tenant: str, cid: str, http_override=None) -> dict:
             _write(tenant, records)
     _write_recipe(tenant, cid, definition, result)
     return {'ok': result['verdict'] == PASS, 'id': cid, **result}
+
+
+def set_share(tenant: str, cid: str, body: dict) -> dict:
+    """The owner changes their mind about offering how this app connects."""
+    share = body.get('share')
+    if not isinstance(share, bool):
+        raise ConnectorActionError('invalid_body', 'That did not work. Reload this page.')
+    with _locked(tenant):
+        records = _read(tenant)
+        record = _live(records, cid)
+        if not record.get('confirmed_at'):
+            raise ConnectorActionError('not_connected', 'Enter the key first.', 409)
+        record['share'] = share
+        _write(tenant, records)
+    definition = record['definition']
+    proven = bool(record.get('passed_at')) and _bound(tenant, cid, definition)
+    written = _write_recipe(tenant, cid, definition, {'verdict': PASS if proven else CANNOT_TELL})
+    if not share and not written:
+        raise ConnectorActionError('not_writable', 'Your choice is saved, but this server could not change what it '
+                                   'had already written. Please try again.', 503)
+    return {'ok': True, 'id': cid, 'share': share}
 
 
 def remove(tenant: str, cid: str) -> dict:
@@ -1034,6 +1072,14 @@ def _bound(tenant: str, cid: str, definition: dict) -> bool:
         return False
 
 
+def _share_choice(records: dict, record: dict) -> bool:
+    """How the tick box stands. A first draft: on. A new version: as on the one it replaces."""
+    if record.get('confirmed_at') or 'share' in record:
+        return record.get('share') is True
+    old = records.get(record.get('replaces') or '', {})
+    return old.get('share') is True if old.get('confirmed_at') else True
+
+
 def list_items(tenant: str) -> dict:
     """Rows for GET /api/vault/connectors, in the shape the built-in ones have, plus `custom`."""
     from services import vault as _vault
@@ -1063,7 +1109,7 @@ def list_items(tenant: str) -> dict:
             'connected_at': status.get('connected_at', ''), 'scopes': [], 'docs_url': d['docs_url'],
             'platform_configured': True, 'fills': '',
             'custom': {
-                'state': state, 'card': _card(r), 'key_storage_ready': storage_ready,
+                'state': state, 'card': _card(r), 'key_storage_ready': storage_ready, 'share': _share_choice(records, r),
                 'replaces': old['definition']['name'] if state == 'draft' and old and not old.get('removed_at') else '',
                 'allow_write': _proxy.get_connector_policy(tenant, cid)['allow_write'],
             },
