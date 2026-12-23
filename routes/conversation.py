@@ -533,6 +533,24 @@ def _is_vision_request(msg: str) -> bool:
     return any(kw in lower for kw in _VISION_KEYWORDS)
 
 
+def _tag_text(value, lines=False) -> str:
+    """Text somebody else wrote (a page, a title, a file name), made safe to stand inside one of our [ ... ] tags.
+    The gateway cuts the message at these brackets, so a "]" in such a text would end our tag early: what follows it
+    would be read as the user's own words, or as a tag of ours. lines=True keeps the line breaks."""
+    text = '' if value is None else str(value)
+    return re.sub(r'[\x00-\x09\x0b-\x1f\x7f]+' if lines else r'[\x00-\x1f\x7f]+', ' ', text).replace('[', '(').replace(']', ')')
+
+
+def _tag_name(value) -> str:
+    """A name the agent has to give back exactly (a track, a page selector): kept as it is while its brackets pair up."""
+    text, depth = '' if value is None else str(value), 0
+    for ch in text:
+        depth += (ch == '[') - (ch == ']')
+        if depth < 0:
+            break
+    return _tag_text(text) if depth or re.search(r'[\x00-\x1f\x7f]', text) else text
+
+
 def _cap_list(items, max_chars=2000, label="items"):
     """Join items with ', ' but cap at max_chars. Add '... and N more' if truncated."""
     if not items:
@@ -1963,8 +1981,8 @@ def _conversation_inner():
 
     # Inject face recognition identity
     if identified_person and identified_person.get('name') and identified_person.get('name') != 'unknown':
-        name = identified_person['name']
-        confidence = identified_person.get('confidence', 0)
+        name = _tag_text(identified_person['name'])
+        confidence = _tag_text(identified_person.get('confidence', 0))
         context_parts.append(
             f'[FACE RECOGNITION: The person you are speaking with has been identified as {name} '
             f'({confidence}% confidence). Address them by name naturally.]'
@@ -1981,7 +1999,7 @@ def _conversation_inner():
                     _frame_img,
                     'Describe what you see in this image concisely. Focus on people, objects, and actions.',
                 )
-                context_parts.append(f'[CAMERA VISION: {_vision_desc}]')
+                context_parts.append(f'[CAMERA VISION: {_tag_text(_vision_desc)}]')
             except Exception as exc:
                 logger.warning('Vision analysis failed: %s', exc)
                 context_parts.append('[CAMERA VISION: Camera is on but vision analysis failed.]')
@@ -2160,7 +2178,7 @@ def _conversation_inner():
                             'that exact workspace path — the image tool rejects /app/runtime/uploads/.'
                         )
                 context_parts.append(
-                    f'[UPLOADED IMAGE ANALYSIS: {_upload_desc}]\n'
+                    f'[UPLOADED IMAGE ANALYSIS: {_tag_text(_upload_desc, lines=True)}]\n'
                     '[ATTACHED-IMAGE RULE: The user attached THIS image with their message. '
                     'If their request is about this image (use it, recreate it, reorganize it, '
                     'build from it), the attached image is the subject of the task — work from '
@@ -2261,36 +2279,36 @@ def _conversation_inner():
             sel_text   = ui_context.get('selected_text', '')
             actions    = ui_context.get('action_history', [])
             if page_url:
-                context_parts.append(f'[Browser tab: "{page_title or "untitled"}" — {page_url}]')
+                context_parts.append(f'[Browser tab: "{_tag_text(page_title) or "untitled"}" — {_tag_text(page_url)}]')
             if page_text:
-                context_parts.append(f'[Page content: {page_text[:4000]}]')
+                context_parts.append(f'[Page content: {_tag_text(page_text[:4000], lines=True)}]')
             interactive = ui_context.get('interactive', [])
             if interactive:
                 lines = []
                 for el in interactive[:30]:
                     t = el.get('t', '')
-                    sel = el.get('sel', '')
+                    sel = _tag_name(el.get('sel', ''))
                     if t == 'button':
-                        lines.append(f'  BUTTON "{el.get("text","")}" → [CLICK:{sel}]')
+                        lines.append(f'  BUTTON "{_tag_text(el.get("text",""))}" → [CLICK:{sel}]')
                     elif t == 'link':
-                        lines.append(f'  LINK "{el.get("text","")}" → {el.get("href","")}')
+                        lines.append(f'  LINK "{_tag_text(el.get("text",""))}" → {_tag_text(el.get("href",""))}')
                     else:
-                        hint = el.get('hint', '')
-                        lines.append(f'  {t.upper()} {sel}{(" " + repr(hint)) if hint else ""} → [FILL:{sel}:your text]')
+                        hint = _tag_text(el.get('hint', ''))
+                        lines.append(f'  {_tag_text(t).upper()} {sel}{(" " + repr(hint)) if hint else ""} → [FILL:{sel}:your text]')
                 context_parts.append('[Interactive elements on this page — use these exact selectors:\n' + '\n'.join(lines) + ']')
             if sel_text:
-                context_parts.append(f'[User highlighted: "{sel_text}"]')
+                context_parts.append(f'[User highlighted: "{_tag_text(sel_text)}"]')
             if actions:
                 recent = actions[-8:]
                 acts = ' → '.join(
                     f"{a.get('type','?')} {(a.get('text') or a.get('url') or a.get('selector') or '')[:35]}"
                     for a in recent
                 )
-                context_parts.append(f'[Recent browser actions: {acts}]')
+                context_parts.append(f'[Recent browser actions: {_tag_text(acts)}]')
 
         # Canvas state
         if ui_context.get('canvasVisible') and ui_context.get('canvasDisplayed'):
-            page_name = (ui_context['canvasDisplayed']
+            page_name = (_tag_text(ui_context['canvasDisplayed'])
                          .replace('/pages/', '')
                          .replace('.html', '')
                          .replace('-', ' '))
@@ -2304,22 +2322,22 @@ def _conversation_inner():
         # Canvas JS errors — auto-injected from browser error buffer
         canvas_errors = ui_context.get('canvasErrors', [])
         if canvas_errors:
-            err_str = ' | '.join(canvas_errors)
+            err_str = _tag_text(' | '.join(canvas_errors))
             context_parts.append(f'[Canvas JS Errors: {err_str}]')
 
         # Music state (server-side is authoritative)
         _srv_track = _music_state.get('current_track')
         _srv_playing = _music_state.get('playing', False)
         if _srv_playing and _srv_track:
-            _track_name = _srv_track.get('title') or _srv_track.get('name', 'unknown')
+            _track_name = _tag_name(_srv_track.get('title') or _srv_track.get('name', 'unknown'))
             context_parts.append(f'[Music PLAYING: {_track_name}]')
             _ui_state_lines.append(f'Music PLAYING: {_track_name}')
         elif _srv_track:
-            _track_name = _srv_track.get('title') or _srv_track.get('name', 'unknown')
+            _track_name = _tag_name(_srv_track.get('title') or _srv_track.get('name', 'unknown'))
             context_parts.append(f'[Music PAUSED/STOPPED — last track: {_track_name}]')
             _ui_state_lines.append(f'Music PAUSED/STOPPED — last track: {_track_name}')
         elif ui_context.get('musicPlaying'):
-            track = ui_context.get('musicTrack', 'unknown')
+            track = _tag_name(ui_context.get('musicTrack', 'unknown'))
             context_parts.append(f'[Music PLAYING: {track}]')
             _ui_state_lines.append(f'Music PLAYING: {track}')
 
@@ -2327,8 +2345,8 @@ def _conversation_inner():
         # Names come from a 10s TTL cache (_cached_music_names) so a full
         # dir-scan isn't paid on every turn — voice-latency finding #6.
         try:
-            _lib_names = _cached_music_names('library')
-            _gen_names = _cached_music_names('generated')
+            _lib_names = [_tag_name(n) for n in _cached_music_names('library')]
+            _gen_names = [_tag_name(n) for n in _cached_music_names('generated')]
             _parts = []
             if _lib_names:
                 _parts.append(f'Library ({len(_lib_names)}): {_cap_list(_lib_names, max_chars=2000)}')
@@ -2351,9 +2369,9 @@ def _conversation_inner():
             _latest = get_latest_generated_track()
             if _latest:
                 static_parts.append(
-                    f"[Latest generated song: {_latest['title']!r} "
-                    f"(file: {_latest['filename']}) — "
-                    f"download link: /generated_music/{_latest['filename']}?download=1]"
+                    f"[Latest generated song: {_tag_name(_latest['title'])!r} "
+                    f"(file: {_tag_name(_latest['filename'])}) — "
+                    f"download link: /generated_music/{_tag_name(_latest['filename'])}?download=1]"
                 )
         except Exception:
             pass
@@ -2372,17 +2390,18 @@ def _conversation_inner():
                     f"url={_bstate.get('url','')!r}",
                     f"title={_bstate.get('title','')!r}",
                 ]
+                _bparts = [_tag_text(b) for b in _bparts]
                 if _bstate.get('text'):
-                    _bparts.append(f"visible text: {_bstate['text'][:800]}")
+                    _bparts.append(f"visible text: {_tag_text(_bstate['text'][:800], lines=True)}")
                 if _links:
-                    _bparts.append(f"links: {_links}")
+                    _bparts.append(f"links: {_tag_text(_links)}")
                 if _btns:
-                    _bparts.append(f"buttons: {_btns}")
+                    _bparts.append(f"buttons: {_tag_text(_btns)}")
                 if _bstate.get("tab_count", 1) > 1:
                     _bparts.append(f"tabs open: {_bstate['tab_count']} "
                                    f"(active #{_bstate.get('active_tab', 0)})")
                 if _bstate.get("last_download"):
-                    _bparts.append(f"download captured: {_bstate['last_download']} "
+                    _bparts.append(f"download captured: {_tag_text(_bstate['last_download'])} "
                                    f"(saved to the user's uploads)")
                 context_parts.append(
                     '[BROWSE_STATE (live server-side browser you are driving — the user '
@@ -2398,7 +2417,7 @@ def _conversation_inner():
             from routes.suno import completed_songs_queue
             if completed_songs_queue:
                 _pending = completed_songs_queue[-3:]
-                _titles = [s.get('title', 'Unknown Track') for s in _pending]
+                _titles = [_tag_name(s.get('title', 'Unknown Track')) for s in _pending]
                 context_parts.append(f'[Suno just finished: {", ".join(repr(t) for t in _titles)} — now ready in Generated playlist]')
         except Exception:
             pass
@@ -2413,7 +2432,7 @@ def _conversation_inner():
         try:
             from routes.canvas import load_canvas_manifest
             _manifest = load_canvas_manifest()
-            _page_ids = sorted(_manifest.get('pages', {}).keys())
+            _page_ids = [_tag_name(p) for p in sorted(_manifest.get('pages', {}))]
             _page_list = _cap_list(_page_ids, max_chars=5000)
         except Exception:
             _page_list = 'unknown'
@@ -2666,7 +2685,7 @@ def _conversation_inner():
     if user_message == '__session_start__':
         logger.info(f"### CALL_START session={session_id}")
         _face = identified_person or {}
-        _face_name = _face.get('name', '') if _face.get('name', '') != 'unknown' else ''
+        _face_name = _tag_text(_face.get('name', '')) if _face.get('name', '') != 'unknown' else ''
         _profile_greeting = ''
         try:
             if _prof and getattr(_prof, 'conversation', None):
@@ -2772,7 +2791,7 @@ def _conversation_inner():
         try:
             from routes.suno import completed_songs_queue as _suno_q
             if _suno_q:
-                _pending_titles = [s.get('title', 'Unknown Track') for s in list(_suno_q)]
+                _pending_titles = [_tag_name(s.get('title', 'Unknown Track')) for s in list(_suno_q)]
                 if _pending_titles:
                     _titles_str = ', '.join(f'"{t}"' for t in _pending_titles)
                     _play_tag = _pending_titles[0]  # most recent — what "yeah/play it" refers to
@@ -5749,7 +5768,7 @@ def _suno_failure_prefix() -> str:
         _label = f.get('title') or f.get('brand') or f"a {f.get('kind') or 'song'}"
         _reason = str(f.get('reason') or 'unknown error')
         _out_of_credits = _out_of_credits or 'credit' in _reason.lower()
-        _fail_lines.append(f'{_label!r} ({_reason[:160]})')
+        _fail_lines.append(_tag_text(f'{_label!r} ({_reason[:160]})'))
     _hint = ("The platform's music credits are used up, so trying again right now will fail "
              "the same way — offer to make it once that is sorted."
              if _out_of_credits else "Offer to try again.")
