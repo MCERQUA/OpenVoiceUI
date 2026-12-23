@@ -1258,6 +1258,32 @@ class TestAPaidDownloadIsNeverLost:
         assert name == "a.mp3" and len(links) == 1
         assert [p.name for p in env.generated.glob("*.mp3")] == ["a.mp3"]
 
+    def test_another_song_of_the_same_size_is_kept_too(self, env, monkeypatch):
+        def fail(*a, **k):
+            raise OSError(28, "full")
+        monkeypatch.setattr(manager_mod, "_claim", fail)
+        for content in (b"one!", b"two!", b"one!"):
+            with pytest.raises(OSError):
+                self._manager(env).publish(content, "a", "s", "t", env.generated / "generated_metadata.json")
+        assert every_content(env.generated) == [b"one!", b"two!"]
+
+    def test_kept_when_the_folder_cannot_be_opened_for_a_moment(self, env, monkeypatch):
+        real, calls = manager_mod.open_dir_beneath, []
+
+        def shaky(*a, **k):
+            calls.append(a)
+            if len(calls) == 1:
+                raise OSError(24, "too many open files")
+            return real(*a, **k)
+
+        def fail(*a, **k):
+            monkeypatch.setattr(manager_mod, "open_dir_beneath", shaky)
+            raise OSError(28, "full")
+        monkeypatch.setattr(manager_mod, "_claim", fail)
+        with pytest.raises(OSError):
+            self._manager(env).publish(b"paid", "a", "s", "t", env.generated / "generated_metadata.json")
+        assert calls and every_content(env.generated) == [b"paid"]
+
 
 def test_uploads_in_these_tests_queue_no_cue_sheet(env, monkeypatch):
     from services import quick_cues

@@ -132,6 +132,18 @@ def _write(out, data):
     out.write(data)
 
 
+def _same_bytes(dir_fd, one, two):
+    flags = os.O_RDONLY | os.O_NOFOLLOW
+    with os.fdopen(os.open(one, flags, dir_fd=dir_fd), 'rb') as a, \
+            os.fdopen(os.open(two, flags, dir_fd=dir_fd), 'rb') as b:
+        while True:
+            x, y = a.read(1 << 20), b.read(1 << 20)
+            if x != y:
+                return False
+            if not x:
+                return True
+
+
 def _keep_download(dir_fd, temp, stem, expected, folder):
     """A paid download that could not be saved: keep it only if complete, and once.
 
@@ -145,7 +157,8 @@ def _keep_download(dir_fd, temp, stem, expected, folder):
         other = re.compile(rf'unsaved-download-{re.escape(stem)}-[0-9a-f]{{8}}\.part')
         for name in sorted(os.listdir(dir_fd)):
             if name != temp and other.fullmatch(name) \
-                    and os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_size == size:
+                    and os.stat(name, dir_fd=dir_fd, follow_symlinks=False).st_size == size \
+                    and _same_bytes(dir_fd, name, temp):   # same name and size can be another song
                 logger.error('could not save a new song; it is already kept at %s',
                              os.path.join(folder, name))
                 os.unlink(temp, dir_fd=dir_fd)  # our own second copy, gone before the lock is
@@ -645,9 +658,9 @@ class SongManager:
                 return name
         except OSError:
             if written and not saved:  # paid for: a whole download is never dropped
+                keep = True    # if anything below fails too, this is the only copy
                 dfd = open_dir_beneath(folder, None)
                 try:
-                    keep = True    # if the look below fails too, this is the only copy
                     keep = _keep_download(dfd, temp, slug[:60], len(content) if expected is None
                                           else expected, str(folder))
                 finally:
