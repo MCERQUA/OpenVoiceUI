@@ -24,6 +24,8 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
   before anyone asks (first request loads it).
 - The chat's plus menu has the same size on a phone as on a desktop. It took the full width there.
 - The chat's plus menu, the connector window it opens and their messages show above the chat panel. They opened behind it.
+- A page that plays every movement of the 3D JamBot, says in plain words what it should look like and when he does it, and keeps a
+  mark (good / needs fixing) with a note (`src/face/mascot/moves/`, canvas page in `tools/face-mascot/canvas/`).
 - 3D JamBot's hands touch what they are meant to touch: a clap is two flat palms that meet and part on the beat, and a hand on the
   hip lies on his jacket. His body is solid for his hands. He also sings songs that have no word times, when their sheet knows a singer.
 - The music player looks and works as it did before the song manager; the manager opens from one small list button in it.

@@ -10,10 +10,10 @@
  */
 import { MOVES, FEEL } from '../choreo.js?v=5';
 import { HANDS } from '../hands.js?v=2';
-import { GESTURES, RESTS } from '../acting.js?v=2';
+import { GESTURES, RESTS } from '../acting.js?v=3';
 import { CLIPS } from '../dances.js?v=1';
 import { CONCEPTS, IDIOMS } from '../lyric-words.js?v=2';
-import { STYLE } from '../perform.js?v=4';
+import { STYLE } from '../perform.js?v=5';
 import { NOTES } from './notes.js';
 import { GROUPS, groupOf, listIds, STATES } from './catalog.js';
 

@@ -371,4 +371,4 @@ console.log(best);
         t = (MASCOT / f).read_text()
         assert "localStorage" not in t and "sessionStorage" not in t and "fetch(" not in t
     md, eng = (MASCOT / "music-dance.js").read_text(), (MASCOT / "engine.js").read_text()
-    assert "from './perform.js?v=4'" in md and "performer.applyFingers(" in eng
+    assert "from './perform.js?v=5'" in md and "performer.applyFingers(" in eng
