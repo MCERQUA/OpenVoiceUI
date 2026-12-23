@@ -2023,51 +2023,75 @@ def test_a_success_from_the_app_is_no_error_result(env):
         assert _change(env) == (False, {'status': code, 'data': {'done': True}})
 
 
-ERROR_ANSWERS = [
-    {'ok': False, 'error': 'no such order'}, {'success': False}, {'error': {'code': 7}}, {'errors': [{'message': 'x'}]},
-    {'data': {'job': None}, 'errors': ['x']}, {'id': 4, 'ok': False}, {'status': 'error', 'message': 'not saved'},
-    {'id': None, 'error': 'not saved'}, {'success': 'false'}, {'Error_Message': 'x'}, {'text': 'Error: the note was not saved'}]
 WEB_PAGES = [{'text': t} for t in (' <!DOCTYPE html><title>Sign in</title>', '<html lang="en">', '\ufeff<!doctype html>',
-                                   '<!-- a --> <!-- b --><html>', '\ufffd\ufffd<html>', '<?xml version="1.0"?><!DOCTYPE html>')]
+                                   '<!-- a --> <!-- b --><html>', '\ufffd\ufffd<html>', '<?xml version="1.0"?>\n<!DOCTYPE html>')]
+# A plain "no": counts for a read too.
+SAID_NO = [{'ok': False, 'error': 'no such order'}, {'success': False}, {'success': 'false'}, {'id': 4, 'ok': False}, {'error': {'code': 7}},
+           {'errors': [{'message': 'x'}]}, {'data': {'job': None}, 'errors': ['x']}, {'id': None, 'error': 'not saved'}, {'error': 'x'}]
 
 
-@pytest.mark.parametrize('body', ERROR_ANSWERS + WEB_PAGES)
+@pytest.mark.parametrize('body', SAID_NO + WEB_PAGES)
 def test_an_error_inside_a_success_code_is_an_error_result(env, body):
     _connected(env)
     env.answer = lambda m, u, kw: Resp(200, body)
-    for (failed, said), changes in ((_change(env), True), (_answer_of(env), False)):
+    for failed, said in (_change(env), _answer_of(env)):
         assert failed is True and said['code'] == 'error_in_answer' and said['data'] == body
-        assert ('may or may not have happened' in said['error']) == changes
         assert ('web page' in said['error']) == (body in WEB_PAGES)
-        if changes:
-            assert 'Do not' in said['error'] and 'done' in said['error']
+    assert ('look in the app before you try again' in _change(env)[1]['error']) is True
+    assert 'try again' not in _answer_of(env)[1]['error']
 
 
-# After a change a sign deep inside is enough, and part of it may well have worked. A read with the same answer is just that.
-@pytest.mark.parametrize('body', [
-    {'response': {'success': False}}, [{'error': 'not saved'}], {'created': 2, 'errors': [{'row': 3}]},
-    {'data': {'noteCreate': {'note': None, 'userErrors': [{'message': 'x'}]}}}, {'result': [{'id': 1}, {'id': 2, 'status': 'failed'}]},
-    {'id': 4, 'error': 'card was declined'}, {'id': 4, 'status': 'declined'}])
+# After a change every sign counts, and the agent is told that it may have worked. The answer to a read is just an answer.
+SIGNS = [{k: 'x'} for k in ('Error_Message', 'errorCode', 'error_description', 'userErrors', 'customerUserErrors', 'exception', 'fault',
+                            'failure', 'failures', 'failed', 'rejected')]
+SIGNS += [{'isError': True}, {'has_errors': 'true'}, {'numErrors': 2}, {'successful': 'no'}, {'succeeded': False}, {'saved': 0}]
+SIGNS += [{'id': 4, 'status': s} for s in ('error', 'fail', 'failed', 'Failure', 'rejected', 'refused', 'denied', 'declined', 'invalid',
+                                           'not_saved', 400, '503')]
+SIGNS += [{'result': 'error'}, {'outcome': 'failed'}, {'statusCode': 404}, {'http_status': '500'}, {'http_code': 422},
+          {'code': 400, 'message': 'x'}, {'id': 4, 'error': 'card was declined'}, {'created': 2, 'errors': [{'row': 3}]}]
+SIGNS += [{'response': {'success': False}}, [{'error': 'not saved'}], [[{'error': 'x'}]], {'a': [{'b': {'c': {'error': 'x'}}}]},
+          {'data': {'noteCreate': {'note': None, 'userErrors': [{'message': 'x'}]}}}, {'rows': [{'id': 1}] * 300 + [{'status': 'failed'}]}]
+SIGNS += [{'text': t} for t in ('Error: the note was not saved', '  ** FAILED **', 'Exception in x', 'Invalid date', 'denied', 'Rejected',
+                                'Forbidden', 'Unauthorized', 'unable to save', 'Could not save', "couldn't", 'Cannot save', "can't",
+                                'not saved', 'Not found', 'not allowed', 'Not accepted', '<?xml version="1.0"?><soap:Fault>', '<a><error>')]
+
+
+@pytest.mark.parametrize('body', [b for b in SIGNS if b not in SAID_NO], ids=lambda b: str(b)[:60])
 def test_after_a_change_every_sign_of_an_error_is_read_out(env, body):
     _connected(env)
     env.answer = lambda m, u, kw: Resp(200, body)
     failed, said = _change(env)
     assert failed is True and said['data'] == body
-    assert 'exactly what it says went through and what did not' in said['error']
-    if body != {'created': 2, 'errors': [{'row': 3}]}:
+    assert 'may have worked in part or in full' in said['error']
+    if body not in ({'created': 2, 'errors': [{'row': 3}]},):
         assert _answer_of(env)[0] is False
 
 
 @pytest.mark.parametrize('body', [
-    {'ok': True, 'error': None}, {'errors': []}, {'error': ''}, {'error': False}, {'errorCode': 0}, {'errors': {}}, [], {},
+    {'ok': True, 'error': None}, {'errors': []}, {'error': ''}, {'error': False}, {'errorCode': 0}, {'errors': {}}, [], {}, {'error': 0.0},
+    {'error_code': '000'}, {'errorCode': 'OK'}, {'errorCode': 'SUCCESS'}, {'error': 'NoError'}, {'errors': '[]'}, {'error': 'none'},
+    {'error': 'null'}, {'error': 'no'}, {'sid': 'SM1', 'status': 'queued', 'error_code': None}, {'failed': 0, 'created': 3},
     {'text': 'done'}, {'text': 'see <html>'}, {'text': 'No error was found'}, {'subject': 'Offer', 'text': '<html>a letter</html>'},
-    {'id': 4, 'status': 'open', 'title': 'Error in the invoice', 'note': 'failed'}, {'failed': 0, 'created': 3},
-    {'success': True, 'items': [{'ok': 1}]}, {'success': 1}, {'success': None}])
+    {'text': '<!-- wp:paragraph -->\n<p>Hi</p>\n<!-- /wp:paragraph -->'}, {'id': 4, 'status': 'open', 'title': 'Error in the invoice'},
+    {'success': True, 'items': [{'ok': 1}]}, {'success': 1}, {'success': None}, {'code': 450, 'name': 'Part'}, {'status': 200}],
+    ids=lambda b: str(b)[:60])
 def test_an_answer_that_reports_no_error_stays_a_success(env, body):
     _connected(env)
     env.answer = lambda m, u, kw: Resp(200, body)
     assert _change(env) == (False, {'status': 200, 'data': body})
     assert _answer_of(env)[0] is False
+
+
+@pytest.mark.parametrize('text', ['<!---->' * 280 + 'x', '<!-- wp:p -->\n<p>Hi</p>\n<!-- /wp:p -->\n' * 4000, '<!--' * 9000, '<?' * 9000,
+                                  '*' * 200000, '<' * 200000, '<a:' * 60000])
+def test_no_text_from_outside_can_hold_the_app_up(text):
+    import time
+
+    from services import mcp_connectors_proxy as proxy
+    for changes in (True, False):
+        began = time.process_time()
+        proxy._error_inside({'text': text}, changes)
+        assert time.process_time() - began < 0.5
 
 
 def _raises(exc):

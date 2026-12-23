@@ -33,6 +33,7 @@ import contextlib
 import dataclasses
 import fcntl
 import html
+import functools
 import json
 import logging
 import os
@@ -1085,57 +1086,102 @@ def _collect_secrets_for_scrubbing(tenant: str, cred_id: str, access_token: str)
 _MAYBE = ' It may or may not have happened: look in the app before you try again.'
 
 
-_ERROR_KEYS = {'error', 'errors', 'errormessage', 'errorcode', 'errordescription', 'usererrors', 'exception', 'fault',
-               'failure', 'failures', 'failed'}
-_YES_NO_KEYS = {'ok', 'success', 'successful', 'succeeded'}
-_STATE_KEYS = {'status', 'state', 'result', 'outcome', 'type'}
-_BAD_STATES = {'error', 'err', 'fail', 'failed', 'failure', 'rejected', 'refused', 'denied', 'declined', 'invalid'}
-_NOTHING = ('', '0', 'false', 'none', 'null', 'no')
-_ERROR_TEXT_RE = re.compile(r'\W*(error|failed|failure|exception|invalid|denied|rejected|forbidden|unauthori[sz]ed|not saved)\b',
-                            re.IGNORECASE)
-_WEB_PAGE_RE = re.compile(r'[^\w<]*(<!--.*?-->\s*|<\?xml[^>]*>\s*)*<(!doctype\s+html|html)\b', re.IGNORECASE | re.DOTALL)
+_ERROR_NAME_RE = re.compile(r'error|.*(errors?|exceptions?|faults?|failures?|failed|rejected)$')
+_NOTHING = {'', 'false', 'none', 'null', 'no', 'ok', 'success', 'noerror', 'noerrors', '[]', '{}'}
+_BAD_STATES = {'error', 'fail', 'failed', 'failure', 'rejected', 'refused', 'denied', 'declined', 'invalid', 'notsaved'}
+_ERROR_TEXT_RE = re.compile(r"\W*(error|fail|exception|invalid|denied|rejected|forbidden|unauthori[sz]ed|unable|"
+                            r"could ?n[o']t|can ?not|can't|not (saved|found|allowed|accepted))", re.IGNORECASE)
+_XML_FAULT_RE = re.compile(r'<(\w{1,20}:)?(fault|errors?)\b', re.IGNORECASE)
 
 
-def _reports_error(value: Any, deep: int) -> bool:
-    """Does this answer, or something up to `deep` levels inside it, say that something went wrong?"""
-    if isinstance(value, dict):
-        for key, v in value.items():
-            name = re.sub(r'[^a-z]', '', str(key).lower())
-            word = '' if v is None or isinstance(v, (dict, list)) else str(v).strip().lower()
-            if (name in _ERROR_KEYS and (bool(v) if isinstance(v, (dict, list)) else word not in _NOTHING)
-                    or name in _YES_NO_KEYS and word in ('false', '0', 'no')
-                    or name in _STATE_KEYS and word in _BAD_STATES):
+@functools.lru_cache(maxsize=4096)
+def _kind_of_key(key: str) -> str:
+    name = re.sub(r'[^a-z]', '', key[:100].lower())
+    if _ERROR_NAME_RE.match(name):
+        return 'error'
+    if name in ('ok', 'success', 'successful', 'succeeded', 'saved'):
+        return 'yes_no'
+    if name in ('status', 'result', 'outcome'):
+        return 'state'
+    return 'code' if name in ('statuscode', 'httpstatus', 'httpcode', 'code') else ''
+
+
+def _is_nothing(value: Any) -> bool:
+    if value is None or isinstance(value, (dict, list)):
+        return not value
+    word = str(value).strip().lower()
+    return word in _NOTHING or not word.strip('0.')
+
+
+def _says_error(record: dict) -> bool:
+    """Does one of this record's own fields say that something went wrong?"""
+    for key, v in record.items():
+        kind = _kind_of_key(str(key))
+        if not kind:
+            continue
+        if kind == 'error':
+            if not _is_nothing(v):
                 return True
-        inner = list(value.values())
-    elif isinstance(value, list):
-        inner = value
-    else:
-        return False
-    return deep > 0 and any(_reports_error(v, deep - 1) for v in inner[:50])
+        elif isinstance(v, (dict, list)) or v is None:
+            continue
+        elif kind == 'yes_no':
+            if str(v).strip().lower() in ('false', '0', 'no'):
+                return True
+        else:
+            word = str(v)[:40].strip().lower()
+            if kind == 'state' and re.sub(r'[^a-z]', '', word) in _BAD_STATES:
+                return True
+            if re.fullmatch(r'[45]\d\d', word) and (key != 'code' or 'message' in record):
+                return True
+    return False
+
+
+def _any_says_error(data: Any) -> bool:
+    level = [data]
+    for _ in range(6):                                   # deep enough for data > orderCreate > order > lines > line
+        for value in level:
+            if isinstance(value, dict) and _says_error(value):
+                return True
+        level = [v for value in level if isinstance(value, (dict, list))
+                 for v in (value.values() if isinstance(value, dict) else value) if isinstance(v, (dict, list))]
+        if not level:
+            break
+    return False
+
+
+def _is_web_page(text: str) -> bool:
+    """A page's first tag comes after at most a byte-order mark, comments and an XML line. No pattern with a loop in a
+    loop here: the text comes from outside, and such a pattern can take minutes on a few hundred characters."""
+    rest = text[:4000].lstrip('\ufeff\ufffd \t\r\n')
+    while rest.startswith(('<!--', '<?')):
+        end = '-->' if rest.startswith('<!--') else '?>'
+        rest = rest.partition(end)[2].lstrip()
+    return rest[:15].lower().startswith(('<!doctype html', '<html'))
 
 
 def _error_inside(data: Any, changes: bool) -> str:
     """An answer with a success code that may be no success: "" or what to tell the agent.
 
     After a change every sign of an error counts, also a small one deep inside: the agent then reads the answer instead
-    of saying "done", which costs little when all went well. A read is only looked at from the outside, and a record
-    that carries an id is an answer, whatever its own `error` or `status` field says."""
+    of saying "done", which costs little when all went well. The answer to a read is the agent's to read anyway, so there
+    only a plain "no" on the outside counts, and a record that carries an id is an answer whatever its fields say."""
     text = data.get('text') if isinstance(data, dict) and len(data) == 1 else data
+    if isinstance(text, str) and _is_web_page(text):
+        return 'The app answered with a web page, not with data. Do not report anything as done.' + (_MAYBE if changes else '')
+    if not changes:
+        said_no = isinstance(data, dict) and (
+            any(str(data.get(k)).strip().lower() == 'false' for k in ('ok', 'success'))
+            or not any(data.get(k) for k in ('id', 'Id', 'ID', 'sid'))
+            and not all(_is_nothing(data.get(k)) for k in ('error', 'errors')))
+        return 'The app answered, but its answer reports an error. Tell the owner what it says.' if said_no else ''
     if isinstance(text, str):
-        if _WEB_PAGE_RE.match(text[:2000]):
-            return 'The app answered with a web page, not with data. Do not report anything as done.' + (_MAYBE if changes else '')
-        found = bool(_ERROR_TEXT_RE.match(text))
-    elif changes:
-        found = _reports_error(data, 3)
+        found = _ERROR_TEXT_RE.match(text[:2000]) or _XML_FAULT_RE.search(text[:20000])
     else:
-        found = isinstance(data, dict) and (data.get('ok') is False or data.get('success') is False
-                                            or data.get('id') in (None, '') and _reports_error(data, 0))
+        found = _any_says_error(data)
     if not found:
         return ''
-    if not changes:
-        return 'The app answered, but its answer reports an error. Tell the owner what it says.'
-    return ('The app answered, but its answer speaks of an error. Do not say it is done: read the answer and tell the owner '
-            'exactly what it says went through and what did not.' + _MAYBE)
+    return ('The app answered, but its answer speaks of an error. It may have worked in part or in full: read the answer, '
+            'tell the owner exactly what it says went through and what did not, and look in the app before you try again.')
 
 
 def _not_done(status: int, changes: bool) -> str:
