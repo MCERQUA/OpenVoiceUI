@@ -462,6 +462,22 @@ class TestOwnPlaylists:
                      if p["name"] == mine)
         assert entry["title"] == "Road trip" and entry["track_count"] == 3
 
+    @pytest.mark.parametrize("together", [True, False])
+    def test_deleted_songs_return_to_their_places(self, env, together):
+        ids = env.songs(6)
+        mine = env.playlist()
+        env.do("add", ids, to=mine)
+        before = env.listed(mine)
+        picked = [ids[4], ids[2], ids[1], ids[3]]  # ticked in another order than the list has
+        if together:
+            env.undo(env.do("delete", picked))
+        else:
+            for song in picked:
+                env.do("delete", [song])
+            gone = [s["id"] for s in env.view()["songs"] if s["place"] == "deleted"]
+            env.do("restore", gone)
+        assert env.listed(mine) == before
+
     def test_delete_playlist_undo_and_names(self, env):
         ids = env.songs(2)
         mine = env.playlist()

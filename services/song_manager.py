@@ -340,15 +340,23 @@ class SongManager:
                 logger.error('could not finish an interrupted change: %s', e)
 
     @staticmethod
-    def _put_back(state, song_id, record):
-        """Return a restored song to the lists its record says it was in."""
-        if record.get('other') is True and song_id not in state['other']:
-            state['other'].append(song_id)
-        wanted = {e[0]: e[1] for e in record.get('playlists') or []
-                  if isinstance(e, list) and len(e) == 2 and isinstance(e[0], str) and isinstance(e[1], int)}
+    def _put_back(state, songs):
+        """Return restored songs, [(song id, record)], to the lists their records say they were in.
+
+        A recorded place counts in the list as it was just before that delete. So the last
+        delete is taken back first, and the songs of one delete from the front to the back."""
+        places = {}
+        for song_id, record in songs:
+            if record.get('other') is True and song_id not in state['other']:
+                state['other'].append(song_id)
+            for e in record.get('playlists') or []:
+                if isinstance(e, list) and len(e) == 2 and isinstance(e[0], str) and isinstance(e[1], int):
+                    places.setdefault(e[0], []).append((str(record.get('deleted_at', '')), max(e[1], 0), song_id))
         for p in state['playlists']:
-            if p['id'] in wanted and song_id not in p['songs']:
-                p['songs'].insert(max(wanted[p['id']], 0), song_id)
+            found = sorted(places.get(p['id'], []), key=lambda e: e[1])
+            for _, index, song_id in sorted(found, key=lambda e: e[0], reverse=True):
+                if song_id not in p['songs']:
+                    p['songs'].insert(index, song_id)
 
     @staticmethod
     def _strip(state, ids):
@@ -368,6 +376,7 @@ class SongManager:
             if not busy:
                 return
             live, dead = self._scan()
+            back = []
             for dead_id, record in busy:
                 source, _, disk = dead_id.partition('/')
                 match = _DELETED_RE.match(disk)
@@ -393,8 +402,9 @@ class SongManager:
                 elif live_item and record.get('stamp') == [live_item.size, live_item.mtime]:
                     if isinstance(meta, dict):
                         self._edit_meta(source, lambda m: m.setdefault(name, meta))
-                    self._put_back(state, live_id, record)
+                    back.append((live_id, record))
                     del state['deleted'][dead_id]
+            self._put_back(state, back)
             self._save_state(state)
         except (OSError, ManagerError) as e:
             logger.error('could not finish an interrupted change: %s', e)
@@ -670,7 +680,7 @@ class SongManager:
         skipped, plan = [], []
         picked = self._pick(live, ids, dead_items, skipped)
         used = set(dead_items) | set(state['deleted'])
-        now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds')
+        now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='microseconds')
         for asked, song in picked:
             for item in song:
                 disk, n = f'{item.name}.deleted', 0
@@ -765,7 +775,7 @@ class SongManager:
             entries = {i.name: kept[i.id] for i in items if i.source == source and i.id in kept}
             if entries:
                 self._edit_meta(source, lambda m: m.update(entries))
-        restored, songs_done = [], 0
+        restored, returned, songs_done = [], [], 0
         for asked, song in plan:
             back = 0
             for n, item in enumerate(song):
@@ -786,9 +796,10 @@ class SongManager:
                 live_id = f'{item.source}/{item.name}'
                 restored.append(live_id)
                 if item.id in records:
-                    self._put_back(state, live_id, state['deleted'].pop(item.id))
+                    returned.append((live_id, state['deleted'].pop(item.id)))
             songs_done += bool(back)
         if records:
+            self._put_back(state, returned)
             self._save_state(state)
         return _result(songs_done, skipped, {'delete': restored} if restored else {})
 
