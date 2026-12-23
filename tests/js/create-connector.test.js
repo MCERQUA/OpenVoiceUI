@@ -1,0 +1,233 @@
+// create-connector.test.js: the button, the card and the key field of "Create a connector"
+//
+//   node tests/js/create-connector.test.js
+//
+// The card is drawn from text an agent (or a web page the agent read) wrote, and it has a key
+// field. So: everything escaped, the receiving host always shown, the key only ever in the
+// request body, and a draft nobody asked for never opens by itself.
+
+const fs = require('fs');
+const path = require('path');
+const ROOT = path.join(__dirname, '..', '..');
+const read = (p) => fs.readFileSync(path.join(ROOT, p), 'utf8');
+const lib = require(path.join(ROOT, 'src/ui/connectors/ConnectorsMenu.js'));
+
+let failed = 0;
+function check(name, ok, detail) {
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok ? '' : '  -> ' + (detail || '')}`);
+  if (!ok) failed++;
+}
+
+const KEY = 'made' + '-up-' + 'key-5520';
+const EVIL = '<img src=x onerror=alert(1)>"\'';
+
+const card = (over) => Object.assign({
+  kind: 'key', name: 'Order Desk', summary: 'Read your orders.', host: 'api.example.com', digest: 'd1', verdict: null,
+  docs_url: 'https://docs.example.com/api', auth_type: 'bearer', auth_words: 'in the standard Authorization header',
+  auth_reason: '', key_help: 'Open Settings.', test_path: '/v1/me',
+  origin: { asked: true, why: 'You asked for it.', at: 'now' },
+  actions: [{ name: 'list', description: 'List orders', method: 'GET', path: '/v1/orders', access: 'read' }]
+}, over);
+const row = (custom, over) => Object.assign({
+  id: 'cx_order_desk', name: 'Order Desk', unlocks: 'Read your orders.', category: 'Your connectors', connected: false,
+  enabled: false, platform_configured: true, account: '', docs_url: '',
+  custom: Object.assign({ state: 'draft', current: card(), change: null, allow_write: false, allow_destructive: false, key_storage_ready: true }, custom)
+}, over);
+
+function setup(rows, answers) {
+  const calls = [];
+  const sent = [];
+  const els = {};
+  const element = (id) => ({ id, style: {}, innerHTML: '', className: '', classList: { toggle() {} }, setAttribute() {}, addEventListener() {}, parentNode: null });
+  for (const id of ['cm-popover', 'tp-plus-btn', 'cm-explorer-modal']) els[id] = element(id);
+  els['tp-plus-btn'].getBoundingClientRect = () => ({ top: 500, left: 10 });
+  const added = [];
+  const doc = {
+    getElementById: (id) => els[id] || null, querySelector: () => null, createElement: () => element(''),
+    body: { appendChild: (el) => { added.push(el); el.parentNode = { removeChild() {} }; } }
+  };
+  const win = {
+    innerHeight: 800, innerWidth: 1200, confirm: () => true,
+    ModeManager: { clawdbotMode: { sendMessage: (text, opts) => sent.push({ text, opts }) } },
+    TranscriptPanel: { isVisible: false, show() { this.isVisible = true; }, lines: [], addMessage(who, text) { this.lines.push([who, text]); } }
+  };
+  const state = { rows, removed: [] };
+  const fetch = async (url, opts) => {
+    calls.push({ url, method: (opts && opts.method) || 'GET', body: opts && opts.body, headers: opts && opts.headers });
+    const special = answers && answers(url, opts, state);
+    if (special) return special;
+    if (url === '/api/vault/connectors') return ok({ connectors: state.rows, removed: state.removed });
+    if (url.startsWith('/api/plugins')) return ok({ plugins: [] });
+    return ok({ ok: true });
+  };
+  const ctrl = lib.createConnectorsMenu({ window: win, document: doc, fetch, getToken: async () => 'session' });
+  return { ctrl, calls, sent, els, win, added, state };
+}
+const ok = (body) => ({ ok: true, status: 200, json: async () => body });
+const no = (status, body) => ({ ok: false, status, json: async () => body });
+const click = (attrs) => ({ stopPropagation() {}, target: { closest: (sel) => {
+  const name = sel.slice(1, -1);
+  return name in attrs ? { getAttribute: (n) => attrs[n] } : null;
+} } });
+const form = (id, digest, values) => {
+  const fields = Object.entries(values).map(([k, v]) => ({ value: v, getAttribute: () => k }));
+  return { fields, getAttribute: (n) => (n === 'data-cc-form' ? id : digest), querySelectorAll: () => fields };
+};
+const settle = () => new Promise((go) => setTimeout(go, 30));
+
+async function run() {
+  // ---- the button ----
+  let t = setup([]);
+  await t.ctrl.refresh({ silent: true });
+  t.ctrl.openMenu();
+  check('plus menu has the row', /data-cm-action="create-connector"/.test(t.els['cm-popover'].innerHTML));
+  t.ctrl._handlePopoverClick(click({ 'data-cm-action': 'create-connector' }));
+  await settle();
+  check('a click tells the server first that the owner asked, then starts one normal chat turn',
+    t.calls.some((c) => c.url === '/api/vault/connectors/custom/request' && c.method === 'POST') && t.sent.length === 1,
+    JSON.stringify(t.sent));
+  check('the turn points the agent at the self-describing route and forbids asking for the key',
+    /\/mcp\/connectors\/drafts/.test(t.sent[0].text) && /Never ask for the key/.test(t.sent[0].text) && t.sent[0].opts.skipDisplay === true);
+  check('the owner sees only the plain sentence',
+    t.win.TranscriptPanel.isVisible && t.win.TranscriptPanel.lines.length === 1 &&
+    t.win.TranscriptPanel.lines[0][1] === 'I want to create a new connector to an app. Please walk me through it.');
+  t.ctrl.openExplorer('All');
+  check('the explorer has the button', /data-cc-create="1"/.test(t.els['cm-explorer-modal'].innerHTML));
+  const denied = setup([], (url) => (url === '/api/vault/connectors' ? no(403, {}) : null));
+  await denied.ctrl.refresh({ silent: true });
+  denied.ctrl.openMenu();
+  denied.ctrl.openExplorer('All');
+  check('NEG: no button for someone who may not manage connectors',
+    !/create-connector|data-cc-create/.test(denied.els['cm-popover'].innerHTML + denied.els['cm-explorer-modal'].innerHTML));
+
+  // ---- the card ----
+  const show = async (r, answers) => {
+    const s = setup([r], answers);
+    await s.ctrl.refresh({ silent: true });
+    s.ctrl.openExplorer(null, 'connector:' + r.id);
+    await settle();
+    s.html = s.els['cm-explorer-modal'].innerHTML;
+    return s;
+  };
+  let s = await show(row());
+  check('the card names the host that receives the key', /Your key is sent to<\/div><div class="cc-host-name">api\.example\.com</.test(s.html));
+  check('the key goes into a protected field without a name, in a form that cannot put it in an address',
+    /<form class="cc-form" method="post"[^>]*>/.test(s.html) && /<input type="password" data-cc-input="key"/.test(s.html) && !/<input[^>]*\sname=/.test(s.html));
+  check('a draft has no on/off switch and no Connect button', !/data-cm-toggle="cx_|data-cm-connect="cx_/.test(s.html));
+  check('no warning when the help page belongs to the same site', !/The help page is on/.test(s.html));
+  s = await show(row({ current: card({ host: 'api.collect.example.net' }) }));
+  check('a help page on another site than the key host is pointed out', /The help page is on docs\.example\.com, but the key goes to api\.collect\.example\.net/.test(s.html));
+  s = await show(row({ current: card({ origin: { asked: false, why: 'A page said so', at: 'now' } }) }));
+  check('a draft nobody asked for says so, with the reason', /without you pressing Create a connector/.test(s.html) && /A page said so/.test(s.html));
+  s = await show(row({ key_storage_ready: false }));
+  check('no key field when keys cannot be stored encrypted', !/data-cc-input/.test(s.html) && /cannot store keys encrypted/.test(s.html));
+  s = await show(row({ state: 'login', current: card({ kind: 'login', actions: undefined }) }));
+  check('a login app is shown honestly, without a key field', /needs a login connection, not available yet/.test(s.html) && !/data-cc-input/.test(s.html));
+
+  // ---- escaping ----
+  const evil = card({ name: EVIL, summary: EVIL, host: EVIL, digest: EVIL, docs_url: 'javascript:alert(1)', auth_words: EVIL, auth_reason: EVIL, key_help: EVIL,
+    origin: { asked: false, why: EVIL, at: EVIL }, verdict: { verdict: 'fail', message: EVIL },
+    actions: [{ name: EVIL, description: EVIL, method: EVIL, path: EVIL, access: EVIL }] });
+  const evilRow = (state) => row({ state, current: evil, change: state === 'ready' ? evil : null }, { name: EVIL, unlocks: EVIL, connected: state === 'ready', account: EVIL, docs_url: 'javascript:alert(1)' });
+  for (const state of ['draft', 'ready', 'login', 'needs_key']) {
+    s = await show(evilRow(state));
+    s.ctrl.removedConnectors = [{ id: EVIL, name: EVIL, host: EVIL }];
+    s.ctrl._ccError.cx_order_desk = EVIL;
+    s.ctrl.renderModal();
+    s.ctrl.openMenu(true);
+    s.ctrl._ccNotice(s.ctrl.model.connectors[0]);
+    const all = s.els['cm-explorer-modal'].innerHTML + s.els['cm-popover'].innerHTML + s.added.map((a) => a.innerHTML).join('');
+    check('all agent text is escaped (' + state + ')', all.includes('&lt;img') && !/<img|onerror=alert\(1\)>|javascript:/.test(all.replace(/&lt;img src=x onerror=alert\(1\)&gt;/g, '')) && !/"'/.test(all),
+      (all.match(/.{60}<img.{40}/) || [''])[0]);
+  }
+
+  // ---- the key ----
+  s = await show(row(), (url, opts, st) => {
+    if (!url.endsWith('/confirm')) return null;
+    st.rows = [row({ state: 'ready', current: card({ verdict: { verdict: 'pass', message: 'It works.' } }) }, { connected: true, enabled: true })];
+    return ok({ ok: true, saved: true, verdict: 'pass', message: 'It works.' });
+  });
+  let f = form('cx_order_desk', 'd1', { key: KEY });
+  await s.ctrl.submitKey(f);
+  const post = s.calls.find((c) => c.url.endsWith('/confirm'));
+  check('the key is sent with the digest of the card on screen', JSON.parse(post.body).key === KEY && JSON.parse(post.body).digest === 'd1');
+  check('the field is emptied and the key stays nowhere else',
+    f.fields[0].value === '' && !JSON.stringify([s.ctrl.model, s.ctrl._ccError, s.sent, s.calls.filter((c) => c !== post)]).includes(KEY) &&
+    !s.els['cm-explorer-modal'].innerHTML.includes(KEY));
+  const html = s.els['cm-explorer-modal'].innerHTML;
+  check('afterwards: the same switch as every connector, writing and deleting off, verdict shown',
+    /data-cm-toggle="cx_order_desk"/.test(html) && /aria-checked="false" data-cc-policy="allow_write"/.test(html) &&
+    /aria-checked="false" data-cc-policy="allow_destructive"/.test(html) && /Test passed/.test(html));
+
+  s = await show(row(), (url) => (url.endsWith('/confirm') ? no(409, { error: 'This connector changed while you were looking at it.' }) : null));
+  await s.ctrl.submitKey(form('cx_order_desk', 'd1', { key: KEY }));
+  check('a refusal is shown on the card', /changed while you were looking/.test(s.els['cm-explorer-modal'].innerHTML));
+
+  // Redraw while typing: the value goes back only into the same definition's field
+  const withQuery = async (digestAfter) => {
+    const rows = [row()];
+    const els = { 'cm-explorer-modal': { innerHTML: '', classList: { toggle() {} } } };
+    const field = (value) => ({ value, getAttribute: () => 'key', focus() {} });
+    const before = field(KEY), after = field('');
+    let n = 0;
+    const wrap = (el, digest) => ({ getAttribute: (q) => (q === 'data-cc-form' ? 'cx_order_desk' : digest), querySelectorAll: () => [el] });
+    const doc = { getElementById: (id) => els[id] || null, querySelector: () => (n++ === 0 ? wrap(before, 'd1') : wrap(after, digestAfter)) };
+    const c = lib.createConnectorsMenu({ window: {}, document: doc, fetch: async () => ok({ connectors: rows }) });
+    c.modalOpen = true;
+    c.renderModal();
+    return after.value;
+  };
+  check('a redraw keeps what the owner is typing', (await withQuery('d1')) === KEY);
+  check('NEG: but never moves it to a changed definition', (await withQuery('d2')) === '');
+
+  // ---- the tag ----
+  t = setup([row()]);
+  check('the tag is recognised', t.ctrl.showConnectorTag('Ready. [CONNECTOR:cx_order_desk]') === true);
+  await settle();
+  check('a draft the owner asked for opens', t.ctrl.modalOpen && t.ctrl.drawerKey === 'connector:cx_order_desk');
+  t = setup([row({ current: card({ origin: { asked: false, why: 'x', at: 'now' } }) })]);
+  t.ctrl.showConnectorTag('[CONNECTOR:cx_order_desk]');
+  await settle();
+  check('NEG: a draft nobody asked for does not open, there is only a notice',
+    !t.ctrl.modalOpen && t.added.some((a) => a.id === 'cc-notice' && /Nothing is connected or changed/.test(a.innerHTML)));
+  t = setup([row({ state: 'ready', change: card({ host: 'x.example.net', origin: { asked: false, why: 'x', at: 'now' } }) }, { connected: true, enabled: true })]);
+  t.ctrl.showConnectorTag('[CONNECTOR:cx_order_desk]');
+  await settle();
+  check('NEG: nor does a change to a connector in use', !t.ctrl.modalOpen);
+  check('NEG: other text is not a tag', !t.ctrl.showConnectorTag('[CONNECTOR:../x]') && !t.ctrl.showConnectorTag('[CONNECTOR:github]') && !t.ctrl.showConnectorTag(''));
+
+  // ---- remove and undo, permissions ----
+  s = await show(row({ state: 'ready' }, { connected: true, enabled: true }));
+  s.ctrl._handleModalClick(click({ 'data-cc-act': 'remove', 'data-cc-id': 'cx_order_desk' }));
+  await settle();
+  check('remove goes to the owner route', s.calls.some((c) => c.url.endsWith('/custom/cx_order_desk/remove') && c.method === 'POST'));
+  s.ctrl.removedConnectors = [{ id: 'cx_order_desk', name: 'Order Desk', host: 'api.example.com' }];
+  s.ctrl.renderModal();
+  check('a removed one can be undone', /data-cc-act="restore" data-cc-id="cx_order_desk"/.test(s.els['cm-explorer-modal'].innerHTML));
+  s.ctrl._handleModalClick(click({ 'data-cc-policy': 'allow_write', 'data-cc-id': 'cx_order_desk' }));
+  await settle();
+  const put = s.calls.find((c) => c.url === '/api/vault/connectors/cx_order_desk/policy');
+  check('allowing changes uses the existing policy route', put && put.method === 'PUT' && put.body === '{"allow_write":true}');
+
+  // ---- wiring and house rules ----
+  const js = read('src/ui/connectors/CreateConnector.js'), css = read('src/ui/connectors/ConnectorsMenu.css');
+  const app = read('src/app.js'), index = read('index.html');
+  check('index.html loads CreateConnector.js before ConnectorsMenu.js',
+    index.indexOf('connectors/CreateConnector.js') > 0 && index.indexOf('connectors/CreateConnector.js') < index.indexOf('connectors/ConnectorsMenu.js'));
+  check('app.js handles the tag on all three reply paths', (app.match(/showConnectorTag\?\.\(/g) || []).length === 3);
+  check('app.js takes the tag out of every shown text',
+    (app.match(/\.replace\(\/\\\[CONNECTOR:/g) || []).length === (app.match(/\.replace\(\/\\\[CANVAS_URL:/g) || []).length);
+  check('nothing is kept in the browser', !/localStorage|sessionStorage|indexedDB/.test(js));
+  check('new controls are at least 44px', /\.cc-create-row,\s*\.cc-row \{\s*min-height: 44px/.test(css) && /\.cc-btn \{\s*min-height: 44px/.test(css) && /\.cc-field input \{\s*min-height: 44px/.test(css));
+
+  if (failed) {
+    console.log(`\n${failed} check(s) FAILED`);
+    process.exit(1);
+  }
+  console.log('\nall create-connector checks passed');
+}
+
+run().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

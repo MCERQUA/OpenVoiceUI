@@ -442,6 +442,10 @@ def list_connectors():
                 'oauth_project': target.get('oauth_project'),
             }
         out.append(item)
+    # Connectors the owner created with their agent: same rows, same switch.
+    from services.custom_connectors import list_items
+    mine = list_items(username)
+    out.extend(mine['items'])
     # Connected first, then available, then not yet enabled; catalog order within.
     out.sort(key=lambda x: (0 if x['connected'] else 1 if x['platform_configured'] else 2))
     relay = relay_base_url()
@@ -450,7 +454,8 @@ def list_connectors():
     if relay:
         p = urlparse(relay)
         relay_origin = f'{p.scheme}://{p.netloc}'
-    return jsonify({'connectors': out, 'relay_origin': relay_origin})
+    return jsonify({'connectors': out, 'relay_origin': relay_origin,
+                    'removed': mine['removed'], 'custom_error': mine['error']})
 
 
 @vault_bp.route('/api/vault/connectors/<cred_id>/enabled', methods=['PUT', 'PATCH'])

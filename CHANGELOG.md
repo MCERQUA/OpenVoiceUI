@@ -25,6 +25,14 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 - Admin > Workspace Files no longer damages files on save: text that is not UTF-8 is not opened, CRLF stays CRLF, mixed line ends
   and byte-order marks open read only, and a file that changed since it was opened is not overwritten. Late answers and late
   saves no longer replace or discard typed text. File and item names can no longer run script from a button in the panel.
+- Create a connector: a button in the plus menu and in the connector window lets the owner add any app that takes an API key,
+  by voice or by typing. The agent looks up how the app connects and saves a draft (`GET`/`POST /mcp/connectors/drafts`, agent key;
+  the answer explains itself). The owner reads on a card which address receives the key and what the agent can do, types the key
+  there and confirms; a test call says pass, fail or cannot tell. The connector is then in the same list with the same switch, and
+  its actions come through the existing connector proxy: read-only until the owner allows more. A key is bound to exactly what was
+  confirmed, so a changed address is a new draft that needs a new confirmation and a new key. Keys are only accepted when the vault
+  is encrypted (`VAULT_KEK_PATH`). Apps that only offer a login are noted as not available yet. A connector whose test passed also
+  leaves a recipe in `vault/connector-recipes/`: how the app connects, built from an allowlist, without anything about the owner.
 - Security: anonymous canvas manifest read closed. With `CANVAS_REQUIRE_AUTH=true`, `GET /api/canvas/manifest`,
   `GET /api/canvas/manifest/page/<id>` (including the desktop layout), `GET /api/canvas/manifest/category`,
   `GET /api/canvas/mtime/<file>` and `GET /api/canvas/storage-findings` now need a Clerk session or the agent key

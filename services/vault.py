@@ -2269,7 +2269,12 @@ def set_connector_enabled(username: str, cred_id: str, enabled: bool) -> dict:
     Explorer, and Admin Panel. Fails closed on unknown or unconnected ids.
     """
     cat = get_catalog_credential(cred_id)
-    if not cat or cat.get('type') != 'oauth2':
+    if not cat:
+        from services.custom_connectors import is_active as _custom_active
+        known = _custom_active(username, cred_id)   # one the owner created
+    else:
+        known = cat.get('type') == 'oauth2'
+    if not known:
         return {
             'ok': False,
             'code': 'unknown_connector',

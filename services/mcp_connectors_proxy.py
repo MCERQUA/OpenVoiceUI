@@ -612,6 +612,7 @@ class ConnectorTool:
     executor: Callable[[str, dict[str, Any], HttpCallable], dict[str, Any]]
     allowed_hosts: tuple[str, ...]
     required_scope: str = ''
+    max_response_bytes: Optional[int] = None  # set for connectors the owner created (strict reading)
 
     def to_mcp_descriptor(self) -> dict[str, Any]:
         return {
@@ -676,6 +677,22 @@ def _resolve_and_vet_host(host: str, port: int, allowed_hosts: Optional[tuple[st
     return addrs[0]
 
 
+class ResponseTooLarge(RuntimeError):
+    """The upstream answer passed the size limit; nothing of it is returned."""
+
+
+def _read_capped(resp: Any, max_bytes: int) -> str:
+    # No decompression: a small packed answer could unpack to any size.
+    if (resp.headers.get('Content-Encoding') or 'identity').strip().lower() != 'identity':
+        raise ResponseTooLarge('compressed answer refused')
+    body = bytearray()
+    for chunk in resp.iter_content(16384):
+        body += chunk
+        if len(body) > max_bytes:
+            raise ResponseTooLarge(f'answer larger than {max_bytes} bytes')
+    return body.decode('utf-8', errors='replace')
+
+
 def _default_ssrf_safe_http(
     method: str,
     url: str,
@@ -685,6 +702,7 @@ def _default_ssrf_safe_http(
     json_body: Optional[dict[str, Any]] = None,
     timeout: float = 15.0,
     allowed_hosts: Optional[tuple[str, ...]] = None,
+    max_bytes: Optional[int] = None,
 ) -> tuple[int, Any]:
     """SSRF-guarded outbound HTTPS request:
       1. Requires https:// and valid public hostname.
@@ -694,6 +712,8 @@ def _default_ssrf_safe_http(
       4. Pins the connection to the vetted public IP (prevents DNS rebinding) while
          preserving Host header, TLS SNI, and cert hostname verification.
       5. Disables HTTP redirects (allow_redirects=False).
+      6. With max_bytes: reads at most that much, refuses compressed answers, and ignores
+         proxy and .netrc settings from the environment (either could reroute or replace the key).
     """
     parsed = urlparse(url)
     if parsed.scheme != 'https' or not parsed.hostname:
@@ -707,6 +727,11 @@ def _default_ssrf_safe_http(
     req_headers['Host'] = host if port == 443 else f'{host}:{port}'
 
     session = requests.Session()
+    strict: dict[str, Any] = {}
+    if max_bytes is not None:
+        session.trust_env = False
+        req_headers['Accept-Encoding'] = 'identity'
+        strict['stream'] = True
     adapter = _PinnedIPHTTPSAdapter(target_host=host, pinned_ip=pinned_ip)
     session.mount('https://', adapter)
     try:
@@ -719,9 +744,17 @@ def _default_ssrf_safe_http(
             timeout=timeout,
             allow_redirects=False,
             verify=True,
+            **strict,
         )
+        text = _read_capped(resp, max_bytes) if max_bytes is not None else None
     finally:
         session.close()
+    if text is not None:
+        try:
+            return resp.status_code, json.loads(text)
+        except (ValueError, RecursionError):
+            # Not shortened here: a cut through an echoed key would leave a piece the scrubber cannot see.
+            return resp.status_code, {'text': text}
     try:
         payload = resp.json()
     except ValueError:
@@ -937,6 +970,12 @@ def all_registered_tools() -> dict[str, ConnectorTool]:
     return out
 
 
+def tools_for_tenant(tenant: str) -> dict[str, ConnectorTool]:
+    """Built-in tools plus this tenant's own confirmed connectors. A built-in name always wins."""
+    from services import custom_connectors as _custom
+    return {**_custom.tools_for(tenant), **all_registered_tools()}
+
+
 # ---------------------------------------------------------------------------
 # Policy Evaluation, Tool Listing, Tool Execution & Health
 # ---------------------------------------------------------------------------
@@ -974,7 +1013,7 @@ def _connected_connectors(tenant: str) -> set[str]:
     """Return connector IDs that are connected, unpaused (enabled is True), and have intact vault."""
     from services import vault as _vault
     connected: set[str] = set()
-    connector_ids = {t.connector_id for t in all_registered_tools().values()}
+    connector_ids = {t.connector_id for t in tools_for_tenant(tenant).values()}
     for cid in connector_ids:
         try:
             st = _vault.get_oauth_status(tenant, cid)
@@ -991,7 +1030,7 @@ def list_tools(tenant: str) -> dict[str, Any]:
     doc = _read_policy_unlocked(t)
     connected = _connected_connectors(t)
     tools_out: list[dict[str, Any]] = []
-    for tool in sorted(all_registered_tools().values(), key=lambda x: x.name):
+    for tool in sorted(tools_for_tenant(t).values(), key=lambda x: x.name):
         if tool.connector_id not in connected:
             continue
         pol = get_connector_policy(t, tool.connector_id)
@@ -1013,7 +1052,7 @@ def _collect_secrets_for_scrubbing(tenant: str, cred_id: str, access_token: str)
     try:
         raw = _vault._read_oauth_token(tenant, cred_id, auto_migrate=False)
         if isinstance(raw, dict):
-            for k in ('access_token', 'refresh_token', 'id_token'):
+            for k in ('access_token', 'refresh_token', 'id_token', 'basic_password', 'basic_user'):
                 v = raw.get(k)
                 if isinstance(v, str) and v.strip():
                     secrets.append(v.strip())
@@ -1035,7 +1074,7 @@ def call_tool(
         _inc_metric(t, 'calls_refused')
         return 503, {'ok': False, 'code': 'proxy_disabled', 'error': 'MCP connectors proxy is disabled'}
 
-    tools = all_registered_tools()
+    tools = tools_for_tenant(t)
     tool = tools.get(str(tool_name or '').strip())
     if tool is None:
         _inc_metric(t, 'calls_refused')
@@ -1114,6 +1153,7 @@ def call_tool(
             json_body=json_body,
             timeout=timeout,
             allowed_hosts=tool.allowed_hosts,
+            max_bytes=tool.max_response_bytes,
         )
 
     is_error = False

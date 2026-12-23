@@ -4761,6 +4761,7 @@ connectAiradio();
                 // the same handler as the reply path. Opens whether or not the push carries
                 // audio (a profile with speak_unprompted=false gets text only).
                 openCanvasUrlTag(rawText, { chip: true });
+                window.ConnectorsMenu?.showConnectorTag?.(rawText);   // [CONNECTOR:id]: a connector draft is ready
                 // [BROWSE:url] / [BROWSE_ACTION:{...}] — same handlers as the reply path.
                 openBrowseTag(rawText, { serverUrl: this.config.serverUrl });
                 runBrowseActionTags(rawText, { serverUrl: this.config.serverUrl });
@@ -5104,6 +5105,7 @@ connectAiradio();
                             .replace(/\[CANVAS_MENU\]/gi, '').replace(/\[CANVAS_CLOSE\]/gi, '')
                             .replace(/\[CANVAS:[^\]]*\]/gi, '')
                             .replace(/\[CANVAS_URL:[^\]]*\]/gi, '')
+                            .replace(/\[CONNECTOR:[^\]]*\]/gi, '')
                             .replace(/\[BROWSE_ACTION:\{[\s\S]*?\}\]/gi, '')
                             .replace(/\[BROWSE:[^\]]*\]/gi, '')
                             .replace(/\[MUSIC_PLAY(?::[^\]]*)?\]/gi, '')
@@ -5352,6 +5354,10 @@ connectAiradio();
                         // (only once the tag is complete in the streamed text)
                         if (!canvasCommandsProcessed.has('CANVAS_URL') && openCanvasUrlTag(text, { chip: true })) {
                             canvasCommandsProcessed.add('CANVAS_URL');
+                        }
+                        // [CONNECTOR:cx_id] — the agent saved a connector draft: show its card
+                        if (!canvasCommandsProcessed.has('CONNECTOR') && window.ConnectorsMenu?.showConnectorTag?.(text)) {
+                            canvasCommandsProcessed.add('CONNECTOR');
                         }
                         // Check for [BROWSE:url] — start a server-side co-browsing
                         // session (agent browses on the VPS, user watches live) and
@@ -7075,6 +7081,7 @@ connectAiradio();
                             .replace(/\[CANVAS_MENU\]/gi, '')
                             .replace(/\[CANVAS:[^\]]*\]/gi, '')
                             .replace(/\[CANVAS_URL:[^\]]*\]/gi, '')
+                            .replace(/\[CONNECTOR:[^\]]*\]/gi, '')
                             .replace(/\[BROWSE_ACTION:\{[\s\S]*?\}\]/gi, '')
                             .replace(/\[BROWSE:[^\]]*\]/gi, '')
                             .replace(/\[MUSIC_PLAY(?::[^\]]*)?\]/gi, '')
@@ -7253,6 +7260,7 @@ connectAiradio();
                             .replace(/\[CANVAS_MENU\]/gi, '')
                             .replace(/\[CANVAS:[^\]]*\]/gi, '')
                             .replace(/\[CANVAS_URL:[^\]]*\]/gi, '')
+                            .replace(/\[CONNECTOR:[^\]]*\]/gi, '')
                             .replace(/\[BROWSE_ACTION:\{[\s\S]*?\}\]/gi, '')
                             .replace(/\[BROWSE:[^\]]*\]/gi, '')
                             .replace(/\[MUSIC_PLAY(?::[^\]]*)?\]/gi, '')
@@ -7327,6 +7335,8 @@ connectAiradio();
                 }
                 // [CANVAS_URL:https://example.com]
                 openCanvasUrlTag(text);
+                // [CONNECTOR:cx_id]
+                window.ConnectorsMenu?.showConnectorTag?.(text);
                 // [BROWSE:url] / [BROWSE_ACTION:{...}]
                 openBrowseTag(text, { serverUrl: CONFIG.serverUrl });
                 runBrowseActionTags(text, { serverUrl: CONFIG.serverUrl });

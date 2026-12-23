@@ -1000,6 +1000,188 @@
     color: #fecaca;
 }
 
+/* Create a connector: card, key field, notice (CreateConnector.js) */
+.cc-create-row,
+.cc-row {
+    min-height: 44px;
+}
+
+.cc-btn {
+    min-height: 44px;
+    justify-content: center;
+}
+
+.cc-btn:disabled,
+.cc-row:disabled {
+    opacity: 0.55;
+    cursor: wait;
+}
+
+.cc-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    width: 100%;
+    padding: 6px 12px;
+    border: 1px solid #252c42;
+    border-radius: 9px;
+    background: #151a2a;
+    color: #edf0f7;
+    font-size: 13px;
+    text-align: left;
+    cursor: pointer;
+}
+
+.cc-host {
+    padding: 11px 12px;
+    border: 1px solid #3b82f6;
+    border-radius: 11px;
+    background: rgba(59, 130, 246, 0.1);
+}
+
+.cc-host-name {
+    margin: 3px 0;
+    font-size: 16px;
+    font-weight: 700;
+    color: #ffffff;
+    overflow-wrap: anywhere;
+}
+
+.cc-actions {
+    margin: 6px 0 0;
+    padding: 0;
+    list-style: none;
+    font-size: 12.5px;
+    color: #cbd5e1;
+}
+
+.cc-actions li {
+    padding: 8px 0;
+    border-top: 1px solid #242b42;
+    overflow-wrap: anywhere;
+}
+
+.cc-access {
+    margin-right: 4px;
+    font-weight: 700;
+    color: #34d399;
+}
+
+.cc-access.write {
+    color: #fbbf24;
+}
+
+.cc-access.destructive {
+    color: #f87171;
+}
+
+.cc-path {
+    margin-top: 2px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 11px;
+    color: #94a3b8;
+}
+
+.cc-form,
+.cc-change {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.cc-change {
+    padding: 12px;
+    border: 1px solid rgba(251, 191, 36, 0.32);
+    border-radius: 11px;
+}
+
+.cc-field {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    font-size: 12.5px;
+    font-weight: 600;
+    color: #cbd5e1;
+}
+
+.cc-field input {
+    min-height: 44px;
+    padding: 0 12px;
+    border: 1px solid #2e3650;
+    border-radius: 9px;
+    background: #0d111c;
+    color: #ffffff;
+    font-size: 16px; /* below 16px a phone zooms the page on focus */
+}
+
+.cc-field input:focus {
+    outline: 2px solid #3b82f6;
+    outline-offset: 1px;
+}
+
+.cc-verdict {
+    padding: 10px 12px;
+    border-radius: 11px;
+    border: 1px solid rgba(251, 191, 36, 0.32);
+    background: rgba(251, 191, 36, 0.1);
+    color: #fde68a;
+    font-size: 12.5px;
+    line-height: 1.45;
+}
+
+.cc-verdict.pass {
+    border-color: rgba(52, 211, 153, 0.32);
+    background: rgba(52, 211, 153, 0.1);
+    color: #bbf7d0;
+}
+
+.cc-verdict.fail {
+    border-color: rgba(248, 113, 113, 0.32);
+    background: rgba(248, 113, 113, 0.12);
+    color: #fecaca;
+}
+
+.cc-buttons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.cc-removed {
+    margin-top: 20px;
+}
+
+.cc-removed-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 6px 0;
+    font-size: 13px;
+    color: #cbd5e1;
+}
+
+.cc-notice {
+    position: fixed;
+    left: 50%;
+    bottom: 18px;
+    transform: translateX(-50%);
+    z-index: 10025;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    width: max-content;
+    max-width: calc(100vw - 32px);
+    padding: 10px 14px;
+    border: 1px solid #3b82f6;
+    border-radius: 11px;
+    background: #0f131f;
+    color: #edf0f7;
+    font-size: 13px;
+}
+
 @media (max-width: 760px) {
     /* the same menu as on a desktop, at the plus button; only the list of connectors
        opens above or below it instead of beside it */

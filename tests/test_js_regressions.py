@@ -80,6 +80,7 @@ JS_TESTS = Path(__file__).resolve().parent / "js"
     "takeoffs-previous.test.js",
     "takeoffs-proofs-answers.test.js",
     "connectors-plus-menu.test.js",
+    "create-connector.test.js",
 ])
 def test_js_regression_suite(name: str) -> None:
     node = shutil.which("node")
