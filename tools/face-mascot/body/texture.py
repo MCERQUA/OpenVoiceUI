@@ -14,7 +14,7 @@ a=np.where(tie[...,None],blue,a)
 # shirt: crisp white
 sh=(lum>70)&(np.abs(a[...,0]-a[...,2])<12)&(y<.62)&~tie
 a=np.where(sh[...,None],np.clip(255*(np.clip(a/235,0,1)**.62),0,250),a)
-c=Image.fromarray(np.clip(a,0,255).astype(np.uint8)); c.resize((1536,1536),Image.LANCZOS).save(O+'color.webp',quality=84,method=6)
-n=Image.open(T+'m020_body_normal.tga').convert('RGB'); n.resize((1536,1536),Image.LANCZOS).save(O+'normal.webp',quality=88,method=6)
+c=Image.fromarray(np.clip(a,0,255).astype(np.uint8)); c.resize((1024,1024),Image.LANCZOS).save(O+'color.webp',quality=84,method=6)
+n=Image.open(T+'m020_body_normal.tga').convert('RGB'); n.resize((1024,1024),Image.LANCZOS).save(O+'normal.webp',quality=88,method=6)
 for f in('color','normal'): print(f,os.path.getsize(O+f+'.webp'))
 Image.open(T+'m020_body_color.tga').convert('RGB').resize((1100,1100)).save(O+'color.jpg',quality=85)      # fit.py sorts the parts by this

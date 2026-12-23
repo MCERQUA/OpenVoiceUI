@@ -69,10 +69,12 @@ export function dress(mesh, m, ctx) {
     color: m.color ? m.color.clone() : new Color(1, 1, 1), map: m.map || null, side: m.side === undefined ? FrontSide : m.side, vertexColors: true, metalness: 0,
     roughness: m.roughness === undefined ? 1 : m.roughness, roughnessMap: m.roughnessMap || null, normalMap: m.normalMap || null, envMap: ctx.env, envMapIntensity: 0.5,
   });
+  if (m.normalScale) s.normalScale.copy(m.normalScale);      // the loader turns green round for meshes without tangents; without it every fold is lit from below
   s.name = name; if (s.map) s.map.anisotropy = ctx.aniso;
+  if (/^(shirt|accent|metal)$/i.test(name)) mesh.castShadow = false;      // small parts that lie on the suit: no pass of their own in the shadow map
   if (m.emissive) { s.emissive.copy(m.emissive); s.emissiveIntensity = m.emissiveIntensity === undefined ? 1 : m.emissiveIntensity; }
   if (/^body$/i.test(name) && s.map) {      // (without its texture he is drawn plain, not lost)
-    s.envMapIntensity = 0.62; if (s.normalMap) { s.normalScale.set(1.25, 1.25); s.normalMap.anisotropy = ctx.aniso; }
+    s.envMapIntensity = 0.62; if (s.normalMap) { s.normalScale.multiplyScalar(1.25); s.normalMap.anisotropy = ctx.aniso; }
     const weave = weaveTexture(ctx.aniso); s.userData.weave = weave; ctx.own.push(weave);
     s.onBeforeCompile = (sh) => {
       sh.uniforms.uWeave = { value: weave };
@@ -86,13 +88,13 @@ export function dress(mesh, m, ctx) {
     };
     s.customProgramCacheKey = () => 'jb-suit';
   } else if (/^skin$/i.test(name)) {        // hands: a little red where the light grazes, like real skin
-    s.roughness = 0.5; s.envMapIntensity = 0.55; if (s.normalMap) s.normalScale.set(0.9, 0.9);
+    s.roughness = 0.5; s.envMapIntensity = 0.55; if (s.normalMap) s.normalScale.multiplyScalar(0.9);
     s.onBeforeCompile = (sh) => { sh.fragmentShader = sh.fragmentShader.replace('#include <opaque_fragment>', FUZZ('0.55, 0.20, 0.10', '2.4', '0.38')); }; s.customProgramCacheKey = () => 'jb-skin';
-  } else if (/^accent/i.test(name)) {          // silk: tie and pocket square, a tight sheen
+  } else if (/^accent$/i.test(name)) {          // silk: tie and pocket square, a tight sheen
     s.roughness = 0.38; s.envMapIntensity = 0.95;
   } else if (/^shirt$/i.test(name)) { s.roughness = 0.74; s.envMapIntensity = 0.5;
   } else if (/^shoes$/i.test(name)) { s.color.multiplyScalar(0.8); s.roughness = 0.2; s.envMapIntensity = 1.15;      // polished leather
-  } else if (/^(metal|neck)$/i.test(name)) { s.metalness = m.metalness; s.roughness = m.roughness; s.envMapIntensity = 1.1;
+  } else if (/^metal$/i.test(name)) { s.metalness = m.metalness; s.roughness = m.roughness; s.envMapIntensity = 1.1;
   } else if (/plastic/i.test(name)) { s.envMapIntensity = 0.6; }
   return s;
 }

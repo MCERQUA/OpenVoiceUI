@@ -18,8 +18,8 @@ APP_JS = REPO_ROOT / "src" / "app.js"
 INDEX_HTML = REPO_ROOT / "index.html"
 SW_JS = REPO_ROOT / "static" / "sw.js"
 
-EXPECTED_REV10_SHA256 = "43ad1f1cb71824a9de080ad4596bf656da7729aa902976e96760c0f1f8422e66"   # rev13: the fitted suit body on the same skeleton, head and clips
-EXPECTED_REV10_SIZE = 1821776
+EXPECTED_REV10_SHA256 = "f6a8aaa7058df4825247448eef4be210e17b7832ad23ec71ce539cdb2a9d9f43"   # rev13: the fitted suit body on the same skeleton, head and clips
+EXPECTED_REV10_SIZE = 1683076
 ALLOWED_IMAGE_MIMES = {"image/webp", "image/png"}
 
 
@@ -70,7 +70,7 @@ def test_rev10_glb_integrity_and_armpit_rig():
     assert len(bad_errs) == 4, f"Negative control should flag all 4 KTX2 violations, got {bad_errs}"
 
     mesh_nodes = {n.get("name") for n in g.get("nodes", []) if "mesh" in n}
-    assert {"Accent", "Body", "Hands", "Shirt", "Shoes", "Stand", "Monitor", "Screen"}.issubset(mesh_nodes)
+    assert {"Accent", "Body", "Hands", "Shirt", "Shoes", "Metal", "Monitor", "Screen"}.issubset(mesh_nodes)
 
     mat_by_name = {m.get("name"): m for m in g.get("materials", [])}
     assert "Accent" in mat_by_name
@@ -116,7 +116,7 @@ def test_cache_busters_and_hooks_wired():
 
     eng_src = ENGINE_JS.read_text(encoding="utf-8")
     assert "BodyLayer" in eng_src and "Acting" in eng_src
-    assert "/^accent/i.test(name)" in (ENGINE_JS.parent / "look.js").read_text(encoding="utf-8")      # the tie and pocket square keep their silk
+    assert "/^accent$/i.test(name)" in (ENGINE_JS.parent / "look.js").read_text(encoding="utf-8")      # the tie and pocket square keep their silk
     assert "RightToeBase" in eng_src
     assert "MusicDance" in eng_src
 
