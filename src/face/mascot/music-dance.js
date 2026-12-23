@@ -13,7 +13,7 @@
  * Drives:
  *   - What he does while someone sings or raps: perform.js plans gestures for the words and lands them on their timings.
  *   - What he does to the rest of the music: song-context.js says where in the song we are, choreo.js picks and performs the move (this.pose),
- *     and the recorded full-body dances (dance_hiphop / dance_groove / dance_goofy, see NOTICE-mocap.md) are asked from the engine
+ *     and the recorded full-body dances (dances.js CLIPS, from jambot-dances.glb, see NOTICE-dances.md) are asked from the engine
  *     when the director features one. This file listens: telemetry, style, tempo, lyrics, the singing mouth.
  *   - window.__mascotSingAmp (0..0.92), read by WaveformModule when the AI is NOT speaking so JamBot's
  *     monitor waveform mouth sings cleanly in time with the song's words and immediately yields to speech.
@@ -21,7 +21,7 @@
 
 import { SongContext } from './song-context.js?v=2';
 import { Choreo, feelOf } from './choreo.js?v=5';
-import { Performer } from './perform.js?v=6';
+import { Performer } from './perform.js?v=7';
 import { CLIPS, dancesFor, tempoOf } from './dances.js?v=2';
 
 

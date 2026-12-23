@@ -371,7 +371,7 @@ console.log(best);
         t = (MASCOT / f).read_text()
         assert "localStorage" not in t and "sessionStorage" not in t and "fetch(" not in t
     md, eng = (MASCOT / "music-dance.js").read_text(), (MASCOT / "engine.js").read_text()
-    assert "from './perform.js?v=6'" in md and "performer.applyFingers(" in eng
+    assert "from './perform.js?v=7'" in md and "performer.applyFingers(" in eng
 
 
 def test_his_strokes_read_a_long_songs_loudness_at_the_songs_own_speed():

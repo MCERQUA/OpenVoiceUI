@@ -31,7 +31,7 @@ import {
   WebGLRenderer, Scene, PerspectiveCamera, AnimationMixer, LoopOnce, LoopRepeat,
   Box3, Vector3, Quaternion, Matrix4, SRGBColorSpace, NeutralToneMapping, Group, TextureLoader, GLTFLoader, MeshoptDecoder,
 } from './three-lite.min.js?v=2';
-import { MusicDance } from './music-dance.js?v=9';
+import { MusicDance } from './music-dance.js?v=10';
 import { RETIRED } from './dances.js?v=2';
 import { CaptureLayer } from './capture-layer.js?v=2';
 import { makePose, mix, copy, fade } from './pose.js?v=3';
@@ -39,7 +39,7 @@ import { BodyLayer } from './body.js?v=3';
 import { Acting } from './acting.js?v=3';
 import { Governor } from './governor.js?v=1';
 import { studioEnv, addLights, dress, Ground, screenGlow } from './look.js?v=4';
-import { ArmLayer } from './limbs.js?v=4';
+import { ArmLayer } from './limbs.js?v=5';
 import { ContactLayer } from './contact.js?v=1';
 import { CrtHead, crtUniforms } from './crt.js?v=2';
 
@@ -224,7 +224,7 @@ function easedInterpolate(i1, t0, t, t1) {
 }
 
 // ── the rig (rig.ts, trimmed to one standing character) ───────────────────────────────────────────────────
-class Rig {
+export class Rig {
   constructor(canvas, faceBox) {
     this.renderer = new WebGLRenderer({ canvas, antialias: false, alpha: true, powerPreference: 'default', stencil: false });
     this.renderer.outputColorSpace = SRGBColorSpace;
