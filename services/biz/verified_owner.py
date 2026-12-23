@@ -8,7 +8,7 @@ compose env file. It holds one JSON object:
                "method": "code_by_text", "verified_at": "2026-01-02T15:04:00Z", "verified_by": "operator name"}]}
 
 No route, stored credential or setting of the app writes it: the one place that writes env files refuses this name and
-any value with a line break (services/vault.py OPERATOR_ONLY_ENV, one_line). An agent of the business can write many of
+any value that would become a second setting (services/vault.py OPERATOR_ONLY_ENV, one_setting). An agent of the business can write many of
 the business's files and records, so none of those can name the owner.
 
 It FAILS CLOSED. Missing, unreadable in any part, or written for another business = NOT_CONFIGURED, which is never

@@ -286,6 +286,10 @@ def app(tmp_path, monkeypatch):
 BREAKS = ['\n', '\r', '\r\n', '\x0b', '\x0c', '\x1c', '\x85', '\u2028', '\u2029']
 
 
+# One line, yet two settings to docker compose: what follows a closing quote is the next one.
+SECOND_SETTING = [f'"x" {vo.ENV_NAME}=\'{EVIL}\'', f"'x' {vo.ENV_NAME}='{EVIL}'", f' \t"x"{vo.ENV_NAME}=1', f'"" {vo.ENV_NAME}=1']
+
+
 def _writes():
     """Every write an account could aim at the setting: (method, path, body)."""
     cred = {'name': 'x', 'env_var': vo.ENV_NAME, 'value': EVIL}
@@ -294,6 +298,7 @@ def _writes():
         ('put', f'/api/vault/credentials/custom_{vo.ENV_NAME.lower()}', {'value': EVIL}),
         ('put', '/api/vault/credentials/demo_owner', {'value': EVIL}),
         *[('put', '/api/vault/credentials/demo', {'value': f'x{brk}{vo.ENV_NAME}={EVIL}'}) for brk in BREAKS],
+        *[('put', '/api/vault/credentials/demo', {'value': v}) for v in SECOND_SETTING],
         ('put', '/api/vault/credentials/demo_two', {'fields': {'user': 'a', 'word': f'x\n{vo.ENV_NAME}={EVIL}'}}),
         ('post', '/api/vault/sync', {}),
         ('put', '/api/vault/platform-setup/google', {'client_id': f'x\n{vo.ENV_NAME}={EVIL}', 'client_secret': 'y'}),
@@ -339,16 +344,19 @@ def test_the_owners_own_sign_in_cannot_set_it_either(app, owner, before):
     _unchanged(app, before)
 
 
-def test_an_ordinary_key_still_reaches_the_env_files(app):
+@pytest.mark.parametrize('value', ['made=up #1', 'it"s fine\'s', '"one pair"', "'one pair'", 'a\\b', '{"json": "in one line"}'])
+def test_an_ordinary_key_still_reaches_the_env_files(app, value):
     app.as_user(LOGIN)
     client = app.test_client()
-    assert client.put('/api/vault/credentials/demo', json={'value': 'made=up #1'}).status_code == 200
+    assert client.put('/api/vault/credentials/demo', json={'value': value}).status_code == 200
     for name in ('.env', '.openclaw.env'):
-        assert 'DEMO_KEY=made=up #1' in (app.clients / TENANT / 'compose' / name).read_text().splitlines()
+        assert f'DEMO_KEY={value}' in (app.clients / TENANT / 'compose' / name).read_text().splitlines()
 
 
-@pytest.mark.parametrize('body', [{'value': 'one\ntwo'}, {'value': 'one\n'}, {'value': 'a\0b'}], ids=['inside', 'at the end', 'nul'])
-def test_a_key_with_a_line_break_is_refused_before_it_is_kept(app, body):
+@pytest.mark.parametrize('body', [{'value': 'one\ntwo'}, {'value': 'one\n'}, {'value': 'a\0b'},
+                                  {'value': '"never closed'}, {'value': '"x\\"'}, {'value': '"a\\" B=1 "'}, {'value': SECOND_SETTING[0]}],
+                         ids=['inside', 'at the end', 'nul', 'open quote', 'escaped end', 'escaped quote', 'second setting'])
+def test_a_key_that_is_more_than_one_setting_is_refused_before_it_is_kept(app, body):
     import services.vault as vault
     app.as_user(LOGIN)
     client = app.test_client()
@@ -363,7 +371,8 @@ def test_the_env_writer_itself_refuses_a_second_line_and_the_operators_setting(t
     from services.vault import _update_env_file
     env = tmp_path / '.env'
     env.write_text('A=1\n')
-    assert _update_env_file(env, {'A': f'2{brk}B=3', f'C{brk}D': '4', 'E=5': '6', vo.ENV_NAME: EVIL, f' {vo.ENV_NAME} ': EVIL}) is False
+    assert _update_env_file(env, {'A': f'2{brk}B=3', f'C{brk}D': '4', 'E=5': '6', vo.ENV_NAME: EVIL, f' {vo.ENV_NAME} ': EVIL,
+                                  f'export {vo.ENV_NAME}': EVIL, 'H': SECOND_SETTING[0]}) is False
     assert env.read_text() == 'A=1\n'
     assert _update_env_file(env, {'A': f'2{brk}B=3', 'G': '7'}) is True                       # the good one is kept
     assert env.read_text().split() == ['A=1', 'G=7']
