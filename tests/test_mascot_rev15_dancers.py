@@ -1,0 +1,109 @@
+"""He dances what real dancers danced: recorded clips on the song's beat, also as the body under the hands that perform the words.
+
+Measured on the skeleton while songs of several kinds and tempos play (tests/js/mascot-harness.mjs); the controls show that each
+measurement can see the fault it looks for.
+"""
+
+import json
+import pathlib
+import struct
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+
+REPO = pathlib.Path(__file__).resolve().parent.parent
+MASCOT = REPO / "src" / "face" / "mascot"
+HARNESS = REPO / "tests" / "js" / "mascot-harness.mjs"
+DANCES_GLB = MASCOT / "jambot-dances.glb"
+SONGS = {"hiphop92": ("Hip-Hop", 92, 0.6), "hiphop140": ("Hip-Hop", 140, 0.75), "pop112": ("Pop", 112, 0.7), "electronic126": ("Electronic", 126, 0.8), "jazz84": ("Jazz", 84, 0.6)}
+
+
+def _json(path):
+    raw = path.read_bytes()
+    return json.loads(raw[20 : 20 + struct.unpack("<I", raw[12:16])[0]])
+
+
+def _clips():
+    r = subprocess.run(["node", "--input-type=module", "-e", f"import {{ CLIPS }} from 'file://{MASCOT}/dances.js'; console.log(JSON.stringify(CLIPS));"], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+CLIPS = _clips()
+
+
+def _play(**sc):
+    sc = {"meta": {"genre": "Pop"}, "bpm": 112, "energy": 0.7, "lead": 0, "seconds": 60, "start": 0, "raw": True, "duration": 400, **sc}
+    r = subprocess.run(["node", "--no-warnings", str(HARNESS), str(MASCOT / "music-dance.js"), str(MASCOT / "jambot-mascot.glb"), json.dumps(sc)], capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stderr[-2500:]
+    return json.loads(r.stdout)
+
+
+@pytest.fixture(scope="module")
+def songs():
+    with ThreadPoolExecutor(5) as ex:
+        return dict(zip(SONGS, ex.map(lambda s: _play(meta={"genre": s[0]}, bpm=s[1], energy=s[2]), SONGS.values())))
+
+
+@pytest.fixture(scope="module")
+def alone():
+    """every dance held for two rounds: on him as he is shown, and the bare recording"""
+    jobs = [(n, bare) for n in CLIPS for bare in (False, True)]
+    with ThreadPoolExecutor(5) as ex:
+        return dict(zip(jobs, ex.map(lambda j: _play(force="cap:" + j[0], bpm=CLIPS[j[0]]["bpm"], lead=3, seconds=round(2 * CLIPS[j[0]]["beats"] * 60 / CLIPS[j[0]]["bpm"]), bare=j[1]), jobs)))
+
+
+def test_the_file_holds_only_dances_for_his_skeleton():
+    d, m = _json(DANCES_GLB), _json(MASCOT / "jambot-mascot.glb")
+    assert not d.get("meshes") and not d.get("images") and not d.get("materials")
+    assert {a["name"] for a in d["animations"]} == set(CLIPS)
+    joints = {m["nodes"][i]["name"] for i in m["skins"][0]["joints"]}
+    for a in d["animations"]:
+        assert {d["nodes"][c["target"]["node"]]["name"] for c in a["channels"]} <= joints
+        assert {c["target"]["path"] for c in a["channels"]} <= {"rotation", "translation"}
+        length = max(d["accessors"][s["input"]]["max"][0] for s in a["samplers"])
+        assert abs(length - CLIPS[a["name"]]["beats"] * 60 / CLIPS[a["name"]]["bpm"]) < 0.02, a["name"]      # whole bars at its tempo
+    assert DANCES_GLB.stat().st_size < 700_000
+
+
+def test_most_of_a_song_is_a_real_dancers_movement(songs):
+    for k, r in songs.items():
+        cap = r["capture"]
+        assert sum(bool(c) for c in cap) / len(cap) > 0.5, k
+        assert len(set(cap) - {""}) >= 2, (k, set(cap))
+    # and not the whole of it: his own moves (hands up, claps, pointing) come between
+    assert all(any(not c for c in r["capture"]) for r in songs.values())
+
+
+def test_the_dance_is_on_the_beat(songs):
+    for k, r in songs.items():
+        off = sorted(abs(x) for x in r["offbeat"] if x is not None)
+        assert len(off) > 500 and off[int(len(off) * 0.95)] < 0.06, (k, off[int(len(off) * 0.95)])      # beats
+
+
+def test_nothing_snaps_where_two_dances_meet(songs):
+    legs = ("LeftLeg", "RightLeg", "LeftFoot", "RightFoot", "Hips", "Head")
+    for k, r in songs.items():
+        cap = r["capture"]
+        for i in (i for i in range(1, len(cap)) if cap[i] != cap[i - 1]):
+            for j in range(max(1, i - 2), min(len(cap), i + 25)):
+                for n in legs:
+                    a, b = r["pos"][n][j - 1], r["pos"][n][j]
+                    assert sum((x - y) ** 2 for x, y in zip(a, b)) ** 0.5 < 0.13, (k, n, cap[i - 1], cap[i], j - i)
+
+
+def test_he_does_what_the_dancer_did(alone):
+    for n in CLIPS:
+        shown, bare = alone[n, False], alone[n, True]
+        for j in ("LeftLeg", "RightLeg", "LeftFoot", "RightFoot", "Head"):
+            gap = sorted(sum((x - y) ** 2 for x, y in zip(p, q)) ** 0.5 for p, q in zip(shown["pos"][j], bare["pos"][j]))
+            assert gap[int(len(gap) * 0.95)] < 0.05, (n, j, gap[int(len(gap) * 0.95)])
+        # planted feet drift no more than the dancer's own did (he pivots and rolls over the ball of the foot)
+        assert shown["metrics"]["planted_drift_max_cm"] <= bare["metrics"]["planted_drift_max_cm"] + 1.0, n
+
+
+def test_credit_for_the_recordings():
+    t = (MASCOT / "NOTICE-dances.md").read_text(encoding="utf-8")
+    assert "10.5281/zenodo.5838178" in t and "CC BY 4.0" in t and "Wallace" in t and "creativecommons.org/licenses/by/4.0" in t
+    assert "changes" in t.lower()      # the licence asks to say that the material was changed

@@ -233,19 +233,19 @@ def test_tempo_matching_is_inside_a_natural_range_and_folds_octaves():
     out = _node(
         f"""
 import assert from 'node:assert/strict';
-import {{ captureRate }} from 'file://{DANCE_JS}';
-for (const clip of ['dance_hiphop', 'dance_groove', 'dance_goofy']) {{
-  for (let bpm = 50; bpm <= 200; bpm += 3) {{
-    const r = captureRate(clip, bpm, 'dance');
-    assert.ok(r >= 0.8 - 1e-9 && r <= 1.3 + 1e-9, clip + ' ' + bpm + ' -> ' + r);
-    const c = captureRate(clip, bpm, 'chill');
-    assert.ok(c >= 0.75 - 1e-9 && c <= 1.0 + 1e-9, 'chill ' + bpm + ' -> ' + c);
-  }}
+import {{ CLIPS, DANCES, dancesFor, tempoOf }} from 'file://{MASCOT}/dances.js';
+for (const clip of DANCES) for (let bpm = 50; bpm <= 200; bpm += 3) {{
+  const r = tempoOf(clip, bpm, 'dance'); assert.ok(r.rate >= 0.78 && r.rate <= 1.3, clip + ' ' + bpm + ' -> ' + r.rate);
+  if (r.fits) assert.ok(Math.abs(CLIPS[clip].bpm * r.rate - bpm * r.fold) < 1e-6, 'on the beat: ' + clip + ' ' + bpm);
+  const c = tempoOf(clip, bpm, 'chill').rate; assert.ok(c >= 0.75 && c <= 1.1, 'chill ' + bpm + ' -> ' + c);
 }}
-assert.ok(Math.abs(captureRate('dance_hiphop', 92, 'hiphop') - 0.92) < 1e-9);       // 92 bpm vs a cadence of 100
-assert.ok(Math.abs(captureRate('dance_hiphop', 180, 'hiphop') - 0.9) < 1e-9);       // double-time song: half-time dance, not 1.8x
-assert.ok(Math.abs(captureRate('dance_groove', 60, 'dance') - 1.2) < 1e-9);         // 60 bpm ballad-speed dance song: x2 folded
-assert.equal(captureRate('dance_groove', undefined, 'dance'), 1.0);                   // no tempo at all -> recorded speed
+const T = (bpm) => tempoOf('dance_jazz_1', bpm, 'dance');      // danced at 108
+assert.deepEqual(T(108), {{ rate: 1, fold: 1, fits: true }}); assert.equal(T(200).fold, 0.5); assert.equal(T(55).fold, 2);
+assert.equal(tempoOf('dance_jazz_1', undefined, 'dance').rate, 1);      // no tempo at all -> recorded speed
+assert.ok(!tempoOf('dance_hiphop_1', 97, 'dance').fits, 'too slow for this one: it is not offered');
+// whatever the tempo, there is a dance for a club song, and it is on the beat
+for (let bpm = 60; bpm <= 190; bpm++) for (const f of ['hiphop', 'dance']) assert.ok(dancesFor(f, .6, bpm, f).length >= 1, f + ' ' + bpm);
+assert.equal(dancesFor('dance', .2, 112, 'dance').length, 0, 'a quiet moment has no big dance'); assert.equal(dancesFor('ballad', .7, 80, 'chill').length, 0);
 console.log('RATE OK');
 """
     )
@@ -270,13 +270,11 @@ function drive(tel, {{ voice = false, accept = true, steps = 3600, has = () => t
 }}
 // the three takes of the first session (novelty dances) are in nobody's list
 for (const g of ['Hip-Hop', 'Pop', 'Electronic', 'Jazz', 'Rock', 'Reggae']) for (const e of [.3, .6, .9]) {{ const r = drive(T({{ genre: g }}, 110, e)); for (const n of ['dance_hiphop', 'dance_groove', 'dance_goofy']) assert.ok(!r.asked.has(n), g + ' ' + n); assert.ok(!r.moves.has('robot')); }}
-// how a recording is used, shown with those three put in the lists for this test only
-FEEL.hiphop.mid.push('cap:dance_hiphop'); FEEL.hiphop.high.push('cap:dance_hiphop'); FEEL.dance.mid.push('cap:dance_groove'); FEEL.dance.high.push('cap:dance_goofy', 'cap:dance_groove'); FEEL.chill.high.push('cap:dance_groove');
-const hh = drive(T({{ genre: 'Hip-Hop' }}, 92, .7)); assert.ok(hh.asked.has('dance_hiphop')); assert.ok(!hh.asked.has('dance_goofy'));
+const own = (r) => [...r.asked];
+const hh = drive(T({{ genre: 'Hip-Hop' }}, 140, .7)); assert.ok(own(hh).length >= 3, own(hh)); 
 assert.ok(hh.moves.size >= 6, 'two minutes of one song show many moves: ' + [...hh.moves]);
-const pop = drive(T({{ genre: 'Pop' }}, 112, .7)); assert.ok(pop.asked.has('dance_groove')); assert.ok(!pop.asked.has('dance_hiphop'));
-const el = drive(T({{ genre: 'Electronic' }}, 126, .8)); assert.ok(el.asked.has('dance_goofy')); assert.ok(!el.asked.has('dance_hiphop'));
-const jazz = drive(T({{ genre: 'Jazz' }}, 84, .8), {{ steps: 7200 }}); assert.deepEqual([...jazz.asked], ['dance_groove']);
+const pop = drive(T({{ genre: 'Pop' }}, 112, .7)); assert.ok(own(pop).length >= 3, own(pop));
+const jazz = drive(T({{ genre: 'Jazz' }}, 84, .8), {{ steps: 7200 }}); assert.deepEqual(own(jazz).sort(), ['dance_jazz_1', 'dance_slow_1']);
 // the same song quiet and loud is danced differently
 const quiet = drive(T({{ genre: 'Pop' }}, 112, .2)), loud = drive(T({{ genre: 'Pop' }}, 112, .9)); assert.equal(quiet.asked.size, 0, 'no big recorded dance in a quiet song'); assert.ok(loud.moves.has('raise') || loud.moves.has('pump')); assert.ok(!quiet.moves.has('raise') && !quiet.moves.has('pump'));
 for (let s = 1; s <= 25; s++) {{ seed = s * 7919; const q = drive(T({{ genre: 'Pop' }}, 112, .2), {{ steps: 900 }}); assert.equal(q.asked.size, 0, 'draw ' + s + ': a quiet song also opens quietly'); }}
@@ -327,11 +325,11 @@ def test_blends_in_and_out_switches_at_the_loop_and_never_pops():
 # ── wiring: cache busters, versions, credit ─────────────────────────────────────────────────────────────────────────────
 def test_every_changed_file_has_a_fresh_version_in_its_url():
     face = (REPO_ROOT / "src" / "face" / "MascotFullFace.js").read_text()
-    assert "/src/face/mascot/engine.js?v=12" in face and "/src/face/mascot/jambot-mascot.glb?v=6" in face
-    assert 'src/face/MascotFullFace.js?v=10' in (REPO_ROOT / "index.html").read_text()
+    assert "/src/face/mascot/engine.js?v=13" in face and "/src/face/mascot/jambot-mascot.glb?v=6" in face
+    assert 'src/face/MascotFullFace.js?v=11' in (REPO_ROOT / "index.html").read_text()
     assert "const VERSION = 'v4';" in (REPO_ROOT / "static" / "sw.js").read_text()
     eng = "\n".join(p.read_text() for p in sorted(MASCOT.glob("*.js")) if "three-lite" not in p.name)
-    assert "from './music-dance.js?v=5'" in eng and "from './capture-layer.js?v=1'" in eng
+    assert "from './music-dance.js?v=6'" in eng and "from './capture-layer.js?v=2'" in eng and "from './dances.js?v=1'" in eng and "from './body.js?v=3'" in eng
     # every local module the engine imports carries a version (a returning browser must never keep an old dance); three-lite too: one URL, or there would be two copies of three
     for m in re.finditer(r"from '(\./[^']+)'", eng):
         assert "?v=" in m.group(1), f"unversioned import {m.group(1)}"

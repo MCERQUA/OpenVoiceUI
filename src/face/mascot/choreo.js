@@ -263,20 +263,36 @@ export function candidates(N, feel, soft) {
   return N.energy > 0.68 ? F.high : N.energy > 0.3 ? F.mid : F.low;
 }
 
+/** parts of a song that no big dance belongs in */
+const QUIET = new Set(['intro', 'build', 'breakdown', 'solo', 'outro']);
+
 export class Choreo {
   constructor() {
     this.a = makePose(); this.b = makePose(); this.t = makePose(); this.p = makePose(); this.t2 = makePose(); this.pw = 0; this.out = new PoseSpring();
-    this.cur = null; this.prev = null; this.x = 1; this.recent = []; this.until = -1; this.key = ''; this.forced = ''; this.time = 0; this.seed = Math.random() * 10; this.n = 0;
+    this.cur = null; this.prev = null; this.x = 1; this.recent = []; this.danced = []; this.under = ''; this.underTill = 0; this.until = -1; this.key = ''; this.forced = ''; this.time = 0; this.seed = Math.random() * 10; this.n = 0;
     this.c = { b: 0, m: 1, a: 1, e: 0.5, build: 0, w1: 0, w2: 0, v1: 0, v2: 0, seed: 0, pb: 0, word: 0, amp: 0, slow: false, fast: false, soft: false, solo: false, lead: '', hit: 0, left: 1e9 };
   }
   /** name of the recorded dance the current move wants, or '' */
-  get capture() { return this.cur && this.cur.name.startsWith('cap:') ? this.cur.name.slice(4) : ''; }
+  get capture() { return this.under && this.pw > 0.02 ? this.under : this.cur && this.cur.name.startsWith('cap:') ? this.cur.name.slice(4) : ''; }
   get move() { return this.pw > 0.5 ? 'perform' : this.cur ? this.cur.name : ''; }
   /** hold one move; 'g:<gesture>' holds one of the performer's gestures (perf: set by music-dance.js) */
   force(name) { if (this.perf && this.perf.hold(String(name).startsWith('g:') ? name.slice(2) : '')) { this.forced = ''; return true; } this.forced = MOVES[name] || String(name).startsWith('cap:') ? name : ''; this.until = -1; this.key = ''; return !!this.forced; }
 
-  pick(N, feel, soft, canCapture) {
+  /** a recorded dance out of [name, weight], the longer ago he did it the likelier; '' = none fits */
+  recorded(list, last) {
+    const w = list.map(([n, v]) => { const i = this.danced.lastIndexOf(n), ago = i < 0 ? 5 : this.danced.length - 1 - i; return n === last && list.length > 1 ? 0 : v * (0.06 + ago * ago); });
+    let r = Math.random() * w.reduce((a, b) => a + b, 0); for (let i = 0; i < list.length; i++) { r -= w[i]; if (r < 0) return list[i][0]; }
+    return list.length ? list[list.length - 1][0] : '';
+  }
+
+  pick(N, feel, soft, canCapture, dances) {
     if (this.forced && !(this.forced.startsWith('cap:') && !canCapture(this.forced.slice(4)))) return this.forced;
+    // most of the time a real dancer's moves; between them his own: hands up, claps, pointing, the instruments of the song
+    if (dances && !N.lead && !QUIET.has(N.kind)) {
+      const list = dances(false).filter(([n]) => canCapture(n));
+      if (this.under && list.some(([n]) => n === this.under)) return 'cap:' + this.under;      // the words stop, the body goes on dancing
+      if (list.length && Math.random() < 0.7) return 'cap:' + this.recorded(list, this.danced[this.danced.length - 1]);
+    }
     let list = candidates(N, feel, soft).filter((m) => (m.startsWith('cap:') ? canCapture(m.slice(4)) && !this.recent.slice(-3).some((r) => r.startsWith('cap:')) : MOVES[m]));
     if (!list.length) list = ['groove'];
     // the longer ago he did it, the likelier
@@ -285,7 +301,10 @@ export class Choreo {
     return list[list.length - 1];
   }
 
-  /** N: SongContext.now;  s: { feel, slow, soft, word, amp, canCapture(name), perf: Performer or none }.  Returns the eased Pose. */
+  _danced(n) { this.danced.push(n); if (this.danced.length > 6) this.danced.shift(); }
+
+  /** N: SongContext.now;  s: { feel, slow, soft, word, amp, canCapture(name), perf: Performer or none,
+   *  dances(under) -> [name, weight] of the recorded dances that fit, capBeats(name) = its length in song beats, capW: how much of him is one }.  Returns the eased Pose. */
   step(dt, N, s) {
     this.time += dt;
     // nobody dances double time: fast songs are danced at half, very slow ones at double
@@ -302,14 +321,22 @@ export class Choreo {
     const pw = this.pw = perf ? perf.w : 0; if (pw >= 0.999) { this.cur = this.prev = null; this.x = 1; this.key = ''; }      // the song's words have all of him; when they stop he starts something new
     if (pw < 0.999 && (!this.cur || jump || lost || (held && beatEdge && (newKey || b >= this.until)))) {
       this.since = this.time;
-      const name = this.pick(N, s.feel, s.soft, start); this.key = key;
+      const name = this.pick(N, s.feel, s.soft, start, s.dances); this.key = key;
       const long = LEAD[N.lead] === name || name.startsWith('cap:'), bar = Math.floor(b / 4) * 4;
       this.until = bar + (long ? 16 : Math.random() < 0.3 ? 4 : 8) + (newKey ? 0 : 0); if (this.until <= b + 1.5) this.until += 4;
+      if (name.startsWith('cap:') && s.capBeats) this.until = bar + s.capBeats(name.slice(4)) * f;      // to the end of the dance
       this.prev = this.cur; this.x = this.prev ? 0 : 1; this.xb = b; this.n++;
       const same = this.prev && this.prev.name === name;
       this.cur = { name, m: same ? -this.prev.m : (Math.random() < 0.5 ? 1 : -1), a: 0.85 + Math.random() * 0.3, v1: Math.random(), v2: Math.random(), seed: Math.random() * 10, b0: b };
       if (name === 'airGuitar' && same) this.cur.m = this.prev.m;
-      this.recent.push(name); if (this.recent.length > 8) this.recent.shift();
+      this.recent.push(name); if (this.recent.length > 8) this.recent.shift(); if (name.startsWith('cap:')) this._danced(name.slice(4));
+    }
+    // while his hands perform the words, a recorded dance is the body under them
+    if (pw <= 0.02 || !s.dances || N.lead) this.under = '';
+    else if (!this.under || !can(this.under) || b >= this.underTill || jump) {
+      const now = this.cur && this.cur.name.startsWith('cap:') ? this.cur.name.slice(4) : '', list = s.dances(true).filter(([n]) => can(n));
+      this.under = !this.under && list.some(([n]) => n === now) ? now : this.recorded(list, this.under);
+      if (this.under) { this.underTill = Math.floor(b / 4) * 4 + s.capBeats(this.under) * f * (list.length > 1 ? 1 : 4); this._danced(this.under); }
     }
     // the change-over takes about a beat and a half
     if (this.x < 1) this.x = clamp((b - this.xb) / 1.5, 0, 1); if (this.x >= 1) this.prev = null;
@@ -322,6 +349,7 @@ export class Choreo {
       c.b = b + 0.018 * wander(this.time * 2.1, q.seed + 2);
       fn(o, c); return o;
     };
+    c.cap = s.capW || 0;
     let t = this.a; if (this.cur) run(t, this.cur); else c.b = b;
     if (this.prev) { run(this.b, this.prev); t = mix(this.t, this.b, this.a, sm(this.x)); }
     if (pw > 0) { c.m = 1; c.a = 0.72 + 0.5 * c.e; c.w1 = wander(this.time, this.seed); c.w2 = wander(this.time * 0.8, this.seed + 5); c.b = b; perf.write(this.p, c, dt); t = this.cur ? mix(this.t2, t, this.p, pw) : this.p; }
