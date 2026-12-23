@@ -36,7 +36,7 @@ MAX_ADDED_BYTES = 320_000      # three dances (rev11) + normal / roughness maps 
 # sha256 of the 65 joints (translation, rotation, scale, parent) of the rev10 GLB: the skeleton and rest pose the dances are baked on.
 # The finger joints are compared without their lengths: rev13 has hands of a natural size, the clips only turn those joints.
 REV10_NODES_SHA256 = "58ed3c3834361bec3921223e0e5b50b6303b2102e541b67419894dd510b20286"
-DANCES = ("dance_hiphop", "dance_groove", "dance_goofy")
+DANCES = ("dance_hiphop", "dance_groove", "dance_goofy")      # the three takes of the first session: still in the file, retired
 JOINTS_65 = 65
 
 SCENARIOS = {
@@ -181,7 +181,7 @@ def test_glb_stays_loadable_by_three_lite_and_small():
 # ── not rigid, and the control that proves the check can fail ──────────────────────────────────────────────────────────
 @pytest.mark.parametrize("scenario", ["hiphop", "groove", "goofy", "chill"])
 def test_captured_dance_moves_the_whole_body(scenario):
-    expect = {"hiphop": "dance_hiphop", "groove": "dance_groove", "goofy": "dance_goofy", "chill": "dance_groove"}[scenario]
+    expect = {"hiphop": "dance_hiphop_2", "groove": "dance_funk_1", "goofy": "dance_lock_1", "chill": "dance_slow_2"}[scenario]
     # rev12: a recorded dance is one of many moves the director features; hold it here to measure it
     r = _harness(str(DANCE_JS), scenario, json.dumps({"force": f"cap:{expect}"}))
     assert set(r["capture"]) == {expect}, r["capture"][:3]
@@ -198,6 +198,14 @@ def test_control_the_rev10_dance_is_rigid_and_fails_the_same_limits(scenario):
     assert any(x.startswith("spine_bend_range_deg") for x in bad) or any(x.startswith("hips_range_y_cm") for x in bad)
 
 
+def test_the_harness_refuses_the_retired_takes_as_the_engine_does():
+    for name in DANCES:
+        r = _harness(str(DANCE_JS), "groove", json.dumps({"force": f"cap:{name}", "lead": 0, "seconds": 6}))
+        assert name not in set(map(str, r["capture"])), name
+    r = _harness(str(DANCE_JS), "groove", json.dumps({"force": "cap:dance_jazz_1", "lead": 3, "seconds": 6}))
+    assert set(r["capture"]) == {"dance_jazz_1"}      # control: a dance he does do is taken the same way
+
+
 def test_no_second_pelvis_sway_on_top_of_a_captured_dance():
     """while a recorded dance plays the director's own Pose is still: no second body, no arms on top of the recording"""
     out = _node(
@@ -206,7 +214,7 @@ import assert from 'node:assert/strict';
 import {{ Choreo }} from 'file://{MASCOT}/choreo.js';
 const N = (beat) => ({{ beat, tempo: 100, exact: false, energy: 0.8, kind: 'hook', next: '', toNext: 9, build: 0, lead: '', hit: 0, sing: false, left: 60, sec: 0, section: '', down: 0 }});
 const run = (name) => {{ const c = new Choreo(); c.force(name); let m = 0; for (let i = 0; i < 240; i++) {{ const P = c.step(1 / 30, N(i / 18), {{ feel: 'dance', slow: false, soft: false, word: 0, amp: 0, canCapture: () => true }}); if (i > 60) m = Math.max(m, Math.abs(P.px), Math.abs(P.py), P.L_w, P.R_w); }} return m; }};
-assert.ok(run('cap:dance_goofy') < 0.02, 'pose on top of a recording: ' + run('cap:dance_goofy'));
+assert.ok(run('cap:dance_jazz_1') < 0.02, 'pose on top of a recording: ' + run('cap:dance_jazz_1'));
 assert.ok(run('stepTouch') > 0.05, 'control: a move of its own does move');
 console.log('PELVIS OK');
 """
@@ -224,7 +232,7 @@ def test_the_engine_layer_leaves_a_recorded_dance_as_it_was_recorded():
         b = _harness(str(DANCE_JS), "groove", json.dumps({**kw, "bare": True}))["pos"]
         return max(max(abs(x - y) for x, y in zip(p, q)) for n in names for p, q in zip(a[n], b[n])) * 100
 
-    assert worst("cap:dance_groove") < 6.5      # cm: at most the carried foot offset, nothing on arms or spine
+    assert worst("cap:dance_groove_1") < 6.5      # cm: at most the carried foot offset, nothing on arms or spine
     assert worst("raise") > 20                  # control: a move of his own does change the joints
 
 
@@ -301,12 +309,12 @@ console.log('CLIPS OK');
 
 
 def test_blends_in_and_out_switches_at_the_loop_and_never_pops():
-    # 40 s: groove -> goofy at frame 450 -> groove at 900 -> voice turn 1000-1060 -> music off at 1100
-    ev = [{"at": 450, "force": "cap:dance_goofy"}, {"at": 900, "force": "cap:dance_groove"}, {"at": 1100, "set": {"active": False}}]
-    r = _harness(str(DANCE_JS), "groove", json.dumps({"lead": 0, "seconds": 44, "force": "cap:dance_groove", "events": ev, "voice": [[1000, 1060]]}))
+    # 40 s: funk -> lock at frame 450 -> funk at 900 -> voice turn 1000-1060 -> music off at 1100
+    ev = [{"at": 450, "force": "cap:dance_lock_1"}, {"at": 900, "force": "cap:dance_funk_1"}, {"at": 1100, "set": {"active": False}}]
+    r = _harness(str(DANCE_JS), "groove", json.dumps({"lead": 0, "seconds": 44, "force": "cap:dance_funk_1", "events": ev, "voice": [[1000, 1060]]}))
     caps = [c for c in r["capture_all"]]
     seq = [caps[0]] + [c for i, c in enumerate(caps[1:], 1) if c != caps[i - 1]]
-    assert seq[:3] == ["dance_groove", "dance_goofy", "dance_groove"], seq
+    assert seq[:3] == ["dance_funk_1", "dance_lock_1", "dance_funk_1"], seq
     w = r["weight_all"]
     assert w[0] == 0 or w[0] < 0.05
     assert max(w) == 1.0
@@ -326,11 +334,11 @@ def test_blends_in_and_out_switches_at_the_loop_and_never_pops():
 # ── wiring: cache busters, versions, credit ─────────────────────────────────────────────────────────────────────────────
 def test_every_changed_file_has_a_fresh_version_in_its_url():
     face = (REPO_ROOT / "src" / "face" / "MascotFullFace.js").read_text()
-    assert "/src/face/mascot/engine.js?v=17" in face and "/src/face/mascot/jambot-mascot.glb?v=6" in face
-    assert 'src/face/MascotFullFace.js?v=15' in (REPO_ROOT / "index.html").read_text()
+    assert "/src/face/mascot/engine.js?v=18" in face and "/src/face/mascot/jambot-mascot.glb?v=6" in face
+    assert 'src/face/MascotFullFace.js?v=16' in (REPO_ROOT / "index.html").read_text()
     assert "const VERSION = 'v4';" in (REPO_ROOT / "static" / "sw.js").read_text()
     eng = "\n".join(p.read_text() for p in sorted(MASCOT.glob("*.js")) if "three-lite" not in p.name)
-    assert "from './music-dance.js?v=9'" in eng and "from './capture-layer.js?v=2'" in eng and "from './dances.js?v=2'" in eng and "from './body.js?v=3'" in eng
+    assert "from './music-dance.js?v=10'" in eng and "from './capture-layer.js?v=2'" in eng and "from './dances.js?v=2'" in eng and "from './body.js?v=3'" in eng
     # every local module the engine imports carries a version (a returning browser must never keep an old dance); three-lite too: one URL, or there would be two copies of three
     for m in re.finditer(r"from '(\./[^']+)'", eng):
         assert "?v=" in m.group(1), f"unversioned import {m.group(1)}"

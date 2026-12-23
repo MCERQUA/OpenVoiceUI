@@ -12,6 +12,7 @@ import { CaptureLayer } from '../../src/face/mascot/capture-layer.js';
 import { BodyLayer } from '../../src/face/mascot/body.js';
 import { ArmLayer } from '../../src/face/mascot/limbs.js';
 import { ContactLayer } from '../../src/face/mascot/contact.js';
+import { RETIRED } from '../../src/face/mascot/dances.js?v=2';
 import fs from 'node:fs';
 const ENGINE = fs.readFileSync(new URL('../../src/face/mascot/engine.js', import.meta.url), 'utf8');
 
@@ -46,7 +47,7 @@ const loader = new T.GLTFLoader(); loader.setMeshoptDecoder(T.MeshoptDecoder);
 const gltf = await new Promise((res, rej) => loader.parse(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength), '', res, rej));
 const model = gltf.scene, bones = {};
 model.traverse((o) => { if (o.isBone) bones[o.name] = o; });
-const clips = new Map(gltf.animations.map((c) => [c.name, c]));
+const clips = new Map(gltf.animations.filter((c) => !RETIRED.includes(c.name)).map((c) => [c.name, c]));      // as engine.js Rig.load
 // the recorded dances: a file of their own beside the model, animation only
 { const f = new URL('../../src/face/mascot/jambot-dances.glb', import.meta.url); if (fs.existsSync(f)) { const b = fs.readFileSync(f), g = await new Promise((res, rej) => loader.parse(b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength), '', res, rej)); for (const c of g.animations) clips.set(c.name, c); } }
 const mixer = new T.AnimationMixer(model);
@@ -108,10 +109,10 @@ if (sc.weights) {      // the helper bones' share of the skin
 const HINGE = Object.fromEntries(['Left', 'Right'].map((s) => { const f = new T.Vector3(0, 1, 0).applyQuaternion(bones[s + 'ForeArm'].quaternion.clone()); const m = []; model.traverse((o) => { if (o.isSkinnedMesh && !m.length && o.skeleton.bones.includes(bones[s + 'Arm'])) m.push(o.skeleton); }); const k = m[0], a = k.boneInverses[k.bones.indexOf(bones[s + 'Arm'])], b = k.boneInverses[k.bones.indexOf(bones[s + 'ForeArm'])], q = new T.Quaternion(); a.clone().multiply(b.clone().invert()).decompose(new T.Vector3(), q, new T.Vector3()); f.set(0, 1, 0).applyQuaternion(q); return [s, new T.Vector3(0, 1, 0).cross(f).normalize()]; }));
 const LAST = {};
 // the same pose solved by a layer that remembers nothing: degrees between its hand and the one shown
-function fresh() { return arms.arms.map((a) => { const sv = [a.up, a.lo, a.hd, a.th, a.u0, a.u1, a.f1, a.f2].map((b) => [b, b.quaternion.clone()]), st = { roll: a.roll, at: a.at, live: a.live, stats: { ...a.stats } }; for (const [b, q] of before[a.s]) b.quaternion.copy(q); a.up.updateMatrixWorld(true); a.live = false; a.roll = 0; arms.arm(a, 0); const t = a.stats.twist; Object.assign(a, st); for (const [b, q] of sv) b.quaternion.copy(q); a.up.updateMatrixWorld(true); return Math.abs(t - a.stats.twist); }); }
+function fresh() { return arms.arms.map((a) => { const sv = [a.up, a.lo, a.hd, a.th, a.u0, a.u1, a.u2, a.f1, a.f2].map((b) => [b, b.quaternion.clone()]), st = { roll: a.roll, at: a.at, live: a.live, stats: { ...a.stats } }; for (const [b, q] of before[a.s]) b.quaternion.copy(q); a.up.updateMatrixWorld(true); a.live = false; a.roll = 0; arms.arm(a, 0); const t = a.stats.twist; Object.assign(a, st); for (const [b, q] of sv) b.quaternion.copy(q); a.up.updateMatrixWorld(true); return Math.abs(t - a.stats.twist); }); }
 const before = {};
 function readArms() {
-  const D = 180 / Math.PI, at = (n) => new T.Vector3().setFromMatrixPosition(bones[n].matrixWorld), o = { wrist: [], turn: [], hinge: [], thumb: [] };
+  const D = 180 / Math.PI, at = (n) => new T.Vector3().setFromMatrixPosition(bones[n].matrixWorld), o = { wrist: [], turn: [], hinge: [], thumb: [], tuck: arms ? arms.arms.map((a) => +(a.tuck || 0).toFixed(4)) : [], tip: [], past: [] };
   for (const [s, g] of [['Left', 1], ['Right', -1]]) {
     const A = at(s + 'Arm'), E = at(s + 'ForeArm'), W = at(s + 'Hand'), u = E.clone().sub(A).normalize(), f = W.clone().sub(E).normalize(), q = new T.Quaternion().setFromRotationMatrix(new T.Matrix4().extractRotation(bones[s + 'Hand'].matrixWorld)), hd = new T.Vector3(0, 1, 0).applyQuaternion(q), palm = new T.Vector3(0, 0, 1).applyQuaternion(q), h = u.clone().cross(f), bent = Math.asin(Math.min(1, h.length())) * D > 25; h.normalize();
     o.wrist.push(f.angleTo(hd) * D);
@@ -119,6 +120,8 @@ function readArms() {
     // the palm's turn: bring the hand back in line with the forearm, then read the palm around it
     palm.applyQuaternion(new T.Quaternion().setFromUnitVectors(hd, f)); const n = h.clone().multiplyScalar(g); o.turn.push(bent ? Math.atan2(new T.Vector3().crossVectors(n, palm).dot(f), n.dot(palm)) * D : (LAST[s] || 0)); LAST[s] = o.turn[o.turn.length - 1];
     { const i1 = at(s + 'HandIndex1'), ac = i1.clone().sub(at(s + 'HandPinky1')).normalize(); o.thumb.push(at(s + 'HandThumb4').sub(i1).dot(ac) * 100); }      // cm the thumb's tip stands out beside the index finger
+    // the thumb's tip in its own hand's frame (cm), and how far it is past the middle plane of the other hand, where that hand is (cm; 0 = not)
+    { const tip = at(s + 'HandThumb4'), other = tip.clone().applyMatrix4(bones[(g > 0 ? 'Right' : 'Left') + 'Hand'].matrixWorld.clone().invert()).multiplyScalar(100); o.tip.push(tip.applyMatrix4(bones[s + 'Hand'].matrixWorld.clone().invert()).multiplyScalar(100).toArray().map((x) => +x.toFixed(2))); o.past.push(Math.abs(other.x) < 6 && other.y > -2 && other.y < 16 && Math.abs(other.z) < 6 ? +Math.max(0, -other.z).toFixed(2) : 0); }
   }
   return o;
 }
@@ -156,6 +159,7 @@ for (let k = 0; k < lead + meas; k++) {
     if (!sc.bare && dance.performer) dance.performer.applyFingers(body, P, dance.danceW);
     if (arms) { model.updateMatrixWorld(true); if (sc.fresh) for (const a of arms.arms) before[a.s] = [a.up, a.lo, a.hd, a.th].map((b) => [b, b.quaternion.clone()]); if (touch && !sc.noContact) touch.apply(dt, { clip: sc.shot || '', weight: rig.oneShot ? rig.oneShot.getEffectiveWeight() : 0, flat: P.flat, clap: P.clap }); arms.update(dt); if (touch && !sc.noContact) for (let i = 0; i < 2 && touch.settle(); i++) arms.update(0, true); if (sc.contact) { const m = touch.measure(); (out.touch || (out.touch = [])).push({ palms: +(m.palms * 100).toFixed(2), hip: m.hip.map((x) => +(x * 100).toFixed(2)), pair: +m.pair.toFixed(3), hipW: m.hipW.map((x) => +x.toFixed(3)), clap: +(P.clap || 0).toFixed(3) }); } if (sc.twice) arms.update(0, true); if (sc.fresh) (out.fresh || (out.fresh = [])).push(fresh()); }
     if (sc.arms) { model.updateMatrixWorld(true); (out.joints || (out.joints = [])).push(readArms()); }
+    if (sc.arms && dance.performer) { const Q = dance.performer, c = Q.cur; (out.sign || (out.sign = [])).push(c && dance.choreo.pw > 0.5 ? [c.g, c.m, +(Q.t - c.h).toFixed(3)] : null); }      // the sign, the hand that leads it (+1 left), seconds since it landed
     (out.move || (out.move = [])).push(dance.choreo.move);
   } else if (dance.danceW > 0.004) dance.applyPose(rig, X, Y, Z);
   model.updateMatrixWorld(true);

@@ -7,6 +7,7 @@
  *   - turning the palm happens along the forearm (elbow end still, cuff all the way), not in the elbow and not in the wrist;
  *   - a hand turns, bends and tilts only as far as a hand can, softly near the end;
  *   - the sleeve head at the shoulder does not wring with the upper arm.
+ * In a counting sign the thumb lies across the palm, its end joints only a little bent (hooked forward it looks like a stump).
  * The turning along the limbs needs helper bones: they and their share of the skin weights are added to the loaded model here, once.
  */
 import { Vector3, Quaternion, Matrix4, BufferAttribute } from './three-lite.min.js?v=2';
@@ -21,6 +22,12 @@ const THUMB_OUT = 32;
 /** how far a thumb is folded (degrees at its middle joint) when `c` is asked for: in a loose hand it stays nearly straight, a fist (or a
  *  sign that lays it across the palm) gets all of it. The recorded hands fold it a little with the fingers, which looks squeezed */
 export const thumbFold = (c) => (c <= 8 ? c : 8 + (c - 8) * sstep(c, 15, 34));
+/** the thumb of a counting sign (two, three, four; hands.js says which hand and how far), across the palm: how its root is turned (rotation
+ *  vector in degrees, right hand; the left one mirrored) and how far its two end joints still bend */
+const TUCK = { root: [12, 8, 15], mid: 16, tip: 12 };
+/** how much of the upper arm's roll the helpers in the shoulder's sleeve share out: all of it up to `from` degrees. Straight behind (180)
+ *  the two ways round meet, so between the two it runs back to nothing in a straight line. The dances reach 164 */
+export const sharedRoll = (roll, from = 165) => { const m = Math.abs(roll), l = from * DEG; return m <= l ? roll : Math.sign(roll) * l * Math.max(0, Math.PI - m) / (Math.PI - l); };
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const sstep = (v, a, b) => { const u = clamp((v - a) / (b - a), 0, 1); return u * u * (3 - 2 * u); };
 /** 0..1 stays as it is up to 0.7, then runs into 1 without a corner */
@@ -59,7 +66,7 @@ export class ArmLayer {
       const up = B[s + 'Arm'], lo = B[s + 'ForeArm'], hd = B[s + 'Hand']; if (!up || !lo || !hd) return;
       const help = (p, n) => { const b = new p.constructor(); b.name = p.name + 'Turn' + n; p.add(b); return b; };
       const a = { s, sg: i ? -1 : 1, up, lo, hd, th: B[s + 'HandThumb1'], th2: B[s + 'HandThumb2'], th3: B[s + 'HandThumb3'], u0: help(up, 0), u1: help(up, 1), u2: help(up, 2), f1: help(lo, 1), f2: help(lo, 2),
-        restUp: rest(up), restLo: rest(lo), restHd: rest(hd), lenU: lo.position.length(), lenF: hd.position.length(), hinge: new Vector3(), bend: 0, inUp: new Quaternion(), roll: 0, at: 0, tw0: 0, live: false, stats: { twist: 0, flex: 0, tilt: 0 } };
+        restUp: rest(up), restLo: rest(lo), restHd: rest(hd), lenU: lo.position.length(), lenF: hd.position.length(), hinge: new Vector3(), bend: 0, inUp: new Quaternion(), roll: 0, at: 0, tw0: 0, live: false, tuck: 0, stats: { twist: 0, flex: 0, tilt: 0 } };
       // the hinge as the sleeve was cut: across the slight bend of the bind pose
       const f = new Vector3(0, 1, 0).applyQuaternion(a.restLo); a.bend = Math.acos(clamp(f.y, -1, 1)); a.hinge.crossVectors(Y, f).normalize();
       a.inUp.setFromRotationMatrix(this.m.makeBasis(a.hinge, Y, new Vector3().crossVectors(a.hinge, Y))).invert();
@@ -81,9 +88,28 @@ export class ArmLayer {
   /** the neutral hand for a forearm along f, folded around hinge h: fingers on, palm to the body's middle */
   neutral(a, h, f, out) { const n = this.v[6].copy(h).multiplyScalar(a.sg).addScaledVector(f, -f.dot(h) * a.sg).normalize(); return out.setFromRotationMatrix(this.m.makeBasis(this.v[7].crossVectors(f, n), f, n)); }
 
+  /** the thumb out of the palm; folded away, or in a counting sign across it (TUCK) */
+  thumb(a) {
+    const q = this.q; let cl = 10;
+    if (a.th2) {
+      const was = turnX(a.th2.quaternion) / DEG; cl = thumbFold(was);
+      const to = cl - Math.max(0, cl - TUCK.mid) * a.tuck;
+      if (Math.abs(to - was) > 0.01) a.th2.quaternion.multiply(q[6].setFromAxisAngle(X, (to - was) * DEG));
+      const w3 = a.th3 ? turnX(a.th3.quaternion) : 0;
+      if (w3 > 0 && (cl < was - 0.01 || a.tuck > 0)) { const c3 = cl < was ? w3 * cl / was : w3, t3 = c3 - Math.max(0, c3 - TUCK.tip * DEG) * a.tuck; a.th3.quaternion.multiply(q[6].setFromAxisAngle(X, t3 - w3)); }
+    }
+    q[7].setFromAxisAngle(Z, a.sg * THUMB_OUT * (1 - 0.6 * sstep(cl, 16, 40)) * DEG);
+    if (a.tuck > 0) { const [x, y, z] = TUCK.root, v = this.v[6].set(x, -a.sg * y, -a.sg * z), n = v.length(); q[7].slerp(q[6].setFromAxisAngle(v.divideScalar(n), n * DEG), a.tuck); }
+    a.th.quaternion.multiply(q[7]);
+  }
+
   /** again: the elbows and wrists were moved after this layer had its turn; put the arms right once more, palms and thumbs as they are */
   update(dt, again) {
-    for (const a of this.arms) this.arm(a, dt || 0, again);
+    const across = this.rig.thumbAcross;      // hands.js FingerLayer: how far this frame's hand shape lays each thumb across the palm
+    for (const a of this.arms) {
+      const h = a.sg > 0 ? 0 : 1; if (!again) { a.tuck = across ? across[h] : 0; if (across) across[h] = 0; }
+      this.arm(a, dt || 0, again);
+    }
   }
 
   arm(a, dt, again) {
@@ -112,16 +138,10 @@ export class ArmLayer {
     // the skin along the way
     const d = tw - a.tw0; a.f1.quaternion.setFromAxisAngle(Y, d * 0.5); a.f2.quaternion.setFromAxisAngle(Y, d);
     a.roll = turnY(q[6].copy(a.restUp).invert().multiply(a.up.quaternion));
-    // the roll is let in by thirds: between neighbours the skin turns a third of it, and keeps its thickness. Straight behind (180) the two
-    // ways round meet, so the helpers in between let go there; the dances reach 164
-    const keep = 1 - sstep(Math.abs(a.roll), 168 * DEG, Math.PI);
-    a.u0.quaternion.setFromAxisAngle(Y, -a.roll); a.u1.quaternion.setFromAxisAngle(Y, -a.roll * keep * 2 / 3); a.u2.quaternion.setFromAxisAngle(Y, -a.roll * keep / 3);
-    if (a.th && !again) { let cl = 10;
-      if (a.th2) {
-        const was = turnX(a.th2.quaternion) / DEG; cl = thumbFold(was);
-        if (cl < was - 0.01) { a.th2.quaternion.multiply(q[6].setFromAxisAngle(X, (cl - was) * DEG)); if (a.th3) { const w3 = turnX(a.th3.quaternion); if (w3 > 0) a.th3.quaternion.multiply(q[6].setFromAxisAngle(X, w3 * (cl / was - 1))); } }
-      }
-      a.th.quaternion.multiply(q[6].setFromAxisAngle(Z, a.sg * THUMB_OUT * (1 - 0.6 * sstep(cl, 16, 40)) * DEG)); }
+    // the roll is let in by thirds: between neighbours the skin turns a third of it, and keeps its thickness
+    const sh = sharedRoll(a.roll);
+    a.u0.quaternion.setFromAxisAngle(Y, -a.roll); a.u1.quaternion.setFromAxisAngle(Y, -sh * 2 / 3); a.u2.quaternion.setFromAxisAngle(Y, -sh / 3);
+    if (a.th && !again) this.thumb(a);
     a.up.updateMatrixWorld(true);
   }
 }

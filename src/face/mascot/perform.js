@@ -14,7 +14,7 @@
  * Without word timings (or with guessed ones) nothing is matched to words: live() lets the audible voice trigger delivery only.
  */
 import { makePose, zero, mix } from './pose.js?v=3';
-import { HANDS, OFF, FingerLayer } from './hands.js?v=3';
+import { HANDS, OFF, FingerLayer } from './hands.js?v=4';
 import { CONCEPTS, LIGHT, conceptOf, grave, idiomAt, norm, syllables, stressAt } from './lyric-words.js?v=3';
 import { groove } from './choreo.js?v=5';
 
@@ -271,7 +271,7 @@ export class Performer {
     const t = this.t; this._find(t); const e = this.cur, p = this.prev, D = HANDS[e.g], d = Math.pow(0.5 + 0.5 * Math.cos(c.b * 2 * Math.PI), 1.4);
     const drop = Math.min(D.drop || 0.13, e.T * 0.55), s = sm((t - e.h + e.T) / Math.max(0.08, e.T - drop * 0.6)), W = stroke(t, e.h, e.T, drop, D.soft) * e.k;
     this.gesture = t > e.h - 0.12 ? e.g : p.g; this.word = t > e.h - 0.12 ? e.word : p.word;
-    this._pose(this.a, p, t, d); this._pose(this.b, e, t, d); mix(o, this.a, this.b, s); this.fingers.step(dt, this.a, this.b, s);
+    this._pose(this.a, p, t, d); this._pose(this.b, e, t, d); mix(o, this.a, this.b, s); this.fingers.step(dt, this.a, this.b, s, this.n - this.wrote >= 3);
     // bounces on the words after the hit
     let P = 0, px = 0, last = e.h; for (let i = 0; i < e.pul.length; i++) { const q = e.pul[i]; if (q.t <= last) continue; const g = Math.min(0.26, q.t - last), x = (t - q.t + g) / g; if (x > 0 && x < 1) { P = (x < 0.6 ? sm(x / 0.6) : 1 - Math.pow((x - 0.6) / 0.4, 2)) * q.a; px = q.x * sm(x); } else if (x >= 1 && (i + 1 >= e.pul.length || t < e.pul[i + 1].t - 0.26)) px = q.x; last = q.t; }
     const pre = D.pre, pul = D.pul || this.zeroHand, a = e.m > 0 ? 'L_' : 'R_', b = e.m > 0 ? 'R_' : 'L_', q2 = D.preB || pre;

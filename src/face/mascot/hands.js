@@ -20,11 +20,18 @@ const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const sm = (u) => { u = clamp(u, 0, 1); return u * u * (3 - 2 * u); };
 const osc = (u, hz) => Math.sin(u * PI2 * hz);
 
+/** the counting shapes: beside their open fingers the thumb lies across the palm (limbs.js turns it there). The sign says so itself; read off
+ *  the finger joints it came out different after every dance, and flat hands took it for a count */
+const THUMB_ACROSS = { two: 1, three: 1, four: 1 };
+/** the thumb's way across and back, at most this share of it per second: it has further to travel than a finger bending, and in one or two
+ *  frames it looked like a snap */
+const THUMB_SPEED = 5;
 /** curls: index, middle, ring, pinky, thumb (-0.35 stretched .. 1 closed) */
 export const SHAPES = {
   flat: [0, 0, 0.02, 0.04, 0], open: [-0.2, -0.16, -0.14, -0.2, -0.3], loose: [0.25, 0.32, 0.38, 0.42, 0.2], fist: [1, 1, 1, 1, 1], one: [-0.3, 1, 1, 1, 0.8], two: [-0.25, -0.25, 1, 1, 0.9],
   three: [-0.25, -0.25, -0.2, 1, 0.9], four: [-0.2, -0.2, -0.2, -0.2, 1], horns: [-0.3, 1, 1, -0.3, 0.8], phone: [1, 1, 1, -0.3, -0.35], thumb: [1, 1, 1, 1, -0.45], gun: [-0.3, 1, 1, 1, -0.45],
-  pinch: [0.62, 0.22, 0.12, 0.05, 0.7], cup: [0.45, 0.5, 0.55, 0.6, 0.35], claw: [0.3, 0.3, 0.3, 0.3, 0.1], zero: [0.62, 0.62, 0.62, 0.62, 0.75],
+  pinch: [0.62, 0.22, 0.12, 0.05, 0.7], vee: [-0.25, -0.25, 1, 1, 0.9],      // vee: the fingers of `two`, to the eyes, not a count
+  cup: [0.45, 0.5, 0.55, 0.6, 0.35], claw: [0.3, 0.3, 0.3, 0.3, 0.1], zero: [0.62, 0.62, 0.62, 0.62, 0.75],
 };
 
 /** one hand of a pose; `sh` = finger shape. The Pose keeps the nearest thing its own channels can say (cu, pt). */
@@ -74,7 +81,7 @@ export const HANDS = {
   think: { pre: [0.1, -0.12, 0.08], pul: [0.05, 0, 0.02], hold: 0.55, drop: 0.16, f(o, a, b, m, k, u) { H(o, a, 0.255, 0.14, 0.15, 0.85, -0.75, -0.55, 0.2, -0.62, 0.8, 0.02, 'one'); o.hz += 5 * m; o.hx += 3; } },
   crazy: { pre: [0.08, -0.12, 0.08], hold: 0.6, drop: 0.18, f(o, a, b, m, k, u) { const c = Math.cos(u * PI2 * 2.2), s = osc(u, 2.2); H(o, a, 0.29 + 0.035 * c, 0.19 + 0.04 * s, 0.17, 0.75, -0.6, -0.55, 0.4, -0.25, 0.95, 0.1, 'one'); o.hz -= m * 5 + 3 * osc(u, 1.1); } },
   listen: { pre: [0.12, -0.1, 0.05], pul: [0.03, 0, 0], hold: 0.6, drop: 0.2, f(o, a, b, m) { H(o, a, 0.17, 0.2, 0.05, 0.9, -0.35, -0.1, 0.95, -0.2, 1, 0.05, 'cup'); o.hz += 9 * m; turn(o, -m, 5, 9); o.pz += 0.02; o.s1x += 3; } },
-  look: { pre: [0.12, -0.12, -0.03], pul: [0, 0.02, -0.05], hold: 0.5, drop: 0.2, f(o, a, b, m) { H(o, a, 0.17, 0.02, 0.42, 0.7, -0.35, 0.1, -0.9, -0.75, 0.85, -0.55, 'two'); o.hx += 2; o.pz += 0.015; } },
+  look: { pre: [0.12, -0.12, -0.03], pul: [0, 0.02, -0.05], hold: 0.5, drop: 0.2, f(o, a, b, m) { H(o, a, 0.17, 0.02, 0.42, 0.7, -0.35, 0.1, -0.9, -0.75, 0.85, -0.55, 'vee'); o.hx += 2; o.pz += 0.015; } },
   hush: { pre: [0.1, -0.12, 0.05], hold: 0.6, drop: 0.24, soft: true, f(o, a, b, m) { H(o, a, mid(0.03), -0.035, 0.44, 0.5, -0.5, 0, -0.85, 0.05, 1, -0.45, 'one'); o.hx += 4; o.py -= 0.015; o.shl += 4; o.shr += 4; } },
   talk: { pre: [0.02, 0.02, -0.08], pul: [0, 0.02, -0.03], hold: 0.45, drop: 0.16, f(o, a, b, m, k, u) { H(o, a, 0.12, 0.0, 0.41, 0.6, -0.2, -0.95, 0.1, 0.55, 0.45, 0.7, osc(u, 3.2) > 0 ? 'zero' : 'flat'); o.hy -= 4 * m; } },
   phone: { pre: [0.1, -0.16, 0.08], hold: 0.65, drop: 0.2, f(o, a, b, m) { H(o, a, 0.16, 0.11, 0.19, 0.6, -1, 0, 0.1, -0.12, 0.72, 0.6, 'phone'); o.hz += 9 * m; o.hy += 4 * m; } },
@@ -194,12 +201,13 @@ const X = { x: 1, y: 0, z: 0 };      // (three's setFromAxisAngle reads x y z)
 const FINGERS = ['Index', 'Middle', 'Ring', 'Pinky'];
 /** eased finger curls of both hands: [index, middle, ring, pinky, thumb] left, then right */
 export class FingerLayer {
-  constructor() { this.x = new Float32Array(10); this.t = 0; }
+  constructor() { this.x = new Float32Array(10); this.across = [0, 0]; this.t = 0; }
   /** a, b: the two poses being blended (their hands carry the shape names), s: 0..1, w: how much of the hands is ours */
-  step(dt, a, b, s) {
-    this.t += dt; const e = 1 - Math.exp(-dt * 30);
+  step(dt, a, b, s, fresh) {
+    this.t += dt; const e = 1 - Math.exp(-dt * 30), most = THUMB_SPEED * dt;
     for (let h = 0; h < 2; h++) {
       const k = h ? 'R_sh' : 'L_sh', f = h ? 'R_flut' : 'L_flut', A = SHAPES[a[k]] || SHAPES.loose, B = SHAPES[b[k]] || SHAPES.loose, fl = (a[f] || 0) * (1 - s) + (b[f] || 0) * s;
+      const th = THUMB_ACROSS[b[k]] ? (THUMB_ACROSS[a[k]] || 0) * (1 - s) + s : 0, at = fresh ? 0 : this.across[h] + clamp((th - this.across[h]) * e, -most, most); this.across[h] = Math.abs(th - at) < 0.004 ? th : at;      // on the way to another sign it leaves at once, before the hands meet; fresh: nothing left over from last time
       for (let i = 0; i < 5; i++) { const i5 = h * 5 + i, to = A[i] + (B[i] - A[i]) * s + (fl > 0 && i < 4 ? fl * 0.28 * Math.sin(this.t * 31 + i * 1.9 + h) : 0); this.x[i5] += (to - this.x[i5]) * e; }
     }
   }
@@ -211,6 +219,7 @@ export class FingerLayer {
       const cu = P[k + 'cu'], pt = P[k + 'pt'];
       for (let i = 0; i < 4; i++) { const have = i === 0 ? cu * (1 - pt) - 0.35 * pt : Math.max(cu, pt * 0.95), d = (this.x[h * 5 + i] - have) * W; for (let j = 1; j <= 3; j++) body.local(B[s + 'Hand' + FINGERS[i] + j], X, d * (j === 1 ? 52 : 62)); }
       const d = (this.x[h * 5 + 4] - Math.max(cu, pt * 0.8)) * W; body.local(B[s + 'HandThumb2'], X, d * 26); body.local(B[s + 'HandThumb3'], X, d * 34);
+      (body.rig.thumbAcross || (body.rig.thumbAcross = [0, 0]))[h] = this.across[h] * W;      // for limbs.js, which takes it this frame
     }
   }
 }

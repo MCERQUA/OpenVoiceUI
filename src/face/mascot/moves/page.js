@@ -9,11 +9,11 @@
  * Saving is marks.js: only what changed is sent, and the server merges it. Nothing is kept in the browser.
  */
 import { MOVES, FEEL } from '../choreo.js?v=5';
-import { HANDS } from '../hands.js?v=3';
+import { HANDS } from '../hands.js?v=4';
 import { GESTURES, RESTS } from '../acting.js?v=3';
 import { CLIPS } from '../dances.js?v=2';
 import { CONCEPTS, IDIOMS } from '../lyric-words.js?v=3';
-import { STYLE } from '../perform.js?v=6';
+import { STYLE } from '../perform.js?v=7';
 import { NOTES } from './notes.js';
 import { GROUPS, groupOf, listIds, nextIn, STATES } from './catalog.js';
 import { createMarks, saveLine } from './marks.js';
