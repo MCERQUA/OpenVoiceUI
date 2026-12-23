@@ -78,7 +78,7 @@ def server_processes() -> int:
 # ---------------------------------------------------------------------------
 COUNT_FILE = 'songs.json'
 COUNT_KEEP_S = 2 * 86400     # how old a song can be and still matter
-COUNT_KEEP_ROWS = 2000       # kept by number, not by age: a clock that jumps forward must not drop rows
+COUNT_KEEP_ROWS = 2000       # above this, rows that no longer count are dropped; one that counts never is
 COUNT_DIR = '/app/suno-count'
 MOUNTINFO = '/proc/self/mountinfo'
 _unsaved: list = []      # rows that could not be written yet; still counted, written with the next save
@@ -157,7 +157,20 @@ def _count_read(now: float) -> list:
             if now - st.st_mtime <= COUNT_KEEP_S:
                 raise ValueError('the song count file is damaged')
             rows = []          # too old to hold a song that still counts
-    return list({r['task_id']: r for r in rows + _unsaved}.values())[-COUNT_KEEP_ROWS:]
+    return _count_trim(now, list({r['task_id']: r for r in rows + _unsaved}.values()))
+
+
+def _count_trim(now: float, rows: list) -> list:
+    """Only a list that is too long is cut, and only rows too old to count go, oldest first. A row dated
+    later than the clock is as old as the moment it was first seen. The song log can add rows here, so
+    a cut by position would let it push out the songs the server counted itself."""
+    over = len(rows) - COUNT_KEEP_ROWS
+    if over <= 0:
+        return rows
+    age = {r['task_id']: now - (r['seen'] if r['ts'] > now and r['seen'] else r['ts']) for r in rows}
+    old = sorted((t for t in age if age[t] > COUNT_KEEP_S), key=age.get, reverse=True)
+    drop = set(old[:over])
+    return [r for r in rows if r['task_id'] not in drop]
 
 
 def _count_save(rows: list) -> None:
@@ -165,7 +178,7 @@ def _count_save(rows: list) -> None:
     tmp = f'{path}.{os.getpid()}.tmp'
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, 'w') as f:
-        json.dump(rows[-COUNT_KEEP_ROWS:], f)
+        json.dump(rows, f)
         f.flush()
         os.fsync(f.fileno())
     os.replace(tmp, path)
@@ -175,13 +188,17 @@ def _count_save(rows: list) -> None:
 def count_check(now: float, logged=()) -> list:
     """Asked before money is spent: the counted songs, after proving the count can be written.
     Songs the log holds and the count does not (made before a switch went on) are taken in, so that
-    emptying the log later gives nothing back. A line torn by a crash has no id and is not taken in."""
+    emptying the log later gives nothing back. A line torn by a crash has no id and is not taken in.
+    Raises ValueError when there are more songs than the count can hold: nothing is left out in silence."""
     rows = _count_read(now)
     have = {r['task_id'] for r in rows} | {r['tid'] for r in rows if r['tid']}
     for r in logged:
         if r['task_id'] not in have and not r['task_id'].startswith('broken-') and r['ts'] >= now - COUNT_KEEP_S:
             have.add(r['task_id'])
             rows.append(_count_row(r))
+    rows = _count_trim(now, rows)
+    if len(rows) > COUNT_KEEP_ROWS:
+        raise ValueError('more songs than the count can hold')
     for r in rows:
         if r['ts'] > now and not 0 < r['seen'] <= now:
             r['seen'] = now

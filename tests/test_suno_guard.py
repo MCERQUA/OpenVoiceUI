@@ -221,3 +221,84 @@ def test_guard_fault_refuses_a_client_and_allows_our_own(client, clean, monkeypa
     assert _post(client, 0)[0].status_code == 429
     monkeypatch.setattr(suno, "_RECEIPT_TENANT", "test-dev")
     assert _post(client, 1)[0].status_code == 200
+
+
+# ---------------------------------------------------------------- the log cannot push songs out of the server's count
+def _count_rows(prefix, n, ts):
+    return [{'ts': ts, 'op': 'song', 'task_id': f'{prefix}-{i}', 'rfp': ''} for i in range(n)]
+
+
+def _own_songs(now, n=6):
+    for r in _count_rows('own', n, now - 60):
+        assert suno_limit.count_add(now, r)
+
+
+def _own_left(now):
+    return sum(r['task_id'].startswith('own-') for r in suno_limit._count_read(now))
+
+
+def test_a_flooded_log_does_not_push_out_counted_songs(clean):
+    now = 1_800_000_000.0
+    _own_songs(now)
+    refused = 0
+    for flood in range(6):
+        try:
+            suno_limit.count_check(now, _count_rows(f'fake{flood}', 1000, now - 86400))
+        except ValueError:
+            refused += 1
+    assert refused == 5                      # the first fits, the rest are "cannot check", not a silent cut
+    assert _own_left(now) == 6
+    assert sum(r['task_id'].startswith('own-') for r in suno_limit.count_check(now, [])) == 6
+    assert len(suno_limit._count_read(now)) <= suno_limit.COUNT_KEEP_ROWS
+
+
+def test_a_full_count_still_takes_new_songs_and_then_refuses(clean):
+    now = 1_800_000_000.0
+    _own_songs(now)
+    fill = suno_limit.COUNT_KEEP_ROWS - 6
+    suno_limit.count_check(now, _count_rows('fake', fill, now - 86400))
+    assert suno_limit.count_add(now, _count_rows('own-late', 1, now)[0])
+    assert _own_left(now) == 7
+    with pytest.raises(ValueError):
+        suno_limit.count_check(now, [])
+
+
+def test_a_flood_wears_off(clean):
+    now = 1_800_000_000.0
+    suno_limit.count_check(now, _count_rows('fake', 1500, now - 3600))
+    suno_limit.count_check(now, _count_rows('late', 400, now + 90 * 86400))     # dated far ahead
+    later = now + 3 * 86400
+    _own_songs(later)
+    rows = suno_limit.count_check(later, _count_rows('new', 1000, later - 60))
+    assert len(rows) == suno_limit.COUNT_KEEP_ROWS
+    assert sum(r['task_id'].startswith(('own-', 'new-')) for r in rows) == 1006
+
+
+def test_a_short_list_is_never_cut_by_age(clean):
+    now = 1_800_000_000.0
+    _own_songs(now)
+    assert _own_left(now + 30 * 86400) == 6      # a clock that jumps ahead drops nothing
+
+
+def test_flood_through_the_route_gives_no_extra_song(client, clean, monkeypatch):
+    monkeypatch.setenv('SUNO_GUARD_MODE', 'enforce')
+    monkeypatch.setattr(suno, '_RECEIPT_TENANT', 'acct-a')
+    monkeypatch.setattr('services.suno_client_guard.check', lambda a: None)
+    n = [0]
+
+    def order():
+        n[0] += 1
+        with patch.object(suno.http_requests, 'post', return_value=_ok(f'real-{n[0]}')):
+            return client.post('/api/suno', json={'action': 'generate', 'prompt': f'unique words number {n[0]}',
+                                                  'title': f't{n[0]}'}).status_code
+
+    got = [order() for _ in range(8)]
+    assert got.count(200) == 6
+    log = clean / 'suno-task-log.jsonl'
+    day = datetime.fromtimestamp(datetime.now(timezone.utc).timestamp() - 86400, timezone.utc).isoformat(timespec='seconds')
+    for name in 'abc':
+        log.write_text(''.join(json.dumps({'ts': day, 'event': 'submitted', 'op': 'song', 'task_id': f'{name}-{i}',
+                                           'fp': 'x'}) + '\n' for i in range(1000)))
+        assert order() != 200
+    log.write_text('')
+    assert 200 not in [order() for _ in range(8)]
