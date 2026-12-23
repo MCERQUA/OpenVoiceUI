@@ -92,3 +92,13 @@ def test_no_value_is_written_into_a_handler_as_script():
 
 def test_icon_licence_travels_with_the_icons():
     assert "ISC License" in PAGE and "Permission to use, copy, modify" in PAGE and "Cole Bemis" in PAGE
+
+
+def test_every_dataset_value_a_handler_reads_is_on_its_element():
+    seen = 0
+    for attrs, code in re.findall(r'((?:data-[ab]="[^"\n]*?" )+)on[a-z]+="([^"\n]*)"', PAGE):
+        seen += 1
+        assert set(re.findall(r"this\.dataset\.(\w+)", code)) <= set(re.findall(r"data-([ab])=", attrs)), code
+    uses = len(re.findall(r'\bon[a-z]+="[^"\n]*this\.dataset\.', PAGE))
+    builder = len(re.findall(r"""\?'[\w.]+\(this\.dataset\.a\)'|:'[\w.]+\(this\.dataset\.a\)'""", PAGE))
+    assert seen >= 60 and uses <= seen and builder == 2
