@@ -32,6 +32,7 @@ import base64
 import contextlib
 import dataclasses
 import fcntl
+import html
 import json
 import logging
 import os
@@ -42,7 +43,7 @@ import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Optional
-from urllib.parse import quote, urlparse, urlunparse
+from urllib.parse import quote, quote_plus, urlparse, urlunparse
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -102,11 +103,24 @@ def _validate_tenant(tenant: str) -> str:
     return t
 
 
+def is_cred_id(value: Any) -> bool:
+    """The one place that says what a credential or connector id is. Exactly that spelling: an id that
+    would have to be cleaned first is not an id, so a check on it and the code after it mean the same one."""
+    return isinstance(value, str) and _CRED_ID_RE.fullmatch(value) is not None
+
+
+def refuse_other_spellings():
+    """before_request for every blueprint with an id in its addresses, ahead of any other check there."""
+    from flask import jsonify, request
+    if all(is_cred_id(v) for v in (request.view_args or {}).values()):
+        return None
+    return jsonify({'ok': False, 'code': 'invalid_id', 'error': 'That is not a valid id.'}), 400
+
+
 def _validate_cred_id(cred_id: str) -> str:
-    c = str(cred_id or '').strip()
-    if not _CRED_ID_RE.fullmatch(c):
+    if not is_cred_id(cred_id):
         raise ValueError('Invalid connector identifier')
-    return c
+    return cred_id
 
 
 def _require_bool(value: Any, field_name: str) -> bool:
@@ -535,7 +549,8 @@ def _expand_secret_variants(secrets: list[str]) -> list[str]:
         s = raw.strip()
         if len(s) < 6:
             continue
-        candidates = [s, quote(s, safe='')]
+        encoded = [quote(s, safe=''), quote(s), quote_plus(s), quote_plus(s, safe='/')]
+        candidates = [s, *encoded, html.escape(s)]
         try:
             b64 = base64.b64encode(s.encode('utf-8')).decode('ascii')
             if len(b64) >= 8:
@@ -562,10 +577,10 @@ def scrub_secrets(value: Any, secrets: list[str]) -> tuple[Any, int]:
         nonlocal trips
         out = text
         for v in variants:
-            if v in out:
-                count = out.count(v)
-                out = out.replace(v, _REDACTED)
-                trips += count
+            # Any letter case: %2f for %2F, or an app that answers in capitals.
+            if v.lower() in out.lower():
+                out, n = re.subn(re.escape(v), _REDACTED, out, flags=re.IGNORECASE)
+                trips += n
         if _BEARER_ECHO_RE.search(out):
             out, n = _BEARER_ECHO_RE.subn(f'Bearer {_REDACTED}', out)
             trips += n
@@ -590,7 +605,7 @@ def scrub_secrets(value: Any, secrets: list[str]) -> tuple[Any, int]:
 
 def _contains_any_secret(serialized: str, secrets: list[str]) -> bool:
     for v in _expand_secret_variants(secrets):
-        if v in serialized:
+        if v.lower() in serialized.lower():
             return True
     return False
 
@@ -612,6 +627,7 @@ class ConnectorTool:
     executor: Callable[[str, dict[str, Any], HttpCallable], dict[str, Any]]
     allowed_hosts: tuple[str, ...]
     required_scope: str = ''
+    max_response_bytes: Optional[int] = None  # set for connectors the owner created (strict reading)
 
     def to_mcp_descriptor(self) -> dict[str, Any]:
         return {
@@ -676,6 +692,22 @@ def _resolve_and_vet_host(host: str, port: int, allowed_hosts: Optional[tuple[st
     return addrs[0]
 
 
+class ResponseTooLarge(RuntimeError):
+    """The upstream answer passed the size limit; nothing of it is returned."""
+
+
+def _read_capped(resp: Any, max_bytes: int) -> str:
+    # No decompression: a small packed answer could unpack to any size.
+    if (resp.headers.get('Content-Encoding') or 'identity').strip().lower() != 'identity':
+        raise ResponseTooLarge('compressed answer refused')
+    body = bytearray()
+    for chunk in resp.iter_content(16384):
+        body += chunk
+        if len(body) > max_bytes:
+            raise ResponseTooLarge(f'answer larger than {max_bytes} bytes')
+    return body.decode('utf-8', errors='replace')
+
+
 def _default_ssrf_safe_http(
     method: str,
     url: str,
@@ -685,6 +717,7 @@ def _default_ssrf_safe_http(
     json_body: Optional[dict[str, Any]] = None,
     timeout: float = 15.0,
     allowed_hosts: Optional[tuple[str, ...]] = None,
+    max_bytes: Optional[int] = None,
 ) -> tuple[int, Any]:
     """SSRF-guarded outbound HTTPS request:
       1. Requires https:// and valid public hostname.
@@ -694,6 +727,8 @@ def _default_ssrf_safe_http(
       4. Pins the connection to the vetted public IP (prevents DNS rebinding) while
          preserving Host header, TLS SNI, and cert hostname verification.
       5. Disables HTTP redirects (allow_redirects=False).
+      6. With max_bytes: reads at most that much, refuses compressed answers, and ignores
+         proxy and .netrc settings from the environment (either could reroute or replace the key).
     """
     parsed = urlparse(url)
     if parsed.scheme != 'https' or not parsed.hostname:
@@ -707,6 +742,11 @@ def _default_ssrf_safe_http(
     req_headers['Host'] = host if port == 443 else f'{host}:{port}'
 
     session = requests.Session()
+    strict: dict[str, Any] = {}
+    if max_bytes is not None:
+        session.trust_env = False
+        req_headers['Accept-Encoding'] = 'identity'
+        strict['stream'] = True
     adapter = _PinnedIPHTTPSAdapter(target_host=host, pinned_ip=pinned_ip)
     session.mount('https://', adapter)
     try:
@@ -719,9 +759,17 @@ def _default_ssrf_safe_http(
             timeout=timeout,
             allow_redirects=False,
             verify=True,
+            **strict,
         )
+        text = _read_capped(resp, max_bytes) if max_bytes is not None else None
     finally:
         session.close()
+    if text is not None:
+        try:
+            return resp.status_code, json.loads(text)
+        except (ValueError, RecursionError):
+            # Not shortened here: a cut through an echoed key would leave a piece the scrubber cannot see.
+            return resp.status_code, {'text': text}
     try:
         payload = resp.json()
     except ValueError:
@@ -937,6 +985,12 @@ def all_registered_tools() -> dict[str, ConnectorTool]:
     return out
 
 
+def tools_for_tenant(tenant: str) -> dict[str, ConnectorTool]:
+    """Built-in tools plus this tenant's own confirmed connectors. A built-in name always wins."""
+    from services import custom_connectors as _custom
+    return {**_custom.tools_for(tenant), **all_registered_tools()}
+
+
 # ---------------------------------------------------------------------------
 # Policy Evaluation, Tool Listing, Tool Execution & Health
 # ---------------------------------------------------------------------------
@@ -974,7 +1028,7 @@ def _connected_connectors(tenant: str) -> set[str]:
     """Return connector IDs that are connected, unpaused (enabled is True), and have intact vault."""
     from services import vault as _vault
     connected: set[str] = set()
-    connector_ids = {t.connector_id for t in all_registered_tools().values()}
+    connector_ids = {t.connector_id for t in tools_for_tenant(tenant).values()}
     for cid in connector_ids:
         try:
             st = _vault.get_oauth_status(tenant, cid)
@@ -991,7 +1045,7 @@ def list_tools(tenant: str) -> dict[str, Any]:
     doc = _read_policy_unlocked(t)
     connected = _connected_connectors(t)
     tools_out: list[dict[str, Any]] = []
-    for tool in sorted(all_registered_tools().values(), key=lambda x: x.name):
+    for tool in sorted(tools_for_tenant(t).values(), key=lambda x: x.name):
         if tool.connector_id not in connected:
             continue
         pol = get_connector_policy(t, tool.connector_id)
@@ -1013,7 +1067,7 @@ def _collect_secrets_for_scrubbing(tenant: str, cred_id: str, access_token: str)
     try:
         raw = _vault._read_oauth_token(tenant, cred_id, auto_migrate=False)
         if isinstance(raw, dict):
-            for k in ('access_token', 'refresh_token', 'id_token'):
+            for k in ('access_token', 'refresh_token', 'id_token', 'basic_password', 'basic_user'):
                 v = raw.get(k)
                 if isinstance(v, str) and v.strip():
                     secrets.append(v.strip())
@@ -1035,8 +1089,8 @@ def call_tool(
         _inc_metric(t, 'calls_refused')
         return 503, {'ok': False, 'code': 'proxy_disabled', 'error': 'MCP connectors proxy is disabled'}
 
-    tools = all_registered_tools()
-    tool = tools.get(str(tool_name or '').strip())
+    tools = tools_for_tenant(t)
+    tool = tools.get(tool_name) if isinstance(tool_name, str) else None
     if tool is None:
         _inc_metric(t, 'calls_refused')
         return 404, {'ok': False, 'code': 'tool_not_found', 'error': f'Unknown connector tool: {tool_name}'}
@@ -1114,6 +1168,7 @@ def call_tool(
             json_body=json_body,
             timeout=timeout,
             allowed_hosts=tool.allowed_hosts,
+            max_bytes=tool.max_response_bytes,
         )
 
     is_error = False

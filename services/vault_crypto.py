@@ -34,7 +34,9 @@ from pathlib import Path
 from typing import Any, Optional
 
 from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 ENVELOPE_FORMAT = 'aes-256-gcm-v1'
 DEK_WRAP_FORMAT = 'jambot-dek-wrap-v1'
@@ -94,9 +96,10 @@ def resolve_kek_path() -> Optional[Path]:
     if explicit:
         return Path(explicit)
     default = Path(DEFAULT_KEK_PATH)
-    if default.is_file():
-        return default
-    return None
+    try:
+        return default if default.is_file() else None
+    except OSError as exc:                # a folder this user may not enter: nobody can say there is no key
+        raise VaultCryptoError('Cannot look for the default KEK file') from exc
 
 
 def _is_relative_to(child: Path, parent: Path) -> bool:
@@ -128,7 +131,10 @@ def _forbidden_kek_roots() -> list[Path]:
 
 def validate_kek_path(kek_path: Path, vault_dir: Path) -> Path:
     """Refuse any KEK stored inside the tenant vault or configured <clients-root>."""
-    resolved_kek = kek_path.resolve(strict=False)
+    try:
+        resolved_kek = kek_path.resolve(strict=False)
+    except (RuntimeError, OSError):       # a link that leads back to itself; its error text names the path
+        raise VaultCryptoError('The KEK path cannot be followed (a link that leads back to itself?)') from None
     resolved_vault = vault_dir.resolve(strict=False)
     vault_parent = resolved_vault.parent  # <clients-root>/<tenant>
 
@@ -152,7 +158,10 @@ def _parse_key_bytes(raw: bytes) -> bytes:
     """Accept raw 32 bytes, 64-char hex, or base64/urlsafe-base64 decoding to 32 bytes."""
     if len(raw) == 32:
         return raw
-    text = raw.decode('utf-8', errors='strict').strip()
+    try:
+        text = raw.decode('utf-8').strip()
+    except UnicodeDecodeError:            # its error text would show the bytes: refused below, without them
+        text = ''
     if len(text) == 64:
         try:
             decoded = bytes.fromhex(text)
@@ -252,15 +261,24 @@ def load_kek(vault_dir: Path) -> Optional[bytes]:
         return None
 
     resolved = validate_kek_path(kek_path, vault_dir)
-    if not resolved.is_file():
-        raise VaultCryptoError(f'KEK file does not exist: {resolved}')
     try:
+        if not resolved.is_file():
+            raise VaultCryptoError(f'KEK file does not exist: {resolved}')
         raw = resolved.read_bytes()
     except OSError as exc:
         raise VaultCryptoError(f'Cannot read KEK file {resolved}: {exc}') from exc
     kek = _parse_key_bytes(raw)
     _require_kek_fits(vault_dir, kek)
     return kek
+
+
+def derive_key(vault_dir: Path, purpose: str) -> Optional[bytes]:
+    """A 32-byte secret for one purpose (HKDF-SHA256 of the KEK, the purpose is the label). It says nothing about
+    the KEK or about the secret of another purpose. None without a KEK; fails closed like load_kek()."""
+    kek = load_kek(vault_dir)
+    if kek is None:
+        return None
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=f'jambot-derived-key:v1:{purpose}'.encode('utf-8')).derive(kek)
 
 
 @contextmanager

@@ -340,6 +340,11 @@ app.register_blueprint(hub_connectors_bp)
 
 from routes.mcp_connectors import mcp_connectors_bp
 app.register_blueprint(mcp_connectors_bp)
+from routes.custom_connectors import custom_agent_bp, custom_owner_bp
+app.register_blueprint(custom_agent_bp)
+app.register_blueprint(custom_owner_bp)
+from routes.key_page import key_page_bp
+app.register_blueprint(key_page_bp)
 
 # Camera Capture — flagship photo/album system (CompanyCam competitor)
 from routes.capture import capture_bp
@@ -575,6 +580,9 @@ def serve_index():
     config_parts.append(f'serverUrl:"{server_url}"' if server_url else 'serverUrl:window.location.origin')
     if clerk_key:
         config_parts.append(f'clerkPublishableKey:"{clerk_key}"')
+    from routes.key_page import key_origin
+    if key_origin():
+        config_parts.append(f'keyOrigin:{_json.dumps(key_origin())}')      # signed out there when signing out here
     if devsite_map:
         config_parts.append(f'devsiteMap:{_json.dumps(devsite_map)}')
     if client_name:

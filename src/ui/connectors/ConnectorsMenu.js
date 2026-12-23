@@ -12,6 +12,12 @@
 (function (root) {
     'use strict';
 
+    // Connectors the owner creates with their agent (card, key field, button) and the two
+    // helpers for untrusted text: CreateConnector.js
+    const create = root && root.CreateConnectorLib
+        ? root.CreateConnectorLib
+        : (typeof require === 'function' ? require('./CreateConnector.js') : null);
+
     // Brand marks (CC0 Simple Icons paths, matching src/admin.html — brand blue/cyan/green palette).
     const BRAND_ICONS = {
         supabase: { c: '#3ECF8E', d: 'M11.9 1.036c-.015-.986-1.26-1.41-1.874-.637L.764 12.05C-.33 13.427.65 15.455 2.409 15.455h9.579l.113 7.51c.014.985 1.259 1.408 1.873.636l9.262-11.653c1.093-1.375.113-3.403-1.645-3.403h-9.642z' },
@@ -36,21 +42,7 @@
         netlify_connect: 'netlify'
     };
 
-    function escapeHtml(value) {
-        return String(value == null ? '' : value)
-            .replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;')
-            .replace(/"/g, '&quot;')
-            .replace(/'/g, '&#39;');
-    }
-
-    function safeExternalUrl(url) {
-        if (typeof url !== 'string') return '';
-        const trimmed = url.trim();
-        if (trimmed.startsWith('https://')) return trimmed;
-        return '';
-    }
+    const { escapeHtml, safeExternalUrl } = create;
 
     /**
      * Pure helper: normalize connector & plugin payloads from /api/vault/connectors
@@ -80,7 +72,8 @@
                 scopes: Array.isArray(c.scopes) ? c.scopes.map(String) : [],
                 docs_url: safeExternalUrl(c.docs_url || ''),
                 fills: String(c.fills || ''),
-                target: c.target || null
+                target: c.target || null,
+                custom: c.custom || null
             };
         });
 
@@ -353,6 +346,8 @@
                         const plData = plRes && plRes.ok ? await plRes.json() : { plugins: [] };
                         const avData = avRes && avRes.ok ? await avRes.json() : { plugins: [] };
                         this.relayOrigin = cxData.relay_origin || '';
+                        this.removedConnectors = Array.isArray(cxData.removed) ? cxData.removed : [];
+                        if (cxData.custom_error) this._toast(cxData.custom_error, true);
                         this.model = buildExplorerModel(cxData.connectors || [], plData.plugins || [], avData.plugins || []);
                         this.loaded = true;
                     }
@@ -382,6 +377,7 @@
                     }
                     const target = this.model.connectors.find((c) => c.id === credId);
                     if (target) target.enabled = Boolean(d.enabled);
+                    if (target && target.custom && !d.enabled) target.custom.allow_write = false;    // the server took it back
                     this._toast((target ? target.name : credId) + (d.enabled ? ' enabled for chat' : ' paused for chat'));
                     return true;
                 } catch (err) {
@@ -643,6 +639,10 @@
                     (this.authDenied ? '' : '<span class="cm-badge">' + enabled.length + ' on</span>') +
                     '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="9 18 15 12 9 6"/></svg>' +
                     '</span></button>' +
+                    (this.authDenied ? '' : '<button type="button" class="cm-item cc-create-row" data-cm-action="create-connector" role="menuitem">' +
+                    '<span class="cm-item-left"><span class="cm-item-icon" aria-hidden="true">' +
+                    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14"/><path d="M5 12h14"/></svg>' +
+                    '</span><span>Create a connector<span class="cm-item-sub">Your agent helps you add any app</span></span></span></button>') +
                     '<div class="cm-divider"></div>' +
                     '<button type="button" class="cm-cta-btn" data-cm-open-explorer="All">' +
                     '<span>Plugin &amp; Connector Explorer...</span>' +
@@ -703,6 +703,8 @@
                             '<button type="button" class="cm-icon-btn" data-cm-detail="' + escapeHtml(key) + '" title="Details &amp; Permissions" aria-label="Details for ' + escapeHtml(item.name) + '">' +
                             '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></button>' +
                             '<button type="button" class="cm-switch' + (item.enabled ? ' on' : '') + '" data-cm-toggle="' + escapeHtml(item.id) + '" role="switch" aria-checked="' + String(item.enabled) + '" ' + (busy ? 'disabled ' : '') + 'aria-label="Toggle ' + escapeHtml(item.name) + '"></button>';
+                    } else if (item.custom) {
+                        actionHtml = '<button type="button" class="cm-mini-btn cc-btn" data-cm-detail="' + escapeHtml(key) + '">Open</button>';
                     } else if (item.platform_configured) {
                         actionHtml = '<button type="button" class="cm-mini-btn" data-cm-connect="' + escapeHtml(item.id) + '">+ Connect</button>';
                     } else {
@@ -713,7 +715,7 @@
                 }
 
                 const meta = item.kind === 'connector'
-                    ? (item.connected ? (item.enabled ? ('Active · ' + (item.account || 'Connected')) : 'Connected · paused') : (item.platform_configured ? '1-click OAuth' : 'Guided setup'))
+                    ? (item.custom && !item.connected) ? create.rowStatus(item) : (item.connected ? (item.enabled ? ('Active · ' + (item.account || 'Connected')) : 'Connected · paused') : (item.platform_configured ? '1-click OAuth' : 'Guided setup'))
                     : (item.installed ? ('Plugin · ' + item.pluginStatus) : 'Catalog plugin');
 
                 return '<div class="cm-leaf">' +
@@ -749,6 +751,8 @@
                         this.treeOpen = !this.treeOpen;
                         this.renderMenu();
                         this._positionPopover();
+                    } else if (act === 'create-connector') {
+                        this.startCreate();
                     }
                     return;
                 }
@@ -811,6 +815,7 @@
                 } else {
                     gridHtml = '<div class="cm-grid">' + items.map((it) => this._renderExplorerCard(it)).join('') + '</div>';
                 }
+                gridHtml += this._ccRemovedHtml();
 
                 const drawerHtml = this._renderDetailDrawer();
 
@@ -822,6 +827,7 @@
                     '<span class="cm-sync-pill">Synced with OpenVoiceUI Admin Panel</span>' +
                     '</div><p class="cm-modal-sub">Single source of truth backed by /api/vault and /api/plugins</p></div>' +
                     '<div class="cm-modal-controls">' +
+                    (this.authDenied ? '' : '<button type="button" class="cm-btn primary cc-btn" data-cc-create="1">Create a connector</button>') +
                     '<input type="search" class="cm-search-input" id="cm-modal-search" placeholder="Search connectors or plugins..." value="' + escapeHtml(this.searchQuery) + '">' +
                     '<a class="cm-btn" href="/admin#connectors" target="_blank" rel="noopener noreferrer">Admin Panel</a>' +
                     '<button type="button" class="cm-btn" data-cm-refresh="1">Refresh</button>' +
@@ -860,7 +866,7 @@
                 const key = item.kind + ':' + item.id;
                 const statusLabel = item.kind === 'plugin'
                     ? (item.installed ? 'Installed' : 'Catalog')
-                    : (item.connected ? (item.enabled ? 'Connected' : 'Paused') : (item.platform_configured ? 'Available' : 'Guided Setup'));
+                    : (item.custom && create.rowStatus(item)) ? create.rowStatus(item) : (item.connected ? (item.enabled ? 'Connected' : 'Paused') : (item.platform_configured ? 'Available' : 'Guided Setup'));
                 const pillCls = item.connected ? 'connected' : (item.status === 'guided' ? 'guided' : 'available');
 
                 let footerLeft = '';
@@ -870,6 +876,8 @@
                         footerLeft = '<label class="cm-toggle-label">' +
                             '<button type="button" class="cm-switch' + (item.enabled ? ' on' : '') + '" data-cm-toggle="' + escapeHtml(item.id) + '" role="switch" aria-checked="' + String(item.enabled) + '" ' + (busy ? 'disabled ' : '') + 'aria-label="Toggle ' + escapeHtml(item.name) + '"></button>' +
                             '<span>' + (item.enabled ? 'Active in chat' : 'Paused') + '</span></label>';
+                    } else if (item.custom) {
+                        footerLeft = '';
                     } else if (item.platform_configured) {
                         footerLeft = '<button type="button" class="cm-btn primary" data-cm-connect="' + escapeHtml(item.id) + '">Connect</button>';
                     } else {
@@ -891,7 +899,7 @@
                         ? '<div class="cm-card-account" style="margin-top:8px;">' + escapeHtml(item.account || 'Connected') + '</div>'
                         : '') +
                     '</div><div class="cm-card-footer">' + footerLeft +
-                    '<button type="button" class="cm-btn" data-cm-detail="' + escapeHtml(key) + '">Details</button>' +
+                    '<button type="button" class="cm-btn' + (item.custom ? ' cc-btn' : '') + '" data-cm-detail="' + escapeHtml(key) + '">' + (item.custom && !item.connected ? 'Open' : 'Details') + '</button>' +
                     '</div></article>';
             },
 
@@ -915,7 +923,9 @@
                         : 'Plugin install and container configuration are managed through the Admin Panel /api/plugins endpoints.') +
                     '</div>';
 
-                if (item.kind === 'connector') {
+                if (item.custom) {
+                    body = this._ccDrawerBody(item);
+                } else if (item.kind === 'connector') {
                     body += '<div class="cm-kv-grid">' +
                         '<div class="cm-kv"><div class="cm-kv-k">Status</div><div class="cm-kv-v">' +
                         (item.connected ? (item.enabled ? 'Connected · Active' : 'Connected · Paused') : (item.platform_configured ? 'Not Connected' : 'Platform Setup Needed')) +
@@ -955,7 +965,9 @@
                 }
 
                 let footer = '';
-                if (item.kind === 'connector') {
+                if (item.custom) {
+                    footer = this._ccDrawerFooter(item);
+                } else if (item.kind === 'connector') {
                     if (item.connected) {
                         footer = '<button type="button" class="cm-btn" data-cm-check-status="' + escapeHtml(item.id) + '">Verify Status</button>' +
                             '<div style="display:flex;gap:8px;align-items:center;">' +
@@ -988,6 +1000,7 @@
             },
 
             _handleModalClick(e) {
+                if (this._ccClick(e)) return;
                 if (e.target.closest('[data-cm-close-modal]')) {
                     this.closeExplorer();
                     return;
@@ -1051,7 +1064,7 @@
             }
         };
 
-        return ctrl;
+        return create.extend(ctrl, { win, doc });
     }
 
     const exported = {

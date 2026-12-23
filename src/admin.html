@@ -2904,11 +2904,17 @@ const Connectors={
       const isOn=c.enabled!==false;
       pill=isOn?'<span class="cx-pill on">Connected</span>':'<span class="cx-pill off">Paused</span>';
       const orgs=(c.account_detail&&c.account_detail.orgs)||[];
-      body+='<div class="cx-account">'+(c.account?'Signed in as <b>'+esc(c.account)+'</b>':'Connected')+
+      body+='<div class="cx-account">'+(c.custom?esc(c.account):c.account?'Signed in as <b>'+esc(c.account)+'</b>':'Connected')+
         (orgs.length?'<br>Organization: <b>'+esc(orgs.map(o=>o.name||o.slug).join(', '))+'</b>':'')+'</div>';
       if(c.fills==='supabase') body+=this.supabaseBlock(c);
       actions='<button class="cx-btn '+(isOn?'ghost':'primary')+'" data-a="'+esc(c.id)+'" onclick="Connectors.toggleEnabled(this.dataset.a,'+(!isOn)+')">'+(isOn?'Pause in chat':'Enable in chat')+'</button>'+
-        '<button class="cx-btn ghost" data-a="'+esc(c.id)+'" onclick="Connectors.disconnect(this.dataset.a)">Disconnect</button>';
+        (c.custom?this.removeButton(c):'<button class="cx-btn ghost" data-a="'+esc(c.id)+'" onclick="Connectors.disconnect(this.dataset.a)">Disconnect</button>');
+    }else if(c.custom){
+      // Created with the agent, not finished. The card with the key field is in the app.
+      pill='<span class="cx-pill off">Not connected</span>';
+      body+='<div class="cx-account">'+(c.custom.state==='login'?'This app needs a login connection, not available yet.':
+        'Waiting for your key. It would be sent to <b>'+esc(c.custom.card.host)+'</b>. Open the connector list in the chat to read it and enter the key.')+'</div>';
+      actions=this.removeButton(c);
     }else if(c.platform_configured){
       pill='<span class="cx-pill off">Not connected</span>';
       actions='<button class="cx-btn primary" data-a="'+esc(c.id)+'" onclick="Connectors.connect(this.dataset.a)">Connect</button>';
@@ -3078,6 +3084,18 @@ const Connectors={
       const d=await r.json();
       if(!r.ok||!d.ok) throw new Error(d.error||'Could not update connector state');
       toast((c.name||id)+(d.enabled?' enabled in chat':' paused in chat'),'green');
+      this.load();
+    }catch(e){toast(e.message,'red')}
+  },
+  removeButton(c){return '<button class="cx-btn ghost" data-a="'+esc(c.id)+'" onclick="Connectors.removeCustom(this.dataset.a)">Remove</button>'},
+  async removeCustom(id){
+    const c=this._find(id)||{};
+    if(!confirm('Remove '+(c.name||id)+'? You can undo this in the connector list in the chat.'))return;
+    try{
+      const r=await fetch('/api/vault/connectors/custom/'+encodeURIComponent(id)+'/remove',{method:'POST'});
+      const d=await r.json();
+      if(!r.ok) throw new Error(d.error||'Could not remove it');
+      toast('Removed '+(c.name||id),'green');
       this.load();
     }catch(e){toast(e.message,'red')}
   },

@@ -2269,7 +2269,12 @@ def set_connector_enabled(username: str, cred_id: str, enabled: bool) -> dict:
     Explorer, and Admin Panel. Fails closed on unknown or unconnected ids.
     """
     cat = get_catalog_credential(cred_id)
-    if not cat or cat.get('type') != 'oauth2':
+    if not cat:
+        from services.custom_connectors import is_active as _custom_active
+        known = _custom_active(username, cred_id)   # one the owner created
+    else:
+        known = cat.get('type') == 'oauth2'
+    if not known:
         return {
             'ok': False,
             'code': 'unknown_connector',
@@ -2290,11 +2295,30 @@ def set_connector_enabled(username: str, cred_id: str, enabled: bool) -> dict:
     vault = read_vault(username)
     creds = vault.setdefault('credentials', {})
     entry = dict(creds.get(cred_id, {}) or {})
+    if not cat and enabled and not _entry_enabled_strict(vault, cred_id):
+        # Also here: taking it back when it was switched off may have failed.
+        from services.custom_connectors import take_back_writing
+        if not take_back_writing(username, cred_id):
+            return {
+                'ok': False,
+                'code': 'policy_corrupt',
+                'error': 'It stays switched off: the permission to change things could not be taken back.',
+                'status': 503,
+            }
     entry['enabled'] = bool(enabled)
     entry['updated'] = _now_iso()
     entry.setdefault('source', 'oauth')
     creds[cred_id] = entry
     _write_vault(username, vault)
+    if not cat and not enabled:
+        from services.custom_connectors import take_back_writing
+        if not take_back_writing(username, cred_id):
+            return {
+                'ok': False,
+                'code': 'policy_corrupt',
+                'error': 'It is switched off, but the permission to change things could not be taken back.',
+                'status': 503,
+            }
 
     try:
         from services.mcp_connectors_proxy import _policy_path, notify_tools_list_changed

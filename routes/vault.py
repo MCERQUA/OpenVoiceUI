@@ -11,9 +11,41 @@ from functools import wraps
 
 from flask import Blueprint, current_app, g, jsonify, redirect, request
 
+from services.custom_connectors import is_custom_id, reads_as_custom_id
+from services.mcp_connectors_proxy import refuse_other_spellings
+
 logger = logging.getLogger(__name__)
 
 vault_bp = Blueprint('vault', __name__)
+
+_CREDENTIAL_VIEWS = frozenset({'vault.update_credential', 'vault.remove_credential', 'vault.test_credential_endpoint'})
+
+
+@vault_bp.before_request
+def _one_spelling_per_id():
+    """Strict for every route with an id, with one exception: a credential that is already there keeps the
+    name it was saved under (custom_<env var> may hold a dot, a space or be long), or its value could be
+    neither changed nor removed. Nothing that reads as a connector the owner created is such a name."""
+    refused = refuse_other_spellings()
+    if refused and request.endpoint in _CREDENTIAL_VIEWS:
+        from services.vault import get_merged_catalog, read_vault
+        cred_id = request.view_args['cred_id']
+        if not reads_as_custom_id(cred_id) and (
+                cred_id in read_vault(_get_username()).get('credentials', {}) or any(c['id'] == cred_id for c in get_merged_catalog())):
+            return None
+    return refused
+
+
+# What these routes may do with a connector the owner created. Everything else about one has its own
+# routes (routes/custom_connectors.py); here it would go around their checks.
+_CUSTOM_CONNECTOR_VIEWS = frozenset({
+    'vault.toggle_connector_enabled', 'vault.connector_policy_get', 'vault.connector_policy_put', 'vault.oauth_status'})
+
+
+@vault_bp.before_request
+def _connectors_with_their_own_routes():
+    if is_custom_id((request.view_args or {}).get('cred_id')) and request.endpoint not in _CUSTOM_CONNECTOR_VIEWS:
+        return jsonify({'ok': False, 'code': 'custom_connector', 'error': 'Open this connector in the list to change it.'}), 404
 
 
 def _platform_admin_only(view):
@@ -442,6 +474,13 @@ def list_connectors():
                 'oauth_project': target.get('oauth_project'),
             }
         out.append(item)
+    # Connectors the owner created with their agent: same rows, same switch.
+    from routes.key_page import needs_key_page, page_url
+    from services.custom_connectors import list_items
+    mine = list_items(username)
+    for item in mine['items']:
+        item['custom'].update(key_page_only=needs_key_page(), key_page=page_url(item['id']))
+    out.extend(mine['items'])
     # Connected first, then available, then not yet enabled; catalog order within.
     out.sort(key=lambda x: (0 if x['connected'] else 1 if x['platform_configured'] else 2))
     relay = relay_base_url()
@@ -450,7 +489,8 @@ def list_connectors():
     if relay:
         p = urlparse(relay)
         relay_origin = f'{p.scheme}://{p.netloc}'
-    return jsonify({'connectors': out, 'relay_origin': relay_origin})
+    return jsonify({'connectors': out, 'relay_origin': relay_origin,
+                    'removed': mine['removed'], 'custom_error': mine['error']})
 
 
 @vault_bp.route('/api/vault/connectors/<cred_id>/enabled', methods=['PUT', 'PATCH'])
@@ -458,7 +498,11 @@ def toggle_connector_enabled(cred_id):
     """Toggle whether a connected OAuth connector is active in chat/agent
     sessions. Persists directly to vault/credentials.json so the chat + menu,
     Plugin & Connector Explorer, and Admin Panel stay in sync."""
+    from routes.custom_connectors import owner_only, session_token_missing
     from services.vault import set_connector_enabled
+    refused = owner_only() if is_custom_id(cred_id) else session_token_missing()
+    if refused:
+        return refused
     data = request.get_json(silent=True)
     if not isinstance(data, dict) or not isinstance(data.get('enabled'), bool):
         return jsonify({
@@ -537,7 +581,12 @@ def connector_policy_put(cred_id):
     Accepts ONLY real JSON booleans for enabled/allow_write/allow_destructive
     (never coerces strings like 'false' to True).
     """
+    from routes.custom_connectors import owner_only
     from services.mcp_connectors_proxy import PolicyCorruptError, set_connector_policy
+    custom = is_custom_id(cred_id)
+    refused = owner_only() if custom else None
+    if refused:
+        return refused
     username = _get_username()
     body = request.get_json(silent=True)
     if not isinstance(body, dict):
@@ -548,6 +597,14 @@ def connector_policy_put(cred_id):
                 'error': f'{bool_key} must be a JSON boolean (true or false)',
                 'code': 'invalid_policy_value',
             }), 400
+    from routes.key_page import needs_key_page
+    if custom and body.get('enabled') is False:
+        body = {**body, 'allow_write': False, 'allow_destructive': False}     # off takes the permission along
+    if custom and needs_key_page() and (
+            body.get('allow_write') or body.get('allow_destructive') or 'allowed_tools' in body or 'denied_tools' in body):
+        # One the owner created: narrowing it is fine from here, widening it takes the owner's own page.
+        return jsonify({'error': 'This is allowed on the page where the key is entered. Open it from the connector.',
+                        'code': 'key_page_only'}), 403
     try:
         policy = set_connector_policy(
             username,

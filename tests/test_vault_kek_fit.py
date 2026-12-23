@@ -1,4 +1,5 @@
 """A wrong, missing or unset key must refuse, and must leave the stored sign-ins as they are."""
+import base64
 import os
 
 import pytest
@@ -39,6 +40,27 @@ def _refuses_and_keeps(vault, token):
 def test_the_right_key_still_works(env):
     vault, token, _, _ = env
     assert vc.read_oauth_token_file(T, 'a', token, vault) == MADE_UP
+
+
+def test_every_key_format_in_use_is_still_read():
+    whole = os.urandom(32)
+    for raw in (whole, whole.hex().encode(), whole.hex().upper().encode() + b'\r\n', base64.b64encode(whole) + b'\n'):
+        assert vc._parse_key_bytes(raw) == whole
+    short = whole.hex()[:32].encode()      # 32 characters are 32 raw bytes: sign-ins stored with such a key stay readable
+    assert vc._parse_key_bytes(short) == short
+
+
+@pytest.mark.parametrize('default', [False, True])
+def test_a_key_folder_that_cannot_be_entered_is_a_refusal(env, default):
+    vault, token, wrong, mp = env
+
+    def no_entry(self):
+        raise PermissionError(13, 'Permission denied', str(self))
+    if default:
+        mp.setenv('VAULT_KEK_PATH', '')
+    mp.setattr(vc.Path, 'is_file', no_entry)
+    with pytest.raises(vc.VaultCryptoError):
+        vc.load_kek(vault)
 
 
 def test_wrong_key(env):
