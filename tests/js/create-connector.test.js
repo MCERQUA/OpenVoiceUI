@@ -83,6 +83,11 @@ async function run() {
   await t.ctrl.refresh({ silent: true });
   t.ctrl.openMenu();
   check('the menu never grows taller than the room above the button', t.els['cm-popover'].style['--cm-room'] === '480px', JSON.stringify(t.els['cm-popover'].style['--cm-room']));
+  t.els['tp-plus-btn'].getBoundingClientRect = () => ({ top: 60, left: 10 });
+  t.ctrl._positionPopover();
+  check('with no room above the button the menu stays on the screen and usable',
+    t.els['cm-popover'].style.bottom === '488px' && t.els['cm-popover'].style['--cm-room'] === '300px', JSON.stringify(t.els['cm-popover'].style));
+  t.els['tp-plus-btn'].getBoundingClientRect = () => ({ top: 500, left: 10 });
   check('plus menu has the row', /data-cm-action="create-connector"/.test(t.els['cm-popover'].innerHTML));
   t.ctrl._handlePopoverClick(click({ 'data-cm-action': 'create-connector' }));
   await settle();
@@ -199,7 +204,7 @@ async function run() {
     s.ctrl.removedConnectors = [{ id: EVIL, name: EVIL, host: EVIL }];
     s.ctrl._ccError.cx_order_desk = EVIL;
     s.ctrl.renderModal();
-    s.ctrl.openMenu(true);
+    s.ctrl.openMenu();
     s.ctrl._ccNotice(s.ctrl.model.connectors[0]);
     const all = s.els['cm-explorer-modal'].innerHTML + s.els['cm-popover'].innerHTML + s.added.map((a) => a.innerHTML).join('') +
       keyPage.pageHtml(evilRow(state), { busy: false, error: EVIL });

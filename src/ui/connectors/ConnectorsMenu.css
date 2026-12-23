@@ -1349,7 +1349,8 @@ a.cc-btn {
     font-size: 13px;
 }
 
-@media (max-width: 760px) {
+/* phones, also held sideways */
+@media (max-width: 760px), (pointer: coarse) {
     /* the same box as on a desktop, with rows and buttons a finger can hit */
     .cm-popover .cm-tree-group-btn,
     .cm-popover .cm-leaf {
@@ -1379,8 +1380,11 @@ a.cc-btn {
     .cm-popover .cm-leaf-actions .cm-switch::before {   /* looks the same, 44px for the finger */
         content: "";
         position: absolute;
-        inset: -13px -6px;
+        inset: -14px -6px;
     }
+}
+
+@media (max-width: 760px) {
     .cm-modal-body {
         flex-direction: column;
     }

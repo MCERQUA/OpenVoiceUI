@@ -237,7 +237,7 @@
                     const pop = doc.createElement('div');
                     pop.id = 'cm-popover';
                     pop.className = 'cm-popover';
-                    pop.setAttribute('role', 'menu');
+                    pop.setAttribute('role', 'dialog');
                     pop.setAttribute('aria-label', 'Tools and connectors menu');
                     doc.body.appendChild(pop);
                 }
@@ -527,10 +527,12 @@
                 const btn = doc.getElementById('tp-plus-btn');
                 if (!pop || !btn) return;
                 const rect = btn.getBoundingClientRect();
-                const bottomOffset = Math.max(12, win.innerHeight - rect.top + 8);
+                // above the button; with next to no room there (keyboard open, panel dragged up) it covers the button
+                const least = Math.min(300, win.innerHeight - 24);
+                const bottomOffset = Math.min(Math.max(12, win.innerHeight - rect.top + 8), win.innerHeight - 12 - least);
                 pop.style.bottom = bottomOffset + 'px';
                 // one box, 326 wide as in ConnectorsMenu.css, never taller than the room above the button
-                pop.style.setProperty('--cm-room', Math.max(200, win.innerHeight - bottomOffset - 12) + 'px');
+                pop.style.setProperty('--cm-room', (win.innerHeight - bottomOffset - 12) + 'px');
                 const estWidth = Math.min(326, win.innerWidth - 20);
                 const left = Math.max(10, Math.min(rect.left, win.innerWidth - estWidth - 10));
                 pop.style.left = left + 'px';
