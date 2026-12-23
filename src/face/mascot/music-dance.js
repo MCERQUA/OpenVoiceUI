@@ -20,8 +20,8 @@
  */
 
 import { SongContext } from './song-context.js?v=1';
-import { Choreo, feelOf } from './choreo.js?v=4';
-import { Performer } from './perform.js?v=3';
+import { Choreo, feelOf } from './choreo.js?v=5';
+import { Performer } from './perform.js?v=4';
 import { CLIPS, dancesFor, tempoOf } from './dances.js?v=1';
 
 

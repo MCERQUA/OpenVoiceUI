@@ -31,7 +31,7 @@ import {
   WebGLRenderer, Scene, PerspectiveCamera, AnimationMixer, LoopOnce, LoopRepeat,
   Box3, Vector3, Quaternion, Matrix4, SRGBColorSpace, NeutralToneMapping, Group, TextureLoader, GLTFLoader, MeshoptDecoder,
 } from './three-lite.min.js?v=2';
-import { MusicDance } from './music-dance.js?v=6';
+import { MusicDance } from './music-dance.js?v=7';
 import { CaptureLayer } from './capture-layer.js?v=2';
 import { makePose, mix, copy, fade } from './pose.js?v=2';
 import { BodyLayer } from './body.js?v=3';

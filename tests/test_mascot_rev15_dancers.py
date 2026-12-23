@@ -134,3 +134,41 @@ for (const c of [16, 18, 20, 22]) assert.ok(f(c) < 14, 'loose hand ' + c + ' -> 
 for (const c of [36, 46]) assert.equal(f(c), c, 'a fist keeps its thumb');
 console.log('OK');"""], capture_output=True, text=True, timeout=60)
     assert "OK" in r.stdout, r.stderr[-800:]
+
+
+def test_push_it():
+    # the words: "push it" pops the hips, "push that build" and a "don't" do not
+    r = subprocess.run(["node", "--no-warnings", "--input-type=module", "-e", f"""
+import assert from 'node:assert/strict';
+import {{ idiomAt, conceptOf, CONCEPTS }} from 'file://{MASCOT}/lyric-words.js';
+for (const l of [['push', 'it'], ['pushing', 'it', 'up'], ['push', 'it', 'to']]) assert.equal(idiomAt(l, 0).c, 'pushit');
+assert.equal(idiomAt(['push', 'that', 'build'], 0), null); assert.equal(conceptOf('push'), 'send'); assert.deepEqual(CONCEPTS.pushit.g, ['pushIt']); assert.equal(CONCEPTS.pushit.neg, 'drop');
+console.log('OK');"""], capture_output=True, text=True, timeout=60)
+    assert "OK" in r.stdout, r.stderr[-800:]
+    # the move: the hips travel, the chest hardly does, nothing jumps, no hand in the jacket or the monitor
+    def pops(bpm):
+        m = _play(force="pushIt", bpm=bpm, seconds=24, lead=3, meta={"genre": "Hip-Hop"}, hulls=True)
+        # he stands turned to one side and changes it now and then; the share of the pop towards the viewer is the same on both
+        hips, chest = ([p[2] * 100 for p in m["pos"][k][120:]] for k in ("Hips", "Spine2"))
+        side = [p[0] * 100 for p in m["pos"]["Hips"][120:]]; beat = round(1800 / bpm)
+        shows = sorted(max(side[i:i + beat]) - min(side[i:i + beat]) for i in range(0, len(side) - beat, beat))
+        assert shows[len(shows) // 2] > 5.0, (bpm, shows)      # seen from the front: sideways, in every beat
+        runs = lambda v: sorted(max(v[i:i + beat]) - min(v[i:i + beat]) for i in range(0, len(v) - beat, beat))[len(v) // beat // 2]
+        assert runs(chest) < 0.6 * runs(hips), (bpm, runs(chest), runs(hips))
+        assert m["max_step_cm"] < 14.0 and max(m["inHead"]) <= 0.5 and max(m["inChest"]) <= 0.5, (bpm, m["max_step_cm"])
+        # turning points at least 2 cm apart = one pop each
+        n, up, ext, best, at = 0, True, hips[0], 0, []
+        for i, z in enumerate(hips):
+            if up:
+                if z > ext: ext, best = z, i
+                elif ext - z > 2.0: n, up = n + 1, False; at.append(best); ext = z
+            else:
+                if z < ext: ext = z
+                elif z - ext > 2.0: up, ext, best = True, z, i
+        return at, len(hips) / (1800 / bpm)
+    at, beats = pops(120)      # fast: one on every beat, at the same place in the beat
+    assert 0.93 <= len(at) / beats <= 1.05, (len(at), beats)
+    phase = [i % 15 for i in at]; mid = sorted(phase)[len(phase) // 2]
+    assert sum(min((x - mid) % 15, (mid - x) % 15) <= 1 for x in phase) >= 0.9 * len(phase), phase
+    at, beats = pops(100)      # slower: two normal ones and four quick ones in a bar
+    assert 1.35 <= len(at) / beats <= 1.6, (len(at), beats)
