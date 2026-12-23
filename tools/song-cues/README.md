@@ -25,5 +25,5 @@ says is refused.
 Sheets carry numbers and fixed labels only (no lyrics, titles or prompts).
 `sections[].kind` is null where only audio was available and it cannot say verse or hook.
 
-New songs: `routes/suno.py` leaves `song-cues/requests/<slug>.json`. NOTHING CONSUMES IT YET: a scheduled job on
-the analysis box still has to copy the new audio over, run with `--missing`, and install the sheets.
+New songs: `routes/suno.py` leaves `song-cues/requests/<slug>.json`. A scheduled job run by the operator, outside
+this repo, takes those records to the analysis box, runs these scripts and installs the sheets.
