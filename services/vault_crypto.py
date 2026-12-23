@@ -23,7 +23,9 @@ from __future__ import annotations
 
 import base64
 import fcntl
+import glob
 import json
+import logging
 import os
 import tempfile
 from contextlib import contextmanager
@@ -37,6 +39,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 ENVELOPE_FORMAT = 'aes-256-gcm-v1'
 DEK_WRAP_FORMAT = 'jambot-dek-wrap-v1'
 DEFAULT_KEK_PATH = '/etc/jambot/vault-kek/vault-kek.key'
+logger = logging.getLogger(__name__)
 
 
 class VaultCryptoError(RuntimeError):
@@ -174,18 +177,51 @@ def _require_kek_fits(vault_dir: Path, kek: Optional[bytes]) -> None:
     Without this a missing `.dek-wrap.json` got a new data key over old sign-ins, an unset
     VAULT_KEK_PATH wrote plain text over an encrypted one, and a wrong key was only noticed
     at the first operation.
+
+    With a data-key file only that file is checked, so one bad file in `oauth/` blocks nothing.
+    Without a key, what cannot be looked at changes nothing: such installs behave as before.
     """
-    encrypted = False
-    for path in sorted((vault_dir / 'oauth').glob('*.json')):
-        try:
-            encrypted = encrypted or is_encrypted_envelope(json.loads(path.read_text(encoding='utf-8')))
-        except ValueError:
-            continue  # damaged file: the read path refuses it
-        except OSError as exc:
-            raise VaultCryptoError(f'Cannot read stored sign-in {path}: {exc}') from exc
-    # looked at AFTER the sign-ins: a first write makes the data key before the sign-in file
     wrap_path = vault_dir / '.dek-wrap.json'
-    wrapped = wrap_path.exists() or wrap_path.is_symlink()
+
+    def has_wrap() -> bool:
+        try:
+            os.lstat(wrap_path)   # a dead link counts: something was meant to be there
+        except FileNotFoundError:
+            return False
+        except OSError as exc:
+            if kek is None:
+                return False
+            raise VaultCryptoError(f'Cannot look for {wrap_path}: {exc}') from exc
+        return True
+
+    wrapped = has_wrap()
+    try:
+        with os.scandir(vault_dir / 'oauth') as entries:
+            sign_ins = sorted(e.path for e in entries if e.name.endswith('.json'))
+    except FileNotFoundError:
+        sign_ins = []
+    except OSError as exc:
+        if kek is not None or wrapped:
+            raise VaultCryptoError(f'Cannot list the stored sign-ins in {vault_dir}: {exc}') from exc
+        sign_ins = []
+
+    encrypted, doubt = False, ''
+    if not wrapped:
+        for path in sign_ins:
+            try:
+                with open(path, encoding='utf-8') as f:
+                    data = json.load(f)
+            except FileNotFoundError:
+                continue   # renamed away just now (disconnect), or a dead link
+            except (OSError, ValueError):
+                doubt = path
+                continue
+            if not isinstance(data, dict):
+                doubt = path
+            encrypted = encrypted or is_encrypted_envelope(data)
+        # looked at again AFTER the sign-ins: a first writer makes the data key before its sign-in file
+        wrapped = has_wrap()
+
     if kek is None:
         if wrapped or encrypted:
             raise VaultCryptoError('Stored sign-ins are encrypted but no VAULT_KEK_PATH is configured')
@@ -196,8 +232,9 @@ def _require_kek_fits(vault_dir: Path, kek: Optional[bytes]) -> None:
             AESGCM(kek).decrypt(_b64d(blob['nonce']), _b64d(blob['wrapped_dek']), _dek_aad(blob['tenant']))
         except (OSError, ValueError, KeyError, TypeError, InvalidTag, VaultCryptoError) as exc:
             raise VaultCryptoError(f'The configured key does not fit the stored data in {vault_dir}') from exc
-    elif encrypted:
-        raise VaultCryptoError(f'Encrypted sign-ins exist but {wrap_path} is missing; refusing to make a new data key')
+    elif encrypted or doubt:
+        what = 'Encrypted sign-ins exist' if encrypted else f'A stored sign-in is damaged or unreadable ({doubt})'
+        raise VaultCryptoError(f'{what} but {wrap_path} is missing; refusing to make a new data key')
 
 
 def load_kek(vault_dir: Path) -> Optional[bytes]:
@@ -353,9 +390,16 @@ def decrypt_oauth_token(tenant: str, cred_id: str, raw_data: dict, vault_dir: Pa
 def backup_legacy_plaintext(token_path: Path) -> Path:
     """Copy a legacy plaintext token file to `<file>.bak-<UTCstamp>` before migration.
 
-    Never overwrites an existing backup and never deletes the original.
+    Never overwrites an existing backup and never deletes the original. A backup that already
+    holds these exact bytes is enough: a migration that keeps failing must not add one each time.
     """
     raw_bytes = token_path.read_bytes()
+    for earlier in token_path.parent.glob(f'{glob.escape(token_path.name)}.bak-*'):
+        try:
+            if earlier.read_bytes() == raw_bytes:
+                return earlier
+        except OSError:
+            continue
     stamp = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')
     candidate = Path(f'{token_path}.bak-{stamp}')
     seq = 1
@@ -403,9 +447,14 @@ def read_oauth_token_file(
         return decrypt_oauth_token(tenant, cred_id, raw_data, vault_dir)
 
     if auto_migrate and raw_data and load_kek(vault_dir) is not None:
-        backup_legacy_plaintext(token_path)
-        encrypted = encrypt_oauth_token(tenant, cred_id, raw_data, vault_dir)
-        _atomic_write_json(token_path, encrypted)
+        try:
+            backup_legacy_plaintext(token_path)
+            encrypted = encrypt_oauth_token(tenant, cred_id, raw_data, vault_dir)
+            _atomic_write_json(token_path, encrypted)
+        except OSError as exc:
+            # the sign-in itself is readable and unchanged: use it, encrypt it another time
+            logger.warning('[vault] %s/%s not encrypted yet, the vault cannot be written (%s)',
+                           tenant, cred_id, exc.__class__.__name__)
     return raw_data
 
 
@@ -422,14 +471,18 @@ def write_oauth_token_file(
     writes `<file>.bak-<stamp>` first so legacy plaintext is never overwritten.
     """
     kek = load_kek(vault_dir)
-    if kek is not None and token_path.is_file():
-        try:
-            existing = json.loads(token_path.read_text(encoding='utf-8'))
-        except Exception:
-            existing = None
-        if isinstance(existing, dict) and existing and not is_encrypted_envelope(existing):
-            backup_legacy_plaintext(token_path)
-
-    to_write = encrypt_oauth_token(tenant, cred_id, payload, vault_dir) if kek is not None else payload
-    _atomic_write_json(token_path, to_write)
+    if kek is None:
+        _atomic_write_json(token_path, payload)
+        return token_path
+    try:
+        if token_path.is_file():
+            try:
+                existing = json.loads(token_path.read_text(encoding='utf-8'))
+            except Exception:
+                existing = None
+            if isinstance(existing, dict) and existing and not is_encrypted_envelope(existing):
+                backup_legacy_plaintext(token_path)
+        _atomic_write_json(token_path, encrypt_oauth_token(tenant, cred_id, payload, vault_dir))
+    except OSError as exc:
+        raise VaultCryptoError(f'The vault cannot be written ({exc.__class__.__name__}): {vault_dir}') from exc
     return token_path
