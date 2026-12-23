@@ -33,11 +33,16 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
   changed app is a new connector with a key of its own, and takes the place of the old one only after its test passed. Keys are only
   accepted when the vault is encrypted (`VAULT_KEK_PATH`). Apps that only offer a login are noted as not available yet. A connector
   whose test passed also leaves a recipe in `vault/connector-recipes/`: how the app connects, built from an allowlist, without
-  anything about the owner.
-- `OWNER_KEY_ORIGIN` (optional, an https origin of its own, for example `https://keys.example.com`) moves entering a key for such a
-  connector, and allowing it to change things, to a page on that address that canvas pages cannot read, frame or call. The address
-  serves nothing else, and needs the same Clerk instance. Without the setting the key is entered in the app, as for the other
-  connectors; a canvas page, which runs on the app's address, could then read it.
+  anything about the owner; for an app or a word that is not on the list it only says "private". Removing, replacing or switching off
+  a connector takes its permission to change things back.
+- `OWNER_KEY_ORIGIN` (optional, an https origin of its own whose name starts with `keys-`, for example `https://keys-app.example.com`)
+  moves entering a key for such a connector, and allowing it to change things, to a page on that address that canvas pages cannot
+  read, frame or call. The address serves nothing else, and needs the same Clerk instance. Being signed in there lasts 15 minutes and
+  ends when signing out of the app. Without the setting the key is entered in the app, as for the other connectors; a canvas page,
+  which runs on the app's address, could then read it.
+- Security: an id of a credential or connector in an address has exactly one spelling. One with a space, another letter case or an
+  encoded character is refused with 400 before anything else is checked, on every `/api/vault/` route. Switching a connector on or
+  off needs the session token in the `Authorization` header, not only the cookie.
 - Security: anonymous canvas manifest read closed. With `CANVAS_REQUIRE_AUTH=true`, `GET /api/canvas/manifest`,
   `GET /api/canvas/manifest/page/<id>` (including the desktop layout), `GET /api/canvas/manifest/category`,
   `GET /api/canvas/mtime/<file>` and `GET /api/canvas/storage-findings` now need a Clerk session or the agent key

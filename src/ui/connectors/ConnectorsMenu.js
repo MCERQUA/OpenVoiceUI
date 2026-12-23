@@ -377,6 +377,7 @@
                     }
                     const target = this.model.connectors.find((c) => c.id === credId);
                     if (target) target.enabled = Boolean(d.enabled);
+                    if (target && target.custom && !d.enabled) target.custom.allow_write = false;    // the server took it back
                     this._toast((target ? target.name : credId) + (d.enabled ? ' enabled for chat' : ' paused for chat'));
                     return true;
                 } catch (err) {

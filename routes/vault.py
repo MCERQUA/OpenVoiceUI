@@ -11,9 +11,24 @@ from functools import wraps
 
 from flask import Blueprint, current_app, g, jsonify, redirect, request
 
+from services.custom_connectors import is_custom_id
+from services.mcp_connectors_proxy import is_cred_id, refuse_other_spellings
+
 logger = logging.getLogger(__name__)
 
 vault_bp = Blueprint('vault', __name__)
+vault_bp.before_request(refuse_other_spellings)
+
+# What these routes may do with a connector the owner created. Everything else about one has its own
+# routes (routes/custom_connectors.py); here it would go around their checks.
+_CUSTOM_CONNECTOR_VIEWS = frozenset({
+    'vault.toggle_connector_enabled', 'vault.connector_policy_get', 'vault.connector_policy_put', 'vault.oauth_status'})
+
+
+@vault_bp.before_request
+def _connectors_with_their_own_routes():
+    if is_custom_id((request.view_args or {}).get('cred_id')) and request.endpoint not in _CUSTOM_CONNECTOR_VIEWS:
+        return jsonify({'ok': False, 'code': 'custom_connector', 'error': 'Open this connector in the list to change it.'}), 404
 
 
 def _platform_admin_only(view):
@@ -243,6 +258,8 @@ def add_credential():
 
     if not name or not env_var:
         return jsonify({'error': 'name and env_var are required'}), 400
+    if not is_cred_id(f'custom_{env_var.lower()}'):
+        return jsonify({'error': 'env_var may hold letters, digits and _, at most 57'}), 400
 
     cred_id = add_custom_credential(username, name, env_var, value, group)
     return jsonify({'ok': True, 'id': cred_id, 'message': f'Custom credential "{name}" added'})
@@ -466,7 +483,11 @@ def toggle_connector_enabled(cred_id):
     """Toggle whether a connected OAuth connector is active in chat/agent
     sessions. Persists directly to vault/credentials.json so the chat + menu,
     Plugin & Connector Explorer, and Admin Panel stay in sync."""
+    from routes.custom_connectors import owner_only, session_token_missing
     from services.vault import set_connector_enabled
+    refused = owner_only() if is_custom_id(cred_id) else session_token_missing()
+    if refused:
+        return refused
     data = request.get_json(silent=True)
     if not isinstance(data, dict) or not isinstance(data.get('enabled'), bool):
         return jsonify({
@@ -545,7 +566,12 @@ def connector_policy_put(cred_id):
     Accepts ONLY real JSON booleans for enabled/allow_write/allow_destructive
     (never coerces strings like 'false' to True).
     """
+    from routes.custom_connectors import owner_only
     from services.mcp_connectors_proxy import PolicyCorruptError, set_connector_policy
+    custom = is_custom_id(cred_id)
+    refused = owner_only() if custom else None
+    if refused:
+        return refused
     username = _get_username()
     body = request.get_json(silent=True)
     if not isinstance(body, dict):
@@ -557,8 +583,9 @@ def connector_policy_put(cred_id):
                 'code': 'invalid_policy_value',
             }), 400
     from routes.key_page import needs_key_page
-    from services.custom_connectors import ID_PREFIX
-    if cred_id.startswith(ID_PREFIX) and needs_key_page() and (
+    if custom and body.get('enabled') is False:
+        body = {**body, 'allow_write': False, 'allow_destructive': False}     # off takes the permission along
+    if custom and needs_key_page() and (
             body.get('allow_write') or body.get('allow_destructive') or 'allowed_tools' in body or 'denied_tools' in body):
         # One the owner created: narrowing it is fine from here, widening it takes the owner's own page.
         return jsonify({'error': 'This is allowed on the page where the key is entered. Open it from the connector.',

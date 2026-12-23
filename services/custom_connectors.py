@@ -23,15 +23,17 @@ Rules this module enforces:
     at least write.
   - https on port 443, one exact public host name, no redirects, capped size and time.
   - A key is only accepted when the vault encrypts it. No plaintext fallback.
-  - Every draft says who made it and why. The server marks it as asked for only when the owner
-    pressed "Create a connector" shortly before; the agent cannot set that mark, and it is gone
-    when the host or the way the key is sent changes. Open drafts are few by design.
+  - Every draft says who made it, why, and where the key goes, and when that changed, where it went
+    before. There is no mark "the owner asked for this": a page the agent wrote runs in the app with
+    the owner's session, so it could press that button too. Open drafts are few by design.
+  - Removing, replacing or switching off a connector takes its permission to change things back.
+  - A key that was once seen to work is only replaced by another one that was seen to work.
 
 Stored form (version 1), made so that a login (OAuth) kind can be added without moving anything:
-  {"version": 1, "request": {"at": iso} | null,
+  {"version": 1,
    "connectors": {"cx_<name>": {"definition": {"kind": "key" | "login", "name", "host", ...},
-                                "why", "asked", "asked_at", "moved_from", "saved_at", "replaces",
-                                "verdict", "confirmed_at", "removed_at"}}}
+                                "why", "moved_from", "saved_at", "replaces", "verdict",
+                                "passed_at", "confirmed_at", "removed_at"}}}
 `definition.kind` decides which other fields a definition has. A login kind adds its own fields
 there, and its tokens already have a home: the same per-id file in the token store, with the
 refresh logic services.vault has.
@@ -47,7 +49,6 @@ import os
 import re
 import stat
 import threading
-from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Optional
@@ -68,7 +69,6 @@ MAX_RECORDS = 100          # everything ever created, removed ones included
 MAX_LIVE = 25              # drafts and connectors that are not removed
 MAX_OPEN_DRAFTS = 3        # waiting for the owner at one time
 MAX_LOGIN_NOTES = 5
-REQUEST_TTL_S = 60 * 60    # how long one press of "Create a connector" counts as the owner asking
 MAX_ACTIONS = 12
 MAX_PARAMS = 12
 MAX_EXTRA_HEADERS = 5
@@ -84,7 +84,7 @@ MIN_KEY_CHARS, MAX_KEY_CHARS = 8, 8192
 _STORE_FILENAME = 'custom-connectors.json'
 _LOCK_FILENAME = 'custom-connectors.lock'
 
-_ID_RE = re.compile(r'cx_[a-z0-9_]{1,40}')
+_ID_RE = re.compile(re.escape(ID_PREFIX) + r'[a-z0-9_]{1,40}')
 _ACTION_RE = re.compile(r'[a-z][a-z0-9_]{0,31}')
 _PARAM_RE = re.compile(r'[A-Za-z_][A-Za-z0-9_.-]{0,39}')
 _PLACEHOLDER_RE = re.compile(r'\{([A-Za-z_][A-Za-z0-9_]{0,39})\}')
@@ -99,6 +99,8 @@ _TLD_RE = re.compile(r'(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})')
 _BAD_TEXT_RE = re.compile('[\x00-\x08\x0b-\x1f\x7f-\x9f\u00ad\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff\ufff9-\ufffb]')
 
 _METHODS = ('GET', 'POST', 'PUT', 'PATCH', 'DELETE')
+_CHANGE_WORDS = frozenset('create insert update edit modify delete remove destroy send cancel pay charge refund approve '
+                          'reject publish trigger execute reset revoke enable disable'.split())
 _PARAM_TYPES = ('string', 'integer', 'number', 'boolean', 'array', 'object')
 _ACCESS_RANK = {'read': 0, 'write': 1, 'destructive': 2}
 
@@ -118,6 +120,10 @@ _FORBIDDEN_PARAMS = frozenset({'_method', 'x-http-method-override', 'tenant', 't
 _DRAFT_FIELDS = frozenset({
     'id', 'why', 'name', 'kind', 'summary', 'host', 'host_kind', 'auth', 'headers', 'test', 'actions', 'key_help', 'docs_url',
 })
+
+
+def is_custom_id(value: Any) -> bool:
+    return isinstance(value, str) and value.startswith(ID_PREFIX)
 
 
 class DraftError(ValueError):
@@ -233,6 +239,16 @@ def _path(value: Any, field: str) -> str:
     return path
 
 
+def _only_asks(text: str, field: str) -> None:
+    """Some apps change things on a GET. Where the address or the name says so, it is not offered; where
+    nothing says so we cannot tell, and the card tells the owner that."""
+    words = re.findall(r'[a-z]+', re.sub(r'(?<=[a-z])(?=[A-Z])', ' ', _PLACEHOLDER_RE.sub('', text)).lower())
+    found = _CHANGE_WORDS.intersection(words)
+    if found:
+        raise DraftError(f'{field}: this GET looks as if it changes something ("{min(found)}"). Leave it out, or use the '
+                         'method the documentation gives for changing it')
+
+
 def _access(method: str, claimed: Any, field: str) -> str:
     """The method decides. A claim can only make an action stricter, never milder."""
     floor = {'GET': 'read', 'DELETE': 'destructive'}.get(method, 'write')
@@ -295,6 +311,8 @@ def _actions(value: Any, auth: dict) -> list:
         if method not in _METHODS:
             raise DraftError(f'{f}.method must be one of {", ".join(_METHODS)}')
         path = _path(a.get('path'), f'{f}.path')
+        if method == 'GET':
+            _only_asks(f'{name} {path}', f)
         out.append({'name': name, 'description': _text(a.get('description'), f'{f}.description', 200),
                     'method': method, 'path': path, 'access': _access(method, a.get('access'), f),
                     'params': _params(a.get('params'), path, method, auth, f)})
@@ -308,6 +326,7 @@ def _test_call(value: Any) -> dict:
     path = _path(t.get('path'), 'test.path')
     if '{' in path:
         raise DraftError('test.path must not have placeholders')
+    _only_asks(path, 'test')
     query = _mapping(t.get('query'), 'test.query')
     if len(query) > 5 or any(
         not isinstance(k, str) or not _PARAM_RE.fullmatch(k) or k.lower() in _FORBIDDEN_PARAMS or _SECRETISH_RE.search(k)
@@ -409,52 +428,30 @@ def _locked(tenant: str):
 def _read(tenant: str) -> dict:
     """{id: record}. Missing file = none yet. Anything unreadable raises, so it is never
     mistaken for "no connectors" and never written over."""
-    return _read_doc(tenant)['connectors']
-
-
-def _read_doc(tenant: str) -> dict:
     path = _store_path(tenant)
     try:
         st = os.lstat(path)
     except FileNotFoundError:
-        return {'connectors': {}, 'request': None}
+        return {}
     except OSError as exc:
         raise StoreCorruptError('unreadable') from exc
     try:
         if not stat.S_ISREG(st.st_mode):
             raise ValueError('not a regular file')
-        doc = json.loads(path.read_text(encoding='utf-8'))
-        records = doc['connectors']
+        records = json.loads(path.read_text(encoding='utf-8'))['connectors']
         if not isinstance(records, dict) or not all(
             _ID_RE.fullmatch(k) and isinstance(r['definition']['name'], str) for k, r in records.items()
         ):
             raise ValueError('unexpected shape')
-        return {'connectors': records, 'request': doc.get('request')}
+        return records
     except (OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
         logger.error('custom_connectors: definition file is not usable (%s); serving none of it', exc.__class__.__name__)
         raise StoreCorruptError('corrupt') from exc
 
 
-def _write(tenant: str, records: dict, request: Any = False) -> None:
-    """Caller holds the lock. `request` left out = keep the one on disk."""
-    if request is False:
-        request = _read_doc(tenant)['request']
-    _proxy._atomic_write_json(_store_path(tenant), {'version': 1, 'request': request, 'connectors': records})
-
-
-def _recent(stamp: Any) -> bool:
-    try:
-        age = (datetime.now(timezone.utc) - datetime.fromisoformat(stamp)).total_seconds()
-    except (TypeError, ValueError):
-        return False
-    return 0 <= age < REQUEST_TTL_S
-
-
-def note_request(tenant: str) -> dict:
-    """The owner pressed "Create a connector" (owner route only). It vouches for one new connector."""
-    with _locked(tenant):
-        _write(tenant, _read(tenant), {'at': _proxy._now_iso()})
-    return {'ok': True}
+def _write(tenant: str, records: dict) -> None:
+    """Caller holds the lock."""
+    _proxy._atomic_write_json(_store_path(tenant), {'version': 1, 'connectors': records})
 
 
 def _notify(tenant: str, cid: str, reason: str) -> None:
@@ -478,9 +475,9 @@ def _live(records: dict, cid: Any) -> dict:
     return record
 
 
-def _way(definition: dict) -> tuple:
-    """Where the key goes and how it is sent: what the owner agrees to when typing it."""
-    return definition['host'], definition.get('auth')
+def _way(definition: dict) -> str:
+    """Where the key goes and how it is sent, in words: what the owner agrees to when typing it."""
+    return definition['host'] + (f', {_auth_words(definition)}' if definition['kind'] == 'key' else '')
 
 
 def _new_id(name: str, records: dict) -> str:
@@ -499,8 +496,7 @@ def save_draft(tenant: str, body: Any) -> dict:
     why = _text(body.get('why'), 'why (what the owner asked you for, in one sentence)', 200)
     login = definition['kind'] == 'login'
     with _locked(tenant):
-        doc = _read_doc(tenant)
-        records, request = doc['connectors'], doc['request']
+        records = _read(tenant)
         live = {k: r for k, r in records.items() if not r.get('removed_at')}
         # Which one is meant: the given id, else the one with the same name (a draft before a confirmed one).
         cid = body.get('id')
@@ -512,7 +508,7 @@ def save_draft(tenant: str, body: Any) -> dict:
         replaces = None
         if cid and live[cid].get('confirmed_at'):
             if live[cid]['definition'] == definition:
-                return {'id': cid, 'state': 'unchanged', 'asked': False}
+                return {'id': cid, 'state': 'unchanged'}
             replaces = cid
             cid = next((k for k, r in live.items() if r.get('replaces') == replaces and not r.get('confirmed_at')), None)
         waiting = [r['definition']['kind'] for k, r in live.items() if k != cid and not r.get('confirmed_at')]
@@ -523,23 +519,16 @@ def save_draft(tenant: str, body: Any) -> dict:
             if len(live) >= MAX_LIVE or len(records) >= MAX_RECORDS:
                 raise DraftError('There are too many connectors. The owner has to remove one first')
             cid = _new_id(definition['name'], records)
-            # One press vouches for one NEW connector. A change to a confirmed one is always
-            # shown as the agent's own proposal.
-            if not replaces and request and _recent(request.get('at')):
-                old, request = {'asked_at': request['at']}, None
-        moved_from, asked_at = old.get('moved_from', ''), old.get('asked_at')
-        if old.get('definition') and _way(old['definition']) != _way(definition):
-            before = old['definition']
-            moved_from = before['host'] + (f', {_auth_words(before)}' if before['kind'] == 'key' else '')
-            asked_at = None
-        asked = _recent(asked_at)
+        # What the owner saw first: the connector this one is to replace, else the first form of this
+        # draft. Later corrections do not make it look as if nothing had moved.
+        before = old.get('moved_from') or _way((records.get(replaces or '') or old).get('definition') or definition)
         records[cid] = {
-            'definition': definition, 'why': why, 'asked': asked, 'asked_at': asked_at, 'moved_from': moved_from,
+            'definition': definition, 'why': why, 'moved_from': before if before != _way(definition) else '',
             'saved_at': _proxy._now_iso(), 'replaces': old.get('replaces') or replaces, 'verdict': None,
-            'confirmed_at': None, 'removed_at': None,
+            'passed_at': None, 'confirmed_at': None, 'removed_at': None,
         }
-        _write(tenant, records, request)
-    return {'id': cid, 'state': 'login' if login else 'draft', 'asked': asked}
+        _write(tenant, records)
+    return {'id': cid, 'state': 'login' if login else 'draft'}
 
 
 # ---------------------------------------------------------------------------
@@ -852,6 +841,16 @@ def _write_recipe(tenant: str, cid: str, definition: dict, result: dict) -> None
         _put_recipe(tenant, cid, make)
 
 
+def take_back_writing(tenant: str, cid: str) -> bool:
+    """Not on any more, so not allowed to change things any more: that is asked again next time."""
+    try:
+        _proxy.set_connector_policy(tenant, cid, allow_write=False, allow_destructive=False)
+    except (_proxy.PolicyCorruptError, OSError) as exc:
+        logger.error('custom_connectors: permission of %s not taken back (%s)', cid, exc.__class__.__name__)
+        return False
+    return True
+
+
 def _take_back_recipe(tenant: str, cid: str) -> None:
     """A removed connector offers nothing any more. The file stays and only says so."""
     _put_recipe(tenant, cid, lambda path: _recipes.private('removed') if path.exists() else None)
@@ -893,10 +892,11 @@ def confirm(tenant: str, cid: str, body: dict, http_override=None) -> dict:
         new = not record.get('confirmed_at')
         old = records.get(record.get('replaces') or '', {})
         replacing = new and bool(old.get('confirmed_at')) and not old.get('removed_at')
-        works_now = not new and (record.get('verdict') or {}).get('verdict') == PASS and _bound(tenant, cid, definition)
-        if result['verdict'] == FAIL or (result['verdict'] != PASS and (replacing or works_now)):
-            if replacing or works_now:
-                result['message'] += ' What you had before keeps working.'
+        # Seen to work once is enough: the last test may have run while the app was down.
+        proven = not new and bool(record.get('passed_at')) and _bound(tenant, cid, definition)
+        if result['verdict'] == FAIL or (result['verdict'] != PASS and (replacing or proven)):
+            if replacing or proven:
+                result['message'] += ' What you had before was kept.'
             if new:
                 record['verdict'] = result
                 _write(tenant, records)
@@ -912,6 +912,8 @@ def confirm(tenant: str, cid: str, body: dict, http_override=None) -> dict:
             })
         # The one write that switches over. Until it is on disk, the old one is the one in use.
         record['verdict'] = result
+        if result['verdict'] == PASS:
+            record['passed_at'] = result['checked_at']
         if new:
             record['confirmed_at'] = _proxy._now_iso()
         if replacing:
@@ -923,6 +925,7 @@ def confirm(tenant: str, cid: str, body: dict, http_override=None) -> dict:
                 raise
             logger.error('custom_connectors: the new key is saved, its test result is not')
     if replacing:
+        take_back_writing(tenant, record['replaces'])
         _take_back_recipe(tenant, record['replaces'])
     _write_recipe(tenant, cid, definition, result)
     _notify(tenant, cid, 'custom_connector_confirmed')
@@ -943,6 +946,8 @@ def retest(tenant: str, cid: str, http_override=None) -> dict:
         records = _read(tenant)
         if records.get(cid, {}).get('definition') == definition:
             records[cid]['verdict'] = result
+            if result['verdict'] == PASS:
+                records[cid]['passed_at'] = result['checked_at']
             _write(tenant, records)
     _write_recipe(tenant, cid, definition, result)
     return {'ok': result['verdict'] == PASS, 'id': cid, **result}
@@ -954,6 +959,7 @@ def remove(tenant: str, cid: str) -> dict:
         records = _read(tenant)
         _live(records, cid)['removed_at'] = _proxy._now_iso()
         _write(tenant, records)
+    take_back_writing(tenant, cid)
     _take_back_recipe(tenant, cid)
     _notify(tenant, cid, 'custom_connector_removed')
     return {'ok': True, 'id': cid}
@@ -965,6 +971,8 @@ def restore(tenant: str, cid: str) -> dict:
         record = _get(records, cid)
         if record.get('removed_at') and sum(1 for r in records.values() if not r.get('removed_at')) >= MAX_LIVE:
             raise ConnectorActionError('too_many', 'There are too many connectors. Remove one first.', 409)
+        if record.get('removed_at') and not take_back_writing(tenant, cid):
+            raise ConnectorActionError('policy_corrupt', 'The saved permissions could not be read, so nothing was changed.', 503)
         record['removed_at'] = None
         _write(tenant, records)
     _notify(tenant, cid, 'custom_connector_restored')
@@ -997,7 +1005,8 @@ def _card(record: dict) -> dict:
     d = record['definition']
     out = {'kind': d['kind'], 'name': d['name'], 'summary': d['summary'], 'host': d['host'], 'docs_url': d['docs_url'],
            'digest': digest(d), 'verdict': record.get('verdict'), 'why': str(record.get('why') or ''),
-           'asked': record.get('asked') is True, 'moved_from': str(record.get('moved_from') or '')}
+           'moved_from': str(record.get('moved_from') or ''),
+           'docs_elsewhere': _recipes.vendor_domain(urlparse(d['docs_url']).hostname or '') != _recipes.vendor_domain(d['host'])}
     if d['kind'] == 'key':
         out.update(
             auth_type=d['auth']['type'], auth_words=_auth_words(d), auth_reason=d['auth'].get('reason', ''),
@@ -1077,8 +1086,7 @@ def guide(base_url: str) -> dict:
             'a message says so. Put what they asked for in "why"; the card shows it. '
             f'POST the draft as JSON to {drafts} with your X-Agent-Key header. Fix what it says and send it again if it is refused.',
             '5. Say in words that the card is ready, say which host will receive the key, and put the show_card tag from '
-            'the answer in your reply. It opens the card if the owner started with the Create button, and otherwise '
-            'shows a short notice they can press.',
+            'the answer in your reply. It shows a short notice the owner can press to open the card.',
             f'6. When the owner is done, GET {drafts} and read verdict: pass, fail or cannot_tell. '
             'Say it plainly and help further. To change a connector that is in use, send a new draft: the owner confirms it with a key, '
             'and it takes the place of the old one once its test passed.',

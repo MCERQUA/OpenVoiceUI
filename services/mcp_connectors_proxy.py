@@ -103,11 +103,24 @@ def _validate_tenant(tenant: str) -> str:
     return t
 
 
+def is_cred_id(value: Any) -> bool:
+    """The one place that says what a credential or connector id is. Exactly that spelling: an id that
+    would have to be cleaned first is not an id, so a check on it and the code after it mean the same one."""
+    return isinstance(value, str) and _CRED_ID_RE.fullmatch(value) is not None
+
+
+def refuse_other_spellings():
+    """before_request for every blueprint with an id in its addresses, ahead of any other check there."""
+    from flask import jsonify, request
+    if all(is_cred_id(v) for v in (request.view_args or {}).values()):
+        return None
+    return jsonify({'ok': False, 'code': 'invalid_id', 'error': 'That is not a valid id.'}), 400
+
+
 def _validate_cred_id(cred_id: str) -> str:
-    c = str(cred_id or '').strip()
-    if not _CRED_ID_RE.fullmatch(c):
+    if not is_cred_id(cred_id):
         raise ValueError('Invalid connector identifier')
-    return c
+    return cred_id
 
 
 def _require_bool(value: Any, field_name: str) -> bool:
@@ -1077,7 +1090,7 @@ def call_tool(
         return 503, {'ok': False, 'code': 'proxy_disabled', 'error': 'MCP connectors proxy is disabled'}
 
     tools = tools_for_tenant(t)
-    tool = tools.get(str(tool_name or '').strip())
+    tool = tools.get(tool_name) if isinstance(tool_name, str) else None
     if tool is None:
         _inc_metric(t, 'calls_refused')
         return 404, {'ok': False, 'code': 'tool_not_found', 'error': f'Unknown connector tool: {tool_name}'}

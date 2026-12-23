@@ -271,8 +271,8 @@ def _mac(*parts) -> str:
     return hmac.new(_surface_secret(), '|'.join(str(p) for p in parts).encode(), hashlib.sha256).hexdigest()
 
 
-def mint_staff_surface(by: str, sandbox: str | None, so: str | None = None) -> str:
-    exp = int(time.time()) + STAFF_SURFACE_TTL_S
+def mint_staff_surface(by: str, sandbox: str | None, so: str | None = None, ttl: int = STAFF_SURFACE_TTL_S) -> str:
+    exp = int(time.time()) + ttl
     rnd = secrets.token_hex(12)
     return f'v2.{exp}.{rnd}.{_mac("page", "v2", so or staff_origin(), by, sandbox or "", exp, rnd)}'
 
@@ -291,8 +291,8 @@ def staff_surface_token_ok(token, by, sandbox, so=None) -> bool:
     return hmac.compare_digest(mac, _mac('page', 'v2', so or staff_origin(), by, sandbox or '', exp, rnd))
 
 
-def mint_staff_session(by: str, so: str | None = None) -> str:
-    exp = int(time.time()) + STAFF_SURFACE_TTL_S
+def mint_staff_session(by: str, so: str | None = None, ttl: int = STAFF_SURFACE_TTL_S) -> str:
+    exp = int(time.time()) + ttl
     rnd = secrets.token_hex(12)
     who = by.encode().hex()
     return f's2.{exp}.{rnd}.{who}.{_mac("session", "s2", so or staff_origin(), by, exp, rnd)}'
@@ -462,7 +462,7 @@ main{{max-width:420px;margin:0 auto}}p{{line-height:1.5}}</style></head><body><m
         f"worker-src 'self' blob:; form-action 'self' {src}; base-uri 'none'; frame-ancestors 'none'"))
 
 
-def staff_session_exchange(so=None):
+def staff_session_exchange(so=None, ttl=STAFF_SURFACE_TTL_S):
     """POST <staff origin>/api/biz/v1/crt/staff/session {token}: a Clerk session JWT minted FOR THE STAFF ORIGIN
     (azp == BIZ_STAFF_ORIGIN) becomes the httpOnly staff cookie. A JWT a canvas page got (azp = the tenant
     origin), a JWT without azp, or any request not from the staff origin's own page is refused (R1)."""
@@ -491,7 +491,7 @@ def staff_session_exchange(so=None):
         by = 'local:owner'                    # single-user local install: no Clerk, everything is the owner
     resp = jsonify({'ok': True, 'by': by})
     resp.status_code = 200
-    resp.set_cookie(STAFF_COOKIE, mint_staff_session(by, so), max_age=STAFF_SURFACE_TTL_S, path='/',
+    resp.set_cookie(STAFF_COOKIE, mint_staff_session(by, so, ttl), max_age=ttl, path='/',
                     secure=True, httponly=True, samesite='Strict')
     return resp
 
@@ -501,6 +501,10 @@ def staff_signout():
         return _fail(404, 'not_found', 'Not found')
     if _site_refusal():
         return _fail(403, 'staff_signin_refused', _site_refusal())
+    return staff_signed_out()
+
+
+def staff_signed_out():
     resp = jsonify({'ok': True})
     resp.delete_cookie(STAFF_COOKIE, path='/', secure=True, httponly=True, samesite='Strict')
     return resp

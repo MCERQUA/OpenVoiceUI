@@ -113,7 +113,8 @@ def create_app(config_override: dict = None):
     from routes.biz import staff_host_gate as _staff_host_gate
     app.before_request(_staff_host_gate)
     # OWNER_KEY_ORIGIN, the same idea for the page where the owner types a key (routes/key_page.py).
-    from routes.key_page import key_host_gate as _key_host_gate
+    from routes.key_page import check_setting as _check_key_setting, key_host_gate as _key_host_gate
+    _check_key_setting()
     app.before_request(_key_host_gate)
 
     # ── WebSocket Origin guard ────────────────────────────────────────────────

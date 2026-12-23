@@ -8,21 +8,30 @@ buttons the owner can press. What must be the owner's alone therefore needs anot
 
   set      On that host this app serves the paths below and nothing else, and the app itself no longer
            takes keys or widens what a connector of the owner's own may do (needs_key_page()).
+           The name has to start with keys-: that is what the owner is told to look for, and it cannot be
+           the address of the app by mistake. Anything else is refused with a line in the log, and then
+           keys can be entered nowhere (check_setting()).
   not set  Nothing changes in the app (self-hosted: the key is typed there, as for the built-in ones).
            A host called keys-* answers 404 to everything, so a DNS name alone never opens the app twice.
 
   GET  /keys/connector/<id>           the card, the key field, the "may change things" switch
   POST /keys/connector/<id>/confirm   {digest, key[, username]}
   POST /keys/connector/<id>/write     {allow}
-  GET  /keys/signin, POST /keys/session, GET /keys/assets/<file>
+  GET  /keys/signin, POST /keys/session, POST /keys/signout, GET /keys/assets/<file>
 
 Signing in, cookie, page token and headers are the ones of the staff origin (routes/biz.py): a session
 token issued to this origin (azp) becomes a host-only httpOnly cookie, and every write also carries a
-token that only the page itself was given. Other key fields can move here as further pages.
+token that only the page itself was given. Both last TTL_S here. Signing out of the app calls
+/keys/signout. Other key fields can move here as further pages.
+
+What this cannot stop: a page in the app can send the owner to a look-alike address. The connector's
+card therefore says which address is the right one before the owner goes there.
 """
 from __future__ import annotations
 
+import difflib
 import json
+import logging
 import os
 import re
 import secrets
@@ -36,8 +45,13 @@ from routes import custom_connectors as _routes
 from services import custom_connectors as _custom
 from services import mcp_connectors_proxy as _proxy
 
+logger = logging.getLogger(__name__)
+
 SETTING = 'OWNER_KEY_ORIGIN'
 PREFIX = '/keys/'
+HOST_START = 'keys-'
+TTL_S = 15 * 60
+LOOKS_LIKE = 0.7
 _UI = Path(__file__).resolve().parent.parent / 'src' / 'ui' / 'connectors'
 _ASSETS = {'ConnectorsMenu.css': 'text/css', 'CreateConnector.js': 'text/javascript', 'KeyPage.js': 'text/javascript'}
 
@@ -46,7 +60,19 @@ key_page_bp = Blueprint('key_page', __name__, url_prefix='/keys')
 
 def key_origin() -> str | None:
     so = biz.staff_origin(SETTING)
-    return so if so and so.startswith('https://') else None
+    return so if so and so.startswith(f'https://{HOST_START}') else None
+
+
+def check_setting() -> None:
+    """Once at start: say in the log when the setting is there and not used, or seems to be misspelled."""
+    if needs_key_page() and not key_origin():
+        host = urlparse(os.getenv(SETTING).strip()).hostname
+        why = 'it is the address of the app itself' if host and host == (os.getenv('DOMAIN') or '').strip().lower() \
+            else f'it has to be https://{HOST_START}<name>, nothing after it'
+        logger.error('%s is not used: %s. The app runs, but no key can be entered for a connector the owner creates.', SETTING, why)
+    for name in sorted(os.environ):
+        if name != SETTING and difflib.SequenceMatcher(None, SETTING, name.upper()).ratio() >= LOOKS_LIKE:
+            logger.warning('%s is not a setting of this app. Is %s meant?', name[:60], SETTING)
 
 
 def needs_key_page() -> bool:
@@ -68,13 +94,13 @@ def key_host_gate():
     host = (request.host or '').lower()
     so = key_origin()
     here = bool(so) and host == urlparse(so).netloc
-    if here or host.startswith('keys-'):
+    if here or host.startswith(HOST_START):
         g.staff_host = True                       # biz.staff_host_headers: no framing, no CORS, no caching
     if here and request.blueprint == key_page_bp.name and request.method in ('GET', 'POST'):
         g.staff_host_ok = True                    # app.py: signed in by this origin's cookie, checked below
         g.key_host = True
         return None
-    if here or host.startswith('keys-') or request.path.startswith(PREFIX):
+    if here or host.startswith(HOST_START) or request.path.startswith(PREFIX):
         return _refuse(404, 'not_found', 'Not found')
     return None
 
@@ -83,13 +109,15 @@ def key_host_gate():
 def _owner_on_this_page():
     if not g.get('key_host'):
         return _refuse(404, 'not_found', 'Not found')
+    if 'cid' in (request.view_args or {}) and _proxy.refuse_other_spellings():
+        return _proxy.refuse_other_spellings()
     if request.headers.get('X-Agent-Key') is not None:
         return _refuse(403, 'owner_only', 'This page is for the owner, not for the agent.')
     if _routes._has_tenant_param():
         return _refuse(403, 'tenant_param_refused', 'A tenant parameter is never accepted.')
     if _routes._too_large():
         return _routes._too_large()
-    if request.endpoint in ('key_page.signin', 'key_page.session', 'key_page.asset'):
+    if request.endpoint in ('key_page.signin', 'key_page.session', 'key_page.signout', 'key_page.asset'):
         return None
     so = key_origin()
     by = biz.staff_session_by(request.cookies.get(biz.STAFF_COOKIE), so)
@@ -124,7 +152,14 @@ def signin():
 
 @key_page_bp.route('/session', methods=['POST'])
 def session():
-    return biz.staff_session_exchange(key_origin())
+    return biz.staff_session_exchange(key_origin(), TTL_S)
+
+
+@key_page_bp.route('/signout', methods=['POST'])
+def signout():
+    """The app calls this from its own address when the owner signs out there. All it can do is forget the
+    cookie, so it takes the call from any page; the answer is readable by none."""
+    return biz.staff_signed_out()
 
 
 @key_page_bp.route('/assets/<name>', methods=['GET'])
@@ -146,7 +181,7 @@ def connector(cid):
     if item is None:
         return _refuse(404, 'not_found', 'This connector is not there any more.')
     nonce = secrets.token_urlsafe(18)
-    boot = {'item': item, 'token': biz.mint_staff_surface(g.key_page_by, cid, key_origin())}
+    boot = {'item': item, 'token': biz.mint_staff_surface(g.key_page_by, cid, key_origin(), TTL_S)}
     html = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>Enter a key</title>
 <link rel="stylesheet" href="{PREFIX}assets/ConnectorsMenu.css"></head>

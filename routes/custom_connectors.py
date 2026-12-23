@@ -5,7 +5,6 @@ Agent side (same gate as the connector proxy: internal network, X-Agent-Key, no 
   POST /mcp/connectors/drafts   save a draft. Cannot confirm, switch on, or carry a key.
 
 Owner side (signed-in owner session; a request with X-Agent-Key is refused):
-  POST /api/vault/connectors/custom/request          the owner pressed "Create a connector"
   POST /api/vault/connectors/custom/<id>/confirm     {digest, key[, username]}: test, save, connect
   POST /api/vault/connectors/custom/<id>/test        run the test again with the saved key
   POST /api/vault/connectors/custom/<id>/remove      hide it (kept, can be undone)
@@ -32,6 +31,7 @@ logger = logging.getLogger(__name__)
 custom_agent_bp = Blueprint('custom_connectors_agent', __name__)
 custom_owner_bp = Blueprint('custom_connectors_owner', __name__, url_prefix='/api/vault/connectors/custom')
 custom_agent_bp.before_request(_gate)
+custom_owner_bp.before_request(_proxy.refuse_other_spellings)
 custom_agent_bp.after_request(_no_store)
 custom_owner_bp.after_request(_no_store)
 
@@ -91,17 +91,26 @@ def drafts_post():
 # Owner side
 # ---------------------------------------------------------------------------
 
-@custom_owner_bp.before_request
-def _owner_only():
-    """app.py already keeps /api/vault/ to the signed-in owner. Checked again here because these
-    routes take a key: the agent key is never accepted, and a cookie alone is not enough (the app
-    sends its session token in the Authorization header, a forged form or link cannot)."""
+def session_token_missing():
+    """A cookie alone is not enough: the app sends its session token in the Authorization header, a forged
+    form or link cannot."""
     import services.auth as _auth
-    if request.headers.get('X-Agent-Key') is not None:
-        return _refuse(403, 'owner_only', 'Only the signed-in owner can do this, not the agent.')
     if current_app.config.get('CLERK_AUTH_ENABLED', _auth._CLERK_CONFIGURED):
         if not getattr(g, 'clerk_user_id', None) or not request.headers.get('Authorization', '').startswith('Bearer '):
             return _refuse(403, 'owner_only', 'Please sign in again, then try once more.')
+    return None
+
+
+@custom_owner_bp.before_request
+def owner_only():
+    """app.py already keeps /api/vault/ to the signed-in owner. Checked again here because these
+    routes take a key: the agent key is never accepted, nor a cookie alone, nor another site. Also used by
+    routes/vault.py for on/off and permissions of a connector the owner created."""
+    if request.headers.get('X-Agent-Key') is not None:
+        return _refuse(403, 'owner_only', 'Only the signed-in owner can do this, not the agent.')
+    refused = session_token_missing()
+    if refused:
+        return refused
     # Plain http and older browsers send no Sec-Fetch-Site; every browser names the origin of a POST.
     site = request.headers.get('Sec-Fetch-Site')
     if site != 'same-origin' and (site is not None or urlparse(request.headers.get('Origin', '')).netloc != request.host):
@@ -131,11 +140,6 @@ def _run(fn, *args):
     except OSError as exc:
         return _not_writable(exc)
     return jsonify(result), (422 if result.get('saved') is False else 200)
-
-
-@custom_owner_bp.route('/request', methods=['POST'])
-def create_request():
-    return _run(_custom.note_request)
 
 
 @custom_owner_bp.route('/<cid>/confirm', methods=['POST'])

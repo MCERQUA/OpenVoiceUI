@@ -580,6 +580,9 @@ def serve_index():
     config_parts.append(f'serverUrl:"{server_url}"' if server_url else 'serverUrl:window.location.origin')
     if clerk_key:
         config_parts.append(f'clerkPublishableKey:"{clerk_key}"')
+    from routes.key_page import key_origin
+    if key_origin():
+        config_parts.append(f'keyOrigin:{_json.dumps(key_origin())}')      # signed out there when signing out here
     if devsite_map:
         config_parts.append(f'devsiteMap:{_json.dumps(devsite_map)}')
     if client_name:

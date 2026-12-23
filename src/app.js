@@ -3885,6 +3885,8 @@ connectAiradio();
 
             signOut() {
                 this.closeDropdown();
+                const keys = window.AGENT_CONFIG?.keyOrigin;   // the page for keys has a sign-in of its own
+                if (keys) fetch(keys + '/keys/signout', { method: 'POST', mode: 'no-cors', credentials: 'include', keepalive: true }).catch(() => {});
                 Clerk.signOut();
             },
 

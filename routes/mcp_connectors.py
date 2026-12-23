@@ -219,7 +219,7 @@ def mcp_rpc():
         return jsonify({'jsonrpc': '2.0', 'id': req_id, 'result': result}), 200
 
     if method == 'tools/call':
-        tool_name = str(params.get('name') or '').strip()
+        tool_name = params.get('name')
         arguments = params.get('arguments') if isinstance(params.get('arguments'), dict) else {}
         http_override = current_app.config.get('MCP_CONNECTORS_HTTP_CLIENT')
         status, outcome = _proxy.call_tool(

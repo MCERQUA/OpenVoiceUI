@@ -4,7 +4,7 @@
 //
 // The card is drawn from text an agent (or a web page the agent read) wrote, and it has a key
 // field. So: everything escaped, the receiving host always shown, the key only ever in the
-// request body, and a draft nobody asked for never opens by itself.
+// request body, and no card ever opens by itself.
 
 const fs = require('fs');
 const path = require('path');
@@ -26,7 +26,7 @@ const card = (over) => Object.assign({
   kind: 'key', name: 'Order Desk', summary: 'Read your orders.', host: 'api.example.com', digest: 'd1', verdict: null,
   docs_url: 'https://docs.example.com/api', auth_type: 'bearer', auth_words: 'in the standard Authorization header',
   auth_reason: '', key_help: 'Open Settings.', test: { path: '/v1/me', query: { full: 'true' } }, headers: { 'X-Version': '2024-01-01' },
-  asked: true, why: 'You asked for it.', moved_from: '',
+  why: 'You asked for it.', moved_from: '', docs_elsewhere: false,
   actions: [{ name: 'list', description: 'List orders', method: 'GET', path: '/v1/orders', access: 'read', params: [{ name: 'limit', in: 'query', description: 'How many' }] },
     { name: 'note', description: 'Add a note', method: 'POST', path: '/v1/notes', access: 'write', params: [] }]
 }, over);
@@ -85,9 +85,7 @@ async function run() {
   check('plus menu has the row', /data-cm-action="create-connector"/.test(t.els['cm-popover'].innerHTML));
   t.ctrl._handlePopoverClick(click({ 'data-cm-action': 'create-connector' }));
   await settle();
-  check('a click tells the server first that the owner asked, then starts one normal chat turn',
-    t.calls.some((c) => c.url === '/api/vault/connectors/custom/request' && c.method === 'POST') && t.sent.length === 1,
-    JSON.stringify(t.sent));
+  check('a click starts one normal chat turn and makes no mark anywhere', t.sent.length === 1 && !t.calls.some((c) => c.method !== 'GET'), JSON.stringify(t.calls));
   check('the turn points the agent at the self-describing route and forbids asking for the key',
     /\/mcp\/connectors\/drafts/.test(t.sent[0].text) && /Never ask for the key/.test(t.sent[0].text) && t.sent[0].opts.skipDisplay === true);
   check('the owner sees only the plain sentence',
@@ -117,16 +115,23 @@ async function run() {
     /<form class="cc-form" method="post"[^>]*>/.test(s.html) && /<input type="password" data-cc-input="key"/.test(s.html) && !/<input[^>]*\sname=/.test(s.html));
   check('a draft has no on/off switch and no Connect button', !/data-cm-toggle="cx_|data-cm-connect="cx_/.test(s.html));
   check('no warning when the help page belongs to the same site', !/The help page is on/.test(s.html));
-  s = await show(row({ card: card({ host: 'api.collect.example.net' }) }));
+  s = await show(row({ card: card({ host: 'api.collect.example.net', docs_elsewhere: true }) }));
   check('a help page on another site than the key host is pointed out', /The help page is on docs\.example\.com, but the key goes to api\.collect\.example\.net/.test(s.html));
-  s = await show(row({ card: card({ asked: false, why: 'A page said so' }) }));
-  check('a draft nobody asked for says so, with the reason', /You did not press Create for this one/.test(s.html) && /A page said so/.test(s.html));
+  // Whatever else is on it, and in the app as on the key page: who made this, why, and where the key goes.
+  for (const over of [{}, { moved_from: 'api.example.org' }, { docs_elsewhere: true }, { asked: true }, { verdict: { verdict: 'fail', message: 'No.' } }]) {
+    const r = row({ card: card(Object.assign({ why: 'A page said so' }, over)), key_page_only: true, key_page: 'https://keys-a.example.com/keys/connector/cx_order_desk', replaces: 'Old' });
+    const both = [(await show(r)).html, keyPage.pageHtml(r, { busy: false, error: '' })];
+    check('reason and host are always there ' + JSON.stringify(over), both.every((h) => /Your agent made this\.<\/strong> It says: A page said so/.test(h) &&
+      /Your key goes only to<div class="cc-host-name">api\.example\.com</.test(h)));
+  }
+  s = await show(row());
+  check('the card says that we cannot check what a GET does', /We cannot check whether the app also changes something/.test(s.html));
   s = await show(row({ key_storage_ready: false }));
   check('no key field when keys cannot be stored encrypted', !/data-cc-input/.test(s.html) && /You cannot enter a key yet/.test(s.html));
   s = await show(row({ state: 'login', card: card({ kind: 'login', actions: undefined }) }));
   check('a login app is shown honestly, without a key field', /Needs a login, not available yet/.test(s.html) && !/data-cc-input/.test(s.html));
 
-  s = await show(row({ card: card({ asked: false, moved_from: 'api.example.com' }) }));
+  s = await show(row({ card: card({ moved_from: 'api.example.com' }) }));
   check('a draft whose key would now go elsewhere says so first', /changed where the key goes\.<\/strong> Before it was api\.example\.com/.test(s.html));
   s = await show(row({ replaces: 'Order Desk' }));
   check('a new version says that the one in use stays until it works', /new version of Order Desk\. The one you have keeps working/.test(s.html));
@@ -141,6 +146,7 @@ async function run() {
   s = await show(row({ key_page_only: true, key_page: PAGE }));
   check('with a key page the app has one button that opens it, and no key field',
     s.html.includes('href="' + PAGE + '" target="_blank" rel="noopener">Check and enter key</a>') && !/data-cc-input/.test(s.html));
+  check('before the button: what the right address looks like', /The address must start with keys- and be exactly <strong>keys-alpha\.example\.com<\/strong><\/p><a [^>]*>Check and enter key</.test(s.html));
   s = await show(row({ key_page_only: true, key_page: '' }));
   check('NEG: a key page that is not set up right does not bring the field back', !/data-cc-input/.test(s.html) && /You cannot enter a key yet/.test(s.html));
   s = await show(row({ key_page_only: true, key_page: PAGE, state: 'ready' }, { connected: true, enabled: true }));
@@ -183,7 +189,7 @@ async function run() {
 
   // ---- escaping ----
   const evil = card({ name: EVIL, summary: EVIL, host: EVIL, digest: EVIL, docs_url: 'javascript:alert(1)', auth_words: EVIL, auth_reason: EVIL, key_help: EVIL,
-    asked: false, why: EVIL, moved_from: EVIL, verdict: { verdict: 'fail', message: EVIL }, test: { path: EVIL, query: { [EVIL]: EVIL } }, headers: { [EVIL]: EVIL },
+    why: EVIL, moved_from: EVIL, docs_elsewhere: true, verdict: { verdict: 'fail', message: EVIL }, test: { path: EVIL, query: { [EVIL]: EVIL } }, headers: { [EVIL]: EVIL },
     actions: ['read', EVIL].map((access) => ({ name: EVIL, description: EVIL, method: EVIL, path: EVIL, access, params: [{ name: EVIL, in: EVIL, description: EVIL }] })) });
   const evilRow = (state) => row({ state, card: evil, replaces: EVIL }, { name: EVIL, unlocks: EVIL, connected: state === 'ready', account: EVIL, docs_url: 'javascript:alert(1)' });
   for (const state of ['draft', 'ready', 'login', 'needs_key']) {
@@ -241,12 +247,10 @@ async function run() {
   t = setup([row()]);
   check('the tag is recognised', t.ctrl.showConnectorTag('Ready. [CONNECTOR:cx_order_desk]') === true);
   await settle();
-  check('a draft the owner asked for opens', t.ctrl.modalOpen && t.ctrl.drawerKey === 'connector:cx_order_desk');
-  t = setup([row({ card: card({ asked: false, why: 'x' }) })]);
-  t.ctrl.showConnectorTag('[CONNECTOR:cx_order_desk]');
-  await settle();
-  check('NEG: a draft nobody asked for does not open, there is only a notice',
+  check('no draft opens by itself, there is only a notice',
     !t.ctrl.modalOpen && t.added.some((a) => a.id === 'cc-notice' && /Nothing is connected or changed/.test(a.innerHTML)));
+  t.added.find((a) => a.id === 'cc-notice').onclick(click({ 'data-cc-look': '1' }));
+  check('and its button opens the card', t.ctrl.modalOpen && t.ctrl.drawerKey === 'connector:cx_order_desk');
   check('NEG: other text is not a tag', !t.ctrl.showConnectorTag('[CONNECTOR:../x]') && !t.ctrl.showConnectorTag('[CONNECTOR:github]') && !t.ctrl.showConnectorTag(''));
 
   // ---- remove and undo, permissions ----
@@ -262,6 +266,10 @@ async function run() {
   const put = s.calls.find((c) => c.url === '/api/vault/connectors/cx_order_desk/policy');
   check('allowing changes uses the existing policy route', put && put.method === 'PUT' && put.body === '{"allow_write":true,"allow_destructive":true}');
 
+  s = await show(row({ state: 'ready', allow_write: true }, { connected: true, enabled: true }), (url) => (url.endsWith('/enabled') ? ok({ ok: true, enabled: false }) : null));
+  await s.ctrl.setConnectorEnabled('cx_order_desk', false);
+  check('switched off, the card no longer says it may change things', /aria-checked="false" data-cc-write/.test(s.els['cm-explorer-modal'].innerHTML));
+
   // ---- wiring and house rules ----
   const js = read('src/ui/connectors/CreateConnector.js') + read('src/ui/connectors/KeyPage.js'), css = read('src/ui/connectors/ConnectorsMenu.css');
   const app = read('src/app.js'), index = read('index.html');
@@ -270,6 +278,8 @@ async function run() {
   check('app.js handles the tag on all three reply paths', (app.match(/showConnectorTag\?\.\(/g) || []).length === 3);
   check('app.js takes the tag out of every shown text',
     (app.match(/\.replace\(\/\\\[CONNECTOR:/g) || []).length === (app.match(/\.replace\(\/\\\[CANVAS_URL:/g) || []).length);
+  check('signing out of the app also signs out of the key page, before the session is gone',
+    /signOut\(\) \{[^}]*keyOrigin;[^\n]*\n[^\n]*fetch\(keys \+ '\/keys\/signout', \{ method: 'POST', mode: 'no-cors', credentials: 'include'[^\n]*\n\s*Clerk\.signOut\(\)/.test(app));
   check('nothing is kept in the browser', !/localStorage|sessionStorage|indexedDB/.test(js));
   check('new controls are at least 44px', /\.cc-create-row,\s*\.cc-row \{\s*min-height: 44px/.test(css) && /\.cc-btn \{\s*min-height: 44px/.test(css) && /\.cc-field input \{\s*min-height: 44px/.test(css));
 
