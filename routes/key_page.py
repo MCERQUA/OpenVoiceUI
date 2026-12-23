@@ -24,12 +24,18 @@ token issued to this origin (azp) becomes a host-only httpOnly cookie, and every
 token that only the page itself was given. Both last TTL_S here. Signing out of the app calls
 /keys/signout. Other key fields can move here as further pages.
 
+They are signed with a secret of this page alone, derived from the key that encrypts the vault
+(VAULT_KEK_PATH). Without that key no key can be saved either, so the page then only says so (503). It needs
+no business database, and nothing signed here is worth anything on the staff origin, or the other way round.
+
 What this cannot stop: a page in the app can send the owner to a look-alike address. The connector's
 card therefore says which address is the right one before the owner goes there.
 """
 from __future__ import annotations
 
 import difflib
+import hashlib
+import hmac
 import json
 import logging
 import os
@@ -44,6 +50,8 @@ from routes import biz
 from routes import custom_connectors as _routes
 from services import custom_connectors as _custom
 from services import mcp_connectors_proxy as _proxy
+from services import vault as _vault
+from services.vault_crypto import VaultCryptoError, derive_key
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +96,19 @@ def _refuse(status: int, code: str, message: str):
     return jsonify({'ok': False, 'code': code, 'error': message}), status
 
 
+def _page_mac():
+    """The signature of this page's cookie and page token, or None: no vault key, so nobody can be signed in."""
+    tenant = _routes._tenant()
+    try:
+        secret = derive_key(_vault._vault_dir(tenant), f'key-page-signing:{tenant}')
+    except (VaultCryptoError, OSError, ValueError) as exc:
+        logger.error('key page: the vault key cannot be used (%s)', exc.__class__.__name__)
+        return None
+    if secret is None:
+        return None
+    return lambda *parts: hmac.new(secret, '|'.join(str(p) for p in parts).encode(), hashlib.sha256).hexdigest()
+
+
 def key_host_gate():
     """App-level before_request, after the staff origin's: the key host serves the key page only, and the
     key page is served only there."""
@@ -117,10 +138,15 @@ def _owner_on_this_page():
         return _refuse(403, 'tenant_param_refused', 'A tenant parameter is never accepted.')
     if _routes._too_large():
         return _routes._too_large()
-    if request.endpoint in ('key_page.signin', 'key_page.session', 'key_page.signout', 'key_page.asset'):
+    if request.endpoint in ('key_page.signout', 'key_page.asset'):
+        return None
+    g.key_page_mac = _page_mac()
+    if g.key_page_mac is None:
+        return _refuse(503, 'vault_not_encrypted', 'You cannot enter a key yet. Safe storage for keys is not set up on this server.')
+    if request.endpoint in ('key_page.signin', 'key_page.session'):
         return None
     so = key_origin()
-    by = biz.staff_session_by(request.cookies.get(biz.STAFF_COOKIE), so)
+    by = biz.staff_session_by(request.cookies.get(biz.STAFF_COOKIE), so, g.key_page_mac)
     if not by:
         if request.method == 'GET':
             return redirect(f'{PREFIX}signin?next={quote(request.path, safe="")}')
@@ -131,15 +157,10 @@ def _owner_on_this_page():
     if request.method == 'POST':
         token = request.headers.get(biz.STAFF_SURFACE_HEADER)
         if request.headers.get('Origin') != so or biz._site_refusal(so) or \
-                not biz.staff_surface_token_ok(token, by, request.view_args.get('cid'), so):
+                not biz.staff_surface_token_ok(token, by, request.view_args.get('cid'), so, g.key_page_mac):
             return _refuse(403, 'not_this_page', 'This did not come from this page. Reload it and try again.')
     g.key_page_by = by
     return None
-
-
-@key_page_bp.errorhandler(biz.SchemaError)
-def _no_secret(exc):
-    return _refuse(exc.status, exc.code, 'This page cannot check who you are at the moment.')
 
 
 @key_page_bp.route('/signin', methods=['GET'])
@@ -152,7 +173,7 @@ def signin():
 
 @key_page_bp.route('/session', methods=['POST'])
 def session():
-    return biz.staff_session_exchange(key_origin(), TTL_S)
+    return biz.staff_session_exchange(key_origin(), TTL_S, g.key_page_mac)
 
 
 @key_page_bp.route('/signout', methods=['POST'])
@@ -181,7 +202,8 @@ def connector(cid):
     if item is None:
         return _refuse(404, 'not_found', 'This connector is not there any more.')
     nonce = secrets.token_urlsafe(18)
-    boot = {'item': item, 'minutes': TTL_S // 60, 'token': biz.mint_staff_surface(g.key_page_by, cid, key_origin(), TTL_S)}
+    boot = {'item': item, 'minutes': TTL_S // 60,
+            'token': biz.mint_staff_surface(g.key_page_by, cid, key_origin(), TTL_S, g.key_page_mac)}
     html = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>Enter a key</title>
 <link rel="stylesheet" href="{PREFIX}assets/ConnectorsMenu.css"></head>

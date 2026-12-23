@@ -34,7 +34,9 @@ from pathlib import Path
 from typing import Any, Optional
 
 from cryptography.exceptions import InvalidTag
+from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 ENVELOPE_FORMAT = 'aes-256-gcm-v1'
 DEK_WRAP_FORMAT = 'jambot-dek-wrap-v1'
@@ -261,6 +263,15 @@ def load_kek(vault_dir: Path) -> Optional[bytes]:
     kek = _parse_key_bytes(raw)
     _require_kek_fits(vault_dir, kek)
     return kek
+
+
+def derive_key(vault_dir: Path, purpose: str) -> Optional[bytes]:
+    """A 32-byte secret for one purpose (HKDF-SHA256 of the KEK, the purpose is the label). It says nothing about
+    the KEK or about the secret of another purpose. None without a KEK; fails closed like load_kek()."""
+    kek = load_kek(vault_dir)
+    if kek is None:
+        return None
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=None, info=f'jambot-derived-key:v1:{purpose}'.encode('utf-8')).derive(kek)
 
 
 @contextmanager

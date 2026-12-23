@@ -222,7 +222,8 @@ _secrets: dict = {}
 
 
 # The functions below that take `so` also serve a second protected origin (routes/key_page.py): same sign-in,
-# same cookie, same page token, each signed for its own origin and worth nothing on the other one.
+# same cookie, same page token, each signed for its own origin and worth nothing on the other one. That origin
+# passes `_mac`, its own signature with its own secret: it never uses the staff secret or the business store.
 
 def staff_origin(setting: str = 'BIZ_STAFF_ORIGIN') -> str | None:
     """The configured staff origin ('https://crt-staff-<tenant>.jam-bot.com'), or None (no staff surface)."""
@@ -267,17 +268,18 @@ def _surface_secret() -> bytes:
         return data
 
 
-def _mac(*parts) -> str:
+def _staff_mac(*parts) -> str:
     return hmac.new(_surface_secret(), '|'.join(str(p) for p in parts).encode(), hashlib.sha256).hexdigest()
 
 
-def mint_staff_surface(by: str, sandbox: str | None, so: str | None = None, ttl: int = STAFF_SURFACE_TTL_S) -> str:
+def mint_staff_surface(by: str, sandbox: str | None, so: str | None = None, ttl: int = STAFF_SURFACE_TTL_S,
+                       _mac=_staff_mac) -> str:
     exp = int(time.time()) + ttl
     rnd = secrets.token_hex(12)
     return f'v2.{exp}.{rnd}.{_mac("page", "v2", so or staff_origin(), by, sandbox or "", exp, rnd)}'
 
 
-def staff_surface_token_ok(token, by, sandbox, so=None) -> bool:
+def staff_surface_token_ok(token, by, sandbox, so=None, _mac=_staff_mac) -> bool:
     """Minted for THIS staff user, THIS sandbox and THIS staff origin, and unexpired."""
     try:
         v, exp, rnd, mac = str(token).split('.')
@@ -291,14 +293,14 @@ def staff_surface_token_ok(token, by, sandbox, so=None) -> bool:
     return hmac.compare_digest(mac, _mac('page', 'v2', so or staff_origin(), by, sandbox or '', exp, rnd))
 
 
-def mint_staff_session(by: str, so: str | None = None, ttl: int = STAFF_SURFACE_TTL_S) -> str:
+def mint_staff_session(by: str, so: str | None = None, ttl: int = STAFF_SURFACE_TTL_S, _mac=_staff_mac) -> str:
     exp = int(time.time()) + ttl
     rnd = secrets.token_hex(12)
     who = by.encode().hex()
     return f's2.{exp}.{rnd}.{who}.{_mac("session", "s2", so or staff_origin(), by, exp, rnd)}'
 
 
-def staff_session_by(cookie, so=None) -> str | None:
+def staff_session_by(cookie, so=None, _mac=_staff_mac) -> str | None:
     """Who the `__Host-jb_staff` cookie names, if this tenant's secret signed it for THIS origin and unexpired."""
     try:
         v, exp, rnd, who, mac = str(cookie or '').split('.')
@@ -462,7 +464,7 @@ main{{max-width:420px;margin:0 auto}}p{{line-height:1.5}}</style></head><body><m
         f"worker-src 'self' blob:; form-action 'self' {src}; base-uri 'none'; frame-ancestors 'none'"))
 
 
-def staff_session_exchange(so=None, ttl=STAFF_SURFACE_TTL_S):
+def staff_session_exchange(so=None, ttl=STAFF_SURFACE_TTL_S, _mac=_staff_mac):
     """POST <staff origin>/api/biz/v1/crt/staff/session {token}: a Clerk session JWT minted FOR THE STAFF ORIGIN
     (azp == BIZ_STAFF_ORIGIN) becomes the httpOnly staff cookie. A JWT a canvas page got (azp = the tenant
     origin), a JWT without azp, or any request not from the staff origin's own page is refused (R1)."""
@@ -491,7 +493,7 @@ def staff_session_exchange(so=None, ttl=STAFF_SURFACE_TTL_S):
         by = 'local:owner'                    # single-user local install: no Clerk, everything is the owner
     resp = jsonify({'ok': True, 'by': by})
     resp.status_code = 200
-    resp.set_cookie(STAFF_COOKIE, mint_staff_session(by, so, ttl), max_age=ttl, path='/',
+    resp.set_cookie(STAFF_COOKIE, mint_staff_session(by, so, ttl, _mac), max_age=ttl, path='/',
                     secure=True, httponly=True, samesite='Strict')
     return resp
 

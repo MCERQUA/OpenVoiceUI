@@ -1138,11 +1138,12 @@ def test_a_folder_that_cannot_be_written_is_said_plainly(env):
 
 KEYS = 'https://keys-alpha.example.com'
 APP = 'https://alpha.example.com'
+STAFF = 'https://staff-alpha.example.com'
 NAVIGATE = {'Sec-Fetch-Mode': 'navigate', 'Sec-Fetch-Dest': 'document'}
 
 
 @pytest.fixture()
-def page(env, tmp_path):
+def page(env):
     """The same app with the app-level gates of app.py in front, and a sign-in on the key host."""
     import services.auth as auth
     from routes import biz
@@ -1168,8 +1169,8 @@ def page(env, tmp_path):
         return 'the app'
 
     env.monkeypatch.setenv('OWNER_KEY_ORIGIN', KEYS)
-    env.monkeypatch.setenv('JAMBOT_TENANT', 'tenant-alpha')
-    env.monkeypatch.setenv('BIZ_DB_DIR', str(tmp_path / 'db'))
+    for name in ('JAMBOT_TENANT', 'BIZ_DB_DIR', 'OVUI_DB_PATH'):     # no business database, as most installations
+        env.monkeypatch.delenv(name, raising=False)
     env.monkeypatch.setattr(auth, '_ADMIN_USER_IDS', {'user_owner'})
     env.claims = {'sub': 'user_owner', 'azp': KEYS}
     env.monkeypatch.setattr(auth, 'verify_clerk_claims', lambda t: dict(env.claims) if t else None)
@@ -1191,7 +1192,13 @@ def page(env, tmp_path):
     def post(what, body, token, cid='cx_order_desk', base=KEYS, **headers):
         return http.post(f'/keys/connector/{cid}/{what}', json=body, base_url=base,
                          headers={**p.same, **({'X-JB-Staff-Surface': token} if token else {}), **headers})
-    p.sign_in, p.open, p.post = sign_in, open_page, post
+
+    def staff_origin():     # the business tool next to it, with its own secret in its own folder
+        env.monkeypatch.setenv('BIZ_STAFF_ORIGIN', STAFF)
+        env.monkeypatch.setenv('JAMBOT_TENANT', 'tenant-alpha')
+        env.monkeypatch.setenv('BIZ_DB_DIR', str(env.tmp / 'db'))
+        return biz
+    p.sign_in, p.open, p.post, p.staff_origin = sign_in, open_page, post, staff_origin
     return p
 
 
@@ -1305,17 +1312,77 @@ def test_a_write_needs_the_cookie_the_page_token_and_the_page_origin(page):
     assert page.post('confirm', body, token).status_code == 200
 
 
-def test_a_cookie_or_token_of_the_staff_origin_is_not_one_of_the_key_page(page):
+def test_the_key_page_works_without_a_business_database(page):
     from routes import biz
     env = page.env
+
+    def never():
+        raise AssertionError('the key page asked for the secret of the business tool')
+    env.monkeypatch.setattr(biz, '_surface_secret', never)
     env.save()
-    env.monkeypatch.setenv('BIZ_STAFF_ORIGIN', 'https://staff-alpha.example.com')
+    assert page.sign_in().status_code == 200
+    boot = page.open()
+    body = {'digest': boot['item']['custom']['card']['digest'], 'key': KEY}
+    assert page.post('confirm', body, boot['token']).status_code == 200
+    assert page.post('write', {'allow': True}, boot['token']).status_code == 200
+
+
+@pytest.mark.parametrize('missing', ['not set', 'no file', 'not a key'])
+def test_without_a_vault_key_the_page_says_so_and_signs_nobody_in(page, missing):
+    env = page.env
+    env.save()
+    page.sign_in()
+    token = page.open()['token']
+    if missing == 'not a key':
+        Path(os.environ['VAULT_KEK_PATH']).write_bytes(b'\xff\xfe')
+    else:
+        env.monkeypatch.setenv('VAULT_KEK_PATH', '' if missing == 'not set' else str(env.tmp / 'absent'))
+        env.monkeypatch.setattr('services.vault_crypto.DEFAULT_KEK_PATH', str(env.tmp / 'absent'))
+    for r in (page.sign_in(), page.http.get('/keys/signin?next=/keys/connector/cx_order_desk', base_url=KEYS),
+              page.http.get('/keys/connector/cx_order_desk', base_url=KEYS, headers=NAVIGATE), page.post('write', {'allow': True}, token)):
+        assert r.status_code == 503 and 'You cannot enter a key yet.' in r.get_json()['error'] and 'Set-Cookie' not in r.headers
+    assert page.http.post('/keys/signout', base_url=KEYS).status_code == 200
+
+
+def test_a_cookie_or_token_of_the_staff_origin_is_not_one_of_the_key_page(page):
+    page.env.save()
+    biz, by, cid = page.staff_origin(), 'clerk:user_owner', 'cx_order_desk'
+    host = urlparse(KEYS).netloc
+    page.sign_in()
+    ours, token = page.http.get_cookie(biz.STAFF_COOKIE, domain=host).value, page.open()['token']
     with page.http.application.app_context():
-        foreign, by = biz.mint_staff_session('clerk:user_owner'), 'clerk:user_owner'
-        assert biz.staff_session_by(foreign) == by and biz.staff_session_by(foreign, KEYS) is None
-        assert not biz.staff_surface_token_ok(biz.mint_staff_surface(by, 'cx_order_desk'), by, 'cx_order_desk', KEYS)
-        ours = biz.mint_staff_session(by, KEYS)
-        assert biz.staff_session_by(ours, KEYS) == by and biz.staff_session_by(ours) is None
+        # Even one the business tool would sign for the address of the key page.
+        foreign = [(biz.mint_staff_session(by, *so), biz.mint_staff_surface(by, cid, *so)) for so in ((), (KEYS,))]
+        assert biz.staff_session_by(foreign[0][0]) == by and biz.staff_surface_token_ok(foreign[0][1], by, cid)
+        for so in (None, KEYS):
+            assert biz.staff_session_by(ours, so) is None and not biz.staff_surface_token_ok(token, by, cid, so)
+    for cookie, surface in foreign:
+        assert page.post('write', {'allow': True}, surface).status_code == 403
+        page.http.set_cookie(biz.STAFF_COOKIE, cookie, domain=host)
+        assert page.post('write', {'allow': True}, token).status_code == 401
+        assert page.http.get(f'/keys/connector/{cid}', base_url=KEYS, headers=NAVIGATE).status_code == 302
+        page.http.set_cookie(biz.STAFF_COOKIE, ours, domain=host)
+    page.http.set_cookie(biz.STAFF_COOKIE, ours, domain=urlparse(STAFF).netloc)
+    r = page.http.get('/api/biz/v1/health', base_url=STAFF)
+    assert r.status_code == 401 and r.get_json()['code'] == 'staff_session_required'
+
+
+def test_another_vault_key_or_tenant_makes_old_cookies_worthless(page):
+    env = page.env
+    env.save()
+    page.sign_in()
+    token, kek = page.open()['token'], Path(os.environ['VAULT_KEK_PATH'])
+    before = kek.read_text()
+    kek.write_text(hashlib.sha256(b'another key').hexdigest())
+    assert page.http.get('/keys/connector/cx_order_desk', base_url=KEYS, headers=NAVIGATE).status_code == 302
+    assert page.post('write', {'allow': True}, token).status_code == 401
+    page.sign_in()
+    assert page.post('write', {'allow': True}, token).status_code == 403                         # signed in again, with the old page
+    kek.write_text(before)
+    page.sign_in()
+    page.open()
+    env.monkeypatch.setenv('DOMAIN', 'tenant-beta.jam-bot.com')                                  # two installations with one vault key
+    assert page.http.get('/keys/connector/cx_order_desk', base_url=KEYS, headers=NAVIGATE).status_code == 302
 
 
 def test_the_key_page_is_never_inside_another_page_and_grants_nothing(page):
@@ -1332,7 +1399,7 @@ def test_the_key_page_is_never_inside_another_page_and_grants_nothing(page):
 
 
 def test_signed_in_there_for_a_short_time_only(page):
-    from routes import biz
+    biz = page.staff_origin()
     from routes.key_page import TTL_S
     env = page.env
     env.save()
