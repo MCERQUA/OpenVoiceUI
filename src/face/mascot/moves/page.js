@@ -34,7 +34,7 @@ const HTML = `
       <div class="jm-drag" aria-label="Drag sideways to turn him"></div>
       <div class="jm-loading">Loading the character</div>
       <div class="jm-views">
-        <button data-view="front">Front</button><button data-view="side">Side</button><button data-view="back">Back</button><button data-view="hands" aria-pressed="false">Hands close-up</button>
+        <button data-view="front">Front</button><button data-view="side">Side</button><button data-view="back">Back</button><button data-view="hands" aria-pressed="false">Hands</button>
       </div>
     </div>
     <div class="jm-now">
