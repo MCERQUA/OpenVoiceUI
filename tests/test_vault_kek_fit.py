@@ -41,6 +41,18 @@ def test_the_right_key_still_works(env):
     assert vc.read_oauth_token_file(T, 'a', token, vault) == MADE_UP
 
 
+def test_a_hex_key_that_was_cut_short_is_refused():
+    whole = os.urandom(32)
+    for text in (whole.hex(), whole.hex().upper(), whole.hex() + '\n'):
+        assert vc._parse_key_bytes(text.encode()) == whole
+    raw = b'\n' + whole[1:]      # raw bytes, never all hex digits
+    assert vc._parse_key_bytes(raw) == raw
+    for text in (whole.hex()[:32], whole.hex()[:32].upper(), whole.hex()[:31] + '\n'):
+        with pytest.raises(vc.VaultCryptoError) as refused:
+            vc._parse_key_bytes(text.encode())
+        assert text.strip() not in str(refused.value)
+
+
 def test_wrong_key(env):
     vault, token, wrong, mp = env
     mp.setenv('VAULT_KEK_PATH', str(wrong))

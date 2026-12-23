@@ -22,7 +22,8 @@ buttons the owner can press. What must be the owner's alone therefore needs anot
 Signing in, cookie, page token and headers are the ones of the staff origin (routes/biz.py): a session
 token issued to this origin (azp) becomes a host-only httpOnly cookie, and every write also carries a
 token that only the page itself was given. Both last TTL_S here. Signing out of the app calls
-/keys/signout. Other key fields can move here as further pages.
+/keys/signout; a cookie copied before that stays valid until its TTL_S end. Other key fields can move here
+as further pages.
 
 They are signed with a secret of this page alone, derived from the key that encrypts the vault
 (VAULT_KEK_PATH). Without that key no key can be saved either, so the page then only says so (503). It needs
@@ -59,6 +60,7 @@ SETTING = 'OWNER_KEY_ORIGIN'
 PREFIX = '/keys/'
 HOST_START = 'keys-'
 TTL_S = 15 * 60
+NOT_READY = 'You cannot enter a key at the moment. Safe storage for keys is not ready on this server.'
 LOOKS_LIKE = 0.7
 _UI = Path(__file__).resolve().parent.parent / 'src' / 'ui' / 'connectors'
 _ASSETS = {'ConnectorsMenu.css': 'text/css', 'CreateConnector.js': 'text/javascript', 'KeyPage.js': 'text/javascript'}
@@ -72,12 +74,17 @@ def key_origin() -> str | None:
 
 
 def check_setting() -> None:
-    """Once at start: say in the log when the setting is there and not used, or seems to be misspelled."""
+    """Once at start: say in the log when the setting is there and not used, or without a sign-in, or seems to
+    be misspelled."""
+    from services import auth
     if needs_key_page() and not key_origin():
         host = urlparse(os.getenv(SETTING).strip()).hostname
         why = 'it is the address of the app itself' if host and host == (os.getenv('DOMAIN') or '').strip().lower() \
             else f'it has to be https://{HOST_START}<name>, nothing after it'
         logger.error('%s is not used: %s. The app runs, but no key can be entered for a connector the owner creates.', SETTING, why)
+    elif needs_key_page() and not auth._CLERK_CONFIGURED:
+        logger.error('%s is set, but there is no sign-in with Clerk. The page for keys then cannot tell the owner '
+                     'from the agent, so it protects nothing.', SETTING)
     for name in sorted(os.environ):
         if name != SETTING and difflib.SequenceMatcher(None, SETTING, name.upper()).ratio() >= LOOKS_LIKE:
             logger.warning('%s is not a setting of this app. Is %s meant?', name[:60], SETTING)
@@ -94,6 +101,17 @@ def page_url(cid: str) -> str:
 
 def _refuse(status: int, code: str, message: str):
     return jsonify({'ok': False, 'code': code, 'error': message}), status
+
+
+def _not_ready():
+    """No usable vault key. Whoever opens a page reads it as a page."""
+    if request.method != 'GET':
+        return _refuse(503, 'vault_not_encrypted', NOT_READY)
+    html = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Enter a key</title></head>
+<body><main><h1>Enter a key</h1><p>{NOT_READY}</p></main></body></html>"""
+    return biz._staff_headers(Response(html, status=503, mimetype='text/html'), (
+        "default-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"))
 
 
 def _page_mac():
@@ -142,7 +160,7 @@ def _owner_on_this_page():
         return None
     g.key_page_mac = _page_mac()
     if g.key_page_mac is None:
-        return _refuse(503, 'vault_not_encrypted', 'You cannot enter a key yet. Safe storage for keys is not set up on this server.')
+        return _not_ready()
     if request.endpoint in ('key_page.signin', 'key_page.session'):
         return None
     so = key_origin()
@@ -152,7 +170,8 @@ def _owner_on_this_page():
             return redirect(f'{PREFIX}signin?next={quote(request.path, safe="")}')
         return _refuse(401, 'signed_out', 'You were signed out. Reload this page.')
     from services.auth import is_admin_user
-    if by.startswith('clerk:') and not is_admin_user(by[len('clerk:'):]):
+    user = by[len('clerk:'):] if by.startswith('clerk:') else None
+    if (user is not None or current_app.config.get('CLERK_AUTH_ENABLED')) and not is_admin_user(user):
         return _refuse(403, 'owner_only', 'Only the owner of this app can enter keys.')
     if request.method == 'POST':
         token = request.headers.get(biz.STAFF_SURFACE_HEADER)

@@ -130,7 +130,10 @@ def _forbidden_kek_roots() -> list[Path]:
 
 def validate_kek_path(kek_path: Path, vault_dir: Path) -> Path:
     """Refuse any KEK stored inside the tenant vault or configured <clients-root>."""
-    resolved_kek = kek_path.resolve(strict=False)
+    try:
+        resolved_kek = kek_path.resolve(strict=False)
+    except (RuntimeError, OSError):       # a link that leads back to itself; its error text names the path
+        raise VaultCryptoError('The KEK path cannot be followed (a link that leads back to itself?)') from None
     resolved_vault = vault_dir.resolve(strict=False)
     vault_parent = resolved_vault.parent  # <clients-root>/<tenant>
 
@@ -153,8 +156,13 @@ def validate_kek_path(kek_path: Path, vault_dir: Path) -> Path:
 def _parse_key_bytes(raw: bytes) -> bytes:
     """Accept raw 32 bytes, 64-char hex, or base64/urlsafe-base64 decoding to 32 bytes."""
     if len(raw) == 32:
+        if all(c in b'0123456789abcdefABCDEF\r\n' for c in raw):
+            raise VaultCryptoError('KEK file holds at most 32 hex digits, a hex key has 64: it was probably cut short')
         return raw
-    text = raw.decode('utf-8', errors='strict').strip()
+    try:
+        text = raw.decode('utf-8').strip()
+    except UnicodeDecodeError:            # its error text would show the bytes: refused below, without them
+        text = ''
     if len(text) == 64:
         try:
             decoded = bytes.fromhex(text)

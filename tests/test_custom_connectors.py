@@ -33,6 +33,7 @@ from services import connectors as connectors_svc
 from services import custom_connectors as cc
 from services import mcp_connectors_proxy as proxy
 from services import vault
+from services.vault_crypto import VaultCryptoError, load_kek
 
 KEY = 'made' + '-up-' + 'key-4f7a1c9e22'
 KEY2 = 'made' + '-up-' + 'key-90bb61d3aa'
@@ -1338,9 +1339,15 @@ def test_without_a_vault_key_the_page_says_so_and_signs_nobody_in(page, missing)
     else:
         env.monkeypatch.setenv('VAULT_KEK_PATH', '' if missing == 'not set' else str(env.tmp / 'absent'))
         env.monkeypatch.setattr('services.vault_crypto.DEFAULT_KEK_PATH', str(env.tmp / 'absent'))
-    for r in (page.sign_in(), page.http.get('/keys/signin?next=/keys/connector/cx_order_desk', base_url=KEYS),
-              page.http.get('/keys/connector/cx_order_desk', base_url=KEYS, headers=NAVIGATE), page.post('write', {'allow': True}, token)):
-        assert r.status_code == 503 and 'You cannot enter a key yet.' in r.get_json()['error'] and 'Set-Cookie' not in r.headers
+    sentence = 'You cannot enter a key at the moment. Safe storage for keys is not ready on this server.'
+    for r in (page.sign_in(), page.post('write', {'allow': True}, token)):
+        assert r.status_code == 503 and r.get_json()['error'] == sentence and 'Set-Cookie' not in r.headers
+    for path in ('/keys/signin?next=/keys/connector/cx_order_desk', '/keys/connector/cx_order_desk'):
+        r = page.http.get(path, base_url=KEYS, headers=NAVIGATE)                                 # opened in a browser: a page, not JSON
+        text, csp = r.get_data(as_text=True), r.headers['Content-Security-Policy']
+        assert r.status_code == 503 and r.mimetype == 'text/html' and f'<p>{sentence}</p>' in text and '<script' not in text
+        assert "default-src 'none'" in csp and "frame-ancestors 'none'" in csp and 'script-src' not in csp and 'unsafe' not in csp
+        assert r.headers['X-Frame-Options'] == 'DENY' and 'no-store' in r.headers['Cache-Control'] and 'Set-Cookie' not in r.headers
     assert page.http.post('/keys/signout', base_url=KEYS).status_code == 200
 
 
@@ -1352,10 +1359,12 @@ def test_a_cookie_or_token_of_the_staff_origin_is_not_one_of_the_key_page(page):
     ours, token = page.http.get_cookie(biz.STAFF_COOKIE, domain=host).value, page.open()['token']
     with page.http.application.app_context():
         # Even one the business tool would sign for the address of the key page.
-        foreign = [(biz.mint_staff_session(by, *so), biz.mint_staff_surface(by, cid, *so)) for so in ((), (KEYS,))]
+        foreign = [(biz.mint_staff_session(by, **at), biz.mint_staff_surface(by, cid, **at))
+                   for at in ({}, {'so': KEYS, '_mac': biz._staff_mac})]
         assert biz.staff_session_by(foreign[0][0]) == by and biz.staff_surface_token_ok(foreign[0][1], by, cid)
         for so in (None, KEYS):
-            assert biz.staff_session_by(ours, so) is None and not biz.staff_surface_token_ok(token, by, cid, so)
+            assert biz.staff_session_by(ours, so, biz._staff_mac) is None
+            assert not biz.staff_surface_token_ok(token, by, cid, so, biz._staff_mac)
     for cookie, surface in foreign:
         assert page.post('write', {'allow': True}, surface).status_code == 403
         page.http.set_cookie(biz.STAFF_COOKIE, cookie, domain=host)
@@ -1365,6 +1374,71 @@ def test_a_cookie_or_token_of_the_staff_origin_is_not_one_of_the_key_page(page):
     page.http.set_cookie(biz.STAFF_COOKIE, ours, domain=urlparse(STAFF).netloc)
     r = page.http.get('/api/biz/v1/health', base_url=STAFF)
     assert r.status_code == 401 and r.get_json()['code'] == 'staff_session_required'
+
+
+def test_another_origin_without_a_secret_of_its_own_is_an_error(page):
+    biz, by = page.staff_origin(), 'clerk:user_owner'
+    with page.http.application.test_request_context(base_url=KEYS):
+        cookie, token = biz.mint_staff_session(by), biz.mint_staff_surface(by, None)
+        assert biz.staff_session_by(cookie) == by and biz.staff_surface_token_ok(token, by, None)    # the staff origin: as before
+        for forgotten in (lambda: biz.mint_staff_session(by, KEYS), lambda: biz.mint_staff_surface(by, None, KEYS),
+                          lambda: biz.staff_session_by(cookie, KEYS), lambda: biz.staff_surface_token_ok(token, by, None, KEYS),
+                          lambda: biz.staff_session_exchange(KEYS)):
+            with pytest.raises(TypeError, match='its own secret'):
+                forgotten()
+
+
+def _signed_by_the_key_page(page, by):
+    from routes import biz, key_page
+    with page.http.application.app_context():
+        at = (KEYS, key_page.TTL_S, key_page._page_mac())
+        page.http.set_cookie(biz.STAFF_COOKIE, biz.mint_staff_session(by, *at), domain=urlparse(KEYS).netloc)
+        return biz.mint_staff_surface(by, 'cx_order_desk', *at)
+
+
+@pytest.mark.parametrize('by', ['local:x', 'local:owner', 'clerk:user_someone_else', 'clerk:'])
+def test_with_clerk_only_an_owner_known_to_clerk_gets_in(page, by):
+    page.env.save()
+    assert page.post('write', {'allow': True}, _signed_by_the_key_page(page, 'clerk:user_owner')).status_code == 400     # let in, but not connected yet
+    token = _signed_by_the_key_page(page, by)
+    for r in (page.http.get('/keys/connector/cx_order_desk', base_url=KEYS, headers=NAVIGATE), page.post('write', {'allow': True}, token)):
+        assert r.status_code == 403 and r.get_json()['code'] == 'owner_only'
+
+
+def test_a_longer_life_written_into_cookie_or_token_is_refused(page):
+    from routes import biz
+    page.env.save()
+    page.sign_in()
+    host, token = urlparse(KEYS).netloc, page.open()['token']
+    cookie = page.http.get_cookie(biz.STAFF_COOKIE, domain=host).value
+
+    def longer(signed):
+        parts = signed.split('.')
+        return '.'.join([parts[0], str(int(parts[1]) + 3600), *parts[2:]])
+    assert page.post('write', {'allow': True}, token).status_code == 400                         # let in, but not connected yet
+    assert page.post('write', {'allow': True}, longer(token)).status_code == 403
+    page.http.set_cookie(biz.STAFF_COOKIE, longer(cookie), domain=host)
+    assert page.post('write', {'allow': True}, token).status_code == 401
+
+
+@pytest.mark.parametrize('broken', [b'\xff\xfe', bytes(range(0x80, 0x9f)), bytes(range(0x80, 0xa0)) + b'\n', 'loop'])
+def test_a_vault_key_that_cannot_be_read_breaks_neither_the_list_nor_the_page(page, caplog, broken):
+    env = page.env
+    env.save()
+    path = env.tmp / 'host-only' / 'broken-kek'
+    if broken == 'loop':
+        path.symlink_to(path)
+    else:
+        path.write_bytes(broken)
+    env.monkeypatch.setenv('VAULT_KEK_PATH', str(path))
+    items = cc.list_items('tenant-alpha')['items']
+    assert [(i['id'], i['custom']['key_storage_ready']) for i in items] == [('cx_order_desk', False)]
+    assert env.row()['id'] == 'cx_order_desk'
+    assert page.http.get('/keys/connector/cx_order_desk', base_url=KEYS, headers=NAVIGATE).status_code == 503
+    with pytest.raises(VaultCryptoError) as refused:
+        load_kek(env.vault)
+    said = caplog.text + str(refused.value)
+    assert 'broken-kek' not in said and str(env.tmp) not in said and '\\x' not in said and '0x' not in said
 
 
 def test_another_vault_key_or_tenant_makes_old_cookies_worthless(page):
@@ -1411,7 +1485,7 @@ def test_signed_in_there_for_a_short_time_only(page):
     page.sign_in()
     assert page.post('write', {'allow': True}, token).status_code == 403                         # the page's own token is as old
     with page.http.application.app_context():                                                   # the business pages keep theirs
-        assert int(biz.mint_staff_session('clerk:user_owner', APP).split('.')[1]) - int(now + TTL_S + 5) == biz.STAFF_SURFACE_TTL_S == 8 * 3600
+        assert int(biz.mint_staff_session('clerk:user_owner').split('.')[1]) - int(now + TTL_S + 5) == biz.STAFF_SURFACE_TTL_S == 8 * 3600
 
 
 def test_signing_out_of_the_app_signs_out_there(page):
@@ -1436,8 +1510,20 @@ def test_the_address_of_the_app_is_not_taken_for_the_key_page(page, caplog, own)
     assert 'address of the app itself' in caplog.text
 
 
+def test_a_key_page_without_a_sign_in_is_said_at_start(monkeypatch, caplog):
+    from routes.key_page import check_setting
+    from services import auth
+    monkeypatch.setenv('OWNER_KEY_ORIGIN', KEYS)
+    for clerk in (True, False):
+        monkeypatch.setattr(auth, '_CLERK_CONFIGURED', clerk)
+        caplog.clear()
+        check_setting()
+        assert ('no sign-in with Clerk' in caplog.text and 'protects nothing' in caplog.text) is not clerk
+
+
 def test_a_misspelled_name_of_the_setting_is_said_at_start(monkeypatch, caplog):
     from routes.key_page import check_setting
+    monkeypatch.setattr('services.auth._CLERK_CONFIGURED', True)
     monkeypatch.delenv('OWNER_KEY_ORIGIN', raising=False)
     for name in ('OWN_KEY', 'CORS_ORIGINS', 'CANVAS_ORIGIN', 'BIZ_STAFF_ORIGIN', 'BIZ_OWNER_USER_ID'):
         monkeypatch.setenv(name, 'x')
