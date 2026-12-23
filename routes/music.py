@@ -662,13 +662,14 @@ def handle_music():
 
         # ── PLAY ──────────────────────────────────────────────────────────
         elif action == "play":
-            # A song in Other is not in these lists but still plays when named exactly.
+            # A song named exactly plays from any list: also from the folder that is not open in the
+            # player (a tag for a fresh song names its file), and from Other.
             named_other = []
             if track_param and playlist not in ("spotify", "external"):
-                hidden = song_manager().hidden()
-                folders = (playlist,) if playlist in ("library", "generated") else ("generated", "library")
-                named_other = [t for folder in folders for t in _folder_tracks(folder)
-                               if (folder, t["filename"]) in hidden and _is_named(t, track_param)]
+                folders = ("library", "generated") if playlist == "library" else ("generated", "library")
+                named_other = [t for folder in folders for t in _folder_tracks(folder) if _is_named(t, track_param)]
+                hidden = song_manager().hidden() if len(named_other) > 1 else ()
+                named_other.sort(key=lambda t: (t["playlist"], t["filename"]) in hidden)   # Other last
             if not music_files and not named_other:
                 return jsonify({"action": "error", "response": "No music files! My DJ booth is empty. Get me some tunes!"})
 
@@ -696,7 +697,7 @@ def handle_music():
                         "response": f"Can't find a track matching '{track_param}'. Try 'list music' to see what I have.",
                     })
                 print(f"🎵 PLAY matched: query='{track_param}' → file='{selected['filename']}' title='{selected.get('title', '')}'")
-                if selected not in named_other:
+                if selected in music_files:
                     shuffle_mark_played(playlist, selected)
             else:
                 current_name = (current_music_state.get("current_track") or {}).get("name")
