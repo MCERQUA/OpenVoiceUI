@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<!-- openvoiceui-version: 2026.12.23 -->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -419,7 +420,7 @@ function updateBreadcrumb(path) {
     built += (built ? '/' : '') + parts[i];
     const p = built;
     html += '<span class="bc-sep">\u203A</span>';
-    html += '<span class="bc-part" onclick="navigate(\'' + esc(p) + '\')">' + escHtml(parts[i]) + '</span>';
+    html += '<span class="bc-part" data-path="' + escHtml(p) + '" onclick="navigate(this.dataset.path)">' + escHtml(parts[i]) + '</span>';
   }
   bc.innerHTML = html;
   document.getElementById('st-path').textContent = 'My Files' + (path ? '/' + path : '');
@@ -594,7 +595,7 @@ async function previewFile(path, entry) {
 
   // Text file preview
   try {
-    var r = await fetch('/api/workspace/file?path=' + encodeURIComponent(path));
+    var r = await fetch('/api/workspace/read?path=' + encodeURIComponent(path));
     var ct = r.headers.get('content-type') || '';
     if (!ct.includes('json')) {
       body.className = 'raw';
@@ -633,7 +634,7 @@ async function buildTree() {
 }
 async function fetchTree(path) {
   try {
-    const r = await fetch('/api/workspace/tree?path=' + encodeURIComponent(path));
+    const r = await fetch('/api/workspace/dirs?path=' + encodeURIComponent(path));
     const ct = r.headers.get('content-type') || '';
     if (!ct.includes('json')) return {dirs:[]};
     return await r.json();
@@ -713,9 +714,9 @@ async function buildQuickAccess() {
       var s = sites[i];
       var shortName = s.name.replace(/-website$/, '').replace(/-web-\d+$/, '').replace(/-/g, ' ');
       // Add images shortcut
-      html += '<div class="sb-item" onclick="navigate(\'' + esc('Websites/' + s.name + '/public/images') + '\')" style="padding-left:18px"><span class="sb-icon">\uD83D\uDDBC\uFE0F</span><span class="sb-label">' + escHtml(shortName) + ' images</span></div>';
+      html += '<div class="sb-item" data-path="' + escHtml('Websites/' + s.name + '/public/images') + '" onclick="navigate(this.dataset.path)" style="padding-left:18px"><span class="sb-icon">\uD83D\uDDBC\uFE0F</span><span class="sb-label">' + escHtml(shortName) + ' images</span></div>';
       // Add /ai/ shortcut
-      html += '<div class="sb-item" onclick="navigate(\'' + esc('Websites/' + s.name + '/ai') + '\')" style="padding-left:18px"><span class="sb-icon">\uD83E\uDD16</span><span class="sb-label">' + escHtml(shortName) + ' /ai</span></div>';
+      html += '<div class="sb-item" data-path="' + escHtml('Websites/' + s.name + '/ai') + '" onclick="navigate(this.dataset.path)" style="padding-left:18px"><span class="sb-icon">\uD83E\uDD16</span><span class="sb-label">' + escHtml(shortName) + ' /ai</span></div>';
     }
     container.innerHTML = html;
   } catch(e) {}
@@ -774,17 +775,35 @@ function renderMarkdown(text) {
   if (inCode) html += '<pre><code>' + escHtml(codeLines.join('\n')) + '</code></pre>';
   return html;
 }
+// The text of a file is never markup: it is escaped first, and only the tags made here are added.
 function inlineMd(text) {
-  return text
-    .replace(/`([^`]+)`/g, function(_, c) { return '<code>' + escHtml(c) + '</code>'; })
-    .replace(/\*\*\*(.+?)\*\*\*/g, '<strong><em>$1</em></strong>')
-    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-    .replace(/__(.+?)__/g, '<strong>$1</strong>')
-    .replace(/\*(.+?)\*/g, '<em>$1</em>')
-    .replace(/_([^_]+)_/g, '<em>$1</em>')
-    .replace(/~~(.+?)~~/g, '<del>$1</del>')
-    .replace(/!\[([^\]]*)\]\([^)]+\)/g, '<span class="md-img">[img: $1]</span>')
-    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  var kept = [];
+  function keep(html) { kept.push(html); return '\u0000' + (kept.length - 1) + '\u0000'; }
+  function emphasis(t) {
+    return t
+      .replace(/\*\*\*(.+?)\*\*\*/g, '<strong><em>$1</em></strong>')
+      .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+      .replace(/__(.+?)__/g, '<strong>$1</strong>')
+      .replace(/\*(.+?)\*/g, '<em>$1</em>')
+      .replace(/_([^_]+)_/g, '<em>$1</em>')
+      .replace(/~~(.+?)~~/g, '<del>$1</del>');
+  }
+  var out = escHtml(String(text).replace(/\u0000/g, ''))
+    .replace(/`([^`]+)`/g, function(_, c) { return keep('<code>' + c + '</code>'); })
+    .replace(/!\[([^\]]*)\]\([^)]+\)/g, function(_, alt) { return keep('<span class="md-img">[img: ' + alt + ']</span>'); })
+    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, function(all, label, url) {
+      return safeUrl(url) ? keep('<a href="' + url.trim() + '" target="_blank" rel="noopener">' + emphasis(label) + '</a>') : all;
+    });
+  out = emphasis(out);
+  while (out.indexOf('\u0000') >= 0) out = out.replace(/\u0000(\d+)\u0000/g, function(_, i) { return kept[i]; });
+  return out;
+}
+// http, https, mailto or relative. Judged without the spaces and control characters a browser ignores.
+function safeUrl(url) {
+  if (url.indexOf('\u0000') >= 0) return false;
+  var bare = url.replace(/[\u0000-\u0020\u007f-\u00a0\u1680\u2000-\u200f\u2028-\u202f\u205f\u3000\ufeff]/g, '');
+  var scheme = bare.match(/^([a-z][a-z0-9+.\-]*):/i);
+  return !scheme || /^(https?|mailto)$/i.test(scheme[1]);
 }
 
 /* ICON & FORMAT HELPERS */
@@ -826,8 +845,7 @@ function formatDate(ts) {
   var months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
   return months[d.getMonth()] + ' ' + d.getDate() + ', ' + d.getFullYear();
 }
-function escHtml(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
-function esc(s) { return String(s).replace(/'/g,"\\'"); }
+function escHtml(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
 
 /* SIDEBAR CONDENSED MODE — toggle icon-only when tree needs to scroll */
 function updateSidebarCondensed() {
