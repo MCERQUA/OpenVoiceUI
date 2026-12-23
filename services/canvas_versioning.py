@@ -108,6 +108,8 @@ def overwrite_keeping_old(dest: Anchored, name: str, new_content: bytes) -> bool
     old = dest.read_bytes()
     if old == new_content:
         return True
+    with dest.open('r+b'):      # a page this user may not write stays (a rename needs only the folder)
+        pass
     if _save_version(name, old) is None:
         return False
     dest.atomic_write_bytes(new_content, mode=None)   # mode=None: keeps the page's permissions
