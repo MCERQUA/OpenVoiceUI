@@ -1086,7 +1086,7 @@ def _collect_secrets_for_scrubbing(tenant: str, cred_id: str, access_token: str)
 _MAYBE = ' It may or may not have happened: look in the app before you try again.'
 
 
-_ERROR_NAME_RE = re.compile(r'error|.*(errors?|exceptions?|faults?|failures?|failed|rejected)$')
+_ERROR_NAME_RE = re.compile(r'error|.*(errors?|exceptions?|(?<!de)faults?|failures?|failed|rejected)$')
 _NOTHING = {'', 'false', 'none', 'null', 'no', 'ok', 'success', 'noerror', 'noerrors', '[]', '{}'}
 _BAD_STATES = {'error', 'fail', 'failed', 'failure', 'rejected', 'refused', 'denied', 'declined', 'invalid', 'notsaved'}
 _ERROR_TEXT_RE = re.compile(r"\W*(error|fail|exception|invalid|denied|rejected|forbidden|unauthori[sz]ed|unable|"
@@ -1096,7 +1096,7 @@ _XML_FAULT_RE = re.compile(r'<(\w{1,20}:)?(fault|errors?)\b', re.IGNORECASE)
 
 @functools.lru_cache(maxsize=4096)
 def _kind_of_key(key: str) -> str:
-    name = re.sub(r'[^a-z]', '', key[:100].lower())
+    name = re.sub(r'[^a-z]', '', key.lower())
     if _ERROR_NAME_RE.match(name):
         return 'error'
     if name in ('ok', 'success', 'successful', 'succeeded', 'saved'):
@@ -1107,6 +1107,8 @@ def _kind_of_key(key: str) -> str:
 
 
 def _is_nothing(value: Any) -> bool:
+    if isinstance(value, dict) and 'code' in value and not value.get('message'):
+        return _is_nothing(value['code'])                # "error": {"code": "ok", "message": ""}
     if value is None or isinstance(value, (dict, list)):
         return not value
     word = str(value).strip().lower()
@@ -1116,7 +1118,7 @@ def _is_nothing(value: Any) -> bool:
 def _says_error(record: dict) -> bool:
     """Does one of this record's own fields say that something went wrong?"""
     for key, v in record.items():
-        kind = _kind_of_key(str(key))
+        kind = _kind_of_key(str(key)[:100])           # cut before the cache keeps it
         if not kind:
             continue
         if kind == 'error':
@@ -1343,7 +1345,7 @@ def call_tool(
             tool.connector_id,
             tool.name,
         )
-        scrubbed = {'error': 'Response redacted by secret containment guard', 'code': 'secret_containment_tripped'}
+        scrubbed = {'error': 'Response redacted by secret containment guard.' + (_MAYBE if tool.access_level != 'read' else ''), 'code': 'secret_containment_tripped'}
         serialized = json.dumps(scrubbed, separators=(',', ':'))
         is_error = True
 

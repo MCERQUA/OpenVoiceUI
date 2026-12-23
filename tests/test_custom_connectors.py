@@ -2024,10 +2024,11 @@ def test_a_success_from_the_app_is_no_error_result(env):
 
 
 WEB_PAGES = [{'text': t} for t in (' <!DOCTYPE html><title>Sign in</title>', '<html lang="en">', '\ufeff<!doctype html>',
-                                   '<!-- a --> <!-- b --><html>', '\ufffd\ufffd<html>', '<?xml version="1.0"?>\n<!DOCTYPE html>')]
+                                   '<!-- a --> <!-- b --><html>', '<!--' + 'c' * 3000 + '--><html>', '\ufffd\ufffd<html>', '<?xml version="1.0"?>\n<!DOCTYPE html>')]
 # A plain "no": counts for a read too.
 SAID_NO = [{'ok': False, 'error': 'no such order'}, {'success': False}, {'success': 'false'}, {'id': 4, 'ok': False}, {'error': {'code': 7}},
-           {'errors': [{'message': 'x'}]}, {'data': {'job': None}, 'errors': ['x']}, {'id': None, 'error': 'not saved'}, {'error': 'x'}]
+           {'errors': [{'message': 'x'}]}, {'data': {'job': None}, 'errors': ['x']}, {'id': None, 'error': 'not saved'}, {'error': 'x'},
+           {'error': {'code': 'ok', 'message': 'not saved'}}]
 
 
 @pytest.mark.parametrize('body', SAID_NO + WEB_PAGES)
@@ -2049,11 +2050,12 @@ SIGNS += [{'id': 4, 'status': s} for s in ('error', 'fail', 'failed', 'Failure',
                                            'not_saved', 400, '503')]
 SIGNS += [{'result': 'error'}, {'outcome': 'failed'}, {'statusCode': 404}, {'http_status': '500'}, {'http_code': 422},
           {'code': 400, 'message': 'x'}, {'id': 4, 'error': 'card was declined'}, {'created': 2, 'errors': [{'row': 3}]}]
-SIGNS += [{'response': {'success': False}}, [{'error': 'not saved'}], [[{'error': 'x'}]], {'a': [{'b': {'c': {'error': 'x'}}}]},
+SIGNS += [{'response': {'success': False}}, [{'error': 'not saved'}], [[{'error': 'x'}]], {'a': [{'b': {'c': {'error': 'x'}}}]}, {'a': [{'b': [{'error': 'x'}]}]},
+          {'error': {'code': 7}, 'id': 1},
           {'data': {'noteCreate': {'note': None, 'userErrors': [{'message': 'x'}]}}}, {'rows': [{'id': 1}] * 300 + [{'status': 'failed'}]}]
 SIGNS += [{'text': t} for t in ('Error: the note was not saved', '  ** FAILED **', 'Exception in x', 'Invalid date', 'denied', 'Rejected',
                                 'Forbidden', 'Unauthorized', 'unable to save', 'Could not save', "couldn't", 'Cannot save', "can't",
-                                'not saved', 'Not found', 'not allowed', 'Not accepted', '<?xml version="1.0"?><soap:Fault>', '<a><error>')]
+                                'not saved', 'Not found', 'not allowed', 'Not accepted', '<?xml version="1.0"?><soap:Fault>', '<a>' + 'b' * 9000 + '<error/>', '<a><error>')]
 
 
 @pytest.mark.parametrize('body', [b for b in SIGNS if b not in SAID_NO], ids=lambda b: str(b)[:60])
@@ -2073,6 +2075,7 @@ def test_after_a_change_every_sign_of_an_error_is_read_out(env, body):
     {'error': 'null'}, {'error': 'no'}, {'sid': 'SM1', 'status': 'queued', 'error_code': None}, {'failed': 0, 'created': 3},
     {'text': 'done'}, {'text': 'see <html>'}, {'text': 'No error was found'}, {'subject': 'Offer', 'text': '<html>a letter</html>'},
     {'text': '<!-- wp:paragraph -->\n<p>Hi</p>\n<!-- /wp:paragraph -->'}, {'id': 4, 'status': 'open', 'title': 'Error in the invoice'},
+    {'default': True, 'useDefault': 'x', 'defaults': [1]}, {'data': 1, 'error': {'code': 'ok', 'message': '', 'log_id': 'x'}},
     {'success': True, 'items': [{'ok': 1}]}, {'success': 1}, {'success': None}, {'code': 450, 'name': 'Part'}, {'status': 200}],
     ids=lambda b: str(b)[:60])
 def test_an_answer_that_reports_no_error_stays_a_success(env, body):
@@ -2080,6 +2083,25 @@ def test_an_answer_that_reports_no_error_stays_a_success(env, body):
     env.answer = lambda m, u, kw: Resp(200, body)
     assert _change(env) == (False, {'status': 200, 'data': body})
     assert _answer_of(env)[0] is False
+
+
+def test_the_same_word_in_a_read_with_any_kind_of_id_is_an_answer(env):
+    _connected(env)
+    for key in ('id', 'Id', 'ID', 'sid'):
+        env.answer = lambda m, u, kw, key=key: Resp(200, {key: 4, 'error': 'card was declined'})
+        assert _answer_of(env)[0] is False
+
+
+def test_long_keys_from_outside_are_not_kept_in_memory():
+    from services import mcp_connectors_proxy as proxy
+    seen = []
+    kind = proxy._kind_of_key
+    try:
+        proxy._kind_of_key = lambda key: seen.append(len(key)) or kind(key)
+        proxy._error_inside({'k' * 200000: 1, 'error' + 'x' * 200000: 1}, True)
+    finally:
+        proxy._kind_of_key = kind
+    assert seen and max(seen) <= 100
 
 
 @pytest.mark.parametrize('text', ['<!---->' * 280 + 'x', '<!-- wp:p -->\n<p>Hi</p>\n<!-- /wp:p -->\n' * 4000, '<!--' * 9000, '<?' * 9000,
