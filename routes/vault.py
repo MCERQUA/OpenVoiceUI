@@ -529,7 +529,7 @@ def list_connectors():
     if 'hub_connectors' in current_app.blueprints:
         from routes.hub_connectors import _resolve_tenant
         tenant = _resolve_tenant()
-    live_connections.add_rows(out, current_app._get_current_object(), tenant)
+    checking = live_connections.add_rows(out, current_app._get_current_object(), tenant)
     # Connected first, then available, then not yet enabled; catalog order within.
     out.sort(key=lambda x: (0 if x['connected'] else 1 if x['platform_configured'] else 2))
     relay = relay_base_url()
@@ -540,7 +540,7 @@ def list_connectors():
         relay_origin = f'{p.scheme}://{p.netloc}'
     return jsonify({'connectors': out, 'relay_origin': relay_origin,
                     'removed': mine['removed'], 'custom_error': mine['error'],
-                    'can_create': can_create, 'test_view': test_view, 'operator': _is_operator()})
+                    'can_create': can_create, 'live_checking': checking, 'test_view': test_view, 'operator': _is_operator()})
 
 
 @vault_bp.route('/api/vault/connectors/<cred_id>/enabled', methods=['PUT', 'PATCH'])

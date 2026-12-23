@@ -183,6 +183,40 @@ def test_old_result_is_shown_at_once_and_checked_again(env):
     assert state_of(env.rows()['live_housecall_pro']) == ('connected', stamp(live.FRESH_S))
 
 
+def test_a_days_old_answer_is_not_green(env):
+    check = Check(True)
+    env.plugin(check)
+    env.says('google_ads', stamp())
+    env.load()
+    check.answer = False                                     # taken away while nobody looked
+    env.clock.s = 3 * 86400
+    answer = env.client.get('/api/vault/connectors').get_json()
+    rows = {r['id']: r for r in answer['connectors']}
+    for cid in ('live_housecall_pro', 'live_google_ads'):
+        assert state_of(rows[cid]) == ('checking', stamp()) and rows[cid]['connected'] is False
+    assert answer['live_checking'] is True
+    env.settle()
+    assert 'live_housecall_pro' not in env.rows()
+    assert env.client.get('/api/vault/connectors').get_json()['live_checking'] is False
+
+
+def test_no_thread_to_be_had_is_could_not_check(env, monkeypatch):
+    check = Check(True)
+    env.plugin(check)
+
+    class NoThread(threading.Thread):
+        def start(self):
+            raise RuntimeError("can't start new thread")
+
+    with monkeypatch.context() as m:
+        m.setattr(live.threading, 'Thread', NoThread)
+        assert state_of(env.rows()['live_housecall_pro']) == ('unknown', '')
+    env.clock.s = live.FRESH_S
+    env.rows()
+    env.settle()
+    assert state_of(env.rows()['live_housecall_pro']) == ('connected', stamp(live.FRESH_S))      # tried again
+
+
 def test_failure_after_a_good_check_keeps_nothing_green(env):
     check = Check(True)
     env.plugin(check)
@@ -192,6 +226,16 @@ def test_failure_after_a_good_check_keeps_nothing_green(env):
     env.load()
     row = env.rows()['live_housecall_pro']
     assert state_of(row) == ('unknown', stamp()) and row['connected'] is False and row['enabled'] is False
+
+
+def test_not_connected_is_not_the_last_time_it_worked(env):
+    check = Check(False)
+    env.plugin(check)
+    env.load()
+    check.answer = OSError('down')
+    env.clock.s = live.FRESH_S
+    env.load()
+    assert state_of(env.rows()['live_housecall_pro']) == ('unknown', '')
 
 
 def test_the_accounts_own_sign_in_wins(env):
@@ -211,8 +255,41 @@ def test_same_name_is_the_same_service(env):
     assert 'live_gh_plugin' in rows and 'github' not in rows
 
 
+def test_only_a_proven_connection_takes_the_place_of_the_offer(env):
+    check = Check(OSError('down'))
+    env.plugin(check, cid='github', name='GitHub')
+    assert 'github' in env.rows()                            # while it is checked
+    assert 'github' in env.load()                            # and when that failed
+
+
+@pytest.mark.parametrize('answer', [True, OSError('down')])
+def test_a_connector_the_owner_made_is_never_pushed_out(env, answer):
+    mine = {'id': 'cx_field_app', 'name': 'Field App', 'connected': False, 'custom': {'finished': False}}
+    env.plugin(Check(answer), cid='field_app', name='Field App')
+    with env.app.app_context():
+        for _ in range(2):
+            rows = [dict(mine)]
+            live.add_rows(rows, env.app, None)
+            assert mine in rows
+            env.settle()
+
+
+def test_an_uninstalled_plugin_is_gone(env):
+    env.plugin(Check(True))
+    env.load()
+    live.forget_plugin('another')
+    assert 'live_housecall_pro' in env.rows()
+    live.forget_plugin('demo')
+    assert 'live_housecall_pro' not in env.rows()
+
+
+def test_a_failed_collector_run_is_could_not_check(env):
+    env.says('google_ads', check_failed=True)
+    assert state_of(env.load()['live_google_ads']) == ('unknown', '')
+
+
 def test_an_unverified_jambot_row_leaves_the_offer_to_sign_in(env, monkeypatch):
-    monkeypatch.setitem(live.SAME_SERVICE, 'ga4_gsc', ('github',))        # github is an offer in this catalog
+    monkeypatch.setitem(live.MANAGED, 'ga4_gsc', {**live.MANAGED['ga4_gsc'], 'name': 'GitHub'})      # an offer here
     env.says('ga4_gsc')                                      # named, no check behind it
     rows = env.load()
     assert 'github' in rows and 'live_ga4_gsc' not in rows
@@ -335,7 +412,8 @@ def _platform(monkeypatch, body):
 def test_ads_time_is_the_last_good_collector_run(monkeypatch, status, expected):
     _platform(monkeypatch, {'tenant': 'alpha', 'tables': [{'table': 'campaigns', 'rows_current': 4}],
                             'last_run': {'status': status, 'finished_at': '2030-01-10T10:45:16Z'}})
-    assert hub._state_google_ads('alpha', None).get('checked_at') == expected
+    state = hub._state_google_ads('alpha', None)
+    assert state.get('checked_at') == expected and state.get('check_failed') is (None if expected else True)
 
 
 @pytest.mark.parametrize('source, expected', [

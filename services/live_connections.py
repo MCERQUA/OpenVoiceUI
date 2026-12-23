@@ -18,6 +18,7 @@ logger = logging.getLogger(__name__)
 
 PREFIX = 'live_'
 FRESH_S = 600
+SHOWN_S = 3600          # an older answer is not called "connected" any more: the row says "checking" until the new one is in
 CHECK_LIMIT_S = 60
 # A check someone else ran (collector, host job) older than this says nothing about today.
 SOURCE_MAX_AGE = timedelta(hours=48)
@@ -31,12 +32,10 @@ MANAGED = {
     'social': {'name': 'Social accounts', 'category': 'Social & Marketing', 'icon': '',
                'description': 'Your social pages for posting.'},
 }
-# Own sign-ins (credential ids) that are the same service as one of these rows.
-SAME_SERVICE = {'ga4_gsc': ('google_analytics', 'google_search_console'), 'social': ('facebook', 'instagram')}
 
 _ID_RE = re.compile(r'[a-z0-9_]{1,40}')
 _lock = threading.Lock()
-_plugins: dict = {}   # id -> (what the row says, check)
+_plugins: dict = {}   # id -> (what the row says, check, plugin)
 _records: dict = {}   # (tenant, id) -> what is known about it
 _clock = time.monotonic
 
@@ -75,11 +74,17 @@ def register_plugin(plugin_id: str, meta, modules) -> bool:
         _plugins[cid] = ({'name': text('name', 80), 'category': text('category', 60) or 'Connections',
                           'description': text('description', 300), 'icon': text('icon', 40),
                           'managed_by': 'JamBot' if meta.get('managed_by') == 'JamBot' else ''},
-                         _plugin_check(check))
+                         _plugin_check(check), plugin_id)
         return True
     except Exception as exc:  # noqa: BLE001
         logger.warning('[Plugin:%s] connection ignored: %s', plugin_id, type(exc).__name__)
         return False
+
+
+def forget_plugin(plugin_id: str) -> None:
+    """An uninstalled plugin has no connection to show."""
+    for cid in [cid for cid, entry in _plugins.items() if entry[2] == plugin_id]:
+        _plugins.pop(cid, None)
 
 
 def _plugin_check(connection_state):
@@ -87,23 +92,24 @@ def _plugin_check(connection_state):
         answer = connection_state()
         if answer is not True and answer is not False:
             raise ValueError('connection_state() must answer True or False')
-        return answer, _iso(_utcnow())
+        return answer, _iso(_utcnow()), True
     return check
 
 
 def _managed_check(cid: str, tenant: str):
-    """(True / False, time) or (None, time): the source names a connection but has no recent check of it."""
+    """(answer, time, is there something to show). Answer None: the source names a connection, but has no recent
+    check of it. It is shown when a check was made or failed; a source that never says when it looked stays away."""
     def check():
         from routes.hub_connectors import _connector_state
         state = _connector_state(cid, tenant, None)
         if state.get('status') == 'not_connected':
-            return False, _iso(_utcnow())
+            return False, _iso(_utcnow()), False
         if state.get('status') != 'connected' or state.get('connected') is not True:
             raise RuntimeError('no answer')
         when = _parse(state.get('checked_at'))
         if when is None or when > _utcnow() + timedelta(minutes=5):
-            return None, ''
-        return (True if _utcnow() - when <= SOURCE_MAX_AGE else None), _iso(when)
+            return None, '', state.get('check_failed') is True
+        return (True if _utcnow() - when <= SOURCE_MAX_AGE else None), _iso(when), True
     return check
 
 
@@ -116,10 +122,10 @@ def is_live_id(value) -> bool:
 
 
 def _run(app, record: dict, check) -> None:
-    answer, at, returned = None, '', False
+    answer, at, show, returned = None, '', False, False
     try:
         with app.app_context():
-            answer, at = check()
+            answer, at, show = check()
         returned = True
     except Exception as exc:  # noqa: BLE001 -- the text may name an account: log the kind only
         logger.warning('live connection check failed: %s', type(exc).__name__)
@@ -127,10 +133,10 @@ def _run(app, record: dict, check) -> None:
         if _clock() - record['started'] > CHECK_LIMIT_S:
             answer, at, returned = None, '', False    # too late counts as failed
         record.update(started=None, tried=_clock(), answer=answer)
-        if at:
-            record['at'] = at
+        if at or answer is False:
+            record['at'] = '' if answer is False else at      # when it last worked
         if returned:
-            record['seen'] = answer is not False      # there is a connection to speak of
+            record['seen'] = show
 
 
 def _look(app, key, check) -> dict:
@@ -141,39 +147,46 @@ def _look(app, key, check) -> dict:
             record['started'] = _clock()
             record['thread'] = threading.Thread(target=_run, args=(app, record, check), daemon=True,
                                                 name=f'live-connection-{key[1]}')
-            record['thread'].start()
+            try:
+                record['thread'].start()
+            except RuntimeError as exc:               # no thread to be had: could not check, try again later
+                logger.warning('live connection check not started: %s', type(exc).__name__)
+                record.update(started=None, tried=_clock(), answer=None)
         overdue = record['started'] is not None and _clock() - record['started'] > CHECK_LIMIT_S
         if overdue:
             state = 'unknown'
-        elif record['tried'] is None:
+        elif record['tried'] is None or (record['answer'] is True and _clock() - record['tried'] > SHOWN_S):
             state = 'checking'
         else:
             state = {True: 'connected', False: ''}.get(record['answer'], 'unknown')   # '' = not listed
         return {'state': state, 'checked_at': record['at'], 'seen': record['seen']}
 
 
-def add_rows(rows: list, app, tenant) -> None:
-    """Add this account's rows to the connectors list. `tenant` is the server's own, never the caller's;
-    without one, only the account's own plugins are asked."""
-    sources = [(cid, meta, check, False) for cid, (meta, check) in _plugins.items()]
+def add_rows(rows: list, app, tenant) -> bool:
+    """Add this account's rows to the connectors list; True = an answer is on its way, look again soon.
+    `tenant` is the server's own, never the caller's; without one, only the account's own plugins are asked."""
+    checking = False
+    sources = [(cid, meta, check, False) for cid, (meta, check, _) in list(_plugins.items())]
     if tenant:
         sources += [(cid, {**meta, 'managed_by': 'JamBot'}, _managed_check(cid, tenant), True)
                     for cid, meta in MANAGED.items()]
     for cid, meta, check, managed in sources:
         known = _look(app, (tenant or '', cid), check)
         state = known['state']
-        # A JamBot-run row exists only once a check of it has succeeded: most accounts have none, and a source
-        # that never says when it looked would read "could not check" forever.
-        if not state or (managed and not (known['seen'] and known['checked_at'])):
+        checking = checking or state == 'checking'
+        # Most accounts have no JamBot-run connection: such a row waits until there is something to show.
+        if not state or (managed and not known['seen']):
             continue
-        same = SAME_SERVICE.get(cid, (cid,))
-        own = [r for r in rows if r['id'] in same or str(r.get('name', '')).lower() == meta['name'].lower()]
+        # The offer to sign in to the same service. Connectors the owner made are theirs and never touched.
+        own = [r for r in rows if not r.get('custom')
+               and (r['id'] == cid or str(r.get('name', '')).lower() == meta['name'].lower())]
         if any(r['connected'] for r in own):
             continue                                  # their own sign-in wins
-        if own and managed and state != 'connected':
-            continue                                  # keep the offer to sign in
-        rows[:] = [r for r in rows if r not in own]
         connected = state == 'connected'
+        if own and managed and not connected:
+            continue
+        if connected:                                 # only a proven connection takes the place of the offer
+            rows[:] = [r for r in rows if r not in own]
         rows.append({
             'id': PREFIX + cid, 'name': meta['name'], 'description': meta['description'],
             'unlocks': meta['description'], 'icon': meta['icon'], 'group': 'Connections',
@@ -182,3 +195,4 @@ def add_rows(rows: list, app, tenant) -> None:
             'connected': connected, 'enabled': connected, 'platform_configured': True,
             'account': '', 'account_detail': None, 'connected_at': '', 'scopes': [], 'docs_url': '', 'fills': '',
         })
+    return checking

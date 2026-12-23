@@ -291,6 +291,8 @@ def _state_google_ads(tenant: str, invite_email: str | None) -> dict[str, Any]:
         entry['stats'] = stats
     if run and run.get('status') == 'ok' and run.get('finished_at'):
         entry['checked_at'] = run['finished_at']     # when the collector last read Google
+    elif run and run.get('status') != 'running':
+        entry['check_failed'] = True
     account = meta.get('account') or meta.get('customer_name')
     if isinstance(account, str) and account.strip():
         entry['account'] = account.strip()

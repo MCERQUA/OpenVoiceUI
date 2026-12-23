@@ -433,6 +433,8 @@ def uninstall_plugin(plugin_id: str) -> bool:
 
     shutil.rmtree(str(dest))
     _registry.pop(plugin_id, None)
+    from services.live_connections import forget_plugin
+    forget_plugin(plugin_id)
     logger.info(f"Plugin uninstalled: {plugin_id}")
     return True
 

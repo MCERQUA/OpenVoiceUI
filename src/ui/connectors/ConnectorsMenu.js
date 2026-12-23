@@ -47,8 +47,8 @@
 
     /** One line for a connection that is made outside this menu. Only a real check of the server makes it "Connected". */
     function liveStatus(live, now) {
-        const min = Math.floor(((now || Date.now()) - Date.parse(live.checked_at || '')) / 60000);
-        const ago = !(min >= -1) ? '' : min < 1 ? 'just now' : min < 60 ? min + ' min ago' : min < 2880 ? Math.round(min / 60) + ' h ago' : Math.round(min / 1440) + ' days ago';
+        const min = Math.floor(((now || Date.now()) - Date.parse(live.checked_at || '')) / 60000);      // below 0: this device's clock is behind
+        const ago = Number.isNaN(min) ? '' : min < 1 ? 'just now' : min < 60 ? min + ' min ago' : min < 2880 ? Math.round(min / 60) + ' h ago' : Math.round(min / 1440) + ' days ago';
         const by = live.managed_by ? ' · managed by ' + live.managed_by : '';
         if (live.state === 'connected' && ago) return 'Connected' + by + ' · checked ' + ago;
         if (live.state === 'checking') return 'Checking now' + by;
@@ -371,7 +371,7 @@
                         this._toldError = cxData.custom_error || '';
                         this.model = buildExplorerModel(cxData.connectors || [], plData.plugins || [], []);
                         this.loaded = true;
-                        this._waitForChecks();
+                        this._waitForChecks(cxData.live_checking === true);
                     }
                 } catch (err) {
                     this.errorMessage = LOAD_FAILED;
@@ -385,9 +385,9 @@
             },
 
             /** A check of a live connection takes some seconds and runs on the server: look again while somebody is looking. */
-            _waitForChecks() {
+            _waitForChecks(checking) {
                 clearTimeout(this._checkTimer);
-                if (!this.model.connectors.some((c) => c.live && c.live.state === 'checking')) this._checkLooks = 0;
+                if (!checking) this._checkLooks = 0;
                 else if ((this.menuOpen || this.modalOpen) && (this._checkLooks = (this._checkLooks || 0) + 1) <= 8) {
                     this._checkTimer = setTimeout(() => { if (this.menuOpen || this.modalOpen) this.refresh({ silent: true }); }, 4000);
                 }
@@ -544,6 +544,7 @@
             openExplorer(category, drawerKey) {
                 this.closeMenu();
                 this.modalOpen = true;
+                this._checkLooks = 0;
                 if (category) this.activeCategory = category;
                 this.drawerKey = drawerKey || null;
                 this.renderModal();

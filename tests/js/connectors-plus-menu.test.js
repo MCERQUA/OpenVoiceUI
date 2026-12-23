@@ -326,13 +326,23 @@ async function run() {
   check('NEG: could not be checked: not under "Connected", and it says so', !/cm-section-label">Connected</.test(m.menu) && /We could not check this just now/.test(m.menu) && /0 connected/.test(m.menu) && !/cm-card connected/.test(m.rest), m.menu);
   m = await menuFor({ connectors: [own({ state: 'unknown', checked_at: at(90) }, { connected: true })], can_create: false });
   check('NEG: a "connected" beside a failed check does not count', /0 connected/.test(m.menu), m.menu);
-  const slow = { answer: { connectors: [own({ state: 'checking', checked_at: '' })], can_create: false } };
+  const slow = { answer: { connectors: [own({ state: 'checking', checked_at: '' })], can_create: false, live_checking: true } };
   m = await menuFor(slow);
   check('while it is checked it says so', /Checking now/.test(m.menu) && Boolean(m.c._checkTimer), m.menu);
   m.c.closeMenu(); clearTimeout(m.c._checkTimer);
   slow.answer = { connectors: [own({ state: 'connected', checked_at: at(0) })], can_create: false };
   m.c.openMenu(); await settle(m.c);
   check('and shows the result when it is there', /Connected · checked just now/.test(m.box['cm-popover'].innerHTML), m.box['cm-popover'].innerHTML);
+  check('a device clock that is behind does not turn a good check into a failed one', says({ state: 'connected', checked_at: at(-30) }) === 'Connected · checked just now', says({ state: 'connected', checked_at: at(-30) }));
+  m = await menuFor({ connectors: [], can_create: false, live_checking: true });
+  check('an answer that is on its way is fetched, also with an empty list', Boolean(m.c._checkTimer), 'no second look');
+  let looks = 0; while (m.c._checkTimer && looks < 20) { clearTimeout(m.c._checkTimer); m.c._checkTimer = null; looks++; await m.c.refresh({ silent: true }); }
+  check('but not for ever', looks === 8, `${looks} looks`); m.c.closeMenu();
+  const bar = { innerHTML: '', style: {} };
+  const chips = lib.createConnectorsMenu({ window: fakeWin, document: { getElementById: (id) => (id === 'tp-active-connectors' ? bar : null), querySelector: () => null }, getToken: async () => 'jwt', fetch: async () => ({ ok: false }) });
+  chips.model = lib.buildExplorerModel([svc('github', { connected: true, enabled: true }), own({ state: 'connected', checked_at: at(1) })], [], []);
+  chips.renderActiveChips();
+  check('no pause chip for a connection made elsewhere', /data-cm-pause="github"/.test(bar.innerHTML) && !/Field App/.test(bar.innerHTML), bar.innerHTML);
   m = await menuFor({ connectors: [own({ state: 'connected', checked_at: at(1), managed_by: '<b>x</b>' }, { name: '<img src=x>' })], can_create: false });
   check('names are text, never markup', !/<img src=x>|<b>x<\/b>/.test(m.all), 'markup got through');
 
