@@ -1145,6 +1145,106 @@ def test_a_no_that_cannot_reach_the_file_is_said(env, monkeypatch):
     _say(env, False, status=503)
 
 
+def _no_recipe_writes(env):
+    real = proxy._atomic_write_json
+
+    def broken(path, data):
+        if 'connector-recipes' in str(path):
+            raise OSError(errno.ENOSPC, 'full')
+        return real(path, data)
+
+    env.monkeypatch.setattr(proxy, '_atomic_write_json', broken)
+    return lambda: env.monkeypatch.setattr(proxy, '_atomic_write_json', real)
+
+
+def _stored(env, cid=CID):
+    return json.loads((env.vault / 'custom-connectors.json').read_text())['connectors'][cid]
+
+
+@pytest.mark.parametrize('said', [{'share': False}, {}])
+@pytest.mark.parametrize('status,answer', [(401, 'refused'), (500, 'uncertain')])
+def test_a_no_holds_when_the_key_is_not_taken(env, said, status, answer):
+    env.save(draft(**NAMED))
+    env.confirm(CID)
+    env.answer = lambda m, u, kw: Resp(status)
+    assert _confirm_as_sent(env, **said).status_code == 422
+    assert _recipe(env, CID) == PRIVATE and _stored(env)['share'] is False
+
+
+def test_a_no_on_a_new_version_holds_for_the_old_one_too(env):
+    env.save(draft(**NAMED))
+    env.confirm(CID)
+    env.save(draft(host='api2.example.com', **NAMED))
+    env.answer = lambda m, u, kw: Resp(401)
+    env.confirm(f'{CID}_2', share=False, status=422)
+    assert _recipe(env, CID) == PRIVATE and _stored(env)['share'] is False
+
+
+def test_a_no_that_could_not_be_saved_can_be_said_again(env):
+    env.save(draft(**NAMED))
+    env.confirm(CID)
+    mend = _no_recipe_writes(env)
+    r = env.owner('POST', f'{OWNER}/{CID}/share', json={'share': False})
+    assert r.status_code == 503 and r.get_json()['error'] == 'Your choice could not be saved. Please try again.'
+    assert env.row(CID)['custom']['share'] is True     # the box still shows ticked, so pressing it says no again
+    sent = len(env.sent)
+    assert _confirm_as_sent(env, share=False).status_code == 503 and len(env.sent) == sent and _stored(env)['share'] is True
+    mend()
+    _say(env, False)
+    assert _recipe(env, CID) == PRIVATE and env.row(CID)['custom']['share'] is False
+
+
+def test_nothing_is_removed_while_its_recipe_cannot_be_taken_back(env):
+    env.save(draft(**NAMED))
+    env.confirm(CID)
+    mend = _no_recipe_writes(env)
+    r = env.owner('POST', f'{OWNER}/{CID}/remove')
+    assert r.status_code == 503 and not _stored(env)['removed_at']
+    env.save(draft(host='api2.example.com', **NAMED))
+    env.confirm(f'{CID}_2', status=503)
+    assert not _stored(env)['removed_at'] and not _stored(env, f'{CID}_2')['confirmed_at']
+    mend()
+    env.confirm(f'{CID}_2')
+    assert _recipe(env, CID)['scope'] == 'private' and _stored(env)['removed_at']
+
+
+def _while_testing(env, press):
+    """The owner presses something while the app is still being asked."""
+    answer, done = env.answer, []
+
+    def slow(method, url, kw):
+        if not done:
+            done.append(press())
+        return answer(method, url, kw)
+
+    env.answer = slow
+    return done
+
+
+def test_a_test_in_flight_does_not_bring_back_a_removed_recipe(env):
+    env.save(draft(**NAMED))
+    env.confirm(CID)
+    done = _while_testing(env, lambda: env.owner('POST', f'{OWNER}/{CID}/remove').status_code)
+    env.owner('POST', f'{OWNER}/{CID}/test')
+    assert done == [200] and _recipe(env, CID)['scope'] == 'private'
+
+
+def test_a_no_said_during_a_test_is_not_overwritten_by_the_earlier_yes(env):
+    env.save(draft(**NAMED))
+    env.confirm(CID)
+    done = _while_testing(env, lambda: env.owner('POST', f'{OWNER}/{CID}/share', json={'share': False}).status_code)
+    env.confirm(CID, key=KEY2)
+    assert done == [200] and _recipe(env, CID) == PRIVATE and _stored(env)['share'] is False
+
+
+def test_a_yes_is_only_stored_with_an_accepted_key(env):
+    env.save(draft(**NAMED))
+    env.confirm(CID, key='not-the-key-000', status=422)
+    assert 'share' not in _stored(env)
+    env.save(draft(host='api2.example.com', **NAMED))
+    assert 'share' not in _stored(env)
+
+
 PLANTED = ['Rivertown', 'Roofing', 'rivertown', 'desk-user', 'owner@', '555-0142', '8841207733', KEY, 'tenant-alpha', 'Dana']
 
 

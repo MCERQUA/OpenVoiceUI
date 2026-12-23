@@ -300,6 +300,16 @@ async function run() {
     check('then the key form follows it: ' + !share, el3.innerHTML.includes('data-cc-input="share"' + (share ? '>' : ' checked>')));
   }
 
+  const on4 = [], el4 = { innerHTML: '', addEventListener: (n, fn) => { on4[n] = fn; } };
+  keyPage.start({ getElementById: (id) => (id === 'boot' ? { textContent: JSON.stringify({ item: custom(false, PAGE), token: 't' }), parentNode: { removeChild() {} } } : el4) },
+    async () => no(422, { verdict: 'fail', message: 'No.', item: custom(false, PAGE) }));
+  f = form('cx_order_desk', 'd1', { key: KEY, share: 'on' });
+  Object.assign(f.fields[1], { type: 'checkbox', checked: true });
+  on4.submit({ preventDefault() {}, target: f });
+  await settle();
+  check('a finished connector: after a refused key the form and the box above it say the same',
+    el4.innerHTML.includes('data-cc-share="cx_order_desk">') && el4.innerHTML.includes('data-cc-input="share">'), el4.innerHTML.match(/data-cc-(input="share"|share=)[^>]*>/g));
+
   // ---- the tag ----
   t = setup([row()]);
   check('the tag is recognised', t.ctrl.showConnectorTag('Ready. [CONNECTOR:cx_order_desk]') === true);

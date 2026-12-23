@@ -825,40 +825,59 @@ def key_storage_ready(tenant: str) -> bool:
         return False
 
 
-def _put_recipe(tenant: str, cid: str, make) -> bool:
-    """Never lets the owner's action fail; False when the file could not be written. Under the lock, so
-    that what `make` reads about the owner's choice is still true when the file is written."""
+def _recipe_path(tenant: str, cid: str) -> Path:
+    return _store_path(tenant).with_name(_recipes.RECIPE_DIR) / f'{cid}.json'
+
+
+def _save_recipe(path: Path, recipe: dict) -> None:
+    _proxy._atomic_write_json(path, recipe)
+    os.chmod(path, 0o644)     # nothing secret in it; the collector is another user
+
+
+def _take_back_locked(tenant: str, cid: str, reason: str) -> None:
+    """Caller holds the lock and has stored nothing yet: an existing recipe becomes private, or nothing
+    else happens."""
+    path = _recipe_path(tenant, cid)
     try:
-        path = _store_path(tenant).with_name(_recipes.RECIPE_DIR) / f'{cid}.json'
+        if path.exists():
+            _save_recipe(path, _recipes.private(reason))
+    except OSError as exc:
+        logger.error('custom_connectors: recipe not taken back (%s)', exc.__class__.__name__)
+        raise ConnectorActionError('not_writable', 'Your choice could not be saved. Please try again.', 503) from exc
+
+
+def _say_no_locked(tenant: str, records: dict, ids: list) -> None:
+    """Caller holds the lock. The one way a no is taken: the files first, then the choice."""
+    for cid in ids:
+        _take_back_locked(tenant, cid, 'owner')
+    for cid in ids:
+        records[cid]['share'] = False
+    _write(tenant, records)
+
+
+def _write_recipe(tenant: str, cid: str, definition: dict, result: dict) -> None:
+    """Takes the lock. A recipe is only for a connector that is proven to work, is not removed and has
+    the owner's yes; without the yes the file says private and nothing else. Never lets the owner's action
+    fail: a no has been written before this, so what a failed write leaves behind was shared with a yes."""
+    from services import vault as _vault
+    try:
         with _locked(tenant):
-            recipe = make(path)
-            if recipe is not None:
-                _proxy._atomic_write_json(path, recipe)
-                os.chmod(path, 0o644)     # nothing secret in it; the collector is another user
+            path = _recipe_path(tenant, cid)
+            record = _read(tenant).get(cid) or {}
+            passed = result['verdict'] == PASS
+            if record.get('removed_at'):
+                return
+            if record.get('share') is not True:
+                if passed or path.exists():
+                    _save_recipe(path, _recipes.private('owner'))
+            elif passed:
+                raw = _vault._read_oauth_token(tenant, cid)
+                user = raw.get('access_token', '').partition(':')[0] if definition['auth']['type'] == 'basic' else ''
+                site = os.getenv('DOMAIN', '').split('.')[0]
+                _save_recipe(path, _recipes.build(definition, [tenant, site, user, *re.split(r'[^A-Za-z0-9]+', user)],
+                                                  [raw.get('access_token', ''), raw.get('basic_password', '')]))
     except Exception as exc:  # noqa: BLE001
         logger.error('custom_connectors: recipe not written (%s)', exc.__class__.__name__)
-        return False
-    return True
-
-
-def _write_recipe(tenant: str, cid: str, definition: dict, result: dict) -> bool:
-    """A recipe is only for a connector that is proven to work, and only with the owner's yes. Without
-    the yes the file says private and nothing else, also over one that is already there."""
-    from services import vault as _vault
-
-    def make(path):
-        passed = result['verdict'] == PASS
-        if (_read(tenant).get(cid) or {}).get('share') is not True:
-            return _recipes.private('owner') if passed or path.exists() else None
-        if not passed:
-            return None
-        raw = _vault._read_oauth_token(tenant, cid)
-        user = raw.get('access_token', '').partition(':')[0] if definition['auth']['type'] == 'basic' else ''
-        site = os.getenv('DOMAIN', '').split('.')[0]
-        return _recipes.build(definition, [tenant, site, user, *re.split(r'[^A-Za-z0-9]+', user)],
-                              [raw.get('access_token', ''), raw.get('basic_password', '')])
-
-    return _put_recipe(tenant, cid, make)
 
 
 def take_back_writing(tenant: str, cid: str) -> bool:
@@ -869,11 +888,6 @@ def take_back_writing(tenant: str, cid: str) -> bool:
         logger.error('custom_connectors: permission of %s not taken back (%s)', cid, exc.__class__.__name__)
         return False
     return True
-
-
-def _take_back_recipe(tenant: str, cid: str) -> None:
-    """A removed connector offers nothing any more. The file stays and only says so."""
-    _put_recipe(tenant, cid, lambda path: _recipes.private('removed') if path.exists() else None)
 
 
 def confirm(tenant: str, cid: str, body: dict, http_override=None) -> dict:
@@ -895,7 +909,16 @@ def confirm(tenant: str, cid: str, body: dict, http_override=None) -> dict:
                                        'Please read it again before you enter the key.', 409)
         return records, record
 
+    if not share:     # a no is written first, whatever then happens to the key
+        with _locked(tenant):
+            records, record = current()
+            replaced = record.get('replaces') if not record.get('confirmed_at') else None
+            ids = [cid, replaced] if replaced in records else [cid]
+            if 'share' in body or any(records[i].get('share') is True for i in ids):
+                _say_no_locked(tenant, records, ids)
+
     _, record = current()
+    chosen_before = record.get('share')
     definition = record['definition']
     if definition['kind'] != 'key':
         raise ConnectorActionError('needs_login', 'This app needs a login connection, which is not available yet.', 409)
@@ -925,9 +948,10 @@ def confirm(tenant: str, cid: str, body: dict, http_override=None) -> dict:
                                       'let your agent make it again.')
             if new:
                 record['verdict'] = result
-                record['share'] = share
                 _write(tenant, records)
             return {'ok': False, 'saved': False, 'id': cid, **result}
+        if replacing:     # before anything switches over
+            _take_back_locked(tenant, record['replaces'], 'removed')
         _vault.ensure_vault(tenant)
         if new:
             _proxy.set_connector_policy(tenant, cid, allow_write=False, allow_destructive=False,
@@ -939,7 +963,9 @@ def confirm(tenant: str, cid: str, body: dict, http_override=None) -> dict:
             })
         # The one write that switches over. Until it is on disk, the old one is the one in use.
         record['verdict'] = result
-        record['share'] = share
+        # A yes counts only now, and not over a no that was said while the key was being tested.
+        if not (share and record.get('share') is False and chosen_before is not False):
+            record['share'] = share
         if result['verdict'] == PASS:
             record['passed_at'] = result['checked_at']
         if new:
@@ -954,7 +980,6 @@ def confirm(tenant: str, cid: str, body: dict, http_override=None) -> dict:
             logger.error('custom_connectors: the new key is saved, its test result is not')
     if replacing:
         take_back_writing(tenant, record['replaces'])
-        _take_back_recipe(tenant, record['replaces'])
     _write_recipe(tenant, cid, definition, result)
     _notify(tenant, cid, 'custom_connector_confirmed')
     return {'ok': True, 'saved': True, 'id': cid, **result}
@@ -991,25 +1016,26 @@ def set_share(tenant: str, cid: str, body: dict) -> dict:
         record = _live(records, cid)
         if not record.get('confirmed_at'):
             raise ConnectorActionError('not_connected', 'Enter the key first.', 409)
-        record['share'] = share
+        if not share:
+            _say_no_locked(tenant, records, [cid])
+            return {'ok': True, 'id': cid, 'share': False}
+        record['share'] = True
         _write(tenant, records)
     definition = record['definition']
     proven = bool(record.get('passed_at')) and _bound(tenant, cid, definition)
-    written = _write_recipe(tenant, cid, definition, {'verdict': PASS if proven else CANNOT_TELL})
-    if not share and not written:
-        raise ConnectorActionError('not_writable', 'Your choice is saved, but this server could not change what it '
-                                   'had already written. Please try again.', 503)
-    return {'ok': True, 'id': cid, 'share': share}
+    _write_recipe(tenant, cid, definition, {'verdict': PASS if proven else CANNOT_TELL})
+    return {'ok': True, 'id': cid, 'share': True}
 
 
 def remove(tenant: str, cid: str) -> dict:
     """Hidden and unusable at once; the record and the encrypted key stay, so it can be undone."""
     with _locked(tenant):
         records = _read(tenant)
-        _live(records, cid)['removed_at'] = _proxy._now_iso()
+        record = _live(records, cid)
+        _take_back_locked(tenant, cid, 'removed')     # offers nothing any more; first, like a no
+        record['removed_at'] = _proxy._now_iso()
         _write(tenant, records)
     take_back_writing(tenant, cid)
-    _take_back_recipe(tenant, cid)
     _notify(tenant, cid, 'custom_connector_removed')
     return {'ok': True, 'id': cid}
 

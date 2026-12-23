@@ -28,7 +28,7 @@
                 v.writeSwitch(here, ui.busy) : '') +
             v.shareSwitch(here, ui.busy) +
             '<p class="cc-lead">Done. You can close this page and go back to the app.</p>' +
-            (v.blockedHtml(item) || '<details class="cc-details"><summary>Use another key</summary>' + v.formHtml(item, 'Save new key', ui.busy, PROMISE, ui.share) + stay + '</details>') +
+            (v.blockedHtml(item) || '<details class="cc-details"><summary>Use another key</summary>' + v.formHtml(item, 'Save new key', ui.busy, PROMISE) + stay + '</details>') +
             v.detailsHtml(item);
     }
 
@@ -49,7 +49,6 @@
             ui.busy = true;
             ui.error = '';
             if (what === 'confirm') ui.share = body.share;     // a refused key must not tick the box again
-            if (what === 'share') ui.share = undefined;          // the key form follows what is stored now
             draw();
             try {
                 const r = await fetchFn('/keys/connector/' + encodeURIComponent(item.id) + '/' + what, {
