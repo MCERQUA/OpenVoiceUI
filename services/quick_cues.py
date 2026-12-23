@@ -23,6 +23,7 @@ from pathlib import Path
 from services import song_cues, suno_lyrics
 from services.paths import APP_ROOT, CANVAS_PAGES_DIR, DB_PATH, GENERATED_MUSIC_DIR, MUSIC_DIR
 from services.safe_open import Anchored, open_dir_beneath
+from services.safe_proc import minimal_env
 from services.song_manager import AUDIO_EXTENSIONS, SongManager
 
 logger = logging.getLogger(__name__)
@@ -187,7 +188,8 @@ def _save(path: Path, cue: dict, may_replace) -> bool:
 
 def _analyse(audio: Path) -> dict:
     cmd = ['nice', '-n', '15', sys.executable, '-I', str(DSP), str(audio)]
-    env = dict(os.environ, OMP_NUM_THREADS='1', OPENBLAS_NUM_THREADS='1')
+    # a media file from outside is decoded here: the child gets none of the server's keys
+    env = minimal_env({'OMP_NUM_THREADS': '1', 'OPENBLAS_NUM_THREADS': '1'})
     done = subprocess.run(cmd, capture_output=True, timeout=TIME_LIMIT_S, env=env)
     if done.returncode:
         raise RuntimeError(done.stderr.decode(errors='replace').strip()[-200:])
@@ -200,7 +202,8 @@ def available() -> bool:
     if _available is None:
         # as the analysis runs (-I): a `pip install --user` numpy would not be seen there
         try:
-            done = subprocess.run([sys.executable, '-I', '-c', 'import numpy'], capture_output=True, timeout=120)
+            done = subprocess.run([sys.executable, '-I', '-c', 'import numpy'],
+                                  capture_output=True, timeout=120, env=minimal_env())
         except (OSError, subprocess.TimeoutExpired):
             return False                  # not an answer: ask again next time
         _available = done.returncode == 0

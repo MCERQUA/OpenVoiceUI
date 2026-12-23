@@ -514,3 +514,12 @@ def test_the_lyrics_request_does_not_wait_for_the_sections(box, monkeypatch):
     request.join(30)
     quick_cues._queue.join()
     assert not waited and seen == ['song.mp3']
+
+
+def test_the_child_that_opens_a_song_gets_none_of_the_servers_keys(tmp_path, monkeypatch):
+    monkeypatch.setenv('SOME_PLATFORM_KEY', 'made-up')
+    spy = tmp_path / 'spy.py'
+    spy.write_text('import json, os; print(json.dumps(dict(os.environ)))')
+    monkeypatch.setattr(quick_cues, 'DSP', spy)
+    seen = quick_cues._analyse(tmp_path / 'song.mp3')
+    assert 'SOME_PLATFORM_KEY' not in seen and seen['OMP_NUM_THREADS'] == '1' and seen['PATH']
