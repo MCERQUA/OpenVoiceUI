@@ -1085,18 +1085,57 @@ def _collect_secrets_for_scrubbing(tenant: str, cred_id: str, access_token: str)
 _MAYBE = ' It may or may not have happened: look in the app before you try again.'
 
 
-def _error_inside(data: Any) -> str:
-    """An answer with a success code that is no success: "" or what is wrong with it. A record that carries an id is
-    an answer, whatever its own `error` field says."""
-    if not isinstance(data, dict):
+_ERROR_KEYS = {'error', 'errors', 'errormessage', 'errorcode', 'errordescription', 'usererrors', 'exception', 'fault',
+               'failure', 'failures', 'failed'}
+_YES_NO_KEYS = {'ok', 'success', 'successful', 'succeeded'}
+_STATE_KEYS = {'status', 'state', 'result', 'outcome', 'type'}
+_BAD_STATES = {'error', 'err', 'fail', 'failed', 'failure', 'rejected', 'refused', 'denied', 'declined', 'invalid'}
+_NOTHING = ('', '0', 'false', 'none', 'null', 'no')
+_ERROR_TEXT_RE = re.compile(r'\W*(error|failed|failure|exception|invalid|denied|rejected|forbidden|unauthori[sz]ed|not saved)\b',
+                            re.IGNORECASE)
+_WEB_PAGE_RE = re.compile(r'[^\w<]*(<!--.*?-->\s*|<\?xml[^>]*>\s*)*<(!doctype\s+html|html)\b', re.IGNORECASE | re.DOTALL)
+
+
+def _reports_error(value: Any, deep: int) -> bool:
+    """Does this answer, or something up to `deep` levels inside it, say that something went wrong?"""
+    if isinstance(value, dict):
+        for key, v in value.items():
+            name = re.sub(r'[^a-z]', '', str(key).lower())
+            word = '' if v is None or isinstance(v, (dict, list)) else str(v).strip().lower()
+            if (name in _ERROR_KEYS and (bool(v) if isinstance(v, (dict, list)) else word not in _NOTHING)
+                    or name in _YES_NO_KEYS and word in ('false', '0', 'no')
+                    or name in _STATE_KEYS and word in _BAD_STATES):
+                return True
+        inner = list(value.values())
+    elif isinstance(value, list):
+        inner = value
+    else:
+        return False
+    return deep > 0 and any(_reports_error(v, deep - 1) for v in inner[:50])
+
+
+def _error_inside(data: Any, changes: bool) -> str:
+    """An answer with a success code that may be no success: "" or what to tell the agent.
+
+    After a change every sign of an error counts, also a small one deep inside: the agent then reads the answer instead
+    of saying "done", which costs little when all went well. A read is only looked at from the outside, and a record
+    that carries an id is an answer, whatever its own `error` or `status` field says."""
+    text = data.get('text') if isinstance(data, dict) and len(data) == 1 else data
+    if isinstance(text, str):
+        if _WEB_PAGE_RE.match(text[:2000]):
+            return 'The app answered with a web page, not with data. Do not report anything as done.' + (_MAYBE if changes else '')
+        found = bool(_ERROR_TEXT_RE.match(text))
+    elif changes:
+        found = _reports_error(data, 3)
+    else:
+        found = isinstance(data, dict) and (data.get('ok') is False or data.get('success') is False
+                                            or data.get('id') in (None, '') and _reports_error(data, 0))
+    if not found:
         return ''
-    text = data.get('text')
-    if len(data) == 1 and isinstance(text, str) and text.lstrip()[:15].lower().startswith(('<!doctype html', '<html')):
-        return 'The app answered with a web page, not with data'
-    said_no = data.get('ok') is False or data.get('success') is False
-    if said_no or ('id' not in data and (data.get('error') or data.get('errors'))):
-        return 'The app answered, but its answer reports an error'
-    return ''
+    if not changes:
+        return 'The app answered, but its answer reports an error. Tell the owner what it says.'
+    return ('The app answered, but its answer speaks of an error. Do not say it is done: read the answer and tell the owner '
+            'exactly what it says went through and what did not.' + _MAYBE)
 
 
 def _not_done(status: int, changes: bool) -> str:
@@ -1222,10 +1261,9 @@ def call_tool(
             is_error = True
             raw_result = {**raw_result, 'code': 'upstream_status',
                           'error': _not_done(status, tool.access_level != 'read')}
-        elif isinstance(status, int) and (inside := _error_inside(raw_result.get('data'))):
+        elif isinstance(status, int) and (inside := _error_inside(raw_result.get('data'), tool.access_level != 'read')):
             is_error = True
-            raw_result = {**raw_result, 'code': 'error_in_answer',
-                          'error': f'{inside}. Do not report anything as done.' + (_MAYBE if tool.access_level != 'read' else '')}
+            raw_result = {**raw_result, 'code': 'error_in_answer', 'error': inside}
     except ValueError as exc:
         is_error = True
         raw_result = {'error': str(exc), 'code': 'invalid_arguments'}

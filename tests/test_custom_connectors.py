@@ -2023,26 +2023,51 @@ def test_a_success_from_the_app_is_no_error_result(env):
         assert _change(env) == (False, {'status': code, 'data': {'done': True}})
 
 
-@pytest.mark.parametrize('body', [
+ERROR_ANSWERS = [
     {'ok': False, 'error': 'no such order'}, {'success': False}, {'error': {'code': 7}}, {'errors': [{'message': 'x'}]},
-    {'data': {'job': None}, 'errors': ['x']}, {'id': 4, 'ok': False}, {'text': ' <!DOCTYPE html><title>Sign in</title>'},
-    {'text': '<html lang="en">'}])
+    {'data': {'job': None}, 'errors': ['x']}, {'id': 4, 'ok': False}, {'status': 'error', 'message': 'not saved'},
+    {'id': None, 'error': 'not saved'}, {'success': 'false'}, {'Error_Message': 'x'}, {'text': 'Error: the note was not saved'}]
+WEB_PAGES = [{'text': t} for t in (' <!DOCTYPE html><title>Sign in</title>', '<html lang="en">', '\ufeff<!doctype html>',
+                                   '<!-- a --> <!-- b --><html>', '\ufffd\ufffd<html>', '<?xml version="1.0"?><!DOCTYPE html>')]
+
+
+@pytest.mark.parametrize('body', ERROR_ANSWERS + WEB_PAGES)
 def test_an_error_inside_a_success_code_is_an_error_result(env, body):
     _connected(env)
     env.answer = lambda m, u, kw: Resp(200, body)
     for (failed, said), changes in ((_change(env), True), (_answer_of(env), False)):
         assert failed is True and said['code'] == 'error_in_answer' and said['data'] == body
-        assert 'Do not report anything as done' in said['error']
         assert ('may or may not have happened' in said['error']) == changes
+        assert ('web page' in said['error']) == (body in WEB_PAGES)
+        if changes:
+            assert 'Do not' in said['error'] and 'done' in said['error']
+
+
+# After a change a sign deep inside is enough, and part of it may well have worked. A read with the same answer is just that.
+@pytest.mark.parametrize('body', [
+    {'response': {'success': False}}, [{'error': 'not saved'}], {'created': 2, 'errors': [{'row': 3}]},
+    {'data': {'noteCreate': {'note': None, 'userErrors': [{'message': 'x'}]}}}, {'result': [{'id': 1}, {'id': 2, 'status': 'failed'}]},
+    {'id': 4, 'error': 'card was declined'}, {'id': 4, 'status': 'declined'}])
+def test_after_a_change_every_sign_of_an_error_is_read_out(env, body):
+    _connected(env)
+    env.answer = lambda m, u, kw: Resp(200, body)
+    failed, said = _change(env)
+    assert failed is True and said['data'] == body
+    assert 'exactly what it says went through and what did not' in said['error']
+    if body != {'created': 2, 'errors': [{'row': 3}]}:
+        assert _answer_of(env)[0] is False
 
 
 @pytest.mark.parametrize('body', [
-    {'ok': True, 'error': None}, {'errors': []}, {'error': ''}, {'id': 4, 'error': 'card was declined'}, [], [{'error': 'x'}],
-    {'text': 'done'}, {'text': 'see <html>'}, {'subject': 'Offer', 'text': '<html>a letter</html>'}, {}])
+    {'ok': True, 'error': None}, {'errors': []}, {'error': ''}, {'error': False}, {'errorCode': 0}, {'errors': {}}, [], {},
+    {'text': 'done'}, {'text': 'see <html>'}, {'text': 'No error was found'}, {'subject': 'Offer', 'text': '<html>a letter</html>'},
+    {'id': 4, 'status': 'open', 'title': 'Error in the invoice', 'note': 'failed'}, {'failed': 0, 'created': 3},
+    {'success': True, 'items': [{'ok': 1}]}, {'success': 1}, {'success': None}])
 def test_an_answer_that_reports_no_error_stays_a_success(env, body):
     _connected(env)
     env.answer = lambda m, u, kw: Resp(200, body)
     assert _change(env) == (False, {'status': 200, 'data': body})
+    assert _answer_of(env)[0] is False
 
 
 def _raises(exc):
