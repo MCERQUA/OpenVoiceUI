@@ -26,6 +26,7 @@ import shutil
 import signal
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -36,6 +37,12 @@ from pathlib import Path
 import websockets
 from dotenv import load_dotenv
 from flask import Response, g, request, jsonify
+
+# The app runs as __main__. Without this line `import server` (routes/conversation.py fallback) would
+# load this file a second time: a second app, a second gateway connection, and an empty set of push
+# sockets that takes over every background message until the next restart.
+if __name__ == "__main__":
+    sys.modules["server"] = sys.modules["__main__"]
 
 faulthandler.enable()  # print traceback on hard crashes (SIGSEGV etc.)
 
@@ -3021,9 +3028,7 @@ if __name__ == "__main__":
     except Exception:
         logger.exception("biz home refresh could not start; the Home shows its last saved update")
 
-    # Only here, never at module level: the app runs as __main__, and `import server`
-    # (routes/conversation.py fallback) runs this file a second time with its own, empty
-    # set of push sockets.
+    # Only here, never at module level: importing this file (tools, tests) must not start it.
     set_job_listener(push_song_job)
     start_collector()   # fetches songs no page or webhook brought in
 
