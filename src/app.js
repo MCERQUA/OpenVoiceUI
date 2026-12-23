@@ -2067,7 +2067,9 @@ connectAiradio();
                 el.id = 'suno-status';
                 el.setAttribute('role', 'status');
                 el.style.cssText = [
-                    'display:none', 'position:fixed', 'bottom:80px', 'left:50%',
+                    // under the agent activity chip (top:34px): a song takes minutes, at the bottom the
+                    // banner covered the message box all that time
+                    'display:none', 'position:fixed', 'top:72px', 'left:50%', 'pointer-events:none',
                     'transform:translateX(-50%)', 'background:var(--bg-elevated)', 'color:#3b82f6',
                     'border:1px solid #3b82f6', 'border-radius:8px', 'padding:8px 16px',
                     'font-size:13px', 'z-index:9999', 'box-sizing:border-box',
