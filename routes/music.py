@@ -180,9 +180,14 @@ def shuffle_mark_played(playlist, track):
 # ---------------------------------------------------------------------------
 
 
+# Own playlists, Other and the kept details of deleted songs: server-only, on the same
+# volume as the usage database (and the shuffle bags), never in a folder that is served.
+SONG_STATE_DIR = DB_PATH.parent
+
+
 def song_manager():
     """Built per call so the folders are read at call time."""
-    return SongManager(MUSIC_DIR, GENERATED_MUSIC_DIR)
+    return SongManager(MUSIC_DIR, GENERATED_MUSIC_DIR, SONG_STATE_DIR)
 
 
 def forget_songs(gone):
@@ -446,8 +451,7 @@ def _download_name_for(music_dir, music_path, metadata_loader):
 def serve_music_file(filename):
     """Serve library music files. ?download=1 forces a save-to-disk download."""
     music_path = _safe_path(MUSIC_DIR, filename)
-    # the state file holds the details of deleted songs; /music/ is public
-    if music_path is None or not music_path.exists() or music_path.name.startswith("song_manager"):
+    if music_path is None or not music_path.exists():
         return jsonify({"error": "Track not found"}), 404
     mime_type = _AUDIO_MIME_TYPES.get(music_path.suffix.lower(), "audio/mpeg")
     # music/ is agent-writable and /music/ is public: serve from ONE no-follow open
@@ -993,12 +997,11 @@ def upload_music():
         return jsonify({"error": f"Invalid format. Allowed: {', '.join(allowed_extensions)}"}), 400
 
     safe_name = "".join(c for c in Path(file.filename).stem if c.isalnum() or c in " _-")
-    safe_name = safe_name[:50] + ext
+    safe_name = (safe_name[:50] or "song") + ext
 
-    save_path = MUSIC_DIR / safe_name
     try:
-        with Anchored(MUSIC_DIR, safe_name).open("wb") as out:   # no-follow (music/ is agent-writable)
-            file.save(out)
+        # never over a song that is there (or a deleted one): the next free name is used
+        safe_name = song_manager().add_file(MUSIC_DIR, safe_name, file.save)
     except (OSError, UnsafePath):
         return jsonify({"error": "Cannot save that file name"}), 400
 

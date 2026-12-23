@@ -79,6 +79,7 @@ export function createSongManager(hooks) {
     let loadSeq = 0;
     let loaded = false;
     let dragging = false;
+    let shownNotice = '';
 
     // ── Server ──────────────────────────────────────────────────────────────
     async function api(method, path, body) {
@@ -114,6 +115,7 @@ export function createSongManager(hooks) {
         loaded = true;
         hooks.onPlaylists?.(playlists);
         render();
+        if (data.notice && data.notice !== shownNotice) say((shownNotice = data.notice));
     }
 
     function index() {

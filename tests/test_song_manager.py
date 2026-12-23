@@ -18,6 +18,9 @@ def env(tmp_path, monkeypatch):
     library, generated = tmp_path / "music", tmp_path / "generated_music"
     library.mkdir()
     generated.mkdir()
+    state = tmp_path / "state"
+    state.mkdir()
+    monkeypatch.setattr(music_mod, "SONG_STATE_DIR", state)
     monkeypatch.setattr(music_mod, "MUSIC_DIR", library)
     monkeypatch.setattr(music_mod, "GENERATED_MUSIC_DIR", generated)
     monkeypatch.setattr(suno_mod, "GENERATED_MUSIC_DIR", generated)
@@ -33,12 +36,12 @@ def env(tmp_path, monkeypatch):
     app = Flask(__name__)
     app.register_blueprint(music_mod.music_bp)
     app.register_blueprint(suno_mod.suno_bp)
-    return Env(app.test_client(), library, generated)
+    return Env(app.test_client(), library, generated, state)
 
 
 class Env:
-    def __init__(self, client, library, generated):
-        self.client, self.library, self.generated = client, library, generated
+    def __init__(self, client, library, generated, state):
+        self.client, self.library, self.generated, self.state = client, library, generated, state
 
     def songs(self, count, folder=None, prefix="song"):
         """count generated songs with full details; returns their ids."""
@@ -85,6 +88,16 @@ class Env:
     def listed(self, list_id):
         data = self.client.get(f"/api/music?action=list&playlist={list_id}").get_json()
         return [t["filename"] for t in data["tracks"]]
+
+
+def need_app_packages():
+    """app.py needs these (all in requirements.txt). On CI a missing one FAILS: a login
+    test must never be skipped there unnoticed."""
+    for module in ("flask_cors", "flask_limiter", "flask_sock"):
+        if os.environ.get("CI"):
+            __import__(module)
+        else:
+            pytest.importorskip(module)
 
 
 def details(title):
@@ -138,7 +151,7 @@ class TestActions:
         deleted = env.do("delete", ids)
         assert deleted["changed"] == count
         assert env.meta() == {}
-        assert len(list(env.generated.glob("*.mp3.deleted"))) == count
+        assert len(list(env.generated.glob("*.deleted"))) == count
         gone = [s for s in env.view()["songs"] if s["place"] == "deleted"]
         assert sorted(s["title"] for s in gone) == sorted(m["title"] for m in before.values())
 
@@ -177,7 +190,7 @@ class TestRestore:
 
         assert result["changed"] == 0 and "name" in result["skipped"][0]["reason"]
         assert (env.generated / "song000.mp3").read_bytes() == b"a newer song"
-        assert (env.generated / "song000.mp3.deleted").read_bytes() == b"generated-song000.mp3"
+        assert next(env.generated.glob("song000.mp3.*.deleted")).read_bytes() == b"generated-song000.mp3"
 
     def test_deleting_the_same_name_twice_keeps_both(self, env):
         [song] = env.songs(1)
@@ -199,12 +212,15 @@ class TestOldDeleteEndpoints:
     @pytest.mark.parametrize("url, answer", [
         ("/api/music/track/generated/song000.mp3",
          {"status": "deleted", "filename": "song000.mp3", "playlist": "generated"}),
-        ("/api/suno/song/song000.mp3", {"ok": True, "archived": "song000.mp3.deleted"}),
+        ("/api/suno/song/song000.mp3", {"ok": True}),
     ])
     def test_same_answer_and_details_kept(self, env, url, answer):
         env.songs(1)
         before = env.meta()
-        assert env.client.delete(url).get_json() == answer
+        got = env.client.delete(url).get_json()
+        if "ok" in answer:
+            assert got.pop("archived") == next(env.generated.glob("*.deleted")).name
+        assert got == answer
         [gone] = env.view()["songs"]
         env.do("restore", [gone["id"]])
         assert env.meta() == before
@@ -530,19 +546,31 @@ class TestBadInput:
 
     def test_unreadable_state_is_not_overwritten(self, env):
         [song] = env.songs(1)
-        (env.library / "song_manager.json").write_text("{broken")
+        (env.state / "song_manager.json").write_text("{broken")
         response = env.client.post("/api/music/manage", json={"action": "delete", "songs": [song]})
         assert response.status_code == 409
-        assert (env.library / "song_manager.json").read_text() == "{broken"
+        assert (env.state / "song_manager.json").read_text() == "{broken"
         assert (env.generated / "song000.mp3").exists()
 
-    def test_state_file_is_not_served(self, env):
-        env.playlist()
-        assert env.client.get("/music/song_manager.json").status_code == 404
+    def test_state_files_are_outside_every_served_folder(self, env):
+        [song] = env.songs(1)
+        env.do("delete", [song])
+        for folder in (env.library, env.generated):
+            assert list(folder.glob("song_manager*")) == []
+        assert (env.state / "song_manager.json").exists() and (env.state / "song_manager.bak.json").exists()
+        for url in ("/music/", "/generated_music/"):
+            for name in ("song_manager.json", "song_manager.bak.json"):
+                assert env.client.get(url + name).status_code == 404
+
+    def test_real_state_folder_is_not_served(self):
+        import importlib
+        source = importlib.util.find_spec("routes.music").origin
+        text = open(source, encoding="utf-8").read()
+        assert "SONG_STATE_DIR = DB_PATH.parent\n" in text
 
 
-def _other_one_by_one(library, generated, ids):
-    manager = SongManager(library, generated)
+def _other_one_by_one(library, generated, state, ids):
+    manager = SongManager(library, generated, state)
     for song_id in ids:
         manager.change("other", [song_id])
 
@@ -690,28 +718,27 @@ class TestDamagedState:
     def test_last_good_copy_is_used(self, env):
         env.songs(2)
         env.do("other", ["generated/song000.mp3"])
-        (env.library / "song_manager.json").write_text("{broken")
+        (env.state / "song_manager.json").write_text("{broken")
         assert env.listed("generated") == ["song001.mp3"]
         env.do("delete", ["generated/song001.mp3"])
         assert env.count("other") == 1
-        [aside] = env.library.glob("song_manager.json.damaged-*")
+        [aside] = env.state.glob("song_manager.json.damaged-*")
         assert aside.read_text() == "{broken"
 
     def test_both_damaged_refuses_and_keeps_them(self, env):
         [song] = env.songs(1)
         env.do("other", [song])
         for name in ("song_manager.json", "song_manager.bak.json"):
-            (env.library / name).write_text("{broken")
+            (env.state / name).write_text("{broken")
         response = env.client.post("/api/music/manage", json={"action": "delete", "songs": [song]})
         assert response.status_code == 409 and response.get_json()["error"]
-        assert (env.library / "song_manager.json").read_text() == "{broken"
+        assert (env.state / "song_manager.json").read_text() == "{broken"
         assert env.client.get("/music/song_manager.bak.json").status_code == 404
 
 
 class TestLogin:
     def test_the_manage_view_needs_login(self, env, monkeypatch):
-        for module in ("flask_cors", "flask_limiter", "flask_sock"):
-            pytest.importorskip(module)  # app.py needs them
+        need_app_packages()
         monkeypatch.setenv("CLERK_PUBLISHABLE_KEY", "pk_test_ZHVtbXkuY2xlcmsuYWNjb3VudHMuZGV2JA")
         from app import create_app
         app, _ = create_app(config_override={"TESTING": True})
@@ -722,8 +749,8 @@ class TestLogin:
         assert client.get("/api/music/manage/").status_code in (401, 404)
 
 
-def _churn(library, generated, ids):
-    manager = SongManager(library, generated)
+def _churn(library, generated, state, ids):
+    manager = SongManager(library, generated, state)
     for _ in range(3):
         undo = manager.change("delete", ids)["undo"]
         manager.undo(undo)
@@ -741,7 +768,7 @@ class TestHammering:
         mine = env.playlist()
         env.do("add", ids, to=mine)
         before = env.meta()
-        workers = [worker(target=_churn, args=(env.library, env.generated, ids[n::2])) for n in range(2)]
+        workers = [worker(target=_churn, args=(env.library, env.generated, env.state, ids[n::2])) for n in range(2)]
         workers.append(worker(target=_arrivals))
         for w in workers:
             w.start()
@@ -757,10 +784,283 @@ class TestTwoWritersAtOnce:
     @pytest.mark.parametrize("worker", [threading.Thread, multiprocessing.get_context("fork").Process])
     def test_nothing_is_lost(self, env, worker):
         ids = env.songs(40)
-        workers = [worker(target=_other_one_by_one, args=(env.library, env.generated, ids[n::2]))
+        workers = [worker(target=_other_one_by_one, args=(env.library, env.generated, env.state, ids[n::2]))
                    for n in range(2)]
         for w in workers:
             w.start()
         for w in workers:
             w.join(60)
         assert env.count("other") == 40
+
+
+# ---------------------------------------------------------------------------
+# No song is ever written over
+# ---------------------------------------------------------------------------
+
+import errno  # noqa: E402
+import io  # noqa: E402
+
+from routes import workspace as workspace_mod  # noqa: E402
+from services import song_manager as manager_mod  # noqa: E402
+
+
+@pytest.fixture
+def explorer(env, monkeypatch):
+    monkeypatch.setitem(workspace_mod._WRITABLE_MAP, "Music", env.library)
+    monkeypatch.setitem(workspace_mod._WRITABLE_MAP, "AI-Music", env.generated)
+    app = Flask(__name__)
+    app.register_blueprint(workspace_mod.workspace_bp)
+    return app.test_client()
+
+
+def every_content(folder):
+    return sorted(p.read_bytes() for p in folder.rglob("*") if p.is_file() and not p.name.endswith(".json"))
+
+
+def upload(env, name, content):
+    response = env.client.post("/api/music/upload", data={"file": (io.BytesIO(content), name)},
+                               content_type="multipart/form-data")
+    assert response.status_code == 200, response.get_json()
+    return response.get_json()["filename"]
+
+
+class TestNoSongIsOverwritten:
+    def test_popup_delete_upload_then_explorer_delete(self, env, explorer):
+        (env.library / "theme.mp3").write_bytes(b"ORIGINAL")
+        env.do("delete", ["library/theme.mp3"])
+        (env.library / "theme.mp3").write_bytes(b"newer")
+        assert explorer.delete("/api/workspace/file?path=Music/theme.mp3").status_code == 200
+        assert every_content(env.library) == [b"ORIGINAL", b"newer"]
+
+    def test_explorer_delete_twice_and_over_an_old_style_name(self, env, explorer):
+        (env.library / "theme.mp3.deleted").write_bytes(b"old image")
+        for content in (b"one", b"two"):
+            (env.library / "theme.mp3").write_bytes(content)
+            assert explorer.delete("/api/workspace/file?path=Music/theme.mp3").status_code == 200
+        assert every_content(env.library) == [b"old image", b"one", b"two"]
+
+    def test_deleted_name_is_its_own(self, env):
+        [song] = env.songs(1)
+        deleted = env.do("delete", [song])["undo"]["restore"][0]
+        assert deleted != song + ".deleted" and deleted.endswith("-1.deleted")
+
+    def test_upload_over_an_existing_name(self, env):
+        assert upload(env, "theme.mp3", b"first") == "theme.mp3"
+        assert upload(env, "theme.mp3", b"second") == "theme-2.mp3"
+        assert upload(env, "the!me.mp3", b"third") == "theme-3.mp3"
+        assert every_content(env.library) == [b"first", b"second", b"third"]
+
+    def test_long_names_equal_after_the_cut(self, env):
+        a, b = upload(env, "x" * 50 + "one.mp3", b"first"), upload(env, "x" * 50 + "two.mp3", b"second")
+        assert a != b and every_content(env.library) == [b"first", b"second"]
+
+    def test_upload_does_not_take_a_deleted_name(self, env):
+        upload(env, "theme.mp3", b"first")
+        env.do("delete", ["library/theme.mp3"])
+        assert upload(env, "theme.mp3", b"second") == "theme-2.mp3"
+
+    def test_upload_over_a_planted_link(self, env, tmp_path):
+        (tmp_path / "secret").write_bytes(b"s")
+        (env.library / "theme.mp3").symlink_to(tmp_path / "secret")
+        assert upload(env, "theme.mp3", b"new") == "theme-2.mp3"
+        assert (tmp_path / "secret").read_bytes() == b"s"
+
+    @pytest.mark.parametrize("path, folder", [("Music/theme.mp3", "library"),
+                                              ("AI-Music/theme.mp3", "generated"),
+                                              ("AI-Music/sfx/theme.mp3", "generated")])
+    def test_explorer_save_over_a_song(self, env, explorer, path, folder):
+        target = getattr(env, folder) / path.split("/", 1)[1]
+        target.parent.mkdir(exist_ok=True)
+        target.write_bytes(b"ORIGINAL")
+        answer = explorer.put(f"/api/workspace/file?path={path}", json={"content": "text"}).get_json()
+        assert answer["path"] == path.replace("theme.mp3", "theme-2.mp3")
+        assert target.read_bytes() == b"ORIGINAL"
+        assert (target.parent / "theme-2.mp3").read_bytes() == b"text"
+
+    def test_explorer_save_over_a_deleted_song_file(self, env, explorer):
+        (env.library / "a.mp3.deleted").write_bytes(b"ORIGINAL")
+        explorer.put("/api/workspace/file?path=Music/a.mp3.deleted", json={"content": "text"})
+        assert (env.library / "a.mp3.deleted").read_bytes() == b"ORIGINAL"
+
+    def test_generated_sound_and_conversion_downloads(self, env, monkeypatch):
+        (env.generated / "wav").mkdir()
+        (env.generated / "wav" / "a.wav").write_bytes(b"ORIGINAL")
+
+        class Answer:
+            status_code, headers = 200, {}
+
+            def iter_content(self, chunk_size=1):
+                return [b"new"]
+
+        monkeypatch.setattr(suno_mod, "_is_safe_download_url", lambda url: True)
+        monkeypatch.setattr(suno_mod, "_safe_get", lambda *a, **k: Answer())
+        assert suno_mod._download_capped("https://x/a", env.generated / "wav" / "a.wav")
+        assert (env.generated / "wav" / "a.wav").read_bytes() == b"ORIGINAL"
+
+    @pytest.mark.parametrize("kernel", [True, False])
+    def test_volume_without_hard_links(self, env, monkeypatch, kernel):
+        def refused(*a, **k):
+            raise PermissionError(errno.EPERM, "no links")
+
+        monkeypatch.setattr(os, "link", refused)
+        if not kernel:
+            monkeypatch.setattr(manager_mod.ctypes, "CDLL", lambda *a, **k: object())
+        [song] = env.songs(1)
+        env.undo(env.do("delete", [song]))
+        assert (env.generated / "song000.mp3").read_bytes() == b"generated-song000.mp3"
+        assert upload(env, "theme.mp3", b"first") == "theme.mp3"
+        assert upload(env, "theme.mp3", b"second") == "theme-2.mp3"
+        dfd = os.open(env.library, os.O_RDONLY)
+        try:
+            with pytest.raises(FileExistsError):
+                manager_mod.rename_no_replace(dfd, "theme.mp3", "theme-2.mp3")
+        finally:
+            os.close(dfd)
+        assert every_content(env.library) == [b"first", b"second"]
+
+    def test_restore_checks_every_name_before_touching_anything(self, env):
+        env.songs(1)
+        env.songs(1, folder=env.library)
+        (env.library / "song000.mp3").write_bytes((env.generated / "song000.mp3").read_bytes())
+        deleted = env.do("delete", ["generated/song000.mp3"])
+        (env.library / "song000.mp3").write_bytes(b"newer")  # only one of the pair is taken
+        newer = {"song000.mp3": {"title": "Newer song", "lyrics": "newer words"}}
+        (env.library / "music_metadata.json").write_text(json.dumps(newer))
+        result = env.client.post("/api/music/manage", json={
+            "action": "restore", "songs": deleted["undo"]["restore"]}).get_json()
+        assert result["changed"] == 0 and result["skipped"]
+        assert env.meta(env.library) == newer
+        assert not (env.generated / "song000.mp3").exists()
+
+
+class TestDamagedMetadata:
+    BROKEN = '{"song000.mp3": {"title": "T", "lyrics": "L"}  CUT'
+
+    def test_changes_are_refused_and_the_file_kept(self, env):
+        [song] = env.songs(1)
+        file = env.generated / "generated_metadata.json"
+        file.write_text(self.BROKEN)
+        for body in ({"action": "delete"}, {"action": "rename", "title": "x"}):
+            response = env.client.post("/api/music/manage", json={**body, "songs": [song]})
+            assert response.status_code == 409
+        response = env.client.put("/api/music/track/generated/song000.mp3/metadata", json={"title": "x"})
+        assert response.status_code == 409
+        assert file.read_text() == self.BROKEN and (env.generated / "song000.mp3").exists()
+
+    def test_a_new_song_keeps_a_copy_and_the_owner_is_told(self, env):
+        env.songs(1)
+        assert "notice" not in env.view()
+        (env.generated / "generated_metadata.json").write_text(self.BROKEN)
+        suno_mod._add_song_to_metadata("new.mp3", "New", "p", "s", song_id="n", task_id="t")
+        [kept] = env.generated.glob("generated_metadata.json.damaged-*")
+        assert kept.read_text() == self.BROKEN
+        assert "damaged" in env.view()["notice"]
+
+
+class TestSmallThings:
+    @pytest.mark.parametrize("bad", [[], {}, 5])
+    def test_add_with_an_odd_from(self, env, bad):
+        [song] = env.songs(1)
+        assert env.do("add", [song], to="all", **{"from": bad})["ok"]
+
+    def test_hash_cache_is_saved_as_it_goes(self, env, monkeypatch):
+        env.songs(3)
+        env.songs(3, folder=env.library)
+        for i in range(3):
+            name = f"song{i:03d}.mp3"
+            (env.library / name).write_bytes((env.generated / name).read_bytes())
+        real, calls = SongManager._digest, []
+
+        def cut_short(self, item):
+            calls.append(1)
+            if len(calls) == 5:
+                raise Crash()
+            return real(self, item)
+
+        monkeypatch.setattr(SongManager, "_digest", cut_short)
+        with pytest.raises(Crash):
+            music_mod.song_manager().view()
+        assert len(json.loads((env.state / "song_manager_hashes.json").read_text())) == 2
+
+
+class TestWritesNeedLogin:
+    @pytest.mark.parametrize("method, url", [
+        ("post", "/api/music/manage"), ("post", "/api/music/manage/undo"), ("post", "/api/music/playlists"),
+        ("patch", "/api/music/playlists/pl_1"), ("delete", "/api/music/playlists/pl_1"),
+        ("post", "/api/music/playlists/pl_1/order"), ("post", "/api/music/upload"),
+        ("put", "/api/music/track/library/a.mp3/metadata"), ("delete", "/api/music/track/library/a.mp3"),
+        ("delete", "/api/suno/song/a.mp3")])
+    def test_without_login(self, env, monkeypatch, method, url):
+        need_app_packages()
+        monkeypatch.setenv("CLERK_PUBLISHABLE_KEY", "pk_test_ZHVtbXkuY2xlcmsuYWNjb3VudHMuZGV2JA")
+        from app import create_app
+        app, _ = create_app(config_override={"TESTING": True})
+        app.register_blueprint(music_mod.music_bp)
+        app.register_blueprint(suno_mod.suno_bp)
+        assert getattr(app.test_client(), method)(url, json={}).status_code == 401
+
+
+ODD_SPELLINGS = ["{area}/{name}", "{area}/{name}/.", "{area}/{name}//", "{area}//{name}",
+                 "{area}/./{name}", "{area}/{name}/./", "{area}/x/../{name}"]
+
+
+class TestOddSpellingsOfASongPath:
+    @pytest.mark.parametrize("spelling", ODD_SPELLINGS)
+    @pytest.mark.parametrize("name", ["theme.mp3", "THEME.MP3", "clip.mp4", "clip.MOV"])
+    def test_save_never_writes_over(self, env, explorer, spelling, name):
+        (env.library / name).write_bytes(b"ORIGINAL")
+        url = "/api/workspace/file?path=" + spelling.format(area="Music", name=name)
+        response = explorer.put(url, json={"content": "text"})
+        assert (env.library / name).read_bytes() == b"ORIGINAL"
+        if "/../" in url or "Music//" in url:  # refused outright
+            assert response.status_code == 403
+        else:
+            used = response.get_json()["path"]
+            assert used.startswith("Music/") and (env.library / used[6:]).read_bytes() == b"text"
+            assert used[6:] != name
+
+    @pytest.mark.parametrize("spelling", ODD_SPELLINGS)
+    def test_delete_gives_a_name_of_its_own(self, env, explorer, spelling):
+        (env.generated / "theme.mp3").write_bytes(b"ORIGINAL")
+        explorer.delete("/api/workspace/file?path=" + spelling.format(area="AI-Music", name="theme.mp3"))
+        [kept] = env.generated.iterdir()
+        assert kept.read_bytes() == b"ORIGINAL"
+        assert kept.name == "theme.mp3" or kept.name.endswith("-1.deleted")
+
+    def test_other_files_keep_the_plain_name_while_it_is_free(self, env, explorer):
+        for content in (b"one", b"two"):
+            (env.library / "notes.txt").write_bytes(content)
+            explorer.delete("/api/workspace/file?path=Music/notes.txt")
+        assert (env.library / "notes.txt.deleted").read_bytes() == b"one"
+        assert every_content(env.library) == [b"one", b"two"]
+
+    @pytest.mark.parametrize("path", ["Canvas/x.html/.", "Canvas/x.HTML//"])
+    def test_canvas_rule_uses_the_real_name(self, env, explorer, monkeypatch, tmp_path, path):
+        monkeypatch.setitem(workspace_mod._WRITABLE_MAP, "Canvas", tmp_path / "canvas-pages")
+        bad = "<script>localStorage.setItem('a', '1')</script>"
+        assert explorer.put(f"/api/workspace/file?path={path}", json={"content": bad}).status_code == 422
+
+
+class TestConversionResultNames:
+    @pytest.mark.parametrize("kind, sub, ext", [("wav_convert", "wav", ".wav"),
+                                                ("music_video", "video", ".mp4")])
+    def test_link_is_to_the_file_saved_and_a_replay_downloads_nothing(self, env, monkeypatch, kind, sub, ext):
+        folder = env.generated / sub
+        folder.mkdir()
+        wanted = f"tune-task1{ext}"
+        (folder / f"{wanted}.1-1.deleted").write_bytes(b"ORIGINAL")  # the name is spoken for
+        downloads = []
+
+        class Answer:
+            status_code, headers = 200, {}
+
+            def iter_content(self, chunk_size=1):
+                return [b"new"]
+
+        monkeypatch.setattr(suno_mod, "_is_safe_download_url", lambda url: True)
+        monkeypatch.setattr(suno_mod, "_safe_get", lambda *a, **k: (downloads.append(1), Answer())[1])
+        for _ in range(2):
+            url = suno_mod._save_process_result(kind, "task1", "https://x/a", src_filename="tune.mp3")
+            assert url == f"/generated_music/{sub}/tune-task1-2{ext}"
+            assert (folder / url.rsplit("/", 1)[1]).read_bytes() == b"new"
+        assert len(downloads) == 1

@@ -11,7 +11,8 @@ import os
 from pathlib import Path
 from flask import Blueprint, jsonify, request, send_file
 from services.paths import RUNTIME_DIR
-from services.safe_open import Anchored, UnsafePath  # no-follow I/O (agent-writable dirs)
+from services.safe_open import Anchored, UnsafePath, open_dir_beneath  # no-follow I/O (agent-writable dirs)
+from services.song_manager import AUDIO_EXTENSIONS, deleted_name, rename_no_replace
 
 workspace_bp = Blueprint('workspace', __name__)
 
@@ -46,6 +47,23 @@ _WRITABLE_MAP = {
     'Voice-Clones': RUNTIME_DIR / 'voice-clones',
     'Icons':        RUNTIME_DIR / 'icons',
 }
+
+
+# What the music folders hold: songs, sound effects, WAV conversions and music videos.
+_SONG_ENDINGS = frozenset(AUDIO_EXTENSIONS) | {'.flac', '.aac', '.mp4', '.m4v', '.mov'}
+
+
+def _is_song(target: Anchored) -> bool:
+    """A media file, or a deleted one, inside one of the two music folders.
+
+    Decided from the target that will really be written or renamed, never from the
+    path as typed: "theme.mp3/." and "theme.mp3//" are that same file."""
+    name = target.name.lower()
+    if not (name.endswith('.deleted') or os.path.splitext(name)[1] in _SONG_ENDINGS):
+        return False
+    full = os.path.normpath(target.path)
+    return any(full.startswith(os.path.normpath(str(_WRITABLE_MAP[area])) + os.sep)
+               for area in ('Music', 'AI-Music'))
 
 
 def _writable_path(rel: str):
@@ -368,16 +386,24 @@ def write_file():
 
     # A canvas page saved through the file explorer gets the same browser-storage rule as
     # POST /api/canvas/pages (services/canvas_storage_guard.py).
-    _parts = rel.strip('/').split('/')
-    if (_parts[0] == 'Canvas' and isinstance(content, str)
-            and _parts[-1].lower().endswith(('.html', '.htm'))):
+    if (rel.strip('/').split('/')[0] == 'Canvas' and isinstance(content, str)
+            and target.name.lower().endswith(('.html', '.htm'))):
         from services.canvas_storage_guard import find_browser_storage, rejection_payload
         _storage = find_browser_storage(content)
         if _storage:
-            return jsonify(rejection_payload(_storage, _parts[-1])), 422
+            return jsonify(rejection_payload(_storage, target.name)), 422
 
     try:
-        target.write_text(content, create_dirs=True)   # no-follow walk, creates parents
+        if _is_song(target):
+            # a song is never written over: a taken name gets the next free one
+            from routes.music import song_manager
+            used = song_manager().add_file(target.root, target.rel,
+                                           lambda out: out.write(content.encode()))
+            # the path to hand back: the area as asked, then the folders really written to
+            folders = target.rel.split('/')[1:-1]
+            rel = '/'.join([rel.strip('/').split('/')[0], *folders, used])
+        else:
+            target.write_text(content, create_dirs=True)   # no-follow walk, creates parents
         return jsonify({'ok': True, 'path': rel, 'size': len(content)})
     except UnsafePath:
         return jsonify({'error': 'Cannot write here (symlinked path)'}), 403
@@ -405,9 +431,19 @@ def delete_file():
         return jsonify({'error': 'Cannot delete directories'}), 400
 
     try:
-        renamed = target.sibling(target.name + '.deleted')
-        target.rename(renamed)   # parents pinned, nothing followed
-        return jsonify({'ok': True, 'archived': renamed.name})
+        # A rename that never replaces, so an earlier deleted file stays. A song always
+        # gets a name of its own; other files keep "name.deleted" while that is free.
+        parent = target.rel.rpartition('/')[0]
+        dfd = open_dir_beneath(target.root, parent or None)   # parents pinned, nothing followed
+        try:
+            names = set(os.listdir(dfd))
+            archived = f'{target.name}.deleted'
+            if _is_song(target) or archived in names:
+                archived = deleted_name(target.name, names.__contains__)
+            rename_no_replace(dfd, target.name, archived)
+        finally:
+            os.close(dfd)
+        return jsonify({'ok': True, 'archived': archived})
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 

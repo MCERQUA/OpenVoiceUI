@@ -2,7 +2,8 @@
 
 A song id is "<source>/<name on disk>", source = library | generated. Song files never
 change folder. Delete renames the file to "*.deleted" and keeps its details; nothing is
-ever removed. All manager state is one JSON file next to the music.
+ever removed, and no song is ever written over. All manager state is one JSON file
+in a server-only folder (never inside a folder that is served).
 
 The same recording is often in both folders under the same name. Such a pair (same
 name, same size, same content) is ONE song: it is listed once and every action acts on
@@ -13,6 +14,7 @@ no-follow (services/safe_open) and what is read back from the state file is chec
 """
 import contextlib
 import copy
+import ctypes
 import datetime
 import errno
 import fcntl
@@ -55,6 +57,66 @@ GONE = 'That song is not here any more.'
 IS_DELETED = 'That song is deleted. Restore it first.'
 
 
+def rename_no_replace(dir_fd, old, new):
+    """Rename inside one folder; FileExistsError instead of ever replacing anything."""
+    try:
+        # link + unlink of the old name is a rename that cannot clobber
+        os.link(old, new, src_dir_fd=dir_fd, dst_dir_fd=dir_fd, follow_symlinks=False)
+    except FileExistsError:
+        raise
+    except OSError:
+        # no hard links (the volume, or another user's file): ask the kernel not to replace
+        _rename_noreplace_syscall(dir_fd, old, new)
+        return
+    os.unlink(old, dir_fd=dir_fd)  # the file itself stays, under its new name
+
+
+def _rename_noreplace_syscall(dir_fd, old, new):
+    renameat2 = getattr(ctypes.CDLL(None, use_errno=True), 'renameat2', None)
+    if renameat2 is not None:
+        if renameat2(dir_fd, os.fsencode(old), dir_fd, os.fsencode(new), 1) == 0:  # RENAME_NOREPLACE
+            return
+        code = ctypes.get_errno()
+        if code not in (errno.ENOSYS, errno.EINVAL, errno.EOPNOTSUPP):
+            raise OSError(code, os.strerror(code), new)
+    # last resort where neither exists: look, then rename
+    try:
+        os.stat(new, dir_fd=dir_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        os.rename(old, new, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+        return
+    raise FileExistsError(errno.EEXIST, 'name is taken', new)
+
+
+def deleted_name(name, taken):
+    """A name of its own for a deleted file: name.<time>-<n>.deleted."""
+    stamp, number = int(time.time()), 1
+    while taken(f'{name}.{stamp}-{number}.deleted'):
+        number += 1
+    return f'{name}.{stamp}-{number}.deleted'
+
+
+def _claim(dir_fd, temp, name, reserved):
+    """Give the finished file `temp` the name `name`, or name-2, name-3, ...; returns it."""
+    stem, ext = os.path.splitext(name)
+    number, candidate = 1, name
+    while True:
+        if candidate not in reserved:
+            try:
+                rename_no_replace(dir_fd, temp, candidate)
+                return candidate
+            except FileExistsError:
+                pass
+        number += 1
+        candidate = f'{stem}-{number}{ext}'
+
+
+def _deleted_originals(dir_fd):
+    """The names that deleted files of any kind (audio or video) in this folder had."""
+    return {re.sub(r'\.[0-9][0-9\-]*$', '', name[:-len('.deleted')])
+            for name in os.listdir(dir_fd) if name.lower().endswith('.deleted')}
+
+
 class ManagerError(Exception):
     """A plain sentence for the person, with the HTTP status that goes with it."""
 
@@ -89,9 +151,9 @@ def title_from_filename(name):
 
 
 class SongManager:
-    def __init__(self, music_dir, generated_dir):
+    def __init__(self, music_dir, generated_dir, state_dir):
         self.dirs = {'library': music_dir, 'generated': generated_dir}
-        self.root = music_dir  # where the state file lives
+        self.root = state_dir  # server-only: the state holds titles and lyrics of deleted songs
 
     # ── files ──────────────────────────────────────────────────────────────
 
@@ -146,19 +208,7 @@ class SongManager:
         try:
             if not stat.S_ISREG(os.stat(old, dir_fd=dfd, follow_symlinks=False).st_mode):
                 raise OSError(errno.EINVAL, 'not a plain file')
-            try:
-                # link + unlink of the old name is a rename that cannot clobber
-                os.link(old, new, src_dir_fd=dfd, dst_dir_fd=dfd, follow_symlinks=False)
-            except FileExistsError:
-                raise
-            except OSError:  # a volume without hard links
-                try:
-                    os.stat(new, dir_fd=dfd, follow_symlinks=False)
-                except FileNotFoundError:
-                    os.rename(old, new, src_dir_fd=dfd, dst_dir_fd=dfd)
-                    return
-                raise FileExistsError(errno.EEXIST, 'name is taken') from None
-            os.unlink(old, dir_fd=dfd)  # the file itself stays, under its new name
+            rename_no_replace(dfd, old, new)
         finally:
             os.close(dfd)
 
@@ -183,7 +233,7 @@ class SongManager:
                 library.setdefault((item.name, item.size), []).append(item)
         if not library:
             return songs
-        cache, fresh = self._read_hashes(), {}
+        cache = self._read_hashes()
         for item in sorted(items.values(), key=lambda i: i.id):
             if item.source != 'generated':
                 continue
@@ -199,19 +249,21 @@ class SongManager:
                         same = self._digest(item) == self._digest(other)
                     except OSError:
                         continue
-                    fresh[key] = stamp + [same]
+                    cache[key] = stamp + [same]
+                    self._save_hashes(cache)  # a request cut short does not start over
                 if same:
                     pair = [item, other]
                     songs[item.id] = songs[other.id] = pair
                     candidates.remove(other)
                     break
-        if fresh:
-            cache.update(fresh)
-            try:
-                Anchored(self.root, HASH_FILE).atomic_write_text(json.dumps(cache), mode=None)
-            except OSError as e:
-                logger.warning('song hash cache not saved: %s', e)
         return songs
+
+    def _save_hashes(self, cache):
+        try:
+            os.makedirs(self.root, exist_ok=True)
+            Anchored(self.root, HASH_FILE).atomic_write_text(json.dumps(cache), mode=None)
+        except OSError as e:
+            logger.warning('song hash cache not saved: %s', e)
 
     def _read_hashes(self):
         try:
@@ -318,6 +370,7 @@ class SongManager:
             if key in _held:
                 yield
                 return
+            os.makedirs(self.root, exist_ok=True)
             fd = open_dir_beneath(self.root, None)
             try:
                 fcntl.flock(fd, fcntl.LOCK_EX)
@@ -428,6 +481,38 @@ class SongManager:
 
     # ── new downloads ──────────────────────────────────────────────────────
 
+    def _reserved(self, folder, dir_fd):
+        """Names that belong to a deleted song of this music folder."""
+        names = _deleted_originals(dir_fd)
+        source = next((s for s, d in self.dirs.items() if d == folder), None)
+        for dead_id in self._quiet_state()['deleted']:
+            owner, _, disk = dead_id.partition('/')
+            match = _DELETED_RE.match(disk)
+            if owner == source and match:
+                names.add(match.group(1))
+        return names
+
+    def add_file(self, folder, rel, write):
+        """Save a NEW file at folder/rel without ever writing over one.
+
+        write(file) fills it. If the name is taken, or belongs to a deleted song, the
+        next free name is used. Returns the name really used."""
+        parent, _, name = rel.rpartition('/')
+        dfd = open_dir_beneath(folder, parent or None, create=bool(parent))
+        temp = f'.upload-{uuid.uuid4().hex}.part'
+        try:
+            fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=dfd)
+            with os.fdopen(fd, 'wb') as out:
+                write(out)
+            with self.locked():
+                return _claim(dfd, temp, name, self._reserved(folder if not parent else None, dfd))
+        finally:
+            try:
+                os.unlink(temp, dir_fd=dfd)  # our own temporary file, if it was not used
+            except FileNotFoundError:
+                pass
+            os.close(dfd)
+
     def publish(self, content, slug, suno_id, task_id, meta_file):
         """Save a downloaded song under a name nothing else has, and return the name.
 
@@ -441,29 +526,17 @@ class SongManager:
                 if self.was_deleted(suno_id):
                     return None
                 meta = self._load(meta_file.parent, meta_file.name)[1] or {}
-                live, dead = self._scan()
+                live = self._scan()[0]
                 if suno_id:
                     for name, entry in meta.items():
                         if isinstance(entry, dict) and entry.get('suno_id') == suno_id \
                                 and f'generated/{name}' in live:
                             return name
-                reserved = {i.name for i in dead.values() if i.source == 'generated'}
-                for dead_id in self._quiet_state()['deleted']:
-                    source, _, disk = dead_id.partition('/')
-                    match = _DELETED_RE.match(disk)
-                    if source == 'generated' and match:
-                        reserved.add(match.group(1))
-                number = 1
-                while True:
-                    name = f'{slug}.mp3' if number == 1 else f'{slug}-{number}.mp3'
-                    number += 1
-                    if name in reserved:
-                        continue
-                    try:
-                        self._rename('generated', temp, name)
-                        break
-                    except FileExistsError:
-                        continue
+                dfd = open_dir_beneath(folder, None)
+                try:
+                    name = _claim(dfd, temp, f'{slug}.mp3', self._reserved(folder, dfd))
+                finally:
+                    os.close(dfd)
                 # hold the ids under this name at once, replacing anything stale there
                 self.update_metadata(meta_file.parent, meta_file.name,
                                      lambda m: m.__setitem__(name, {'suno_id': suno_id, 'task_id': task_id}),
@@ -621,7 +694,21 @@ class SongManager:
         playlists += lists
         playlists += [{'id': 'other', 'name': 'Other', 'kind': 'other', 'count': n_other},
                       {'id': 'deleted', 'name': 'Deleted', 'kind': 'deleted', 'count': len(gone)}]
-        return {'playlists': playlists, 'songs': out + gone}
+        result = {'playlists': playlists, 'songs': out + gone}
+        if self._set_aside_recently():
+            result['notice'] = ('A file with song names and words was damaged. A copy of it was kept, '
+                                'but some songs may have lost their details.')
+        return result
+
+    def _set_aside_recently(self, days=7):
+        since = time.time() - days * 86400
+        for folder in {self.root, *self.dirs.values()}:
+            try:
+                if any('.damaged-' in p.name and p.lstat().st_mtime > since for p in folder.iterdir()):
+                    return True
+            except OSError:
+                continue
+        return False
 
     # ── song actions ───────────────────────────────────────────────────────
 
@@ -683,10 +770,8 @@ class SongManager:
         now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='microseconds')
         for asked, song in picked:
             for item in song:
-                disk, n = f'{item.name}.deleted', 0
-                while f'{item.source}/{disk}' in used or self._taken(item.source, disk):
-                    n += 1
-                    disk = f'{item.name}.{int(time.time())}-{n}.deleted'
+                disk = deleted_name(item.name, lambda d: f'{item.source}/{d}' in used
+                                    or self._taken(item.source, d))
                 dead_id = f'{item.source}/{disk}'
                 used.add(dead_id)
                 state['deleted'][dead_id] = {
@@ -830,6 +915,8 @@ class SongManager:
                 raise ManagerError('That playlist is not here any more.', 404)
             return value
 
+        if action not in ('move', 'remove') or not isinstance(source_list, str):
+            source_list = None  # only move and remove have a "from"
         if action == 'add':
             known(to, ('other', 'all'))
         elif action == 'move':

@@ -702,7 +702,7 @@ def _songs():
     """The player's song manager (routes/music.py owns where it lives)."""
     from routes import music
     from services.song_manager import SongManager
-    return SongManager(music.MUSIC_DIR, GENERATED_MUSIC_DIR)
+    return SongManager(music.MUSIC_DIR, GENERATED_MUSIC_DIR, music.SONG_STATE_DIR)
 
 
 def _action_list():
@@ -1401,7 +1401,9 @@ def _action_status(job_id: str):
                                     chunks.append(chunk)
                                 else:
                                     if _is_sfx:
-                                        Anchored(GENERATED_MUSIC_DIR, _dir / filename).write_bytes(b''.join(chunks))
+                                        _data = b''.join(chunks)
+                                        filename = _songs().add_file(
+                                            GENERATED_MUSIC_DIR, f'sfx/{filename}', lambda out: out.write(_data))
                                     else:
                                         filename = _songs().publish(b''.join(chunks), slug, song_id, task_id,
                                                                     GENERATED_METADATA_FILE)
@@ -2558,42 +2560,48 @@ def _existing_process_file(kind: str, task_id: str):
     """A result already saved for this task (the callback and the poller can both land it)."""
     spec = _PROCESS_RESULTS[kind]
     d = _process_dir(kind)
-    suffix = f'-{_process_tid(task_id)}{spec["ext"]}'
+    # also the numbered form (-2, -3, ...) a result gets when its name was taken
+    wanted = re.compile(rf'-{_process_tid(task_id)}(-[0-9]+)?{re.escape(spec["ext"])}$')
     if d.is_dir():
-        for f in d.iterdir():
-            if f.is_file() and f.name.endswith(suffix):
+        for f in sorted(d.iterdir()):
+            if f.is_file() and wanted.search(f.name):
                 return f
     return None
 
 
-def _download_capped(url: str, save_path: Path, require_https: bool = False) -> bool:
-    """Download url to save_path with the same SSRF check and size cap as song downloads."""
+def _download_capped(url: str, save_path: Path, require_https: bool = False) -> Path | None:
+    """Download url to save_path with the same SSRF check and size cap as song downloads.
+
+    Returns the path really used (never writes over a file), or None."""
     if not url or not _is_safe_download_url(url):
-        return False
+        return None
     if require_https and not url.lower().startswith('https://'):
         logger.warning('Unsigned Suno callback: rejecting non-https result URL')
-        return False
+        return None
     try:
         r = _safe_get(url, timeout=120, stream=True, require_https=require_https)
         if r.status_code != 200:
             logger.warning(f'Suno result download failed: HTTP {r.status_code}')
-            return False
+            return None
         if int(r.headers.get('Content-Length', 0) or 0) > SUNO_MAX_DOWNLOAD_BYTES:
             logger.warning('Suno result download rejected: over size limit')
-            return False
+            return None
         chunks, total = [], 0
         for chunk in r.iter_content(chunk_size=65536):
             total += len(chunk)
             if total > SUNO_MAX_DOWNLOAD_BYTES:
                 logger.warning('Suno result download aborted: over size limit')
-                return False
+                return None
             chunks.append(chunk)
-        save_path.parent.mkdir(parents=True, exist_ok=True)
-        Anchored(GENERATED_MUSIC_DIR, save_path).write_bytes(b''.join(chunks))
-        return True
+        if save_path.exists():   # the other leg saved this same result
+            return save_path
+        data = b''.join(chunks)
+        used = _songs().add_file(GENERATED_MUSIC_DIR, save_path.relative_to(GENERATED_MUSIC_DIR).as_posix(),
+                                 lambda out: out.write(data))
+        return save_path.with_name(used)
     except (http_requests.RequestException, OSError, ValueError) as exc:
         logger.warning(f'Suno result download error: {exc}')
-        return False
+        return None
 
 
 def _save_process_result(kind: str, task_id: str, payload, src_filename: str = '',
@@ -2620,9 +2628,9 @@ def _save_process_result(kind: str, task_id: str, payload, src_filename: str = '
     if not existing:
         base = _slugify_title(Path(src_filename).stem) if src_filename else kind.replace('_', '-')
         save_path = _process_dir(kind) / f'{base}-{_process_tid(task_id)}{spec["ext"]}'
-        if not _download_capped(payload, save_path, require_https=require_https):
+        existing = _download_capped(payload, save_path, require_https=require_https)
+        if not existing:
             return None
-        existing = save_path
         logger.info(f'Suno {kind} saved: {existing.name}')
     return f'/generated_music/{spec["subdir"]}/{existing.name}'
 
@@ -3433,9 +3441,9 @@ def delete_song(filename):
     # Same shared delete as the player's: the file is renamed to .deleted (never
     # removed) and its details are kept so Restore brings everything back.
     from routes import music   # late: music owns the song manager and player state
-    from services.song_manager import ManagerError, SongManager
+    from services.song_manager import ManagerError
     try:
-        archived, gone = SongManager(music.MUSIC_DIR, GENERATED_MUSIC_DIR).trash('generated', filename)
+        archived, gone = _songs().trash('generated', filename)
     except ManagerError as e:
         return jsonify({'error': e.message}), e.status
     except OSError as e:
