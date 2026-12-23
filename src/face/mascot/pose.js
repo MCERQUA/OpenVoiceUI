@@ -6,6 +6,7 @@
  *   px py pz        pelvis shift; the feet stay where they stand (body.js solves the legs)
  *   prx pry prz     pelvis tilt / turn / roll;  s1* lower spine, s2* chest, n* neck, h* head
  *   shl shr         shoulder lift
+ *   flat clap       both hands opened flat;  0..1 how far the two palms have come together (contact.js lets them meet)
  *   per foot  L_ / R_:  sx sz  where the foot wants to stand (he takes a step to get there)
  *                       fx fz fl  direct offset + lift (a move that choreographs its own steps)
  *                       toe  toes up on a planted heel;  heel  heel up on planted toes;  fy  turn out
@@ -13,7 +14,7 @@
  *                       el  elbow out (0 tucked .. 1 raised);  nx ny nz  where the palm faces;  dx dy dz  where the fingers point
  *                       (0 0 0 = straight on from the forearm);  cu  finger curl (-0.4 open .. 1 fist);  pt  index finger pointing
  */
-const BODY = ['px', 'py', 'pz', 'prx', 'pry', 'prz', 's1x', 's1y', 's1z', 's2x', 's2y', 's2z', 'nx', 'ny', 'nz', 'hx', 'hy', 'hz', 'shl', 'shr'];
+const BODY = ['px', 'py', 'pz', 'prx', 'pry', 'prz', 's1x', 's1y', 's1z', 's2x', 's2y', 's2z', 'nx', 'ny', 'nz', 'hx', 'hy', 'hz', 'shl', 'shr', 'flat', 'clap'];
 const FOOT = ['sx', 'sz', 'fx', 'fz', 'fl', 'toe', 'heel', 'fy'];
 const HAND = ['w', 'x', 'y', 'z', 'el', 'nx', 'ny', 'nz', 'dx', 'dy', 'dz', 'cu', 'pt'];
 
@@ -55,7 +56,7 @@ export function fade(o, k) { for (const c of BODY) o[c] *= k; for (const s of ['
 /** How quickly each part answers: hips first, then chest, then head and hands. That lag is what makes a movement look like it has weight. */
 const OMEGA = {};
 for (const k of CHANNELS) {
-  let w = 20;
+  let w = 20; if (k === 'clap') w = 46; if (k === 'flat') w = 26;
   if (/^(px|py|pz|pr)/.test(k)) w = 22; else if (/^s1/.test(k)) w = 19; else if (/^s2|^sh/.test(k)) w = 17; else if (/^n[xyz]$/.test(k)) w = 16; else if (/^h[xyz]$/.test(k)) w = 14;
   else if (/_(fx|fz|fl|toe|heel|fy)$/.test(k)) w = 34; else if (/_s[xz]$/.test(k)) w = 60; else if (/_(x|y|z)$/.test(k)) w = 19; else if (/_w$/.test(k)) w = 11;
   OMEGA[k] = w;

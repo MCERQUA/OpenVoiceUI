@@ -134,3 +134,63 @@ for (const c of [16, 18, 20, 22]) assert.ok(f(c) < 14, 'loose hand ' + c + ' -> 
 for (const c of [36, 46]) assert.equal(f(c), c, 'a fist keeps its thumb');
 console.log('OK');"""], capture_output=True, text=True, timeout=60)
     assert "OK" in r.stdout, r.stderr[-800:]
+
+
+def test_push_it():
+    # the words: "push it" pops the hips, "push that build" and a "don't" do not
+    r = subprocess.run(["node", "--no-warnings", "--input-type=module", "-e", f"""
+import assert from 'node:assert/strict';
+import {{ idiomAt, conceptOf, CONCEPTS }} from 'file://{MASCOT}/lyric-words.js';
+for (const l of [['push', 'it'], ['pushing', 'it', 'up'], ['push', 'it', 'to']]) assert.equal(idiomAt(l, 0).c, 'pushit');
+assert.equal(idiomAt(['push', 'that', 'build'], 0), null); assert.equal(conceptOf('push'), 'send'); assert.deepEqual(CONCEPTS.pushit.g, ['pushIt']); assert.equal(CONCEPTS.pushit.neg, 'drop');
+console.log('OK');"""], capture_output=True, text=True, timeout=60)
+    assert "OK" in r.stdout, r.stderr[-800:]
+    # the move: the hips travel, the chest hardly does, nothing jumps, no hand in the jacket or the monitor
+    def pops(bpm):
+        m = _play(force="pushIt", bpm=bpm, seconds=24, lead=3, meta={"genre": "Hip-Hop"}, hulls=True)
+        # he stands turned to one side and changes it now and then; the share of the pop towards the viewer is the same on both
+        hips, chest = ([p[2] * 100 for p in m["pos"][k][120:]] for k in ("Hips", "Spine2"))
+        side = [p[0] * 100 for p in m["pos"]["Hips"][120:]]; beat = round(1800 / bpm)
+        shows = sorted(max(side[i:i + beat]) - min(side[i:i + beat]) for i in range(0, len(side) - beat, beat))
+        assert shows[len(shows) // 2] > 5.0, (bpm, shows)      # seen from the front: sideways, in every beat
+        runs = lambda v: sorted(max(v[i:i + beat]) - min(v[i:i + beat]) for i in range(0, len(v) - beat, beat))[len(v) // beat // 2]
+        assert runs(chest) < 0.6 * runs(hips), (bpm, runs(chest), runs(hips))
+        assert m["max_step_cm"] < 14.0 and max(m["inHead"]) <= 0.5 and max(m["inChest"]) <= 0.5, (bpm, m["max_step_cm"])
+        # turning points at least 2 cm apart = one pop each
+        n, up, ext, best, at = 0, True, hips[0], 0, []
+        for i, z in enumerate(hips):
+            if up:
+                if z > ext: ext, best = z, i
+                elif ext - z > 2.0: n, up = n + 1, False; at.append(best); ext = z
+            else:
+                if z < ext: ext = z
+                elif z - ext > 2.0: up, ext, best = True, z, i
+        return at, len(hips) / (1800 / bpm)
+    at, beats = pops(120)      # fast: one on every beat, at the same place in the beat
+    assert 0.93 <= len(at) / beats <= 1.05, (len(at), beats)
+    phase = [i % 15 for i in at]; mid = sorted(phase)[len(phase) // 2]
+    assert sum(min((x - mid) % 15, (mid - x) % 15) <= 1 for x in phase) >= 0.9 * len(phase), phase
+    at, beats = pops(100)      # slower: two normal ones and four quick ones in a bar
+    assert 1.35 <= len(at) / beats <= 1.6, (len(at), beats)
+
+
+def test_he_sings_songs_without_word_times():
+    # a cue sheet that knows a singer moves the mouth with the voice; no singer, a solo or silence keeps it closed
+    r = subprocess.run(["node", "--no-warnings", "--input-type=module", "-e", f"""
+import assert from 'node:assert/strict';
+import {{ MusicDance }} from 'file://{MASCOT}/music-dance.js';
+const rig = {{ bones: {{}}, oneShot: null, has: () => true, fits: () => true, play: () => 0, rot() {{}}, setCapture: () => false }};
+const beats = Array.from({{ length: 200 }}, (_, i) => i * 0.6);
+async function mouth(vocals, mid, leads, sections) {{
+  globalThis.fetch = async (u) => (u.includes('song-cues') ? {{ ok: true, json: async () => ({{ v: 1, duration: 120, bpm: 100, beats, instruments: {{ vocals }}, leads: leads || [], sections: sections || [] }}) }} : {{ ok: false }});
+  const tel = {{ active: true, track: 'a.mp3', meta: {{ genre: 'Country guitar' }}, bass: 0.4, subBass: 0.4, lowMid: 0.3, mid: 0, highMid: 0.2, treble: 0.2, fullBass: 0.4, energy: 0.4, isBeat: false, beatCount: 1, bpm: 100, currentTime: 20, duration: 120 }};
+  globalThis.window = {{ __musicTelemetry: tel }}; const d = new MusicDance(), out = []; d.step(1 / 30, false, rig); await new Promise((r) => setTimeout(r, 20));
+  for (let i = 0; i < 300; i++) {{ tel.currentTime += 1 / 30; tel.mid = mid(i / 30); d.step(1 / 30, false, rig); if (i > 60) out.push(window.__mascotSingAmp); }}
+  return out;
+}}
+const voice = (t) => 0.4 + 0.15 * Math.sin(t * Math.PI * 2 * 3);      // three syllables a second
+const sung = await mouth(0.9, voice), opens = sung.filter((v, i) => i && v >= 0.45 && sung[i - 1] < 0.45).length;
+assert.ok(Math.max(...sung) > 0.6 && Math.min(...sung) < 0.3, [Math.min(...sung), Math.max(...sung)]); assert.ok(opens >= 20 && opens <= 26, 'opens ' + opens);
+assert.equal(Math.max(...await mouth(0.05, voice)), 0, 'an instrumental'); assert.equal(Math.max(...await mouth(0.9, voice, [{{ t0: 15, t1: 60, inst: 'guitar' }}])), 0, 'a solo'); assert.equal(Math.max(...await mouth(0.9, voice, [], [{{ t0: 0, t1: 120, kind: 'instrumental' }}])), 0, 'a part without a singer'); assert.ok(Math.max(...await mouth(0.9, voice, [], [{{ t0: 0, t1: 120, kind: 'verse' }}])) > 0.6, 'a verse'); assert.equal(Math.max(...await mouth(0.9, () => 0.02)), 0, 'silence');
+console.log('OK');"""], capture_output=True, text=True, timeout=60)
+    assert "OK" in r.stdout, r.stderr[-900:]

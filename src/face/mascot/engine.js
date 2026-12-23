@@ -31,14 +31,15 @@ import {
   WebGLRenderer, Scene, PerspectiveCamera, AnimationMixer, LoopOnce, LoopRepeat,
   Box3, Vector3, Quaternion, Matrix4, SRGBColorSpace, NeutralToneMapping, Group, TextureLoader, GLTFLoader, MeshoptDecoder,
 } from './three-lite.min.js?v=2';
-import { MusicDance } from './music-dance.js?v=6';
+import { MusicDance } from './music-dance.js?v=7';
 import { CaptureLayer } from './capture-layer.js?v=2';
-import { makePose, mix, copy, fade } from './pose.js?v=2';
+import { makePose, mix, copy, fade } from './pose.js?v=3';
 import { BodyLayer } from './body.js?v=3';
-import { Acting } from './acting.js?v=2';
+import { Acting } from './acting.js?v=3';
 import { Governor } from './governor.js?v=1';
 import { studioEnv, addLights, dress, Ground, screenGlow } from './look.js?v=3';
 import { ArmLayer } from './limbs.js?v=3';
+import { ContactLayer } from './contact.js?v=1';
 import { CrtHead, crtUniforms } from './crt.js?v=1';
 
 const DEG = Math.PI / 180;
@@ -336,7 +337,7 @@ class Rig {
     for (const n of touched) { const b = this.bones[n]; if (b) this.clipPose.push([b, b.quaternion.clone()]); }
     const B = this.bones;
     this.hipClip = B.Hips ? B.Hips.position.clone() : null;
-    this.body = new BodyLayer(this); this.arms = new ArmLayer(this);
+    this.body = new BodyLayer(this); this.contact = new ContactLayer(this, this.body); this.arms = new ArmLayer(this);
     this.pose = makePose();
     if (this.screen && B.Head) {
       const m = this.screen.mesh, c = new Vector3(); for (const k of this.screen.corners) c.add(m.getVertexPosition(k, this.fx.v).applyMatrix4(m.matrixWorld)); c.multiplyScalar(1 / this.screen.corners.length);
@@ -900,7 +901,9 @@ class Rig {
     // 5. hands outside the monitor, toes never through the floor (only while an authored clip shows)
     if (this.fixOn) this.clearHead();
     if (this.arms) {      // elbows, forearms, wrists and thumbs as a body has them; that turns the fingers, so the monitor is checked once more
+      const os2 = this.oneShot, P = this.pose; this.contact.apply(still ? 0 : dt, { clip: os2 ? os2.getClip().name : '', weight: os2 ? os2.getEffectiveWeight() : 0, flat: this.fixOn ? P.flat : 0, clap: this.fixOn ? P.clap : 0 });
       this.arms.update(still ? 0 : dt);
+      for (let i = 0; i < 2 && this.contact.settle(); i++) this.arms.update(0, true);
       if (this.fixOn) { this.clearHead(); this.arms.update(0, true); }
     }
     if (this.fixOn || this.lift !== 0) this.floorStep();

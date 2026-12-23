@@ -9,7 +9,7 @@
  *  - Where somebody sings or raps, the Performer (perform.js) has the body: he does what the words do. The moves here are for the rest.
  *  - The recorded full-body dances (motion capture) are featured moves too: `cap:` names ask the engine for that clip.
  */
-import { makePose, zero, mix, PoseSpring } from './pose.js?v=2';
+import { makePose, zero, mix, PoseSpring } from './pose.js?v=3';
 
 const PI2 = Math.PI * 2;
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -104,6 +104,7 @@ export const MOVES = {
     if (c.v1 <= 0.4) { busyHands(o, c); return; }
     const s = Math.sin((c.b + 0.15) * Math.PI) * m, cl = Math.pow(dn((c.b - 1) / 2), 3);      // claps on 2 and 4
     for (const [h, g] of [['L_', 1], ['R_', -1]]) hand(o, h, 1, 0.12 - 0.31 * cl, -0.14 + 0.05 * s * g * (1 - cl), 0.31 + 0.04 * cl, 0.22 + 0.15 * cl, -1, 0, 0.1, -0.15, 0.6 + 0.15 * cl, 0.8, 0.35 - 0.35 * cl);
+    o.flat = sm(cl * 2.5); o.clap = sm(cl * 1.25);
   },
   /** snaps on 2 and 4 */
   snap(o, c) {
@@ -115,7 +116,7 @@ export const MOVES = {
   clap(o, c) {
     groove(o, c, { knee: 0.024, sway: 0.045, roll: 3, twist: 3, nod: 7, tilt: 3, look: 7, chest: 2.5 });
     const k = Math.pow(dn(c.e > 0.75 && c.v1 > 0.5 ? c.b : (c.b - 1) / 2), 2.6), hi = 0.07 * c.e;
-    const x = 0.045 - 0.247 * k; hand(o, 'L_', 1, x, -0.13 + hi, 0.36, 0.42, -1, 0, 0.1, -0.1, 0.75, 0.6, 0); hand(o, 'R_', 1, x, -0.15 + hi, 0.36, 0.42, -1, 0, 0.1, -0.1, 0.75, 0.6, 0);
+    const x = 0.0 - 0.18 * k; o.flat = 1; o.clap = sm(k * 1.25); hand(o, 'L_', 1, x, -0.14 + hi, 0.36, 0.42, -1, 0, 0.1, -0.1, 0.75, 0.6, 0); hand(o, 'R_', 1, x, -0.15 + hi, 0.36, 0.42, -1, 0, 0.1, -0.1, 0.75, 0.6, 0);
   },
   /** both hands push the ceiling on the beat */
   raise(o, c) {
@@ -175,6 +176,18 @@ export const MOVES = {
     hand(o, a, 0.95, 0.09 + 0.03 * s, -0.2 + 0.05 * Math.sin(u - 0.7), 0.3, 0.18, -0.7, -0.5, 0, -0.2, 0.4, 0.9, 0.3);
     hand(o, b, 0.95, 0.1 + 0.13 * p, -0.26 + 0.2 * p, 0.27, 0.18 + 0.15 * p, -0.3, -0.5 + 0.4 * p, 0.6 * p, 0.2 * p, 0.35 + 0.4 * p, 0.8 - 0.3 * p, 0.2 - 0.3 * p);
   },
+  /** the 80s hip pop, turned to the side so that it can be seen: hips back on the "and" and forward on the beat, elbows pulled in
+   *  with it, the face stays with whoever is watching; two quick ones follow in every bar */
+  pushIt(o, c) {
+    const u = mod(c.b, 4), quick = u >= 2 && !c.fast, d = dn(quick ? c.b * 2 : c.b), q = (quick ? 1.3 : 1) * c.a, m = c.m, T = 52, S = Math.sin(T * Math.PI / 180) * m, C = Math.cos(T * Math.PI / 180);
+    const go = (0.16 * d - 0.075) * q, tilt = (10 - 27 * d) * q, w = 0.19;      // the hips go, the chest stays
+    o.pry += T * m; o.ny -= 14 * m; o.hy -= 24 * m - 5 * c.w1; o.L_fy += T * m; o.R_fy -= T * m;
+    o.L_sx += w * C - 0.11; o.R_sx -= w * C - 0.11; o.L_sz -= w * S; o.R_sz += w * S;
+    o.px += go * S; o.pz += go * C; o.py -= 0.07 + 0.016 * d * c.a;
+    o.prx += tilt * C; o.prz -= tilt * S; const b1 = (15 * d - 4) * q, b2 = (9 * d - 3) * q; o.s1x += b1 * C; o.s1z -= b1 * S; o.s2x += b2 * C; o.s2z -= b2 * S;
+    o.nx += 2 + 3 * d; o.hx += 5 * dn(c.b - 0.04); o.shl += 3 * (1 - d); o.shr += 3 * (1 - d);
+    for (const h of ['L_', 'R_']) hand(o, h, 1, 0.1 + 0.03 * d, -0.2 - 0.11 * d, 0.39 - 0.24 * d * Math.min(1, q), 0.3, -0.9, 0.1, 0, 0, 0.1, 1, 0.9);
+  },
   /** off-beat bounce: knees up on the "and" */
   skank(o, c) {
     const u = dn(c.b + 0.5), s = alt(c.b) * c.m, [a, b] = side(s);
@@ -232,9 +245,9 @@ export const MOVES = {
 
 /** what fits where: [move, weight]. A `cap:` entry is a recorded full-body dance. */
 export const FEEL = {
-  hiphop: { low: ['nod', 'thighTap', 'snap', 'hips'], mid: ['groove', 'shoulders', 'groove', 'snap', 'point'], high: ['shoulders', 'pump', 'point', 'raise', 'stepTouch'], sing: ['rap', 'rap', 'groove', 'point', 'shoulders'] },
+  hiphop: { low: ['nod', 'thighTap', 'snap', 'hips'], mid: ['groove', 'shoulders', 'groove', 'snap', 'point'], high: ['shoulders', 'pump', 'pushIt', 'point', 'raise', 'stepTouch'], sing: ['rap', 'rap', 'groove', 'point', 'shoulders'] },
   rock: { low: ['nod', 'thighTap', 'airGuitar'], mid: ['airGuitar', 'groove', 'airDrums', 'airGuitar', 'nod'], high: ['airGuitar', 'airDrums', 'pump', 'airGuitar', 'raise'], sing: ['sing', 'airGuitar', 'groove', 'airDrums'] },
-  dance: { low: ['nod', 'snap', 'hips', 'thighTap'], mid: ['stepTouch', 'groove', 'clap', 'snap'], high: ['raise', 'stepTouch', 'pump', 'clap', 'wave'], sing: ['stepTouch', 'sing', 'groove', 'point', 'clap'] },
+  dance: { low: ['nod', 'snap', 'hips', 'thighTap'], mid: ['stepTouch', 'groove', 'clap', 'snap'], high: ['raise', 'stepTouch', 'pump', 'pushIt', 'clap', 'wave'], sing: ['stepTouch', 'sing', 'groove', 'point', 'clap'] },
   chill: { low: ['hips', 'nod', 'thighTap'], mid: ['hips', 'snap', 'groove', 'airKeys', 'nod'], high: ['groove', 'stepTouch', 'snap', 'wave'], sing: ['sing', 'heart', 'hips', 'snap'] },
   reggae: { low: ['nod', 'hips', 'skank'], mid: ['skank', 'hips', 'groove', 'skank'], high: ['skank', 'stepTouch', 'wave', 'skank'], sing: ['skank', 'sing', 'hips'] },
   ballad: { low: ['hips', 'nod'], mid: ['hips', 'wave', 'heart', 'airKeys'], high: ['wave', 'heart', 'sing'], sing: ['heart', 'sing', 'hips', 'wave'] },
