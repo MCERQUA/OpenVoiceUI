@@ -97,6 +97,12 @@ def needs_key_page() -> bool:
     return bool((os.getenv(SETTING) or '').strip())
 
 
+def keys_can_be_entered(tenant: str) -> bool:
+    """True when the owner can finish a connector here: the vault encrypts the key and there is a place to type it."""
+    from services.custom_connectors import key_storage_ready
+    return key_storage_ready(tenant) and not (needs_key_page() and not key_origin())
+
+
 def page_url(cid: str) -> str:
     return f'{key_origin()}{PREFIX}connector/{cid}' if key_origin() else ''
 

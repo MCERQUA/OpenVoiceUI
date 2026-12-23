@@ -58,7 +58,7 @@ function setup(rows, answers) {
     calls.push({ url, method: (opts && opts.method) || 'GET', body: opts && opts.body, headers: opts && opts.headers });
     const special = answers && answers(url, opts, state);
     if (special) return special;
-    if (url === '/api/vault/connectors') return ok({ connectors: state.rows, removed: state.removed });
+    if (url === '/api/vault/connectors') return ok({ connectors: state.rows, removed: state.removed, can_create: true });
     if (url.startsWith('/api/plugins')) return ok({ plugins: [] });
     return ok({ ok: true });
   };

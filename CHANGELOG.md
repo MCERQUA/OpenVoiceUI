@@ -25,6 +25,10 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 - Admin > Workspace Files no longer damages files on save: text that is not UTF-8 is not opened, CRLF stays CRLF, mixed line ends
   and byte-order marks open read only, and a file that changed since it was opened is not overwritten. Late answers and late
   saves no longer replace or discard typed text. File and item names can no longer run script from a button in the panel.
+- Connectors show only where they work: the plus menu has a connector part when the account can store a key encrypted (own
+  connectors) or a sign-in service is set up, and each appears by itself once that is there. The agent is told how to create a
+  connector only on such an account; elsewhere `/mcp/connectors/drafts` answers 503 `not_available`. `CONNECTORS_TEST_VIEW=1`
+  lists everything, marked as a test. "Platform Setup" is in the admin menu only for the operator.
 - Create a connector: a button in the plus menu and in the connector window lets the owner add any app that takes an API key,
   by voice or by typing. The agent looks up how the app connects and saves a draft (`GET`/`POST /mcp/connectors/drafts`, agent key;
   the answer explains itself). The owner reads on a card which address receives the key and what the agent can do, and enters the

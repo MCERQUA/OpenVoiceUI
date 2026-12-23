@@ -430,11 +430,27 @@ def _connector_category(cred: dict) -> str:
     return cred.get('group') or 'Connections'
 
 
+def _connectors_test_view() -> bool:
+    """CONNECTORS_TEST_VIEW=1: also list what cannot be connected on this server yet. For our own test accounts."""
+    return os.environ.get('CONNECTORS_TEST_VIEW', '').strip().lower() in ('1', 'true', 'yes')
+
+
+def _usable(item: dict, can_create: bool) -> bool:
+    """Is this row more than a promise here? Connected, or it can be connected now. A connector the owner had
+    finished stays listed when its key is gone, so that they see it."""
+    if item['connected']:
+        return True
+    if item.get('custom'):
+        return can_create or item['custom']['state'] == 'needs_key'
+    from services.connectors import load_relay_signing_key, relay_base_url
+    return item['platform_configured'] and (not relay_base_url() or load_relay_signing_key() is not None)
+
+
 @vault_bp.route('/api/vault/connectors', methods=['GET'])
 def list_connectors():
-    """Card data for the Connectors view: every OAuth service, its connected
-    account, enabled toggle state, and — for connectors that fill another
-    credential (Supabase) — that credential's current verdict."""
+    """Card data for the Connectors view: the OAuth services that can be used on this server, their connected
+    account, enabled toggle state, and — for connectors that fill another credential (Supabase) — that
+    credential's current verdict. `can_create`: the owner can finish a connector of their own here."""
     from services.vault import get_credentials_status
     from services.connectors import relay_base_url
     username = _get_username()
@@ -475,12 +491,15 @@ def list_connectors():
             }
         out.append(item)
     # Connectors the owner created with their agent: same rows, same switch.
-    from routes.key_page import needs_key_page, page_url
+    from routes.key_page import keys_can_be_entered, needs_key_page, page_url
     from services.custom_connectors import list_items
     mine = list_items(username)
     for item in mine['items']:
         item['custom'].update(key_page_only=needs_key_page(), key_page=page_url(item['id']))
     out.extend(mine['items'])
+    can_create, test_view = keys_can_be_entered(username), _connectors_test_view()
+    if not test_view:
+        out = [item for item in out if _usable(item, can_create)]
     # Connected first, then available, then not yet enabled; catalog order within.
     out.sort(key=lambda x: (0 if x['connected'] else 1 if x['platform_configured'] else 2))
     relay = relay_base_url()
@@ -490,7 +509,8 @@ def list_connectors():
         p = urlparse(relay)
         relay_origin = f'{p.scheme}://{p.netloc}'
     return jsonify({'connectors': out, 'relay_origin': relay_origin,
-                    'removed': mine['removed'], 'custom_error': mine['error']})
+                    'removed': mine['removed'], 'custom_error': mine['error'],
+                    'can_create': can_create, 'test_view': test_view})
 
 
 @vault_bp.route('/api/vault/connectors/<cred_id>/enabled', methods=['PUT', 'PATCH'])

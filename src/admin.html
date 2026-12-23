@@ -579,7 +579,7 @@ SOFTWARE.
     <div class="nav-item" id="nav-stt" onclick="show('stt')"><span class="nav-icon"><svg class="ic" aria-hidden="true"><use href="#i-mic"></use></svg></span><span class="nav-text">Voice: STT &amp; Wake</span></div>
     <div class="nav-item" id="nav-connectors" onclick="show('connectors')"><span class="nav-icon"><svg class="ic" aria-hidden="true"><use href="#i-arrow-left-right"></use></svg></span><span class="nav-text">Connectors</span></div>
     <div class="nav-item" id="nav-connections" onclick="show('connections')"><span class="nav-icon"><svg class="ic" aria-hidden="true"><use href="#i-link"></use></svg></span><span class="nav-text">Connections</span></div>
-    <div class="nav-item" id="nav-platform-setup" onclick="show('platform-setup')"><span class="nav-icon"><svg class="ic" aria-hidden="true"><use href="#i-settings"></use></svg></span><span class="nav-text">Platform Setup</span></div>
+    <div class="nav-item" id="nav-platform-setup" style="display:none" onclick="show('platform-setup')"><span class="nav-icon"><svg class="ic" aria-hidden="true"><use href="#i-settings"></use></svg></span><span class="nav-text">Platform Setup</span></div>
   </div>
   <div class="nav-section">
     <div class="nav-label">System</div>
@@ -2921,8 +2921,7 @@ const Connectors={
       if(c.fills==='supabase'&&c.target&&c.target.has_value) body+=this.verdictNote(c.target.validation,true,'Connect to fill in the right ones automatically.');
     }else{
       pill='<span class="cx-pill na">Not available yet</span>';
-      body+='<div class="cx-account">Your platform admin has not switched this one on yet. '+
-        '<button class="cx-link" onclick="show(\'platform-setup\')">Set it up</button></div>';
+      body+='<div class="cx-account">It cannot be connected on this server yet.</div>';
       actions='<button class="cx-btn primary" disabled aria-disabled="true">Connect</button>';
     }
     return '<div class="cx-card'+(c.connected?' cx-on':'')+'" id="cx-card-'+esc(c.id)+'">'+
@@ -3176,10 +3175,13 @@ const Connections={
 
     // Credential groups
     for(const group of d.groups){
+      // A sign-in that is not set up on this server cannot be used by anybody here: not shown.
+      const creds=group.credentials.filter(c=>!(c.type==='oauth2'&&c.platform_configured===false&&!c.has_value));
+      if(!creds.length) continue;
       html+='<div style="margin-bottom:24px">'+
         '<div class="ph" style="margin-bottom:12px"><div class="ph-title" style="font-size:16px">'+esc(group.name)+'</div></div>';
 
-      for(const c of group.credentials){
+      for(const c of creds){
         html+=this._renderCredential(c);
       }
       html+='</div>';
@@ -3234,16 +3236,6 @@ const Connections={
         body='<div style="display:flex;gap:8px;align-items:center">'+
           '<span style="color:var(--text);font-size:13px">'+esc(c.masked_value)+'</span>'+
           '<button class="btn btn-o btn-sm" style="color:var(--warn);border-color:var(--warn)" data-a="'+esc(id)+'" onclick="Connections.disconnectOAuth(this.dataset.a)">Disconnect</button>'+
-        '</div>';
-      }else if(c.platform_configured===false){
-        // Phase 1.5 Cycle B: platform operator hasn't registered an OAuth app
-        // for this provider. Show a clear, non-clickable disabled state with
-        // a deep link to Platform Setup so the operator can enable it.
-        body='<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">'+
-          '<button class="btn btn-sm" style="background:var(--panel3);color:var(--dim);border:1px dashed var(--border);cursor:not-allowed" disabled title="Platform operator needs to configure this OAuth provider in Platform Setup">'+
-            'Connect '+esc(c.name)+
-          '</button>'+
-          '<a href="#" onclick="show(\'platform-setup\');return false" style="font-size:11px;color:var(--blue);text-decoration:none;cursor:pointer">'+ic('triangle-alert')+' Not enabled by platform — set up</a>'+
         '</div>';
       }else{
         body='<button class="btn btn-sm" style="background:var(--blue-dark);color:#fff;border:none" data-a="'+esc(id)+'" onclick="Connections.connectOAuth(this.dataset.a)">Connect '+esc(c.name)+'</button>';
@@ -3501,7 +3493,7 @@ const Connections={
 
 // Phase 1.5 Cycle C — Platform Setup
 // Operator-level OAuth app registration. Read/write .platform-oauth.env
-// via /api/vault/platform-setup. Always visible to admins.
+// via /api/vault/platform-setup. In the menu only for the operator (see Init).
 const PlatformSetup={
   async load(){
     const el=$('platform-setup-content');
@@ -3510,10 +3502,9 @@ const PlatformSetup={
     try{
       const r=await fetch('/api/vault/platform-setup');
       if(r.status===403){
-        // SEC-069: platform OAuth setup is platform-operator only; a tenant admin
-        // gets {code:'platform_admin_only'} — show the reason, not a bare 403.
-        const b=await r.json().catch(()=>({}));
-        el.innerHTML='<div class="empty" style="padding:20px;color:var(--dim)">'+esc(b.error||'Platform OAuth setup is managed by the platform operator.')+'</div>';
+        // SEC-069: platform OAuth setup is platform-operator only; the owner of
+        // an account gets a 403 and no menu entry.
+        el.innerHTML='<div class="empty" style="padding:20px;color:var(--dim)">This page is for the operator of this server.</div>';
         return;
       }
       if(!r.ok)throw new Error('Failed to load: '+r.status);
@@ -3522,7 +3513,7 @@ const PlatformSetup={
     }catch(e){
       el.innerHTML='<div class="empty" style="padding:20px;color:var(--bad)">'+
         ic('triangle-alert')+' Could not load Platform Setup: '+esc(e.message)+
-        '<br><br><span style="color:var(--dim);font-size:12px">If you see "platform-setup endpoint not found", make sure routes/vault.py has been updated for Phase 1.5 Cycle C and the openvoiceui container has been restarted.</span></div>';
+        '</div>';
     }
   },
   render(d){
@@ -4510,6 +4501,8 @@ addEventListener('DOMContentLoaded', async function(){
   fetch('/api/admin/clients').then(r=>{if(r.ok)return r.json();throw 0}).then(d=>{
     if(d.clients?.length)$('nav-section-platform').style.display=''
   }).catch(()=>{});
+  // Registering the sign-ins is the operator's work: nobody else gets the menu entry.
+  fetch('/api/vault/platform-setup').then(r=>{if(r.ok)$('nav-platform-setup').style.display=''}).catch(()=>{});
   const hash=location.hash.slice(1);
   const valid=['agents','builder','tests','providers','system','canvas','plugins','workspace','music','clients','faces','connectors','connections','platform-setup','framework','tts','stt','health','sessions','updates','tools'];
   show(valid.includes(hash)?hash:'agents');

@@ -173,6 +173,8 @@
         const ctrl = {
             model: buildExplorerModel([], [], []),
             relayOrigin: '',
+            canCreate: false,      // the owner can finish a connector of their own on this server
+            testView: false,       // our own test accounts: rows that cannot be connected yet are listed too
             loaded: false,
             loading: false,
             authDenied: false,
@@ -345,6 +347,8 @@
                         const plData = plRes && plRes.ok ? await plRes.json() : { plugins: [] };
                         const avData = avRes && avRes.ok ? await avRes.json() : { plugins: [] };
                         this.relayOrigin = cxData.relay_origin || '';
+                        this.canCreate = cxData.can_create === true;
+                        this.testView = cxData.test_view === true;
                         this.removedConnectors = Array.isArray(cxData.removed) ? cxData.removed : [];
                         if (cxData.custom_error) this._toast(cxData.custom_error, true);
                         this.model = buildExplorerModel(cxData.connectors || [], plData.plugins || [], avData.plugins || []);
@@ -402,7 +406,7 @@
                     const r = await this._api('/api/vault/oauth/' + encodeURIComponent(credId) + '/connect');
                     const d = await r.json().catch(() => ({}));
                     if (!r.ok || !d.url) {
-                        throw new Error(d.error || 'OAuth is not configured for this connector yet.');
+                        throw new Error(d.error || 'This app cannot be connected yet.');
                     }
                     this._pendingOAuthId = credId;
                     if (popup && !popup.closed) {
@@ -415,7 +419,7 @@
                     return true;
                 } catch (err) {
                     if (popup && !popup.closed) popup.close();
-                    this._toast(err.message || 'Could not start OAuth flow', true);
+                    this._toast(err.message || 'Could not start the sign-in', true);
                     return false;
                 }
             },
@@ -597,16 +601,16 @@
                 const enabled = connected.filter((c) => c.enabled);
                 const isTextMode = Boolean(win && win.TranscriptPanel && win.TranscriptPanel.textMode);
 
-                const subText = this.authDenied
-                    ? 'Admin access required'
+                const subText = this.testView ? 'Test view: clients do not see what cannot be connected yet'
                     : (enabled.length + ' active · ' + connected.length + ' connected');
 
                 const icon = (paths) => '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">' + paths + '</svg>';
                 const quick = (action, label, title, paths, extra) => '<button type="button" class="cm-quick-btn" data-cm-action="' + action + '" title="' + title + '"' + (extra || '') + '>' + icon(paths) + '<span>' + label + '</span></button>';
 
-                // Connectors are what this box is for; the quick actions are one slim row under them.
+                // Connectors are what this box is for; the quick actions are one slim row under them. Where nothing
+                // can be connected, the quick actions are all there is.
                 pop.innerHTML =
-                    '<div class="cm-tree-panel">' +
+                    '<div class="cm-tree-panel">' + (!this.hasConnectorPart() ? '' :
                     '<div class="cm-tree-header">' +
                     '<div><div class="cm-tree-title">Connectors</div>' +
                     '<div class="cm-tree-sub">' + escapeHtml(subText) + '</div></div>' +
@@ -614,9 +618,9 @@
                     '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg></button>' +
                     '</div>' +
                     '<div class="cm-tree-scroll">' + this._renderTreeBody(connected) + '</div>' +
-                    (this.authDenied ? '' : '<div class="cm-tree-footer">' +
+                    (!this.canCreate && !this.testView ? '' : '<div class="cm-tree-footer">' +
                     '<button type="button" class="cm-cta-btn cc-create-row" data-cm-action="create-connector">' +
-                    icon('<path d="M12 5v14"/><path d="M5 12h14"/>') + '<span>Create a connector</span></button></div>') +
+                    icon('<path d="M12 5v14"/><path d="M5 12h14"/>') + '<span>Create a connector</span></button></div>')) +
                     '<div class="cm-quick-row" role="group" aria-label="Quick actions">' +
                     quick('upload', 'Attach', 'Attach a file or photo', '<path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>') +
                     quick('toggle-mode', 'Text only', 'Mute voice replies', '<rect x="2" y="4" width="20" height="16" rx="2"/><line x1="6" y1="8" x2="6.01" y2="8"/><line x1="10" y1="8" x2="10.01" y2="8"/><line x1="14" y1="8" x2="14.01" y2="8"/><line x1="7" y1="16" x2="17" y2="16"/>',
@@ -629,22 +633,19 @@
                 pop.onclick = (e) => this._handlePopoverClick(e);
             },
 
+            /** Something can be used here. Not known yet, or refused: no, so nothing is promised. */
+            hasConnectorPart() {
+                return this.loaded && !this.authDenied && (this.canCreate || this.testView || this.model.connectors.length > 0 ||
+                    (this.removedConnectors || []).length > 0);
+            },
+
             _renderTreeBody(connected) {
-                if (this.authDenied) {
-                    return '<div class="cm-notice warn">Admin access is required to view or toggle vault connectors on this workspace.</div>';
-                }
-                if (this.errorMessage && !this.loaded) {
-                    return '<div class="cm-notice warn">' + escapeHtml(this.errorMessage) + '</div>';
-                }
-                if (!this.loaded && this.loading) {
-                    return '<div class="cm-notice">Loading connectors from OpenVoiceUI vault...</div>';
-                }
                 // what is connected stands at the top with its switch, so it is not listed a second time below
                 const groups = groupConnectorsTree(this.model)
                     .map((g) => Object.assign({}, g, { items: g.items.filter((i) => !(i.kind === 'connector' && i.connected)) }))
                     .filter((g) => g.items.length);
                 if (!groups.length && !connected.length) {
-                    return '<div class="cm-notice">No connectors configured on this server yet. Open the Explorer or Admin Panel to configure providers.</div>';
+                    return '<div class="cm-notice">Nothing connected yet.</div>';
                 }
 
                 let html = '';
@@ -688,14 +689,14 @@
                     } else if (item.platform_configured) {
                         actionHtml = '<button type="button" class="cm-mini-btn" data-cm-connect="' + escapeHtml(item.id) + '">+ Connect</button>';
                     } else {
-                        actionHtml = '<button type="button" class="cm-mini-btn guided" data-cm-detail="' + escapeHtml(key) + '">Setup</button>';
+                        actionHtml = '<button type="button" class="cm-mini-btn guided" data-cm-detail="' + escapeHtml(key) + '">Details</button>';
                     }
                 } else {
                     actionHtml = '<button type="button" class="cm-mini-btn" data-cm-detail="' + escapeHtml(key) + '">' + (item.installed ? 'Installed' : 'Details') + '</button>';
                 }
 
                 const meta = item.kind === 'connector'
-                    ? (item.custom && !item.connected) ? create.rowStatus(item) : (item.connected ? (item.enabled ? ('Active · ' + (item.account || 'Connected')) : 'Connected · paused') : (item.platform_configured ? '1-click OAuth' : 'Guided setup'))
+                    ? (item.custom && !item.connected) ? create.rowStatus(item) : (item.connected ? (item.enabled ? ('Active · ' + (item.account || 'Connected')) : 'Connected · paused') : (item.platform_configured ? 'Sign in to connect' : 'Not ready yet'))
                     : (item.installed ? ('Plugin · ' + item.pluginStatus) : 'Catalog plugin');
 
                 return '<div class="cm-leaf">' +
@@ -784,7 +785,7 @@
 
                 let gridHtml = '';
                 if (this.authDenied) {
-                    gridHtml = '<div class="cm-notice warn">Admin access is required to manage connectors and plugins on this workspace.</div>';
+                    gridHtml = '<div class="cm-notice warn">Sign in as the owner to manage connectors and plugins.</div>';
                 } else if (!items.length) {
                     gridHtml = '<div class="cm-notice">No connectors or plugins match your current filter.</div>';
                 } else {
@@ -798,18 +799,17 @@
                     '<div class="cm-modal">' +
                     '<div class="cm-modal-header">' +
                     '<div><div class="cm-modal-title-row">' +
-                    '<h2 id="cm-modal-title">Plugin &amp; Connector Explorer</h2>' +
-                    '<span class="cm-sync-pill">Synced with OpenVoiceUI Admin Panel</span>' +
-                    '</div><p class="cm-modal-sub">Single source of truth backed by /api/vault and /api/plugins</p></div>' +
+                    '<h2 id="cm-modal-title">Connectors and plugins</h2>' +
+                    '</div><p class="cm-modal-sub">What your agent can work with</p></div>' +
                     '<div class="cm-modal-controls">' +
-                    (this.authDenied ? '' : '<button type="button" class="cm-btn primary cc-btn" data-cc-create="1">Create a connector</button>') +
+                    (this.authDenied || !(this.canCreate || this.testView) ? '' : '<button type="button" class="cm-btn primary cc-btn" data-cc-create="1">Create a connector</button>') +
                     '<input type="search" class="cm-search-input" id="cm-modal-search" placeholder="Search connectors or plugins..." value="' + escapeHtml(this.searchQuery) + '">' +
                     '<a class="cm-btn" href="/admin#connectors" target="_blank" rel="noopener noreferrer">Admin Panel</a>' +
                     '<button type="button" class="cm-btn" data-cm-refresh="1">Refresh</button>' +
-                    '<button type="button" class="cm-close-btn" data-cm-close-modal="1" aria-label="Close Explorer">&times;</button>' +
+                    '<button type="button" class="cm-close-btn" data-cm-close-modal="1" aria-label="Close">&times;</button>' +
                     '</div></div>' +
                     '<div class="cm-modal-body">' +
-                    '<nav class="cm-sidebar" aria-label="Explorer categories">' + sidebarHtml + '</nav>' +
+                    '<nav class="cm-sidebar" aria-label="Categories">' + sidebarHtml + '</nav>' +
                     '<div class="cm-grid-wrap">' + gridHtml + '</div>' +
                     drawerHtml +
                     '</div></div>';
@@ -841,7 +841,7 @@
                 const key = item.kind + ':' + item.id;
                 const statusLabel = item.kind === 'plugin'
                     ? (item.installed ? 'Installed' : 'Catalog')
-                    : (item.custom && create.rowStatus(item)) ? create.rowStatus(item) : (item.connected ? (item.enabled ? 'Connected' : 'Paused') : (item.platform_configured ? 'Available' : 'Guided Setup'));
+                    : (item.custom && create.rowStatus(item)) ? create.rowStatus(item) : (item.connected ? (item.enabled ? 'Connected' : 'Paused') : (item.platform_configured ? 'Available' : 'Not ready yet'));
                 const pillCls = item.connected ? 'connected' : (item.status === 'guided' ? 'guided' : 'available');
 
                 let footerLeft = '';
@@ -856,7 +856,7 @@
                     } else if (item.platform_configured) {
                         footerLeft = '<button type="button" class="cm-btn primary" data-cm-connect="' + escapeHtml(item.id) + '">Connect</button>';
                     } else {
-                        footerLeft = '<button type="button" class="cm-btn guided" data-cm-detail="' + escapeHtml(key) + '">Setup Guide</button>';
+                        footerLeft = '';
                     }
                 } else {
                     footerLeft = '<a class="cm-btn" href="/admin#plugins" target="_blank" rel="noopener noreferrer">' + (item.installed ? 'Configure in Admin' : 'Install in Admin') + '</a>';
@@ -892,18 +892,14 @@
                 const item = this._findByKey(this.drawerKey);
                 if (!item) return '<aside class="cm-drawer" aria-hidden="true"></aside>';
 
-                let body = '<div class="cm-vault-banner"><strong>Synced with OpenVoiceUI Admin Panel</strong><br>' +
-                    (item.kind === 'connector'
-                        ? 'State reads and writes /api/vault directly. Disconnecting revokes upstream best-effort and archives the token without deletion.'
-                        : 'Plugin install and container configuration are managed through the Admin Panel /api/plugins endpoints.') +
-                    '</div>';
+                let body = '';
 
                 if (item.custom) {
                     body = this._ccDrawerBody(item);
                 } else if (item.kind === 'connector') {
                     body += '<div class="cm-kv-grid">' +
                         '<div class="cm-kv"><div class="cm-kv-k">Status</div><div class="cm-kv-v">' +
-                        (item.connected ? (item.enabled ? 'Connected · Active' : 'Connected · Paused') : (item.platform_configured ? 'Not Connected' : 'Platform Setup Needed')) +
+                        (item.connected ? (item.enabled ? 'Connected · Active' : 'Connected · Paused') : (item.platform_configured ? 'Not Connected' : 'Not ready yet')) +
                         '</div></div>' +
                         '<div class="cm-kv"><div class="cm-kv-k">Category</div><div class="cm-kv-v">' + escapeHtml(item.category) + '</div></div>' +
                         '<div class="cm-kv" style="grid-column:1 / -1;"><div class="cm-kv-k">Connected Account</div><div class="cm-kv-v">' +
@@ -912,11 +908,11 @@
                         '</div>';
 
                     if (!item.platform_configured) {
-                        body += '<div class="cm-notice warn">Platform OAuth credentials for this provider have not been configured yet. Open <strong>Admin &rarr; Platform Setup</strong> to enable 1-click OAuth for this workspace.</div>';
+                        body += '<div class="cm-notice warn">This app cannot be connected yet.</div>';
                     }
 
                     if (item.scopes && item.scopes.length) {
-                        body += '<div><div class="cm-section-label">OAuth Scopes</div><div class="cm-scope-chips">' +
+                        body += '<div><div class="cm-section-label">What it may do</div><div class="cm-scope-chips">' +
                             item.scopes.map((s) => '<span class="cm-scope-chip">' + escapeHtml(s) + '</span>').join('') +
                             '</div></div>';
                     }
@@ -950,14 +946,13 @@
                             '<button type="button" class="cm-btn danger" data-cm-disconnect="' + escapeHtml(item.id) + '">Disconnect</button>' +
                             '</div>';
                     } else if (item.platform_configured) {
-                        footer = '<span class="cm-card-sub">1-click OAuth via relay</span>' +
+                        footer = '<span class="cm-card-sub">You sign in on their page</span>' +
                             '<button type="button" class="cm-btn primary" data-cm-connect="' + escapeHtml(item.id) + '">Connect Now</button>';
                     } else {
-                        footer = '<span class="cm-card-sub">Operator setup required</span>' +
-                            '<a class="cm-btn guided" href="/admin#platform-setup" target="_blank" rel="noopener noreferrer">Open Platform Setup</a>';
+                        footer = '<span class="cm-card-sub">Not ready yet</span>';
                     }
                 } else {
-                    footer = '<span class="cm-card-sub">Managed via /api/plugins</span>' +
+                    footer = '<span class="cm-card-sub">Managed in the admin panel</span>' +
                         '<a class="cm-btn primary" href="/admin#plugins" target="_blank" rel="noopener noreferrer">Open Plugins in Admin</a>';
                 }
 

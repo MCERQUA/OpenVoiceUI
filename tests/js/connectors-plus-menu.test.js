@@ -223,6 +223,50 @@ async function run() {
     nonAdminCtrl.authDenied === true && nonAdminCtrl.model.connectors.length === 0,
     '403 handling failed');
 
+  const admin = read('src/admin.html');
+  check('the owner\'s admin page does not send anybody to the operator\'s page',
+    /id="nav-platform-setup" style="display:none"/.test(admin) && (admin.match(/show\(\\?'platform-setup\\?'\)/g) || []).length === 1 &&
+    /fetch\('\/api\/vault\/platform-setup'\)\.then\(r=>\{if\(r\.ok\)\$\('nav-platform-setup'\)\.style\.display=''\}\)/.test(admin) &&
+    !/Not enabled by platform|platform admin has not|b\.error\|\|'Platform OAuth/.test(admin), 'an operator text is back');
+
+  // ---- 4. Shown only where it works: each state of an account ----
+  const TECH = /Platform OAuth|Platform Setup|Operator|OAuth|via relay|\/api\/|platform-setup|vault/i;
+  async function menuFor(answer) {
+    const box = {};
+    const el = (id) => (box[id] = box[id] || { id, innerHTML: '', style: { setProperty() {} }, classList: { toggle() {} }, setAttribute() {},
+      addEventListener() {}, getBoundingClientRect: () => ({ top: 500, left: 10 }), querySelector: () => null });
+    const d = { getElementById: (id) => (/^(cm-popover|tp-plus-btn|cm-explorer-modal)$/.test(id) ? el(id) : null), querySelector: () => null };
+    const c = lib.createConnectorsMenu({ window: fakeWin, document: d, getToken: async () => 'jwt', fetch: async (url) => {
+      if (url !== '/api/vault/connectors') return { ok: true, status: 200, json: async () => ({ plugins: [] }) };
+      return typeof answer === 'number' ? { ok: false, status: answer, json: async () => ({}) } : { ok: true, status: 200, json: async () => answer };
+    } });
+    c.openMenu();
+    const before = box['cm-popover'].innerHTML;            // the list is still on its way
+    for (let i = 0; i < 100 && (c.loading || i < 3); i++) await new Promise((go) => setTimeout(go, 5));
+    if (c.loading || (typeof answer !== 'number' && !c.loaded)) throw new Error('the list never arrived');
+    const menu = box['cm-popover'].innerHTML;
+    let rest = '';
+    for (const item of c.model.connectors) { c.openExplorer('All', 'connector:' + item.id); c.drawerKey = 'connector:' + item.id; c.renderModal(); rest += box['cm-explorer-modal'].innerHTML; }
+    return { before, menu, rest, all: before + menu + rest };
+  }
+  const svc = (id, over) => Object.assign({ id, name: id, connected: false, enabled: false, platform_configured: true, category: 'Developer & Apps' }, over);
+  const quickOnly = (h) => /cm-quick-row/.test(h) && (h.match(/cm-quick-btn/g) || []).length === 3 && !/onnector|cm-tree-header|See all/.test(h);
+  let m = await menuFor({ connectors: [], can_create: false, test_view: false });
+  check('nothing usable: only the quick actions are there', quickOnly(m.menu) && quickOnly(m.before), m.menu);
+  for (const code of [401, 403, 500]) check('list refused or failed (' + code + '): only the quick actions', quickOnly((await menuFor(code)).menu), 'connector part shown');
+  m = await menuFor({ connectors: [] });
+  check('a server that does not say it can: only the quick actions', quickOnly(m.menu), m.menu);
+  m = await menuFor({ connectors: [], can_create: true });
+  check('a vault key: the connector part with the button to create one', /Create a connector/.test(m.menu) && /Nothing connected yet/.test(m.menu) && !TECH.test(m.all), m.menu);
+  m = await menuFor({ connectors: [svc('github')], can_create: false });
+  check('a sign-in service without a vault key: that service, no button to create one',
+    /data-cm-connect="github"/.test(m.menu) && !/Create a connector|data-cc-create/.test(m.all) && !TECH.test(m.all), (m.all.match(TECH) || [m.menu])[0]);
+  m = await menuFor({ connectors: [svc('github', { connected: true, enabled: true, platform_configured: false, scopes: ['repo'] })], can_create: false });
+  check('a connected service keeps its switch', /data-cm-toggle="github"/.test(m.menu) && !TECH.test(m.all), (m.all.match(TECH) || [m.menu])[0]);
+  m = await menuFor({ connectors: [svc('netlify_connect', { platform_configured: false })], can_create: false, test_view: true });
+  check('the test view is marked as a test', /Test view: clients do not see/.test(m.menu) && /Create a connector/.test(m.menu) && /Not ready yet/.test(m.all) && !TECH.test(m.all),
+    (m.all.match(TECH) || [m.menu])[0]);
+
   if (failed) {
     console.log(`\n${failed} check(s) FAILED`);
     process.exit(1);

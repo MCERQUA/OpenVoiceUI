@@ -865,6 +865,8 @@ class TestProjectPicker:
 def test_connectors_endpoint(env, client):
     _platform_on(env, 'supabase')
     _connect_supabase(env)
+    assert [c['id'] for c in client.get('/api/vault/connectors').get_json()['connectors']] == ['supabase_connect']
+    env.monkeypatch.setenv('CONNECTORS_TEST_VIEW', '1')          # also what cannot be connected here yet
     d = client.get('/api/vault/connectors').get_json()
     by = {c['id']: c for c in d['connectors']}
     assert {'supabase_connect', 'github', 'netlify_connect', 'google_analytics'} <= set(by)
