@@ -313,6 +313,8 @@ def get_current_user_tag(clerk_user_id: Optional[str], tenant: Optional[str] = N
         # them with their open follow-ups + live matters at their company.
         briefing = _load_office_briefing(name, clerk_user_id)
         if briefing:
+            # Follow-ups and matters are free text; a "]" in one would end our tag early.
+            briefing = briefing.replace('[', '(').replace(']', ')')
             tag += f'\n[OFFICE_BRIEFING: {briefing}]'
         return tag
 

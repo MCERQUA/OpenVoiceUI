@@ -165,6 +165,10 @@ def finding_for(filename: str) -> dict | None:
     return None
 
 
+def _no_brackets(text) -> str:
+    return str(text).replace('[', '(').replace(']', ')')
+
+
 def consume_agent_notice() -> str:
     """The one-shot [SYSTEM] note for the agent's next real turn ('' when nothing is new).
 
@@ -189,7 +193,9 @@ def consume_agent_notice() -> str:
     except Exception as exc:
         logger.warning('canvas-storage agent notice failed: %s', exc)
         return ''
-    shown = todo[:_MAX_NOTICE_PAGES]
+    # Page names and code go into our [ ... ] tag, and the gateway cuts the message at such brackets.
+    shown = [{**e, 'page': _no_brackets(e['page']), 'first_snippet': _no_brackets(e['first_snippet'])}
+             for e in todo[:_MAX_NOTICE_PAGES]]
     parts = [f"{e['page']} ({e['count']} use(s) of {'/'.join(e['apis'])}, line {e['first_line']}: "
              f"{e['first_snippet'][:80]})" for e in shown]
     more = f' and {len(todo) - len(shown)} more' if len(todo) > len(shown) else ''

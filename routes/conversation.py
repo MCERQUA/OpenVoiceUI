@@ -548,7 +548,13 @@ def _tag_name(value) -> str:
         depth += (ch == '[') - (ch == ']')
         if depth < 0:
             break
-    return _tag_text(text) if depth or re.search(r'[\x00-\x1f\x7f]', text) else text
+    ours = re.search(r'\[\s*[A-Z][A-Z_ ]+:', text)              # looks like one of our own tags, [CURRENT_USER: ...]
+    return _tag_text(text) if depth or ours or re.search(r'[\x00-\x1f\x7f]', text) else text
+
+
+def _tag_url(value) -> str:
+    """An address keeps its meaning with its brackets written as %5B and %5D."""
+    return _tag_text('' if value is None else str(value).replace('[', '%5B').replace(']', '%5D'))
 
 
 def _cap_list(items, max_chars=2000, label="items"):
@@ -2279,7 +2285,7 @@ def _conversation_inner():
             sel_text   = ui_context.get('selected_text', '')
             actions    = ui_context.get('action_history', [])
             if page_url:
-                context_parts.append(f'[Browser tab: "{_tag_text(page_title) or "untitled"}" — {_tag_text(page_url)}]')
+                context_parts.append(f'[Browser tab: "{_tag_text(page_title) or "untitled"}" — {_tag_url(page_url)}]')
             if page_text:
                 context_parts.append(f'[Page content: {_tag_text(page_text[:4000], lines=True)}]')
             interactive = ui_context.get('interactive', [])
@@ -2291,7 +2297,7 @@ def _conversation_inner():
                     if t == 'button':
                         lines.append(f'  BUTTON "{_tag_text(el.get("text",""))}" → [CLICK:{sel}]')
                     elif t == 'link':
-                        lines.append(f'  LINK "{_tag_text(el.get("text",""))}" → {_tag_text(el.get("href",""))}')
+                        lines.append(f'  LINK "{_tag_text(el.get("text",""))}" → {_tag_url(el.get("href",""))}')
                     else:
                         hint = _tag_text(el.get('hint', ''))
                         lines.append(f'  {_tag_text(t).upper()} {sel}{(" " + repr(hint)) if hint else ""} → [FILL:{sel}:your text]')
@@ -2387,7 +2393,7 @@ def _conversation_inner():
                 _links = ' | '.join(l for l in _bstate.get('links', []) if l)[:600]
                 _btns = ' | '.join(b for b in _bstate.get('buttons', []) if b)[:400]
                 _bparts = [
-                    f"url={_bstate.get('url','')!r}",
+                    f"url={_tag_url(_bstate.get('url',''))!r}",
                     f"title={_bstate.get('title','')!r}",
                 ]
                 _bparts = [_tag_text(b) for b in _bparts]
