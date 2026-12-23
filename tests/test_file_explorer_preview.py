@@ -74,6 +74,93 @@ def test_the_seeder_replaces_pages_only_that_way():
     assert "overwrite_keeping_old(_dest, src.name" in reseed and "_dest.write_bytes" not in reseed
 
 
+def _raw(c, path, **kw):
+    return c.get("/api/workspace/raw", query_string={"path": path}, **kw)
+
+
+@pytest.mark.parametrize("name", ["page.html", "pic.svg", "pic.png", "song.mp3", "film.mp4", "a.js", "none.txt"])
+def test_raw_is_sandboxed(monkeypatch, tmp_path, name):
+    c = _client(monkeypatch, tmp_path)
+    if name != "none.txt":   # the error answer too
+        (tmp_path / "workspace" / "Uploads" / name).write_bytes(b"<script>x()</script>")
+    r = _raw(c, "Uploads/" + name)
+    assert r.headers["Content-Security-Policy"] == "sandbox"
+    assert r.headers["X-Content-Type-Options"] == "nosniff"
+
+
+def test_raw_still_serves_pictures_audio_ranges_and_pdf(monkeypatch, tmp_path):
+    c = _client(monkeypatch, tmp_path)
+    up = tmp_path / "workspace" / "Uploads"
+    (up / "p.png").write_bytes(b"\x89PNG1234")
+    (up / "s.mp3").write_bytes(b"0123456789")
+    (up / "d.pdf").write_bytes(b"%PDF-1.4")
+    r = _raw(c, "Uploads/p.png")
+    assert r.status_code == 200 and r.mimetype == "image/png" and r.get_data() == b"\x89PNG1234"
+    r = _raw(c, "Uploads/s.mp3", headers={"Range": "bytes=2-5"})
+    assert r.status_code == 206 and r.get_data() == b"2345" and r.headers["Content-Range"] == "bytes 2-5/10"
+    assert r.mimetype == "audio/mpeg"
+    r = _raw(c, "Uploads/d.pdf")
+    assert r.status_code == 200 and r.mimetype == "application/pdf" and r.get_data() == b"%PDF-1.4"
+    assert "Content-Security-Policy" not in r.headers and r.headers["X-Content-Type-Options"] == "nosniff"
+
+
+@pytest.mark.parametrize("route", ["raw", "read"])
+@pytest.mark.parametrize("name", [".env", ".git/config", "node_modules/a.js", "sub/.secret.txt"])
+def test_what_the_list_hides_is_not_served(monkeypatch, tmp_path, route, name):
+    c = _client(monkeypatch, tmp_path)
+    f = tmp_path / "workspace" / "Uploads" / name
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text("hidden")
+    r = c.get("/api/workspace/" + route, query_string={"path": "Uploads/" + name})
+    assert r.status_code == 404 and b"hidden" not in r.get_data()
+
+
+def test_folder_list_skips_hidden_parts_and_symlinks(monkeypatch, tmp_path):
+    c = _client(monkeypatch, tmp_path)
+    up = tmp_path / "workspace" / "Uploads"
+    (up / ".git" / "objects").mkdir(parents=True)
+    (tmp_path / "outside" / "secret").mkdir(parents=True)
+    (up / "link").symlink_to(tmp_path / "outside")
+    (up / "sub" / "out").symlink_to(tmp_path / "outside")
+    (up / "inner").symlink_to(up / "sub")
+
+    def dirs(path):
+        return c.get("/api/workspace/dirs", query_string={"path": path}).get_json()["dirs"]
+
+    assert dirs("Uploads") == [{"name": "sub", "path": "Uploads/sub", "has_subdirs": False}]
+    assert dirs("Uploads/.git") == [] and dirs("Uploads/inner") == [] and dirs("Uploads/link") == []
+
+
+def test_two_savers_in_one_second_keep_both_old_pages(monkeypatch, tmp_path):
+    v, pages, _ = _pages_dir(monkeypatch, tmp_path)
+    monkeypatch.setattr(v.time, "time", lambda: 1000.0)
+    first, second = v._save_version("desktop.html", b"one"), v._save_version("desktop.html", b"two")
+    assert first != second and first.read_bytes() == b"one" and second.read_bytes() == b"two"
+    assert [p.name for p in (first, second)] == ["desktop.1000.html", "desktop.1001.html"]
+
+
+def test_nothing_is_saved_or_written_when_the_bytes_are_the_same(monkeypatch, tmp_path):
+    v, pages, dest = _pages_dir(monkeypatch, tmp_path)
+    assert v.overwrite_keeping_old(dest, "desktop.html", b"changed by the owner") is True
+    assert not (pages / ".versions").exists()
+
+
+def test_a_full_disk_leaves_the_old_page(monkeypatch, tmp_path):
+    import errno
+    v, pages, dest = _pages_dir(monkeypatch, tmp_path)
+    real_write = os.write
+
+    def full(fd, data):
+        if bytes(data[:3]) == b"new":
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return real_write(fd, data)
+
+    monkeypatch.setattr(os, "write", full)
+    with pytest.raises(OSError):
+        v.overwrite_keeping_old(dest, "desktop.html", b"new page")
+    assert (pages / "desktop.html").read_bytes() == b"changed by the owner"
+
+
 def test_markdown_and_names_in_the_browser():
     if not shutil.which("node"):
         if os.environ.get("CI"):
