@@ -168,3 +168,17 @@ for (const state of ['idle', 'listening', 'thinking']) {{ const a = new Acting()
 console.log('ACTING OK', Object.keys(GESTURES).length);
 """)
     assert "ACTING OK" in out
+
+
+def test_a_long_songs_loudness_runs_at_the_songs_own_speed():
+    """A big sheet keeps one loudness value per second instead of two (sources.energy_hz "1"). Read at two, the curve was over at half time."""
+    out = _node(f"""
+import {{ SongContext }} from 'file://{MASCOT}/song-context.js';
+const heard = (hz, at) => {{
+  const c = new SongContext(); c.setCues({{ v: 1, duration: 200, energy: Array.from({{ length: 200 * hz }}, (_, i) => (i / hz >= 100 ? 100 : 0)), sources: hz === 1 ? {{ energy_hz: '1' }} : {{}} }});
+  const live = {{ beat: 0, bpm: 100, energy: 0.3, style: '' }}; c.step(0.016, {{ currentTime: at, duration: 200 }}, null, live, 0);
+  return Math.round(c.now.energy * 100);
+}};
+console.log(JSON.stringify([heard(2, 60), heard(1, 60), heard(2, 150), heard(1, 150)]));
+""")
+    assert json.loads(out) == [0, 0, 100, 100]
