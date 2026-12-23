@@ -2075,6 +2075,10 @@ def get_fresh_oauth_token(username: str, cred_id: str) -> Optional[str]:
         fresh, access = _token_fresh(token_data)
         if fresh:
             return access
+        if _needs_plaintext_migration(username, cred_id):
+            # the vault cannot be written: a refresh would spend the old refresh token and lose the new one
+            logger.error('[vault] %s/%s not refreshed: the vault cannot be written', username, cred_id)
+            return None
         rt = token_data.get('refresh_token', '')
         if not rt:
             return None

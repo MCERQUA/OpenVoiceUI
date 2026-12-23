@@ -227,3 +227,82 @@ def test_tool_call_reports_a_refused_vault(monkeypatch):
     monkeypatch.setattr(vault, 'get_fresh_oauth_token', _refuse)
     status, body = proxy.call_tool(T, 'made_up_read', {})
     assert status == 503 and body['code'] == 'vault_unavailable'
+
+
+# -- a refresh is only tried when its result can be saved --------------------------------
+
+def _expired_plain_entry(tmp_path, monkeypatch):
+    from services import vault
+    monkeypatch.delenv('OVU_CLIENTS_ROOT', raising=False)
+    key = tmp_path / 'key'
+    key.write_text(os.urandom(32).hex())
+    monkeypatch.setenv('VAULT_KEK_PATH', str(key))
+    folder = tmp_path / 't' / 'vault'
+    (folder / 'oauth').mkdir(parents=True)
+    (folder / 'oauth' / 'made-up.json').write_text(
+        '{"access_token": "old", "refresh_token": "r", "expires_at": "2000-01-01T00:00:00+00:00"}')
+    monkeypatch.setattr(vault, '_RUNTIME_VAULT_DIR', folder)
+    calls = []
+    monkeypatch.setattr(vault, '_refresh_oauth_token',
+                        lambda *a: calls.append(a) or {'access_token': 'new', 'expires_at': ''})
+    return vault, folder, calls
+
+
+def test_no_refresh_when_the_vault_cannot_be_written(tmp_path, monkeypatch):
+    vault, folder, calls = _expired_plain_entry(tmp_path, monkeypatch)
+    folder.chmod(0o500)
+    try:
+        try:
+            token = vault.get_fresh_oauth_token(T, 'made-up')
+        except vc.VaultCryptoError:
+            token = 'raised'
+        assert len(calls) == 0 and token is None
+    finally:
+        folder.chmod(0o700)
+
+
+def test_refresh_still_happens_when_the_vault_can_be_written(tmp_path, monkeypatch):
+    vault, _, calls = _expired_plain_entry(tmp_path, monkeypatch)
+    assert vault.get_fresh_oauth_token(T, 'made-up') == 'new' and len(calls) == 1
+
+
+# -- an entry that does not open is copied before it is replaced -------------------------
+
+@pytest.mark.parametrize('damage', ['other-entry', 'garbage'])
+def test_entry_that_does_not_open_is_set_aside(env, damage):
+    vault, token, _, _ = env
+    if damage == 'other-entry':     # ciphertext of another credential id: authentication fails
+        vc.write_oauth_token_file(T, 'b', MADE_UP, token.with_name('b.json'), vault)
+        token.write_bytes(token.with_name('b.json').read_bytes())
+    else:
+        token.write_text('{"enc": "aes-256-gcm-v1", "tru')
+    before = token.read_bytes()
+    vc.write_oauth_token_file(T, 'a', {'access_token': 'new'}, token, vault)
+    assert [p.read_bytes() for p in token.parent.glob('a.json.bak-*')] == [before]
+    assert vc.read_oauth_token_file(T, 'a', token, vault) == {'access_token': 'new'}
+
+
+def test_normal_replacement_makes_no_copy(env):
+    vault, token, _, _ = env
+    vc.write_oauth_token_file(T, 'a', {'access_token': 'new'}, token, vault)
+    assert not list(token.parent.glob('a.json.bak-*'))
+
+
+# -- Supabase answers with the same message ----------------------------------------------
+
+def test_supabase_project_list_reports_a_refused_vault(monkeypatch):
+    from services import connectors, vault
+    monkeypatch.setattr(vault, 'get_fresh_oauth_token', _refuse)
+    with pytest.raises(connectors.ConnectorError) as caught:
+        connectors.supabase_list_projects(T)
+    assert 'nothing was saved' in str(caught.value)
+
+
+def test_supabase_project_choice_reports_a_refused_vault(monkeypatch):
+    from services import connectors, vault
+    ref = 'abcdefghijklmnopqrst'
+    monkeypatch.setattr(connectors, 'supabase_list_projects', lambda *a, **k: {'projects': [{'ref': ref}]})
+    monkeypatch.setattr(vault, 'get_fresh_oauth_token', _refuse)
+    with pytest.raises(connectors.ConnectorError) as caught:
+        connectors.supabase_select_project(T, ref)
+    assert 'nothing was saved' in str(caught.value)

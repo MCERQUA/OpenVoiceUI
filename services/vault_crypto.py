@@ -458,6 +458,20 @@ def read_oauth_token_file(
     return raw_data
 
 
+def _may_be_replaced(tenant: str, cred_id: str, token_path: Path, vault_dir: Path) -> bool:
+    """True only for an empty entry or one that opens with the current data key."""
+    try:
+        existing = json.loads(token_path.read_text(encoding='utf-8'))
+        if existing == {}:
+            return True
+        if not is_encrypted_envelope(existing):
+            return False
+        decrypt_oauth_token(tenant, cred_id, existing, vault_dir)
+    except (VaultCryptoError, ValueError, TypeError):
+        return False
+    return True
+
+
 def write_oauth_token_file(
     tenant: str,
     cred_id: str,
@@ -467,21 +481,16 @@ def write_oauth_token_file(
 ) -> Path:
     """Atomically write a per-tenant OAuth token file (AES-256-GCM when KEK is active).
 
-    If `token_path` currently exists as legacy plaintext and encryption is active,
-    writes `<file>.bak-<stamp>` first so legacy plaintext is never overwritten.
+    With encryption active, an existing file that is legacy plaintext, damaged, or does not
+    open with the current data key is copied to `<file>.bak-<stamp>` before it is replaced.
     """
     kek = load_kek(vault_dir)
     if kek is None:
         _atomic_write_json(token_path, payload)
         return token_path
     try:
-        if token_path.is_file():
-            try:
-                existing = json.loads(token_path.read_text(encoding='utf-8'))
-            except Exception:
-                existing = None
-            if isinstance(existing, dict) and existing and not is_encrypted_envelope(existing):
-                backup_legacy_plaintext(token_path)
+        if token_path.is_file() and not _may_be_replaced(tenant, cred_id, token_path, vault_dir):
+            backup_legacy_plaintext(token_path)
         _atomic_write_json(token_path, encrypt_oauth_token(tenant, cred_id, payload, vault_dir))
     except OSError as exc:
         raise VaultCryptoError(f'The vault cannot be written ({exc.__class__.__name__}): {vault_dir}') from exc
