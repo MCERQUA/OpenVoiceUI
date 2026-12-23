@@ -238,7 +238,7 @@ app.register_blueprint(instructions_bp)
 from routes.greetings import greetings_bp
 app.register_blueprint(greetings_bp)
 
-from routes.suno import set_job_listener, suno_bp
+from routes.suno import set_job_listener, start_collector, suno_bp
 app.register_blueprint(suno_bp)
 
 from routes.fal import fal_bp
@@ -1997,6 +1997,7 @@ def push_song_job(job: dict):
 
 
 set_job_listener(push_song_job)
+start_collector()   # fetches songs no page or webhook brought in
 
 
 def push_proactive_message(text: str, session_key: str = None, run_id: str = None):

@@ -80,7 +80,7 @@ def env(tmp_path, monkeypatch, app_client):
     monkeypatch.setattr(suno, 'SUNO_CALLBACK_URL', '')
     monkeypatch.setattr(suno, 'SUNO_WEBHOOK_SECRET', '')
     for name, value in (('suno_jobs', {}), ('completed_songs_queue', []), ('failed_songs_queue', []),
-                        ('_collecting_jobs', set())):
+                        ('_collecting_jobs', set()), ('_collector_on', False), ('_collector_thread', None)):
         monkeypatch.setattr(suno, name, value)
     monkeypatch.setattr(suno, '_provider_receipt', lambda *a, **k: None)
     monkeypatch.setattr(suno, '_is_safe_download_url', lambda url: True)
@@ -208,4 +208,142 @@ def test_server_sends_the_frame_to_every_open_page():
     ns['push_song_job']({'event': 'started', 'job_id': 'j', 'title': 't', 'kind': 'song'})
     assert json.loads(a.get_nowait()) == json.loads(b.get_nowait()) == {
         'type': 'song_job', 'event': 'started', 'job_id': 'j', 'title': 't', 'kind': 'song'}
-    assert 'set_job_listener(push_song_job)' in (ROOT / 'server.py').read_text()
+    server = (ROOT / 'server.py').read_text()
+    assert 'set_job_listener(push_song_job)' in server and '\nstart_collector()' in server
+
+
+# --- the server collects its own songs: no page, no webhook ---------------------------------------
+
+def _later(seconds=200):
+    suno._collect_due(time.time() + seconds)
+
+
+def _mp3s(env):
+    return sorted(p.name for p in env.gm.glob('*.mp3'))
+
+
+def _log(env, **row):
+    with open(env.gm / 'suno-task-log.jsonl', 'a') as f:
+        ts = suno.datetime.fromtimestamp(time.time() - 300, suno.timezone.utc).isoformat()
+        f.write(json.dumps({'ts': ts, **row}) + '\n')
+
+
+def test_the_server_collects_a_song_no_page_asks_for(env):
+    job_id, task_id = _start(env, 'Locked')
+    _finished(env, job_id, task_id, 'Locked')
+    _later()
+    assert _mp3s(env) == ['locked.mp3'] and suno.suno_jobs[job_id]['status'] == 'complete'
+    assert _events(env) == [('started', 'Locked'), ('done', 'Locked')]
+    _later(1000)                                   # nothing left: no second copy, no second notice
+    assert _mp3s(env) == ['locked.mp3'] and len(suno.completed_songs_queue) == 1
+    assert env.provider.n == 1                     # nothing was submitted again
+
+
+def test_the_thread_collects_and_then_ends(env, monkeypatch):
+    job_id, task_id = _start(env, 'Thread')
+    assert suno._collector_thread is None          # not before server.py turns it on
+    _finished(env, job_id, task_id, 'Thread')
+    suno.suno_jobs[job_id]['created_at'] -= 600
+    monkeypatch.setattr(suno, '_collector_sleep', lambda: time.sleep(0.01))
+    suno.start_collector()
+    thread = suno._collector_thread
+    if thread is not None:
+        thread.join(5)
+    assert _mp3s(env) == ['thread.mp3'] and suno._collector_thread is None
+
+
+def test_a_new_song_wakes_the_collector_and_an_empty_start_leaves_none(env, monkeypatch):
+    started = []
+    monkeypatch.setattr(suno.threading, 'Thread', lambda **kw: started.append(kw) or MagicMock())
+    monkeypatch.setattr(suno, '_collector_on', True)
+    suno._collector_run(True)                      # no log, no jobs: returns at once
+    assert suno.suno_jobs == {} and started == []
+    _start(env, 'Wake')
+    assert len(started) == 1
+
+
+def test_an_unsaved_task_comes_back_after_a_restart(env):
+    _log(env, event='submitted', op='song', task_id='lost-1', title='Lost')
+    _log(env, event='submitted', op='song', task_id='saved-1', title='Saved')
+    _log(env, filename='saved.mp3', task_id='saved-1', suno_id='c')
+    _log(env, event='submitted', op='song', task_id='failed-1', title='F')
+    _log(env, event='failed', op='song', task_id='failed-1')
+    _log(env, event='submitted', op='song', task_id='gone-1', title='G')
+    _log(env, event='gave_up', task_id='gone-1')
+    _log(env, event='submitted', op='sfx', task_id='sfx-1', title='S')
+    _log(env, ts='2026-01-01T00:00:00+00:00', event='submitted', op='song', task_id='old-1')
+    suno._recover_jobs()
+    assert list(suno.suno_jobs) == ['lost-1']
+    env.provider.status['lost-1'] = {'status': 'SUCCESS', 'response': {'sunoData': [
+        {'id': 'clip-l', 'title': 'Lost', 'audioUrl': 'https://tempfile.aiquickdraw.com/a.mp3'}]}}
+    _later()
+    assert _mp3s(env) == ['lost.mp3']
+
+
+def test_a_webhook_from_an_unlisted_host_only_delays_the_song(env):
+    job_id, task_id = _start(env, 'Delayed')
+    r = env.client.post('/api/suno/callback', json={'code': 200, 'data': {
+        'callbackType': 'complete', 'task_id': task_id,
+        'data': [{'id': 'c1', 'title': 'Delayed', 'audio_url': 'https://newhost.example/a.mp3'}]}})
+    assert r.status_code == 503 and _mp3s(env) == []
+    _finished(env, job_id, task_id, 'Delayed')
+    _later()
+    assert _mp3s(env) == ['delayed.mp3']
+
+
+def test_made_but_not_downloadable_leaves_the_banner_and_is_fetched_later(env, monkeypatch):
+    job_id, task_id = _start(env, 'Retry')
+    _finished(env, job_id, task_id, 'Retry')
+
+    def refused(*a, **k):
+        raise ValueError('refused')
+    real = suno._safe_get
+    monkeypatch.setattr(suno, '_safe_get', refused)
+    answer = _api(env, f'action=status&job_id={job_id}')
+    assert answer['status'] == 'complete_no_audio' and answer['final'] is False
+    assert _active(env) == [] and _events(env) == [('started', 'Retry'), ('no_audio', 'Retry')]
+    _later()                                       # still refused: said once only
+    assert len(env.heard) == 2 and suno.failed_songs_queue == []
+    monkeypatch.setattr(suno, '_safe_get', real)
+    _later(1000)
+    assert _mp3s(env) == ['retry.mp3'] and _events(env)[-1] == ('done', 'Retry')
+
+
+def test_the_collector_gives_up_after_a_bounded_number_of_tries(env, monkeypatch):
+    job_id, task_id = _start(env, 'Never')
+    env.provider.status[task_id] = {'status': 'PENDING'}
+    monkeypatch.setattr(suno, '_COLLECT_MAX_TRIES', 3)
+    for n in range(1, 8):
+        _later(4000 * n)
+    assert suno.suno_jobs[job_id]['collect_tries'] == 3
+    assert suno.suno_jobs[job_id]['final'] == 'gave_up' and _active(env) == []
+    assert len(suno.failed_songs_queue) == 1
+    suno.suno_jobs.clear()
+    suno._recover_jobs()
+    assert suno.suno_jobs == {}                    # not taken up again after a restart
+
+
+def test_a_song_over_the_size_limit_is_not_fetched_again(env, monkeypatch):
+    job_id, task_id = _start(env, 'Huge')
+    _finished(env, job_id, task_id, 'Huge')
+    monkeypatch.setattr(suno, 'SUNO_MAX_DOWNLOAD_BYTES', 3)
+    _later()
+    assert suno.suno_jobs[job_id]['final'] == 'too_large' and _mp3s(env) == []
+    assert _api(env, f'action=status&job_id={job_id}')['final'] is True
+    assert len(suno.failed_songs_queue) == 1
+
+
+@pytest.mark.parametrize('code', [200, 500])
+def test_a_failure_the_webhook_reports_ends_the_job_and_is_queued_once(env, code):
+    job_id, task_id = _start(env, 'Err')
+    body = {'code': code, 'msg': 'no', 'data': {'callbackType': 'error', 'task_id': task_id, 'data': None}}
+    suno.suno_jobs[job_id]['created_at'] -= 60
+    env.provider.status[task_id] = {'status': 'GENERATE_AUDIO_FAILED'}
+    _api(env, f'action=status&job_id={job_id}')
+    env.client.post('/api/suno/callback', json=body)
+    env.client.post('/api/suno/callback', json=body)
+    assert len(suno.failed_songs_queue) == 1
+    other, other_task = _start(env, 'Err2')
+    body['data']['task_id'] = other_task
+    env.client.post('/api/suno/callback', json=body)
+    assert suno.suno_jobs[other]['status'] == 'failed' and len(suno.failed_songs_queue) == 2

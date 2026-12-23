@@ -25,7 +25,7 @@ const PushChannel = loadClass(['src', 'core', 'pushChannel.js'], 'PushChannel');
 
 function page({ active = [], status = {} } = {}) {
     const p = {
-        t: 1000000, visible: true, banner: null, done: [], failed: [], stale: 0, asked: [],
+        t: 1000000, visible: true, banner: null, done: [], failed: [], noAudio: [], stale: 0, asked: [],
         active, status, ticking: false,
     };
     p.jobs = new SongJobs({
@@ -34,6 +34,7 @@ function page({ active = [], status = {} } = {}) {
         show: (text) => { p.banner = text; },
         onDone: (j) => p.done.push(j),
         onFailed: (j) => p.failed.push(j),
+        onNoAudio: (j) => p.noAudio.push(j),
         onStale: () => { p.stale++; },
         isVisible: () => p.visible,
         setRepeat: () => { p.ticking = true; return () => { p.ticking = false; }; },
@@ -132,14 +133,62 @@ test('the status poll runs every 10 s and only while the page is visible', () =>
     assert.strictEqual(p.asked.length, 1);
 });
 
-test('a job that never ends drops out', () => {
+const settle = () => new Promise((r) => setTimeout(r, 0));
+
+test('a job that never ends drops out, after its status was asked once', async () => {
     const p = page();
     p.jobs.onFrame(started('a', 'Stuck'));
     p.visible = false;
     p.t += 15 * 60 * 1000;
     p.jobs.tick();
+    p.jobs.tick();
+    await settle();
+    assert.deepStrictEqual(p.asked, ['a']);
     assert.strictEqual(p.jobs.jobs.size, 0);
     assert.strictEqual(p.banner, null);
+    assert.strictEqual(p.stale, 1);
+});
+
+test('a job past the limit that is in fact ready is collected, not dropped', async () => {
+    const p = page();
+    p.jobs.follow('a', { title: 'Late' });
+    p.status.a = { action: 'complete', status: 'complete', title: 'Late' };
+    p.visible = false;
+    p.t += 20 * 60 * 1000;
+    p.jobs.tick();
+    await settle();
+    assert.deepStrictEqual(p.done.map((j) => [j.id, j.own]), [['a', true]]);
+});
+
+test('becoming visible asks for every running job once', async () => {
+    const p = page({ active: [{ job_id: 'a', title: 'x', kind: 'song', elapsed_seconds: 1 }] });
+    await p.jobs.sync();
+    await p.jobs.shown();
+    assert.deepStrictEqual(p.asked, ['a']);
+});
+
+test('made but not downloaded: the banner ends, a later arrival still counts', async () => {
+    const p = page();
+    p.jobs.follow('a', { title: 'Slow' });
+    p.status.a = { action: 'status', status: 'complete_no_audio', final: false };
+    await p.jobs.poll();
+    p.jobs.onFrame({ event: 'no_audio', job_id: 'a', title: 'Slow' });
+    assert.strictEqual(p.jobs.jobs.size, 0);
+    assert.strictEqual(p.banner, null);
+    assert.strictEqual(p.noAudio.length, 1);
+    assert.strictEqual(p.noAudio[0].final, false);
+    assert.strictEqual(p.stale, 1);
+    p.jobs.onFrame(started('a', 'Slow'));
+    assert.strictEqual(p.jobs.jobs.size, 0, 'it must not come back as "Making"');
+    p.jobs.onFrame(done('a', 'Slow'));
+    assert.deepStrictEqual(p.done.map((j) => [j.id, j.own]), [['a', true]]);
+});
+
+test('a song of someone else that fails refreshes the lists', () => {
+    const p = page();
+    p.jobs.onFrame(started('a', 'x'));
+    p.jobs.onFrame({ event: 'failed', job_id: 'a' });
+    assert.strictEqual(p.stale, 1);
 });
 
 test('a job the server no longer knows is dropped and the lists refreshed', async () => {
@@ -184,6 +233,8 @@ test('app.js wires the frames, the catch-up and the three list refreshes', () =>
         'onReady: (reconnect) => window.sunoModule?.jobs?.connected(reconnect)',
         "case 'song_job':",
         "getJson('action=active')",
+        'onNoAudio: (job) => this._onNoAudio(job)',
+        "if (document.visibilityState === 'visible') this.jobs.shown();",
         'window.musicPlayer?.loadMetadata();',
         'window.SettingsPanel?._playlistEditor?.refreshIfGenerated?.();',
         'window.musicPlayer?._songs?.refresh?.();',

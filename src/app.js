@@ -2090,11 +2090,12 @@ connectAiradio();
                     show: (text) => (text === null ? this._hideStatus() : this._showStatus(text)),
                     onDone: (job) => this._onComplete(job),
                     onFailed: (job) => this._onFailed(job),
+                    onNoAudio: (job) => this._onNoAudio(job),
                     onStale: () => this._refreshLists(),
                     isVisible: () => document.visibilityState === 'visible',
                 });
                 document.addEventListener('visibilitychange', () => {
-                    if (document.visibilityState === 'visible') this.jobs.sync();
+                    if (document.visibilityState === 'visible') this.jobs.shown();
                 });
                 this.jobs.sync();
             },
@@ -2241,6 +2242,17 @@ connectAiradio();
                     TranscriptPanel?.addMessage('system', `Song ready: "${title}"`);
                     ActionConsole?.addEntry('system', `Song ready: "${title}"`);
                 }
+            },
+
+            // Made at Suno, but no audio file here. Written, not spoken.
+            _onNoAudio(job) {
+                const name = job.title ? `'${job.title}'` : `The ${job.kind === 'jingle' ? 'jingle' : 'song'}`;
+                let line = `${name} was made but could not be downloaded yet. It will show up if the server gets it.`;
+                if (job.deleted) line = `${name} was deleted.`;
+                else if (job.final) line = `${name} was made but could not be saved.`;
+                this._notice(line, 12000);
+                TranscriptPanel?.addMessage('system', line);
+                ActionConsole?.addEntry(job.deleted ? 'system' : 'error', line);
             },
 
             _onFailed(job) {

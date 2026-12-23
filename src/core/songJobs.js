@@ -6,8 +6,9 @@
 //
 // Three sources fill one Map: this page's own submits (follow), `song_job` frames on the
 // push socket (onFrame) and GET /api/suno?action=active on load and on every reconnect
-// (sync). A status poll every POLL_MS is the fallback, only while the page is visible:
-// it also is what makes the server collect a song when Suno's webhook does not arrive.
+// (sync). A status poll every POLL_MS is the fallback, only while the page is visible.
+// No page has to be open for a song to be saved: the server collects it itself
+// (routes/suno.py _collect_due).
 //
 // Nothing here touches browser storage or the DOM. All dependencies are passed in so
 // node can test it (tests/js/song-jobs.test.js).
@@ -27,14 +28,16 @@ export class SongJobs {
         show,                   // (text | null) => draw or hide the banner (text, never HTML)
         onDone = () => {},      // ({id, title, kind, own})
         onFailed = () => {},    // ({id, title, kind, own, reason})
+        onNoAudio = () => {},   // ({id, title, kind, own, final, deleted}): made, not saved
         onStale = () => {},     // songs may have changed without us being told
         isVisible = () => true,
         setRepeat = (fn, ms) => { const id = setInterval(fn, ms); return () => clearInterval(id); },
         now = () => Date.now(),
     }) {
-        Object.assign(this, { getActive, getStatus, show, onDone, onFailed, onStale, isVisible, setRepeat, now });
+        Object.assign(this, { getActive, getStatus, show, onDone, onFailed, onNoAudio, onStale, isVisible, setRepeat, now });
         this.jobs = new Map();
-        this._settled = [];
+        this._settled = new Map();   // id -> how it ended
+        this._mine = new Set();      // ids this page asked for, kept after they leave jobs
         this._cancelTick = null;
         this._notice = null;
         this._lastPoll = 0;
@@ -45,15 +48,18 @@ export class SongJobs {
 
     // A song THIS page asked for: it is the page that says when it is ready.
     follow(id, info = {}) {
-        this._add(id, info, true);
+        this._mine.add(id);
+        if (this._mine.size > SETTLED_MAX) this._mine.delete(this._mine.values().next().value);
+        this._add(id, info);
     }
 
     onFrame(frame) {
         const id = frame && frame.job_id;
         if (!id) return;
-        if (frame.event === 'started') this._add(id, frame, false);
+        if (frame.event === 'started') this._add(id, frame);
         else if (frame.event === 'done') this._done(id, frame);
         else if (frame.event === 'failed') this._failed(id, frame);
+        else if (frame.event === 'no_audio') this._noAudio(id, frame);
     }
 
     // The push socket is (re)connected. After a drop, a song may have started AND
@@ -77,6 +83,12 @@ export class SongJobs {
         return this._syncing;
     }
 
+    // The page is looked at again: timers were throttled and nothing was polled.
+    async shown() {
+        await this.sync();
+        await this.poll();
+    }
+
     // A short line that takes the banner over for a while ("ready", "failed").
     notice(text, ms) {
         this._notice = { text, until: this.now() + ms };
@@ -85,11 +97,9 @@ export class SongJobs {
 
     tick() {
         for (const job of [...this.jobs.values()]) {
-            if (this.now() - job.startedAt < MAX_AGE_MS) continue;
-            this.jobs.delete(job.id);
-            if (job.own) {
-                this._notice = { text: 'Song timed out. Check the Generated playlist.', until: this.now() + 8000 };
-            }
+            if (this.now() - job.startedAt < MAX_AGE_MS || job.expiring) continue;
+            job.expiring = true;
+            this._expire(job.id);
         }
         if (this.jobs.size && this.isVisible() && this.now() - this._lastPoll >= POLL_MS) this.poll();
         this._render();
@@ -106,6 +116,19 @@ export class SongJobs {
         }
     }
 
+    // Ask once before giving up on showing it: it may long be there.
+    async _expire(id) {
+        await this._check(id);
+        const job = this.jobs.get(id);
+        if (!job) return;
+        this.jobs.delete(id);
+        if (this._mine.has(id)) {
+            this._notice = { text: 'Still waiting for the song. Look in the Generated playlist later.', until: this.now() + 8000 };
+        }
+        this.onStale();
+        this._render();
+    }
+
     async _syncOnce() {
         // Only jobs known BEFORE the request can be judged by their absence from it.
         const before = [...this.jobs.keys()];
@@ -116,7 +139,7 @@ export class SongJobs {
             return;
         }
         if (!Array.isArray(active)) return;
-        for (const j of active) this._add(j.job_id, j, false);
+        for (const j of active) this._add(j.job_id, j);
         const running = new Set(active.map((j) => j.job_id));
         for (const id of before) {
             if (!running.has(id)) await this._check(id);
@@ -136,6 +159,8 @@ export class SongJobs {
             this._done(id, data);
         } else if (data.action === 'failed' || data.status === 'failed') {
             this._failed(id, data);
+        } else if (data.status === 'complete_no_audio') {
+            this._noAudio(id, data);
         } else if (data.status === 'not_found' || data.status === 'no_jobs') {
             // The server restarted; the song may still be saved by Suno's webhook.
             this.jobs.delete(id);
@@ -144,16 +169,14 @@ export class SongJobs {
         }
     }
 
-    _add(id, info, own) {
-        if (!id || this._settled.includes(id)) return;
+    _add(id, info) {
+        if (!id || this._settled.has(id)) return;
         const known = this.jobs.get(id);
         if (known) {
-            known.own = known.own || own;
             known.title = known.title || info.title || '';
         } else {
             this.jobs.set(id, {
                 id,
-                own,
                 title: info.title || '',
                 kind: info.kind || 'song',
                 startedAt: this.now() - (Number(info.elapsed_seconds) || 0) * 1000,
@@ -163,27 +186,40 @@ export class SongJobs {
         this._render();
     }
 
-    // One ending per job, however many of frame / poll / sync report it.
-    _settle(id, info) {
-        if (this._settled.includes(id)) return null;
-        this._settled.push(id);
-        if (this._settled.length > SETTLED_MAX) this._settled.shift();
-        const job = this.jobs.get(id) || { id, own: false, title: '', kind: 'song' };
+    // One ending per job, however many of frame / poll / sync report it. "Made but
+    // not saved" is not the last word: the server may still fetch it.
+    _settle(id, info, how) {
+        const before = this._settled.get(id);
+        if (before && !(before.how === 'no_audio' && how === 'done')) return null;
+        const job = this.jobs.get(id) || before || { title: '', kind: 'song' };
         this.jobs.delete(id);
-        return { id, own: job.own, title: info.title || job.title, kind: info.kind || job.kind };
+        const ended = { id, own: this._mine.has(id), title: info.title || job.title, kind: info.kind || job.kind };
+        this._settled.delete(id);
+        this._settled.set(id, { how, title: ended.title, kind: ended.kind });
+        if (this._settled.size > SETTLED_MAX) this._settled.delete(this._settled.keys().next().value);
+        return ended;
     }
 
     _done(id, info) {
-        const job = this._settle(id, info);
+        const job = this._settle(id, info, 'done');
         if (!job) return;
         this.onDone(job);
         this._render();
     }
 
     _failed(id, info) {
-        const job = this._settle(id, info);
+        const job = this._settle(id, info, 'failed');
         if (!job) return;
         this.onFailed({ ...job, reason: info.reason || info.response || '' });
+        this.onStale();
+        this._render();
+    }
+
+    _noAudio(id, info) {
+        const job = this._settle(id, info, 'no_audio');
+        if (!job) return;
+        this.onNoAudio({ ...job, final: !!info.final, deleted: !!info.deleted });
+        this.onStale();
         this._render();
     }
 
