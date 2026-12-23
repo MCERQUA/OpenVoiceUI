@@ -155,11 +155,12 @@ async function run() {
   s = await show(row({ key_page_only: true, key_page: PAGE, state: 'ready', allow_write: true }, { connected: true, enabled: true }));
   check('taking it back works from the app', /aria-checked="true" data-cc-write="cx_order_desk"/.test(s.html));
 
-  const idle = { busy: false, error: '' };
+  const idle = { busy: false, error: '', minutes: 15 };
   let html2 = keyPage.pageHtml(row({ key_page_only: true, key_page: PAGE }), idle);
   check('the key page: address, what it can do, one field, one button',
     /Your key goes only to/.test(html2) && /Your agent can then/.test(html2) && /Only if you allow it later/.test(html2) &&
     (html2.match(/<input/g) || []).length === 1 && />Connect<\/button>/.test(html2) && /cannot see this page/.test(html2));
+  check('it says how long it works', /This page works for 15 minutes\. After that, load it again\./.test(html2));
   html2 = keyPage.pageHtml(row({ key_page_only: true, key_page: PAGE, state: 'ready', card: card({ verdict: { verdict: 'pass', message: 'ok' } }) }), idle);
   check('after a pass: the result, and the switch for changes, off', /It works/.test(html2) && /aria-checked="false" data-cc-write/.test(html2) && /You can close this page/.test(html2));
 

@@ -11,13 +11,30 @@ from functools import wraps
 
 from flask import Blueprint, current_app, g, jsonify, redirect, request
 
-from services.custom_connectors import is_custom_id
-from services.mcp_connectors_proxy import is_cred_id, refuse_other_spellings
+from services.custom_connectors import is_custom_id, reads_as_custom_id
+from services.mcp_connectors_proxy import refuse_other_spellings
 
 logger = logging.getLogger(__name__)
 
 vault_bp = Blueprint('vault', __name__)
-vault_bp.before_request(refuse_other_spellings)
+
+_CREDENTIAL_VIEWS = frozenset({'vault.update_credential', 'vault.remove_credential', 'vault.test_credential_endpoint'})
+
+
+@vault_bp.before_request
+def _one_spelling_per_id():
+    """Strict for every route with an id, with one exception: a credential that is already there keeps the
+    name it was saved under (custom_<env var> may hold a dot, a space or be long), or its value could be
+    neither changed nor removed. Nothing that reads as a connector the owner created is such a name."""
+    refused = refuse_other_spellings()
+    if refused and request.endpoint in _CREDENTIAL_VIEWS:
+        from services.vault import get_merged_catalog, read_vault
+        cred_id = request.view_args['cred_id']
+        if not reads_as_custom_id(cred_id) and (
+                cred_id in read_vault(_get_username()).get('credentials', {}) or any(c['id'] == cred_id for c in get_merged_catalog())):
+            return None
+    return refused
+
 
 # What these routes may do with a connector the owner created. Everything else about one has its own
 # routes (routes/custom_connectors.py); here it would go around their checks.
@@ -258,8 +275,6 @@ def add_credential():
 
     if not name or not env_var:
         return jsonify({'error': 'name and env_var are required'}), 400
-    if not is_cred_id(f'custom_{env_var.lower()}'):
-        return jsonify({'error': 'env_var may hold letters, digits and _, at most 57'}), 400
 
     cred_id = add_custom_credential(username, name, env_var, value, group)
     return jsonify({'ok': True, 'id': cred_id, 'message': f'Custom credential "{name}" added'})

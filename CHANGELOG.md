@@ -41,8 +41,9 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
   ends when signing out of the app. Without the setting the key is entered in the app, as for the other connectors; a canvas page,
   which runs on the app's address, could then read it.
 - Security: an id of a credential or connector in an address has exactly one spelling. One with a space, another letter case or an
-  encoded character is refused with 400 before anything else is checked, on every `/api/vault/` route. Switching a connector on or
-  off needs the session token in the `Authorization` header, not only the cookie.
+  encoded character is refused with 400 before anything else is checked, on every `/api/vault/` route; a credential that was saved
+  under such a name can still be changed and removed. Switching a connector on or off needs the session
+  token in the `Authorization` header, not only the cookie.
 - Security: anonymous canvas manifest read closed. With `CANVAS_REQUIRE_AUTH=true`, `GET /api/canvas/manifest`,
   `GET /api/canvas/manifest/page/<id>` (including the desktop layout), `GET /api/canvas/manifest/category`,
   `GET /api/canvas/mtime/<file>` and `GET /api/canvas/storage-findings` now need a Clerk session or the agent key

@@ -2295,6 +2295,16 @@ def set_connector_enabled(username: str, cred_id: str, enabled: bool) -> dict:
     vault = read_vault(username)
     creds = vault.setdefault('credentials', {})
     entry = dict(creds.get(cred_id, {}) or {})
+    if not cat and enabled and not _entry_enabled_strict(vault, cred_id):
+        # Also here: taking it back when it was switched off may have failed.
+        from services.custom_connectors import take_back_writing
+        if not take_back_writing(username, cred_id):
+            return {
+                'ok': False,
+                'code': 'policy_corrupt',
+                'error': 'It stays switched off: the permission to change things could not be taken back.',
+                'status': 503,
+            }
     entry['enabled'] = bool(enabled)
     entry['updated'] = _now_iso()
     entry.setdefault('source', 'oauth')

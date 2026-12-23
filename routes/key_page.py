@@ -181,7 +181,7 @@ def connector(cid):
     if item is None:
         return _refuse(404, 'not_found', 'This connector is not there any more.')
     nonce = secrets.token_urlsafe(18)
-    boot = {'item': item, 'token': biz.mint_staff_surface(g.key_page_by, cid, key_origin(), TTL_S)}
+    boot = {'item': item, 'minutes': TTL_S // 60, 'token': biz.mint_staff_surface(g.key_page_by, cid, key_origin(), TTL_S)}
     html = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>Enter a key</title>
 <link rel="stylesheet" href="{PREFIX}assets/ConnectorsMenu.css"></head>

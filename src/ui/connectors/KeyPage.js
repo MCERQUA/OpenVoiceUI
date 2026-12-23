@@ -16,16 +16,17 @@
         const head = (text) => '<h1>' + text + ' ' + esc(item.name) + '</h1>' +
             (ui.error ? '<div class="cm-notice warn" role="alert">' + esc(ui.error) + '</div>' : '');
         if (c.state === 'login') return head('About') + v.cardHtml(item);
+        const stay = '<p class="cc-small">This page works for ' + Number(ui.minutes) + ' minutes. After that, load it again.</p>';
         if (c.state !== 'ready') {
             return head('Connect') + v.verdictHtml(c.card.verdict) + v.cardHtml(item) +
-                (v.blockedHtml(item) || v.formHtml(item, 'Connect', ui.busy, PROMISE)) + v.detailsHtml(item);
+                (v.blockedHtml(item) || v.formHtml(item, 'Connect', ui.busy, PROMISE) + stay) + v.detailsHtml(item);
         }
         const changes = c.card.actions.filter((a) => a.access !== 'read');
         return head(c.card.verdict && c.card.verdict.verdict === 'pass' ? 'Connected:' : 'Saved:') + v.verdictHtml(c.card.verdict) +
             (changes.length ? '<div class="cc-cans"><strong>Do you want your agent to do this too?</strong>' + v.list(changes) + '</div>' +
                 v.writeSwitch({ id: item.id, custom: Object.assign({}, c, { key_page: '' }) }, ui.busy) : '') +
             '<p class="cc-lead">Done. You can close this page and go back to the app.</p>' +
-            (v.blockedHtml(item) || '<details class="cc-details"><summary>Use another key</summary>' + v.formHtml(item, 'Save new key', ui.busy, PROMISE) + '</details>') +
+            (v.blockedHtml(item) || '<details class="cc-details"><summary>Use another key</summary>' + v.formHtml(item, 'Save new key', ui.busy, PROMISE) + stay + '</details>') +
             v.detailsHtml(item);
     }
 
@@ -34,7 +35,7 @@
         const boot = JSON.parse(node.textContent);
         node.parentNode.removeChild(node);
         const page = doc.getElementById('page');
-        const ui = { busy: false, error: '' };
+        const ui = { busy: false, error: '', minutes: boot.minutes };
         let item = boot.item;
 
         function draw() {

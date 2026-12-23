@@ -273,11 +273,24 @@ def test_a_key_that_ever_worked_is_kept_through_an_outage(env):
     assert env.owner('POST', f'{OWNER}/cx_order_desk/test').get_json()['verdict'] == 'cannot_tell'
     out = env.confirm(key=KEY2, status=422)
     assert out['saved'] is False and 'What you had before was kept' in out['message']
+    assert 'switch this connector off, or remove it and let your agent make it again' in out['message']
     env.answer = up
     env.accepted = [KEY]
     assert result(env.call('list_orders'))['status'] == 200           # still the first key
     env.accepted = [KEY2]
     assert env.confirm(key=KEY2)['verdict'] == 'pass'
+
+
+def test_the_way_out_with_a_leaked_key_works_while_the_app_is_down(env):
+    env.save()
+    env.confirm()
+    env.answer = lambda m, u, kw: Resp(503)
+    assert env.owner('POST', f'{OWNER}/cx_order_desk/remove').status_code == 200 and env.tools() == []
+    cid = env.save()['id']
+    assert env.confirm(cid, key=KEY2)['saved'] is True
+    env.answer = lambda m, u, kw: Resp(200)
+    result(env.call('list_orders', cid))
+    assert KEY2 in env.sent[-1].headers['Authorization']
 
 
 @pytest.mark.parametrize('broken', ['record', 'key', 'policy'])
@@ -568,6 +581,26 @@ def test_when_the_permission_cannot_be_taken_back_nothing_comes_back(env):
     assert env.owner('POST', f'{OWNER}/cx_order_desk/restore').status_code == 200 and env.row()['custom']['allow_write'] is False
 
 
+def test_a_failed_write_on_the_way_off_is_made_good_on_the_way_on(env):
+    _allow_writing(env)
+    real = proxy._atomic_write_json
+
+    def full(path, doc):
+        if path.name == 'mcp-connector-policy.json':
+            raise OSError(errno.ENOSPC, 'No space left on device')
+        return real(path, doc)
+    with env.monkeypatch.context() as m:
+        m.setattr(proxy, '_atomic_write_json', full)
+        assert env.owner('PUT', ENABLED, json={'enabled': False}).status_code == 503
+        assert env.row()['enabled'] is False and env.row()['custom']['allow_write'] is True      # the case in question
+        r = env.owner('PUT', ENABLED, json={'enabled': True})
+        assert r.status_code == 503 and 'stays switched off' in r.get_json()['error'] and env.row()['enabled'] is False and env.tools() == []
+    assert env.owner('PUT', ENABLED, json={'enabled': True}).status_code == 200
+    assert env.row()['enabled'] is True and env.tools() == ['cx_order_desk.get_order', 'cx_order_desk.list_orders']
+    env.owner('PUT', POLICY, json={'allow_write': True, 'allow_destructive': True})
+    assert env.owner('PUT', ENABLED, json={'enabled': True}).status_code == 200 and len(env.tools()) == 4      # it was on already
+
+
 def test_the_cookie_alone_switches_nothing(env):
     env.save()
     env.confirm()
@@ -650,6 +683,37 @@ def test_an_id_has_one_spelling_on_every_route(page, how):
     name = f'{urllib.parse.unquote(spell(how, "cx_order_desk"))}.list_orders'
     r = env.agent('POST', '/mcp/connectors', json={'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': name}})
     assert r.status_code == 404 and len(env.sent) == sent
+
+
+@pytest.mark.parametrize('env_var', ['ACME.TOKEN', 'ACME API TOKEN', 'ACME_' + 'LONG_' * 14 + 'TOKEN'])
+def test_a_credential_that_is_there_keeps_its_name(env, env_var):
+    made = env.owner('POST', '/api/vault/credentials', json={'name': 'Acme', 'env_var': env_var, 'value': 'first'})
+    cid = made.get_json()['id']
+    path = '/api/vault/credentials/' + urllib.parse.quote(cid, safe='')
+    stored = lambda: vault.read_vault('tenant-alpha')['credentials']
+    assert made.status_code == 200 and not proxy.is_cred_id(cid) and stored()[cid]['value'] == 'first'
+    assert env.owner('PUT', path, json={'value': 'second'}).status_code == 200 and stored()[cid]['value'] == 'second'
+    assert env.owner('POST', path + '/test').status_code == 200
+    for other in (path + '%20', path.replace('custom_', 'Custom_'), '/api/vault/connectors/' + path.rsplit('/', 1)[1] + '/policy'):
+        assert env.owner('PUT', other, json={'value': 'x'}).get_json()['code'] == 'invalid_id', other
+    assert env.owner('DELETE', path).status_code == 200 and cid not in stored()
+    assert env.owner('PUT', path, json={'value': 'third'}).status_code == 400        # nothing there any more
+
+
+def test_no_spelling_of_a_created_connector_passes_for_a_credential_that_is_there(env):
+    env.save()
+    env.confirm()
+    names = {how: urllib.parse.unquote(spell(how, 'cx_order_desk')) for how in SPELLINGS if how not in ('step', 'slash after')}
+    doc = vault.read_vault('tenant-alpha')
+    for name in names.values():
+        doc['credentials'][name] = {'value': 'planted', 'custom': True}
+    vault._write_vault('tenant-alpha', doc)
+    before = _files(env)
+    for how in SPELLINGS:
+        for method, end in (('PUT', ''), ('DELETE', ''), ('POST', '/test')):
+            r = env.owner(method, f'/api/vault/credentials/{spell(how, "cx_order_desk")}{end}', json={'value': 'x'})
+            assert r.status_code == 400 or (how not in names and r.status_code in (404, 405, 308)), (how, method, r.status_code)
+    assert _files(env) == before
 
 
 # ---------------------------------------------------------------------------
@@ -1141,7 +1205,7 @@ def test_the_owner_connects_and_allows_changes_on_the_key_page(page):
     assert page.http.get(r.headers['Location'], base_url=KEYS).status_code == 200
     assert page.sign_in().status_code == 200
     boot = page.open()
-    assert boot['item']['custom']['card']['host'] == HOST
+    assert boot['item']['custom']['card']['host'] == HOST and boot['minutes'] == 15
     out = page.post('confirm', {'digest': boot['item']['custom']['card']['digest'], 'key': KEY}, boot['token'])
     assert out.status_code == 200 and out.get_json()['item']['custom']['state'] == 'ready' and KEY not in out.get_data(as_text=True)
     assert env.tools() == ['cx_order_desk.get_order', 'cx_order_desk.list_orders']

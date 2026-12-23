@@ -49,10 +49,11 @@ import os
 import re
 import stat
 import threading
+import unicodedata
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Optional
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, unquote, urlparse
 
 import requests
 
@@ -124,6 +125,13 @@ _DRAFT_FIELDS = frozenset({
 
 def is_custom_id(value: Any) -> bool:
     return isinstance(value, str) and value.startswith(ID_PREFIX)
+
+
+def reads_as_custom_id(value: str) -> bool:
+    """True as well for every spelling that some cleaning could turn into the id of a created connector."""
+    while unquote(value) != value:
+        value = unquote(value)
+    return is_custom_id(re.sub(r'[^a-z0-9_]', '', unicodedata.normalize('NFKC', value).lower()))
 
 
 class DraftError(ValueError):
@@ -897,6 +905,9 @@ def confirm(tenant: str, cid: str, body: dict, http_override=None) -> dict:
         if result['verdict'] == FAIL or (result['verdict'] != PASS and (replacing or proven)):
             if replacing or proven:
                 result['message'] += ' What you had before was kept.'
+            if proven and result['verdict'] != FAIL:
+                result['message'] += (' If the old key is not safe any more, switch this connector off, or remove it and '
+                                      'let your agent make it again.')
             if new:
                 record['verdict'] = result
                 _write(tenant, records)
