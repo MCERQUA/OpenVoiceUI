@@ -554,6 +554,8 @@ def _normalize_manifest_page_keys(manifest: dict) -> list[str]:
                 canon['is_locked'] = True
             if canon.get('is_public') is not True or dup.get('is_public') is not True:
                 canon['is_public'] = False
+            if canon.get('deliver_to_owner') is False or dup.get('deliver_to_owner') is False:
+                canon['deliver_to_owner'] = False
         else:
             pages[stem] = dup
         for cat in (manifest.get('categories') or {}).values():
@@ -573,6 +575,46 @@ def _normalize_manifest_page_keys(manifest: dict) -> list[str]:
                 lst[:] = seen
         fixed.append(key)
     return fixed
+
+
+# A page held with deliver_to_owner=false stays held when its file is renamed. The
+# manifest knows a page only by file name, so the entry remembers what the held
+# file contained; a file with the same content under a new name is that page.
+_HOLD_MARK = 'deliver_hold_sha256'
+
+
+def _page_file_sha(filename) -> str | None:
+    try:
+        raw = Anchored(CANVAS_PAGES_DIR, CANVAS_PAGES_DIR / str(filename)).read_bytes(max_bytes=8 * 1024 * 1024)
+    except (OSError, ValueError):
+        return None
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _mark_held_page(entry: dict) -> None:
+    """Refresh (or drop) the content mark that follows a held page across a rename."""
+    if entry.get('deliver_to_owner') is not False:
+        entry.pop(_HOLD_MARK, None)
+        return
+    sha = _page_file_sha(entry.get('filename')) if entry.get('filename') else None
+    if sha:
+        entry[_HOLD_MARK] = sha
+
+
+def _carry_hold_to_renamed(manifest: dict, gone_files: set, existing_files: set) -> None:
+    """Before entries for vanished files are dropped: hand their hold to the same content."""
+    held = {e.get(_HOLD_MARK) for e in manifest['pages'].values()
+            if e.get('filename') in gone_files and e.get('deliver_to_owner') is False}
+    held.discard(None)
+    if not held:
+        return
+    for entry in manifest['pages'].values():
+        # An entry with deliver_to_owner=true was released by an admin: leave it.
+        if entry.get('filename') in existing_files and entry.get('deliver_to_owner') is not True:
+            sha = _page_file_sha(entry['filename'])
+            if sha in held:
+                entry['deliver_to_owner'] = False
+                entry[_HOLD_MARK] = sha
 
 
 def _sync_canvas_manifest_locked() -> dict:
@@ -691,6 +733,10 @@ def _sync_canvas_manifest_locked() -> dict:
             logger.info(f'Reconciled missing category entry: {page_id} → {cat}')
 
     deleted_files = manifest_files - existing_files
+    _carry_hold_to_renamed(manifest, deleted_files, existing_files)
+    for entry in manifest['pages'].values():
+        if entry.get('filename') in existing_files and entry.get('deliver_to_owner') is False:
+            _mark_held_page(entry)
     for filename in list(deleted_files):
         page_id = Path(filename).stem
         if page_id in manifest['pages']:
@@ -1951,7 +1997,11 @@ def sync_manifest():
     })
 
 
-def _resolve_page_entry_locked(page_id: str) -> tuple[dict, str | None, bool]:
+def _page_stem(page_id: str) -> str:
+    return page_id[:-5] if page_id.endswith('.html') and len(page_id) > 5 else page_id
+
+
+def _resolve_page_entry_locked(page_id: str, discover: bool = True) -> tuple[dict, str | None, bool]:
     """Find the manifest entry for ``page_id`` — caller must hold _manifest_lock.
 
     Returns ``(manifest, resolved_key_or_None, file_on_disk)``.
@@ -1964,9 +2014,11 @@ def _resolve_page_entry_locked(page_id: str) -> tuple[dict, str | None, bool]:
       file returned "Page not found" (measured on test-dev 2026-10-14:
       PATCH -> 404, GET manifest, PATCH -> 200). Discovery must happen before
       the request is judged, not after a poller happens to run.
+    - ``discover=False`` looks only. PATCH uses it so that a refused request
+      never registers a page that was not listed.
     """
     manifest = load_canvas_manifest()
-    stem = page_id[:-5] if page_id.endswith('.html') and len(page_id) > 5 else page_id
+    stem = _page_stem(page_id)
     # page_id comes from a non-path URL segment (no '/'), so it cannot escape the
     # pages dir; a NUL byte would make is_file() raise, and '.'/'..'/'' are not
     # page ids. All of those are simply "no file".
@@ -1986,7 +2038,7 @@ def _resolve_page_entry_locked(page_id: str) -> tuple[dict, str | None, bool]:
     for key in (stem, page_id):
         if key in manifest['pages']:
             return manifest, key, file_on_disk
-    if file_on_disk:
+    if file_on_disk and discover:
         manifest = _sync_canvas_manifest_locked()
         for key in (stem, page_id):
             if key in manifest['pages']:
@@ -2011,6 +2063,185 @@ def _page_not_found(page_id: str, file_on_disk: bool):
     }), 404
 
 
+# What PATCH on a page saves.
+_PATCHABLE_PAGE_FIELDS = (
+    'display_name', 'description', 'category', 'tags', 'starred', 'is_public', 'is_locked',
+    'icon', 'style', 'deliver_to_owner', 'voice_aliases',
+)
+# Names a manifest entry carries that PATCH does not set (a caller that sends a
+# record back, or a legacy script, includes them). Skipped and named in `ignored`.
+# Any name in neither list is a typo and is refused.
+_UNSAVED_PAGE_FIELDS = (
+    'filename', 'title', 'file', 'id', 'created', 'created_at', 'added', 'modified',
+    'last_modified', 'access_count', 'icon_gen_failed_at', 'visibility_changed_at',
+    'visibility_note', _HOLD_MARK,
+)
+_TEXT_PAGE_FIELDS = ('display_name', 'description', 'category', 'icon', 'style')
+_ECHO_MAX_NAMES = 20
+_ECHO_MAX_NAME_LEN = 64
+
+
+def _page_patch_refusal(data, page: dict) -> tuple[dict, int] | None:
+    """Why this PATCH must be refused, as ``(body, status)``, or None. Writes nothing."""
+    # A body that did not parse (bad JSON, or no JSON Content-Type) is None
+    # here and is refused: answering "ok" would drop every field in it.
+    if not isinstance(data, dict):
+        return {'error': 'Request body must be a JSON object.', 'code': 'bad_request'}, 400
+
+    unknown = sorted(set(data) - set(_PATCHABLE_PAGE_FIELDS) - set(_UNSAVED_PAGE_FIELDS))
+    if unknown:
+        # Caller-supplied names: bound what is echoed back.
+        shown = [n if len(n) <= _ECHO_MAX_NAME_LEN else n[:_ECHO_MAX_NAME_LEN] + '...'
+                 for n in unknown[:_ECHO_MAX_NAMES]]
+        more = f' (and {len(unknown) - len(shown)} more)' if len(unknown) > len(shown) else ''
+        return {
+            'error': f'Unknown field(s): {", ".join(shown)}{more}. '
+                     f'Accepted fields: {", ".join(_PATCHABLE_PAGE_FIELDS)}.',
+            'code': 'unknown_field',
+            'field': shown[0],
+            'fields': shown,
+            'fields_total': len(unknown),
+        }, 400
+
+    # TYPE GATE, before any guard (#477 review, pre-existing on main). The
+    # lock and cooldown guards below test `data.get('is_public') is True`,
+    # but the field loop stored ANY value and the /pages/ gate reads it
+    # truthy — so {"is_public": 1}, "true", "no" or [1] from the agent key
+    # PUBLISHED A LOCKED PAGE with no cooldown. Security flags are booleans
+    # or the request is rejected; nothing below may see a non-bool.
+    for _flag in ('is_public', 'is_locked', 'deliver_to_owner'):
+        if _flag in data and not isinstance(data[_flag], bool):
+            return {
+                'error': f'{_flag} must be a JSON boolean (true/false), got {type(data[_flag]).__name__}.',
+                'code': 'invalid_type',
+                'field': _flag,
+            }, 400
+    for _name in _TEXT_PAGE_FIELDS:
+        if _name in data and not isinstance(data[_name], str):
+            return {
+                'error': f'{_name} must be a string, got {type(data[_name]).__name__}.',
+                'code': 'invalid_type',
+                'field': _name,
+            }, 400
+    if 'voice_aliases' in data:
+        aliases = data['voice_aliases']
+        if not isinstance(aliases, list) or not all(isinstance(a, str) for a in aliases):
+            return {
+                'error': 'voice_aliases must be a list of strings.',
+                'code': 'invalid_type',
+                'field': 'voice_aliases',
+            }, 400
+
+    # Admin identity — only a Clerk-authenticated admin may lock/unlock pages
+    # or flip visibility on a locked page. Resolve from g.clerk_user_id (set
+    # by require_auth) — never trust the agent key for these mutations.
+    from services.auth import is_admin_user
+    is_admin = is_admin_user(getattr(g, 'clerk_user_id', None))
+
+    # Guard: locked pages — visibility can only be changed by an admin.
+    # The unauthenticated path is already 401'd by require_auth (SEC-2 fix in
+    # app.py); this guard is defense-in-depth and blocks the agent key too.
+    # Only the UNSAFE direction is blocked: making a page PUBLIC needs an admin.
+    # Making a page PRIVATE is always allowed — an agent that realises it exposed
+    # something must never be prevented from closing it.
+    #
+    # ABSENT KEY = LOCKED (fail closed) — kept from e3b9c5e (2026-08-29), on
+    # purpose. Every path in THIS app now writes is_locked explicitly
+    # (creation + discovery, #477), so an absent key can only come from an
+    # entry registered by something outside the app (a host-side script, a
+    # hand edit) or from before the key existed; those are not this
+    # container's agent's deliverables and no admin ever chose to unlock
+    # them. Flipping the default would silently unlock every such entry
+    # (measured 2026-10-14 across 24 tenants: 196 key-absent of 2131, 0 of
+    # them lacking a filename). What #477 DOES require is that the refusal
+    # names the real cause — lock vs absent key, never "auth" — and how to
+    # clear it.
+    if data.get('is_public') is True and page.get('is_locked', True) and not is_admin:
+        lock_recorded = page.get('is_locked')  # True, or None when absent
+        if 'is_locked' in page:
+            return {
+                'error': 'This page is admin-locked. It can only be made public by an admin '
+                         '(admin dashboard → Canvas → unlock). This is an authorization '
+                         'state, not a credential problem — no token or key will open it; '
+                         'ask the admin to unlock the page.',
+                'code': 'page_locked',
+                'is_locked': lock_recorded,
+                'lock_source': 'explicit',
+                'how_to_unlock': 'admin: PATCH {"is_locked": false} with a Clerk admin session, '
+                                 'or toggle the lock in the admin dashboard',
+            }, 403
+        return {
+            'error': 'This page has no is_locked key in the manifest (it was registered '
+                     'outside the app) and is treated as LOCKED until an admin sets it. '
+                     'This is an authorization state, not a credential problem — no token '
+                     'or key will open it; ask the admin to unlock the page.',
+            'code': 'page_lock_unset',
+            'is_locked': None,
+            'lock_source': 'absent_key',
+            'how_to_unlock': 'admin: PATCH {"is_locked": false} with a Clerk admin session, '
+                             'or set "is_locked": false on the manifest entry',
+        }, 403
+
+    # Guard: only an admin may lock/unlock pages (never the agent).
+    if 'is_locked' in data and not is_admin:
+        return {
+            'error': 'Page lock status can only be changed from the admin dashboard.',
+            'code': 'admin_only',
+        }, 403
+
+    # Guard: the owner-delivery hold. The agent may set it (false); releasing a
+    # held page is an admin action, whoever set the hold.
+    if data.get('deliver_to_owner') is True and not is_admin:
+        return {
+            'error': 'deliver_to_owner can only be set to true from the admin dashboard. '
+                     'The agent may set false.',
+            'code': 'admin_only',
+            'field': 'deliver_to_owner',
+        }, 403
+
+    # Guard: reject is_public=True if page was created less than 30 seconds ago.
+    # Prevents agents from making pages public immediately on creation.
+    if data.get('is_public') is True:
+        created_str = page.get('created', '')
+        if created_str:
+            try:
+                created_dt = datetime.fromisoformat(created_str.replace('Z', '+00:00'))
+                # Compare like with like: naive values come from datetime.now() on this
+                # same clock; tz-aware ones (meshy, custom faces) against aware UTC.
+                now = datetime.now(timezone.utc) if created_dt.tzinfo else datetime.now()
+                age_seconds = (now - created_dt).total_seconds()
+                if age_seconds < 30:
+                    return {
+                        'error': 'Cannot make a page public within 30 seconds of creation. '
+                                 'Wait a moment and try again.',
+                        'code': 'publish_cooldown',
+                        'age_seconds': round(age_seconds, 1),
+                        'retry_after_seconds': round(30 - age_seconds, 1),
+                    }, 429
+            except (ValueError, TypeError):
+                # FAIL CLOSED: an unparseable 'created' must not become a free pass
+                # past the cooldown. Previously this allowed the change through.
+                return {
+                    'error': 'Cannot verify page age; refusing to make public.',
+                    'code': 'created_unverifiable',
+                    'created': created_str,
+                }, 409
+
+    return None
+
+
+def _unlisted_page_preview(manifest: dict, stem: str) -> dict:
+    """The flags discovery would give a page with no entry yet, to judge a PATCH without writing."""
+    phantom = manifest['pages'].get(f'{stem}.html')
+    if phantom is not None:
+        return phantom
+    try:
+        created = datetime.fromtimestamp((CANVAS_PAGES_DIR / f'{stem}.html').stat().st_ctime).isoformat()
+    except OSError:
+        created = ''
+    return {'is_locked': False, 'created': created}
+
+
 @canvas_bp.route('/api/canvas/manifest/page/<page_id>', methods=['GET', 'PATCH', 'DELETE'])
 def handle_page_metadata(page_id):
     """Get, update, or delete page metadata.
@@ -2031,12 +2262,13 @@ def handle_page_metadata(page_id):
 
     # PATCH/DELETE — hold lock to prevent concurrent manifest clobbering
     with _manifest_lock:
-        manifest, key, file_on_disk = _resolve_page_entry_locked(page_id)
-        if key is None:
+        patching = request.method == 'PATCH'
+        manifest, key, file_on_disk = _resolve_page_entry_locked(page_id, discover=not patching)
+        if key is None and not (patching and file_on_disk):
             return _page_not_found(page_id, file_on_disk)
-        page_id = key
 
         if request.method == 'DELETE':
+            page_id = key
             page = manifest['pages'][page_id]
             filename = page.get('filename')
             page_title = page.get('display_name', page_id)
@@ -2104,115 +2336,48 @@ def handle_page_metadata(page_id):
             return jsonify({'status': 'ok', 'message': 'Page archived', 'page_id': page_id, 'title': page_title})
 
         # PATCH — update metadata
-        data = request.get_json(silent=True) or {}
-        if not isinstance(data, dict):
-            return jsonify({'error': 'Request body must be a JSON object', 'code': 'bad_request'}), 400
+        data = request.get_json(silent=True)
+        if data is None and not (request.content_length or request.get_data()):
+            data = {}
+
+        # MAKING A PAGE PRIVATE IS NEVER REFUSED. is_public=false is saved before
+        # anything else in the request is judged: a typo, a wrong type, a field
+        # that needs an admin or a missing Content-Type must not leave it public.
+        sent = data if isinstance(data, dict) else request.get_json(force=True, silent=True)
+        made_private = isinstance(sent, dict) and sent.get('is_public') is False
+        if made_private:
+            stem = _page_stem(page_id)
+            entries = [manifest['pages'][k] for k in (stem, f'{stem}.html') if k in manifest['pages']]
+            for entry in entries:
+                entry['is_public'] = False
+            # No entry at all = already private to the /pages/ gate; nothing to write.
+            if entries and not save_canvas_manifest(manifest):
+                return jsonify({'status': 'error', 'error': 'manifest write failed — see server log'}), 500
+
+        def refused(refusal):
+            body, status = refusal
+            if made_private:
+                body['applied'] = ['is_public']
+                body['error'] += ' Only is_public=false was applied: the page is private.'
+            else:
+                body['error'] += ' Nothing was saved.'
+            return jsonify(body), status
+
+        if key is None:
+            # On disk but not listed: judge first, register only an accepted request.
+            refusal = _page_patch_refusal(data, _unlisted_page_preview(manifest, _page_stem(page_id)))
+            if refusal:
+                return refused(refusal)
+            manifest, key, file_on_disk = _resolve_page_entry_locked(page_id)
+            if key is None:
+                return _page_not_found(page_id, file_on_disk)
+        page_id = key
         page = manifest['pages'][page_id]
+        refusal = _page_patch_refusal(data, page)
+        if refusal:
+            return refused(refusal)
 
-        # TYPE GATE, before any guard (#477 review, pre-existing on main). The
-        # lock and cooldown guards below test `data.get('is_public') is True`,
-        # but the field loop stored ANY value and the /pages/ gate reads it
-        # truthy — so {"is_public": 1}, "true", "no" or [1] from the agent key
-        # PUBLISHED A LOCKED PAGE with no cooldown. Security flags are booleans
-        # or the request is rejected; nothing below may see a non-bool.
-        for _flag in ('is_public', 'is_locked'):
-            if _flag in data and not isinstance(data[_flag], bool):
-                return jsonify({
-                    'error': f'{_flag} must be a JSON boolean (true/false), got {type(data[_flag]).__name__}',
-                    'code': 'invalid_type',
-                    'field': _flag,
-                }), 400
-
-        # Detect agent requests (X-Agent-Key header) vs admin requests (Clerk JWT)
-        _agent_api_key = os.getenv('AGENT_API_KEY', '').strip()
-        is_agent_request = bool(_agent_api_key and request.headers.get('X-Agent-Key') == _agent_api_key)
-
-        # Admin identity — only a Clerk-authenticated admin may lock/unlock pages
-        # or flip visibility on a locked page. Resolve from g.clerk_user_id (set
-        # by require_auth) — never trust the agent key for these mutations.
-        from services.auth import is_admin_user
-        is_admin = is_admin_user(getattr(g, 'clerk_user_id', None))
-
-        # Guard: locked pages — visibility can only be changed by an admin.
-        # The unauthenticated path is already 401'd by require_auth (SEC-2 fix in
-        # app.py); this guard is defense-in-depth and blocks the agent key too.
-        # Only the UNSAFE direction is blocked: making a page PUBLIC needs an admin.
-        # Making a page PRIVATE is always allowed — an agent that realises it exposed
-        # something must never be prevented from closing it.
-        #
-        # ABSENT KEY = LOCKED (fail closed) — kept from e3b9c5e (2026-08-29), on
-        # purpose. Every path in THIS app now writes is_locked explicitly
-        # (creation + discovery, #477), so an absent key can only come from an
-        # entry registered by something outside the app (a host-side script, a
-        # hand edit) or from before the key existed; those are not this
-        # container's agent's deliverables and no admin ever chose to unlock
-        # them. Flipping the default would silently unlock every such entry
-        # (measured 2026-10-14 across 24 tenants: 196 key-absent of 2131, 0 of
-        # them lacking a filename). What #477 DOES require is that the refusal
-        # names the real cause — lock vs absent key, never "auth" — and how to
-        # clear it.
-        if data.get('is_public') is True and page.get('is_locked', True) and not is_admin:
-            lock_recorded = page.get('is_locked')  # True, or None when absent
-            if 'is_locked' in page:
-                return jsonify({
-                    'error': 'This page is admin-locked. It can only be made public by an admin '
-                             '(admin dashboard → Canvas → unlock). This is an authorization '
-                             'state, not a credential problem — no token or key will open it; '
-                             'ask the admin to unlock the page.',
-                    'code': 'page_locked',
-                    'is_locked': lock_recorded,
-                    'lock_source': 'explicit',
-                    'how_to_unlock': 'admin: PATCH {"is_locked": false} with a Clerk admin session, '
-                                     'or toggle the lock in the admin dashboard',
-                }), 403
-            return jsonify({
-                'error': 'This page has no is_locked key in the manifest (it was registered '
-                         'outside the app) and is treated as LOCKED until an admin sets it. '
-                         'This is an authorization state, not a credential problem — no token '
-                         'or key will open it; ask the admin to unlock the page.',
-                'code': 'page_lock_unset',
-                'is_locked': None,
-                'lock_source': 'absent_key',
-                'how_to_unlock': 'admin: PATCH {"is_locked": false} with a Clerk admin session, '
-                                 'or set "is_locked": false on the manifest entry',
-            }), 403
-
-        # Guard: only an admin may lock/unlock pages (never the agent).
-        if 'is_locked' in data and not is_admin:
-            return jsonify({
-                'error': 'Page lock status can only be changed from the admin dashboard.',
-                'code': 'admin_only',
-            }), 403
-
-        # Guard: reject is_public=True if page was created less than 30 seconds ago.
-        # Prevents agents from making pages public immediately on creation.
-        if data.get('is_public') is True:
-            created_str = page.get('created', '')
-            if created_str:
-                try:
-                    created_dt = datetime.fromisoformat(created_str.replace('Z', '+00:00'))
-                    # Compare like with like: naive values come from datetime.now() on this
-                    # same clock; tz-aware ones (meshy, custom faces) against aware UTC.
-                    now = datetime.now(timezone.utc) if created_dt.tzinfo else datetime.now()
-                    age_seconds = (now - created_dt).total_seconds()
-                    if age_seconds < 30:
-                        return jsonify({
-                            'error': 'Cannot make a page public within 30 seconds of creation. '
-                                     'Wait a moment and try again.',
-                            'code': 'publish_cooldown',
-                            'age_seconds': round(age_seconds, 1),
-                            'retry_after_seconds': round(30 - age_seconds, 1),
-                        }), 429
-                except (ValueError, TypeError):
-                    # FAIL CLOSED: an unparseable 'created' must not become a free pass
-                    # past the cooldown. Previously this allowed the change through.
-                    return jsonify({
-                        'error': 'Cannot verify page age; refusing to make public.',
-                        'code': 'created_unverifiable',
-                        'created': created_str,
-                    }), 409
-
-        for field in ['display_name', 'description', 'category', 'tags', 'starred', 'is_public', 'is_locked', 'icon', 'style']:
+        for field in _PATCHABLE_PAGE_FIELDS:
             if field in data:
                 old_category = page.get('category')
                 page[field] = data[field]
@@ -2235,9 +2400,15 @@ def handle_page_metadata(page_id):
                     if page_id not in manifest['categories'][new_cat]['pages']:
                         manifest['categories'][new_cat]['pages'].append(page_id)
 
+        if 'deliver_to_owner' in data:
+            _mark_held_page(page)
         if not save_canvas_manifest(manifest):
             return jsonify({'status': 'error', 'error': 'manifest write failed — see server log'}), 500
-        return jsonify({'status': 'ok', 'page': page})
+        answer = {'status': 'ok', 'page': page}
+        ignored = sorted(set(data) & set(_UNSAVED_PAGE_FIELDS))
+        if ignored:
+            answer['ignored'] = ignored
+        return jsonify(answer)
 
 
 @canvas_bp.route('/api/canvas/manifest/category', methods=['GET', 'POST', 'PATCH'])
