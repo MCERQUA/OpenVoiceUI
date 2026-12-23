@@ -20,8 +20,8 @@
  */
 
 import { SongContext } from './song-context.js?v=1';
-import { Choreo, feelOf } from './choreo.js?v=4';
-import { Performer } from './perform.js?v=3';
+import { Choreo, feelOf } from './choreo.js?v=5';
+import { Performer } from './perform.js?v=4';
 import { CLIPS, dancesFor, tempoOf } from './dances.js?v=1';
 
 
@@ -304,7 +304,7 @@ export class MusicDance {
     this.beatPulse = 0;        // sharp 1->0 impulse per beat
     this.wordPulse = 0;        // sharp 1->0 impulse per word onset
     this.lastWordId = -1;
-    this.singAmp = 0;
+    this.singAmp = 0; this.midHi = 0; this.midLo = 0; this.singer = false;
     this.currentWord = '';
     this.currentLine = '';
     this.lyricSource = 'none';
@@ -549,9 +549,13 @@ export class MusicDance {
     } else {
       let targetSing = lyr.singAmp;
       // When no lyric timings exist at all on a vocal-mid guitar/chill track after intro, give a gentle subtle hum only on high mid peaks
-      if (this.lyricSource === 'none' && this.phase !== 'intro' && this.style === 'guitar' && tel.mid > 0.38) {
+      if (this.lyricSource === 'none' && !this.song.cues && this.phase !== 'intro' && this.style === 'guitar' && tel.mid > 0.38) {
         targetSing = clamp((tel.mid - 0.32) * 0.85, 0, 0.42);
       }
+      // a song with a singer but without word times: the mouth follows the rise and fall of the voice's range, closed in solos
+      const own = this.song.cues && this.song.cues.instruments; this.singer = this.lyricSource === 'none' && !!own && own.vocals > 0.4;
+      const m = Number(tel.mid) || 0; this.midHi = Math.max(m, this.midHi + (m - this.midHi) * Math.min(1, dt * 0.9)); this.midLo = Math.min(m, this.midLo + (m - this.midLo) * Math.min(1, dt * 0.9));
+      if (this.singer) { const x = this.midHi - this.midLo > 0.03 ? (m - this.midLo) / (this.midHi - this.midLo) : 0; const nw = this.song.now, noVoice = nw.lead || (nw.section >= 0 && /^(solo|instrumental|breakdown)$/.test(nw.kind)); targetSing = this.phase !== 'instrumental' || noVoice || m < 0.08 ? 0 : x > 0.3 ? 0.2 + 0.7 * x : 0.1; }
       this.singAmp += (targetSing - this.singAmp) * Math.min(1, dt * 16);
       this._publishMouth(this.singAmp > 0.03 ? this.singAmp : 0);
     }

@@ -23,10 +23,16 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
   model is really returned to the OS after the idle unload, and `PARAKEET_WARM_ON_START=0` so a restart no longer loads ~2 GB
   before anyone asks (first request loads it).
 - The chat's plus menu, the connector window it opens and their messages show above the chat panel. They opened behind it.
+- 3D JamBot's hands touch what they are meant to touch: a clap is two flat palms that meet and part on the beat, and a hand on the
+  hip lies on his jacket. His body is solid for his hands. He also sings songs that have no word times, when their sheet knows a singer.
+- Songs can be managed in a popup in the music player: search, select several, move them to a playlist or to "Other", rename, delete.
+  Nothing is erased: a deleted song goes to "Deleted" and can be put back. "Other" songs stay out of the library and of shuffle.
+  Saving song details is safe when several things happen at once, and a late download no longer overwrites a song or its new title.
 - 3D JamBot ("AI Eyes Character") dances what real dancers danced: recorded dances (CC BY 4.0, credit in
   `src/face/mascot/NOTICE-dances.md`) are chosen by the song's style, energy and tempo, start at the song's place in the bar and
   stay on its beat. While his hands perform the words a recorded dancer's hips and legs keep moving underneath. The three earlier
-  clips are no longer used. The dances load after he is on screen; without them he dances his own moves as before.
+  clips are no longer used. The dances load after he is on screen; without them he dances his own moves as before. "Push it" in a
+  lyric gets its hip pop, which is also one of his own dance moves.
 - Repository organization pass: root docs moved into `docs/`, stale duplicates moved into
   `archive/`, README rewritten, community files added (Code of Conduct, this changelog,
   `.editorconfig`, issue-template config). See [docs/REPO-ORGANIZATION.md](docs/REPO-ORGANIZATION.md).

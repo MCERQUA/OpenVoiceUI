@@ -36,6 +36,7 @@ def _play(names, each=90, **sc):
 @pytest.fixture(scope="module")
 def runs():
     jobs = {(k, w): (n, {"noArms": not w}) for k, n in (("dances", DANCES), ("gestures", tuple("g:" + g for g in GESTURES))) for w in (True, False)}
+    jobs["dances", "arms only"] = (DANCES, {"noContact": True})
     with ThreadPoolExecutor(4) as ex:
         return {k: f.result() for k, f in {k: ex.submit(_play, n, **kw) for k, (n, kw) in jobs.items()}.items()}
 
@@ -119,7 +120,7 @@ def test_elbows_fold_like_hinges(runs):
 
 
 def test_the_arm_layer_leaves_elbows_and_hands_where_the_dance_put_them(runs):
-    a, b = runs["dances", True]["pos"], runs["dances", False]["pos"]
+    a, b = runs["dances", "arms only"]["pos"], runs["dances", False]["pos"]      # hands that touch (contact.js) are moved on purpose: rev16
     for j in ("LeftForeArm", "RightForeArm", "LeftHand", "RightHand"):
         assert max(sum((x - y) ** 2 for x, y in zip(p, q)) ** 0.5 for p, q in zip(a[j], b[j])) < 0.002, j
 

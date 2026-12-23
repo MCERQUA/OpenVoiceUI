@@ -419,7 +419,9 @@ def create_app(config_override: dict = None):
             # Read-only public prefixes: GET/HEAD/OPTIONS bypass auth (config lists
             # loaded before Clerk init); write methods fall through to the auth
             # path below (agent key or Clerk session required).
-            if request.method in ('GET', 'HEAD', 'OPTIONS') and any(
+            # The song manager's view (own playlists, deleted songs) is not a public track
+            # list: it needs the same login as the changes made from it.
+            if request.method in ('GET', 'HEAD', 'OPTIONS') and path.rstrip('/') != '/api/music/manage' and any(
                 path.startswith(p) for p in _PUBLIC_READ_PREFIXES
             ):
                 _read_actions = _PUBLIC_READ_ACTIONS.get(path.rstrip('/'))

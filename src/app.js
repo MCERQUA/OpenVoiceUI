@@ -8,6 +8,7 @@
  */
 import { inject } from './ui/AppShell.js';
 import { enableMusicPanelDrag } from './ui/music-panel-drag.js';
+import { createSongManager } from './ui/SongManager.js';
 import { initUpdateChecker } from './ui/UpdateBanner.js';
 import { connectAiradio } from './shell/airadio-bridge.js';
 import { safeRedirectTarget } from './core/safeRedirect.js';
@@ -1230,6 +1231,8 @@ connectAiradio();
                 // Initialize timeline seek bar
                 this._initTimeline();
 
+                this._initSongManager();
+
                 console.log('MusicModule ready with crossfade support');
             },
 
@@ -1247,7 +1250,7 @@ connectAiradio();
 
                 // Crossfading into a local track — dismiss any SC/BC embed first
                 this._clearExternalEmbed();
-                if (this.currentPlaylist === 'external') this.currentPlaylist = 'library';
+                if (this.currentPlaylist === 'external') this.currentPlaylist = 'all';
 
                 this.crossfadeInProgress = true;
                 const outgoing = this.activeAudio === 1 ? this.audio1 : this.audio2;
@@ -1337,6 +1340,108 @@ connectAiradio();
                 }
             },
 
+            // --- Song manager popup ---
+            _songs: null,
+
+            _initSongManager() {
+                this._songs = createSongManager({
+                    base: CONFIG.serverUrl,
+                    audios: [this.audio1, this.audio2],
+                    currentSrc: () => this.audio.getAttribute('src') ? this.audio.src : '',
+                    isPlaying: () => !this.audio.paused,
+                    playSong: (song) => this.playSong(song),
+                    pauseSong: () => { if (!this.audio.paused) this.togglePlay(); },
+                    resumeSong: () => { if (this.audio.paused) this.togglePlay(); },
+                    onRemoved: (songs) => this._onSongsDeleted(songs),
+                    onPlaylists: (playlists) => this._fillPlaylistSelect(playlists),
+                });
+            },
+
+            openSongs() {
+                this._songs?.open();
+            },
+
+            _fillPlaylistSelect(playlists) {
+                const select = document.getElementById('playlist-select');
+                if (!select) return;
+                const choices = playlists.filter(p => p.kind !== 'deleted');
+                select.replaceChildren(...choices.map(p => new Option(p.name, p.id)));
+                const current = this.currentPlaylist;
+                if (choices.some(p => p.id === current)) {
+                    select.value = current;
+                } else if (String(current).startsWith('pl_')) {
+                    // the chosen playlist was deleted
+                    this.currentPlaylist = select.value = 'all';
+                } else {
+                    select.value = 'all';
+                }
+            },
+
+            // Play exactly this song (from the Songs popup). Called inside the tap, so
+            // phones allow the sound to start.
+            async playSong(song) {
+                this._clearExternalEmbed();
+                const playId = ++this._playId;
+                if (this.currentTrack) {
+                    this.trackHistory.push(this.currentTrack);
+                    if (this.trackHistory.length > 20) this.trackHistory.shift();
+                }
+                this.audio.pause();
+                this.audio.src = new URL(song.url, new URL(CONFIG.serverUrl || '/', location.href)).href;
+                this.audio.volume = this.volume;
+                try {
+                    await this.audio.play();
+                } catch (e) {
+                    if (e.name === 'AbortError') return;
+                    throw e;
+                }
+                if (playId !== this._playId) return;
+                this.isPlaying = true;
+                this.currentTrack = song.filename;
+                this.currentMetadata = { ...song, playlist: song.source };
+                this.button.classList.add('active');
+                this.panel.classList.add('playing');
+                this.trackName.textContent = song.title || song.filename;
+                this._syncPlayButtons(true);
+                if (this.panelState === 'closed') this.openPanel();
+                if (VisualizerModule.enabled) {
+                    await VisualizerModule.setupAnalyser();
+                    VisualizerModule.startAnimation();
+                }
+                // Tell the server what is on, so the assistant knows.
+                const url = new URL(`${CONFIG.serverUrl}/api/music`, location.href);
+                url.searchParams.set('action', 'play');
+                url.searchParams.set('playlist', song.place === 'other' ? 'other' : song.source);
+                url.searchParams.set('track', song.filename);
+                url.searchParams.set('preview', '1');   // listening is not switching lists
+                fetch(url).catch(() => {});
+            },
+
+            // A deleted song must not keep playing: go on if autoplay is on, else stop.
+            _onSongsDeleted(songs) {
+                if (!this.audio.getAttribute('src')) return;
+                const path = (u) => {
+                    try { return decodeURIComponent(new URL(u, location.href).pathname); } catch (_) { return ''; }
+                };
+                const now = path(this.audio.src);
+                this.trackHistory = this.trackHistory.filter(f => !songs.some(s => s.filename === f));
+                const name = now.split('/').pop();
+                if (!songs.some(s => path(s.url) === now || (s.onlyCopy && s.filename === name))) return;
+                const wasPlaying = !this.audio.paused;
+                ++this._playId;
+                this.audio.pause();
+                this.audio.removeAttribute('src');
+                this.audio.load();
+                this.isPlaying = false;
+                this.currentTrack = null;
+                this.currentMetadata = null;
+                this.trackName.textContent = '-';
+                this.panel.classList.remove('playing');
+                this._syncPlayButtons(false);
+                VisualizerModule.stopAnimation();
+                if (wasPlaying && VisualizerModule.autoplayEnabled) this.play();
+            },
+
             // --- Panel state management ---
             togglePanel() {
                 if (this.panelState === 'closed') {
@@ -1384,6 +1489,7 @@ connectAiradio();
                     this.panelState = 'full';
                 }
                 this._startTimeline();
+                this._songs?.refreshPlaylists();
                 // Wait for CSS transition to settle before measuring height
                 requestAnimationFrame(() => this._adjustOverlayPanels());
             },
@@ -1426,13 +1532,13 @@ connectAiradio();
                 // Switching to library/generated — tear down any SC/BC external embed
                 // that may still be on-screen from a prior [SOUNDCLOUD:...] / [BANDCAMP:...]
                 this._clearExternalEmbed();
-                if (this.currentPlaylist === 'external') this.currentPlaylist = 'library';
+                if (this.currentPlaylist === 'external') this.currentPlaylist = 'all';
 
                 const playId = ++this._playId;
                 try {
                     const url = new URL(`${CONFIG.serverUrl}/api/music`);
                     url.searchParams.set('action', 'play');
-                    url.searchParams.set('playlist', this.currentPlaylist || 'generated');
+                    url.searchParams.set('playlist', this.currentPlaylist || 'all');
                     if (trackName) url.searchParams.set('track', trackName);
 
                     const response = await fetch(url);
@@ -1923,15 +2029,15 @@ connectAiradio();
                 }).join('\n');
             },
 
-            // Playlist support
-            currentPlaylist: 'generated',
+            // Playlist support: 'all', 'other', an own playlist id, or the older 'library' / 'generated'
+            currentPlaylist: 'all',
 
             async switchPlaylist(playlist) {
                 console.log('Switching playlist to:', playlist);
                 this.currentPlaylist = playlist;
                 // Reload metadata for new playlist
                 try {
-                    const response = await fetch(`${CONFIG.serverUrl}/api/music?action=list&playlist=${playlist}`);
+                    const response = await fetch(`${CONFIG.serverUrl}/api/music?action=list&playlist=${encodeURIComponent(playlist)}`);
                     const data = await response.json();
                     this.metadata = data.tracks || [];
                     console.log('Playlist switched, loaded', this.metadata.length, 'tracks');

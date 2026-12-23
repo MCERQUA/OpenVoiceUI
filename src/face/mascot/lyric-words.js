@@ -33,6 +33,7 @@ export const CONCEPTS = {
   clean: T('brush smooth', 1.3, 'clean clear fresh smooth polish neat tidy dust'),
   go: T('run launch', 1.25, 'run ran go goes move moving rush hustle chase race sprint hurry march accelerate speed', 'stop'),
   fast: T('snap run', 1.3, 'fast quick faster swift instant flash rapid'),
+  pushit: T('pushIt', 2, 'push-it'),
   send: T('push launch', 1.4, 'push send sent deliver release publish press forward ahead force shove'),
   ship: T('launch', 1.5, 'ship launch fly flew flight rocket plane wing takeoff shipped'),
   deploy: T('burst', 1.5, 'deploy explode burst bang boom blast pop spread scatter'),
@@ -99,6 +100,7 @@ export const CONCEPTS = {
 
 /** two or three words that mean something else together; checked before the single words */
 export const IDIOMS = {
+  'push it': 'pushit', 'pushing it': 'pushit', "pushin' it": 'pushit', 'pushed it': 'pushit',
   'look back': 'back', 'looked back': 'back', 'looking back': 'back', 'right here': 'here', 'right now': 'here', 'come back': 'come', 'comes back': 'come', 'came back': 'come', 'hands up': 'raise', 'hand up': 'raise', 'put your hands': 'raise',
   'hold on': 'stop', 'hold up': 'stop', 'let go': 'away', 'wake up': 'up', 'woke up': 'up', 'stand up': 'up', 'get up': 'up', 'no more': 'no', 'turn up': 'raise', 'turn it up': 'raise', 'shut down': 'close', 'slow down': 'calm',
   'step back': 'back', 'blow up': 'deploy', 'heavy lift': 'heavy', 'take off': 'ship', 'took off': 'ship', 'lit up': 'light', 'light up': 'light', 'over again': 'round', 'to the left': 'there',
