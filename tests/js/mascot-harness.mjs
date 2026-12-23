@@ -148,7 +148,7 @@ for (let k = 0; k < lead + meas; k++) {
     body.readClip(); const lw = loop.getEffectiveWeight(), P = pose.fade(pose.copy(blended, dance.pose || pose.zero(still)), dance.pose ? dance.danceW : 0);
     if (!sc.bare) body.apply(P, dt, { clip: rig.cap && rig.cap.e > 0.002 && rig.cap.cur ? rig.cap.cur.getClip().name : '', fading: lw > 0.02 && lw < 0.98, arms: 1 });
     if (!sc.bare && dance.performer) dance.performer.applyFingers(body, P, dance.danceW);
-    if (arms) { model.updateMatrixWorld(true); if (sc.fresh) for (const a of arms.arms) before[a.s] = [a.up, a.lo, a.hd, a.th].map((b) => [b, b.quaternion.clone()]); arms.update(dt); if (sc.fresh) (out.fresh || (out.fresh = [])).push(fresh()); }
+    if (arms) { model.updateMatrixWorld(true); if (sc.fresh) for (const a of arms.arms) before[a.s] = [a.up, a.lo, a.hd, a.th].map((b) => [b, b.quaternion.clone()]); arms.update(dt); if (sc.twice) arms.update(0, true); if (sc.fresh) (out.fresh || (out.fresh = [])).push(fresh()); }
     if (sc.arms) { model.updateMatrixWorld(true); (out.joints || (out.joints = [])).push(readArms()); }
     (out.move || (out.move = [])).push(dance.choreo.move);
   } else if (dance.danceW > 0.004) dance.applyPose(rig, X, Y, Z);

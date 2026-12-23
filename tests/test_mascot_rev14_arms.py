@@ -86,6 +86,13 @@ def test_a_big_turn_leaves_no_trace_in_the_next_move(shuffled):
             assert _longest([x[side] > 40 for x in r["fresh"]]) <= 6, (seed, side)
 
 
+def test_a_second_pass_changes_nothing_when_nothing_was_moved(runs):
+    # the engine puts the arms right once more after it cleared the monitor; palms, wrists and thumbs may not move on by that
+    a, b = runs["dances", True]["joints"], _play(DANCES, twice=True)["joints"]
+    for k, tol in (("wrist", 0.5), ("turn", 0.5), ("thumb", 0.1)):
+        assert max(abs(x - y) for f, g in zip(a, b) for x, y in zip(f[k], g[k])) < tol, k
+
+
 def test_a_turn_no_wrist_can_do_is_left_out():
     out = _node(
         f"""
@@ -93,8 +100,8 @@ import {{ palmTurn, LIMITS }} from 'file://{MASCOT}/limbs.js';
 import assert from 'node:assert/strict';
 const D = Math.PI / 180, at = (d) => palmTurn(d * D) / D;
 for (const d of [0, 20, -45, 60]) assert.ok(Math.abs(at(d) - d) < 1.5, 'what a wrist can do is done: ' + d);
-assert.ok(at(100) > 75 && at(-100) < -75, 'held at the limit');
-for (const d of [165, 175, 180, -179, -165]) assert.ok(Math.abs(at(d)) < 10, 'left out: ' + d + ' gives ' + at(d));
+assert.ok(at(100) > 75 && at(-125) < -80, 'held at the limit, an open palm stays open');
+for (const [d, most] of [[165, 20], [-165, 20], [174, 5], [180, 0.01], [-179, 1]]) assert.ok(Math.abs(at(d)) < most, 'left out: ' + d + ' gives ' + at(d));
 let worst = 0; for (let d = -180; d < 180; d++) {{ assert.ok(Math.abs(at(d)) <= LIMITS.twist); worst = Math.max(worst, Math.abs(at(d + 1) - at(d))); }}
 assert.ok(worst < 2.5 && Math.abs(at(180) - at(-180)) < 0.01, 'one smooth line all the way round: ' + worst);
 console.log('ROUND OK');

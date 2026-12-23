@@ -26,7 +26,7 @@ const soft = (r) => (r <= 0.7 ? r : 0.7 + 0.3 * Math.tanh((r - 0.7) / 0.3));
 const turnY = (q) => { let a = 2 * Math.atan2(q.y, q.w); if (a > Math.PI) a -= PI2; else if (a <= -Math.PI) a += PI2; return a; };
 /** The turn a forearm makes when `a` is asked for: as asked, softly held at the limit, and when more is asked than any wrist can do
  *  the turn is left out bit by bit, down to none straight behind (180). So the way round is one smooth line without a side to get stuck on. */
-export const palmTurn = (a) => { const m = Math.abs(a), l = LIMITS.twist * DEG; return Math.sign(a) * soft(m / l) * l * (1 - sstep(m, 105 * DEG, Math.PI)); };
+export const palmTurn = (a) => { const m = Math.abs(a), l = LIMITS.twist * DEG; return Math.sign(a) * soft(m / l) * l * (1 - sstep(m, 125 * DEG, Math.PI)); };
 
 /** share the weights of `bone` over [none, half, full] turn along its length; s0..s1 = where the turning happens */
 function shareWeights(mesh, bone, three, s0, s1, len) {
@@ -96,7 +96,7 @@ export class ArmLayer {
     let tw = turnY(rel);
     const S = rel.premultiply(q[6].setFromAxisAngle(Y, -tw)); if (S.w < 0) S.set(-S.x, -S.y, -S.z, -S.w);
     const sn = Math.hypot(S.x, S.z), ang = 2 * Math.atan2(sn, S.w) / DEG, fx = sn > 1e-6 ? ang * S.x / sn : 0, tz = sn > 1e-6 ? ang * S.z / sn : 0;
-    let r = Math.hypot(fx / L.flex, tz / L.tilt); const c = r > 1e-6 ? soft(r) / r : 1;
+    let r = Math.hypot(fx / L.flex, tz / L.tilt); const c = again ? (r > 1 ? 1 / r : 1) : r > 1e-6 ? soft(r) / r : 1;      // softened once, not twice
     tw = again ? a.at : palmTurn(tw);
     // a hand asked to be on the other side in one frame takes a moment to get there
     if (!again && a.live && dt > 0) { const m = 14 * dt; tw = a.at + clamp(tw - a.at, -m, m); } a.at = tw; a.live = true;
