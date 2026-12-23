@@ -96,3 +96,30 @@ def test_the_writer_itself_leaves_such_a_value_out_and_keeps_the_rest(tmp_path, 
     assert env.read_text() == 'A=1\n'
     assert _update_env_file(env, {'A': value, 'G': '7'}) is True
     assert env.read_text().split() == ['A=1', 'G=7']
+
+
+@pytest.mark.parametrize('b', [b for b in BREAKS if '\n' not in b])
+def test_saving_another_key_does_not_split_a_line_that_was_one(tmp_path, b):
+    """Compose reads such a line as one setting. It must stay one when the file is written again."""
+    from services.vault import _update_env_file
+    env = tmp_path / '.env'
+    env.write_bytes(f'# note\n\nOLD=x{b}{SECOND}\nA=1\n'.encode())
+    assert _update_env_file(env, {'A': '2'}) is True
+    assert env.read_bytes() == f'# note\n\nOLD=x{b}{SECOND}\nA=2\n'.encode()
+    assert _update_env_file(env, {'OLD': 'y'}) is True
+    assert env.read_bytes() == b'# note\n\nOLD=y\nA=2\n'
+
+
+@pytest.mark.parametrize('before, after', [(b'A=1\r\nB=2\r\n', b'A=9\nB=2\n'), (b'A=1', b'A=9\n'), (b'', b'A=9\n'), (b'A=1\n\n', b'A=9\n')])
+def test_ordinary_files_are_written_as_before(tmp_path, before, after):
+    from services.vault import _update_env_file
+    env = tmp_path / '.env'
+    env.write_bytes(before)
+    assert _update_env_file(env, {'A': '9'}) is True and env.read_bytes() == after
+
+
+def test_the_log_names_the_setting_that_was_left_out_and_never_its_value(tmp_path, caplog):
+    from services.vault import _update_env_file
+    _update_env_file(tmp_path / '.env', {'DEMO_KEY': f'secret\n{SECOND}', f'X\n{SECOND}': '1'})
+    text = '\n'.join(r.getMessage() for r in caplog.records)
+    assert 'DEMO_KEY' in text and 'secret' not in text and 'user_intruder' not in text
