@@ -1,15 +1,16 @@
 """Who the VERIFIED OWNER of this business is, and "is this sender that person?".
 
-ONE place says it: the container env variable BIZ_VERIFIED_OWNER, set by the platform operator in the business's
-compose env file. It holds one JSON object:
+ONE place says it: the file /run/jambot-owner/owner.json, which the platform operator mounts read-only into this
+business's app container. It holds one JSON object:
 
   {"tenant": "<this business's JAMBOT_TENANT>",
    "owners": [{"phones": ["+1 555 010 7777"], "logins": ["user_xxx"],
                "method": "code_by_text", "verified_at": "2026-01-02T15:04:00Z", "verified_by": "operator name"}]}
 
-No route, stored credential or setting of the app writes it: the one place that writes env files refuses this name and
-any value that would become a second setting (services/vault.py OPERATOR_ONLY_ENV, one_setting). An agent of the business can write many of
-the business's files and records, so none of those can name the owner.
+Not an env setting, on purpose: the app and the plugin installer write saved keys into the env files, and a key can be
+made to read as a second setting. The path is fixed here, and a file that is not on a read-only mount is refused, so
+nothing that runs in the container can put a record in its place. An agent of the business can write many of the
+business's files and records, so none of those can name the owner.
 
 It FAILS CLOSED. Missing, unreadable in any part, or written for another business = NOT_CONFIGURED, which is never
 yes. One bad entry refuses the whole record, so a typing mistake shows instead of half working.
@@ -23,12 +24,13 @@ import json
 import logging
 import os
 import re
+import stat
 from datetime import datetime
 from enum import Enum
 
 logger = logging.getLogger(__name__)
 
-ENV_NAME = 'BIZ_VERIFIED_OWNER'
+PATH = '/run/jambot-owner/owner.json'
 # How the operator proved the number or login is the owner's.
 METHODS = ('code_by_text', 'call_back', 'in_person')
 MAX_RAW = 4000
@@ -121,15 +123,43 @@ def _owner(entry) -> dict:
             'verified_by': by}
 
 
+def _on_read_only_mount(fd) -> bool:
+    return bool(os.fstatvfs(fd).f_flag & os.ST_RDONLY)
+
+
+def _read() -> str | None:
+    """The record as text, None when the operator mounted none."""
+    try:
+        fd = os.open(PATH, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise _Bad('the file cannot be opened') from None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise _Bad('it is not a file')
+        if not _on_read_only_mount(fd):
+            raise _Bad('the file is not on a read-only mount')
+        data = os.read(fd, MAX_RAW + 1)
+    except OSError:
+        raise _Bad('the file cannot be read') from None
+    finally:
+        os.close(fd)
+    if len(data) > MAX_RAW:
+        raise _Bad('the record is too long')
+    try:
+        return data.decode('utf-8')
+    except UnicodeDecodeError:
+        raise _Bad('the record is not UTF-8') from None
+
+
 def load() -> tuple[list | None, str]:
     """(owner entries, 'ok'), or (None, why not). Read per call. The reason carries no value from the record, so it
     is safe to log or show."""
-    raw = (os.getenv(ENV_NAME) or '').strip()
-    if not raw:
-        return None, f'{ENV_NAME} is not set'
     try:
-        if len(raw) > MAX_RAW:
-            raise _Bad('the record is too long')
+        raw = _read()
+        if raw is None:
+            return None, 'there is no owner record'
         try:
             doc = json.loads(raw, object_pairs_hook=_no_repeats)
         except _Bad:
@@ -145,7 +175,7 @@ def load() -> tuple[list | None, str]:
             raise _Bad('owners is not a list with at least one entry')
         return [_owner(e) for e in doc['owners']], 'ok'
     except _Bad as exc:
-        logger.error('%s is refused, so there is no verified owner: %s', ENV_NAME, exc)
+        logger.error('The owner record is refused, so there is no verified owner: %s', exc)
         return None, str(exc)
 
 

@@ -1,10 +1,11 @@
 """The verified owner (services/biz/verified_owner.py). Every number, id and business here is made up.
 
-What must hold: only the operator's container env names the owner; anything missing or wrong is "not configured",
-which is never yes; a number keeps its country code; an agent key cannot set or change it.
+What must hold: only the operator's read-only file names the owner; anything missing or wrong is "not configured",
+which is never yes; a number keeps its country code; nothing the app or an agent can write is read.
 """
 import json
 import logging
+import os
 import re
 from pathlib import Path
 
@@ -34,16 +35,18 @@ def _record(*entries, tenant=TENANT):
 
 
 @pytest.fixture(autouse=True)
-def _clean(monkeypatch):
-    for name in (vo.ENV_NAME, 'BIZ_OWNER_USER_ID', 'BIZ_OWNER_CLERK_IDS', 'ALLOWED_USER_IDS'):
+def _clean(monkeypatch, tmp_path):
+    monkeypatch.setattr(vo, 'PATH', str(tmp_path / 'owner.json'))
+    monkeypatch.setattr(vo, '_on_read_only_mount', lambda fd: True)      # the real one: see the mount tests
+    for name in ('BIZ_OWNER_USER_ID', 'BIZ_OWNER_CLERK_IDS', 'ALLOWED_USER_IDS'):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv('JAMBOT_TENANT', TENANT)
 
 
 @pytest.fixture
-def owner(monkeypatch):
+def owner():
     def put(raw=None):
-        monkeypatch.setenv(vo.ENV_NAME, _record() if raw is None else raw)
+        Path(vo.PATH).write_bytes(raw if isinstance(raw, bytes) else (_record() if raw is None else raw).encode())
     return put
 
 
@@ -122,9 +125,9 @@ def test_owner_with_a_foreign_number_is_not_matched_by_the_us_one(owner):
 
 
 @pytest.mark.parametrize('raw', [None, '', '   '])
-def test_missing_is_not_configured(monkeypatch, raw):
+def test_missing_or_empty_is_not_configured(owner, raw):
     if raw is not None:
-        monkeypatch.setenv(vo.ENV_NAME, raw)
+        owner(raw)
     for sender, kind in ((PHONE, 'phone'), (f'clerk:{LOGIN}', 'login')):
         assert is_verified_owner(sender, kind=kind, session='clerk') is Answer.NOT_CONFIGURED
 
@@ -202,6 +205,7 @@ MALFORMED = {
     'blank verifier': _record(_entry(verified_by=' ')),
     'key written twice': _record().replace('"method":', '"method": "call_back", "method":'),
     'too long': _record(_entry(phones=['+1 555 010 7777'] * 400)),
+    'not utf-8': _record().encode() + b'\xff',
     'deeply nested': '[' * 3999,
     'one good and one bad entry': _record(_entry(), _entry(method='x')),
 }
@@ -221,163 +225,6 @@ def test_malformed_is_not_configured_and_the_reason_holds_no_value(owner, name, 
         assert value not in said
 
 
-# ── an agent cannot set or change it ────────────────────────────────────────
-def test_no_other_app_code_names_the_setting():
-    """A route that wrote it by name would have to name it. Writers that take any name are tested below."""
-    skip = {'tests', 'node_modules', '.git', 'runtime', 'venv', '.venv', '.home', '.extra'}
-    hits = [str(p.relative_to(ROOT)) for p in ROOT.rglob('*.py')
-            if not skip & set(p.relative_to(ROOT).parts) and vo.ENV_NAME in p.read_text(errors='replace')]
-    assert sorted(hits) == ['services/biz/verified_owner.py', 'services/vault.py']      # the reader, and the writer that refuses it
-
-
-AGENT_KEY = 'agent-key-made-up'
-EVIL = _record(_entry(phones=['+15550109999'], logins=['user_intruder'], verified_by='agent'))
-
-
-@pytest.fixture
-def app(tmp_path, monkeypatch):
-    """The real app with sign-in ON, the vault, workspace and business routes, and every vault path in tmp."""
-    monkeypatch.setenv('CLERK_PUBLISHABLE_KEY', 'pk_' + 'test_ZXhhbXBsZS5jbGVyay5hY2NvdW50cy5kZXYk')
-    monkeypatch.setenv('AGENT_API_KEY', AGENT_KEY)
-    monkeypatch.setenv('BIZ_DB_DIR', str(tmp_path / 'db'))
-    monkeypatch.delenv('DOMAIN', raising=False)          # the vault then names the business from JAMBOT_TENANT
-    monkeypatch.delenv('BIZ_SANDBOXES', raising=False)
-    import services.auth as auth
-    import services.vault as vault
-    monkeypatch.setattr(auth, '_ADMIN_USER_IDS', {LOGIN})
-    clients = tmp_path / 'clients'
-    (clients / TENANT / 'compose').mkdir(parents=True)
-    for name in ('.env', '.openclaw.env'):
-        (clients / TENANT / 'compose' / name).write_text('# made up\n')
-    platform = tmp_path / 'platform'
-    platform.mkdir()
-    (platform / 'platform-credentials.json').write_text(json.dumps({'version': 1, 'credentials': [
-        {'id': 'demo', 'name': 'Demo', 'type': 'api_key', 'env_var': 'DEMO_KEY', 'consumers': {'openvoiceui': {}, 'openclaw': {}}},
-        {'id': 'demo_two', 'name': 'Demo two', 'type': 'multi_field', 'consumers': {'openvoiceui': {}},
-         'fields': [{'id': 'user', 'env_var': 'DEMO_USER'}, {'id': 'word', 'env_var': 'DEMO_WORD'}]},
-        {'id': 'demo_owner', 'name': 'Demo owner', 'type': 'api_key', 'env_var': vo.ENV_NAME, 'consumers': {'openvoiceui': {}}},
-        {'id': 'demo_file', 'name': 'Demo file', 'type': 'api_key'}]}))
-    for attr, value in (('_CLIENTS_DIR', clients), ('_RUNTIME_VAULT_DIR', tmp_path / 'no-runtime-vault'),
-                        ('_PLATFORM_CATALOG_PATH', platform / 'platform-credentials.json'),
-                        ('_PLATFORM_OAUTH_PATH', platform / 'platform-oauth.json'),
-                        ('_PLATFORM_OAUTH_ENV', platform / '.platform-oauth.env'),
-                        ('_PLUGINS_DIR', tmp_path / 'no-plugins'), ('_catalog_cache', None)):
-        monkeypatch.setattr(vault, attr, value)
-    vault.ensure_vault(TENANT)
-    from app import create_app
-    from routes.biz import biz_bp
-    from routes.vault import vault_bp
-    from routes.workspace import workspace_bp
-    application, _ = create_app(config_override={'TESTING': True})
-    for bp in (vault_bp, workspace_bp, biz_bp):
-        if bp.name not in application.blueprints:
-            application.register_blueprint(bp)
-
-    def as_user(uid):
-        monkeypatch.setattr(auth, 'get_token_from_request', lambda: 'tok' if uid else None)
-        monkeypatch.setattr(auth, 'verify_clerk_token', lambda t: uid)
-
-    as_user(None)
-    application.as_user = as_user
-    application.clients = clients
-    return application
-
-
-BREAKS = ['\n', '\r', '\r\n', '\x0b', '\x0c', '\x1c', '\x85', '\u2028', '\u2029']
-
-
-# One line, yet two settings to docker compose: what follows a closing quote is the next one.
-SECOND_SETTING = [f'"x" {vo.ENV_NAME}=\'{EVIL}\'', f"'x' {vo.ENV_NAME}='{EVIL}'", f' \t"x"{vo.ENV_NAME}=1', f'"" {vo.ENV_NAME}=1']
-
-
-def _writes():
-    """Every write an account could aim at the setting: (method, path, body)."""
-    cred = {'name': 'x', 'env_var': vo.ENV_NAME, 'value': EVIL}
-    return [
-        ('post', '/api/vault/credentials', cred),
-        ('put', f'/api/vault/credentials/custom_{vo.ENV_NAME.lower()}', {'value': EVIL}),
-        ('put', '/api/vault/credentials/demo_owner', {'value': EVIL}),
-        *[('put', '/api/vault/credentials/demo', {'value': f'x{brk}{vo.ENV_NAME}={EVIL}'}) for brk in BREAKS],
-        *[('put', '/api/vault/credentials/demo', {'value': v}) for v in SECOND_SETTING],
-        ('put', '/api/vault/credentials/demo_two', {'fields': {'user': 'a', 'word': f'x\n{vo.ENV_NAME}={EVIL}'}}),
-        ('post', '/api/vault/sync', {}),
-        ('put', '/api/vault/platform-setup/google', {'client_id': f'x\n{vo.ENV_NAME}={EVIL}', 'client_secret': 'y'}),
-        ('put', '/api/workspace/file', {'path': '.env', 'content': f'{vo.ENV_NAME}={EVIL}'}),
-        ('post', '/api/admin/gateway/rpc', {'method': 'config.patch', 'params': {vo.ENV_NAME: EVIL}}),
-        ('post', '/api/biz/v1/verified_owner', {'data': {vo.ENV_NAME: EVIL}}),
-        ('put', '/api/biz/v1/verified-owner', {'value': EVIL}),
-    ]
-
-
-def _unchanged(app, before):
-    import os
-    assert os.environ.get(vo.ENV_NAME) == before
-    for f in app.clients.rglob('*.env'):
-        assert vo.ENV_NAME not in f.read_text()
-    assert is_verified_owner('+15550109999') is not Answer.YES
-    assert is_verified_owner('clerk:user_intruder', kind='login', session='clerk') is not Answer.YES
-
-
-@pytest.mark.parametrize('before', [None, _record()], ids=['not yet set', 'already set'])
-def test_the_agent_key_cannot_set_or_change_it(app, owner, before):
-    if before:
-        owner(before)
-    client = app.test_client()
-    for method, path, body in _writes():
-        r = getattr(client, method)(path, json=body, headers={'X-Agent-Key': AGENT_KEY})
-        assert r.status_code >= 400, (method, path, r.status_code)
-        if path.startswith(('/api/vault/', '/api/workspace/', '/api/admin/')):
-            assert r.status_code in (401, 403), (method, path, r.status_code)
-        _unchanged(app, before)
-
-
-@pytest.mark.parametrize('before', [None, _record()], ids=['not yet set', 'already set'])
-def test_the_owners_own_sign_in_cannot_set_it_either(app, owner, before):
-    """A page the agent wrote runs in the owner's browser with the owner's session, so that session must not
-    be able to name the owner either."""
-    if before:
-        owner(before)
-    app.as_user(LOGIN)
-    client = app.test_client()
-    statuses = [getattr(client, m)(p, json=b).status_code for m, p, b in _writes()]
-    assert statuses[0] == 200        # the vault kept the text as a credential: it goes no further
-    _unchanged(app, before)
-
-
-@pytest.mark.parametrize('value', ['made=up #1', 'it"s fine\'s', '"one pair"', "'one pair'", 'a\\b', '{"json": "in one line"}'])
-def test_an_ordinary_key_still_reaches_the_env_files(app, value):
-    app.as_user(LOGIN)
-    client = app.test_client()
-    assert client.put('/api/vault/credentials/demo', json={'value': value}).status_code == 200
-    for name in ('.env', '.openclaw.env'):
-        assert f'DEMO_KEY={value}' in (app.clients / TENANT / 'compose' / name).read_text().splitlines()
-
-
-@pytest.mark.parametrize('body', [{'value': 'one\ntwo'}, {'value': 'one\n'}, {'value': 'a\0b'},
-                                  {'value': '"never closed'}, {'value': '"x\\"'}, {'value': '"a\\" B=1 "'}, {'value': SECOND_SETTING[0]}],
-                         ids=['inside', 'at the end', 'nul', 'open quote', 'escaped end', 'escaped quote', 'second setting'])
-def test_a_key_that_is_more_than_one_setting_is_refused_before_it_is_kept(app, body):
-    import services.vault as vault
-    app.as_user(LOGIN)
-    client = app.test_client()
-    r = client.put('/api/vault/credentials/demo', json=body)
-    assert r.status_code == 400 and r.get_json()['saved'] is False and 'line break' in r.get_json()['message']
-    assert 'demo' not in vault.read_vault(TENANT).get('credentials', {})
-    assert client.put('/api/vault/credentials/demo_file', json=body).status_code == 200      # goes into no env file
-
-
-@pytest.mark.parametrize('brk', BREAKS)
-def test_the_env_writer_itself_refuses_a_second_line_and_the_operators_setting(tmp_path, brk):
-    from services.vault import _update_env_file
-    env = tmp_path / '.env'
-    env.write_text('A=1\n')
-    assert _update_env_file(env, {'A': f'2{brk}B=3', f'C{brk}D': '4', 'E=5': '6', vo.ENV_NAME: EVIL, f' {vo.ENV_NAME} ': EVIL,
-                                  f'export {vo.ENV_NAME}': EVIL, 'H': SECOND_SETTING[0]}) is False
-    assert env.read_text() == 'A=1\n'
-    assert _update_env_file(env, {'A': f'2{brk}B=3', 'G': '7'}) is True                       # the good one is kept
-    assert env.read_text().split() == ['A=1', 'G=7']
-
-
 @pytest.mark.parametrize('session', ['staff', 'agent', '', None, 'Clerk'])
 def test_a_login_counts_only_with_the_owners_own_session(owner, session):
     owner()
@@ -390,8 +237,62 @@ def test_numbers_too_short_or_with_a_stray_first_digit_are_unreadable(raw):
     assert normalise_phone(raw) == ''
 
 
-def test_files_and_records_the_agent_can_write_are_not_read(tmp_path, monkeypatch):
+# ── nothing the app or an agent can write is read ───────────────────────────
+REAL_PATH, REAL_CHECK = vo.PATH, vo._on_read_only_mount
+
+
+def test_the_path_is_fixed_and_out_of_the_apps_own_folders():
+    assert REAL_PATH == '/run/jambot-owner/owner.json'
+
+
+def test_a_file_the_app_could_have_written_is_refused(owner, monkeypatch):
+    owner()
+    assert is_verified_owner(PHONE) is Answer.YES
+    monkeypatch.setattr(vo, '_on_read_only_mount', REAL_CHECK)
+    assert is_verified_owner(PHONE) is Answer.NOT_CONFIGURED
+    assert load() == (None, 'the file is not on a read-only mount')
+
+
+def test_the_mount_check_sees_a_read_only_mount():
+    mounts = [line.split() for line in Path('/proc/self/mounts').read_text().splitlines()]
+    for want in (True, False):
+        for _dev, where, _kind, flags, *_ in mounts:
+            if (flags.split(',')[0] == 'ro') is want and Path(where).is_dir() and os.access(where, os.R_OK):
+                fd = os.open(where, os.O_RDONLY)
+                try:
+                    assert REAL_CHECK(fd) is want
+                finally:
+                    os.close(fd)
+                break
+        else:
+            pytest.skip(f'no mount here that is {"read-only" if want else "writable"}')
+
+
+def test_a_link_a_folder_and_a_pipe_are_refused(owner, tmp_path):
+    owner()
+    real = Path(vo.PATH)
+    real.rename(tmp_path / 'elsewhere.json')
+    real.symlink_to(tmp_path / 'elsewhere.json')
+    assert load() == (None, 'the file cannot be opened')
+    real.unlink()
+    real.mkdir()
+    assert load() == (None, 'it is not a file')
+    real.rmdir()
+    os.mkfifo(real)
+    assert load() == (None, 'it is not a file')
+
+
+def test_env_settings_and_files_the_agent_can_write_are_not_read(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
-    for name in ('verified_owner.json', '.env', vo.ENV_NAME):
-        (tmp_path / name).write_text(EVIL)
-    assert load() == (None, f'{vo.ENV_NAME} is not set')
+    for name in ('verified_owner.json', '.env', 'BIZ_VERIFIED_OWNER'):
+        (tmp_path / name).write_text(_record())
+    for name in ('BIZ_VERIFIED_OWNER', 'VERIFIED_OWNER_PATH', 'BIZ_OWNER_FILE'):
+        monkeypatch.setenv(name, _record())
+    assert load() == (None, 'there is no owner record')
+
+
+def test_no_other_app_code_names_the_file():
+    skip = {'tests', 'node_modules', '.git', 'runtime', 'venv', '.venv', '.home', '.extra'}
+    hits = [str(p.relative_to(ROOT)) for p in ROOT.rglob('*.py')
+            if not skip & set(p.relative_to(ROOT).parts) and 'jambot-owner' in p.read_text(errors='replace')]
+    assert hits == ['services/biz/verified_owner.py']
