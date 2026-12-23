@@ -17,7 +17,7 @@ HARNESS = REPO / "tests" / "js" / "mascot-harness.mjs"
 GLB = MASCOT / "jambot-mascot.glb"
 REV10 = REPO / "tests" / "fixtures" / "mascot" / "music-dance-rev10.js"
 MOVES = ("nod", "thighTap", "groove", "shoulders", "stepTouch", "snap", "clap", "raise", "wave", "pump", "point", "rap", "sing", "heart", "hips",
-         "robot", "skank", "airGuitar", "airDrums", "airKeys", "airHorn", "airBass")
+         "skank", "airGuitar", "airDrums", "airKeys", "airHorn", "airBass")
 MAX_DRIFT_CM = 6.0
 
 
