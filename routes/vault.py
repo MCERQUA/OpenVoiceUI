@@ -154,7 +154,7 @@ def update_credential(cred_id):
     """
     from services.vault import (
         set_credential, get_catalog_credential, get_merged_catalog,
-        set_model_selection, ensure_vault
+        saves_as_one_line, set_model_selection, ensure_vault
     )
     username = _get_username()
     ensure_vault(username)
@@ -186,6 +186,10 @@ def update_credential(cred_id):
         fields = {k: v for k, v in fields.items() if not str(v).startswith('***')}
         if not fields:
             return jsonify({'ok': True, 'message': 'No change (masked values)'})
+
+    if not saves_as_one_line(cred_id, value, fields):
+        return jsonify({'ok': False, 'saved': False,
+                        'message': 'There is a line break in this. Copy it again and paste it as one line.'}), 400
 
     # Validate-before-save for credentials the provider can check (Supabase).
     # FAIL = the provider itself rejected the values: not saved unless the user

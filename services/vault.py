@@ -1199,14 +1199,37 @@ def _env_vars_for_credential(cat_entry: dict, raw_value: str,
     return result
 
 
+# Set by the platform operator on the host only. No screen, agent or stored credential may write these.
+OPERATOR_ONLY_ENV = frozenset({'BIZ_VERIFIED_OWNER'})
+
+
+def one_line(value) -> bool:
+    """Can this stand as one value in an env file? A line break in it would start another setting. Every kind that
+    splitlines() knows counts: the writer splits the file with it, so a U+2028 becomes a line break one save later."""
+    text = str(value)
+    return '\0' not in text and len((text + 'x').splitlines()) == 1
+
+
+def saves_as_one_line(cred_id: str, value: str = None, fields: dict = None) -> bool:
+    """False when saving this would put a line break into an env file."""
+    entry = next((c for c in get_merged_catalog() if c['id'] == cred_id), None)
+    return not entry or all(one_line(v) for v in _env_vars_for_credential(entry, value or '', fields or {}).values())
+
+
 def _update_env_file(path: Path, updates: dict) -> bool:
     """Update an env file in place, preserving comments, blank lines, and order.
 
     Any key in `updates` that already exists gets its value replaced.
     Keys not present in the file are appended at the end.
     Writes atomically via tmp + rename.
+    A value that is not one line is left out, and so is a setting only the operator may write.
     Returns True if the file was actually changed, False otherwise.
     """
+    refused = [k for k, v in updates.items()
+               if k.strip() in OPERATOR_ONLY_ENV or '=' in k or not one_line(k) or not one_line(v)]
+    if refused:
+        logger.error('Not written to %s: %d setting(s) with a line break or kept for the operator', path.name, len(refused))
+        updates = {k: v for k, v in updates.items() if k not in refused}
     if not updates:
         return False
     if not path.parent.exists():
