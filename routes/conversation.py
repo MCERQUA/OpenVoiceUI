@@ -210,7 +210,7 @@ def _fallback_system_prompt() -> str:
     Use for EVERY Z.AI-direct fallback that is handed the agent system prompt.
     Appended last so it wins on conflict with anything earlier in the prompt.
     """
-    return _load_voice_system_prompt() + _FALLBACK_DEGRADED_ADDENDUM
+    return _load_voice_system_prompt() + ' ' + _NO_KEYS_IN_CHAT + _FALLBACK_DEGRADED_ADDENDUM
 _VOICE_INSTRUCTIONS = (
     "[OPENVOICEUI SYSTEM INSTRUCTIONS: "
 
