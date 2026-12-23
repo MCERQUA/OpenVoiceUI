@@ -168,6 +168,38 @@ def _parse_key_bytes(raw: bytes) -> bytes:
     raise VaultCryptoError('KEK file must hold a 32-byte (256-bit) key in raw, hex, or base64 format')
 
 
+def _require_kek_fits(vault_dir: Path, kek: Optional[bytes]) -> None:
+    """Refuse when the configured key (or the lack of one) does not fit what is already stored.
+
+    Without this a missing `.dek-wrap.json` got a new data key over old sign-ins, an unset
+    VAULT_KEK_PATH wrote plain text over an encrypted one, and a wrong key was only noticed
+    at the first operation.
+    """
+    encrypted = False
+    for path in sorted((vault_dir / 'oauth').glob('*.json')):
+        try:
+            encrypted = encrypted or is_encrypted_envelope(json.loads(path.read_text(encoding='utf-8')))
+        except ValueError:
+            continue  # damaged file: the read path refuses it
+        except OSError as exc:
+            raise VaultCryptoError(f'Cannot read stored sign-in {path}: {exc}') from exc
+    # looked at AFTER the sign-ins: a first write makes the data key before the sign-in file
+    wrap_path = vault_dir / '.dek-wrap.json'
+    wrapped = wrap_path.exists() or wrap_path.is_symlink()
+    if kek is None:
+        if wrapped or encrypted:
+            raise VaultCryptoError('Stored sign-ins are encrypted but no VAULT_KEK_PATH is configured')
+        return
+    if wrapped:
+        try:
+            blob = json.loads(wrap_path.read_text(encoding='utf-8'))
+            AESGCM(kek).decrypt(_b64d(blob['nonce']), _b64d(blob['wrapped_dek']), _dek_aad(blob['tenant']))
+        except (OSError, ValueError, KeyError, TypeError, InvalidTag, VaultCryptoError) as exc:
+            raise VaultCryptoError(f'The configured key does not fit the stored data in {vault_dir}') from exc
+    elif encrypted:
+        raise VaultCryptoError(f'Encrypted sign-ins exist but {wrap_path} is missing; refusing to make a new data key')
+
+
 def load_kek(vault_dir: Path) -> Optional[bytes]:
     """Load the host-only 256-bit KEK from VAULT_KEK_PATH (never from raw env).
 
@@ -179,6 +211,7 @@ def load_kek(vault_dir: Path) -> Optional[bytes]:
     if kek_path is None:
         if require:
             raise VaultCryptoError('VAULT_REQUIRE_ENCRYPTION is set but VAULT_KEK_PATH is not configured')
+        _require_kek_fits(vault_dir, None)
         return None
 
     resolved = validate_kek_path(kek_path, vault_dir)
@@ -188,7 +221,9 @@ def load_kek(vault_dir: Path) -> Optional[bytes]:
         raw = resolved.read_bytes()
     except OSError as exc:
         raise VaultCryptoError(f'Cannot read KEK file {resolved}: {exc}') from exc
-    return _parse_key_bytes(raw)
+    kek = _parse_key_bytes(raw)
+    _require_kek_fits(vault_dir, kek)
+    return kek
 
 
 @contextmanager
