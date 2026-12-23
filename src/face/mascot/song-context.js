@@ -49,6 +49,7 @@ export function readCues(raw) {
     style: typeof raw.style === 'string' ? raw.style : '',
     instruments: raw.instruments && typeof raw.instruments === 'object' ? raw.instruments : {},
     energy: Array.isArray(raw.energy) && raw.energy.length > 4 && raw.energy.every(num) ? raw.energy : null,
+    energyHz: raw.sources && String(raw.sources.energy_hz) === '1' ? 1 : 2,      // a long song's curve is kept at one value per second
     sections: (Array.isArray(raw.sections) ? raw.sections : []).filter((s) => span(s) && KINDS.has(s.kind)).sort((a, b) => a.t0 - b.t0),
     leads: (Array.isArray(raw.leads) ? raw.leads : []).filter((s) => span(s) && INSTR.has(s.inst)).sort((a, b) => a.t0 - b.t0),
     hits: (Array.isArray(raw.hits) ? raw.hits : []).filter(num),
@@ -93,7 +94,7 @@ export class SongContext {
     const dur = tel.duration || (C && C.duration) || 0; N.left = dur > 0 ? dur - t : Infinity;
 
     let e = clamp((live.energy - 0.12) / 0.5, 0, 1);
-    if (C && C.energy) { const x = clamp(t * 2, 0, C.energy.length - 1.001), i = Math.floor(x), f = x - i; e = clamp((C.energy[i] * (1 - f) + C.energy[i + 1] * f) / 100, 0, 1); }
+    if (C && C.energy) { const x = clamp(t * C.energyHz, 0, C.energy.length - 1.001), i = Math.floor(x), f = x - i; e = clamp((C.energy[i] * (1 - f) + C.energy[i + 1] * f) / 100, 0, 1); }
     N.energy = opening ? e : N.energy + (e - N.energy) * Math.min(1, dt * 3);      // (a quiet song starts quiet, not at the middle)
 
     let kind = '', next = '', toNext = Infinity, idx = -1, lead2 = '';
