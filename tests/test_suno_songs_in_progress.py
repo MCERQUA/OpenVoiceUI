@@ -568,17 +568,20 @@ def test_the_real_server_start_keeps_its_listener_after_a_second_import(tmp_path
         import os, runpy, sys
         from pathlib import Path
         import flask
+        import services.gateways.openclaw as gateway
         import services.plugins
         services.plugins.PLUGIN_DIR = Path(sys.argv[1])
         import routes.suno as suno
         calls = []
+        gateway.set_proactive_handler = lambda fn: calls.append('messages')
         suno.set_job_listener = lambda fn: calls.append('listener')
         suno.start_collector = lambda: calls.append('collector')
         flask.Flask.run = lambda self, *a, **k: None
-        runpy.run_path('server.py', run_name='__main__')     # `python3 server.py`
+        running = runpy.run_path('server.py', run_name='__main__')     # `python3 server.py`
         print('RESULT start', calls)
         import server                                        # routes/conversation.py's fallback
-        print('RESULT second', calls, flush=True)
+        print('RESULT second', calls)
+        print('RESULT same app', server.app is running['app'], flush=True)
         os._exit(0)                                          # server.py leaves daemon threads
     ''')
     run = subprocess.run([sys.executable, '-c', code, str(tmp_path / 'plugins')], cwd=ROOT,
@@ -586,4 +589,5 @@ def test_the_real_server_start_keeps_its_listener_after_a_second_import(tmp_path
                          capture_output=True, text=True, timeout=180)
     assert run.returncode == 0, run.stderr[-3000:]
     assert [line for line in run.stdout.splitlines() if line.startswith('RESULT')] == [
-        "RESULT start ['listener', 'collector']", "RESULT second ['listener', 'collector']"], run.stderr[-3000:]
+        "RESULT start ['messages', 'listener', 'collector']", "RESULT second ['messages', 'listener', 'collector']",
+        "RESULT same app True"], run.stderr[-3000:]
