@@ -33,6 +33,8 @@ export class PushChannel {
         url,
         WebSocketImpl,
         onPush,
+        onSongJob = () => {},
+        onReady = () => {},
         beforeConnect = null,
         isVisible = () => true,
         setTimer = (fn, ms) => setTimeout(fn, ms),
@@ -46,6 +48,8 @@ export class PushChannel {
         this.url = url;
         this.WebSocketImpl = WebSocketImpl;
         this.onPush = onPush;
+        this.onSongJob = onSongJob;
+        this.onReady = onReady;
         this.beforeConnect = beforeConnect;
         this.isVisible = isVisible;
         this.setTimer = setTimer;
@@ -61,6 +65,7 @@ export class PushChannel {
         this._retryPending = false;
         this._openedAt = null;
         this._cancelReport = null;
+        this._readyCount = 0;
     }
 
     start() {
@@ -121,7 +126,12 @@ export class PushChannel {
             if (this.ws !== ws) return;
             let data;
             try { data = JSON.parse(event.data); } catch (e) { return; }
-            if (data && data.type === 'proactive_message') this.onPush(data);
+            if (!data) return;
+            if (data.type === 'proactive_message') this.onPush(data);
+            else if (data.type === 'song_job') this.onSongJob(data);
+            // Sent once the server has registered this socket: from here on no frame
+            // is missed, so this is the moment to ask what is already running.
+            else if (data.type === 'push_ready') this.onReady(++this._readyCount > 1);
         };
         ws.onerror = () => { /* onclose follows */ };
         ws.onclose = () => {

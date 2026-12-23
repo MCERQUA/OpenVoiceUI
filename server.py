@@ -238,7 +238,7 @@ app.register_blueprint(instructions_bp)
 from routes.greetings import greetings_bp
 app.register_blueprint(greetings_bp)
 
-from routes.suno import suno_bp
+from routes.suno import set_job_listener, suno_bp
 app.register_blueprint(suno_bp)
 
 from routes.fal import fal_bp
@@ -1983,6 +1983,20 @@ def _serve_push_socket(ws, keepalive_s=None, user_id=None):
             ws.close()
         except Exception:
             pass
+
+
+def push_song_job(job: dict):
+    """A song started / finished / failed (routes/suno.py): tell every open page.
+
+    Not speech: no TTS, no receipt, no session scoping, never held for a voice turn."""
+    frame = json.dumps({**job, "type": "song_job"})
+    with _push_clients_lock:
+        targets = list(_push_clients.values())
+    for q in targets:
+        q.put_nowait(frame)
+
+
+set_job_listener(push_song_job)
 
 
 def push_proactive_message(text: str, session_key: str = None, run_id: str = None):

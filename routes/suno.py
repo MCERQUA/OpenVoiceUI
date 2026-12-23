@@ -83,6 +83,50 @@ _suno_lock = threading.Lock()
 logger = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
+# Songs in progress: every open page shows them, whoever started them.
+# server.py sets the listener (it sends a `song_job` frame down each push socket);
+# GET ?action=active is the catch-up read for a page that was not connected.
+# ---------------------------------------------------------------------------
+ACTIVE_JOB_MAX_AGE_S = 15 * 60   # a job that never ends drops out (src/core/songJobs.js too)
+_job_listener = None
+_collecting_jobs: set = set()    # job_ids one status request is collecting right now
+
+
+def set_job_listener(listener) -> None:
+    global _job_listener
+    _job_listener = listener
+
+
+def _is_song_job(job: dict) -> bool:
+    """Songs and jingles; not sound effects, not WAV/stem/video/lyrics jobs."""
+    return job.get('kind') != 'sfx' and not job.get('process_only')
+
+
+def _notify_job(event: str, job_id: str, job: dict, title: str = '') -> None:
+    """Tell open pages a song started / finished / failed. Never raises: telling is
+    worth less than making the song."""
+    try:
+        if _job_listener is None or not _is_song_job(job):
+            return
+        _job_listener({'event': event, 'job_id': job_id,
+                       'title': title or job.get('title', ''),
+                       'kind': job.get('kind', 'song')})
+    except Exception as exc:
+        logger.warning(f'Suno job listener failed ({event}): {exc}')
+
+
+def _action_active():
+    now = time.time()
+    jobs = []
+    for job_id, job in list(suno_jobs.items()):
+        age = now - job.get('created_at', 0)
+        if job.get('status') == 'generating' and _is_song_job(job) and age < ACTIVE_JOB_MAX_AGE_S:
+            jobs.append({'job_id': job_id, 'title': job.get('title', ''),
+                         'kind': job.get('kind', 'song'), 'elapsed_seconds': max(0, int(age))})
+    return jsonify({'action': 'active', 'jobs': jobs})
+
+
+# ---------------------------------------------------------------------------
 # Per-call provider receipt (JamFlow Watch live pulse)
 #
 # Host-side provider calls emit one JSONL row per call via provider-call-log.sh
@@ -559,7 +603,8 @@ def _guess_genre(text: str) -> str:
 # ---------------------------------------------------------------------------
 
 
-_PRIVATE_READ_ACTIONS = frozenset({'list', 'list_jingles', 'status'})   # jingle_styles, credits: not tenant data
+# 'active' is also NOT in app.py's _PUBLIC_READ_ACTIONS, so the global sign-in check covers it too.
+_PRIVATE_READ_ACTIONS = frozenset({'list', 'list_jingles', 'status', 'active'})   # jingle_styles, credits: not tenant data
 
 _CLIENT_REFUSED_ACTIONS = frozenset({
     'generate', 'jingle', 'sfx', 'extend', 'cover', 'add_vocals', 'add_instrumental', 'replace_section',
@@ -635,7 +680,10 @@ def handle_suno():
             })
 
         elif action == 'status':
-            return _action_status(_q('job_id') or _q('song_id'))
+            return _action_status_once(_q('job_id') or _q('song_id'))
+
+        elif action == 'active':
+            return _action_active()
 
         elif action == 'credits':
             return _action_credits()
@@ -915,6 +963,7 @@ def _action_generate(_q, body: dict):
                     job_record['prompt_sanitized'] = True
                     job_record['sanitized_removals'] = sanitized.removed
                 suno_jobs[job_id] = job_record
+                _notify_job('started', job_id, job_record)
                 _provider_receipt('song')   # live Watch pulse — task accepted, credits committed
                 _task_log('submitted', op='song', task_id=task_id, title=title,
                           style=style, prompt=(prompt or '')[:300],
@@ -1240,6 +1289,7 @@ def _action_jingle(_q, body: dict):
             job_record['prompt_sanitized'] = True
             job_record['sanitized_removals'] = sanitized.removed
         suno_jobs[job_id] = job_record
+        _notify_job('started', job_id, job_record)
         _provider_receipt('jingle')   # live Watch pulse — task accepted, credits committed
         _task_log('submitted', op='jingle', task_id=task_id, title=f'{brand} Jingle',
                   style=style_descriptor, prompt=(jingle_prompt or '')[:300],
@@ -1290,6 +1340,24 @@ def _action_list_jingles():
     })
 
 
+def _action_status_once(job_id: str):
+    """Every open page polls every running song, so only one request at a time may
+    collect a given job (download, queue the "ready" / "failed" notice)."""
+    if not job_id:
+        return _action_status(job_id)
+    with _suno_lock:
+        busy = job_id in _collecting_jobs
+        _collecting_jobs.add(job_id)
+    if busy:
+        return jsonify({'action': 'status', 'status': 'generating', 'job_id': job_id,
+                        'response': 'Still working...'})
+    try:
+        return _action_status(job_id)
+    finally:
+        with _suno_lock:
+            _collecting_jobs.discard(job_id)
+
+
 def _action_status(job_id: str):
     """Poll generation status; downloads song when Suno reports SUCCESS."""
     if not job_id:
@@ -1308,6 +1376,17 @@ def _action_status(job_id: str):
     # lives behind a different record-info endpoint (see _PROCESS_RESULTS).
     if job.get('kind') in _PROCESS_RESULTS:
         return _process_status(job_id, job)
+
+    # A failed job is final: asking again must not queue the failure a second time.
+    if job.get('status') == 'failed':
+        return jsonify({
+            'action': 'failed',
+            'status': 'failed',
+            'job_id': job_id,
+            'kind': job.get('kind', 'song'),
+            'reason': job.get('error', ''),
+            'response': f"Suno couldn't make the song: {job.get('error', '')}",
+        })
 
     # If already complete, just report
     if job.get('status') == 'complete':
@@ -1485,6 +1564,7 @@ def _action_status(job_id: str):
                         job['song_id'] = song_id
                         job['title'] = song_title
                         job['url'] = f'{_url_base}/{filename}'
+                        _notify_job('done', job_id, job)
 
                         # Notify frontend poller — music only (SFX skip the music queue)
                         if not _is_sfx:
@@ -1536,6 +1616,7 @@ def _action_status(job_id: str):
                         'failed_at': datetime.now().isoformat(),
                     })
                     logger.warning(f'Suno job {job_id} failed: {reason}')
+                    _notify_job('failed', job_id, job)
                     return jsonify({
                         'action': 'failed',
                         'status': 'failed',
@@ -1726,6 +1807,7 @@ def _submit_suno_job(endpoint: str, request_body: dict, kind: str,
             job['prompt_sanitized'] = True
             job['sanitized_removals'] = sanitized.removed
         suno_jobs[job_id] = job
+        _notify_job('started', job_id, job)
         _provider_receipt(op or kind)
         _task_log('submitted', op=op or kind, task_id=task_id,
                   title=job.get('title', ''), style=job.get('style', ''),
@@ -3273,6 +3355,7 @@ def suno_callback():
                     'failed_at': datetime.now().isoformat(),
                 })
                 logger.warning(f'Suno callback reported error for task {task_id}: {reason}')
+                _notify_job('failed', _job_id or task_id, _job or {})
                 return jsonify({'status': 'ok'})
 
             # sunoapi.org sends: "text" (lyrics ready), "first"/"second" (audio ready), "complete"
@@ -3411,6 +3494,8 @@ def suno_callback():
                                     'prompt': prompt,
                                     'lyrics': song_lyrics,
                                 })
+                                _notify_job('done', job_id or task_id, {'kind': kind},
+                                            title=song_title)
                         except Exception as exc:
                             logger.warning(f'Callback download error: {exc}')
 
