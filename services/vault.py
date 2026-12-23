@@ -1202,14 +1202,41 @@ def _env_vars_for_credential(cat_entry: dict, raw_value: str,
     return result
 
 
+_ENV_NAME_RE = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
+_QUOTED_RE = re.compile(r"""\s*("[^"\\]*"|'[^'\\]*')\s*""")
+
+
+def one_setting(value) -> bool:
+    """Is this one value and nothing more once it stands in an env file? Two ways it is not: a line break in it (every
+    kind that splitlines() knows, since other readers of these files split them with it), and a quote mark at its start: docker compose reads what follows the closing quote as the next setting, and
+    without a closing quote the lines below as part of this one. One pair around the whole value is fine."""
+    text = str(value)
+    if '\0' in text or len((text + 'x').splitlines()) != 1:
+        return False
+    return text.lstrip()[:1] not in ('"', "'") or _QUOTED_RE.fullmatch(text) is not None
+
+
+def saves_as_one_setting(cred_id: str, value: str = None, fields: dict = None) -> bool:
+    """False when saving this would put more than one setting into an env file."""
+    entry = next((c for c in get_merged_catalog() if c['id'] == cred_id), None)
+    return not entry or all(one_setting(v) for v in _env_vars_for_credential(entry, value or '', fields or {}).values())
+
+
 def _update_env_file(path: Path, updates: dict) -> bool:
     """Update an env file in place, preserving comments, blank lines, and order.
 
     Any key in `updates` that already exists gets its value replaced.
     Keys not present in the file are appended at the end.
     Writes atomically via tmp + rename.
+    A value that would become more than one setting is left out.
     Returns True if the file was actually changed, False otherwise.
     """
+    refused = [k for k, v in updates.items()
+               if not _ENV_NAME_RE.fullmatch(k) or not one_setting(v)]
+    if refused:
+        logger.error('Not written to %s, the value would become more than one setting: %s', path.name,
+                     ', '.join(k if _ENV_NAME_RE.fullmatch(k) else '(name with odd characters)' for k in refused))
+        updates = {k: v for k, v in updates.items() if k not in refused}
     if not updates:
         return False
     if not path.parent.exists():
@@ -1231,7 +1258,7 @@ def _update_env_file(path: Path, updates: dict) -> bool:
                 if not stat.S_ISREG(_st.st_mode):
                     logger.error(f"Refusing env file {path}: not a regular file")
                     return False
-                with os.fdopen(os.dup(_rfd), 'r') as _f:
+                with os.fdopen(os.dup(_rfd), 'r', newline='') as _f:
                     existing_text = _f.read()
             finally:
                 os.close(_rfd)
@@ -1239,7 +1266,9 @@ def _update_env_file(path: Path, updates: dict) -> bool:
         logger.error(f"Cannot read env file {path} (or it is a symlink): {exc}")
         return False
 
-    lines = existing_text.splitlines()
+    # Lines as docker compose sees them. splitlines() also breaks at characters compose reads as part of a value, and would
+    # write what stands behind them back as a line, so a setting, of its own.
+    lines = existing_text.replace('\r\n', '\n').removesuffix('\n').split('\n') if existing_text else []
     seen_keys: set[str] = set()
     new_lines: list[str] = []
     changed = False
