@@ -8,9 +8,10 @@ business's app container. It holds one JSON object:
                "method": "code_by_text", "verified_at": "2026-01-02T15:04:00Z", "verified_by": "operator name"}]}
 
 Not an env setting, on purpose: the app and the plugin installer write saved keys into the env files, and a key can be
-made to read as a second setting. The path is fixed here, and a file that is not on a read-only mount is refused, so
-nothing that runs in the container can put a record in its place. An agent of the business can write many of the
-business's files and records, so none of those can name the owner.
+made to read as a second setting. The path is fixed here, no part of it may be a link, and a file that is not on a
+read-only mount is refused, so no data that the app, a user or an agent saves can name the owner. (Code that runs inside
+the app process, such as a plugin, could change this module itself: nothing here protects against that.) The operator
+mounts the FOLDER, not the single file: a file mounted alone keeps its old content when the host replaces it.
 
 It FAILS CLOSED. Missing, unreadable in any part, or written for another business = NOT_CONFIGURED, which is never
 yes. One bad entry refuses the whole record, so a typing mistake shows instead of half working.
@@ -129,6 +130,9 @@ def _on_read_only_mount(fd) -> bool:
 
 def _read() -> str | None:
     """The record as text, None when the operator mounted none."""
+    folder = os.path.dirname(PATH)
+    if os.path.realpath(folder) != folder:
+        raise _Bad('a folder of the path is a link')
     try:
         fd = os.open(PATH, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except FileNotFoundError:

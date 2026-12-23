@@ -206,7 +206,18 @@ MALFORMED = {
     'key written twice': _record().replace('"method":', '"method": "call_back", "method":'),
     'too long': _record(_entry(phones=['+1 555 010 7777'] * 400)),
     'not utf-8': _record().encode() + b'\xff',
+    'too long, else good': _record() + ' ' * 4000,
     'deeply nested': '[' * 3999,
+    'nested with an end': '[' * 1990 + ']' * 1990,
+    'an entry that is a list': _record([]),
+    'owners is a number': _record().replace('"owners": [', '"owners": 5, "x": ['),
+    'owners is text': json.dumps({'tenant': TENANT, 'owners': 'abc'}),
+    'owners is a count': json.dumps({'tenant': TENANT, 'owners': 5}),
+    'phones is text': _record(_entry(phones=PHONE)),
+    'logins is text': _record(_entry(logins=LOGIN)),
+    'login with more after it': _record(_entry(logins=[LOGIN + '\nx'])),
+    'time with more after it': _record(_entry(verified_at='2026-01-02T15:04:00Z x')),
+    'name with more after it': _record(_entry(verified_by='operator one\nx')),
     'one good and one bad entry': _record(_entry(), _entry(method='x')),
 }
 
@@ -280,6 +291,27 @@ def test_a_link_a_folder_and_a_pipe_are_refused(owner, tmp_path):
     real.rmdir()
     os.mkfifo(real)
     assert load() == (None, 'it is not a file')
+
+
+def test_a_link_among_the_folders_is_refused(owner, tmp_path, monkeypatch):
+    owner()
+    (tmp_path / 'way').symlink_to(Path(vo.PATH).parent)
+    monkeypatch.setattr(vo, 'PATH', str(tmp_path / 'way' / Path(vo.PATH).name))
+    assert load() == (None, 'a folder of the path is a link')
+
+
+def test_a_read_error_is_a_refusal_and_the_file_is_closed(owner, monkeypatch):
+    owner()
+    closed = []
+
+    def broken(fd, n):
+        raise OSError(5, 'made up')
+    with monkeypatch.context() as m:
+        close = os.close
+        m.setattr(vo.os, 'read', broken)
+        m.setattr(vo.os, 'close', lambda fd: (closed.append(fd), close(fd)))
+        assert load() == (None, 'the file cannot be read')
+    assert closed
 
 
 def test_env_settings_and_files_the_agent_can_write_are_not_read(tmp_path, monkeypatch):
