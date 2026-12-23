@@ -58,6 +58,7 @@ from typing import Any, Optional
 from urllib.parse import quote, unquote, urlparse
 
 import requests
+from urllib3.exceptions import NewConnectionError
 
 from services import connector_recipes as _recipes
 from services import mcp_connectors_proxy as _proxy
@@ -650,6 +651,24 @@ _running: dict[str, int] = {}
 _running_lock = threading.Lock()
 
 
+def _unsure(method: str) -> str:
+    """For a change whose answer we do not have. A read can simply be asked again."""
+    if method == 'GET':
+        return ''
+    return ' It may or may not have happened: look in the app before you try again. Do not report it as done.'
+
+
+def _never_sent(exc: Exception) -> str:
+    """Words for a failure from before anything went out; '' when the app may have got the request."""
+    cause = getattr(exc.args[0] if exc.args else None, 'reason', None)     # urllib3 gave up on the connection
+    if isinstance(exc, requests.exceptions.ConnectTimeout) or isinstance(cause, NewConnectionError):
+        return 'The app could not be reached. Nothing was sent.'
+    inner = cause.args[0] if cause is not None and cause.args else None
+    if type(inner).__name__ in ('SSLCertVerificationError', 'CertificateError'):
+        return 'The app\'s security certificate could not be checked. Nothing was sent.'
+    return ''
+
+
 def _send(http_fn, method: str, url: str, headers: dict, query: dict, body: Optional[dict]) -> tuple[int, Any]:
     """One request with a hard time limit. Failures come back as plain words: a requests
     exception carries the full address, and with a query key that is the key."""
@@ -668,15 +687,15 @@ def _send(http_fn, method: str, url: str, headers: dict, query: dict, body: Opti
             box['ok'] = http_fn(method, url, headers=headers, params=query or None, json_body=body, timeout=READ_TIMEOUT_S)
         except PermissionError as exc:
             box['blocked'] = str(exc)
+        except _proxy.ResponseCompressed:
+            box['err'] = 'The app sent its answer compressed, so it was not read.' + _unsure(method)
         except _proxy.ResponseTooLarge:
-            box['err'] = f'The answer was larger than {MAX_RESPONSE_BYTES // 1024} KB. Ask for less.'
-        except requests.exceptions.SSLError:
-            box['err'] = 'The app\'s security certificate could not be checked.'
-        except requests.exceptions.Timeout:
-            box['err'] = 'The app did not answer in time.'
+            box['err'] = f'The answer was larger than {MAX_RESPONSE_BYTES // 1024} KB.' + (_unsure(method) or ' Ask for less.')
         except Exception as exc:  # noqa: BLE001 -- nothing from below may surface as text
             logger.warning('custom_connectors: upstream call failed (%s)', exc.__class__.__name__)
-            box['err'] = 'The app could not be reached.'
+            late = isinstance(exc, requests.exceptions.Timeout)
+            said = 'The app did not answer in time.' if late else 'No full answer came back from the app.'
+            box['err'] = _never_sent(exc) or said + (_unsure(method) or ' Try again.')
         finally:
             with _running_lock:
                 _running[host] -= 1
@@ -688,7 +707,7 @@ def _send(http_fn, method: str, url: str, headers: dict, query: dict, body: Opti
         return box['ok']
     if 'blocked' in box:
         raise PermissionError(box['blocked'])
-    raise UpstreamError(box.get('err') or 'The app did not answer in time.')
+    raise UpstreamError(box.get('err') or 'The app did not answer in time.' + (_unsure(method) or ' Try again.'))
 
 
 def _too_deep(obj: Any) -> bool:
@@ -733,9 +752,9 @@ def _execute(tenant: str, cid: str, definition: dict, action: dict, token: str, 
     _check_still_on(tenant, cid, definition, action)
     status, data = _send(http_fn, action['method'], url, {**headers, **auth_headers}, {**query, **auth_query}, body)
     if 300 <= status < 400:
-        return {'status': status, 'note': 'The app answered with a redirect, which is never followed.'}
+        return {'status': status}      # what a redirect carries is not passed on; the proxy says what it means
     if _too_deep(data):
-        raise UpstreamError('The answer was nested too deeply to pass on.')
+        raise UpstreamError('The answer was nested too deeply to pass on.' + _unsure(action['method']))
     return {'status': status, 'data': data}
 
 
@@ -1114,6 +1133,19 @@ def _share_choice(records: dict, record: dict) -> bool:
     return old.get('share') is True if old.get('confirmed_at') else True
 
 
+def _why_unusable(tenant: str, cid: str, bound: bool, policy: dict, status: dict) -> str:
+    """Why calls of a confirmed connector are refused, in words; '' when the files give no such reason."""
+    from services import vault as _vault
+    if policy.get('corrupt_policy'):
+        return 'the saved permissions are damaged'
+    if status.get('vault_corrupt'):
+        return 'the saved on/off settings are damaged'
+    path = _vault._vault_oauth_path(tenant, cid)
+    if not bound and _vault._safe_exists(path) and not _vault._read_oauth_token(tenant, cid):
+        return 'the saved key cannot be opened'
+    return ''
+
+
 def list_items(tenant: str) -> dict:
     """Rows for GET /api/vault/connectors, in the shape the built-in ones have, plus `custom`."""
     from services import vault as _vault
@@ -1121,7 +1153,7 @@ def list_items(tenant: str) -> dict:
         records = _read(tenant)
     except StoreCorruptError:
         return {'items': [], 'removed': [], 'error': 'The connectors you created could not be read. Nothing was changed.'}
-    items, removed, error = [], [], ''
+    items, removed, error, stuck = [], [], '', []
     storage_ready = key_storage_ready(tenant)
     for cid, r in records.items():
         d = r['definition']
@@ -1134,21 +1166,31 @@ def list_items(tenant: str) -> dict:
             continue
         connected = bool(r.get('confirmed_at')) and _bound(tenant, cid, d)
         status = _vault.get_oauth_status(tenant, cid) if connected else {}
+        policy = _proxy.get_connector_policy(tenant, cid)
+        card = _card(r)
+        problem = _why_unusable(tenant, cid, connected, policy, status) if r.get('confirmed_at') else ''
+        if problem:
+            connected, status = False, {}
+            stuck.append(f'{d["name"][:60]} is not connected: {problem}.')
+            card['verdict'] = {'verdict': CANNOT_TELL, 'message': f'Not connected: {problem}.', 'status': None,
+                               'checked_at': _proxy._now_iso()}
         old = records.get(r.get('replaces') or '', {})
         state = 'ready' if connected else 'login' if d['kind'] == 'login' else 'needs_key' if r.get('confirmed_at') else 'draft'
         items.append({
             'id': cid, 'name': d['name'], 'description': d['summary'], 'unlocks': d['summary'],
             'icon': '', 'group': CATEGORY, 'category': CATEGORY, 'provider': '',
-            'connected': connected, 'enabled': status.get('enabled') is True,
+            'connected': connected, 'enabled': status.get('enabled') is True and policy['enabled'],
             'account': f'Key saved for {d["host"]}' if connected else '', 'account_detail': None,
             'connected_at': status.get('connected_at', ''), 'scopes': [], 'docs_url': d['docs_url'],
             'platform_configured': True, 'fills': '',
             'custom': {
-                'state': state, 'card': _card(r), 'key_storage_ready': storage_ready, 'share': _share_choice(records, r),
+                'state': state, 'card': card, 'key_storage_ready': storage_ready, 'share': _share_choice(records, r),
                 'replaces': old['definition']['name'] if state == 'draft' and old and not old.get('removed_at') else '',
-                'allow_write': _proxy.get_connector_policy(tenant, cid)['allow_write'],
+                'allow_write': policy['allow_write'],
             },
         })
+    if stuck:
+        error = ' '.join([error, *stuck, 'Nothing was changed.']).strip()
     return {'items': items, 'removed': removed, 'error': error}
 
 

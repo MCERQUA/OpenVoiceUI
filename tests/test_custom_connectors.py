@@ -276,6 +276,39 @@ def test_with_a_vault_key_everything_is_there_without_a_restart(bare):
     assert bare.ids() == ['cx_order_desk']
 
 
+def test_the_agent_is_told_how_to_use_what_is_on_and_only_that(env):
+    env.save()
+    assert 'CONNECTED APPS' not in _told()                                     # a draft is nothing to use
+    env.confirm()
+    told = _told()
+    assert 'connected these for you: cx_order_desk.' in told and '"method":"tools/list"' in told
+    assert 'Order Desk' not in told and KEY not in told                        # the id only: a name is typed text
+    env.owner('PUT', '/api/vault/connectors/cx_order_desk/enabled', json={'enabled': False})
+    assert 'CONNECTED APPS' not in _told()
+    env.owner('PUT', '/api/vault/connectors/cx_order_desk/enabled', json={'enabled': True})
+    env.monkeypatch.setenv('MCP_CONNECTORS_PROXY_OFF', '1')
+    assert _told() == ''
+
+
+def test_what_jambot_already_set_up_is_named_where_connectors_are_made(env):
+    from flask import Flask
+    app, asked = Flask('one'), []
+    env.save()
+    env.confirm()
+    env.monkeypatch.setattr('services.live_connections.set_up', lambda a, tenant: asked.append((a, tenant)) or ['housecall_pro'])
+    env.monkeypatch.setattr('routes.vault.live_tenant', lambda: 'the-servers-own')
+    with app.app_context():
+        told = _told()
+        assert 'never create a connector for these: housecall_pro.' in told and 'JamBot' not in told
+    assert asked == [(app, 'the-servers-own')]
+    told = _told()                                                             # no app at hand: say nothing about it
+    assert 'housecall_pro' not in told and 'CREATE A CONNECTOR' in told and 'connected these for you: cx_order_desk.' in told
+    env.monkeypatch.setenv('VAULT_KEK_PATH', '')
+    env.monkeypatch.setattr('services.vault_crypto.DEFAULT_KEK_PATH', str(env.tmp / 'absent'))
+    with app.app_context():
+        assert 'housecall_pro' not in _told()                                  # nothing can be created there
+
+
 def test_a_vault_key_without_a_usable_key_page_is_not_enough(bare):
     bare.monkeypatch.setenv('VAULT_KEK_PATH', bare.kek)
     bare.monkeypatch.setenv('OWNER_KEY_ORIGIN', 'http://keys-alpha.example.com')
@@ -1947,3 +1980,223 @@ def test_text_of_the_agent_cannot_end_the_script_block(page):
     page.sign_in()
     r = page.http.get('/keys/connector/cx_order_desk', base_url=KEYS, headers=NAVIGATE)
     assert b'<script>alert' not in r.data and page.open()['item']['custom']['card']['summary'] == '</script><script>alert(1)</script>'
+
+
+# ---------------------------------------------------------------------------
+# A call that failed reads as failed
+# ---------------------------------------------------------------------------
+
+def _connected(env, allow_write=True):
+    env.save()
+    env.confirm()
+    if allow_write:
+        assert env.owner('PUT', '/api/vault/connectors/cx_order_desk/policy', json={'allow_write': True}).status_code == 200
+
+
+def _answer_of(env, action='list_orders', **args):
+    status, body = env.call(action, **args)
+    assert status == 200, body
+    return body['result']['isError'], body['result']['structuredContent']
+
+
+def _change(env):
+    return _answer_of(env, 'add_note', order_id='1', text='x')
+
+
+@pytest.mark.parametrize('status', [302, 401, 403, 404, 429, 500, 503])
+def test_no_success_from_the_app_is_an_error_result(env, status):
+    _connected(env)
+    env.answer = lambda m, u, kw: Resp(status, {'ok': False})
+    for failed, said in (_change(env), _answer_of(env)):
+        assert failed is True and said['status'] == status
+        assert f'(code {status})' in said['error'] and 'Do not report anything as done' in said['error']
+    assert ('did not follow' in _change(env)[1]['error']) == (status == 302)
+    # Only where the change may have got through anyway, and never about a read.
+    assert ('may or may not have happened' in _change(env)[1]['error']) == (status in (302, 500, 503))
+    assert 'may or may not' not in _answer_of(env)[1]['error']
+
+
+def test_a_success_from_the_app_is_no_error_result(env):
+    _connected(env)
+    for code in (200, 201, 204):
+        env.answer = lambda m, u, kw: Resp(code, {'done': True})
+        assert _change(env) == (False, {'status': code, 'data': {'done': True}})
+
+
+@pytest.mark.parametrize('body', [
+    {'ok': False, 'error': 'no such order'}, {'success': False}, {'error': {'code': 7}}, {'errors': [{'message': 'x'}]},
+    {'data': {'job': None}, 'errors': ['x']}, {'id': 4, 'ok': False}, {'text': ' <!DOCTYPE html><title>Sign in</title>'},
+    {'text': '<html lang="en">'}])
+def test_an_error_inside_a_success_code_is_an_error_result(env, body):
+    _connected(env)
+    env.answer = lambda m, u, kw: Resp(200, body)
+    for (failed, said), changes in ((_change(env), True), (_answer_of(env), False)):
+        assert failed is True and said['code'] == 'error_in_answer' and said['data'] == body
+        assert 'Do not report anything as done' in said['error']
+        assert ('may or may not have happened' in said['error']) == changes
+
+
+@pytest.mark.parametrize('body', [
+    {'ok': True, 'error': None}, {'errors': []}, {'error': ''}, {'id': 4, 'error': 'card was declined'}, [], [{'error': 'x'}],
+    {'text': 'done'}, {'text': 'see <html>'}, {'subject': 'Offer', 'text': '<html>a letter</html>'}, {}])
+def test_an_answer_that_reports_no_error_stays_a_success(env, body):
+    _connected(env)
+    env.answer = lambda m, u, kw: Resp(200, body)
+    assert _change(env) == (False, {'status': 200, 'data': body})
+
+
+def _raises(exc):
+    def answer(m, u, kw):
+        raise exc
+    return answer
+
+
+def _refused():
+    from urllib3.exceptions import MaxRetryError, NewConnectionError
+    return requests.ConnectionError(MaxRetryError(None, '/', NewConnectionError(None, 'refused')))
+
+
+def _bad_certificate():
+    import ssl
+
+    from urllib3.exceptions import MaxRetryError, SSLError
+    return requests.exceptions.SSLError(MaxRetryError(None, '/', SSLError(ssl.SSLCertVerificationError('no'))))
+
+
+def _dropped():
+    from urllib3.exceptions import ProtocolError
+    return requests.ConnectionError(ProtocolError('Connection aborted.'))
+
+
+def _cut_tls():
+    import ssl
+
+    from urllib3.exceptions import MaxRetryError, SSLError
+    return requests.exceptions.SSLError(MaxRetryError(None, '/', SSLError(ssl.SSLEOFError('eof'))))
+
+
+@pytest.mark.parametrize('lost', [_dropped, _cut_tls, lambda: requests.exceptions.ReadTimeout('slow'),
+                                  lambda: requests.exceptions.ChunkedEncodingError('cut')],
+                         ids=['dropped', 'cut_tls', 'timeout', 'half'])
+def test_a_change_with_no_answer_may_have_happened(env, lost):
+    _connected(env)
+    env.answer = _raises(lost())
+    failed, said = _change(env)
+    assert failed is True and 'may or may not have happened' in said['error'] and 'before you try again' in said['error']
+    assert 'could not be reached' not in said['error'] and 'certificate' not in said['error']
+    failed, said = _answer_of(env)
+    assert failed is True and 'Try again' in said['error'] and 'may or may not' not in said['error']
+
+
+@pytest.mark.parametrize('never,words', [(_refused, 'could not be reached'), (_bad_certificate, 'certificate'),
+                                         (lambda: requests.exceptions.ConnectTimeout('slow'), 'could not be reached')],
+                         ids=['refused', 'certificate', 'connect_timeout'])
+def test_what_was_never_sent_is_said_to_be_so(env, never, words):
+    _connected(env)
+    env.answer = _raises(never())
+    failed, said = _change(env)
+    assert failed is True and words in said['error'] and 'Nothing was sent' in said['error']
+    assert 'may or may not' not in said['error']
+
+
+def test_giving_up_on_a_change_says_it_may_have_happened(env):
+    _connected(env)
+    env.monkeypatch.setattr(cc, 'TOTAL_TIMEOUT_S', 0.05)
+    env.answer = lambda m, u, kw: time.sleep(0.3) or Resp()
+    failed, said = _change(env)
+    assert failed is True and 'in time' in said['error'] and 'may or may not have happened' in said['error']
+    time.sleep(0.4)
+
+
+def test_an_answer_that_cannot_be_read_is_named_for_what_it_is(env):
+    _connected(env)
+    env.answer = lambda m, u, kw: Resp(200, {'a': 1}, {'Content-Encoding': 'gzip'})
+    for failed, said in (_change(env), _answer_of(env)):
+        assert failed is True and 'compressed' in said['error'] and 'larger than' not in said['error']
+    for answer, words in ((Resp(200, {'a': 1}, {'Content-Encoding': 'gzip'}), 'compressed'),
+                          (Resp(200, b'x' * (cc.MAX_RESPONSE_BYTES + 1)), 'larger than'),
+                          (Resp(200, b'[' * 900 + b']' * 900), 'nested')):
+        env.answer = lambda m, u, kw: answer
+        failed, said = _change(env)
+        assert failed is True and words in said['error'] and 'may or may not have happened' in said['error']
+        assert 'may or may not' not in _answer_of(env)[1]['error']
+
+
+# ---------------------------------------------------------------------------
+# The list loads, and says what calls will say
+# ---------------------------------------------------------------------------
+
+def _read_only(env):
+    """What a read-only disk does to every open for writing below the vault folder."""
+    real = os.open
+
+    def no_writing(path, flags, *a, **kw):
+        if str(path).startswith(str(env.vault)) and flags & (os.O_WRONLY | os.O_RDWR | os.O_CREAT):
+            raise OSError(errno.EROFS, 'Read-only file system')
+        return real(path, flags, *a, **kw)
+
+    env.monkeypatch.setattr(os, 'open', no_writing)
+
+
+@pytest.mark.parametrize('built_in', [False, True], ids=['own_only', 'with_built_in'])
+def test_the_list_loads_from_a_read_only_disk(env, built_in):
+    _connected(env)
+    if built_in:
+        vault._write_oauth_token('tenant-alpha', 'github', {'access_token': 'made' + '-up-built-in'})
+    _read_only(env)
+    listing = env.owner('GET', '/api/vault/connectors')
+    assert listing.status_code == 200
+    rows = {c['id']: c for c in listing.get_json()['connectors']}
+    mine = rows['cx_order_desk']
+    assert mine['connected'] is False and mine['enabled'] is False and mine['account'] == ''
+    assert not built_in or rows.get('github', {}).get('connected') is not True
+    said = listing.get_json()['custom_error']
+    assert 'Order Desk' in said and 'cannot be opened' in said and 'vault' not in said.lower()
+    agent = env.agent('GET', DRAFTS)
+    assert agent.status_code == 200 and agent.get_json()['error'] == said
+    assert env.call('list_orders')[0] == 403
+
+
+@pytest.mark.parametrize('damaged,words', [('mcp-connector-policy.json', 'damaged'), ('credentials.json', 'damaged'),
+                                           ('oauth/cx_order_desk.json', 'cannot be opened')],
+                         ids=['permissions', 'credentials', 'saved_key'])
+def test_a_damaged_file_is_not_shown_as_connected(env, damaged, words):
+    _connected(env)
+    good = env.row()
+    assert good['connected'] and good['enabled'] and env.owner('GET', '/api/vault/connectors').get_json()['custom_error'] == ''
+    (env.vault / damaged).write_text('{ not json')
+    assert env.call('list_orders')[0] == 403
+    row = env.row()
+    assert row['connected'] is False and row['enabled'] is False and row['account'] == ''
+    assert row['custom']['state'] == 'needs_key' and words in row['custom']['card']['verdict']['message']
+    said = env.owner('GET', '/api/vault/connectors').get_json()['custom_error']
+    assert 'Order Desk' in said and words in said
+
+
+def test_off_in_the_permissions_is_off_in_the_list_and_the_switch_repairs_it(env):
+    _connected(env)
+    url = '/api/vault/connectors/cx_order_desk'
+    assert env.owner('PUT', f'{url}/policy', json={'enabled': False}).status_code == 200
+    assert env.tools() == [] and env.row()['enabled'] is False and env.row()['connected'] is True
+    assert env.agent('GET', DRAFTS).get_json()['connectors'][0]['on'] is False
+    assert env.owner('PUT', f'{url}/enabled', json={'enabled': True}).status_code == 200
+    assert env.row()['enabled'] is True and env.tools() == ['cx_order_desk.get_order', 'cx_order_desk.list_orders']
+    assert env.row()['custom']['allow_write'] is False      # what was off comes back without it
+
+
+# ---------------------------------------------------------------------------
+# The key in other spellings
+# ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize('form', ['hex', 'hex_upper', 'urlsafe', 'urlsafe_unpadded', 'base64_unpadded'])
+def test_the_key_is_removed_as_hex_and_url_safe_base64(form):
+    import base64
+    key = 'made-up->>>' + '???~' + '~>?k'
+    raw = key.encode()
+    out = {'hex': raw.hex(), 'hex_upper': raw.hex().upper(), 'urlsafe': base64.urlsafe_b64encode(raw).decode(),
+           'urlsafe_unpadded': base64.urlsafe_b64encode(raw).decode().rstrip('='),
+           'base64_unpadded': base64.b64encode(raw).decode().rstrip('=')}[form]
+    assert base64.urlsafe_b64encode(raw) != base64.b64encode(raw) and base64.b64encode(raw).endswith(b'=')
+    clean, n = proxy.scrub_secrets({'a': [f'x {out} y']}, [key])
+    assert n >= 1 and out.rstrip('=') not in json.dumps(clean) and proxy._REDACTED in clean['a'][0]
+    assert proxy._contains_any_secret(json.dumps({'a': out}), [key])

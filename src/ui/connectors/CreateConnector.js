@@ -313,8 +313,9 @@
                 if (done) {
                     this._ccEditKey = null;
                     this._toast(done.message);
-                    this.renderAll();
                 }
+                this._ccDrawn = null;       // the answer is at the top of the card: go there, on a phone it is out of sight
+                this.renderAll();
                 return done;
             },
 

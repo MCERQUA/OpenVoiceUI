@@ -540,7 +540,7 @@ def reset_runtime_state_for_tests(tenant: Optional[str] = None) -> None:
 # ---------------------------------------------------------------------------
 
 def _expand_secret_variants(secrets: list[str]) -> list[str]:
-    """Build concrete secret substrings (raw + url-encoded + b64) to scrub."""
+    """Build concrete secret substrings (raw + url-encoded + b64 + hex) to scrub."""
     variants: list[str] = []
     seen: set[str] = set()
     for raw in secrets:
@@ -552,9 +552,11 @@ def _expand_secret_variants(secrets: list[str]) -> list[str]:
         encoded = [quote(s, safe=''), quote(s), quote_plus(s), quote_plus(s, safe='/')]
         candidates = [s, *encoded, html.escape(s)]
         try:
-            b64 = base64.b64encode(s.encode('utf-8')).decode('ascii')
-            if len(b64) >= 8:
-                candidates.append(b64)
+            data = s.encode('utf-8')
+            candidates.append(data.hex())      # capitals are matched as well
+            for b64 in (base64.b64encode(data).decode('ascii'), base64.urlsafe_b64encode(data).decode('ascii')):
+                if len(b64) >= 8:
+                    candidates += [b64, b64.rstrip('=')]
         except Exception:
             pass
         for cand in candidates:
@@ -696,10 +698,14 @@ class ResponseTooLarge(RuntimeError):
     """The upstream answer passed the size limit; nothing of it is returned."""
 
 
+class ResponseCompressed(ResponseTooLarge):
+    """The answer came packed, so its real size is not known and it is not unpacked."""
+
+
 def _read_capped(resp: Any, max_bytes: int) -> str:
     # No decompression: a small packed answer could unpack to any size.
     if (resp.headers.get('Content-Encoding') or 'identity').strip().lower() != 'identity':
-        raise ResponseTooLarge('compressed answer refused')
+        raise ResponseCompressed('compressed answer refused')
     body = bytearray()
     for chunk in resp.iter_content(16384):
         body += chunk
@@ -1076,6 +1082,43 @@ def _collect_secrets_for_scrubbing(tenant: str, cred_id: str, access_token: str)
     return secrets
 
 
+_MAYBE = ' It may or may not have happened: look in the app before you try again.'
+
+
+def _error_inside(data: Any) -> str:
+    """An answer with a success code that is no success: "" or what is wrong with it. A record that carries an id is
+    an answer, whatever its own `error` field says."""
+    if not isinstance(data, dict):
+        return ''
+    text = data.get('text')
+    if len(data) == 1 and isinstance(text, str) and text.lstrip()[:15].lower().startswith(('<!doctype html', '<html')):
+        return 'The app answered with a web page, not with data'
+    said_no = data.get('ok') is False or data.get('success') is False
+    if said_no or ('id' not in data and (data.get('error') or data.get('errors'))):
+        return 'The app answered, but its answer reports an error'
+    return ''
+
+
+def _not_done(status: int, changes: bool) -> str:
+    """What an answer that is no success means, in plain words for the agent to pass on."""
+    if 300 <= status < 400:
+        said = 'The app answered with a redirect, which we did not follow'
+    elif status in (401, 403):
+        said = 'The app refused: the key or its permission was not accepted'
+    elif status == 404:
+        said = 'The app found nothing there'
+    elif status == 429:
+        said = 'The app said there were too many requests, so wait a while'
+    elif status >= 500:
+        said = 'The app had a problem of its own'
+    else:
+        said = 'The app did not accept the request'
+    text = f'{said} (code {status}). Do not report anything as done.'
+    if changes and (300 <= status < 400 or status == 408 or status >= 500):
+        text += _MAYBE
+    return text
+
+
 def call_tool(
     tenant: str,
     tool_name: str,
@@ -1174,6 +1217,15 @@ def call_tool(
     is_error = False
     try:
         raw_result = tool.executor(access_token, caller_args, _bound_http)
+        status = raw_result.get('status') if isinstance(raw_result, dict) else None
+        if isinstance(status, int) and not 200 <= status < 300:
+            is_error = True
+            raw_result = {**raw_result, 'code': 'upstream_status',
+                          'error': _not_done(status, tool.access_level != 'read')}
+        elif isinstance(status, int) and (inside := _error_inside(raw_result.get('data'))):
+            is_error = True
+            raw_result = {**raw_result, 'code': 'error_in_answer',
+                          'error': f'{inside}. Do not report anything as done.' + (_MAYBE if tool.access_level != 'read' else '')}
     except ValueError as exc:
         is_error = True
         raw_result = {'error': str(exc), 'code': 'invalid_arguments'}
@@ -1186,6 +1238,8 @@ def call_tool(
             'error': f'Upstream connector call failed: {exc.__class__.__name__}: {exc}',
             'code': 'upstream_error',
         }
+        if tool.access_level != 'read' and not tool.connector_id.startswith('cx_'):
+            raw_result['error'] += '. Do not report it as done.' + _MAYBE      # the owner's own connectors say which it was
 
     scrubbed, trips = scrub_secrets(raw_result, secrets)
     if trips > 0:
