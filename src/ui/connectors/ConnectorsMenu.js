@@ -178,7 +178,6 @@
             authDenied: false,
             errorMessage: '',
             menuOpen: false,
-            treeOpen: false,
             modalOpen: false,
             activeCategory: 'All',
             searchQuery: '',
@@ -495,9 +494,8 @@
                 else this.openMenu();
             },
 
-            openMenu(withTree) {
+            openMenu() {
                 this.menuOpen = true;
-                this.treeOpen = Boolean(withTree);
                 if (!this.loaded && !this.loading) this.refresh({ silent: true });
                 this.renderMenu();
                 this._positionPopover();
@@ -505,7 +503,6 @@
 
             closeMenu() {
                 this.menuOpen = false;
-                this.treeOpen = false;
                 this.renderMenu();
             },
 
@@ -532,8 +529,9 @@
                 const rect = btn.getBoundingClientRect();
                 const bottomOffset = Math.max(12, win.innerHeight - rect.top + 8);
                 pop.style.bottom = bottomOffset + 'px';
-                const stacked = win.innerWidth <= 760;   // as in ConnectorsMenu.css
-                const estWidth = this.treeOpen ? (stacked ? 326 : 604) : 272;
+                // one box, 326 wide as in ConnectorsMenu.css, never taller than the room above the button
+                pop.style.setProperty('--cm-room', Math.max(200, win.innerHeight - bottomOffset - 12) + 'px');
+                const estWidth = Math.min(326, win.innerWidth - 20);
                 const left = Math.max(10, Math.min(rect.left, win.innerWidth - estWidth - 10));
                 pop.style.left = left + 'px';
             },
@@ -590,6 +588,8 @@
                 if (!pop) return;
                 pop.classList.toggle('open', this.menuOpen);
                 if (!this.menuOpen) return;
+                const oldList = pop.querySelector && pop.querySelector('.cm-tree-scroll');
+                const scrolled = oldList ? oldList.scrollTop : 0;
 
                 const connected = this.model.connectors.filter((c) => c.connected);
                 const enabled = connected.filter((c) => c.enabled);
@@ -599,56 +599,30 @@
                     ? 'Admin access required'
                     : (enabled.length + ' active · ' + connected.length + ' connected');
 
-                let treeHtml = '';
-                if (this.treeOpen) {
-                    treeHtml = '<div class="cm-tree-panel open">' +
-                        '<div class="cm-tree-header">' +
-                        '<div><div class="cm-tree-title">Connectors &amp; Plugins</div>' +
-                        '<div class="cm-tree-sub">Synced with OpenVoiceUI Admin Panel</div></div>' +
-                        '</div>' +
-                        '<div class="cm-tree-scroll">' + this._renderTreeBody(connected) + '</div>' +
-                        '<div class="cm-tree-footer">' +
-                        '<button type="button" class="cm-cta-btn" data-cm-open-explorer="All">' +
-                        '<span>Open Plugin &amp; Connector Explorer...</span><span>&rarr;</span>' +
-                        '</button></div></div>';
-                }
+                const icon = (paths) => '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">' + paths + '</svg>';
+                const quick = (action, label, title, paths, extra) => '<button type="button" class="cm-quick-btn" data-cm-action="' + action + '" title="' + title + '"' + (extra || '') + '>' + icon(paths) + '<span>' + label + '</span></button>';
 
+                // Connectors are what this box is for; the quick actions are one slim row under them.
                 pop.innerHTML =
-                    '<div class="cm-panel">' +
-                    '<div class="cm-section-label">Quick Actions</div>' +
-                    '<button type="button" class="cm-item" data-cm-action="upload" role="menuitem">' +
-                    '<span class="cm-item-left"><span class="cm-item-icon" aria-hidden="true">' +
-                    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>' +
-                    '</span><span>Attach file or photo<span class="cm-item-sub">Image, PDF, document</span></span></span></button>' +
-                    '<button type="button" class="cm-item" data-cm-action="toggle-mode" role="menuitemcheckbox" aria-checked="' + String(isTextMode) + '">' +
-                    '<span class="cm-item-left"><span class="cm-item-icon" aria-hidden="true">' +
-                    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="16" rx="2"/><line x1="6" y1="8" x2="6.01" y2="8"/><line x1="10" y1="8" x2="10.01" y2="8"/><line x1="14" y1="8" x2="14.01" y2="8"/><line x1="7" y1="16" x2="17" y2="16"/></svg>' +
-                    '</span><span>Text-only mode<span class="cm-item-sub">Mute voice replies</span></span></span>' +
-                    '<span class="cm-switch' + (isTextMode ? ' on' : '') + '"></span></button>' +
-                    '<button type="button" class="cm-item" data-cm-action="toggle-canvas" role="menuitem">' +
-                    '<span class="cm-item-left"><span class="cm-item-icon" aria-hidden="true">' +
-                    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/></svg>' +
-                    '</span><span>Toggle canvas<span class="cm-item-sub">Show or hide canvas display</span></span></span></button>' +
-                    '<div class="cm-divider"></div>' +
-                    '<div class="cm-section-label">Tools &amp; Integrations</div>' +
-                    '<button type="button" class="cm-item' + (this.treeOpen ? ' active' : '') + '" data-cm-action="toggle-tree" aria-expanded="' + String(this.treeOpen) + '">' +
-                    '<span class="cm-item-left"><span class="cm-item-icon" aria-hidden="true">' +
-                    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/></svg>' +
-                    '</span><span>Connectors<span class="cm-item-sub">' + escapeHtml(subText) + '</span></span></span>' +
-                    '<span style="display:inline-flex;align-items:center;gap:6px;">' +
-                    (this.authDenied ? '' : '<span class="cm-badge">' + enabled.length + ' on</span>') +
-                    '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polyline points="9 18 15 12 9 6"/></svg>' +
-                    '</span></button>' +
-                    (this.authDenied ? '' : '<button type="button" class="cm-item cc-create-row" data-cm-action="create-connector" role="menuitem">' +
-                    '<span class="cm-item-left"><span class="cm-item-icon" aria-hidden="true">' +
-                    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14"/><path d="M5 12h14"/></svg>' +
-                    '</span><span>Create a connector<span class="cm-item-sub">Your agent helps you add any app</span></span></span></button>') +
-                    '<div class="cm-divider"></div>' +
-                    '<button type="button" class="cm-cta-btn" data-cm-open-explorer="All">' +
-                    '<span>Plugin &amp; Connector Explorer...</span>' +
-                    '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>' +
-                    '</button></div>' +
-                    treeHtml;
+                    '<div class="cm-tree-panel">' +
+                    '<div class="cm-tree-header">' +
+                    '<div><div class="cm-tree-title">Connectors</div>' +
+                    '<div class="cm-tree-sub">' + escapeHtml(subText) + '</div></div>' +
+                    '<button type="button" class="cm-all-btn" data-cm-open-explorer="All">See all' +
+                    '<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg></button>' +
+                    '</div>' +
+                    '<div class="cm-tree-scroll">' + this._renderTreeBody(connected) + '</div>' +
+                    (this.authDenied ? '' : '<div class="cm-tree-footer">' +
+                    '<button type="button" class="cm-cta-btn cc-create-row" data-cm-action="create-connector">' +
+                    icon('<path d="M12 5v14"/><path d="M5 12h14"/>') + '<span>Create a connector</span></button></div>') +
+                    '<div class="cm-quick-row" role="group" aria-label="Quick actions">' +
+                    quick('upload', 'Attach', 'Attach a file or photo', '<path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>') +
+                    quick('toggle-mode', 'Text only', 'Mute voice replies', '<rect x="2" y="4" width="20" height="16" rx="2"/><line x1="6" y1="8" x2="6.01" y2="8"/><line x1="10" y1="8" x2="10.01" y2="8"/><line x1="14" y1="8" x2="14.01" y2="8"/><line x1="7" y1="16" x2="17" y2="16"/>',
+                        ' role="switch" aria-checked="' + String(isTextMode) + '"') +
+                    quick('toggle-canvas', 'Canvas', 'Show or hide the canvas', '<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/>') +
+                    '</div></div>';
+                const newList = scrolled && pop.querySelector('.cm-tree-scroll');
+                if (newList) newList.scrollTop = scrolled;   // a switch or a group must not jump the list to the top
 
                 pop.onclick = (e) => this._handlePopoverClick(e);
             },
@@ -663,25 +637,29 @@
                 if (!this.loaded && this.loading) {
                     return '<div class="cm-notice">Loading connectors from OpenVoiceUI vault...</div>';
                 }
-                const groups = groupConnectorsTree(this.model);
-                if (!groups.length) {
+                // what is connected stands at the top with its switch, so it is not listed a second time below
+                const groups = groupConnectorsTree(this.model)
+                    .map((g) => Object.assign({}, g, { items: g.items.filter((i) => !(i.kind === 'connector' && i.connected)) }))
+                    .filter((g) => g.items.length);
+                if (!groups.length && !connected.length) {
                     return '<div class="cm-notice">No connectors configured on this server yet. Open the Explorer or Admin Panel to configure providers.</div>';
                 }
 
                 let html = '';
                 if (connected.length > 0) {
-                    html += '<div class="cm-section-label">Connected Quick Switches (' + connected.length + ')</div>';
+                    html += '<div class="cm-section-label">Connected</div>';
                     html += connected.map((c) => this._renderTreeLeaf(c)).join('');
+                    if (!groups.length) return html;
                     html += '<div class="cm-divider"></div>';
                 }
 
-                html += '<div class="cm-section-label">Categories</div>';
+                html += '<div class="cm-section-label">' + (connected.length ? 'Add more' : 'Add a connector') + '</div>';
                 html += groups.map((g) => {
                     const expanded = this.expandedGroups[g.name] !== undefined
                         ? Boolean(this.expandedGroups[g.name])
-                        : (g.name === groups[0].name);
+                        : (!connected.length && g.name === groups[0].name);
                     return '<div class="cm-tree-group' + (expanded ? ' expanded' : '') + '">' +
-                        '<button type="button" class="cm-tree-group-btn" data-cm-group="' + escapeHtml(g.name) + '">' +
+                        '<button type="button" class="cm-tree-group-btn" aria-expanded="' + String(expanded) + '" data-cm-group="' + escapeHtml(g.name) + '">' +
                         '<span style="display:inline-flex;align-items:center;gap:7px;">' +
                         '<svg class="cm-tree-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><polyline points="9 18 15 12 9 6"/></svg>' +
                         '<span>' + escapeHtml(g.name) + '</span></span>' +
@@ -747,10 +725,6 @@
                         if (win && win.CanvasControl && typeof win.CanvasControl.toggle === 'function') {
                             win.CanvasControl.toggle();
                         }
-                    } else if (act === 'toggle-tree') {
-                        this.treeOpen = !this.treeOpen;
-                        this.renderMenu();
-                        this._positionPopover();
                     } else if (act === 'create-connector') {
                         this.startCreate();
                     }
@@ -766,8 +740,7 @@
                 const grpBtn = e.target.closest('[data-cm-group]');
                 if (grpBtn) {
                     const g = grpBtn.getAttribute('data-cm-group');
-                    const current = this.expandedGroups[g] !== undefined ? Boolean(this.expandedGroups[g]) : false;
-                    this.expandedGroups[g] = !current;
+                    this.expandedGroups[g] = grpBtn.getAttribute('aria-expanded') !== 'true';
                     this.renderMenu();
                     return;
                 }

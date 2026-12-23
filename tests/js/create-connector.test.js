@@ -40,7 +40,7 @@ function setup(rows, answers) {
   const calls = [];
   const sent = [];
   const els = {};
-  const element = (id) => ({ id, style: {}, innerHTML: '', className: '', classList: { toggle() {} }, setAttribute() {}, addEventListener() {}, parentNode: null });
+  const element = (id) => ({ id, style: { setProperty(k, v) { this[k] = v; } }, innerHTML: '', className: '', classList: { toggle() {} }, setAttribute() {}, addEventListener() {}, parentNode: null });
   for (const id of ['cm-popover', 'tp-plus-btn', 'cm-explorer-modal']) els[id] = element(id);
   els['tp-plus-btn'].getBoundingClientRect = () => ({ top: 500, left: 10 });
   const added = [];
@@ -82,6 +82,7 @@ async function run() {
   let t = setup([]);
   await t.ctrl.refresh({ silent: true });
   t.ctrl.openMenu();
+  check('the menu never grows taller than the room above the button', t.els['cm-popover'].style['--cm-room'] === '480px', JSON.stringify(t.els['cm-popover'].style['--cm-room']));
   check('plus menu has the row', /data-cm-action="create-connector"/.test(t.els['cm-popover'].innerHTML));
   t.ctrl._handlePopoverClick(click({ 'data-cm-action': 'create-connector' }));
   await settle();
