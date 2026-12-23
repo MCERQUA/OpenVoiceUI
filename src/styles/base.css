@@ -1558,44 +1558,10 @@
             .mp-controls-row .mp-toggle { display: none; }
         }
         @media (max-width: 400px) {
-            .music-panel .mp-mini .mp-songs-btn { padding: 0 9px; gap: 4px; }
             .music-panel { width: calc(100% - 88px); }
             .mp-full { padding: 6px 8px 4px; gap: 3px; }
             .mp-mini { padding: 4px 10px; gap: 6px; }
         }
-
-        /* Playlist selector + Songs button */
-        .mp-library-row {
-            display: flex;
-            align-items: center;
-            gap: 8px;
-            position: relative;
-            z-index: 1;
-        }
-        .mp-library-row select { flex: 1; min-width: 0; height: 44px; font-size: 14px !important; }
-        .music-panel .mp-songs-btn {
-            display: inline-flex;
-            align-items: center;
-            justify-content: center;
-            gap: 6px;
-            flex: 0 0 auto;
-            width: auto;
-            height: 44px;
-            min-height: 44px;
-            padding: 0 14px;
-            background: rgba(0, 136, 255, 0.18);
-            border: 1px solid var(--blue);
-            border-radius: 22px;
-            color: var(--text-primary);
-            font: inherit;
-            font-size: 14px;
-            font-weight: 600;
-            cursor: pointer;
-        }
-        .music-panel .mp-songs-btn:hover { background: rgba(0, 136, 255, 0.32); color: var(--text-primary); }
-        .music-panel .mp-songs-btn:focus-visible { outline: 2px solid var(--blue-bright); outline-offset: 2px; }
-        /* the mini view has no backdrop, so the button brings its own */
-        .music-panel.state-mini .mp-songs-btn { background: var(--bg-panel, #151729); }
 
         /* Playlist selector in music panel */
         .mp-full select {
