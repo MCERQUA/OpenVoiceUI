@@ -902,3 +902,22 @@ class TestMcpConnectorsNegativeSecurity:
         assert res['isError'] is True
         assert res['structuredContent']['code'] == 'invalid_arguments'
         assert upstream_hits == []
+
+
+@pytest.mark.parametrize('name,args,changes', [
+    ('github.create_issue', {'owner': 'tenant-alpha', 'repo': 'site', 'title': 'T'}, True),
+    ('netlify.trigger_build', {'site_id': 'site-1'}, True),
+    ('github.get_user', {}, False)])
+def test_a_built_in_change_that_was_cut_off_is_not_simply_called_failed(mcp_env, name, args, changes):
+    for cid in ('github', 'netlify_connect'):
+        _seed_oauth_token(mcp_env['clients_dir'], 'tenant-alpha', cid, _build_secret('slug-' + cid))
+        proxy.set_connector_policy('tenant-alpha', cid, allow_write=True)
+
+    def cut_off(*a, **kw):
+        raise TimeoutError('read timed out')
+    mcp_env['app'].config['MCP_CONNECTORS_HTTP_CLIENT'] = cut_off
+    r = mcp_env['client'].post('/mcp/connectors', headers={'X-Agent-Key': mcp_env['alpha_key']}, json={
+        'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': name, 'arguments': args}})
+    said = r.get_json()['result']
+    assert said['isError'] is True and said['structuredContent']['code'] == 'upstream_error'
+    assert ('may or may not have happened' in said['structuredContent']['error']) is changes

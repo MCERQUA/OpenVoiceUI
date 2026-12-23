@@ -814,7 +814,10 @@
                 const rootEl = doc.getElementById('cm-explorer-modal');
                 if (!rootEl) return;
                 rootEl.classList.toggle('open', this.modalOpen);
-                if (!this.modalOpen) return;
+                if (!this.modalOpen) {
+                    rootEl.innerHTML = '';      // a key that was typed and not sent goes with it
+                    return;
+                }
 
                 const items = filterExplorerItems(this.model, this.activeCategory, this.searchQuery);
                 const sidebarHtml = this.model.categories.map((cat) => {

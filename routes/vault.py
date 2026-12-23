@@ -9,7 +9,7 @@ import logging
 import os
 from functools import wraps
 
-from flask import Blueprint, current_app, g, jsonify, redirect, request
+from flask import Blueprint, current_app, g, jsonify, redirect, request, has_app_context
 
 from services import live_connections
 from services.custom_connectors import is_custom_id, reads_as_custom_id
@@ -467,6 +467,15 @@ def _usable(item: dict, can_create: bool) -> bool:
     return item['platform_configured'] and _sign_in_can_be_stored()
 
 
+def live_tenant():
+    """Whose JamBot-run connections are looked at. Only where the hub runs: its server-side tenant and checks are what
+    those rows come from."""
+    if not has_app_context() or 'hub_connectors' not in current_app.blueprints:
+        return None
+    from routes.hub_connectors import _resolve_tenant
+    return _resolve_tenant()
+
+
 @vault_bp.route('/api/vault/connectors', methods=['GET'])
 def list_connectors():
     """Card data for the Connectors view: the OAuth services that can be used on this server, their connected
@@ -523,13 +532,8 @@ def list_connectors():
         out = [item for item in out if _usable(item, can_create)]
         if not can_create:          # no Undo that ends at a card without a key field
             mine['removed'] = [r for r in mine['removed'] if r['finished']]
-    # What is connected already (our own sign-ins and the account's plugins). Only where the hub runs:
-    # its server-side tenant and checks are what these rows come from.
-    tenant = None
-    if 'hub_connectors' in current_app.blueprints:
-        from routes.hub_connectors import _resolve_tenant
-        tenant = _resolve_tenant()
-    checking = live_connections.add_rows(out, current_app._get_current_object(), tenant)
+    # What is connected already: our own sign-ins and the account's plugins.
+    checking = live_connections.add_rows(out, current_app._get_current_object(), live_tenant())
     # Connected first, then available, then not yet enabled; catalog order within.
     out.sort(key=lambda x: (0 if x['connected'] else 1 if x['platform_configured'] else 2))
     relay = relay_base_url()

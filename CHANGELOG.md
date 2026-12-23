@@ -7,6 +7,8 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 ## [Unreleased]
 
+- Connected apps: the agent is told which of the owner's connectors are on and how to use them, and which services a check
+  found connected already. An error inside an answer with a success code counts as not done. After a refused key the card shows the reason, also on a phone; closing the window drops a key that was not sent.
 - 3D character: the mouth on his screen opens as far as he speaks loud (normal speech hardly moved it), and is drawn a
   little bigger. Other faces draw it as before.
 - File Explorer: text previews and the folder tree work again. File contents, file names and folder names can no longer

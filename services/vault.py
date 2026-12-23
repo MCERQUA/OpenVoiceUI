@@ -375,6 +375,9 @@ def _read_oauth_token(username: str, cred_id: str, *, auto_migrate: bool = False
     except VaultCryptoError as exc:
         logger.error('[vault] Failed to decrypt OAuth token %s/%s: %s', username, cred_id, exc)
         return {}
+    except OSError as exc:      # decrypting takes a lock file, which a read-only disk does not give
+        logger.error('[vault] Cannot open OAuth token %s/%s (%s)', username, cred_id, exc.__class__.__name__)
+        return {}
 
 
 def _needs_plaintext_migration(username: str, cred_id: str) -> bool:
@@ -2311,6 +2314,12 @@ def set_connector_enabled(username: str, cred_id: str, enabled: bool) -> dict:
                 'error': 'It stays switched off: the permission to change things could not be taken back.',
                 'status': 503,
             }
+    if not cat and enabled:
+        # One the owner created is also off when its permissions say so. This switch is the only one they see.
+        from services import mcp_connectors_proxy as _proxy
+        policy = _proxy.get_connector_policy(username, cred_id)
+        if not policy['enabled'] and not policy.get('corrupt_policy'):
+            _proxy.set_connector_policy(username, cred_id, enabled=True, allow_write=False, allow_destructive=False)
     entry['enabled'] = bool(enabled)
     entry['updated'] = _now_iso()
     entry.setdefault('source', 'oauth')
