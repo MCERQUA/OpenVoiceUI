@@ -1996,10 +1996,6 @@ def push_song_job(job: dict):
         q.put_nowait(frame)
 
 
-set_job_listener(push_song_job)
-start_collector()   # fetches songs no page or webhook brought in
-
-
 def push_proactive_message(text: str, session_key: str = None, run_id: str = None):
     """Broadcast an agent-initiated message to connected browsers.
 
@@ -3024,6 +3020,12 @@ if __name__ == "__main__":
         _start_home_refresh()
     except Exception:
         logger.exception("biz home refresh could not start; the Home shows its last saved update")
+
+    # Only here, never at module level: the app runs as __main__, and `import server`
+    # (routes/conversation.py fallback) runs this file a second time with its own, empty
+    # set of push sockets.
+    set_job_listener(push_song_job)
+    start_collector()   # fetches songs no page or webhook brought in
 
     host = os.getenv("HOST", "127.0.0.1")  # Docker sets HOST=0.0.0.0; VPS stays loopback
     app.run(host=host, port=port, debug=False, threaded=True)

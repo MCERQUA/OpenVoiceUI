@@ -89,6 +89,9 @@ logger = logging.getLogger(__name__)
 # GET ?action=active is the catch-up read for a page that was not connected.
 # ---------------------------------------------------------------------------
 ACTIVE_JOB_MAX_AGE_S = 15 * 60   # a job that never ends drops out (src/core/songJobs.js too)
+# Mark on a 'submitted' row written by code that also writes closing rows. A task read
+# back without it may have failed and been announced already: recovered quietly.
+_SUBMIT_ROW_V = 2
 _job_listener = None
 _collector_on = False            # server.py turns it on (start_collector)
 _collector_thread = None
@@ -111,6 +114,8 @@ def _notify_job(event: str, job_id: str, job: dict, title: str = '', **extra) ->
     try:
         if _job_listener is None or not _is_song_job(job):
             return
+        if job.get('quiet') and event != 'done':
+            return
         _job_listener({'event': event, 'job_id': job_id,
                        'title': title or job.get('title', ''),
                        'kind': job.get('kind', 'song'), **extra})
@@ -123,7 +128,7 @@ def _action_active():
     jobs = []
     for job_id, job in list(suno_jobs.items()):
         age = now - job.get('created_at', 0)
-        if job.get('status') == 'generating' and _is_song_job(job) and age < ACTIVE_JOB_MAX_AGE_S:
+        if job.get('status') == 'generating' and _is_song_job(job) and not job.get('quiet') and age < ACTIVE_JOB_MAX_AGE_S:
             jobs.append({'job_id': job_id, 'title': job.get('title', ''),
                          'kind': job.get('kind', 'song'), 'elapsed_seconds': max(0, int(age))})
     return jsonify({'action': 'active', 'jobs': jobs})
@@ -216,6 +221,18 @@ def _spend_guard(op: str, text: str, title: str, body: dict):
         return None, fp
 
 
+def _append_log_row(row: dict) -> None:
+    """One row on its own line, also when a crash left the last line unfinished."""
+    with Anchored(GENERATED_MUSIC_DIR, GENERATED_MUSIC_DIR / 'suno-task-log.jsonl').open('a+b') as f:
+        lead = b''
+        if f.seek(0, os.SEEK_END):
+            f.seek(-1, os.SEEK_END)
+            if f.read(1) != b'\n':
+                lead = b'\n'
+            f.seek(0, os.SEEK_END)
+        f.write(lead + json.dumps(row).encode() + b'\n')
+
+
 def _task_log(event: str, **fields) -> None:
     """Durable append-only Suno task ledger — generated_music/suno-task-log.jsonl.
 
@@ -231,8 +248,7 @@ def _task_log(event: str, **fields) -> None:
         row = {'ts': datetime.now(timezone.utc).isoformat(timespec='seconds'),
                'event': event}
         row.update({k: v for k, v in fields.items() if v not in (None, '')})
-        with Anchored(GENERATED_MUSIC_DIR, GENERATED_MUSIC_DIR / 'suno-task-log.jsonl').open('a') as f:
-            f.write(json.dumps(row) + '\n')
+        _append_log_row(row)
     except Exception:  # never let telemetry touch the generation path
         pass
 
@@ -260,13 +276,18 @@ def _apply_sanitization_to_response(response_payload: dict, sanitized) -> dict:
 
 
 def _schedule_lyrics_fetch(task_id: str, audio_id: str, filename: str, lyrics: str = '',
-                           instrumental: bool = False, kind: str = 'song') -> None:
+                           instrumental: bool = False, kind: str = 'song', paid: bool = True) -> None:
     """LYRICS-AT-GENERATION (2026-10-12): pull Suno word timings ONCE, the moment a song
     completes, in the background. Called from BOTH completion legs (status poll + webhook);
     services/suno_lyrics.py's per-audioId marker makes the second leg a no-op. Every
     get-timestamped-lyrics call is paid — see that module's header."""
     song_cues.request(filename, GENERATED_MUSIC_DIR / filename)  # own try inside: never raises
     then = quick_cues.on_song_saved(GENERATED_MUSIC_DIR / filename, kind)
+    # Not known whether it has words: no paid call, and no marker saying it has none
+    # (schedule() writes one for "[Instrumental]" lyrics, which is Suno's own word).
+    if not paid and not suno_lyrics.is_instrumental_lyrics(lyrics):
+        logger.info(f'suno lyrics: {filename} recovered from the task log: no paid call')
+        return
     try:
         suno_lyrics.schedule(then=then, task_id=task_id, audio_id=audio_id, filename=filename,
                              lyrics=lyrics or '', instrumental=bool(instrumental), kind=kind,
@@ -575,11 +596,10 @@ def _add_song_to_metadata(filename: str, title: str, prompt: str, style: str,
     # falls back to this when metadata is missing the ids.
     try:
         if entry.get('suno_id'):
-            with Anchored(GENERATED_MUSIC_DIR, GENERATED_MUSIC_DIR / 'suno-task-log.jsonl').open('a') as _tl:
-                _tl.write(json.dumps({'ts': datetime.now(timezone.utc).isoformat(timespec='seconds'),
-                                      'filename': filename, 'title': title,
-                                      'task_id': entry.get('task_id', ''),
-                                      'suno_id': entry.get('suno_id', ''), 'kind': kind}) + '\n')
+            _append_log_row({'ts': datetime.now(timezone.utc).isoformat(timespec='seconds'),
+                             'filename': filename, 'title': title,
+                             'task_id': entry.get('task_id', ''),
+                             'suno_id': entry.get('suno_id', ''), 'kind': kind})
     except Exception:
         pass
 
@@ -1004,7 +1024,8 @@ def _action_generate(_q, body: dict):
                 _provider_receipt('song')   # live Watch pulse — task accepted, credits committed
                 _task_log('submitted', op='song', task_id=task_id, title=title,
                           style=style, prompt=(prompt or '')[:300],
-                          fp=_guard_fp, **_sanitization_log_fields(sanitized))
+                          fp=_guard_fp, v=_SUBMIT_ROW_V, instrumental=bool(instrumental),
+                          **_sanitization_log_fields(sanitized))
                 response_payload = _apply_sanitization_to_response({
                     'action': 'generating',
                     'job_id': job_id,
@@ -1331,7 +1352,8 @@ def _action_jingle(_q, body: dict):
         _provider_receipt('jingle')   # live Watch pulse — task accepted, credits committed
         _task_log('submitted', op='jingle', task_id=task_id, title=f'{brand} Jingle',
                   style=style_descriptor, prompt=(jingle_prompt or '')[:300],
-                  fp=_guard_fp, **_sanitization_log_fields(sanitized))
+                  fp=_guard_fp, v=_SUBMIT_ROW_V, instrumental=bool(instrumental),
+                  **_sanitization_log_fields(sanitized))
         return jsonify(_apply_sanitization_to_response({
             'action': 'generating',
             'job_id': job_id,
@@ -1432,7 +1454,19 @@ def _fail_job(job_id: str, job: dict, task_id: str, reason: str) -> None:
     _notify_job('failed', job_id, job)
 
 
+def _queue_ready(job, entry: dict) -> None:
+    """The collector, a status poll and the webhook can finish one job together."""
+    with _suno_lock:
+        if job is not None:
+            if job.get('announced'):
+                return
+            job['announced'] = True
+        completed_songs_queue.append(entry)
+
+
 def _queue_failure(job_id: str, job: dict, task_id: str, reason: str) -> None:
+    if job.get('quiet'):   # an old row: the owner may have heard this long ago
+        return
     failed_songs_queue.append({
         'job_id': job_id,
         'task_id': task_id,
@@ -1443,6 +1477,11 @@ def _queue_failure(job_id: str, job: dict, task_id: str, reason: str) -> None:
         'failed_at': datetime.now().isoformat(),
     })
 
+
+# record-info states that mean there will be no song. Anything else stays open; the
+# collector's bounded tries end it.
+_SONG_FAILED_STATES = frozenset({'CREATE_TASK_FAILED', 'GENERATE_AUDIO_FAILED',
+                                 'SENSITIVE_WORD_ERROR', 'FAIL', 'FAILED', 'ERROR'})
 
 _NO_AUDIO_REASONS = {
     'deleted': 'That song was deleted.',
@@ -1533,6 +1572,12 @@ def _song_status(job_id: str, job: dict, retry: bool = False) -> dict:
             if cdata.get('code') == 200:
                 status_data = cdata.get('data', {})
                 gen_status = status_data.get('status', '')
+                # CALLBACK_EXCEPTION is the provider's call to us failing (our own 503
+                # does that), not the song: with audio in the answer, collect it.
+                if gen_status == 'CALLBACK_EXCEPTION' and any(
+                        c.get('audioUrl') or c.get('audio_url') or c.get('sourceAudioUrl')
+                        for c in (status_data.get('response') or {}).get('sunoData') or []):
+                    gen_status = 'SUCCESS'
 
                 if gen_status == 'SUCCESS':
                     songs = status_data.get('response', {}).get('sunoData', [])
@@ -1663,7 +1708,7 @@ def _song_status(job_id: str, job: dict, retry: bool = False) -> dict:
                             _schedule_lyrics_fetch(task_id, song.get('id', ''), filename,
                                                    lyrics=song_lyrics,
                                                    instrumental=job.get('instrumental', False),
-                                                   kind=kind)
+                                                   kind=kind, paid=not job.get('words_unknown'))
 
                         # Update job
                         job['status'] = 'complete'
@@ -1674,7 +1719,7 @@ def _song_status(job_id: str, job: dict, retry: bool = False) -> dict:
 
                         # Notify frontend poller — music only (SFX skip the music queue)
                         if not _is_sfx:
-                            completed_songs_queue.append({
+                            _queue_ready(job, {
                                 'song_id': song_id,
                                 'filename': filename,
                                 'title': song_title,
@@ -1709,7 +1754,7 @@ def _song_status(job_id: str, job: dict, retry: bool = False) -> dict:
                         _notify_job('no_audio', job_id, job)
                     return _no_audio_answer(job_id, job)
 
-                elif gen_status in ('PENDING', 'TEXT_SUCCESS', 'FIRST_SUCCESS'):
+                elif gen_status not in _SONG_FAILED_STATES:
                     return dict({
                         'action': 'status',
                         'status': 'generating',
@@ -1717,7 +1762,6 @@ def _song_status(job_id: str, job: dict, retry: bool = False) -> dict:
                         'response': f'Still cooking ({gen_status})...',
                     })
                 else:
-                    # Anything not in (SUCCESS, PENDING, TEXT_SUCCESS, FIRST_SUCCESS) is a failure
                     reason = status_data.get('errorMessage') or status_data.get('msg') or gen_status or 'generation failed'
                     _fail_job(job_id, job, task_id, reason)
                     return dict({
@@ -1825,9 +1869,10 @@ def _collect_due(now: float = None) -> None:
 def _recover_jobs(now: float = None) -> None:
     """Put back the recent song tasks that have no saved file and no final row."""
     now = time.time() if now is None else now
-    submitted, closed = {}, set()
+    submitted, too_old, closed = {}, set(), set()
     try:
-        with Anchored(GENERATED_MUSIC_DIR, GENERATED_MUSIC_DIR / 'suno-task-log.jsonl').open() as f:
+        with Anchored(GENERATED_MUSIC_DIR, GENERATED_MUSIC_DIR / 'suno-task-log.jsonl').open(
+                errors='replace') as f:
             for line in f:
                 try:
                     row = json.loads(line)
@@ -1840,6 +1885,8 @@ def _recover_jobs(now: float = None) -> None:
                         at = datetime.fromisoformat(row['ts']).timestamp()
                         if now - at < _COLLECT_FOR_S:
                             submitted[task_id] = (at, row)
+                        else:
+                            too_old.add(task_id)
                 except (ValueError, KeyError, TypeError, AttributeError):
                     continue
     except OSError:
@@ -1847,16 +1894,28 @@ def _recover_jobs(now: float = None) -> None:
     held = {j.get('task_id') for j in list(suno_jobs.values())}
     open_tasks = sorted(((at, t, row) for t, (at, row) in submitted.items()
                          if t not in closed and t not in held), reverse=True)
-    for at, task_id, row in open_tasks[:_COLLECT_RECOVER_MAX]:
+    taken = open_tasks[:_COLLECT_RECOVER_MAX]
+    for at, task_id, row in taken:
         job = {'status': 'generating', 'task_id': task_id, 'created_at': at,
                'title': row.get('title', ''), 'prompt': row.get('prompt', ''),
                'style': row.get('style', ''),
                'kind': 'song' if row.get('op') == 'song' else row.get('op')}
+        new_row = row.get('v') == _SUBMIT_ROW_V
+        if not new_row:
+            job['quiet'] = True
+        if new_row and isinstance(row.get('instrumental'), bool):
+            job['instrumental'] = row['instrumental']
+        else:
+            job['words_unknown'] = True
         if job['kind'] == 'jingle' and job['title'].endswith(' Jingle'):
             job['brand'] = job['title'][:-len(' Jingle')]
         suno_jobs[task_id] = job
-    if open_tasks:
-        logger.info(f'Suno collector: {len(open_tasks[:_COLLECT_RECOVER_MAX])} unsaved task(s) from the task log')
+    if taken:
+        logger.info(f'Suno collector: {len(taken)} unsaved task(s) from the task log')
+    left = len(open_tasks) - len(taken) + len(too_old - closed - held)
+    if left:
+        logger.warning(f'Suno collector: {left} task(s) with no saved song not taken up again '
+                       f'(older than {_COLLECT_FOR_S // 3600} h, or over {_COLLECT_RECOVER_MAX})')
 
 
 def _collector_sleep() -> None:
@@ -2055,6 +2114,7 @@ def _submit_suno_job(endpoint: str, request_body: dict, kind: str,
         _task_log('submitted', op=op or kind, task_id=task_id,
                   title=job.get('title', ''), style=job.get('style', ''),
                   prompt=(job.get('prompt', '') or '')[:300],
+                  v=_SUBMIT_ROW_V, instrumental=bool(job.get('instrumental', False)),
                   **_sanitization_log_fields(sanitized))
         return jsonify(_apply_sanitization_to_response({
             'action': 'generating',
@@ -3056,12 +3116,14 @@ def _process_status(job_id: str, job: dict):
             return jsonify(still)
         data = cdata.get('data') or {}
         flag = str(data.get(spec['flag']) or '').upper()
+        response = data.get('response') or {}
+        if kind == 'lyrics':
+            payload = response.get('data') or []
+        else:
+            payload = next((response.get(k) for k in spec['url_keys'] if response.get(k)), '')
+        if flag == 'CALLBACK_EXCEPTION':   # our webhook answer, not the result
+            flag = 'SUCCESS' if payload else 'PENDING'
         if flag == 'SUCCESS':
-            response = data.get('response') or {}
-            if kind == 'lyrics':
-                payload = response.get('data') or []
-            else:
-                payload = next((response.get(k) for k in spec['url_keys'] if response.get(k)), '')
             result = _save_process_result(kind, task_id, payload, job.get('src_filename', ''))
             if result is None:
                 still['response'] = (f"The {spec['noun']} is ready at Suno but could not be "
@@ -3694,7 +3756,8 @@ def suno_callback():
                                 kind = 'song'
                                 extra = {}
                                 job_instrumental = False
-                                for jid, job in suno_jobs.items():
+                                matched = None
+                                for jid, job in list(suno_jobs.items()):
                                     if job.get('task_id') == task_id:
                                         job['status'] = 'complete'
                                         job['song_id'] = song_id
@@ -3703,6 +3766,7 @@ def suno_callback():
                                         style = job.get('style', '')
                                         style_borrowed = job.get('style_borrowed', False)
                                         job_id = jid
+                                        matched = job
                                         kind = job.get('kind', 'song')
                                         job_instrumental = bool(job.get('instrumental', False))
                                         if kind == 'jingle':
@@ -3728,9 +3792,10 @@ def suno_callback():
                                 # "[Instrumental]" lyrics are the instrumental signal.
                                 _schedule_lyrics_fetch(task_id, song.get('id', ''), filename,
                                                        lyrics=song_lyrics,
-                                                       instrumental=job_instrumental, kind=kind)
+                                                       instrumental=job_instrumental, kind=kind,
+                                                       paid=not (matched or {}).get('words_unknown'))
 
-                                completed_songs_queue.append({
+                                _queue_ready(matched, {
                                     'song_id': song_id,
                                     'filename': filename,
                                     'title': song_title,

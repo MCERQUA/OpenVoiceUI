@@ -8,8 +8,12 @@ connected. No test reaches sunoapi.org or the network.
 import json
 import os
 import queue
+import subprocess
+import sys
+import textwrap
 import threading
 import time
+import types
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -21,6 +25,7 @@ import routes.suno as suno
 from tests.test_push_socket import ROOT, SERVER_PY
 
 AGENT_KEY = 'agent-key-suno-active'
+_REAL_FETCH = suno._schedule_lyrics_fetch
 
 
 def _resp(payload=None, body=b'ID3fake-mp3'):
@@ -208,8 +213,6 @@ def test_server_sends_the_frame_to_every_open_page():
     ns['push_song_job']({'event': 'started', 'job_id': 'j', 'title': 't', 'kind': 'song'})
     assert json.loads(a.get_nowait()) == json.loads(b.get_nowait()) == {
         'type': 'song_job', 'event': 'started', 'job_id': 'j', 'title': 't', 'kind': 'song'}
-    server = (ROOT / 'server.py').read_text()
-    assert 'set_job_listener(push_song_job)' in server and '\nstart_collector()' in server
 
 
 # --- the server collects its own songs: no page, no webhook ---------------------------------------
@@ -254,7 +257,17 @@ def test_the_thread_collects_and_then_ends(env, monkeypatch):
 
 def test_a_new_song_wakes_the_collector_and_an_empty_start_leaves_none(env, monkeypatch):
     started = []
-    monkeypatch.setattr(suno.threading, 'Thread', lambda **kw: started.append(kw) or MagicMock())
+
+    class Recorded:
+        def __init__(self, **kw):
+            started.append(kw)
+
+        def start(self):
+            pass
+    # Only routes.suno gets the stand-in. Replacing threading.Thread itself left every Timer made
+    # meanwhile (the rate limiter's) half built, and later requests failed on it.
+    monkeypatch.setattr(suno, 'threading', types.SimpleNamespace(Thread=Recorded))
+    assert threading.Timer(60, int).is_alive() is False
     monkeypatch.setattr(suno, '_collector_on', True)
     suno._collector_run(True)                      # no log, no jobs: returns at once
     assert suno.suno_jobs == {} and started == []
@@ -347,3 +360,230 @@ def test_a_failure_the_webhook_reports_ends_the_job_and_is_queued_once(env, code
     body['data']['task_id'] = other_task
     env.client.post('/api/suno/callback', json=body)
     assert suno.suno_jobs[other]['status'] == 'failed' and len(suno.failed_songs_queue) == 2
+
+
+# --- rows written before this version: no `v`, no `instrumental`, no closing rows --------------
+
+def _old(env, task_id, age=600, **row):
+    ts = suno.datetime.fromtimestamp(time.time() - age, suno.timezone.utc).isoformat()
+    _log(env, ts=ts, event='submitted', op='song', task_id=task_id, title=task_id, **row)
+
+
+def _ready(env, task_id, lyrics='la la'):
+    env.provider.status[task_id] = {'status': 'SUCCESS', 'response': {'sunoData': [
+        {'id': f'clip-{task_id}', 'title': task_id, 'prompt': lyrics,
+         'audioUrl': 'https://tempfile.aiquickdraw.com/a.mp3'}]}}
+
+
+def _rows(env):
+    out = []
+    for line in (env.gm / 'suno-task-log.jsonl').read_text().splitlines():
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            pass
+    return out
+
+
+def test_an_old_failure_is_closed_without_telling_anyone_again(env):
+    _old(env, 'oldfail')
+    env.provider.status['oldfail'] = {'status': 'GENERATE_AUDIO_FAILED'}
+    suno._recover_jobs()
+    assert _active(env) == []
+    _later()
+    assert suno.failed_songs_queue == [] and env.heard == []
+    assert [r['task_id'] for r in _rows(env) if r.get('event') == 'failed'] == ['oldfail']
+    suno.suno_jobs.clear()
+    suno._recover_jobs()
+    assert suno.suno_jobs == {}
+
+
+def test_an_old_song_that_is_too_large_is_closed_quietly(env, monkeypatch):
+    _old(env, 'oldbig')
+    _ready(env, 'oldbig')
+    monkeypatch.setattr(suno, 'SUNO_MAX_DOWNLOAD_BYTES', 3)
+    suno._recover_jobs()
+    _later()
+    assert suno.failed_songs_queue == [] and env.heard == []
+    assert [r['task_id'] for r in _rows(env) if r.get('event') == 'gave_up'] == ['oldbig']
+
+
+def test_a_new_row_that_fails_after_a_restart_is_still_told(env):
+    _old(env, 'newfail', v=2, instrumental=False)
+    env.provider.status['newfail'] = {'status': 'GENERATE_AUDIO_FAILED'}
+    suno._recover_jobs()
+    _later()
+    assert len(suno.failed_songs_queue) == 1 and env.heard[-1]['event'] == 'failed'
+
+
+@pytest.mark.parametrize('row,paid', [
+    ({}, None),                                  # old row: not known, never pay
+    ({'instrumental': False}, None),             # says so, but not in the new format
+    ({'v': 2}, None),
+    ({'v': 2, 'instrumental': True}, True),      # known: the usual path, which makes no call
+    ({'v': 2, 'instrumental': False}, False),
+])
+def test_only_a_row_that_says_it_has_words_may_lead_to_a_paid_call(env, monkeypatch, row, paid):
+    """`paid` is the instrumental flag handed to the lyrics fetch; None = never reached."""
+    asked = []
+    monkeypatch.setattr(suno.suno_lyrics, 'schedule', lambda then=None, **kw: asked.append(kw['instrumental']))
+    monkeypatch.setattr(suno, '_schedule_lyrics_fetch', _REAL_FETCH)
+    monkeypatch.setattr(suno.song_cues, 'request', lambda *a, **k: None)
+    monkeypatch.setattr(suno.quick_cues, 'on_song_saved', lambda *a, **k: None)
+    _old(env, 'w', **row)
+    _ready(env, 'w')
+    suno._recover_jobs()
+    _later()
+    assert _mp3s(env) == ['w.mp3']
+    assert asked == ([] if paid is None else [paid])
+
+
+def test_a_webhook_for_a_recovered_old_task_pays_nothing_either(env, monkeypatch):
+    asked = []
+    monkeypatch.setattr(suno.suno_lyrics, 'schedule', lambda then=None, **kw: asked.append(kw))
+    monkeypatch.setattr(suno, '_schedule_lyrics_fetch', _REAL_FETCH)
+    monkeypatch.setattr(suno.song_cues, 'request', lambda *a, **k: None)
+    monkeypatch.setattr(suno.quick_cues, 'on_song_saved', lambda *a, **k: None)
+    _old(env, 'hookold')
+    suno._recover_jobs()
+    env.client.post('/api/suno/callback', json={'code': 200, 'data': {
+        'callbackType': 'complete', 'task_id': 'hookold', 'data': [
+            {'id': 'c', 'title': 'H', 'prompt': 'la', 'audio_url': 'https://tempfile.aiquickdraw.com/a.mp3'}]}})
+    assert _mp3s(env) == ['h.mp3'] and asked == []
+
+
+def test_new_submissions_are_marked(env):
+    _, task_id = _start(env, 'Marked')
+    row = next(r for r in _rows(env) if r.get('event') == 'submitted')
+    assert row['v'] == 2 and row['instrumental'] is False
+
+
+def test_callback_exception_is_not_a_failed_song(env):
+    job_id, task_id = _start(env, 'Cbx')
+    _finished(env, job_id, task_id, 'Cbx')
+    env.provider.status[task_id]['status'] = 'CALLBACK_EXCEPTION'
+    _later()
+    assert _mp3s(env) == ['cbx.mp3'] and suno.failed_songs_queue == []
+    other, other_task = _start(env, 'Cbx2')
+    env.provider.status[other_task] = {'status': 'CALLBACK_EXCEPTION', 'response': None}
+    suno.suno_jobs[other]['created_at'] -= 60
+    _later()
+    assert suno.suno_jobs[other]['status'] == 'generating' and suno.failed_songs_queue == []
+
+
+@pytest.mark.parametrize('response,expected', [
+    ({'audioWavUrl': 'https://tempfile.aiquickdraw.com/x.wav'}, 'complete'),
+    ({}, 'generating'),
+])
+def test_callback_exception_on_a_wav_task(env, response, expected):
+    suno.suno_jobs['w'] = {'status': 'generating', 'task_id': 'wav-cbx', 'kind': 'wav_convert',
+                           'process_only': True, 'created_at': time.time()}
+    env.provider.status['wav-cbx'] = {'successFlag': 'CALLBACK_EXCEPTION', 'response': response}
+    assert _api(env, 'action=status&job_id=w')['status'] == expected
+
+
+def test_a_torn_last_line_does_not_swallow_the_next_row(env):
+    (env.gm / 'suno-task-log.jsonl').write_text('{"event": "clip", "task_')
+    _, task_id = _start(env, 'Torn')
+    assert [r['task_id'] for r in _rows(env) if r.get('event') == 'submitted'] == [task_id]
+
+
+def test_tasks_left_behind_are_counted_in_one_line(env, monkeypatch):
+    monkeypatch.setattr(suno, '_COLLECT_RECOVER_MAX', 1)
+    warned = []
+    monkeypatch.setattr(suno.logger, 'warning', warned.append)
+    _old(env, 'first', age=100)
+    _old(env, 'second', age=200)
+    _old(env, 'ancient', age=30 * 3600)
+    suno._recover_jobs()
+    assert list(suno.suno_jobs) == ['first']
+    assert len(warned) == 1 and ' 2 task(s)' in warned[0]
+
+
+def test_the_ready_notice_is_queued_once_when_collector_and_webhook_meet(env, monkeypatch):
+    job_id, task_id = _start(env, 'Both')
+    _finished(env, job_id, task_id, 'Both')
+    real = suno._songs
+    wrapped = real()
+    original = wrapped.publish
+
+    def publish_with_webhook(*a, **k):
+        monkeypatch.setattr(suno, '_songs', real)
+        env.client.post('/api/suno/callback', json={'code': 200, 'data': {
+            'callbackType': 'complete', 'task_id': task_id, 'data': [
+                {'id': f'clip-{task_id}', 'title': 'Both',
+                 'audio_url': 'https://tempfile.aiquickdraw.com/a.mp3'}]}})
+        return original(*a, **k)
+    wrapped.publish = publish_with_webhook
+    monkeypatch.setattr(suno, '_songs', lambda: wrapped)
+    _later()
+    assert _mp3s(env) == ['both.mp3'] and len(suno.completed_songs_queue) == 1
+
+
+# --- server.py is run as __main__, then imported again ------------------------------------------
+
+def _server_job_wiring():
+    """server.py's own statements that wire songs up, under the guards they sit under."""
+    import ast
+
+    def wires(node):
+        return any(isinstance(n, ast.Call) and getattr(n.func, 'id', '') in (
+            'set_job_listener', 'start_collector') for n in ast.walk(node))
+
+    body = []
+    for node in ast.parse(SERVER_PY.read_text()).body:
+        if not wires(node):
+            continue
+        if isinstance(node, ast.If):
+            node.body = [n for n in node.body if wires(n)]
+        body.append(node)
+    return 'from fake_suno import set_job_listener, start_collector\npush_song_job = object()\n' + ast.unparse(
+        ast.Module(body=body, type_ignores=[]))
+
+
+def test_importing_server_a_second_time_leaves_the_listener_alone(tmp_path, monkeypatch):
+    import importlib
+    import runpy
+    calls = []
+    fake = types.ModuleType('fake_suno')
+    fake.set_job_listener = lambda fn: calls.append(('listener', fn))
+    fake.start_collector = lambda: calls.append(('collector',))
+    monkeypatch.setitem(sys.modules, 'fake_suno', fake)
+    copy = tmp_path / 'server_wiring_copy.py'
+    copy.write_text(_server_job_wiring())
+    runpy.run_path(str(copy), run_name='__main__')     # `python3 server.py`
+    first = list(calls)
+    assert [c[0] for c in first] == ['listener', 'collector']
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, 'server_wiring_copy', raising=False)
+    importlib.import_module('server_wiring_copy')      # the second run of the same file
+    assert calls == first
+
+
+def test_the_real_server_start_keeps_its_listener_after_a_second_import(tmp_path):
+    """The real server.py, in its own process: running it rewires process-wide handlers."""
+    pytest.importorskip('flask_cors')
+    (tmp_path / 'plugins').mkdir()          # the built-in path /app/plugins exists only in the image
+    code = textwrap.dedent('''
+        import os, runpy, sys
+        from pathlib import Path
+        import flask
+        import services.plugins
+        services.plugins.PLUGIN_DIR = Path(sys.argv[1])
+        import routes.suno as suno
+        calls = []
+        suno.set_job_listener = lambda fn: calls.append('listener')
+        suno.start_collector = lambda: calls.append('collector')
+        flask.Flask.run = lambda self, *a, **k: None
+        runpy.run_path('server.py', run_name='__main__')     # `python3 server.py`
+        print('RESULT start', calls)
+        import server                                        # routes/conversation.py's fallback
+        print('RESULT second', calls, flush=True)
+        os._exit(0)                                          # server.py leaves daemon threads
+    ''')
+    run = subprocess.run([sys.executable, '-c', code, str(tmp_path / 'plugins')], cwd=ROOT,
+                         env={**os.environ, 'BIZ_DB_DIR': str(tmp_path / 'db')},
+                         capture_output=True, text=True, timeout=180)
+    assert run.returncode == 0, run.stderr[-3000:]
+    assert [line for line in run.stdout.splitlines() if line.startswith('RESULT')] == [
+        "RESULT start ['listener', 'collector']", "RESULT second ['listener', 'collector']"], run.stderr[-3000:]
