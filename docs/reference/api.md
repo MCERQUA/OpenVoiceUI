@@ -1171,6 +1171,9 @@ Write content to a file in a writable workspace area.
 
 **Request body:** `{ "content": "File content..." }`
 
+Optional `base_sha256` (the `sha256` returned by `read`): the save is refused with 409 `{"changed": true}` if the file is no
+longer that text.
+
 ### DELETE /api/workspace/file
 
 Archive a file in a writable workspace area (renames to `.deleted`).

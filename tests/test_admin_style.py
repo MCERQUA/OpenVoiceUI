@@ -30,10 +30,21 @@ def test_no_emoji_icons():
     assert not found, found
 
 
-def test_every_icon_used_is_in_the_sprite():
+def _icon_names():
+    """Every name the page can ask for, also the ones that reach ic() through a variable."""
     used = set(re.findall(r'href="#i-([a-z0-9-]+)"', PAGE))
-    used |= set(re.findall(r"ic\('([a-z0-9-]+)'\)", PAGE))
-    used |= set(re.findall(r"icon:'([a-z0-9-]+)'", PAGE))
+    used |= set(re.findall(r"icon:'([a-z0-9-]+)'", PAGE))              # ic(t.icon)
+    table = re.search(r"const ICONS = \{([^}]*)\}", PAGE)[1]           # ic(ICONS[p.id]||'bot')
+    used |= set(re.findall(r":'([a-z0-9-]+)'", table))
+    for call in re.finditer(r"(?<![\w.])ic\(((?:[^()]|\([^()]*\))*)\)", PAGE):
+        # quoted names in the argument, but not the values it is compared with
+        used |= set(re.findall(r"(?<![=\[])'([a-z0-9-]+)'", call[1]))
+    return used
+
+
+def test_every_icon_used_is_in_the_sprite():
+    used = _icon_names()
+    assert {"bot", "hammer", "check", "x", "triangle-alert"} <= used
     assert used and used <= set(re.findall(r'<symbol id="i-([a-z0-9-]+)"', PAGE))
 
 
@@ -52,7 +63,9 @@ def test_no_new_outside_addresses_and_no_browser_storage():
 
 
 def test_fonts_are_served_by_the_app():
-    for url in re.findall(r"url\('(/src/fonts/[^']+)'\)", PAGE):
+    urls = re.findall(r"url\('(/src/fonts/[^']+)'\)", PAGE)
+    assert len(urls) == 2, urls
+    for url in urls:
         assert (ROOT / url.lstrip("/")).is_file(), url
 
 
@@ -62,3 +75,20 @@ def test_all_ids_and_handlers_are_still_there():
     assert not set(BEFORE["ids"]) - ids
     # The workspace editor's oninput now checks a file is loaded before it marks it changed.
     assert not set(BEFORE["handlers"]) - handlers
+
+
+def test_all_api_calls_are_still_there():
+    calls = set(re.findall(r"""fetch\(\s*['"`](/[^'"`?$]*)""", PAGE))
+    assert not set(BEFORE["api"]) - calls
+
+
+def test_no_value_is_written_into_a_handler_as_script():
+    """A quote in a file name closes the string in onclick="f('...')": escaping for HTML does not
+    help, the browser decodes it before the code runs. Values travel in data- attributes."""
+    handler = r'''\bon(?!mouse)[a-z]+="[^"\n]*?\\'[^"\n]*?\+[^"\n]*"'''
+    found = [m[0][:100] for m in re.finditer(handler, PAGE)]
+    assert not found, found
+
+
+def test_icon_licence_travels_with_the_icons():
+    assert "ISC License" in PAGE and "Permission to use, copy, modify" in PAGE and "Cole Bemis" in PAGE

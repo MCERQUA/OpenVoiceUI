@@ -448,7 +448,48 @@ button:focus-visible,a:focus-visible,[tabindex]:focus-visible{outline:2px solid 
 </style>
 </head>
 <body>
-<!-- Line icons: Lucide (ISC), inlined so the panel loads nothing from outside. -->
+<!-- Line icons: Lucide, inlined so the panel loads nothing from outside.
+
+ISC License
+
+Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2026 as part of Feather (MIT). All other copyright (c) for Lucide are held by Lucide Contributors 2026.
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+---
+
+The MIT License (MIT) (for portions derived from Feather)
+
+Copyright (c) 2013-2026 Cole Bemis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+-->
 <svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
 <symbol id="i-activity" viewBox="0 0 24 24"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2" /></symbol>
 <symbol id="i-app-window" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2" /><path d="M10 4v4" /><path d="M2 8h20" /><path d="M6 4v4" /></symbol>
@@ -990,14 +1031,14 @@ const Agents = {
     if(!this.profiles.length){g.innerHTML='<div class="empty"><div class="empty-icon">'+ic('bot')+'</div>No profiles found</div>';return}
     g.innerHTML=this.profiles.map(p=>{
       const cur=p.id===this.active;
-      return'<div class="profile-card'+(cur?' cur':'')+'" onclick="Agents.activate(\''+esc(p.id)+'\')">'+
+      return'<div class="profile-card'+(cur?' cur':'')+'" data-a="'+esc(p.id)+'" onclick="Agents.activate(this.dataset.a)">'+
         (cur?'<div class="pc-active">Active</div>':'')+
         '<div class="pc-icon">'+ic(ICONS[p.id]||'bot')+'</div>'+
         '<div class="pc-name">'+esc(p.name)+'</div>'+
         '<div class="pc-desc">'+esc(p.description||'')+'</div>'+
         '<div class="pc-meta"><span class="badge b-blue">'+esc(p.id)+'</span><span class="badge b-gray">v'+esc(p.version||'1.0')+'</span></div>'+
         '<div class="pc-actions" onclick="event.stopPropagation()">'+
-        (cur?'<span class="badge b-green">'+ic('check')+' Answering now</span>':'<button class="btn btn-p btn-sm" onclick="event.stopPropagation();Agents.activate(\''+esc(p.id)+'\')">'+ic('play')+' Activate</button>')+
+        (cur?'<span class="badge b-green">'+ic('check')+' Answering now</span>':'<button class="btn btn-p btn-sm" data-a="'+esc(p.id)+'" onclick="event.stopPropagation();Agents.activate(this.dataset.a)">'+ic('play')+' Activate</button>')+
         '<button class="btn btn-o btn-sm" onclick="event.stopPropagation();show(\'builder\')">Edit</button>'+
         '</div></div>'
     }).join('');
@@ -1039,7 +1080,7 @@ const Builder = {
   renderList(){
     // Desktop sidebar
     $('builder-agent-list').innerHTML=this.profiles.map(p=>
-      '<div class="agent-list-item'+(p.id===this.currentId?' active':'')+'" id="ali-'+p.id+'" onclick="Builder.selectAgent(\''+esc(p.id)+'\')">' +
+      '<div class="agent-list-item'+(p.id===this.currentId?' active':'')+'" id="ali-'+p.id+'" data-a="'+esc(p.id)+'" onclick="Builder.selectAgent(this.dataset.a)">' +
       '<div style="display:flex;align-items:center;gap:6px">' +
         '<div class="ali-name">'+esc(p.name)+'</div>' +
         (p.id===this.activeId?'<span style="font-size:9px;background:var(--green-dark);color:#fff;padding:1px 5px;border-radius:3px;font-weight:700">LIVE</span>':'') +
@@ -1094,7 +1135,7 @@ const Builder = {
       grid.innerHTML=voices.map(v=>{
         const sel=v===selectedVoice;
         const f=v.startsWith('F');
-        return'<button class="voice-btn'+(sel?(f?' sel-f':' sel-m'):'')+'" onclick="Builder.setVoice(\''+esc(v)+'\','+f+')" id="vb-'+esc(v)+'">'+esc(v)+'</button>';
+        return'<button class="voice-btn'+(sel?(f?' sel-f':' sel-m'):'')+'" data-a="'+esc(v)+'" onclick="Builder.setVoice(this.dataset.a,'+f+')" id="vb-'+esc(v)+'">'+esc(v)+'</button>';
       }).join('');
     }else{
       // Large list — searchable select
@@ -1246,13 +1287,13 @@ const Builder = {
         '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">'+
           '<div class="ph-title">'+esc(p.name||id)+'</div>'+
           (id===this.activeId?'<span class="badge b-green">'+ic('check')+' Live</span>':
-           '<button class="btn btn-p btn-sm" onclick="Agents.activate(\''+esc(id)+'\').then(()=>Builder.load())">Activate</button>')+
+           '<button class="btn btn-p btn-sm" data-a="'+esc(id)+'" onclick="Agents.activate(this.dataset.a).then(()=>Builder.load())">Activate</button>')+
         '</div>'+
         '<div class="ph-sub">'+esc(id)+' &nbsp;&#183;&nbsp; v'+esc(p.version||'1.0')+'</div>'+
       '</div>'+
       '<div class="be-tabs">'+
         ['general','instructions','features','agentfiles'].map(t=>
-          '<div class="be-tab'+(this.activeTab===t?' active':'')+'" onclick="Builder.switchTab(\''+t+'\')">'+
+          '<div class="be-tab'+(this.activeTab===t?' active':'')+'" data-a="'+esc(t)+'" onclick="Builder.switchTab(this.dataset.a)">'+
           {general:'Profile',instructions:'System Prompt',features:'Features',agentfiles:'Agent Files'}[t]+'</div>'
         ).join('')+
       '</div>'+
@@ -1262,9 +1303,9 @@ const Builder = {
       '<div id="be-tab-agentfiles" class="be-tab-body"'+(this.activeTab==='agentfiles'?'':' style="display:none"')+'>'+agentFilesTab+'</div>'+
       '<div style="height:16px"></div>'+
       '<div style="display:flex;gap:8px;flex-wrap:wrap">'+
-        '<button class="btn btn-p" onclick="Builder.save(\''+esc(id)+'\')">Save Changes</button>'+
-        '<button class="btn btn-o" onclick="Builder.selectAgent(\''+esc(id)+'\')">Discard</button>'+
-        (id!=='default'?'<button class="btn btn-d" onclick="Builder.delete(\''+esc(id)+'\')">Delete</button>':'')+
+        '<button class="btn btn-p" data-a="'+esc(id)+'" onclick="Builder.save(this.dataset.a)">Save Changes</button>'+
+        '<button class="btn btn-o" data-a="'+esc(id)+'" onclick="Builder.selectAgent(this.dataset.a)">Discard</button>'+
+        (id!=='default'?'<button class="btn btn-d" data-a="'+esc(id)+'" onclick="Builder.delete(this.dataset.a)">Delete</button>':'')+
       '</div>';
     // Load voice list for the selected TTS provider
     this._loadProviderVoices().then(()=>this._renderVoiceGrid(ttsProv,selVoice));
@@ -1448,7 +1489,7 @@ const Builder = {
       list.innerHTML=this._afFiles.map(f=>{
         const active=f.id===this._afCurrent;
         const dot='<span class="scope-tag">'+(f.scope==='app'?'App':'Agent')+'</span>';
-        return'<div onclick="Builder._selectFile(\''+esc(f.id)+'\')" style="padding:7px 10px;cursor:pointer;font-size:12px;display:flex;align-items:center;gap:5px;border-left:2px solid '+(active?'var(--blue)':'transparent')+';background:'+(active?'var(--blue-bg)':'transparent')+';transition:background .1s" onmouseover="this.style.background=\'var(--hover)\'" onmouseout="this.style.background=\''+(active?'var(--blue-bg)':'transparent')+'\'">'+
+        return'<div data-a="'+esc(f.id)+'" onclick="Builder._selectFile(this.dataset.a)" style="padding:7px 10px;cursor:pointer;font-size:12px;display:flex;align-items:center;gap:5px;border-left:2px solid '+(active?'var(--blue)':'transparent')+';background:'+(active?'var(--blue-bg)':'transparent')+';transition:background .1s" onmouseover="this.style.background=\'var(--hover)\'" onmouseout="this.style.background=\''+(active?'var(--blue-bg)':'transparent')+'\'">'+
           dot+'<span>'+esc(f.label)+'</span>'+
           (!f.exists?' <span style="color:var(--dim);font-size:10px">(new)</span>':'')+
         '</div>'
@@ -1519,10 +1560,10 @@ const Plugins={
       const statusClass=p.status==='active'?'b-green':p.status==='installed_pending_restart'?'b-yellow':'b-gray';
       const statusLabel=p.status==='installed_pending_restart'?'pending restart':p.status||'?';
       const settingsBtn=p.install_config&&p.has_container
-        ?'<button class="btn btn-o btn-sm" onclick="Plugins.toggleInstalledConfig(\''+esc(p.id)+'\')">Settings</button>':'';
+        ?'<button class="btn btn-o btn-sm" data-a="'+esc(p.id)+'" onclick="Plugins.toggleInstalledConfig(this.dataset.a)">Settings</button>':'';
       const upd=this._updates[p.id]||{};
       const updBadge=upd.update_available?'<span class="badge b-yellow" style="font-size:10px" title="Registry has v'+esc(upd.available_version||'?')+'">update available &rarr; v'+esc(upd.available_version||'?')+'</span>':'';
-      const updBtn=upd.update_available?'<button class="btn btn-p btn-sm" onclick="Plugins.update(\''+esc(p.id)+'\')">Update</button>':'';
+      const updBtn=upd.update_available?'<button class="btn btn-p btn-sm" data-a="'+esc(p.id)+'" onclick="Plugins.update(this.dataset.a)">Update</button>':'';
       return '<div style="padding:10px 0;border-bottom:1px solid var(--border2)">'+
         '<div style="display:flex;align-items:center;justify-content:space-between">'+
           '<div><div style="font-weight:600;color:var(--bright)">'+esc(p.name)+'</div>'+
@@ -1532,7 +1573,7 @@ const Plugins={
             '<span class="badge '+statusClass+'">'+esc(statusLabel)+'</span>'+
             updBtn+
             settingsBtn+
-            '<button class="btn btn-d btn-sm" onclick="Plugins.uninstall(\''+esc(p.id)+'\')">Remove</button>'+
+            '<button class="btn btn-d btn-sm" data-a="'+esc(p.id)+'" onclick="Plugins.uninstall(this.dataset.a)">Remove</button>'+
           '</div>'+
         '</div>'+
         '<div style="font-size:12px;color:var(--dim);margin-top:4px">'+esc(p.description||'')+'</div>'+
@@ -1558,15 +1599,15 @@ const Plugins={
     const cats=[...new Set(avail.map(p=>this._pluginCat(p)).filter(Boolean))];
     let filterRow='';
     if(cats.length){
-      const chip=(val,label)=>'<button class="btn btn-sm '+(this._availFilter===val?'btn-p':'btn-o')+'" style="font-size:11px;padding:3px 9px" onclick="Plugins.filterAvail(\''+esc(val)+'\')">'+esc(label)+'</button>';
+      const chip=(val,label)=>'<button class="btn btn-sm '+(this._availFilter===val?'btn-p':'btn-o')+'" style="font-size:11px;padding:3px 9px" data-a="'+esc(val)+'" onclick="Plugins.filterAvail(this.dataset.a)">'+esc(label)+'</button>';
       filterRow='<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px">'+chip('','All')+cats.map(c=>chip(c,c)).join('')+'</div>';
     }
     const filtered=this._availFilter?avail.filter(p=>this._pluginCat(p)===this._availFilter):avail;
     const rows=filtered.map(p=>{
       const hasConfig=p.install_config&&p.install_config.sections;
       const btn=hasConfig
-        ?'<button class="btn btn-p btn-sm" onclick="Plugins.toggleConfig(\''+esc(p.id)+'\')">Configure</button>'
-        :'<button class="btn btn-p btn-sm" onclick="Plugins.install(\''+esc(p.id)+'\')">Install</button>';
+        ?'<button class="btn btn-p btn-sm" data-a="'+esc(p.id)+'" onclick="Plugins.toggleConfig(this.dataset.a)">Configure</button>'
+        :'<button class="btn btn-p btn-sm" data-a="'+esc(p.id)+'" onclick="Plugins.install(this.dataset.a)">Install</button>';
       return '<div style="padding:10px 0;border-bottom:1px solid var(--border2)">'+
         '<div style="display:flex;align-items:center;justify-content:space-between">'+
           '<div><div style="font-weight:600;color:var(--bright)">'+esc(p.name)+'</div>'+
@@ -1648,7 +1689,7 @@ const Plugins={
             '<div style="display:flex;gap:6px">'+
               '<input type="password" id="'+fid+'" placeholder="'+esc(f.placeholder||'')+'" '+
                 'style="flex:1;background:var(--panel3);border:1px solid var(--border);border-radius:6px;padding:7px 11px;color:var(--text);font-family:var(--mono);font-size:13px" '+
-                'autocomplete="off" oninput="Plugins._onKeyChange(\''+esc(id)+'\')">'+
+                'autocomplete="off" data-a="'+esc(id)+'" oninput="Plugins._onKeyChange(this.dataset.a)">'+
               '<button class="btn btn-o btn-sm" onclick="const i=this.previousElementSibling;i.type=i.type===\'password\'?\'text\':\'password\';this.textContent=i.type===\'password\'?\'Show\':\'Hide\'">Show</button>'+
             '</div>'+
             (f.help?'<div style="font-size:10px;color:var(--dim);margin-top:3px">'+esc(f.help)+'</div>':'')+
@@ -1683,11 +1724,11 @@ const Plugins={
     }
     const btnLabel=isPostInstall?'Save Settings':'Install & Start';
     const btnAction=isPostInstall
-      ?'Plugins.saveConfig(\''+esc(id)+'\')'
-      :'Plugins.installWithConfig(\''+esc(id)+'\')';
+      ?'Plugins.saveConfig(this.dataset.a)'
+      :'Plugins.installWithConfig(this.dataset.a)';
     const pRestart=plugin.has_container?restartScopeBadge('container:'+esc(id)):restartScopeBadge('ovui');
     html+='<div style="display:flex;gap:8px;align-items:center;margin-top:12px;flex-wrap:wrap">'+
-      '<button class="btn btn-g" onclick="'+btnAction+'">'+btnLabel+'</button>'+
+      '<button class="btn btn-g" data-a="'+esc(id)+'" onclick="'+btnAction+'">'+btnLabel+'</button>'+
       pRestart+
       '<span id="pcfg-status-'+esc(id)+'" style="font-size:12px;color:var(--dim)"></span>'+
     '</div>';
@@ -1821,6 +1862,7 @@ const Plugins={
 // Workspace Browser
 const Workspace={
   currentPath:'',currentFile:null,dirty:false,loadedFile:null, // loadedFile: the text in the editor is this file's, so it may be saved
+  openSeq:0,saving:false,baseHash:null,crlf:false, // openSeq: only the newest open may fill the editor
   async load(path){
     path=path||'';
     this.currentPath=path;
@@ -1828,15 +1870,15 @@ const Workspace={
     try{
       const d=await(await fetch('/api/workspace/browse?path='+encodeURIComponent(path))).json();
       let html='';
-      if(path){html+='<div onclick="Workspace.load(\''+esc(path.split('/').slice(0,-1).join('/'))+'\')" style="padding:6px 12px;cursor:pointer;color:var(--blue);font-size:12px">'+ic('arrow-left')+' Back</div>'}
+      if(path){html+='<div data-a="'+esc(path.split('/').slice(0,-1).join('/'))+'" onclick="Workspace.load(this.dataset.a)" style="padding:6px 12px;cursor:pointer;color:var(--blue);font-size:12px">'+ic('arrow-left')+' Back</div>'}
       for(const e of d.entries||[]){
         if(e.type==='dir'){
-          html+='<div onclick="Workspace.load(\''+esc((path?path+'/':'')+e.name)+'\')" style="padding:6px 12px;cursor:pointer;display:flex;align-items:center;gap:6px;border-left:2px solid transparent" onmouseover="this.style.background=\'var(--hover)\'" onmouseout="this.style.background=\'transparent\'">'+
+          html+='<div data-a="'+esc((path?path+'/':'')+e.name)+'" onclick="Workspace.load(this.dataset.a)" style="padding:6px 12px;cursor:pointer;display:flex;align-items:center;gap:6px;border-left:2px solid transparent" onmouseover="this.style.background=\'var(--hover)\'" onmouseout="this.style.background=\'transparent\'">'+
             '<span style="color:var(--blue)">'+ic('folder')+'</span><span>'+esc(e.name)+'</span></div>';
         }else{
           const fpath=(path?path+'/':'')+e.name;
           const sz=e.size>1024?(e.size/1024).toFixed(1)+'K':e.size+'B';
-          html+='<div onclick="Workspace.openFile(\''+esc(fpath)+'\')" style="padding:6px 12px;cursor:pointer;display:flex;align-items:center;gap:6px;justify-content:space-between;border-left:2px solid '+(this.currentFile===fpath?'var(--blue)':'transparent')+'" onmouseover="this.style.background=\'var(--hover)\'" onmouseout="this.style.background=\'transparent\'">'+
+          html+='<div data-a="'+esc(fpath)+'" onclick="Workspace.openFile(this.dataset.a)" style="padding:6px 12px;cursor:pointer;display:flex;align-items:center;gap:6px;justify-content:space-between;border-left:2px solid '+(this.currentFile===fpath?'var(--blue)':'transparent')+'" onmouseover="this.style.background=\'var(--hover)\'" onmouseout="this.style.background=\'transparent\'">'+
             '<span style="display:flex;align-items:center;gap:6px"><span style="color:var(--dim)">'+ic('file')+'</span><span>'+esc(e.name)+'</span></span>'+
             '<span style="font-size:10px;color:var(--subtle)">'+sz+'</span></div>';
         }
@@ -1850,7 +1892,8 @@ const Workspace={
 
   async openFile(path){
     if(this.dirty&&!confirm('Unsaved changes. Discard?'))return;
-    this.currentFile=path;this.dirty=false;this.loadedFile=null;
+    const seq=++this.openSeq;
+    this.currentFile=path;this.dirty=false;this.loadedFile=null;this.baseHash=null;
     $('ws-editor').value='';$('ws-editor').readOnly=true;
     $('ws-file-size').textContent='';
     const name=path.split('/').pop();
@@ -1902,25 +1945,42 @@ const Workspace={
     try{
       const r=await fetch('/api/workspace/read?path='+encodeURIComponent(path));
       const d=await r.json();
-      if(this.currentFile!==path)return; // another file was picked meanwhile
+      if(seq!==this.openSeq)return; // a later open owns the editor now
       if(!r.ok||d.error||typeof d.content!=='string'){fail(d.error||'HTTP '+r.status);return}
+      // A text box turns every line end into LF, so only one kind of line end can be put back.
+      const crlf=(d.content.match(/\r\n/g)||[]).length;
+      const lf=(d.content.match(/\n/g)||[]).length-crlf;
+      const cr=(d.content.match(/\r/g)||[]).length-crlf;
+      const why=d.content.charCodeAt(0)===0xFEFF?'starts with a byte-order mark':(cr||(crlf&&lf))?'mixed line ends':'';
       editor.value=d.content;
-      editor.readOnly=false;
-      this.loadedFile=path;
-      $('ws-file-size').textContent=d.content.length+' chars';
+      this.crlf=crlf>0;this.baseHash=d.sha256||null;
+      editor.readOnly=!!why;
+      this.loadedFile=why?null:path;
+      $('ws-file-size').textContent=d.content.length+' chars'+(why?' · read only: '+why:'');
       this.load(this.currentPath);
-    }catch(e){if(this.currentFile===path)fail(e.message)}
+    }catch(e){if(seq===this.openSeq)fail(e.message)}
   },
   async save(){
     if(!this.currentFile||this.loadedFile!==this.currentFile)return;
+    if(this.saving){toast('Still saving, try again in a moment','yellow');return}
+    // What is being saved, taken now: the editor may hold something else when the answer comes.
+    const path=this.currentFile,text=$('ws-editor').value,seq=this.openSeq,name=path.split('/').pop();
+    this.saving=true;
     try{
-      const r=await fetch('/api/workspace/file?path='+encodeURIComponent(this.currentFile),{
+      const r=await fetch('/api/workspace/file?path='+encodeURIComponent(path),{
         method:'PUT',headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({content:$('ws-editor').value})
+        body:JSON.stringify({content:this.crlf?text.replace(/\n/g,'\r\n'):text,base_sha256:this.baseHash||undefined})
       });
-      if(r.ok){this.dirty=false;$('ws-save-btn').style.display='none';toast('Saved: '+this.currentFile.split('/').pop(),'green')}
-      else{const d=await r.json();toast(d.error||'Save failed','red')}
-    }catch(e){toast(e.message,'red')}
+      const d=await r.json();
+      if(r.ok){
+        if(seq===this.openSeq){
+          this.baseHash=d.sha256||null;
+          if($('ws-editor').value===text){this.dirty=false;$('ws-save-btn').style.display='none'}
+        }
+        toast('Saved: '+name,'green');
+      }else toast(name+': '+(d.error||'Save failed'),'red');
+    }catch(e){toast(name+': '+e.message,'red')}
+    finally{this.saving=false}
   },
   async deleteFile(path){
     const name=path.split('/').pop();
@@ -1930,7 +1990,13 @@ const Workspace={
       const d=await r.json();
       if(d.ok){
         toast('Archived: '+name,'green');
-        if(this.currentFile===path){this.currentFile=null;this.loadedFile=null;this.dirty=false;$('ws-editor').value='';$('ws-editor').readOnly=true;$('ws-save-btn').style.display='none';$('ws-file-title').textContent='Select a file'}
+        if(this.currentFile===path){
+          this.openSeq++;this.currentFile=null;this.loadedFile=null;this.dirty=false;this.baseHash=null;
+          $('ws-editor').value='';$('ws-editor').readOnly=true;$('ws-editor').style.display='';
+          $('ws-media').innerHTML='';$('ws-media').style.display='none';
+          $('ws-save-btn').style.display='none';$('ws-del-btn').style.display='none';
+          $('ws-file-size').textContent='';$('ws-file-title').textContent='Select a file';
+        }
         this.load(this.currentPath);
       }else toast(d.error||'Failed','red');
     }catch(e){toast(e.message,'red')}
@@ -1972,7 +2038,7 @@ const Music={
           '<td style="padding:8px 12px;font-size:12px;color:var(--dim)">'+esc(s.genre||'—')+'</td>'+
           '<td style="padding:8px 12px;font-size:12px;color:var(--dim);text-align:right;font-family:var(--mono)">'+sz+'</td>'+
           '<td style="padding:8px 12px;text-align:center"><audio controls preload="none" style="height:28px;width:160px"><source src="'+esc(s.url)+'"></audio></td>'+
-          '<td style="padding:8px 12px;text-align:center"><button class="btn btn-d btn-sm" onclick="Music.deleteSong(\''+esc(s.filename)+'\',\''+esc(s.title||s.filename)+'\')" aria-label="Delete song">'+ic('trash-2')+'</button></td>'+
+          '<td style="padding:8px 12px;text-align:center"><button class="btn btn-d btn-sm" data-a="'+esc(s.filename)+'" data-b="'+esc(s.title||s.filename)+'" onclick="Music.deleteSong(this.dataset.a,this.dataset.b)" aria-label="Delete song">'+ic('trash-2')+'</button></td>'+
         '</tr>'
       }).join('')+'</tbody></table>'
     }catch(e){songs.innerHTML='<span style="color:var(--red)">'+esc(e.message)+'</span>'}
@@ -2127,7 +2193,7 @@ const Framework={
       const src=gw.source==='builtin'?'<span class="badge b-gray">builtin</span>':'<span class="badge b-gray">'+esc(gw.source)+'</span>';
       const schema=gw.config_schema||{fields:[]};
       const canConfig=schema.editable&&(schema.fields||[]).length;
-      const cfgBtn=canConfig?'<button class="btn btn-o btn-sm" onclick="Framework.toggleConfig(\''+esc(gw.id)+'\')">Configure</button>':'';
+      const cfgBtn=canConfig?'<button class="btn btn-o btn-sm" data-a="'+esc(gw.id)+'" onclick="Framework.toggleConfig(this.dataset.a)">Configure</button>':'';
       const usedBy=(gw.profiles||[]).length?'<div style="font-size:11px;color:var(--dim);margin-top:6px">Used by: '+gw.profiles.map(p=>esc(p)).join(', ')+'</div>':'';
       const rscope=gw.restart_scope&&gw.restart_scope!=='none'?'<span class="badge b-yellow" style="font-size:10px" title="A config change restarts this">restarts: '+esc(gw.restart_scope)+'</span>':'';
       // Per-profile "use for profile X" selector
@@ -2136,7 +2202,7 @@ const Framework={
         '<div style="display:flex;gap:6px;align-items:center;margin-top:10px;flex-wrap:wrap">'+
           '<span style="font-size:11px;color:var(--dim)">Set as gateway for:</span>'+
           '<select id="fw-prof-'+esc(gw.id)+'" style="background:var(--panel3);border:1px solid var(--border);border-radius:6px;padding:5px 9px;color:var(--text);font-size:12px">'+profOpts+'</select>'+
-          '<button class="btn btn-p btn-sm" onclick="Framework.assign(\''+esc(gw.id)+'\')">Apply</button>'+
+          '<button class="btn btn-p btn-sm" data-a="'+esc(gw.id)+'" onclick="Framework.assign(this.dataset.a)">Apply</button>'+
         '</div>':'';
       return '<div class="box" style="padding:14px">'+
         '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px">'+
@@ -2177,7 +2243,7 @@ const Framework={
     };
     panel.innerHTML=fields.map(renderField).join('')+
       '<div style="display:flex;gap:8px;align-items:center;margin-top:8px">'+
-        '<button class="btn btn-g btn-sm" onclick="Framework.saveConfig(\''+esc(id)+'\')">Apply Config</button>'+
+        '<button class="btn btn-g btn-sm" data-a="'+esc(id)+'" onclick="Framework.saveConfig(this.dataset.a)">Apply Config</button>'+
         '<span id="fwc-status-'+esc(id)+'" style="font-size:12px;color:var(--dim)"></span>'+
       '</div>'+
       '<div style="font-size:10px;color:var(--dim);margin-top:6px">Empty fields are ignored. Keys route through the vault; model refs use the framework config API.</div>';
@@ -2301,7 +2367,7 @@ const Providers={
         '<div class="prov-col-hdr">'+label+(this.sel[type]?' <span style="font-size:10px;color:var(--green);font-weight:400">'+esc(this.sel[type])+'</span>':'')+'</div>'+
         '<div class="prov-list">'+
           items.map(p=>
-            '<div class="prov-item'+(this.sel[type]===p.id?' sel':'')+'" id="pi-'+type+'-'+p.id+'" onclick="Providers.select(\''+type+'\',\''+p.id+'\')">'+
+            '<div class="prov-item'+(this.sel[type]===p.id?' sel':'')+'" id="pi-'+type+'-'+p.id+'" data-a="'+esc(type)+'" data-b="'+esc(p.id)+'" onclick="Providers.select(this.dataset.a,this.dataset.b)">'+
               '<div class="prov-radio"></div>'+
               '<div style="flex:1;min-width:0">'+
                 '<div class="prov-info-name">'+esc(p.name)+'</div>'+
@@ -2448,7 +2514,7 @@ const TTS={
         '<div style="font-size:11px;color:var(--dim);margin-top:3px">'+esc(id)+(p.latency?' &middot; '+esc(p.latency):'')+(p.cost_per_minute!=null?' &middot; $'+esc(String(p.cost_per_minute))+'/min':'')+'</div>'+
         '<div style="display:flex;gap:6px;align-items:center;margin-top:10px;flex-wrap:wrap">'+
           '<select id="tts-test-voice-'+esc(id)+'" style="background:var(--panel3);border:1px solid var(--border);border-radius:6px;padding:5px 8px;color:var(--text);font-size:12px;max-width:150px">'+vopts+'</select>'+
-          '<button class="btn btn-o btn-sm" onclick="TTS.testSpeak(\''+esc(id)+'\')">'+ic('play')+' Test speak</button>'+
+          '<button class="btn btn-o btn-sm" data-a="'+esc(id)+'" onclick="TTS.testSpeak(this.dataset.a)">'+ic('play')+' Test speak</button>'+
           '<span id="tts-test-status-'+esc(id)+'" style="font-size:11px;color:var(--dim)"></span>'+
         '</div>'+
       '</div>';
@@ -2508,7 +2574,7 @@ const TTS={
         '<span style="min-width:160px;font-size:13px;color:var(--text)">'+esc(c.label||c.id)+'</span>'+
         '<span class="badge b-gray" style="font-size:10px">'+esc(c.provider)+'</span>'+
         '<span style="font-family:var(--mono);font-size:11px;color:var(--dim)">'+esc(c.id)+'</span>'+
-        (c.id.indexOf('clone_')===0?'<button class="btn btn-d btn-sm" onclick="TTS.retireClone(\''+esc(c.id)+'\')">Retire</button>':'')+
+        (c.id.indexOf('clone_')===0?'<button class="btn btn-d btn-sm" data-a="'+esc(c.id)+'" onclick="TTS.retireClone(this.dataset.a)">Retire</button>':'')+
       '</div>').join(''):'<div style="font-size:12px;color:var(--dim);margin-bottom:8px">No cloned voices yet.</div>';
     h+='<div style="display:flex;gap:8px;align-items:center;margin-top:12px;flex-wrap:wrap;border-top:1px solid var(--border2);padding-top:12px">'+
       '<input type="text" id="tts-clone-name" placeholder="voice name" style="min-width:140px;background:var(--panel3);border:1px solid var(--border);border-radius:6px;padding:6px 10px;color:var(--text);font-size:12px">'+
@@ -2659,7 +2725,7 @@ const STT={
       else if(id==='external')chip='<span class="badge '+(ks.hasKey?'b-blue':'b-gray')+'" style="font-size:10px">'+(ks.hasKey?'env set':'env unset')+'</span>';
       else if(id==='webspeech'||id==='whisper')chip='<span class="badge b-gray" style="font-size:10px">no key needed</span>';
       const note=(s.meta&&s.meta.note)?s.meta.note:'';
-      return '<div class="prov-item'+(this.sel===id?' sel':'')+'" id="si-'+esc(id)+'" onclick="STT.select(\''+esc(id)+'\')">'+
+      return '<div class="prov-item'+(this.sel===id?' sel':'')+'" id="si-'+esc(id)+'" data-a="'+esc(id)+'" onclick="STT.select(this.dataset.a)">'+
         '<div class="prov-radio"></div>'+
         '<div style="flex:1;min-width:0">'+
           '<div class="prov-info-name">'+esc(s.name||id)+' '+chip+'</div>'+
@@ -2693,7 +2759,7 @@ const STT={
         '<span style="min-width:130px;font-size:12px">'+esc(s.name||id)+'</span>'+
         '<span class="badge '+(ks.hasKey?'b-blue':'b-gray')+'" style="font-size:10px">'+(ks.hasKey?'key set':'no key')+'</span>'+
         '<input type="password" id="stt-key-'+esc(id)+'" placeholder="'+(ks.hasKey?'replace key…':'set key…')+'" autocomplete="off" style="flex:1;min-width:150px;background:var(--panel3);border:1px solid var(--border);border-radius:6px;padding:6px 10px;color:var(--text);font-family:var(--mono);font-size:12px">'+
-        '<button class="btn btn-o btn-sm" onclick="STT.saveKey(\''+esc(id)+'\')">Save Key</button>'+
+        '<button class="btn btn-o btn-sm" data-a="'+esc(id)+'" onclick="STT.saveKey(this.dataset.a)">Save Key</button>'+
         '<span id="stt-key-status-'+esc(id)+'" style="font-size:11px;color:var(--dim)"></span>'+
       '</div>';
     }).join('')||'<div style="font-size:12px;color:var(--dim)">No keyed STT providers.</div>';
@@ -2841,11 +2907,11 @@ const Connectors={
       body+='<div class="cx-account">'+(c.account?'Signed in as <b>'+esc(c.account)+'</b>':'Connected')+
         (orgs.length?'<br>Organization: <b>'+esc(orgs.map(o=>o.name||o.slug).join(', '))+'</b>':'')+'</div>';
       if(c.fills==='supabase') body+=this.supabaseBlock(c);
-      actions='<button class="cx-btn '+(isOn?'ghost':'primary')+'" onclick="Connectors.toggleEnabled(\''+esc(c.id)+'\','+(!isOn)+')">'+(isOn?'Pause in chat':'Enable in chat')+'</button>'+
-        '<button class="cx-btn ghost" onclick="Connectors.disconnect(\''+esc(c.id)+'\')">Disconnect</button>';
+      actions='<button class="cx-btn '+(isOn?'ghost':'primary')+'" data-a="'+esc(c.id)+'" onclick="Connectors.toggleEnabled(this.dataset.a,'+(!isOn)+')">'+(isOn?'Pause in chat':'Enable in chat')+'</button>'+
+        '<button class="cx-btn ghost" data-a="'+esc(c.id)+'" onclick="Connectors.disconnect(this.dataset.a)">Disconnect</button>';
     }else if(c.platform_configured){
       pill='<span class="cx-pill off">Not connected</span>';
-      actions='<button class="cx-btn primary" onclick="Connectors.connect(\''+esc(c.id)+'\')">Connect</button>';
+      actions='<button class="cx-btn primary" data-a="'+esc(c.id)+'" onclick="Connectors.connect(this.dataset.a)">Connect</button>';
       if(c.fills==='supabase'&&c.target&&c.target.has_value) body+=this.verdictNote(c.target.validation,true,'Connect to fill in the right ones automatically.');
     }else{
       pill='<span class="cx-pill na">Not available yet</span>';
@@ -2882,12 +2948,12 @@ const Connectors={
       h+='<div class="cx-note info">One more step: pick the project your app uses.</div>';
     }
     if(p) h+=this.pickerHtml(c.id,p);
-    else h+='<div><button class="cx-btn primary" onclick="Connectors.openPicker(\''+esc(c.id)+'\')">'+(t.oauth_project?'Change project':'Choose project')+'</button></div>';
+    else h+='<div><button class="cx-btn primary" data-a="'+esc(c.id)+'" onclick="Connectors.openPicker(this.dataset.a)">'+(t.oauth_project?'Change project':'Choose project')+'</button></div>';
     return h;
   },
   pickerHtml(id,p){
     if(p.loading) return '<div class="loading"><div class="spin"></div>Loading your projects...</div>';
-    if(p.error) return '<div class="cx-note bad">'+esc(p.error)+'</div><div><button class="cx-btn ghost" onclick="Connectors.openPicker(\''+esc(id)+'\')">Try again</button></div>';
+    if(p.error) return '<div class="cx-note bad">'+esc(p.error)+'</div><div><button class="cx-btn ghost" data-a="'+esc(id)+'" onclick="Connectors.openPicker(this.dataset.a)">Try again</button></div>';
     const L=p.listing||{projects:[],current:{}};
     let h='<div class="cx-picker" role="radiogroup" aria-label="Supabase projects"><div class="cx-picker-title">Which project does your app use?</div>';
     const cur=L.current||{};
@@ -2902,7 +2968,7 @@ const Connectors={
     for(const pr of L.projects){
       const on=p.sel===pr.ref;
       const paused=pr.status&&pr.status!=='ACTIVE_HEALTHY'&&pr.status!=='COMING_UP';
-      h+='<button type="button" class="cx-proj" role="radio" aria-checked="'+(on?'true':'false')+'" onclick="Connectors.choose(\''+esc(id)+'\',\''+esc(pr.ref)+'\')">'+
+      h+='<button type="button" class="cx-proj" role="radio" aria-checked="'+(on?'true':'false')+'" data-a="'+esc(id)+'" data-b="'+esc(pr.ref)+'" onclick="Connectors.choose(this.dataset.a,this.dataset.b)">'+
         '<span class="cx-radio" aria-hidden="true"></span>'+
         '<span class="cx-proj-body"><span class="cx-proj-name">'+esc(pr.name)+'</span><br>'+
         '<span class="cx-proj-meta">'+esc([pr.organization_name,pr.region,pr.ref].filter(Boolean).join(' · '))+(paused?' · '+esc(pr.status.toLowerCase().replace(/_/g,' ')):'')+'</span></span>'+
@@ -2911,8 +2977,8 @@ const Connectors={
     }
     if(p.result) h+=p.result;
     h+='<div class="cx-actions">'+
-      '<button class="cx-btn primary" '+(p.sel&&!p.busy?'':'disabled ')+'onclick="Connectors.useProject(\''+esc(id)+'\')">'+(p.busy?'Filling in keys...':'Use this project')+'</button>'+
-      '<button class="cx-btn ghost" onclick="Connectors.closePicker(\''+esc(id)+'\')">Cancel</button>'+
+      '<button class="cx-btn primary" '+(p.sel&&!p.busy?'':'disabled ')+'data-a="'+esc(id)+'" onclick="Connectors.useProject(this.dataset.a)">'+(p.busy?'Filling in keys...':'Use this project')+'</button>'+
+      '<button class="cx-btn ghost" data-a="'+esc(id)+'" onclick="Connectors.closePicker(this.dataset.a)">Cancel</button>'+
     '</div></div>';
     return h;
   },
@@ -3149,7 +3215,7 @@ const Connections={
       if(c.has_value){
         body='<div style="display:flex;gap:8px;align-items:center">'+
           '<span style="color:var(--text);font-size:13px">'+esc(c.masked_value)+'</span>'+
-          '<button class="btn btn-o btn-sm" style="color:var(--warn);border-color:var(--warn)" onclick="Connections.disconnectOAuth(\''+esc(id)+'\')">Disconnect</button>'+
+          '<button class="btn btn-o btn-sm" style="color:var(--warn);border-color:var(--warn)" data-a="'+esc(id)+'" onclick="Connections.disconnectOAuth(this.dataset.a)">Disconnect</button>'+
         '</div>';
       }else if(c.platform_configured===false){
         // Phase 1.5 Cycle B: platform operator hasn't registered an OAuth app
@@ -3162,7 +3228,7 @@ const Connections={
           '<a href="#" onclick="show(\'platform-setup\');return false" style="font-size:11px;color:var(--blue);text-decoration:none;cursor:pointer">'+ic('triangle-alert')+' Not enabled by platform — set up</a>'+
         '</div>';
       }else{
-        body='<button class="btn btn-sm" style="background:var(--blue-dark);color:#fff;border:none" onclick="Connections.connectOAuth(\''+esc(id)+'\')">Connect '+esc(c.name)+'</button>';
+        body='<button class="btn btn-sm" style="background:var(--blue-dark);color:#fff;border:none" data-a="'+esc(id)+'" onclick="Connections.connectOAuth(this.dataset.a)">Connect '+esc(c.name)+'</button>';
       }
     }else if(c.type==='multi_field'||c.type==='basic_auth'){
       // Multiple fields
@@ -3177,14 +3243,14 @@ const Connections={
         '</div>';
       }
       body+='<div style="display:flex;gap:8px;margin-top:8px">'+
-        '<button class="btn btn-g btn-sm" onclick="Connections.saveMulti(\''+esc(id)+'\')">Save</button>'+
-        (c.has_test?'<button class="btn btn-o btn-sm" onclick="Connections.test(\''+esc(id)+'\')">Test</button>':'')+
+        '<button class="btn btn-g btn-sm" data-a="'+esc(id)+'" onclick="Connections.saveMulti(this.dataset.a)">Save</button>'+
+        (c.has_test?'<button class="btn btn-o btn-sm" data-a="'+esc(id)+'" onclick="Connections.test(this.dataset.a)">Test</button>':'')+
         '<span id="vault-status-'+id+'" style="font-size:11px;color:var(--dim);line-height:28px"></span>'+
       '</div></div>';
       body='<div style="display:flex;gap:8px;align-items:center">'+
         (c.has_value?'<span style="font-size:12px;font-family:var(--mono);color:var(--dim)">'+esc(c.masked_value)+'</span>':'')+
-        '<button class="btn btn-o btn-sm" onclick="Connections.toggleFields(\''+id+'\')">Configure</button>'+
-        (c.has_test&&c.has_value?'<button class="btn btn-o btn-sm" onclick="Connections.test(\''+esc(id)+'\')">Test</button>':'')+
+        '<button class="btn btn-o btn-sm" data-a="'+esc(id)+'" onclick="Connections.toggleFields(this.dataset.a)">Configure</button>'+
+        (c.has_test&&c.has_value?'<button class="btn btn-o btn-sm" data-a="'+esc(id)+'" onclick="Connections.test(this.dataset.a)">Test</button>':'')+
         '<span id="vault-status-'+id+'" style="font-size:11px;color:var(--dim);line-height:28px"></span>'+
       '</div>'+body;
     }else{
@@ -3194,13 +3260,13 @@ const Connections={
           '<input type="password" id="vault-key-'+id+'" placeholder="Paste '+esc(c.name)+' API key..." '+
             'style="flex:1;background:var(--panel3);border:1px solid var(--border);border-radius:var(--radius);padding:6px 10px;color:var(--text);font-family:var(--mono);font-size:12px" autocomplete="off">'+
           '<button class="btn btn-o btn-sm" onclick="this.parentElement.querySelector(\'input\').type=this.parentElement.querySelector(\'input\').type===\'password\'?\'text\':\'password\'">Show</button>'+
-          '<button class="btn btn-g btn-sm" onclick="Connections.saveKey(\''+esc(id)+'\')">Save</button>'+
+          '<button class="btn btn-g btn-sm" data-a="'+esc(id)+'" onclick="Connections.saveKey(this.dataset.a)">Save</button>'+
         '</div>'+
       '</div>';
       body='<div style="display:flex;gap:8px;align-items:center">'+
         (c.has_value?'<span style="font-size:12px;font-family:var(--mono);color:var(--dim)">'+esc(c.masked_value)+'</span>':'')+
-        '<button class="btn btn-o btn-sm" onclick="Connections.toggleInput(\''+id+'\')">Configure</button>'+
-        (c.has_test&&c.has_value?'<button class="btn btn-o btn-sm" onclick="Connections.test(\''+esc(id)+'\')">Test</button>':'')+
+        '<button class="btn btn-o btn-sm" data-a="'+esc(id)+'" onclick="Connections.toggleInput(this.dataset.a)">Configure</button>'+
+        (c.has_test&&c.has_value?'<button class="btn btn-o btn-sm" data-a="'+esc(id)+'" onclick="Connections.test(this.dataset.a)">Test</button>':'')+
         '<span id="vault-status-'+id+'" style="font-size:11px;color:var(--dim);line-height:28px"></span>'+
       '</div>'+body;
     }
@@ -3268,7 +3334,7 @@ const Connections={
       if(r.status===422&&d.verdict==='fail'){
         // The provider itself rejected these values: nothing was saved.
         if(st) st.innerHTML='<span style="color:var(--red)">Not saved. '+esc(d.message||'The provider rejected this key.')+'</span> '+
-          '<button class="btn btn-o btn-sm" style="margin-left:6px" onclick="Connections.saveMulti(\''+esc(id)+'\',true)">Save anyway</button>';
+          '<button class="btn btn-o btn-sm" style="margin-left:6px" data-a="'+esc(id)+'" onclick="Connections.saveMulti(this.dataset.a,true)">Save anyway</button>';
         toast('Not saved: the provider rejected this key','red');
         return;
       }
@@ -3489,7 +3555,7 @@ const PlatformSetup={
             '<textarea readonly id="psu-uris-'+p.id+'" style="width:100%;margin-top:6px;background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);padding:8px;color:var(--text);font-family:var(--mono);font-size:11px;height:120px;resize:vertical">'+
               esc((p.redirect_uris||[]).join('\n'))+
             '</textarea>'+
-            '<button class="btn btn-o btn-sm" style="margin-top:6px" onclick="PlatformSetup.copyUris(\''+esc(p.id)+'\')">Copy URIs</button>'+
+            '<button class="btn btn-o btn-sm" style="margin-top:6px" data-a="'+esc(p.id)+'" onclick="PlatformSetup.copyUris(this.dataset.a)">Copy URIs</button>'+
             (p.docs_url?'<a href="'+esc(p.docs_url)+'" target="_blank" rel="noopener" style="margin-left:8px;font-size:11px;color:var(--blue);text-decoration:none">'+ic('book-open')+' Docs</a>':'')+
           '</div>'+
         '</details>'+
@@ -3506,8 +3572,8 @@ const PlatformSetup={
           '</div>'+
           (p.has_secret?'<div style="font-size:11px;color:var(--dim);margin-left:118px">Current secret: <code style="background:var(--panel3);padding:1px 4px;border-radius:3px">'+esc(p.client_secret_masked||'(set)')+'</code> (paste a new value to replace)</div>':'')+
           '<div style="display:flex;gap:8px;margin-top:4px">'+
-            '<button class="btn btn-g btn-sm" onclick="PlatformSetup.save(\''+esc(p.id)+'\')">Save</button>'+
-            (p.configured?'<button class="btn btn-o btn-sm" style="color:var(--bad);border-color:var(--bad)" onclick="PlatformSetup.clear(\''+esc(p.id)+'\')">Clear</button>':'')+
+            '<button class="btn btn-g btn-sm" data-a="'+esc(p.id)+'" onclick="PlatformSetup.save(this.dataset.a)">Save</button>'+
+            (p.configured?'<button class="btn btn-o btn-sm" style="color:var(--bad);border-color:var(--bad)" data-a="'+esc(p.id)+'" onclick="PlatformSetup.clear(this.dataset.a)">Clear</button>':'')+
             '<span id="psu-status-'+p.id+'" style="font-size:11px;color:var(--dim);line-height:28px"></span>'+
           '</div>'+
         '</div>'+
@@ -3744,8 +3810,8 @@ const Sessions={
         '<td style="padding:9px 12px"><span class="badge b-gray" style="font-size:10px">'+esc(String(state))+'</span></td>'+
         '<td style="padding:9px 12px;color:var(--dim);font-size:12px">'+age+'</td>'+
         '<td style="padding:9px 12px;text-align:right;white-space:nowrap">'+
-          '<button class="btn btn-o btn-sm" onclick="Sessions.history(\''+idAttr+'\','+i+')">History</button> '+
-          '<button class="btn btn-d btn-sm" onclick="Sessions.abort(\''+idAttr+'\')">Abort</button>'+
+          '<button class="btn btn-o btn-sm" data-a="'+idAttr+'" onclick="Sessions.history(this.dataset.a,'+i+')">History</button> '+
+          '<button class="btn btn-d btn-sm" data-a="'+idAttr+'" onclick="Sessions.abort(this.dataset.a)">Abort</button>'+
         '</td></tr>'+
         '<tr id="sess-hist-'+esc(String(i))+'" style="display:none"><td colspan="5" style="padding:0 12px 12px"><pre id="sess-hist-pre-'+esc(String(i))+'" style="max-height:320px;overflow:auto;background:var(--panel3);border:1px solid var(--border);border-radius:6px;padding:10px;font-size:11px;white-space:pre-wrap;word-break:break-word;color:var(--text)"></pre></td></tr>';
     }).join('');
@@ -3895,7 +3961,7 @@ const Tools={
       if(!Array.isArray(list)||!list.length){el.innerHTML='<div class="empty"><div class="empty-icon">'+ic('file')+'</div>No transcripts</div>';return;}
       el.innerHTML='<div class="box" style="padding:0;overflow:hidden"><table class="tbl"><thead><tr><th>Title</th><th>Date</th><th>Words</th><th></th></tr></thead><tbody>'+
         list.map(t=>'<tr><td style="padding:8px 12px">'+esc(t.title||t.filename)+'</td><td style="padding:8px 12px;color:var(--dim);font-size:12px">'+esc(t.date||'')+'</td><td style="padding:8px 12px;color:var(--dim)">'+esc(String(t.words||0))+'</td>'+
-          '<td style="padding:8px 12px;text-align:right"><button class="btn btn-o btn-sm" onclick="Tools.readTranscript(\''+esc(t.date||'')+'\',\''+esc(t.filename||'')+'\')">View</button></td></tr>').join('')+
+          '<td style="padding:8px 12px;text-align:right"><button class="btn btn-o btn-sm" data-a="'+esc(t.date||'')+'" data-b="'+esc(t.filename||'')+'" onclick="Tools.readTranscript(this.dataset.a,this.dataset.b)">View</button></td></tr>').join('')+
         '</tbody></table></div><div id="tools-transcript-view" style="margin-top:12px"></div>';
     }catch(e){el.innerHTML='<div class="empty">'+esc(e.message)+'</div>';}
   },
@@ -4054,10 +4120,10 @@ const CustomFaces = {
           '</div>' +
         '</div>' +
         '<div style="display:flex;gap:5px;flex-wrap:wrap">' +
-          '<button class="btn btn-p btn-sm" onclick="CustomFaces.activate(\'custom:' + esc(id) + '\')">Activate</button>' +
-          '<button class="btn btn-o btn-sm" onclick="CustomFaces.edit(\'' + esc(id) + '\')">Edit Code</button>' +
-          '<button class="btn btn-o btn-sm" onclick="CustomFaces.preview(\'' + esc(id) + '\')">Full Preview</button>' +
-          '<button class="btn btn-o btn-sm" style="color:var(--red)" onclick="CustomFaces.remove(\'' + esc(id) + '\')">Remove</button>' +
+          '<button class="btn btn-p btn-sm" data-a="custom:'+esc(id)+'" onclick="CustomFaces.activate(this.dataset.a)">Activate</button>' +
+          '<button class="btn btn-o btn-sm" data-a="'+esc(id)+'" onclick="CustomFaces.edit(this.dataset.a)">Edit Code</button>' +
+          '<button class="btn btn-o btn-sm" data-a="'+esc(id)+'" onclick="CustomFaces.preview(this.dataset.a)">Full Preview</button>' +
+          '<button class="btn btn-o btn-sm" style="color:var(--red)" data-a="'+esc(id)+'" onclick="CustomFaces.remove(this.dataset.a)">Remove</button>' +
         '</div>' +
       '</div>'
     ).join('');
@@ -4304,12 +4370,12 @@ const CanvasPages = {
           '<td style="padding:10px 12px">' +
           '<div style="display:flex;align-items:center;gap:6px">' +
           '<span style="font-size:11px;color:var(--dim);max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="'+esc(location.origin+'/pages/'+id+'.html')+'">/pages/'+esc(id)+'.html</span>' +
-          '<button onclick="CanvasPages.copyUrl(\''+esc(id)+'\')" title="Copy URL" aria-label="Copy URL" style="' +
+          '<button data-a="'+esc(id)+'" onclick="CanvasPages.copyUrl(this.dataset.a)" title="Copy URL" aria-label="Copy URL" style="' +
           'border:none;background:none;cursor:pointer;padding:2px;font-size:14px;color:var(--dim);opacity:0.7">' +
           ic('copy')+'</button></div></td>' +
           '<td style="padding:10px 12px;color:var(--dim);font-size:12px">'+esc(p.category||'—')+'</td>' +
           '<td style="padding:10px 12px;text-align:center">' +
-          '<button onclick="CanvasPages.toggleLock(\''+esc(id)+'\')" title="'+(lockUnset?'No lock recorded — treated as LOCKED by the API; click to unlock explicitly':(locked?'Locked — agent cannot change visibility':'Unlocked — agent can change visibility'))+'" style="' +
+          '<button data-a="'+esc(id)+'" onclick="CanvasPages.toggleLock(this.dataset.a)" title="'+(lockUnset?'No lock recorded — treated as LOCKED by the API; click to unlock explicitly':(locked?'Locked — agent cannot change visibility':'Unlocked — agent can change visibility'))+'" style="' +
           'border:1px solid '+(locked?'var(--yellow)':'var(--border)')+';' +
           'background:'+(locked?'var(--orange-bg)':'transparent')+';' +
           'color:'+(locked?'var(--yellow)':'var(--dim)')+';' +
@@ -4317,7 +4383,7 @@ const CanvasPages = {
           (lockUnset ? ic('lock')+' Locked (not set)' : (locked ? ic('lock')+' Locked' : ic('lock-open')+' Unlocked')) +
           '</button></td>' +
           '<td style="padding:10px 12px;text-align:right">' +
-          '<button onclick="CanvasPages.toggle(\''+esc(id)+'\')" style="' +
+          '<button data-a="'+esc(id)+'" onclick="CanvasPages.toggle(this.dataset.a)" style="' +
           'border:1px solid '+(pub?'var(--green)':'var(--border)')+';' +
           'background:'+(pub?'var(--green-bg)':'transparent')+';' +
           'color:'+(pub?'var(--green)':'var(--dim)')+';' +
@@ -4325,7 +4391,7 @@ const CanvasPages = {
           (pub ? ic('globe')+' Public' : ic('lock')+' Private') +
           '</button></td>' +
           '<td style="padding:10px 12px;text-align:center">' +
-          '<button onclick="CanvasPages.deletePage(\''+esc(id)+'\')" class="btn btn-d btn-sm" title="Delete page" aria-label="Delete page">'+ic('trash-2')+'</button>' +
+          '<button data-a="'+esc(id)+'" onclick="CanvasPages.deletePage(this.dataset.a)" class="btn btn-d btn-sm" title="Delete page" aria-label="Delete page">'+ic('trash-2')+'</button>' +
           '</td></tr>';
       }).join('') +
       '</tbody></table>';

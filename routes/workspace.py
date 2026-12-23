@@ -7,6 +7,7 @@ GET /api/workspace/raw?path=<relative>      → raw file (images, PDFs, etc.)
 GET /api/workspace/tree?path=<relative>     → dirs only (for sidebar tree)
 """
 
+import hashlib
 import os
 from pathlib import Path
 from flask import Blueprint, jsonify, request, send_file
@@ -296,8 +297,17 @@ def read_file():
         return jsonify({'error': 'Binary file — no preview available', 'binary': True})
 
     try:
-        content = _ws(rel).read_text(errors='replace', max_bytes=MAX_FILE_SIZE)  # no-follow
+        data = _ws(rel).read_bytes(max_bytes=MAX_FILE_SIZE)  # no-follow
+        # Only text that survives a round trip is handed to an editor: replacing bad bytes
+        # would damage the file on the next save.
+        try:
+            content = None if b'\0' in data else data.decode('utf-8')
+        except UnicodeDecodeError:
+            content = None
+        if content is None:
+            return jsonify({'error': 'Binary file or not UTF-8 text — no preview available', 'binary': True})
         return jsonify({
+            'sha256': hashlib.sha256(data).hexdigest(),
             'path': rel,
             'name': target.name,
             'ext': ext,
@@ -404,6 +414,19 @@ def write_file():
             return jsonify(rejection_payload(_storage, target.name)), 422
 
     try:
+        # A caller that says which text it started from (the sha256 given on read) is refused
+        # when the file has changed since, e.g. the agent edited it. Without it, as before.
+        base = data.get('base_sha256')
+        if base:
+            try:
+                now = hashlib.sha256(target.read_bytes(max_bytes=MAX_FILE_SIZE)).hexdigest()
+            except UnsafePath:
+                raise
+            except (OSError, ValueError):
+                now = None   # gone, or grown past what could have been opened
+            if now != base:
+                return jsonify({'error': 'The file changed since you opened it. Nothing was saved. '
+                                         'Copy your text, then open the file again.', 'changed': True}), 409
         if _is_song(target):
             # a song is never written over: a taken name gets the next free one
             from routes.music import song_manager
@@ -414,7 +437,8 @@ def write_file():
             rel = '/'.join([rel.strip('/').split('/')[0], *folders, used])
         else:
             target.write_text(content, create_dirs=True)   # no-follow walk, creates parents
-        return jsonify({'ok': True, 'path': rel, 'size': len(content)})
+        return jsonify({'ok': True, 'path': rel, 'size': len(content),
+                        'sha256': hashlib.sha256(content.encode()).hexdigest()})
     except NoSafeRename:
         return jsonify({'error': NO_SAFE_RENAME}), 409
     except UnsafePath:

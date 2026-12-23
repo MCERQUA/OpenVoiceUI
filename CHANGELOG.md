@@ -15,6 +15,9 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
   on phones. Profiles says which agent is answering now.
 - Admin > Workspace Files opens text files again (they are read from the same folder the list, Save and Delete use, via
   `GET /api/workspace/read`), and a file that could not be opened can no longer be saved over.
+- Admin > Workspace Files no longer damages files on save: text that is not UTF-8 is not opened, CRLF stays CRLF, mixed line ends
+  and byte-order marks open read only, and a file that changed since it was opened is not overwritten. Late answers and late
+  saves no longer replace or discard typed text. File and item names can no longer run script from a button in the panel.
 - Security: anonymous canvas manifest read closed. With `CANVAS_REQUIRE_AUTH=true`, `GET /api/canvas/manifest`,
   `GET /api/canvas/manifest/page/<id>` (including the desktop layout), `GET /api/canvas/manifest/category`,
   `GET /api/canvas/mtime/<file>` and `GET /api/canvas/storage-findings` now need a Clerk session or the agent key

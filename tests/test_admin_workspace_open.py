@@ -4,6 +4,7 @@ With both blueprints registered in the app's order, GET /api/workspace/file is a
 code-workspace route (routes/canvas.py), so a listed file could not be opened.
 """
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -56,8 +57,43 @@ def test_get_file_still_answers_from_the_code_workspace(monkeypatch, tmp_path):
     assert c.get("/api/workspace/file?path=Uploads/a.txt").status_code == 404
 
 
-@pytest.mark.skipif(not shutil.which("node"), reason="node not installed")
-def test_editor_never_saves_a_file_it_did_not_open():
+@pytest.mark.parametrize("raw", [b"caf\xe9\n", b"a\x00b", b"\xff\xfe"])
+def test_what_cannot_round_trip_is_not_handed_to_the_editor(monkeypatch, tmp_path, raw):
+    app, listed, _ = _app(monkeypatch, tmp_path)
+    (listed / "Uploads" / "a.txt").write_bytes(raw)
+    body = app.test_client().get("/api/workspace/read?path=Uploads/a.txt").get_json()
+    assert body["binary"] is True and "content" not in body
+
+
+def test_line_ends_and_bom_come_through_unchanged(monkeypatch, tmp_path):
+    app, listed, _ = _app(monkeypatch, tmp_path)
+    (listed / "Uploads" / "a.txt").write_bytes(b"\xef\xbb\xbfa\r\nb\n")
+    assert app.test_client().get("/api/workspace/read?path=Uploads/a.txt").get_json()["content"] == "\ufeffa\r\nb\n"
+
+
+def test_save_is_refused_when_the_file_changed_since_it_was_opened(monkeypatch, tmp_path):
+    app, listed, _ = _app(monkeypatch, tmp_path)
+    f = listed / "Uploads" / "a.txt"
+    f.write_text("one")
+    c = app.test_client()
+    url = "/api/workspace/file?path=Uploads/a.txt"
+    opened = c.get("/api/workspace/read?path=Uploads/a.txt").get_json()["sha256"]
+    f.write_text("the agent's edit")
+    r = c.put(url, json={"content": "mine", "base_sha256": opened})
+    assert r.status_code == 409 and r.get_json()["changed"] and f.read_text() == "the agent's edit"
+    now = c.get("/api/workspace/read?path=Uploads/a.txt").get_json()["sha256"]
+    saved = c.put(url, json={"content": "mine", "base_sha256": now}).get_json()["sha256"]
+    assert c.put(url, json={"content": "mine 2", "base_sha256": saved}).status_code == 200
+    f.rename(f.with_suffix(".gone"))
+    assert c.put(url, json={"content": "x", "base_sha256": saved}).status_code == 409 and not f.exists()
+    assert c.put(url, json={"content": "no hash, as before"}).status_code == 200
+
+
+def test_editor_in_the_browser():
+    if not shutil.which("node"):
+        if os.environ.get("CI"):
+            pytest.fail("node is needed for this test on CI")
+        pytest.skip("node not installed")
     done = subprocess.run(["node", str(ROOT / "tests/js/admin-workspace-open.test.js")],
                           capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stdout + done.stderr
