@@ -169,3 +169,16 @@ def test_markdown_and_names_in_the_browser():
     done = subprocess.run(["node", str(ROOT / "tests/js/file-explorer-page.test.js")],
                           capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stdout + done.stderr
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason='root may write everything')
+def test_a_page_this_user_may_not_write_stays(monkeypatch, tmp_path):
+    from services import canvas_versioning as cv
+    from services.safe_open import Anchored
+    monkeypatch.setattr(cv, 'CANVAS_PAGES_DIR', tmp_path)
+    page = tmp_path / 'desktop.html'
+    page.write_text('old')
+    page.chmod(0o444)
+    with pytest.raises(PermissionError):
+        cv.overwrite_keeping_old(Anchored(tmp_path, 'desktop.html'), 'desktop.html', b'new')
+    assert page.read_text() == 'old' and not list(tmp_path.rglob('desktop.*.html'))
