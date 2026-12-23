@@ -1,8 +1,8 @@
 {
   "id": "bhb-animated-characters",
-  "name": "BHB Animated Characters",
+  "name": "Animated Characters",
   "version": "1.2.1",
-  "description": "Animated BigHead Billionaires character avatars with lip-sync, mood expressions, character builder, Character Stage (multi-character lip-sync to any audio \u2014 songs, uploads, mic \u2014 with recording), and show lore for Kyle, Bryce, and the BigHeads universe",
+  "description": "Animated character faces with lip-sync, mood expressions, a character builder and a stage where several characters sing or talk to any audio",
   "author": "bhaleyart",
   "type": "face",
   "license": "MIT",

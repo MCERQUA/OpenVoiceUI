@@ -3,8 +3,7 @@
  *
  * Single source of truth: reads & mutates ONLY the existing backend vault &
  * plugin endpoints (/api/vault/connectors, /api/vault/connectors/<id>/enabled,
- * /api/vault/oauth/<id>/{connect,status,disconnect}, /api/plugins,
- * /api/plugins/available) shared with /admin#connectors and /admin#plugins.
+ * /api/vault/oauth/<id>/{connect,status,disconnect}, /api/plugins) shared with /admin#connectors and /admin#plugins.
  *
  * Zero duplicate client-side config stores, zero hardcoded credentials, zero
  * external CDN/font dependencies.
@@ -43,7 +42,18 @@
     };
 
     const { escapeHtml, safeExternalUrl } = create;
+    const LOAD_FAILED = 'The list could not be loaded just now.';
     const TEST_VIEW = 'Test view: clients do not see what cannot be connected yet';
+
+    /** One line for a connection that is made outside this menu. Only a real check of the server makes it "Connected". */
+    function liveStatus(live, now) {
+        const min = Math.floor(((now || Date.now()) - Date.parse(live.checked_at || '')) / 60000);
+        const ago = !(min >= -1) ? '' : min < 1 ? 'just now' : min < 60 ? min + ' min ago' : min < 2880 ? Math.round(min / 60) + ' h ago' : Math.round(min / 1440) + ' days ago';
+        const by = live.managed_by ? ' · managed by ' + live.managed_by : '';
+        if (live.state === 'connected' && ago) return 'Connected' + by + ' · checked ' + ago;
+        if (live.state === 'checking') return 'Checking now' + by;
+        return 'We could not check this just now' + (ago ? ' · last worked ' + ago : '') + by;
+    }
 
     /**
      * Pure helper: normalize connector & plugin payloads from /api/vault/connectors
@@ -52,7 +62,8 @@
      */
     function buildExplorerModel(connectorsList, installedPlugins, availablePlugins) {
         const connectors = (Array.isArray(connectorsList) ? connectorsList : []).map((c) => {
-            const connected = Boolean(c.connected);
+            const live = c.live && typeof c.live === 'object' ? { state: String(c.live.state || ''), checked_at: String(c.live.checked_at || ''), managed_by: String(c.live.managed_by || '') } : null;
+            const connected = live ? live.state === 'connected' && Boolean(Date.parse(live.checked_at)) : Boolean(c.connected);
             const enabled = connected ? c.enabled !== false : false;
             const status = connected ? 'connected' : (c.platform_configured ? 'available' : 'guided');
             return {
@@ -74,7 +85,8 @@
                 docs_url: safeExternalUrl(c.docs_url || ''),
                 fills: String(c.fills || ''),
                 target: c.target || null,
-                custom: c.custom || null
+                custom: c.custom || null,
+                live
             };
         });
 
@@ -333,10 +345,10 @@
                 this.loading = true;
                 this.errorMessage = '';
                 try {
-                    const [cxRes, plRes, avRes] = await Promise.all([
+                    // what is installed belongs here; the catalogue of what could be installed is in the admin panel
+                    const [cxRes, plRes] = await Promise.all([
                         this._api('/api/vault/connectors').catch(() => null),
-                        this._api('/api/plugins').catch(() => null),
-                        this._api('/api/plugins/available').catch(() => null)
+                        this._api('/api/plugins').catch(() => null)
                     ]);
 
                     if (cxRes && (cxRes.status === 401 || cxRes.status === 403)) {
@@ -345,24 +357,24 @@
                         this.model = buildExplorerModel([], [], []);
                     } else if (!cxRes || !cxRes.ok) {
                         this.authDenied = false;
-                        this.errorMessage = 'Could not load connectors (' + (cxRes ? cxRes.status : 'offline') + ')';
+                        this.errorMessage = LOAD_FAILED;
                         if (!silent) this._toast(this.errorMessage, true);
                     } else {
                         this.authDenied = false;
                         const cxData = await cxRes.json();
                         const plData = plRes && plRes.ok ? await plRes.json() : { plugins: [] };
-                        const avData = avRes && avRes.ok ? await avRes.json() : { plugins: [] };
                         this.relayOrigin = cxData.relay_origin || '';
                         this.canCreate = cxData.can_create === true;
                         this.testView = cxData.test_view === true;
                         this.removedConnectors = Array.isArray(cxData.removed) ? cxData.removed : [];
                         if (cxData.custom_error && cxData.custom_error !== this._toldError) this._toast(cxData.custom_error, true);
                         this._toldError = cxData.custom_error || '';
-                        this.model = buildExplorerModel(cxData.connectors || [], plData.plugins || [], avData.plugins || []);
+                        this.model = buildExplorerModel(cxData.connectors || [], plData.plugins || [], []);
                         this.loaded = true;
+                        this._waitForChecks();
                     }
                 } catch (err) {
-                    this.errorMessage = err && err.message ? err.message : 'Failed to load connectors';
+                    this.errorMessage = LOAD_FAILED;
                     if (!silent) this._toast(this.errorMessage, true);
                 } finally {
                     this.loading = false;
@@ -370,6 +382,15 @@
                 }
                 if (seen !== this._changes && again < 3) return this.refresh({ silent, again: again + 1 });
                 return this.model;
+            },
+
+            /** A check of a live connection takes some seconds and runs on the server: look again while somebody is looking. */
+            _waitForChecks() {
+                clearTimeout(this._checkTimer);
+                if (!this.model.connectors.some((c) => c.live && c.live.state === 'checking')) this._checkLooks = 0;
+                else if ((this.menuOpen || this.modalOpen) && (this._checkLooks = (this._checkLooks || 0) + 1) <= 8) {
+                    this._checkTimer = setTimeout(() => { if (this.menuOpen || this.modalOpen) this.refresh({ silent: true }); }, 4000);
+                }
             },
 
             async setConnectorEnabled(credId, enabled) {
@@ -509,6 +530,7 @@
 
             openMenu() {
                 this.menuOpen = true;
+                this._checkLooks = 0;
                 if (!this.loading) this.refresh({ silent: true });     // every time: a key can have arrived since
                 this.renderMenu();
                 this._positionPopover();
@@ -575,7 +597,7 @@
                 if (!doc) return;
                 const bar = doc.getElementById('tp-active-connectors');
                 if (!bar) return;
-                const active = this.model.connectors.filter((c) => c.connected && c.enabled);
+                const active = this.model.connectors.filter((c) => c.connected && c.enabled && !c.live);
                 if (!active.length) {
                     bar.style.display = 'none';
                     bar.innerHTML = '';
@@ -651,9 +673,10 @@
             _renderTreeBody(connected) {
                 // what is connected stands at the top with its switch, so it is not listed a second time below
                 const groups = groupConnectorsTree(this.model)
-                    .map((g) => Object.assign({}, g, { items: g.items.filter((i) => !(i.kind === 'connector' && i.connected)) }))
+                    .map((g) => Object.assign({}, g, { items: g.items.filter((i) => !(i.kind === 'connector' && (i.connected || i.live))) }))
                     .filter((g) => g.items.length);
-                if (!groups.length && !connected.length) {
+                const unproven = this.model.connectors.filter((c) => c.live && !c.connected);    // no "Connected" over these
+                if (!groups.length && !connected.length && !unproven.length) {
                     return '<div class="cm-notice">Nothing connected yet.</div>';
                 }
 
@@ -661,6 +684,12 @@
                 if (connected.length > 0) {
                     html += '<div class="cm-section-label">Connected</div>';
                     html += connected.map((c) => this._renderTreeLeaf(c)).join('');
+                }
+                if (unproven.length > 0) {
+                    html += '<div class="cm-section-label">Set up for you</div>';
+                    html += unproven.map((c) => this._renderTreeLeaf(c)).join('');
+                }
+                if (html) {
                     if (!groups.length) return html;
                     html += '<div class="cm-divider"></div>';
                 }
@@ -686,7 +715,9 @@
             _renderTreeLeaf(item) {
                 const key = item.kind + ':' + item.id;
                 let actionHtml = '';
-                if (item.kind === 'connector') {
+                if (item.live) {
+                    actionHtml = '<button type="button" class="cm-mini-btn guided" data-cm-detail="' + escapeHtml(key) + '">Details</button>';
+                } else if (item.kind === 'connector') {
                     if (item.connected) {
                         const busy = Boolean(this._busyIds[item.id]);
                         actionHtml =
@@ -704,7 +735,7 @@
                     actionHtml = '<button type="button" class="cm-mini-btn" data-cm-detail="' + escapeHtml(key) + '">' + (item.installed ? 'Installed' : 'Details') + '</button>';
                 }
 
-                const meta = item.kind === 'connector'
+                const meta = item.live ? liveStatus(item.live) : item.kind === 'connector'
                     ? (item.custom && !item.connected) ? create.rowStatus(item) : (item.connected ? (item.enabled ? ('Active · ' + (item.account || 'Connected')) : 'Connected · paused') : (item.platform_configured ? 'Sign in to connect' : 'Not ready yet'))
                     : (item.installed ? ('Plugin · ' + item.pluginStatus) : 'Catalog plugin');
 
@@ -795,10 +826,13 @@
                 let gridHtml = '';
                 if (this.authDenied) {
                     gridHtml = '<div class="cm-notice warn">Sign in as the owner to manage connectors and plugins.</div>';
+                } else if (!this.loaded) {
+                    gridHtml = '<div class="cm-notice">' + (this.errorMessage ? escapeHtml(this.errorMessage) + ' Press Refresh to try again.' : 'Loading...') + '</div>';
                 } else if (!items.length) {
                     gridHtml = '<div class="cm-notice">No connectors or plugins match your current filter.</div>';
                 } else {
-                    gridHtml = '<div class="cm-grid">' + items.map((it) => this._renderExplorerCard(it)).join('') + '</div>';
+                    gridHtml = (this.errorMessage ? '<div class="cm-notice warn">' + escapeHtml(this.errorMessage) + ' This is the last list.</div>' : '') +
+                        '<div class="cm-grid">' + items.map((it) => this._renderExplorerCard(it)).join('') + '</div>';
                 }
                 gridHtml += this._ccRemovedHtml();
 
@@ -848,13 +882,15 @@
 
             _renderExplorerCard(item) {
                 const key = item.kind + ':' + item.id;
-                const statusLabel = item.kind === 'plugin'
+                const statusLabel = item.live ? (item.connected ? 'Connected' : item.live.state === 'checking' ? 'Checking' : 'Not checked') : item.kind === 'plugin'
                     ? (item.installed ? 'Installed' : 'Catalog')
                     : (item.custom && create.rowStatus(item)) ? create.rowStatus(item) : (item.connected ? (item.enabled ? 'Connected' : 'Paused') : (item.platform_configured ? 'Available' : 'Not ready yet'));
                 const pillCls = item.connected ? 'connected' : (item.status === 'guided' ? 'guided' : 'available');
 
                 let footerLeft = '';
-                if (item.kind === 'connector') {
+                if (item.live) {
+                    footerLeft = '';
+                } else if (item.kind === 'connector') {
                     if (item.connected) {
                         const busy = Boolean(this._busyIds[item.id]);
                         footerLeft = '<label class="cm-toggle-label">' +
@@ -879,8 +915,8 @@
                     '</div></div>' +
                     '<span class="cm-status-pill ' + pillCls + '">' + escapeHtml(statusLabel) + '</span></div>' +
                     '<p class="cm-card-desc" style="margin-top:9px;">' + escapeHtml(item.description) + '</p>' +
-                    (item.kind === 'connector' && item.connected
-                        ? '<div class="cm-card-account" style="margin-top:8px;">' + escapeHtml(item.account || 'Connected') + '</div>'
+                    (item.live || (item.kind === 'connector' && item.connected)
+                        ? '<div class="cm-card-account" style="margin-top:8px;">' + escapeHtml(item.live ? liveStatus(item.live) : item.account || 'Connected') + '</div>'
                         : '') +
                     '</div><div class="cm-card-footer">' + footerLeft +
                     '<button type="button" class="cm-btn' + (item.custom ? ' cc-btn' : '') + '" data-cm-detail="' + escapeHtml(key) + '">' + (item.custom && !item.connected ? 'Open' : 'Details') + '</button>' +
@@ -905,6 +941,13 @@
 
                 if (item.custom) {
                     body = this._ccDrawerBody(item);
+                } else if (item.live) {
+                    body = '<div class="cm-kv-grid"><div class="cm-kv" style="grid-column:1 / -1;"><div class="cm-kv-k">Status</div><div class="cm-kv-v">' +
+                        escapeHtml(liveStatus(item.live)) + '</div></div></div>' +
+                        '<p class="cm-card-desc">' + escapeHtml(item.description) + '</p>' +
+                        '<div class="cm-notice">' + (item.live.managed_by
+                        ? 'JamBot looks after this connection for you.' : 'This connection was set up for you.') +
+                        ' There is nothing to sign in to here. To change it, ask your agent.</div>';
                 } else if (item.kind === 'connector') {
                     body += '<div class="cm-kv-grid">' +
                         '<div class="cm-kv"><div class="cm-kv-k">Status</div><div class="cm-kv-v">' +
@@ -947,6 +990,8 @@
                 let footer = '';
                 if (item.custom) {
                     footer = this._ccDrawerFooter(item);
+                } else if (item.live) {
+                    footer = '<span class="cm-card-sub">Checked when you open this menu, at most every 10 minutes</span>';
                 } else if (item.kind === 'connector') {
                     if (item.connected) {
                         footer = '<button type="button" class="cm-btn" data-cm-check-status="' + escapeHtml(item.id) + '">Verify Status</button>' +
@@ -1052,6 +1097,7 @@
         buildExplorerModel,
         filterExplorerItems,
         groupConnectorsTree,
+        liveStatus,
         createConnectorsMenu
     };
 

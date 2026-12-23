@@ -690,6 +690,7 @@ def load_plugins(app):
             manifest["_status"] = "active"
 
             # ── Register Flask blueprints ──
+            modules = []
             for route_entry in manifest.get("routes", []):
                 module_rel = route_entry.get("module")
                 bp_name = route_entry.get("blueprint")
@@ -701,6 +702,7 @@ def load_plugins(app):
                         )
                         mod = importlib.util.module_from_spec(spec)
                         spec.loader.exec_module(mod)
+                        modules.append(mod)
                         bp = getattr(mod, bp_name, None)
                         if bp:
                             app.register_blueprint(bp)
@@ -811,6 +813,10 @@ def load_plugins(app):
                         logger.info(f"[Plugin:{plugin_id}] Deployed {lore_count} lore files to {lore_dest}")
                 else:
                     logger.info(f"[Plugin:{plugin_id}] Lore available at /app/plugins/{plugin_id}/lore/ (workspace not writable)")
+
+            if manifest.get("connection") is not None:
+                from services.live_connections import register_plugin
+                register_plugin(plugin_id, manifest["connection"], modules)
 
             _registry[plugin_id] = manifest
             count += 1

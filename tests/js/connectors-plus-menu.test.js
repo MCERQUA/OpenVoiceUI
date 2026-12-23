@@ -310,6 +310,56 @@ async function run() {
   check('the test view is marked as a test', /Test view: clients do not see/.test(m.menu) && /Create a connector/.test(m.menu) && /Not ready yet/.test(m.all) && !TECH.test(m.all),
     (m.all.match(TECH) || [m.menu])[0]);
 
+  // ---- 5. Connections an account already has: only a real check makes them "Connected" ----
+  const at = (min) => new Date(Date.now() - min * 60000).toISOString();
+  const own = (live, over) => svc('live_field_app', Object.assign({ name: 'Field App', connected: live.state === 'connected', enabled: true, live }, over));
+  const says = lib.liveStatus;
+  check('a check says when it was', says({ state: 'connected', checked_at: at(2.5) }) === 'Connected · checked 2 min ago' &&
+    says({ state: 'connected', checked_at: at(0.2) }) === 'Connected · checked just now' && says({ state: 'connected', checked_at: at(200), managed_by: 'JamBot' }) === 'Connected · managed by JamBot · checked 3 h ago',
+    says({ state: 'connected', checked_at: at(2.5) }));
+  check('NEG: never "Connected" without the time of a check, or after a failed one', !/^Connected/.test(says({ state: 'connected', checked_at: '' })) &&
+    !/^Connected/.test(says({ state: 'connected', checked_at: 'yesterday' })) && says({ state: 'unknown', checked_at: at(130) }) === 'We could not check this just now · last worked 2 h ago', says({ state: 'connected', checked_at: '' }));
+  m = await menuFor({ connectors: [own({ state: 'connected', checked_at: at(3) })], can_create: false });
+  check('a connection made elsewhere shows as connected, also where nothing can be created', /cm-section-label">Connected</.test(m.menu) && /Field App/.test(m.menu) && /checked 3 min ago/.test(m.menu) && !TECH.test(m.all), m.menu);
+  check('it has no switch, no connect and no disconnect', !/data-cm-(toggle|connect|disconnect|check-status|pause)=/.test(m.menu + m.rest), m.rest);
+  m = await menuFor({ connectors: [own({ state: 'unknown', checked_at: at(90) })], can_create: false });
+  check('NEG: could not be checked: not under "Connected", and it says so', !/cm-section-label">Connected</.test(m.menu) && /We could not check this just now/.test(m.menu) && /0 connected/.test(m.menu) && !/cm-card connected/.test(m.rest), m.menu);
+  m = await menuFor({ connectors: [own({ state: 'unknown', checked_at: at(90) }, { connected: true })], can_create: false });
+  check('NEG: a "connected" beside a failed check does not count', /0 connected/.test(m.menu), m.menu);
+  const slow = { answer: { connectors: [own({ state: 'checking', checked_at: '' })], can_create: false } };
+  m = await menuFor(slow);
+  check('while it is checked it says so', /Checking now/.test(m.menu) && Boolean(m.c._checkTimer), m.menu);
+  m.c.closeMenu(); clearTimeout(m.c._checkTimer);
+  slow.answer = { connectors: [own({ state: 'connected', checked_at: at(0) })], can_create: false };
+  m.c.openMenu(); await settle(m.c);
+  check('and shows the result when it is there', /Connected · checked just now/.test(m.box['cm-popover'].innerHTML), m.box['cm-popover'].innerHTML);
+  m = await menuFor({ connectors: [own({ state: 'connected', checked_at: at(1), managed_by: '<b>x</b>' }, { name: '<img src=x>' })], can_create: false });
+  check('names are text, never markup', !/<img src=x>|<b>x<\/b>/.test(m.all), 'markup got through');
+
+  a = adminFor({ connectors: [own({ state: 'connected', checked_at: at(3), managed_by: 'JamBot' })], can_create: false });
+  check('admin page: an existing connection with the time of its check, no buttons', /cx-pill on">Connected</.test(a.text) && /Checked /.test(a.text) && /Managed by JamBot/.test(a.text) && !/<button/.test(a.text) && !a.intro, a.text);
+  a = adminFor({ connectors: [own({ state: 'unknown', checked_at: at(90) }, { connected: true })], can_create: false });
+  check('NEG: admin page: a failed check is not "Connected"', !/cx-pill on|cx-on/.test(a.text) && /could not check this just now/.test(a.text), a.text);
+
+  // ---- 6. The window says what is going on, in plain words ----
+  const winFor = async (list) => {
+    const seen = {}; const node = (id) => (seen[id] = seen[id] || { innerHTML: '', style: { setProperty() {} }, classList: { toggle() {} }, setAttribute() {}, addEventListener() {}, querySelector: () => null });
+    const asked = [];
+    const w = lib.createConnectorsMenu({ window: fakeWin, document: { getElementById: (id) => (id === 'cm-explorer-modal' ? node(id) : null), querySelector: () => null }, getToken: async () => 'jwt',
+      fetch: async (url) => { asked.push(url); return url === '/api/vault/connectors' ? list() : { ok: true, status: 200, json: async () => ({ plugins: [] }) }; } });
+    w.modalOpen = true; w.renderModal(); const first = seen['cm-explorer-modal'].innerHTML;
+    await w.refresh({ silent: true });
+    return { first, then: seen['cm-explorer-modal'].innerHTML, asked, w, seen };
+  };
+  const okList = () => ({ ok: true, status: 200, json: async () => ({ connectors: [svc('github')] }) });
+  let x = await winFor(okList);
+  check('the window says it is loading, then shows the list', /Loading\.\.\./.test(x.first) && !/No connectors/.test(x.first) && /github/.test(x.then), x.first);
+  check('the menu does not ask for the catalogue of plugins', !x.asked.some((u) => /plugins\/available/.test(u)), x.asked.join(' '));
+  for (const [what, bad] of [['an error', () => ({ ok: false, status: 500, json: async () => ({}) })], ['no network', () => { throw new Error('Failed to fetch'); }], ['a page instead of data', () => ({ ok: true, status: 200, json: async () => JSON.parse('<html>') })]]) {
+    x = await winFor(bad);
+    check('the window after ' + what + ': one plain sentence', /could not be loaded just now/.test(x.then) && !/No connectors|token|fetch|\(500\)/.test(x.then), x.then.slice(0, 1500));
+  }
+
   if (failed) {
     console.log(`\n${failed} check(s) FAILED`);
     process.exit(1);

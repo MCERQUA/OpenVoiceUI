@@ -11,6 +11,7 @@ from functools import wraps
 
 from flask import Blueprint, current_app, g, jsonify, redirect, request
 
+from services import live_connections
 from services.custom_connectors import is_custom_id, reads_as_custom_id
 from services.mcp_connectors_proxy import refuse_other_spellings
 
@@ -40,6 +41,13 @@ def _one_spelling_per_id():
 # routes (routes/custom_connectors.py); here it would go around their checks.
 _CUSTOM_CONNECTOR_VIEWS = frozenset({
     'vault.toggle_connector_enabled', 'vault.connector_policy_get', 'vault.connector_policy_put', 'vault.oauth_status'})
+
+
+@vault_bp.before_request
+def _live_rows_are_read_only():
+    if live_connections.is_live_id((request.view_args or {}).get('cred_id')):
+        return jsonify({'ok': False, 'code': 'read_only_connection',
+                        'error': 'This connection is shown for information. It cannot be changed here.'}), 404
 
 
 @vault_bp.before_request
@@ -515,6 +523,13 @@ def list_connectors():
         out = [item for item in out if _usable(item, can_create)]
         if not can_create:          # no Undo that ends at a card without a key field
             mine['removed'] = [r for r in mine['removed'] if r['finished']]
+    # What is connected already (our own sign-ins and the account's plugins). Only where the hub runs:
+    # its server-side tenant and checks are what these rows come from.
+    tenant = None
+    if 'hub_connectors' in current_app.blueprints:
+        from routes.hub_connectors import _resolve_tenant
+        tenant = _resolve_tenant()
+    live_connections.add_rows(out, current_app._get_current_object(), tenant)
     # Connected first, then available, then not yet enabled; catalog order within.
     out.sort(key=lambda x: (0 if x['connected'] else 1 if x['platform_configured'] else 2))
     relay = relay_base_url()

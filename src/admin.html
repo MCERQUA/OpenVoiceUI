@@ -1611,7 +1611,7 @@ const Plugins={
       return '<div style="padding:10px 0;border-bottom:1px solid var(--border2)">'+
         '<div style="display:flex;align-items:center;justify-content:space-between">'+
           '<div><div style="font-weight:600;color:var(--bright)">'+esc(p.name)+'</div>'+
-          '<div style="font-size:11px;color:var(--dim);margin-top:2px">'+esc(p.id)+' &middot; '+esc(p.type||'extension')+'</div></div>'+
+          '<div style="font-size:11px;color:var(--dim);margin-top:2px">'+'v'+esc(p.version||'?')+' &middot; '+esc(p.type||'extension')+'</div></div>'+
           btn+
         '</div>'+
         '<div style="font-size:12px;color:var(--dim);margin-top:4px">'+esc(p.description||'')+'</div>'+
@@ -2896,7 +2896,7 @@ const Connectors={
     const list=(this.data&&this.data.connectors)||[];
     const el=$('connectors-content');
     const d=this.data||{};
-    $('cx-intro').style.display=list.some(c=>!c.custom)?'':'none';
+    $('cx-intro').style.display=list.some(c=>!c.custom&&!c.live)?'':'none';
     const test=d.test_view?'<div class="cx-note">Test view: clients do not see what cannot be connected yet.</div>':'';
     const add=d.can_create?'<p class="cx-intro">To add an app of your own, open the plus menu in the chat and press Create a connector.</p>':'';
     if(!list.length){el.innerHTML=test+(add||'<div class="empty">There is nothing to connect on this account yet.</div>');return}
@@ -2904,7 +2904,13 @@ const Connectors={
   },
   card(c){
     let pill,body='',actions='';
-    if(c.connected){
+    if(c.live){
+      // Made outside this page and only shown here; a real check of the server says whether it works.
+      const at=Date.parse(c.live.checked_at||''),ok=c.live.state==='connected'&&at;
+      pill=ok?'<span class="cx-pill on">Connected</span>':'<span class="cx-pill off">'+(c.live.state==='checking'?'Checking':'Not checked')+'</span>';
+      body='<div class="cx-account">'+(ok?'Checked '+esc(new Date(at).toLocaleString()):c.live.state==='checking'?'Being checked now. Open this page again in a moment.':
+        'We could not check this just now.'+(at?' It last worked '+esc(new Date(at).toLocaleString())+'.':''))+(c.live.managed_by?'<br>Managed by '+esc(c.live.managed_by):'')+'</div>';
+    }else if(c.connected){
       const isOn=c.enabled!==false;
       pill=isOn?'<span class="cx-pill on">Connected</span>':'<span class="cx-pill off">Paused</span>';
       const orgs=(c.account_detail&&c.account_detail.orgs)||[];
@@ -2928,7 +2934,7 @@ const Connectors={
       body+='<div class="cx-account">It cannot be connected on this server yet.</div>';
       actions='<button class="cx-btn primary" disabled aria-disabled="true">Connect</button>';
     }
-    return '<div class="cx-card'+(c.connected?' cx-on':'')+'" id="cx-card-'+esc(c.id)+'">'+
+    return '<div class="cx-card'+(c.connected&&!(c.live&&c.live.state!=='connected')?' cx-on':'')+'" id="cx-card-'+esc(c.id)+'">'+
       '<div class="cx-head">'+this.logo(c)+'<div class="cx-title"><div class="cx-name">'+esc(c.name)+'</div>'+pill+'</div></div>'+
       '<div class="cx-unlocks">'+esc(c.unlocks||c.description||'')+'</div>'+
       body+

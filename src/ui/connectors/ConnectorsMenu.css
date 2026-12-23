@@ -1351,6 +1351,24 @@ a.cc-btn {
 
 /* phones, also held sideways */
 @media (max-width: 760px), (pointer: coarse) {
+    /* looks as before, but a finger hits it */
+    .tp-plus-btn {
+        position: relative;
+    }
+    .tp-plus-btn::after {
+        content: "";
+        position: absolute;
+        inset: -8px -7px;
+    }
+    .cm-modal .cm-btn,
+    .cm-modal .cm-cat-btn,
+    .cm-modal .cm-search-input {
+        min-height: 44px;
+    }
+    .cm-modal .cm-close-btn {
+        min-width: 44px;
+        min-height: 44px;
+    }
     /* the same box as on a desktop, with rows and buttons a finger can hit */
     .cm-popover .cm-tree-group-btn,
     .cm-popover .cm-leaf {

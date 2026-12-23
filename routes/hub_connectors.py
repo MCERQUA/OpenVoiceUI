@@ -289,6 +289,8 @@ def _state_google_ads(tenant: str, invite_email: str | None) -> dict[str, Any]:
     }
     if stats:
         entry['stats'] = stats
+    if run and run.get('status') == 'ok' and run.get('finished_at'):
+        entry['checked_at'] = run['finished_at']     # when the collector last read Google
     account = meta.get('account') or meta.get('customer_name')
     if isinstance(account, str) and account.strip():
         entry['account'] = account.strip()
@@ -383,6 +385,9 @@ def _state_ga4_gsc(tenant: str, invite_email: str | None) -> dict[str, Any]:
         'status': 'connected',
         'invite_address': invite_email,
     }
+    # Only a live read carries a check time; the account map is a list someone wrote.
+    if data.get('source') == 'google-ops-broker' and data.get('as_of'):
+        entry['checked_at'] = data['as_of']
     account = data.get('account') or data.get('property')
     if isinstance(account, str) and account.strip():
         entry['account'] = account.strip()
@@ -405,7 +410,7 @@ def _state_social(tenant: str) -> dict[str, Any]:
     reads the tenant's own Anchored ``db/feed-inbound/social-channels.json`` slice via
     the read-only ``social_channels_slice`` helper.
     """
-    from routes.biz import social_channels_slice, social_connect_url
+    from routes.biz import social_channels_checked_at, social_channels_slice, social_connect_url
 
     map_path = current_app.config.get('POSTIZ_OWNER_MAP') or os.getenv('POSTIZ_OWNER_MAP') or None
     # 2026-12-19: this business's own minted Postiz connect link (platform OAuth URL, its own workspace) wins over
@@ -435,6 +440,9 @@ def _state_social(tenant: str) -> dict[str, Any]:
                     'account': ', '.join(names[:3]) + (f' (+{len(names) - 3})' if len(names) > 3 else ''),
                     'stats': [{'label': 'Connected channels', 'value': len(slice_channels)}],
                 }
+                checked_at = social_channels_checked_at(tenant)
+                if checked_at:
+                    entry['checked_at'] = checked_at
                 if connect_url:
                     entry['connect_url'] = connect_url   # add another page
                 return entry
@@ -507,6 +515,7 @@ def _state_social(tenant: str) -> dict[str, Any]:
             'status': 'connected',
             'account': ', '.join(names[:3]) + (f' (+{len(names) - 3})' if len(names) > 3 else ''),
             'stats': [{'label': 'Connected channels', 'value': len(live_channels)}],
+            'checked_at': datetime.now(timezone.utc).isoformat(timespec='seconds'),
         }
 
     # Tenant container has no Postiz API key (Hard Stop); owner map alone proves mapped channels.
