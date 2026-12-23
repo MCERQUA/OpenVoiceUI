@@ -513,8 +513,8 @@ def list_connectors():
     can_create, test_view = keys_can_be_entered(username), _connectors_test_view()
     if not test_view:
         out = [item for item in out if _usable(item, can_create)]
-        if not can_create:          # an Undo that ends at a card without a key field
-            mine['removed'] = []
+        if not can_create:          # no Undo that ends at a card without a key field
+            mine['removed'] = [r for r in mine['removed'] if r['finished']]
     # Connected first, then available, then not yet enabled; catalog order within.
     out.sort(key=lambda x: (0 if x['connected'] else 1 if x['platform_configured'] else 2))
     relay = relay_base_url()

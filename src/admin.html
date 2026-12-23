@@ -783,7 +783,7 @@ SOFTWARE.
   <div class="panel" id="panel-platform-setup">
     <div class="panel-inner">
       <div class="ph">
-        <div class="ph-title">Platform Setup</div>
+        <div class="ph-title" id="platform-setup-title"></div>
         <div class="ph-sub" id="platform-setup-sub"></div>
       </div>
       <div id="platform-setup-content"><div class="loading"><div class="spin"></div>Loading...</div></div>
@@ -3523,6 +3523,7 @@ const PlatformSetup={
   render(d){
     const el=$('platform-setup-content');
     const providers=d.providers||[];
+    $('platform-setup-title').textContent='Platform Setup';
     $('platform-setup-sub').textContent='Register OAuth apps with Google, Facebook, QuickBooks, and LinkedIn so your clients can connect their accounts. This is operator-level configuration — done once, applies to every client on this instance. OAuth is optional; if you skip this, the OAuth section of the Connections page stays disabled and everything else works.';
     let html='<div style="display:flex;flex-direction:column;gap:16px">';
 

@@ -1129,7 +1129,8 @@ def list_items(tenant: str) -> dict:
             error = f'{d["name"][:60]} could not be read and is switched off.'
             continue
         if r.get('removed_at'):
-            removed.append({'id': cid, 'name': d['name'], 'host': d['host'], 'removed_at': r['removed_at']})
+            removed.append({'id': cid, 'name': d['name'], 'host': d['host'], 'removed_at': r['removed_at'],
+                            'finished': bool(r.get('confirmed_at'))})
             continue
         connected = bool(r.get('confirmed_at')) and _bound(tenant, cid, d)
         status = _vault.get_oauth_status(tenant, cid) if connected else {}

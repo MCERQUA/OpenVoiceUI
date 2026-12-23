@@ -189,6 +189,7 @@
             _pendingOAuthId: null,
             _pollTimer: null,
             _busyIds: {},
+            _changes: 0,
             _initialized: false,
 
             cancelPendingOAuth() {
@@ -324,7 +325,11 @@
 
             async refresh(opts) {
                 const silent = Boolean(opts && opts.silent);
-                if (this.loading) return this.model;
+                if (this.loading) {
+                    if (!silent) this._changes++;         // asked for on purpose: the running answer may be too old
+                    return this.model;
+                }
+                const seen = this._changes, again = (opts && opts.again) || 0;
                 this.loading = true;
                 this.errorMessage = '';
                 try {
@@ -351,7 +356,8 @@
                         this.canCreate = cxData.can_create === true;
                         this.testView = cxData.test_view === true;
                         this.removedConnectors = Array.isArray(cxData.removed) ? cxData.removed : [];
-                        if (cxData.custom_error) this._toast(cxData.custom_error, true);
+                        if (cxData.custom_error && cxData.custom_error !== this._toldError) this._toast(cxData.custom_error, true);
+                        this._toldError = cxData.custom_error || '';
                         this.model = buildExplorerModel(cxData.connectors || [], plData.plugins || [], avData.plugins || []);
                         this.loaded = true;
                     }
@@ -362,6 +368,7 @@
                     this.loading = false;
                     this.renderAll();
                 }
+                if (seen !== this._changes && again < 3) return this.refresh({ silent, again: again + 1 });
                 return this.model;
             },
 
@@ -379,6 +386,7 @@
                     if (!r.ok || !d.ok) {
                         throw new Error(d.error || ('Update failed (' + r.status + ')'));
                     }
+                    this._changes++;         // a list that is on its way was read before this
                     const target = this.model.connectors.find((c) => c.id === credId);
                     if (target) target.enabled = Boolean(d.enabled);
                     if (target && target.custom && !d.enabled) target.custom.allow_write = false;    // the server took it back

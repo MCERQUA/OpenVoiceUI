@@ -1915,7 +1915,8 @@ def exchange_oauth_code(cred_id: str, code: str, username: str,
     oauth_cfg = cat_entry.get('oauth', {})
     provider = oauth_cfg.get('provider', '')
     if not app_creds:
-        return {'ok': False, 'error': f'No OAuth app configured for provider {provider}'}
+        logger.error('[vault] No OAuth app configured for provider %s', provider)
+        return {'ok': False, 'error': 'This cannot be connected at the moment.'}
 
     data = {
         'code': code,

@@ -276,6 +276,20 @@ async function run() {
   m.c.closeMenu(); m.c.openMenu(); await settle(m.c);
   check('a failed reload keeps the last list', /Create a connector/.test(m.box['cm-popover'].innerHTML), m.box['cm-popover'].innerHTML);
 
+  // a switch flipped while the list is on its way: the older answer must not flip it back
+  let release; const gate = new Promise((go) => { release = go; }); let reads = 0, on = true;
+  const race = lib.createConnectorsMenu({ window: fakeWin, document: null, getToken: async () => 'jwt', fetch: async (url, o) => {
+    if (o && o.method === 'PUT') { on = false; return { ok: true, status: 200, json: async () => ({ ok: true, enabled: false }) }; }
+    if (url !== '/api/vault/connectors') return { ok: true, status: 200, json: async () => ({ plugins: [] }) };
+    const was = on; if (++reads === 2) await gate;
+    return { ok: true, status: 200, json: async () => ({ connectors: [svc('github', { connected: true, enabled: was })] }) };
+  } });
+  await race.refresh({ silent: true });
+  const slowRead = race.refresh({ silent: true });
+  await new Promise((go) => setTimeout(go, 5));
+  await race.setConnectorEnabled('github', false); release(); await slowRead;
+  check('an older list does not undo a switch', race.model.connectors[0].enabled === false && reads === 3, `reads ${reads}`);
+
   // the owner's admin page, run for real: its Connectors object with a page made of plain objects
   const cxSrc = admin.slice(admin.indexOf('const Connectors={'), admin.indexOf('\n};', admin.indexOf('const Connectors={')) + 3);
   const page = {};

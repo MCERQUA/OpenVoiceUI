@@ -318,6 +318,17 @@ def test_no_undo_for_what_cannot_be_finished_here(bare):
     assert bare.listing()['removed'] == []
 
 
+def test_a_finished_connector_can_still_be_brought_back(bare):
+    bare.monkeypatch.setenv('VAULT_KEK_PATH', bare.kek)
+    bare.save()
+    bare.confirm()
+    assert bare.owner('POST', '/api/vault/connectors/custom/cx_order_desk/remove').status_code == 200
+    bare.monkeypatch.setenv('OWNER_KEY_ORIGIN', 'http://keys-alpha.example.com')
+    d = bare.listing()
+    assert d['can_create'] is False and [r['id'] for r in d['removed']] == ['cx_order_desk']
+    assert bare.owner('POST', '/api/vault/connectors/custom/cx_order_desk/restore').status_code == 200
+
+
 def test_only_the_operator_is_told_so(bare):
     bare.monkeypatch.setattr('services.auth.is_platform_admin', lambda uid: False)
     assert bare.listing()['operator'] is False
