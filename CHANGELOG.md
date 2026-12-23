@@ -38,7 +38,8 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 - `OWNER_KEY_ORIGIN` (optional, an https origin of its own whose name starts with `keys-`, for example `https://keys-app.example.com`)
   moves entering a key for such a connector, and allowing it to change things, to a page on that address that canvas pages cannot
   read, frame or call. The address serves nothing else, and needs the same Clerk instance. Being signed in there lasts 15 minutes and
-  ends when signing out of the app. Without the setting the key is entered in the app, as for the other connectors; a canvas page,
+  ends when signing out of the app. Known limit: a copy of its cookie made before signing out stays valid until the 15 minutes end.
+  It signs with a secret derived from the vault key; without a usable vault key it lets nobody enter a key (503). Without the setting the key is entered in the app, as for the other connectors; a canvas page,
   which runs on the app's address, could then read it.
 - Security: an id of a credential or connector in an address has exactly one spelling. One with a space, another letter case or an
   encoded character is refused with 400 before anything else is checked, on every `/api/vault/` route; a credential that was saved
