@@ -5,7 +5,7 @@
  * hands, "you" goes to you, a no shakes the head, a number is counted). The big recorded gestures (laugh, proud, finger guns ...)
  * only come when the words call for them: he laughs at something funny and at nothing else.
  */
-import { makePose, zero, layer, mix, PoseSpring } from './pose.js?v=1';
+import { makePose, zero, layer, mix, PoseSpring } from './pose.js?v=2';
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const sm = (u) => { u = clamp(u, 0, 1); return u * u * (3 - 2 * u); };

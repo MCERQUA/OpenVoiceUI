@@ -60,16 +60,18 @@ for (const k of CHANNELS) {
   else if (/_(fx|fz|fl|toe|heel|fy)$/.test(k)) w = 34; else if (/_s[xz]$/.test(k)) w = 60; else if (/_(x|y|z)$/.test(k)) w = 19; else if (/_w$/.test(k)) w = 11;
   OMEGA[k] = w;
 }
+const IS_HAND = CHANNELS.map((k) => /^[LR]_(w|x|y|z|el|n[xyz]|d[xyz]|cu|pt)$/.test(k));
 /** Critically damped follow of every channel. */
 export class PoseSpring {
   constructor() { this.x = makePose(); this.v = makePose(); }
-  step(target, dt, snap) {
+  /** snap: how eagerly everything answers; hands: the same for the hands alone (a performer's hands must land on the word) */
+  step(target, dt, snap, hands) {
     const X = this.x, V = this.v;
     // a hand that was at rest starts from its new target place instead of from the last one it held
     for (const s of ['L_', 'R_']) if (X[s + 'w'] < 0.02 && target[s + 'w'] > 0) for (const g of HAND_GEO) { X[s + g] = target[s + g]; V[s + g] = 0; }
       else if (target[s + 'w'] < 0.02) for (const g of HAND_GEO) target[s + g] = X[s + g];
     for (let i = 0; i < CHANNELS.length; i++) {
-      const k = CHANNELS[i], w = OMEGA[k] * (snap || 1) * (k === 'L_w' || k === 'R_w' ? 0.62 : 1),   // an arm is raised, it does not jump up
+      const k = CHANNELS[i], w = OMEGA[k] * (IS_HAND[i] ? hands || snap || 1 : snap || 1) * (k === 'L_w' || k === 'R_w' ? 0.62 : 1),   // an arm is raised, it does not jump up
         y = X[k] - target[k], e = Math.exp(-w * dt), c = V[k] + w * y;
       X[k] = target[k] + (y + c * dt) * e; V[k] = (V[k] - w * c * dt) * e;
     }
