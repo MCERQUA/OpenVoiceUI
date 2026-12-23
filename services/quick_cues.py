@@ -22,6 +22,7 @@ from pathlib import Path
 from services import song_cues, suno_lyrics
 from services.paths import APP_ROOT, CANVAS_PAGES_DIR, DB_PATH, GENERATED_MUSIC_DIR, MUSIC_DIR
 from services.safe_open import Anchored
+from services.song_manager import SongManager
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +32,7 @@ MARK = 'quick'
 
 _queue: queue.Queue = queue.Queue(maxsize=200)
 _queued: set = set()
+_tried: set = set()            # audio that failed: not tried again while the app runs
 _guard = threading.Lock()      # the queue bookkeeping
 _write = threading.Lock()      # every read-then-write of a sheet
 _worker = None
@@ -160,10 +162,6 @@ def _shelved(audio: Path) -> bool:
     if not audio.is_file():
         return True                       # delete renames the file
     try:
-        from services.song_manager import SongManager
-    except ImportError:
-        return False                      # this build has no song manager, so no "Other"
-    try:
         source = 'generated' if audio.parent == GENERATED_MUSIC_DIR else 'library'
         return (source, audio.name) in SongManager(MUSIC_DIR, GENERATED_MUSIC_DIR, DB_PATH.parent).hidden()
     except Exception as exc:  # noqa: BLE001
@@ -172,8 +170,8 @@ def _shelved(audio: Path) -> bool:
 
 
 def _ask_for_full_sheet(audio: Path) -> None:
-    """The heavy job reads generated_music only; a quick sheet must not stop it."""
-    if audio.parent == GENERATED_MUSIC_DIR \
+    """The heavy job reads generated_music/*.mp3 only; a quick sheet must not stop it."""
+    if audio.parent == GENERATED_MUSIC_DIR and audio.suffix.lower() == '.mp3' \
             and not (song_cues.REQUESTS_DIR / f'{song_cues.slugify(audio.name)}.json').exists():
         song_cues.request(audio.name, audio)
 
@@ -187,6 +185,17 @@ def on_song_saved(audio_path, kind: str = 'song'):
     schedule(audio_path)
     name = Path(audio_path).name
     return lambda: add_sections(name)
+
+
+def on_song_back(audio_path) -> None:
+    """A song came back out of "Other" or Deleted: ask for what it has not got. Never raises."""
+    try:
+        audio = Path(audio_path)
+        _ask_for_full_sheet(audio)        # refused by request() when a full sheet is there
+        if _may_write(_sheet_path(audio.name), audio, audio.stat().st_size):
+            schedule(audio)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f'quick cues: returned song not queued: {exc}')
 
 
 def make(audio) -> str:
@@ -204,7 +213,8 @@ def make(audio) -> str:
     cue = _make_cue(audio, found)
     cue['src_bytes'] = size
     with _write:
-        if not _may_write(path, audio, size):    # the heavy job may have installed one meanwhile
+        # meanwhile the song may be gone, or the heavy job may have installed a sheet
+        if _shelved(audio) or not _may_write(path, audio, size):
             return 'skipped'
         _lyric_fields(cue, audio, cue['energy'])
         cue = cuelib().fit_size(cue)
@@ -246,7 +256,14 @@ def _work() -> None:
     while True:
         audio = _queue.get()
         try:
-            result = make(audio)
+            key = (audio, os.path.getsize(audio))
+            if key in _tried:
+                continue
+            try:
+                result = make(audio)
+            except Exception:
+                _tried.add(key)
+                raise
             logger.info(f'quick cues: {Path(audio).name} -> {result}')
         except Exception as exc:  # noqa: BLE001
             logger.warning(f'quick cues: {Path(audio).name} failed: {type(exc).__name__}: {exc}')

@@ -18,6 +18,7 @@ Registers routes:
 
 import html as _html
 import json
+import logging
 import random
 import re
 import threading
@@ -40,6 +41,8 @@ from services import quick_cues
 from services.paths import DB_PATH, MUSIC_DIR, GENERATED_MUSIC_DIR
 from services.safe_open import Anchored, UnsafePath  # no-follow I/O (agent-writable dirs)
 from services.song_manager import ManagerError, SongManager
+
+logger = logging.getLogger(__name__)
 
 MUSIC_DIR.mkdir(parents=True, exist_ok=True)
 GENERATED_MUSIC_DIR.mkdir(parents=True, exist_ok=True)
@@ -1092,6 +1095,23 @@ def _managed(work):
         return jsonify({"error": "That did not work. Nothing else was changed."}), 409
 
 
+def _sheets_for_returned(change):
+    """Run one song change; a song it brought back (out of Other or Deleted) may need a cue sheet."""
+    def listed():
+        try:
+            return set(song_manager().all_items())     # neither deleted nor in Other
+        except Exception as exc:  # noqa: BLE001 -- never in the way of the change itself
+            logger.warning("cannot list songs for the cue sheets: %s", exc)
+            return None
+
+    before = listed()
+    result = change()
+    after = listed() if before is not None else None
+    for source, name in sorted((after or set()) - (before or set())):
+        quick_cues.on_song_back((GENERATED_MUSIC_DIR if source == "generated" else MUSIC_DIR) / name)
+    return result
+
+
 def _changed(result, deleted=False):
     gone = result.pop("gone", [])
     if deleted:
@@ -1112,15 +1132,15 @@ def manage_songs():
         return _managed(lambda: jsonify(song_manager().view()))
     data = _body()
     action = data.get("action")
-    return _managed(lambda: _changed(song_manager().change(
+    return _managed(lambda: _changed(_sheets_for_returned(lambda: song_manager().change(
         action, data.get("songs"), to=data.get("to"), source_list=data.get("from"),
-        title=data.get("title")), deleted=action == "delete"))
+        title=data.get("title"))), deleted=action == "delete"))
 
 
 @music_bp.route("/api/music/manage/undo", methods=["POST"])
 def undo_manage():
     undo = _body().get("undo")
-    return _managed(lambda: _changed(song_manager().undo(undo),
+    return _managed(lambda: _changed(_sheets_for_returned(lambda: song_manager().undo(undo)),
                                      deleted=isinstance(undo, dict) and "delete" in undo))
 
 

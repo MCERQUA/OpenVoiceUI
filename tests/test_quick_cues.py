@@ -186,34 +186,71 @@ def test_the_app_modules_never_import_numpy():
 @needs_audio
 def test_a_quick_sheet_still_asks_for_the_full_one(box):
     pages, gen, music = box
-    _wav(gen / 'song.wav')
-    assert quick_cues.make(gen / 'song.wav') == 'written'
+    _wav(gen / 'song.mp3')
+    assert quick_cues.make(gen / 'song.mp3') == 'written'
     req = pages / '_data' / 'song-cues' / 'requests' / 'song.json'
     assert req.is_file()
     req.rename(req.with_suffix('.done'))
-    assert song_cues.request('song.wav', gen / 'song.wav') is True          # quick is not "done"
+    assert song_cues.request('song.mp3', gen / 'song.mp3') is True          # quick is not "done"
     path = pages / '_data' / 'song-cues' / 'cues-song.json'
     full = {k: v for k, v in _sheet(pages).items() if k != 'made_by'}
     path.write_text(json.dumps(full))
     song_cues._SEEN.clear()
-    assert song_cues.request('song.wav', gen / 'song.wav') is False         # a full one is
+    assert song_cues.request('song.mp3', gen / 'song.mp3') is False         # a full one is
 
 
+def _manager(box, monkeypatch):
+    from services.song_manager import SongManager
+    pages, gen, music = box
+    state = pages.parent / 'db'
+    state.mkdir(exist_ok=True)
+    monkeypatch.setattr(quick_cues, 'DB_PATH', state / 'usage.db')
+    return SongManager(music, gen, state)
+
+
+@needs_audio
 def test_deleted_and_other_songs_get_no_sheet(box, monkeypatch):
     pages, gen, _ = box
+    manager = _manager(box, monkeypatch)
     assert quick_cues.make(gen / 'gone.wav') == 'skipped'
-    (gen / 'song.wav').write_bytes(b'audio')
-
-    class Manager:
-        def __init__(self, *a):
-            pass
-
-        def hidden(self):
-            return {('generated', 'song.wav')}
-    monkeypatch.setitem(sys.modules, 'services.song_manager', types.SimpleNamespace(SongManager=Manager))
-    monkeypatch.setattr(quick_cues, '_available', True)
+    _wav(gen / 'song.wav')
+    manager.change('other', ['generated/song.wav'])
     assert quick_cues.make(gen / 'song.wav') == 'skipped'
     assert not (pages / '_data').exists()
+    manager.change('unother', ['generated/song.wav'])
+    assert quick_cues.make(gen / 'song.wav') == 'written'
+
+
+@needs_audio
+def test_a_song_coming_back_is_queued_once_and_asks_for_the_full_sheet(box, monkeypatch):
+    pages, gen, _ = box
+    _wav(gen / 'song.wav')
+    (gen / 'song.mp3').write_bytes((gen / 'song.wav').read_bytes())
+    queued = []
+    monkeypatch.setattr(quick_cues, 'schedule', queued.append)
+    quick_cues.on_song_back(gen / 'song.mp3')
+    req = pages / '_data' / 'song-cues' / 'requests' / 'song.json'
+    assert queued == [gen / 'song.mp3'] and req.is_file()
+    assert quick_cues.make(gen / 'song.mp3') == 'written'
+    req.rename(req.with_suffix('.done'))                    # the runner closed it while in "Other"
+    quick_cues.on_song_back(gen / 'song.mp3')
+    assert queued == [gen / 'song.mp3'] and req.is_file()   # no second quick job, full one asked again
+
+
+def test_a_failed_analysis_is_not_repeated(box, monkeypatch):
+    _, gen, _ = box
+    (gen / 'bad.mp3').write_bytes(b'not audio')
+    ran = []
+
+    def boom(audio):
+        ran.append(audio)
+        raise RuntimeError('no')
+    monkeypatch.setattr(quick_cues, 'make', boom)
+    monkeypatch.setattr(quick_cues, '_available', True)
+    for _ in range(2):
+        quick_cues.schedule(gen / 'bad.mp3')
+        quick_cues._queue.join()
+    assert len(ran) == 1
 
 
 @pytest.mark.parametrize('text, style', [
@@ -233,19 +270,96 @@ def test_the_asked_style_beats_the_guessed_genre(box):
     assert _sheet(pages)['style'] == 'funk' and _sheet(pages)['sources']['style'] == 'suno-style-prompt'
 
 
-def test_saving_a_song_keeps_the_asked_style_and_leaves_genre_alone(tmp_path, monkeypatch):
+def test_saving_a_song_keeps_the_asked_style_and_leaves_genre_alone(box, monkeypatch):
+    pytest.importorskip('flask')
+    import routes.music as music_routes
+    import routes.suno as suno
+    pages, gen, music = box
+    meta = gen / 'generated_metadata.json'
+    monkeypatch.setattr(suno, 'GENERATED_MUSIC_DIR', gen)
+    monkeypatch.setattr(suno, 'GENERATED_METADATA_FILE', meta)
+    monkeypatch.setattr(music_routes, 'MUSIC_DIR', music)
+    monkeypatch.setattr(music_routes, 'SONG_STATE_DIR', pages.parent / 'db')
+    (pages.parent / 'db').mkdir()
+
+    def saved(name, *args, **kwargs):
+        suno._add_song_to_metadata(name, 'T', *args, **kwargs)
+        return json.loads(meta.read_text())[name]
+
+    a = saved('a.mp3', 'a prompt', 'modern country rock, banjo', suno_tags='other')
+    assert a['style_prompt'] == 'modern country rock, banjo' and 'style' not in a
+    assert a['genre'] == suno._guess_genre('modern country rock, banjo')
+    assert saved('a.mp3', 'a prompt', '', suno_tags='other')['style_prompt'] == 'modern country rock, banjo'
+    assert saved('b.mp3', 'a funk song', '', suno_tags='funk, slap bass')['style_prompt'] == 'funk, slap bass'
+    assert 'style_prompt' not in saved('c.mp3', 'a door', 'sfx', kind='sfx')
+    d = saved('d.mp3', 'more', 'Rock', suno_tags='rock', style_borrowed=True)
+    assert 'style_prompt' not in d and d['genre'] == suno._guess_genre('Rock')
+    assert 'style_prompt' not in saved('d.mp3', 'more', '', suno_tags='rock')    # the leg without the job
+
+
+@pytest.mark.parametrize('action, body, borrowed', [
+    ('_action_extend', {}, True), ('_action_extend', {'style': 'funk'}, False),
+    ('_action_add_vocals', {}, True), ('_action_add_instrumental', {}, True),
+    ('_action_add_instrumental', {'tags': 'funk'}, False), ('_action_replace_section', {}, True)])
+def test_a_borrowed_style_is_flagged(monkeypatch, action, body, borrowed):
     pytest.importorskip('flask')
     import routes.suno as suno
-    store = {}
-    monkeypatch.setattr(suno, '_load_generated_metadata', lambda: dict(store))
-    monkeypatch.setattr(suno, '_save_generated_metadata', store.update)
-    monkeypatch.setattr(suno, 'GENERATED_MUSIC_DIR', tmp_path)
-    suno._add_song_to_metadata('a.mp3', 'T', 'a prompt', 'modern country rock, banjo', suno_tags='other')
-    assert store['a.mp3']['style_prompt'] == 'modern country rock, banjo'
-    assert store['a.mp3']['genre'] == suno._guess_genre('modern country rock, banjo') and 'style' not in store['a.mp3']
-    suno._add_song_to_metadata('a.mp3', 'T', 'a prompt', '', suno_tags='other')      # the second leg, no job
-    assert store['a.mp3']['style_prompt'] == 'modern country rock, banjo'
-    suno._add_song_to_metadata('b.mp3', 'T', 'a funk song', '', suno_tags='funk, slap bass')
-    assert store['b.mp3']['style_prompt'] == 'funk, slap bass'
-    suno._add_song_to_metadata('c.mp3', 'T', 'a door', 'sfx', kind='sfx')
-    assert 'style_prompt' not in store['c.mp3']
+    src = {'title': 't', 'style': 'Rock', 'lyrics': 'x', 'upload_url': 'https://x/y', 'task_id': 't',
+           'audio_id': 'a', 'filename': 'a.mp3', 'meta': {}}
+    seen = {}
+    monkeypatch.setattr(suno, '_resolve_song', lambda *a: dict(src))
+    monkeypatch.setattr(suno, '_submit_suno_job', lambda *a, **k: seen.update(k['job_extra']) or {})
+    monkeypatch.setattr(suno, '_spend_guard', lambda *a, **k: (None, None), raising=False)
+    body = dict(body, prompt='p', title='n', start_time=1, end_time=9, continueAt=30)
+    with __import__('flask').Flask('t').test_request_context():
+        getattr(suno, action)(lambda name: '', body)
+    assert seen['style_borrowed'] is borrowed
+
+
+def test_bringing_songs_back_through_the_routes_asks_for_sheets(box, monkeypatch):
+    pytest.importorskip('flask')
+    from flask import Flask
+    import routes.music as music_routes
+    pages, gen, music = box
+    (pages.parent / 'db').mkdir()
+    for name, value in (('MUSIC_DIR', music), ('GENERATED_MUSIC_DIR', gen), ('SONG_STATE_DIR', pages.parent / 'db')):
+        monkeypatch.setattr(music_routes, name, value)
+    (gen / 'song.mp3').write_bytes(b'audio')
+    back = []
+    monkeypatch.setattr(quick_cues, 'on_song_back', back.append)
+    app = Flask('t')
+    app.register_blueprint(music_routes.music_bp)
+    client = app.test_client()
+
+    def do(url='/api/music/manage', **body):
+        reply = client.post(url, json=body)
+        assert reply.status_code == 200, reply.get_json()
+        return reply.get_json()
+
+    do(action='other', songs=['generated/song.mp3'])
+    assert back == []
+    do(action='unother', songs=['generated/song.mp3'])
+    assert back == [gen / 'song.mp3']
+    deleted = do(action='delete', songs=['generated/song.mp3'])
+    assert len(back) == 1
+    do('/api/music/manage/undo', undo=deleted['undo'])
+    assert back == [gen / 'song.mp3'] * 2
+
+
+def test_an_upload_queues_the_name_really_used(box, monkeypatch):
+    pytest.importorskip('flask')
+    import io
+    from flask import Flask
+    import routes.music as music_routes
+    pages, gen, music = box
+    (pages.parent / 'db').mkdir()
+    for name, value in (('MUSIC_DIR', music), ('GENERATED_MUSIC_DIR', gen), ('SONG_STATE_DIR', pages.parent / 'db')):
+        monkeypatch.setattr(music_routes, name, value)
+    saved = []
+    monkeypatch.setattr(quick_cues, 'on_song_saved', saved.append)
+    app = Flask('t')
+    app.register_blueprint(music_routes.music_bp)
+    for _ in range(2):
+        reply = app.test_client().post('/api/music/upload', data={'file': (io.BytesIO(b'audio'), 'tune.mp3')})
+        assert reply.status_code == 200
+    assert saved[0] == music / 'tune.mp3' and saved[1] != saved[0] and saved[1].is_file()

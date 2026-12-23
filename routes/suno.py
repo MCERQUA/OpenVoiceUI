@@ -428,7 +428,7 @@ def _load_generated_metadata() -> dict:
 def _add_song_to_metadata(filename: str, title: str, prompt: str, style: str,
                           duration: float = 0, song_id: str = '',
                           kind: str = 'song', extra: dict = None,
-                          task_id: str = '', suno_tags: str = '') -> None:
+                          task_id: str = '', suno_tags: str = '', style_borrowed: bool = False) -> None:
     """Write a new song entry to generated_metadata.json in the format music.py expects.
 
     `kind` is 'song' (full track) or 'jingle' (10-15s logo jingle). `extra` is merged
@@ -454,7 +454,11 @@ def _add_song_to_metadata(filename: str, title: str, prompt: str, style: str,
         entry.update(extra)
     # The style text that was asked for (else Suno's own description of the result). Not shown
     # anywhere and no part of `genre`, which is only a guess: the quick cue sheet reads it.
-    asked = (style if style != 'sfx' else '').strip()
+    # A style an extend or the like borrowed from the parent's guessed genre was not asked for, and
+    # Suno's description would only echo it: nothing is recorded then.
+    if style_borrowed:
+        suno_tags = ''
+    asked = '' if style_borrowed or style == 'sfx' else style.strip()
     if asked or suno_tags:
         entry['style_prompt'] = (asked or suno_tags.strip())[:500]
 
@@ -464,8 +468,11 @@ def _add_song_to_metadata(filename: str, title: str, prompt: str, style: str,
         # old value. (2026-07-14: a metadata rewrite path blanked task_id on same-day
         # tracks, killing vocal-stem separation for them.)
         prev = metadata.get(filename) or {}
-        if not asked and prev.get('style_prompt'):
-            entry['style_prompt'] = prev['style_prompt']
+        if not asked:
+            if prev.get('style_prompt'):
+                entry['style_prompt'] = prev['style_prompt']
+            elif prev.get('created_date'):
+                entry.pop('style_prompt', None)
         for id_key in ('task_id', 'suno_id'):
             if not entry.get(id_key) and prev.get(id_key):
                 entry[id_key] = prev[id_key]
@@ -1465,6 +1472,7 @@ def _action_status(job_id: str):
                                 extra=extra,
                                 task_id=task_id,
                                 suno_tags=song.get('tags', ''),
+                                style_borrowed=job.get('style_borrowed', False),
                             )
                             # audioId is the clip's own id — never the task_id fallback.
                             _schedule_lyrics_fetch(task_id, song.get('id', ''), filename,
@@ -1769,7 +1777,8 @@ def _action_extend(_q, body: dict):
 
     return _submit_suno_job(
         '/api/v1/generate/extend', request_body, 'extend',
-        job_extra={'title': title, 'style': style},
+        job_extra={'title': title, 'style': style,
+                   'style_borrowed': not (_q('style') or body.get('style', '')).strip()},
         op='extend',
         response_msg=f"Extending '{title}' — check back in ~60s.",
     )
@@ -1839,7 +1848,8 @@ def _action_add_vocals(_q, body: dict):
 
     return _submit_suno_job(
         '/api/v1/generate/add-vocals', request_body, 'add_vocals',
-        job_extra={'title': title, 'style': style},
+        job_extra={'title': title, 'style': style,
+                   'style_borrowed': not (_q('style') or body.get('style', '')).strip()},
         op='add_vocals',
         response_msg=f"Adding vocals to '{src['title'] or 'track'}' — check back in ~60s.",
     )
@@ -1866,7 +1876,8 @@ def _action_add_instrumental(_q, body: dict):
 
     return _submit_suno_job(
         '/api/v1/generate/add-instrumental', request_body, 'add_instrumental',
-        job_extra={'title': title, 'style': tags},
+        job_extra={'title': title, 'style': tags,
+                   'style_borrowed': not ((_q('tags') or body.get('tags', '')).strip() or (_q('style') or body.get('style', '')).strip())},
         op='add_instrumental',
         response_msg=f"Building instrumental for '{src['title'] or 'track'}' — check back in ~60s.",
     )
@@ -1906,7 +1917,8 @@ def _action_replace_section(_q, body: dict):
 
     return _submit_suno_job(
         '/api/v1/generate/replace-section', request_body, 'replace_section',
-        job_extra={'title': title, 'style': tags},
+        job_extra={'title': title, 'style': tags,
+                   'style_borrowed': not ((_q('tags') or body.get('tags', '')).strip() or (_q('style') or body.get('style', '')).strip())},
         op='replace_section',
         response_msg=f"Replacing {start_s}-{end_s}s of '{title}' — check back in ~60s.",
     )
@@ -3347,6 +3359,7 @@ def suno_callback():
                                 # Find matching job
                                 prompt = ''
                                 style = ''
+                                style_borrowed = False
                                 job_id = None
                                 kind = 'song'
                                 extra = {}
@@ -3358,6 +3371,7 @@ def suno_callback():
                                         job['url'] = f'/generated_music/{filename}'
                                         prompt = job.get('prompt', '')
                                         style = job.get('style', '')
+                                        style_borrowed = job.get('style_borrowed', False)
                                         job_id = jid
                                         kind = job.get('kind', 'song')
                                         job_instrumental = bool(job.get('instrumental', False))
@@ -3378,7 +3392,8 @@ def suno_callback():
 
                                 _add_song_to_metadata(filename, song_title, prompt, style,
                                                       duration, song_id, kind=kind, extra=extra,
-                                                      task_id=task_id, suno_tags=song.get('tags', ''))
+                                                      task_id=task_id, suno_tags=song.get('tags', ''),
+                                                      style_borrowed=style_borrowed)
                                 # The job may live in another worker's memory; then the
                                 # "[Instrumental]" lyrics are the instrumental signal.
                                 _schedule_lyrics_fetch(task_id, song.get('id', ''), filename,
