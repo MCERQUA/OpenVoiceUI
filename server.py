@@ -181,11 +181,15 @@ if DEFAULT_PAGES_DIR.is_dir():
                 if src_ver is not None:
                     dest_ver = _extract_page_version(dest)
                     if dest_ver != src_ver:
-                        _dest.write_bytes(src.read_bytes())
-                        logger.info(
-                            "Re-seeded default page %s (version %s -> %s)",
-                            src.name, dest_ver, src_ver,
-                        )
+                        # the installed copy may have been changed: keep it as a page version
+                        from services.canvas_versioning import overwrite_keeping_old
+                        if overwrite_keeping_old(_dest, src.name, src.read_bytes()):
+                            logger.info(
+                                "Re-seeded default page %s (version %s -> %s)",
+                                src.name, dest_ver, src_ver,
+                            )
+                        else:
+                            logger.warning("Kept installed page %s: could not save a version of it", src.name)
         except (PermissionError, OSError) as _seed_exc:
             logger.warning("Skipped seeding default page %s (non-fatal): %s", src.name, _seed_exc)
 
