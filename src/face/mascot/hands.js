@@ -8,6 +8,7 @@
  *   preB   the same for the other hand (default: as pre)
  *   drop   seconds the stroke takes (short = a hit, long = a sweep or a rise)
  *   pul    how the hand bounces on the following words while it holds the shape
+ *   claps  how far each hand opens between claps: the word is the first one, the others fall on the beats while it is held
  *   hold   shortest time the shape must stay readable, s
  *   f(o, a, b, m, k, u, p)   writes the pose: a = the leading hand's prefix, b = the other, m = +1 when a is the left hand,
  *          k = size about 0.7..1.3, u = seconds since the hit (negative before it), p = 0..1 through the held word
@@ -85,7 +86,7 @@ export const HANDS = {
   // ── feelings ──
   heart: { two: true, pre: [0.12, 0.04, 0.1], pul: [0.02, 0.01, 0.04], hold: 0.7, drop: 0.24, soft: true, f(o, a, b, m, k, u, p) { H(o, a, -0.14, -0.14, 0.268, 0.45, 0, 0, -1, -0.95, 0.3, 0, 'flat'); H(o, b, -0.135, -0.185, 0.243, 0.42, 0, 0, -1, -0.95, 0.35, 0, 'flat'); o.hz += 5 * m; o.hx += 4 - 7 * p; o.s2x -= 3 * p; } },
   heartOne: { pre: [0.16, -0.02, 0.12], pul: [0.03, 0, 0.04], hold: 0.6, drop: 0.24, soft: true, f(o, a, b, m, k, u, p) { H(o, a, -0.14, -0.14, 0.252, 0.45, 0, 0, -1, -0.95, 0.3, 0, 'flat'); o.hz += 5 * m; o.hx -= 4 * p; } },
-  pray: { two: true, pre: [0.14, -0.05, 0.02], hold: 0.7, drop: 0.24, soft: true, f(o) { both(o, mid(0.035), -0.15, 0.31, 0.45, -1, 0, 0.1, 0.62, 1, -0.2, 'flat'); o.hx += 6; o.s2x += 3; } },
+  pray: { two: true, pre: [0.14, -0.05, 0.02], hold: 0.7, drop: 0.24, soft: true, f(o) { both(o, mid(0.02), -0.15, 0.31, 0.45, -1, 0, 0.1, 0.62, 1, -0.2, 'flat'); o.hx += 6; o.flat = 1; o.s2x += 3; } },
   cold: { two: true, pre: [0.24, 0, 0.08], hold: 0.8, drop: 0.26, f(o, a, b, m, k, u) { const s = 0.006 * osc(u, 8); H(o, a, mid(-0.08) + s, -0.1, 0.335, 0.8, -0.35, 0.1, -0.95, -0.75, 0.35, -0.95, 'flat'); H(o, b, mid(-0.07) - s, -0.17, 0.305, 0.8, -0.35, 0.1, -0.95, -0.75, 0.35, -0.95, 'flat'); o.shl += 9; o.shr += 9; o.hx += 5; o.s2x += 5; o.hz += 1.6 * osc(u, 8); } },
   flex: { two: true, pre: [0.06, -0.24, 0.1], pul: [0, -0.05, 0.02], hold: 0.6, drop: 0.15, f(o, a, b, m, k) { both(o, 0.27, 0.13, 0.1, 0.95, -0.9, 0, -0.35, -0.15, 1, 0, 'fist'); o.shl += 5; o.shr += 5; o.s2x -= 4; o.py -= 0.015; } },
   clench: { pre: [0.13, 0.1, 0.1], pul: [0, 0.07, 0.03], hold: 0.45, drop: 0.13, f(o, a, b, m, k, u) { H(o, a, 0.03, -0.14 + 0.004 * osc(u, 9), 0.29, 0.4, 0, 0, -1, -0.2, 1, 0.1, 'fist'); o.hx += 5; o.s2x += 3; o.hz -= 3 * m; } },
@@ -134,7 +135,7 @@ export const HANDS = {
   drink: { pre: [0.06, -0.2, 0], hold: 0.8, drop: 0.26, soft: true, f(o, a, b, m, k, u, p) { const t = sm((u - 0.05) / 0.35); H(o, a, mid(0.13), 0.0 + 0.05 * t, 0.41, 0.6, -0.55, 0.1, -0.6, -0.75, 0.25 + 0.5 * t, 0.3, 'cup'); o.hx -= 9 * t; o.nx -= 4 * t; o.s2x -= 3 * t; } },
   twist: { pre: [0.02, 0.05, -0.08], hold: 0.6, f(o, a, b, m, k, u) { const t = 0.9 * osc(u, 1.8); H(o, a, 0.04, -0.14, 0.4, 0.4, -Math.cos(t), -Math.sin(t), 0, 0, 0.1, 1, 'fist'); o.s2z -= 2 * t * m; o.hx += 4; } },
   robot: { two: true, pre: [0, -0.1, 0.1], hold: 0.6, drop: 0.12, f(o, a, b, m, k, u) { const j = 0.012 * osc(u, 7) * Math.exp(-Math.max(0, u) * 7); H(o, a, 0.23, 0.13 + j, 0.14, 0.85, -0.6, 0, 0.7, 0, 1, 0, 'flat'); H(o, b, 0.12, -0.25 + j, 0.29, 0.75, -0.3, -0.9, 0, 0, 0, 1, 'flat'); o.hy += (u % 0.7 < 0.35 ? 13 : -9) * m; o.s2z += 2 * m; } },
-  clap: { two: true, pre: [0.17, 0, 0], pul: [0.13, 0, 0], hold: 0.35, drop: 0.09, f(o, a, b, m) { H(o, a, mid(0.04), -0.08, 0.36, 0.45, -1, 0, 0.1, 0.6, 1, 0.1, 'flat'); H(o, b, mid(0.04), -0.1, 0.36, 0.45, -1, 0, 0.1, 0.6, 1, 0.1, 'flat'); o.hx += 3; } },
+  clap: { two: true, pre: [0.17, 0, 0], claps: 0.17, hold: 0.35, drop: 0.09, f(o, a, b, m) { H(o, a, mid(0.02), -0.08, 0.36, 0.45, -1, 0, 0.1, 0.6, 1, 0.1, 'flat'); H(o, b, mid(0.02), -0.1, 0.36, 0.45, -1, 0, 0.1, 0.6, 1, 0.1, 'flat'); o.hx += 3; o.flat = 1; } },
   strum: { two: true, pre: [0.03, 0.08, 0], pul: [0.02, 0.07, 0], hold: 0.6, f(o, a, b, m, k, u) { H(o, 'L_', 0.27, -0.2, 0.28, 0.25, -0.15, 0.55, -0.75, -0.25, 0.7, 0.45, 'cup'); H(o, 'R_', -0.13, -0.33 - 0.035 * osc(u, 2.4), 0.24, 0.42, 0.1, -0.1, -1, -1, -0.4, 0.15, 'loose'); o.hx += 5; o.hy += 10; o.pry -= 6; } },
   hello: { pre: [0.03, -0.24, 0.05], hold: 0.7, drop: 0.2, f(o, a, b, m, k, u) { const w = osc(u, 2); H(o, a, 0.2 + 0.035 * w, 0.14, 0.24, 0.4, 0, 0, 1, 0.3 * w + 0.1, 1, 0, 'open'); o.hz += 5 * m; o.hx -= 2; } },
   raise: { two: true, pre: [0.02, -0.26, 0.04], pul: [0, -0.1, 0], hold: 0.55, drop: 0.17, f(o, a, b, m, k) { both(o, 0.2, 0.17 + 0.09 * k, 0.2, 0.5, 0, 0.15, 1, 0.1, 1, 0.05, 'open'); o.hx -= 6; o.shl += 7; o.shr += 7; } },

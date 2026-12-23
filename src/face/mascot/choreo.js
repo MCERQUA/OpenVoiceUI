@@ -9,7 +9,7 @@
  *  - Where somebody sings or raps, the Performer (perform.js) has the body: he does what the words do. The moves here are for the rest.
  *  - The recorded full-body dances (motion capture) are featured moves too: `cap:` names ask the engine for that clip.
  */
-import { makePose, zero, mix, PoseSpring } from './pose.js?v=2';
+import { makePose, zero, mix, PoseSpring } from './pose.js?v=3';
 
 const PI2 = Math.PI * 2;
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -104,6 +104,7 @@ export const MOVES = {
     if (c.v1 <= 0.4) { busyHands(o, c); return; }
     const s = Math.sin((c.b + 0.15) * Math.PI) * m, cl = Math.pow(dn((c.b - 1) / 2), 3);      // claps on 2 and 4
     for (const [h, g] of [['L_', 1], ['R_', -1]]) hand(o, h, 1, 0.12 - 0.31 * cl, -0.14 + 0.05 * s * g * (1 - cl), 0.31 + 0.04 * cl, 0.22 + 0.15 * cl, -1, 0, 0.1, -0.15, 0.6 + 0.15 * cl, 0.8, 0.35 - 0.35 * cl);
+    o.flat = sm(cl * 2.5); o.clap = sm(cl * 1.25);
   },
   /** snaps on 2 and 4 */
   snap(o, c) {
@@ -115,7 +116,7 @@ export const MOVES = {
   clap(o, c) {
     groove(o, c, { knee: 0.024, sway: 0.045, roll: 3, twist: 3, nod: 7, tilt: 3, look: 7, chest: 2.5 });
     const k = Math.pow(dn(c.e > 0.75 && c.v1 > 0.5 ? c.b : (c.b - 1) / 2), 2.6), hi = 0.07 * c.e;
-    const x = 0.045 - 0.247 * k; hand(o, 'L_', 1, x, -0.13 + hi, 0.36, 0.42, -1, 0, 0.1, -0.1, 0.75, 0.6, 0); hand(o, 'R_', 1, x, -0.15 + hi, 0.36, 0.42, -1, 0, 0.1, -0.1, 0.75, 0.6, 0);
+    const x = 0.0 - 0.18 * k; o.flat = 1; o.clap = sm(k * 1.25); hand(o, 'L_', 1, x, -0.14 + hi, 0.36, 0.42, -1, 0, 0.1, -0.1, 0.75, 0.6, 0); hand(o, 'R_', 1, x, -0.15 + hi, 0.36, 0.42, -1, 0, 0.1, -0.1, 0.75, 0.6, 0);
   },
   /** both hands push the ceiling on the beat */
   raise(o, c) {

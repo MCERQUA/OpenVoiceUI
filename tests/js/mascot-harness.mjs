@@ -4,11 +4,14 @@
 // rev12: a MusicDance that returns a Pose (dance.pose) is put on the skeleton by the engine's own BodyLayer; `force` holds one move.
 // performer: `lyrics` (a word-timing file) and `cues` (a cue sheet) are served as the app would, `start` = where the song starts, `duration`;
 //            `hulls` reports how deep a wrist or finger joint is inside the monitor / the chest, and an elbow inside the chest (cm, before the engine's own correction).
+// contact: `shot` = a recorded gesture that plays once over the idle loop, from `lead` on, no music; `noContact` leaves the contact layer out (control);
+//            `contact` reports per frame how far the palms are apart and how deep each palm is in the trunk (cm, as shown).
 //   node mascot-harness.mjs <music-dance.js> <glb> <scenario-json>
 import * as T from '../../src/face/mascot/three-lite.min.js?v=2';
 import { CaptureLayer } from '../../src/face/mascot/capture-layer.js';
 import { BodyLayer } from '../../src/face/mascot/body.js';
 import { ArmLayer } from '../../src/face/mascot/limbs.js';
+import { ContactLayer } from '../../src/face/mascot/contact.js';
 import fs from 'node:fs';
 const ENGINE = fs.readFileSync(new URL('../../src/face/mascot/engine.js', import.meta.url), 'utf8');
 
@@ -96,7 +99,7 @@ if (sc.hulls) {
   const q = new T.Vector3(); out0.probeHead = +(headHull.depth(headHull.mid(q)) * 100).toFixed(1); out0.probeChest = +(chestHull.depth(q.setFromMatrixPosition(bones.Spine1.matrixWorld)) * 100).toFixed(1);
 }
 const dance = new MusicDance();
-const body = dance.choreo ? new BodyLayer(rig) : null, arms = body && !sc.bare && !sc.noArms ? new ArmLayer(rig) : null;
+const body = dance.choreo ? new BodyLayer(rig) : null, touch = body && !sc.bare && !sc.noArms ? new ContactLayer(rig, body) : null, arms = body && !sc.bare && !sc.noArms ? new ArmLayer(rig) : null;
 if (sc.weights) {      // the helper bones' share of the skin
   const w = out0.weights = { verts: 0, worst_sum: 0, shared: 0, bad_index: 0 };
   model.traverse((m) => { if (!m.isSkinnedMesh) return; const I = m.geometry.attributes.skinIndex, W = m.geometry.attributes.skinWeight, B = m.skeleton.bones; for (let i = 0; i < I.count; i++) { let t = 0, h = false; for (let k = 0; k < 4; k++) { const x = W.getComponent(i, k), b = B[I.getComponent(i, k)]; t += x; if (!b) w.bad_index++; else if (x > 0 && /Turn\d$/.test(b.name)) h = true; } w.verts++; if (h) w.shared++; w.worst_sum = Math.max(w.worst_sum, Math.abs(t - 1)); } });
@@ -143,6 +146,7 @@ for (let k = 0; k < lead + meas; k++) {
   if (rig.cap) rig.cap.drive(dt, rig.oneShot);
   for (const [bn, q] of clipPose) bn.quaternion.copy(q);   // engine.js: the joints the pose layer writes go back to last frame's clip pose,
   if (body) bones.Hips.position.copy(hipClip);
+  if (sc.shot) { tel.active = false; const a = rig.oneShot || (rig.oneShot = mixer.clipAction(clips.get(sc.shot)).setLoop(T.LoopOnce, 1)); a.clampWhenFinished = true; if (k === lead) a.reset().play(); const s = (k - lead) * dt, D = a.getClip().duration, w = k < lead ? 0 : Math.max(0, Math.min(1, s / 0.35, (D - s) / 0.35)); a.setEffectiveWeight(w); loop.setEffectiveWeight(1 - w); }
   mixer.update(dt); hipClip.copy(bones.Hips.position);                      // then the clip, then the layer again
   for (const [bn, q] of clipPose) q.copy(bn.quaternion);
   model.updateMatrixWorld(true); modelInv.copy(model.matrixWorld).invert();
@@ -150,7 +154,7 @@ for (let k = 0; k < lead + meas; k++) {
     body.readClip(); const lw = loop.getEffectiveWeight(), P = pose.fade(pose.copy(blended, dance.pose || pose.zero(still)), dance.pose ? dance.danceW : 0);
     if (!sc.bare) body.apply(P, dt, { clip: rig.cap && rig.cap.e > 0.002 && rig.cap.cur ? rig.cap.cur.getClip().name : '', fading: (lw > 0.02 && lw < 0.98) || !!(rig.cap && rig.cap.cur && rig.cap.changing), arms: 1, calm: dance.danceW * (sc.calm ?? dance.calm ?? 0) });
     if (!sc.bare && dance.performer) dance.performer.applyFingers(body, P, dance.danceW);
-    if (arms) { model.updateMatrixWorld(true); if (sc.fresh) for (const a of arms.arms) before[a.s] = [a.up, a.lo, a.hd, a.th].map((b) => [b, b.quaternion.clone()]); arms.update(dt); if (sc.twice) arms.update(0, true); if (sc.fresh) (out.fresh || (out.fresh = [])).push(fresh()); }
+    if (arms) { model.updateMatrixWorld(true); if (sc.fresh) for (const a of arms.arms) before[a.s] = [a.up, a.lo, a.hd, a.th].map((b) => [b, b.quaternion.clone()]); if (touch && !sc.noContact) touch.apply(dt, { clip: sc.shot || '', weight: rig.oneShot ? rig.oneShot.getEffectiveWeight() : 0, flat: P.flat, clap: P.clap }); arms.update(dt); if (touch && !sc.noContact) for (let i = 0; i < 2 && touch.settle(); i++) arms.update(0, true); if (sc.contact) { const m = touch.measure(); (out.touch || (out.touch = [])).push({ palms: +(m.palms * 100).toFixed(2), hip: m.hip.map((x) => +(x * 100).toFixed(2)), pair: +m.pair.toFixed(3), hipW: m.hipW.map((x) => +x.toFixed(3)), clap: +(P.clap || 0).toFixed(3) }); } if (sc.twice) arms.update(0, true); if (sc.fresh) (out.fresh || (out.fresh = [])).push(fresh()); }
     if (sc.arms) { model.updateMatrixWorld(true); (out.joints || (out.joints = [])).push(readArms()); }
     (out.move || (out.move = [])).push(dance.choreo.move);
   } else if (dance.danceW > 0.004) dance.applyPose(rig, X, Y, Z);
