@@ -5766,7 +5766,7 @@ def _suno_failure_prefix() -> str:
         return ''
     if not _taken:
         return ''
-    _fail_lines, _out_of_credits, _seen = [], False, set()
+    _fail_lines, _out_of_credits, _seen, _limits = [], False, set(), []
     for f in _taken:
         # the status poll AND the callback can both queue the same job
         if f.get('job_id') in _seen:
@@ -5774,12 +5774,19 @@ def _suno_failure_prefix() -> str:
         _seen.add(f.get('job_id'))
         _label = f.get('title') or f.get('brand') or f"a {f.get('kind') or 'song'}"
         _reason = str(f.get('reason') or 'unknown error')
+        if f.get('guard'):
+            _limits.append(_tag_text(_reason))
+            continue
         _out_of_credits = _out_of_credits or 'credit' in _reason.lower()
         _fail_lines.append(_tag_text(f'{_label!r} ({_reason[:160]})'))
     _hint = ("The platform's music credits are used up, so trying again right now will fail "
              "the same way — offer to make it once that is sorted."
              if _out_of_credits else "Offer to try again.")
-    return (
+    _limit_note = (f'[SYSTEM: A song was not started. Tell the user exactly this and do not try again: '
+                   f'"{_limits[-1]}"]\n\n') if _limits else ''
+    if not _fail_lines:
+        return _limit_note
+    return _limit_note + (
         f'[SYSTEM: Music generation you started did NOT go through: {"; ".join(_fail_lines)}. '
         f'If you told the user it was on its way, correct that now: say plainly that it did '
         f'not go through, with no technical detail and no time promise. {_hint}]\n\n'

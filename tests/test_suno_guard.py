@@ -9,6 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 import routes.suno as suno
+from services import private_dir, suno_limit
 from services import suno_guard as g
 
 SPANISH = (
@@ -150,6 +151,12 @@ def client():
 def clean(tmp_path, monkeypatch):
     monkeypatch.setattr(suno, "SUNO_API_KEY", "test-key")
     monkeypatch.setattr(suno, "GENERATED_MUSIC_DIR", tmp_path)
+    monkeypatch.setattr(private_dir, "PRIVATE_DIR", tmp_path / "private")   # the limit keeps its own count there
+    # its song count needs a folder mounted from the host; here a made-up mount table says so
+    (tmp_path / "count").mkdir(mode=0o700)
+    (tmp_path / "mountinfo").write_text(f"30 22 8:1 /kept {tmp_path}/count rw - ext4 /dev/made-up rw\n")
+    monkeypatch.setenv("SUNO_COUNT_DIR", str(tmp_path / "count"))
+    monkeypatch.setattr(suno_limit, "MOUNTINFO", str(tmp_path / "mountinfo"))
     monkeypatch.delenv("SUNO_GUARD_MODE", raising=False)
     del suno.failed_songs_queue[:]
     yield tmp_path
@@ -183,7 +190,7 @@ def test_spanish_lyrics_submit_in_custom_mode_with_title(client, clean):
     assert "[Verse 1]" in sent["prompt"] and "[Verso 1]" not in sent["prompt"]
     assert "el coro de la obra canta en la esquina" in sent["prompt"]
     row = json.loads((clean / "suno-task-log.jsonl").read_text().splitlines()[0])
-    assert row["fp"] == g.fingerprint(SPANISH)
+    assert row["fp"] == g.fingerprint_legacy(SPANISH)   # switches off: the id the app logs today
 
 
 def test_shadow_mode_logs_but_never_refuses(client, clean):
@@ -196,6 +203,7 @@ def test_shadow_mode_logs_but_never_refuses(client, clean):
 
 def test_enforce_mode_refuses_the_fourth_take(client, clean, monkeypatch):
     monkeypatch.setenv("SUNO_GUARD_MODE", "enforce")
+    monkeypatch.setenv("SUNO_REPEAT_RULE", "enforce")    # the repeat rule has its own switch now
     for i in range(3):
         assert _post(client, i)[0].status_code == 200
     r, calls = _post(client, 3)
@@ -204,10 +212,12 @@ def test_enforce_mode_refuses_the_fourth_take(client, clean, monkeypatch):
     assert body["action"] == "error" and body["guard"] == "suno-spend"
     assert "owner" in body["response"].lower()
     r2, calls2 = _post(client, 4, owner_confirmed=True)
-    assert r2.status_code == 200 and len(calls2) == 1  # the owner said yes
+    assert r2.status_code == 429 and calls2 == []      # the agent's claim counts for nothing
 
 
-def test_guard_fault_allows_the_request(client, clean, monkeypatch):
+def test_guard_fault_refuses_a_client_and_allows_our_own(client, clean, monkeypatch):
     monkeypatch.setenv("SUNO_GUARD_MODE", "enforce")
     monkeypatch.setattr(g, "evaluate", MagicMock(side_effect=RuntimeError("boom")))
-    assert _post(client, 0)[0].status_code == 200
+    assert _post(client, 0)[0].status_code == 429
+    monkeypatch.setattr(suno, "_RECEIPT_TENANT", "test-dev")
+    assert _post(client, 1)[0].status_code == 200
