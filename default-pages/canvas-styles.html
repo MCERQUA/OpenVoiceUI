@@ -1,4 +1,4 @@
-<!-- openvoiceui-version: 2 -->
+<!-- openvoiceui-version: 2026.12.24-phone-pass -->
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -7,8 +7,6 @@
 <meta name="page-icon" content="/pages/canvas-styles-icon.svg">
 <title>Canvas Styles</title>
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
-
 *,*::before,*::after{margin:0;padding:0;box-sizing:border-box}
 :root{
   --bg:#f6f7f9;
@@ -17,7 +15,7 @@
   --border-strong:#d0d5dd;
   --text:#1a202c;
   --muted:#5b6472;
-  --faint:#8a93a2;
+  --faint:#667085;
   --blue:#3b82f6;
   --blue-dark:#2563eb;
   --blue-soft:#eff6ff;
@@ -31,7 +29,7 @@
 }
 html{background:var(--bg)}
 body{
-  font-family:'Inter',system-ui,-apple-system,'Segoe UI',sans-serif;
+  font-family:system-ui,-apple-system,'Segoe UI',sans-serif;
   background:var(--bg);
   color:var(--text);
   min-height:100vh;
@@ -334,6 +332,14 @@ details.advanced .adv-body{padding:0 18px 16px}
 @media(prefers-reduced-motion:reduce){
   *,*::before,*::after{animation-duration:.01ms!important;transition-duration:.01ms!important}
 }
+
+/* touch and reading sizes */
+.btn,.toast .t-action,.seg button,details.advanced summary,.brandbox-form input,.field input[type=text]{min-height:44px}
+.icon-btn{width:44px;height:44px}
+.color-row input[type=color]{width:52px;height:44px}
+.brandbox-form input,.field input[type=text],.field textarea{font-size:16px}
+.chip,.badge-active,.badge-custom,.color-row .tok,.color-row .hexval,.editor-head .sub-id{font-size:12px}
+@media(max-width:640px){.brandbox{padding:14px}.editor-head{padding:10px 12px}.editor-foot{padding:10px 12px}}
 </style>
 </head>
 <body>
