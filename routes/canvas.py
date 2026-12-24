@@ -2923,7 +2923,9 @@ def _canvas_data_merge(target, data):
 def canvas_data_write(filename):
     """Write JSON data from canvas pages (e.g. approval actions).
 
-    With ?merge=1 the sent object is merged into the stored one (_canvas_data_merge)."""
+    With ?merge=1 the sent object is merged into the stored one (_canvas_data_merge).
+    With ?replace=1 the website record is written as sent (the owner cleared the form); the
+    backup is still taken."""
     if not filename.endswith('.json'):
         return jsonify({'error': 'only .json files'}), 400
     data = request.get_json(silent=True)
@@ -2946,6 +2948,7 @@ def canvas_data_write(filename):
         # Scoped protection for the website-setup record: timestamped backup + a merge
         # that never blanks already-populated fields (prevents a full-record save from
         # wiping the stitch design block). All other canvas data keys keep replace.
+        replace = request.args.get('replace') == '1'
         if target.name in ('website-setup.json', 'website-creator.json'):
             existing = {}
             if target.is_file():
@@ -2976,12 +2979,12 @@ def canvas_data_write(filename):
                             pass
                 except Exception as bexc:
                     logger.warning(f'website-setup backup failed (non-fatal): {bexc}')
-            if isinstance(existing, dict) and isinstance(data, dict):
+            if not replace and isinstance(existing, dict) and isinstance(data, dict):
                 data = _ovu_merge_preserve(existing, data)
         # in place (no-follow, O_TRUNC) like before: keeps the owner/mode of a file
         # the agent created, so the agent can still edit it
         target.write_text(json.dumps(data, indent=2))
-        return jsonify({'ok': True})
+        return jsonify({'ok': True, 'replaced': True} if replace else {'ok': True})
     except Exception as exc:
         logger.error(f'canvas_data write error: {exc}')
         return jsonify({'error': str(exc)}), 500

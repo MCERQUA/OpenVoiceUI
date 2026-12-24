@@ -94,9 +94,14 @@ def _locked_json(path, default=None):
         raw = fd.read()
         data = json.loads(raw) if raw.strip() else (default if default is not None else {})
         yield data, fd
+        # build the text first: a value that cannot be written leaves the old record as it was
+        text = json.dumps(data, indent=2, default=str, ensure_ascii=False)
+        text.encode('utf-8')
         fd.seek(0)
         fd.truncate()
-        json.dump(data, fd, indent=2, default=str, ensure_ascii=False)
+        fd.write(text)
+        fd.flush()                # out of Python's buffer before the lock is let go
+        os.fsync(fd.fileno())
     finally:
         fcntl.flock(fd, fcntl.LOCK_UN)
         fd.close()
@@ -705,13 +710,14 @@ def delete_photo(album_id, photo_id):
                 found = True
                 break
         album_data['updated_at'] = datetime.now(timezone.utc).isoformat()
+        if found:
+            # inside the lock: a second delete may be rewriting the file the moment it is released
+            _update_index_for_album(album_data)
 
     if not found:
         return jsonify({'error': 'Photo not found'}), 404
 
-    updated = _read_json_safe(album_path)
-    _update_index_for_album(updated)
-    return jsonify(updated)
+    return jsonify(album_data)
 
 
 # ---------------------------------------------------------------------------

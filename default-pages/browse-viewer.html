@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<!-- openvoiceui-version: 2026.12.24-phone-pass -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -96,17 +97,36 @@
     display:flex; align-items:center; gap:8px; min-height:28px;
   }
   .pill{padding:2px 8px;border:1px solid var(--line);border-radius:20px}
+
+  /* touch and phone */
+  html,body{background:var(--bg)}
+  svg.ic{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+  .nav-btn{width:44px;height:44px}
+  .url{height:44px;font-size:16px}
+  .tab{min-height:44px;font-size:13px}
+  .tab .t-close{display:inline-flex;align-items:center;justify-content:center;min-width:44px;min-height:44px;margin:-6px -8px -6px 0}
+  .tab-new{min-width:44px;min-height:44px}
+  .foot{flex-wrap:wrap}
+  #pagetitle{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+  .status{width:100%;max-width:360px}
+  @media(max-width:560px){
+    .bar{flex-wrap:wrap;gap:6px;padding:6px}
+    .url{order:5;flex:1 1 calc(100% - 50px)}
+    #go{order:6}
+    .dot{margin-left:auto}
+    #fps{display:none}
+  }
 </style>
 </head>
 <body>
   <div class="bar">
-    <button class="nav-btn" id="back" title="Back">&#8592;</button>
-    <button class="nav-btn" id="fwd" title="Forward">&#8594;</button>
-    <button class="nav-btn" id="reload" title="Reload">&#8635;</button>
+    <button class="nav-btn" id="back" title="Back" aria-label="Back"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5M12 19l-7-7 7-7"/></svg></button>
+    <button class="nav-btn" id="fwd" title="Forward" aria-label="Forward"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5l7 7-7 7"/></svg></button>
+    <button class="nav-btn" id="reload" title="Reload" aria-label="Reload"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M23 4v6h-6"/><path d="M20.5 15a9 9 0 1 1-2.1-9.4L23 10"/></svg></button>
     <span class="dot" id="dot"></span>
-    <input class="url" id="url" placeholder="https://…" spellcheck="false" autocomplete="off">
-    <button class="nav-btn" id="go" title="Go">&#10148;</button>
-    <button class="nav-btn" id="stop" title="Stop session">&#10005;</button>
+    <input class="url" id="url" placeholder="Website address" aria-label="Website address" inputmode="url" spellcheck="false" autocapitalize="off" autocomplete="off">
+    <button class="nav-btn" id="go" title="Go" aria-label="Go"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18l6-6-6-6"/></svg></button>
+    <button class="nav-btn" id="stop" title="Stop session" aria-label="Stop browsing"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
   </div>
 
   <div class="tabs" id="tabs"></div>
@@ -116,14 +136,14 @@
     <div class="cursor" id="cursor"></div>
     <div class="status" id="status">
       <div class="spin"></div>
-      <div class="title">Connecting to the browser…</div>
-      <div>The agent's live view will appear here.</div>
+      <div class="title">Connecting to the browser...</div>
+      <div>Your assistant's live view appears here.</div>
     </div>
   </div>
 
   <div class="foot">
     <span class="pill" id="state">idle</span>
-    <span class="pill" id="control" title="Click the view to take control">agent</span>
+    <span class="pill" id="control" title="Who is driving: tap the view to take over">assistant</span>
     <span class="pill" id="egress" title="Browsing exit IP" style="display:none"></span>
     <span id="pagetitle"></span>
     <span style="margin-left:auto" id="fps"></span>
@@ -145,8 +165,9 @@
     if (label) $("state").textContent = label;
   }
   function hideStatus(){ $("status").style.display = "none"; }
-  function showStatus(title, sub){
+  function showStatus(title, sub, working){
     var s = $("status"); s.style.display = "";
+    s.querySelector(".spin").style.display = working ? "" : "none";
     s.querySelector(".title").textContent = title;
     if (sub !== undefined) s.querySelectorAll("div")[2].textContent = sub;
   }
@@ -180,7 +201,8 @@
           mapMeta(m.meta);
         }
       } else if (m.type === "error"){
-        setState("dead", "disconnected"); showStatus("Session ended", m.message || "");
+        setState("dead", "not browsing"); showStatus("Nothing to watch right now", "Type an address above, or ask your assistant to open a website.");
+        if (m.message) console.warn("browse stream:", m.message);
       }
     };
     ws.onclose = function(){
@@ -203,7 +225,7 @@
     return fetch(API + path, {
       method:"POST", headers:{"Content-Type":"application/json"},
       body: JSON.stringify(body||{})
-    }).then(function(r){ return r.json().catch(function(){ return {}; }); });
+    }).then(function(r){ return r.json().catch(function(){ return {}; }).then(function(j){ if (!r.ok && !j.error) j.error = "error " + r.status; return j; }); });
   }
   function act(a, extra){
     var b = Object.assign({action:a}, extra||{});
@@ -211,9 +233,15 @@
     return post("/api/browse/action", b).then(function(res){
       if (res && res.url) $("url").value = res.url;
       if (res && res.title) $("pagetitle").textContent = res.title;
-      setState("live", "live");
+      if (res && res.error) { fail(); console.warn("browse " + a + ":", res.error); }
+      else setState("live", "live");
       return res;
-    });
+    }, fail);
+  }
+
+  function fail(){
+    setState("dead", "did not work");
+    showStatus("That did not work", "The browser did not answer. Try again in a moment, or ask your assistant.");
   }
 
   // ── controls ──────────────────────────────────────────────────────────────
@@ -223,12 +251,13 @@
   $("go").onclick     = function(){ navigate(); };
   $("url").addEventListener("keydown", function(e){ if (e.key === "Enter") navigate(); });
   $("stop").onclick   = function(){
-    post("/api/browse/stop", {}).then(function(){
-      showStatus("Session stopped", "Ask the agent to browse again to restart.");
+    post("/api/browse/stop", {}).then(function(res){
+      if (res && res.error) { fail(); return; }
+      showStatus("Browsing stopped", "Ask your assistant to browse again to restart.");
       setState("dead", "stopped");
       // let the parent app close the canvas if it wants
       try { window.parent.postMessage({type:"canvas-action", action:"close"}, "*"); } catch(e){}
-    });
+    }, fail);
   };
   function navigate(){
     var u = $("url").value.trim();
@@ -249,7 +278,7 @@
     controlEl.style.color = "var(--accent)";
     if (controlT) clearTimeout(controlT);
     controlT = setTimeout(function(){
-      controlEl.textContent = "agent"; controlEl.style.borderColor = "";
+      controlEl.textContent = "assistant"; controlEl.style.borderColor = "";
       controlEl.style.color = "";
     }, 2500);
   }
@@ -327,7 +356,7 @@
         var el = $("egress");
         if (ip && ip.ip){
           var loc = [ip.city, ip.country].filter(Boolean).join(", ");
-          el.textContent = (ip.proxied ? "🛡 " : "") + ip.ip + (loc ? " · " + loc : "");
+          el.textContent = (ip.proxied ? "Masked " : "") + ip.ip + (loc ? " · " + loc : "");
           el.title = ip.proxied ? "Masked — residential exit IP" : "Direct — server IP (not masked)";
           el.style.borderColor = ip.proxied ? "var(--ok)" : "var(--line)";
           el.style.color = ip.proxied ? "var(--ok)" : "var(--muted)";
