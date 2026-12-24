@@ -2766,17 +2766,15 @@ def browse_stream_websocket(ws):
                 ws.close()
             return
 
-    svc_url = os.getenv("BROWSE_SERVICE_URL", "http://jambot-browse:8712").rstrip("/")
-    svc_key = os.getenv("BROWSE_SERVICE_KEY", "").strip()
-    tenant = (os.getenv("JAMBOT_TENANT") or os.getenv("TENANT_NAME") or "default").strip()
-    ws_url = svc_url.replace("http://", "ws://").replace("https://", "wss://")
-    stream_url = f"{ws_url}/session/stream?tenant={tenant}"
-    if svc_key:
-        stream_url += f"&key={svc_key}"
+    from routes.browse import stream_upstream
+    # Tenant + this tenant's key, injected server-side; the key rides a header,
+    # never the URL (URLs end up in access logs).
+    tenant, stream_url, up_headers = stream_upstream()
 
     async def _run():
         try:
-            async with websockets.connect(stream_url, max_size=8 * 1024 * 1024) as up:
+            async with websockets.connect(stream_url, max_size=8 * 1024 * 1024,
+                                          additional_headers=up_headers) as up:
                 logger.info("browse-stream connected upstream tenant=%s", tenant)
 
                 async def _down():
