@@ -3384,6 +3384,13 @@ const Connections={
     // Show a clear countdown + confirmation so users aren't guessing.
     const restarting = Array.isArray(d.restarting) ? d.restarting : [];
     const eta = d.eta_seconds || 0;
+    if(d.active===false){
+      // Only the server's sentence: no countdown that ends in "now using new value".
+      if(st) st.textContent='';
+      toast(d.message,'yellow');
+      setTimeout(()=>this.load(),eta?(eta+5)*1000:500);
+      return;
+    }
     if(restarting.length && eta){
       toast('Saved. Agent restarting ('+restarting.join(', ')+')... ~'+eta+'s','green');
       if(st) st.textContent='Saving → agent restart scheduled...';
@@ -3402,7 +3409,7 @@ const Connections={
         }
       }, 2000);
     }else{
-      toast(d.message||'Saved',d.active===false?'yellow':'green');
+      toast(d.message||'Saved','green');
       setTimeout(()=>this.load(),500);
     }
   },

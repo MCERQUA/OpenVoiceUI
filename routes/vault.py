@@ -220,9 +220,10 @@ def update_credential(cred_id):
         extra = {'verdict': check['verdict'], 'verdict_message': check['message'],
                  'note': check.get('note', '')}
 
-    pending = not_active(read_vault(username).get('credentials', {}).get(cred_id))
+    pending = not_active(read_vault(username).get('credentials', {}).get(cred_id), to_restart)
     if pending:
-        return jsonify({'ok': True, **extra, **pending, 'restarting': [], 'eta_seconds': 0})
+        return jsonify({'ok': True, **extra, **pending, 'restarting': sorted(to_restart),
+                        'eta_seconds': 15 if to_restart else 0})
 
     if to_restart:
         containers = sorted(to_restart)
@@ -692,19 +693,19 @@ def connector_policy_put(cred_id):
 @vault_bp.route('/api/vault/sync', methods=['POST'])
 def sync_all_endpoint():
     """Re-sync ALL credentials to ALL consumers."""
-    from services.vault import sync_all
+    from services.vault import sync_all, not_active_answer
     username = _get_username()
     sync_all(username)
-    return jsonify({'ok': True, 'message': 'All credentials synced'})
+    return jsonify({'ok': True, 'message': 'All credentials synced', **(not_active_answer(username) or {})})
 
 
 @vault_bp.route('/api/vault/sync/<cred_id>', methods=['POST'])
 def sync_one_endpoint(cred_id):
     """Re-sync one credential to its consumers."""
-    from services.vault import sync_credential
+    from services.vault import sync_credential, not_active_answer
     username = _get_username()
     sync_credential(username, cred_id)
-    return jsonify({'ok': True, 'message': f'{cred_id} synced'})
+    return jsonify({'ok': True, 'message': f'{cred_id} synced', **(not_active_answer(username, cred_id) or {})})
 
 
 # ---------------------------------------------------------------------------

@@ -30,6 +30,7 @@ def app(tmp_path, monkeypatch):
         {'id': 'demo_two', 'name': 'Demo two', 'type': 'multi_field', 'consumers': {'openvoiceui': {}},
          'fields': [{'id': 'user', 'env_var': 'DEMO_USER'}, {'id': 'word', 'env_var': 'DEMO_WORD'}]},
         {'id': 'demo_file', 'name': 'Demo file', 'type': 'api_key'},
+        {'id': 'demo_plug', 'name': 'Demo plug', 'type': 'api_key', 'env_var': 'DEMO_PLUG', 'consumers': {'hermes': {'type': 'env_file'}}},
         {'id': 'demo_box', 'name': 'Demo box', 'type': 'api_key', 'env_var': 'DEMO_BOX', 'consumers': {'elsewhere': {'type': 'off_box_file'}}}]}))
     for attr, value in (('_CLIENTS_DIR', clients), ('_RUNTIME_VAULT_DIR', tmp_path / 'no-runtime-vault'),
                         ('_PLATFORM_CATALOG_PATH', platform / 'platform-credentials.json'),
@@ -265,3 +266,178 @@ def test_the_writer_tells_written_same_and_not_delivered_apart(tmp_path):
     assert _update_env_file(tmp_path / 'folder', {'A': '1'}) is None
     (tmp_path / 'link').symlink_to(env)
     assert _update_env_file(tmp_path / 'link', {'A': '2'}) is None and env.read_text() == 'A=1\n'
+
+
+def _creds():
+    import services.vault as vault
+    return vault.read_vault(TENANT)['credentials']
+
+
+def test_the_mark_holds_names_and_their_fields_never_values(app, cut_off):
+    cut_off.put()
+    r = app.test_client().put('/api/vault/credentials/demo_two', json={'fields': {'user': 'made-up-u', 'word': 'made-up-w'}})
+    assert r.status_code == 200
+    assert _creds()['demo']['not_delivered']['openclaw']['names'] == {'DEMO_KEY': ''}
+    mark = _creds()['demo_two']['not_delivered']
+    assert mark['openvoiceui']['names'] == {'DEMO_USER': 'user', 'DEMO_WORD': 'word'} and 'made-up' not in json.dumps(mark)
+
+
+def test_told_is_about_this_save_only(app, cut_off):
+    from services.vault import NOT_ACTIVE
+    cut_off.token.write_text('t' * 64)
+    assert cut_off.put()['told_host'] is True
+    cut_off.broker.status = 502
+    d = cut_off.put(value='made-up-key-5678')
+    assert d['told_host'] is False and d['message'] == NOT_ACTIVE and 'host_told' not in cut_off.entry()
+
+
+def test_a_key_saved_while_the_host_is_asked_is_not_lost(app, cut_off, monkeypatch):
+    import threading
+    import services.host_broker as hb
+    import services.vault as vault
+    cut_off.token.write_text('t' * 64)
+    asking, answer = threading.Event(), threading.Event()
+
+    def slow_once(tenant, cred_id, consumers):
+        if cred_id == 'demo':
+            asking.set()
+            assert answer.wait(20)
+        return True
+
+    monkeypatch.setattr(hb, 'report_key_not_active', slow_once)
+    first = threading.Thread(target=vault.set_credential, args=(TENANT, 'demo'), kwargs={'value': 'made-up-1'})
+    second = threading.Thread(target=vault.set_credential, args=(TENANT, 'demo_two'), kwargs={'fields': {'user': 'u', 'word': 'w'}})
+    first.start()
+    assert asking.wait(20)
+    second.start()
+    second.join(10)
+    waited_for_the_host = second.is_alive()
+    answer.set()
+    first.join(20)
+    second.join(20)
+    assert not waited_for_the_host, 'the vault lock was held while the host was asked'
+    assert _creds()['demo']['host_told'] is True
+    assert _creds()['demo_two']['fields'] == {'user': 'u', 'word': 'w'} and _creds()['demo_two']['not_delivered']
+
+
+def test_an_answer_about_an_older_save_marks_nothing_as_told(app, cut_off, monkeypatch):
+    import services.host_broker as hb
+    import services.vault as vault
+    seen = []
+
+    def saved_again_meanwhile(tenant, cred_id, consumers):
+        seen.append(cred_id)
+        if len(seen) == 1:
+            monkeypatch.setattr(hb, 'report_key_not_active', lambda *a: False)
+            vault.set_credential(TENANT, 'demo', value='made-up-2')
+        return True
+
+    monkeypatch.setattr(hb, 'report_key_not_active', saved_again_meanwhile)
+    vault.set_credential(TENANT, 'demo', value='made-up-1')
+    assert _creds()['demo']['value'] == 'made-up-2' and 'host_told' not in _creds()['demo']
+
+
+def test_two_writers_at_the_same_time_both_keep_their_key(app, monkeypatch):
+    import threading
+    import time
+    import services.vault as vault
+    real = vault._read_json
+
+    def slow(path):
+        data = real(path)
+        time.sleep(0.2)
+        return data
+
+    monkeypatch.setattr(vault, '_read_json', slow)
+    monkeypatch.setattr(vault, '_schedule_container_restart', lambda name: None)
+    writers = [threading.Thread(target=vault.add_custom_credential, args=(TENANT, n, n, 'made-up')) for n in ('ONE', 'TWO')]
+    writers += [threading.Thread(target=vault.set_credential, args=(TENANT, 'demo_file'), kwargs={'value': 'made-up'})]
+    for t in writers:
+        t.start()
+    for t in writers:
+        t.join(30)
+    assert {'custom_one', 'custom_two', 'demo_file'} <= set(_creds())
+
+
+def test_a_writer_waits_for_the_lock_another_process_holds(app):
+    import fcntl
+    import os
+    import threading
+    import services.vault as vault
+    fd = os.open(str(vault._vault_dir(TENANT)), os.O_RDONLY)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+    t = threading.Thread(target=vault.add_custom_credential, args=(TENANT, 'n', 'WAITS', 'made-up'))
+    t.start()
+    t.join(0.5)
+    blocked = t.is_alive()
+    os.close(fd)
+    t.join(20)
+    assert blocked and 'custom_waits' in _creds()
+
+
+def test_every_write_of_the_vault_is_under_the_lock():
+    import ast
+    import inspect
+    import services.vault as vault
+    loose = []
+
+    def walk(node, locked):
+        if isinstance(node, ast.With):
+            locked = locked or any(getattr(getattr(i.context_expr, 'func', None), 'id', '') == '_vault_lock' for i in node.items)
+        if isinstance(node, ast.Call) and getattr(node.func, 'id', '') == '_write_vault' and not locked:
+            loose.append(node.lineno)
+        for child in ast.iter_child_nodes(node):
+            walk(child, locked)
+
+    walk(ast.parse(inspect.getsource(vault)), False)
+    assert loose == []
+
+
+def test_the_host_takes_the_mark_off_only_for_the_same_save_and_keeps_the_mode(app, cut_off):
+    import services.vault as vault
+    cut_off.put()
+    path = vault._vault_creds_path(TENANT)
+    path.chmod(0o640)
+    saved = cut_off.entry()['updated']
+    assert vault.mark_delivered(TENANT, 'demo', ['openclaw'], 'an older save') is None
+    assert set(cut_off.entry()['not_delivered']) == {'openclaw', 'openvoiceui'}
+    assert vault.mark_delivered(TENANT, 'demo', ['openclaw'], saved) == ['openvoiceui']
+    assert vault.mark_delivered(TENANT, 'demo', ['openvoiceui'], saved) == []
+    assert 'not_delivered' not in cut_off.entry() and path.stat().st_mode & 0o777 == 0o640
+
+
+def test_a_key_that_arrived_in_part_says_both_in_one_sentence(app, cut_off):
+    cut_off.back()
+    env = _files(app)[0]
+    env.rename(env.with_name('.env.aside'))
+    env.mkdir()                                   # the app's file cannot be written, the agent's can
+    d = cut_off.put()
+    assert d['active'] is False and d['not_delivered'] == ['openvoiceui']
+    assert d['restarting'] == [f'openclaw-{TENANT}'] and d['eta_seconds'] == 15
+    assert d['message'] == ('Saved. Your agent restarts in about 15 seconds; it is not active yet for the app, '
+                            'so please ask whoever looks after your account to switch it on.')
+    cut_off.token.write_text('t' * 64)
+    d = cut_off.put(value='made-up-key-5678')
+    assert d['message'].endswith('it is not active yet for the app, and we have been told and will switch it on.')
+
+
+@pytest.mark.parametrize('path', ['/api/vault/sync', '/api/vault/sync/demo'])
+def test_sync_does_not_claim_a_key_it_could_not_deliver(app, cut_off, path):
+    from services.vault import NOT_ACTIVE
+    cut_off.put()
+    d = app.test_client().post(path).get_json()
+    assert d['active'] is False and d['message'] == NOT_ACTIVE and d['not_delivered'] == ['openclaw', 'openvoiceui']
+    cut_off.back()
+    d = app.test_client().post(path).get_json()
+    assert 'active' not in d and 'synced' in d['message']
+
+
+@pytest.mark.parametrize('pushed, active', [(True, True), (None, True), (False, False)])
+def test_a_plugin_push_that_failed_is_not_a_normal_save(app, cut_off, monkeypatch, pushed, active):
+    import services.vault as vault
+    monkeypatch.setattr(vault, '_sync_to_plugin_via_provision_service', lambda *a: pushed)
+    d = cut_off.put('demo_plug')
+    assert ('active' not in d) is active
+    if not active:
+        assert d['not_delivered'] == ['hermes'] and d['message'] == vault.NOT_ACTIVE
+        assert _creds()['demo_plug']['not_delivered']['hermes']['names'] == {'DEMO_PLUG': ''}

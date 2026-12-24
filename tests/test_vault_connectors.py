@@ -917,6 +917,21 @@ def test_admin_inline_js_parses(tmp_path):
     assert r.returncode == 0, r.stderr[:1200]
 
 
+def test_the_test_button_does_not_write_back_an_old_vault(env, monkeypatch):
+    env.vault.set_credential(env.user, 'supabase', fields={'url': f'https://{REF_A}.supabase.co', 'service_role_key': 'sb_secret_x'})
+
+    def slow_provider(entry):
+        def check(fields):
+            env.vault.add_custom_credential(env.user, 'n', 'SAVED_MEANWHILE', 'made-up')
+            return {'verdict': 'pass', 'message': 'ok', 'checks': []}
+        return check
+
+    monkeypatch.setattr(env.vault, '_validator_for', slow_provider)
+    assert env.vault.test_credential(env.user, 'supabase')['ok']
+    creds = env.vault.read_vault(env.user)['credentials']
+    assert 'custom_saved_meanwhile' in creds and creds['supabase']['validation']['verdict'] == 'pass'
+
+
 def test_admin_page_never_shows_an_inactive_key_as_working(tmp_path):
     node = shutil.which('node')
     if not node:
@@ -938,8 +953,9 @@ const $ = id => (els[id] = els[id] || { value: 'made-up', textContent: '', inner
   insertAdjacentHTML: (w, h) => { els[id].innerHTML += h; } });
 let reply;
 const fetch = async () => ({ ok: true, status: 200, json: async () => reply });
-const make = name => new Function('$', 'fetch', 'toast', 'esc', 'ic', 'document', 'setTimeout', cut(name) + ' return ' + name + ';')(
-  $, fetch, (m, c) => toasts.push([m, c]), esc, ic, { querySelectorAll: () => [{ id: 'vault-f-supabase-url', value: 'x' }] }, () => 0);
+let countdowns = 0;
+const make = name => new Function('$', 'fetch', 'toast', 'esc', 'ic', 'document', 'setTimeout', 'setInterval', cut(name) + ' return ' + name + ';')(
+  $, fetch, (m, c) => toasts.push([m, c]), esc, ic, { querySelectorAll: () => [{ id: 'vault-f-supabase-url', value: 'x' }] }, () => 0, () => ++countdowns);
 const Connections = make('Connections'), Connectors = make('Connectors'), STT = make('STT');
 const bad = [], check = (name, ok) => { if (!ok) bad.push(name); };
 Connectors.logo = () => '';
@@ -969,6 +985,9 @@ check('voice keys page', els['stt-content'].innerHTML.includes(said) && !els['st
   reply = { ok: true, active: false, message: said, verdict: 'pass', verdict_message: 'Both keys work', restarting: [] };
   await Connections.saveMulti('supabase');
   check('one toast, the sentence, not green', toasts.length === 1 && toasts[0][0] === said && toasts[0][1] === 'yellow');
+  toasts.length = 0;
+  Connections._handleSaveSuccess('x', { ok: true, active: false, message: said, restarting: ['openclaw-a'], eta_seconds: 15 }, { textContent: '' });
+  check('arrived in part: the sentence only, no countdown', toasts.length === 1 && toasts[0][0] === said && toasts[0][1] === 'yellow' && !countdowns);
   toasts.length = 0;
   await STT.saveKey('deepgram');
   check('voice key toast', toasts.length === 1 && toasts[0][0] === said && toasts[0][1] === 'yellow');

@@ -402,3 +402,17 @@ def test_key_not_active_is_not_told_when_the_host_does_not_answer_ok(broker, mon
 def test_key_not_active_without_a_token_sends_nothing(broker):
     broker.token_path.unlink()
     assert hb.report_key_not_active(TENANT, "demo", ["openclaw"]) is False and broker.calls == []
+
+
+@pytest.mark.parametrize("code, outcome", [(404, None), (500, False)])
+def test_a_plugin_that_is_not_installed_is_not_a_failed_push(broker, monkeypatch, code, outcome):
+    import io
+    import urllib.error
+    import urllib.request
+    from services import vault
+
+    def answer(req, timeout=None):
+        raise urllib.error.HTTPError(req.full_url, code, "x", {}, io.BytesIO(b"{}"))
+
+    monkeypatch.setattr(urllib.request, "urlopen", answer)
+    assert vault._sync_to_plugin_via_provision_service(TENANT, "hermes", {"A": "x"}, {}) is outcome

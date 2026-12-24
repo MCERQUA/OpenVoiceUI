@@ -518,9 +518,9 @@ def supabase_select_project(username: str, ref: str, http=None) -> dict:
         'message': verdict['message'],
         'restarting': sorted(to_restart),
     }
-    pending = not_active(read_vault(username).get('credentials', {}).get(SUPABASE_CREDENTIAL_ID))
+    pending = not_active(read_vault(username).get('credentials', {}).get(SUPABASE_CREDENTIAL_ID), to_restart)
     if pending:
-        result.update(pending, restarting=[])
+        result.update(pending)
     return result
 
 
