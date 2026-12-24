@@ -13,10 +13,10 @@
  *
  * Without word timings (or with guessed ones) nothing is matched to words: live() lets the audible voice trigger delivery only.
  */
-import { makePose, zero, mix } from './pose.js?v=4';
-import { HANDS, OFF, FingerLayer, clapOpen, clapLag, snapAt } from './hands.js?v=5';
+import { makePose, zero, mix } from './pose.js?v=5';
+import { HANDS, OFF, FingerLayer, clapOpen, clapLag, snapAt, stackAt } from './hands.js?v=6';
 import { CONCEPTS, LIGHT, conceptOf, grave, idiomAt, norm, syllables, stressAt } from './lyric-words.js?v=3';
-import { groove } from './choreo.js?v=6';
+import { groove } from './choreo.js?v=7';
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const sm = (u) => { u = clamp(u, 0, 1); return u * u * (3 - 2 * u); };
@@ -204,7 +204,7 @@ export class Performer {
   constructor() {
     this.plan = null; this.key = null; this.i = 0; this.w = 0; this.gesture = ''; this.word = ''; this.held = '';
     this.a = makePose(); this.b = makePose(); this.fingers = new FingerLayer(); this.zeroHand = [0, 0, 0]; this.last = [0, 0, 0, 0, 0, 0];
-    this.touch = { hands: [null, null], pair: null }; this.recs = [0, 1].map(() => ({ s: null, w: 1, d: [0, 0, 0], in: 0.24 })); this.two = { s: null, w: 1, in: 0.24, open: [0, 0], lag: [0, 0], m: 0, up: 0 };
+    this.touch = { hands: [null, null], pair: null }; this.recs = [0, 1].map(() => ({ s: null, w: 1, d: [0, 0, 0], in: 0.24 })); this.two = { s: null, w: 1, in: 0.24, open: [0, 0], lag: [0, 0], lev: [0, 0], aside: [0, 0], m: 0, up: 0 };
     this.lv = { on: 0, env: 0, slow: 0, last: -9, n: 0, cur: LIVE(), prev: LIVE(), score: 0, i: 0, rate: 0 }; this.delivery = 'rap'; this.liveOn = false; this.planMs = 0; this.n = 0; this.wrote = -9;
   }
   /** (re)plan when the song, its cue sheet or its known style changed. Guessed timings are not used. */
@@ -309,14 +309,14 @@ export class Performer {
     const away = !go ? 0 : t < e.h - drop ? 1 : Math.max(0, stroke(t, e.h, e.T, drop, N.soft)), pre = N.pre, pul = N.pul || this.zeroHand; let P = 0;
     for (let i = 0; i < E.pul.length; i++) { const q = E.pul[i], g = 0.26, x = (t - q.t + g) / g; if (q.t > E.h + 0.1 && x > 0 && x < 1) P = Math.max(P, (x < 0.6 ? sm(x / 0.6) : 1 - Math.pow((x - 0.6) / 0.4, 2)) * q.a); }
     if (N.pair) {
-      const r = T.pair = this.two; r.s = N.pair; r.id = E.h; r.left = E.h - t; r.in = Math.min(0.24, lead * 0.6); r.m = 0; r.lag[0] = r.lag[1] = 0; r.open[0] = r.open[1] = pre[0] * away * E.k; if (!N.claps) return;
+      const r = T.pair = this.two; r.s = N.pair; r.id = E.h; r.left = E.h - t; r.in = Math.min(0.24, lead * 0.6); r.m = 0; r.lag[0] = r.lag[1] = 0; r.open[0] = r.open[1] = pre[0] * away * E.k; if (N.pair.stack) { stackAt(r, t - E.h, E.m > 0 ? 0 : 1); return; } if (!N.claps) return;
       // the word is the first clap; the others fall on the beats while the sign is held
       const x = t - E.h, i = Math.round(c.bt), y = (c.bt - i) * c.spb, more = x > 0 && t - y > E.h + 0.28, P1 = Math.max(0.5, c.spb), open = Math.min(clapOpen(x, P1, 0.8), more ? clapOpen(y, c.spb, 0.4) : 9), l = more && Math.abs(y) < Math.abs(x) ? clapLag(y, c.spb) : clapLag(x, P1), h = E.m > 0 ? 0 : 1;
       r.m = E.m; r.open[h] = N.claps * open; r.open[1 - h] = N.claps * 0.3 * open; r.lag[h] = l; r.lag[1 - h] = l * 0.35; return;
     }
     for (let i = 0; i < 2; i++) {
       const lead1 = (i === 0) === E.m > 0, s = lead1 ? N.on.a : N.on.b; if (!s) continue; const r = T.hands[i] = this.recs[i], f = lead1 ? pre : N.preB || pre;
-      r.s = s; r.id = E.h; r.left = E.h - t; r.in = Math.min(0.24, lead * 0.6); for (let j = 0; j < 3; j++) r.d[j] = f[j] * away * E.k + pul[j] * P;
+      const back = N.way ? N.way(t - E.h) : 0; r.s = s; r.id = E.h; r.left = E.h - t; r.in = Math.min(0.24, lead * 0.6); for (let j = 0; j < 3; j++) r.d[j] = f[j] * (away * E.k + back) + pul[j] * P;
     }
   }
   /** engine.js: after the body is posed, the real finger shapes. P = the pose that was applied, w = how much of it is the dance */

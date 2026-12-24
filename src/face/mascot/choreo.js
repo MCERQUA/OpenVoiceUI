@@ -9,8 +9,8 @@
  *  - Where somebody sings or raps, the Performer (perform.js) has the body: he does what the words do. The moves here are for the rest.
  *  - The recorded full-body dances (motion capture) are featured moves too: `cap:` names ask the engine for that clip.
  */
-import { makePose, zero, mix, PoseSpring } from './pose.js?v=4';
-import { CLAP, clapOpen, clapLag, snapAt } from './hands.js?v=5';
+import { makePose, zero, mix, PoseSpring } from './pose.js?v=5';
+import { CLAP, clapOpen, clapLag, snapAt, blast } from './hands.js?v=6';
 
 const PI2 = Math.PI * 2;
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -242,10 +242,12 @@ export const MOVES = {
     hand(o, 'L_', 1, -0.02 + X(1), -0.3 + (i % 2 ? tap : 0.006), 0.33, 0.35, 0, -1, 0, -0.05, 0, 1, 0.22 + 0.12 * at(i, 5)); hand(o, 'R_', 1, -0.02 + X(2), -0.3 + (i % 2 ? 0.006 : tap), 0.33, 0.35, 0, -1, 0, -0.05, 0, 1, 0.22 + 0.12 * at(i, 6));
     o.hx += 5; o.hy += 60 * X(2);
   },
+  /** the horn of a big truck: one fist hangs on the cord beside his head and pulls it down, two short ones and a long one */
   airHorn(o, c) {
-    groove(o, c, { knee: 0.02, sway: 0.03, roll: 2.5, twist: 3, nod: -4, tilt: 3, look: 4, chest: -2 });
-    const u = Math.max(0, Math.sin(c.b * Math.PI * 0.5)); o.s1x -= 5 * u; o.hx -= 5 * u;
-    hand(o, 'L_', 1, -0.12, -0.05 + 0.03 * u, 0.37, 0.5, -0.8, 0, -0.5, -0.4, 0.4, 0.4, 0.7); hand(o, 'R_', 1, -0.1, -0.02 + 0.04 * u, 0.44, 0.5, -0.8, 0, -0.5, -0.4, 0.5, 0.4, 0.5 + 0.3 * dn(c.b * 2));
+    groove(o, c, { knee: 0.022, sway: 0.03, roll: 2.5, twist: 3, nod: 2, tilt: 2, look: 3, chest: 1 });
+    const k = blast(c.bt, c.spb), m = c.m, [a, b] = side(m), q = 0.003 * k * Math.sin(c.bt * c.spb * Math.PI * 26);
+    hand(o, a, 1, 0.16, 0.35 - 0.165 * k + q, 0.24, 0.55 - 0.2 * k, -0.35, 0, 1, 0, 1, 0, 1); hand(o, b, 1, 0.02, -0.3 + 0.02 * k, 0.24, 0.4, -1, 0, 0.1, -0.1, 0.1, 1, 0.9);
+    o[m > 0 ? 'shl' : 'shr'] += 12 - 9 * k; o.s2z += (3 - 7 * k) * m; o.hz += (3 - 6 * k) * m; o.hx -= 5 * k; o.py -= 0.022 * k;
   },
   airBass(o, c) { const s = c.soft; c.soft = true; MOVES.airGuitar(o, c); c.soft = s; o.R_y -= 0.04; o.L_x += 0.03; o.py -= 0.014 * dn(c.b); o.hx += 4 * dn(c.b); },
 

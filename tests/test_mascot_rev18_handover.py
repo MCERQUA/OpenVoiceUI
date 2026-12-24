@@ -11,7 +11,7 @@ import pytest
 from test_mascot_rev17_hands import BPM, CUES
 from test_mascot_rev15_dancers import _play
 
-HOLDERS = {"touch": "g:hush", "touch2": "g:listen", "pair": "g:pray", "clap": "g:clap", "snap": "g:snap", "hip": "@proud", "free": "g:stop", "dance": "groove", "clapdance": "clap"}
+HOLDERS = {"touch": "g:hush", "touch2": "g:listen", "pair": "g:pray", "clap": "g:clap", "snap": "g:snap", "hip": "@proud", "free": "g:stop", "dance": "groove", "clapdance": "clap", "stack": "g:stack", "talk": "g:talk"}
 MOMENTS = {"early": 0.42, "on it": 0.75, "on the way back": 2.05}      # s after a sign was asked for (held signs: a word at 0.6, the next one at 2.8)
 STAY = 0.95
 MARGIN = 1.3      # m/s on top of the fastest free movement (2.2 cm in a frame at 60, 4.3 cm at 30)
