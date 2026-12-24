@@ -14,7 +14,11 @@ const { room } = require('./voice-room.js');
 const PANEL = `<div id="listen-panel"></div><div id="listen-transcript"></div><span id="listen-word-count"></span>
 <button id="listen-save-btn"></button><button id="listen-send-btn"></button><button id="listen-talk-btn"></button>`;
 const start = (opts = {}) => {
-    const r = room({ html: PANEL, pieces: (run) => run(cut('        window.ListenPanel = {', '        // ===== PUSH-TO-TALK BUTTON =====')), ...opts });
+    const pieces = (run) => {
+        run(cut('        window.ListenPanel = {', '        // ===== PUSH-TO-TALK BUTTON ====='));
+        if (opts.terminal) run(`{ ${cut('                const _wakeOnLoad = ', '\n            }\n')} }`);     // it listens for the wake word by itself
+    };
+    const r = room({ html: PANEL, pieces, browser: { URLSearchParams, _serverProfile: { stt: { wake_on_load: true } } }, ...opts });
     r.answers(['Good morning. What can I do for you?', 1], ['Okay.', 0.5]);
     return r;
 };
@@ -184,6 +188,43 @@ check('push-to-talk on and off in it; left with push-to-talk on, the microphone 
     await r.hold('send it to bob');
     await r.app.advance(6000);
     assert.deepStrictEqual(r.app.sent(), ['send it to bob']);
+});
+
+check('the wake button in a call and in it: nobody loses the microphone, and the wake word listens afterwards', async () => {
+    for (const [where, says] of [['a call', 'The wake word cannot listen during a call. It starts when the call is over.'],
+        ['listen', 'The wake word cannot listen while Listen mode is on. It starts when that is over.']]) {
+        const r = start(), call = where === 'a call';
+        await (call ? r.call(3000) : mode(r, 'listen'));
+        for (const nth of [1, 2]) {
+            await wake(r);
+            assert.deepStrictEqual([open(r), r.w.wakeDetector.isListening, r.app.notes()], ['shared', false, [says]], `${where}, tap ${nth}`);
+        }
+        await (call ? r.alive().then(assert.ok) : writes(r, 'two by four'));
+        await (call ? end(r) : mode(r, 'normal'));
+        assert.strictEqual(open(r), 'wake word', where);
+        await wake(r);
+        assert.strictEqual(open(r), 'nobody', 'off again');
+    }
+});
+
+check('a page that listens for the wake word by itself: at once, or after what he has begun meanwhile', async () => {
+    const alone = start({ terminal: true });
+    await alone.app.advance(4000);
+    assert.strictEqual(open(alone), 'wake word');
+
+    const call = start({ terminal: true });
+    await call.call(5000);
+    assert.strictEqual(open(call), 'shared');
+    assert.ok(await call.alive());
+    await end(call);
+    assert.strictEqual(open(call), 'wake word');
+
+    const held = start({ terminal: true });
+    await tap(held);
+    await held.app.advance(4000);
+    assert.strictEqual(open(held), 'nobody');
+    await tap(held);
+    assert.strictEqual(open(held), 'wake word');
 });
 
 check('he changes his mind while the browser still asks for the microphone: that counts', async () => {

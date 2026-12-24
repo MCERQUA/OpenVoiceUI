@@ -73,6 +73,8 @@ A passive listening mode that waits for a trigger phrase before starting a full 
 3. When detected, the wake word detector stops and a full voice session starts
 4. When the session ends (e.g., user says "go to sleep"), the wake word detector restarts
 
+It never takes the microphone away from a call, Listen mode or push-to-talk. A tap on its button during a call or in Listen mode switches it on for afterwards, and the transcript says so (`ModeManager.wakeBlocked()`). `ClawdBotMode._wakeAgain()` starts it once nobody else needs the microphone.
+
 **Chrome constraint:** Only one `SpeechRecognition` instance can be actively `.start()`ed at a time. The wake word detector and conversation STT use separate instances but never run simultaneously.
 
 **The abort/restart loop in WakeWordDetector is normal.** Chrome periodically drops SpeechRecognition connections. The `onend` handler restarts after a 300ms delay. Speech is captured between cycles.

@@ -7384,10 +7384,16 @@ connectAiradio();
                 if (real !== kind && no === this._micCards && window.OwnerNotice.micCardShown()) show(real);
             },
 
-            // Push-to-talk keeps the microphone closed, so the wake word has nothing to listen to.
+            // Push-to-talk, a call and listen mode need the microphone, and the wake word would take it away from them. So it
+            // waits, and he can read that. True when it cannot listen now.
             wakeBlocked() {
-                TranscriptPanel.addNote('The wake word cannot listen while push-to-talk is on. Tap the push-to-talk button once to turn that off.',
-                    { key: 'wake', open: true });
+                const cm = this.clawdbotMode, ptt = window.PTTButton?.pttMode;
+                if (!ptt && !cm?._wantsMic()) return false;
+                if (!ptt) cm.restartWakeAfter = true;      // he wants it on: _wakeAgain() does that afterwards
+                TranscriptPanel.addNote(ptt ? 'The wake word cannot listen while push-to-talk is on. Tap the push-to-talk button once to turn that off.'
+                    : cm._voiceActive ? 'The wake word cannot listen during a call. It starts when the call is over.'
+                    : 'The wake word cannot listen while Listen mode is on. It starts when that is over.', { key: 'wake', open: true });
+                return true;
             },
 
             // "Try again" for push-to-talk: the button has to be held, so only look whether the microphone opens.
@@ -8720,8 +8726,8 @@ connectAiradio();
         window.toggleWakeWord = async function() {
             const detector = window.wakeDetector;
             if (!detector) return;
-            if (window.PTTButton?.pttMode) return ModeManager.wakeBlocked(); // blocked while PTT is active
             if (detector.isSupported?.() === false) return ModeManager.micProblem('unsupported', 'wake');
+            if (ModeManager.wakeBlocked()) return;      // the microphone is in use
             const turnOn = !detector.isListening;
 
             const wakeButton = document.getElementById('wake-button');
@@ -8939,11 +8945,9 @@ connectAiradio();
                     || window._serverProfile?.stt?.wake_on_load === true;
                 if (_wakeOnLoad) {
                     setTimeout(() => {
-                        if (wakeDetector.isSupported() && !wakeDetector.isListening) {
-                            wakeDetector.start();
-                            document.getElementById('wake-button')?.classList.add('listening');
-                            console.log('[WakeWord] Auto-armed on load (kiosk wake-on-load)');
-                        }
+                        ModeManager.clawdbotMode.restartWakeAfter = true;
+                        ModeManager.clawdbotMode._wakeAgain();      // at once, or after a call that has begun meanwhile
+                        console.log('[WakeWord] Auto-armed on load (kiosk wake-on-load)');
                     }, 3000);
                 }
             }
