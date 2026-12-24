@@ -67,10 +67,19 @@ function room({ lag = 0, stopLag = 300, finals = true, short = false, ...opts } 
     }
 
     // a piece of the voice is its length in seconds; the sound system counts how many pieces sound now. r.noEnd: it does
-    // not say when a piece is over
+    // not say when a piece is over. A state other than "running" (a phone call): the voice and the clock stand still, and go
+    // on from there with "running". A piece that is stopped meanwhile says so only then, as in Chrome.
     class AudioContext {
-        constructor() { this.state = 'running'; this.destination = {}; this.outputLatency = lag / 1000; }
-        get currentTime() { return now() / 1000; }
+        constructor() { this.stands = ''; this.lost = 0; this.pieces = new Set(); this.destination = {}; this.outputLatency = lag / 1000; }
+        get state() { return this.stands || 'running'; }
+        set state(v) {
+            const was = this.stands, stands = v === 'running' ? '' : v;
+            if (!was && stands) { this.since = now(); this.pieces.forEach((s) => s.pause()); }
+            if (was && !stands) this.lost += now() - this.since;
+            this.stands = stands;
+            if (was && !stands) [...this.pieces].forEach((s) => s.go());
+        }
+        get currentTime() { return ((this.stands ? this.since : now()) - this.lost) / 1000; }
         async resume() {}
         createAnalyser() { return { connect() {}, frequencyBinCount: 4 }; }
         decodeAudioData(bytes, ok, no) {
@@ -79,18 +88,31 @@ function room({ lag = 0, stopLag = 300, finals = true, short = false, ...opts } 
         }
         createBuffer(channels, samples, rate) { return { duration: samples / rate, getChannelData: () => new Float32Array(samples) }; }
         createBufferSource() {
-            const over = () => { s.done = true; r.voice--; app.w.clearTimeout(s.timer); if (!r.voice) { r.overs++; r.overAt = now(); } };
-            const s = { connect() {}, start(at = 0) {
+            const ctx = this;
+            const silent = () => { if (s.sounds) { s.sounds = false; r.voice--; app.w.clearTimeout(s.timer); } };
+            const over = () => { const did = s.sounds; s.done = true; silent(); if (did && !r.voice) { r.overs++; r.overAt = now(); } };
+            const tell = () => {
+                ctx.pieces.delete(s);
+                s.onended?.();
+                if (!r.voice) after = after.filter((x) => (--x.parts > 0 ? true : (later(x.fn, x.ms), false)));
+            };
+            const s = { connect() {}, sounds: false, pause: silent, go() {
+                if (ctx.stands) return;
+                if (s.done) { if (s.stopped) tell(); return; }
+                s.sounds = true;
                 r.voice++;
                 r.openWhileVoice += r.recognizers.filter((x) => x.on && !x.shut).length;
-                s.timer = later(r.noEnd ? over : s.stop, Math.max(0, at - this.currentTime || 0) * 1000 + s.buffer.duration * 1000);
+                s.timer = later(r.noEnd ? over : s.stop, (s.end - ctx.currentTime) * 1000);
+            }, start(at = 0) {
+                s.end = Math.max(at, ctx.currentTime) + s.buffer.duration;
+                ctx.pieces.add(s);
+                s.go();
             }, stop() {
                 if (s.done) return;
                 over();
-                s.onended?.();
-                if (!r.voice) after = after.filter((x) => (--x.parts > 0 ? true : (later(x.fn, x.ms), false)));
+                s.stopped = true;
+                if (!ctx.stands) tell();
             } };
-            s.start = s.start.bind(this);
             return s;
         }
     }

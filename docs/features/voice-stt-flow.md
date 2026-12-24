@@ -146,6 +146,8 @@ In a call of the app (`ClawdBotMode` in `src/app.js`) the browser's own recognis
 
 While the answer is not complete, the microphone stays shut between two pieces of the voice, but not for good: `_guardMic()` opens it 20 seconds after a piece began, or at the end of that piece when it is longer. The assistant may work on without a word for minutes, and a piece may never report that it is over.
 
+When a phone call or another app interrupts the sound in the middle of a piece, the microphone waits, because the voice goes on from there. It waits 20 seconds at the most. If the sound is still interrupted then, the microphone opens and the rest of that voice is not spoken any more. The words stay on the screen.
+
 What the microphone still catches of the voice is told by the words (`src/core/ownVoice.js`), never by the time alone. The app keeps them with every piece of the voice, because the microphone can open before the answer is complete. It is the app's own voice, and dropped, when both are true:
 
 - The words are what the voice has just said. Four words or more may come from anywhere in it, with one in four misheard. One to three words have to be exactly its last ones ("to day" is "today").

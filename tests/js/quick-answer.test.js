@@ -305,6 +305,70 @@ check('the sound system is interrupted in the middle of a long voice, by a phone
     assert.ok(ms <= 20000, `open after ${ms} ms`);
 });
 
+// The sound is interrupted (a phone call, another app) and goes on from where it was. For each: how the answer comes, when the
+// interruption begins (ms after the voice) and how long it lasts.
+const held = async (events, from, lasts) => {
+    const r = room();
+    r.app.answers = [events, r.answer(['Okay.', 0.5])];
+    await r.call(0);
+    for (let i = 0; i < 100 && !r.voice; i++) await r.app.advance(50);
+    assert.ok(r.voice, 'no voice');
+    await r.app.advance(from);
+    r.cm._audioCtx.state = 'interrupted';
+    await r.app.advance(lasts);
+    return r;
+};
+check('the sound is interrupted when the answer has just ended, and goes on: nothing of its own voice is sent, then he is heard', async () => {
+    const all = { type: 'text_done', response: Q };
+    for (const pcm of [false, true]) for (const [name, events, from, lasts] of [
+        ['at the check 2 s after the answer', [250, all, sound(8, pcm), 30, 'end'], 1500, 1500],
+        ['for 15 s', [250, all, sound(8, pcm), 30, 'end'], 1500, 15000],
+        ['before the answer has ended, for 2 s', [250, all, sound(4, pcm), 3000, 'end'], 1000, 2000],
+        ...['tts_error', 'no_audio', 'error'].map((type) => [type, [250, all, sound(4, pcm), 1500, { type }, 'end'], 1000, 4000]),
+    ]) {
+        const why = `${name}, ${pcm ? 'streamed' : 'in pieces'}`, r = await held(events, from, lasts);
+        assert.strictEqual(r.listens(), 0, 'open while the sound stands still: ' + why);
+        r.cm._audioCtx.state = 'running';
+        assert.ok(r.voice, 'the voice does not go on: ' + why);
+        r.later(() => r.burst('send the estimate to oak street today'), 400);       // what an open microphone would hear
+        r.afterVoice(300, 'yes please');
+        await r.app.advance(12000);
+        assert.deepStrictEqual([r.app.sent(), r.openWhileVoice], [['yes please'], 0], why);
+        assert.ok(await r.alive(), 'the call is deaf: ' + why);
+    }
+});
+
+check('the browser lets no sound begin: he does not wait for a voice that never came', async () => {
+    const r = room();
+    r.app.answers = [[250, { type: 'text_done', response: Q }, sound(8), 30, 'end'], r.answer(['Okay.', 0.5])];
+    await r.call(0);
+    Object.assign(r.cm._audioCtx, { state: 'suspended', resume: () => new Promise(() => {}) });      // Chrome: no answer at all
+    await r.app.advance(400);
+    assert.strictEqual(r.listens(), 0);
+    const ms = await untilOpen(r);
+    assert.ok(ms <= 2500, `open after ${ms} ms`);
+    r.says('call bob instead');
+    await r.app.advance(4000);
+    assert.deepStrictEqual(r.app.sent(), ['call bob instead']);
+});
+
+check('the sound stays interrupted: he is heard after 20 seconds at the latest, and the rest of that voice does not come back', async () => {
+    for (const pcm of [false, true]) for (const [seconds, from] of [[8, 1500], [60, 1500], [60, 21000]]) {
+        const why = `${seconds} s, ${pcm ? 'streamed' : 'in pieces'}, after ${from} ms`;
+        const r = await held([250, { type: 'text_done', response: Q }, sound(seconds, pcm), 30, 'end'], from, 0);
+        const ms = await untilOpen(r);
+        assert.ok(ms > 5000 && ms <= 20000, `${why}: open after ${ms} ms`);
+        r.says('call bob instead');
+        await r.app.advance(1500);
+        r.cm._audioCtx.state = 'running';                                             // in the middle of his pause
+        await r.app.advance(200);
+        assert.strictEqual(r.voice, 0, 'the voice goes on into the open microphone: ' + why);
+        await r.app.advance(6000);
+        assert.deepStrictEqual([r.app.sent(), r.openWhileVoice], [['call bob instead'], 0], why);
+        assert.ok(await r.alive(), 'the call is deaf: ' + why);
+    }
+});
+
 check('the voice was over long before the microphone opened: his words are his, also when they are its last ones', async () => {
     const r = await works(2);
     await untilOpen(r);

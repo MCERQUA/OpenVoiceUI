@@ -190,7 +190,7 @@ function buildClawdbotHarness({ profile = {}, sttKind = 'deepgram', usingFallbac
   const schedPcmSrc = sliceMethod(APP_SRC, /\n\s+async _schedulePcmChunk\([^)]*\)\s*\{/);
   const playAudioSrc = sliceMethod(APP_SRC, /\n\s+playAudio\([^)]*\)\s*\{/);
   const stopAudioSrc = sliceMethod(APP_SRC, /\n\s+stopAudio\(\)\s*\{/);
-  const smallSrc = ['_ear', '_quickEar', '_holding', '_soundsFor', '_guardMic', '_speakerLag', '_voiceEnds']
+  const smallSrc = ['_ear', '_quickEar', '_holding', '_soundHeld', '_soundsFor', '_voiceLasts', '_guardMic', '_speakerLag', '_voiceEnds']
     .map((m) => sliceMethod(APP_SRC, new RegExp('\\n\\s+' + m + '\\([^\\n]*\\) *\\{')) || '').join('\n');
   const cbAt = APP_SRC.indexOf('this.clawdbotMode.setCallbacks({');
   const onListeningBody = sliceArrow(APP_SRC, 'onListening: () => {', cbAt);
@@ -216,7 +216,8 @@ function buildClawdbotHarness({ profile = {}, sttKind = 'deepgram', usingFallbac
         this._voiceActive = false;
         this._fetchAbortController = null;
         this._heldSpeech = [];
-        this._voiceOverAt = this._voiceUntil = 0;
+        this._voiceOverAt = 0;
+        this._voiceLeft = () => 0;
         this._heard = { text: '', shown: false };
         this.sent = [];
         this.callbacks = {};

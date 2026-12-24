@@ -4360,11 +4360,11 @@ connectAiradio();
                 // releases the mic promptly. Origin: 2026-05-19 echo capture bug.
                 this._streamingResponseActive = false;
 
-                // The app's own voice: the words it said last, when it was over (null while it speaks), and when the
-                // piece that sounds now should be over.
+                // The app's own voice: the words it said last, when it was over (null while it speaks), and how long the
+                // piece that sounds now still lasts (ms, below 0: it should be over).
                 this._said = '';
                 this._voiceOverAt = 0;
-                this._voiceUntil = 0;
+                this._voiceLeft = () => 0;
                 // What he is saying: the words so far, and whether they are on the screen.
                 this._heard = { text: '', shown: false };
 
@@ -4968,23 +4968,40 @@ connectAiradio();
                 return !!(ear?._pttHolding || ear?._pttFlushing);
             }
 
-            // How long the voice still sounds (ms); Infinity when a piece is about to begin. Nothing sounds in the pause
-            // before the next piece, or when the sound system is blocked or was interrupted (a phone call), whatever
-            // isPlaying says.
+            // A piece has begun and the sound system stands still (a phone call, another app): the voice may go on any time.
+            _soundHeld() {
+                return !!((this.currentSource || this._pcmActiveCount) && this._audioCtx && this._audioCtx.state !== 'running');
+            }
+
+            // How long the voice still sounds (ms); Infinity when nobody can say: a piece is about to begin, or the sound was
+            // interrupted. Nothing sounds in the pause before the next piece, or when the browser lets nothing begin,
+            // whatever isPlaying says.
             _soundsFor() {
-                if (!this.isPlaying || this._voiceOverAt !== null || (this._audioCtx && this._audioCtx.state !== 'running')) return 0;
-                return Math.max(0, this._voiceUntil + this._speakerLag() - Date.now());
+                if (!this.isPlaying || this._voiceOverAt !== null) return 0;
+                if (this._soundHeld()) return Infinity;
+                if (this._audioCtx && this._audioCtx.state !== 'running') return 0;
+                return Math.max(0, this._voiceLeft() + this._speakerLag());
+            }
+
+            // A piece of the voice begins, ms long. In the sound system its own clock counts: that stands still with the voice.
+            _voiceLasts(ms, clock = () => Date.now()) {
+                const end = clock() + ms;
+                this._voiceLeft = () => end - clock();
             }
 
             // The microphone is shut while the voice sounds, but never for good: after ms this looks whether anything still
             // sounds, and opens it if not. The assistant may work on without a word, and a piece may never tell that it is
             // over. While something sounds it waits for the end of that: an open microphone would hear it.
+            // The limit for an interrupted sound: it looks every 20 seconds at least. If the sound still stands still then,
+            // the microphone opens and the rest of that voice is given up, so it cannot speak into it. The words stay on
+            // the screen.
             _guardMic(ms) {
                 clearTimeout(this._ttsGuardTimer);
                 this._ttsGuardTimer = setTimeout(() => {
                     if (!this._ttsPlaying || !(this._voiceActive || window.ModeSelector?.currentMode === 'listen')) return;
                     const left = this._soundsFor();
-                    if (left > 0 && left < Infinity) return this._guardMic(left);
+                    if (left > 0 && left < Infinity) return this._guardMic(Math.min(left, 20000));
+                    if (this._soundHeld()) this.stopAudio();
                     console.warn('[STT] Nothing sounds, and the microphone is still shut: opening it');
                     this._ttsPlaying = false;
                     this.stt?.resume?.();
@@ -4998,7 +5015,7 @@ connectAiradio();
             }
 
             // The voice is over once the loudspeaker is silent. A piece that never tells: when it should have been.
-            _voiceEnds(at = Math.min(Date.now(), this._voiceUntil)) {
+            _voiceEnds(at = Date.now() + Math.min(0, this._voiceLeft())) {
                 if (this._voiceOverAt === null) this._voiceOverAt = at + this._speakerLag();
             }
 
@@ -6842,7 +6859,7 @@ connectAiradio();
                     const startAt = Math.max(now + 0.015, this._pcmNextTime || 0);
                     this._pcmNextTime = startAt + audioBuffer.duration;
                     this._voiceOverAt = null;       // also after a pause: that goes on without onSpeaking()
-                    this._voiceUntil = Date.now() + (this._pcmNextTime - now) * 1000;
+                    this._voiceLasts((this._pcmNextTime - now) * 1000, () => this._audioCtx.currentTime * 1000);
                     this._pcmActiveCount = (this._pcmActiveCount || 0) + 1;
                     this._pcmScheduledSources.push(source);
 
@@ -7030,7 +7047,7 @@ connectAiradio();
                             source.connect(this._analyser || this._audioCtx.destination);
                             source.onended = resolve;
                             this.currentSource = source;
-                            this._voiceUntil = Date.now() + audioBuffer.duration * 1000;
+                            this._voiceLasts(audioBuffer.duration * 1000, () => this._audioCtx.currentTime * 1000);
                             source.start(0);
                         });
 
@@ -7086,7 +7103,7 @@ connectAiradio();
                     const playPromise = audio.play();
                     if (playPromise) {
                         playPromise.then(() => {
-                            this._voiceUntil = Date.now() + (audio.duration || Infinity) * 1000;
+                            this._voiceLasts((audio.duration || Infinity) * 1000);
                             this._clearTTSErrorBanner();
                         }).catch(err => {
                             console.error('Audio play blocked:', err.message);
@@ -7196,7 +7213,7 @@ connectAiradio();
                         }
                         this.clawdbotMode._ttsPlaying = true;
                         this.clawdbotMode._voiceOverAt = null;
-                        this.clawdbotMode._voiceUntil = Infinity;     // until the piece begins
+                        this.clawdbotMode._voiceLeft = () => Infinity;     // until the piece begins
                         this.clawdbotMode._heard = { text: '', shown: false };
                         clearTimeout(this.clawdbotMode._openTimer);   // it speaks again before the mic was open
                         // Reset guard timer — TTS is now actually playing, give it a fresh 20s window
