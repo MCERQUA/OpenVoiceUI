@@ -184,11 +184,38 @@ def test_empty_fast_answer_is_not_delivered(world, events):
     assert world.logged == [], "the client sends it as its own turn, which logs it"
 
 
-@pytest.mark.parametrize("events", [[], [{"type": "delta", "text": "Half an ans"}]])
-def test_fast_lane_timeout_is_not_delivered(world, events):
-    world.manager.openclaw.events, world.manager.openclaw.hang = events, threading.Event()
+def test_fast_lane_timeout_with_no_text_is_not_delivered(world):
+    world.manager.openclaw.events, world.manager.openclaw.hang = [], threading.Event()
     not_delivered(world.post(FAST))
     assert world.logged == []
+
+
+def test_partial_answer_at_the_time_limit_is_returned_as_before(world):
+    world.manager.openclaw.events = [{"type": "delta", "text": "Half an ans"}]
+    world.manager.openclaw.hang = threading.Event()
+    answer = world.post(FAST)
+    assert answer["action"] == "fast_lane" and answer["response"] == "Half an ans" and "delivered" not in answer
+    assert [a[:2] for a in world.logged] == [("user", FAST), ("assistant", "Half an ans")]
+
+
+def action(kind):
+    return {"type": "action", "action": {"type": kind, "phase": "start", "name": "x"}}
+
+
+@pytest.mark.parametrize("kind", ["tool", "subagent"])
+@pytest.mark.parametrize("finished", [True, False])
+def test_empty_answer_after_a_tool_run_is_not_sent_again(world, kind, finished):
+    world.manager.openclaw.events = [action(kind)] + ([{"type": "text_done", "response": None}] if finished else [])
+    if not finished:
+        world.manager.openclaw.hang = threading.Event()
+    answer = world.post(FAST)
+    assert answer["action"] == "fast_lane" and answer["response"] is None and "delivered" not in answer
+    assert [a[:2] for a in world.logged] == [("user", FAST)]
+
+
+def test_a_run_that_only_started_and_ended_is_not_a_tool_run(world):
+    world.manager.openclaw.events = [action("lifecycle"), {"type": "text_done", "response": ""}]
+    not_delivered(world.post(FAST))
 
 
 # -- an unreadable profile ------------------------------------------------------------------------

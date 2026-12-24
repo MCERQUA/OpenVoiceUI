@@ -619,6 +619,9 @@ connectAiradio();
             },
 
             async switchAgent(profileId) {
+                if (profileId !== window._activeProfileData?.id) {
+                    window.ModeManager?.clawdbotMode?.dropWaiting('agent changed');
+                }
                 const statusEl = document.getElementById('agent-status');
                 if (statusEl) statusEl.textContent = '⟳ Switching…';
                 try {
@@ -4680,6 +4683,7 @@ connectAiradio();
                 this._voiceActive = false;  // Mark call as ended — prevents safety-net restart
                 this._greetingInFlight = false;
                 this._heldSpeech = [];      // never sent after hang-up
+                this.dropWaiting('call ended');
                 this._ttsPlaying = false;
                 if (this._ttsGuardTimer) { clearTimeout(this._ttsGuardTimer); this._ttsGuardTimer = null; }
                 // Abort any in-flight fetch so streaming stops immediately
@@ -4853,6 +4857,22 @@ connectAiradio();
                 this._flushAfterRun();
             }
 
+            // A ticket for a message handed to /interject: void once what waits has been dropped.
+            _waitTicket() {
+                const at = this._drops || 0;
+                return () => at === (this._drops || 0);
+            }
+
+            // Drop everything that waits to be sent, including answers still on their way. The one
+            // place for it: a call ended, or the agent or the session changed.
+            dropWaiting(why) {
+                this._drops = (this._drops || 0) + 1;
+                if (this._afterRunTimer) { clearTimeout(this._afterRunTimer); this._afterRunTimer = null; }
+                const n = this._afterRun ? this._afterRun.length : 0;
+                this._afterRun = [];
+                if (n) ActionConsole.addEntry('system', `Not sent (${why}): ${n} waiting message(s)`);
+            }
+
             _flushAfterRun() {
                 if (this._afterRunTimer) { clearTimeout(this._afterRunTimer); this._afterRunTimer = null; }
                 if (!this._afterRun || this._afterRun.length === 0) return;
@@ -4940,11 +4960,14 @@ connectAiradio();
                         // Agent working silently → INTERJECT (smart routing)
                         // Server classifies as context/steer/fast_lane and routes accordingly
                         console.log(`🔀 INTERJECT: "${text.substring(0,50)}" into active run`);
+                        const stillWanted = this._waitTicket();
                         fetch(`${this.config.serverUrl}${convPath('interject')}`, {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ message: text, source: 'clawdbot-sendMessage' }),
                         }).then(r => r.json()).then(data => {
+                            // Hung up (or switched) since: an undelivered message is dropped, not sent.
+                            if (data && data.delivered === false && !stillWanted()) return;
                             // delivered:false = the server could not hand it to the running
                             // turn (the gateway has no steer). It used to answer "queued" and
                             // the words were lost (test-dev 2026-12-05 16:36Z). Send it as the
@@ -7134,6 +7157,7 @@ connectAiradio();
             }
 
             disconnect() {
+                ModeManager?.clawdbotMode?.dropWaiting('call ended');
                 this.stt.stop();
                 this.stopAnalyserAnimation();
                 this.isConnected = false;
@@ -7179,6 +7203,7 @@ connectAiradio();
                     } else {
                         // Agent working silently → INTERJECT (smart routing)
                         console.log(`🔀 INTERJECT: "${transcript.substring(0,50)}" into active run`);
+                        const stillWanted = ModeManager?.clawdbotMode?._waitTicket() || (() => true);
                         fetch(`${this.config.serverUrl}${convPath('interject')}`, {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
@@ -7187,9 +7212,11 @@ connectAiradio();
                             // delivered:false = the server handed it to nobody. Send it as the next
                             // turn once this stream is closed; it is already on screen.
                             if (data && data.delivered === false) {
-                                const send = () => this._fetchAbortController
-                                    ? setTimeout(send, 300)
-                                    : ModeManager?.clawdbotMode?._queueAfterRun(transcript, { skipDisplay: true });
+                                const send = () => {
+                                    if (!stillWanted()) return;   // hung up (or switched) since
+                                    if (this._fetchAbortController) return setTimeout(send, 300);
+                                    ModeManager?.clawdbotMode?._queueAfterRun(transcript, { skipDisplay: true });
+                                };
                                 send();
                                 return;
                             }
@@ -10827,6 +10854,7 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
             },
 
             async resetSession() {
+                window.ModeManager?.clawdbotMode?.dropWaiting('session reset');
                 try {
                     const resp = await fetch(`${CONFIG.serverUrl}/api/session/reset`, { method: 'POST' });
                     const data = await resp.json();

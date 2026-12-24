@@ -4890,11 +4890,15 @@ def conversation_interject():
             # Collect the fast lane response (with timeout)
             _fast_text = ''
             _fast_done = False
+            _fast_acted = False
             _fast_start = time.time()
             while time.time() - _fast_start < 15:
                 try:
                     ev = _fq.get(timeout=1)
-                    if ev.get('type') == 'delta':
+                    if ev.get('type') == 'action':
+                        if (ev.get('action') or {}).get('type') in ('tool', 'subagent'):
+                            _fast_acted = True
+                    elif ev.get('type') == 'delta':
                         _fast_text += ev.get('text', '')
                     elif ev.get('type') == 'text_done':
                         if ev.get('response'):
@@ -4904,8 +4908,9 @@ def conversation_interject():
                 except Exception:
                     continue
 
-            # No answer (empty, or not finished in time): say so, or the words are lost.
-            if not _fast_done or not _fast_text.strip():
+            # No text and no tool run: nothing a second send could repeat, so say it was not
+            # delivered, or the words are lost. After a tool run a second send could act twice.
+            if not _fast_text.strip() and not _fast_acted:
                 logger.info(
                     f"### INTERJECT [fast_lane] session={fast_session_key} action=not_delivered "
                     f"source={source} ({'empty answer' if _fast_done else 'timed out'})"
