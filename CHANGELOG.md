@@ -7,6 +7,14 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 ## [Unreleased]
 
+- Voice: when the assistant's gateway is busy, nothing is spoken and your words are sent again after 5, 15 and 30
+  seconds; when it is down, the other model answers.
+- Connectors: an answer that carries words about an error is reported as a failed call.
+- Uploads and pages: the bulk uploader and the image splitter show a file as saved only when the server's answer says so;
+  website setup and the desktop say that a picture is going up; the sign-in message also fits a visitor who was not
+  signed in before.
+- Ready-made pages: every field, list and button has a name, some technical words are now plain ones, and on narrow
+  phones Download and Save stay inside their card.
 - Several windows behind one address can open the app at the same time: its own files have a limit of their own
   (3000 a minute); `RATELIMIT_DEFAULT` still applies to everything else.
 - Push-to-talk with the speech inputs `groq`, `deepgram-batch` and `external`: one hold is one message, also with a pause
