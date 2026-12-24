@@ -193,6 +193,26 @@ def _safe_file(rel: str) -> Path | None:
     return cur if cur.is_file() else None
 
 
+def _module_text(rel: str) -> str | None:
+    f = _safe_file(rel)
+    try:
+        return f.read_text(encoding='utf-8') if f and f.suffix.lower() in ('.js', '.mjs') else None
+    except (OSError, UnicodeError):
+        return None
+
+
+def _with_preload(html: str) -> str:
+    """The page with one modulepreload line per script it needs before it can run (services/hub_preload.py), so the
+    browser asks for them together. Any trouble leaves the page as it was: it loads without the lines."""
+    try:
+        from services import hub_preload
+        lines = hub_preload.links(str(HUB_DIR), html, '/hub/', _module_text, lambda rel: _safe_file(rel) is not None)
+    except Exception as exc:                       # noqa: BLE001 -- the preload is only a speed-up
+        logger.warning('hub: no script preload (%s)', type(exc).__name__)
+        return html
+    return html.replace('</head>', lines + '</head>', 1)
+
+
 def _boot_block() -> str:
     pin = _pin()
     cfg = {
@@ -226,7 +246,7 @@ def hub_index():
     if '<head>' not in html:
         return jsonify({'error': 'The vendored Hub index.html has no <head>', 'code': 'hub_broken'}), 500
     html = html.replace('<head>', '<head>\n' + _boot_block(), 1)
-    return _no_store(Response(html, mimetype='text/html'))
+    return _no_store(Response(_with_preload(html), mimetype='text/html'))
 
 
 @hub_bp.get('/hub/version.json')
