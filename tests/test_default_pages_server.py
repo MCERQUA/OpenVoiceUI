@@ -97,6 +97,42 @@ def test_photos_removed_at_the_same_moment_are_all_removed(album):
     assert [(e['id'], e['photo_count']) for e in json.loads((root / 'index.json').read_text())] == [('a1', 0)]
 
 
+def test_three_removals_at_once_keep_the_whole_record(album):
+    app, _, path = album
+    start = json.dumps({'id': 'a1', 'name': 'Example job', 'photos': [{'id': f'p{n}', 'type': 'photo'} for n in range(9)]})
+    for round_no in range(25):
+        path.write_text(start)        # small: all of it fits in the write buffer
+        barrier = threading.Barrier(3)
+        codes = []
+
+        def remove(n):
+            client = app.test_client()
+            barrier.wait()
+            codes.append(client.delete(f'/api/capture/albums/a1/photos/p{n}').status_code)
+
+        jobs = [threading.Thread(target=remove, args=(n,)) for n in range(3)]
+        for job in jobs:
+            job.start()
+        for job in jobs:
+            job.join(30)
+        photos = json.loads(path.read_text() or '{}').get('photos', [])
+        assert codes == [200] * 3, round_no
+        assert [(p['id'], p.get('deleted', False)) for p in photos] == [(f'p{n}', n < 3) for n in range(9)], round_no
+
+
+@pytest.mark.parametrize('case', ['a loop', 'half a character'])
+def test_a_record_that_cannot_be_written_stays_as_it_was(album, case):
+    _, _, path = album
+    before = path.read_bytes()
+    with pytest.raises(ValueError):
+        with capture._locked_json(path) as (data, _):
+            if case == 'a loop':
+                data['self'] = data
+            else:
+                data['name'] = '\ud800'
+    assert path.read_bytes() == before
+
+
 def test_a_photo_that_is_not_there(album):
     app, root, _ = album
     assert app.test_client().delete('/api/capture/albums/a1/photos/nope').status_code == 404

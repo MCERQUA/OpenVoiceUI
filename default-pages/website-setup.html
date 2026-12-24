@@ -2942,14 +2942,27 @@ async function addToQueue(){
 // NOTE: kept synchronous on purpose — inline onclick handlers invoke this and
 // we need the confirm + local UI reset to always run even if the server POST
 // fails or auth is missing.
+let _keptBeforeClear=null;   // the last answers that were cleared
+function _holdsAnswers(value,blank){
+  if(value===null||value===undefined||value===''||value===false)return false;
+  if(Array.isArray(value))return value.length>0&&JSON.stringify(value)!==JSON.stringify(blank);
+  if(typeof value==='object')return Object.keys(value).some(k=>_holdsAnswers(value[k],blank?blank[k]:undefined));
+  return value!==blank;
+}
 function resetForm(){$('resetDlg').classList.add('on')}
 function closeReset(){$('resetDlg').classList.remove('on')}
 function doReset(){
   closeReset();
   try{
     // keep what is about to be cleared: in memory for Undo, on the server for later
-    const before=JSON.parse(JSON.stringify(formData));
-    authPost('/api/canvas/data/website-creator-previous.json',before).catch(()=>{});
+    // a form that is already blank keeps the copy from the first clear
+    const now=JSON.parse(JSON.stringify(formData));
+    const answers=_holdsAnswers(now,_defaultFormData());
+    const before=answers||!_keptBeforeClear?now:_keptBeforeClear;
+    if(answers){
+      _keptBeforeClear=now;_templateBefore=null;
+      authPost('/api/canvas/data/website-creator-previous.json',now).catch(()=>{});
+    }
     // Reset data
     formData=JSON.parse(JSON.stringify(_defaultFormData()));
     // Clear build state
@@ -2997,7 +3010,6 @@ function _persistReset(){
   // Persist the cleared state to the server so it survives a reload.
   // Without this, the server still has the old draft and loadData() restores it.
   _resetSaved=Promise.resolve().then(async()=>{
-    _templateBefore=null;
     if(!_loaded){   // never write over answers this page has not seen
       _showSaved(false,'Cleared here only: your saved answers were not loaded');
       return;
@@ -3005,7 +3017,8 @@ function _persistReset(){
     try{
       try{
         const old=await authGet('/api/canvas/data/selected-design-template.json');
-        if(old.ok)_templateBefore=await old.json();
+        const chosen=old.ok?await old.json():null;
+        if(chosen&&!chosen.cleared)_templateBefore=chosen;   // a second clear reads the first one's mark
       }catch(e){}
       await _replaceRecord();
       const t=await authPost('/api/canvas/data/selected-design-template.json',{cleared:true,clearedAt:new Date().toISOString()});

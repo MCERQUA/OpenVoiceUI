@@ -1028,15 +1028,17 @@ function removePhotos(ids) {
   const gone = albumPhotos.filter(p => ids.includes(p.id));
   const before = albumPhotos.slice();
   albumPhotos = albumPhotos.filter(p => !ids.includes(p.id));
-  pendingRemove = { albumId, ids: gone.map(p => p.id), timer: setTimeout(commitRemove, 8000) };
-  showPhotos();
-  toast('undo', `Removed ${gone.length} photo${gone.length === 1 ? '' : 's'}`, () => {
+  const undo = () => {
     if (!pendingRemove) return;
     clearTimeout(pendingRemove.timer);
     pendingRemove = null;
     if (currentAlbum && currentAlbum.id === albumId) { albumPhotos = before; showPhotos(); }
     toast('ok', 'Put back');
-  });
+  };
+  pendingRemove = { albumId, before, undo, ids: gone.map(p => p.id), timer: setTimeout(commitRemove, 8000) };
+  showPhotos();
+  // nothing is removed yet: that word waits for the server's answer
+  toast('undo', `Removing ${gone.length} photo${gone.length === 1 ? '' : 's'}`, undo);
 }
 async function commitRemove() {
   const job = pendingRemove;
@@ -1045,9 +1047,22 @@ async function commitRemove() {
   clearTimeout(job.timer);
   // every request leaves at once: when the page is closing there is no later turn to send the next one
   const sent = job.ids.map(pid => apiFetch(`${API}/albums/${job.albumId}/photos/${pid}`, { method: 'DELETE', keepalive: true })
-    .then(r => r.ok, () => false));
-  const failed = (await Promise.all(sent)).filter(ok => !ok).length;
-  if (failed) toast('err', `${failed} photo${failed === 1 ? '' : 's'} could not be removed. Open the album again to see them.`);
+    .then(r => r.ok ? 0 : r.status, () => -1));
+  const answers = await Promise.all(sent);
+  const kept = job.ids.filter((pid, i) => answers[i] !== 0);
+  const later = pendingRemove ? pendingRemove.undo : undefined;   // a newer removal still waiting keeps its Undo
+  if (!kept.length) {
+    if (!later) toast('ok', `Removed ${job.ids.length} photo${job.ids.length === 1 ? '' : 's'}`);
+    return;
+  }
+  if (currentAlbum && currentAlbum.id === job.albumId) {
+    // the server still has these, so they come back into view, in their old places
+    albumPhotos = job.before.filter(p => kept.includes(p.id) || albumPhotos.some(q => q.id === p.id))
+      .concat(albumPhotos.filter(q => !job.before.some(p => p.id === q.id)));
+    showPhotos();
+  }
+  const what = `${kept.length} photo${kept.length === 1 ? '' : 's'} could not be removed`;
+  toast('err', answers.includes(401) ? `Your sign-in ran out: ${what}. Sign in again.` : `${what}.`, later);
 }
 window.addEventListener('pagehide', commitRemove);
 function showPhotos() {

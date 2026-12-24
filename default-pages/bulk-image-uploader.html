@@ -714,13 +714,14 @@ function addQI(id,name,size,c,file){
 
 function setQI(id,pct,st,msg,res){
   const b=$('qb'+id),s=$('qs'+id);if(!b||!s)return;
+  const row=$('qi'+id);if(row)row.classList.toggle('failed',st==='err');
   if(st==='up'){b.style.width=pct+'%';b.className='qi-bar-f';s.textContent=pct+'%';s.className='qi-st up'}
   else if(st==='dl'){b.style.width='50%';s.textContent='Fetching';s.className='qi-st up'}
   else if(st==='ok'){
     b.style.width='100%';b.className='qi-bar-f ok';s.textContent='Done';s.className='qi-st ok';
     const el=$('qi'+id);if(el&&res){const a=el.querySelector('.q-btn');if(a){const b=document.createElement('button');b.className='q-btn';b.title='Copy link';b.setAttribute('aria-label','Copy link');b.innerHTML='<svg viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';b.onclick=()=>cpUrl(res.url);a.replaceWith(b)}}
   }
-  else if(st==='err'){b.style.width='100%';b.className='qi-bar-f err';s.textContent='Failed';s.className='qi-st err';$('qe'+id).textContent=msg||'The upload did not finish.';$('qi'+id).classList.add('failed')}
+  else if(st==='err'){b.style.width='100%';b.className='qi-bar-f err';s.textContent='Failed';s.className='qi-st err';$('qe'+id).textContent=msg||'The upload did not finish.'}
   updQCt();
 }
 

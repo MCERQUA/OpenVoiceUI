@@ -94,9 +94,14 @@ def _locked_json(path, default=None):
         raw = fd.read()
         data = json.loads(raw) if raw.strip() else (default if default is not None else {})
         yield data, fd
+        # build the text first: a value that cannot be written leaves the old record as it was
+        text = json.dumps(data, indent=2, default=str, ensure_ascii=False)
+        text.encode('utf-8')
         fd.seek(0)
         fd.truncate()
-        json.dump(data, fd, indent=2, default=str, ensure_ascii=False)
+        fd.write(text)
+        fd.flush()                # out of Python's buffer before the lock is let go
+        os.fsync(fd.fileno())
     finally:
         fcntl.flock(fd, fcntl.LOCK_UN)
         fd.close()

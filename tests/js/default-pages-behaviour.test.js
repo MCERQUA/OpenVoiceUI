@@ -234,8 +234,56 @@ ${['_replaceRecord', '_showSaved', '_persistReset'].map(n => fn(html, n)).join('
   }
 }
 
+function uploadRow() {
+  const html = read('bulk-image-uploader.html');
+  const page = standIn();
+  const { setQI } = build({ $: page.get, updQCt: () => {} }, fn(html, 'setQI'), 'setQI');
+  setQI(1, 0, 'err', 'Not sent');
+  const red = page.get('qi1').classList.contains('failed');
+  setQI(1, 40, 'up');
+  const again = page.get('qi1').classList.contains('failed');
+  setQI(1, 100, 'ok');
+  check('uploader: a row is marked failed only while it is failed',
+    red && !again && !page.get('qi1').classList.contains('failed'), `${red} ${again}`);
+}
+
+async function clearTwice() {
+  const html = read('website-setup.html');
+  const page = standIn(), posts = [], undos = [];
+  const app = build({
+    $: page.get, authPost: async (address, body) => { posts.push([address, JSON.stringify(body)]); return answer(200, {}); },
+    closeReset: () => {}, populateUI: () => {}, renderStitchState: () => {}, hideBuildPanel: () => {}, toast: () => {},
+    offerUndo: (text, back) => undos.push(back), _persistReset: () => {}, _undoReset: () => {}, console: { error() {} },
+  }, `let formData, _buildProject, _consoleLastLineCount, _pollInterval = null, saveTimer = null, _keptBeforeClear = null, _templateBefore = null;
+${['_defaultFormData', '_holdsAnswers', 'doReset'].map(n => fn(html, n)).join('\n')}
+formData = _defaultFormData(); formData.basics.businessName = 'Example Bakery';
+const read = () => formData;`, 'doReset, read');
+  app.doReset();
+  app.doReset();
+  const kept = posts.filter(p => p[0].endsWith('website-creator-previous.json'));
+  check('clear twice: the kept copy is written once, with the answers', kept.length === 1 && kept[0][1].includes('Example Bakery'),
+    kept.length);
+  undos[undos.length - 1]();
+  check('clear twice: Undo still brings the answers back', app.read().basics.businessName === 'Example Bakery',
+    app.read().basics.businessName);
+
+  const marks = [{ slug: 'calm-blue' }, { cleared: true }];
+  const cleared = build({
+    $: page.get, formData: {}, authGet: async () => answer(200, marks.shift()),
+    authPost: async () => answer(200, { ok: true, replaced: true }),
+  }, `let _loaded = true, _templateBefore = null, _resetSaved = Promise.resolve();
+${['_replaceRecord', '_showSaved', '_persistReset'].map(n => fn(html, n)).join('\n')}
+const template = () => _templateBefore;`, '_persistReset, template');
+  cleared._persistReset();
+  await settle();
+  cleared._persistReset();
+  await settle();
+  check('clear twice: the chosen template is still there for Undo', (cleared.template() || {}).slug === 'calm-blue',
+    JSON.stringify(cleared.template()));
+}
+
 (async () => {
-  for (const part of [gridOrder, imageStudio, albums, voices, names, explorer, clearForm]) {
+  for (const part of [gridOrder, imageStudio, albums, voices, names, explorer, clearForm, uploadRow, clearTwice]) {
     try { await part(); } catch (e) { check(`${part.name} ran`, false, e.stack); }
   }
   console.log(failed ? `${failed} failed` : 'all passed');

@@ -91,6 +91,8 @@ const server = http.createServer((req, res) => {
     await sleep(400);
     check('removing hides the photos at once', (await count(page)) === '7 photos', await count(page));
     check('nothing is sent to the server yet', deletes.length === 0, deletes.join());
+    const early = await page.evaluate(() => document.getElementById('toastMsg').textContent);
+    check('nothing is called removed before the server answers', /^Removing 2 photos$/.test(early), early);
     check('an Undo button of touch size is offered', await undoShown(page), 'no button');
     await page.evaluate(() => { const b = document.querySelector('#toast button'); if (b) b.click(); });
     check('Undo puts them back', (await count(page)) === '9 photos', await count(page));
@@ -100,8 +102,10 @@ const server = http.createServer((req, res) => {
     await remove(page, ['p1', 'p2']);
     await page.evaluate(() => openAlbumDetail('a1'));
     check('opening the album again within the Undo time does not bring them back', (await count(page)) === '7 photos', await count(page));
-    await sleep(8600);
+    await sleep(9600);
     check('without Undo the two chosen photos are removed', deletes.slice().sort().join() === 'p1,p2', deletes.join());
+    const late = await page.evaluate(() => document.getElementById('toastMsg').textContent);
+    check('after the answer it says removed', /^Removed 2 photos$/.test(late), late);
     await page.evaluate(() => openAlbumDetail('a1'));
     check('a removed photo stays gone when the album is opened later', (await count(page)) === '7 photos', await count(page));
     await page.close();
@@ -114,14 +118,24 @@ const server = http.createServer((req, res) => {
     check('leaving the page removes every chosen photo', deletes.slice().sort().join() === ALL.join(), `${deletes.length} of 9: ${deletes.join()}`);
     await page.close();
 
-    page = await open(500);
+    page = await open();
     await remove(page, ['p1', 'p2']);
-    await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+    await remove(page, ['p3']);      // sends the first two, holds the third
     await sleep(1600);
-    const said = await page.evaluate(() => document.getElementById('toastMsg').textContent);
-    check('a refused removal is said out loud', /2 photos could not be removed/.test(said), said);
-    check('no browser pop-up appeared', dialogs === 0, dialogs);
+    check('an earlier answer does not take away the Undo of a newer removal', await undoShown(page), 'no button');
     await page.close();
+
+    for (const [status, words] of [[500, /^2 photos could not be removed\.$/], [401, /sign-in ran out: 2 photos could not be removed/]]) {
+      page = await open(status);
+      await remove(page, ['p1', 'p2']);
+      await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+      await sleep(1600);
+      const said = await page.evaluate(() => document.getElementById('toastMsg').textContent);
+      check(`a removal refused with ${status} is said out loud`, words.test(said), said);
+      check(`photos refused with ${status} come back into view`, (await count(page)) === '9 photos', await count(page));
+      await page.close();
+    }
+    check('no browser pop-up appeared', dialogs === 0, dialogs);
   } finally { await browser.close(); server.close(); }
   console.log(failed ? `${failed} failed` : 'all passed');
   process.exit(failed ? 1 : 0);
