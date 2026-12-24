@@ -95,8 +95,11 @@ def test_links_in_the_list_open_for_a_day_and_a_named_story_keeps_the_long_one(s
     assert named[0]["signed_url_ttl_s"] == first["signed_url_ttl_s"] > 7 * 86400
     assert _expires_in(named[0]["signed_url"]) > 7 * 86400
 
-    missing = story_app.get("/api/tts/stories", query_string={"file": "not-there.mp3"}, headers=key)
-    assert missing.status_code == 404 and b"sig=" not in missing.data
+    # `file` only picks a saved row by its exact name: a path, or another file of that folder, gets no link
+    for other in ("not-there.mp3", "manifest.json", "../voice-stories/" + first["filename"],
+                  "./" + first["filename"], "/etc/passwd"):
+        missing = story_app.get("/api/tts/stories", query_string={"file": other}, headers=key)
+        assert missing.status_code == 404 and b"sig=" not in missing.data, other
     assert story_app.get("/api/tts/stories", query_string={"file": first["filename"]}).status_code == 401
 
 
