@@ -1180,7 +1180,7 @@ def serve_emulator(filepath):
 #   signature  — ?exp=&sig= minted by services/upload_links.py with this instance's UPLOADS_SIGNING_KEY
 #   agent_key  — the internal X-Agent-Key header matching AGENT_API_KEY (same check as app.require_auth)
 #   upload_cookie — the owner-media grant a verified private-page serve (or the shell) sets (UPLOAD_ASSET_COOKIE)
-#   public_page — the file is embedded by a page served WITHOUT a session (is_public or an OS page): /uploads/ media
+#   public_page — the file is embedded by a page served WITHOUT a session (is_public): /uploads/ media
 #                 follows its page's is_public, like the /pages/ asset gate (routes/canvas.py public_upload_refs).
 #                 Single files only: never the listing, never an always-private area or a dotfile/sidecar.
 #                 The one exception is uploads/sms/ (inbound MMS): upload_cookie and public_page apply there too

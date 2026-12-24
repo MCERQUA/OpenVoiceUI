@@ -7,9 +7,8 @@ tenant's full page inventory. They now take ``_private_canvas_api_denied`` (the 
 already used): CANVAS_REQUIRE_AUTH off -> open, else the tenant's agent key or a verified Clerk session (Bearer
 header or ``__session`` cookie).
 
-What must stay anonymous, and is asserted here: the OS shell pages (``/pages/desktop.html`` loads inside the
-signed-in app's iframe and fetches its state with the same-origin cookie), ``is_public`` pages, and the audited
-public ``_data`` files. These tests run with the app gate ENFORCED (Clerk key set), as hosted tenants do.
+What must stay anonymous, and is asserted here: ``is_public`` pages and the audited public ``_data`` files. The
+desktop page needs the sign-in like a private page: it is the owner's own screen. These tests run with the app gate ENFORCED (Clerk key set), as hosted tenants do.
 """
 import json
 import os
@@ -167,11 +166,12 @@ def test_page_metadata_writes_still_need_auth(canvas_env, app_client):
 
 # ── what must stay anonymous ────────────────────────────────────────────────────────────────────────────────────
 
-def test_desktop_shell_page_still_anonymous(canvas_env, app_client):
+def test_desktop_shell_page_needs_a_sign_in(canvas_env, app_client):
     with _clerk_accepts('good-token'):
         r = app_client.get('/pages/desktop.html')
-    assert r.status_code == 200
-    assert b'desktop shell' in r.data
+        owner = app_client.get('/pages/desktop.html', headers={'Authorization': 'Bearer good-token'})
+    assert r.status_code == 401 and b'desktop shell' not in r.data
+    assert owner.status_code == 200 and b'desktop shell' in owner.data
 
 
 def test_public_page_and_its_needs_still_anonymous(canvas_env, app_client):

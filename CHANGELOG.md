@@ -108,6 +108,14 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 - The list of saved voice recordings needs a sign-in or the agent's key, like the recordings themselves.
 - The app now gives its sign-in pass only to its own pages, and only they can ask it for something: an outside website shown
   in the canvas gets no pass and no answer. The server's own event file counts how often one is shown, by its domain only.
+- Where login is required, the desktop, the file explorer and the terminal need the same sign-in as a private page. When
+  the app's frame asks for one of them, or for any private page, a moment too early or just after a phone woke up, it
+  waits for the fresh sign-in and opens the page without a click, with its query and #... part; the whole app is no
+  longer loaded inside its own frame. Without login (the self-hosted default) nothing changes.
+- After the sign-in the app always stays on its own address.
+- A page inside a page gets the fresh sign-in too. "Please sign in again" is shown only when nobody is signed in; else the
+  waiting page offers "Try again". A program that comes with a key gets 401 on the desktop, the file explorer and the
+  terminal. Without a sign-in, `/pages/<name>` answers the same for every name that is not a public page.
 - A ready-made page that carries your own changes (an arranged desktop, a tool your agent improved) stays as it is
   when an update brings a new version; unchanged pages go on being updated. The platform admin can list the pages
   that were left alone.

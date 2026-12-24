@@ -55,14 +55,15 @@ from services.safe_open import (
     read_fd as safe_read_fd, split_rel as safe_split_rel, write_beneath as safe_write_beneath)
 CANVAS_SSE_PORT = int(os.getenv('CANVAS_SSE_PORT', '3030'))
 CANVAS_SESSION_PORT = int(os.getenv('CANVAS_SESSION_PORT', '3002'))
+from services.waiting_page import signed_out_page
 from services.events_file import EVENTS_PATH as _EVENTS_PATH  # server-private, not /tmp
 BRAIN_EVENTS_PATH = Path(_EVENTS_PATH)
 # Self-hosted installs: auth is disabled by default. Set CANVAS_REQUIRE_AUTH=true to enable Clerk JWT checks.
 CANVAS_REQUIRE_AUTH = os.getenv('CANVAS_REQUIRE_AUTH', 'false').lower() == 'true'
 
 # Embedded-resource types under /pages/. DEFAULT-DENY (2026-11-21, mesh SEC-094): with CANVAS_REQUIRE_AUTH on, a file
-# of one of these types is served WITHOUT a session only when a PUBLIC page (or an OS page, which is served without
-# a session) references it -- the asset follows its page's is_public. Anything else needs the same session as a
+# of one of these types is served WITHOUT a session only when a PUBLIC page references it -- the asset follows
+# its page's is_public. Anything else needs the same session as a
 # private page. Until 2026-11-21 every file of these types was open to anyone with the URL, so a private page's
 # images were readable signed-out (measured: 200 for png/jpg/webp/svg/js/css/mp4 on test-dev and :latest).
 # Every OTHER non-.html file under /pages/ (page backups, .htm, .json/.md/.txt/.pdf, no extension) needs a session
@@ -73,7 +74,8 @@ _CANVAS_OPEN_ASSET_EXTS = frozenset({
     'mp3', 'wav', 'ogg', 'oga', 'm4a', 'aac', 'flac', 'opus', 'mp4', 'webm', 'mov', 'm4v', 'vtt',
     'glb', 'gltf', 'wasm', 'webmanifest',
 })
-# OS pages are served without a session (see canvas_pages_proxy), so the assets they name are open too.
+# The app's own screens, shown in its canvas frame. They need the same sign-in as a private page; without one they,
+# like any private page asked for in a frame, get the small waiting page of services/waiting_page.py.
 _CANVAS_OS_PAGES = frozenset({'desktop.html', 'file-explorer.html', 'terminal.html'})
 
 CATEGORY_KEYWORDS = {
@@ -1111,13 +1113,13 @@ def _resolve_asset_ref(token, base_dir):
 
 
 def _public_page_files(manifest):
-    """Canvas-pages-relative filenames of pages served WITHOUT a session (is_public pages + OS pages).
+    """Canvas-pages-relative filenames of pages served WITHOUT a session (is_public pages).
 
     Same rule as the page gate in canvas_pages_proxy, which decides by the URL's stem: the public file is
     '<page_id>.html'. Never the manifest's 'filename' field -- the manifest is agent-writable, and a public entry
     whose filename named a PRIVATE page would open that page's assets while the page itself stayed private.
     """
-    names = set(_CANVAS_OS_PAGES)
+    names = set()
     for page_id, meta in (manifest.get('pages') or {}).items():
         page_id = str(page_id)
         if not page_id or '/' in page_id or '\\' in page_id or page_id.startswith('.'):
@@ -1325,11 +1327,11 @@ def _page_view_gate(path: str, redirect_html: bool = True):
 
     Single source of truth for "may this caller see this page's HTML": /pages/<page>.html AND every route that
     returns a page's content another way (its version history, 2026-11-27) call this, so the page and its
-    history are refused or allowed together. CANVAS_REQUIRE_AUTH off (self-hosted default) -> open. OS pages
-    -> open (loaded in the app's own iframe). A page whose manifest entry (keyed by stem) says is_public -> open.
-    Anything else -- including an id with no manifest entry -- needs a verified Clerk session.
+    history are refused or allowed together. CANVAS_REQUIRE_AUTH off (self-hosted default) -> open. A page
+    whose manifest entry (keyed by stem) says is_public -> open. Anything else -- including an id with no
+    manifest entry, and the app's own screens (_CANVAS_OS_PAGES) -- needs a verified Clerk session.
     """
-    if not CANVAS_REQUIRE_AUTH or path in _CANVAS_OS_PAGES:
+    if not CANVAS_REQUIRE_AUTH:
         return None, None
     page_id = Path(path).stem
     manifest = load_canvas_manifest()
@@ -1345,9 +1347,8 @@ def _page_view_gate(path: str, redirect_html: bool = True):
     user_id = verify_clerk_token(token) if token else None
     if not user_id:
         logger.warning('[canvas-auth] DENIED page=%s (no valid token)', path)
-        if redirect_html and request.headers.get('Accept', '').startswith('text/html'):
-            return redirect('/?redirect=/pages/' + path), None
-        return ('Unauthorized', 401), None
+        answer = signed_out_page(path.lower() in _CANVAS_OS_PAGES) if redirect_html else None
+        return (('Unauthorized', 401) if answer is None else answer), None
     return None, user_id
 
 
@@ -1402,17 +1403,10 @@ def canvas_pages_proxy(path):
         return redirect(_ext_redirect[0], code=_ext_redirect[1])
     try:
         # Auth check — only when explicitly enabled (opt-in for self-hosted deployments)
-        # Non-HTML assets (images, icons, CSS) are open ONLY when a public/OS page references them (below)
-        # Skip auth for OS infrastructure pages (desktop, file-explorer) — they are loaded
-        # inside the app's own iframe and the parent page already handled authentication.
-        # The iframe may not have the Clerk __session cookie on cross-subdomain visits.
+        # Non-HTML assets (images, icons, CSS) are open ONLY when a public page references them (below)
         _is_html = path.endswith('.html')
-        # monaco-editor.html removed 2026-08-20 with the page itself (retired to
-        # default-pages/retired/). This set SKIPS AUTH, so a stale entry for a page we no
-        # longer ship is a latent hole: anything later dropped at that filename in a
-        # tenant's canvas-pages would serve unauthenticated.
-        _OS_PAGES = _CANVAS_OS_PAGES
         _viewer_id = None   # set when the private-page gate below verified a session
+        _closed = False     # a file without an extension, asked for without a session
         # _data/ under /pages/ bypasses the *.html gate entirely -- gate it here too.
         if CANVAS_REQUIRE_AUTH and (path.startswith('_data/') or '/_data/' in path):
             denied = _canvas_data_denied(path)
@@ -1440,15 +1434,17 @@ def canvas_pages_proxy(path):
                         if request.headers.get('Accept', '').startswith('text/html'):
                             return redirect('/?redirect=/pages/' + path)
                         return denied
+            elif '.' not in _name:
+                # A short page address or a file without an extension. Without a session such a file is not served,
+                # and the address is answered below by the page's own rule, whether the file is there or not.
+                _closed = _canvas_data_denied(path) is not None
             else:
                 _target = _safe_canvas_path(str(CANVAS_PAGES_DIR), path)
-                # A slug-only URL that is not a file falls through to the .html redirect below, where the
-                # page's own is_public gate applies. Anything that IS a file needs a session.
                 if _ext or (_target is not None and _target.is_file()):
                     denied = _canvas_data_denied(path)
                     if denied:
                         return denied
-        if CANVAS_REQUIRE_AUTH and _is_html and path not in _OS_PAGES:
+        if CANVAS_REQUIRE_AUTH and _is_html:
             # The page's is_public decision lives in _page_view_gate, shared with its version history.
             denied, _viewer_id = _page_view_gate(path)
             if denied is not None:
@@ -1461,10 +1457,16 @@ def canvas_pages_proxy(path):
         # Slug-only URLs (no extension): redirect to .html so shared client links work.
         # is_file(), not exists(): a DIRECTORY with the same name as a page (pages/foo/ beside foo.html) used to
         # block this redirect and then 500 on open() ('Is a directory'). Measured on one tenant 2026-10-26.
-        if not resolved.is_file() and not path.endswith('.html') and '.' not in Path(path).name:
+        if (_closed or not resolved.is_file()) and not path.endswith('.html') and '.' not in Path(path).name:
+            # The page's own rule first: without a sign-in only a public page's address is answered differently.
+            denied, _ = _page_view_gate(path + '.html')
+            if denied is not None:
+                return denied
             html_resolved = _safe_canvas_path(str(CANVAS_PAGES_DIR), path + '.html')
             if html_resolved and html_resolved.is_file():   # same rule as the outer checks (review, PR #561)
                 return redirect('/pages/' + path + '.html', code=301)
+            if _closed:
+                return 'Page not found', 404
         if resolved.is_file():
             # HTML files need custom processing (script stripping, CSS/error injection)
             # canvas-pages is agent-writable: read/serve from ONE no-follow open of

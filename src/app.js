@@ -3709,7 +3709,8 @@ connectAiradio();
                             new URLSearchParams(window.location.search).get('redirect'),
                             window.location.origin);
                         if (redirectTo) {
-                            window.location.href = redirectTo;
+                            // the browser carried the #... part of the address asked for over to this one
+                            window.location.href = redirectTo.includes('#') ? redirectTo : redirectTo + window.location.hash;
                         }
                     };
 
@@ -3863,13 +3864,18 @@ connectAiradio();
                 return Clerk.session?.getToken() ?? null;
             },
 
-            async _pushAuthTokenToCanvas() {
+            async _pushAuthTokenToCanvas(asker) {
                 // Push current Clerk JWT to the active canvas iframe via postMessage.
+                // A page that asks gets the answer itself, also one shown inside another of our pages,
+                // and learns when nobody is signed in.
                 // The injected canvas-auth-bridge script stores it as _canvasAuthToken.
                 // Only one of our own pages gets it, never an outside page (canvasFrame.js).
                 try {
                     const token = await Clerk.session?.getToken();
-                    if (token) postToCanvasPage({type: 'auth-token', token});
+                    const send = (message) => asker
+                        ? asker.postMessage(message, window.location.origin) : postToCanvasPage(message);
+                    if (token) send({type: 'auth-token', token});
+                    else if (asker && Clerk.loaded && !Clerk.session) send({type: 'auth-signed-out'});
                 } catch (e) { /* session may be gone */ }
             },
 
@@ -9034,7 +9040,7 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                             break;
                         case 'request-auth-token':
                             // Canvas page requesting a fresh Clerk JWT for API calls
-                            AuthModule._pushAuthTokenToCanvas();
+                            AuthModule._pushAuthTokenToCanvas(event.source);
                             break;
                         case 'menu':
                             CanvasControl.showMenu();
