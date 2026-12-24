@@ -22,6 +22,10 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
   A push is no longer lost after the device's clock is changed and the connection is renewed, and the second part of
   an answer can start the same song again.
 - The agent can read back the page data it saved, so it can update a saved list instead of being refused.
+- The app and the Hub open faster the second time: the browser keeps their scripts and styles and only asks
+  whether they changed; the Hub's files are also sent compressed. A new version still arrives at the first visit.
+- The Hub's first screen appears sooner on a slow connection: the page names the scripts it needs, so the browser asks
+  for them all at once.
 - Pictures and videos keep loading after the app is re-created: the key that signs their links is kept with the app's data.
 - A new version of a song that changes only later lines is no longer counted as ordering the same song again.
 - Saved keys and connected apps say what is true: a custom key, or a key no program loads yet, is shown as stored and
