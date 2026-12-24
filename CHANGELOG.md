@@ -7,6 +7,7 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 ## [Unreleased]
 
+- Addresses in the United States can be looked up through the free Census service (`/api/geo/census`), without a key.
 - Hub: a quote that a takeoff filled with measured surfaces, and that has no line items yet, shows them as a table
   (surface, material, thickness, net sq ft, board feet) under "Quantities, not priced yet".
 - Maps: the server can look up an address, the roof planes of a building and a satellite picture for a page
