@@ -636,3 +636,34 @@ def test_not_spam_cannot_reach_another_business_lead(client, owner, platform):
     assert client.post(f'{B}/lead/70/not-spam', json={}).status_code == 404
     assert platform.rows['70']['status'] == 'spam' and not platform.sent('PATCH')
     assert client.post(f'{B}/lead/60/not-spam?tenant=tenant-b', json={}).status_code == 400
+
+
+# ── the same Save twice (idempotency key) ─────────────────────────────────────
+def _save(client, key='lead-key-0001', name='Dan Twice'):
+    return client.post(f'{B}/lead', json={'idem': key, 'data': {'lead_source': 'phone call', 'name': name}})
+
+
+def test_the_same_key_sends_one_lead(client, owner, platform):
+    first, again = _save(client), _save(client)
+    assert (first.status_code, again.status_code) == (201, 200)
+    assert again.get_json()['id'] == first.get_json()['id'] and again.get_json()['replayed'] is True
+    assert len(platform.sent('POST')) == 1
+    other = _save(client, name='Somebody Else')
+    assert (other.status_code, other.get_json()['code']) == (409, 'idem_reused')
+    assert len(platform.sent('POST')) == 1
+
+
+def test_a_lead_whose_answer_was_lost_is_not_sent_again(client, owner, platform):
+    platform.mode = '500'
+    assert _save(client).status_code == 503
+    platform.mode = 'ok'
+    again = _save(client)
+    assert (again.status_code, again.get_json()['code']) == (409, 'maybe_saved')
+    assert len(platform.sent('POST')) == 1
+
+
+def test_a_lead_that_was_refused_may_be_sent_again(client, owner, platform):
+    platform.mode = 'refuse'
+    assert _save(client).get_json()['code'] == 'lead_system_refused'
+    platform.mode = 'ok'
+    assert _save(client).status_code == 201

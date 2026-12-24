@@ -264,7 +264,7 @@ def _status_ok(store, value):
                    fields=[{'field': 'status', 'problem': f'must be one of {", ".join(values)}'}])
 
 
-def create_lead(store, data, *, by, source=None, agent=False, sandbox=None) -> dict:
+def create_lead(store, data, *, by, source=None, agent=False, sandbox=None, idem=None) -> dict:
     tenant = tenant_for(store, sandbox=sandbox)
     store._writable()
     source = store.check_source(source, agent=agent)
@@ -287,18 +287,55 @@ def create_lead(store, data, *, by, source=None, agent=False, sandbox=None) -> d
                    fields=[{'field': 'name', 'problem': 'a lead needs a name, phone, email, address or request'}])
     if 'status' in clean:
         _status_ok(store, clean['status'])
+    slot = None if idem is None else store.idem_slot(COLLECTION, idem, clean)
+    if slot:
+        seen = _claim_idem(store, slot)
+        if seen:
+            return dict(get_lead(store, seen, sandbox=sandbox), replayed=True)
     body = {TO_PLATFORM[k]: v for k, v in clean.items()}
     if 'status' in body:
         body['status'] = STATUS_TO_PLATFORM.get(body['status'], body['status'])
     body['form_type'] = FORM_TYPE
     body['raw_data'] = {'via': FORM_TYPE, 'by': by, 'at': utcnow(),
                         'source': {k: source.get(k) for k in ('channel', 'ref') if source and source.get(k)}}
-    status, row = _call('POST', '/api/leads', tenant, body, timeout=WRITE_TIMEOUT_S)
+    try:
+        status, row = _call('POST', '/api/leads', tenant, body, timeout=WRITE_TIMEOUT_S)
+    except SchemaError as exc:
+        if slot and exc.code in ('lead_system_rejected', 'lead_system_refused'):
+            _release_idem(store, slot)            # a clear "no": nothing was saved, the same key may try again
+        raise
     if status not in (200, 201) or not _ours(row, tenant):
         logger.error('biz leads: create answered without this business\'s lead (status %s)', status)
         raise _err(503, 'lead_system_bad_answer', 'The lead system did not confirm the new lead; check the lead '
                                                   'list before sending it again')
-    return to_record(row)
+    record = to_record(row)
+    if slot:
+        with store._tx() as conn:
+            conn.execute('UPDATE meta SET value = ? WHERE key = ?', (json.dumps([record['id'], slot[1]]), slot[0]))
+    return record
+
+
+def _release_idem(store, slot):
+    with store._tx() as conn:
+        conn.execute('UPDATE meta SET value = ? WHERE key = ?', ('[]', slot[0]))
+
+
+def _claim_idem(store, slot):
+    """Take this create's idempotency key before the lead system is asked. Returns the lead id a first call made.
+
+    A key whose first call never came back stays taken: the lead may exist, so it is never sent twice."""
+    with store._tx() as conn:
+        row = conn.execute('SELECT value FROM meta WHERE key = ?', (slot[0],)).fetchone()
+        seen = json.loads(row[0]) if row else None
+        if seen is None or seen == []:
+            conn.execute('INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)', (slot[0], json.dumps([None, slot[1]])))
+            return None
+    first, fingerprint = seen
+    if fingerprint != slot[1]:
+        raise store.idem_reused(first)
+    if not first:
+        raise _err(409, 'maybe_saved', 'This lead may already be saved. Check the lead list before you add it again.')
+    return first
 
 
 def update_lead(store, rid, patch, *, expected_version, by, source=None, agent=False, clear=None,

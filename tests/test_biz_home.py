@@ -256,13 +256,13 @@ def test_misbound_database_is_refused_for_both_company_reads(client, env, owner,
     assert not platform.calls
 
 
-def test_multiple_receipts_require_review_only_once(client, owner):
+def test_receipts_for_an_invoice_come_off_what_is_owed(client, owner):
     invoice = _c(client, 'invoice', {'number': 'I-6', 'amount': 110, 'status': 'sent'})
     for amount in (20, 50):
         _c(client, 'payment', {'amount': amount, 'invoice_id': invoice['id'], 'paid_at': STAMP})
     s = _get(client)['money']
-    assert s['counts']['invoices_review'] == 1
-    assert s['counts']['invoices_unpaid_value'] is None
+    assert s['counts']['invoices_review'] == 0
+    assert s['counts']['invoices_unpaid_value'] == 40
     assert s['counts']['payments_30d_value'] == 70
 
 
@@ -286,6 +286,32 @@ def test_counts_refuse_mixed_records_before_aggregation():
         assert exc.value.code == 'biz_tenant_mismatch'
 
 
+def _tickets(env, items, *, text=None):
+    path = env['a'] / 'feed-inbound' / 'support-tickets.json'
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(text if text is not None else json.dumps(
+        {'schema': 'feed-inbound/1', 'tenant': 'tenant-a', 'as_of': STAMP, 'items': items}), encoding='utf-8')
+
+
+@pytest.mark.parametrize('text,state', [(None, 'not_built'), ('{half', 'unreachable'),
+                                        ('{"schema": "feed-inbound/1", "tenant": "tenant-b", "items": []}',
+                                         'unreachable')])
+def test_support_that_cannot_be_read_is_never_zero(client, owner, env, platform, text, state):
+    _get(client)
+    if text is not None:
+        _tickets(env, [], text=text)
+    s = _get(client)['support']
+    assert (s['state'], s['verdict'], s['counts']) == (state, 'unknown', {})
+    assert 'No support tickets' not in s['reason']
+
+
+def test_an_empty_ticket_list_that_was_read_says_none(client, owner, env, platform):
+    _get(client)
+    _tickets(env, [])
+    s = _get(client)['support']
+    assert (s['state'], s['counts']['total']) == ('empty', 0)
+
+
 def test_urgent_and_withdrawn_counts_are_separate(client, owner, env, platform):
     _get(client)
     with sqlite3.connect(env['a'] / 'business.db') as conn:
@@ -295,12 +321,15 @@ def test_urgent_and_withdrawn_counts_are_separate(client, owner, env, platform):
                          (key, 'tenant-a', collection, json.dumps(data), STAMP, STAMP, '{}'))
         seed('post-one', 'soc_post', {'state': 'awaiting_approval'})
         seed('post-two', 'soc_post', {'state': 'withdrawn'})
-        seed('urgent', 'c_support_ticket', {'status': 'open', 'priority': 'urgent'})
-        seed('solved', 'c_support_ticket', {'status': 'resolved', 'priority': 'high'})
+        seed('old-row', 'c_support_ticket', {'status': 'open'})     # database rows are not the ticket list
+    _tickets(env, [{'id': 'T-1', 'title': 'Phone line', 'status': 'open', 'section': 'urgent'},
+                   {'id': 'T-2', 'title': 'Logo', 'status': 'closed'}])
     h = _get(client)
     assert h['social']['counts'] == {'posts': 2, 'awaiting_approval': 1}
     assert h['support']['counts'] == {'total': 2, 'open': 1, 'closed': 1, 'urgent': 1}
     assert h['support']['as_of'] == h['social']['as_of'] == STAMP
+    # the Support page's own answer: the two screens cannot disagree
+    assert client.get(f'{B}/support/tickets').get_json()['counts'] == h['support']['counts']
     assert not platform.calls
 
 
