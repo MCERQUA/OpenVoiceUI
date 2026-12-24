@@ -43,7 +43,6 @@ _SITE = ('sites', 'workspace_sites', 'domains', 'published_domains', 'with_ai', 
 _ADS_COUNTS = ('campaigns', 'campaigns_enabled', 'spend', 'clicks', 'impressions', 'conversions_google',
                'window_from', 'window_to', 'last_run_status')
 _GUARD = ('limits', 'spend_watch', 'budget_guard')
-_EVENT = ('title', 'item', 'to', 'type', 'at')
 _MODULE_RE = re.compile(r'm[0-9]{1,3}')
 _TEXT_MAX = 240           # same cap home._plan puts on recent events
 
@@ -142,11 +141,44 @@ def course_payload(status, body, tenant):
         actions.append({'id': a.get('id'), 'title': _text(a.get('title')), 'why': _text(a.get('why')) or '',
                         'module': {'id': a['module'].get('id'), 'title': _text(a['module'].get('title'))},
                         'updated_at': a.get('updated_at') or ''})
-    events = [{k: e[k][:_TEXT_MAX] for k in _EVENT if isinstance(e.get(k), str)}
-              for e in (body.get('recent_events') or [])[:20] if isinstance(e, dict)]
     return {'counts': {'awaiting_client': waiting},
             'next': {'progress': {'modules': modules, 'overall_pct': progress.get('overall_pct')},
-                     'client_actions': actions[:min(waiting, 2)], 'recent_events': events}}
+                     'client_actions': actions[:min(waiting, 2)], 'recent_events': []}}   # read_payloads fills it
+
+
+_TPL_RE = re.compile(r'\{\{\s*([A-Z_]+)\s*\}\}')
+
+
+def finished_work(status, body, tenant):
+    """The work finished for this business, by name, newest first. The course's event log is not that: it holds
+    unlocks, waits and notes between machines, and its finished events have no names. Steps the owner does alone are
+    left out, and so is anything whose name or day cannot be read."""
+    if status != 200 or not isinstance(body, dict):
+        raise Skip('the course steps could not be read')
+    try:
+        home._check_nested_owner(body, tenant)
+    except ValueError:
+        raise Skip('the course service answered for a different business') from None
+    if body.get('tenant') != tenant:
+        raise Skip('the course service answered for a different business')
+    values = body.get('tpl_vars') if isinstance(body.get('tpl_vars'), dict) else {}
+    done = []
+    for group in [*(body.get('modules') or []), *(body.get('sprints') or [])]:
+        for it in (group.get('items') or []) if isinstance(group, dict) else []:
+            if not isinstance(it, dict) or it.get('owner') == 'client':
+                continue
+            state = it.get('state') if isinstance(it.get('state'), dict) else {}
+            at, name = state.get('updated_at'), it.get('client_title') or it.get('title')
+            when = hub._parse_ts(at) if isinstance(at, str) else None
+            if state.get('status') != 'done' or not when or not isinstance(name, str):
+                continue
+            name = _TPL_RE.sub(lambda m: str(values.get(m.group(1)) or m.group(0)), name).strip()
+            if not name or '{{' in name:
+                continue
+            done.append((when, {'title': name[:_TEXT_MAX], 'item': str(it.get('id') or '')[:_TEXT_MAX],
+                                'to': 'done', 'type': 'finished', 'at': at[:_TEXT_MAX]}))
+    done.sort(key=lambda pair: pair[0], reverse=True)
+    return [event for _, event in done[:20]]
 
 
 def read_payloads(base, tenant, now):
@@ -180,8 +212,13 @@ def read_payloads(base, tenant, now):
         return ads_payload(sec, meta)
 
     attempt('ads', ads)
-    attempt('course', lambda: course_payload(
-        *feed._platform('GET', base, f'/api/course/next?tenant={tenant}', tenant), tenant))
+    def course():
+        payload = course_payload(*feed._platform('GET', base, f'/api/course/next?tenant={tenant}', tenant), tenant)
+        payload['next']['recent_events'] = finished_work(
+            *feed._platform('GET', base, f'/api/course/state?tenant={tenant}', tenant), tenant)
+        return payload
+
+    attempt('course', course)
     return out
 
 

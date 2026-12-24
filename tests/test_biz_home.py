@@ -421,3 +421,30 @@ def test_home_saved_action_survives_card_leaving_feed(client, owner, env, monkey
         assert not any(k.startswith('_') for k in last)
     assert client.post(url, json={'verb': verb, 'idem': 'review-item-102', 'text': 'Second'},
                        headers={'If-Match': '1'}).status_code == 404
+
+
+def _publish_tickets(env, **changes):
+    inbound = env['a'] / 'feed-inbound'
+    inbound.mkdir(exist_ok=True)
+    body = {'schema': 'feed-inbound/1', 'tenant': 'tenant-a', 'as_of': STAMP, 'items': [
+        {'id': '1', 'status': 'open', 'title': 'One', 'tag': 'URGENT'}, {'id': '2', 'status': 'closed', 'title': 'Two'}]}
+    (inbound / 'support-tickets.json').write_text(json.dumps(dict(body, **changes)))
+
+
+def test_home_counts_the_requests_the_support_page_lists(client, owner, env, platform):
+    _publish_tickets(env)
+    support = _get(client)['support']
+    assert support['state'] == 'live' and support['counts'] == {'total': 2, 'open': 1, 'urgent': 1, 'closed': 1}
+
+
+def test_a_ticket_list_that_cannot_be_trusted_is_unknown_not_zero(client, owner, env, platform):
+    _publish_tickets(env, tenant='tenant-b')
+    support = _get(client)['support']
+    assert support['state'] == 'unreachable' and support['verdict'] == 'unknown' and support['counts'] == {}
+
+
+def test_home_says_what_the_menu_needs_to_know(client, owner, env, platform):
+    sections = _get(client)
+    assert sections['money']['counts']['cost_entries'] == 0 and sections['money']['counts']['tax_filings'] == 0
+    assert sections['team']['counts']['messages'] == 0 and sections['team']['counts']['time_entries'] == 0
+    assert sections['jobs']['counts']['events'] == 0
