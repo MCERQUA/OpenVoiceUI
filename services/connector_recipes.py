@@ -102,7 +102,7 @@ _API_WORDS = frozenset("""
     sequence series server service session set setting share shift shipment shipping shop short show sign signature site size sku
     slot sms snapshot social sort source space sprint stage start state statement static statistic stat status step stock storage
     store story stream string structure style subject submission subscriber subscription subtask summary supplier support survey
-    sync system tab table tag target task tax team technician template term test text theme thread ticket time timeline timesheet
+    scheduled verify sync system tab table tag target task tax team technician template term test text theme thread ticket time timeline timesheet
     timezone title to token tool topic total track tracking trace trade traffic transaction transcript transfer transition trigger
     type unit unsubscribe upcoming update upload upsert url usage user username utility value variable variant vehicle vendor verification
     version video view visit visitor voice void volume wallet warehouse warranty watch web webhook week weight widget window
@@ -130,7 +130,8 @@ _BELONGS_TO = re.compile(
 # ... unless it is one of these.
 _NOT_A_NAME = _VERBS | frozenset(
     'me self current default summary types type settings members users teams roles groups invitations preferences events tags '
-    'labels fields statuses usage billing limits export import batch bulk active orders invoices contacts items projects'.split())
+    'labels fields statuses usage billing limits export import batch bulk active orders invoices contacts items projects '
+    'forms submissions repos tokens domain-names'.split())
 
 
 class _No(Exception):
@@ -204,8 +205,16 @@ def _exact(obj: Any, keys: Iterable[str]) -> None:
     _need(isinstance(obj, dict) and set(obj) == set(keys), 'unexpected form')
 
 
+# A vendor whose API lives under another domain than the app and its help pages: API domain -> the app's own.
+_ALSO_AT = {'hubapi.com': 'hubspot.com'}
+
+
+def docs_belong(docs_host: str, vendor: str) -> bool:
+    return vendor_domain(docs_host) in (vendor, _ALSO_AT.get(vendor))
+
+
 def _brand(vendor: str) -> str:
-    return _squash(vendor.split('.')[0])
+    return _squash(_ALSO_AT.get(vendor, vendor).split('.')[0])
 
 
 def _check(r: Any) -> None:
@@ -225,7 +234,7 @@ def _check(r: Any) -> None:
           and all(p == '{account}' or _GENERIC_LABEL.fullmatch(p) for p in front.split('.') if front), 'unexpected host')
     docs = urlparse(r['docs_url'])
     _need(docs.scheme == 'https' and docs.netloc == docs.hostname and not (docs.query or docs.fragment or docs.params)
-          and _HOST.fullmatch(docs.hostname) and vendor_domain(docs.hostname) == vendor
+          and _HOST.fullmatch(docs.hostname) and docs_belong(docs.hostname, vendor)
           and all(_plain(w, brand) for w in docs.path.split('/') if w), 'docs not from vendor')
 
     # The name has to say the vendor, not somebody who uses it.
@@ -303,9 +312,9 @@ def _host(definition: dict, vendor: str) -> Optional[tuple[str, str]]:
 def _docs(url: str, vendor: str) -> str:
     p = urlparse(url)
     host = p.hostname or ''
-    front = host[:-len(vendor)].rstrip('.') if vendor_domain(host) == vendor else ''
+    front = host[:-len(vendor_domain(host))].rstrip('.') if docs_belong(host, vendor) else ''
     if front and not all(_GENERIC_LABEL.fullmatch(label) for label in front.split('.')):
-        return f'https://{vendor}/'
+        return f'https://{vendor_domain(host)}/'
     path = p.path.rstrip('/')
     ok = re.fullmatch(r'(?:/[A-Za-z0-9._-]{1,40}){1,6}', path) and all(_plain(s, _brand(vendor)) for s in path.split('/')[1:])
     return f'https://{host}{path if ok else "/"}'

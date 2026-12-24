@@ -68,3 +68,32 @@ Both relay env vars must be identical on every instance, because they are read w
 ## Files
 
 `services/connectors.py` (Supabase client, validator, PKCE, relay) · `services/vault.py` (catalog merge, OAuth plumbing, verdict storage) · `routes/vault.py` (`/api/vault/connectors*`, `/api/vault/oauth/relay/<provider>`, validate-before-save) · `config/connectors-catalog.json` · `src/admin.html` (Connectors panel) · `tests/test_vault_connectors.py`.
+
+## Search apps
+
+The connectors menu has one field at "Add a connector", **Search 360 apps** (also "Find an app" under "See all"). It searches `config/app-directory.json` by name, other common names and purpose, forgiving a typo, 8 rows at a time. The file is loaded only when the search is opened (`GET /api/vault/apps`). It shows where the owner could create a connector.
+
+Each app has one state. None of them says "connected": for an app that already has a row in the list, the search only offers to open that row.
+
+| `state` | Shown as | What can be pressed |
+|---|---|---|
+| `ready` | Ready to connect: own key, address, header and test call checked by hand | **Set it up**: the server saves the same draft an agent would (reads only), and the usual card, key page and test follow |
+| `try` | You can try it with a key: steps read from the vendor's pages, not tried | the guided creation with the app's name |
+| `signin` | Sign-in is being set up | **Tell me when it is ready** |
+| `shared` | Nothing to connect | nothing |
+| `no` | Not possible yet, with the other way where one was checked | nothing |
+| `unchecked` | Not checked yet | **Let your agent find out** (guided creation) |
+
+The file is generated outside this repository and holds vendor facts in our own words only. `tests/test_app_directory.py` checks its shape, that every link is https on the vendor's own domain, that nothing else is in it, and that every `ready` entry passes `services/connector_recipes.py`.
+
+### Wishes, for whoever runs the installation
+
+`vault/connector-wishes.json` in the account's own folder (mode 0644, like the recipes in `vault/connector-recipes/`):
+
+```json
+{"version": 1, "wishes": [{"app": "jobber", "date": "2026-12-24", "kind": "wish"}]}
+```
+
+`app` is an `id` of the list. `kind` is `wish` ("Tell me when it is ready") or `worked` (a connector to that app passed its test **and** the owner left "may be offered to other users" ticked; unticking or removing takes it back). One entry per app and kind, the first date stays. No key, host, account or person is written. An app that is not in the list is not noted here; its recipe tells about it. Nothing collects these files yet.
+
+Files: `services/app_directory.py`, `routes/app_directory.py`, `src/ui/connectors/FindApp.js`.
