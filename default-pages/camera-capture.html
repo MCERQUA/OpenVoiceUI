@@ -547,6 +547,7 @@ const API = '/api/capture';
 let albums = [];
 let currentAlbum = null;   // album object
 let albumPhotos = [];      // photos in current album (server-ordered)
+let pendingRemove = null;  // photos taken out of view and not yet sent to the server
 let filteredPhotos = [];   // after folder filter
 let activeFolder = null;  // null = all
 let searchQuery = '';
@@ -677,12 +678,18 @@ function goHome() {
   renderAlbumList();
 }
 
+// The server keeps removed photos in the record, so leave them out, and those still held back.
+function livePhotos(album) {
+  const held = pendingRemove && pendingRemove.albumId === album.id ? pendingRemove.ids : [];
+  return (album.photos || []).filter(p => !p.deleted && !held.includes(p.id));
+}
+
 async function openAlbumDetail(albumId) {
   try {
     const r = await apiFetch(`${API}/albums/${albumId}`);
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     currentAlbum = await r.json();
-    albumPhotos = currentAlbum.photos || [];
+    albumPhotos = livePhotos(currentAlbum);
   } catch (e) {
     console.error('Failed to load album:', e);
     toast('err', 'Failed to load album');
@@ -756,8 +763,8 @@ async function renderAlbumList() {
   document.getElementById('sectionTitle').textContent = 'Albums';
   document.getElementById('sectionCount').textContent = albums.length;
   grid.innerHTML = albums.map(a => {
-    const ct = (a.photos || []).length;
-    const coverUrl = a.cover_photo_id ? `${API}/albums/${a.id}/thumb/${a.cover_photo_id}` : '';
+    const ct = a.photo_count ?? (a.photos || []).length;
+    const coverUrl = a.cover_url || (a.cover_photo_id ? `${API}/albums/${a.id}/thumb/${a.cover_photo_id}` : '');
     const lastPhoto = (a.photos || []).slice(-1)[0];
     const thumbUrl = coverUrl || (lastPhoto ? `${API}/albums/${a.id}/thumb/${lastPhoto.id}` : '');
     const statusCls = a.status || 'in_progress';
@@ -1003,7 +1010,7 @@ async function batchDescribe() {
     if (r.ok) {
       const data = await r.json();
       currentAlbum = data;
-      albumPhotos = data.photos || [];
+      albumPhotos = livePhotos(data);
       selectFolder(activeFolder);
     }
     toast('ok', 'AI descriptions complete');
@@ -1014,7 +1021,6 @@ async function batchDescribe() {
 }
 
 // Removing is held back for a few seconds so it can be taken back; the server keeps the file either way.
-let pendingRemove = null;
 function removePhotos(ids) {
   if (!currentAlbum || !ids.length) return;
   commitRemove();
@@ -1037,13 +1043,10 @@ async function commitRemove() {
   if (!job) return;
   pendingRemove = null;
   clearTimeout(job.timer);
-  let failed = 0;
-  for (const pid of job.ids) {
-    try {
-      const r = await apiFetch(`${API}/albums/${job.albumId}/photos/${pid}`, { method: 'DELETE', keepalive: true });
-      if (!r.ok) failed++;
-    } catch (e) { failed++; }
-  }
+  // every request leaves at once: when the page is closing there is no later turn to send the next one
+  const sent = job.ids.map(pid => apiFetch(`${API}/albums/${job.albumId}/photos/${pid}`, { method: 'DELETE', keepalive: true })
+    .then(r => r.ok, () => false));
+  const failed = (await Promise.all(sent)).filter(ok => !ok).length;
   if (failed) toast('err', `${failed} photo${failed === 1 ? '' : 's'} could not be removed. Open the album again to see them.`);
 }
 window.addEventListener('pagehide', commitRemove);

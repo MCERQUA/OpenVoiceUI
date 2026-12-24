@@ -705,13 +705,14 @@ def delete_photo(album_id, photo_id):
                 found = True
                 break
         album_data['updated_at'] = datetime.now(timezone.utc).isoformat()
+        if found:
+            # inside the lock: a second delete may be rewriting the file the moment it is released
+            _update_index_for_album(album_data)
 
     if not found:
         return jsonify({'error': 'Photo not found'}), 404
 
-    updated = _read_json_safe(album_path)
-    _update_index_for_album(updated)
-    return jsonify(updated)
+    return jsonify(album_data)
 
 
 # ---------------------------------------------------------------------------

@@ -4,8 +4,10 @@
 //
 // Needs puppeteer-core (or puppeteer) and Chrome; without them it prints SKIP and exits 0.
 // PUPPETEER=/path/to/node_modules/puppeteer-core  CHROME=/path/to/chrome  PAGE=/path/to/page.html
-// The page is served from disk and every server answer is made up here.
+// The page and every server answer come from a small web server in this file, so that leaving the
+// page is real: what the browser does not send before it goes is never received.
 const fs = require('fs');
+const http = require('http');
 const path = require('path');
 
 const PAGE = process.env.PAGE || path.join(__dirname, '..', '..', 'default-pages/camera-capture.html');
@@ -20,72 +22,107 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 let failed = 0;
 const check = (name, ok, got) => { console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${ok ? '' : '  -> ' + got}`); if (!ok) failed++; };
 
+const ALL = [1, 2, 3, 4, 5, 6, 7, 8, 9].map(i => 'p' + i);
+let photos, deletes, deleteStatus;
+function reset(status = 200) {
+  photos = ALL.map(id => ({ id, type: 'photo', filename: id + '.jpg', tags: [], folder: '', captured_at: new Date().toISOString() }));
+  deletes = [];
+  deleteStatus = status;
+}
+
+// the app gives every page authFetch; here it is plain fetch
+const BRIDGE = '<script>window.authFetch=function(u,o){return fetch(u,o||{})}</script>';
+const server = http.createServer((req, res) => {
+  const u = new URL(req.url, 'http://x');
+  const send = (status, type, body) => { res.writeHead(status, { 'Content-Type': type, 'Cache-Control': 'no-store' }); res.end(body); };
+  const json = (body, status = 200) => send(status, 'application/json', JSON.stringify(body));
+  if (u.pathname === '/pages/camera-capture.html') return send(200, 'text/html; charset=utf-8', fs.readFileSync(PAGE, 'utf8').replace('<head>', '<head>' + BRIDGE));
+  if (u.pathname === '/elsewhere') return send(200, 'text/html', '<p>gone</p>');
+  if (req.method === 'DELETE') {
+    const id = u.pathname.split('/').pop();
+    deletes.push(id);
+    if (deleteStatus < 300) photos = photos.map(p => (p.id === id ? { ...p, deleted: true } : p));
+    return setTimeout(() => json({ ok: deleteStatus < 300 }, deleteStatus), 700);   // a phone on a slow line
+  }
+  const live = photos.filter(p => !p.deleted);
+  if (u.pathname === '/api/capture/albums') {   // the list carries a count and a cover, not the photos
+    return json([{ id: 'a1', name: 'Sample job', status: 'in_progress', photo_count: live.length,
+      cover_url: live.length ? `/api/capture/albums/a1/thumb/${live[0].id}` : null }]);
+  }
+  if (u.pathname === '/api/capture/albums/a1') return json({ id: 'a1', name: 'Sample job', status: 'in_progress', photos });
+  if (u.pathname.includes('/thumb/')) return send(200, 'image/svg+xml', '<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"/>');
+  return json({}, 404);
+});
+
 (async () => {
+  await new Promise(done => server.listen(0, '127.0.0.1', done));
+  const base = `http://127.0.0.1:${server.address().port}`;
   const browser = await puppeteer.launch({ executablePath: CHROME, headless: true, args: ['--disable-gpu', '--no-sandbox'] });
+  let dialogs = 0;
   try {
-    const open = async (deleteStatus) => {
-      const photos = [1, 2, 3, 4, 5].map(i => ({ id: 'p' + i, filename: 'p' + i + '.jpg', tags: [], folder: '', captured_at: new Date().toISOString() }));
-      const album = { id: 'a1', name: 'Sample job', status: 'in_progress', photos };
+    const open = async (status) => {
+      reset(status);
       const page = await browser.newPage();
-      const seen = { deletes: [], dialogs: 0 };
       await page.setViewport({ width: 390, height: 800, isMobile: true, hasTouch: true });
-      page.on('dialog', d => { seen.dialogs++; d.dismiss(); });
-      await page.setRequestInterception(true);
-      page.on('request', req => {
-        const u = new URL(req.url());
-        const json = (body, status = 200) => req.respond({ status, contentType: 'application/json', body: JSON.stringify(body) });
-        if (u.pathname === '/pages/camera-capture.html') return req.respond({ status: 200, contentType: 'text/html', body: fs.readFileSync(PAGE, 'utf8') });
-        if (req.method() === 'DELETE') { seen.deletes.push(u.pathname.split('/').pop()); return json({ ok: deleteStatus < 300 }, deleteStatus); }
-        if (u.pathname === '/api/capture/albums') return json({ albums: [album] });
-        if (u.pathname === '/api/capture/albums/a1') return json(album);
-        if (u.pathname.includes('/thumb/')) return req.respond({ status: 200, contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="9" height="9"/>' });
-        return json({}, 404);
-      });
-      await page.goto('http://rig.test/pages/camera-capture.html', { waitUntil: 'networkidle0' });
+      page.on('dialog', d => { dialogs++; d.dismiss(); });
+      await page.goto(base + '/pages/camera-capture.html', { waitUntil: 'networkidle0' });
       await page.evaluate(() => openAlbumDetail('a1'));
-      return { page, seen };
+      return page;
     };
     const count = page => page.evaluate(() => document.getElementById('backCount').textContent);
-    const removeTwo = page => page.evaluate(() => {
-      toggleSelect('p1'); toggleSelect('p2');
+    const remove = (page, ids) => page.evaluate(chosen => {
+      chosen.forEach(id => toggleSelect(id));
       [...document.querySelectorAll('.batch-btn.danger')][0].click();
-    });
+    }, ids);
     const undoShown = page => page.evaluate(() => { const b = document.querySelector('#toast button'); return !!b && b.getBoundingClientRect().height >= 43.5; });
 
-    let { page, seen } = await open(200);
-    check('the album shows its five photos', (await count(page)) === '5 photos', await count(page));
+    let page = await open();
+    check('the album shows its nine photos', (await count(page)) === '9 photos', await count(page));
+    await page.evaluate(() => goHome());
+    await sleep(500);
+    const card = await page.evaluate(() => {
+      const c = document.querySelector('.album-card');
+      return c ? [c.querySelector('.album-ct-badge').textContent, (c.querySelector('img') || {}).src || 'no picture'] : ['no card', ''];
+    });
+    check('the album list shows the count and the cover the server gives', card[0] === '9' && card[1].endsWith('/thumb/p1'), card.join(' '));
+    await page.evaluate(() => openAlbumDetail('a1'));
 
-    await removeTwo(page);
+    await remove(page, ['p1', 'p2']);
     await sleep(400);
-    check('removing hides the photos at once', (await count(page)) === '3 photos', await count(page));
-    check('nothing is sent to the server yet', seen.deletes.length === 0, seen.deletes.join());
+    check('removing hides the photos at once', (await count(page)) === '7 photos', await count(page));
+    check('nothing is sent to the server yet', deletes.length === 0, deletes.join());
     check('an Undo button of touch size is offered', await undoShown(page), 'no button');
     await page.evaluate(() => { const b = document.querySelector('#toast button'); if (b) b.click(); });
-    check('Undo puts them back', (await count(page)) === '5 photos', await count(page));
+    check('Undo puts them back', (await count(page)) === '9 photos', await count(page));
     await sleep(8600);
-    check('after Undo the server is never asked to remove them', seen.deletes.length === 0, seen.deletes.join());
+    check('after Undo the server is never asked to remove them', deletes.length === 0, deletes.join());
 
-    await removeTwo(page);
+    await remove(page, ['p1', 'p2']);
+    await page.evaluate(() => openAlbumDetail('a1'));
+    check('opening the album again within the Undo time does not bring them back', (await count(page)) === '7 photos', await count(page));
     await sleep(8600);
-    check('without Undo the two chosen photos are removed', seen.deletes.join() === 'p1,p2', seen.deletes.join());
+    check('without Undo the two chosen photos are removed', deletes.slice().sort().join() === 'p1,p2', deletes.join());
+    await page.evaluate(() => openAlbumDetail('a1'));
+    check('a removed photo stays gone when the album is opened later', (await count(page)) === '7 photos', await count(page));
     await page.close();
 
-    ({ page, seen } = await open(200));
-    await removeTwo(page);
-    await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
-    await sleep(400);
-    check('closing the page does not lose the removal', seen.deletes.join() === 'p1,p2', seen.deletes.join() || 'nothing sent');
+    // nine is more than the browser sends to one server at a time: the rest have to outlive the page
+    page = await open();
+    await remove(page, ALL);
+    await page.goto(base + '/elsewhere', { waitUntil: 'load' });
+    await sleep(3000);
+    check('leaving the page removes every chosen photo', deletes.slice().sort().join() === ALL.join(), `${deletes.length} of 9: ${deletes.join()}`);
     await page.close();
 
-    ({ page, seen } = await open(500));
-    await removeTwo(page);
+    page = await open(500);
+    await remove(page, ['p1', 'p2']);
     await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
-    await sleep(600);
+    await sleep(1600);
     const said = await page.evaluate(() => document.getElementById('toastMsg').textContent);
-    check('a refused removal is said out loud', /could not be removed/.test(said), said);
-    check('no browser pop-up appeared', seen.dialogs === 0, seen.dialogs);
+    check('a refused removal is said out loud', /2 photos could not be removed/.test(said), said);
+    check('no browser pop-up appeared', dialogs === 0, dialogs);
     await page.close();
-  } finally { await browser.close(); }
+  } finally { await browser.close(); server.close(); }
   console.log(failed ? `${failed} failed` : 'all passed');
   process.exit(failed ? 1 : 0);
 })().catch(e => { console.log('FAIL  ' + e.message); process.exit(1); });
