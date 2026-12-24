@@ -387,6 +387,9 @@ details[open] summary .arrow{transform:rotate(90deg)}
 .btn.secondary{background:var(--surface-2);border-color:var(--border-light);color:var(--text)}
 .btn.secondary:hover{border-color:var(--brand);color:var(--brand-light)}
 .btn:disabled{opacity:.4;cursor:not-allowed;transform:none;box-shadow:none}
+.up-retry{display:inline-flex;align-items:center;padding:9px 18px;border-radius:var(--r-sm);border:1px solid var(--brand-border);background:var(--brand);color:#fff;font-size:.8rem;font-weight:600;cursor:pointer;transition:all .15s;font-family:inherit;min-height:44px}
+.up-retry:hover{background:#2563eb;border-color:var(--border-light)}
+.up-retry:disabled{opacity:.4;cursor:not-allowed}
 
 /* ── Toast ── */
 .toast{
@@ -1967,7 +1970,7 @@ function uploadFailed(message,again){
   }else closeBtn=box.querySelector('.up-close');
   const row=document.createElement('div');row.className='up-row';row.style.cssText='display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:4px 0';
   const text=document.createElement('span');text.style.flex='1';text.textContent=message;
-  const btn=document.createElement('button');btn.type='button';btn.textContent='Try again';btn.style.cssText='min-height:44px;padding:0 14px';
+  const btn=document.createElement('button');btn.type='button';btn.className='up-retry';btn.textContent='Try again';btn.style.cssText='min-height:44px;padding:9px 18px';
   btn.onclick=()=>{row.remove();if(!box.querySelector('.up-row'))box.remove();again()};
   row.append(text,btn);box.appendChild(row);if(closeBtn)box.appendChild(closeBtn);
 }
