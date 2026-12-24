@@ -9,6 +9,7 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 - Several windows behind one address can open the app at the same time: its own files have a limit of their own
   (3000 a minute); `RATELIMIT_DEFAULT` still applies to everything else.
+- An agent that acts in the open app can also open a YouTube video there; closing the canvas ends the video.
 - Push-to-talk with the speech inputs `groq`, `deepgram-batch` and `external`: one hold is one message, also with a pause
   in it or longer than 45 seconds.
 - Website setup on a phone: an earlier build no longer covers the form when the page opens, the build monitor stays as

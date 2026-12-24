@@ -4,10 +4,14 @@
 // so the agent never claims a page or a song that is not there.
 //
 // Fixed list, existing pages and songs only: CANVAS, CANVAS_MENU, CANVAS_CLOSE, MUSIC_PLAY,
-// MUSIC_STOP, MUSIC_NEXT, MUSIC_MINIMIZE, MUSIC_EXPAND. Everything else is left alone and
-// reported. All dependencies are passed in so node can test it (tests/js/app-control.test.js).
+// MUSIC_STOP, MUSIC_NEXT, MUSIC_MINIMIZE, MUSIC_EXPAND, and one outside address: a YouTube video
+// (VIDEO below). Everything else is left alone and reported. All dependencies are passed in so
+// node can test it (tests/js/app-control.test.js).
 
 const TAG = /\[([A-Z_]+)(?::([^\[\]]*))?\]/g;
+
+// The whole frame, not a part of it: the video tag comes alone, with nothing after the id but autoplay and mute.
+const VIDEO = /^\[CANVAS_URL:(https:\/\/www\.youtube\.com\/embed\/[A-Za-z0-9_-]{11}(\?autoplay=1(&mute=1)?)?)\]$/;
 
 // The exact page id or nothing: the menu's own search guesses from spoken words, and a wrong page
 // on a shared screen is worse than "there is no such page".
@@ -34,6 +38,17 @@ async function openPage(name, d) {
         : { ok: false, why: `page "${title}" did not open` };
 }
 
+function openVideo(text, d) {
+    const [, url, plays, muted] = VIDEO.exec(text) || [];
+    if (!url) return { ok: false, why: 'only a YouTube video, alone, can be opened this way' };
+    d.openUrl(url);
+    if (!d.canvas.isVisible || d.canvasSrc() !== url) return { ok: false, why: 'the video did not open' };
+    // Browsers start a video with sound only on a page somebody has touched since it was opened.
+    return { ok: true, note: plays && !muted && !d.touched()
+        ? 'the video is open, but nobody has touched this screen since the app was opened, so it may wait for a tap'
+        : 'the video is open' };
+}
+
 async function playMusic(title, d) {
     const r = await d.music.play(title || undefined);
     if (r?.ok) return { ok: true, note: `playing "${r.title}"` };
@@ -42,6 +57,7 @@ async function playMusic(title, d) {
 
 const RUN = {
     CANVAS: (v, d) => (v ? openPage(v, d) : { ok: false, why: 'no page name' }),
+    CANVAS_URL: (v, d, text) => openVideo(text, d),
     CANVAS_MENU: (v, d) => {
         d.canvas.showMenu();
         return d.canvas.isVisible ? { ok: true, note: 'the desktop is open' } : { ok: false, why: 'the desktop did not open' };
@@ -71,10 +87,11 @@ function panel(call, state, d) {
 export async function runAppControl(text, d) {
     const note = [];
     const why = [];
-    for (const [, name, value] of String(text || '').matchAll(TAG)) {
+    const all = String(text || '');
+    for (const [, name, value] of all.matchAll(TAG)) {
         let r;
         try {
-            r = RUN[name] ? await RUN[name]((value || '').trim(), d) : { ok: false, why: `${name} is not possible this way` };
+            r = RUN[name] ? await RUN[name]((value || '').trim(), d, all) : { ok: false, why: `${name} is not possible this way` };
         } catch (e) {
             r = { ok: false, why: `${name} failed (${e?.name || 'error'})` };
         }
