@@ -70,8 +70,8 @@ def test_the_lines_are_relative_and_only_for_what_is_still_served():
     files = _files()
     served = lambda rel: rel in files                                  # noqa: E731
     first = hub_preload.links('made-up', PAGE, '/hub/', files.get, served)
-    assert '<link rel="modulepreload" href="assets/js/views/chain3.js">\n' in first
-    assert first.count('<link ') == len(WANTED)
+    assert '<link rel="modulepreload" fetchpriority="low" href="assets/js/views/chain3.js">\n' in first
+    assert first.count('<link ') == len(WANTED) == first.count('fetchpriority="low"')    # the styles go first
     del files['assets/js/views/chain3.js']                             # read once; gone later: no line for it
     again = hub_preload.links('made-up', PAGE, '/hub/', files.get, served)
     assert 'chain3' not in again and again.count('<link ') == len(WANTED) - 1
@@ -95,7 +95,7 @@ def shipped(hubdir):
 
 
 def _named(html):
-    return re.findall(r'<link rel="modulepreload" href="([^"]+)">', html)
+    return re.findall(r'<link rel="modulepreload" fetchpriority="low" href="([^"]+)">', html)
 
 
 def test_the_page_names_its_scripts_in_the_head(monkeypatch, shipped):

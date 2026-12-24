@@ -127,9 +127,12 @@ _known: dict = {}                         # folder -> its list, read once per pr
 
 
 def links(folder: str, page: str, root: str, read, served) -> str:
-    """One <link rel="modulepreload"> per file of the page's module graph that is (still) served."""
+    """One <link rel="modulepreload"> per file of the page's module graph that is (still) served.
+
+    `fetchpriority="low"`: on a slow line the styles that the first paint waits for go first. Without it the
+    scripts share the line with them and the empty page stays about twice as long."""
     urls = _known.get(folder)
     if urls is None:
         urls = _known[folder] = module_graph(page, root, read)
-    return ''.join('<link rel="modulepreload" href="%s">\n' % _html.escape(u[len(root):], quote=True)
+    return ''.join('<link rel="modulepreload" fetchpriority="low" href="%s">\n' % _html.escape(u[len(root):], quote=True)
                    for u in urls if served(u[len(root):].split('?')[0]))
