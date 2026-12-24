@@ -130,9 +130,14 @@ def read_amount(data, kind):
     return None, False
 
 
+def status_of(data):
+    """A record's status as compared everywhere: older records carry capitals ("Cancelled")."""
+    return str(data.get('status') or '').strip().lower()
+
+
 def estimate_expired(data, today, tz):
     """A quote still marked issued/sent whose own "good until" day is over."""
-    if data.get('status') not in EST_OPEN:
+    if status_of(data) not in EST_OPEN:
         return False
     for key in EXPIRY_KEYS:
         if data.get(key):
@@ -152,7 +157,7 @@ def invoice_balances(conn, now):
     owed = face value minus the payments recorded for that invoice. check=True (owed None) whenever that
     subtraction cannot be trusted: no readable amount, an unknown status, "part paid" with no payment on file
     for it, a payment on the same job that was not recorded against any invoice, or money taken back from an
-    invoice that was marked paid by hand. `status` is what is stored; `shown` is what an owner should read:
+    invoice that was marked paid by hand. `status` is what is stored (lower case); `shown` is what an owner should read:
     an invoice with nothing owed and no doubt is paid, whatever its stored status says.
     """
     linked, loose_jobs = {}, set()
@@ -165,7 +170,7 @@ def invoice_balances(conn, now):
     out = {}
     today = now.date()
     for rid, d in records(conn, 'invoice'):
-        status = d.get('status') or ''
+        status = status_of(d)
         face = read_amount(d, 'invoice')[0]
         pays = linked.get(rid, [])
         amounts = [read_amount(p, 'payment')[0] for p in pays]
@@ -182,6 +187,7 @@ def invoice_balances(conn, now):
                 owed, check = None, True
         elif kind != 'draft':
             check = (kind == 'unknown' or face is None or face < 0 or None in amounts
+                     or paid < -_HALF_CENT                     # more taken back than was ever paid
                      or (status == 'partial' and not pays)
                      or bool(d.get('job_id') and d['job_id'] in loose_jobs))
             if not check:
@@ -254,6 +260,7 @@ def settled_status(status, face, before, after):
 
     None = leave it. A status somebody set by hand is only taken back when the payments themselves had
     covered the invoice (or part of it) and no longer do."""
+    status = status_of({'status': status})
     if face is None or face <= 0 or before is None or after is None or abs(after - before) < _HALF_CENT \
             or status not in INV_MOVES:
         return None

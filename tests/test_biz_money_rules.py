@@ -390,3 +390,26 @@ def test_the_server_says_which_zone_it_uses(client, owner, typed, business):
     assert z == {'business': business, 'set': True, 'using': business or 'Europe/Paris',
                  'from': 'business' if business else 'device'}
     assert client.get(f'{B}/health').get_json()['zone']['from'] == ('business' if business else 'utc')
+
+
+def test_more_taken_back_than_paid_says_check(client, owner):
+    inv = _inv(client, amount=500, due_on='2020-01-01')
+    _pay(client, -100, inv)
+    b = _balance(client, inv)
+    assert (b['check'], b['owed'], b['shown']) == (True, None, 'sent')
+    c = _money(client)['counts']
+    assert (c['invoices_review'], c['invoices_unpaid_value']) == (1, None)
+
+
+def test_an_old_status_with_a_capital_means_the_same(client, owner, env):
+    gone = _raw(client, env, 'invoice', {'number': 'I-C', 'amount': 100, 'status': 'Cancelled',
+                                         'due_on': '2020-01-01'})
+    live = _raw(client, env, 'invoice', {'number': 'I-S', 'amount': 60, 'status': 'Sent'})
+    _raw(client, env, 'estimate', {'title': 'Caps', 'status': 'Sent', 'total': 40})
+    b = _balance(client, gone)
+    assert (b['status'], b['shown'], b['owed'], b['check'], b['overdue']) == ('cancelled', 'void', 0, False, False)
+    c = _money(client)['counts']
+    assert (c['invoices_review'], c['invoices_unpaid_value'], c['estimates_open_value']) == (0, 60, 40)
+    assert _post_payment(client, _paid_now(gone, 100)).get_json()['code'] == 'invoice_cancelled'
+    _pay(client, 60, live)
+    assert _status(client, live) == 'paid'

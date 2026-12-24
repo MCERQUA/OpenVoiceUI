@@ -181,7 +181,7 @@ def _money(conn, now):
     n_pay, last_pay = _live(conn, 'payment')
     open_quotes, expired_quotes = [], []
     for _, d in rules.records(conn, 'estimate'):
-        if d.get('status') in rules.EST_OPEN:
+        if rules.status_of(d) in rules.EST_OPEN:
             (expired_quotes if rules.estimate_expired(d, today, now.tzinfo) else open_quotes).append(d)
     balances = rules.invoice_balances(conn, now)
     since = now - timedelta(days=30)
