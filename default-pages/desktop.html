@@ -3629,8 +3629,13 @@ async function uploadWallpaper(file) {
     fd.append('file', await readIntoMemory(optimized), optimized.name || 'wallpaper.jpg');
     const opts = { method: 'POST', body: fd };
     if(window._canvasAuthToken) opts.headers = { 'Authorization': 'Bearer ' + window._canvasAuthToken };
-    const resp = await fetch('/api/upload', opts);
-    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    let resp = await fetch('/api/upload', opts);
+    // Refused for a reason a pause can cure (sign-in being renewed, a limit, no room): try again by itself.
+    for (let i = 0; i < 3 && [401, 429, 507].includes(resp.status); i++) {
+      await new Promise(go => setTimeout(go, [5, 15, 30][i] * 1000));
+      resp = await fetch('/api/upload', opts);
+    }
+    if (!resp.ok) throw new Error((await resp.json().catch(() => ({}))).error || 'HTTP ' + resp.status);
     const data = await resp.json();
     const url = data.url || data.path;
     if (!url) throw new Error('No URL in response');
@@ -3641,7 +3646,8 @@ async function uploadWallpaper(file) {
       el.outerHTML = buildWallpaperSection();
     });
   } catch (err) {
-    showConfirmModal('Wallpaper upload failed: ' + err.message, () => {});
+    showConfirmModal('Wallpaper upload failed: ' + err.message + '. Press OK to try again.',
+      (again) => { if (again) uploadWallpaper(file); });
   }
 }
 

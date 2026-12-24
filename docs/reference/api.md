@@ -1010,6 +1010,20 @@ File upload and serving.
 
 Upload a file. Accepts multipart form with a `file` field. Files are saved with UUID filenames. Supports text extraction from PDF, DOCX, XLSX, and PPTX files. Max 100 MB.
 
+**Credential (when sign-in is configured):** a Clerk session (Bearer token or `__session` cookie), `X-Agent-Key`, or an
+upload grant. A served canvas page (and the app shell) sets the grant for a signed-in viewer as an HttpOnly cookie sent
+only to `/api/upload`, so a page's plain `fetch('/api/upload', ...)` keeps working after the 60 s token has run out.
+Without a sign-in configured nothing is asked.
+
+**Without a credential** the upload is limited in every mode: 25 MB a file, 100 MB a day per install, `Origin` or
+`Referer` must be this site, and none is taken that would leave less than 1 GB of disk free. `UPLOAD_POST_AUTH=log`
+(default) stores what passes and writes one line to `uploads/.upload-post-auth.jsonl` (time, mode, outcome, reason,
+limit, page, size; no file name or content). `UPLOAD_POST_AUTH=enforce` refuses it. To see what `enforce` would
+refuse, look for `"outcome": "let_through"` lines.
+
+**Refusals** are JSON with `error` (words for the person) and `code`: `auth_required` / `not_from_this_site` (401),
+`anon_too_large` (413), `anon_daily_limit` (429), `anon_disk_low` / `no_room` (507).
+
 **Response:**
 
 ```json

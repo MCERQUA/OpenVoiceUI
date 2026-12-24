@@ -362,7 +362,10 @@ def create_app(config_override: dict = None):
             '/health/live',
             '/health/ready',
             '/api/auth/check',      # Auth check endpoint — does its own token verification
-            '/api/upload',          # file upload (POST) — canvas pages lose Clerk JWT on long sessions.
+            '/api/upload',          # file upload (POST). Public here because canvas pages lose the Clerk JWT
+                                    # on long sessions; the handler SELF-AUTHENTICATES like chunk/start
+                                    # (session, agent key or upload grant) and limits the rest, see
+                                    # services/upload_gate.py and UPLOAD_POST_AUTH.
                                     # EXACT match only: /api/uploads (the listing) is NOT public.
             '/api/upload/chunk',    # slices of a file over Cloudflare's ~100 MB edge cap (phone
                                     # videos). Write-only, no listing; the signed upload_id that
