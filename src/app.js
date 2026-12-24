@@ -13,6 +13,7 @@ import { initUpdateChecker } from './ui/UpdateBanner.js';
 import { connectAiradio } from './shell/airadio-bridge.js';
 import { safeRedirectTarget } from './core/safeRedirect.js';
 import { PushChannel, PushWakeGuard, makeProactiveDeduper } from './core/pushChannel.js';
+import { runAppControl } from './core/appControl.js';
 import { SongJobs } from './core/songJobs.js';
 
 // A push frame can arrive on /ws/push AND /ws/clawdbot; play each one once.
@@ -1542,6 +1543,7 @@ connectAiradio();
 
             _playId: 0,
 
+            // -> {ok, title} once it plays, else {ok: false, why}. Callers may ignore it.
             async play(trackName) {
                 // Switching to library/generated — tear down any SC/BC external embed
                 // that may still be on-screen from a prior [SOUNDCLOUD:...] / [BANDCAMP:...]
@@ -1556,7 +1558,7 @@ connectAiradio();
                     if (trackName) url.searchParams.set('track', trackName);
 
                     const response = await fetch(url);
-                    if (playId !== this._playId) return;
+                    if (playId !== this._playId) return { ok: false, why: 'another song was started meanwhile' };
                     const data = await response.json();
 
                     if (data.track) {
@@ -1574,10 +1576,10 @@ connectAiradio();
                         try {
                             await this.audio.play();
                         } catch (e) {
-                            if (e.name === 'AbortError') return;
+                            if (e.name === 'AbortError') return { ok: false, why: 'another song was started meanwhile' };
                             throw e;
                         }
-                        if (playId !== this._playId) return;
+                        if (playId !== this._playId) return { ok: false, why: 'another song was started meanwhile' };
                         this.isPlaying = true;
                         this.currentTrack = filename;
                         this.currentMetadata = data.track;
@@ -1595,9 +1597,17 @@ connectAiradio();
                             await VisualizerModule.setupAnalyser();
                             VisualizerModule.startAnimation();
                         }
+                        return { ok: true, title: data.track.title || filename };
                     }
+                    return { ok: false, why: trackName ? `there is no song "${trackName}" in this playlist` : 'there is no song to play' };
                 } catch (error) {
                     console.error('Music play error:', error);
+                    return {
+                        ok: false,
+                        why: error?.name === 'NotAllowedError'
+                            ? 'the browser does not let sound start before someone has tapped in the app once'
+                            : 'the song did not start',
+                    };
                 }
             },
 
@@ -4731,7 +4741,16 @@ connectAiradio();
                     case 'proactive_message':
                         // Agent-initiated push — a background sub-agent finished
                         // AFTER the original turn ended. Server pre-generated TTS.
-                        if (isNewProactivePush(data.id)) this._handleProactiveMessage(data);
+                        if (isNewProactivePush(data.id)) {
+                            this._handleProactiveMessage(data);
+                            if (data.ack) window._pushChannel?.ack(data.id, { ok: true });
+                        }
+                        break;
+
+                    case 'app_control':
+                        // An agent acts in this window from outside (a voice room): the
+                        // server picked this one window and waits for what really happened.
+                        if (isNewProactivePush(data.id) && !window._pushChannel?.isLate(data.ts)) this._handleAppControl(data);
                         break;
 
                     case 'song_job':
@@ -4762,6 +4781,18 @@ connectAiradio();
                     default:
                         console.log('Clawdbot: Unknown message type:', data.type);
                 }
+            }
+
+            async _handleAppControl(data) {
+                const result = await runAppControl(data.text, {
+                    canvas: window.CanvasControl,
+                    canvasSrc: () => document.getElementById('canvas-iframe')?.src || '',
+                    menu: window.CanvasMenu,
+                    music: window.musicPlayer,
+                    syncPages: () => fetch(`${this.config.serverUrl}/api/canvas/manifest/sync`, { method: 'POST' }),
+                });
+                ActionConsole.addEntry('system', [result.note, result.why].filter(Boolean).join('; '));
+                window._pushChannel?.ack(data.id, result);
             }
 
             async _handleProactiveMessage(data) {
