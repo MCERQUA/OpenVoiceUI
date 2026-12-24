@@ -97,6 +97,9 @@ change. voice-speed-fixes.test.js covers the start of a call and streamed voices
 tests/js/push-to-talk-call.test.js covers the push-to-talk button, and a key for it, during a call: everything that was
 said while it was held is sent once, whenever the text is there, and the microphone is shut again afterwards.
 
+tests/js/push-to-talk-off.test.js covers push-to-talk being switched off: the microphone opens in a call and in listen
+mode only, and the wake word gets it back.
+
 Skips only when node is absent, and the skip is visible in pytest output. CI (ubuntu-latest)
 always has node.
 """
@@ -142,6 +145,7 @@ JS_TESTS = Path(__file__).resolve().parent / "js"
     "owner-menus.test.js",
     "quick-answer.test.js",
     "push-to-talk-call.test.js",
+    "push-to-talk-off.test.js",
     "voice-speed-fixes.test.js",
 ])
 def test_js_regression_suite(name: str) -> None:

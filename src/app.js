@@ -4787,6 +4787,19 @@ connectAiradio();
                 }
             }
 
+            // Does somebody expect to be heard now without holding a button? In a call and in listen mode.
+            _wantsMic() {
+                return !!(this._voiceActive || window.ModeSelector?.currentMode === 'listen') && !window.PTTButton?.pttMode;
+            }
+
+            // Opens the microphone for a call or listen mode that is on already: it stayed shut when they began with
+            // push-to-talk on. Not while the voice sounds: the end of the voice does it then.
+            async _openMic() {
+                const stt = this.stt;
+                if (this._wantsMic() && !stt.isListening && await stt.start() && !this._wantsMic()) return stt.stop();
+                if (this._ttsPlaying) stt.mute?.();
+            }
+
             // Push-to-talk and listen mode use the microphone without a call: their problems come here too.
             watchSpeech() {
                 if (this.stt) this.stt.onError = (error) => this._onSpeechError(error);
@@ -4902,7 +4915,8 @@ connectAiradio();
 
                 // Resume wake word detector after stopping voice input
                 if (this.restartWakeAfter && window.wakeDetector && window.wakeDetector.isSupported()) {
-                    window.wakeDetector.start();
+                    if (window.PTTButton?.pttMode) window.PTTButton._wakeWasRunning = true;   // off while push-to-talk is on
+                    else window.wakeDetector.start();
                     this.restartWakeAfter = false;
                 }
             }
@@ -11739,8 +11753,8 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                 if (stt) {
                     if (mode === 'listen') {
                         // Wrap onResult: capture into transcript instead of auto-sending to agent
-                        if (!stt._origOnResultListen) {
-                            stt._origOnResultListen = stt.onResult;
+                        if (!('_origOnResultListen' in stt)) {
+                            stt._origOnResultListen = stt.onResult;     // null before the first call
                             stt.onResult = (text) => {
                                 // Accumulate into listen buffer — do NOT send to agent
                                 window.ListenPanel?.addFinal(text);
@@ -11761,7 +11775,7 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                         } else {
                             this._listenStartedSTT = false;
                         }
-                    } else if (stt._origOnResultListen) {
+                    } else if ('_origOnResultListen' in stt) {
                         // Leaving listen mode — restore original callback
                         stt.onResult = stt._origOnResultListen;
                         delete stt._origOnResultListen;
@@ -12108,17 +12122,21 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                     console.log('PTT: ON — mic muted, hold to talk');
                 } else {
                     // --- PTT OFF ---
+                    const cm = ModeManager?.clawdbotMode;
                     if (stt) {
                         // Clear any stale isProcessing state from a previous response
-                        if (stt.isProcessing && !ModeManager?.clawdbotMode?._ttsPlaying) {
+                        if (stt.isProcessing && !cm?._ttsPlaying) {
                             stt.isProcessing = false;
                             stt.accumulatedText = '';
                         }
-                        stt.pttUnmute(); // Unmute and resume continuous listening
+                        stt.pttUnmute();
+                        cm?._openMic();     // in a call and in listen mode, nowhere else
                     }
-                    // Restore wake word detector
+                    // Restore wake word detector. In a call it would take the microphone away: the end of the call
+                    // starts it then.
                     if (this._wakeWasRunning && window.wakeDetector?.isSupported()) {
-                        window.wakeDetector.start();
+                        if (cm?._voiceActive) cm.restartWakeAfter = true;
+                        else if (!window.wakeDetector.isListening) window.wakeDetector.start();
                         this._wakeWasRunning = false;
                     }
                     console.log('PTT: OFF — mic unmuted, auto-detect restored');

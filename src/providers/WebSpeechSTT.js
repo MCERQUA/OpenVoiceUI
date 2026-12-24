@@ -222,6 +222,7 @@ class WebSpeechSTT {
             console.log('STT started');
             return true;
         } catch (e) {
+            if (this._running) return true;   // it runs already, or is still stopping: then `end` starts it again
             console.error('Failed to start STT:', e);
             this.isListening = false;
             return false;
@@ -381,29 +382,17 @@ class WebSpeechSTT {
     }
 
     /**
-     * PTT unmute — resume continuous listening.
+     * PTT unmute — listening goes on, if it was on. Whether it has to begin is for the app to say.
      * Called when PTT mode is toggled OFF.
      */
     pttUnmute() {
-        // Restore listening state — stop() may have set isListening=false
-        this.isListening = true;
         this._pttRestoreMuted = false;
         if (this._pttFlushing) return;   // the same: the mic opens after it
         this._pttHolding = false;
         this._micMuted = false;
         this.isProcessing = false;
         this._forget();
-
-        if (!this.recognition) {
-            // Recognition was never created — stt.start() was called while _micMuted=true
-            // (e.g. PTT mode was enabled before or during call startup, so start() returned
-            // early before _ensureRecognition() ran). Delegate to start() which handles
-            // both _ensureRecognition() and getUserMedia(); _micMuted is false now.
-            this.start();
-            return;
-        }
-        // A stop() just before may still be on its way: then onend starts it.
-        this._run();
+        if (this.isListening) this._run();   // a stop() just before may still be on its way: then onend starts it
     }
 }
 

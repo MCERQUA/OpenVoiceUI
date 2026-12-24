@@ -53,6 +53,8 @@ The user holds a button to speak, releases to send. When PTT is active:
 
 PTT bypasses silence detection entirely. Chrome writes the last words down only after `recognition.stop()` and then fires `end`. The message goes out at that moment (after four seconds at the latest), also with the words that never became final. A recogniser that stops by itself while the button is held, as a phone's does after every pause, is started again. The app's voice waits until the button is released and the message is out.
 
+Switched off again, push-to-talk opens the microphone where it is expected and nowhere else: in a call (there at the end of the app's voice, if that sounds just then) and in Listen mode. The wake word does not listen while push-to-talk is on. It comes back when push-to-talk is switched off, or with the end of the call if there is one.
+
 ### Wake Word
 
 A passive listening mode that waits for a trigger phrase before starting a full conversation:
