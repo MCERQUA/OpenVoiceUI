@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from flask import Flask, g as g_, request
+from urllib3.exceptions import MaxRetryError, NewConnectionError
 
 import routes.suno as suno
 from services import private_dir, suno_limit
@@ -53,7 +54,9 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv('SUNO_OWNER_LOGIN_IDS', 'user_owner_madeup')
     monkeypatch.delenv('SUNO_REPEAT_RULE', raising=False)
     monkeypatch.setattr(suno, '_song_log_failed', False)
-    for kept in (suno._guard_inflight, suno_limit._alarm_logged, suno_limit._alarm_sent, suno_limit._taken):
+    monkeypatch.setattr(suno, 'SUNO_WEBHOOK_SECRET', '')
+    for kept in (suno._guard_inflight, suno_limit._alarm_logged, suno_limit._alarm_sent, suno_limit._taken,
+                 suno.suno_jobs, suno._unconfirmed):
         kept.clear()
     app = Flask(__name__)
 
@@ -775,31 +778,152 @@ def one_a_day(env):
     env['mp'].setenv('SUNO_DAILY_CAP', '1')
 
 
-def test_a_song_the_provider_failed_leaves_the_count(env):
+def provider(status, http=200):
+    """What the provider answers when asked about an order."""
+    r = MagicMock(status_code=http, text='{}')
+    r.json.return_value = {'code': 200, 'data': {'status': status, 'errorMessage': 'made-up failure'}}
+    return r
+
+
+FAILED = 'GENERATE_AUDIO_FAILED'
+
+
+def order(env):
+    """One accepted order: (job id, the provider's task id)."""
+    r = again(env)
+    assert r.status_code == 200, r.get_json()
+    return r.get_json()['job_id'], last_task(env)
+
+
+def web_call(env, task_id, answer):
+    """The provider's web call says the song failed; `answer` is what asking the provider then gets."""
+    body = {'code': 501, 'msg': 'made-up failure', 'data': {'callbackType': 'error', 'task_id': task_id}}
+    with patch.object(suno.http_requests, 'get', side_effect=[answer]) as asked:
+        assert env['app'].test_client().post('/api/suno/callback', json=body).status_code == 200
+    return asked
+
+
+def status_question(env, job_id, answer):
+    """An open page or the agent asks how the song is doing, a minute after the order."""
+    env['mp'].setattr(suno.time, 'time', lambda: REAL_TIME() + 60)
+    with patch.object(suno.http_requests, 'get', side_effect=[answer]):
+        r = env['app'].test_client().get('/api/suno', query_string={'action': 'status', 'job_id': job_id})
+    real_clock(env)
+    return r
+
+
+def collector(env, answer, after=90):
+    """The server's own collector looks again, `after` seconds from now."""
+    with patch.object(suno.http_requests, 'get', return_value=answer) as asked:
+        suno._collect_due(REAL_TIME() + after)
+    return asked
+
+
+def test_a_failed_song_leaves_the_count_on_the_web_call(env):
     one_a_day(env)
-    assert again(env).status_code == 200
+    _job, task = order(env)
     assert again(env).status_code == 429
-    suno._give_back(last_task(env))
+    web_call(env, task, provider(FAILED))
+    assert again(env).status_code == 200 and suno._unconfirmed == {}
+
+
+NOT_YET = {'still-open': provider('PENDING'), 'server-error': provider(FAILED, http=500),
+           'no-answer': TimeoutError('made-up')}
+
+
+@pytest.mark.parametrize('first', sorted(NOT_YET))
+def test_a_web_call_nobody_confirmed_gives_nothing_back_until_the_provider_does(env, first):
+    one_a_day(env)
+    wake = MagicMock()
+    env['mp'].setattr(suno, '_wake_collector', wake)
+    _job, task = order(env)
+    web_call(env, task, NOT_YET[first])
+    assert again(env).status_code == 429 and task in suno._unconfirmed and wake.called
+    assert not collector(env, provider(FAILED), after=5).called         # not before its turn
+    collector(env, provider('PENDING'))
+    assert again(env).status_code == 429 and task in suno._unconfirmed
+    collector(env, provider(FAILED), after=600)
+    assert again(env).status_code == 200 and suno._unconfirmed == {}
+
+
+def test_a_song_that_was_made_after_all_stays_counted(env):
+    one_a_day(env)
+    _job, task = order(env)
+    web_call(env, task, provider('PENDING'))
+    collector(env, provider('SUCCESS'))
+    assert suno._unconfirmed == {} and again(env).status_code == 429
+
+
+def test_a_late_web_call_about_a_saved_song_gives_nothing_back(env):
+    one_a_day(env)
+    _job, task = order(env)
+    env['mp'].setattr(suno, '_song_saved_for_task', lambda t: 'made-up.mp3' if t == task else '')
+    assert not web_call(env, task, provider(FAILED)).called
+    assert suno._unconfirmed == {} and again(env).status_code == 429
+
+
+def test_the_status_question_gives_a_failed_song_back(env):
+    one_a_day(env)
+    job, _task = order(env)
+    assert status_question(env, job, provider(FAILED)).get_json()['status'] == 'failed'
     assert again(env).status_code == 200
+
+
+@pytest.mark.parametrize('first', ['web-call', 'status-question'])
+def test_both_reports_of_one_failure_give_one_order_back(env, first):
+    real_clock(env)
+    env['mp'].setenv('SUNO_DAILY_CAP', '2')
+    job, task = order(env)
+    order(env)
+    steps = [lambda: web_call(env, task, provider(FAILED)),
+             lambda: status_question(env, job, provider(FAILED))]
+    for step in steps if first == 'web-call' else steps[::-1]:
+        step()
+    assert [again(env).status_code for _ in range(2)] == [200, 429]
+
+
+def test_a_failure_the_count_could_not_take_is_marked_later(env):
+    one_a_day(env)
+    job, task = order(env)
+    with patch.object(suno_limit, '_count_save', side_effect=OSError('full')):
+        status_question(env, job, provider(FAILED))
+    assert task in suno._unconfirmed
+    collector(env, provider(FAILED), after=200)
+    assert suno._unconfirmed == {} and again(env).status_code == 200
+    assert suno_limit.count_failed(time.time(), 'not-counted-yet') is False   # asked again, not dropped
+
+
+def test_an_unconfirmed_failure_is_asked_about_again_after_a_restart(env):
+    one_a_day(env)
+    _job, task = order(env)
+    web_call(env, task, provider('PENDING'))
+    suno.suno_jobs.clear(), suno._unconfirmed.clear()           # what a restart forgets
+    suno._recover_jobs()
+    assert list(suno._unconfirmed) == [task]
+    collector(env, provider(FAILED))
+    assert again(env).status_code == 200
+
+
+def test_the_collector_stays_until_the_failure_is_settled(env):
+    one_a_day(env)
+    _job, task = order(env)
+    web_call(env, task, provider('PENDING'))
+    suno.suno_jobs.clear()
+    ticks = itertools.count(1)
+    env['mp'].setattr(suno, '_collector_sleep',
+                      lambda: env['mp'].setattr(suno.time, 'time', lambda t=next(ticks): REAL_TIME() + 90 * t))
+    with patch.object(suno.http_requests, 'get', return_value=provider(FAILED)):
+        suno._collector_run(False)
+    real_clock(env)
+    assert suno._unconfirmed == {} and again(env).status_code == 200
 
 
 def test_at_most_the_cap_is_given_back_in_a_day(env):
     one_a_day(env)
     for _ in range(2):
-        assert again(env).status_code == 200
-        suno._give_back(last_task(env))
+        _job, task = order(env)
+        web_call(env, task, provider(FAILED))
     assert again(env).status_code == 429
-
-
-@pytest.mark.parametrize('status,after', [('SUCCESS', 429), ('PENDING', 429), ('GENERATE_AUDIO_FAILED', 200)])
-def test_a_webhook_failure_counts_only_when_the_provider_says_so(env, status, after):
-    one_a_day(env)
-    assert again(env).status_code == 200
-    answer = MagicMock(status_code=200)
-    answer.json.return_value = {'code': 200, 'data': {'status': status}}
-    with patch.object(suno.http_requests, 'get', return_value=answer):
-        suno._give_back_if_provider_failed(last_task(env))
-    assert again(env).status_code == after
 
 
 # ---- the server's own count
@@ -826,12 +950,86 @@ def test_a_song_whose_log_row_could_not_be_written_keeps_its_place(env):
     assert again(env).status_code == 429
 
 
-def test_a_repeat_tally_that_is_too_long_is_left_alone(env):
+@pytest.mark.parametrize('extra,left_alone', [(suno_limit.TALLY_MAX, True), (0, False)])
+def test_a_repeat_tally_that_is_too_long_is_left_alone(env, extra, left_alone):
     path = env['music'] / suno_limit.TALLY_FILE
-    text = '{"first_day": "0", "last_day": "9", "pad": "' + 'x' * suno_limit.TALLY_MAX + '"}'
+    day = datetime.fromtimestamp(NOW, timezone.utc).date().isoformat()
+    text = json.dumps({'first_day': day, 'last_day': day, 'songs_looked_at': 0, 'would_refuse': 0,
+                       'by_day': {}, 'pad': 'x' * extra})
     path.write_text(text)
     suno_limit.tally_look(NOW, 'r', 3, 3600, env['music'])
-    assert path.read_text() == text
+    assert (path.read_text() == text) is left_alone
+
+
+# ---- an order that never left gives its place back; one that may have arrived keeps it
+UNREACHED = suno.http_requests.exceptions.ConnectionError(
+    MaxRetryError(None, '/x', reason=NewConnectionError(None, 'made-up')))
+
+
+@pytest.mark.parametrize('broke,next_order', [
+    (suno.http_requests.exceptions.ConnectTimeout('made-up'), 200),
+    (UNREACHED, 200),
+    (suno.http_requests.exceptions.ConnectionError('dropped after sending'), 429),
+    (suno.http_requests.exceptions.ReadTimeout('made-up'), 429),
+], ids=['connect-timeout', 'connection-refused', 'dropped', 'read-timeout'])
+def test_only_an_order_that_never_connected_gives_its_place_back(env, broke, next_order):
+    one_a_day(env)
+    with patch.object(suno.http_requests, 'post', side_effect=broke) as sent:
+        env['app'].test_client().post('/api/suno', json={'action': 'generate', 'prompt': 'x'})
+    assert sent.called
+    assert again(env).status_code == next_order
+
+
+# ---- "cannot check": no order goes out, and the host is told which check it was
+def alarms(env):
+    """The alarm types in the account's host folder and beside the songs."""
+    out = []
+    for path in (env['music'].parent / 'alarms' / 'clienta.jsonl', env['music'] / 'suno-guard-alarm.jsonl'):
+        rows = path.read_text().splitlines() if path.exists() else []
+        out.append([json.loads(x)['type'] for x in rows if x])
+    return out
+
+
+def refused_as(env, kind):
+    r, calls = post(env)
+    assert r.status_code == 429 and calls == [] and r.get_json()['response'] == g.CANNOT_CHECK
+    assert alarms(env) == [[kind], [kind]]
+
+
+@pytest.mark.parametrize('where,kind', [('/somewhere/else', 'ext4'), ('{folder}', 'tmpfs'), ('{folder}', 'ramfs')],
+                         ids=['not-mounted', 'tmpfs', 'ramfs'])
+def test_a_count_folder_that_would_not_survive_refuses(env, where, kind):
+    mount = where.format(folder=os.environ['SUNO_COUNT_DIR'])
+    Path(suno_limit.MOUNTINFO).write_text(f'30 22 8:1 /kept {mount} rw - {kind} /dev/made-up rw\n')
+    refused_as(env, 'count-not-kept')
+
+
+def test_a_count_folder_of_another_user_refuses(env):
+    class AnotherUser:                        # only the limit's own view of who it is
+        def __getattr__(self, name):
+            return getattr(os, name)
+
+        def geteuid(self):
+            return os.geteuid() + 1
+    env['mp'].setattr(suno_limit, 'os', AnotherUser())
+    refused_as(env, 'count-not-kept')
+
+
+def test_an_unreadable_song_log_refuses_by_that_name(env):
+    (env['music'] / 'suno-task-log.jsonl').mkdir()
+    refused_as(env, 'log-unreadable')
+
+
+def test_a_song_log_that_cannot_be_written_refuses(env):
+    seed(env, 1)
+    (env['music'] / 'suno-task-log.jsonl').chmod(0o444)
+    refused_as(env, 'log-unwritable')
+
+
+def test_one_alarm_an_hour_however_many_refusals(env):
+    (env['music'] / 'suno-task-log.jsonl').mkdir()
+    assert [post(env)[0].status_code for _ in range(3)] == [429] * 3
+    assert alarms(env) == [['log-unreadable'], ['log-unreadable']]
 
 
 # ---- who is let through

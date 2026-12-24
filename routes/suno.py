@@ -184,6 +184,8 @@ _guard_lock = threading.Lock()
 _guard_inflight: dict = {}   # reservation id -> row for a submission that is not in the task log yet
 _song_log_failed = False     # a song row could not be written; the next check must write before it trusts
 UNCLEAR = 'unclear-'         # task_id of a counted song whose order got an unclear answer
+_unconfirmed: dict = {}      # task_id -> when to ask again: reported failed, not yet settled
+_CONFIRM_MAX = 200
 
 
 def _release_reservation(_exc=None) -> None:
@@ -354,19 +356,21 @@ def _limit_refusal(notice: str, facts: str):
                     'agent_note': f'Facts: {facts} Tell the owner in your own words.'})
 
 
-def _give_back(task_id: str) -> None:
-    """Call only when the provider's own answer says the song failed."""
+def _give_back(task_id: str) -> bool:
+    """Call only when the provider's own answer says the song failed. False: it is not marked yet."""
     if not (task_id and _switched_on()):
-        return
+        return True
     with _guard_lock:
-        suno_limit.count_failed(time.time(), task_id)
+        return suno_limit.count_failed(time.time(), task_id)
 
 
-def _give_back_if_provider_failed(task_id: str) -> None:
-    """The webhook is accepted unsigned, so it is only a hint: ask the provider. Never raises."""
-    if not (task_id and _switched_on()):
-        return
+def _provider_settled(task_id: str) -> bool:
+    """A failure was reported for this order. The webhook is accepted unsigned, so it is only a hint:
+    ask the provider. True when nothing is left to do: the song was made, or the provider says it
+    failed and it has left the count. Never raises."""
     try:
+        if _song_saved_for_task(task_id):
+            return True
         check = http_requests.get(
             f'{SUNO_API_BASE}/api/v1/generate/record-info',
             headers={'Authorization': f'Bearer {SUNO_API_KEY}'},
@@ -374,11 +378,57 @@ def _give_back_if_provider_failed(task_id: str) -> None:
             timeout=15,
         )
         answer = check.json()
-        if (check.status_code == 200 and answer.get('code') == 200
-                and (answer.get('data') or {}).get('status') in _SONG_FAILED_STATES):
-            _give_back(task_id)
+        if check.status_code != 200 or answer.get('code') != 200:
+            return False
+        status = (answer.get('data') or {}).get('status')
+        if status in _SONG_FAILED_STATES:
+            return _give_back(task_id)
+        return status == 'SUCCESS'
     except Exception as exc:
         logger.warning(f'Suno limit: could not confirm a failed song: {type(exc).__name__}')
+        return False
+
+
+def _ask_later(task_id: str) -> None:
+    """The collector asks the provider again, for as long as the order can still be in the count."""
+    now = time.time()
+    if task_id not in _unconfirmed and len(_unconfirmed) >= _CONFIRM_MAX:
+        return
+    _unconfirmed.setdefault(task_id, {'since': now, 'tries': 0, 'next': now + _collect_delay(0)})
+    _wake_collector()
+
+
+def _confirm_due(now: float) -> None:
+    for task_id, ask in list(_unconfirmed.items()):
+        if now - ask['since'] >= suno_limit.COUNT_KEEP_S:
+            _unconfirmed.pop(task_id, None)
+            continue
+        if now < ask['next']:
+            continue
+        ask['tries'] += 1
+        ask['next'] = now + _collect_delay(ask['tries'])
+        if _provider_settled(task_id):
+            _unconfirmed.pop(task_id, None)
+
+
+def _recheck_failed(task_ids) -> None:
+    """After a restart: a failure in the task log that the count has not marked is asked about again."""
+    if not (task_ids and _switched_on()):
+        return
+    try:
+        with _guard_lock:
+            left = suno_limit.count_not_given_back(time.time(), task_ids)
+    except Exception as exc:
+        logger.warning(f'Suno limit: failed songs not looked at again: {type(exc).__name__}')
+        return
+    for task_id in left:
+        _ask_later(task_id)
+
+
+def _give_back_if_provider_failed(task_id: str) -> None:
+    """The webhook reported a failure. Never raises."""
+    if task_id and _switched_on() and not _provider_settled(task_id):
+        _ask_later(task_id)
 
 
 def _song_log_writable() -> bool:
@@ -2206,7 +2256,8 @@ def _song_status(job_id: str, job: dict, retry: bool = False) -> dict:
                 else:
                     reason = status_data.get('errorMessage') or status_data.get('msg') or gen_status or 'generation failed'
                     _fail_job(job_id, job, task_id, reason)
-                    _give_back(task_id)      # the provider's own answer: it no longer counts
+                    if not _give_back(task_id):      # the provider's own answer: it no longer counts
+                        _ask_later(task_id)
                     return dict({
                         'action': 'failed',
                         'status': 'failed',
@@ -2283,6 +2334,7 @@ def _collect_delay(tries: int) -> int:
 
 def _collect_due(now: float = None) -> None:
     now = time.time() if now is None else now
+    _confirm_due(now)
     for job_id, job in list(suno_jobs.items()):
         if not _collectable(job):
             continue
@@ -2312,7 +2364,7 @@ def _collect_due(now: float = None) -> None:
 def _recover_jobs(now: float = None) -> None:
     """Put back the recent song tasks that have no saved file and no final row."""
     now = time.time() if now is None else now
-    submitted, too_old, closed = {}, set(), set()
+    submitted, too_old, closed, failed = {}, set(), set(), set()
     try:
         with Anchored(GENERATED_MUSIC_DIR, GENERATED_MUSIC_DIR / 'suno-task-log.jsonl').open(
                 errors='replace') as f:
@@ -2324,6 +2376,9 @@ def _recover_jobs(now: float = None) -> None:
                         continue
                     if row.get('filename') or row.get('event') in ('failed', 'gave_up'):
                         closed.add(task_id)
+                        if (row.get('event') == 'failed' and now - datetime.fromisoformat(
+                                row['ts']).timestamp() < suno_limit.COUNT_KEEP_S):
+                            failed.add(task_id)
                     elif row.get('event') == 'submitted' and row.get('op') in _COLLECT_OPS:
                         at = datetime.fromisoformat(row['ts']).timestamp()
                         if now - at < _COLLECT_FOR_S:
@@ -2334,6 +2389,7 @@ def _recover_jobs(now: float = None) -> None:
                     continue
     except OSError:
         return
+    _recheck_failed(sorted(failed))
     held = {j.get('task_id') for j in list(suno_jobs.values())}
     open_tasks = sorted(((at, t, row) for t, (at, row) in submitted.items()
                          if t not in closed and t not in held), reverse=True)
@@ -2375,7 +2431,7 @@ def _collector_run(recover: bool) -> None:
             logger.warning(f'Suno collector: could not read the task log: {exc}')
     while True:
         with _suno_lock:
-            if not any(_collectable(j) for j in list(suno_jobs.values())):
+            if not _unconfirmed and not any(_collectable(j) for j in list(suno_jobs.values())):
                 _collector_thread = None
                 return
         _collector_sleep()

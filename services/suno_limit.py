@@ -263,17 +263,27 @@ def count_add(now: float, row: dict, replaces: str = '') -> bool:
         return False
 
 
-def count_failed(now: float, tid: str) -> None:
-    """The provider answered that this song was not made. Never raises; not written = it stays counted."""
+def count_failed(now: float, tid: str) -> bool:
+    """The provider answered that this song was not made. Never raises. False: no counted row has this
+    id yet, or the mark could not be written (the song stays counted)."""
     try:
         rows = _count_read(now)
-        hit = [r for r in rows if short(tid) in (r['tid'], r['task_id']) and not r['failed']]
+        mine = [r for r in rows if short(tid) in (r['tid'], r['task_id'])]
+        hit = [r for r in mine if not r['failed']]
         for r in hit:
             r['failed'] = True
         if hit:
             _count_save(rows)
+        return bool(mine)
     except Exception as exc:
         logger.error(f'Suno limit: a failed song could not be marked in the count: {type(exc).__name__}')
+        return False
+
+
+def count_not_given_back(now: float, tids) -> list:
+    """Of these song ids, those the count has not marked failed."""
+    done = {i for r in _count_read(now) if r['failed'] for i in (r['tid'], r['task_id']) if i}
+    return [t for t in tids if short(t) not in done]
 
 
 def given_back(rows: list, cap: int) -> set:
