@@ -2,6 +2,17 @@
 import logging
 
 import pytest
+from flask import Flask
+
+
+@pytest.fixture()
+def client():
+    # The shared test app is built without the canvas routes, so register them here.
+    from routes.canvas import canvas_bp
+
+    app = Flask(__name__)
+    app.register_blueprint(canvas_bp)
+    return app.test_client()
 
 
 @pytest.mark.parametrize("method,path", [("get", "/api/dataforseo/balance"), ("post", "/api/dataforseo/proxy")])
