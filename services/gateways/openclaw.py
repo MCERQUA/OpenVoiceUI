@@ -1683,7 +1683,7 @@ class GatewayConnection:
 
     async def _stream_events(self, sub, event_queue, session_key,
                              captured_actions, agent_id=None,
-                             _cleanup_ids=None):
+                             _cleanup_ids=None, first_send=False):
         """Process events from a Subscription queue and emit to the HTTP event_queue.
 
         Reads from sub.event_queue (populated by EventDispatcher) instead of
@@ -1791,8 +1791,13 @@ class GatewayConnection:
                 rejected = res_error_message(data)
                 if rejected is not None:
                     logger.error(f"### chat.send REJECTED by gateway: {rejected}")
-                    event_queue.put({'type': 'text_done', 'response': None,
-                                     'actions': captured_actions, 'error': rejected})
+                    done = {'type': 'text_done', 'response': None,
+                            'actions': captured_actions, 'error': rejected}
+                    # Refused at the door, and it is the turn's first send:
+                    # nothing of the turn was started (see base.py).
+                    if first_send and not continuation_sent and not captured_actions:
+                        done['not_accepted'] = True
+                    event_queue.put(done)
                     return
                 result = data.get('result') or data.get('payload') or {}
                 run_id = result.get('runId') or data.get('runId')
@@ -2288,7 +2293,7 @@ class GatewayConnection:
             event_queue.put({'type': 'text_done', 'response': None, 'actions': captured_actions})
 
     async def _send_and_stream(self, event_queue, message, session_key,
-                               captured_actions, agent_id=None):
+                               captured_actions, agent_id=None, first_try=False):
         """Create a subscription, send chat.send, and process events."""
 
         # ── Abort-before-send: ensure no stale run is active on this session ──
@@ -2349,7 +2354,7 @@ class GatewayConnection:
             result = await self._stream_events(
                 sub, event_queue, session_key,
                 captured_actions, agent_id=agent_id,
-                _cleanup_ids=_cleanup_ids)
+                _cleanup_ids=_cleanup_ids, first_send=first_try)
             # Retry once on MiniMax empty-final (see the _stream_events comment
             # for context). We skip the full abort-before-send dance on the
             # retry since the original run was already aborted inside
@@ -2397,7 +2402,8 @@ class GatewayConnection:
         try:
             event_queue.put({'type': 'handshake', 'ms': 0})
             await self._send_and_stream(event_queue, message, session_key,
-                                        captured_actions, agent_id=agent_id)
+                                        captured_actions, agent_id=agent_id,
+                                        first_try=True)
         except (_WSClosedError,
                 websockets.exceptions.ConnectionClosed,
                 websockets.exceptions.ConnectionClosedError,

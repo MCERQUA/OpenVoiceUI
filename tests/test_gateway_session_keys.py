@@ -295,3 +295,35 @@ class TestRejectedChatSend:
         # No abort is sent for a run that never existed; subscription cleaned up.
         assert [f["method"] for f in conn._ws.sent] == ["chat.send"]
         assert conn._dispatcher._subscriptions == {}
+
+    @pytest.mark.parametrize("first_try", [True, False])
+    def test_only_a_refused_first_send_says_it_was_not_accepted(self, first_try):
+        async def reject(frame):
+            if frame.get("method") == "chat.send":
+                await conn._dispatcher._route({"type": "res", "id": frame["id"],
+                                               "ok": False, "error": REJECT_FRAME_ERROR})
+
+        conn = _conn(AGENT, on_send=reject)
+        q = queue.Queue()
+        asyncio.run(asyncio.wait_for(
+            conn._send_and_stream(q, "hi", "main", [], first_try=first_try), timeout=5))
+        done = _drain(q)
+        assert done[-1].get("not_accepted", False) is first_try
+
+    def test_an_error_after_the_run_started_is_not_marked(self):
+        async def reply(frame):
+            if frame.get("method") != "chat.send":
+                return
+            d = conn._dispatcher
+            await d._route({"type": "res", "id": frame["id"], "ok": True,
+                            "payload": {"runId": "run-1", "status": "started"}})
+            await d._route({"type": "event", "event": "chat", "payload": {
+                "runId": "run-1", "sessionKey": CANON_MAIN, "state": "error",
+                "errorMessage": "429 rate limit"}})
+
+        conn = _conn(AGENT, on_send=reply)
+        q = queue.Queue()
+        asyncio.run(asyncio.wait_for(
+            conn._send_and_stream(q, "hi", "main", [], first_try=True), timeout=5))
+        done = [e for e in _drain(q) if e.get("type") == "text_done"]
+        assert done[-1]["error"] == "429 rate limit" and "not_accepted" not in done[-1]

@@ -5417,6 +5417,8 @@ connectAiradio();
                             // Not asked for by the user (untagged canvas auto-speak): the server
                             // shows it as text only when the profile sets speak_unprompted=false.
                             ...(opts.unprompted ? { unprompted: true } : {}),
+                            // Sent again after "busy": these words are already in the server's log.
+                            ...(opts._busyCount ? { busy_resend: true } : {}),
                             ...(window.TranscriptPanel?.textMode ? { skip_tts: true } : {}),
                             // Advertise raw PCM WebAudio chunk streaming support (rollback: voice.pcm_stream=false)
                             ...(window._activeProfileData?.voice?.pcm_stream !== false ? { pcm_stream: true } : {})
@@ -6053,13 +6055,16 @@ connectAiradio();
                                         // persistent WS to reconnect): say so at once, free the mic.
                                         let _msg = null;
                                         if (data.code === 'busy') {
-                                            // The words are kept: they wait, then queue and go
-                                            // again shortly. Only when they were not queued is
-                                            // the person asked to try again.
-                                            if (this._retryBusy(text, opts)) {
-                                                ActionConsole.addEntry('system', `That model is busy right now — the words are queued and go again shortly.`);
+                                            // The words go again by themselves only when the
+                                            // server says nothing of the turn was started.
+                                            if (data.resend === true && this._retryBusy(text, opts)) {
+                                                const _queued = 'That model is busy right now — the words are queued and go again shortly.';
+                                                ActionConsole.addEntry('system', _queued);
+                                                this.addSystemMessage(_queued);
                                             } else {
-                                                _msg = 'That model is busy right now — please try again.';
+                                                _msg = data.started
+                                                    ? 'That model got busy part-way — check what was already done before you send it again.'
+                                                    : 'That model is busy right now — please try again.';
                                             }
                                         } else {
                                             _msg = data.code === 'budget'

@@ -81,11 +81,15 @@ function world(hungUp) {
     assert.strictEqual(w.retry('__session_start__', {}), false);
     assert.strictEqual(w.timers.length, 0);
 }
-// 5: the stream reader asks to try again only when the words were not queued
-for (const [queuedIt, code, asks] of [[true, 'busy', 0], [false, 'busy', 1], [true, 'budget', 1]]) {
+// 5: the stream reader sends again only when the server says nothing was started; otherwise it asks the person
+for (const [queuedIt, code, asks, more] of [
+    [true, 'busy', 0, { resend: true }], [false, 'busy', 1, { resend: true }], [true, 'budget', 1, {}],
+    [true, 'busy', 0, { resend: false, started: false }], [true, 'busy', 0, { resend: false, started: true }],
+    [true, 'busy', 0, {}],
+]) {
     const said = [], logged = [], asked = [];
     const env = {
-        data: { type: 'error', code }, text: 'call the supplier', opts: { spoken: true },
+        data: { type: 'error', code, ...more }, text: 'call the supplier', opts: { spoken: true },
         window: {}, console: { error: () => {} },
         ActionConsole: { addEntry: (kind, message) => logged.push(message) },
         TranscriptPanel: { removeThinking: () => {} },
@@ -98,8 +102,17 @@ for (const [queuedIt, code, asks] of [[true, 'busy', 0], [false, 'busy', 1], [tr
         _retryBusy: (text, opts) => { asked.push([text, opts.spoken]); return queuedIt; },
     };
     new Function(...Object.keys(env), errorBranch()).call(self, ...Object.values(env));
-    assert.strictEqual(said.filter((s) => /try again/i.test(s)).length, asks, `${code} queued=${queuedIt}`);
-    assert.strictEqual(asked.length, code === 'busy' ? 1 : 0, `${code}: _retryBusy calls`);
-    if (queuedIt && code === 'busy') assert.ok([...said, ...logged].some((s) => /queued/i.test(s)), 'says queued');
+    const sends = code === 'busy' && more.resend === true;
+    assert.strictEqual(asked.length, sends ? 1 : 0, `${code} ${JSON.stringify(more)}: _retryBusy calls`);
+    if (code === 'busy' && !sends) {
+        const line = more.started ? /check what was already done/i : /try again/i;
+        assert.strictEqual(said.filter((s) => line.test(s)).length, 1, `${JSON.stringify(more)}: the honest line`);
+    } else {
+        assert.strictEqual(said.filter((s) => /try again/i.test(s)).length, asks, `${code} queued=${queuedIt}`);
+    }
+    // the queued notice stands in the chat too, not only in the action log
+    if (queuedIt && sends) assert.ok(said.some((s) => /queued/i.test(s)), 'the chat says queued');
 }
+// 6: a message sent again says so, so the server logs the words once
+assert.ok(SRC.includes('...(opts._busyCount ? { busy_resend: true } : {}),'), 'the resend is marked');
 console.log('OK busy-queues-words');
