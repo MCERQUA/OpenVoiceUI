@@ -761,6 +761,19 @@ function cellToBlob(cvs) {
   const f = fmt();
   return new Promise(res => cvs.toBlob(res, f.mime, f.lossy ? quality() : undefined));
 }
+
+// The answer of POST /api/upload, read: saved ONLY when the answer is JSON with a
+// non-empty url and no error. A 2xx answer without url ({"error": "…"}, a sign-in
+// page in HTML) is NOT saved — so it fails with the server's own words (error field)
+// or "the server did not confirm the file". Shared by both save paths below, so the
+// test can cut this one function out and prove they both call it.
+function uploadAnswerError(answer) {
+  let r = null;
+  try { r = JSON.parse(answer); } catch (e) { return 'the server did not confirm the file'; }
+  if (r && r.error) return r.error;
+  if (r && r.url) return null;   // saved: JSON with a non-empty url and no error
+  return 'the server did not confirm the file';
+}
 // Save one cell to the tenant's uploads/ via /api/upload — same auth + endpoint as the
 // batch "Save to workspace", scoped to a single cell (the per-image Save button).
 async function saveCellToUploads(r, pad, btn) {
@@ -783,6 +796,12 @@ async function saveCellToUploads(r, pad, btn) {
       resp = await send();
     }
     if (!resp.ok) throw new Error((await resp.json().catch(() => ({}))).error || 'HTTP ' + resp.status);
+    // 2xx alone is not proof of saving — read the answer itself with uploadAnswerError:
+    // saved only when JSON with a non-empty url and no error; otherwise the server's
+    // error words or "the server did not confirm the file". Retry 401/429/507 stays.
+    const body = await resp.text().catch(() => '');
+    const answerErr = uploadAnswerError(body);
+    if (answerErr) throw new Error(answerErr);
     btn.textContent = '✓ Saved';
     setStatus(`Saved ${cellFilename(r, pad)} to uploads/`, 'success');
   } catch (e) {
@@ -1183,8 +1202,13 @@ async function uploadCellsToWorkspace() {
       const xhr = new XMLHttpRequest();
       xhr.open('POST', '/api/upload');
       if (token) xhr.setRequestHeader('Authorization', 'Bearer ' + token);
+      // 2xx alone is not proof of saving — read the answer itself: saved only when JSON with a non-empty url and no error.
       xhr.onload = () => (xhr.status >= 200 && xhr.status < 300)
-        ? resolve(xhr.responseText)
+        ? (() => {
+            const answerErr = uploadAnswerError(xhr.responseText);
+            if (answerErr) reject(Object.assign(new Error(answerErr), { status: xhr.status }));
+            else resolve(xhr.responseText);
+          })()
         : reject(Object.assign(new Error(refusalText(xhr)), { status: xhr.status }));
       xhr.onerror = () => reject(new Error('Network error'));
       xhr.send(fd);

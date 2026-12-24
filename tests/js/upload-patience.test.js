@@ -382,7 +382,8 @@ function appShell(time, extra = {}) {
   // fetch that gives these statuses one after the other; 200 answers `body`.
   const server = (statuses, body) => async () => {
     const status = statuses.shift();
-    return { status, ok: status === 200, json: async () => (status === 200 ? body : { error: 'not now' }) };
+    const answer = status === 200 ? body : { error: 'not now' };
+    return { status, ok: status === 200, json: async () => answer, text: async () => JSON.stringify(answer) };
   };
   const run = (name, functions, globals) => {
     const sandbox = Object.assign({ window: {}, FormData: class { append() {} }, File: class {} }, globals);
@@ -424,8 +425,8 @@ function appShell(time, extra = {}) {
 
   await check('image splitter: Save on one cell goes again by itself', async () => {
     const time = clock(), said = [];
-    const s = run('image-splitter.html', ['saveCellToUploads'], {
-      setTimeout: time.setTimeout, fetch: server(CURABLE(), {}), cellToBlob: async () => 1, makeCellCanvas: () => 1,
+    const s = run('image-splitter.html', ['uploadAnswerError', 'saveCellToUploads'], {
+      setTimeout: time.setTimeout, fetch: server(CURABLE(), { url: '/uploads/c1.png' }),cellToBlob: async () => 1, makeCellCanvas: () => 1,
       cellFilename: () => 'c1.png', fmt: () => ({ mime: 'image/png' }), setStatus: (m) => said.push(m),
     });
     const button = { textContent: 'Save' };
@@ -438,9 +439,13 @@ function appShell(time, extra = {}) {
     const time = clock(), said = [], statuses = CURABLE();
     class XHR {
       open() {} setRequestHeader() {}
-      send() { this.status = statuses.shift(); this.responseText = '{"error":"not now"}'; time.setTimeout(() => this.onload(), 1); }
+      send() {
+        this.status = statuses.shift();
+        this.responseText = this.status === 200 ? '{"url":"/uploads/c1.png"}' : '{"error":"not now"}';
+        time.setTimeout(() => this.onload(), 1);
+      }
     }
-    const s = run('image-splitter.html', ['refusalText', 'uploadCellsToWorkspace'], {
+    const s = run('image-splitter.html', ['uploadAnswerError', 'refusalText', 'uploadCellsToWorkspace'], {
       setTimeout: time.setTimeout, XMLHttpRequest: XHR, sourceImg: {}, getCellRects: () => [{ idx: 1 }],
       selectedRects: (all) => all, cellToBlob: async () => 1, makeCellCanvas: () => 1, cellFilename: () => 'c1.png',
       fmt: () => ({ mime: 'image/png', ext: 'png' }), setStatus: (m) => said.push(m),

@@ -107,6 +107,7 @@ JS_TESTS = Path(__file__).resolve().parent / "js"
     "player-playlist-select.test.js",
     "proactive-canvas-url.test.js",
     "canvas-page-case.test.js",
+    "page-save-answer.test.js",
     "canvas-own-pages-only.test.js",
     "transcript-attach-flow.test.js",
     "takeoffs-previous.test.js",
