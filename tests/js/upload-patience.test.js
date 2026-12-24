@@ -131,7 +131,7 @@ function uploader(answer) {
 }
 
 const OK = (name) => [200, { url: '/uploads/' + name, original_name: name }];
-const SIGN_IN = [401, { error: 'Please sign in again, your file is still here', code: 'auth_required' }];
+const SIGN_IN = [401, { error: 'Please sign in, your file is still here', code: 'auth_required' }];
 
 // ---------------------------------------------------------------- app shell
 function panel(statuses, time) {
@@ -195,7 +195,7 @@ function appShell(time, extra = {}) {
     const said = u.box().textContent;
     assert.ok(/6 files are not uploaded/.test(said), said);
     for (let i = 1; i <= 6; i++) assert.ok(said.includes(`IMG_${i}.jpg`), 'not named: IMG_' + i);
-    assert.ok(said.includes('Please sign in again, your file is still here'), said);
+    assert.ok(said.includes('Please sign in, your file is still here'), said);
     signedIn = true;
     u.button().onclick();
     await u.time.run();
