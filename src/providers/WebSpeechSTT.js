@@ -201,9 +201,12 @@ class WebSpeechSTT {
                 // echoCancellation lets the browser's AEC subtract speaker output
                 // (TTS playback) from the mic signal — first-line defence against
                 // the agent hearing its own voice (issue #78).
-                this._micStream = await navigator.mediaDevices.getUserMedia({
+                const stream = await navigator.mediaDevices.getUserMedia({
                     audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
                 });
+                // Asked for twice (Talk, End, Talk while the browser asks him): one is enough, the other would stay open.
+                this._micStream?.getTracks().forEach(t => t.stop());
+                this._micStream = stream;
             }
         } catch (e) {
             console.error('Mic access failed:', e.name, e.message);
@@ -403,7 +406,8 @@ class WebSpeechSTT {
 class WakeWordDetector {
     constructor() {
         this.recognition = null;
-        this.isListening = false;
+        this.isListening = false;        // on, also while the browser still asks him for the microphone
+        this._asking = false;
         this.onWakeWordDetected = null;
         this._micPermissionGranted = false;
 
@@ -467,17 +471,23 @@ class WakeWordDetector {
         return this.recognition !== null;
     }
 
+    /**
+     * True: it listens. False: it could not start. Null: stop() came while the browser was still asking him, because a
+     * call needed the microphone or he switched it off.
+     */
     async start() {
         if (!this.recognition) {
             console.error('Speech recognition not supported');
             return false;
         }
+        this.isListening = true;
 
         // Ensure mic permission is granted before recognition.start().
         // Without this, Chrome aborts every cycle. We release the stream
         // immediately — we just need the permission grant, not the raw audio.
         // Holding the stream can starve SpeechRecognition of mic access.
         if (!this._micPermissionGranted) {
+            this._asking = true;
             try {
                 const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
                 stream.getTracks().forEach(t => t.stop()); // Release immediately
@@ -485,12 +495,16 @@ class WakeWordDetector {
                 console.log('Wake word: mic permission granted');
             } catch (e) {
                 console.error('Wake word: mic access failed:', e.name, e.message);
-                return false;
+                const wanted = this.isListening;
+                this.isListening = false;
+                return wanted ? false : null;
+            } finally {
+                this._asking = false;
             }
+            if (!this.isListening) return null;
         }
 
         try {
-            this.isListening = true;
             this.recognition.start();
             console.log('Wake word detector started');
             return true;
@@ -513,7 +527,7 @@ class WakeWordDetector {
     }
 
     async toggle() {
-        if (this.isListening) {
+        if (this.isListening && !this._asking) {      // a second tap while the browser asks: he still wants it on
             this.stop();
             return false;
         } else {

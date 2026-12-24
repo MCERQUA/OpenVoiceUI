@@ -104,6 +104,10 @@ mode only, and the wake word gets it back.
 tests/js/listen-mode.test.js covers Listen mode where it meets a call, the wake word, push-to-talk, the assistant's voice
 and a page that is still loading: one recogniser for all of them, and what is said is written down once.
 
+tests/js/microphone-asked.test.js covers the time while the browser still asks for the microphone: a call that is ended,
+begun again or left for Listen mode, and the wake word switched on just before. What was chosen last has the microphone,
+and nothing else keeps it open.
+
 Skips only when node is absent, and the skip is visible in pytest output. CI (ubuntu-latest)
 always has node.
 """
@@ -151,6 +155,7 @@ JS_TESTS = Path(__file__).resolve().parent / "js"
     "push-to-talk-call.test.js",
     "push-to-talk-off.test.js",
     "listen-mode.test.js",
+    "microphone-asked.test.js",
     "voice-speed-fixes.test.js",
 ])
 def test_js_regression_suite(name: str) -> None:

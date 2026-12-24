@@ -4702,8 +4702,8 @@ connectAiradio();
                     }
                     const sttStarted = await sttPromise;
                     if (!this._voiceActive) {
-                        // User hung up while mic permission / WS handshake was pending
-                        if (sttStarted && this.stt?.stop) this.stt.stop();
+                        // User hung up while mic permission / WS handshake was pending. Listen mode may want it by now.
+                        if (sttStarted && !this._wantsMic()) this._shutMic();
                         this._startingSession = false;
                         return;
                     }
@@ -4767,6 +4767,8 @@ connectAiradio();
                     }
                     return;
                 }
+                // The wake word was waiting for the same answer: it does not ask him once more by itself.
+                if (window.wakeDetector?._micPermissionGranted === false) this.restartWakeAfter = false;
                 this.callbacks.onMicProblem?.(this._speechKind || 'unknown');
             }
 
@@ -8759,7 +8761,7 @@ connectAiradio();
             // The user's choice wins over a push-audio pause.
             ModeManager.clawdbotMode?._pushWake?.takeOver();
             const isListening = await window.wakeDetector.toggle();
-            if (turnOn && !isListening) ModeManager.micProblem(detector._micPermissionGranted ? 'unknown' : 'refused', 'wake');
+            if (turnOn && isListening === false) ModeManager.micProblem(detector._micPermissionGranted ? 'unknown' : 'refused', 'wake');
 
             if (isListening) {
                 wakeButton.classList.add('listening');
