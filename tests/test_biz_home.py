@@ -425,7 +425,7 @@ def test_home_saved_action_survives_card_leaving_feed(client, owner, env, monkey
 
 def _publish_tickets(env, **changes):
     inbound = env['a'] / 'feed-inbound'
-    inbound.mkdir(exist_ok=True)
+    inbound.mkdir(parents=True, exist_ok=True)
     body = {'schema': 'feed-inbound/1', 'tenant': 'tenant-a', 'as_of': STAMP, 'items': [
         {'id': '1', 'status': 'open', 'title': 'One', 'tag': 'URGENT'}, {'id': '2', 'status': 'closed', 'title': 'Two'}]}
     (inbound / 'support-tickets.json').write_text(json.dumps(dict(body, **changes)))
