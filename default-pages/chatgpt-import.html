@@ -969,7 +969,7 @@
         .filter(b => b.text)
         .map(b =>
           '<div class="msg-block">' +
-            '<div class="msg-role ' + b.role + '">' + (b.role === 'user' ? 'You' : 'ChatGPT') + '</div>' +
+            '<div class="msg-role ' + esc(b.role) + '">' + (b.role === 'user' ? 'You' : 'ChatGPT') + '</div>' +
             '<div class="msg-text">' + esc(b.text) + '</div>' +
           '</div>'
         ).join('');
@@ -986,9 +986,7 @@
 
     // ---- Utilities ----
     function esc(s) {
-      const d = document.createElement('div');
-      d.textContent = s || '';
-      return d.innerHTML;
+      return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
     }
 
     function debounce(fn, ms) {

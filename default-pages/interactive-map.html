@@ -523,7 +523,7 @@
         return String(cat || 'other').replace(/[-_]/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
     }
 
-    function esc(s) { const d = document.createElement('div'); d.textContent = s || ''; return d.innerHTML; }
+    function esc(s) { return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 
     async function fetchItems() {
         if (MAP_CONFIG.items && MAP_CONFIG.items.length) return MAP_CONFIG.items;
@@ -620,7 +620,7 @@
             const color = getCategoryColor(cat);
             const name = formatCategoryName(cat);
             const dim = legendFilter && legendFilter !== cat ? 'dimmed' : '';
-            return `<button type="button" class="legend-item ${dim}" data-cat="${esc(cat).replace(/"/g, '&quot;')}">
+            return `<button type="button" class="legend-item ${dim}" data-cat="${esc(cat)}">
                 <span class="legend-color" style="background:${color}"></span>
                 <span>${esc(name)}</span><span class="legend-count">${count}</span></button>`;
         }).join('');

@@ -858,10 +858,12 @@ html { background: var(--bg); }
   var DONE = '<svg viewBox="0 0 24 24" aria-label="done"><polyline points="20 6 9 17 4 12"/></svg>';
 
   function escHtml(s) {
-    var d = document.createElement('div');
-    d.textContent = s;
-    return d.innerHTML;
+    return String(s == null ? '' : s).replace(/[&<>"']/g, function(c) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+    });
   }
+  // a JS string that is safe inside onclick="..."
+  function jsArg(s) { return escHtml(JSON.stringify(String(s))); }
 
   function apiFetch(url, opts) {
     if (window.authFetch) return window.authFetch(url, opts);
@@ -1250,11 +1252,11 @@ html { background: var(--bg); }
       html += '<td>' + escHtml(platformLabel(r.provider)) + '</td>';
       html += '<td class="voice-id-cell" title="' + escHtml(r.voice_id) + '">' + escHtml(r.voice_id || '--') + '</td>';
       html += '<td>' + (r.clone_time_ms ? (r.clone_time_ms / 1000).toFixed(1) + 's' : '--') + '</td>';
-      html += '<td><span class="status-badge ' + r.status + '">' + r.status + '</span></td>';
+      html += '<td><span class="status-badge ' + escHtml(r.status) + '">' + escHtml(r.status) + '</span></td>';
 
       if (r.status === 'ready' && r.voice_id) {
         html += '<td>';
-        html += '<button class="btn btn-secondary btn-sm" onclick="quickTest(\'' + escHtml(r.provider) + '\',\'' + escHtml(r.voice_id) + '\', this)">Test</button>';
+        html += '<button class="btn btn-secondary btn-sm" onclick="quickTest(' + jsArg(r.provider) + ',' + jsArg(r.voice_id) + ', this)">Test</button>';
         html += '<audio class="test-inline-audio" id="audio-result-' + escHtml(r.provider) + '" controls></audio>';
         html += '</td>';
       } else {
@@ -1425,7 +1427,7 @@ html { background: var(--bg); }
       html += '<div class="voice-card-name">' + escHtml(v.name) + '</div>';
       html += '<div class="voice-card-provider">' + escHtml(platformLabel(v.provider)) + '</div>';
       html += '<div class="voice-card-id" title="' + escHtml(v.voice_id) + '">' + escHtml(v.voice_id) + '</div>';
-      html += '<button class="btn btn-secondary btn-sm" onclick="libTest(\'' + escHtml(v.provider) + '\',\'' + escHtml(v.voice_id) + '\',this)">Test</button>';
+      html += '<button class="btn btn-secondary btn-sm" onclick="libTest(' + jsArg(v.provider) + ',' + jsArg(v.voice_id) + ',this)">Test</button>';
       html += '<audio class="voice-card-audio" id="lib-audio-' + escHtml(v.voice_id).replace(/[^a-zA-Z0-9_-]/g, '') + '" controls></audio>';
       html += '</div>';
     });
