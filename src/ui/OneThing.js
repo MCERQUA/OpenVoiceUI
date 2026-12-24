@@ -299,6 +299,7 @@ function withoutHistory(frame) {
             // A page is only believed while its frame is there. One that asks for another page may have said something
             // more right behind it ("open the list", "tell the assistant it is approved"): that is heard first.
             if (asking) setTimeout(swap, 50); else swap();
+            if (url === 'about:blank') return;                  // emptied, because a video was closed: nothing comes to the front
             order = order.filter((n) => n !== 'page');          // a page that is opened comes to the front
             if (chatUp && !typing()) window.TranscriptPanel.hide();
             changed();

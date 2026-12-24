@@ -304,6 +304,24 @@ check('the same page, only newer, stays in place and takes the place of the olde
     assert.equal(f.src, 'https://video.example/watch?v=2');
 });
 
+check('a video ends when it is closed: the chat he reads over it stays, and "Pages" brings back his last page', async () => {
+    const a = open(), f = a.w.CanvasControl.iframe;
+    const play = (w) => { f.src = 'https://www.youtube.com/embed/aB3_-xYz012?autoplay=1'; w.CanvasControl.show(); };
+    a.w.localStorage.getItem = () => 'offer.html';
+    await a.step(play);
+    await a.press('Chat');
+    await a.step((w) => w.CanvasControl.hide());                 // "close the video": the assistant does it
+    assert.equal(f.src, 'about:blank', 'it plays on where nobody sees it');
+    assert.deepEqual([a.front(), a.w.TranscriptPanel.isVisible, a.$('transcript-panel').style.display], [null, true, 'flex'], 'the chat went with it');
+    await a.step((w) => w.CanvasControl.toggle());
+    assert.equal(a.page(), '/pages/offer.html');
+    await a.step(play);
+    await a.press('Close');                                      // he does it himself
+    assert.deepEqual([f.src, a.page(), a.w.TranscriptPanel.isVisible], ['about:blank', 'none', true]);
+    await a.back();
+    assert.equal(a.b.left, true, 'nothing is open, and one press of Back leaves');
+});
+
 check('what a page says right behind "open the list" is still heard', async () => {
     const a = open(), f = a.w.CanvasControl.iframe, heard = [];
     await a.step((w) => w.CanvasControl.openPage('approve.html'));
