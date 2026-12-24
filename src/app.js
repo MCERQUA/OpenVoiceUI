@@ -17,9 +17,12 @@ import { PushChannel, PushWakeGuard, makeProactiveDeduper } from './core/pushCha
 import { runAppControl } from './core/appControl.js';
 import { SongJobs } from './core/songJobs.js';
 import * as OwnerNotice from './ui/OwnerNotice.js';
+import * as richText from './ui/richText.js';
 
 // What the app says to its owner when something does not work: one place for the words.
 window.OwnerNotice = OwnerNotice;
+// How an answer is shown: links, code to copy, headings, lists, own pictures. Escaped in one place.
+window.richText = richText;
 
 // A push frame can arrive on /ws/push AND /ws/clawdbot; play each one once.
 const isNewProactivePush = makeProactiveDeduper();
@@ -5143,7 +5146,7 @@ connectAiradio();
                 if (!opts.skipDisplay) {
                     this.displayMessage('user', text);
                     this.callbacks.onMessage('user', text);
-                    TranscriptPanel.addMessage('user', text, { imageUrl: opts.imageUrl || null });
+                    TranscriptPanel.addMessage('user', text, { imageUrl: opts.imageUrl || null, shown: opts.shown });
                 }
                 (this._afterRun = this._afterRun || []).push({ text, opts: { ...opts, skipDisplay: true }, at: Date.now() });
                 ActionConsole.addEntry('system', `Sends when this reply finishes: "${text.substring(0, 60)}"`);
@@ -5334,7 +5337,7 @@ connectAiradio();
                         if (!opts.skipDisplay) {
                             this.displayMessage('user', text);
                             this.callbacks.onMessage('user', text);
-                            TranscriptPanel.addMessage('user', text, { imageUrl: opts.imageUrl || null });
+                            TranscriptPanel.addMessage('user', text, { imageUrl: opts.imageUrl || null, shown: opts.shown });
                         }
                         // Return early — the existing streaming response will receive
                         // the steered/queued output.  Do NOT abort fetch or start a new one.
@@ -5359,7 +5362,7 @@ connectAiradio();
                 if (!isSystemTrigger && !opts.skipDisplay) {
                     this.displayMessage('user', text);
                     this.callbacks.onMessage('user', text);
-                    TranscriptPanel.addMessage('user', text, { imageUrl: opts.imageUrl || null });
+                    TranscriptPanel.addMessage('user', text, { imageUrl: opts.imageUrl || null, shown: opts.shown });
                 }
 
                 // Show thinking state while waiting for response
@@ -5393,6 +5396,8 @@ connectAiradio();
                     // and the next interrupt starts a second concurrent stream.
                     _localAbortController = new AbortController();
                     this._fetchAbortController = _localAbortController;
+                    this._typedTurn = !opts.spoken && !isSystemTrigger;
+                    if (this._typedTurn) TranscriptPanel.watchAnswer?.();   // Send becomes Stop
                     // FE-9: a new user turn starts here — reset duplicate-response
                     // suppression so an identical short reply ("Done.", "Yes.") in a
                     // LATER turn is not silently swallowed. Suppression stays effective
@@ -5485,11 +5490,11 @@ connectAiradio();
                     const extractCanvasActionTags = window.__canvasAction.extract;
                     const dispatchCanvasAction = window.__canvasAction.dispatch;
                     const stripCanvasTags = (text) => {
-                        text = normalizeActionTags(text)
-                            .replace(/```html[\s\S]*?```/gi, '')  // complete html fences
-                            .replace(/```[\s\S]*?```/g, '')        // complete generic fences
-                            .replace(/```html[\s\S]*/gi, '')       // unclosed html fence (streaming)
-                            .replace(/```[\s\S]*/g, '')            // unclosed generic fence (streaming)
+                        // Screen actions go first, as a whole: their JSON may hold anything, code too. A whole page
+                        // and a screen command are for the app, not for reading (withoutPages). Every other code
+                        // block stays where it is, letter by letter: he may want to copy it.
+                        const shown = richText.withoutPages(window.__canvasAction.strip(text || ''));
+                        text = richText.outsideCode(shown, (words) => normalizeActionTags(words)
                             .replace(/\[CANVAS_MENU\]/gi, '').replace(/\[CANVAS_CLOSE\]/gi, '')
                             .replace(/\[CANVAS:[^\]]*\]/gi, '')
                             .replace(/\[CANVAS_URL:[^\]]*\]/gi, '')
@@ -5513,7 +5518,7 @@ connectAiradio();
                             .replace(/\[REGISTER_FACE:[^\]]*\]/gi, '')
                             .replace(/\[SOUND:[^\]]*\]/gi, '')
                             .replace(/\[AIRADIO_[A-Z_]+(?::[^\]]*)?\]/gi, '')
-                            .replace(/\[\s*\/?\s*voice\s*(?::[^\]\[]*)?\]/gi, '');  // voice-tool markup (services/voice_markup.py)
+                            .replace(/\[\s*\/?\s*voice\s*(?::[^\]\[]*)?\]/gi, ''));  // voice-tool markup (services/voice_markup.py)
                         // Strip [CANVAS_ACTION:{...}] tags via brace walker (nested {} and []
                         // in the JSON payload defeat the regex chain above). NOTE: the original
                         // 2026-05-08 stash had `return` on the chain above, making this block
@@ -6142,6 +6147,7 @@ connectAiradio();
                         FaceModule.setMood('neutral');
                         StatusModule.update('idle', 'READY');
                         TranscriptPanel.removeThinking();
+                        if (this._abortReason !== 'user') AgentActivityChip.hide();   // "Working..." is over
                         // Label the abort by its ACTUAL cause — only an explicit
                         // user interrupt is "redirected by user". An inactivity
                         // timeout (agent went silent during long work) or a call
@@ -6153,14 +6159,17 @@ connectAiradio();
                         // What was already on the screen stays, with a line under it that says why it stops
                         // there. An answer that was complete has no open bubble any more and gets no line.
                         const partly = TranscriptPanel.breakOff(_reason === 'user' ? 'Stopped here, because you sent a new message.'
-                            : _reason === 'inactivity' ? null : 'Stopped here.');
+                            : _reason === 'inactivity' || _reason === 'stopped' ? null : 'Stopped here.');
                         if (_reason === 'user') {
                             ActionConsole.addEntry('system', 'Task redirected by user');
                         } else if (_reason === 'inactivity') {
                             ActionConsole.addEntry('system', 'Stream timed out (agent silent 300s) — not a user action');
                         }
-                        const _kind = { inactivity: 'quiet', user: 'replaced', stop: 'hungup' }[_reason];
-                        if (_kind && !turn.over && (!partly || _kind === 'quiet')) this._answerFailed(_kind, text, opts, { partly });
+                        const _kind = { inactivity: 'quiet', user: 'replaced', stop: 'hungup', stopped: 'stopped' }[_reason];
+                        if (_kind && !turn.over && (!partly || _kind === 'quiet' || _kind === 'stopped')) {
+                            const note = this._answerFailed(_kind, text, opts, { partly });
+                            if (_kind === 'stopped') this._stopAsked?.then((ended) => { if (!ended) TranscriptPanel.addToNote(note, window.OwnerNotice.STILL_WORKING); });
+                        }
                         document.getElementById('thought-bubbles')?.classList.remove('active');
                         window.HaloSmokeFace?.setThinking(false);
                 window.BigHeadFace?.setThinking(false);
@@ -6474,7 +6483,7 @@ connectAiradio();
                     historyDiv.appendChild(systemDiv);
                     historyDiv.scrollTop = historyDiv.scrollHeight;
                 }
-                if (!quiet) window.TranscriptPanel?.addNote?.(text, { open, key, actions });
+                return quiet ? null : window.TranscriptPanel?.addNote?.(text, { open, key, actions });
             }
 
             // An answer that did not come: one true sentence under the message, and "Try again", which sends
@@ -6483,11 +6492,36 @@ connectAiradio();
             _answerFailed(kind, text, opts = {}, { partly = false } = {}) {
                 const say = window.OwnerNotice.answerText(kind, { greeting: text.startsWith('__'), partly });
                 if (!this._voiceActive) StatusModule.update('idle', 'READY');
-                if (!say) return;
+                AgentActivityChip.hide();
+                if (!say) return null;
                 const actions = [];
                 if (say.retry) actions.push({ label: 'Try again', primary: true, run: () => this._tryAgain(kind, text, opts) });
                 if (say.signIn) actions.push({ label: 'Sign in again', run: () => window.location.reload() });
-                this.addSystemMessage(say.text, { open: say.open, actions });
+                return this.addSystemMessage(say.text, { open: say.open, actions });
+            }
+
+            // Is the answer to a typed message still coming, or being read aloud?
+            answering() {
+                return !!this._typedTurn && (!!this._fetchAbortController || !!this.isPlaying);
+            }
+
+            // "Stop" at that answer. On the screen and in the loudspeaker it ends at once. The server is asked to end
+            // the work too, and what he is told goes by its reply: not every assistant can be stopped there.
+            stopAnswer() {
+                if (!this.answering()) return;
+                this._typedTurn = false;
+                if (this._fetchAbortController) {
+                    this._stopAsked = fetch(`${this.config.serverUrl}${convPath('abort')}`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ source: 'stop-button' }),
+                    }).then((r) => r.json()).then((d) => d?.aborted === true).catch(() => false);
+                    this._abortReason = 'stopped';
+                    this._fetchAbortController.abort();   // sendMessage does the rest where the stream ends
+                }
+                this.stopAudio();
+                if (this._voiceActive) this.callbacks.onListening();   // the call goes on, he can speak again
+                else ModeManager.stopAll();
             }
 
             async _tryAgain(kind, text, opts) {
@@ -7735,9 +7769,7 @@ connectAiradio();
                         await this._processCommandTags(rawResponse);
 
                         // Strip tags from display text
-                        const displayText = rawResponse
-                            .replace(/```html[\s\S]*?```/gi, '')
-                            .replace(/```[\s\S]*?```/g, '')
+                        const displayText = richText.withoutPages(rawResponse)
                             .replace(/\[CANVAS_MENU\]/gi, '')
                             .replace(/\[CANVAS:[^\]]*\]/gi, '')
                             .replace(/\[CANVAS_URL:[^\]]*\]/gi, '')
@@ -10410,6 +10442,25 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                     });
                 }
 
+                // Copy, a picture to see it large, a link to one of this app's own pages
+                this.messages?.addEventListener('click', (ev) => window.richText.onTap(ev, (page) => window.CanvasControl?.showPageById(page)));
+                this.messages?.addEventListener('error', window.richText.onPictureError, true);
+                // A picture that comes in after its text must not push the end of the answer out of sight.
+                this.messages?.addEventListener('load', (ev) => {
+                    const m = this.messages;
+                    if (m.scrollHeight - m.scrollTop - m.clientHeight < ev.target.offsetHeight + 60) m.scrollTop = m.scrollHeight;
+                }, true);
+                // Send is Stop while an answer is coming (see _syncSend). Then the tap must not send the form. Enter in
+                // the empty box would press this button too (the browser does that): that is not meant as a Stop.
+                textInput?.addEventListener('input', () => this._syncSend());
+                textInput?.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' && this._sendStops) ev.preventDefault(); });
+                document.querySelector('#tp-input-form .tp-send-btn')?.addEventListener('click', (ev) => {
+                    if (!this._sendStops) return;
+                    ev.preventDefault();
+                    window.ModeManager?.clawdbotMode?.stopAnswer();
+                    this._syncSend();
+                });
+
                 // Init voice/text mode toggle
                 this._updateModeUI();
                 this._initResizeAndMove();
@@ -10475,7 +10526,8 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                     try { staged.thumbUrl = URL.createObjectURL(file); } catch (e) { staged.thumbUrl = null; }
                 }
                 this._showChip(staged, file.name);
-                const snapshot = (typeof file.arrayBuffer === 'function')
+                // One that is too large is refused below; its bytes are not read (a long video would fill the phone's memory).
+                const snapshot = (typeof file.arrayBuffer === 'function' && !window.OwnerNotice.tooLarge(file))
                     ? file.arrayBuffer().then((buf) => {
                         staged.blob = new Blob([buf], { type: file.type || 'application/octet-stream' });
                     }).catch((e) => {
@@ -10500,7 +10552,10 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                         return result;
                     }, (err) => {
                         staged.error = err;
-                        this._setChipStatus(staged, 'Upload failed', true);
+                        // Trying again cannot help here: say so now, not only when he taps Send.
+                        const never = err.status === 413 || err.status === 415;
+                        this._setChipStatus(staged, err.status === 413 ? 'Too large' : never ? 'Cannot be sent' : 'Upload failed', true);
+                        if (never && !staged.sending) this.addNote(`${err.message} Tap the cross to remove it.`, { key: 'upload', open: true });
                         throw err;
                     });
                 staged.upload = p;
@@ -10512,7 +10567,7 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                 const preview = document.getElementById('tp-file-preview');
                 const nameEl = document.getElementById('tp-file-name');
                 const thumb = document.getElementById('tp-file-thumb');
-                if (nameEl) nameEl.textContent = label.length > 20 ? label.substring(0, 17) + '...' : label;
+                if (nameEl) nameEl.textContent = label;   // cut by the style where it is too long
                 if (thumb) {
                     if (staged && staged.thumbUrl) { thumb.src = staged.thumbUrl; thumb.style.display = ''; }
                     else { thumb.removeAttribute('src'); thumb.style.display = 'none'; }
@@ -10701,8 +10756,12 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                 if (typeof MusicModule !== 'undefined' && MusicModule._adjustOverlayPanels) MusicModule._adjustOverlayPanels();
             },
 
+            // opts.shown: { text, files: [{ name, url, image }] }, his own words and what he attached, where the
+            // agent gets more than that (paths, the content of a file).
             addMessage(role, text, opts = {}) {
-                if (!this.messages || !text) return;
+                const words = opts.shown ? opts.shown.text : text;
+                const files = opts.shown?.files || (opts.imageUrl ? [{ name: '', url: opts.imageUrl, image: true }] : []);
+                if (!this.messages || (!words && !files.length)) return;
 
                 // Remove any stale thinking bubble before appending an assistant
                 // response. The streaming path (startStreaming/finalizeStreaming)
@@ -10717,21 +10776,9 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                 const now = new Date();
                 const time = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
                 const name = role === 'user' ? this.userName : this.agentName;
-
-                // Simple markdown: **bold**, `code`, newlines
-                let html = text
-                    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-                    .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
-                    .replace(/`([^`]+)`/g, '<code>$1</code>')
-                    .replace(/\n/g, '<br>');
-
-                // Small image icon beside the message
-                let imgIcon = '';
-                if (opts.imageUrl) {
-                    imgIcon = `<img src="${opts.imageUrl}" class="tp-img-icon" alt="📷" title="Image attached">`;
-                }
-
-                msg.innerHTML = `<div class="tp-meta">${name} · ${time}</div><div class="tp-text">${imgIcon}${html}</div>`;
+                const rich = window.richText;
+                msg.innerHTML = `<div class="tp-meta">${rich.esc(name)} · ${time}</div>${rich.attached(files)}`
+                    + (words ? `<div class="tp-text">${rich.html(words, { marks: role !== 'user' })}</div>` : '');
                 if (role === 'user') msg._said = text.trim();
                 this.messages.appendChild(msg);
                 this.messages.scrollTop = this.messages.scrollHeight;
@@ -10813,6 +10860,12 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                 return note;
             },
 
+            // One more sentence on a line that is already there.
+            addToNote(note, more) {
+                const line = note?.isConnected && note.querySelector('.tp-note-text');
+                if (line) line.textContent += ` ${more}`;
+            },
+
             dropNote(key) {
                 Array.from(this.messages?.children || []).filter((m) => m._noteKey === key).forEach((m) => m.remove());
             },
@@ -10880,11 +10933,12 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
             startStreaming() {
                 if (!this.messages) return;
                 this.removeThinking();
+                this._streamText = '';
                 const msg = document.createElement('div');
                 msg.className = 'tp-msg assistant tp-streaming';
                 const now = new Date();
                 const time = now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-                msg.innerHTML = `<div class="tp-meta">${this.agentName} · ${time}</div><div class="tp-text"></div>`;
+                msg.innerHTML = `<div class="tp-meta">${window.richText.esc(this.agentName)} · ${time}</div><div class="tp-text"></div>`;
                 this.messages.appendChild(msg);
                 this.messages.scrollTop = this.messages.scrollHeight;
                 this._streamingEl = msg;
@@ -10895,21 +10949,32 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
 
             updateStreaming(text) {
                 if (!this._streamingEl) return;
-                const textEl = this._streamingEl.querySelector('.tp-text');
-                if (textEl) {
-                    let html = text
-                        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-                        .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
-                        .replace(/`([^`]+)`/g, '<code>$1</code>')
-                        .replace(/\n/g, '<br>');
-                    textEl.innerHTML = html;
-                }
+                this._streamText = text;
+                // Each time the whole text is drawn again. A long one is drawn less often, so that drawing never
+                // takes more than a small part of the time.
+                const wait = (this._streamNext || 0) - Date.now();
+                if (wait <= 0) this._drawStream(true);
+                else if (!this._streamTimer) this._streamTimer = setTimeout(() => this._drawStream(true), wait);
+            },
+
+            // live: more is coming. Pictures and Copy buttons wait for the end.
+            _drawStream(live) {
+                if (this._streamTimer) clearTimeout(this._streamTimer);
+                this._streamTimer = null;
+                const textEl = this._streamingEl?.querySelector('.tp-text');
+                if (!textEl) return;
+                const began = Date.now();
+                textEl.innerHTML = window.richText.html(this._streamText, { live });
+                this._streamNext = Date.now() + Math.max(60, (Date.now() - began) * 8);
                 if (this.messages) this.messages.scrollTop = this.messages.scrollHeight;
             },
 
             finalizeStreaming(text, opts = {}) {
                 if (this._streamingEl) {
                     this._streamingEl.classList.remove('tp-streaming');
+                    const instead = !!text && (opts.replace || !(this._streamText || '').trim());
+                    if (instead) this._streamText = text;
+                    this._drawStream(false);
                     if (text) {
                         // APPEND status markers, never overwrite the partial reply.
                         // (2026-08-23, Mike) updateStreaming() does `textEl.innerHTML = html`,
@@ -10919,10 +10984,7 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                         // text "getting removed and replaced by the end of what the agent
                         // said". The record of what was actually said is the thing worth
                         // keeping — the marker is an annotation on it, not a replacement for it.
-                        const prior = this._streamingEl.querySelector('.tp-text')?.textContent || '';
-                        if (opts.replace || !prior.trim()) {
-                            this.updateStreaming(text);
-                        } else {
+                        if (!instead) {
                             const el = this._streamingEl.querySelector('.tp-text');
                             const mark = document.createElement('div');
                             mark.className = 'tp-abort-note';
@@ -10932,8 +10994,9 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                             if (this.messages) this.messages.scrollTop = this.messages.scrollHeight;
                         }
                     }
-                    // Nothing was said in it: an empty bubble does not stay.
-                    if (!(this._streamingEl.querySelector('.tp-text')?.textContent || '').trim()) this._streamingEl.remove();
+                    // Nothing was said in it: an empty bubble does not stay. (An answer can be one picture.)
+                    const said = this._streamingEl.querySelector('.tp-text');
+                    if (!(said?.textContent || '').trim() && !said?.querySelector('img')) this._streamingEl.remove();
                     this._streamingEl = null;
                 } else if (text) {
                     this.addMessage('assistant', text);
@@ -10944,7 +11007,7 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
             // bubble goes. Answers whether some of the answer could be read.
             breakOff(line = null) {
                 const open = this._streamingEl;
-                const partly = !!(open && (open.querySelector('.tp-text')?.textContent || '').trim());
+                const partly = !!(open && (this._streamText || '').trim());
                 if (open) this.finalizeStreaming(partly ? line : null);
                 return partly;
             },
@@ -10958,6 +11021,37 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
             // --- Text input + file upload ---
             _pendingFile: null,
             _pendingBulkFiles: null,
+
+            // The Send button is "Stop" while the answer to a typed message is coming and he has typed nothing new. It
+            // goes by what is really happening, so it can never stay on "Stop". Not in the first moment: the second
+            // tap of a double tap on Send must not stop his own message.
+            _syncSend() {
+                const btn = document.querySelector('#tp-input-form .tp-send-btn');
+                if (!btn) return;
+                const typed = (document.getElementById('tp-text-input')?.value || '').trim() || this._pendingFile || this._pendingBulkFiles;
+                const stop = !typed && Date.now() - (this._askedAt || 0) > 700 && !!window.ModeManager?.clawdbotMode?.answering?.();
+                if (stop === !!this._sendStops) return;
+                this._sendStops = stop;
+                if (this._sendFace === undefined) this._sendFace = btn.innerHTML;
+                btn.innerHTML = stop ? 'Stop' : this._sendFace;
+                btn.title = stop ? 'Stop this answer' : 'Send';
+                btn.setAttribute('aria-label', btn.title);
+                btn.classList.toggle('stops', stop);
+            },
+
+            // An answer to a typed message is on its way: look after the button until it is over.
+            watchAnswer() {
+                this._askedAt = Date.now();
+                clearInterval(this._answerWatch);
+                this._answerWatch = setInterval(() => {
+                    const cm = window.ModeManager?.clawdbotMode;
+                    if (!cm?.answering?.()) {
+                        clearInterval(this._answerWatch);
+                        if (cm) cm._typedTurn = false;    // what is spoken later belongs to something else
+                    }
+                    this._syncSend();
+                }, 250);
+            },
 
             async sendText() {
                 // Unlock AudioContext synchronously inside the click/Enter user gesture
@@ -10983,14 +11077,25 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                 let messageToSend = text;
                 let imagePath = null;
                 let imageThumbUrl = null;
+                // What he sees of his message: his own words and the files. What the agent needs to find and read
+                // them (paths, contents) goes into messageToSend only.
+                let files = null;
+                const asFile = (r) => ({ name: r.original_name, url: r.url, image: r.type === 'image' });
 
                 // Bulk upload — upload all files, send summary to AI
                 if (stagedBulkFiles && stagedBulkFiles.length > 0) {
                     try {
-                        this.addMessage('assistant', `Uploading ${stagedBulkFiles.length} files...`);
+                        this.addNote(`Sending ${stagedBulkFiles.length} files. This can take a moment.`, { key: 'upload' });
                         const results = await this.uploadBulkFiles(stagedBulkFiles);
                         const succeeded = results.filter(r => !r.error);
                         const failed = results.filter(r => r.error);
+                        this.dropNote('upload');
+                        if (!succeeded.length) throw new Error(failed[0]?.error || 'No file could be sent.');
+                        files = succeeded.map(asFile);
+                        if (failed.length) {
+                            const more = failed.length > 3 ? ` And ${failed.length - 3} more.` : '';
+                            this.addNote(`${failed.length} of ${results.length} files were not sent. ${failed.slice(0, 3).map((r) => r.error).join(' ')}${more}`, { open: true });
+                        }
 
                         let parts = [];
                         if (succeeded.length > 0) {
@@ -11013,7 +11118,7 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                     } catch (err) {
                         console.error('Bulk upload failed:', err);
                         this._setAttachSending(false);
-                        this.addMessage('assistant', `Bulk upload failed: ${err.message}`);
+                        this.addNote(`Nothing was sent. ${err.message}`, { key: 'upload', open: true });
                         return;   // text and files stay staged: Send tries again
                     }
                 }
@@ -11029,6 +11134,8 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                                 result = await this._uploadStaged(stagedFile);
                             }
                         }
+                        files = [asFile(result)];
+                        if (!result.url) files[0].url = stagedFile.thumbUrl;
                         // Full location string so the agent always knows exactly where the
                         // file lives (local path + public URL, indexed in .uploads-index.jsonl)
                         const loc = result.url_full ? `${result.path} (public URL: ${result.url_full})` : result.path;
@@ -11053,8 +11160,8 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                     } catch (err) {
                         console.error('File upload failed:', err);
                         this._setAttachSending(false, stagedFile);
-                        this._setChipStatus(stagedFile, 'Not sent \u2014 tap send to retry', true);
-                        this.addMessage('assistant', `Upload failed: ${err.message}`);
+                        if (err.status !== 413 && err.status !== 415) this._setChipStatus(stagedFile, 'Not sent. Tap Send to try again.', true);
+                        this.addNote(err.message, { key: 'upload', open: true });
                         return;   // text and photo stay in place: nothing vanishes, nothing rides along
                     }
                 }
@@ -11074,11 +11181,13 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
 
                 // Send through the existing voice conversation path
                 if (window.ModeManager?.clawdbotMode) {
-                    window.ModeManager.clawdbotMode.sendMessage(messageToSend, { image_path: imagePath, imageUrl: imageThumbUrl });
+                    window.ModeManager.clawdbotMode.sendMessage(messageToSend, {
+                        image_path: imagePath, imageUrl: imageThumbUrl, ...(files ? { shown: { text, files } } : {}),
+                    });
                 } else {
                     // Fallback: ModeManager not ready — send directly via API
                     console.warn('[TranscriptPanel] ModeManager not ready — sending directly');
-                    this.addMessage('user', messageToSend, { imageUrl: imageThumbUrl });
+                    this.addMessage('user', messageToSend, { shown: files && { text, files } });
                     try {
                         const resp = await fetch(`${CONFIG.serverUrl}/api/conversation`, {
                             method: 'POST',
@@ -11114,6 +11223,7 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                 this._pendingFile = null;
                 this._pendingBulkFiles = null;
                 this._chipFor = null;
+                this.dropNote?.('upload');   // what was said about it is over too
                 const preview = document.getElementById('tp-file-preview');
                 if (preview) preview.style.display = 'none';
                 const thumb = document.getElementById('tp-file-thumb');
@@ -11138,7 +11248,7 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                     buf = await file.arrayBuffer();
                 } catch (e) {
                     console.error('upload: could not read file bytes:', fname, e);
-                    throw new Error(`${fname} could not be read — re-attach it and try again`);
+                    throw new Error(`${fname} could not be read. Attach it again.`);
                 }
                 return new Blob([buf], { type: file.type || 'application/octet-stream' });
             },
@@ -11166,13 +11276,16 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
             async uploadFile(file, staged, onProgress) {
                 const formData = new FormData();
                 const fname = (staged && staged.name) || file.name || 'upload';
+                const why = (status) => Object.assign(new Error(window.OwnerNotice.uploadText(status, fname, window.navigator?.onLine)), { status });
+                // Too large is known before anything is sent: a phone need not send 130 MB to hear it.
+                if (window.OwnerNotice.tooLarge(file)) throw why(413);
                 // Send bytes the page has read, never the picker's live File (see
                 // _readIntoMemory). Prefer the snapshot taken at stage time (see _stageFile);
                 // otherwise read it now. The bulk path never had a snapshot, and a single file
                 // sent before its stage-time read finished fell back to the live handle.
                 const body = (staged && staged.blob) ? staged.blob : await this._readIntoMemory(file, fname);
                 if (body && body.size === 0) {
-                    throw new Error(`${fname} came back empty — re-attach the photo and try again`);
+                    throw new Error(`${fname} came back empty. Attach it again.`);
                 }
                 formData.append('file', body, fname);
 
@@ -11188,15 +11301,13 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                         });
                 } catch (networkErr) {
                     console.error('Upload network error:', networkErr, 'file:', file.name, 'size:', file.size);
-                    throw new Error(`Network error uploading ${file.name} (${(file.size / 1024 / 1024).toFixed(1)}MB)`);
+                    throw why(0);
                 }
 
                 if (!resp.ok) {
                     const errBody = await resp.text().catch(() => '');
                     console.error('Upload server error:', resp.status, errBody, 'file:', file.name);
-                    let msg;
-                    try { msg = JSON.parse(errBody).error; } catch(e) {}
-                    throw new Error(msg || `Server error ${resp.status} uploading ${file.name}`);
+                    throw why(resp.status);
                 }
 
                 return await resp.json();

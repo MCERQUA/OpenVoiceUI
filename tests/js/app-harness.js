@@ -32,6 +32,13 @@ function moduleCode(rel, globalName) {
     return `window.${globalName} = (() => {\n${code}\nreturn { ${names.join(', ')} };\n})();`;
 }
 
+// the same modules as objects, for tests that cut single pieces out of app.js: { OwnerNotice, richText }
+function uiModules() {
+    const box = {};
+    for (const name of ['OwnerNotice', 'richText']) new Function('window', 'location', moduleCode(`src/ui/${name}.js`, name))(box, { origin: 'https://app.test' });
+    return box;
+}
+
 const PAGE = `
 <div id="settings-drawer"><span class="status-dot" id="status-dot"></span></div><span id="status-text"></span>
 <div class="error-message" id="error-message"></div><div id="face-notification"></div>
@@ -126,7 +133,7 @@ function makeApp({ mic = 'ok', online = true, permission = 'prompt', profile = {
     // it stays open and says nothing), or { status }, or 'offline'.
     box.fetch = (url, init = {}) => {
         if (!String(url).includes('/api/conversation?stream=1')) {
-            app.posts.push({ url, body: init.body ? JSON.parse(init.body) : null });
+            app.posts.push({ url, body: typeof init.body === 'string' ? JSON.parse(init.body) : null });
             const other = app.other?.(url, init);
             return other !== undefined ? other : Promise.resolve({ ok: true, status: 200, json: async () => ({ ok: true }), text: async () => '' });
         }
@@ -154,8 +161,7 @@ function makeApp({ mic = 'ok', online = true, permission = 'prompt', profile = {
 
     vm.createContext(box);
     const run = (code, name) => vm.runInContext(code, box, { filename: name });
-    run(moduleCode('src/ui/OwnerNotice.js', 'OwnerNotice'), 'OwnerNotice.js');
-    run(moduleCode('src/ui/richText.js', 'richText'), 'richText.js');
+    for (const name of ['OwnerNotice', 'richText']) run(moduleCode(`src/ui/${name}.js`, name), name + '.js');
     run(moduleCode('src/providers/WebSpeechSTT.js', '_speechModule'), 'WebSpeechSTT.js');
     run('var WebSpeechSTT = _speechModule.WebSpeechSTT;', 'x');
     run(cut('        // ===== STATUS MODULE =====', '        // ===== CAMERA MODULE =====').replace('const StatusModule', 'var StatusModule'), 'status');
@@ -216,4 +222,4 @@ async function finish() {
     process.exit(failed ? 1 : 0);
 }
 
-module.exports = { APP, ROOT, SRC, cut, makeApp, moduleCode, check, finish };
+module.exports = { APP, ROOT, SRC, cut, makeApp, moduleCode, uiModules, check, finish };

@@ -72,6 +72,10 @@ missing microphone, an answer that does not come, a sign-in that could not be ch
 conversation class, mode manager, transcript and buttons over a small page (app-harness.js, mini-dom.js). It fails
 on an app.js without the change.
 
+tests/js/owner-answers-and-files.test.js covers how an answer is shown (links, code to copy, lists, own pictures,
+and that no text ever becomes a tag), how an attached file looks to the owner and what the agent gets, the reasons
+why a file did not go, and Send as Stop. It fails on an app.js without the change.
+
 Skips only when node is absent, and the skip is visible in pytest output. CI (ubuntu-latest)
 always has node.
 """
@@ -111,6 +115,7 @@ JS_TESTS = Path(__file__).resolve().parent / "js"
     "find-app.test.js",
     "interject-not-delivered.test.js",
     "owner-problems-are-said.test.js",
+    "owner-answers-and-files.test.js",
 ])
 def test_js_regression_suite(name: str) -> None:
     node = shutil.which("node")

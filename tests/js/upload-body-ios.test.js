@@ -32,6 +32,7 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { uiModules } = require('./app-harness.js');
 
 const ROOT = path.join(__dirname, '..', '..');
 const SW = process.env.SW_SRC || path.join(ROOT, 'static', 'sw.js');
@@ -83,7 +84,7 @@ function loadPanel() {
     append(name, value, filename) { this.entries.push({ name, value, filename }); }
   }
   const sandbox = {
-    window: { CONFIG: { serverUrl: '' } },
+    window: { CONFIG: { serverUrl: '' }, ...uiModules() },
     Blob,
     FormData: RecordingFormData,
     console: { log() {}, warn() {}, error() {} },

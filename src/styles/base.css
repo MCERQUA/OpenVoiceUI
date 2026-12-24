@@ -1010,6 +1010,100 @@
             border-radius: var(--radius-sm);
             font-size: 12px;
         }
+        /* What the assistant writes: headings, lists, links, code to copy, pictures (src/ui/richText.js) */
+        #transcript-panel .tp-text p { margin: 0 0 8px; }
+        #transcript-panel .tp-text > :last-child { margin-bottom: 0; }
+        #transcript-panel .tp-text a,
+        #transcript-panel a.tp-file {
+            color: var(--blue-bright);
+            text-decoration: underline;
+            text-underline-offset: 2px;
+            overflow-wrap: anywhere;
+        }
+        #transcript-panel .tp-h {
+            margin: 12px 0 4px;
+            color: var(--text-primary);
+            font-size: 14px;
+            font-weight: 700;
+            line-height: 1.3;
+        }
+        #transcript-panel .tp-text > .tp-h:first-child { margin-top: 0; }
+        #transcript-panel h3.tp-h { font-size: 16px; }
+        #transcript-panel h4.tp-h { font-size: 15px; }
+        #transcript-panel .tp-text ul,
+        #transcript-panel .tp-text ol { margin: 0 0 8px; padding-left: 24px; }
+        #transcript-panel .tp-text li { margin: 3px 0; }
+        #transcript-panel .tp-text li > ul,
+        #transcript-panel .tp-text li > ol { margin-bottom: 0; }
+        #transcript-panel .tp-text blockquote {
+            margin: 0 0 8px;
+            padding-left: 10px;
+            border-left: 3px solid var(--neutral-400);
+        }
+        #transcript-panel .tp-text hr { margin: 10px 0; border: 0; border-top: 1px solid var(--neutral-400); }
+        #transcript-panel .tp-code {
+            margin: 0 0 8px;
+            border: 1px solid rgba(255, 255, 255, 0.14);
+            border-radius: var(--radius-md);
+            background: rgba(0, 0, 0, 0.45);
+            overflow: hidden;
+        }
+        #transcript-panel .tp-code pre { margin: 0; padding: 10px; overflow-x: auto; }
+        #transcript-panel .tp-code code { padding: 0; background: none; color: var(--text-primary); white-space: pre; }
+        #transcript-panel .tp-copy {
+            display: block;
+            width: 100%;
+            min-height: 44px;
+            border: 0;
+            border-top: 1px solid rgba(255, 255, 255, 0.14);
+            background: rgba(255, 255, 255, 0.06);
+            color: var(--text-primary);
+            font-family: var(--font-body);
+            font-size: 14px;
+            cursor: pointer;
+        }
+        #transcript-panel .tp-pic {
+            display: block;
+            max-width: 100%;
+            margin: 4px 0;
+            padding: 0;
+            border: 0;
+            border-radius: var(--radius-md);
+            background: none;
+            cursor: zoom-in;
+        }
+        #transcript-panel .tp-pic img {
+            display: block;
+            max-width: 100%;
+            max-height: 160px;
+            min-width: 44px;
+            min-height: 44px;
+            border-radius: inherit;
+        }
+        #transcript-panel .tp-pic-wait { font-style: italic; color: var(--text-secondary); }
+        #transcript-panel .tp-copy:focus-visible,
+        #transcript-panel .tp-pic:focus-visible,
+        #transcript-panel .tp-text a:focus-visible { outline: 2px solid var(--blue-bright); outline-offset: 2px; }
+        /* What he attached to his own message */
+        #transcript-panel .tp-files { color: var(--text-primary); }
+        #transcript-panel .tp-files + .tp-text { margin-top: 6px; }
+        #transcript-panel a.tp-file { display: block; padding: 6px 0; }
+
+        /* A picture of the transcript, large */
+        .tp-viewer {
+            position: fixed;
+            inset: 0;
+            z-index: 10070;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 14px;
+            padding: calc(12px + env(safe-area-inset-top, 0px)) 12px calc(12px + env(safe-area-inset-bottom, 0px));
+            background: rgba(0, 0, 0, 0.92);
+        }
+        .tp-viewer img { max-width: 100%; max-height: calc(100vh - 110px); max-height: calc(100dvh - 110px); object-fit: contain; }
+
         #transcript-panel .tp-img-icon {
             width: 28px;
             height: 28px;
@@ -1121,6 +1215,7 @@
         /* Transcript input bar */
         .tp-input-bar {
             display: flex;
+            flex-wrap: wrap;      /* an attached file gets a line of its own above the box */
             align-items: center;
             gap: 6px;
             padding: 8px 10px;
@@ -1152,6 +1247,18 @@
             transition: opacity 0.2s;
         }
         .tp-send-btn:hover { opacity: 1; }
+        .tp-send-btn.stops {
+            min-width: 56px;
+            min-height: 44px;
+            padding: 0 12px;
+            border: 1px solid var(--neutral-400);
+            border-radius: 10px;
+            color: var(--text-primary);
+            font-family: var(--font-body);
+            font-size: 14px;
+            font-weight: 600;
+            opacity: 1;
+        }
         .tp-upload-btn {
             cursor: pointer;
             font-size: 16px;
@@ -1169,10 +1276,12 @@
             background: rgba(0, 136, 255, 0.12);
             border: 1px solid rgba(0, 136, 255, 0.25);
             border-radius: var(--radius-md);
-            padding: 3px 8px;
-            font-size: 11px;
+            padding: 3px 4px 3px 8px;
+            font-size: 12px;
             color: var(--cyan);
-            max-width: 160px;
+            order: -1;
+            flex: 1 0 100%;
+            box-sizing: border-box;
             white-space: nowrap;
             overflow: hidden;
             text-overflow: ellipsis;
@@ -1182,8 +1291,10 @@
             border: none;
             color: var(--text-dim);
             cursor: pointer;
-            font-size: 12px;
-            padding: 0 2px;
+            font-size: 14px;
+            min-width: 44px;
+            min-height: 44px;
+            margin-left: auto;
             flex-shrink: 0;
         }
         .tp-file-clear:hover { color: var(--text-primary); }
@@ -1203,7 +1314,7 @@
             line-height: 1.2;
         }
         .tp-file-label > span { overflow: hidden; text-overflow: ellipsis; }
-        .tp-file-status { font-size: 10px; color: var(--text-dim); }
+        .tp-file-status { font-size: 12px; color: var(--text-secondary); }
         .tp-file-status:empty { display: none; }
         .tp-file-status.error { color: #f87171; }
         .tp-file-clear:disabled { opacity: 0.3; cursor: default; }

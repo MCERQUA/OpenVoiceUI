@@ -7,6 +7,7 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
+const { uiModules } = require('./app-harness.js');
 
 const APP = process.env.APP_SRC || path.join(__dirname, '..', '..', 'src', 'app.js');
 const SRC = fs.readFileSync(APP, 'utf8');
@@ -69,7 +70,7 @@ function make(name, env, after = 0) {
 
 // the real transcript panel methods over a minimal page
 function transcript() {
-    const env = { document: { createElement: node }, console: quiet };
+    const env = { document: { createElement: node }, console: quiet, window: uiModules() };
     const at = SRC.indexOf('window.TranscriptPanel');
     const panel = { messages: node(), userName: 'me', agentName: 'agent', isVisible: true, removeThinking: () => {} };
     panel.addMessage = make('addMessage', env, at > 0 ? at : 0);

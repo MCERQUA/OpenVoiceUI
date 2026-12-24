@@ -116,13 +116,14 @@ const WHY = {
     refused: 'The app could not use it.',
     hungup: 'You ended the call before the answer came.',
     replaced: 'You sent a new message before the answer came.',
+    stopped: 'You stopped this answer.',
     // The server lets the work run on when only this connection broke, and brings a finished answer later.
     quiet: 'Nothing came back for 5 minutes. The answer may still show up here later.',
     cut: 'The connection was cut. The answer may still show up here, so wait a moment before you try again.',
     empty: 'The assistant sent nothing back.',
 };
 const NO_RETRY = ['long', 'short'];            // the same text would fail the same way
-const HIS_DOING = ['hungup', 'replaced'];      // he knows; nothing opens for it
+const HIS_DOING = ['hungup', 'replaced', 'stopped'];      // he knows; nothing opens for it
 // The app's own first line in a call: only what will also stop his next message is worth a word.
 const GREETING = ['offline', 'away', 'server', 'many', 'busy', 'slow', 'assistant', 'signedout'];
 
@@ -151,7 +152,7 @@ export function answerText(kind, { greeting = false, partly = false } = {}) {
     }
     if (greeting && !GREETING.includes(kind)) return null;
     const why = WHY[kind] || WHY.assistant;
-    const lead = greeting ? '' : partly ? 'Your message was not fully answered. ' : 'Your message was not answered. ';
+    const lead = greeting || kind === 'stopped' ? '' : partly ? 'Your message was not fully answered. ' : 'Your message was not answered. ';
     return {
         text: lead + why,
         retry: !greeting && !NO_RETRY.includes(kind),
@@ -161,3 +162,25 @@ export function answerText(kind, { greeting = false, partly = false } = {}) {
 }
 
 export const FAILURE_KINDS = Object.keys(WHY);
+
+// Added to "You stopped this answer." when the server did not say that the work ended there too.
+export const STILL_WORKING = 'The assistant may still finish work it had begun.';
+
+// ── A file that was not sent ───────────────────────────────────────────────────────────────────────────────
+
+// The most the server takes for one file: _MAX_UPLOAD_BYTES in routes/static_files.py (a test compares the two).
+export const MAX_UPLOAD_MB = 100;
+export const tooLarge = (file) => file.size > MAX_UPLOAD_MB * 1024 * 1024;
+
+// status: what the server answered (0: nothing). name: the file as he knows it.
+export function uploadText(status, name, online = true) {
+    if (status === 413) return `${name} is too large. A file can be up to ${MAX_UPLOAD_MB} MB.`;
+    if (status === 415) return `${name} was not sent. The app does not take files of this kind.`;
+    if (status === 401 || status === 403) return `${name} was not sent. You are signed out. Sign in again, then send it once more.`;
+    if (status === 429) return `${name} was not sent. Too much came in a short time. Wait a minute, then send it once more.`;
+    if (status === 400) return `${name} arrived empty. Attach it again.`;
+    if (!status || [502, 503, 504].includes(status) || (status >= 520 && status < 530)) {
+        return `${name} was not sent. ${online === false ? 'You have no internet connection right now.' : 'The app cannot reach its server right now.'}`;
+    }
+    return `${name} was not sent. The app had a problem on its side.`;
+}
