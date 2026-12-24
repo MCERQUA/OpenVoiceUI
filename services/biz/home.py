@@ -79,6 +79,10 @@ def _section(name, reason, counts, verdict='ok', **extra):
 
 
 def _plan(payload):
+    if payload['next'] is None:          # the course answered that this business has none yet
+        _require(payload['counts'] == {})
+        return hub.section('course', state='empty', verdict='unknown', reason='No course is set up for this business',
+                           counts={}, source='snapshot')
     counts = _counts(payload, 'awaiting_client')
     plan = payload['next']
     _require(isinstance(plan, dict) and set(plan) == {'progress', 'client_actions', 'recent_events'})
@@ -313,6 +317,8 @@ def plan_source(store, now, *, sandbox=None):
     from services.biz import feed
     with store._read() as conn:
         plan = snapshot(conn, store.tenant, 'course', now, sandbox=sandbox)
+    if plan['state'] == 'empty':
+        return feed._source('empty', plan['reason'], as_of=plan['as_of'], stale=plan['stale'])
     if not plan.get('next'):
         return feed._source('sandbox' if sandbox else 'unreachable', plan['reason'])
     cards = []

@@ -117,8 +117,9 @@ def ads_payload(sec, meta):
 
 
 def course_payload(status, body, tenant):
-    if status == 404:
-        raise Skip('this business has no course set up')
+    # the course service's own words for "no course yet"; any other 404 (a missing route) is a failed read
+    if status == 404 and isinstance(body, dict) and body.get('error') == 'not seeded':
+        return {'counts': {}, 'next': None}
     if status != 200 or not isinstance(body, dict):
         raise Skip('the course service could not be read')
     try:
@@ -159,14 +160,15 @@ _PROOF_MEMORY = 4000
 
 
 def done_by_us(status, body, tenant, item):
-    """Was this step finished through us? Only the step log can say: our agent marked it done when it was not done
-    yet. Steps the website check, the seeding or the owner marked (found already in place, or their own doing) are
-    not ours to claim. An answer that cannot be read is Skip, never a yes or a no."""
+    """Was this step finished through us? Only the step log can say, and only its NEWEST change into "done" (the log is
+    newest first): our agent marked it then. An older mark of ours that was taken back and then found done by a check is
+    not ours, and an entry that names no source is unknown. An answer that cannot be read is Skip, never a yes or a no."""
     if status != 200 or not isinstance(body, dict) or body.get('tenant') != tenant \
             or not isinstance(body.get('events'), list):
         raise Skip('the step history could not be read')
-    return any(isinstance(e, dict) and e.get('item') == item and e.get('source') == 'agent'
-               and e.get('to') == 'done' and e.get('from') != 'done' for e in body['events'])
+    newest = next((e for e in body['events'] if isinstance(e, dict) and e.get('item') == item
+                   and e.get('to') == 'done' and e.get('from') != 'done'), None)
+    return bool(newest) and newest.get('source') == 'agent'
 
 
 def finished_work(status, body, tenant, ours):
@@ -251,6 +253,8 @@ def read_payloads(base, tenant, now):
 
     def course():
         payload = course_payload(*feed._platform('GET', base, f'/api/course/next?tenant={tenant}', tenant), tenant)
+        if payload['next'] is None:
+            return payload
         # the finished list is its own read: if it fails, the waiting count and the plan cards still go on
         try:
             payload['next']['recent_events'] = finished_work(
@@ -289,7 +293,7 @@ def write(store, payloads, now):
         try:
             with store._tx() as conn:
                 home.require_owner(conn, store.tenant)
-                if name == 'course' and payload['next']['recent_events'] is None:
+                if name == 'course' and payload['next'] and payload['next']['recent_events'] is None:
                     payload = dict(payload, next=dict(payload['next'], recent_events=_last_finished(conn, store.tenant)))
                 envelope = json.dumps({'tenant': store.tenant, 'section': name, 'as_of': stamp, 'payload': payload},
                                       separators=(',', ':'), sort_keys=True)
