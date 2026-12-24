@@ -69,9 +69,9 @@ def test_page_is_left_alone_when_the_old_copy_cannot_be_saved(monkeypatch, tmp_p
 
 
 def test_the_seeder_replaces_pages_only_that_way():
-    server = (ROOT / "server.py").read_text(encoding="utf-8")
-    reseed = server[server.index("if dest_ver != src_ver:"):server.index("Skipped seeding default page")]
-    assert "overwrite_keeping_old(_dest, src.name" in reseed and "_dest.write_bytes" not in reseed
+    seeder = (ROOT / "services" / "default_pages.py").read_text(encoding="utf-8")
+    reseed = seeder[seeder.index("if dest_ver == src_ver:"):seeder.index("Skipped seeding default page")]
+    assert "overwrite_keeping_old(dest, src.name" in reseed and "dest.write_bytes" not in reseed
 
 
 def _raw(c, path, **kw):

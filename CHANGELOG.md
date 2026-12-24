@@ -123,6 +123,9 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 - The list of saved voice recordings needs a sign-in or the agent's key, like the recordings themselves.
 - The app now gives its sign-in pass only to its own pages, and only they can ask it for something: an outside website shown
   in the canvas gets no pass and no answer. The server's own event file counts how often one is shown, by its domain only.
+- A ready-made page that carries your own changes (an arranged desktop, a tool your agent improved) stays as it is
+  when an update brings a new version; unchanged pages go on being updated. The platform admin can list the pages
+  that were left alone.
 
 ## [2026.9.29] - 2026-09-29
 
