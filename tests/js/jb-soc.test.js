@@ -1082,6 +1082,42 @@ const LIST = 'GET /api/biz/v1/soc/posts?view=all';
         });
     }
 
+    await test('a picture that did not go up is offered again, and one tap sends it', async () => {
+        for (const id of ['compose', 'p1']) {
+            let up = false, uploads = 0, attached = 0, click = null;
+            const f = (url) => {
+                if (url === '/api/upload') { uploads++; return resp(200, { url: '/uploads/a.jpg' }); }
+                if (url.endsWith('/media')) attached++;
+                if (url.includes('/integrations')) return resp(200, { accounts: [] });
+                return resp(200, id === 'p1' ? list([post()]) : list([], 'team'));
+            };
+            const soc = load(f);
+            const slots = { head: { innerHTML: '' }, compose: { innerHTML: '' }, body: { innerHTML: '' } };
+            const doc = { getElementById: () => ({}), activeElement: null, hidden: false, addEventListener() {}, removeEventListener() {} };
+            const el = {
+                ownerDocument: doc, classList: { add() {} }, innerHTML: '', getAttribute: () => null, setAttribute() {},
+                querySelector: (s) => slots[(/data-jbs-slot="(\w+)"/.exec(s) || [])[1]] || null,
+                querySelectorAll: () => [], contains: () => true,
+                addEventListener: (type, fn) => { if (type === 'click') click = fn; },
+            };
+            // 413: upload() does not wait and retry it by itself, so it fails at once
+            const refused = (url, o) => (url === '/api/upload' && !up ? (uploads++, resp(413, { error: 'too large' })) : f(url, o));
+            const real = soc.mount(el, { backend: soc.socBackend(refused) });
+            await real.load(false);
+            const file = { name: 'a.jpg', type: 'image/jpeg' };
+            if (id === 'compose') { await real.openCompose(''); await real.upload(file); } else await real.replacePicture('p1', file);
+            const where = id === 'compose' ? slots.compose : slots.body;
+            assert.ok(where.innerHTML.includes('data-jbs-retry="' + id + '"'), id + ': no button');
+            up = true;
+            const button = { dataset: { jbsRetry: id } };
+            await click({ target: { closest: (sel) => (sel.split(',').includes('[data-jbs-retry]') ? button : null) }, preventDefault() {} });
+            assert.strictEqual(uploads, 2, id + ': the tap sent nothing');
+            if (id === 'compose') assert.strictEqual(real.state.compose.media && real.state.compose.media.url, '/uploads/a.jpg');
+            else assert.strictEqual(attached, 1, 'the picture was not put on the post');
+            assert.ok(!where.innerHTML.includes('data-jbs-retry'), id + ': the button stayed');
+        }
+    });
+
     const failed = results.filter((r) => !r[1]);
     console.log('\n' + (results.length - failed.length) + '/' + results.length + ' passed');
     process.exit(failed.length ? 1 : 0);

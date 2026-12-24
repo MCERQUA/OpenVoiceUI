@@ -1552,13 +1552,14 @@ def canvas_pages_proxy(path):
                     b'window.parent.postMessage({type:"canvas-action",action:"request-auth-token"},location.origin);'
                     b'</script>'
                 )
-                # Upload grant, only for pages that do sliced uploads (bulk-image-uploader).
+                # Upload grant for a signed-in viewer: a cookie on every page (below), so any page's
+                # plain fetch('/api/upload') keeps working after the 60 s token lapses; also a script
+                # variable on the pages that do sliced uploads (bulk-image-uploader).
+                _grant = _upload_grant_for_viewer(_viewer_id)
                 _grant_js = b''
-                if b'/api/upload/chunk' in content:
-                    _grant = _upload_grant_for_viewer(_viewer_id)
-                    if _grant:
-                        _grant_js = (b'<script id="canvas-upload-grant">window._canvasUploadGrant="'
-                                     + _grant.encode('ascii') + b'";</script>')
+                if _grant and b'/api/upload/chunk' in content:
+                    _grant_js = (b'<script id="canvas-upload-grant">window._canvasUploadGrant="'
+                                 + _grant.encode('ascii') + b'";</script>')
                 _inject = _base_css + _error_bridge + _grant_js
                 if b'</head>' in content:
                     content = content.replace(b'</head>', _inject + b'</head>', 1)
@@ -1579,6 +1580,12 @@ def canvas_pages_proxy(path):
                 else:
                     content += _body_inject
                 resp = Response(content, mimetype='text/html')
+                if _grant:
+                    try:
+                        from routes.static_files import set_upload_grant_cookie
+                        set_upload_grant_cookie(resp, _grant)
+                    except Exception as exc:  # never fail a page serve over the grant
+                        logger.warning('[canvas] could not set upload grant cookie: %s', exc)
                 if _viewer_id:
                     # Verified viewer of a private page: let its assets keep loading after the 60 s Clerk
                     # token expires (see _ASSET_GRANT_COOKIE). Never set for an anonymous or public serve.

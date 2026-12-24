@@ -37,6 +37,7 @@ static_files_bp = Blueprint('static_files', __name__)
 from services.paths import APP_ROOT, SOUNDS_DIR, UPLOADS_DIR, KNOWN_FACES_DIR, STATIC_DIR
 from services.safe_open import Anchored, UnsafePath, send_file_beneath  # noqa: F401 (re-exported)
 from services.safe_open import atomic_write_beneath, lstat_beneath, read_beneath, rel_under
+from services import upload_gate
 
 BASE_DIR = APP_ROOT
 
@@ -303,7 +304,21 @@ def upload_file():
     import mimetypes
     import uuid
 
-    if 'file' not in request.files:
+    # The path is public in the auth gate, so this handler decides. Before request.files: a refused
+    # upload is never read to disk. Same credential rule as /api/upload/chunk/start.
+    credential = _chunk_start_credential({})
+    refusal = upload_gate.admit(credential, UPLOADS_DIR)
+    if refusal is not None:
+        return refusal
+
+    try:
+        has_file = 'file' in request.files
+    except OSError as exc:                  # a large body is spooled to disk while it is parsed
+        if not upload_gate.is_disk_full(exc):
+            raise
+        return upload_gate.no_room()
+
+    if not has_file:
         import io as _io
         import time as _time
         ct = request.content_type or ''
@@ -367,6 +382,10 @@ def upload_file():
     f.stream.seek(0)
     if file_size > _MAX_UPLOAD_BYTES:
         return jsonify({'error': 'File too large (100 MB max)'}), 413
+    if not credential:
+        refusal = upload_gate.too_large_without_credential(UPLOADS_DIR, file_size)
+        if refusal is not None:
+            return refusal
 
     # --- Save with original-stem prefix + short uuid suffix so the agent
     #     can find files by the name the user uploaded them as. UUID suffix
@@ -375,8 +394,15 @@ def upload_file():
     safe_name = f"{stem_safe}__{uuid.uuid4().hex[:8]}{ext}"
     dest = UPLOADS_DIR / safe_name
     UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-    with Anchored(UPLOADS_DIR, safe_name).open('wb') as _out:   # no-follow create
-        f.save(_out)
+    try:
+        with Anchored(UPLOADS_DIR, safe_name).open('wb') as _out:   # no-follow create
+            f.save(_out)
+    except OSError as exc:
+        if not upload_gate.is_disk_full(exc):
+            raise
+        Anchored(UPLOADS_DIR, safe_name).unlink(missing_ok=True)    # our own half-written file
+        logger.warning('upload: disk full while saving, nothing kept')
+        return upload_gate.no_room()
 
     # --- HEIC/HEIF → JPG auto-conversion ---
     # Browsers can't display HEIC natively. Convert on ingest so the file is
@@ -671,6 +697,14 @@ def set_upload_asset_cookie(resp):
     return resp
 
 
+def set_upload_grant_cookie(resp, grant: str | None = None):
+    """Let this browser upload after its 60 s Clerk token lapses. Callers must have verified a
+    Clerk viewer first. Lifetime: OVU_UPLOAD_GRANT_TTL_H, default 12 h."""
+    resp.set_cookie(upload_gate.GRANT_COOKIE, grant or mint_upload_grant(), max_age=_CHUNK_GRANT_TTL_S,
+                    path=upload_gate.GRANT_COOKIE_PATH, secure=True, httponly=True, samesite='Strict')
+    return resp
+
+
 # The app shell's own media (#620). routes/canvas.py mints the grant on a verified private-page serve, which covers
 # top-level canvas pages; the shell at / is not a canvas page, so it never got one. Its media leaned on the 50 s
 # __session refresh alone, which a suspended iOS tab throttles. The shell calls this from refreshSessionCookie
@@ -678,13 +712,17 @@ def set_upload_asset_cookie(resp):
 # key (not a browser viewer) and NOT the grant itself (a grant must never renew itself without a session).
 @static_files_bp.route('/api/uploads/grant', methods=['POST'])
 def mint_upload_grant_for_shell():
-    if not UPLOADS_REQUIRE_AUTH:
-        return '', 204                      # /uploads/ is not gated here: nothing to grant
+    if not UPLOADS_REQUIRE_AUTH and not _clerk_configured():
+        return '', 204                      # nothing is gated here: nothing to grant
     if not _upload_has_session():
         return jsonify({'error': 'Unauthorized', 'code': 'auth_required'}), 401
     resp = jsonify({'ok': True, 'ttl_s': upload_asset_grant_ttl_s()})
     resp.headers['Cache-Control'] = 'no-store'
-    return set_upload_asset_cookie(resp)
+    if _clerk_configured():
+        set_upload_grant_cookie(resp)       # uploading (POST /api/upload)
+    if UPLOADS_REQUIRE_AUTH:
+        set_upload_asset_cookie(resp)       # reading /uploads/ media
+    return resp
 
 
 def _mint_signed_upload_response():
@@ -794,9 +832,10 @@ def _clerk_configured() -> bool:
 
 
 def _chunk_start_credential(body: dict) -> str | None:
-    """Name of the credential that may start an upload, or None. Same rules as the app's auth
-    gate (which lets this path through so the page grant can work): no login configured on
-    this install means open, like every other route."""
+    """Name of the credential that may upload, or None: /api/upload, /api/upload/chunk/start and
+    the anonymous rate limit all ask here. Same rules as the app's auth gate (which lets the two
+    paths through so the grant can work): no login configured on this install means open, like
+    every other route."""
     if not _clerk_configured():
         return 'open'
     agent_key = os.getenv('AGENT_API_KEY', '').strip()
@@ -804,6 +843,9 @@ def _chunk_start_credential(body: dict) -> str | None:
     if agent_key and presented and hmac.compare_digest(presented.encode('utf-8'), agent_key.encode('utf-8')):
         return 'agent-key'
     if _upload_grant_ok(request.headers.get('X-Upload-Grant') or str(body.get('grant') or '')):
+        return 'grant'
+    # The same grant as a cookie, only for a request from this install's own pages.
+    if _upload_grant_ok(request.cookies.get(upload_gate.GRANT_COOKIE, '')) and upload_gate.own_address():
         return 'grant'
     from services.auth import verify_clerk_token
     auth = request.headers.get('Authorization', '')
@@ -971,7 +1013,7 @@ def upload_file_chunk_start():
             if free - pending - size < _CHUNK_FREE_FLOOR_BYTES:
                 logger.warning('upload: chunked start refused, free %d MB - pending %d MB - %d MB < floor %d MB',
                                free >> 20, pending >> 20, size >> 20, _CHUNK_FREE_FLOOR_BYTES >> 20)
-                return jsonify({'error': 'Not enough storage space for this file'}), 507
+                return jsonify({'error': upload_gate.NO_ROOM_MESSAGE}), 507
             uid = secrets.token_hex(12)
             exp = int(time.time()) + _CHUNK_UPLOAD_TTL_S
             meta = {'id': uid, 'size': size, 'name': original_name, 'ext': ext, 'exp': exp,
@@ -1103,7 +1145,7 @@ def upload_file_chunk():
     if free - (size - offset) < _CHUNK_FREE_FLOOR_BYTES:
         logger.warning('upload: chunked slice refused, free %d MB - remaining %d MB < floor %d MB',
                        free >> 20, (size - offset) >> 20, _CHUNK_FREE_FLOOR_BYTES >> 20)
-        return jsonify({'error': 'Not enough storage space for this file', 'received': offset}), 507
+        return jsonify({'error': upload_gate.NO_ROOM_MESSAGE, 'received': offset}), 507
 
     try:
         # never O_CREAT: only start creates a partial; no-follow (uploads/ is agent-writable)

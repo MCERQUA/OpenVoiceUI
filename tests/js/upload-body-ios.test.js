@@ -234,6 +234,7 @@ const PAGE_CASES = [
             XMLHttpRequest: FakeXHR,
             setQI: (id, pct, st, msg) => { if (st === 'err') errors.push(String(msg)); },
             drainQueue() {}, enqueue() {}, renderThrottled() {}, updateStorThrottled() {},
+            keepForRetry: (f, id, why) => errors.push(String(why)), sent() {}, tryLater: () => false,
             ext: () => 'jpeg', cat: () => 'img',
           };
         });
@@ -249,6 +250,7 @@ const PAGE_CASES = [
         'var formData={images:{logo:{},hero:{},team:{},gallery:[]},branding:{}};', () => ({
           _authHeaders: () => ({}), showUploadPreview() {}, scheduleSave() {}, renderGallery() {},
           toast: (m) => { if (/fail|error/i.test(m)) errors.push(String(m)); },
+          uploadFailed: (m) => errors.push(String(m)),
         }));
       return { posts, errors, send: (f) => sandbox.handleUpload('logo', f) };
     },
@@ -262,6 +264,7 @@ const PAGE_CASES = [
         'var formData={images:{logo:{},hero:{},team:{},gallery:[]},branding:{}};', () => ({
           _authHeaders: () => ({}), scheduleSave() {}, renderGallery() {},
           toast: (m) => { if (/fail|error/i.test(m)) errors.push(String(m)); },
+          uploadFailed: (m) => errors.push(String(m)),
         }));
       return { posts, errors, send: (f) => sandbox.handleBulkUpload([f]) };
     },
@@ -270,9 +273,10 @@ const PAGE_CASES = [
     page: 'grid-creator.html',
     make() {
       const els = {};
-      const $ = (id) => (els[id] = els[id] || { textContent: '', value: 'C:\\fakepath\\x' });
+      const $ = (id) => (els[id] = els[id] || { textContent: '', value: 'C:\\fakepath\\x', appendChild() {} });
       const { sandbox, posts } = pageSandbox('grid-creator.html', ['readIntoMemory', 'uploadRefs'], '',
-        () => ({ $, addRef() {}, renderRefs() { $('refHint').textContent = ''; } }));
+        () => ({ $, addRef() {}, renderRefs() { $('refHint').textContent = ''; },
+                 document: { createElement: () => ({ style: {} }) } }));
       const errors = { get length() { return $('refHint').textContent ? 1 : 0; },
                        join() { return $('refHint').textContent; } };
       return { posts, errors, send: (f) => sandbox.uploadRefs([f]) };
@@ -370,6 +374,7 @@ async function chunkedCheck() {
         XMLHttpRequest: FakeXHR,
         setQI: (id, pct, st, msg) => states.push(st + (msg ? ':' + msg : '')),
         drainQueue() {}, enqueue() {}, renderThrottled() {}, updateStorThrottled() {},
+        keepForRetry: (f, id, why) => states.push('err:' + why), sent() {}, tryLater: () => false,
         ext: () => 'mov', cat: () => 'vid',
       }));
     const file = { name: 'IMG_1.MOV', type: 'video/quicktime', size: total,

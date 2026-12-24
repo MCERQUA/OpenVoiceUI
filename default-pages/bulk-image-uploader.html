@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- openvoiceui-version: 2026-12-24-pass-from-the-app-only -->
+<!-- openvoiceui-version: 2026-12-24-upload-sign-in-and-app-pass -->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -481,6 +481,7 @@ function enqueue(file,id,retries){
 }
 
 function drainQueue(){
+  if(Date.now()<pauseUntil)return;   // the server asked us to wait: see tryLater
   while(activeUploads<MAX_CONCURRENT&&pendingQueue.length>0){
     const job=pendingQueue.shift();
     activeUploads++;
@@ -524,6 +525,60 @@ function multipartBody(fields,fileName,bytes,type){
 // is one). Start fixes the file's size and returns a signed upload_id; the slices carry only
 // that id, so an upload that outlives the login token still finishes.
 const CHUNK_OVER=90*1024*1024, CHUNK_SIZE=8*1024*1024;
+// ── A refused or lost upload ──
+// Sign-in being renewed, a limit, no room, no signal: a pause can cure these, so the queue waits and carries on by
+// itself. What still does not go up is named, kept, and offered again. Nothing chosen is ever dropped silently.
+const PAUSES=[5,15,30,60,60,60,60,60];   // seconds, for as long as not one file gets through
+let pauses=0,pauseUntil=0,pauseT=null,waitingWhy='';
+const waitsOf=new Map();                 // id -> times this file has waited
+const notSent=new Map();                 // id -> {file,why}
+function tryLater(file,id,why){
+  const waits=(waitsOf.get(id)||0)+1;waitsOf.set(id,waits);
+  if(waits>20)return false;
+  if(Date.now()>=pauseUntil){
+    if(pauses>=PAUSES.length)return false;
+    const ms=PAUSES[pauses++]*1000;pauseUntil=Date.now()+ms;
+    clearTimeout(pauseT);pauseT=setTimeout(()=>{pauseUntil=0;showMissing();drainQueue()},ms);
+  }
+  pendingQueue.push({file,id,retries:0});
+  setQI(id,0,'up');const s=$('qs'+id);if(s)s.textContent='Waiting';
+  waitingWhy=why;showMissing();
+  return true;
+}
+function keepForRetry(file,id,why){
+  if(!$('qi'+id))return;                 // the owner removed it from the list
+  setQI(id,0,'err','Not sent');notSent.set(id,{file,why});showMissing();
+}
+function sent(id){pauses=0;notSent.delete(id);showMissing()}
+function sendMissing(){
+  const list=[...notSent];notSent.clear();pauses=0;pauseUntil=0;
+  list.forEach(([id,x])=>{waitsOf.delete(id);setQI(id,0,'up');enqueue(x.file,id,0)});
+  showMissing();
+}
+function showMissing(){
+  let box=$('missing');
+  const waiting=pendingQueue.length>0&&Date.now()<pauseUntil;
+  if(!notSent.size&&!waiting){if(box)box.remove();return}
+  if(!box){
+    box=document.createElement('div');box.id='missing';box.setAttribute('role','alert');
+    box.style.cssText='border:1px solid var(--red);border-radius:var(--r);padding:10px 12px;margin-bottom:8px;font-size:.85rem;line-height:1.45;overflow-wrap:anywhere';
+    $('queue').insertBefore(box,$('qList'));
+  }
+  box.textContent='';
+  const line=t=>{const p=document.createElement('div');p.textContent=t;box.appendChild(p)};
+  if(waiting)line(waitingWhy+'. Trying again by itself shortly ('+pendingQueue.length+' waiting).');
+  if(!notSent.size)return;
+  line(notSent.size===1?'1 file is not uploaded:':notSent.size+' files are not uploaded:');
+  const byWhy=new Map();
+  notSent.forEach(x=>{if(!byWhy.has(x.why))byWhy.set(x.why,[]);byWhy.get(x.why).push(x.file.name||'upload')});
+  byWhy.forEach((names,why)=>line(names.join(', ')+' ('+why+')'));
+  if(window.parent===window){
+    const a=document.createElement('a');a.href='/';a.target='_blank';a.rel='noopener';a.textContent='Sign in';
+    a.style.cssText='color:inherit;display:inline-flex;align-items:center;min-height:44px;margin-right:12px';box.appendChild(a);
+  }
+  const again=document.createElement('button');again.type='button';again.textContent='Try these again';
+  again.style.cssText='min-height:44px;padding:0 14px';again.onclick=sendMissing;box.appendChild(again);
+}
 function uploadChunked(file,id){
   let uid='';
   const job={id,xhr:null,cancelled:false};ups.push(job);
@@ -534,8 +589,9 @@ function uploadChunked(file,id){
       setQI(id,100,'ok',null,res);
       const e=ext(res.original_name||file.name);
       files.unshift({name:res.original_name||file.name,url:res.url,size:file.size,ext:e,cat:cat(e),modified:Date.now()/1000});
-      renderThrottled();updateStorThrottled();
-    }else setQI(id,0,'err',msg);
+      renderThrottled();updateStorThrottled();sent(id);
+    }else if(msg==='Cancelled')setQI(id,0,'err',msg);
+    else if(!(job.wait&&tryLater(file,id,msg)))keepForRetry(file,id,msg);
     drainQueue();
   };
   const sendSlice=(offset,tries)=>{
@@ -554,6 +610,7 @@ function uploadChunked(file,id){
         if(xhr.status===409&&typeof r.received==='number')return sendSlice(r.received,tries+1);
         if(xhr.status===404||xhr.status===405)return done(false,'Files over 90 MB need a server update');
         if(xhr.status>=400&&xhr.status<500&&xhr.status!==408&&xhr.status!==429)return done(false,r.error||('Error '+xhr.status));
+        if(xhr.status===507)job.wait=true;
         retry(r.error||('Error '+xhr.status));
       };
       xhr.timeout=120000;
@@ -574,6 +631,9 @@ function uploadChunked(file,id){
     xhr.onload=()=>{
       let r={};try{r=JSON.parse(xhr.responseText)}catch(e){}
       if(xhr.status===200&&r.upload_id){uid=r.upload_id;return sendSlice(0,0)}
+      if([401,429,507].includes(xhr.status)){
+        job.wait=true;return done(false,xhr.status===401?'Please sign in again, your file is still here':xhr.status===429?'Too many at once':r.error||'No room right now');
+      }
       if(xhr.status===404||xhr.status===405)return done(false,'Files over 90 MB need a server update');
       if(xhr.status>=400&&xhr.status<500&&xhr.status!==408&&xhr.status!==429)return done(false,r.error||('Error '+xhr.status));
       retry(r.error||('Error '+xhr.status));
@@ -589,11 +649,18 @@ function uploadChunked(file,id){
   };
   setQI(id,0,'up');start(0);
 }
+// A refusal that a pause can cure: what to tell the owner, else ''.
+function curable(xhr){
+  if([401,429,507].indexOf(xhr.status)<0)return '';
+  try{const r=JSON.parse(xhr.responseText);if(r.code&&r.error)return r.error}catch(e){}
+  return xhr.status===429?'Too many at once':'';
+}
 function upload(file,id,retries){
   if(file.size>CHUNK_OVER)return uploadChunked(file,id);
   retries=retries||0;
   const xhr=new XMLHttpRequest();ups.push({id,xhr});
   xhr.upload.onprogress=e=>{if(e.lengthComputable)setQI(id,Math.round(e.loaded/e.total*100),'up')};
+  xhr.onabort=()=>{activeUploads--;drainQueue()};   // removed from the list while sending: free its slot
   xhr.onload=()=>{
     ups=ups.filter(u=>u.id!==id);
     activeUploads--;
@@ -602,22 +669,24 @@ function upload(file,id,retries){
       if(r&&typeof r.size==='number'&&file.size&&r.size!==file.size){
         // the server got fewer bytes than the file has: never call that "Done"
         if(retries<2){setQI(id,-1,'up');setTimeout(()=>{enqueue(file,id,retries+1)},1000*(retries+1));return}
-        setQI(id,0,'err','Arrived incomplete — try again');drainQueue();return;
+        keepForRetry(file,id,'Arrived incomplete');drainQueue();return;
       }
       try{
-        if(!r)throw new Error('parse');
+        if(!r||!r.url)throw new Error('no file');
         setQI(id,100,'ok',null,r);
         const e=ext(r.original_name||file.name);
         files.unshift({name:r.original_name||file.name,url:r.url,size:file.size,ext:e,cat:cat(e),modified:Date.now()/1000});
-        renderThrottled();updateStorThrottled();
-      }catch(e){setQI(id,0,'err','Parse error')}
-    }else if(retries<2){
+        renderThrottled();updateStorThrottled();sent(id);
+      }catch(e){keepForRetry(file,id,'The file did not arrive')}
+    }else if(curable(xhr)){
+      if(!tryLater(file,id,curable(xhr)))keepForRetry(file,id,curable(xhr));
+    }else if(retries<2&&xhr.status!==413&&xhr.status!==415){
       setQI(id,-1,'up');
       setTimeout(()=>{enqueue(file,id,retries+1)},1000*(retries+1));
       return;
     }else{
       let m='Error '+xhr.status;try{m=JSON.parse(xhr.responseText).error||m}catch(e){}
-      setQI(id,0,'err',m);
+      keepForRetry(file,id,m);
     }
     drainQueue();
   };
@@ -627,8 +696,8 @@ function upload(file,id,retries){
     if(retries<2){
       setQI(id,-1,'up');
       setTimeout(()=>{enqueue(file,id,retries+1)},1000*(retries+1));
-    }else{
-      setQI(id,0,'err','Network error');
+    }else if(!tryLater(file,id,'The connection dropped')){
+      keepForRetry(file,id,'Network error');
     }
     drainQueue();
   };
@@ -641,7 +710,7 @@ function upload(file,id,retries){
     xhr.send(mp.body);
   }).catch(err=>{
     ups=ups.filter(u=>u.id!==id);activeUploads--;
-    setQI(id,0,'err',err.message);drainQueue();
+    keepForRetry(file,id,err.message);drainQueue();
   });
 }
 
@@ -668,7 +737,7 @@ function setQI(id,pct,st,msg,res){
   updQCt();
 }
 
-function cancelQ(id){const u=ups.find(x=>x.id===id);if(u){u.cancelled=true;if(u.xhr)u.xhr.abort();ups=ups.filter(x=>x.id!==id)}const el=$('qi'+id);if(el)el.remove();updQCt()}
+function cancelQ(id){const u=ups.find(x=>x.id===id);if(u){u.cancelled=true;if(u.xhr)u.xhr.abort();ups=ups.filter(x=>x.id!==id)}const i=pendingQueue.findIndex(j=>j.id===id);if(i>=0)pendingQueue.splice(i,1);notSent.delete(id);const el=$('qi'+id);if(el)el.remove();showMissing();updQCt()}
 function updQCt(){const active=document.querySelectorAll('.qi-st.up').length;$('qCt').textContent=active;if(!document.querySelectorAll('.qi').length)$('queue').classList.remove('on')}
 
 // ── Tabs ──
