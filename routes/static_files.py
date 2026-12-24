@@ -35,7 +35,7 @@ static_files_bp = Blueprint('static_files', __name__)
 # ---------------------------------------------------------------------------
 
 from services.paths import APP_ROOT, SOUNDS_DIR, UPLOADS_DIR, KNOWN_FACES_DIR, STATIC_DIR
-from services.public_address import public_base_url  # noqa: F401 (voice_tool takes it from here)
+from services.public_address import public_base_url
 from services.safe_open import Anchored, UnsafePath, send_file_beneath  # noqa: F401 (re-exported)
 from services.safe_open import atomic_write_beneath, lstat_beneath, read_beneath, rel_under
 
