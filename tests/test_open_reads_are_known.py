@@ -111,6 +111,7 @@ OWN_GATE = {
     '/canvas-data/<path:filename>': ('/canvas-data/private.mp3', 'sign-in or agent key; _PUBLIC_DATA_FILES excepted'),
     '/hub/': ('/hub/', 'sign-in or agent key'),
     '/hub/<path:rel>': ('/hub/index.js', 'sign-in or agent key'),
+    '/hub/appearance': ('/hub/appearance', 'sign-in of a person'),
     '/hub/version.json': ('/hub/version.json', 'sign-in or agent key'),
     '/pages/<path:path>': ('/pages/private.html', "the page's own visibility"),
     '/plugins/bhb-animated-characters/<path:filename>': (
@@ -122,6 +123,7 @@ OWN_GATE = {
     'POST /api/review/v1/action': ('/api/review/v1/action', 'token of a review link'),
     'POST /api/upload/chunk': ('/api/upload/chunk', 'the signed upload id from /start'),
     'POST /api/upload/chunk/start': ('/api/upload/chunk/start', 'sign-in, agent key or upload grant'),
+    'POST /hub/appearance': ('/hub/appearance', 'sign-in of a person'),
     'POST /hub/client-log': ('/hub/client-log', 'sign-in or agent key'),
     'POST /u/<token>': ('/u/made-up', 'the token of the upload link'),
 }
@@ -132,6 +134,7 @@ BODIES = {
     'POST /api/review/v1/action': {'json': {'post_id': 'x', 'action': 'approve'}},
     'POST /api/upload/chunk': {'data': {'upload_id': 'c1.' + 'a' * 24 + '.10.9999999999.' + 'b' * 64}},
     'POST /api/upload/chunk/start': {'json': {'filename': 'x.jpg', 'size': 10}},
+    'POST /hub/appearance': {'json': {'theme': 'dark'}},
     'POST /hub/client-log': {'json': {'kind': 'error'}},
 }
 
