@@ -18,6 +18,7 @@ import { runAppControl } from './core/appControl.js';
 import { SongJobs } from './core/songJobs.js';
 import * as OwnerNotice from './ui/OwnerNotice.js';
 import * as richText from './ui/richText.js';
+import { lineIcon } from './ui/icons.js';
 import * as OneThing from './ui/OneThing.js';
 
 // What the app says to its owner when something does not work: one place for the words.
@@ -2116,11 +2117,11 @@ connectAiradio();
                     button.title = playing ? 'Pause' : 'Play';
                     button.setAttribute?.('aria-label', button.title);
                 }
-                const icon = playing ? '\u23F8' : '\u25B6';
+                const icon = lineIcon(playing ? 'pause' : 'play');
                 const btn = document.getElementById('play-pause-btn');
                 const btnMini = document.getElementById('play-pause-btn-mini');
-                if (btn) btn.textContent = icon;
-                if (btnMini) btnMini.textContent = icon;
+                if (btn) btn.innerHTML = icon;
+                if (btnMini) btnMini.innerHTML = icon;
             },
 
             _syncMiniControls() {
@@ -3370,7 +3371,11 @@ connectAiradio();
                     this._el.classList.add('updating');
                     setTimeout(() => this._el?.classList.remove('updating'), 220);
                 }
-                this._iconEl.textContent = tag;
+                // most states are short letters; those that were an emoji are a line icon
+                const line = { '⏳': 'timer', '✅': 'circle-check', '🔊': 'volume-2', '⚠️': 'triangle-alert', '🔇': 'volume-x',
+                    '▶': 'play', '▶▶': 'skip-forward', '■': 'square' }[tag];
+                if (line) this._iconEl.innerHTML = lineIcon(line);
+                else this._iconEl.textContent = tag;
                 this._textEl.textContent = text;
                 requestAnimationFrame(() => this._el?.classList.add('visible'));
             },
@@ -3883,7 +3888,7 @@ connectAiradio();
                     <div class="user-menu-container">
                         <button type="button" class="user-avatar-btn" onclick="AuthModule.toggleDropdown()" title="Menu" aria-label="Menu"
                                 aria-expanded="false" aria-controls="user-dropdown">
-                            ${face || '<span class="avatar-fallback" aria-hidden="true">⚙️</span>'}
+                            ${face || `<span class="avatar-fallback" aria-hidden="true">${lineIcon('settings')}</span>`}
                         </button>
                         <div class="user-dropdown" id="user-dropdown">
                             <div class="user-dropdown-header">
@@ -6488,7 +6493,8 @@ connectAiradio();
                         'box-shadow:0 8px 24px rgba(0,0,0,0.45)', 'max-width:92vw',
                     ].join(';');
                     const textSpan = document.createElement('span');
-                    textSpan.textContent = `⚠️ ${message}`;
+                    textSpan.innerHTML = lineIcon('triangle-alert') + ' ';
+                    textSpan.append(message);
                     banner.appendChild(textSpan);
                     if (actionLabel && typeof onAction === 'function') {
                         const actBtn = document.createElement('button');
@@ -6521,7 +6527,7 @@ connectAiradio();
                 this.isPlaying = false;
                 this._showTTSErrorBanner(
                     'Browser blocked audio autoplay — click to hear the reply.',
-                    '🔊 Play Audio',
+                    'Play Audio',
                     () => {
                         this._unlockAudio();
                         this.playNextAudio();
@@ -10352,12 +10358,12 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                 if (!btn || !icon || !label) return;
                 if (this.textMode) {
                     btn.classList.add('text-mode');
-                    icon.textContent = '\u2328';  // keyboard icon
+                    icon.innerHTML = lineIcon('keyboard');
                     label.textContent = 'Text';
                     btn.title = 'Answers are not read aloud. Tap to hear them.';
                 } else {
                     btn.classList.remove('text-mode');
-                    icon.textContent = '\uD83D\uDD0A';  // speaker icon
+                    icon.innerHTML = lineIcon('volume-2');
                     label.textContent = 'Voice';
                     btn.title = 'Answers are read aloud. Tap to switch that off.';
                 }
@@ -11641,9 +11647,9 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                 });
 
                 // Update button icon to reflect mode
-                const icons = { normal: '🎛️', listen: '👂', a2a: '🤝' };
+                const icons = { normal: 'sliders-horizontal', listen: 'ear', a2a: 'handshake' };
                 const iconEl = document.getElementById('mode-button-icon');
-                if (iconEl) iconEl.textContent = icons[mode] || '🎛️';
+                if (iconEl) iconEl.innerHTML = lineIcon(icons[mode] || icons.normal);
 
                 // Keep button highlighted when non-normal mode is active
                 this.button.classList.toggle('active', mode !== 'normal');

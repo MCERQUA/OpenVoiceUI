@@ -9,6 +9,7 @@
  *   inject(); // must be first, before DOM queries
  */
 import { TTS_PROVIDERS, TRANSCRIPT_UPLOAD_ACCEPT, CANVAS_SANDBOX_PERMISSIONS } from '../core/constants.js';
+import { lineIcon } from './icons.js';
 
 export function inject() {
     document.body.insertAdjacentHTML('afterbegin', buildShellHTML());
@@ -142,7 +143,7 @@ return `
                 </svg>
             </button>
             <label class="tp-upload-btn" title="Attach file">
-                <span aria-hidden="true">📎</span>
+                <span aria-hidden="true">${lineIcon('paperclip')}</span>
                 <input type="file" id="tp-file-input" class="for-readers" aria-label="Attach a file or photo" multiple
                        accept="${TRANSCRIPT_UPLOAD_ACCEPT}"
                        onchange="TranscriptPanel.handleUpload(this)">
@@ -154,7 +155,7 @@ return `
             </div>
             <input type="text" class="tp-text-input" id="tp-text-input"
                    placeholder="Type a message..." aria-label="Your message" enterkeyhint="send">
-            <button type="submit" class="tp-send-btn" title="Send" aria-label="Send">➤</button>
+            <button type="submit" class="tp-send-btn" title="Send" aria-label="Send">${lineIcon('send-horizontal')}</button>
         </form>
     </div>
 
@@ -216,7 +217,7 @@ return `
 
     <!-- Agent activity chip — top-center, below settings -->
     <div class="agent-activity-chip" id="agent-activity-chip" style="display:none">
-        <span class="chip-icon" id="chip-icon">🔄</span>
+        <span class="chip-icon" id="chip-icon">${lineIcon('refresh-cw')}</span>
         <span class="chip-text" id="chip-text">Agent working...</span>
     </div>
 
@@ -320,31 +321,31 @@ return `
     <!-- Control buttons — Edge Tabs -->
     <div class="controls-left">
         <button class="edge-tab left stop-button" id="stop-button" onclick="ModeManager.stopAll()" title="Stop speaking" aria-label="Stop speaking" style="display: none;">
-            <span id="stop-icon" aria-hidden="true">⏹️</span><span class="tab-word">Stop</span>
+            <span id="stop-icon" aria-hidden="true">${lineIcon('square')}</span><span class="tab-word">Stop</span>
         </button>
         <button class="edge-tab left wake-button" id="wake-button" onclick="window.toggleWakeWord?.()" title="Wake word: say it to start a call" aria-label="Wake word">
-            <span id="wake-icon" aria-hidden="true">👂</span><span class="tab-word">Wake</span>
+            <span id="wake-icon" aria-hidden="true">${lineIcon('ear')}</span><span class="tab-word">Wake</span>
         </button>
         <button class="edge-tab left mode-button" id="mode-button" onclick="window.ModeSelector?.toggle(event)" title="Conversation mode" aria-label="Mode: how you talk with it">
-            <span id="mode-button-icon" aria-hidden="true">🎛️</span><span class="tab-word">Mode</span>
+            <span id="mode-button-icon" aria-hidden="true">${lineIcon('sliders-horizontal')}</span><span class="tab-word">Mode</span>
         </button>
         <button class="edge-tab left ptt-button" id="ptt-button" title="Push to talk: tap to switch it on, then hold and speak" aria-label="Hold to talk">
-            <span id="ptt-icon" aria-hidden="true">🎙️</span><span class="tab-word">Hold</span>
+            <span id="ptt-icon" aria-hidden="true">${lineIcon('mic')}</span><span class="tab-word">Hold</span>
         </button>
     </div>
 
     <div class="controls-right">
         <button class="edge-tab right music-button" id="music-button" onclick="window.musicPlayer?.togglePanel()" title="Music player" aria-label="Music">
-            <span id="music-icon" aria-hidden="true">🎵</span><span class="tab-word">Music</span>
+            <span id="music-icon" aria-hidden="true">${lineIcon('music')}</span><span class="tab-word">Music</span>
         </button>
         <button class="edge-tab right canvas-button" id="canvas-button" onclick="CanvasControl.toggle()" title="Show or hide your pages" aria-label="Pages">
-            <span id="canvas-icon" aria-hidden="true">🖥️</span><span class="tab-word">Pages</span>
+            <span id="canvas-icon" aria-hidden="true">${lineIcon('app-window')}</span><span class="tab-word">Pages</span>
         </button>
         <button class="edge-tab right face-button" id="face-button" onclick="window.FacePanel?.toggle()" title="Faces it knows" aria-label="Faces it knows">
-            <span id="face-icon" aria-hidden="true">👥</span><span class="tab-word">Faces</span>
+            <span id="face-icon" aria-hidden="true">${lineIcon('users')}</span><span class="tab-word">Faces</span>
         </button>
         <button class="edge-tab right camera-button" id="camera-button" onclick="window.cameraModule?.toggle()" title="Camera" aria-label="Camera">
-            <span class="camera-icon" aria-hidden="true">📷</span><span class="tab-word">Camera</span>
+            <span class="camera-icon" aria-hidden="true">${lineIcon('camera')}</span><span class="tab-word">Camera</span>
             <video id="camera-video" autoplay playsinline muted></video>
         </button>
     </div>
@@ -378,7 +379,7 @@ return `
     <div class="mode-picker" id="mode-picker">
         <div class="mode-picker-label">CONVERSATION MODE</div>
         <button class="mode-option" id="mode-opt-normal" onclick="window.ModeSelector?.select('normal')" title="Voice auto-detects speech">
-            <span class="mode-opt-icon">🎙️</span>
+            <span class="mode-opt-icon">${lineIcon('mic')}</span>
             <span class="mode-opt-info">
                 <span class="mode-opt-name">Normal</span>
                 <span class="mode-opt-desc">Auto-detect speech, 3s silence</span>
@@ -386,7 +387,7 @@ return `
             <span class="mode-opt-check" id="mode-check-normal">✓</span>
         </button>
         <button class="mode-option" id="mode-opt-listen" onclick="window.ModeSelector?.select('listen')" title="Transcribe speech, send manually">
-            <span class="mode-opt-icon">👂</span>
+            <span class="mode-opt-icon">${lineIcon('ear')}</span>
             <span class="mode-opt-info">
                 <span class="mode-opt-name">Listen</span>
                 <span class="mode-opt-desc">Accumulate, send manually</span>
@@ -394,7 +395,7 @@ return `
             <span class="mode-opt-check" id="mode-check-listen"></span>
         </button>
         <button class="mode-option" id="mode-opt-a2a" onclick="window.ModeSelector?.select('a2a')" title="AI agents talk to each other">
-            <span class="mode-opt-icon">🤝</span>
+            <span class="mode-opt-icon">${lineIcon('handshake')}</span>
             <span class="mode-opt-info">
                 <span class="mode-opt-name">Agent to Agent</span>
                 <span class="mode-opt-desc">AI room — human can interject</span>
@@ -480,7 +481,7 @@ return `
                 <div class="bar" style="height:20px;--d:1.1s"></div><div class="bar" style="height:16px;--d:0.75s"></div>
             </div>
             <div class="mp-grip" id="mp-grip" title="Drag to move (double-tap to re-dock)" aria-label="Move player"><span></span></div>
-            <button class="mp-collapse" onclick="window.musicPlayer?.collapsePanel()" title="Minimize" aria-label="Minimize player">&#9660;</button>
+            <button class="mp-collapse" onclick="window.musicPlayer?.collapsePanel()" title="Minimize" aria-label="Minimize player">${lineIcon('chevron-down')}</button>
             <div class="mp-info-row">
                 <div class="mp-track-info">
                     <span class="track-label" id="track-label">MUSIC</span>
@@ -500,9 +501,9 @@ return `
                 <span class="mp-time" id="mp-time-dur">0:00</span>
             </div>
             <div class="mp-controls-row">
-                <button onclick="window.musicPlayer?.prev()" title="Previous track" aria-label="Previous track">&#9198;</button>
-                <button class="mp-play" onclick="window.musicPlayer?.togglePlay()" id="play-pause-btn" title="Play" aria-label="Play">&#9654;</button>
-                <button onclick="window.musicPlayer?.next()" title="Next track" aria-label="Next track">&#9197;</button>
+                <button onclick="window.musicPlayer?.prev()" title="Previous track" aria-label="Previous track">${lineIcon('skip-back')}</button>
+                <button class="mp-play" onclick="window.musicPlayer?.togglePlay()" id="play-pause-btn" title="Play" aria-label="Play">${lineIcon('play')}</button>
+                <button onclick="window.musicPlayer?.next()" title="Next track" aria-label="Next track">${lineIcon('skip-forward')}</button>
                 <input type="range" class="mp-vol" id="volume-slider" min="0" max="100" value="85" aria-label="Volume"
                        onchange="window.musicPlayer?.setVolume(this.value)">
                 <div class="mp-toggle"><input type="checkbox" id="autoplay-checkbox"
@@ -517,12 +518,12 @@ return `
         <!-- MINI VIEW -->
         <div class="mp-mini" id="mp-mini" style="display:none">
             <div class="mp-grip mp-grip-mini" id="mp-grip-mini" title="Drag to move" aria-label="Move player"><span></span></div>
-            <button onclick="window.musicPlayer?.prev()" title="Previous track" aria-label="Previous track">&#9198;</button>
-            <button class="mp-play" onclick="window.musicPlayer?.togglePlay()" id="play-pause-btn-mini" title="Play" aria-label="Play">&#9654;</button>
-            <button onclick="window.musicPlayer?.next()" title="Next track" aria-label="Next track">&#9197;</button>
+            <button onclick="window.musicPlayer?.prev()" title="Previous track" aria-label="Previous track">${lineIcon('skip-back')}</button>
+            <button class="mp-play" onclick="window.musicPlayer?.togglePlay()" id="play-pause-btn-mini" title="Play" aria-label="Play">${lineIcon('play')}</button>
+            <button onclick="window.musicPlayer?.next()" title="Next track" aria-label="Next track">${lineIcon('skip-forward')}</button>
             <input type="range" class="mp-vol mp-mini-vol" min="0" max="100" value="85" aria-label="Volume"
                    onchange="window.musicPlayer?.setVolume(this.value)">
-            <button class="mp-expand" onclick="window.musicPlayer?.expandPanel()" title="Expand" aria-label="Large player">&#9650;</button>
+            <button class="mp-expand" onclick="window.musicPlayer?.expandPanel()" title="Expand" aria-label="Large player">${lineIcon('chevron-up')}</button>
         </div>
     </div>
 

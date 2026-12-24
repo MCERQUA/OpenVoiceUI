@@ -7,24 +7,13 @@
 const fs = require('fs');
 const path = require('path');
 const assert = require('assert/strict');
-const { ROOT, makeApp, moduleCode, check, finish, cut } = require('./app-harness.js');
+const { ROOT, makeApp, shell, check, finish, cut } = require('./app-harness.js');
 const { makeDocument } = require('./mini-dom.js');
 
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 const css = () => read('src/styles/base.css').replace(/\/\*[\s\S]*?\*\//g, '');
 const words = (el) => el.textContent.replace(/\s+/g, ' ').trim();
 const TECHNICAL = /\b(TTS|STT|PTT|hotkey|gateway|provider|framework|canvas|auth\w*|unavailable)\b/i;
-
-// The page as the app builds it.
-function shell() {
-    let html = '';
-    const box = {};
-    const doc = { body: { insertAdjacentHTML: (_, h) => { html = h; } }, head: { appendChild() {} }, createElement: () => ({}) };
-    const lists = read('src/core/constants.js').replace(/^export /gm, '');
-    new Function('window', 'document', `${lists}\n${moduleCode('src/ui/AppShell.js', 'AppShell')}`)(box, doc);
-    box.AppShell.inject();
-    return html;
-}
 
 const OWNER = { firstName: 'Sam', primaryEmailAddress: { emailAddress: 'sam@example.com' }, imageUrl: 'https://img.example/sam.png' };
 

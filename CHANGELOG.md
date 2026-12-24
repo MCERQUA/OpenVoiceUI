@@ -17,6 +17,7 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
   loaded or a photo was not saved.
 - The page no longer speaks fixed sentences about songs. It writes them down, and the assistant says them in its own
   words with the next answer.
+- The main screen has line icons, the set of the admin panel, instead of emoji.
 - The menu at the top right starts with Settings, Connectors, Pages, Music, Report a problem and Sign out; everything else
   is under Advanced. Three entries led to the wrong page of the admin dashboard. The settings and the report form use plain
   words, and an open menu lies over the transcript.

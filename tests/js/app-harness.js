@@ -39,6 +39,18 @@ function uiModules() {
     return box;
 }
 
+// The page as the app builds it.
+function shell() {
+    let html = '';
+    const box = {};
+    const doc = { body: { insertAdjacentHTML: (_, h) => { html = h; } }, head: { appendChild() {} }, createElement: () => ({}) };
+    const lists = fs.readFileSync(path.join(ROOT, 'src/core/constants.js'), 'utf8').replace(/^export /gm, '');
+    new Function('window', 'document', `${lists}\n${moduleCode('src/ui/icons.js', 'icons')}\nconst lineIcon = window.icons?.lineIcon;
+        ${moduleCode('src/ui/AppShell.js', 'AppShell')}`)(box, doc);
+    box.AppShell.inject();
+    return html;
+}
+
 const PAGE = `
 <div id="settings-drawer"><span class="status-dot" id="status-dot"></span></div><span id="status-text"></span>
 <div class="error-message" id="error-message"></div><div id="face-notification"></div>
@@ -164,7 +176,8 @@ function makeApp({ mic = 'ok', online = true, permission = 'prompt', profile = {
 
     vm.createContext(box);
     const run = (code, name) => vm.runInContext(code, box, { filename: name });
-    for (const name of ['OwnerNotice', 'richText', 'OneThing']) run(moduleCode(`src/ui/${name}.js`, name), name + '.js');
+    for (const name of ['OwnerNotice', 'richText', 'OneThing', 'icons']) run(moduleCode(`src/ui/${name}.js`, name), name + '.js');
+    run('var lineIcon = window.icons?.lineIcon;', 'x');
     run(moduleCode('src/providers/WebSpeechSTT.js', '_speechModule'), 'WebSpeechSTT.js');
     run('var WebSpeechSTT = _speechModule.WebSpeechSTT;', 'x');
     run(cut('        // ===== STATUS MODULE =====', '        // ===== CAMERA MODULE =====').replace('const StatusModule', 'var StatusModule'), 'status');
@@ -226,4 +239,4 @@ async function finish() {
     process.exit(failed ? 1 : 0);
 }
 
-module.exports = { APP, ROOT, SRC, cut, makeApp, moduleCode, uiModules, check, finish };
+module.exports = { APP, ROOT, SRC, cut, makeApp, moduleCode, shell, uiModules, check, finish };
