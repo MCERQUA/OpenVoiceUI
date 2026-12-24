@@ -1811,6 +1811,11 @@ _push_client_visible: dict = {}
 # the push but never counts as the owner having seen it.
 _push_client_user: dict = {}
 _PUSH_VISIBLE_TTL_S = 60.0
+# ws -> {"heard": last report, "used": last time it was in view or playing (both time.monotonic()),
+# "playing": bool}. Decides which window a pushed music command goes to.
+_push_client_state: dict = {}
+_PUSH_HEARD_TTL_S = 130.0   # a browser may slow a hidden tab's 20 s report to once a minute
+_PUSH_PLAYING_TTL_S = 45.0  # not one that plays: with two of its reports missed it is gone
 _push_receipt_lock = threading.Lock()  # serialize JSONL appends (WS-10)
 
 
@@ -1823,6 +1828,7 @@ def _register_push_client(ws, user_id=None):
     with _push_clients_lock:
         _push_clients[ws] = q
         _push_client_visible.pop(ws, None)
+        _push_client_state.pop(ws, None)
         _push_client_user[ws] = user_id
         n = len(_push_clients)
     logger.info(f"Proactive push: client registered ({n} connected)")
@@ -1835,6 +1841,7 @@ def _unregister_push_client(ws):
         _push_client_session.pop(ws, None)
         _push_client_visible.pop(ws, None)
         _push_client_user.pop(ws, None)
+        _push_client_state.pop(ws, None)
     if q is not None:
         # Wake the socket's writer so it can observe the shutdown and exit.
         try:
@@ -1858,16 +1865,30 @@ def _note_push_client_session(ws, session_key):
             _push_client_session[ws] = session_key
 
 
-def _set_push_client_visible(ws, visible):
-    """Record the browser's visibility report (document.visibilityState).
+def _set_push_client_visible(ws, visible, playing=False):
+    """Record the browser's report: document.visibilityState, and whether its player plays.
 
     A visible report stamps the time; a hidden one clears it."""
     with _push_clients_lock:
         if ws in _push_clients:
+            now = time.monotonic()
+            state = _push_client_state.setdefault(ws, {"used": 0.0, "playing": False})
+            # in view or playing, now or until this report: it was used just now
+            if visible or playing or state["playing"] or ws in _push_client_visible:
+                state["used"] = now
+            state.update(heard=now, playing=playing)
             if visible:
                 _push_client_visible[ws] = time.monotonic()
             else:
                 _push_client_visible.pop(ws, None)
+            # A window told to start a song now plays it: only now do the ones it takes over from stop.
+            waiting = state.pop("takes_over", None) if playing else None
+            if waiting and now <= waiting[1]:
+                quiet = json.dumps({"type": "proactive_message", "text": "", "sessionKey": None, "quiet": True,
+                                    "ts": time.time(), "id": uuid.uuid4().hex})
+                for other in waiting[0]:
+                    if other in _push_clients and _push_client_state.get(other, {}).get("playing"):
+                        _push_clients[other].put_nowait(quiet)
 
 
 def _push_user_is_operator(user_id):
@@ -1974,7 +1995,7 @@ def _handle_push_client_frame(ws, msg):
     except (TypeError, ValueError):
         return False
     if isinstance(data, dict) and data.get("type") == "visibility":
-        _set_push_client_visible(ws, data.get("visible") is True)
+        _set_push_client_visible(ws, data.get("visible") is True, data.get("playing") is True)
         return True
     if isinstance(data, dict) and data.get("type") == "push_ack":
         with _push_clients_lock:
@@ -2133,21 +2154,50 @@ def push_proactive_message(text: str, session_key: str = None, run_id: str = Non
         sessions = dict(_push_client_session)
         visible = dict(_push_client_visible)
         users = dict(_push_client_user)
+        state = {ws: dict(s) for ws, s in _push_client_state.items()}
     now = time.monotonic()
     if not targets:  # last browser left while TTS was generating
         logger.warning("Proactive push: no connected browsers — message not delivered "
                        f"(text: {text[:100]})")
         _write_push_receipt(text, session_key, 0, 0, run_id)
         return 0
-    # Tags that make sound run in ONE window, chosen as push_app_control chooses it: the newest in
-    # view, else the newest open (never the platform operator's). Only its frame is marked "music".
-    player = None
-    if re.search(r"\[(?:MUSIC_PLAY|MUSIC_STOP|MUSIC_NEXT|SPOTIFY|SOUNDCLOUD|BANDCAMP)[:\]]", text, re.I):
+    # Music tags act by window, never the platform operator's. "Stop" written last: every window is
+    # told to be quiet. A song to start: ONE window runs the tags (in view and already playing, else
+    # the newest in view; with none in view, the one used last among those still reporting). Any other
+    # that plays is told to be quiet only once the chosen one reports that it plays: it may refuse or
+    # not find the song. "Next" alone goes to the window that plays. A frame carries "music" or "quiet".
+    marks, player, playing = {}, None, []
+    tags = [t.upper() for t in re.findall(
+        r"\[(MUSIC_PLAY|MUSIC_STOP|MUSIC_NEXT|SPOTIFY|SOUNDCLOUD|BANDCAMP)[:\]]", text, re.I)]
+    if tags:
         mine = [ws for ws, _ in targets
                 if not (session_key and sessions.get(ws) and sessions[ws] != session_key)
                 and not _push_user_is_operator(users.get(ws))]
-        in_view = [ws for ws in mine if _push_client_seen(users.get(ws), visible.get(ws), now)]
-        player = ((in_view or mine) or [None])[-1]
+        if tags[-1] == "MUSIC_STOP":
+            marks = dict.fromkeys(mine, "quiet")
+        elif mine:
+            def reporting(ws):
+                s = state.get(ws)
+                return bool(s) and now - s["heard"] <= (_PUSH_PLAYING_TTL_S if s["playing"] else _PUSH_HEARD_TTL_S)
+
+            def rank(ws):   # still reporting, then used last, then newest open
+                return reporting(ws), state.get(ws, {}).get("used", 0.0), mine.index(ws)
+
+            playing = [ws for ws in mine if reporting(ws) and state[ws]["playing"]]
+            in_view = [ws for ws in mine
+                       if reporting(ws) and _push_client_seen(users.get(ws), visible.get(ws), now)]
+            if set(tags) == {"MUSIC_NEXT"} and playing:
+                player = max(playing, key=rank)
+            else:
+                player = ([ws for ws in in_view if ws in playing] or in_view or [max(mine, key=rank)])[-1]
+            marks = {player: "music"}
+        with _push_clients_lock:
+            for s in _push_client_state.values():
+                s.pop("takes_over", None)   # what an earlier command was waiting for is out of date
+            others = [ws for ws in playing if ws is not player]
+            if others and player in _push_client_state:
+                # 200 s: the app drops a frame older than 180 s, so a later report is not about this one
+                _push_client_state[player]["takes_over"] = (others, now + 200.0)
     delivered = 0
     seen = 0
     for ws, q in targets:
@@ -2155,7 +2205,7 @@ def push_proactive_message(text: str, session_key: str = None, run_id: str = Non
         if session_key and reg_key and reg_key != session_key:
             continue  # WS-9: this push belongs to a different session/tab
         try:
-            q.put_nowait(json.dumps({**payload, "music": True}) if ws is player else frame)
+            q.put_nowait(json.dumps({**payload, marks[ws]: True}) if ws in marks else frame)
             delivered += 1
             if _push_client_seen(users.get(ws), visible.get(ws), now):
                 seen += 1

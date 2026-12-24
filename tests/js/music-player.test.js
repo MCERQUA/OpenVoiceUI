@@ -42,7 +42,7 @@ function audio(world) {
         removeAttribute() { src = ''; },
         error: null, loads: 0,
         load() { this.error = null; this.loads++; },
-        pause() { this.paused = true; },
+        pause() { if (!this.paused) { this.paused = true; this.fire('pause'); } },
         play() {
             if (!src) return Promise.reject(error('NotSupportedError'));
             const why = world.fail;
@@ -56,6 +56,7 @@ function audio(world) {
                 });
             }
             this.paused = false;
+            this.fire('play');
             return Promise.resolve();
         },
         addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
@@ -354,7 +355,7 @@ test('a tag written twice in a row runs once', async () => {
 });
 
 test('both reply paths use that handler', () => {
-    assert.match(APP, /runMusicTags\(text, \{ processed: canvasCommandsProcessed, guard: _tag, announce: true \}\);/);
+    assert.match(APP, /runMusicTags\(text, \{ processed: musicDone, guard: _tag, announce: true \}\);/);
     assert.match(between('async _processCommandTags(text) {', '// [SUNO_GENERATE:prompt]'), /\n\s*runMusicTags\(text\);/);
 });
 
@@ -388,6 +389,105 @@ test('a pushed [MUSIC_PLAY] runs once, in the marked window only', () => {
     w.late = true;                                                     // the laptop was asleep
     w.take({ id: 'b', text: '[MUSIC_PLAY:x]', music: true });
     assert.strictEqual(w.ran.length, 1);
+});
+
+test('a window told to be quiet stops, and runs none of the tags', () => {
+    const w = socket();
+    w.take({ id: 'q', text: '[MUSIC_PLAY:x]', quiet: true });
+    w.take({ id: 'q', text: '[MUSIC_PLAY:x]', quiet: true });
+    assert.deepStrictEqual(w.ran, ['[MUSIC_STOP]']);
+});
+
+test('the server hears at once when the player starts or stops', async () => {
+    const w = player();
+    const said = [];
+    w.ctx.window = { _pushChannel: { reportVisibility: () => said.push(w.p.isPlaying) } };
+    await w.p.play('alpha');
+    assert.strictEqual(said[said.length - 1], true);
+    w.p.stop();
+    assert.strictEqual(said[said.length - 1], false);
+});
+
+// ---- what this window tells the server about "playing" ----
+
+function reporting() {
+    const w = player();
+    const said = [];
+    w.ctx.window = { _pushChannel: { reportVisibility: () => said.push(w.p.isAudible()) } };
+    w.said = () => said[said.length - 1];
+    return w;
+}
+
+test('a song paused from the lock screen is not "playing", and that is reported', async () => {
+    const w = reporting();
+    await w.p.play('alpha');
+    assert.strictEqual(w.p.isAudible(), true);
+    w.p.audio.pause();                                       // no button was pressed
+    assert.strictEqual(w.p.isAudible(), false);
+    assert.strictEqual(w.said(), false);
+    await w.p.audio.play();
+    assert.strictEqual(w.said(), true);
+});
+
+test('closing the embed box ends "playing"; it leaves an own song alone', async () => {
+    const w = reporting();
+    await w.p.playSoundCloud('https://sc.example/t');
+    assert.strictEqual(w.p.isAudible(), true);
+    w.p._closeEmbed();
+    assert.strictEqual(w.p.isAudible(), false);
+    assert.strictEqual(w.said(), false);
+    assert.strictEqual(w.button(), PLAY);
+    await w.p.play('alpha');
+    w.p._closeEmbed();
+    assert.strictEqual(w.p.isAudible(), true);
+    assert.match(APP, /closeBtn\.addEventListener\('click', \(\) => this\._closeEmbed\(\)\);/);
+});
+
+// ---- an answer in two parts ----
+
+// The streamed reply's own tag pass and its own "part two begins" lines, around the real player.
+function twoParts() {
+    const w = speaking();
+    let release;
+    const held = new Promise((r) => { release = r; });
+    const real = w.ctx.fetch;
+    w.ctx.fetch = async (url, opts) => (String(url).includes('canvas/manifest') ? held : real(url, opts));
+    Object.assign(w.ctx, { CanvasControl: { showPage() {} }, normalizeActionTags: (t) => t });
+    const pass = between('const checkCanvasInStream = async (text) => {', '// [MUSIC_MINIMIZE]');
+    const reset = between('// Reset streaming state for sub-agent result phase', 'continue;');
+    const turn = vm.runInContext(`(() => {
+        let canvasCommandsProcessed = new Set();
+        let streamingText, streamingMsgEl, firstDeltaReceived;
+        ${pass} };
+        return { pass: checkCanvasInStream, partTwo() { ${reset} } };
+    })()`, w.ctx);
+    const settle = async () => { for (let i = 0; i < 6; i++) await tick(); };
+    return { w, turn, release, settle };
+}
+
+test('part two may stop and start the same song again', async () => {
+    const { w, turn, settle } = twoParts();
+    await turn.pass('[MUSIC_PLAY:alpha]');
+    await settle();
+    turn.partTwo();
+    await turn.pass('[MUSIC_STOP] [MUSIC_PLAY:alpha]');
+    await settle();
+    assert.strictEqual(w.heard(), 'alpha.mp3');
+    assert.strictEqual(w.asked.length, 2);
+});
+
+test('a pass of part one that was still waiting does not start its song again', async () => {
+    const { w, turn, release, settle } = twoParts();
+    const part = '[CANVAS:report] [MUSIC_PLAY:alpha]';
+    const waiting = turn.pass(part);          // held up by the page list
+    await turn.pass(part);                    // a later piece of text runs the song
+    await settle();
+    turn.partTwo();
+    await turn.pass('[MUSIC_STOP]');
+    release();
+    await waiting;
+    await settle();
+    assert.strictEqual(w.heard(), '');
 });
 
 // ---- the Songs popup: tap, another service, tap again ----
