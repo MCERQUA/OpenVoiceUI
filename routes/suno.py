@@ -412,7 +412,8 @@ def _confirm_due(now: float) -> None:
 
 
 def _recheck_failed(task_ids) -> None:
-    """After a restart: a failure in the task log that the count has not marked is asked about again."""
+    """After a restart: a song the task log calls failed or given up, and the count has not marked as
+    failed, is asked about again."""
     if not (task_ids and _switched_on()):
         return
     try:
@@ -524,10 +525,11 @@ def _count_repeat(op: str, text: str, title: str, fields: dict = None) -> None:
 
 
 def _spend_guard_log_only(op: str, text: str, title: str, body: dict):
-    """The pre-change guard: same id, same rows, same warnings; it can refuse nothing."""
+    """The guard with the switches off: the same id and rows as before the limit; it can refuse nothing.
+    A damaged, unreadable or very long task log is logged differently than before."""
     fp = ''
     try:
-        fp = suno_guard.fingerprint_legacy(text, title)
+        fp = suno_guard.fingerprint(text, title)
         owner_ok = str(body.get('owner_confirmed', '')).lower() in ('1', 'true', 'yes')
         now = time.time()
         prior, _bad = _prior_submissions(now - 2 * 86400)
@@ -1971,7 +1973,8 @@ def _queue_failure(job_id: str, job: dict, task_id: str, reason: str) -> None:
 
 
 # record-info states that mean there will be no song. Anything else stays open; the
-# collector's bounded tries end it.
+# collector's bounded tries end it. CALLBACK_EXCEPTION is not one of them: it is about the provider's
+# call to us, and without audio it says nothing about the song, so such a song stays counted.
 _SONG_FAILED_STATES = frozenset({'CREATE_TASK_FAILED', 'GENERATE_AUDIO_FAILED',
                                  'SENSITIVE_WORD_ERROR', 'FAIL', 'FAILED', 'ERROR'})
 
@@ -1991,10 +1994,13 @@ def _no_audio_answer(job_id: str, job: dict) -> dict:
 
 
 def _give_up(job_id: str, job: dict, why: str) -> None:
-    """No more tries for this task, also not after a restart."""
+    """No more tries to fetch this task, also not after a restart."""
+    still_open = job.get('status') == 'generating'     # the provider never said how it ended
     job['status'] = 'no_audio'
     job['final'] = why
     _task_log('gave_up', task_id=job.get('task_id', ''), reason=why)
+    if still_open and why == 'gave_up' and _switched_on():
+        _ask_later(job.get('task_id', ''))     # it may still turn out to have failed
     if why != 'deleted':
         logger.error('Suno: gave up on task %s (%s): %s', job.get('task_id', ''),
                      why, _NO_AUDIO_REASONS[why])
@@ -2376,8 +2382,9 @@ def _recover_jobs(now: float = None) -> None:
                         continue
                     if row.get('filename') or row.get('event') in ('failed', 'gave_up'):
                         closed.add(task_id)
-                        if (row.get('event') == 'failed' and now - datetime.fromisoformat(
-                                row['ts']).timestamp() < suno_limit.COUNT_KEEP_S):
+                        ended = row.get('event'), row.get('reason')
+                        if ((ended[0] == 'failed' or ended == ('gave_up', 'gave_up')) and
+                                now - datetime.fromisoformat(row['ts']).timestamp() < suno_limit.COUNT_KEEP_S):
                             failed.add(task_id)
                     elif row.get('event') == 'submitted' and row.get('op') in _COLLECT_OPS:
                         at = datetime.fromisoformat(row['ts']).timestamp()

@@ -209,7 +209,7 @@ def test_spanish_lyrics_submit_in_custom_mode_with_title(client, clean):
     assert "[Verse 1]" in sent["prompt"] and "[Verso 1]" not in sent["prompt"]
     assert "el coro de la obra canta en la esquina" in sent["prompt"]
     row = json.loads((clean / "suno-task-log.jsonl").read_text().splitlines()[0])
-    assert row["fp"] == g.fingerprint_legacy(SPANISH)   # switches off: the id the app logs today
+    assert row["fp"] == g.fingerprint(SPANISH)          # switches off: the id the app logs today
 
 
 def test_shadow_mode_logs_but_never_refuses(client, clean):

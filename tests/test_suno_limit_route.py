@@ -506,8 +506,20 @@ def test_off_rows_and_ids_are_the_old_ones(env):
     row = rows_of(env, 'suno-guard-log.jsonl')[-1]
     assert sorted(row) == sorted(['ts', 'mode', 'op', 'fp', 'would_block', 'day_count', 'retry_count',
                                   'reasons', 'tenant'])
-    assert row['tenant'] == 'ClientA' and row['fp'] == g.fingerprint_legacy('a made-up tune about rain', 'Rain')
+    assert row['tenant'] == 'ClientA' and row['fp'] == g.fingerprint('a made-up tune about rain', 'Rain')
     assert 'req_fp' not in rows_of(env, 'suno-task-log.jsonl')[-1]
+
+
+def test_off_five_revisions_of_one_song_are_five_songs(env, caplog):
+    env['mp'].delenv('SUNO_GUARD_MODE')
+    real_clock(env)
+    opening = '[Verse]\n' + 'the same made-up opening line\n' * 8        # well past 160 characters
+    with caplog.at_level('WARNING'):
+        for n in ('one', 'two', 'three', 'four', 'five'):
+            assert post(env, prompt=f'{opening}ending {n}')[0].status_code == 200
+    ids = [r['fp'] for r in rows_of(env, 'suno-task-log.jsonl') if r['event'] == 'submitted']
+    assert len(set(ids)) == 5
+    assert 'would-block' not in caplog.text and not (env['music'] / 'suno-guard-log.jsonl').exists()
 
 
 def test_off_extend_is_not_looked_at(env):
@@ -902,6 +914,37 @@ def test_an_unconfirmed_failure_is_asked_about_again_after_a_restart(env):
     assert list(suno._unconfirmed) == [task]
     collector(env, provider(FAILED))
     assert again(env).status_code == 200
+
+
+def give_up_on(env, job_id):
+    """The collector's last try: the provider still says the song is open."""
+    env['mp'].setattr(suno, '_COLLECT_MAX_TRIES', 1)
+    with patch.object(suno.http_requests, 'get', return_value=provider('PENDING')):
+        suno._collect_due(REAL_TIME() + 200)
+    assert suno.suno_jobs[job_id]['final'] == 'gave_up'
+
+
+@pytest.mark.parametrize('restart', [False, True])
+def test_a_song_that_fails_after_the_collector_gave_up_is_given_back(env, restart):
+    one_a_day(env)
+    job, task = order(env)
+    give_up_on(env, job)
+    if restart:
+        suno.suno_jobs.clear(), suno._unconfirmed.clear()
+        suno._recover_jobs()
+    assert list(suno._unconfirmed) == [task] and again(env).status_code == 429
+    collector(env, provider(FAILED), after=600)                  # no web call ever came
+    assert suno._unconfirmed == {} and again(env).status_code == 200
+
+
+def test_off_giving_up_asks_nothing_more(env):
+    env['mp'].delenv('SUNO_GUARD_MODE')
+    real_clock(env)
+    job, _task = order(env)
+    give_up_on(env, job)
+    suno.suno_jobs.clear()
+    suno._recover_jobs()
+    assert suno._unconfirmed == {}
 
 
 def test_the_collector_stays_until_the_failure_is_settled(env):
