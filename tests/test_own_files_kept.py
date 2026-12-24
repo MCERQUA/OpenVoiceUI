@@ -51,11 +51,13 @@ def test_hub_file_is_kept_and_answers_not_changed(client, path):
         first = _get(client, path, Accept_Encoding=accept)
         assert first.status_code == 200
         assert first.headers['Cache-Control'] == KEPT
+        assert first.headers['X-Robots-Tag'] == 'noindex, nofollow'  # a business's Hub is for no search engine
         tag = first.headers['ETag']
         assert tag.startswith('"')                                   # strong
         again = _get(client, path, Accept_Encoding=accept, If_None_Match=tag)
         assert again.status_code == 304 and again.data == b''
         assert again.headers['ETag'] == tag and again.headers['Cache-Control'] == KEPT
+        assert again.headers['X-Robots-Tag'] == 'noindex, nofollow'
         assert ('Accept-Encoding' in again.headers.get('Vary', '')) == (not path.endswith('.woff2'))
 
 
