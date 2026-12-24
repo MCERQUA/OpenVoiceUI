@@ -501,6 +501,7 @@
   .add-btn:disabled { opacity: .6; cursor: progress; }
   .err-line { display: none; align-items: center; justify-content: space-between; gap: 10px; margin: 0 0 12px; padding: 10px 12px; background: rgba(239,68,68,.1); border: 1px solid rgba(239,68,68,.4); border-radius: var(--radius); font-size: 14px; }
   .err-line.on { display: flex; }
+  #add-error { margin: 8px 0 0; }
   .err-line button { background: var(--surface2); border: 1px solid var(--border); color: var(--text); border-radius: 8px; padding: 0 14px; font-family: inherit; cursor: pointer; white-space: nowrap; }
 </style>
 </head>
@@ -553,6 +554,7 @@
       <div class="add-bar">
         <button class="add-btn" id="add-btn" onclick="document.getElementById('add-input').click()"><svg class="ic" aria-hidden="true"><use href="#ja-plus"/></svg> <span id="add-label">Add photos</span></button>
         <input type="file" id="add-input" accept="image/*" multiple hidden onchange="addPhotos(this)">
+        <div class="err-line" id="add-error" role="alert"><span id="add-error-msg"></span><button id="add-retry" onclick="retryAdd()">Retry</button></div>
       </div>
       <div class="photos-grid" id="photos-grid"></div>
     </div>
@@ -724,6 +726,7 @@ async function openAlbum(albumId) {
 }
 
 function renderAlbumDetail() {
+  showAddError();
   document.getElementById('detail-album-name').textContent = currentAlbum.name;
   document.getElementById('detail-album-meta').textContent =
     `${currentAlbumPhotos.length} photo${currentAlbumPhotos.length !== 1 ? 's' : ''} · Created ${fmtDate(currentAlbum.created_at)}`;
@@ -751,26 +754,59 @@ function renderAlbumDetail() {
   renderPickerGrid();
 }
 
+// Photos that did not arrive stay here until they do, so that Retry can send them again.
+const waitingPhotos = new Map();   // album id -> { files, reasons }
+
+function whyNotAdded(e) {
+  if (e.status === 401) return 'Your sign-in ran out. Sign in again, then tap Retry.';
+  if (e.status === 413) return 'The file is too large (100 MB at most).';
+  if (e.status === 400) return 'This kind of file is not accepted. Use JPG, PNG, HEIC, WEBP or GIF.';
+  if (e.status) return `The server answered with error ${e.status}.`;
+  if (e instanceof SyntaxError) return 'The server gave an answer that could not be read.';
+  return 'No connection. Check it, then tap Retry.';
+}
+
+function showAddError() {
+  const waiting = currentAlbum && waitingPhotos.get(currentAlbum.id);
+  document.getElementById('add-error').classList.toggle('on', !!waiting);
+  if (!waiting) return;
+  const n = waiting.files.length;
+  document.getElementById('add-error-msg').textContent = `${n} photo${n === 1 ? ' was' : 's were'} not added. ${waiting.reasons.join(' ')}`;
+}
+
 async function addPhotos(input) {
   const files = Array.from(input.files || []);
   input.value = '';
-  if (!files.length || !currentAlbum) return;
-  const albumId = currentAlbum.id;
+  if (files.length && currentAlbum) await sendPhotos(currentAlbum.id, files);
+}
+
+async function retryAdd() {
+  const waiting = currentAlbum && waitingPhotos.get(currentAlbum.id);
+  if (waiting) await sendPhotos(currentAlbum.id, waiting.files);
+}
+
+async function sendPhotos(albumId, files) {
   const btn = document.getElementById('add-btn'), label = document.getElementById('add-label');
-  btn.disabled = true;
-  let failed = 0;
+  const retry = document.getElementById('add-retry');
+  btn.disabled = retry.disabled = true;
+  const failed = [], reasons = new Set();
   for (let i = 0; i < files.length; i++) {
     label.textContent = `Adding ${i + 1} of ${files.length}...`;
     const fd = new FormData();
     fd.append('file', files[i], files[i].name || 'photo.jpg');
     try { await getJson(`/api/albums/${albumId}/photos`, { method: 'POST', body: fd }); }
-    catch (e) { failed++; }
+    catch (e) { failed.push(files[i]); reasons.add(whyNotAdded(e)); }
   }
-  btn.disabled = false;
+  btn.disabled = retry.disabled = false;
   label.textContent = 'Add photos';
+  const before = waitingPhotos.get(albumId);
+  const older = before ? before.files.filter(f => !files.includes(f)) : [];
+  if (failed.length || older.length) {
+    waitingPhotos.set(albumId, { files: older.concat(failed), reasons: reasons.size ? [...reasons] : before.reasons });
+  } else waitingPhotos.delete(albumId);
   if (currentAlbum && currentAlbum.id === albumId) await openAlbum(albumId);
-  if (failed) showToast(`${failed} photo${failed === 1 ? ' was' : 's were'} not added. Try again with a JPG or PNG.`, 'error');
-  else showToast(`${files.length} photo${files.length === 1 ? '' : 's'} added`, 'success');
+  showAddError();
+  if (!failed.length) showToast(`${files.length} photo${files.length === 1 ? '' : 's'} added`, 'success');
 }
 
 function switchTab(name) {
@@ -937,7 +973,7 @@ document.getElementById('new-album-name').addEventListener('keydown', e => {
 
 // ---- Helpers ----
 function esc(str) {
-  return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  return String(str).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
 }
 function fmtDate(iso) {
   if (!iso) return '';
