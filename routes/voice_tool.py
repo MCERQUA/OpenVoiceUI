@@ -244,6 +244,12 @@ def tts_story():
 
 @voice_tool_bp.route('/api/tts/stories', methods=['GET'])
 def tts_stories():
+    # PRIVATE: every row carries a signed address, and that opens the recording without a login. Under app.py's public-read
+    # /api/tts/ prefix, so it gates itself like /api/faces: signed-in user or the tenant's own agent key (2026-12-24).
+    from routes.canvas import _private_canvas_api_denied
+    denied = _private_canvas_api_denied('stories')
+    if denied:
+        return denied
     m = _load_manifest()
     return jsonify({**m, 'stories': [{**e, **_story_links(e['filename'])} if e.get('filename') else e
                                      for e in m.get('stories', [])]})
