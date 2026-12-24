@@ -5033,6 +5033,8 @@ connectAiradio();
                 const result = await runAppControl(data.text, {
                     canvas: window.CanvasControl,
                     canvasSrc: () => document.getElementById('canvas-iframe')?.src || '',
+                    openUrl: (url) => openCanvasUrlTag(`[CANVAS_URL:${url}]`),
+                    touched: () => navigator.userActivation?.hasBeenActive === true,
                     menu: window.CanvasMenu,
                     music: window.musicPlayer,
                     syncPages: () => fetch(`${this.config.serverUrl}/api/canvas/manifest/sync`, { method: 'POST' }),
@@ -9222,6 +9224,8 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                 if (this.container) {
                     this.container.style.display = 'none';
                     this.isVisible = false;
+                    // A video goes on playing in a hidden frame: closing ends it (show() then opens the last page).
+                    if (/^https:\/\/(www\.)?youtube(-nocookie)?\.com\/embed\//.test(this.iframe?.src || '')) this.iframe.src = 'about:blank';
                     document.body.classList.remove('canvas-active');
                     document.getElementById('canvas-button')?.classList.remove('active');
                     console.log('Canvas hidden');

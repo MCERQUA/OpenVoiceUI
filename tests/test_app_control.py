@@ -89,6 +89,20 @@ def test_tags_run_first_and_words_follow_only_when_they_worked():
     assert len(b.frames) == 3, "said that a page is there although it is not"
 
 
+def test_words_are_only_words():
+    s = server()
+    b = Browser(s, says={"ok": True, "note": "the desktop is open"})
+    url = "https://outside.example/"
+    for beside in (f"[canvas_url:{url}]", f"[Canvas_Url:{url}]", f"[CANVAS_URL:{url}[x]", "[canvas_menu]"):
+        n = len(b.frames)
+        assert go(s, f"Here {beside} it is. [CANVAS_MENU]", pid=f"p{n}")["result"] == "delivered"
+        assert later(lambda: len(b.frames) == n + 2)
+        assert (b.frames[n]["text"], b.frames[n + 1]["text"]) == ("[CANVAS_MENU]", "Here it is."), beside
+    n = len(b.frames)
+    assert go(s, f"[canvas_url:{url}]", pid="alone")["result"] == "failed"
+    assert len(b.frames) == n
+
+
 def test_not_open_and_never_somebody_else():
     s = server()
     assert go(s, "[CANVAS_MENU]") == {"result": "app not open"}
