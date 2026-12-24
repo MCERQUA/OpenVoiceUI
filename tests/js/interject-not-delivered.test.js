@@ -314,8 +314,10 @@ function meanwhile(cm) {
     const heard = (fn) => { const cm = mode(), got = []; cm.sendMessage = (t, o) => got.push([t, !!o?.spoken]); fn(cm); return got; };
     await check('speech is marked: the call listener', async () => {
         const body = between('this.stt.onResult = (transcript) => {', '\n                };').split('\n').slice(1).join('\n');
-        assert.deepStrictEqual(heard((cm) => new Function('transcript', 'console', 'ActionConsole', body)
-            .call(cm, 'hello', quiet, cm.env.ActionConsole)), [['hello', true]]);
+        assert.deepStrictEqual(heard((cm) => {
+            cm._heard = { text: 'hello', shown: true };   // the words stand on the screen already
+            new Function('transcript', 'console', 'ActionConsole', body).call(cm, 'hello', quiet, cm.env.ActionConsole);
+        }), [['hello', true]]);
     });
     await check('speech is marked: held speech', async () => {
         assert.deepStrictEqual(heard((cm) => {

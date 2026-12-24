@@ -110,7 +110,8 @@ function world({ hold }) {
   // ClawdbotMode stand-in carrying the REAL handler + methods from app.js
   const cm = {
     stt, sent: [], _voiceActive: true, _ttsPlaying: false, _fetchAbortController: null,
-    _ttsEchoCooldownUntil: 0, isPlaying: false, audioQueue: [], _heldSpeech: [],
+    _heard: { text: '', shown: false }, isPlaying: false, audioQueue: [], _heldSpeech: [],
+    _isOwnVoice: () => false, _showHeard() {}, _voiceEnds() {}, _quickEar: () => false,   // quick-answer.test.js
     callbacks: {},
     sendMessage(text) { this.sent.push(text); this._fetchAbortController = { open: true }; },
   };

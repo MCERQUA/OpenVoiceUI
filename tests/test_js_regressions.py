@@ -89,6 +89,11 @@ tests/js/owner-menus.test.js covers the menus: the gear menu starts with what an
 closed entry, every entry opens a place that is there (held against src/admin.html and the settings window), and an owner
 reads plain words in the settings and the report form. It fails on an app.js without the change.
 
+tests/js/quick-answer.test.js covers a spoken call right after the assistant's voice: a quick answer is heard and sent,
+the assistant's own words are not, and the call never goes deaf. voice-room.js is the room: a voice that sounds, a person
+who says one word after the other, a microphone that hears only while it is started. It fails on an app.js without the
+change. voice-speed-fixes.test.js covers the start of a call and streamed voices.
+
 Skips only when node is absent, and the skip is visible in pytest output. CI (ubuntu-latest)
 always has node.
 """
@@ -132,6 +137,8 @@ JS_TESTS = Path(__file__).resolve().parent / "js"
     "owner-one-thing.test.js",
     "owner-first-minute.test.js",
     "owner-menus.test.js",
+    "quick-answer.test.js",
+    "voice-speed-fixes.test.js",
 ])
 def test_js_regression_suite(name: str) -> None:
     node = shutil.which("node")

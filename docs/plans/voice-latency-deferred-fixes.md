@@ -22,9 +22,9 @@ REAL but need measurement or a bigger refactor — do not blind-tune them.
     ~50ms asyncio.Event before changing it.
   - #2 — the live path was confirmed `WebSpeechSTT.js:41 = 1500ms`; add cutoff
     telemetry, then gate the conjunction/filler guard on it.
-  - #3 — build the server-side STT-vs-just-spoken-TTS fuzzy-match content filter
-    BEFORE shortening the 2500ms echo blackout; measure whether the shipped
-    echoCancellation already reduced false echoes.
+  - #3 — done 2026-12-24 in the browser: the words decide (`src/core/ownVoice.js`),
+    see "Its own last words, or an answer?" in `docs/features/voice-stt-flow.md`.
+    Still to measure on real loudspeakers: how long an echo lags behind.
   - #4 — needs an explicit server "all-audio-flushed" event after the final TTS
     flush before `drainMs` can drop; gating on `_textDoneReceived` alone is unsafe.
   - #5 — verbatim-greeting pre-gen needs LLM-echo suppression to avoid double-speak.

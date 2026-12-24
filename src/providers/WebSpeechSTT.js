@@ -42,6 +42,10 @@ class WebSpeechSTT {
         this.accumulatedText = '';
         this.isProcessing = false;
 
+        // When the last new word came in. The app compares it with the end of its own voice (src/core/ownVoice.js).
+        this.heardAt = 0;
+        this._wordCount = 0;
+
         // PTT support
         this._micMuted = false;
         this._pttHolding = false;
@@ -84,11 +88,11 @@ class WebSpeechSTT {
                 this.silenceTimer = null;
             }
 
-            let finalTranscript = '';
-            for (let i = event.resultIndex; i < event.results.length; i++) {
-                if (event.results[i].isFinal) {
-                    finalTranscript += event.results[i][0].transcript;
-                }
+            let finalTranscript = '', interim = '';
+            for (let i = 0; i < event.results.length; i++) {
+                const words = event.results[i][0].transcript;
+                if (!event.results[i].isFinal) interim += words;
+                else if (i >= event.resultIndex) finalTranscript += words;
             }
 
             if (finalTranscript.trim()) {
@@ -97,9 +101,18 @@ class WebSpeechSTT {
                     ? this.accumulatedText + ' ' + finalTranscript.trim()
                     : finalTranscript.trim();
                 console.log('STT Final:', finalTranscript, '| Accumulated:', this.accumulatedText);
-                // Listen panel hook
-                if (this.onListenFinal) this.onListenFinal(finalTranscript.trim());
             }
+
+            // A final often brings the words of the interim before it once more, half a second later: only a new
+            // word counts.
+            const count = `${this.accumulatedText} ${interim}`.match(/\S+/g)?.length || 0;
+            if (count > this._wordCount) {
+                this._wordCount = count;
+                this.heardAt = Date.now();
+            }
+
+            // Listen panel hook
+            if (finalTranscript.trim() && this.onListenFinal) this.onListenFinal(finalTranscript.trim());
 
             // During PTT hold, just accumulate — pttRelease() will flush
             if (this._pttHolding) return;
@@ -114,10 +127,10 @@ class WebSpeechSTT {
                         console.log('Sending to AI:', text);
                         this.isProcessing = true;
                         if (this.onResult) this.onResult(text);
-                        this.accumulatedText = '';
+                        this._forget();
                     } else if (text) {
                         console.log('STT filtered garbage:', text);
-                        this.accumulatedText = '';
+                        this._forget();
                     }
                 }, this.silenceDelayMs);
             }
@@ -221,9 +234,19 @@ class WebSpeechSTT {
         }
     }
 
+    // What was heard so far is done with: sent, or not wanted.
+    _forget() {
+        if (this.silenceTimer) {
+            clearTimeout(this.silenceTimer);
+            this.silenceTimer = null;
+        }
+        this.accumulatedText = '';
+        this._wordCount = 0;
+    }
+
     resetProcessing() {
         this.isProcessing = false;
-        this.accumulatedText = '';
+        this._forget();
     }
 
     /** Alias for mute() — VoiceConversation calls pause() during greeting. */
@@ -245,11 +268,7 @@ class WebSpeechSTT {
      */
     mute() {
         this.isProcessing = true;
-        if (this.silenceTimer) {
-            clearTimeout(this.silenceTimer);
-            this.silenceTimer = null;
-        }
-        this.accumulatedText = '';
+        this._forget();
         if (this.recognition) {
             try { this.recognition.abort(); } catch (e) {}
         }
@@ -259,14 +278,11 @@ class WebSpeechSTT {
      * Resume STT after TTS finishes — clears mute flag and explicitly
      * restarts the recognition engine (which may have stopped during mute).
      * Called by VoiceSession._resumeListening() after the settling delay.
+     * Called while it listens already, it changes nothing: what the person is saying stays.
      */
     resume() {
+        if (this.isProcessing) this._forget();
         this.isProcessing = false;
-        this.accumulatedText = '';
-        if (this.silenceTimer) {
-            clearTimeout(this.silenceTimer);
-            this.silenceTimer = null;
-        }
         if (this.isListening && !this._micMuted) {
             try {
                 this.recognition.start();

@@ -129,7 +129,7 @@ function makeApp({ mic = 'ok', online = true, permission = 'prompt', profile = {
         ...browser,
     };
     box.window = box; box.self = box; box.globalThis = box;
-    if (mic !== 'nosr') { box.SpeechRecognition = SpeechRecognition; box.webkitSpeechRecognition = SpeechRecognition; }
+    if (mic !== 'nosr') box.SpeechRecognition = box.webkitSpeechRecognition = browser.SpeechRecognition || SpeechRecognition;
 
     // The server. app.answers: one entry per expected message, the last one repeats. An entry is a list of events
     // (objects sent one by one; a number waits that many ms; 'break' = the line breaks; 'end' = it closes; 'silence' =
@@ -166,6 +166,7 @@ function makeApp({ mic = 'ok', online = true, permission = 'prompt', profile = {
     const run = (code, name) => vm.runInContext(code, box, { filename: name });
     for (const name of ['OwnerNotice', 'richText', 'OneThing']) run(moduleCode(`src/ui/${name}.js`, name), name + '.js');
     run(moduleCode('src/providers/WebSpeechSTT.js', '_speechModule'), 'WebSpeechSTT.js');
+    run(moduleCode('src/core/ownVoice.js', '_ownVoice') + '\nvar isOwnVoice = window._ownVoice?.isOwnVoice;', 'ownVoice.js');
     run('var WebSpeechSTT = _speechModule.WebSpeechSTT;', 'x');
     run(cut('        // ===== STATUS MODULE =====', '        // ===== CAMERA MODULE =====').replace('const StatusModule', 'var StatusModule'), 'status');
     run(cut('        // ===== UI MODULE =====', '        // ===== AGENT ACTIVITY CHIP =====').replace('const UIModule', 'var UIModule'), 'ui');

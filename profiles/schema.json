@@ -262,7 +262,7 @@
           "minimum": 0,
           "maximum": 5000,
           "default": null,
-          "description": "Post-TTS echo cooldown window (ms) before accepting STT results. null = provider default (600ms Deepgram streaming, 2500ms WebSpeech)."
+          "description": "How long after the end of the voice (ms) the microphone may still catch it: until then words the voice has just said are not taken for the person's. Other words always count. null = provider default (1000ms WebSpeech, 600ms Deepgram streaming, 2500ms the others)."
         },
         "vad_threshold": {
           "type": [

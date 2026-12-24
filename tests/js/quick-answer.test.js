@@ -1,0 +1,200 @@
+// quick-answer.test.js: whoever answers the assistant at once is heard, and the assistant never answers itself
+//
+//   node tests/js/quick-answer.test.js
+//   APP_SRC=/path/to/another/app.js node tests/js/quick-answer.test.js      (an older copy: it must fail there)
+//
+// The microphone opened 1.1 s after the voice, and whatever was handed over within the next seconds was thrown away
+// as a possible echo: a quick "yes please" was lost, and the call heard nothing any more until it was ended. Now the
+// microphone opens with the end of the voice, and the words decide (src/core/ownVoice.js).
+'use strict';
+const assert = require('assert');
+const { check, finish, moduleCode } = require('./app-harness.js');
+const { room } = require('./voice-room.js');
+
+const box = {};
+new Function('window', moduleCode('src/core/ownVoice.js', 'own'))(box);
+const isOwnVoice = box.own?.isOwnVoice || (() => { throw new Error('src/core/ownVoice.js is missing'); });
+const Q = 'Good morning. Do you want me to send the estimate to Oak Street today?';
+
+// ---- the words ----
+check('its own words right after the voice are the voice: whole, in part, with a word misheard', () => {
+    for (const heard of ['good morning do you want me to send the estimate to oak street today', 'send the estimate to oak street today',
+        'Good morning, do you want me to', 'do you want me to send the estimate to old street today', 'you want me to send estimate to oak street today',
+        'today', 'Oak Street today', 'street today']) assert.ok(isOwnVoice(heard, Q, 600, 1000), heard);
+});
+
+check('an answer is the person, also when it takes up the words of the question', () => {
+    for (const heard of ['yes please', 'yes', 'no', 'oak street', 'send it to oak street', 'yes send the estimate to oak street today',
+        'no do not send the estimate to oak street today', 'send the estimate to oak street today please', 'send the estimate to oak street instead',
+        'send the estimate to oak street today and call bob', 'good morning', 'send it tomorrow']) assert.ok(!isOwnVoice(heard, Q, 600, 1000), heard);
+});
+
+check('nobody says seven words in a second: what comes later is the person, word for word', () => {
+    const again = 'send the estimate to oak street today';
+    assert.ok(isOwnVoice(again, Q, 1800, 1000));
+    assert.ok(!isOwnVoice(again, Q, 1900, 1000));
+});
+
+check('a no counts at once, a yes with the last words of the voice only after a second', () => {
+    for (const no of ['stop', 'no', 'wait', 'cancel it', 'never mind', "Don't"]) assert.ok(!isOwnVoice(no, `If you do not want it, say ${no}.`, 300, 1000), no);
+    for (const yes of ['yes', 'yes please', 'okay', 'text him']) {
+        assert.ok(isOwnVoice(yes, `Then just say ${yes}.`, 900, 1000), yes + ' at once');
+        assert.ok(!isOwnVoice(yes, `Then just say ${yes}.`, 1100, 1000), yes + ' later');
+        assert.ok(!isOwnVoice(yes, 'Shall I do it now?', 300, 1000), yes + ' to another question');
+    }
+});
+
+check('numbers, signs, links and code are compared as they sound', () => {
+    assert.ok(isOwnVoice('that is 2 rolls and 5 bags', 'That is **two** rolls & five bags.', 500, 1000));
+    assert.ok(isOwnVoice('here is the plan', 'Here is [the plan](https://example.com/a-long-name?x=1)', 500, 1000));
+    assert.ok(isOwnVoice('it is ready now', 'It is ready: ```npm run build``` now', 500, 1000));
+    assert.ok(!isOwnVoice('', Q, 100, 1000));
+    assert.ok(!isOwnVoice('today', '', 100, 1000));
+});
+
+// ---- the call ----
+const after = async (ms, words, { text = Q, how = 'says', ...opts } = {}) => {
+    const r = room(opts);
+    r.answers([text, 1]);
+    r.afterVoice(ms, () => r[how](words));
+    await r.call(8000);
+    return r;
+};
+
+check('"yes please" 100, 300 and 800 ms after the voice is sent and stands on the screen, once', async () => {
+    for (const ms of [100, 300, 800]) {
+        const r = await after(ms, 'yes please');
+        assert.deepStrictEqual(r.app.sent(), ['yes please'], ms + ' ms');
+        assert.strictEqual(r.shown().filter((t) => t === 'yes please').length, 1);
+    }
+});
+
+check('repeating the question, with or without another word, is sent in full', async () => {
+    for (const words of ['send the estimate to oak street today', 'send the estimate to elm street today', 'yes send the estimate to oak street today']) {
+        assert.deepStrictEqual((await after(300, words)).app.sent(), [words]);
+    }
+});
+
+check('its own voice is neither sent nor shown as his words, nothing hangs, and the call hears on', async () => {
+    for (const words of ['good morning do you want me to send the estimate to oak street today', 'send the estimate to oak street today', 'today']) {
+        for (const ms of [250, 600]) {
+            const r = await after(ms, words, { how: 'burst' });
+            assert.deepStrictEqual(r.app.sent(), [], words);
+            assert.ok(!r.shown().includes(words), 'shown as his words: ' + words);
+            assert.strictEqual(r.app.dots(), 0);
+            assert.strictEqual(r.app.dot(), 'listening');
+            assert.ok(await r.alive(), 'the call is deaf after: ' + words);
+        }
+    }
+});
+
+check('its last word and then his answer go out together', async () => {
+    const r = room();
+    r.answers([Q, 1]);
+    r.afterVoice(100, () => r.burst('today'));
+    r.afterVoice(900, 'yes please');
+    await r.call(8000);
+    assert.deepStrictEqual(r.app.sent(), ['today yes please']);
+    assert.ok(r.shown().includes('today yes please'), JSON.stringify(r.shown()));
+});
+
+check('the voice ends with "yes": a yes at once is not taken, said again it is; a stop always is', async () => {
+    const text = 'I can send it now. If that is fine, just say yes.';
+    const r = await after(200, 'yes', { text });
+    assert.deepStrictEqual(r.app.sent(), []);
+    r.says('yes');
+    await r.app.advance(3000);
+    assert.deepStrictEqual(r.app.sent(), ['yes']);
+    assert.deepStrictEqual((await after(900, 'yes', { text })).app.sent(), ['yes']);
+    assert.deepStrictEqual((await after(100, 'stop', { text: 'I am still going through the list. Should I stop?' })).app.sent(), ['stop']);
+});
+
+check('after a short "Okay." nothing he says in the next seconds is lost', async () => {
+    for (const ms of [100, 700, 1200, 1700, 2300]) {
+        const r = await after(ms, 'and what is on the list', { text: 'Okay.' });
+        assert.deepStrictEqual(r.app.sent(), ['and what is on the list'], ms + ' ms');
+    }
+});
+
+check('the microphone stays shut while a long voice sounds', async () => {
+    const r = room();
+    r.answers([Q, 65]);
+    r.afterVoice(300, 'yes please');
+    await r.call(72000);
+    assert.strictEqual(r.openWhileVoice, 0);
+    assert.deepStrictEqual(r.app.sent(), ['yes please']);
+});
+
+check('one piece of the voice failed: the microphone waits for the end of the others', async () => {
+    for (const type of ['tts_error', 'no_audio', 'error']) {
+        const r = room();
+        r.app.answers = [[250, { type: 'text_done', response: Q }, { type: 'audio', audio: btoa('3'), audio_format: 'wav' }, 200, { type }, 'end']];
+        r.afterVoice(300, 'yes please');
+        await r.call(9000);
+        assert.strictEqual(r.openWhileVoice, 0, type);
+        assert.deepStrictEqual(r.app.sent(), ['yes please'], type);
+    }
+});
+
+check('the voice goes on before the microphone is open: it stays shut', async () => {
+    const r = room({ lag: 400 });
+    r.answers([Q, 1]);
+    r.afterVoice(200, () => r.cm.playAudio(btoa('2'), 'wav'));      // a pushed message
+    await r.call(8000);
+    assert.strictEqual(r.openWhileVoice, 0);
+    assert.ok(await r.alive());
+});
+
+check('a loudspeaker that lags behind: the microphone waits until it is silent', async () => {
+    const r = room({ lag: 300 });
+    r.answers([Q, 1]);
+    let at = 0;
+    r.afterVoice(0, () => { at = r.stt.recognition.starts; });
+    r.afterVoice(280, () => { at = r.stt.recognition.starts - at; });
+    r.afterVoice(400, 'yes please');
+    await r.call(8000);
+    assert.strictEqual(at, 0, 'open before the loudspeaker was silent');
+    assert.deepStrictEqual(r.app.sent(), ['yes please']);
+});
+
+check('a recogniser that tells no time keeps its pause; the words decide there too, and it listens on', async () => {
+    const other = () => {
+        const r = room();
+        Object.defineProperty(r.stt, 'heardAt', { get: () => undefined, set() {} });
+        r.answers([Q, 2]);
+        return r;
+    };
+    const r = other();
+    let starts = 0, later = 0;
+    r.afterVoice(0, () => { starts = r.stt.recognition.starts; });
+    r.afterVoice(1050, () => { later = r.stt.recognition.starts; });
+    r.afterVoice(1300, () => r.burst('send the estimate to oak street today'));
+    await r.call(7000);
+    assert.strictEqual(later, starts, 'open before its pause was over');
+    assert.deepStrictEqual(r.app.sent(), []);
+    assert.ok(await r.alive());
+    const q = other();
+    q.afterVoice(1200, () => q.burst('yes please'));
+    await q.call(7000);
+    assert.deepStrictEqual(q.app.sent(), ['yes please']);
+    // taken for the voice when it was written down, for him when it was complete: then it stands on the screen too
+    const late = other();
+    late.afterVoice(2400, () => late.burst('today'));
+    await late.call(9000);
+    assert.deepStrictEqual(late.app.sent(), ['today']);
+    assert.strictEqual(late.shown().filter((t) => t === 'today').length, 1, JSON.stringify(late.shown()));
+});
+
+check('ten turns: every message once, nothing heard while the voice sounds, the same two recognisers', async () => {
+    const r = room();
+    const turns = Array.from({ length: 10 }, (_, i) => [`That is step ${i + 1}. Shall I go on with it?`, 0.8 + (i % 3), 0.4]);
+    r.answers([Q, 1], ...turns);
+    const said = ['yes please', 'yes', 'go on with it', 'no', 'and then the second one', 'okay', 'stop', 'shall we do it tomorrow', 'sure', 'thank you'];
+    said.forEach((words, i) => r.afterVoice([100, 300, 800, 1500, 2500][i % 5], words, 1 + 2 * i));
+    await r.call(90000);
+    assert.deepStrictEqual(r.app.sent(), said);
+    assert.strictEqual(r.openWhileVoice, 0);
+    assert.strictEqual(r.recognizers.length, 2);
+});
+
+finish();

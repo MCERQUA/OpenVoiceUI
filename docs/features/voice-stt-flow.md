@@ -126,6 +126,17 @@ When TTS stops playing (`tts.onSpeakingChange(false)`):
 
 The 250ms delay was reduced from 600ms. Providers like DeepgramStreamingSTT that mute their audio pipeline during TTS need less settling time.
 
+### Its own last words, or an answer?
+
+In a call of the app (`ClawdBotMode` in `src/app.js`) the browser's own recogniser opens as soon as the answer is complete and the loudspeaker is silent (`AudioContext.outputLatency` says how far it lags behind). So a quick "yes please" is heard. The other providers open 1.1 seconds after the voice.
+
+What the microphone still catches of the voice is told by the words (`src/core/ownVoice.js`), never by the time alone. It is the app's own voice, and dropped, when both are true:
+
+- The words are what the voice has just said. Four words or more may come from anywhere in it, with one in four misheard. One to three words have to be exactly its last ones.
+- They were there sooner than a person can say them: within a second, or half a second plus a fifth per word for longer ones. `stt.tts_echo_cooldown_ms` in the profile changes the second.
+
+A short refusal ("no", "stop", "wait", "cancel it") always counts, also when the voice ended with the same word. A "yes" that is also the last word of the voice counts once the second is over: nothing should happen because the app heard itself say yes. Words that are dropped are not shown as the person's, and the call listens on.
+
 ## STT Providers
 
 OpenVoiceUI supports multiple STT backends. The provider is selected per-profile.
