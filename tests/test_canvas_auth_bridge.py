@@ -62,11 +62,11 @@ talk(own);
 out.toldTheApp = own.arrived.map((m) => m.action || m.type);
 
 const foreign = open(OUT);                   // an outside website has our page in a frame
-out.asksAnOutsidePage = foreign.arrived;
+out.asksAnOutsidePage = foreign.arrived.slice();
 foreign.hear('bad', OUT, foreign.parent);
 out.passFromAnOutsidePage = foreign.sends();
 talk(foreign);
-out.toldAnOutsidePage = foreign.arrived;
+out.toldAnOutsidePage = foreign.arrived.slice();
 console.log(JSON.stringify(out));
 """
 

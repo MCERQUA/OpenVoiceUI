@@ -207,6 +207,7 @@ async function test(name, fn) {
         await w.renew();
         await w.say(w.page, { type: 'canvas-action', action: 'request-auth-token' });
         assert.deepStrictEqual(w.page.got, []);
+        assert.deepStrictEqual(w.page.refused, [], 'not even tried: the browser logs an error for each try');
     });
 
     await test('a page of ours that was left by a link: the outside page gets nothing at the next renewal', async () => {
