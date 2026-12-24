@@ -571,10 +571,11 @@ def _chunk_key() -> bytes:
     Kept in the instance's durable db dir (services/durable_keys), so a container recreate or image roll no longer
     mints a new key and 401s every owner's media until a re-mint. Never in agent-readable uploads/ (it once lived
     in uploads/.chunks/, where the agent could read it and forge upload grants), and never in the container's
-    writable layer (the old PRIVATE_DIR file is adopted once on upgrade if this container still has it)."""
-    from services.durable_keys import durable_key
+    writable layer (the old PRIVATE_DIR file is adopted once on upgrade if this container still has it). If that
+    store cannot be used safely, serving_key keeps media loading with a key held in memory."""
+    from services.durable_keys import serving_key
     from services.private_dir import private_path
-    return durable_key('upload-grant.key', legacy=private_path('upload-grant.key'))
+    return serving_key('upload-grant.key', legacy=private_path('upload-grant.key'))
 
 
 def _chunk_tenant() -> str:

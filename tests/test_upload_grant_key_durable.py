@@ -188,14 +188,17 @@ def test_symlinked_key_file_is_refused(dk, tmp_path):
         mod.durable_key('upload-grant.key')
 
 
-def test_group_readable_key_file_is_refused(dk):
+def test_a_group_readable_key_file_is_moved_aside_and_replaced(dk):
     mod, db = dk
     kdir = db / '.server-keys'
     kdir.mkdir(mode=0o700)
-    (kdir / 'upload-grant.key').write_bytes(b'p' * 64)
+    (kdir / 'upload-grant.key').write_bytes(b'e' * 64)
     os.chmod(kdir / 'upload-grant.key', 0o640)
-    with pytest.raises(mod.KeyUnavailable):
-        mod.durable_key('upload-grant.key')
+    key = mod.durable_key('upload-grant.key')
+    assert key != b'e' * 64 and (kdir / 'upload-grant.key').read_bytes() == key
+    assert stat.S_IMODE(os.lstat(kdir / 'upload-grant.key').st_mode) == 0o600
+    aside = [p for p in kdir.iterdir() if p.name.startswith('upload-grant.key.broken-')]
+    assert len(aside) == 1 and aside[0].read_bytes() == b'e' * 64
 
 
 def test_loose_key_dir_mode_is_tightened(dk):
@@ -455,3 +458,93 @@ def test_storage_without_hard_links_still_gets_a_key(dk, monkeypatch):
     monkeypatch.setattr(os, 'link', _fail(errno.EPERM))
     key = mod.durable_key('upload-grant.key')
     assert _is_key(key) and mod.durable_key('upload-grant.key') == key and not _temps(db)
+
+
+# ── a linked db folder, another user's key or key folder, and media that keeps loading ───────────────────────────
+
+def _foreign(monkeypatch, path):
+    """The file or folder at `path` reports another owner (a test cannot chown without root)."""
+    ino = os.lstat(path).st_ino
+
+    def owned_by_someone_else(real):
+        def look(*a, **k):
+            st = real(*a, **k)
+            if st.st_ino != ino:
+                return st
+            values = list(st)
+            values[stat.ST_UID] = os.geteuid() + 1
+            return os.stat_result(values)
+        return look
+    monkeypatch.setattr(os, 'stat', owned_by_someone_else(os.stat))
+    monkeypatch.setattr(os, 'fstat', owned_by_someone_else(os.fstat))
+
+
+def test_a_db_folder_that_is_a_link_is_followed(tmp_path, monkeypatch):
+    import services.durable_keys as mod
+    real = tmp_path / 'elsewhere' / 'db'
+    real.mkdir(parents=True)
+    (tmp_path / 'db').symlink_to(real)
+    monkeypatch.setenv('OVUI_DB_PATH', str(tmp_path / 'db' / 'usage.db'))
+    key = mod.durable_key('upload-grant.key')
+    assert (real / '.server-keys' / 'upload-grant.key').read_bytes() == key
+    assert mod.durable_key('upload-grant.key') == key
+
+
+def test_another_users_key_file_is_moved_aside_without_being_read(dk, monkeypatch):
+    mod, db = dk
+    f = _plant(db, b'f' * 64)
+    os.chmod(f, 0o000)                      # as with another user's 0600 file: opening it would fail
+    _foreign(monkeypatch, f)
+    key = mod.durable_key('upload-grant.key')
+    assert key != b'f' * 64 and f.read_bytes() == key
+    aside = [p for p in (db / '.server-keys').iterdir() if p.name.startswith('upload-grant.key.broken-')]
+    assert len(aside) == 1
+    os.chmod(aside[0], 0o600)
+    assert aside[0].read_bytes() == b'f' * 64
+
+
+def test_another_users_key_folder_is_refused(dk, monkeypatch):
+    """Someone with write access to the db folder made .server-keys first and put a key of their own in it."""
+    mod, db = dk
+    _plant(db, b'a' * 64)
+    _foreign(monkeypatch, db / '.server-keys')
+    with pytest.raises(mod.KeyUnavailable):
+        mod.durable_key('upload-grant.key')
+
+
+def test_media_keeps_loading_with_a_key_in_memory_when_the_folder_is_someone_elses(dk, monkeypatch, caplog):
+    mod, db = dk
+    f = _plant(db, b'a' * 64)
+    _foreign(monkeypatch, db / '.server-keys')
+    with caplog.at_level('ERROR', logger='services.durable_keys'):
+        first = mod.serving_key('upload-grant.key')
+        second = mod.serving_key('upload-grant.key')
+    assert _is_key(first) and first == second and first != b'a' * 64 and f.read_bytes() == b'a' * 64
+    assert len([r for r in caplog.records if 'held in memory' in r.getMessage()]) == 1
+
+
+def test_a_store_that_goes_bad_later_keeps_the_key_already_in_use(dk, monkeypatch):
+    mod, db = dk
+    key = mod.serving_key('upload-grant.key')
+    assert (db / '.server-keys' / 'upload-grant.key').read_bytes() == key
+    _foreign(monkeypatch, db / '.server-keys')
+    assert mod.serving_key('upload-grant.key') == key
+
+
+def test_storage_that_cannot_keep_a_file_private_moves_nothing_aside(dk, monkeypatch):
+    mod, db = dk
+    real_fchmod = os.fchmod
+    _plant(db, b'')
+    monkeypatch.setattr(os, 'fchmod', lambda fd, mode: real_fchmod(fd, 0o644 if mode == 0o600 else mode))
+    with pytest.raises(mod.KeyUnavailable):
+        mod.durable_key('upload-grant.key')
+    assert _names(db) == ['.upload-grant.key.lock', 'upload-grant.key']
+
+
+def test_chunk_key_still_answers_when_the_key_folder_is_someone_elses(dk, monkeypatch):
+    import routes.static_files as sf
+    _mod, db = dk
+    _plant(db, b'a' * 64)
+    _foreign(monkeypatch, db / '.server-keys')
+    key = sf._chunk_key()
+    assert _is_key(key) and key != b'a' * 64 and sf._chunk_key() == key

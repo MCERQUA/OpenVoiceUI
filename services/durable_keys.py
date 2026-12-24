@@ -15,8 +15,11 @@ terminal's sandbox user (which shares the container) cannot read them either.
 
 Every access is no-follow and fd-anchored (services/safe_open): the db dir is
 group/other-writable on hosted installs, so a name-based open could be redirected by
-a swapped-in directory between check and use. A subdirectory or key file that is not
-owned by this uid, or is readable by anyone else, is refused, never trusted.
+a swapped-in directory between check and use. The one link that is followed is the db
+dir itself (an operator may keep the data elsewhere). Nothing owned by another uid, or
+readable by anyone else, is ever trusted: such a key file is renamed aside and a new
+key is made; such a key folder is refused, and serving_key() then signs with a key held
+in memory, so media keeps loading until the folder is moved away.
 
 When OVUI_DB_PATH is unset (a host or single-container install, where /app/runtime is
 itself persistent) the keys stay in PRIVATE_DIR exactly as before.
@@ -41,6 +44,7 @@ import os
 import re
 import secrets
 import stat
+import threading
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -53,6 +57,10 @@ KEYS_SUBDIR = '.server-keys'
 # (empty, cut short, zero-filled after a power loss) is not a key and nothing is signed with it.
 _KEY_RE = re.compile(rb'[0-9a-f]{64}')
 _NO_HARD_LINKS = (errno.EPERM, errno.EOPNOTSUPP, errno.ENOSYS)
+
+_held = {}          # (db dir, key name) -> the key this process signs with
+_warned = set()     # the same, once the fallback has been logged
+_held_lock = threading.Lock()
 
 
 class KeyUnavailable(RuntimeError):
@@ -81,6 +89,7 @@ def _private_dir_fd() -> int:
     if root is None:
         from services.private_dir import private_dir
         return os.open(str(private_dir()), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    root = Path(os.path.realpath(root))     # a linked db dir is fine; everything below it stays no-follow
     root.mkdir(parents=True, exist_ok=True)
     try:
         fd = safe_open.open_dir_beneath(root, KEYS_SUBDIR, create=True, dir_mode=0o700)
@@ -102,18 +111,25 @@ def _well_formed(raw) -> bool:
     return raw is not None and _KEY_RE.fullmatch(raw) is not None
 
 
+def _private(st) -> bool:
+    return st.st_uid == os.geteuid() and not st.st_mode & 0o077
+
+
 def _read_owned(dfd: int, name: str):
-    """The key file's content (which may be empty or malformed), None when there is no file."""
+    """The key file's content, None when there is no file. b'' when there is one that is not a key: empty, or
+    readable by others, or another user's (such a file is never read)."""
     try:
+        st = os.stat(name, dir_fd=dfd, follow_symlinks=False)
+        if stat.S_ISREG(st.st_mode) and not _private(st):
+            return b''
         fd = safe_open.open_in_dir(dfd, name, os.O_RDONLY)
     except FileNotFoundError:
         return None
     except safe_open.UnsafePath as e:
         raise KeyUnavailable(f'{name}: {e}') from None
     try:
-        st = os.fstat(fd)
-        if st.st_uid != os.geteuid() or st.st_mode & 0o077:
-            raise KeyUnavailable(f'{name} is not a 0600 file owned by this uid')
+        if not _private(os.fstat(fd)):
+            return b''
         return os.read(fd, 4096).strip()
     finally:
         os.close(fd)
@@ -151,6 +167,8 @@ def _write_temp(dfd: int, name: str, data: bytes) -> str:
     try:
         try:
             os.fchmod(fd, 0o600)
+            if not _private(os.fstat(fd)):  # else every new key would be moved aside again, without end
+                raise KeyUnavailable('this storage does not keep a file private to the server')
             left = memoryview(data)
             while left:             # a filling disk can take only part of a write
                 left = left[os.write(fd, left):]
@@ -186,7 +204,8 @@ def _publish(dfd: int, name: str, legacy) -> None:
             if found is not None:
                 aside = f'{name}.broken-{secrets.token_hex(4)}'
                 os.rename(name, aside, src_dir_fd=dfd, dst_dir_fd=dfd)
-                logger.warning('%s was empty or malformed: kept as %s, making a new key', name, aside)
+                logger.warning('%s was not a usable key (empty, malformed, readable by others or another '
+                               "user's): kept as %s, making a new one", name, aside)
             try:
                 os.link(tmp, name, src_dir_fd=dfd, dst_dir_fd=dfd, follow_symlinks=False)
             except FileExistsError:
@@ -223,3 +242,21 @@ def durable_key(name: str, legacy=None) -> bytes:
     if not _well_formed(raw):
         raise KeyUnavailable(f'{name} is unreadable')
     return raw
+
+
+def serving_key(name: str, legacy=None) -> bytes:
+    """durable_key(), but media never stops loading: while the store cannot be used safely, this process signs with
+    the key it read last, or with a new one held in memory only. Nothing from a refused store is used."""
+    slot = (str(durable_root()), name)
+    try:
+        key = durable_key(name, legacy)
+    except KeyUnavailable as e:
+        with _held_lock:
+            if slot not in _warned:
+                _warned.add(slot)
+                logger.error('%s: the key store in %s cannot be used (%s). Signing with a key held in memory: media '
+                             'links will not survive a restart until this is repaired.', name, slot[0], e)
+            return _held.setdefault(slot, secrets.token_hex(32).encode('ascii'))
+    with _held_lock:
+        _held[slot] = key
+    return key
