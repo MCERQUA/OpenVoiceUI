@@ -116,6 +116,63 @@ check('after a short "Okay." nothing he says in the next seconds is lost', async
     }
 });
 
+const LONG = 'I have three things for you today. First the roof on Oak Street, then the offer for Dana, and then the crew for Friday. Shall I go on with the list?';
+const speaks = async (r) => { for (let i = 0; i < 100 && !r.voice; i++) await r.app.advance(100); assert.ok(r.voice, 'no voice'); };
+check('Stop during a call, at the answer or at the side: the voice is off, and what he says next is sent, once', async () => {
+    for (const pcm of [false, true]) for (const typed of [true, false]) for (const [at, ms] of [[1200, 100], [3500, 700], [1200, 2900]]) {
+        const r = room(), why = `${pcm ? 'one stream' : 'pieces'}, Stop ${typed ? 'at the answer' : 'at the side'} after ${at} ms, words ${ms} ms later`;
+        r.app.answers = [r.answer(['Good morning.', 1], { pcm }), r.answer([LONG, 3, 3], { pcm }), r.answer(['Okay.', 0.5], { pcm })];
+        await r.call(6000);
+        if (typed) { r.app.doc.getElementById('tp-text-input').value = 'what is on the list'; r.w.TranscriptPanel.sendText(); } else r.says('what is on the list');
+        await speaks(r);
+        await r.app.advance(at);
+        if (typed) r.app.doc.querySelector('.tp-send-btn').dispatchEvent({ type: 'click', detail: 1 }); else r.w.ModeManager.stopAll();
+        assert.strictEqual(r.voice, 0, why);
+        r.later(() => r.says('no the other one'), ms);
+        await r.app.advance(8000);
+        assert.deepStrictEqual(r.app.sent(), ['what is on the list', 'no the other one'], why);
+        assert.strictEqual(r.shown().filter((t) => t === 'no the other one').length, 1, why);
+        assert.strictEqual(r.openWhileVoice, 0, why);
+        assert.ok(await r.alive(), 'the call is deaf: ' + why);
+    }
+});
+
+check('Stop at the side without a call: the voice is off, no microphone opens, and the app does not say that it listens', async () => {
+    const r = room();
+    r.app.answers = [r.answer([LONG, 3, 3], { pcm: true })];
+    r.app.doc.getElementById('tp-text-input').value = 'what is on the list';
+    r.w.TranscriptPanel.sendText();
+    await speaks(r);
+    await r.app.advance(3500);
+    r.w.ModeManager.stopAll();
+    await r.app.advance(3000);
+    assert.deepStrictEqual([r.voice, r.listens(), r.app.dot()], [0, 0, 'idle']);
+});
+
+check('Stop while more of the answer is on its way: the rest is written, not spoken, and does not cut him off', async () => {
+    for (const steers of [false, true]) {      // true: the assistant takes his words into the reply that is running
+        const r = room(), piece = (text, s) => [{ type: 'delta', text }, { type: 'audio', audio: btoa(String(s)), audio_format: 'wav' }];
+        r.app.answers = [r.answer(['Good morning.', 1]), [250, ...piece('First the roof. ', 3), 2500, ...piece('Then the offer. ', 3), 3000, ...piece('The other one it is.', 1),
+            { type: 'text_done', response: 'First the roof. Then the offer. The other one it is.' }, 'end'], r.answer(['Okay.', 0.5])];
+        r.app.other = (url) => (/interject/.test(url) ? Promise.resolve({ ok: true, json: async () => ({ delivered: steers, lane: 'steer' }) }) : undefined);
+        await r.call(6000);
+        r.says('what is on the list');
+        await speaks(r);
+        await r.app.advance(800);
+        r.w.ModeManager.stopAll();
+        assert.strictEqual(r.w.document.getElementById('stop-button').style.display, 'none');
+        const voices = r.overs;
+        r.later(() => r.says('no the other one'), 100);
+        await r.app.advance(12000);
+        const steered = r.app.posts.filter((p) => /interject/.test(p.url)).map((p) => p.body.message);
+        assert.deepStrictEqual([steered, r.app.sent().slice(1)], [['no the other one'], steers ? [] : ['no the other one']]);
+        assert.strictEqual(r.overs - voices, 1, 'only the answer to it is spoken');
+        assert.ok(r.shown().includes('First the roof. Then the offer. The other one it is.'), JSON.stringify(r.shown()));
+        assert.strictEqual(r.openWhileVoice, 0);
+        assert.ok(await r.alive());
+    }
+});
+
 check('the microphone stays shut while a long voice sounds', async () => {
     const r = room();
     r.answers([Q, 65]);

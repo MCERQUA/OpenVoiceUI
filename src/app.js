@@ -4325,6 +4325,9 @@ connectAiradio();
                 // What he is saying: the words so far, and whether they are on the screen.
                 this._heard = { text: '', shown: false };
 
+                // The reply he tapped "Stop speaking" at: the rest of it is written, not spoken.
+                this._hushed = null;
+
                 // The microphone: its last error, and while a call or listen mode goes on without it, what is wrong.
                 this._micErrorAt = 0;
                 this._micTrouble = this._micWatch = null;
@@ -5301,6 +5304,7 @@ connectAiradio();
                                 this._queueAfterRun(text, { ...opts, skipDisplay: true });
                                 return;
                             }
+                            this._hushed = null;   // the answer to it comes in the reply that is running: he hears it
                             const lane = data.lane || 'context';
                             const labels = { context: 'Note', steer: 'Steering', fast_lane: 'Quick' };
                             ActionConsole.addEntry('system', `${labels[lane]}: "${text.substring(0, 60)}"`);
@@ -6012,7 +6016,7 @@ connectAiradio();
                                 }
 
                                 // Audio: TTS ready to play
-                                if (data.type === 'audio') {
+                                if (data.type === 'audio' && this._hushed !== _localAbortController) {
                                     if (data.audio) {
                                         console.log(`TTS ready (${data.timing?.tts_ms}ms, total: ${data.timing?.total_ms}ms, fmt=${data.audio_format || 'wav'})`);
                                         ActionConsole.addEntry('tts', `Playing TTS (TTS: ${data.timing?.tts_ms}ms)`);
@@ -7379,10 +7383,15 @@ connectAiradio();
                 if (window._voiceConversation) {
                     window._voiceConversation.stopAudio?.();
                 }
-                if (this.clawdbotMode) {
-                    this.clawdbotMode.stopAudio();
-                    this.clawdbotMode._ttsPlaying = false;
-                    this.clawdbotMode._settleAfterReply();
+                const cm = this.clawdbotMode;
+                if (cm) {
+                    cm.stopAudio();
+                    cm._ttsPlaying = false;
+                    // More of the reply may be on its way. Spoken, it would cut him off in the middle of a word.
+                    cm._hushed = cm._fetchAbortController;
+                    cm._streamingResponseActive = false;
+                    cm._settleAfterReply();
+                    if (cm._voiceActive) cm.playNextAudio();   // nothing is left to play: he is heard, as after every voice
                 }
                 // Un-duck music if it was ducked for TTS
                 MusicModule.duck(false);

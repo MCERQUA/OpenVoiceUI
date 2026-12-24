@@ -139,6 +139,8 @@ What the microphone still catches of the voice is told by the words (`src/core/o
 
 A short refusal ("no", "stop", "wait", "cancel it") always counts, also when the voice ended with the same word. A "yes" that is also the last word of the voice counts once the second is over: nothing should happen because the app heard itself say yes. Words that are dropped are not shown as the person's, and the call listens on.
 
+**Stop during a call** (at the answer, or "Stop speaking" at the side) ends the voice like any other end of it: the microphone opens, and the same rule decides what is the person. At the side the assistant works on. The rest of that reply is written and not spoken, because its next sentence would close the microphone while the person speaks. The voice is back with the next reply, or when the assistant takes the new words into the running one (`_hushed` in `src/app.js`).
+
 ## STT Providers
 
 OpenVoiceUI supports multiple STT backends. The provider is selected per-profile.

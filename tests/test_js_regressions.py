@@ -91,9 +91,9 @@ closed entry, every entry opens a place that is there (held against src/admin.ht
 reads plain words in the settings and the report form. It fails on an app.js without the change.
 
 tests/js/quick-answer.test.js covers a spoken call right after the assistant's voice: a quick answer is heard and sent,
-the assistant's own words are not, and the call never goes deaf. voice-room.js is the room: a voice that sounds, a person
-who says one word after the other, a microphone that hears only while it is started. It fails on an app.js without the
-change. voice-speed-fixes.test.js covers the start of a call and streamed voices.
+the assistant's own words are not, and the call never goes deaf. The same after Stop. voice-room.js is the room: a voice
+that sounds, a person who says one word after the other, a microphone that hears only while it is started. It fails on an
+app.js without the change. voice-speed-fixes.test.js covers the start of a call and streamed voices.
 
 tests/js/push-to-talk-call.test.js covers the push-to-talk button, and a key for it, during a call: everything that was
 said while it was held is sent once, whenever the text is there, and the microphone is shut again afterwards.

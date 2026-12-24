@@ -9,6 +9,7 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 - In a call a quick answer is heard: the microphone opens with the end of the assistant's voice, not a second later, and
   the call no longer goes deaf after such an answer. The assistant's own last words are told by the words, not by the time.
+- After Stop during a call the app hears you at once. The rest of that answer is written, not spoken.
 - In a call the push-to-talk button sends what is said while it is held, also the word somebody is in the middle of when
   he lets go. The assistant's voice waits until then.
 - Switching push-to-talk off opens the microphone in a call and in Listen mode only, and leaving Listen mode always
