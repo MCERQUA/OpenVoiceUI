@@ -2018,6 +2018,7 @@ function showUploadPreview(zoneId,url){
 
 async function handleBulkUpload(files){
   for(const file of files){
+    const status=uploadStatus(file.name);
     try{
       const fd=new FormData();fd.append('file',await readIntoMemory(file),file.name);
       const resp=await authUpload('/api/upload',fd);
@@ -2028,6 +2029,7 @@ async function handleBulkUpload(files){
         scheduleSave();
       }else uploadFailed(file.name+': '+(r.error||'Upload failed'),()=>handleBulkUpload([file]));
     }catch(e){uploadFailed(file.name+': '+e.message,()=>handleBulkUpload([file]))}
+    finally{status.done()}
   }
 }
 

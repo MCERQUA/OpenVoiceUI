@@ -65,6 +65,27 @@ async function setupPage() {
     assert.strictEqual(shown(), '', 'setup: nothing is left after a failure');
 }
 
+async function gallery() {
+    const { document, shown } = screen();
+    const answers = [];
+    const formData = { images: { gallery: [] } };
+    const upload = build(functions('website-setup.html', ['uploadStatus', 'handleBulkUpload']), 'handleBulkUpload', {
+        document, FormData: class { append() {} }, readIntoMemory: async (file) => file,
+        authUpload: () => { const next = later(); answers.push(next); return next.promise; },
+        formData, renderGallery() {}, scheduleSave() {}, uploadFailed() {},
+    });
+    const run = upload([{ name: 'roof.png' }, { name: 'yard.png' }]);
+    await tick();
+    assert.ok(shown().includes('Uploading roof.png'), 'gallery: on the screen while it goes up');
+    answers[0].answer(stored);
+    await tick();
+    assert.ok(!shown().includes('roof.png') && shown().includes('Uploading yard.png'), 'gallery: the next one is shown');
+    answers[1].answer(refused(500));
+    await run;
+    assert.strictEqual(shown(), '', 'gallery: nothing is left after a failure');
+    assert.strictEqual(formData.images.gallery.length, 1, 'gallery: the stored picture is kept');
+}
+
 async function desktop() {
     const { document, shown } = screen();
     const answers = [];
@@ -93,6 +114,7 @@ async function desktop() {
 
 (async () => {
     await setupPage();
+    await gallery();
     await desktop();
     console.log('OK upload-shows-progress');
 })().catch((error) => { console.error('FAIL', error.message); process.exit(1); });
