@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<!-- openvoiceui-version: 2026-12-24-pass-from-the-app-only -->
 <html lang="en">
 <head>
   <meta charset="UTF-8">
@@ -641,6 +642,7 @@
     // ---- Auth ----
     let authToken = null;
     window.addEventListener('message', e => {
+      if (e.origin !== location.origin || e.source !== window.parent) return;   // only the app around this page
       if (e.data && e.data.type === 'auth-token') authToken = e.data.token;
     });
     function authFetch(url, opts = {}) {

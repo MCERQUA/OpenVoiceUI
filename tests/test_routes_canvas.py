@@ -162,6 +162,21 @@ class TestCanvasContextPost:
         # Should handle gracefully
         assert resp.status_code in (200, 400)
 
+    def test_an_outside_page_is_counted_by_its_domain_only(self, canvas_client, tmp_path, monkeypatch):
+        import json
+        import routes.canvas as canvas
+        events = tmp_path / "events.jsonl"
+        monkeypatch.setattr(canvas, "BRAIN_EVENTS_PATH", events)
+        canvas_client.post("/api/canvas/context", json={"page": "/pages/report.html", "title": "Report"})
+        context = dict(canvas.canvas_context)
+        for outside in ("www.example.com", "unknown", "www.example.com/letter?name=x", "a b", "", None, 7):
+            assert canvas_client.post("/api/canvas/context", json={"outside": outside}).status_code == 200
+        rows = [json.loads(line) for line in events.read_text().splitlines()]
+        assert rows.pop(0)["type"] == "canvas_display"
+        assert {row["type"] for row in rows} == {"canvas_outside_page"}
+        assert [row["domain"] for row in rows] == ["www.example.com"] + ["unknown"] * 6
+        assert canvas.canvas_context == context, "the agent's context must stay at our own page"
+
 
 # ---------------------------------------------------------------------------
 # API: /api/canvas/update POST

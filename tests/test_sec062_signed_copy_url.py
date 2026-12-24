@@ -303,7 +303,9 @@ def test_open_self_hosted_mode_returns_204_while_agent_sign_stays_key_only(env, 
 def test_bulk_image_uploader_html_uses_share_link_and_has_updated_version_stamp():
     html = UPLOADER_HTML.read_text(encoding="utf-8")
     head = "\n".join(html.splitlines()[:5])
-    assert "openvoiceui-version: 2026-12-16-signed-copy" in head
+    # installed copies re-seed on a new stamp: it must be the signed-copy one or a later one
+    stamp = head.split("openvoiceui-version:", 1)[1].split()[0]
+    assert stamp >= "2026-12-16-signed-copy"
     assert "/api/uploads/share-link" in html
     assert "function mintShareUrl(" in html
     assert "async function cpUrl(" in html
