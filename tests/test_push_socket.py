@@ -411,3 +411,36 @@ def test_non_owner_list_grants_nothing_and_unset_changes_nothing(monkeypatch):
     monkeypatch.delenv("PUSH_NON_OWNER_USER_IDS")
     assert ns["_push_user_is_operator"](SUBHOST) is False
     assert ns["_push_user_is_operator"](OPERATOR) is True
+
+
+def test_only_the_newest_window_in_view_is_told_to_make_sound(tmp_path, monkeypatch):
+    """A pushed [MUSIC_PLAY] must not start in every open window; the words reach all of them."""
+    _with_operator(monkeypatch)
+    ns = _load(tmp_path / "r.jsonl")
+    windows = []
+    for user in (None, None, None, OPERATOR):              # old, newest in view, hidden, operator
+        ws = FakeBrowserSocket()
+        threading.Thread(target=ns["_serve_push_socket"], args=(ws,),
+                         kwargs={"keepalive_s": 5.0, "user_id": user}, daemon=True).start()
+        ws.wait_for(lambda f: f["type"] == "push_ready")
+        windows.append(ws)
+    old, newest, hidden, operator = windows
+    for ws in (old, newest, operator):
+        ws.browser_send({"type": "visibility", "visible": True})
+    assert _wait_until(lambda: len(ns["_push_client_visible"]) == 3)
+
+    def marked(text):
+        ns["push_proactive_message"](text, "main")
+        frames = [ws.wait_for(lambda f: f.get("text") == text)[0] for ws in windows]
+        return [bool(f.get("music")) for f in frames]
+
+    assert marked("Here it is [MUSIC_PLAY:a.mp3]") == [False, True, False, False]
+    assert marked("Quiet now [MUSIC_STOP]") == [False, True, False, False]
+    assert marked("No music in this one [CANVAS:report]") == [False, False, False, False]
+    for ws in (old, newest, operator):
+        ws.browser_send({"type": "visibility", "visible": False})
+    assert _wait_until(lambda: not any(ns["_push_client_seen"](None, v, time.monotonic())
+                                       for v in ns["_push_client_visible"].values()))
+    assert marked("Later [MUSIC_PLAY]") == [False, False, True, False]     # none in view: the newest open
+    for ws in windows:
+        ws.browser_close()

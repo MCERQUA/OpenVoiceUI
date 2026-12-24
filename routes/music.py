@@ -971,7 +971,8 @@ def handle_music():
 
     except Exception as e:
         print(f"Music error: {e}")
-        return jsonify({"action": "error", "response": "Music playback error"})
+        return jsonify({"action": "error", "response": "Music playback error",
+                        "error": "the music server had an error"})
 
 
 @music_bp.route("/api/music/transition", methods=["POST", "GET"])

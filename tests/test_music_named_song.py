@@ -81,3 +81,12 @@ def test_the_address_of_a_file_with_a_hash_in_its_name_reaches_it(env):
     assert url == "/music/take %232 100%25.mp3"
     got = env.client.get(url.replace(" ", "%20"))              # as a browser asks for it
     assert got.status_code == 200 and got.data == b"take #2 100%.mp3"
+
+
+def test_a_server_fault_says_that_it_is_one(env, monkeypatch):
+    def broken(playlist):
+        raise OSError("disk")
+
+    monkeypatch.setattr(music_mod, "get_music_files", broken)
+    data = env.play("generated", "anything")
+    assert data["action"] == "error" and data["error"] == "the music server had an error"

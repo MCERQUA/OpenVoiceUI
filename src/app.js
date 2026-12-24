@@ -18,6 +18,7 @@ import { SongJobs } from './core/songJobs.js';
 
 // A push frame can arrive on /ws/push AND /ws/clawdbot; play each one once.
 const isNewProactivePush = makeProactiveDeduper();
+const isNewMusicPush = makeProactiveDeduper();   // counted apart: only one copy of a push is marked
 
 // Inject the application DOM structure before any module accesses the DOM
 inject();
@@ -246,6 +247,62 @@ connectAiradio();
                 ActionConsole.addEntry('system', `Canvas: blocked private URL — agent should use the public dev URL`);
             }
             return true;
+        }
+
+        // The tags that decide what is heard, run in the order they are written, so the later one
+        // wins (a [MUSIC_STOP] or [SPOTIFY:] before a [MUSIC_PLAY] gives way to it). ONE handler for
+        // the streamed reply, the voice reply and a pushed message. `processed` (the reply's set)
+        // keeps a tag from running twice across streaming passes; `guard(label, fn)` wraps each
+        // side effect; `announce` puts a line in the action console and the activity chip.
+        function runMusicTags(text, { processed = new Set(), guard = (label, fn) => fn(), announce = false } = {}) {
+            const TAG = /\[(MUSIC_PLAY|MUSIC_STOP|MUSIC_NEXT|SPOTIFY|SOUNDCLOUD|BANDCAMP)(?::([^\]]*))?\]/gi;
+            const seen = new Map();
+            let before = '';
+            for (const [tag, rawName, rawValue = ''] of String(text || '').matchAll(TAG)) {
+                const id = tag.toUpperCase();
+                const repeated = id === before;    // written twice in a row: once
+                before = id;
+                if (repeated) continue;
+                const nth = (seen.get(id) || 0) + 1;
+                seen.set(id, nth);
+                const key = `MUSIC:${id}#${nth}`;  // the same tag again later is a new command
+                if (processed.has(key)) continue;
+                processed.add(key);
+                const name = rawName.toUpperCase();
+                const value = rawValue.trim();
+                const player = window.musicPlayer;
+                let line, run, shown = value;
+                if (name === 'MUSIC_PLAY') {
+                    line = value ? `Music: playing "${value}"` : 'Music: playing';
+                    run = () => {
+                        // Always open the panel regardless of whether tracks exist
+                        if (player?.panelState === 'closed') player.openPanel();
+                        player?.play(value || undefined);
+                    };
+                } else if (name === 'MUSIC_STOP') {
+                    line = 'Music: stopped';
+                    run = () => player?.stop();
+                } else if (name === 'MUSIC_NEXT') {
+                    line = 'Music: next track';
+                    run = () => player?.next();
+                } else if (name === 'SPOTIFY') {
+                    const [track, ...artist] = value.split('|').map((part) => part.trim());
+                    if (!track) continue;
+                    shown = track;
+                    line = `Spotify: "${track}"${artist[0] ? ` by ${artist[0]}` : ''}`;
+                    run = () => player?.playSpotify(track, artist.join('|'));
+                } else {
+                    if (!value) continue;
+                    const soundcloud = name === 'SOUNDCLOUD';
+                    line = `${soundcloud ? 'SoundCloud' : 'Bandcamp'}: ${value}`;
+                    run = () => (soundcloud ? player?.playSoundCloud(value) : player?.playBandcamp(value));
+                }
+                if (announce) {
+                    ActionConsole.addEntry('system', line);
+                    AgentActivityChip.handleTag(name.toLowerCase(), shown || undefined);
+                }
+                guard(name.toLowerCase(), run);
+            }
         }
 
         // [BROWSE:url] and [BROWSE_ACTION:{...}] — server-side co-browsing (#154). ONE handler
@@ -1250,7 +1307,9 @@ connectAiradio();
                     a.addEventListener('error', () => {
                         if (a !== this.audio || !this.isPlaying || !a.getAttribute('src')) return;
                         if (this.currentPlaylist === 'spotify' || this.currentPlaylist === 'external') return;
-                        this._notStarted(this.currentMetadata || { title: this.trackName.textContent }, { name: 'NotSupportedError' });
+                        const dropped = a.error?.code === 2;   // MEDIA_ERR_NETWORK
+                        this._notStarted(this.currentMetadata || { title: this.trackName.textContent },
+                            { name: dropped ? 'NetworkError' : 'NotSupportedError' });
                     });
                 }
 
@@ -1373,7 +1432,9 @@ connectAiradio();
                 this._songs = createSongManager({
                     base: CONFIG.serverUrl,
                     audios: [this.audio1, this.audio2],
-                    currentSrc: () => this.audio.getAttribute('src') ? this.audio.src : '',
+                    // after Spotify / SoundCloud / Bandcamp the own song left in the player is not "current"
+                    currentSrc: () => (['spotify', 'external'].includes(this.currentPlaylist) || !this.audio.getAttribute('src')
+                        ? '' : this.audio.src),
                     isPlaying: () => !this.audio.paused,
                     playSong: (song) => this.playSong(song),
                     pauseSong: () => { if (!this.audio.paused) this.togglePlay(); },
@@ -1410,7 +1471,8 @@ connectAiradio();
                 this._remember();
                 this.isPlaying = false;
                 this.audio.pause();
-                this.audio.src = new URL(song.url, new URL(CONFIG.serverUrl || '/', location.href)).href;
+                const songUrl = new URL(song.url, new URL(CONFIG.serverUrl || '/', location.href)).href;
+                this.audio.src = songUrl;
                 this.audio.volume = this.volume;
                 this.currentTrack = song.filename;
                 this.currentMetadata = { ...song, playlist: song.source };
@@ -1422,7 +1484,13 @@ connectAiradio();
                     this._notStarted(this.currentMetadata, e);
                     throw e;
                 }
-                if (playId !== this._playId) return;
+                if (playId !== this._playId) {
+                    if (this.audio.getAttribute('src') === songUrl) {
+                        this.audio.pause();
+                        this._showStopped();
+                    }
+                    return;
+                }
                 this.isPlaying = true;
                 this.button.classList.add('active');
                 this.panel.classList.add('playing');
@@ -1568,7 +1636,7 @@ connectAiradio();
 
             // What "previous" goes back to: own songs only.
             _remember() {
-                if (!this.currentTrack || ['spotify', 'soundcloud', 'bandcamp'].includes(this.currentMetadata?.source)) return;
+                if (!this.currentTrack || this.currentMetadata?.unreadable || ['spotify', 'soundcloud', 'bandcamp'].includes(this.currentMetadata?.source)) return;
                 this.trackHistory.push(this.currentTrack);
                 if (this.trackHistory.length > 20) this.trackHistory.shift();
             },
@@ -1590,11 +1658,17 @@ connectAiradio();
             // The song is in the player but no sound comes: a play button, and why.
             _notStarted(song, error) {
                 const title = song.title || song.filename;
+                this.audio.pause();   // a failed element may still say it plays: one tap must retry
                 this._showStopped();
+                // "previous" must not go back to a file that cannot be read
+                if (error?.name === 'NotSupportedError' && this.currentMetadata) {
+                    this.currentMetadata = { ...this.currentMetadata, unreadable: true };
+                }
                 if (this.panelState === 'closed') this.openPanel();
                 if (typeof VisualizerModule !== 'undefined') VisualizerModule.stopAnimation?.();
                 if (error?.name === 'NotAllowedError') this._tell(`Tap play to hear "${title}". The browser only starts sound after a tap.`);
                 else if (error?.name === 'NotSupportedError') this._tell(`"${title}" could not be played: the file is missing or cannot be read.`);
+                else if (error?.name === 'NetworkError') this._tell(`"${title}" stopped: the connection dropped. Tap play to start it again.`);
                 else this._tell(`"${title}" did not start.`);
             },
 
@@ -1956,6 +2030,7 @@ connectAiradio();
                 }
                 if (this.audio.paused) {
                     if (!this.audio.getAttribute('src')) { this.play(); return; }
+                    if (this.audio.error) this.audio.load();   // after a failure only a reload can start it again
                     const playId = this._playId;
                     this.audio.play()?.catch((e) => {
                         if (e.name === 'AbortError' || playId !== this._playId || !this.isPlaying) return;
@@ -4863,6 +4938,12 @@ connectAiradio();
                             this._handleProactiveMessage(data);
                             if (data.ack) window._pushChannel?.ack(data.id, { ok: true });
                         }
+                        // Music tags ("play it", sent later): the server marks the one window that may
+                        // make sound. A frame that waited out a voice turn is up to two minutes old;
+                        // one older than that reached a laptop that had been asleep.
+                        if (data.music && isNewMusicPush(data.id) && !window._pushChannel?.isLate(data.ts, 180)) {
+                            runMusicTags(data.text, { announce: true });
+                        }
                         break;
 
                     case 'app_control':
@@ -5424,32 +5505,8 @@ connectAiradio();
                             } catch (e) { console.warn('[Canvas] manifest sync failed:', e); }
                             _tag('canvas_page', () => CanvasControl.showPage?.(pageName));
                         }
-                        // Check for [MUSIC_PLAY] or [MUSIC_PLAY:track]
-                        const musicPlay = text.match(/\[MUSIC_PLAY(?::([^\]]+))?\]/i);
-                        if (musicPlay && !canvasCommandsProcessed.has('MUSIC_PLAY')) {
-                            canvasCommandsProcessed.add('MUSIC_PLAY');
-                            const trackName = musicPlay[1]?.trim();
-                            ActionConsole.addEntry('system', trackName ? `Music: playing "${trackName}"` : 'Music: playing');
-                            AgentActivityChip.handleTag('music_play', trackName);
-                            // Always open the panel regardless of whether tracks exist
-                            _tag('music_play', () => {
-                                if (window.musicPlayer?.panelState === 'closed') window.musicPlayer.openPanel();
-                                if (trackName) {
-                                    window.musicPlayer?.play(trackName);
-                                } else {
-                                    window.musicPlayer?.play();
-                                }
-                            });
-                        }
-                        // Check for [MUSIC_STOP]
-                        // (written after the last [MUSIC_PLAY]: a stop before it is replaced by that song)
-                        if (text.toUpperCase().lastIndexOf('[MUSIC_STOP]') > text.toUpperCase().lastIndexOf('[MUSIC_PLAY')
-                                && !canvasCommandsProcessed.has('MUSIC_STOP')) {
-                            canvasCommandsProcessed.add('MUSIC_STOP');
-                            ActionConsole.addEntry('system', 'Music: stopped');
-                            AgentActivityChip.handleTag('music_stop');
-                            _tag('music_stop', () => window.musicPlayer?.stop());
-                        }
+                        // [MUSIC_PLAY] [MUSIC_STOP] [MUSIC_NEXT] [SPOTIFY:] [SOUNDCLOUD:] [BANDCAMP:]
+                        runMusicTags(text, { processed: canvasCommandsProcessed, guard: _tag, announce: true });
                         // [MUSIC_MINIMIZE] / [MUSIC_EXPAND]: shrink the player out of the way / bring it back
                         if (/\[MUSIC_MINIMIZE\]/i.test(text) && !canvasCommandsProcessed.has('MUSIC_MINIMIZE')) {
                             canvasCommandsProcessed.add('MUSIC_MINIMIZE');
@@ -5460,13 +5517,6 @@ connectAiradio();
                             canvasCommandsProcessed.add('MUSIC_EXPAND');
                             ActionConsole.addEntry('system', 'Music: expanded');
                             _tag('music_expand', () => window.musicPlayer?.expandPanel());
-                        }
-                        // Check for [MUSIC_NEXT]
-                        if (/\[MUSIC_NEXT\]/i.test(text) && !canvasCommandsProcessed.has('MUSIC_NEXT')) {
-                            canvasCommandsProcessed.add('MUSIC_NEXT');
-                            ActionConsole.addEntry('system', 'Music: next track');
-                            AgentActivityChip.handleTag('music_next');
-                            _tag('music_next', () => window.musicPlayer?.next());
                         }
                         [...text.matchAll(/\[SUNO_GENERATE:([^\]]+)\]/gi)].forEach(m => {
                             const sunoPrompt = m[1].trim();
@@ -5499,16 +5549,6 @@ connectAiradio();
                             AgentActivityChip?.handleTag('suno', `${brand} jingle`);
                             _tag('jingle', () => window.sunoModule?.generateJingle(brand, style, gender, instrumental, repeat));
                         });
-                        // Check for [SPOTIFY:track name|artist] — switches player to Spotify mode
-                        const spotifyMatch = text.match(/\[SPOTIFY:([^|\]]+)(?:\|([^\]]+))?\]/i);
-                        if (spotifyMatch && !canvasCommandsProcessed.has('SPOTIFY')) {
-                            canvasCommandsProcessed.add('SPOTIFY');
-                            const spotifyTrack = spotifyMatch[1].trim();
-                            const spotifyArtist = spotifyMatch[2]?.trim() || '';
-                            ActionConsole.addEntry('system', `Spotify: "${spotifyTrack}"${spotifyArtist ? ` by ${spotifyArtist}` : ''}`);
-                            AgentActivityChip.handleTag('spotify', spotifyTrack);
-                            _tag('spotify', () => window.musicPlayer?.playSpotify(spotifyTrack, spotifyArtist));
-                        }
                         // [AIRADIO_*] — dispatch each unique tag once; bridge maps verb→endpoint
                         const _airadioRe = /\[AIRADIO_([A-Z_]+)(?::([^\]]*))?\]/gi;
                         let _airadioMatch;
@@ -5522,15 +5562,6 @@ connectAiradio();
                             AgentActivityChip.handleTag('airadio', `${verb}${data ? `: ${data}` : ''}`);
                             _tag('airadio', () => window.airadioDispatch?.(verb, data));
                         }
-                        // [SOUNDCLOUD:url] — play track in music player embed
-                        const soundcloudMatch = text.match(/\[SOUNDCLOUD:([^\]]+)\]/i);
-                        if (soundcloudMatch && !canvasCommandsProcessed.has('SOUNDCLOUD')) {
-                            canvasCommandsProcessed.add('SOUNDCLOUD');
-                            const scUrl = soundcloudMatch[1].trim();
-                            ActionConsole.addEntry('system', `SoundCloud: ${scUrl}`);
-                            AgentActivityChip.handleTag('soundcloud', scUrl);
-                            _tag('soundcloud', () => window.musicPlayer?.playSoundCloud(scUrl));
-                        }
                         // [SOUNDCLOUD_PAGE:url] — open full-screen canvas page with the embed
                         const soundcloudPageMatch = text.match(/\[SOUNDCLOUD_PAGE:([^\]]+)\]/i);
                         if (soundcloudPageMatch && !canvasCommandsProcessed.has('SOUNDCLOUD_PAGE')) {
@@ -5539,15 +5570,6 @@ connectAiradio();
                             ActionConsole.addEntry('system', `SoundCloud page: ${scUrl}`);
                             AgentActivityChip.handleTag('soundcloud_page', scUrl);
                             _tag('soundcloud_page', () => window.openEmbedCanvasPage?.('soundcloud', scUrl));
-                        }
-                        // [BANDCAMP:url] — play in music player embed
-                        const bandcampMatch = text.match(/\[BANDCAMP:([^\]]+)\]/i);
-                        if (bandcampMatch && !canvasCommandsProcessed.has('BANDCAMP')) {
-                            canvasCommandsProcessed.add('BANDCAMP');
-                            const bcUrl = bandcampMatch[1].trim();
-                            ActionConsole.addEntry('system', `Bandcamp: ${bcUrl}`);
-                            AgentActivityChip.handleTag('bandcamp', bcUrl);
-                            _tag('bandcamp', () => window.musicPlayer?.playBandcamp(bcUrl));
                         }
                         // [BANDCAMP_PAGE:url] — full-screen canvas page
                         const bandcampPageMatch = text.match(/\[BANDCAMP_PAGE:([^\]]+)\]/i);
@@ -7601,51 +7623,18 @@ connectAiradio();
                 // [BROWSE:url] / [BROWSE_ACTION:{...}]
                 openBrowseTag(text, { serverUrl: CONFIG.serverUrl });
                 runBrowseActionTags(text, { serverUrl: CONFIG.serverUrl });
-                // [MUSIC_PLAY] or [MUSIC_PLAY:track]
-                const musicPlay = text.match(/\[MUSIC_PLAY(?::([^\]]+))?\]/i);
-                if (musicPlay) {
-                    const trackName = musicPlay[1]?.trim();
-                    // Always open the panel regardless of whether tracks exist
-                    if (window.musicPlayer?.panelState === 'closed') window.musicPlayer.openPanel();
-                    if (trackName) {
-                        window.musicPlayer?.play(trackName);
-                    } else {
-                        window.musicPlayer?.play();
-                    }
-                }
-                // [MUSIC_STOP] — only when written after the last [MUSIC_PLAY]
-                if (text.toUpperCase().lastIndexOf('[MUSIC_STOP]') > text.toUpperCase().lastIndexOf('[MUSIC_PLAY')) {
-                    window.musicPlayer?.stop();
-                }
-                // [MUSIC_NEXT]
-                if (/\[MUSIC_NEXT\]/i.test(text)) {
-                    window.musicPlayer?.next();
-                }
+                // [MUSIC_PLAY] [MUSIC_STOP] [MUSIC_NEXT] [SPOTIFY:] [SOUNDCLOUD:] [BANDCAMP:]
+                runMusicTags(text);
                 if (/\[MUSIC_MINIMIZE\]/i.test(text)) window.musicPlayer?.collapsePanel();
                 if (/\[MUSIC_EXPAND\]/i.test(text)) window.musicPlayer?.expandPanel();
                 // [SUNO_GENERATE:prompt] — may appear multiple times
                 [...text.matchAll(/\[SUNO_GENERATE:([^\]]+)\]/gi)].forEach(m => {
                     window.sunoModule?.generate(m[1].trim());
                 });
-                // [SPOTIFY:track|artist]
-                const spotifyMatch = text.match(/\[SPOTIFY:([^|\]]+)(?:\|([^\]]+))?\]/i);
-                if (spotifyMatch) {
-                    window.musicPlayer?.playSpotify(spotifyMatch[1].trim(), spotifyMatch[2]?.trim() || '');
-                }
-                // [SOUNDCLOUD:url]
-                const soundcloudMatch = text.match(/\[SOUNDCLOUD:([^\]]+)\]/i);
-                if (soundcloudMatch) {
-                    window.musicPlayer?.playSoundCloud(soundcloudMatch[1].trim());
-                }
                 // [SOUNDCLOUD_PAGE:url]
                 const soundcloudPageMatch = text.match(/\[SOUNDCLOUD_PAGE:([^\]]+)\]/i);
                 if (soundcloudPageMatch) {
                     window.openEmbedCanvasPage?.('soundcloud', soundcloudPageMatch[1].trim());
-                }
-                // [BANDCAMP:url]
-                const bandcampMatch = text.match(/\[BANDCAMP:([^\]]+)\]/i);
-                if (bandcampMatch) {
-                    window.musicPlayer?.playBandcamp(bandcampMatch[1].trim());
                 }
                 // [BANDCAMP_PAGE:url]
                 const bandcampPageMatch = text.match(/\[BANDCAMP_PAGE:([^\]]+)\]/i);

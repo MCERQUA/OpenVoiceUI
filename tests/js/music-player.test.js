@@ -40,11 +40,21 @@ function audio(world) {
         set src(v) { src = String(v); this.paused = true; },
         getAttribute: () => src || null,
         removeAttribute() { src = ''; },
-        load() {},
+        error: null, loads: 0,
+        load() { this.error = null; this.loads++; },
         pause() { this.paused = true; },
         play() {
             if (!src) return Promise.reject(error('NotSupportedError'));
-            if (world.fail) return Promise.reject(error(world.fail));
+            const why = world.fail;
+            if (why === 'NotAllowedError') return Promise.reject(error(why));
+            if (why) {
+                this.paused = false;            // and a failure does not set it back
+                return Promise.resolve().then(() => {
+                    this.error = { code: 4 };
+                    this.fire('error');
+                    throw error(why);
+                });
+            }
             this.paused = false;
             return Promise.resolve();
         },
@@ -95,9 +105,11 @@ function player(songs = { generated: ['alpha', 'beta'] }) {
     p.audio = p.audio1;
     p.metadata = [];
     p.loadMetadata = async () => {};
+    p._initSongManagerReal = p._initSongManager;
     p._initSongManager = () => {};
+    const initSongManager = p._initSongManagerReal;
     p.init();
-    Object.assign(world, { p, ctx, last: () => world.asked[world.asked.length - 1], button: () => byId['play-pause-btn'].textContent });
+    Object.assign(world, { initSongManager, p, ctx, last: () => world.asked[world.asked.length - 1], button: () => byId['play-pause-btn'].textContent });
     return world;
 }
 const PLAY = '\u25B6';
@@ -237,27 +249,226 @@ test('a slow SoundCloud lookup does not take over from a song asked for later', 
     assert.strictEqual(w.p.panel.classList.set.has('external-mode'), false);
 });
 
-function tags(handler) {
-    const calls = [];
-    const musicPlayer = { panelState: 'full', openPanel() {}, play: (t) => calls.push(`play ${t}`), stop: () => calls.push('stop') };
-    return (text) => { calls.length = 0; handler(text, { musicPlayer }); return calls.join(', '); };
-}
-const inReply = between('// Check for [MUSIC_PLAY] or [MUSIC_PLAY:track]', '// [MUSIC_MINIMIZE]');
-const onPush = between('// [MUSIC_PLAY] or [MUSIC_PLAY:track]\n                const musicPlay', '// [MUSIC_NEXT]');
-const none = { addEntry() {}, handleTag() {} };
+// ---- the tags in what the agent says, run by the one handler against the real player ----
 
-for (const [name, run] of [
-    ['a reply', tags(new Function('text', 'window', 'canvasCommandsProcessed', 'ActionConsole', 'AgentActivityChip', '_tag', inReply)
-        .length ? (text, window) => new Function('text', 'window', 'canvasCommandsProcessed', 'ActionConsole', 'AgentActivityChip', '_tag', inReply)(
-            text, window, new Set(), none, none, (label, fn) => fn()) : null)],
-    ['a pushed message', tags((text, window) => new Function('text', 'window', onPush)(text, window))],
+function speaking(songs) {
+    const w = player(songs);
+    w.ctx.window = { musicPlayer: w.p };
+    w.ctx.AgentActivityChip = { handleTag() {} };
+    const tags = between('function runMusicTags(', '// [BROWSE:url] and [BROWSE_ACTION:{...}]');
+    const run = vm.runInContext(`${tags}\nrunMusicTags`, w.ctx);
+    const processed = new Set();
+    w.say = async (text) => { run(text, { processed, announce: true }); for (let i = 0; i < 6; i++) await tick(); };
+    w.heard = () => (w.p.currentPlaylist === 'spotify' ? 'Spotify' : w.p.audio.paused ? '' : w.p.currentTrack);
+    return w;
+}
+
+for (const [text, heard] of [
+    ['[MUSIC_STOP] new one [MUSIC_PLAY:alpha]', 'alpha.mp3'],
+    ['[MUSIC_PLAY:alpha] enough [MUSIC_STOP]', ''],
+    ['[SPOTIFY:Elsewhere|Someone] no, mine [MUSIC_PLAY:beta]', 'beta.mp3'],
+    ['[MUSIC_PLAY:beta] rather [SPOTIFY:Elsewhere]', 'Spotify'],
+    ['[music_play:alpha]', 'alpha.mp3'],
 ]) {
-    test(`in ${name}, a stop written before the song does not kill the song`, () => {
-        assert.strictEqual(run('[MUSIC_STOP] new one [MUSIC_PLAY:alpha]'), 'play alpha');
-        assert.strictEqual(run('[MUSIC_PLAY:alpha] enough [MUSIC_STOP]'), 'play alpha, stop');
-        assert.strictEqual(run('[music_stop]'), 'stop');
+    test(`the order of the text decides: ${text}`, async () => {
+        const w = speaking();
+        await w.say(text);
+        assert.strictEqual(w.heard(), heard);
     });
 }
+
+test('in a reply that grows, the later pair wins and nothing runs twice', async () => {
+    const w = speaking();
+    const first = 'Here. [MUSIC_PLAY:alpha]';
+    await w.say(first);
+    await w.say(first);
+    assert.strictEqual(w.asked.length, 1);
+    await w.say(`${first} Or this one [MUSIC_STOP] [MUSIC_PLAY:beta]`);
+    assert.strictEqual(w.heard(), 'beta.mp3');
+    assert.strictEqual(w.asked.length, 2);
+    await w.say(`${first} Or this one [MUSIC_STOP] [MUSIC_PLAY:beta] back again [MUSIC_PLAY:alpha]`);
+    assert.strictEqual(w.heard(), 'alpha.mp3');
+});
+
+test('a tag written twice in a row runs once', async () => {
+    const w = speaking();
+    await w.say('[MUSIC_PLAY:alpha] [MUSIC_PLAY:alpha]');
+    assert.strictEqual(w.asked.length, 1);
+});
+
+test('both reply paths use that handler', () => {
+    assert.match(APP, /runMusicTags\(text, \{ processed: canvasCommandsProcessed, guard: _tag, announce: true \}\);/);
+    assert.match(between('async _processCommandTags(text) {', '// [SUNO_GENERATE:prompt]'), /\n\s*runMusicTags\(text\);/);
+});
+
+// ---- a message sent later ("play it") ----
+
+function socket() {
+    const ran = [];
+    let late = false;
+    const seen = () => { const ids = new Set(); return (id) => !ids.has(id) && !!ids.add(id); };
+    const body = between("case 'proactive_message':", "case 'app_control':").replace("case 'proactive_message':", '');
+    const handle = new Function('data', 'isNewProactivePush', 'isNewMusicPush', 'window', 'runMusicTags',
+        `switch (1) { case 1: ${body} }`);
+    const words = seen();
+    const music = seen();
+    const window = { _pushChannel: { ack() {}, isLate: (ts, maxS) => { assert.strictEqual(maxS, 180); return late; } } };
+    const self = { _handleProactiveMessage() {} };
+    return {
+        ran,
+        set late(v) { late = v; },
+        take: (data) => handle.call(self, data, words, music, window, (text) => ran.push(text)),
+    };
+}
+
+test('a pushed [MUSIC_PLAY] runs once, in the marked window only', () => {
+    const w = socket();
+    w.take({ id: 'a', text: '[MUSIC_PLAY:x]' });                       // another window: not marked
+    assert.deepStrictEqual(w.ran, []);
+    w.take({ id: 'a', text: '[MUSIC_PLAY:x]', music: true });          // the marked copy came second
+    w.take({ id: 'a', text: '[MUSIC_PLAY:x]', music: true });
+    assert.deepStrictEqual(w.ran, ['[MUSIC_PLAY:x]']);
+    w.late = true;                                                     // the laptop was asleep
+    w.take({ id: 'b', text: '[MUSIC_PLAY:x]', music: true });
+    assert.strictEqual(w.ran.length, 1);
+});
+
+// ---- the Songs popup: tap, another service, tap again ----
+
+const POPUP = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'ui', 'SongManager.js'), 'utf8');
+function cutOut(from, to) {
+    const a = POPUP.indexOf(from);
+    const b = POPUP.indexOf(to, a);
+    assert.ok(a >= 0 && b > a, `not in SongManager.js: ${from}`);
+    return POPUP.slice(a, b);
+}
+
+// The popup's own tap handling on top of the hooks the player gives it.
+function popup(w) {
+    let hooks;
+    w.ctx.createSongManager = (h) => { hooks = h; return { refreshPlaylists() {} }; };
+    w.p._initSongManager = w.initSongManager;
+    w.p._initSongManager();
+    const ctx = vm.createContext({ hooks, URL, location: { href: 'https://x/' }, say: () => {}, syncPlaying: () => {}, Promise });
+    return vm.runInContext(`${cutOut('const pathOf = ', '/**')}
+        ${cutOut('const isCurrent = (song) => {', 'function syncPlaying() {')}
+        toggleListen`, ctx);
+}
+
+const SONG = (name) => ({ filename: `${name}.mp3`, title: name, url: `/m/${name}.mp3`, source: 'generated' });
+
+for (const [name, leave] of [
+    ['Spotify', (p) => p.playSpotify('Elsewhere')],
+    ['SoundCloud', (p) => p.playSoundCloud('https://sc.example/t')],
+]) {
+    test(`popup: tap a song, ${name}, tap it again: that song plays`, async () => {
+        const w = player();
+        const tap = popup(w);
+        tap(SONG('beta'));
+        await tick();
+        await leave(w.p);
+        tap(SONG('beta'));
+        await tick(); await tick();
+        assert.strictEqual(w.p.audio.paused, false);
+        assert.strictEqual(w.p.trackName.textContent, 'beta');
+        assert.match(w.p.audio.src, /beta/);
+        assert.strictEqual(w.asked.length, 0);                         // nothing was picked at random
+    });
+}
+
+// ---- after a failure ----
+
+test('"previous" does not go back to a file that could not be read', async () => {
+    const w = player({ generated: ['alpha', 'beta', 'gone'] });
+    await w.p.play('alpha');
+    w.fail = 'NotSupportedError';
+    await w.p.play('gone');
+    w.fail = '';
+    await w.p.play('beta');
+    w.p.prev();
+    await tick(); await tick();
+    assert.strictEqual(w.last().track, 'alpha.mp3');
+});
+
+test('a song the browser only held back is still "previous"', async () => {
+    const w = player({ generated: ['alpha', 'beta'] });
+    w.fail = 'NotAllowedError';
+    await w.p.play('alpha');
+    w.fail = '';
+    await w.p.play('beta');
+    assert.deepStrictEqual(Array.from(w.p.trackHistory), ['alpha.mp3']);
+});
+
+test('a dropped line is not called a missing file, and play starts it again', async () => {
+    const w = player();
+    await w.p.play('alpha');
+    w.p.audio.error = { code: 2 };
+    w.p.audio.fire('error');
+    assert.match(w.shown[0], /connection dropped/);
+    assert.doesNotMatch(w.shown[0], /missing/);
+    assert.strictEqual(w.p.audio.paused, true);
+    w.p.togglePlay();                                          // one tap
+    assert.strictEqual(w.p.audio.loads, 1);
+    assert.strictEqual(w.button(), PAUSE);
+});
+
+test('a load that fails under a playing song is told once', async () => {
+    const w = player();
+    await w.p.play('alpha');
+    w.fail = 'NotSupportedError';
+    await w.p.play('beta');
+    assert.strictEqual(w.shown.length, 1);
+    await w.p.play('alpha');
+    w.fail = '';
+    await w.p.play('alpha');
+    w.shown.length = 0;
+    w.fail = 'NotSupportedError';
+    await assert.rejects(w.p.playSong(SONG('beta')));
+    assert.strictEqual(w.shown.length, 1);
+});
+
+// ---- overtaken while starting ----
+
+test('a popup song that starts after "stop" stays stopped', async () => {
+    const w = player();
+    let started;
+    w.p.audio.play = function () { this.paused = false; return new Promise((r) => { started = r; }); };
+    const popupPlay = w.p.playSong(SONG('alpha'));
+    await tick();
+    w.p.stop();
+    started();
+    await popupPlay;
+    assert.strictEqual(w.p.isPlaying, false);
+    assert.strictEqual(w.button(), PLAY);
+    assert.strictEqual(w.p.panelState, 'closed');
+});
+
+test('a popup song overtaken by a song that is not found falls silent', async () => {
+    const w = player();
+    let started;
+    w.p.audio.play = function () { this.paused = false; return new Promise((r) => { started = r; }); };
+    const popupPlay = w.p.playSong(SONG('alpha'));
+    await tick();
+    await w.p.play('zzz');
+    started();
+    await popupPlay;
+    assert.strictEqual(w.p.audio.paused, true);
+    assert.strictEqual(w.button(), PLAY);
+});
+
+test('a slow Bandcamp lookup does not take over from a song asked for later', async () => {
+    const w = player();
+    const real = w.ctx.fetch;
+    let release;
+    const held = new Promise((r) => { release = r; });
+    w.ctx.fetch = async (url) => (String(url).includes('bandcamp/resolve') ? held.then(() => ({ json: async () => ({}) })) : real(url));
+    const bc = w.p.playBandcamp('https://bc.example/t');
+    await w.p.play('alpha');
+    release();
+    await bc;
+    assert.strictEqual(w.p.trackName.textContent, 'alpha');
+    assert.strictEqual(w.p.panel.classList.set.has('external-mode'), false);
+});
 
 // ---- nothing is heard, or another song: the person is told ----
 
