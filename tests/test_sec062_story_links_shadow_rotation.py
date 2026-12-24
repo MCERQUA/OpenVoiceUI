@@ -65,6 +65,15 @@ def test_story_returns_signed_link_that_opens_and_tampered_one_does_not(story_ap
     assert "signed_url" not in m["stories"][0]                             # an expiring link is never persisted
 
 
+def test_story_list_needs_a_login_or_the_agent_key(story_app):
+    """Every row of the list opens a private recording, so a stranger must not get the list."""
+    j = _post_story(story_app).get_json()
+    for h in ({}, {"X-Agent-Key": "wrong"}, {"Authorization": "Bearer a.b.c"}, {"Cookie": "__session=a.b.c"}):
+        r = story_app.get("/api/tts/stories", headers=h)
+        assert r.status_code == 401, h
+        assert b"sig=" not in r.data and j["filename"].encode() not in r.data, h
+
+
 def test_story_link_falls_open_to_bare_when_no_signing_key(story_app, monkeypatch):
     monkeypatch.delenv("UPLOADS_SIGNING_KEY", raising=False)
     j = _post_story(story_app).get_json()
