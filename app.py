@@ -86,10 +86,13 @@ def create_app(config_override: dict = None):
     # Per-IP limits protect expensive endpoints from abuse.
     # Override default via RATELIMIT_DEFAULT env var (e.g. "100 per minute").
     # Disable for tests: config_override={'RATELIMIT_ENABLED': False}.
+    # The app's own files have a larger limit of their own: one opening asks for about forty of them,
+    # so several windows behind one address must not share the default.
+    from services.own_files_limit import default_limit
     limiter = Limiter(
         get_remote_address,
         app=app,
-        default_limits=[os.getenv('RATELIMIT_DEFAULT', '200 per minute')],
+        default_limits=[default_limit],
         storage_uri='memory://',
     )
     app.limiter = limiter

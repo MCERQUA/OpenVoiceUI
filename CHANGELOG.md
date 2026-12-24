@@ -7,6 +7,12 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 ## [Unreleased]
 
+- Several windows behind one address can open the app at the same time: its own files have a limit of their own
+  (3000 a minute); `RATELIMIT_DEFAULT` still applies to everything else.
+- Push-to-talk with the speech inputs `groq`, `deepgram-batch` and `external`: one hold is one message, also with a pause
+  in it or longer than 45 seconds.
+- Website setup on a phone: an earlier build no longer covers the form when the page opens, the build monitor stays as
+  you have it, and the box for a failed upload stands above the buttons and can be closed.
 - Uploads: `POST /api/upload` now asks for a signed-in session, the agent key or an upload grant. Without one an upload is
   limited to 25 MB a file and 100 MB a day, only from this site, and not on a nearly full disk; `UPLOAD_POST_AUTH=enforce`
   refuses it (default `log` stores and records it). A page served to a signed-in viewer keeps uploading after the session
