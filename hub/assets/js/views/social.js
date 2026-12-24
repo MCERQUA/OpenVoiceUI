@@ -10,11 +10,8 @@
      requests.
    ========================================================================== */
 
-import {
-  pageHead, tiles, block, table, rows, pill, note, empty, esc, icon,
-  safeGauge, safeDonut, safeSpark, safeHbar, notConnectedChart
-} from '../ui.js';
-import { connectorCard, resolveConnectorState } from '../connector-card.js';
+import { pageHead, tiles, block, table, rows, pill, note, empty, esc, icon, safeGauge, safeDonut, safeSpark, safeHbar, notConnectedChart, failed, couldNotLoad, partFailed } from '../ui.js';
+import { connectorCard, resolveConnectorState, withChannels } from '../connector-card.js';
 import { rememberPosts, wirePostPopup, wordsFor } from '../post-popup.js';
 import { rememberAccounts, wireAccountPopup, POSTIES_LINE } from '../account-popup.js';
 
@@ -35,7 +32,7 @@ function stagePill(state, label) {
   const kind = s === 'published' || s === 'approved' ? 'ok'
     : s === 'awaiting_approval' || s === 'changes_requested' ? 'warn'
     : s === 'failed' || s === 'expired' || s === 'rejected' ? 'bad'
-    : s === 'scheduled' || s === 'in_postiz' ? 'blue'
+    : s === 'scheduled' || s === 'in_postiz' ? 'info'
     : 'neutral';
   return pill(label || state || 'Draft', kind);
 }
@@ -54,7 +51,7 @@ async function checkSocialPack(api, { title, sub }) {
             body: empty({
               icon: 'share',
               title: 'Social Media is not enabled in demo preview',
-              note: 'Social Media is not enabled here. On a live business hub with pack:social enabled, posts, accounts, calendar and approvals load via your signed-in session.'
+              note: 'Social Media is not enabled here. On a live business hub, your posts, accounts, calendar and approvals appear after you sign in.'
             })
           })}
         </div>`
@@ -64,10 +61,10 @@ async function checkSocialPack(api, { title, sub }) {
   const packsRes = await api.get('biz.packs');
   const socialEnabled = packsRes?.ok === true && packsRes.data?.social_enabled === true;
   if (!socialEnabled) {
-    const off = packsRes?.ok === true && packsRes.data?.social_enabled === false;
-    const reason = off
-      ? 'Ask your team when you are ready to turn it on.'
-      : 'We could not check whether Social Media is enabled. Please try again.';
+    if (failed(packsRes)) {
+      return { enabled: false, html: `${pageHead({ eyebrow: 'Social Media', title, sub })}
+        ${block({ body: couldNotLoad('your social media', { icon: 'share', from: packsRes }) })}` };
+    }
     return {
       enabled: false,
       html: `
@@ -76,14 +73,23 @@ async function checkSocialPack(api, { title, sub }) {
           ${block({
             body: empty({
               icon: 'block',
-              title: off ? 'Social Media is not enabled' : 'Social Media is unavailable',
-              note: reason
+              title: 'Social Media is not enabled',
+              note: 'Ask your agent when you want it switched on.'
             })
           })}
         </div>`
     };
   }
   return { enabled: true, html: null };
+}
+
+/** Said BEFORE an Approve button is tapped: with no connected account, approving cannot publish anything.
+    res = api.get('soc.integrations'). '' only when an account is known to be connected. */
+export function publishWarning(res) {
+  if (failed(res)) return `${partFailed('whether a social account is connected', res)}<p class="muted" data-publish-unknown>An approved post only goes out when one is.</p>`;
+  const d = res && res.ok ? res.data : null;
+  if (d && d.connected && (d.accounts || []).some(a => a.connected)) return '';
+  return `<div class="note note--warn" data-publish-blocked>${icon('warning')}<span><strong>Nothing can be published yet.</strong> No social account is connected, so approving a post does not send it anywhere. <a href="#/social/accounts">Connect an account</a></span></div>`;
 }
 
 /* ============================== OVERVIEW ============================== */
@@ -108,15 +114,13 @@ export async function overview({ api }) {
   const ad = acctOk ? acctRes.data : null;
   const connectedCount = ad && ad.connected ? ad.accounts.filter(a => a.connected).length : null;
 
-  /* Per-business server setting (soc.settings.overview_simple, default off): a simple Overview drops the dials,
-     the cadence graph and the pipeline donut. Off = everyone else keeps the full page. */
-  const simple = settingsRes.ok && settingsRes.data?.overview_simple === true;
-
-  const pausedBanner = settingsRes.ok && settingsRes.data?.paused
+  const pausedBanner = failed(settingsRes) ? partFailed('whether publishing is paused', settingsRes)
+    : settingsRes.ok && settingsRes.data?.paused
     ? note('Social publishing is currently paused in your settings. Approved posts are held until you unpause.', 'warn')
     : '';
 
-  const accountStatusLine = acctOk && ad.connected && connectedCount > 0
+  const accountStatusLine = failed(acctRes) ? partFailed('your connected accounts', acctRes)
+    : acctOk && ad.connected && connectedCount > 0
     ? note(`${connectedCount} social account${connectedCount === 1 ? '' : 's'} linked (${ad.accounts.filter(a => a.connected).map(a => a.name || a.platform).slice(0, 3).join(', ')}).`)
     : note('No social accounts linked yet — posts and images created for your business still appear below.');
 
@@ -149,12 +153,13 @@ export async function overview({ api }) {
           icon: 'hub', label: 'Connected accounts',
           link: { href: '#/social/accounts', label: 'Accounts' }
         })
-      : api.unknownMetric('Connected accounts', { note: 'No social accounts linked yet' }, { icon: 'hub', link: { href: '#/social/accounts', label: 'Accounts' } })
+      : api.unknownMetric('Connected accounts', failed(acctRes) || { note: 'No social accounts linked yet' }, { icon: 'hub', link: { href: '#/social/accounts', label: 'Accounts' } })
   ]);
 
   const approvalGauge = safeGauge({
+    from: postsRes, what: 'your approval score',
     connected: postsOk && pd.approval_rate_pct !== null,
-    label: 'Approval readiness',
+    label: 'Posts approved',
     value: pd ? pd.approval_rate_pct : null,
     display: pd && pd.approval_rate_pct !== null ? `${pd.approval_rate_pct}%` : null,
     max: 100,
@@ -165,8 +170,9 @@ export async function overview({ api }) {
   });
 
   const scheduleGauge = safeGauge({
+    from: postsRes, what: 'your posts with a date',
     connected: postsOk && pd.scheduled_share_pct !== null,
-    label: 'Schedule coverage',
+    label: 'Posts with a date',
     value: pd ? pd.scheduled_share_pct : null,
     display: pd && pd.scheduled_share_pct !== null ? `${pd.scheduled_share_pct}%` : null,
     max: 100,
@@ -183,8 +189,12 @@ export async function overview({ api }) {
     { label: 'Published', value: c.published },
     { label: 'Drafts', value: c.drafts }
   ].filter(p => p.value > 0) : [];
+  // the ring says how many posts there are: the ones in no stage above (changes asked, turned down, a problem) count too
+  const others = postsOk ? c.all - stageParts.reduce((n, p) => n + p.value, 0) : 0;
+  if (others > 0 && stageParts.length) stageParts.push({ label: 'Other', value: others });
 
   const stageDonut = safeDonut({
+    from: postsRes, what: 'your post stages',
     connected: postsOk && stageParts.length > 0,
     label: 'Posts by stage',
     parts: stageParts,
@@ -194,6 +204,7 @@ export async function overview({ api }) {
   });
 
   const platformBars = safeHbar({
+    from: postsRes, what: 'your posts by platform',
     connected: postsOk && pd.platforms.length > 0,
     label: 'Posts by platform',
     rows: postsOk ? pd.platforms.map(p => ({ label: p.platform, value: p.count, display: String(p.count) })) : [],
@@ -201,9 +212,10 @@ export async function overview({ api }) {
   });
 
   const cadenceSpark = safeSpark({
+    from: postsRes,
     connected: postsOk && pd.series.length >= 2,
     values: postsOk ? pd.series.map(s => s.count) : [],
-    label: 'Publishing cadence',
+    label: 'How often you post',
     note: 'Not enough dated posts yet'
   });
 
@@ -211,7 +223,7 @@ export async function overview({ api }) {
   const recentPostsBlock = !postsOk
     ? block({
         title: 'Recent social activity', icon: 'dynamic_feed',
-        body: notConnectedChart({ label: 'Social posts', note: 'No social posts recorded yet', icon: 'share' })
+        body: notConnectedChart({ from: postsRes, what: 'your recent posts', label: 'Social posts', note: 'No social posts recorded yet', icon: 'share' })
       })
     : block({
         title: 'Recent social activity', icon: 'dynamic_feed', flush: true,
@@ -241,24 +253,24 @@ export async function overview({ api }) {
       sub: 'Connected accounts, scheduled posts, and drafts waiting for your approval.',
       actions: [
         { label: 'Approvals', kind: 'primary', icon: 'rate_review', href: '#/social/approvals' },
-        { label: 'Calendar & Queue', icon: 'calendar_month', href: '#/social/calendar' }
+        { label: 'Post queue', icon: 'calendar_month', href: '#/social/calendar' }
       ]
     })}
     ${subTabBar('overview')}
     ${pausedBanner}
     ${accountStatusLine}
     ${kpiTiles}
-    ${simple ? '' : `<div class="social-gauges-grid" data-overview-extra="gauges">
+    <div class="social-gauges-grid">
       <div class="card social-gauge-card">${approvalGauge}</div>
       <div class="card social-gauge-card">${scheduleGauge}</div>
       <div class="card social-gauge-card">
-        <div class="social-cadence__title">Publishing cadence</div>
+        <div class="social-cadence__title">How often you post</div>
         <div class="social-cadence__spark">${cadenceSpark}</div>
-        <div class="social-cadence__note">${postsOk && pd.series.length >= 2 ? `${pd.series.length} active days in feed` : 'Needs at least 2 dated posts'}</div>
+        <div class="social-cadence__note">${failed(postsRes) ? 'Can’t show this right now.' : postsOk && pd.series.length >= 2 ? `Posts on ${pd.series.length} days` : 'Needs at least 2 dated posts'}</div>
       </div>
-    </div>`}
+    </div>
     <div class="social-charts-grid">
-      ${simple ? '' : block({ title: 'Pipeline breakdown', icon: 'donut_large', body: stageDonut })}
+      ${block({ title: 'Posts by stage', icon: 'donut_large', body: stageDonut })}
       ${block({ title: 'Posts by platform', icon: 'bar_chart', body: platformBars })}
     </div>
     ${recentPostsBlock}`;
@@ -281,18 +293,18 @@ export async function accounts({ api }) {
   const ok = Boolean(res.ok && res.data);
   const d = ok ? res.data : null;
   const hasLinked = Boolean(ok && d.connected && d.accounts.length);
-  const cardHtml = connectorCard('social', resolveConnectorState(connRes, 'social', false));
+  const cardHtml = connectorCard('social', withChannels(resolveConnectorState(connRes, 'social', false), res));
 
   const connState = connRes && connRes.ok && connRes.byId ? connRes.byId.social : null;
   if (hasLinked) { rememberAccounts(d.accounts, connState && connState.connect_url); wireAccountPopup(); }
   /* Each row is a button: tap it for the channel's details and the way to Posties (data-acct-open). */
   const acctRow = r => `<tr class="acct-row" data-acct-open="${esc(r.id)}" role="button" tabindex="0" aria-label="${esc('Details for ' + r.name)}">
-      <td class="cell-strong">${esc(r.name)}</td><td>${esc(r.platform)}</td><td class="cell-mute">${esc(r.handle)}</td>
-      <td>${pill(r.connected ? 'Connected' : r.status, r.connected ? 'ok' : 'warn')}</td><td class="cell-mute">${esc(r.synced_label)}</td></tr>`;
+      <td class="cell-strong tc-who">${esc(r.name)}</td><td class="tc-what">${esc(r.platform)}</td><td class="cell-mute tc-line">${esc(r.handle)}</td>
+      <td class="tc-state tc-top">${pill(r.connected ? 'Connected' : r.status, r.connected ? 'ok' : 'warn')}</td><td class="cell-mute tc-meta" data-label="Last sync">${esc(r.synced_label)}</td></tr>`;
   const channelsBlock = hasLinked
     ? block({
         title: 'Connected channels', icon: 'hub', flush: true,
-        body: `<div class="tablewrap"><table class="acct-table">
+        body: `<div class="tablewrap"><table class="acct-table cards">
           <thead><tr><th>Account</th><th>Platform</th><th>Handle</th><th>Status</th><th>Last sync</th></tr></thead>
           <tbody>${d.accounts.map(acctRow).join('')}</tbody></table></div>
           <p class="acct-hint">Tap an account for its details. ${esc(POSTIES_LINE)}</p>`
@@ -307,7 +319,7 @@ export async function accounts({ api }) {
     })}
     ${subTabBar('accounts')}
     ${cardHtml}
-    ${channelsBlock}`;
+    ${failed(res) ? block({ title: 'Connected channels', icon: 'hub', body: couldNotLoad('your connected channels', { icon: 'hub', from: res }) }) : channelsBlock}`;
 }
 
 /* ============================== CALENDAR & QUEUE ============================== */
@@ -326,15 +338,17 @@ function socMount(mode, loading) {
 
 export async function calendar({ api }) {
   const head = {
-    title: 'Calendar & Queue',
+    title: 'Post queue',
     sub: 'Plan a post, pick its day, and see what is going out. Nothing publishes until an owner approves it.'
   };
   const gate = await checkSocialPack(api, head);
   if (!gate.enabled) return gate.html;
+  const warning = publishWarning(await api.get('soc.integrations'));
 
   return `
     ${pageHead({ eyebrow: 'Social Media', title: head.title, sub: head.sub })}
     ${subTabBar('calendar')}
+    ${warning}
     ${socMount('calendar', 'Loading your calendar')}`;
 }
 
@@ -346,10 +360,12 @@ export async function approvals({ api }) {
   };
   const gate = await checkSocialPack(api, head);
   if (!gate.enabled) return gate.html;
+  const warning = publishWarning(await api.get('soc.integrations'));
 
   return `
     ${pageHead({ eyebrow: 'Social Media', title: head.title, sub: head.sub })}
     ${subTabBar('approvals')}
+    ${warning}
     ${socMount('feed', 'Loading your posts')}`;
 }
 

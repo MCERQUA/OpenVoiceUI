@@ -3,7 +3,8 @@
    All tenant isolation, verbatim verification, and jail-cell guards live in the backend
    (services/biz/brand_vision.py + host scripts/brand-vision-export.py). */
 
-import { pageHead, block, rows, pill, table, empty, filterbar, esc, grid, icon, note } from '../ui.js';
+import { pageHead, block, rows, pill, table, empty, filterbar, esc, grid, icon, note, couldNotLoad } from '../ui.js';
+import { dayText } from '../dates.js';
 
 const TABS = [
   { id: 'overview',  label: 'Overview',          icon: 'auto_awesome' },
@@ -54,7 +55,7 @@ function renderOverviewTab(d) {
 
   return `
   <div class="grid grid--4" style="margin-bottom:18px">
-    ${statTile('Evidence quotes', c.evidence ?? 0, c.last_evidence ? `Last ${c.last_evidence}` : 'None yet', 'info')}
+    ${statTile('Evidence quotes', c.evidence ?? 0, c.last_evidence ? `Last ${dayText(c.last_evidence)}` : 'None yet', 'info')}
     ${statTile('Raw sources', c.sources ?? 0, (c.unprocessed ?? 0) === 0 ? 'All processed' : `${c.unprocessed} unprocessed`, (c.unprocessed ?? 0) === 0 ? 'ok' : 'warn')}
     ${statTile('Open questions', c.open_questions ?? 0, `${topQ.length} for Mike`, topQ.length ? 'warn' : 'ok')}
     ${statTile('JamFlow watch', wState.toUpperCase(), w.node || 'ext:host:brand-vision', stateKind(wState))}
@@ -198,14 +199,14 @@ function renderStoryTab(d) {
       action: { label: 'Open Brand kit', href: '#/brand' },
       body: `
         <p style="margin:0 0 12px;font-size:14.5px;color:var(--on-surface-variant)">
-          Logos, colours, fonts and photography live in the main Brand section and canonical brand sheet.
+          Logos, colors, fonts and photography live in the main Brand section and canonical brand sheet.
         </p>
         ${visuals.length ? `<ul style="margin:0;padding-left:18px;display:grid;gap:8px;font-size:14px;color:var(--on-surface-variant)">
           ${visuals.map(v => `<li>${esc(v.text)}${v.url && /^https?:\/\//.test(v.url) ? ` <a href="${esc(v.url)}" target="_blank" rel="noopener noreferrer">Open sheet</a>` : ''}</li>`).join('')}
         </ul>` : ''}
         <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px">
           <a class="btn btn--sm" href="#/brand/logos">${icon('diamond')}<span>Logos</span></a>
-          <a class="btn btn--sm" href="#/brand/colors">${icon('palette')}<span>Colours & type</span></a>
+          <a class="btn btn--sm" href="#/brand/colors">${icon('palette')}<span>Colors & type</span></a>
           <a class="btn btn--sm" href="#/brand/voice">${icon('record_voice_over')}<span>Voice</span></a>
         </div>`
     })}
@@ -322,7 +323,7 @@ function renderEvidenceTab(d) {
               ${pill(e.tag || 'note', 'info')}
               ${pill(e.source || '', 'neutral')}
               ${e.verified ? pill('Verified verbatim', 'ok') : pill('Inferred / unverified', 'warn')}
-              <span style="font-size:13px;color:var(--outline)">${esc(e.who || '')} · ${esc(e.date || '')}</span>
+              <span style="font-size:13px;color:var(--outline)">${esc(e.who || '')} · ${esc(dayText(e.date) || '')}</span>
             </div>
             <blockquote style="margin:0;font-size:15.5px;line-height:1.5;color:var(--on-surface)">"${esc(e.quote || '')}"</blockquote>
             ${e.note ? `<div style="margin-top:8px;font-size:13.5px;color:var(--on-surface-variant)">Note: ${esc(e.note)}</div>` : ''}
@@ -405,11 +406,7 @@ export async function vision({ api }) {
         })
       })}`;
     }
-    return `${head}${empty({
-      icon: 'cloud_off',
-      title: 'Couldn\'t load your brand story, try again',
-      note: 'Nothing is lost — try again in a minute.'
-    })}`;
+    return `${head}${couldNotLoad('your brand story', { from: res })}`;
   }
 
   const d = res.data || {};

@@ -8,17 +8,7 @@
 
 import { pageHead, tiles, block, table, rows, pill, filterbar, empty, demobar, note,
          liveBody, openText, esc, icon } from '../ui.js';
-
-function fmtMoney(n) {
-  if (n === null || n === undefined || n === '' || typeof n === 'boolean') return '—';
-  const v = Number(n);
-  if (!Number.isFinite(v)) return '—';
-  const hasCents = Math.abs(v - Math.round(v)) > 0.004;
-  return `$${v.toLocaleString('en-US', {
-    minimumFractionDigits: hasCents ? 2 : 0,
-    maximumFractionDigits: 2
-  })}`;
-}
+import { usd, quoteActions, checkAmounts } from '../money.js';
 
 function quoteStatusPill(status, label) {
   const s = String(status || '').toLowerCase();
@@ -34,7 +24,8 @@ function statusBucket(status) {
   const s = String(status || '').toLowerCase();
   if (s === 'issued' || s === 'sent') return 'sent';
   if (s === 'accepted') return 'accepted';
-  if (s === 'declined' || s === 'expired') return 'declined';
+  if (s === 'declined') return 'declined';
+  if (s === 'expired') return 'expired';
   if (s === 'draft') return 'draft';
   return 'other';
 }
@@ -129,22 +120,27 @@ export async function index({ api }) {
     ? counts.accepted
     : quotes.filter(q => statusBucket(q.status) === 'accepted').length;
   const declinedCount = quotes.filter(q => statusBucket(q.status) === 'declined').length;
+  const expiredCount = quotes.filter(q => statusBucket(q.status) === 'expired').length;
 
   const tileList = [
-    openCount > 0 || d.open_value !== null
+    quotes.some(q => q.is_open && q.amount_bad)
+      ? api.unknownMetric('Open quotes', { note: `${openCount} sent or issued. ${checkAmounts(quotes.filter(q => q.is_open && q.amount_bad).length)}` }, { icon: 'request_quote' })
+    : openCount > 0 || d.open_value !== null
       ? api.metric({
           value: d.open_value !== null && d.open_value !== undefined ? d.open_value : openCount,
-          display: d.open_value !== null && d.open_value !== undefined ? fmtMoney(d.open_value) : String(openCount),
+          display: d.open_value !== null && d.open_value !== undefined ? usd(d.open_value) : String(openCount),
           state: 'ok',
           icon: 'request_quote',
           label: 'Open quotes',
-          note: `${openCount} quote${openCount === 1 ? '' : 's'} sent or issued`
+          note: `${openCount} quote${openCount === 1 ? '' : 's'} sent or issued${expiredCount ? ` · ${expiredCount} expired, follow up` : ''}`
         })
-      : api.unknownMetric('Open quotes', { note: 'No open quotes right now' }, { icon: 'request_quote' }),
-    acceptedCount > 0 && d.accepted_value !== null && d.accepted_value !== undefined
+      : api.unknownMetric('Open quotes', { note: expiredCount ? `No open quotes. ${expiredCount} expired, follow up` : 'No open quotes right now' }, { icon: 'request_quote' }),
+    quotes.some(q => q.status === 'accepted' && q.amount_bad)
+      ? api.unknownMetric('Accepted value', { note: checkAmounts(quotes.filter(q => q.status === 'accepted' && q.amount_bad).length) }, { icon: 'check_circle' })
+    : acceptedCount > 0 && d.accepted_value !== null && d.accepted_value !== undefined
       ? api.metric({
           value: d.accepted_value,
-          display: fmtMoney(d.accepted_value),
+          display: usd(d.accepted_value),
           state: 'ok',
           icon: 'check_circle',
           label: 'Accepted value',
@@ -174,7 +170,8 @@ export async function index({ api }) {
     { label: 'Sent', val: 'sent', count: sentCount },
     { label: 'Draft', val: 'draft', count: draftCount },
     { label: 'Accepted', val: 'accepted', count: acceptedCount },
-    { label: 'Declined', val: 'declined', count: declinedCount }
+    { label: 'Declined', val: 'declined', count: declinedCount },
+    { label: 'Expired', val: 'expired', count: expiredCount }
   ];
 
   const rowsHtml = quotes.map(q => {
@@ -183,16 +180,16 @@ export async function index({ api }) {
     const lineCount = Array.isArray(q.line_items) ? q.line_items.length : 0;
     const searchBlob = `${q.number || ''} ${q.title || ''} ${q.customer || ''} ${q.status_label || q.status || ''}`.toLowerCase();
     return `<tr data-quote-status="${esc(bucket)}" data-quote-search="${esc(searchBlob)}">
-      <td class="cell-strong">
+      <td class="cell-strong tc-what">
         <a class="quote-link" href="${esc(href)}">${esc(q.title || 'Untitled quote')}</a>
         ${q.number ? `<div class="cell-mute" style="font-size:12px;margin-top:2px">${esc(q.number)}</div>` : ''}
       </td>
-      <td>${esc(q.customer || '—')}</td>
-      <td class="num cell-mute">${lineCount ? `${lineCount} item${lineCount === 1 ? '' : 's'}` : '—'}</td>
-      <td class="num cell-strong">${esc(fmtMoney(q.total))}</td>
-      <td>${quoteStatusPill(q.status, q.status_label)}</td>
-      <td class="cell-mute">${esc(q.valid_until && q.valid_until !== '—' ? q.valid_until : (q.when || '—'))}</td>
-      <td class="num"><a class="btn btn--ghost btn--sm quote-open-btn" href="${esc(href)}">View</a></td>
+      <td class="${q.customer && q.customer !== '—' ? 'tc-who' : 'tc-none'}">${esc(q.customer || '—')}</td>
+      <td class="num cell-mute ${lineCount ? 'tc-meta' : 'tc-none'}" data-label="Line items">${lineCount ? `${lineCount} item${lineCount === 1 ? '' : 's'}` : '—'}</td>
+      <td class="num cell-strong tc-money">${esc(q.amount_bad ? 'Check' : usd(q.total))}</td>
+      <td class="tc-state">${quoteStatusPill(q.status, q.status_label)}</td>
+      <td class="cell-mute tc-meta" data-label="${q.valid_until && q.valid_until !== '—' ? 'Valid until' : 'Updated'}">${esc(q.valid_until && q.valid_until !== '—' ? q.valid_until : (q.when || '—'))}</td>
+      <td class="num tc-act"><a class="btn btn--ghost btn--sm quote-open-btn" href="${esc(href)}">View</a></td>
     </tr>`;
   }).join('');
 
@@ -212,7 +209,7 @@ export async function index({ api }) {
       title: 'All quotes & estimates',
       icon: 'request_quote',
       flush: true,
-      body: `<div class="tablewrap"><table id="quotesTable">
+      body: `<div class="tablewrap"><table id="quotesTable" class="cards">
         <thead><tr>
           <th>Quote</th>
           <th>Customer</th>
@@ -272,13 +269,13 @@ export async function detail({ api, page, params } = {}) {
 
   const summaryTiles = [
     q.total !== null && q.total !== undefined
-      ? api.metric({ value: q.total, display: fmtMoney(q.total), state: 'ok', icon: 'payments', label: 'Total', note: q.frozen === true ? 'Issued (frozen)' : 'Quote total' })
-      : api.unknownMetric('Total', { note: 'Total not recorded' }, { icon: 'payments' }),
+      ? api.metric({ value: q.total, display: usd(q.total), state: 'ok', icon: 'payments', label: 'Total', note: q.frozen === true ? 'Issued (frozen)' : 'Quote total' })
+      : api.unknownMetric('Total', { note: q.amount_bad ? checkAmounts(1) : 'Total not recorded' }, { icon: 'payments' }),
     q.subtotal !== null && q.subtotal !== undefined
-      ? api.metric({ value: q.subtotal, display: fmtMoney(q.subtotal), state: 'ok', icon: 'calculate', label: 'Subtotal', note: `${lineItems.length} line item${lineItems.length === 1 ? '' : 's'}` })
+      ? api.metric({ value: q.subtotal, display: usd(q.subtotal), state: 'ok', icon: 'calculate', label: 'Subtotal', note: `${lineItems.length} line item${lineItems.length === 1 ? '' : 's'}` })
       : api.unknownMetric('Subtotal', { note: 'Subtotal not recorded' }, { icon: 'calculate' }),
     q.tax !== null && q.tax !== undefined
-      ? api.metric({ value: q.tax, display: fmtMoney(q.tax), state: 'ok', icon: 'receipt_long', label: 'Tax', note: 'Recorded tax' })
+      ? api.metric({ value: q.tax, display: usd(q.tax), state: 'ok', icon: 'receipt_long', label: 'Tax', note: 'Recorded tax' })
       : api.unknownMetric('Tax', { note: 'Tax not recorded' }, { icon: 'receipt_long' }),
     q.valid_until && q.valid_until !== '—'
       ? api.metric({ value: q.valid_until, display: q.valid_until, state: 'ok', icon: 'event', label: 'Valid until', note: q.when && q.when !== '—' ? `Updated ${q.when}` : 'Expiry date' })
@@ -290,15 +287,15 @@ export async function detail({ api, page, params } = {}) {
         cols: [
           { label: 'Description', key: 'description', strong: true },
           { label: 'Qty', num: true, get: r => (r.qty === null || r.qty === undefined ? '—' : `${r.qty}${r.unit ? ` ${r.unit}` : ''}`) },
-          { label: 'Unit price', num: true, get: r => fmtMoney(r.rate) },
-          { label: 'Amount', num: true, strong: true, get: r => fmtMoney(r.amount) }
+          { label: 'Unit price', num: true, get: r => usd(r.rate) },
+          { label: 'Amount', num: true, strong: true, get: r => usd(r.amount) }
         ],
         rows: lineItems
       })}
       <div class="quote-totals" data-quote-totals>
-        <div class="quote-totals__row"><span>Subtotal</span><strong>${esc(fmtMoney(q.subtotal))}</strong></div>
-        <div class="quote-totals__row"><span>Tax</span><strong>${esc(fmtMoney(q.tax))}</strong></div>
-        <div class="quote-totals__row quote-totals__row--grand"><span>Total</span><strong>${esc(fmtMoney(q.total))}</strong></div>
+        <div class="quote-totals__row"><span>Subtotal</span><strong>${esc(usd(q.subtotal))}</strong></div>
+        <div class="quote-totals__row"><span>Tax</span><strong>${esc(usd(q.tax))}</strong></div>
+        <div class="quote-totals__row quote-totals__row--grand"><span>Total</span><strong>${esc(q.amount_bad ? 'Check' : usd(q.total))}</strong></div>
       </div>`
     : empty({
         icon: 'receipt_long',
@@ -315,6 +312,8 @@ export async function detail({ api, page, params } = {}) {
     ...(q.when && q.when !== '—' ? [{ icon: 'schedule', title: 'Last updated', meta: q.when }] : [])
   ];
 
+  const actions = api && api.isLive ? quoteActions(q) : '';
+
   return `${pageHead({
     eyebrow: 'Quotes & estimates',
     title: q.title || 'Quote detail',
@@ -327,6 +326,7 @@ export async function detail({ api, page, params } = {}) {
   ${banner}
   ${truncationNotice(d)}
   <div data-quotes-view="detail" data-quote-id="${esc(q.id)}">
+    ${actions ? block({ title: q.status === 'expired' ? 'Expired. Did you follow up?' : 'What happened with this quote?', icon: 'task_alt', body: actions }) : ''}
     ${tiles(summaryTiles)}
     <div data-quote-line-items>
       ${block({

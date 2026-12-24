@@ -73,7 +73,7 @@ const stubApi = (rows, extra = {}) => ({
     const html = await view.list({ api: stubApi([ROW]), hash: '#/takeoffs' });
     assert.ok(html.includes('data-takeoff-status="previous"'), 'previous row missing');
     assert.ok(html.includes('Previous - ready to process'), 'label missing');
-    assert.ok(html.includes('2026-01-03'), 'date missing');
+    assert.ok(html.includes('Updated Jan 3'), 'date missing');
     assert.ok(html.includes('plans-a.pdf') && html.includes('sheet-b.png'), 'file names missing');
     assert.ok(html.includes('2 KB') && html.includes('3.0 MB'), 'sizes missing');
     assert.ok(html.includes('data-takeoff-process="sample-previous-job"'), 'Process button missing');

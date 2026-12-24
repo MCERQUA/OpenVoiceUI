@@ -11,8 +11,10 @@
    docs/jambot/client-dashboard-architecture.md for the evidence behind each.
    ========================================================================== */
 
-import { readCompleteList, verifyPipeline } from './complete-lists.js';
+import { readCompleteList, verifyPipeline, requireOwnRows } from './complete-lists.js';
 import { normalize, ADAPTERS, buildCatalogSummary } from './adapters.js';
+import { setBusinessZone, zoneUnread, browserZone } from './dates.js';
+import { signInFirst } from './ui.js';
 
 /* MODE — 'fixture' | 'live', decided ONCE at load from where the app is served:
      - live    on a tenant's own address under /hub/ (https://<tenant>.jam-bot.com/hub/), where the
@@ -113,10 +115,14 @@ export const SOURCES = {
                        needsDomain:true },
   'seo.localGrid':   { live:`${BASE}/seo/local-grid/runs`, fixture:null,               ready:'live',
                        needsDomain:true },
-  // leads.stats = stats + the newest 4 rows (the view's "recent" list); two real endpoints, one view model
-  'leads.stats':     { live:[`${BASE}/leads/stats`, [`${BASE}/leads`, { limit: 4 }]],
+  // leads.stats = the server's counts. No live page shows the newest rows from here (the Leads page reads the list
+  // itself), so the list is not read a second time.
+  'leads.stats':     { live:`${BASE}/leads/stats`,
                                                           fixture:'leads.json',         ready:'live' },
-  'leads.list':      { live:[[`${BASE}/leads`, { all: true, limit: 500 }]],
+  'leads.list':      { live:[[`${BASE}/leads`, { all: true, limit: 500, exclude_test: true }]],
+                                                          fixture:'leads-list.json',    ready:'live' },
+  // one page of the lead list (50), newest first; params: status, offset. The Leads page adds pages on "Show more".
+  'leads.page':      { live:[[`${BASE}/leads`, { limit: 50, exclude_test: true }]],
                                                           fixture:'leads-list.json',    ready:'live' },
   // kanban pipeline, built from two biz/v1 collections (contact for names, job for stage/status)
   'crm.pipeline':    { live:[[`${BIZ_BASE}/contact`, { all: true, limit: 200, sort: '-updated_at' }],
@@ -202,6 +208,8 @@ export const SOURCES = {
   'ads.updates':   { live:[[`${BIZ_BASE}/ads_update`, { limit: 200, sort: '-created_at' }]], fixture:null, ready:'live' },
   'ads.tests':     { live:[[`${BIZ_BASE}/ads_experiment`, { limit: 200, sort: '-updated_at' }]], fixture:null, ready:'live' },
   'ads.golive':    { live:[[`${BIZ_BASE}/ads_go_live_step`, { limit: 200, sort: 'n' }]], fixture:null, ready:'live' },
+  // what is still owed on each invoice, worked out by the server: the same figures Home shows
+  'money.balances':  { live:`${BIZ_BASE}/money/balances`, fixture:null, ready:'live' },
   'finance.overview': { live:[[`${BIZ_BASE}/payment`, { all: true, limit: 500, sort: '-paid_at' }], [`${BIZ_BASE}/cost_entry`, { all: true, limit: 500, sort: '-date' }], [`${BIZ_BASE}/invoice`, { all: true, limit: 200, sort: '-updated_at' }]],
                         fixture:null, ready:'live', note:'revenue, expenses, net and recent transactions computed from /api/biz/v1/payment, /cost_entry and /invoice' },
   'finance.pnl':      { live:[[`${BIZ_BASE}/payment`, { all: true, limit: 500, sort: '-paid_at' }], [`${BIZ_BASE}/cost_entry`, { all: true, limit: 500, sort: '-date' }]],
@@ -211,7 +219,7 @@ export const SOURCES = {
                         fixture:null, ready:'live', note:'recorded business expenses from /api/biz/v1/cost_entry' },
   'finance.vendors':  { live:[[`${BIZ_BASE}/contact`, { all: true, limit: 200, sort: 'name' }]],
                         fixture:null, ready:'live', note:'suppliers and vendors from /api/biz/v1/contact filtered strictly to type in (supplier, vendor)' },
-  'finance.tax':      { live:[[`${BIZ_BASE}/tax_filing`, { all: true, limit: 200, sort: '-due_on' }], [`${BIZ_BASE}/invoice`, { all: true, limit: 500, sort: '-issued_on' }], [`${BIZ_BASE}/cost_entry`, { all: true, limit: 500, sort: '-date' }]],
+  'finance.tax':      { live:[[`${BIZ_BASE}/tax_filing`, { all: true, limit: 200, sort: '-due_on' }], [`${BIZ_BASE}/invoice`, { all: true, limit: 500, sort: '-issued_on' }], [`${BIZ_BASE}/cost_entry`, { all: true, limit: 500, sort: '-date' }], [`${BIZ_BASE}/money/balances`, {}]],
                         fixture:null, ready:'live', note:'tax tracking from /api/biz/v1/tax_filing, /invoice (tax_amount) and /cost_entry (tax_amount); tracking only, never files or pays' },
   'inventory.products':{ live:[[`${BIZ_BASE}/product`, { all: true, limit: 200, sort: 'name' }]], fixture:null, ready:'live',
                          note:'fixture mode: no product catalog in the demo; live: the business\'s own product records' },
@@ -288,6 +296,28 @@ function plainHttp(status) {
   if (status >= 500) return 'the server had a problem answering';
   return `the server answered ${status}`;
 }
+/** Why a write was refused: the server's own sentence, or ours. A lapsed sign-in has one sentence everywhere. */
+const whyNot = (status, said) => (status === 401 ? signInFirst() : said || plainHttp(status));
+
+/* Every read goes through here. A read that has not answered in time is "could not load" with "Try again", never
+   "loading" for ever. Writes and uploads are not cut off: a half-known
+   write is worse than a slow one, and a large plan set takes minutes. */
+export const READ_LIMIT_MS = 30000;
+export async function inTime(job) {
+  const ctl = new AbortController();
+  let timer;
+  const late = new Promise((_, no) => {
+    timer = setTimeout(() => { no(new LiveError('the server took too long to answer', 0)); ctl.abort(); }, READ_LIMIT_MS);
+  });
+  try { return await Promise.race([job(ctl.signal), late]); }
+  finally { clearTimeout(timer); }
+}
+/* {res, j}: the answer and its body (null when it is not data), both inside the limit */
+const readJson = (fetchImpl, url, init) => inTime(async signal => {
+  const res = await fetchImpl(url, { ...init, signal });
+  return { res, j: await res.json().catch(() => null) };
+});
+
 const NETWORK_RETRY_DELAY_MS = 400;
 // Cloudflare origin-edge transient statuses (520-525) + status 0 (network/transport drop).
 // Only liveJson (GETs) retries these once; normal 4xx/5xx (401/500/502/503) never retry.
@@ -301,6 +331,13 @@ async function liveJson(url, params = {}) {
   const qs = new URLSearchParams(q).toString();
   const fullUrl = qs ? `${url}?${qs}` : url;
   const init = { credentials: 'same-origin', headers: { Accept: 'application/json' } };
+  // the server uses this zone for "today" only when the business has not set its own
+  const viewerZone = url.startsWith(BIZ_BASE) ? browserZone() : null;
+  if (viewerZone) init.headers['X-Time-Zone'] = viewerZone;
+  return inTime(signal => answerOf(fullUrl, { ...init, signal }));
+}
+
+async function answerOf(fullUrl, init) {
   let res;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
@@ -391,6 +428,8 @@ export function tenantDomains() {
     // A failed lookup that found no domain is CANNOT-TELL, not "no site" (and is never cached).
     const lookupError = !out.primary && (projErr || repErr)
       ? String(((repErr || projErr).message) || (repErr || projErr)) : null;
+    // an expired sign-in stays one: everything else about a failed lookup is "could not look"
+    const signedOut = Boolean(lookupError) && [repErr, projErr].some(e => e?.status === 401);
     // A full reset may already have installed a newer catalog.
     const current = domainListP === pending;
     if (current) {
@@ -398,7 +437,7 @@ export function tenantDomains() {
       if (!knownTenantDomains.has(selectedDomain)) selectedDomain = null;
       if (lookupError) { domainListP = null; domainP = null; }
     }
-    return { ...out, selected: (current && selectedDomain) || out.primary, lookupError };
+    return { ...out, selected: (current && selectedDomain) || out.primary, lookupError, signedOut };
   })();
   domainListP = pending;
   return pending;
@@ -419,7 +458,7 @@ export function tenantDomain() {
   if (selectedDomain && knownTenantDomains.has(selectedDomain)) return Promise.resolve(selectedDomain);
   if (!domainP) domainP = (async () => {
     const info = await tenantDomains();
-    if (info.lookupError && !(info.selected || info.primary)) throw new LiveError(`couldn't check your website right now (${info.lookupError})`, 0);
+    if (info.lookupError && !(info.selected || info.primary)) throw new LiveError(`couldn't check your website right now (${info.lookupError})`, info.signedOut ? 401 : 0);
     return info.selected || info.primary || null;
   })();
   const pending = domainP;
@@ -437,6 +476,16 @@ function sharedRead(reads, key, load) {
   return pending;
 }
 
+/* Keys that put a day or a month on screen. Before the first of them, ask the server which zone the business is
+   in: it reads the name, the page never judges one itself. Unreadable: the browser's zone. */
+const ZONED = /^(finance\.|payments\.(invoices|recent)|jobs\.|estimates\.|schedule\.)/;
+function businessZoneRead() {
+  const url = `${BIZ_BASE}/health`;
+  return sharedRead(rawCache, url, () => liveJson(url))
+    .then(j => setBusinessZone(j?.zone))
+    .catch(zoneUnread);
+}
+
 /* LIVE MODE NEVER READS data/*.json (fixture-audit finding 5): a key with no live endpoint or no
    adapter renders unknown with its note, so a real client never sees the demo's hand-made data. */
 async function getLive(key, src, params) {
@@ -449,13 +498,14 @@ async function getLive(key, src, params) {
     return { ok:false, data:null, ready:src.ready, kind:'not_connected',
              note: `${src.note ? src.note + ' · ' : ''}live endpoint exists but has no adapter yet` };
   }
+  if (ZONED.test(key)) await businessZoneRead();
   const reads = rawCache;
   const pipelineReads = new Map();
   try {
     const extra = {};
     if (src.needsDomain) {
       const d = params.domain || await tenantDomain();
-      if (!d) throw new LiveError('no website is on file for this business yet', 0);
+      if (!d) throw new LiveError('no website is on file for this business yet', 0, 'no_website');
       extra.domain = d;
     }
     const specs = (Array.isArray(src.live) ? src.live : [src.live])
@@ -468,6 +518,7 @@ async function getLive(key, src, params) {
       return read;
     }));
     if (key === 'crm.pipeline') verifyPipeline(raws, tenant());
+    if (key === 'leads.page') requireOwnRows(raws[0], raws[0]?.leads, tenant());
     let ctx = undefined;
     if (key === 'course.state') {
       const domInfo = await tenantDomains().catch(() => ({ domains: [] }));
@@ -488,7 +539,8 @@ async function getLive(key, src, params) {
       code: err.code ?? null,
       reason
     });
-    return { ok:false, data:null, ready:src.ready, note:src.note, kind:'unreachable',
+    // No website on file is an answer ("there is nothing"), not a failure to look.
+    return { ok:false, data:null, ready:src.ready, note:src.note, kind: err.code === 'no_website' ? 'not_connected' : 'unreachable',
              status: err.status ?? null, code: err.code ?? null, error:reason };
   }
 }
@@ -532,6 +584,10 @@ export function reportClientError({ key = '', kind = 'error', status = null, cod
   }
 }
 
+/** How many reads came through so far. A page that is drawn without one more could read nothing at all (ui.js sayOnce). */
+export const readsThatCame = () => came;
+let came = 0;
+
 /** Fetch a logical key. Never throws — returns {ok,data,ready,note,error}. */
 export async function get(key, params = {}) {
   const src = SOURCES[key];
@@ -539,7 +595,7 @@ export async function get(key, params = {}) {
 
   const ck = key + JSON.stringify(params);
   const draw = cache;
-  if (draw.has(ck)) return draw.get(ck);
+  if (draw.has(ck)) { if (draw.get(ck).ok) came++; return draw.get(ck); }
 
   let result;
   if (MODE === 'live') {
@@ -558,6 +614,7 @@ export async function get(key, params = {}) {
     }
   }
   if (!(!result.ok && result.kind === 'unreachable')) draw.set(ck, result);
+  if (result.ok) came++;
   return result;
 }
 
@@ -592,13 +649,46 @@ export function metric({ value, display, state, label, note, delta, source, link
 export function unknownMetric(label, res, extra = {}) {
   const fromSource = !!res && typeof res === 'object' && 'kind' in res;
   const isNotSwitchedOn = !!res && typeof res === 'object' && (res.kind === 'not_connected' || res.status === 404);
-  return metric({
+  // A read that failed is "we could not look", whatever else the caller would have said about "none".
+  const readFailed = !!res && typeof res === 'object' && !isNotSwitchedOn && (res.ok === false || Boolean(res.error));
+  const m = metric({
     value: null, state: 'unknown', label,
     note: isNotSwitchedOn ? 'Isn\'t connected yet'
-      : (res?.error ? 'Unable to load right now — try again in a minute.'
-        : (fromSource ? 'Not recorded yet' : (res?.note || 'Not recorded yet'))),
+      : (fromSource ? 'Not recorded yet' : (res?.note || 'Not recorded yet')),
     ...extra
   });
+  // `failed` keeps the read, so the tile can tell an expired sign-in from anything else
+  return readFailed ? { ...m, failed: res, note: res.status === 401 ? 'You are signed out.' : 'Can’t show this right now.' } : m;
+}
+
+/* One record and what hangs off it, for the tap-to-open panel (record-sheets.js). Never throws. Each part is read on
+   its own: a part that could not be read is null, never an empty list. Live mode only. */
+export async function recordFile(kind, id) {
+  if (MODE !== 'live' || !id) return null;
+  const one = async (col, rid) => {
+    const j = await liveJson(`${BIZ_BASE}/${col}/${encodeURIComponent(rid)}`);
+    const rec = j && (j.record || j);
+    requireOwnRows(j, rec ? [rec] : null, tenant());
+    return rec;
+  };
+  const linked = async (col, contactId) => {
+    const raw = await liveJson(`${BIZ_BASE}/${col}`, { where: JSON.stringify({ contact_id: contactId }),
+      limit: 100, sort: '-updated_at', include: 'contact' });
+    requireOwnRows(raw, raw?.records, tenant());
+    return { ...normalize(col === 'job' ? 'jobs.list' : 'payments.invoices', raw), more: raw.next_cursor != null };
+  };
+  const quiet = p => p.catch(() => null);
+  const record = await quiet(one(kind, id));
+  if (!record) return { record: null, contact: null, jobs: null, invoices: null };
+  const contactId = kind === 'contact' ? record.id : record.data?.contact_id;
+  const [contact, jobs, invoices, bal] = await Promise.all([
+    kind === 'contact' ? record : contactId ? quiet(one('contact', contactId)) : null,
+    kind === 'contact' ? quiet(linked('job', record.id)) : null,
+    kind === 'contact' ? quiet(linked('invoice', record.id)) : null,
+    kind === 'contact' ? get('money.balances') : null      // what is still owed is the server's to say
+  ]);
+  if (invoices) invoices.balances = bal?.ok ? bal.data : null;
+  return { record, contact, jobs, invoices };
 }
 
 /** Rail badges. Fixture: the demo counts. Live: only counts a real feed gave (new leads from the
@@ -628,7 +718,7 @@ export async function markLeadOutcome(id, outcome) {
       method: 'PUT', credentials: 'same-origin',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json' }, body: JSON.stringify({ outcome })
     });
-    if (!res.ok) return { ok: false, error: plainHttp(res.status), status: res.status };
+    if (!res.ok) return { ok: false, error: whyNot(res.status), status: res.status };
     const j = await res.json().catch(() => null);
     if (!j || !('outcome' in j)) return { ok: false, error: 'the server did not confirm the change' };
     revalidate();   // the lead list must re-read what the server now holds
@@ -647,7 +737,7 @@ export async function markNotSpam(id) {
       method: 'POST', credentials: 'same-origin',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json' }, body: '{}'
     });
-    if (!res.ok) return { ok: false, error: plainHttp(res.status), status: res.status };
+    if (!res.ok) return { ok: false, error: whyNot(res.status), status: res.status };
     const j = await res.json().catch(() => null);
     if (!j || typeof j.recovered !== 'boolean') return { ok: false, error: 'the server did not confirm the change' };
     revalidate();   // Leads, the Spam folder and the counts must re-read what the server now holds
@@ -664,9 +754,8 @@ export async function connectorStates(fetchImpl = globalThis.fetch) {
   if (useCache && connectorsP) return connectorsP;
   const run = (async () => {
     try {
-      const res = await fetchImpl(`${CONNECT_BASE}/connectors`, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+      const { res, j } = await readJson(fetchImpl, `${CONNECT_BASE}/connectors`, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
       if (!res.ok) return { ok: false, error: plainHttp(res.status), status: res.status };
-      const j = await res.json().catch(() => null);
       if (!j || !Array.isArray(j.connectors)) return { ok: false, error: 'the server answered in a shape the hub does not know' };
       return { ok: true, byId: Object.fromEntries(j.connectors.filter(c => c && typeof c.id === 'string').map(c => [c.id, c])) };
     } catch (e) { return { ok: false, error: 'the server could not be reached', status: 0 }; }
@@ -680,7 +769,7 @@ export async function inviteSent(id, fetchImpl = globalThis.fetch) {
   if (!/^[a-z0-9_]{1,32}$/.test(String(id))) return { ok: false, error: 'not a known connection' };
   try {
     const res = await fetchImpl(`${CONNECT_BASE}/connectors/${id}/invite-sent`, { method: 'POST', credentials: 'same-origin', headers: { Accept: 'application/json' } });
-    if (!res.ok) return { ok: false, error: plainHttp(res.status), status: res.status };
+    if (!res.ok) return { ok: false, error: whyNot(res.status), status: res.status };
     const j = await res.json().catch(() => null);
     if (!j || j.ok !== true) return { ok: false, error: 'the server did not confirm it was passed on' };
     clearCache();
@@ -700,7 +789,7 @@ export async function requestConnect(id, fetchImpl = globalThis.fetch) {
       clearCache();
       return { ok: false, delivered: null, status: 202, event_id: j.event_id || null, error: 'your request was recorded, but we could not confirm delivery to your assistant yet' };
     }
-    if (!res.ok) return { ok: false, error: (j && j.error) || plainHttp(res.status), status: res.status };
+    if (!res.ok) return { ok: false, error: whyNot(res.status, j && j.error), status: res.status };
     if (!j || j.ok !== true) return { ok: false, error: 'the server did not confirm your request was sent' };
     clearCache();
     return { ok: true, event_id: j.event_id || null };
@@ -740,7 +829,7 @@ export async function sendHubAsk(text, view = 'ask.chat', fetchImpl = globalThis
       return { ok: false, status: 429, error: (j && j.message) || 'too many asks just now — try again in a minute' };
     }
     return { ok: false, status: res.status, id: (j && j.id) || null,
-             error: (j && j.message) || plainHttp(res.status) };
+             error: whyNot(res.status, j && j.message) };
   } catch (e) { return { ok: false, status: 0, error: 'the server could not be reached' }; }
 }
 
@@ -777,7 +866,7 @@ export async function confirmCourseItem(itemId, fetchImpl = globalThis.fetch) {
       ok: false,
       status: res.status,
       authError: false,
-      error: (j && (j.message || j.error)) || plainHttp(res.status)
+      error: whyNot(res.status, j && (j.message || j.error))
     };
   } catch (_) {
     return { ok: false, status: 0, authError: false, error: 'the server could not be reached' };
@@ -792,11 +881,10 @@ export async function getCourseArtifact(src, fetchImpl = globalThis.fetch) {
   if (!cleanSrc) return { ok: false, status: 400, authError: false, error: 'missing artifact path' };
   try {
     const qs = `tenant=${encodeURIComponent(tenant())}&src=${encodeURIComponent(cleanSrc)}`;
-    const res = await fetchImpl(`${BASE}/course/artifact?${qs}`, {
+    const { res, j } = await readJson(fetchImpl, `${BASE}/course/artifact?${qs}`, {
       credentials: 'same-origin',
       headers: { Accept: 'application/json' }
     });
-    const j = await res.json().catch(() => null);
     if (res.status === 401 || res.status === 403) {
       return { ok: false, status: res.status, authError: true, error: 'sign in again' };
     }
@@ -807,7 +895,7 @@ export async function getCourseArtifact(src, fetchImpl = globalThis.fetch) {
       ok: false,
       status: res.status,
       authError: false,
-      error: (j && (j.message || j.error)) || plainHttp(res.status)
+      error: whyNot(res.status, j && (j.message || j.error))
     };
   } catch (_) {
     return { ok: false, status: 0, authError: false, error: 'the server could not be reached' };
@@ -820,12 +908,11 @@ export async function getLocalGridRun(runId, fetchImpl = globalThis.fetch) {
   const clean = String(runId ?? '').trim();
   if (!LOCAL_GRID_RUN_RE.test(clean)) return { ok: false, data: null, error: 'invalid run id' };
   try {
-    const res = await fetchImpl(`${BASE}/seo/local-grid/run/${encodeURIComponent(clean)}?tenant=${encodeURIComponent(tenant())}`, {
+    const { res, j } = await readJson(fetchImpl, `${BASE}/seo/local-grid/run/${encodeURIComponent(clean)}?tenant=${encodeURIComponent(tenant())}`, {
       credentials: 'same-origin',
       headers: { Accept: 'application/json' }
     });
     if (!res.ok) return { ok: false, data: null, status: res.status, error: plainHttp(res.status) };
-    const j = await res.json().catch(() => null);
     if (!j || typeof j !== 'object') return { ok: false, data: null, error: 'invalid grid payload' };
     return { ok: true, data: j };
   } catch (_) {
@@ -893,10 +980,14 @@ export async function getWebsiteCalendar(domainFolder) {
   if (MODE !== 'live') return { ok: false, data: null, kind: 'not_connected', error: 'live-only' };
   const f = safeFolder(domainFolder);
   if (!f) return { ok: false, data: null, kind: 'not_connected', error: 'no website folder on file' };
+  // 404 = there is none. Any other failure is "could not look", and half a schedule is not shown as the whole one.
+  let down = null;
+  const soft = read => read.catch(err => { if (err.status !== 404) down = err; return null; });
   const [autoRes, sessRes] = await Promise.all([
-    cachedWebsiteJson(`${encodeURIComponent(f)}/automation`).catch(() => null),
-    cachedWebsiteJson(`${encodeURIComponent(f)}/sessions`).catch(() => null)
+    soft(cachedWebsiteJson(`${encodeURIComponent(f)}/automation`)),
+    soft(cachedWebsiteJson(`${encodeURIComponent(f)}/sessions`))
   ]);
+  if (down) return { ok: false, data: null, kind: 'unreachable', status: down.status ?? null, error: String(down.message || down) };
   if (!autoRes && !sessRes) {
     return { ok: false, data: null, kind: 'not_connected', error: 'no website content schedule on file' };
   }
@@ -1006,26 +1097,83 @@ async function sha256Hex(buffer) {
   return Array.from(new Uint8Array(digest)).map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
-/** Create ONE record through the generic backend route: POST /api/biz/v1/<collection> {data, source:{channel:'web',ref:'hub'}}.
+/** Create ONE record through the generic backend route: POST /api/biz/v1/<collection> {data, source:{channel:'web',ref:'hub'}, idem}.
     The server validates against the collection's schema and takes the business from its own container (no tenant is
-    ever sent). Never throws: {ok, record} or {ok:false, status, error} with a plain reason. Clears the read caches so
-    the list the person returns to shows the new row. */
+    ever sent). The same idem again answers the first record and writes nothing. Never throws: {ok, record} or
+    {ok:false, status, code, error, unknown}; unknown = no clear answer, it may have been saved.
+    Clears the read caches so the list the person returns to shows the new row. */
 const CREATABLE = new Set(['contact', 'job', 'estimate', 'invoice', 'payment', 'product', 'event', 'task', 'person', 'lead', 'cost_entry']);
-export async function createRecord(collection, data, fetchImpl = globalThis.fetch) {
+export async function createRecord(collection, data, fetchImpl = globalThis.fetch, { idem, confirm } = {}) {
   if (MODE !== 'live') return { ok: false, status: 0, error: 'saving works on your own business hub; this is the demo' };
   if (!CREATABLE.has(collection)) return { ok: false, status: 400, error: 'that kind of record cannot be added here' };
+  return writeRecord(`${BIZ_BASE}/${collection}`, 'POST', {},
+    { data, source: { channel: 'web', ref: 'hub' }, ...(idem ? { idem } : {}), ...(confirm ? { [confirm]: true } : {}) },
+    fetchImpl);
+}
+
+/** Change fields of one record: PATCH with If-Match, the version the person was looking at, so a stale page cannot
+    overwrite a newer change. No source is sent: that would replace an agent's "needs check" marks. */
+export async function updateRecord(collection, id, version, data, fetchImpl = globalThis.fetch, clear = []) {
+  if (MODE !== 'live') return { ok: false, status: 0, error: 'saving works on your own business hub; this is the demo' };
+  if (!['invoice', 'estimate'].includes(collection) || !id || !Number.isInteger(version)) {
+    return { ok: false, status: 400, error: 'that cannot be changed here' };
+  }
+  const r = await writeRecord(`${BIZ_BASE}/${collection}/${encodeURIComponent(id)}`, 'PATCH',
+    { 'If-Match': String(version) }, { data, ...(clear.length ? { clear } : {}) }, fetchImpl);
+  // a second tap, or a retry after a lost answer: the record already says what was asked
+  if (r.code === 'version_conflict' && data.status && r.current?.data?.status === data.status) {
+    return { ok: true, status: 200, record: r.current, already: true };
+  }
+  return r;
+}
+
+async function writeRecord(url, method, headers, body, fetchImpl) {
   try {
-    const res = await fetchImpl(`${BIZ_BASE}/${collection}`, {
-      method: 'POST', credentials: 'same-origin',
-      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ data, source: { channel: 'web', ref: 'hub' } })
+    const res = await fetchImpl(url, {
+      method, credentials: 'same-origin',
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json', ...headers },
+      body: JSON.stringify(body)
     });
     const j = await res.json().catch(() => null);
-    if (!res.ok) return { ok: false, status: res.status, error: (j && (j.message || j.error)) || plainHttp(res.status) };
+    if (!res.ok) {
+      const unknown = res.status >= 500 || res.status === 408;
+      if (unknown || res.status === 409) revalidate();
+      return { ok: false, status: res.status, code: (j && j.code) || null, current: (j && j.current) || null, unknown,
+        ...(j && j.confirm_field ? { confirm: j.confirm_field } : {}),     // the server asks before it saves
+        error: whyNot(res.status, j && (j.message || j.error)) };
+    }
     revalidate();
     return { ok: true, status: res.status, record: j };
   } catch (_) {
-    return { ok: false, status: 0, error: 'the server could not be reached' };
+    revalidate();
+    return { ok: false, status: 0, unknown: true, error: 'the server could not be reached' };
+  }
+}
+
+/** What this server can be relied on for (GET /health features). Unreadable = nothing promised. */
+let featuresP = null;
+export function serverFeatures(fetchImpl = globalThis.fetch) {
+  if (MODE !== 'live') return Promise.resolve([]);
+  if (!featuresP) {
+    const read = readJson(fetchImpl, `${BIZ_BASE}/health`, { credentials: 'same-origin', headers: { Accept: 'application/json' } })
+      .then(({ res, j }) => (res.ok ? j : null))
+      .then(j => { if (!Array.isArray(j?.features)) featuresP = null; return j?.features || []; })
+      .catch(() => { featuresP = null; return []; });
+    featuresP = read;
+  }
+  return featuresP;
+}
+
+/** One record of the business, for the sheet that shows it: {ok, data} or {ok:false, status}. Never throws. */
+export async function getRecord(collection, id, fetchImpl = globalThis.fetch) {
+  if (MODE !== 'live') return { ok: false, status: 404, data: null };
+  try {
+    const { res, j } = await readJson(fetchImpl, `${BIZ_BASE}/${encodeURIComponent(collection)}/${encodeURIComponent(id)}`,
+      { credentials: 'same-origin', headers: { Accept: 'application/json' } });
+    if (!res.ok || !j) return { ok: false, status: res.status, data: null };
+    return { ok: true, status: res.status, data: j.data || j };
+  } catch (_) {
+    return { ok: false, status: 0, data: null };
   }
 }
 
@@ -1036,11 +1184,10 @@ export async function createRecord(collection, data, fetchImpl = globalThis.fetc
 export async function loadCompany(fetchImpl = globalThis.fetch) {
   if (MODE !== 'live') return { ok: false, status: 0, error: 'this is the demo', demo: true };
   try {
-    const res = await fetchImpl(`${BIZ_BASE}/company?limit=1`, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
-    const j = await res.json().catch(() => null);
+    const { res, j } = await readJson(fetchImpl, `${BIZ_BASE}/company?limit=1`, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
     if (!res.ok) return { ok: false, status: res.status, error: plainHttp(res.status) };
-    const rec = j && Array.isArray(j.records) && j.records.length ? j.records[0] : null;
-    return { ok: true, record: rec };
+    if (!Array.isArray(j?.records)) return { ok: false, status: res.status, error: 'the server answered with something that is not data' };
+    return { ok: true, record: j.records[0] || null };
   } catch (_) {
     return { ok: false, status: 0, error: 'the server could not be reached' };
   }
@@ -1061,9 +1208,10 @@ export async function saveCompany(record, data, clear = [], fetchImpl = globalTh
     const j = await res.json().catch(() => null);
     if (!res.ok) {
       const error = res.status === 409 ? 'This was changed somewhere else a moment ago. Reload the page, then make your change again.'
-        : (j && (j.message || j.error)) || plainHttp(res.status);
+        : whyNot(res.status, j && (j.message || j.error));
       return { ok: false, status: res.status, error };
     }
+    if (!j || typeof j !== 'object') return { ok: false, status: res.status, error: 'The server did not confirm the save. Try again in a minute.' };
     revalidate();
     return { ok: true, status: res.status, record: j };
   } catch (_) {
@@ -1133,7 +1281,7 @@ export async function editPost(id, version, fields, fetchImpl = globalThis.fetch
       body: JSON.stringify(body)
     });
     const j = await res.json().catch(() => null);
-    if (!res.ok) return { ok: false, status: res.status, code: j?.code, error: (j && (j.error || j.message)) || plainHttp(res.status) };
+    if (!res.ok) return { ok: false, status: res.status, code: j?.code, error: whyNot(res.status, j && (j.error || j.message)) };
     if (!postCard(res, j, id) || !confirmsWords(j, body)) {
       return unconfirmedPostChange(res.status, 'The server did not confirm your words.');
     }
@@ -1168,7 +1316,7 @@ export async function schedulePost(id, opts, fetchImpl = globalThis.fetch) {
       body: JSON.stringify(body)
     });
     const j = await res.json().catch(() => null);
-    if (!res.ok) return { ok: false, status: res.status, error: (j && (j.error || j.message)) || plainHttp(res.status) };
+    if (!res.ok) return { ok: false, status: res.status, error: whyNot(res.status, j && (j.error || j.message)) };
     const confirmed = postCard(res, j, id) && (o.clear === true
       ? j.scheduled_at === null && j.post_by === null
       : postInstant(j.scheduled_at) === postInstant(body.scheduled_at));
@@ -1206,7 +1354,7 @@ export async function reusePost(id, opts, fetchImpl = globalThis.fetch) {
       body: JSON.stringify(body)
     });
     const j = await res.json().catch(() => null);
-    if (!res.ok) return { ok: false, status: res.status, code: (j && j.code) || null, error: (j && (j.error || j.message)) || plainHttp(res.status) };
+    if (!res.ok) return { ok: false, status: res.status, code: (j && j.code) || null, error: whyNot(res.status, j && (j.error || j.message)) };
     // a success is only a success when the server NAMES the new post (and, for a remix, the request for the agent)
     // the real 201 receipt: a new post id, linked to THIS post, the same mode, in the state that mode makes (a draft; a remix is a
     // change request), a repost carrying its day, a remix naming the request for the agent
@@ -1232,8 +1380,7 @@ export async function refreshPost(id, fetchImpl = globalThis.fetch) {
   if (MODE !== 'live') return { ok: false, error: 'this is the demo' };
   if (!/^[A-Za-z0-9_.-]{1,80}$/.test(String(id))) return { ok: false, error: 'that post cannot be read here' };
   try {
-    const res = await fetchImpl(`${BIZ_BASE}/soc/posts/${encodeURIComponent(String(id))}`, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
-    const j = await res.json().catch(() => null);
+    const { res, j } = await readJson(fetchImpl, `${BIZ_BASE}/soc/posts/${encodeURIComponent(String(id))}`, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
     const c = j?.content;
     if (!res.ok || !postCard(res, j, id) || !postObject(c) || typeof c.caption !== 'string'
         || !postObject(c.per_platform) || !Array.isArray(c.platforms) || !Array.isArray(c.media)
@@ -1273,6 +1420,24 @@ export async function uploadMedia(file, fetchImpl = globalThis.fetch) {
   }
 }
 
+/* The server takes only so many requests a minute (one limit for every route; a refused request has done nothing),
+   so a big plan set waits and goes on. A 429 that means "this takeoff is full" is not that and is handed back. */
+export const BUSY_WAITS_MS = [5000, 15000, 45000];   // together past the minute the limit counts over
+const TAKEOFF_FULL = new Set(['too_many_open_uploads', 'job_size_limit_exceeded']);
+async function paced(fetchImpl, url, init, onWait) {
+  for (let tries = 0; ; tries++) {
+    const res = await fetchImpl(url, init);
+    const j = await Promise.resolve(res.json?.()).catch(() => null);
+    if (res.status !== 429 || TAKEOFF_FULL.has(j?.error)) return { res, j };
+    if (tries >= BUSY_WAITS_MS.length) return { res, j, busy: true };
+    const after = Number(res.headers?.get?.('Retry-After'));
+    const ms = after > 0 ? Math.min(after, 60) * 1000 : BUSY_WAITS_MS[tries];
+    onWait?.(ms);
+    await sleep(ms);
+  }
+}
+const BUSY = { ok: false, status: 429, busy: true, error: 'the server is busy right now' };
+
 export async function createTakeoffDraft(title, ownerWords = '', fetchImpl = globalThis.fetch, opts = {}) {
   if (MODE !== 'live') return { ok: false, status: 0, error: 'new takeoffs submit only on a live business hub' };
   const cleanTitle = String(title ?? '').trim();
@@ -1284,21 +1449,21 @@ export async function createTakeoffDraft(title, ownerWords = '', fetchImpl = glo
     body.source_ref = opts.sourceRef;
   }
   try {
-    const res = await fetchImpl(`${BIZ_BASE}/takeoff/jobs`, {
+    const { res, j, busy } = await paced(fetchImpl, `${BIZ_BASE}/takeoff/jobs`, {
       method: 'POST',
       credentials: 'same-origin',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
-    });
-    const j = await res.json().catch(() => null);
-    if (!res.ok) return { ok: false, status: res.status, error: (j && (j.message || j.error)) || plainHttp(res.status) };
+    }, opts?.onWait);
+    if (busy) return BUSY;
+    if (!res.ok) return { ok: false, status: res.status, error: whyNot(res.status, j && (j.message || j.error)) };
     return { ok: true, status: res.status, job: j && j.job, data: j };
   } catch (_) {
     return { ok: false, status: 0, error: 'the server could not be reached' };
   }
 }
 
-export async function uploadTakeoffFile(jobId, file, fetchImpl = globalThis.fetch) {
+export async function uploadTakeoffFile(jobId, file, fetchImpl = globalThis.fetch, name = file?.name, onWait) {
   if (MODE !== 'live') return { ok: false, status: 0, error: 'uploads run only on a live business hub' };
   const id = validateTakeoffJobId(jobId);
   if (!id || !file) return { ok: false, status: 400, error: 'missing job id or file' };
@@ -1307,21 +1472,22 @@ export async function uploadTakeoffFile(jobId, file, fetchImpl = globalThis.fetc
     const sha256 = await sha256Hex(buf);
     const totalBytes = buf.byteLength;
     const chunkBytes = Math.min(TAKEOFF_CHUNK_BYTES, Math.max(1, totalBytes));
-    const initRes = await fetchImpl(`${BIZ_BASE}/takeoff/jobs/${encodeURIComponent(id)}/files/init`, {
+    const init = await paced(fetchImpl, `${BIZ_BASE}/takeoff/jobs/${encodeURIComponent(id)}/files/init`, {
       method: 'POST',
       credentials: 'same-origin',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        filename: file.name,
+        filename: name,
         total_bytes: totalBytes,
         chunk_bytes: chunkBytes,
         sha256,
         mime: file.type || 'application/octet-stream'
       })
-    });
-    const initJson = await initRes.json().catch(() => null);
+    }, onWait);
+    if (init.busy) return BUSY;
+    const initRes = init.res, initJson = init.j;
     if (!initRes.ok || !initJson || !initJson.upload_id) {
-      return { ok: false, status: initRes.status, error: (initJson && (initJson.message || initJson.error)) || plainHttp(initRes.status) };
+      return { ok: false, status: initRes.status, code: initJson?.error, error: whyNot(initRes.status, initJson && (initJson.message || initJson.error)) };
     }
     const uploadId = initJson.upload_id;
     const totalParts = Math.max(1, Math.ceil(totalBytes / chunkBytes));
@@ -1329,32 +1495,31 @@ export async function uploadTakeoffFile(jobId, file, fetchImpl = globalThis.fetc
       const start = (partNum - 1) * chunkBytes;
       const slice = buf.slice(start, Math.min(totalBytes, start + chunkBytes));
       const partSha = await sha256Hex(slice);
-      const partRes = await fetchImpl(
+      const { res: partRes, j: pj, busy } = await paced(fetchImpl,
         `${BIZ_BASE}/takeoff/jobs/${encodeURIComponent(id)}/files/${encodeURIComponent(uploadId)}/part/${partNum}`,
         {
           method: 'PUT',
           credentials: 'same-origin',
           headers: { 'Content-Type': 'application/octet-stream', 'X-Part-Sha256': partSha },
           body: slice
-        }
-      );
+        }, onWait);
+      if (busy) return BUSY;
       if (!partRes.ok) {
-        const pj = await partRes.json().catch(() => null);
-        return { ok: false, status: partRes.status, error: (pj && (pj.message || pj.error)) || plainHttp(partRes.status) };
+        return { ok: false, status: partRes.status, code: pj?.error, error: whyNot(partRes.status, pj && (pj.message || pj.error)) };
       }
     }
-    const compRes = await fetchImpl(
+    const done = await paced(fetchImpl,
       `${BIZ_BASE}/takeoff/jobs/${encodeURIComponent(id)}/files/${encodeURIComponent(uploadId)}/complete`,
       {
         method: 'POST',
         credentials: 'same-origin',
         headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
         body: JSON.stringify({})
-      }
-    );
-    const compJson = await compRes.json().catch(() => null);
+      }, onWait);
+    if (done.busy) return BUSY;
+    const compRes = done.res, compJson = done.j;
     if (!compRes.ok) {
-      return { ok: false, status: compRes.status, error: (compJson && (compJson.message || compJson.error)) || plainHttp(compRes.status) };
+      return { ok: false, status: compRes.status, code: compJson?.error, error: whyNot(compRes.status, compJson && (compJson.message || compJson.error)) };
     }
     return { ok: true, status: compRes.status, data: compJson };
   } catch (_) {
@@ -1362,19 +1527,19 @@ export async function uploadTakeoffFile(jobId, file, fetchImpl = globalThis.fetc
   }
 }
 
-export async function startTakeoffJob(jobId, ownerWords = '', fetchImpl = globalThis.fetch) {
+export async function startTakeoffJob(jobId, ownerWords = '', fetchImpl = globalThis.fetch, onWait) {
   if (MODE !== 'live') return { ok: false, status: 0, error: 'takeoffs start only on a live business hub' };
   const id = validateTakeoffJobId(jobId);
   if (!id) return { ok: false, status: 400, error: 'invalid takeoff job id' };
   try {
-    const res = await fetchImpl(`${BIZ_BASE}/takeoff/jobs/${encodeURIComponent(id)}/start`, {
+    const { res, j, busy } = await paced(fetchImpl, `${BIZ_BASE}/takeoff/jobs/${encodeURIComponent(id)}/start`, {
       method: 'POST',
       credentials: 'same-origin',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
       body: JSON.stringify({ owner_words: String(ownerWords ?? '').trim() })
-    });
-    const j = await res.json().catch(() => null);
-    if (!res.ok) return { ok: false, status: res.status, error: (j && (j.message || j.error)) || plainHttp(res.status) };
+    }, onWait);
+    if (busy) return BUSY;
+    if (!res.ok) return { ok: false, status: res.status, error: whyNot(res.status, j && (j.message || j.error)) };
     clearCache();
     return { ok: true, status: res.status, data: j };
   } catch (_) {
@@ -1386,11 +1551,10 @@ export async function startTakeoffJob(jobId, ownerWords = '', fetchImpl = global
 export async function getTakeoffViewState(fetchImpl = globalThis.fetch) {
   if (MODE !== 'live') return { ok: false, status: 0, state: {} };
   try {
-    const res = await fetchImpl(`${BIZ_BASE}/takeoff/view-state`, {
+    const { res, j } = await readJson(fetchImpl, `${BIZ_BASE}/takeoff/view-state`, {
       credentials: 'same-origin',
       headers: { Accept: 'application/json' }
     });
-    const j = await res.json().catch(() => null);
     if (!res.ok) return { ok: false, status: res.status, state: {} };
     const st = j && j.state && typeof j.state === 'object' ? j.state : (j && typeof j === 'object' ? j : {});
     return { ok: true, status: res.status, state: st };
@@ -1413,7 +1577,7 @@ export async function saveTakeoffViewState(patch, fetchImpl = globalThis.fetch) 
       body: JSON.stringify(body)
     });
     const j = await res.json().catch(() => null);
-    if (!res.ok) return { ok: false, status: res.status, error: (j && (j.message || j.error)) || plainHttp(res.status) };
+    if (!res.ok) return { ok: false, status: res.status, error: whyNot(res.status, j && (j.message || j.error)) };
     return { ok: true, status: res.status, state: (j && j.state) || body };
   } catch (_) {
     return { ok: false, status: 0, error: 'the server could not be reached' };
@@ -1426,12 +1590,11 @@ export async function getTakeoffJobState(jobId, fetchImpl = globalThis.fetch) {
   const id = validateTakeoffJobId(jobId);
   if (!id) return { ok: false, status: 400, error: 'invalid takeoff job id' };
   try {
-    const res = await fetchImpl(`${BIZ_BASE}/takeoff/jobs/${encodeURIComponent(id)}/state`, {
+    const { res, j } = await readJson(fetchImpl, `${BIZ_BASE}/takeoff/jobs/${encodeURIComponent(id)}/state`, {
       credentials: 'same-origin',
       headers: { Accept: 'application/json' }
     });
-    const j = await res.json().catch(() => null);
-    if (!res.ok) return { ok: false, status: res.status, error: (j && (j.message || j.error)) || plainHttp(res.status) };
+    if (!res.ok) return { ok: false, status: res.status, error: whyNot(res.status, j && (j.message || j.error)) };
     return { ok: true, status: res.status, data: j };
   } catch (_) {
     return { ok: false, status: 0, error: 'the server could not be reached' };
@@ -1454,7 +1617,7 @@ export async function saveTakeoffAnswer(jobId, questionId, value, revisionHash =
       body: JSON.stringify(body)
     });
     const j = await res.json().catch(() => null);
-    if (!res.ok) return { ok: false, status: res.status, error: (j && (j.message || j.error)) || plainHttp(res.status) };
+    if (!res.ok) return { ok: false, status: res.status, error: whyNot(res.status, j && (j.message || j.error)) };
     clearCache();
     return { ok: true, status: res.status, data: j };
   } catch (_) {
@@ -1483,7 +1646,7 @@ export async function saveTakeoffFeedback(jobId, targetId, verdict, revisionHash
       body: JSON.stringify(body)
     });
     const j = await res.json().catch(() => null);
-    if (!res.ok) return { ok: false, status: res.status, error: (j && (j.message || j.error)) || plainHttp(res.status) };
+    if (!res.ok) return { ok: false, status: res.status, error: whyNot(res.status, j && (j.message || j.error)) };
     clearCache();
     return { ok: true, status: res.status, data: j };
   } catch (_) {
@@ -1567,7 +1730,7 @@ export async function setToolVisibility(slug, isPublic, fetchImpl = globalThis.f
       };
     }
     if (!res.ok) {
-      return { ok: false, status: res.status, error: (j && (j.message || j.error)) || plainHttp(res.status) };
+      return { ok: false, status: res.status, error: whyNot(res.status, j && (j.message || j.error)) };
     }
     if (!j || typeof j !== 'object' || (j.ok !== true && typeof j.is_public !== 'boolean')) {
       return { ok: false, status: res.status, error: 'The server returned unexpected data — visibility change was not confirmed.' };
@@ -1600,13 +1763,13 @@ export async function setToolStar(slug, starred, fetchImpl = globalThis.fetch) {
     });
     const j = await res.json().catch(() => null);
     if (res.status === 401 || res.status === 403) {
-      return { ok: false, status: res.status, authError: true, error: (j && (j.message || j.error)) || plainHttp(res.status) };
+      return { ok: false, status: res.status, authError: true, error: whyNot(res.status, j && (j.message || j.error)) };
     }
     if (res.status === 429) {
       return { ok: false, status: 429, cooldown: true, error: (j && j.message) || 'Please wait a moment before updating stars again.' };
     }
     if (!res.ok) {
-      return { ok: false, status: res.status, error: (j && (j.message || j.error)) || plainHttp(res.status) };
+      return { ok: false, status: res.status, error: whyNot(res.status, j && (j.message || j.error)) };
     }
     if (!j || typeof j !== 'object' || (j.ok !== true && typeof j.starred !== 'boolean')) {
       return { ok: false, status: res.status, error: 'The server returned unexpected data — star change was not confirmed.' };
@@ -1657,7 +1820,7 @@ export async function archiveTool(slug, fetchImpl = globalThis.fetch) {
       return { ok: false, status: 429, cooldown: true, error: (j && j.message) || 'Too many requests — please wait a moment and try again.' };
     }
     if (!res.ok) {
-      return { ok: false, status: res.status, error: (j && (j.message || j.error)) || plainHttp(res.status) };
+      return { ok: false, status: res.status, error: whyNot(res.status, j && (j.message || j.error)) };
     }
     if (!j || typeof j !== 'object' || (j.ok !== true && j.archived !== true && !j.archived_as && !j.backup_file)) {
       return { ok: false, status: res.status, error: 'The server returned unexpected data — archive was not confirmed.' };
@@ -1672,7 +1835,7 @@ export async function archiveTool(slug, fetchImpl = globalThis.fetch) {
       slug: clean,
       archived: true,
       backup_file: backupFile,
-      message: (j && (j.message || j.note)) || 'Page archived — file moved to .bak on disk (not deleted).'
+      message: (j && (j.message || j.note)) || 'Page archived. It is kept, not deleted.'
     };
   } catch (_) {
     return { ok: false, status: 0, error: 'the server could not be reached' };
@@ -1697,10 +1860,9 @@ export async function getNeedsFeed(limit = 5, fetchImpl = globalThis.fetch, offs
     return { ok: false, error: 'This part of the list is unavailable.' };
   try {
     const url = BIZ_BASE + '/feed?view=needs&source=company&limit=' + limit + (offset ? '&cursor=' + offset : '');
-    const res = await fetchImpl(url,
+    const { res, j } = await readJson(fetchImpl, url,
       { credentials: 'same-origin', headers: { Accept: 'application/json' }, cache: 'no-store' });
     if (!res.ok) return { ok: false, status: res.status, error: plainHttp(res.status) };
-    const j = await res.json().catch(() => null);
     const cards = j?.cards ?? j?.items;
     if (!Array.isArray(cards) || cards.length > limit
       || cards.some(c => !c || typeof c.id !== 'string' || !/^c-[0-9a-f]{10}$/.test(c.id))
@@ -1716,13 +1878,20 @@ export async function getNeedsFeed(limit = 5, fetchImpl = globalThis.fetch, offs
     const hasCount = hasInventory && valid(n) && valid(omitted) && available + omitted === n;
     const canContinue = hasInventory && available > end && cards.length === limit && j.next_cursor === end;
     const pageComplete = canContinue || (hasInventory && available === end && j.next_cursor == null);
-    const sources = ['records', 'course', 'deliverables'].map(name => j.sources?.[name]);
-    const incomplete = j.partial === true || !hasCount || !pageComplete
-      || sources.some(s => !s || !['live', 'empty'].includes(s.status) || s.stale || s.partial
-        || (s.truncated && !(s.needs_not_shown > 0)));
+    // which parts did not answer in full, so a page can say what it could not check
+    const missed = ['records', 'course', 'deliverables'].filter(name => {
+      const s = j.sources?.[name];
+      return !s || !['live', 'empty'].includes(s.status) || s.stale || s.partial
+        || (s.truncated && !(s.needs_not_shown > 0));
+    });
+    const incomplete = j.partial === true || !hasCount || !pageComplete || missed.length > 0;
     const hidden = hasCount ? n - end : 0;
+    // counted by the server but in no page of this list, and which part it belongs to
+    const beyond = Object.fromEntries(['records', 'course', 'deliverables']
+      .map(name => [name, j.sources?.[name]?.needs_not_shown]).filter(([, k]) => valid(k) && k > 0));
     return { ok: true, cards, total: hasCount ? n : null, available: hasInventory ? available : null,
-      next: canContinue ? end : null, hidden, incomplete, partial: incomplete || hidden > 0 };
+      next: canContinue ? end : null, hidden, omitted: hasCount ? omitted : 0, beyond,
+      incomplete, partial: incomplete || hidden > 0, missed };
   } catch (_) { return { ok: false, error: 'the server could not be reached' }; }
 }
 
@@ -1766,7 +1935,9 @@ function feedRefusal(status, code) {
     if (code === 'not_approvable') return refusal('This item is not awaiting approval. Check the latest list.');
     if (code === 'not_confirmable') return refusal('This step cannot be confirmed yet. Check your plan first.');
   }
-  if (status === 401 || status === 403) return refusal(plainHttp(status));
+  // the server turned it away at the door: nothing was written, so the same button may be pressed again
+  if (status === 401) return { ok:false, status, kind:'input', error: signInFirst('nothing you typed is lost') };
+  if (status === 403) return refusal(plainHttp(status));
   if ([400, 422, 428].includes(status)) return refusal('The request was refused. Check the item and your input.');
   return { ok:false, status, kind:'unknown',
     error:'We could not confirm the save. Check the latest activity before trying again.' };

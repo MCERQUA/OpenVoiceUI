@@ -1,7 +1,18 @@
 /* SUPPORT — per-tenant support tickets (wired from /api/biz/v1/support/tickets,
    which reads strictly this tenant's Anchored feed-inbound/support-tickets.json slice). */
 
-import { pageHead, tiles, block, empty, rows, table, pill, filterbar, liveBody, note } from '../ui.js';
+import { pageHead, tiles, block, empty, rows, table, pill, liveBody, note } from '../ui.js';
+import { filterSet } from '../filters.js';
+import { shortDay } from '../dates.js';
+
+/* The titles in the ticket feed are written by agents for agents. An owner sees their own words when the feed has
+   them (owner_title), and otherwise what kind of request it is and when it was made. */
+const kindOf = r => (r.urgent || r.tag === 'URGENT' ? 'Urgent request' : r.tag === 'UPDATE' || r.section === 'update' ? 'Update' : 'Request');
+const titleFor = r => {
+  if (typeof r.owner_title === 'string' && r.owner_title.trim()) return r.owner_title.trim();
+  const day = shortDay(r.added);
+  return day ? `${kindOf(r)} from ${day}` : kindOf(r);
+};
 
 const ticketPill = r =>
   r.status !== 'open' ? pill('Closed', 'neutral')
@@ -16,9 +27,7 @@ export async function overview({ api }) {
     return `
     ${head}
     ${tiles([
-      api.unknownMetric('Open tickets', { note: 'No tickets recorded yet' }, { icon: 'confirmation_number' }),
-      api.unknownMetric('Avg response time', { note: 'No tickets recorded yet' }, { icon: 'schedule' }),
-      api.unknownMetric('Satisfaction', { note: 'No ratings recorded yet' }, { icon: 'sentiment_satisfied' })
+      api.unknownMetric('Open tickets', { note: 'No tickets recorded yet' }, { icon: 'confirmation_number' })
     ])}
     ${block({ title: 'Recent tickets', icon: 'confirmation_number', body:
       empty({ icon: 'confirmation_number', title: 'No support tickets yet', note: 'Support requests opened for your business will appear here.' }) })}`;
@@ -31,13 +40,11 @@ export async function overview({ api }) {
     ${head}
     <div data-support-overview="live">
       ${tiles([
-        api.unknownMetric('Open tickets', { note: 'No support ticket feed published yet' }, { icon: 'confirmation_number' }),
-        api.unknownMetric('Avg response time', { note: 'Not measured yet' }, { icon: 'schedule' }),
-        api.unknownMetric('Satisfaction', { note: 'No ratings recorded yet' }, { icon: 'sentiment_satisfied' })
+        api.unknownMetric('Open tickets', { note: 'Support tickets are not shown here yet' }, { icon: 'confirmation_number' })
       ])}
       ${block({ title: 'Recent tickets', icon: 'confirmation_number', body:
         empty({ icon: 'confirmation_number', title: 'No support tickets yet',
-          note: 'Open and closed support requests for your business will appear here once published.' }) })}
+          note: 'Your open and closed support requests will appear here.' }) })}
     </div>`;
   }
 
@@ -53,17 +60,15 @@ export async function overview({ api }) {
         icon: 'confirmation_number', label: 'Open tickets',
         note: c.urgent > 0 ? `${c.urgent} urgent · ${c.closed} closed` : `${c.closed} closed`,
         link: { href: '#/support/tickets', label: 'All tickets' }
-      }),
-      api.unknownMetric('Avg response time', { note: 'Not measured yet' }, { icon: 'schedule' }),
-      api.unknownMetric('Satisfaction', { note: 'No ratings recorded yet' }, { icon: 'sentiment_satisfied' })
+      })
     ]) : ''}
     ${block({ title: 'Recent tickets', icon: 'confirmation_number', flush: Boolean(d && d.items.length),
       action: { label: 'All tickets', href: '#/support/tickets' },
       body: liveBody(res, data => data.items.length
         ? rows(data.items.slice(0, 8).map(t => ({
             icon: t.urgent ? 'priority_high' : 'confirmation_number',
-            title: t.title,
-            meta: [`#${t.id}`, t.tag, t.added !== '—' ? t.added : null].filter(Boolean).join(' · '),
+            title: titleFor(t),
+            meta: `Number ${t.id}`,
             side: ticketPill(t)
           })))
         : empty({ icon: 'confirmation_number', title: 'No support tickets yet',
@@ -91,32 +96,31 @@ export async function tickets({ api } = {}) {
     ${head}
     <div data-support-tickets="live">
       ${block({ body: empty({ icon: 'confirmation_number', title: 'No support tickets yet',
-        note: 'Open and closed support requests for your business will appear here once published.' }) })}
+        note: 'Your open and closed support requests will appear here.' }) })}
     </div>`;
   }
 
   const d = res.ok ? res.data : null;
   const c = d ? d.counts : null;
+  const set = filterSet('tickets', [
+    { label: 'All' },
+    { label: 'Open', test: t => t.status === 'open' },
+    { label: 'Urgent', test: t => t.status === 'open' && t.urgent },
+    { label: 'Closed', test: t => t.status !== 'open' }
+  ], d?.items || []);
   return `
   ${head}
   <div data-support-tickets="live">
-    ${d && c.total > 0 ? filterbar([
-      { label: 'All', count: c.total },
-      { label: 'Open', count: c.open },
-      { label: 'Urgent', count: c.urgent },
-      { label: 'Closed', count: c.closed }
-    ]) : ''}
+    ${d && c.total > 0 ? set.bar : ''}
     ${d && d.capped ? note('Showing your 100 newest tickets.') : ''}
     ${block({ flush: Boolean(d && d.items.length), body: liveBody(res, data => data.items.length
       ? table({
           cols: [
-            { label: 'ID', key: 'id', mute: true },
-            { label: 'Tag', html: true, get: r => pill(r.tag, r.urgent ? 'bad' : 'neutral') },
-            { label: 'Request', key: 'title', strong: true },
+            { label: 'Request', strong: true, get: titleFor },
             { label: 'Status', html: true, get: r => ticketPill(r) },
-            { label: 'Added', key: 'added', mute: true }
+            { label: 'Number', key: 'id', mute: true }
           ],
-          rows: data.items
+          rows: data.items, rowAttrs: set.attrs
         })
       : empty({ icon: 'confirmation_number', title: 'No support tickets yet',
           note: 'Open and closed support requests for your business will appear here.' }),

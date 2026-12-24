@@ -15,7 +15,7 @@
    zero tenant parameter, zero platform keys. Stable data-connector / data-cc-connect hooks so
    the tenant agent can drive every control (TV/hands-free).
    ========================================================================== */
-import { esc, icon } from './ui.js';
+import { esc, icon, tryAgain, signedOut, failed, couldNotLoad } from './ui.js';
 
 /** Server contract (served by OVU same-origin; this file only consumes it):
       GET  /api/connect/v1/connectors                   -> { connectors:[ { id, connected:bool, account?:str,
@@ -68,7 +68,7 @@ export const CONNECTORS = {
   },
   accounting: {
     title: 'Accounting', icon: 'account_balance', flow: 'connect',
-    unlocks: 'Monthly profit and loss, categorised business expenses, and synced books.',
+    unlocks: 'Monthly profit and loss, categorized business expenses, and synced books.',
     steps: ['Tap Connect to link your accounting software (such as QuickBooks or Xero) or ask your assistant to help set it up.']
   },
   booking_calendar: {
@@ -91,8 +91,10 @@ export function connectorCard(id, state) {
   const wrap = (inner, st) => `<section class="card cc" data-connector="${esc(id)}" data-state="${st}">${inner}</section>`;
 
   if (!state || state.error || typeof state.connected !== 'boolean') {
-    return wrap(`${head}<span class="chip">Unknown</span></div>
-      <div class="cc__note">Can't show this right now${state && state.error ? `: ${esc(state.error)}` : ''}. Nothing is lost, try again in a minute.</div>`, 'unknown');
+    return wrap(`${head}<span class="chip">Can't tell</span></div>
+      <div data-load-failed><div class="cc__note">${signedOut(state) ? 'You are signed out.' : "Can't show this right now."}</div>
+      <div class="cc__note">${signedOut(state) ? 'Sign in again to see this. Nothing is lost.' : 'Nothing is lost — try again in a minute.'}</div>
+      <div class="cc__actions">${tryAgain(state)}</div></div>`, 'unknown');
   }
   if (state.connected) {
     const stats = (Array.isArray(state.stats) ? state.stats : []).filter(isStat);
@@ -142,9 +144,23 @@ export function connectorCard(id, state) {
 export function resolveConnectorState(res, id, fallbackUnconnected = false) {
   if (res && res.ok) return res.byId[id] || { error: 'the server did not list it' };
   if (fallbackUnconnected && res && res.status === 404) return { id, connected: false };
-  return { error: (res && res.error) || 'no answer' };
+  return { ok: false, status: res && res.status, error: (res && res.error) || 'no answer' };
 }
 
-/** Cards for the given ids from one server answer (res = api.connectorStates() result). */
-export const connectorCards = (ids, res, fallbackUnconnected = false) => ids.map(id =>
-  connectorCard(id, resolveConnectorState(res, id, fallbackUnconnected))).join('');
+/** The linked channels are a read of their own (soc.integrations): when it lists one that is connected, the card above
+    the list must not say "Not Connected"; when it did not come, nobody knows. */
+export function withChannels(state, res) {
+  if (!state || state.connected !== false) return state;
+  if (failed(res)) return { ok: false, status: res.status, error: res.error };
+  const n = (res && res.ok && Array.isArray(res.data?.accounts) ? res.data.accounts : []).filter(a => a && a.connected).length;
+  return n ? { ...state, connected: true, stats: [{ label: n === 1 ? 'channel linked' : 'channels linked', value: n }] } : state;
+}
+
+/** Cards for the given ids from one server answer (res = api.connectorStates() result). When that one answer did not
+    come it is said once, not on every card. */
+export const connectorCards = (ids, res, fallbackUnconnected = false, channels = null) =>
+  ids.length > 1 && failed(res) ? `<div class="card" data-state="unknown">${couldNotLoad('your connected apps', { icon: 'hub', from: res })}</div>`
+    : ids.map(id => {
+      const state = resolveConnectorState(res, id, fallbackUnconnected);
+      return connectorCard(id, id === 'social' ? withChannels(state, channels) : state);
+    }).join('');
