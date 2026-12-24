@@ -453,6 +453,16 @@ connectAiradio();
                 }
             },
 
+            // how a voice service is called in both lists of them (here and in the settings window)
+            label(p) {
+                const name = (p.name || p.provider_id).replace(/ TTS$/, '');
+                const cost = p.cost_per_minute;
+                if (p.status !== 'active') return `${name} (not set up)`;
+                if (typeof cost !== 'number') return name;
+                const cents = cost.toFixed(2);
+                return `${name} (${cost ? `$${+cents === cost ? cents : cost}/min` : 'free'})`;
+            },
+
             initProviderUI() {
                 const select = document.getElementById('voice-provider-select');
                 if (!select) return;
@@ -462,14 +472,8 @@ connectAiradio();
                 this.providers.forEach(p => {
                     const option = document.createElement('option');
                     option.value = p.provider_id;
-                    if (p.status !== 'active') {
-                        option.disabled = true;
-                        option.textContent = `🗣️ ${p.name} [Unavailable]`;
-                    } else {
-                        const isFree = p.cost_per_minute === 0;
-                        const costText = isFree ? 'Free' : `$${p.cost_per_minute}/min`;
-                        option.textContent = `🗣️ ${p.name} (${costText})`;
-                    }
+                    option.disabled = p.status !== 'active';
+                    option.textContent = this.label(p);
                     select.appendChild(option);
                 });
 
@@ -483,7 +487,7 @@ connectAiradio();
                 const provider = this.providers.find(p => p.provider_id === this.selectedProvider);
                 const statusEl = document.getElementById('provider-status');
                 if (statusEl && provider) {
-                    statusEl.textContent = provider.status === 'active' ? '✓ Active' : '✗ Inactive';
+                    statusEl.textContent = provider.status === 'active' ? 'In use' : 'Not set up';
                     statusEl.style.color = provider.status === 'active' ? 'var(--green)' : 'var(--red)';
                 }
             },
@@ -3630,8 +3634,8 @@ connectAiradio();
                 const ctx = this._gatherContext();
                 if (this._contextPreview) {
                     const parts = [];
-                    if (ctx.canvas_page) parts.push(`canvas:${ctx.canvas_page}`);
-                    if (ctx.session_id)  parts.push(`session:${ctx.session_id.slice(-8)}`);
+                    if (ctx.canvas_page) parts.push(`page ${ctx.canvas_page}`);
+                    if (ctx.session_id)  parts.push(`chat ${ctx.session_id.slice(-8)}`);
                     parts.push(ctx.platform || navigator.platform);
                     this._contextPreview.textContent = parts.join(' · ');
                 }
@@ -3659,12 +3663,12 @@ connectAiradio();
             async submit() {
                 const description = this._descEl?.value.trim();
                 if (!description) {
-                    if (this._statusEl) { this._statusEl.textContent = 'Please describe the issue.'; this._statusEl.className = 'irm-status error'; }
+                    if (this._statusEl) { this._statusEl.textContent = 'Please write a few words about what happened.'; this._statusEl.className = 'irm-status error'; }
                     return;
                 }
 
                 if (this._submitBtn) this._submitBtn.disabled = true;
-                if (this._statusEl) { this._statusEl.textContent = 'Submitting…'; this._statusEl.className = 'irm-status'; }
+                if (this._statusEl) { this._statusEl.textContent = 'Sending…'; this._statusEl.className = 'irm-status'; }
 
                 try {
                     const res = await fetch('/api/report-issue', {
@@ -3685,18 +3689,18 @@ connectAiradio();
                     } catch (_) {
                         throw new Error(
                             res.status === 401 || res.status === 403
-                                ? 'Not signed in — please sign in and try again.'
-                                : `Server returned ${res.status}. Please try again.`
+                                ? 'You are signed out. Sign in and try again.'
+                                : 'It could not be sent just now. Please try again.'
                         );
                     }
                     if (data.ok) {
-                        if (this._statusEl) { this._statusEl.textContent = '✓ Report submitted. Thank you!'; this._statusEl.className = 'irm-status success'; }
+                        if (this._statusEl) { this._statusEl.textContent = 'Sent. Thank you!'; this._statusEl.className = 'irm-status success'; }
                         setTimeout(() => this.close(), 1800);
                     } else {
-                        throw new Error(data.error || 'Server error');
+                        throw new Error((res.status < 500 && data.error) || 'It could not be sent just now. Please try again.');
                     }
                 } catch (err) {
-                    if (this._statusEl) { this._statusEl.textContent = `Error: ${err.message}`; this._statusEl.className = 'irm-status error'; }
+                    if (this._statusEl) { this._statusEl.textContent = err instanceof TypeError ? 'It could not be sent: no connection. Please try again.' : err.message; this._statusEl.className = 'irm-status error'; }
                     if (this._submitBtn) this._submitBtn.disabled = false;
                 }
             },
@@ -3959,145 +3963,17 @@ connectAiradio();
             },
 
             renderUserMenu() {
-                const container = document.getElementById('user-button');
                 if (!this.user) return;
-
-                const name = this.user.firstName || this.user.username || 'User';
-                const email = this.user.primaryEmailAddress?.emailAddress || '';
-                const avatarUrl = this.user.imageUrl;
-                const initials = name.slice(0, 2).toUpperCase();
-
-                container.innerHTML = `
-                    <div class="user-menu-container">
-                        <button class="user-avatar-btn" onclick="AuthModule.toggleDropdown()" title="${name}" aria-label="Menu">
-                            <img src="${avatarUrl}" alt="${initials}" onerror="this.style.display='none';this.parentElement.querySelector('.avatar-fallback').style.display='flex'" />
-                            <span class="avatar-fallback" style="display:none">${initials}</span>
-                        </button>
-                        <div class="user-dropdown" id="user-dropdown">
-                            <div class="user-dropdown-header">
-                                <div class="udh-avatar">
-                                    <img src="${avatarUrl}" alt="${initials}" onerror="this.style.display='none';this.parentElement.querySelector('.avatar-fallback').style.display='flex'" />
-                                    <span class="avatar-fallback" style="display:none">${initials}</span>
-                                </div>
-                                <div class="user-dropdown-info">
-                                    <div class="user-dropdown-name">${name}</div>
-                                    <div class="user-dropdown-email">${email}</div>
-                                </div>
-                            </div>
-
-                            <div class="udm-section-label">Platform</div>
-                            <div class="user-dropdown-item" onclick="AuthModule.openBusinessHub()">
-                                <span class="udi-icon" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg></span> Business Hub ↗
-                            </div>
-                            <div class="user-dropdown-item" onclick="AuthModule.openAdmin()">
-                                <span class="udi-icon">⚡</span> Admin Dashboard
-                            </div>
-                            <div class="user-dropdown-item" onclick="AuthModule.openAdmin('agents')">
-                                <span class="udi-icon">🤖</span> Agent Profiles
-                            </div>
-                            <div class="user-dropdown-item" onclick="AuthModule.openAdmin('frameworks')">
-                                <span class="udi-icon">🔌</span> Frameworks
-                            </div>
-                            <div class="user-dropdown-item" onclick="AuthModule.openAdmin('install')">
-                                <span class="udi-icon">📦</span> Install Framework
-                            </div>
-
-                            <div class="user-dropdown-divider"></div>
-                            <div class="udm-section-label">Appearance</div>
-                            <div class="user-dropdown-item" onclick="AuthModule.openSettings('themes')">
-                                <span class="udi-icon">🎨</span> Themes & Colors
-                            </div>
-                            <div class="user-dropdown-item" onclick="AuthModule.openCanvas('canvas-styles.html')">
-                                <span class="udi-icon">🖌️</span> Canvas Styles
-                            </div>
-                            <div class="user-dropdown-item" onclick="AuthModule.openSettings('face')">
-                                <span class="udi-icon">👁️</span> Face Display
-                            </div>
-                            <div class="user-dropdown-item" onclick="AuthModule.openSettings('voice')">
-                                <span class="udi-icon">🎙️</span> Voice Preview
-                            </div>
-
-                            <div class="user-dropdown-divider"></div>
-                            <div class="udm-section-label">System</div>
-                            <div class="user-dropdown-item" onclick="AuthModule.openAdmin('djtools')">
-                                <span class="udi-icon">✏️</span> DJ Prompt Editor
-                            </div>
-                            <div class="user-dropdown-item" onclick="AuthModule.openAdmin('tests')">
-                                <span class="udi-icon">🧪</span> Connector Tests
-                            </div>
-                            <div class="user-dropdown-item" onclick="AuthModule.openAdmin('system')">
-                                <span class="udi-icon">⚙️</span> System & Health
-                            </div>
-                            <div class="user-dropdown-divider"></div>
-                            <div class="user-dropdown-item danger" onclick="AuthModule.signOut()">
-                                <span class="udi-icon">🚪</span> Sign Out
-                            </div>
-                        </div>
-                    </div>
-                `;
+                this._drawMenu({
+                    name: this.user.firstName || this.user.username || 'User',
+                    line: this.user.primaryEmailAddress?.emailAddress || '',
+                    picture: this.user.imageUrl,
+                    signedIn: true,
+                });
             },
 
             _renderLocalMenu() {
-                const container = document.getElementById('user-button');
-                container.innerHTML = `
-                    <div class="user-menu-container">
-                        <button class="user-avatar-btn" onclick="AuthModule.toggleDropdown()" title="Menu" aria-label="Menu">
-                            <span class="avatar-fallback" style="display:flex">⚙️</span>
-                        </button>
-                        <div class="user-dropdown" id="user-dropdown">
-                            <div class="user-dropdown-header">
-                                <div class="user-dropdown-info" style="padding:4px 0">
-                                    <div class="user-dropdown-name">Local Mode</div>
-                                    <div class="user-dropdown-email">No authentication configured</div>
-                                </div>
-                            </div>
-
-                            <div class="udm-section-label">Platform</div>
-                            <div class="user-dropdown-item" onclick="AuthModule.openBusinessHub()">
-                                <span class="udi-icon" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px"><rect x="2" y="2" width="5" height="5" rx="1"/><rect x="9" y="2" width="5" height="5" rx="1"/><rect x="2" y="9" width="5" height="5" rx="1"/><rect x="9" y="9" width="5" height="5" rx="1"/></svg></span> Business Hub ↗
-                            </div>
-                            <div class="user-dropdown-item" onclick="AuthModule.openAdmin()">
-                                <span class="udi-icon">⚡</span> Admin Dashboard
-                            </div>
-                            <div class="user-dropdown-item" onclick="AuthModule.openAdmin('agents')">
-                                <span class="udi-icon">🤖</span> Agent Profiles
-                            </div>
-                            <div class="user-dropdown-item" onclick="AuthModule.openAdmin('frameworks')">
-                                <span class="udi-icon">🔌</span> Frameworks
-                            </div>
-                            <div class="user-dropdown-item" onclick="AuthModule.openAdmin('install')">
-                                <span class="udi-icon">📦</span> Install Framework
-                            </div>
-
-                            <div class="user-dropdown-divider"></div>
-                            <div class="udm-section-label">Appearance</div>
-                            <div class="user-dropdown-item" onclick="AuthModule.openSettings('themes')">
-                                <span class="udi-icon">🎨</span> Themes & Colors
-                            </div>
-                            <div class="user-dropdown-item" onclick="AuthModule.openCanvas('canvas-styles.html')">
-                                <span class="udi-icon">🖌️</span> Canvas Styles
-                            </div>
-                            <div class="user-dropdown-item" onclick="AuthModule.openSettings('face')">
-                                <span class="udi-icon">👁️</span> Face Display
-                            </div>
-                            <div class="user-dropdown-item" onclick="AuthModule.openSettings('voice')">
-                                <span class="udi-icon">🎙️</span> Voice Preview
-                            </div>
-
-                            <div class="user-dropdown-divider"></div>
-                            <div class="udm-section-label">System</div>
-                            <div class="user-dropdown-item" onclick="AuthModule.openAdmin('djtools')">
-                                <span class="udi-icon">✏️</span> DJ Prompt Editor
-                            </div>
-                            <div class="user-dropdown-item" onclick="AuthModule.openAdmin('tests')">
-                                <span class="udi-icon">🧪</span> Connector Tests
-                            </div>
-                            <div class="user-dropdown-item" onclick="AuthModule.openAdmin('system')">
-                                <span class="udi-icon">⚙️</span> System & Health
-                            </div>
-                        </div>
-                    </div>
-                `;
+                this._drawMenu({ name: 'Not signed in', line: 'The app runs without a sign-in here' });
                 // Close dropdown when clicking outside
                 document.addEventListener('click', (e) => {
                     const c = document.querySelector('.user-menu-container');
@@ -4107,11 +3983,62 @@ connectAiradio();
                 });
             },
 
+            // The gear menu: first what an owner uses, then one closed entry with all the rest. An entry has the name of
+            // the place it opens; tests/js/owner-menus.test.js holds the admin ones against the admin page.
+            _drawMenu({ name, line, picture = '', signedIn = false }) {
+                const esc = window.richText.esc;
+                const face = signedIn ? `${picture ? `
+                    <img src="${esc(picture)}" alt="" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'">` : ''}
+                    <span class="avatar-fallback" style="display:${picture ? 'none' : 'flex'}">${esc(name.slice(0, 2).toUpperCase())}</span>` : '';
+                const entry = (label, run, more = '') =>
+                    `<button type="button" class="user-dropdown-item${more}" onclick="AuthModule.${run}">${label}</button>`;
+                document.getElementById('user-button').innerHTML = `
+                    <div class="user-menu-container">
+                        <button type="button" class="user-avatar-btn" onclick="AuthModule.toggleDropdown()" title="Menu" aria-label="Menu"
+                                aria-expanded="false" aria-controls="user-dropdown">
+                            ${face || '<span class="avatar-fallback" aria-hidden="true">⚙️</span>'}
+                        </button>
+                        <div class="user-dropdown" id="user-dropdown">
+                            <div class="user-dropdown-header">
+                                ${face && `<div class="udh-avatar">${face}</div>`}
+                                <div class="user-dropdown-info">
+                                    <div class="user-dropdown-name">${esc(name)}</div>
+                                    <div class="user-dropdown-email">${esc(line)}</div>
+                                </div>
+                            </div>
+                            ${entry('Settings', "openPlace('settings')")}
+                            ${entry('Connectors', "openPlace('connectors')", ' udm-connectors')}
+                            ${entry('Pages', "openPlace('pages')")}
+                            ${entry('Music', "openPlace('music')")}
+                            ${entry('Report a problem', "openPlace('report')")}
+                            ${signedIn ? entry('Sign out', 'signOut()', ' danger') : ''}
+                            <button type="button" class="user-dropdown-item udm-more" onclick="AuthModule.showAdvanced()"
+                                    aria-expanded="false" aria-controls="udm-advanced">Advanced</button>
+                            <div class="udm-advanced" id="udm-advanced" hidden>
+                                ${entry('Themes and colors', "openSettings('themes')")}
+                                ${entry('Face display', "openSettings('face')")}
+                                ${entry('Voice', "openSettings('voice')")}
+                                ${entry('Canvas styles', "openCanvas('canvas-styles.html')")}
+                                ${entry('Business Hub', 'openBusinessHub()', ' outside')}
+                                ${entry('Admin dashboard', 'openAdmin()', ' outside')}
+                                ${entry('Agent profiles', "openAdmin('agents')", ' outside')}
+                                ${entry('Agent editor', "openAdmin('builder')", ' outside')}
+                                ${entry('Agent framework', "openAdmin('framework')", ' outside')}
+                                ${entry('Plugins', "openAdmin('plugins')", ' outside')}
+                                ${entry('Connector tests', "openAdmin('tests')", ' outside')}
+                                ${entry('Health and stats', "openAdmin('system')", ' outside')}
+                            </div>
+                        </div>
+                    </div>
+                `;
+            },
+
             toggleDropdown() {
                 const dropdown = document.getElementById('user-dropdown');
                 if (!dropdown) return;
                 this.dropdownOpen = !this.dropdownOpen;
                 dropdown.classList.toggle('open', this.dropdownOpen);
+                this._menuChanged();
             },
 
             closeDropdown() {
@@ -4119,16 +4046,39 @@ connectAiradio();
                 if (dropdown) {
                     this.dropdownOpen = false;
                     dropdown.classList.remove('open');
+                    this._menuChanged();
                 }
             },
 
-            toggleQuickSettings() {
+            _menuChanged() {
+                document.querySelector('.user-avatar-btn')?.setAttribute('aria-expanded', String(this.dropdownOpen));
+                this.showAdvanced(false);       // closed whenever the menu opens
+                // no way to a window with nothing in it for him
+                const connectors = document.querySelector('.udm-connectors');
+                const list = window.ConnectorsMenu;
+                if (connectors) connectors.hidden = !list || (list.loaded && !list.hasConnectorPart());
+            },
+
+            // on: true or false; without it the other way round
+            showAdvanced(on) {
+                const rest = document.getElementById('udm-advanced');
+                if (!rest) return;
+                const button = rest.previousElementSibling;
+                rest.hidden = !(on ?? rest.hidden);
+                button.setAttribute('aria-expanded', String(!rest.hidden));
+                if (!rest.hidden) rest.parentElement.scrollTop = button.offsetTop;      // as much of the list as fits
+            },
+
+            // the same doors as on the first screen
+            openPlace(where) {
                 this.closeDropdown();
-                // Toggle the existing settings drawer
-                const drawer = document.getElementById('settings-drawer');
-                if (drawer) {
-                    drawer.classList.toggle('open');
-                }
+                ({
+                    settings: () => document.getElementById('settings-drawer').classList.add('open'),
+                    connectors: () => window.ConnectorsMenu.openExplorer(),
+                    pages: () => window.CanvasControl.showMenu(),
+                    music: () => { window.musicPlayer.openPanel(); window.musicPlayer.expandPanel(); },
+                    report: () => window.IssueReporter.open(),
+                })[where]();
             },
 
             openSettings(panel) {
@@ -12342,11 +12292,14 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
             },
 
             capture() {
-                this._capturing = true;
+                this._capturing = !this._capturing;
+                if (!this._capturing) { this._updateUI(); return; }      // "Cancel" on the same button: a tablet has no Esc
                 const label = document.getElementById('ptt-hotkey-label');
                 const status = document.getElementById('ptt-hotkey-status');
-                if (label) label.textContent = 'Press a key or mouse button…';
-                if (status) status.textContent = 'Esc to cancel';
+                const setBtn = document.getElementById('ptt-hotkey-set');
+                if (label) label.textContent = 'Press a key';
+                if (status) status.textContent = 'Any key, or a mouse button other than the left one';
+                if (setBtn) setBtn.textContent = 'Cancel';
                 console.log('[PTTHotkey] capture mode — waiting for input');
             },
 
@@ -12375,7 +12328,7 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                 if (label)  label.textContent = key ? key.label : 'None';
                 if (setBtn) setBtn.textContent = key ? 'Change' : 'Set';
                 if (clrBtn) clrBtn.style.display = key ? '' : 'none';
-                if (status) status.textContent  = key ? `Hold ${key.label} = PTT` : 'Hold hotkey = hold PTT button';
+                if (status) status.textContent  = key ? `Hold ${key.label} and speak` : 'Choose a key to hold while you speak';
             },
 
             _press() {

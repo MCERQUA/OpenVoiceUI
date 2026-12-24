@@ -735,3 +735,8 @@
     margin-top: 6px;
     line-height: 1.4;
 }
+
+/* A list a finger can hit; an iPhone zooms into smaller letters */
+@media (pointer: coarse), (max-width: 768px) {
+    .settings-content select { min-height: 44px; font-size: 16px; }
+}

@@ -13,6 +13,9 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 - The first screen says what to do: Talk (End while a call runs) and Type at the lower edge, a word on every side button,
   and buttons a thumb can hit. The music player and the connector menu say when their list could not be loaded. A screen
   reader gets a name for every button and is told when an answer is there.
+- The menu at the top right starts with Settings, Connectors, Pages, Music, Report a problem and Sign out; everything else
+  is under Advanced. Three entries led to the wrong page of the admin dashboard. The settings and the report form use plain
+  words, and an open menu lies over the transcript.
 - On a phone what you open has the screen, with a Close in words, and Back closes it one step at a time. A page that is not
   there says which one is missing and offers a way on.
 - Music: your own songs play after Spotify, SoundCloud or Bandcamp; "play it" plays the new song also when an older one

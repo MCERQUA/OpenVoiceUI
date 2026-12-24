@@ -261,12 +261,12 @@ window.SettingsPanel = {
         const currentSec = (currentMs / 1000).toFixed(1);
         return `
             <div class="settings-section open">
-                <h3>TTS Provider &amp; Voice</h3>
+                <h3>Voice</h3>
                 <div class="section-content">
                     <div class="settings-group" style="margin-bottom:10px;">
-                        <label for="sp-voice-provider-select" style="display:block;margin-bottom:4px;">TTS Provider</label>
+                        <label for="sp-voice-provider-select" style="display:block;margin-bottom:4px;">Voice service</label>
                         <select id="sp-voice-provider-select" style="width:100%;padding:6px 8px;border-radius:6px;background:rgba(255,255,255,0.08);color:inherit;border:1px solid rgba(255,255,255,0.18);">
-                            <option value="">Loading providers…</option>
+                            <option value="">Loading…</option>
                         </select>
                     </div>
                     <div class="settings-group" id="sp-voice-select-group" style="margin-bottom:6px;">
@@ -374,13 +374,8 @@ window.SettingsPanel = {
             providers.forEach(p => {
                 const o = document.createElement('option');
                 o.value = p.provider_id;
-                if (p.status !== 'active') {
-                    o.disabled = true;
-                    o.textContent = `${p.name || p.provider_id} [Unavailable]`;
-                } else {
-                    const cost = p.cost_per_minute === 0 ? 'Free' : `$${p.cost_per_minute}/min`;
-                    o.textContent = `${p.name || p.provider_id} (${cost})`;
-                }
+                o.disabled = p.status !== 'active';
+                o.textContent = pm.label(p);
                 provSel.appendChild(o);
             });
             if (pm?.selectedProvider) {

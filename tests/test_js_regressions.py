@@ -85,6 +85,10 @@ tests/js/owner-first-minute.test.js covers what someone meets who opens the app 
 words, a name for a screen reader on every button, box and list, answers that are announced, a player that says why
 there is no song, and a connector list that says it did not come. It fails on an app.js without the change.
 
+tests/js/owner-menus.test.js covers the menus: the gear menu starts with what an owner uses and keeps the rest under one
+closed entry, every entry opens a place that is there (held against src/admin.html and the settings window), and an owner
+reads plain words in the settings and the report form. It fails on an app.js without the change.
+
 Skips only when node is absent, and the skip is visible in pytest output. CI (ubuntu-latest)
 always has node.
 """
@@ -127,6 +131,7 @@ JS_TESTS = Path(__file__).resolve().parent / "js"
     "owner-answers-and-files.test.js",
     "owner-one-thing.test.js",
     "owner-first-minute.test.js",
+    "owner-menus.test.js",
 ])
 def test_js_regression_suite(name: str) -> None:
     node = shutil.which("node")

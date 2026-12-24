@@ -78,7 +78,7 @@ export class TTSVoicePreview {
             .join('');
 
         if (!sections) {
-            return '<div class="tts-preview-empty">No previewable TTS voices found.</div>';
+            return '<div class="tts-preview-empty">There are no voices to listen to.</div>';
         }
 
         return `<div class="tts-voice-preview">${sections}</div>`;

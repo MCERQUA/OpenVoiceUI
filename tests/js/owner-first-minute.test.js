@@ -102,7 +102,7 @@ check('no button is read out as its picture', () => {
         const said = spoken(doc, doc.querySelector(s));
         assert.match(said, /^[A-Z][A-Za-z ,':]+$/, `${s} is read as "${said}"`);
     }
-    const gears = read('src/app.js').match(/<button class="user-avatar-btn"[^>]*>/g);       // the sign-in part writes it
+    const gears = read('src/app.js').match(/<button [^>]*class="user-avatar-btn"[^>]*>/g) || [];       // the sign-in part writes it
     assert.ok(gears.length && gears.every((g) => g.includes('aria-label="Menu"')), 'the gear');
 });
 

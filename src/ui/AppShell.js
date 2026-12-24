@@ -184,11 +184,11 @@ return `
             </div>
             <div class="settings-divider"></div>
             <div class="settings-group">
-                <label for="voice-provider-select">TTS Provider</label>
+                <label for="voice-provider-select">Voice service</label>
                 <select id="voice-provider-select" onchange="window.providerManager?.switchProvider(this.value)">
                     ${buildProviderOptions()}
                 </select>
-                <div class="provider-status" id="provider-status">✓ Active</div>
+                <div class="provider-status" id="provider-status"></div>
             </div>
             <div class="settings-group" id="voice-select-group">
                 <label for="voice-select">Voice</label>
@@ -196,14 +196,14 @@ return `
                 </select>
             </div>
             <div class="settings-divider"></div>
-            <div class="settings-group">
-                <label>PTT Hotkey</label>
+            <div class="settings-group settings-key">
+                <label>Talk with a key</label>
                 <div class="ptt-hotkey-row">
                     <span class="ptt-hotkey-label" id="ptt-hotkey-label">None</span>
-                    <button class="ptt-hotkey-btn" id="ptt-hotkey-set" onclick="window.PTTHotkey?.capture()" title="Press a key to set as PTT hotkey">Set</button>
-                    <button class="ptt-hotkey-btn ptt-hotkey-clear" id="ptt-hotkey-clear" onclick="window.PTTHotkey?.clear()" title="Remove PTT hotkey" aria-label="Remove PTT hotkey">✕</button>
+                    <button class="ptt-hotkey-btn" id="ptt-hotkey-set" onclick="window.PTTHotkey?.capture()" title="Choose a key to hold while you speak">Set</button>
+                    <button class="ptt-hotkey-btn ptt-hotkey-clear" id="ptt-hotkey-clear" onclick="window.PTTHotkey?.clear()" title="Remove this key" aria-label="Remove this key">✕</button>
                 </div>
-                <div class="provider-status" id="ptt-hotkey-status">Hold hotkey = hold PTT button</div>
+                <div class="provider-status" id="ptt-hotkey-status">Choose a key to hold while you speak</div>
             </div>
             <div class="settings-divider"></div>
             <div class="settings-group">
@@ -554,29 +554,29 @@ return `
                         <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
                         <line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>
                     </svg>
-                    Report an Issue
+                    Report a problem
                 </span>
                 <button class="irm-close" onclick="window.IssueReporter?.close()" title="Close" aria-label="Close">&times;</button>
             </div>
             <div class="irm-body">
                 <div class="irm-field">
-                    <label class="irm-label" for="irm-type">Issue Type</label>
+                    <label class="irm-label" for="irm-type">What is it about?</label>
                     <select id="irm-type" class="irm-select">
-                        <option value="stt">STT / Mic not working</option>
-                        <option value="tts">TTS / Audio problem</option>
-                        <option value="connection">Connection / Gateway error</option>
-                        <option value="canvas">Canvas / Display issue</option>
-                        <option value="slow">Slow / Unresponsive</option>
-                        <option value="bug">Other bug</option>
-                        <option value="feedback">Feedback / Request</option>
+                        <option value="stt">It does not hear me</option>
+                        <option value="tts">I cannot hear the voice</option>
+                        <option value="connection">It does not connect or answer</option>
+                        <option value="canvas">A page looks wrong</option>
+                        <option value="slow">It is slow</option>
+                        <option value="bug">Something else</option>
+                        <option value="feedback">An idea or a wish</option>
                     </select>
                 </div>
                 <div class="irm-field">
-                    <label class="irm-label" for="irm-description">Describe what happened</label>
+                    <label class="irm-label" for="irm-description">What happened?</label>
                     <textarea id="irm-description" class="irm-textarea" placeholder="What were you doing? What went wrong?" rows="4" maxlength="2000"></textarea>
                 </div>
                 <div class="irm-context-row" id="irm-context-row">
-                    <span class="irm-context-label">Auto-attached:</span>
+                    <span class="irm-context-label">Sent along:</span>
                     <span class="irm-context-value" id="irm-context-preview"></span>
                 </div>
             </div>
@@ -584,7 +584,7 @@ return `
                 <span class="irm-status" id="irm-status"></span>
                 <div class="irm-btns">
                     <button class="irm-btn irm-cancel" onclick="window.IssueReporter?.close()">Cancel</button>
-                    <button class="irm-btn irm-submit" id="irm-submit-btn" onclick="window.IssueReporter?.submit()">Submit Report</button>
+                    <button class="irm-btn irm-submit" id="irm-submit-btn" onclick="window.IssueReporter?.submit()">Send</button>
                 </div>
             </div>
         </div>

@@ -16,6 +16,8 @@ For agent-side processing (prompt construction, tool execution, response generat
 | **Talk** (lower edge) | Starts a call. While a call starts or runs it is red and says **End**. |
 | **Type** (beside it) | Opens the transcript with the cursor in the message box. |
 | **Wake**, **Mode**, **Hold** (left) | The wake word, the conversation mode, and push-to-talk, described below. |
+| **Settings** (top) | The agent, the voice service and the voice. On a computer also a key to hold while you speak. |
+| Round button (top right) | Settings, connectors, pages, music, a problem to report, sign out. Everything else is under **Advanced**. |
 
 The dot beside "Settings" is grey while nothing runs, green while it listens, yellow while the agent works and light blue while it speaks.
 
