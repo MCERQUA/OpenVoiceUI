@@ -109,8 +109,9 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 - The app now gives its sign-in pass only to its own pages, and only they can ask it for something: an outside website shown
   in the canvas gets no pass and no answer. The server's own event file counts how often one is shown, by its domain only.
 - Where login is required, the desktop, the file explorer and the terminal need the same sign-in as a private page. When
-  the app's frame asks a moment too early, or a phone has just woken up, it waits for the fresh sign-in and opens them
-  without a click. Without login (the self-hosted default) nothing changes.
+  the app's frame asks for one of them, or for any private page, a moment too early or just after a phone woke up, it
+  waits for the fresh sign-in and opens the page without a click, with its query and #... part; the whole app is no
+  longer loaded inside its own frame. Without login (the self-hosted default) nothing changes.
 
 ## [2026.9.29] - 2026-09-29
 

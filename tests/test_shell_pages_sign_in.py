@@ -1,8 +1,8 @@
-"""The desktop, the file explorer and the terminal need the same sign-in as a private page.
+"""Canvas pages asked for without a valid sign-in, and the sign-in the app's own screens need.
 
-With CANVAS_REQUIRE_AUTH on, the signed-in owner gets the page. A frame without a valid sign-in gets a small page of
-its own, which waits for one and loads again; a tab of its own goes to the sign-in and comes back. With the setting
-off (the self-hosted default) the pages are open.
+With CANVAS_REQUIRE_AUTH on, the desktop, the file explorer and the terminal need the same sign-in as a private page.
+A frame without a valid one gets a small page of its own, which waits and loads again; a tab of its own goes to the
+sign-in and comes back. With the setting off (the self-hosted default) the pages are open.
 """
 import json
 import shutil
@@ -10,7 +10,7 @@ import subprocess
 
 import pytest
 
-from services.shell_sign_in import FRAME_PAGE
+from services.waiting_page import FRAME_PAGE, OWN_SCREEN_PAGE
 
 SHELL = ['desktop', 'file-explorer', 'terminal']
 MARK = 'marker-of-the-page-7f3a'
@@ -74,10 +74,10 @@ def test_a_stranger_gets_401_and_nothing_of_the_page(client, name, headers):
 def test_a_frame_gets_the_small_page_and_is_not_sent_elsewhere(client, name):
     for headers in ({'Sec-Fetch-Dest': 'iframe', 'Accept': 'text/html'}, {'Accept': 'text/html'}):
         answer = client.get(f'/pages/{name}.html', headers=headers)
-        assert answer.status_code == 401 and answer.data.decode() == FRAME_PAGE
+        assert answer.status_code == 401 and answer.data.decode() == OWN_SCREEN_PAGE
         assert 'no-store' in answer.headers['Cache-Control'] and 'Location' not in answer.headers
         assert 'Set-Cookie' not in answer.headers
-    assert name not in FRAME_PAGE
+    assert name not in OWN_SCREEN_PAGE
 
 
 @pytest.mark.parametrize('name', SHELL)
@@ -129,11 +129,12 @@ const timers = [];
 const parent = { postMessage: (m, o) => did.posted.push([m.action, o]) };
 global.window = { addEventListener: (type, fn) => { on[type] = fn; }, parent };
 window.top = spec.ontop ? window : parent;
-global.location = { origin, pathname: '/pages/desktop.html', reload: () => did.reloads++,
-                    replace: (u) => { did.replaced = u; } };
+global.location = { origin, pathname: '/pages/report.html', search: '?job=42&t=1', hash: '#part-3',
+                    reload: () => did.reloads++, replace: (u) => { did.replaced = u; } };
 global.history = { state: spec.state || null, replaceState: (s) => { history.state = s; } };
 const say = { set textContent(t) { did.say = t; } };
-const again = { style: { set display(v) { did.shown = v !== 'none'; } } };
+const again = { style: { set display(v) { did.shown = v !== 'none'; } }, hasAttribute: () => !!spec.ownScreen,
+                set href(v) { did.button = v; } };
 global.document = { visibilityState: 'visible', addEventListener: (type, fn) => { on[type] = fn; },
                     getElementById: (id) => (id === 'say' ? say : again),
                     set cookie(v) { did.cookie = v; } };
@@ -199,5 +200,68 @@ def test_it_never_loads_again_without_an_end():
     assert old['reloads'] == 1
 
 
-def test_on_top_it_goes_to_the_sign_in():
-    assert _run('', ontop=True)['replaced'] == '/?redirect=%2Fpages%2Fdesktop.html'
+BACK = '/?redirect=%2Fpages%2Freport.html%3Fjob%3D42%26t%3D1%23part-3'
+
+
+def test_on_top_it_goes_to_the_sign_in_with_the_whole_address():
+    assert _run('', ontop=True)['replaced'] == BACK
+
+
+def test_the_button_leads_back_to_the_page_that_was_wanted():
+    assert _run('')['button'] == BACK
+    assert 'button' not in _run('', ownScreen=True)      # stays the start page
+    assert 'data-start' in OWN_SCREEN_PAGE and '<a id="again" href="/"' in FRAME_PAGE
+
+
+# ── every private page asked for in a frame ─────────────────────────────────────────────────────────────────────
+FRAME = {'Sec-Fetch-Dest': 'iframe', 'Accept': 'text/html,application/xhtml+xml'}
+
+
+@pytest.fixture()
+def private(canvas):
+    (canvas.CANVAS_PAGES_DIR / 'report.html').write_text(f'<html><head></head><body>{MARK}</body></html>')
+    return canvas
+
+
+@pytest.mark.parametrize('headers', [FRAME, {'Sec-Fetch-Dest': 'frame', 'Accept': 'text/html'}, {'Accept': 'text/html'}],
+                         ids=['iframe', 'frame', 'unsaid'])
+def test_a_private_page_in_a_frame_waits_and_says_nothing_about_the_page(client, private, headers):
+    there = client.get('/pages/report.html?job=42', headers=headers)
+    missing = client.get('/pages/no-such-page.html?job=42', headers=headers)
+    for answer in (there, missing):
+        assert answer.status_code == 401 and answer.data.decode() == FRAME_PAGE
+        assert 'no-store' in answer.headers['Cache-Control'] and 'Location' not in answer.headers
+        assert 'Set-Cookie' not in answer.headers
+    assert MARK.encode() not in there.data
+
+
+def test_a_private_page_in_a_tab_keeps_the_way_over_the_sign_in_with_its_query(client, private):
+    from urllib.parse import parse_qs, urlsplit
+    for path, wanted in (('/pages/report.html', '/pages/report.html'),
+                         ('/pages/report.html?job=42&t=1&q=a%26b', '/pages/report.html?job=42&t=1&q=a%26b'),
+                         ('/pages/my%20report.html?x=1', '/pages/my%20report.html?x=1')):
+        answer = client.get(path, headers={'Sec-Fetch-Dest': 'document', 'Accept': 'text/html'})
+        assert answer.status_code == 302, path
+        assert parse_qs(urlsplit(answer.headers['Location']).query)['redirect'] == [wanted], path
+
+
+@pytest.mark.parametrize('method, headers, status', [
+    ('GET', {'Sec-Fetch-Dest': 'iframe'}, 401),                                   # asks for no HTML
+    ('GET', {'Sec-Fetch-Dest': 'iframe', 'Accept': '*/*'}, 401),
+    ('GET', {'Sec-Fetch-Dest': 'empty', 'Accept': 'text/html'}, 302),             # a script's own request
+    ('HEAD', FRAME, 302),
+    ('GET', {'Accept': 'text/html', 'X-Agent-Key': 'not-the-key'}, 302),
+    ('GET', {'Accept': 'text/html', 'Authorization': 'Bearer run-out'}, 302),
+    ('GET', {**FRAME, 'X-Agent-Key': AGENT}, 302),
+])
+def test_other_requests_for_a_private_page_are_answered_as_before(client, private, method, headers, status):
+    answer = client.open('/pages/report.html', method=method, headers=headers)
+    assert answer.status_code == status and answer.data.decode() != FRAME_PAGE and MARK.encode() not in answer.data
+    if status == 302:
+        assert answer.headers['Location'] == '/?redirect=/pages/report.html'
+
+
+def test_the_signed_in_owner_gets_the_private_page_in_the_frame(client, private):
+    client.set_cookie('__session', 'good')
+    answer = client.get('/pages/report.html', headers=FRAME)
+    assert answer.status_code == 200 and MARK.encode() in answer.data

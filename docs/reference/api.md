@@ -420,7 +420,7 @@ Return parsed z-code JSONL session activity as human-readable console lines. Use
 
 Serve a canvas HTML page from the pages directory. Handles authentication (when `CANVAS_REQUIRE_AUTH` is enabled), injects base styles and error bridge scripts, and sets no-cache headers.
 
-With login required, a page that is not public needs a signed-in session, and so do the desktop, the file explorer and the terminal. A frame that asks for one of these three without a valid sign-in gets a short waiting page (401), which opens the page once the app has renewed the sign-in; a browser tab goes to the sign-in and comes back.
+With login required, a page that is not public needs a signed-in session, and so do the desktop, the file explorer and the terminal. A frame that asks for such a page without a valid sign-in gets a short waiting page (401), which opens it once the app has renewed the sign-in; a browser tab goes to the sign-in and comes back.
 
 ### GET /images/\{path\}
 

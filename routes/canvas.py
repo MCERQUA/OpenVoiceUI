@@ -55,7 +55,7 @@ from services.safe_open import (
     read_fd as safe_read_fd, split_rel as safe_split_rel, write_beneath as safe_write_beneath)
 CANVAS_SSE_PORT = int(os.getenv('CANVAS_SSE_PORT', '3030'))
 CANVAS_SESSION_PORT = int(os.getenv('CANVAS_SESSION_PORT', '3002'))
-from services.shell_sign_in import shell_page_answer
+from services.waiting_page import signed_out_page
 from services.events_file import EVENTS_PATH as _EVENTS_PATH  # server-private, not /tmp
 BRAIN_EVENTS_PATH = Path(_EVENTS_PATH)
 # Self-hosted installs: auth is disabled by default. Set CANVAS_REQUIRE_AUTH=true to enable Clerk JWT checks.
@@ -74,8 +74,8 @@ _CANVAS_OPEN_ASSET_EXTS = frozenset({
     'mp3', 'wav', 'ogg', 'oga', 'm4a', 'aac', 'flac', 'opus', 'mp4', 'webm', 'mov', 'm4v', 'vtt',
     'glb', 'gltf', 'wasm', 'webmanifest',
 })
-# The app's own screens, shown in its canvas frame. They need the same sign-in as a private page; without one the
-# frame gets the small waiting page of services/shell_sign_in.py instead of a redirect.
+# The app's own screens, shown in its canvas frame. They need the same sign-in as a private page; without one they,
+# like any private page asked for in a frame, get the small waiting page of services/waiting_page.py.
 _CANVAS_OS_PAGES = frozenset({'desktop.html', 'file-explorer.html', 'terminal.html'})
 
 CATEGORY_KEYWORDS = {
@@ -1347,11 +1347,8 @@ def _page_view_gate(path: str, redirect_html: bool = True):
     user_id = verify_clerk_token(token) if token else None
     if not user_id:
         logger.warning('[canvas-auth] DENIED page=%s (no valid token)', path)
-        if redirect_html and path.lower() in _CANVAS_OS_PAGES:
-            return shell_page_answer(path), None
-        if redirect_html and request.headers.get('Accept', '').startswith('text/html'):
-            return redirect('/?redirect=/pages/' + path), None
-        return ('Unauthorized', 401), None
+        answer = signed_out_page(path.lower() in _CANVAS_OS_PAGES) if redirect_html else None
+        return (('Unauthorized', 401) if answer is None else answer), None
     return None, user_id
 
 

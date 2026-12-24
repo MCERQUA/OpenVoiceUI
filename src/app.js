@@ -3709,7 +3709,8 @@ connectAiradio();
                             new URLSearchParams(window.location.search).get('redirect'),
                             window.location.origin);
                         if (redirectTo) {
-                            window.location.href = redirectTo;
+                            // the browser carried the #... part of the address asked for over to this one
+                            window.location.href = redirectTo.includes('#') ? redirectTo : redirectTo + window.location.hash;
                         }
                     };
 
