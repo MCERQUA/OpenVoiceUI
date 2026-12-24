@@ -98,11 +98,11 @@ body { background: #0a0a0a; color: #e2e8f0; font-family: system-ui, -apple-syste
 .cell .cell-idx input[type=checkbox] { accent-color: #3b82f6; width: 15px; height: 15px; cursor: pointer; }
 .cell .cell-size { color: #64748b; font-family: 'SF Mono', monospace; }
 .cell canvas { width: 100%; height: auto; border-radius: 4px; display: block; background: #fff; cursor: zoom-in; }
-.cell .cell-dl { background: #1e293b; border: 1px solid #334155; color: #93c5fd; padding: 7px 10px; border-radius: 6px; font-size: 12px; cursor: pointer; text-align: center; text-decoration: none; transition: all 0.15s; font-family: inherit; min-height: 34px; display: flex; align-items: center; justify-content: center; }
+.cell .cell-dl { background: #1e293b; border: 1px solid #334155; color: #93c5fd; padding: 7px 10px; border-radius: 6px; font-size: 12px; cursor: pointer; text-align: center; text-decoration: none; transition: all 0.15s; font-family: inherit; min-height: 36px; display: flex; align-items: center; justify-content: center; }
 .cell .cell-dl:hover { background: #1e3a5f; border-color: #3b82f6; }
-.cell .cell-actions { display: flex; gap: 6px; }
-.cell .cell-actions .cell-dl { flex: 1; }
-.cell .cell-save { flex: 1; background: #065f46; border: 1px solid #10b981; color: #d1fae5; padding: 7px 10px; border-radius: 6px; font-size: 12px; cursor: pointer; text-align: center; font-family: inherit; font-weight: 600; transition: all 0.15s; min-height: 34px; }
+.cell .cell-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.cell .cell-actions .cell-dl, .cell .cell-actions .cell-save { flex: 1; min-width: 0; }
+.cell .cell-save { flex: 1; background: #065f46; border: 1px solid #10b981; color: #d1fae5; padding: 7px 10px; border-radius: 6px; font-size: 12px; cursor: pointer; text-align: center; font-family: inherit; font-weight: 600; transition: all 0.15s; min-height: 36px; }
 .cell .cell-save:hover { background: #047857; }
 .cell .cell-save:disabled { opacity: 0.6; cursor: default; background: #064e3b; }
 
