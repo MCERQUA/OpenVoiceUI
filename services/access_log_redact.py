@@ -20,7 +20,8 @@ REDACT_QUERY_PATHS = (
 
 # The server colours the line of every answer that is not 200, so colour codes may stand before the method and
 # after the version. The query is everything up to the last " HTTP/x": decoded, it can hold odd spaces.
-_LINE = re.compile(r'("(?:\x1b\[\d+m)*[A-Z]+ )([^? ]+)\?.*( HTTP/[\d.]+)')
+# Tried at the first quote only (^[^"]*): tried everywhere, a long malformed request line stalls the server.
+_LINE = re.compile(r'^([^"]*"(?:\x1b\[\d+m)*[A-Z]+ )([^? ]+)\?.*( HTTP/[\d.]+)')
 
 
 class _RedactQuery(logging.Filter):

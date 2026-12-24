@@ -9,6 +9,7 @@ these tests never touch the real runtime/ directory.
 
 import io
 import json
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -365,6 +366,12 @@ class TestAccessLogRedact:
             out = self._run(line)
             assert not any(part in out for part in ("Elm", "address=", "lat=", "99.5")), out
             assert f"GET {path}?[redacted] HTTP/1.1" in out
+
+    def test_a_long_bad_line_does_not_stall(self):
+        line = '"' + '"A /?' * 12000 + 'HTTP/x" 400 -'    # no valid version, many places a request line could begin
+        started = time.monotonic()
+        self._run(line)
+        assert time.monotonic() - started < 1.0
 
     def test_proxyfix_rewritten_remote_addr_does_not_make_peer_trusted(self, intake_client):
         # Full request through app.py's ProxyFix: a direct hit sending
