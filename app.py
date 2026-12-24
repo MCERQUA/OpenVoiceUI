@@ -308,12 +308,6 @@ def create_app(config_override: dict = None):
                               # /api/theme/reset were all-method public until 2026-11-27, so anyone
                               # could restyle a tenant's UI; their callers (ThemeManager via the
                               # signed-in SettingsPanel / ProfileSwitcher) carry the __session cookie.
-            '/api/maps/config',  # GET Google-Maps JS API key — canvas iframe pages can't
-                                 # authenticate (window.authFetch not injected there) and the
-                                 # JS key is browser-exposed BY DESIGN (Google Maps JS loads it
-                                 # client-side). Security boundary = HTTP-referrer restriction on
-                                 # the key in Google Cloud (must be *.jam-bot.com). /api/maps/
-                                 # directions (POST, billable server-side calls) stays gated.
         )
         # PRIVATE reads below one of those prefixes: they need the same sign-in or agent key as a write.
         # The prefixes are open for the lists the app shows before sign-in; these are not such lists.
