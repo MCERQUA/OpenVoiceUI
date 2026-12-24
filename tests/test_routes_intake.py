@@ -9,6 +9,7 @@ these tests never touch the real runtime/ directory.
 
 import io
 import json
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -350,6 +351,27 @@ class TestAccessLogRedact:
     def test_other_routes_untouched(self):
         line = '"GET /api/canvas/data/x.json?t=123 HTTP/1.1" 200 -'
         assert "t=123" in self._run(line)
+
+    @pytest.mark.parametrize("path,query", [
+        ("/api/geo/census", "address=12%20Elm%20St"),
+        ("/api/maps/geocode", "address=12%20Elm%20St"),
+        ("/api/maps/roof", "lat=12.5&lng=-99.5"),
+        ("/api/maps/satellite", "lat=12.5&lng=-99.5&zoom=20"),
+    ])
+    def test_no_address_or_place_in_the_line(self, path, query):
+        request_line = f"GET {path}?{query}\u00a0Elm HTTP/1.1"    # a no-break space arrives decoded
+        for line in (f'"{request_line}" 200 -',
+                     f'"\x1b[31m\x1b[1m{request_line}\x1b[0m" 400 -',    # coloured, as for every other answer
+                     f'"\x1b[35m\x1b[1m{request_line}\x1b[0m" 502 -'):
+            out = self._run(line)
+            assert not any(part in out for part in ("Elm", "address=", "lat=", "99.5")), out
+            assert f"GET {path}?[redacted] HTTP/1.1" in out
+
+    def test_a_long_bad_line_does_not_stall(self):
+        line = '"' + '"A /?' * 12000 + 'HTTP/x" 400 -'    # no valid version, many places a request line could begin
+        started = time.monotonic()
+        self._run(line)
+        assert time.monotonic() - started < 1.0
 
     def test_proxyfix_rewritten_remote_addr_does_not_make_peer_trusted(self, intake_client):
         # Full request through app.py's ProxyFix: a direct hit sending

@@ -330,6 +330,7 @@
  "games_api": "fs-caller-path",
  "games_stats_api": "fs-fixed",
  "games_systems_api": "fs-fixed",
+ "geo.census_lookup": "no-fs",
  "get_hume_token": "no-fs",
  "get_public_config": "no-fs",
  "get_version": "exec",

@@ -45,6 +45,8 @@ ENDPOINT_RATE_LIMITS = {
     'maps.maps_geocode':             '30/minute;500/day',
     'maps.maps_roof':                '20/minute;200/day',
     'maps.maps_satellite':           '60/minute;500/day',
+    # Free, but a public service: the day value stops a loop from hammering it.
+    'geo.census_lookup':             '30/minute;500/day',
 }
 
 
