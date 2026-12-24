@@ -1,0 +1,203 @@
+"""The desktop, the file explorer and the terminal need the same sign-in as a private page.
+
+With CANVAS_REQUIRE_AUTH on, the signed-in owner gets the page. A frame without a valid sign-in gets a small page of
+its own, which waits for one and loads again; a tab of its own goes to the sign-in and comes back. With the setting
+off (the self-hosted default) the pages are open.
+"""
+import json
+import shutil
+import subprocess
+
+import pytest
+
+from services.shell_sign_in import FRAME_PAGE
+
+SHELL = ['desktop', 'file-explorer', 'terminal']
+MARK = 'marker-of-the-page-7f3a'
+AGENT = 'agent-key-shell-pages'
+TS = 1709510400
+
+
+@pytest.fixture()
+def canvas(tmp_path, monkeypatch):
+    import routes.canvas as canvas
+    import services.canvas_versioning as cv
+    root = tmp_path / 'canvas-pages'
+    (root / '.versions').mkdir(parents=True)
+    for name in SHELL:
+        html = f'<html><head></head><body>{MARK}<img src="{name}-picture.png"></body></html>'
+        (root / f'{name}.html').write_text(html)
+        (root / f'{name}-picture.png').write_bytes(b'picture-bytes')
+        (root / '.versions' / f'{name}.{TS}.html').write_text(f'<html>{MARK} old</html>')
+    manifest = tmp_path / 'canvas-manifest.json'
+    manifest.write_text(json.dumps({'pages': {'desktop': {'filename': 'desktop.html', 'is_public': False}}}))
+    monkeypatch.setattr(canvas, 'CANVAS_PAGES_DIR', root)
+    monkeypatch.setattr(canvas, 'CANVAS_MANIFEST_PATH', manifest)
+    monkeypatch.setattr(canvas, '_manifest_cache', {'data': None, 'mtime': 0})
+    monkeypatch.setattr(canvas, 'CANVAS_REQUIRE_AUTH', True)
+    monkeypatch.setattr(cv, 'CANVAS_PAGES_DIR', root)
+    monkeypatch.setenv('AGENT_API_KEY', AGENT)
+    import services.auth as auth
+    monkeypatch.setattr(auth, 'verify_clerk_token', lambda token: 'user_owner' if token == 'good' else None)
+    return canvas
+
+
+@pytest.fixture()
+def client(canvas):
+    from app import create_app
+    app, _ = create_app(config_override={'TESTING': True, 'RATELIMIT_ENABLED': False})
+    if 'canvas' not in app.blueprints:
+        app.register_blueprint(canvas.canvas_bp)
+    return app.test_client()
+
+
+def _spellings(name):
+    return [f'/pages/{name}.html', f'/pages/{name}.html?t=1', f'/pages/{name.title()}.html', f'/pages/{name.upper()}.HTML',
+            f'/pages/{name}%2ehtml', f'/pages//{name}.html', f'/pages/{name}.html.',
+            f'/pages/{name}', f'/pages/./{name}.html', f'/pages/{name}.html/']
+
+
+@pytest.mark.parametrize('name', SHELL)
+@pytest.mark.parametrize('headers', [{'Sec-Fetch-Dest': 'iframe'}, {}, {'Sec-Fetch-Dest': 'empty'}],
+                         ids=['frame', 'unsaid', 'fetch'])
+def test_a_stranger_gets_401_and_nothing_of_the_page(client, name, headers):
+    for path in _spellings(name):
+        answer = client.get(path, headers=headers, follow_redirects=True)
+        assert answer.status_code == 401, (path, answer.status_code)
+        assert MARK.encode() not in answer.data, path
+    # two slashes in front name no address of the app (a web server in front usually merges them first)
+    leading = client.get(f'http://localhost//pages/{name}.html', headers=headers, follow_redirects=True)
+    assert leading.status_code in (401, 404) and MARK.encode() not in leading.data
+
+
+@pytest.mark.parametrize('name', SHELL)
+def test_a_frame_gets_the_small_page_and_is_not_sent_elsewhere(client, name):
+    for headers in ({'Sec-Fetch-Dest': 'iframe', 'Accept': 'text/html'}, {'Accept': 'text/html'}):
+        answer = client.get(f'/pages/{name}.html', headers=headers)
+        assert answer.status_code == 401 and answer.data.decode() == FRAME_PAGE
+        assert 'no-store' in answer.headers['Cache-Control'] and 'Location' not in answer.headers
+        assert 'Set-Cookie' not in answer.headers
+    assert name not in FRAME_PAGE
+
+
+@pytest.mark.parametrize('name', SHELL)
+def test_a_tab_of_its_own_goes_to_the_sign_in_and_comes_back(client, name):
+    answer = client.get(f'/pages/{name}.html', headers={'Sec-Fetch-Dest': 'document', 'Accept': 'text/html'})
+    assert answer.status_code == 302 and answer.headers['Location'] == f'/?redirect=/pages/{name}.html'
+
+
+@pytest.mark.parametrize('name', SHELL)
+def test_the_signed_in_owner_gets_the_page_and_its_pictures(client, name):
+    picture = f'/pages/{name}-picture.png'
+    assert client.get(picture).status_code == 401
+    client.set_cookie('__session', 'good')
+    page = client.get(f'/pages/{name}.html', headers={'Sec-Fetch-Dest': 'iframe'})
+    assert page.status_code == 200 and MARK.encode() in page.data
+    assert any(c.startswith('ovu_canvas_assets=') for c in page.headers.getlist('Set-Cookie'))
+    # the sign-in runs out a minute later: the pictures still load with what the page view set
+    client.set_cookie('__session', 'run-out')
+    cookie = next(c for c in page.headers.getlist('Set-Cookie') if c.startswith('ovu_canvas_assets='))
+    client.set_cookie('ovu_canvas_assets', cookie.split(';')[0].split('=', 1)[1], path='/pages/')
+    assert client.get(picture).data == b'picture-bytes'
+
+
+@pytest.mark.parametrize('name', SHELL)
+def test_the_version_history_follows_the_page(client, name):
+    for url in (f'/api/canvas/versions/{name}', f'/api/canvas/versions/{name}/{TS}'):
+        refused = client.get(url, headers={'Accept': 'text/html'})
+        assert refused.status_code == 401 and MARK.encode() not in refused.data, url
+        assert client.get(url, headers={'X-Agent-Key': AGENT}).status_code == 200, url
+        client.set_cookie('__session', 'good')
+        assert client.get(url).status_code == 200, url
+        client.delete_cookie('__session')
+
+
+@pytest.mark.parametrize('name', SHELL)
+def test_self_hosted_stays_open(client, canvas, monkeypatch, name):
+    monkeypatch.setattr(canvas, 'CANVAS_REQUIRE_AUTH', False)
+    for path in (f'/pages/{name}.html', f'/pages/{name}-picture.png', f'/api/canvas/versions/{name}/{TS}'):
+        assert client.get(path).status_code == 200, path
+
+
+# ── the small page itself, run in node with a stubbed window ────────────────────────────────────────────────────
+HARNESS = r"""
+const origin = 'https://app.example';
+const spec = JSON.parse(process.argv[1]);
+const did = { posted: [], waits: [], reloads: 0, replaced: null, shown: false, say: '', looks: 0, cookie: '' };
+const on = {};
+const timers = [];
+const parent = { postMessage: (m, o) => did.posted.push([m.action, o]) };
+global.window = { addEventListener: (type, fn) => { on[type] = fn; }, parent };
+window.top = spec.ontop ? window : parent;
+global.location = { origin, pathname: '/pages/desktop.html', reload: () => did.reloads++,
+                    replace: (u) => { did.replaced = u; } };
+global.history = { state: spec.state || null, replaceState: (s) => { history.state = s; } };
+const say = { set textContent(t) { did.say = t; } };
+const again = { style: { set display(v) { did.shown = v !== 'none'; } } };
+global.document = { visibilityState: 'visible', addEventListener: (type, fn) => { on[type] = fn; },
+                    getElementById: (id) => (id === 'say' ? say : again),
+                    set cookie(v) { did.cookie = v; } };
+global.setTimeout = (fn, ms) => { timers.push(fn); did.waits.push(ms); };
+global.fetch = async (url, opts) => { did.looks++; did.method = opts.method; return { ok: did.looks >= (spec.okAt || 99) }; };
+"""
+
+
+def _run(script_after, **spec):
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('node is not installed')
+    body = FRAME_PAGE.split('<script>')[1].split('</script>')[0]
+    program = (HARNESS + body + '\n(async () => {\n'
+               'const tick = async () => { const fn = timers.shift(); if (fn) fn(); await null; await null; };\n'
+               + script_after + '\nconsole.log(JSON.stringify(did));\n})();')
+    done = subprocess.run([node, '-e', program, json.dumps(spec)], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout.strip().splitlines()[-1])
+
+
+def test_it_asks_the_app_and_offers_the_sign_in_only_after_three_tries():
+    early = _run('await tick(); await tick();')
+    assert early['posted'][0] == ['request-auth-token', 'https://app.example']
+    assert early['shown'] is False and early['say'] == ''
+    third = _run('await tick(); await tick(); await tick();')
+    assert third['shown'] is True and third['say'] == 'Please sign in again.'
+    assert third['waits'][:3] == [1000, 2000, 4000]
+
+
+def test_it_stops_looking_after_about_two_minutes():
+    did = _run('for (let i = 0; i < 30; i++) await tick();')
+    assert did['waits'] == [1000, 2000, 4000, 8000, 16000, 32000, 64000]
+    assert (did['looks'], did['method'], did['reloads']) == (7, 'HEAD', 0)
+
+
+def test_it_loads_again_when_the_page_opens_now():
+    did = _run('for (let i = 0; i < 6; i++) await tick();', okAt=5)     # the cookie was renewed later
+    assert did['reloads'] == 1
+
+
+def test_a_fresh_sign_in_from_the_app_loads_the_page_without_a_click():
+    did = _run("on.message({ origin, source: parent, data: { type: 'auth-token', token: 't1' } });")
+    assert did['reloads'] == 1 and did['cookie'].startswith('__session=t1; path=/')
+
+
+@pytest.mark.parametrize('message', [
+    "{ origin: 'https://elsewhere.example', source: parent, data: { type: 'auth-token', token: 't' } }",
+    "{ origin, source: {}, data: { type: 'auth-token', token: 't' } }",
+    "{ origin, source: parent, data: { type: 'something-else', token: 't' } }",
+])
+def test_nobody_else_can_hand_it_a_sign_in(message):
+    did = _run(f'on.message({message});')
+    assert did['reloads'] == 0 and did['cookie'] == ''
+
+
+def test_it_never_loads_again_without_an_end():
+    state = {'passLoads': 4, 'passAt': 9_999_999_999_999}
+    did = _run("on.message({ origin, source: parent, data: { type: 'auth-token', token: 't1' } });", state=state)
+    assert did['reloads'] == 0 and did['shown'] is True
+    old = _run("on.message({ origin, source: parent, data: { type: 'auth-token', token: 't1' } });",
+               state={'passLoads': 4, 'passAt': 1})
+    assert old['reloads'] == 1
+
+
+def test_on_top_it_goes_to_the_sign_in():
+    assert _run('', ontop=True)['replaced'] == '/?redirect=%2Fpages%2Fdesktop.html'
