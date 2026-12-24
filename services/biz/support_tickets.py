@@ -34,7 +34,7 @@ def read_support_tickets(store) -> tuple[str, dict[str, Any] | None, str | None]
         raw_text = anc.read_text(encoding='utf-8')
     except FileNotFoundError:
         return 'missing', None, 'Support tickets have not been published for this business yet'
-    except (UnsafePath, OSError) as exc:
+    except (UnsafePath, OSError, UnicodeDecodeError) as exc:
         return 'refused', None, f'Support tickets slice refused: {exc}'
 
     try:
