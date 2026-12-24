@@ -73,11 +73,13 @@ def shuffled():
         return dict(zip(SEEDS, ex.map(run, SEEDS)))
 
 
-def _longest(flags):
-    best = now = 0
-    for f in flags:
-        now = now + 1 if f else 0
-        best = max(best, now)
+def _longest(off, most):
+    """the most frames in a row further off than `most`, one after the other getting less. (The elbow is braked and takes its time for half a
+    turn; when the pose turns again while it is still at it, a new way begins, not a longer one)"""
+    best = now = was = 0
+    for x in off:
+        now = 0 if x <= most else 1 if x > was + most else now + 1
+        best, was = max(best, now), x
     return best
 
 
@@ -85,7 +87,7 @@ def test_a_big_turn_leaves_no_trace_in_the_next_move(shuffled):
     # the hand shown is the one a layer without a memory would show, but for the moment it takes to get there
     for seed, r in shuffled.items():
         for side in (0, 1):
-            assert _longest([x[side] > 40 for x in r["fresh"]]) <= 6, (seed, side)
+            assert _longest([x[side] for x in r["fresh"]], 40) <= 6, (seed, side)
 
 
 def test_a_second_pass_changes_nothing_when_nothing_was_moved(runs):

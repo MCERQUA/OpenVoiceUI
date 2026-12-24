@@ -255,7 +255,7 @@ export class BodyLayer {
       }
       const c = Math.max(cu, pt * 0.8); this.local(B[s + 'HandThumb2'], X, c * 26); this.local(B[s + 'HandThumb3'], X, c * 34);
     }
-    const g = rig.snapping; if (g) { g[i].ck = P[k + 'ck'] * w; g[i].rl = P[k + 'rl'] * w; }      // a finger snap: grips.js bends the fingers
+    const g = rig.snapping; if (g) { g[i].ck = P[k + 'ck'] * w; g[i].rl = P[k + 'rl'] * w; g[i].lo = P[k + 'lo'] * w; }      // a finger snap, a loose hand: grips.js bends the fingers
     up.updateMatrixWorld(true);
   }
 }

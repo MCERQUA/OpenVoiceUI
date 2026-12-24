@@ -1902,6 +1902,69 @@ def _push_client_seen(user_id, visible_at, now):
     return not _push_user_is_operator(user_id)
 
 
+# push id -> (Clerk user id it was sent to, queue the browser's answer goes into)
+_push_ack_waiters: dict = {}
+
+
+def push_app_control(user_id, push_id, text, speak=True, timeout=5.0):
+    """Let an agent act in ONE window of this user, outside a turn, and learn what really happened.
+
+    Tags in `text` run in the browser (src/core/appControl.js); the words around them are shown and
+    spoken once the tags have worked. The newest window in view gets it, else the newest one open.
+    -> {"result": "delivered" | "app not open" | "cannot tell" | "failed", "note": ..., "why": ...}
+    "delivered" comes from the browser alone, never from having put a frame on a socket."""
+    now = time.monotonic()
+    with _push_clients_lock:
+        mine = [(ws, q) for ws, q in _push_clients.items() if user_id and _push_client_user.get(ws) == user_id]
+        seen = [(ws, q) for ws, q in mine
+                if now - _push_client_visible.get(ws, float("-inf")) <= _PUSH_VISIBLE_TTL_S]
+    if not mine:
+        return {"result": "app not open"}
+    window = (seen or mine)[-1][1]
+    tag = re.compile(r"\[[A-Z_]+(?::[^\[\]]*)?\]")
+    tags = "".join(tag.findall(text))
+    words = re.sub(r"\s+", " ", tag.sub(" ", text)).strip()
+
+    def ask(frame):
+        answers = queue.Queue()
+        with _push_clients_lock:
+            _push_ack_waiters[push_id] = (user_id, answers)
+        try:
+            window.put_nowait(json.dumps({**frame, "id": push_id, "ts": time.time()}))
+            # making the voice may have used the time up already: the window still gets a moment to answer
+            got = answers.get(timeout=max(1.5, timeout - (time.monotonic() - now)))
+        except queue.Empty:
+            return {"result": "cannot tell"}
+        finally:
+            with _push_clients_lock:
+                _push_ack_waiters.pop(push_id, None)
+        out = {k: str(got[k])[:300] for k in ("note", "why") if got.get(k)}
+        return {"result": "delivered" if got.get("ok") is True else "failed", **out}
+
+    def say(**extra):
+        audio = None
+        try:
+            audio = _generate_tts_b64(words, **_push_tts_args())
+        except Exception as e:
+            logger.warning(f"App control: TTS failed ({e.__class__.__name__}), text only")
+        return {"type": "proactive_message", "text": words, "audio": audio, "sessionKey": None, **extra}
+
+    if not tags:
+        if not speak or not words:
+            return {"result": "failed", "why": "another agent is chosen in the app, so the words were left out"
+                    if words else "nothing to do"}
+        return ask(say(ack=True))
+    out = ask({"type": "app_control", "text": tags})
+    if words and out["result"] == "delivered":
+        if speak:
+            threading.Thread(target=lambda: window.put_nowait(json.dumps(
+                {**say(), "id": f"{push_id}-words", "ts": time.time()})), daemon=True).start()
+        else:
+            out["note"] = f"{out.get('note', '')}; the words were left out, another agent is chosen in the app".lstrip("; ")
+    logger.info(f"App control {push_id}: {out['result']} ({len(mine)} windows, {len(seen)} in view)")
+    return out
+
+
 def _handle_push_client_frame(ws, msg):
     """Take one frame a browser sent on a push-registered socket. True if used."""
     try:
@@ -1910,6 +1973,12 @@ def _handle_push_client_frame(ws, msg):
         return False
     if isinstance(data, dict) and data.get("type") == "visibility":
         _set_push_client_visible(ws, data.get("visible") is True)
+        return True
+    if isinstance(data, dict) and data.get("type") == "push_ack":
+        with _push_clients_lock:
+            user_id, answers = _push_ack_waiters.get(str(data.get("id"))) or (None, None)
+            if answers is not None and _push_client_user.get(ws) == user_id:
+                answers.put_nowait(data)
         return True
     return False
 

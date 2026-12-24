@@ -66,6 +66,22 @@ export class PushChannel {
         this._openedAt = null;
         this._cancelReport = null;
         this._readyCount = 0;
+        this._clockGap = Infinity;   // smallest (our clock - server clock) seen, in seconds
+    }
+
+    // Tell the server what a frame that asked for it did (server.py push_app_control).
+    ack(id, result) {
+        if (!id || !this.connected || !this.ws) return false;
+        try {
+            this.ws.send(JSON.stringify({ ...result, type: 'push_ack', id }));
+            return true;
+        } catch (e) { return false; /* socket closing: the server says "cannot tell" */ }
+    }
+
+    // A frame that waited in a sleeping laptop's socket must not act minutes later.
+    isLate(ts, maxS = 10) {
+        return typeof ts === 'number' && Number.isFinite(this._clockGap)
+            && this.now() / 1000 - ts - this._clockGap > maxS;
     }
 
     start() {
@@ -127,7 +143,8 @@ export class PushChannel {
             let data;
             try { data = JSON.parse(event.data); } catch (e) { return; }
             if (!data) return;
-            if (data.type === 'proactive_message') this.onPush(data);
+            if (typeof data.ts === 'number') this._clockGap = Math.min(this._clockGap, this.now() / 1000 - data.ts);
+            if (data.type === 'proactive_message' || data.type === 'app_control') this.onPush(data);
             else if (data.type === 'song_job') this.onSongJob(data);
             // Sent once the server has registered this socket: from here on no frame
             // is missed, so this is the moment to ask what is already running.

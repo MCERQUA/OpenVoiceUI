@@ -17,8 +17,10 @@
  *          { at      the place (contact.js ANCHORS);  far: the one on the other side
  *            part    what touches it (contact.js PARTS);  gap: cm in front of the surface;  off: cm along it [outward, up, out of the surface]
  *            f, p    where the fingers point and the palm faces, seen from that surface [outward, up, out of it] (p default: onto it)
+ *            free    not touching it, only carried along with it
  *            level   1 = held upright, whatever the head does;  grip: the shape of the hand (grips.js);  el: elbow, 0 tucked .. 1 raised }
  *          `pre` and `pul` are then the way there and the bounce, seen from that place: it is reached exactly on the word
+ *   way    (u) how far the hand goes back along `pre` while it is held
  *   pair   both hands on each other: { at, off, f, tilt, cross, grip }  cross: degrees between the hands, tilt: how far the lower palm looks up
  * Finger shapes go to fingers() below: the two finger channels of a Pose cannot count to two.
  */
@@ -29,6 +31,29 @@ const osc = (u, hz) => Math.sin(u * PI2 * hz);
 
 /** two hands in prayer: flat on each other from the heel of the hand to the fingertips, fingers up, thumbs towards the chest */
 export const PRAY = { at: 'chest', off: [0, -1, 12], f: [0, 1, 0.7], tilt: 0, cross: 0, grip: 'press', heel: 18, on: [0, 5, 3.5], el: 0.1 };
+/** hands stacked: flat, palms down, lying across each other in front of his stomach; the pile climbs from there */
+export const STACK = { stack: true, at: 'belly', off: [0, -4, 15], f: [0.8, 0, 0.6], grip: 'flat', el: 0.4 };
+const STEP = 0.46, GO = 0.34, STEPS = 5;      // (seconds from landing to landing when there is no beat, seconds a hand is on its way, landings: an odd number)
+/** when landing n is: the first with the word, the second `first` seconds after it, every S seconds from there */
+const landing = (n, first, S) => (n < 1 ? n * S : first + (n - 1) * S);
+/** How long after the word (x = now, seconds after it) the second hand lands, so that it and all that follow fall on beats: bt = the beat now, spb = seconds per beat as he counts
+ *  it (choreo.js: a fast song by every other beat). Never so soon that the first one is not seen lying there */
+export const onBeat = (x, bt, spb) => x + (Math.ceil(bt + (GO + 0.1 - x) / spb - 1e-6) - bt) * spb;
+/** The stack x seconds after the first hand landed: at every landing the lower hand has slid out and gone round and lies on top, still until the next one.
+ *  h = the hand that lands first; first, S: see landing(). Writes r.lev (hands above the bottom) and r.aside (m beside the pile). */
+export function stackAt(r, x, h, first = STEP, S = STEP) {
+  const at = x <= 0 ? x / S : x < first ? x / first : 1 + (x - first) / S;      // counted in landings
+  for (let i = 0; i < 2; i++) {
+    const odd = i === h ? 0 : 1, n = Math.min(STEPS - 1 - odd, 2 * Math.ceil((at - odd) / 2 - 1e-6) + odd), last = n - 2, p = n < 0 ? 0 : clamp((x - (landing(n, first, S) - GO)) / GO, 0, 1);
+    const from = last < 0 ? (odd ? 0 : 2.6) : last + 1, to = n < 0 ? from : n + 1, up = sm((p - 0.22) / 0.45), dn = sm((p - 0.72) / 0.28), top = to + 0.9;
+    r.lev[i] = from < to ? from + (top - from) * up - (top - to) * dn : from + (to - from) * sm(p); r.aside[i] = 0.17 * (last < 0 && !odd ? 1 - sm(p / 0.85) : Math.pow(Math.sin(Math.PI * Math.min(1, p * 1.12)), 0.8) * (p * 1.12 < 1 ? 1 : 0));
+  }
+}
+/** blasts in a bar of four: [beat, how long] */
+const BLASTS = [[0, 0.2], [1, 0.2], [2, 1.2]];
+/** how far the cord of the horn is pulled at beat b (0..1), spb = seconds per beat: a short jerk that is down on the beat (it starts early: the arm trails 50 ms behind), held as long as it blows */
+export function blast(b, spb) { b = ((b + 0.5) % 4 + 4) % 4 - 0.5; let k = 0; for (const [at, len] of BLASTS) { const t = (b - at) * spb; k = Math.max(k, sm((t + 0.22) / 0.17) * (1 - sm((t - Math.max(0.08, len * spb)) / 0.24))); } return k; }
+
 /** a clap: one hand is held out, palm a little up, the other strikes across it */
 export const CLAP = { at: 'chest', off: [0, -5, 18], f: [0, 0.62, 0.78], tilt: 16, cross: 32, grip: 'flat', el: 0.25 };
 /** How far a clapping hand is from the other one (share of its swing), x seconds after the clap (before it: negative), P seconds between claps, k = 0..1 how
@@ -46,6 +71,13 @@ export function snapAt(o, h, x, P) {
   o[h + 'ck'] = x < 0 ? ck * (1 - rl) : 0; o[h + 'rl'] = rl;
 }
 
+/** talking, shown with one hand: the open hand comes from his mouth outward in small beats, as words do, no two gaps alike. Seconds after the word -> share
+ *  of the way back to the mouth */
+const WORDS = [[0, 0], [0.31, 0.1], [0.52, 0.28], [0.97, 0], [1.21, 0.2], [1.62, 0.05]];
+function outward(u) { if (u <= 0) return 0; let i = 0; while (i < WORDS.length - 1 && WORDS[i + 1][0] <= u) i++; const A = WORDS[i], B = WORDS[Math.min(i + 1, WORDS.length - 1)]; if (A === B) return A[1]; const p = (u - A[0]) / (B[0] - A[0]), go = clamp(1 - 0.13 / (B[0] - A[0]), 0.3, 0.9), top = 0.62; return p < go ? A[1] + (top - A[1]) * sm(p / go) : top + (B[1] - top) * Math.pow((p - go) / (1 - go), 1.6); }
+
+/** shapes with a joint for joint twin in grips.js: five curls cannot say how two fingers stand to each other */
+const EXACT = { horns: 'horns' };
 /** the counting shapes: beside their open fingers the thumb lies across the palm (limbs.js turns it there). The sign says so itself; read off
  *  the finger joints it came out different after every dance, and flat hands took it for a count */
 const THUMB_ACROSS = { two: 1, three: 1, four: 1 };
@@ -86,7 +118,7 @@ export const HANDS = {
   up: { pre: [0, -0.3, 0.08], pul: [0, -0.07, 0], hold: 0.5, drop: 0.17, f(o, a, b, m, k) { H(o, a, 0.19, 0.23 + 0.09 * k, 0.17, 0.55, 0, 0, 1, 0.08, 1, 0.05, 'one'); o.hx -= 8; o.hz += 3 * m; o[a === 'L_' ? 'shl' : 'shr'] += 6; o.s1z -= 2 * m; } },
   grow: { pre: [-0.06, -0.12, 0], pul: [0, 0.03, 0], hold: 0.7, drop: 0.3, soft: true, f(o, a, b, m, k, u, p) { H(o, a, 0.13, -0.24 + 0.27 * sm(p) * k, 0.33, 0.35, 0, 1, 0.1, -0.1, 0.15, 1, 'open'); o.hx -= 5 * p; o.s2x -= 3 * p; } },
   lift: { two: true, pre: [0, -0.13, 0.02], pul: [0, 0.03, 0], hold: 0.6, drop: 0.26, soft: true, f(o, a, b, m, k, u, p) { const y = -0.27 + 0.17 * sm(p) + 0.006 * osc(u, 7); both(o, -0.02, y, 0.35, 0.3, 0, 1, 0.1, -0.15, 0.1, 1, 'claw'); o.py -= 0.03 * (1 - p); o.s1x += 5 * (1 - p); o.hx += 3; o.shl += 4; o.shr += 4; } },
-  stack: { two: true, pre: [0, 0.14, 0], pul: [0, 0.09, 0], hold: 0.6, f(o, a, b, m, k, u, p) { const s = 0.07 + 0.12 * sm(p) * k; H(o, a, mid(0.02), -0.25 + s + 0.05, 0.32, 0.55, 0, -1, 0, -1, 0, 0.35, 'flat'); H(o, b, mid(0.02), -0.33 + s - 0.02, 0.34, 0.5, 0, -1, 0, -1, 0, 0.35, 'flat'); o.hx += 3; } },
+  stack: { two: true, pair: STACK, pre: [0, 0.14, 0], pul: [0, 0.09, 0], hold: 0.6, f(o, a, b, m, k, u, p) { const s = 0.07 + 0.12 * sm(p) * k; H(o, a, mid(0.02), -0.25 + s + 0.05, 0.32, 0.55, 0, -1, 0, -1, 0, 0.35, 'flat'); H(o, b, mid(0.02), -0.33 + s - 0.02, 0.34, 0.5, 0, -1, 0, -1, 0, 0.35, 'flat'); o.hx += 3; } },
   down: { pre: [0, 0.22, 0.02], pul: [0, 0.06, 0], hold: 0.45, f(o, a, b, m, k) { H(o, a, 0.11, -0.34, 0.27, 0.35, 0.2, 0, -1, 0, -1, 0.35, 'one'); o.hx += 9; o.py -= 0.02 * k; o.hz += 2 * m; } },
   press: { two: true, pre: [0, 0.15, 0], pul: [0, 0.03, 0], hold: 0.6, drop: 0.32, soft: true, f(o, a, b, m, k, u, p) { both(o, 0.09, -0.24 - 0.07 * sm(p), 0.34, 0.45, 0, -1, 0.1, 0, 0.12, 1, 'flat'); o.py -= 0.012; o.hx += 4; } },
   here: { two: true, pre: [0.02, 0.17, 0], pul: [0, 0.07, 0], hold: 0.45, f(o, a, b, m, k) { both(o, 0.02, -0.33, 0.31, 0.4, 0, 0.3, -1, -0.15, -1, 0.5, 'one'); o.hx += 5; o.py -= 0.022 * k; o.s2x += 3; } },
@@ -109,7 +141,7 @@ export const HANDS = {
   listen: { pre: [0.12, -0.1, 0.05], pul: [0.03, 0, 0], hold: 0.6, drop: 0.2, on: { a: { at: 'ear', part: 'indexSide', gap: 0.5, off: [0, 0, 3], f: [0.05, 1, -0.4], p: [-0.8, 0, 0.4], grip: 'ear', el: 0.9 } }, f(o, a, b, m, k, u) { const e = sm((u - 0.5) / 0.45); H(o, a, 0.1, 0.2, 0.08, 0.9, -0.35, -0.1, 0.95, -0.2, 1, 0.05, 'cup'); o.hz += (6 + 4 * e) * m; turn(o, -m, 7, 14 + 3 * e); o.pz += 0.02 + 0.015 * e; o.s1x += 3 + 2.5 * e; o.s1z -= 2 * e * m; } },
   look: { pre: [0.12, -0.12, -0.03], pul: [0, 0.02, -0.05], hold: 0.5, drop: 0.2, f(o, a, b, m) { H(o, a, 0.17, 0.02, 0.42, 0.7, -0.35, 0.1, -0.9, -0.75, 0.85, -0.55, 'vee'); o.hx += 2; o.pz += 0.015; } },
   hush: { pre: [0.1, -0.12, 0.05], hold: 0.6, drop: 0.24, soft: true, on: { a: { at: 'mouth', part: 'indexSide', gap: 1.6, off: [0, 1.6, 0], f: [0.05, 1, 0.15], p: [-1, 0, 0.8], level: 1, grip: 'shh', el: 0.5 } }, f(o, a, b, m) { H(o, a, mid(0.02), 0.09, 0.36, 0.3, -0.85, 0, -0.45, 0, 1, 0, 'one'); o.hx += 4; o.py -= 0.015; o.shl += 4; o.shr += 4; } },
-  talk: { pre: [0.02, 0.02, -0.08], pul: [0, 0.02, -0.03], hold: 0.45, drop: 0.16, f(o, a, b, m, k, u) { H(o, a, 0.12, 0.0, 0.41, 0.6, -0.2, -0.95, 0.1, 0.55, 0.45, 0.7, osc(u, 3.2) > 0 ? 'zero' : 'flat'); o.hy -= 4 * m; } },
+  talk: { pre: [-0.09, 0.1, -0.08], hold: 0.6, drop: 0.2, on: { a: { at: 'mouth', part: 'palm', free: true, off: [18, -21, 17], f: [0.4, 0.12, 0.9], p: [-0.35, 0.92, 0.1], grip: 'loose', el: 0.45 } }, way: outward, f(o, a, b, m, k, u) { H(o, a, 0.03, -0.1, 0.42, 0.45, -0.35, 0.92, 0.1, 0.35, 0.12, 0.9, 'loose'); o.hy -= 4 * m; o.hx += 2; o.pz += 0.01; } },
   phone: { pre: [0.1, -0.16, 0.08], hold: 0.65, drop: 0.2, f(o, a, b, m) { H(o, a, 0.16, 0.11, 0.19, 0.6, -1, 0, 0.1, -0.12, 0.72, 0.6, 'phone'); o.hz += 9 * m; o.hy += 4 * m; } },
   mic: { pre: [0.06, -0.12, -0.03], pul: [0, -0.02, 0], hold: 0.6, drop: 0.18, f(o, a, b, m) { H(o, a, mid(0.06), -0.02, 0.4, 0.5, -0.85, 0, -0.5, -0.45, 0.6, 0.1, 'fist'); o.hx -= 4; o.s2x -= 3; } },
   sleep: { pre: [0.1, -0.14, 0.08], hold: 0.7, drop: 0.3, soft: true, f(o, a, b, m) { H(o, a, 0.2, 0.15, 0.14, 0.5, -1, 0.1, 0, 0.25, 1, 0.1, 'flat'); o.hz -= 11 * m; o.hx += 5; o.s2z -= 2 * m; } },
@@ -206,7 +238,7 @@ export const HANDS = {
   pullDown: { pre: [0.13, 0.3, -0.04], pul: [0, 0.03, 0], drop: 0.22, f(o, a, b, m, k, u, p) { H(o, a, 0.04, -0.15 - 0.05 * p + 0.004 * osc(u, 9), 0.29, 0.45, 0, 0, -1, -0.15, 1, 0.1, 'fist'); o.hx += 4 - 8 * p; o.s2x += 4; o.py -= 0.02 * p; o.hz -= 4 * m; } },
   sideHand: { pre: [0.02, 0.1, 0.02], pul: [0, 0.035, 0], drop: 0.28, soft: true, f(o, a, b, m, k, u) { H(o, a, 0.1, -0.21, 0.35, 0.35, -0.6, 0.65, 0, -0.05, 0.15, 1, 'loose'); o.hz += 3 * m; turn(o, m, 3, 4); } },
   // ── rock and country ──
-  horns: { pre: [0, -0.24, 0.05], pul: [0, -0.08, 0], drop: 0.15, hold: 0.55, f(o, a, b, m, k) { H(o, a, 0.2, 0.17 + 0.08 * k, 0.22, 0.5, 0, 0, 1, 0.08, 1, 0.05, 'horns'); o.hx += 4; o.hz += 4 * m; o[a === 'L_' ? 'shl' : 'shr'] += 5; } },
+  horns: { pre: [0, -0.24, 0.05], pul: [0, -0.08, 0], drop: 0.15, hold: 0.55, f(o, a, b, m, k, u) { const s = u < 0 ? 0 : Math.sin(u * PI2 * 3.6) * Math.exp(-u * 1.8); H(o, a, 0.2 + 0.035 * s, 0.17 + 0.08 * k, 0.22, 0.5, 0.35 * s, 0, 1, 0.08 + 0.4 * s, 1, 0.05, 'horns'); o.hx += 4; o.hz += 4 * m; o[a === 'L_' ? 'shl' : 'shr'] += 5; } },
   slam: { pre: [0.05, 0.28, -0.06], pul: [0, 0.12, -0.02], drop: 0.12, f(o, a, b, m, k) { H(o, a, 0.04, -0.21, 0.35, 0.45, -0.85, 0, -0.35, -0.1, 0.35, 0.9, 'fist'); o.hx += 9; o.s2x += 6; o.py -= 0.025 * k; } },
 
   // ── between the words ──
@@ -227,13 +259,15 @@ const X = { x: 1, y: 0, z: 0 };      // (three's setFromAxisAngle reads x y z)
 const FINGERS = ['Index', 'Middle', 'Ring', 'Pinky'];
 /** eased finger curls of both hands: [index, middle, ring, pinky, thumb] left, then right */
 export class FingerLayer {
-  constructor() { this.x = new Float32Array(10); this.across = [0, 0]; this.t = 0; }
+  constructor() { this.x = new Float32Array(10); this.across = [0, 0]; this.exact = ['', '']; this.ew = [0, 0]; this.t = 0; }
   /** a, b: the two poses being blended (their hands carry the shape names), s: 0..1, w: how much of the hands is ours */
   step(dt, a, b, s, fresh) {
     this.t += dt; const e = 1 - Math.exp(-dt * 30), most = THUMB_SPEED * dt;
     for (let h = 0; h < 2; h++) {
       const k = h ? 'R_sh' : 'L_sh', f = h ? 'R_flut' : 'L_flut', A = SHAPES[a[k]] || SHAPES.loose, B = SHAPES[b[k]] || SHAPES.loose, fl = (a[f] || 0) * (1 - s) + (b[f] || 0) * s;
       const th = THUMB_ACROSS[b[k]] ? (THUMB_ACROSS[a[k]] || 0) * (1 - s) + s : 0, at = fresh ? 0 : this.across[h] + clamp((th - this.across[h]) * e, -most, most); this.across[h] = Math.abs(th - at) < 0.004 ? th : at;      // on the way to another sign it leaves at once, before the hands meet; fresh: nothing left over from last time
+      const x = EXACT[b[k]] && s > 0 ? EXACT[b[k]] : EXACT[a[k]] || '', xw = !x ? 0 : (EXACT[a[k]] === x ? 1 - s : 0) + (EXACT[b[k]] === x ? s : 0); if (x && x !== this.exact[h] && this.ew[h] < 0.05) this.exact[h] = x;
+      this.ew[h] = fresh ? 0 : this.ew[h] + clamp((this.exact[h] === x ? xw : 0) - this.ew[h], -most, most);
       for (let i = 0; i < 5; i++) { const i5 = h * 5 + i, to = A[i] + (B[i] - A[i]) * s + (fl > 0 && i < 4 ? fl * 0.28 * Math.sin(this.t * 31 + i * 1.9 + h) : 0); this.x[i5] += (to - this.x[i5]) * e; }
     }
   }
@@ -246,8 +280,8 @@ export class FingerLayer {
       for (let i = 0; i < 4; i++) { const have = i === 0 ? cu * (1 - pt) - 0.35 * pt : Math.max(cu, pt * 0.95), d = (this.x[h * 5 + i] - have) * W; for (let j = 1; j <= 3; j++) body.local(B[s + 'Hand' + FINGERS[i] + j], X, d * (j === 1 ? 52 : 62)); }
       const d = (this.x[h * 5 + 4] - Math.max(cu, pt * 0.8)) * W; body.local(B[s + 'HandThumb2'], X, d * 26); body.local(B[s + 'HandThumb3'], X, d * 34);
       (body.rig.thumbAcross || (body.rig.thumbAcross = [0, 0]))[h] = this.across[h] * W;      // for limbs.js, which takes it this frame
-      const o = (body.rig.shaped || (body.rig.shaped = [0, 1].map(() => ({ w: 0, out: 0, m: 0, ix: 0, pk: 0 }))))[h], x = this.x, z = h * 5;      // for grips.js: how much of the hand is ours, whether its thumb is meant to stand out, and which fingers are closed
-      o.w = W; o.out = clamp((-0.08 - x[z + 4]) / 0.25, 0, 1); o.m = clamp((Math.min(x[z + 1], x[z + 2]) - 0.6) / 0.3, 0, 1); o.ix = clamp((x[z] - 0.6) / 0.3, 0, 1); o.pk = clamp((x[z + 3] - 0.6) / 0.3, 0, 1);
+      const o = (body.rig.shaped || (body.rig.shaped = [0, 1].map(() => ({ w: 0, out: 0, m: 0, ix: 0, pk: 0, exact: '', ew: 0 }))))[h], x = this.x, z = h * 5;      // for grips.js: how much of the hand is ours, whether its thumb is meant to stand out, and which fingers are closed
+      o.exact = this.ew[h] > 0.002 ? this.exact[h] : ''; o.ew = this.ew[h] * W; o.w = W; o.out = clamp((-0.08 - x[z + 4]) / 0.25, 0, 1); o.m = clamp((Math.min(x[z + 1], x[z + 2]) - 0.6) / 0.3, 0, 1); o.ix = clamp((x[z] - 0.6) / 0.3, 0, 1); o.pk = clamp((x[z + 3] - 0.6) / 0.3, 0, 1);
     }
   }
 }

@@ -77,6 +77,7 @@ JS_TESTS = Path(__file__).resolve().parent / "js"
     "upload-body-ios.test.js",
     "safe-redirect.test.js",
     "push-channel.test.js",
+    "app-control.test.js",
     "song-jobs.test.js",
     "hold-speech-while-thinking.test.js",
     "typed-reply-status.test.js",

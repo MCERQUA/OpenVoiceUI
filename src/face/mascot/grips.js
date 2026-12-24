@@ -9,6 +9,7 @@
  *   - a hand whose fingers are closed gets a real fist: rolled in, the thumb across the OUTSIDE of index and middle finger (or, when the index
  *     finger or the horns are out, over what is closed). That is read off the joints, so it goes for recorded dances as well;
  *   - a closed hand whose thumb was stretched on purpose (thumbs up, gun, phone) gets it standing square out of the fist;
+ *   - a hand that talks is loose and still (`lo`): the standing recording clenches one hand now and then, which held out in front reads as squeezing;
  *   - a finger snap: `ck` pressed together before it, `rl` let go (two channels of the Pose);
  *   - put(): any shape for a hand that touches something (contact.js).
  * Runs before contact.js: that one lands the fingertip where it is now.
@@ -27,6 +28,10 @@ export const GRIPS = {
   out: { Thumb: [[3.2, -4.4, -56.4], [-2.3, 0, -11.4], [-7.1, 0, 0]] },               // the thumb straight out of the fist, square to the fingers
   cock: { Thumb: [[46.4, -3.9, 20.7], [0, 0, 3.3], [-15, 0, 0]], Index: [[28, 0, -4], [34, 0, 0], [20, 0, 0]], Middle: [[77.8, 0, -6.2], [38.3, 0, 0], [44.8, 0, 0]], Ring: [[72, 0, -3], [92, 0, 0], [55, 0, 0]], Pinky: [[76, 0, -7], [95, 0, 0], [55, 0, 0]] },
   snap: { Thumb: [[-26, -23.3, -3.6], [2.7, 0, -5.3], [6, 0, 0]], Index: [[30, 0, -4], [36, 0, 0], [22, 0, 0]], Middle: [[90.8, 0, 8.7], [83.4, 0, 0], [33.1, 0, 0]], Ring: [[74, 0, -4], [94, 0, 0], [57, 0, 0]], Pinky: [[78, 0, -7], [97, 0, 0], [57, 0, 0]] },
+  // at ease, as the hands hang in the standing recording, a little more open: hands that talk
+  loose: { Thumb: [[4, -1, -11], [9, 0, 0], [7, 0, 0]], Index: [[19, 4, 1.5], [15, 0, 0], [10, 0, 0]], Middle: [[22, 3, 1.5], [19, 0, 0], [12, 0, 0]], Ring: [[26, 4, -2], [22, 0, 0], [14, 0, 0]], Pinky: [[30, 1, 1], [24, 0, 0], [15, 0, 0]] },
+  // the horns: index and little finger up side by side, the thumb over the two that are folded
+  horns: { Thumb: [[30.7, -88.1, -30.2], [26.8, 0, 0], [37.8, 0, 0]], Index: [[4, 1, -1], [3, 0, 0], [2, 0, 0]], Middle: [[77.7, 0.3, -1.5], [94.5, 0, 0], [60.4, 0, 0]], Ring: [[78.3, 8, -3.7], [95.2, 0, 0], [60.5, 0, 0]], Pinky: [[4, 0, 6], [3, 0, 0], [2, 0, 0]] },
   // fingers straight and side by side, their pads in one plane with the palm: two of these lie on each other
   flat: { Thumb: [[4, 0, -14], [4, 0, 0], [3, 0, 0]], Index: [[22, 7, 4], [-3, 0, 0], [-4, 0, 0]], Middle: [[17.9, 4.2, 1.3], [-2.5, 0, 0], [-3.9, 0, 0]], Ring: [[15.5, 10, -3], [2, 0, 0], [-0.3, 0, 0]], Pinky: [[13, 1, -6.5], [0, 0, 0], [-0.2, 0, 0]] },
   // praying: bent back at the knuckles as far as the hands lean together (hands.js PRAY heel), so all fingers lie on the other hand's along their whole length
@@ -56,7 +61,7 @@ export class GripLayer {
     this.hands = SIDES.map((s, i) => {
       const bones = [], grips = {}; for (const f of FINGERS) for (let j = 1; j <= 3; j++) bones.push(rig.bones[s + 'Hand' + f + j] || null);
       for (const n in GRIPS) { const g = grips[n] = new Array(15).fill(null); FINGERS.forEach((f, k) => { if (GRIPS[n][f]) for (let j = 0; j < 3; j++) g[k * 3 + j] = jointOf(GRIPS[n][f][j], !i); }); }
-      return { hd: rig.bones[s + 'Hand'], bones, grips, ok: bones.every(Boolean), ck: 0, rl: 0, th: 0, ix: 0, pk: 0, m: 0, w: { fist: 0, over: 0, out: 0 } };
+      return { hd: rig.bones[s + 'Hand'], bones, grips, ok: bones.every(Boolean), ck: 0, rl: 0, lo: 0, th: 0, ix: 0, pk: 0, m: 0, w: { fist: 0, over: 0, out: 0 } };
     });
     rig.snapping = this.hands;      // body.js arm() writes ck and rl of this frame here
   }
@@ -74,6 +79,7 @@ export class GripLayer {
       const H = this.hands[h], w = H.w; if (!H.ok) continue;
       // how closed the hand is, and what its thumb was asked to do, before the thumb layer has its say
       const ease = (k, to) => (H.m < 0.02 ? H[k] = to : H[k] += clamp(to - H[k], -go, go));
+      if (H.lo > 0.002) this.put(h, 'loose', H.lo * 0.92); H.lo = 0;      // (a trace of the recording stays: a living hand is not a cast)
       const S = this.rig.shaped && this.rig.shaped[h], own = S ? S.w : 0, is = (seen, said) => seen * (1 - own) + (own ? said * own : 0); if (S) S.w = 0;      // a sign says itself how the hand is shaped; a recording or a dance move shows it
       const th = ease('th', is(sstep(turnX(H.bones[1].quaternion), 2, 12), S ? 1 - S.out : 0)), i1 = ease('ix', is(sstep(this.bend(H, 1), 150, 185), S && S.ix)), p1 = ease('pk', is(sstep(this.bend(H, 4), 165, 200), S && S.pk));
       const m = H.m += clamp(is(sstep(Math.min(this.bend(H, 2), this.bend(H, 3)), 165, 200) * keep, S && S.m) - H.m, -go, go), ix = m * i1, pk = m * p1;
@@ -83,6 +89,7 @@ export class GripLayer {
         this.put(h, 'fist', m, 2); this.put(h, 'fist', m, 3); this.put(h, 'fist', ix, 1); this.put(h, 'fist', pk, 4);
         if (w.out > 0.002) this.put(h, 'out', w.out, 0); if (m * th > 0.002) { this.put(h, 'over', m * th, 0); this.put(h, 'fist', i1 * m * th, 0); }
       }
+      if (S && S.exact) { this.put(h, S.exact, S.ew); S.exact = ''; }
       if (H.ck + H.rl > 0.002) {      // shares of one hand: ck pressed, rl let go, the rest as the pose has it
         if (H.ck < 0.998) this.put(h, 'snap', H.rl / (1 - H.ck)); this.put(h, 'cock', H.ck);
         H.hd.quaternion.multiply(this.q.setFromAxisAngle(X, (FLICK.back * Math.max(0, H.ck - H.rl) + FLICK.on * H.rl) * DEG));
