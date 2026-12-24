@@ -549,13 +549,23 @@ def _tag_name(value) -> str:
         depth += (ch == '[') - (ch == ']')
         if depth < 0:
             break
-    ours = re.search(r'\[\s*[A-Z][A-Z_ ]+:', text)              # looks like one of our own tags, [CURRENT_USER: ...]
+    # Looks like one of our own tags, [CURRENT_USER: ...]. Ours have three letters or more: "[HD: Remaster]" is a title.
+    ours = re.search(r'\[\s*[A-Z][A-Z_ ]{2,}:', text)
     return _tag_text(text) if depth or ours or re.search(r'[\x00-\x1f\x7f]', text) else text
 
 
+# scheme://user@[an IPv6 address], then a port, a path or nothing.
+_IPV6_HOST_RE = re.compile(r'([A-Za-z][A-Za-z0-9+.-]*://(?:[^/?#@\[\]\s]*@)?)\[([0-9A-Fa-f.]*:[0-9A-Fa-f:.]*)\](?=$|[:/?#])')
+
+
 def _tag_url(value) -> str:
-    """An address keeps its meaning with its brackets written as %5B and %5D."""
-    return _tag_text('' if value is None else str(value).replace('[', '%5B').replace(']', '%5D'))
+    """An address keeps its meaning with its brackets written as %5B and %5D. The pair around an IPv6 host stays, as
+    the address is none without it: it pairs up and holds only digits, a-f, colons and dots, so it cannot end our tag."""
+    text = '' if value is None else str(value)
+    head, host = '', _IPV6_HOST_RE.match(text)
+    if host:
+        head, text = f'{_tag_text(host.group(1))}[{host.group(2)}]', text[host.end():]
+    return head + _tag_text(text.replace('[', '%5B').replace(']', '%5D'))
 
 
 def _cap_list(items, max_chars=2000, label="items"):

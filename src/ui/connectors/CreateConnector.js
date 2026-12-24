@@ -19,7 +19,7 @@
     // What the method says, not more: a GET is a request for information, and what the app does with it is up to the app.
     const ACCESS_WORDS = { read: 'Asks for information', write: 'Changes things', destructive: 'Deletes things' };
     const ASKS_NOTE = '<p class="cc-small">These calls ask for information. We cannot check whether the app also changes something when asked.</p>';
-    const VERDICT_WORDS = { pass: 'It works', fail: 'The key was refused', cannot_tell: 'Not sure yet' };
+    const VERDICT_WORDS = { pass: 'It works', fail: 'The test did not pass', cannot_tell: 'Not sure yet' };
     const SHARE_WORDS = 'How this app connects may be offered to other users later. Never your key or your data.';
 
     function escapeHtml(value) {
@@ -280,6 +280,7 @@
                     if (look) this.openExplorer(null, 'connector:' + item.id);
                 };
                 doc.body.appendChild(bar);
+                this._liftToast();
             },
 
             // --- server -------------------------------------------------------------------

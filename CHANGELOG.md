@@ -13,6 +13,12 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 - The agent can read back the page data it saved, so it can update a saved list instead of being refused.
 - Pictures and videos keep loading after the app is re-created: the key that signs their links is kept with the app's data.
 - A new version of a song that changes only later lines is no longer counted as ordering the same song again.
+- Saved keys and connected apps say what is true: a custom key, or a key no program loads yet, is shown as stored and
+  not in use; a key for an installed add-on that does not take it is no longer a normal save; a value with a line break
+  is refused where the app itself writes a settings file or sends a saved key to an add-on (what the add-on install and
+  settings forms send on is checked by the host service, not by the app), and a pair is written whole or not at all; a key Supabase no longer knows reads as refused. An error detail beside an error code of
+  zero counts as an error. IPv6 addresses, short labels such as "[HD: ...]" in titles and links to pages with brackets
+  in their name stay usable, and a message on the connector page no longer covers the agent's notice.
 - Saved keys: when a key is stored but could not be written where the app or the agent loads it, the page says it is
   saved and not active yet (also after a reload), instead of reporting a normal save.
 - Connected apps: the agent is told which of the owner's connectors are on and how to use them, and which services a check

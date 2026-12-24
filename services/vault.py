@@ -800,7 +800,11 @@ def set_credential(username: str, cred_id: str, value: str = None,
 
     Returns: set of container names that will be restarted. Caller can use
         this to inform the user that the agent is restarting.
+
+    Raises NotOneSetting, with nothing stored, for a value that would become more than one setting in an env file.
     """
+    if not saves_as_one_setting(cred_id, value, fields):
+        raise NotOneSetting(NOT_ONE_SETTING)
     with _vault_lock(username):
         vault = read_vault(username)
         creds = vault.setdefault('credentials', {})
@@ -1078,9 +1082,9 @@ def get_credentials_status(username: str) -> list[dict]:
             item['plugin_id'] = entry['_plugin_id']
             item['plugin_name'] = entry['_plugin_name']
 
-        pending = not_active(vault_entry)
+        pending = save_state(cred_id, vault_entry, catalog=catalog)
         if pending:
-            item['not_active'] = pending['message']
+            item.update(not_active=pending['message'], stored_only=pending['message'] == STORED_ONLY)
 
         result.append(item)
 
@@ -1090,7 +1094,9 @@ def get_credentials_status(username: str) -> list[dict]:
             continue
         if not vault_entry.get('custom'):
             continue
+        pending = save_state(cred_id, vault_entry, catalog=catalog)
         result.append({
+            **({'not_active': pending['message'], 'stored_only': pending['message'] == STORED_ONLY} if pending else {}),
             'id': cred_id,
             'name': vault_entry.get('name', cred_id),
             'description': '',
@@ -1168,8 +1174,14 @@ def sync_credential(username: str, cred_id: str) -> set[str]:
             if consumer_name in _ENV_FILES:
                 # whatever the consumer_type: these two load the value from their env file
                 env_path = _CLIENTS_DIR / username / 'compose' / _ENV_FILES[consumer_name]
+                refused = [k for k, val in env_vars.items() if not one_setting(val)]
+                if refused:      # nothing of it: the other half of a pair alone would not match what is there
+                    logger.error('Nothing of %s written to %s, not one setting: %s', cred_id, env_path.name,
+                                 ', '.join(refused))
+                    missed[consumer_name] = names
+                    continue
                 written = _update_env_file(env_path, env_vars)
-                if written is None or not all(one_setting(v) for v in env_vars.values()):
+                if written is None:
                     missed[consumer_name] = names
                 if written:
                     containers_to_restart.add(f'{consumer_name}-{username}')
@@ -1197,7 +1209,9 @@ def sync_credential(username: str, cred_id: str) -> set[str]:
                         logger.info(
                             f"Synced {cred_id} → {plugin_id}-{username} via provision service"
                         )
-                    elif pushed is not None:        # None: the plugin is not installed here
+                    # None: the service knows no such plugin for this account. That is "not installed" only when
+                    # no installed plugin names it; else it is installed and broken.
+                    elif pushed is not None or _named_by_installed_plugin(consumer_name):
                         missed[plugin_id] = names
                 elif consumer_type == 'oauth_token':
                     pass  # OAuth tokens are read directly, no push needed
@@ -1212,9 +1226,14 @@ def sync_credential(username: str, cred_id: str) -> set[str]:
     return containers_to_restart
 
 
+STORED_ONLY = 'Saved. It is stored, but nothing uses it yet.'
 NOT_ACTIVE_TOLD = 'Saved. It is not active yet; we have been told and will switch it on.'
 NOT_ACTIVE = 'Saved. It is not active yet. Please ask whoever looks after your account to switch it on.'
 _PLACES = {'openclaw': 'your agent', 'openvoiceui': 'the app'}
+
+
+def _named_by_installed_plugin(consumer: str) -> bool:
+    return any(consumer in (c.get('consumers') or {}) for c in get_plugin_credentials())
 
 
 def _env_names(cat_entry: dict, env_vars: dict) -> dict:
@@ -1296,12 +1315,58 @@ def not_active(entry: dict, restarting=()) -> Optional[dict]:
     return {'saved': True, 'active': False, 'not_delivered': sorted(missed), 'told_host': told, 'message': message}
 
 
+def _refused_fields(cat_entry: dict, vault_entry: dict) -> list:
+    """What the saved values that would be more than one setting are called. Names only, never a value."""
+    if cat_entry.get('type') in ('multi_field', 'basic_auth'):
+        saved = vault_entry.get('fields') or {}
+        return [f.get('name') or f['id'] for f in cat_entry.get('fields', [])
+                if f.get('env_var') and not one_setting(saved.get(f['id'], ''))]
+    if cat_entry.get('env_var') and not one_setting(vault_entry.get('value', '')):
+        return [cat_entry.get('name') or cat_entry['id']]
+    return []
+
+
+def _paste_again(names: list) -> str:
+    return (f'Kept, but not in use yet: paste {" and ".join(names)} again as one line, '
+            'without a quote mark at the start.')
+
+
+def save_state(cred_id: str, vault_entry: dict, restarting=(), catalog: Optional[list] = None) -> Optional[dict]:
+    """The one answer to "is what was saved here in use?": None when nothing speaks against it, else what to say.
+
+    A sign-in (oauth2) is used through the connector proxy. Every other value reaches a program only through the
+    consumers its catalog entry names, so with none named (also a custom key, which has no entry) nothing uses it."""
+    entry, cat = vault_entry or {}, None
+    if entry.get('value') or any((entry.get('fields') or {}).values()):
+        cat = next((c for c in (get_merged_catalog() if catalog is None else catalog) if c['id'] == cred_id), None)
+        if not cat or (cat.get('type') != 'oauth2' and not cat.get('consumers')):
+            return {'saved': True, 'active': False, 'not_delivered': [], 'told_host': False, 'message': STORED_ONLY}
+    pending = not_active(entry, restarting)
+    refused = _refused_fields(cat, entry) if pending and cat else []
+    if refused:
+        pending['message'] = _paste_again(refused)
+    return pending
+
+
 def not_active_answer(username: str, cred_id: str = None) -> Optional[dict]:
-    """not_active for one saved key, or for all of them together."""
+    """save_state for one saved key, or not_active for all of them together."""
     creds = read_vault(username).get('credentials', {})
-    marked = [e for e in ([creds.get(cred_id) or {}] if cred_id else creds.values()) if e.get('not_delivered')]
-    return not_active({'not_delivered': {c for e in marked for c in e['not_delivered']},
-                       'host_told': all(e.get('host_told') for e in marked)})
+    if cred_id:
+        return save_state(cred_id, creds.get(cred_id))
+    marked = {i: e for i, e in creds.items() if e.get('not_delivered')}
+    pending = not_active({'not_delivered': {c for e in marked.values() for c in e['not_delivered']},
+                          'host_told': all(e.get('host_told') for e in marked.values())})
+    if not pending:
+        return None
+    refused = {c['id']: names for c in get_merged_catalog()
+               if c['id'] in marked and (names := _refused_fields(c, marked[c['id']]))}
+    if refused:      # the owner can mend these himself
+        message = _paste_again([n for names in refused.values() for n in names])
+        if len(refused) < len(marked):
+            message += (' Other keys are waiting too' + ('; we have been told and will switch them on.'
+                        if pending['told_host'] else '; please ask whoever looks after your account to switch them on.'))
+        pending['message'] = message
+    return pending
 
 
 def _env_vars_for_credential(cat_entry: dict, raw_value: str,
@@ -1329,6 +1394,11 @@ def _env_vars_for_credential(cat_entry: dict, raw_value: str,
 
 _ENV_NAME_RE = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
 _QUOTED_RE = re.compile(r"""\s*("[^"\\]*"|'[^'\\]*')\s*""")
+NOT_ONE_SETTING = 'This has a line break in it or starts with a quote mark. Copy only the key and paste it as one line.'
+
+
+class NotOneSetting(ValueError):
+    """A value that would stand in an env file as more than one setting."""
 
 
 def one_setting(value) -> bool:
@@ -1489,6 +1559,10 @@ def _sync_to_plugin_via_provision_service(
     """
     if not env_vars:
         return False
+    # The service writes these into the plugin's env file: the same rule as for our own writer.
+    if not all(one_setting(v) for v in [*env_vars.values(), *consumer_cfg.get('also_set', {}).values()]):
+        logger.error('Not sent to %s, a value would become more than one setting: %s', plugin_id, ', '.join(env_vars))
+        return False
 
     # Build config body in the provision service's field-ID format.
     # Convention: env var names are UPPERCASE_SNAKE → lowercase_snake field IDs.
@@ -1598,42 +1672,8 @@ def _sync_to_openclaw(username: str, cred_id: str, key_value: str, consumer_cfg:
 
 def _sync_to_env_file(username: str, cred_id: str, key_value: str,
                       consumer_cfg: dict, plugin_id: str):
-    """Write/update key in a plugin's env file."""
-    if not key_value:
-        return
-
-    plugin_dir = _CLIENTS_DIR / username / plugin_id
-    if not plugin_dir.exists():
-        logger.debug(f"Plugin dir {plugin_dir} not found, skipping env_file sync")
-        return
-
-    env_path = plugin_dir / '.env'
-    env_var = consumer_cfg.get('env_var', '')
-    if not env_var:
-        return
-
-    # Parse existing env file
-    existing = {}
-    if env_path.exists():
-        for line in env_path.read_text().splitlines():
-            line = line.strip()
-            if not line or line.startswith('#'):
-                continue
-            if '=' in line:
-                k, v = line.split('=', 1)
-                existing[k.strip()] = v.strip()
-
-    existing[env_var] = key_value
-
-    # Also set companion vars
-    for k, v in consumer_cfg.get('also_set', {}).items():
-        existing[k] = v
-
-    # Write back
-    env_path.parent.mkdir(parents=True, exist_ok=True)
-    lines = [f"{k}={v}" for k, v in existing.items()]
-    env_path.write_text('\n'.join(lines) + '\n')
-    logger.info(f"Synced {cred_id} → env_file {env_path}")
+    """DEPRECATED in Phase 1.5. No-op: an env file is written only through _update_env_file(), which checks values."""
+    logger.debug(f"_sync_to_env_file called for {cred_id} — no-op in Phase 1.5")
 
 
 def _sync_to_env_var(username: str, cred_id: str, raw_value: str,
@@ -1731,9 +1771,10 @@ def test_credential(username: str, cred_id: str) -> dict:
             }
         elif resp.status_code == 429:
             return {
-                'ok': True,  # Key is valid, just rate limited
+                'ok': False,
+                'verdict': 'cannot_tell',
                 'status_code': 429,
-                'message': 'Valid key (rate limited)',
+                'message': 'The service answered 429, so this does not say whether the key works.',
                 'latency_ms': latency,
             }
         else:

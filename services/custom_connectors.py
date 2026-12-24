@@ -825,7 +825,8 @@ def run_test(definition: dict, secret: str, http_override=None) -> dict:
     except UpstreamError as exc:
         return verdict(CANNOT_TELL, f'Cannot tell yet. {exc}')
     if status in (401, 403) or status in _directory.refused_codes(definition):
-        return verdict(FAIL, f'{host} refused this key.', status)
+        said = 'did not allow the test with this key (code 403)' if status == 403 else 'refused this key'
+        return verdict(FAIL, f'{host} {said}.', status)
     if not 200 <= status < 300:
         return verdict(CANNOT_TELL, f'Cannot tell yet: {host} answered the test with code {status}, '
                        'which says nothing about the key.', status)

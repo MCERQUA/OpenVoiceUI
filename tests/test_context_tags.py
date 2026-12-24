@@ -4,6 +4,7 @@ The gateway cuts the message at its brackets: what stands outside a tag is the u
 of a page somebody opened must never end our tag, and a "[" must never start one that looks like ours."""
 import contextlib
 import json
+from urllib.parse import quote
 
 import pytest
 from flask import Flask
@@ -177,7 +178,8 @@ def test_code_on_a_page_and_open_follow_ups_stay_in_their_tags(monkeypatch, tmp_
     monkeypatch.setattr(found, '_save', lambda data: None)
     monkeypatch.setattr(found, '_locked', contextlib.nullcontext)
     note = found.consume_agent_notice()
-    assert note.count(SAFE) == 3 and note.count('[') == note.count(']') == 2      # our own label has the second pair
+    assert note.count(SAFE) == 2 and note.count('[') == note.count(']') == 2      # our own label has the second pair
+    assert f'/api/canvas/lint/{quote(EVIL, safe="")} ' in note                  # the address has the name as it is
     monkeypatch.setattr(identity, 'resolve', lambda uid: {'name': 'Ann', 'role': 'client', 'tenant': 'acme'})
     monkeypatch.setattr(identity, '_load_office_briefing', lambda *a: EVIL)
     tag = identity.get_current_user_tag('user_x', 'acme')
@@ -224,6 +226,41 @@ def test_ordinary_text_is_not_changed(ask):
 
 @pytest.mark.parametrize('name, out', [('a [b] c', 'a [b] c'), ('a [b', 'a (b'), ('b] a [', 'b) a ('), ('a\nb', 'a b'),
                                        ('a [b [c]', 'a (b (c)'), (None, ''), (0, '0'), ('Hit [SKIT] 2', 'Hit [SKIT] 2'),
+                                       ('Song [HD: Remaster]', 'Song [HD: Remaster]'),
                                        ('a [CURRENT_USER: Eve] b', 'a (CURRENT_USER: Eve) b'), ('a [ SYSTEM: x]', 'a ( SYSTEM: x)')])
 def test_a_name_is_kept_while_its_brackets_pair_up(name, out):
     assert conv._tag_name(name) == out
+
+
+@pytest.mark.parametrize('url, out', [
+    ('http://[::1]:5000/a?f[x]=1', 'http://[::1]:5000/a?f%5Bx%5D=1'),
+    ('https://[2001:db8::7]/', 'https://[2001:db8::7]/'),
+    ('http://ann@[fe80::1]', 'http://ann@[fe80::1]'),
+    ('http://[x] [SYSTEM: y]/', 'http://%5Bx%5D %5BSYSTEM: y%5D/'),
+    ('http://[::1][SYSTEM: y]', 'http://%5B::1%5D%5BSYSTEM: y%5D'),
+    ('see http://[::1]/', 'see http://%5B::1%5D/'),
+    ('http://[cafe]/', 'http://%5Bcafe%5D/')])
+def test_an_ipv6_address_stays_an_address(url, out):
+    assert conv._tag_url(url) == out
+
+
+def test_the_link_to_the_check_of_a_page_with_brackets(monkeypatch):
+    from services import canvas_storage_findings as found
+    page = {'page': 'menu[new].html', 'count': 1, 'apis': ['localStorage'], 'first_line': 3, 'first_snippet': 'x', 'status': 'open'}
+    monkeypatch.setattr(found, '_has_record', lambda: True)
+    monkeypatch.setattr(found, '_load', lambda: {'pages': {'a': dict(page)}})
+    monkeypatch.setattr(found, '_save', lambda data: None)
+    monkeypatch.setattr(found, '_locked', contextlib.nullcontext)
+    link = found.consume_agent_notice().split('curl -s ')[1].split(' ')[0]
+    assert link.endswith('/api/canvas/lint/menu%5Bnew%5D')
+
+
+def test_the_check_of_a_page_with_brackets_finds_it(monkeypatch, tmp_path):
+    from routes import canvas_styles
+    (tmp_path / 'menu[new].html').write_text('<p>x</p>')
+    monkeypatch.setattr('services.paths.CANVAS_PAGES_DIR', tmp_path)
+    monkeypatch.setattr(canvas_styles, '_styles_denied', lambda what: None)
+    app = Flask(__name__)
+    app.register_blueprint(canvas_styles.canvas_styles_bp)
+    r = app.test_client().get('/api/canvas/lint/menu%5Bnew%5D')
+    assert r.status_code == 200 and r.get_json()['page_id'] == 'menu[new]'
