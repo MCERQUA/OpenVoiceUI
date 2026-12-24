@@ -42,6 +42,10 @@ rec('an empty list of areas is the same as none', await page({ areas: [] }) === 
 // ---- "not priced yet" only when that is known --------------------------------------------------------------------
 const total = await page({ total: 4000, areas: [WALL] });
 rec('a recorded total: quantities, but not called unpriced', total.includes('Quantities') && !total.includes('not priced yet') && total.includes('No line items recorded'));
+for (const x of [{ total: '$4,500' }, { total: 'about 4000' }, { total: 0 }, { subtotal: 5 }, { tax: 5 }, { total_cents: 450000 }, { status: 'accepted' }, { status: 'sent' }]) {
+  const html = await page({ ...x, areas: [WALL] });
+  rec(`${JSON.stringify(x)}: quantities, but not called unpriced`, html.includes('Quantities') && !html.includes('not priced yet') && html.includes('data-quote-line-items'));
+}
 const cut = await page({ areas: [WALL] }, { raw: { has_more: true } });
 rec('line items not all loaded: quantities, but not called unpriced', cut.includes('Quantities') && !cut.includes('not priced yet'));
 
@@ -54,6 +58,18 @@ rec('markup in a name or a material stands as text', !hostile.includes('<img') &
 const half = await page({ areas: [{ name: 'Gable' }, { net_sqft: 12 }, { product: 'open_cell', net_sqft: -5, board_feet: 'many', thickness_in: {} }] });
 rec('what is missing or impossible is a dash, never 0', JSON.stringify(rows(half)) === JSON.stringify([
   ['Gable', '—', '—', '—', '—'], ['Unnamed surface', '—', '—', '12', '—'], ['Unnamed surface', 'Open cell', '—', '—', '—']]), JSON.stringify(rows(half)));
+for (const x of ['  ', '\n', '', '1,300', '12 in', '0x1A', '1e3', -3, NaN, Infinity, true, [2]]) {
+  const got = rows(await page({ areas: [{ name: 'W', product: 'open_cell', thickness_in: x, net_sqft: x, board_feet: x }] }));
+  rec(`a figure that is ${typeof x === 'string' ? JSON.stringify(x) : String(x)} is a dash in every column`, JSON.stringify(got) === '[["W","Open cell","—","—","—"]]', JSON.stringify(got));
+}
+const real = rows(await page({ areas: [{ name: 'W', thickness_in: 0, net_sqft: -0, board_feet: '12.5' }, { name: 'V', thickness_in: 0.001, net_sqft: 0.004, board_feet: 0.01 }] }));
+rec('a real 0 is 0, a tiny figure is never called 0', JSON.stringify(real) === '[["W","—","0 in","0","12.5"],["V","—","less than 0.01 in","less than 0.01","0.01"]]', JSON.stringify(real));
+
+// ---- areas written by an import or by the takeoff export ---------------------------------------------------------
+const imported = await page({ areas: [{ name: 'Walls', sqft: 1151, inches: 2, board_feet: 2302 }, { name: 'N wall', product: 'closed_cell', area_sqft: 320, thickness_in: 2.5 }, WALL] });
+rec('an area that is not called net has a column of its own', imported.includes('>Area as recorded, sq ft</th>') && JSON.stringify(rows(imported)) === JSON.stringify([
+  ['Walls', '—', '2 in', '—', '1,151', '2,302'], ['N wall', 'Closed cell', '2.5 in', '—', '320', '—'], ['North wall', 'Closed cell', '2.5 in', '1,300.25', '—', '3,250.63']]), JSON.stringify(rows(imported)));
+rec('that column is not there when every area is net', !draft.includes('as recorded'));
 const JUNK = [null, 5, 'x', true, [], [[1]], {}, { name: {} }, { name: [1], net_sqft: [3] }, { net_sqft: 'NaN' }, { name: '  ' }];
 for (const x of JUNK) {
   const html = await page({ areas: [WALL, x] });
