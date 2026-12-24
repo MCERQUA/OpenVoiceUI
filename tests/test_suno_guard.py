@@ -72,6 +72,24 @@ def test_fingerprint_ignores_tags_case_accents():
     assert g.fingerprint("", "Same Title") == g.fingerprint("", "same  title!")
 
 
+def test_fingerprint_covers_the_whole_text():
+    head = "[Verse]\n" + "same opening line over and over " * 8   # well past 160 significant chars
+    v1, v2 = head + "\nfirst ending", head + "\nsecond ending"
+    assert g.fingerprint(v1) != g.fingerprint(v2)                  # a revision is not a retry
+    assert g.fingerprint(v1) == g.fingerprint(v1.upper() + "  !")  # a resubmit still is
+    assert g.fingerprint_legacy(v1) == g.fingerprint_legacy(v2)    # old rule, kept for old log rows
+
+
+def test_load_submissions_uses_legacy_fp_only_for_rows_without_one(tmp_path):
+    p = tmp_path / "suno-task-log.jsonl"
+    text = "long prompt " * 30
+    base = {"ts": "2026-11-11T13:00:00+00:00", "event": "submitted", "op": "song", "prompt": text}
+    p.write_text(json.dumps({**base, "task_id": "old"}) + "\n"
+                 + json.dumps({**base, "task_id": "new", "fp": "logged"}) + "\n")
+    fps = {s["task_id"]: s["fp"] for s in g.load_submissions(p)}
+    assert fps == {"old": g.fingerprint_legacy(text), "new": "logged"}
+
+
 def _rows(n, fp, start, step=120):
     return [{"ts": start + i * step, "op": "song", "task_id": f"t{i}", "fp": fp} for i in range(n)]
 

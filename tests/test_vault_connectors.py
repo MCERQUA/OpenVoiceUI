@@ -826,6 +826,19 @@ class TestProjectPicker:
         envfile = (env.clients / 'alice' / 'compose' / '.openclaw.env').read_text()
         assert 'SUPABASE_SERVICE_ROLE_KEY=' in envfile and env.restarts == ['openclaw-alice']
 
+    def test_select_without_the_compose_folder_says_not_active(self, env, client):
+        _connect_supabase(env)
+        _mgmt(env)
+        _probe_ok(env)
+        compose = env.clients / 'alice' / 'compose'
+        compose.rename(compose.with_name('compose.aside'))
+        d = client.post('/api/vault/connectors/supabase/select', json={'ref': REF_A}).get_json()
+        assert d['ok'] and d['active'] is False and d['told_host'] is False and d['restarting'] == []
+        assert d['message'] == env.vault.NOT_ACTIVE and d['eta_seconds'] == 0 and env.restarts == []
+        assert _creds(env)['supabase']['not_active'] == env.vault.NOT_ACTIVE
+        cards = {c['id']: c for c in client.get('/api/vault/connectors').get_json()['connectors']}
+        assert cards['supabase_connect']['target']['not_active'] == env.vault.NOT_ACTIVE
+
     def test_select_falls_back_to_new_keys_when_legacy_rejected(self, env, client):
         _connect_supabase(env)
         _mgmt(env)
@@ -902,6 +915,94 @@ def test_admin_inline_js_parses(tmp_path):
     f.write_text(js)
     r = subprocess.run([node, '--check', str(f)], capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr[:1200]
+
+
+def test_the_test_button_does_not_write_back_an_old_vault(env, monkeypatch):
+    env.vault.set_credential(env.user, 'supabase', fields={'url': f'https://{REF_A}.supabase.co', 'service_role_key': 'sb_secret_x'})
+
+    def slow_provider(entry):
+        def check(fields):
+            env.vault.add_custom_credential(env.user, 'n', 'SAVED_MEANWHILE', 'made-up')
+            return {'verdict': 'pass', 'message': 'ok', 'checks': []}
+        return check
+
+    monkeypatch.setattr(env.vault, '_validator_for', slow_provider)
+    assert env.vault.test_credential(env.user, 'supabase')['ok']
+    creds = env.vault.read_vault(env.user)['credentials']
+    assert 'custom_saved_meanwhile' in creds and creds['supabase']['validation']['verdict'] == 'pass'
+
+
+def test_admin_page_never_shows_an_inactive_key_as_working(tmp_path):
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('node not on PATH')
+    f = tmp_path / 'render.js'
+    f.write_text(_RENDER_JS)
+    src = Path(__file__).resolve().parent.parent / 'src'
+    r = subprocess.run([node, str(f), str(src / 'admin.html'), str(src / 'ui' / 'connectors' / 'ConnectorsMenu.js')],
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0 and r.stdout.strip() == 'ok', r.stdout[-1500:] + r.stderr[-1500:]
+
+
+# Runs the page's own objects out of admin.html: what a card, a toast and a note say for an inactive key.
+_RENDER_JS = r'''
+const html = require('fs').readFileSync(process.argv[2], 'utf8');
+const cut = name => { const a = html.indexOf('const ' + name + '={'); return html.slice(a, html.indexOf('\n};', a) + 3); };
+const esc = s => String(s == null ? '' : s), ic = () => '', toasts = [], els = {};
+const $ = id => (els[id] = els[id] || { value: 'made-up', textContent: '', innerHTML: '', style: {}, querySelector: () => null,
+  insertAdjacentHTML: (w, h) => { els[id].innerHTML += h; } });
+let reply;
+const fetch = async () => ({ ok: true, status: 200, json: async () => reply });
+let countdowns = 0;
+const make = name => new Function('$', 'fetch', 'toast', 'esc', 'ic', 'document', 'setTimeout', 'setInterval', cut(name) + ' return ' + name + ';')(
+  $, fetch, (m, c) => toasts.push([m, c]), esc, ic, { querySelectorAll: () => [{ id: 'vault-f-supabase-url', value: 'x' }] }, () => 0, () => ++countdowns);
+const Connections = make('Connections'), Connectors = make('Connectors'), STT = make('STT');
+const bad = [], check = (name, ok) => { if (!ok) bad.push(name); };
+Connectors.logo = () => '';
+const said = 'Saved. It is not active yet.';
+const row = { id: 'supabase', name: 'Supabase', type: 'multi_field', fields: [], has_value: true, has_validator: true,
+  validation: { verdict: 'pass', message: 'Both keys work' }, not_active: said };
+let card = Connections._renderCredential(row);
+check('card says not active', card.includes('Not active yet') && card.includes(said));
+check('card does not say working or connected', !/Working|Connected/.test(card));
+check('a rejected key still reads rejected', Connections._renderCredential({ ...row, validation: { verdict: 'fail', message: 'no' } }).includes('Rejected by provider'));
+const target = { has_value: true, validation: row.validation, not_active: said, oauth_project: { name: 'Main' } };
+for (const connected of [true, false]) {
+  card = Connectors.card({ id: 's', name: 'S', connected, platform_configured: true, fills: 'supabase', target });
+  check('connector card, connected=' + connected, card.includes(said) && !card.includes('Both keys work') && !card.includes('in use'));
+}
+const lib = require(process.argv[3]), menu = lib.createConnectorsMenu({ window: {}, document: {} });
+menu.model = lib.buildExplorerModel([{ id: 's', name: 'S', connected: true, platform_configured: true, fills: 'supabase', target }], [], []);
+menu.drawerKey = 'connector:s';
+const drawer = menu._renderDetailDrawer();
+check('chat menu detail', drawer.includes(said) && !drawer.includes('Both keys work'));
+STT.credStatus = { deepgram: { has_value: true, not_active: said } };
+STT.descriptors = [{ id: 'deepgram', name: 'Deepgram' }];
+STT.render();
+check('voice keys page', els['stt-content'].innerHTML.includes(said) && !els['stt-content'].innerHTML.includes('key set'));
+(async () => {
+  Connections.load = STT.load = async () => {};
+  reply = { ok: true, active: false, message: said, verdict: 'pass', verdict_message: 'Both keys work', restarting: [] };
+  await Connections.saveMulti('supabase');
+  check('one toast, the sentence, not green', toasts.length === 1 && toasts[0][0] === said && toasts[0][1] === 'yellow');
+  toasts.length = 0;
+  Connections._handleSaveSuccess('x', { ok: true, active: false, message: said, restarting: ['openclaw-a'], eta_seconds: 15 }, { textContent: '' });
+  check('arrived in part: the sentence only, no countdown', toasts.length === 1 && toasts[0][0] === said && toasts[0][1] === 'yellow' && !countdowns);
+  toasts.length = 0;
+  await STT.saveKey('deepgram');
+  check('voice key toast', toasts.length === 1 && toasts[0][0] === said && toasts[0][1] === 'yellow');
+  toasts.length = 0;
+  Connectors.picker = { s: { sel: 'ref' } };
+  Connectors._rerenderCard = () => {};
+  Connectors.load = async () => {};
+  reply = { ok: true, active: false, message: said, verdict: 'pass', project: { name: 'Main' }, restarting: [] };
+  delete els['cx-card-s'];
+  await Connectors.useProject('s');
+  check('project toast', toasts.length === 1 && toasts[0][0] === said && toasts[0][1] === 'yellow');
+  check('no filled-in note', !$('cx-card-s').innerHTML.includes('Filled in'));
+  console.log(bad.length ? bad.join('; ') : 'ok');
+})();
+'''
 
 
 def test_builtin_catalog_has_agencyzoom_login_entry(env):

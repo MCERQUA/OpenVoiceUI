@@ -549,13 +549,23 @@ def _tag_name(value) -> str:
         depth += (ch == '[') - (ch == ']')
         if depth < 0:
             break
-    ours = re.search(r'\[\s*[A-Z][A-Z_ ]+:', text)              # looks like one of our own tags, [CURRENT_USER: ...]
+    # Looks like one of our own tags, [CURRENT_USER: ...]. Ours have three letters or more: "[HD: Remaster]" is a title.
+    ours = re.search(r'\[\s*[A-Z][A-Z_ ]{2,}:', text)
     return _tag_text(text) if depth or ours or re.search(r'[\x00-\x1f\x7f]', text) else text
 
 
+# scheme://user@[an IPv6 address], then a port, a path or nothing.
+_IPV6_HOST_RE = re.compile(r'([A-Za-z][A-Za-z0-9+.-]*://(?:[^/?#@\[\]\s]*@)?)\[([0-9A-Fa-f.]*:[0-9A-Fa-f:.]*)\](?=$|[:/?#])')
+
+
 def _tag_url(value) -> str:
-    """An address keeps its meaning with its brackets written as %5B and %5D."""
-    return _tag_text('' if value is None else str(value).replace('[', '%5B').replace(']', '%5D'))
+    """An address keeps its meaning with its brackets written as %5B and %5D. The pair around an IPv6 host stays, as
+    the address is none without it: it pairs up and holds only digits, a-f, colons and dots, so it cannot end our tag."""
+    text = '' if value is None else str(value)
+    head, host = '', _IPV6_HOST_RE.match(text)
+    if host:
+        head, text = f'{_tag_text(host.group(1))}[{host.group(2)}]', text[host.end():]
+    return head + _tag_text(text.replace('[', '%5B').replace(']', '%5D'))
 
 
 def _cap_list(items, max_chars=2000, label="items"):
@@ -1383,6 +1393,23 @@ PROMISE_RE = re.compile(
 )
 
 
+def _gateway_in_charge(data):
+    """Which gateway answers this request: its own gateway_id, else the active profile's
+    adapter_config.gateway_id, else None (= openclaw). A profile that cannot be read counts as none."""
+    gateway_id = data.get('gateway_id') or None
+    if not gateway_id:
+        try:
+            from profiles.manager import get_profile_manager
+            import routes.profiles as _profiles_mod
+            _pm = get_profile_manager()
+            _ap = _pm.get_profile(_profiles_mod._active_profile_id)
+            if _ap and _ap.adapter_config:
+                gateway_id = _ap.adapter_config.get('gateway_id') or None
+        except Exception:
+            pass
+    return gateway_id
+
+
 def gateway_reports_tools(gateway_id) -> bool:
     """True only for the OpenClaw gateway, the one gateway that reports tool_count.
     A plugin gateway (comms-brain, hermes, ...) always reports 0 tools, so the
@@ -1634,7 +1661,7 @@ def clean_for_tts(text: str, keep_voice_tags: bool = False) -> str:
     text = re.sub(r'\[CONNECTOR:[^\]]*\]', '', text, flags=re.IGNORECASE)
     text = re.sub(r'\[MUSIC_PLAY(?::[^\]]*)?\]', '', text, flags=re.IGNORECASE)
     text = re.sub(r'\[MUSIC_STOP\]', '', text, flags=re.IGNORECASE)
-    text = re.sub(r'\[MUSIC_NEXT\]', '', text, flags=re.IGNORECASE)
+    text = re.sub(r'\[MUSIC_(?:NEXT|MINIMIZE|EXPAND)\]', '', text, flags=re.IGNORECASE)
     text = re.sub(r'\[SUNO_GENERATE:[^\]]*\]', '', text, flags=re.IGNORECASE)
     text = re.sub(r'\[JINGLE_GENERATE:[^\]]*\]', '', text, flags=re.IGNORECASE)
     text = re.sub(r'\[SLEEP\]', '', text, flags=re.IGNORECASE)
@@ -1907,18 +1934,7 @@ def _conversation_inner():
     # turns correctly. Fail-open: missing g.clerk_user_id → None.
     _clerk_user_id = getattr(g, 'clerk_user_id', None)
     agent_id = data.get('agent_id') or None  # e.g. 'default'; None = default 'main'
-    gateway_id = data.get('gateway_id') or None  # plugin gateway id; None = 'openclaw'
-    # Fall back to active profile's adapter_config.gateway_id
-    if not gateway_id:
-        try:
-            from profiles.manager import get_profile_manager
-            import routes.profiles as _profiles_mod
-            _pm = get_profile_manager()
-            _ap = _pm.get_profile(_profiles_mod._active_profile_id)
-            if _ap and _ap.adapter_config:
-                gateway_id = _ap.adapter_config.get('gateway_id') or None
-        except Exception:
-            pass
+    gateway_id = _gateway_in_charge(data)  # plugin gateway id; None = 'openclaw'
     max_response_chars = data.get('max_response_chars') or None  # profile cap, truncates at sentence boundary
     image_path = data.get('image_path') or None  # uploaded image for vision analysis
     skip_tts = data.get('skip_tts', False)  # browser extension skips TTS during task steps
@@ -2801,12 +2817,16 @@ def _conversation_inner():
                 _pending_titles = [_tag_name(s.get('title', 'Unknown Track')) for s in list(_suno_q)]
                 if _pending_titles:
                     _titles_str = ', '.join(f'"{t}"' for t in _pending_titles)
-                    _play_tag = _pending_titles[0]  # most recent — what "yeah/play it" refers to
+                    # The newest one is what "yeah/play it" means, and it is asked for by its FILE:
+                    # an older song may have the same title.
+                    _newest = list(_suno_q)[-1]
+                    _play_tag = _tag_name(_newest.get('filename') or _newest.get('title', 'Unknown Track'))
                     _suno_prefix = (
                         f'[SYSTEM: Suno just finished generating {_titles_str} and they are now '
                         f'loaded in the Generated playlist. If the user is asking to play the song '
                         f'(e.g. "yeah", "play it", "let\'s hear it"), confirm briefly and emit '
-                        f'[MUSIC_PLAY:{_play_tag}] in your response.]\n\n'
+                        f'[MUSIC_PLAY:{_play_tag}] in your response. Copy that tag as it is: it is the '
+                        f'file of the newest one.]\n\n'
                     )
                     # Pop so the note only fires on the turn immediately after completion.
                     _suno_q.clear()
@@ -4818,6 +4838,18 @@ def conversation_interject():
     lane = classify_message(message, agent_busy=True)
     session_key = get_voice_session_key()
 
+    # Steering and the fast lane below both talk to openclaw. When another gateway answers this
+    # account, neither may run: the words would reach an agent the user is not talking to. Say
+    # "not delivered"; the client then sends them as the next turn, to the right one (and that
+    # turn logs them).
+    if _gateway_in_charge(body) not in (None, 'openclaw'):
+        logger.info(
+            f"### INTERJECT [{lane}] session={session_key} action=not_delivered "
+            f"source={source} (the gateway in charge is not openclaw)"
+        )
+        return jsonify({'ok': True, 'lane': lane, 'action': 'not_delivered',
+                        'steered': False, 'delivered': False})
+
     if lane == 'context':
         # Queue alongside the current run — gateway's collect mode handles this.
         # We still send via steer because the message needs to reach the session,
@@ -4871,18 +4903,34 @@ def conversation_interject():
 
             # Collect the fast lane response (with timeout)
             _fast_text = ''
+            _fast_done = False
+            _fast_acted = False
             _fast_start = time.time()
             while time.time() - _fast_start < 15:
                 try:
                     ev = _fq.get(timeout=1)
-                    if ev.get('type') == 'delta':
+                    if ev.get('type') == 'action':
+                        if (ev.get('action') or {}).get('type') in ('tool', 'subagent'):
+                            _fast_acted = True
+                    elif ev.get('type') == 'delta':
                         _fast_text += ev.get('text', '')
                     elif ev.get('type') == 'text_done':
                         if ev.get('response'):
                             _fast_text = ev['response']
+                        _fast_done = True
                         break
                 except Exception:
                     continue
+
+            # No text and no tool run: nothing a second send could repeat, so say it was not
+            # delivered, or the words are lost. After a tool run a second send could act twice.
+            if not _fast_text.strip() and not _fast_acted:
+                logger.info(
+                    f"### INTERJECT [fast_lane] session={fast_session_key} action=not_delivered "
+                    f"source={source} ({'empty answer' if _fast_done else 'timed out'})"
+                )
+                return jsonify({'ok': True, 'lane': 'fast_lane', 'action': 'not_delivered',
+                                'response': None, 'steered': False, 'delivered': False})
 
             action = 'fast_lane'
             logger.info(

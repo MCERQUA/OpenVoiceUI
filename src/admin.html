@@ -2706,7 +2706,7 @@ const STT={
   _keyState(id){
     // Returns {managed:bool, hasKey:bool, credId:string|null, label:string}
     const cid=this.VAULT_CRED[id];
-    if(cid){const c=this.credStatus[cid];return {managed:true,hasKey:!!(c&&c.has_value),credId:cid,label:(c&&c.name)||cid}}
+    if(cid){const c=this.credStatus[cid];return {managed:true,hasKey:!!(c&&c.has_value),off:(c&&c.not_active)||'',credId:cid,label:(c&&c.name)||cid}}
     const d=this.descriptors.find(s=>s.id===id);
     const h=d&&d.health||{};
     if(id==='external')return {managed:false,hasKey:!!h.has_key,credId:null,label:'STT_API_URL / STT_API_KEY (env)'};
@@ -2721,7 +2721,7 @@ const STT={
       const id=s.id;
       const ks=this._keyState(id);
       let chip='';
-      if(ks.managed)chip='<span class="badge '+(ks.hasKey?'b-blue':'b-gray')+'" style="font-size:10px">'+(ks.hasKey?'key set':'no key')+'</span>';
+      if(ks.managed)chip='<span class="badge '+(ks.off?'b-yellow':ks.hasKey?'b-blue':'b-gray')+'" style="font-size:10px">'+(ks.off?'not active yet':ks.hasKey?'key set':'no key')+'</span>';
       else if(id==='external')chip='<span class="badge '+(ks.hasKey?'b-blue':'b-gray')+'" style="font-size:10px">'+(ks.hasKey?'env set':'env unset')+'</span>';
       else if(id==='webspeech'||id==='whisper')chip='<span class="badge b-gray" style="font-size:10px">no key needed</span>';
       const note=(s.meta&&s.meta.note)?s.meta.note:'';
@@ -2757,10 +2757,11 @@ const STT={
       }
       return '<div style="display:flex;gap:8px;align-items:center;margin-bottom:8px;flex-wrap:wrap">'+
         '<span style="min-width:130px;font-size:12px">'+esc(s.name||id)+'</span>'+
-        '<span class="badge '+(ks.hasKey?'b-blue':'b-gray')+'" style="font-size:10px">'+(ks.hasKey?'key set':'no key')+'</span>'+
+        '<span class="badge '+(ks.off?'b-yellow':ks.hasKey?'b-blue':'b-gray')+'" style="font-size:10px">'+(ks.off?'not active yet':ks.hasKey?'key set':'no key')+'</span>'+
         '<input type="password" id="stt-key-'+esc(id)+'" placeholder="'+(ks.hasKey?'replace key…':'set key…')+'" autocomplete="off" style="flex:1;min-width:150px;background:var(--panel3);border:1px solid var(--border);border-radius:6px;padding:6px 10px;color:var(--text);font-family:var(--mono);font-size:12px">'+
         '<button class="btn btn-o btn-sm" data-a="'+esc(id)+'" onclick="STT.saveKey(this.dataset.a)">Save Key</button>'+
         '<span id="stt-key-status-'+esc(id)+'" style="font-size:11px;color:var(--dim)"></span>'+
+        (ks.off?'<div role="status" style="flex-basis:100%;font-size:12px;color:var(--orange)">'+esc(ks.off)+'</div>':'')+
       '</div>';
     }).join('')||'<div style="font-size:12px;color:var(--dim)">No keyed STT providers.</div>';
     html+='</div>';
@@ -2798,7 +2799,7 @@ const STT={
     try{
       const r=await fetch('/api/vault/credentials/'+encodeURIComponent(cid),{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({value:val})});
       const d=await r.json();
-      if(d.ok){if(st)st.textContent=d.message||'Saved';toast('Key saved for '+id,'green');const inp=$('stt-key-'+id);if(inp)inp.value='';this.load()}
+      if(d.ok){if(st)st.textContent=d.message||'Saved';toast(d.active===false?d.message:'Key saved for '+id,d.active===false?'yellow':'green');const inp=$('stt-key-'+id);if(inp)inp.value='';this.load()}
       else{if(st)st.textContent=d.message||d.error||'Failed';toast(d.message||d.error||'Save failed','red')}
     }catch(e){if(st)st.textContent=e.message;toast(e.message,'red')}
   },
@@ -2928,7 +2929,7 @@ const Connectors={
     }else if(c.platform_configured){
       pill='<span class="cx-pill off">Not connected</span>';
       actions='<button class="cx-btn primary" data-a="'+esc(c.id)+'" onclick="Connectors.connect(this.dataset.a)">Connect</button>';
-      if(c.fills==='supabase'&&c.target&&c.target.has_value) body+=this.verdictNote(c.target.validation,true,'Connect to fill in the right ones automatically.');
+      if(c.fills==='supabase'&&c.target&&c.target.has_value) body+=this.targetNote(c.target,true,'Connect to fill in the right ones automatically.');
     }else{
       pill='<span class="cx-pill na">Not available yet</span>';
       body+='<div class="cx-account">It cannot be connected on this server yet.</div>';
@@ -2948,17 +2949,22 @@ const Connectors={
     if(v.verdict==='fail') return '<div class="cx-note bad">'+esc(pre+(v.message||'Rejected.'))+(hint?' '+esc(hint):'')+'</div>';
     return '<div class="cx-note warn">'+esc(pre+(v.message||'Not verified yet.'))+'</div>';
   },
+  targetNote(t,handEntered,hint){
+    const v=t.validation;
+    if(!t.not_active) return this.verdictNote(v,handEntered,hint);
+    return '<div class="cx-note warn" role="status">'+esc(t.not_active)+'</div>'+(v&&v.verdict==='fail'?this.verdictNote(v,handEntered,hint):'');
+  },
   supabaseBlock(c){
     const t=c.target||{};
     const p=this.picker[c.id];
     let h='';
     if(t.oauth_project&&t.oauth_project.name){
-      h+='<div class="cx-account">Project in use: <b>'+esc(t.oauth_project.name)+'</b>'+
+      h+='<div class="cx-account">'+(t.not_active?'Project chosen':'Project in use')+': <b>'+esc(t.oauth_project.name)+'</b>'+
         (t.oauth_project.organization?' ('+esc(t.oauth_project.organization)+')':'')+'</div>';
-      h+=this.verdictNote(t.validation,false);
+      h+=this.targetNote(t,false);
     }else if(t.has_value){
       h+='<div class="cx-note info">Your Supabase keys were typed in by hand. Pick the project your app uses to replace them with keys straight from Supabase.</div>';
-      h+=this.verdictNote(t.validation,true,'Choosing your project below fills in the right ones.');
+      h+=this.targetNote(t,true,'Choosing your project below fills in the right ones.');
     }else{
       h+='<div class="cx-note info">One more step: pick the project your app uses.</div>';
     }
@@ -3029,15 +3035,17 @@ const Connectors={
       const r=await fetch('/api/vault/connectors/supabase/select',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ref:p.sel})});
       const d=await r.json();
       if(!r.ok||!d.ok) throw new Error(d.message||('Could not fill in the keys ('+r.status+')'));
+      const off=d.active===false;
       const cls=d.verdict==='pass'?'ok':d.verdict==='fail'?'bad':'warn';
       const restart=(d.restarting&&d.restarting.length)?' Your agent restarts in about 15 seconds to pick them up.':'';
-      toast('Supabase project saved: '+d.project.name,d.verdict==='pass'?'green':'yellow');
+      toast(off?d.message:'Supabase project saved: '+d.project.name,!off&&d.verdict==='pass'?'green':'yellow');
       delete this.picker[id];
       await this.load();
       const card=$('cx-card-'+id);
       const acts=card&&card.querySelector(':scope > .cx-actions');
       const note='<div class="cx-note '+cls+'" role="status">Filled in the URL and keys for '+esc(d.project.name)+'. '+esc(d.message||'')+esc(restart)+'</div>';
-      if(acts) acts.insertAdjacentHTML('beforebegin',note); else if(card) card.insertAdjacentHTML('beforeend',note);
+      // Not active: the card already says so, from what was saved.
+      if(!off){if(acts) acts.insertAdjacentHTML('beforebegin',note); else if(card) card.insertAdjacentHTML('beforeend',note);}
     }catch(e){
       p.busy=false;p.result='<div class="cx-note bad">'+esc(e.message)+'</div>';
       this._rerenderCard(id);
@@ -3211,7 +3219,7 @@ const Connections={
   _renderCredential(c){
     const id=c.id;
     let statusDot=c.has_value
-      ?'<span style="color:var(--ok)">'+ic('check')+' Connected</span>'
+      ?'<span style="color:var(--ok)">'+ic('check')+(c.type==='oauth2'?' Connected':' Saved')+'</span>'
       :'<span style="color:var(--warn)">'+ic('triangle-alert')+' Not configured</span>';
     // Credentials the provider can check (Supabase) show the VERDICT about the saved
     // values, never just "has a value": a rejected key must not read as working.
@@ -3221,6 +3229,10 @@ const Connections={
       const V={pass:['var(--ok)','Working'],fail:['var(--bad)','Rejected by provider'],cannot_tell:['var(--warn)','Saved, not verified'],unchecked:['var(--warn)','Saved, not checked yet']}[v.verdict]||['var(--warn)','Saved'];
       statusDot='<span style="color:'+V[0]+'">'+ic(v.verdict==='pass'?'check':v.verdict==='fail'?'x':'triangle-alert')+' '+V[1]+'</span>';
       if(v.verdict!=='pass'&&v.message) verdictLine='<div class="cx-verdict" style="background:'+(v.verdict==='fail'?'var(--red-bg)':'var(--orange-bg)')+';color:'+(v.verdict==='fail'?'var(--red)':'var(--orange)')+'">'+esc(v.message)+'</div>';
+    }
+    if(c.not_active){
+      if(!v||v.verdict!=='fail') statusDot='<span style="color:var(--warn)">'+ic('triangle-alert')+(c.stored_only?' Stored only':' Not active yet')+'</span>';
+      verdictLine+='<div class="cx-verdict" role="status" style="background:var(--orange-bg);color:var(--orange)">'+esc(c.not_active)+'</div>';
     }
     const filler=this._fillers&&this._fillers[id];
     if(filler&&filler.platform_configured!==false){
@@ -3331,7 +3343,7 @@ const Connections={
       const d=await r.json();
       if(d.ok){
         this._handleSaveSuccess(id, d, st);
-      }else{toast(d.error||'Failed','red');if(st) st.textContent='Error'}
+      }else{toast(d.message||d.error||'Failed','red');if(st) st.textContent='Error'}
     }catch(e){toast(e.message,'red');if(st) st.textContent='Error'}
   },
   async saveMulti(id,force){
@@ -3359,7 +3371,7 @@ const Connections={
         return;
       }
       if(d.ok){
-        if(d.verdict){
+        if(d.verdict&&(d.active!==false||d.verdict==='fail')){
           const col=d.verdict==='pass'?'green':d.verdict==='fail'?'red':'yellow';
           toast((d.verdict==='pass'?'Saved and working. ':d.verdict==='fail'?'Saved, but rejected. ':'Saved, not verified. ')+(d.verdict_message||''),col);
         }
@@ -3372,6 +3384,13 @@ const Connections={
     // Show a clear countdown + confirmation so users aren't guessing.
     const restarting = Array.isArray(d.restarting) ? d.restarting : [];
     const eta = d.eta_seconds || 0;
+    if(d.active===false){
+      // Only the server's sentence: no countdown that ends in "now using new value".
+      if(st) st.textContent='';
+      toast(d.message,'yellow');
+      setTimeout(()=>this.load(),eta?(eta+5)*1000:500);
+      return;
+    }
     if(restarting.length && eta){
       toast('Saved. Agent restarting ('+restarting.join(', ')+')... ~'+eta+'s','green');
       if(st) st.textContent='Saving → agent restart scheduled...';
@@ -3495,7 +3514,7 @@ const Connections={
         body:JSON.stringify({name,env_var,value})
       });
       const d=await r.json();
-      if(d.ok){toast(d.message||'Added','green');setTimeout(()=>this.load(),500)}
+      if(d.ok){toast(d.message||'Added',d.active===false?'yellow':'green');setTimeout(()=>this.load(),500)}
       else toast(d.error||'Failed','red');
     }catch(e){toast(e.message,'red')}
   }

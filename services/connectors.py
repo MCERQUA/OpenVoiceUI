@@ -199,6 +199,12 @@ def _short(ref: str) -> str:
     return ref or 'unknown'
 
 
+# What Supabase says on a 401 / 403 when it refuses the key itself. An answer that only means the key may not do this
+# one thing ("permission denied", "secret API key required") is not in here: such a key is not refused.
+_KEY_REFUSED = ('invalid api key', 'unregistered api key', 'legacy api keys are disabled',
+                'pgrst301', 'jwserror', 'bad_jwt', 'jwt expired')
+
+
 def _check_one_key(field: str, key: str, base_url: str, url_ref: str, http,
                    reachable: bool = True) -> dict:
     wants, plain, path = _FIELD_WANTS[field]
@@ -256,7 +262,7 @@ def _check_one_key(field: str, key: str, base_url: str, url_ref: str, http,
     body = (resp.text or '')[:400]
     if resp.status_code == 200:
         out.update(verdict=PASS, message=f'Supabase accepted the {plain}.')
-    elif resp.status_code in (401, 403) and 'invalid api key' in body.lower():
+    elif resp.status_code in (401, 403) and any(said in body.lower() for said in _KEY_REFUSED):
         key_ref = out.get('key_ref', '')
         if key_ref and url_ref and key_ref == url_ref:
             msg = (f'Supabase rejected the {plain}. It is for the right project ({url_ref}) but is no '
@@ -469,7 +475,7 @@ def _pick_key_pairs(keys: list) -> list[tuple[str, str, str]]:
 def supabase_select_project(username: str, ref: str, http=None) -> dict:
     """Fill the `supabase` credential from the picked project. The ref must be
     one the connection can see — never trust the browser's list."""
-    from services.vault import set_credential
+    from services.vault import set_credential, save_state, read_vault, NotOneSetting
     ref = (ref or '').strip()
     if not _REF_RE.match(ref):
         raise ConnectorError('That is not a Supabase project reference.', 'bad_ref', 400)
@@ -503,14 +509,18 @@ def supabase_select_project(username: str, ref: str, http=None) -> dict:
 
     fields = {'url': url, 'anon_key': chosen[1], 'service_role_key': chosen[2]}
     validation = validation_record(verdict, fields)
-    to_restart = set_credential(
-        username, SUPABASE_CREDENTIAL_ID, fields=fields, source='oauth',
-        validation=validation,
-        meta={'oauth_project': {'ref': ref, 'name': project['name'],
-                                'organization': project['organization_name'] or project['organization_slug'],
-                                'key_type': chosen[0], 'filled_at': time.time()}},
-    )
-    return {
+    try:
+        to_restart = set_credential(
+            username, SUPABASE_CREDENTIAL_ID, fields=fields, source='oauth',
+            validation=validation,
+            meta={'oauth_project': {'ref': ref, 'name': project['name'],
+                                    'organization': project['organization_name'] or project['organization_slug'],
+                                    'key_type': chosen[0], 'filled_at': time.time()}},
+        )
+    except NotOneSetting:
+        raise ConnectorError('Supabase handed over a value with a line break in it or a quote mark at its start, '
+                             'so nothing was saved.', 'bad_value', 502)
+    result = {
         'ok': True,
         'project': project,
         'key_type': chosen[0],
@@ -518,6 +528,11 @@ def supabase_select_project(username: str, ref: str, http=None) -> dict:
         'message': verdict['message'],
         'restarting': sorted(to_restart),
     }
+    pending = save_state(SUPABASE_CREDENTIAL_ID,
+                         read_vault(username).get('credentials', {}).get(SUPABASE_CREDENTIAL_ID), to_restart)
+    if pending:
+        result.update(pending)
+    return result
 
 
 def validation_record(v: dict, fields: dict) -> dict:

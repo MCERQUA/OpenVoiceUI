@@ -1505,11 +1505,11 @@ def canvas_pages_proxy(path):
                     b'<script id="canvas-error-bridge">'
                     b"window.onerror=function(msg,src,line,col,err){"
                     b"window.parent.postMessage({type:'canvas-error',"
-                    b"error:msg,source:src,line:line,col:col},'*');"
+                    b"error:msg,source:src,line:line,col:col},location.origin);"
                     b"};"
                     b"window.addEventListener('unhandledrejection',function(e){"
                     b"window.parent.postMessage({type:'canvas-error',"
-                    b"error:'Unhandled promise: '+e.reason},'*');"
+                    b"error:'Unhandled promise: '+e.reason},location.origin);"
                     b"});"
                     b'</script>'
                 )
@@ -1521,31 +1521,35 @@ def canvas_pages_proxy(path):
                 # without the flag a button calling speak() was throttled like a page that
                 # announces itself on open. Calls with no gesture (page load, timers that
                 # outlive the activation) stay untagged and keep that throttle.
+                # Everything these scripts send goes to location.origin: the app around the page has
+                # the page's own address, and nobody else is meant to read it.
                 _nav_helpers = (
                     b'<script id="canvas-nav-helpers">'
                     b'if(!window.nav){window.nav=function(p){'
-                    b'window.parent.postMessage({type:"canvas-action",action:"navigate",page:p},"*");};}'
+                    b'window.parent.postMessage({type:"canvas-action",action:"navigate",page:p},location.origin);};}'
                     b'if(!window.speak){window.speak=function(t){'
                     b'var a=navigator.userActivation,e=window.event;'
                     b'var u=!!((a&&a.isActive)||(!a&&e&&e.isTrusted&&'
                     b'/^(click|pointerup|mouseup|touchend|keydown|keyup|submit|change)$/.test(e.type)));'
-                    b'window.parent.postMessage({type:"canvas-action",action:"speak",text:t,userInitiated:u},"*");};}'
+                    b'window.parent.postMessage({type:"canvas-action",action:"speak",text:t,userInitiated:u},location.origin);};}'
                     b'</script>'
                 )
                 # Inject auth token bridge — parent pushes fresh Clerk JWT,
-                # canvas pages use it via authFetch() or _canvasAuthToken
+                # canvas pages use it via authFetch() or _canvasAuthToken.
+                # Taken only from the app: the window directly around this page, at this address. Not
+                # from a website shown inside this page, the window that opened it, or another site.
                 _auth_bridge = (
                     b'<script id="canvas-auth-bridge">'
                     b'window._canvasAuthToken=null;'
                     b'window.addEventListener("message",function(e){'
-                    b'if(e.data&&e.data.type==="auth-token"){'
+                    b'if(e.origin===location.origin&&e.source===window.parent&&e.data&&e.data.type==="auth-token"){'
                     b'window._canvasAuthToken=e.data.token;}});'
                     b'window.authFetch=function(url,opts){'
                     b'opts=opts||{};'
                     b'if(window._canvasAuthToken){'
                     b'opts.headers=Object.assign(opts.headers||{},{"Authorization":"Bearer "+window._canvasAuthToken});}'
                     b'return fetch(url,opts);};'
-                    b'window.parent.postMessage({type:"canvas-action",action:"request-auth-token"},"*");'
+                    b'window.parent.postMessage({type:"canvas-action",action:"request-auth-token"},location.origin);'
                     b'</script>'
                 )
                 # Upload grant, only for pages that do sliced uploads (bulk-image-uploader).
@@ -1917,10 +1921,20 @@ def canvas_session_proxy(path):
         return jsonify(_default_session), 200
 
 
+_DOMAIN_RE = re.compile(r'[A-Za-z0-9.-]{1,253}')
+
+
 @canvas_bp.route('/api/canvas/context', methods=['POST'])
 def update_canvas_route():
     """Receive canvas context from frontend — what page is being displayed."""
     data = request.get_json() or {}
+    if 'outside' in data:
+        # An outside website is shown. Only counted, in the events file next to our own pages
+        # ('canvas_display'), with its domain at most. The agent's context stays as it is.
+        domain = data['outside']
+        known = isinstance(domain, str) and _DOMAIN_RE.fullmatch(domain)
+        _notify_brain('canvas_outside_page', domain=domain if known else 'unknown')
+        return jsonify({'status': 'ok'})
     page_path = data.get('page', '')
     title = data.get('title', '')
     content_summary = data.get('content_summary', '')
@@ -2657,12 +2671,21 @@ _PUBLIC_DATA_FILES = {
 def _canvas_data_denied(filename):
     """401 Response if this _data file needs auth and the caller lacks it, else None.
 
-    Fails CLOSED: any error while verifying denies rather than allows.
+    Accepts a verified Clerk session or the tenant's own agent key (X-Agent-Key), the same
+    grants as _private_canvas_api_denied. Fails CLOSED: any error while verifying denies rather than allows.
+
+    This gate also guards /canvas-data/ and the gated files under /pages/ (_data/, page backups, plans, assets no
+    public page references), so the key opens those too: this instance's own files, which its agent already has
+    on the shared canvas-pages mount. A private page's live .html is decided by _page_view_gate, not here.
     """
     if not CANVAS_REQUIRE_AUTH:
         return None                                   # self-hosted default: open
     if Path(filename).name in _PUBLIC_DATA_FILES:
         return None                                   # explicit, audited exemption
+    # The tenant's own agent key: app.py's gate already lets it POST the same file
+    # (canvas_data_write), so refusing its GET only broke read-modify-write by the agent.
+    if _agent_key_presented():
+        return None
     return _clerk_session_denied('canvas-data-auth', filename)
 
 
@@ -3370,60 +3393,13 @@ def canvas_build_log(project):
 
 
 # ---------------------------------------------------------------------------
-# DataForSEO API proxy — credentials stay server-side
+# DataForSEO: closed here
 # ---------------------------------------------------------------------------
-
-_DATAFORSEO_BASE = 'https://api.dataforseo.com/v3'
-
-def _dataforseo_auth():
-    """Return (login, password) from env or None."""
-    login = os.getenv('DATAFORSEO_LOGIN', '')
-    password = os.getenv('DATAFORSEO_PASSWORD', '')
-    if not login or not password:
-        return None
-    return (login, password)
-
+# These two sent any request with the one shared login. The SEO service of the platform does the same per
+# account, with a record of who asked and which results are whose.
 
 @canvas_bp.route('/api/dataforseo/balance', methods=['GET'])
-def dataforseo_balance():
-    """Return DataForSEO account balance and usage info."""
-    auth = _dataforseo_auth()
-    if not auth:
-        return jsonify({'error': 'DataForSEO credentials not configured'}), 503
-    try:
-        resp = http_requests.get(
-            f'{_DATAFORSEO_BASE}/appendix/user_data',
-            auth=auth,
-            timeout=15,
-        )
-        return jsonify(resp.json()), resp.status_code
-    except Exception as exc:
-        logger.error(f'DataForSEO balance error: {exc}')
-        return jsonify({'error': str(exc)}), 502
-
-
 @canvas_bp.route('/api/dataforseo/proxy', methods=['POST'])
-def dataforseo_proxy():
-    """Proxy a DataForSEO API call. Body: {endpoint: "...", data: [...]}."""
-    auth = _dataforseo_auth()
-    if not auth:
-        return jsonify({'error': 'DataForSEO credentials not configured'}), 503
-    body = request.get_json(silent=True) or {}
-    endpoint = body.get('endpoint', '')
-    data = body.get('data', [])
-    if not endpoint:
-        return jsonify({'error': 'Missing endpoint'}), 400
-    # Sanitize: only allow alphanum, slashes, underscores, hyphens
-    if not re.match(r'^[a-zA-Z0-9/_\-]+$', endpoint):
-        return jsonify({'error': 'Invalid endpoint'}), 400
-    try:
-        resp = http_requests.post(
-            f'{_DATAFORSEO_BASE}/{endpoint}',
-            auth=auth,
-            json=data,
-            timeout=30,
-        )
-        return jsonify(resp.json()), resp.status_code
-    except Exception as exc:
-        logger.error(f'DataForSEO proxy error ({endpoint}): {exc}')
-        return jsonify({'error': str(exc)}), 502
+def dataforseo_closed():
+    logger.warning('DataForSEO: closed route called: %s %s', request.method, request.path)
+    return jsonify({'error': 'This address is closed. Use the SEO service of the platform instead.'}), 410

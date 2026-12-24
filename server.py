@@ -350,6 +350,8 @@ app.register_blueprint(mcp_connectors_bp)
 from routes.custom_connectors import custom_agent_bp, custom_owner_bp
 app.register_blueprint(custom_agent_bp)
 app.register_blueprint(custom_owner_bp)
+from routes.app_directory import app_directory_bp
+app.register_blueprint(app_directory_bp)
 from routes.key_page import key_page_bp
 app.register_blueprint(key_page_bp)
 
@@ -1902,6 +1904,69 @@ def _push_client_seen(user_id, visible_at, now):
     return not _push_user_is_operator(user_id)
 
 
+# push id -> (Clerk user id it was sent to, queue the browser's answer goes into)
+_push_ack_waiters: dict = {}
+
+
+def push_app_control(user_id, push_id, text, speak=True, timeout=5.0):
+    """Let an agent act in ONE window of this user, outside a turn, and learn what really happened.
+
+    Tags in `text` run in the browser (src/core/appControl.js); the words around them are shown and
+    spoken once the tags have worked. The newest window in view gets it, else the newest one open.
+    -> {"result": "delivered" | "app not open" | "cannot tell" | "failed", "note": ..., "why": ...}
+    "delivered" comes from the browser alone, never from having put a frame on a socket."""
+    now = time.monotonic()
+    with _push_clients_lock:
+        mine = [(ws, q) for ws, q in _push_clients.items() if user_id and _push_client_user.get(ws) == user_id]
+        seen = [(ws, q) for ws, q in mine
+                if now - _push_client_visible.get(ws, float("-inf")) <= _PUSH_VISIBLE_TTL_S]
+    if not mine:
+        return {"result": "app not open"}
+    window = (seen or mine)[-1][1]
+    tag = re.compile(r"\[[A-Z_]+(?::[^\[\]]*)?\]")
+    tags = "".join(tag.findall(text))
+    words = re.sub(r"\s+", " ", tag.sub(" ", text)).strip()
+
+    def ask(frame):
+        answers = queue.Queue()
+        with _push_clients_lock:
+            _push_ack_waiters[push_id] = (user_id, answers)
+        try:
+            window.put_nowait(json.dumps({**frame, "id": push_id, "ts": time.time()}))
+            # making the voice may have used the time up already: the window still gets a moment to answer
+            got = answers.get(timeout=max(1.5, timeout - (time.monotonic() - now)))
+        except queue.Empty:
+            return {"result": "cannot tell"}
+        finally:
+            with _push_clients_lock:
+                _push_ack_waiters.pop(push_id, None)
+        out = {k: str(got[k])[:300] for k in ("note", "why") if got.get(k)}
+        return {"result": "delivered" if got.get("ok") is True else "failed", **out}
+
+    def say(**extra):
+        audio = None
+        try:
+            audio = _generate_tts_b64(words, **_push_tts_args())
+        except Exception as e:
+            logger.warning(f"App control: TTS failed ({e.__class__.__name__}), text only")
+        return {"type": "proactive_message", "text": words, "audio": audio, "sessionKey": None, **extra}
+
+    if not tags:
+        if not speak or not words:
+            return {"result": "failed", "why": "another agent is chosen in the app, so the words were left out"
+                    if words else "nothing to do"}
+        return ask(say(ack=True))
+    out = ask({"type": "app_control", "text": tags})
+    if words and out["result"] == "delivered":
+        if speak:
+            threading.Thread(target=lambda: window.put_nowait(json.dumps(
+                {**say(), "id": f"{push_id}-words", "ts": time.time()})), daemon=True).start()
+        else:
+            out["note"] = f"{out.get('note', '')}; the words were left out, another agent is chosen in the app".lstrip("; ")
+    logger.info(f"App control {push_id}: {out['result']} ({len(mine)} windows, {len(seen)} in view)")
+    return out
+
+
 def _handle_push_client_frame(ws, msg):
     """Take one frame a browser sent on a push-registered socket. True if used."""
     try:
@@ -1910,6 +1975,12 @@ def _handle_push_client_frame(ws, msg):
         return False
     if isinstance(data, dict) and data.get("type") == "visibility":
         _set_push_client_visible(ws, data.get("visible") is True)
+        return True
+    if isinstance(data, dict) and data.get("type") == "push_ack":
+        with _push_clients_lock:
+            user_id, answers = _push_ack_waiters.get(str(data.get("id"))) or (None, None)
+            if answers is not None and _push_client_user.get(ws) == user_id:
+                answers.put_nowait(data)
         return True
     return False
 
@@ -2046,7 +2117,7 @@ def push_proactive_message(text: str, session_key: str = None, run_id: str = Non
             audio_b64 = _generate_tts_b64(spoken, **_push_tts_args())
         except Exception as e:
             logger.warning(f"Proactive push: TTS failed ({e}) — sending text-only")
-    frame = json.dumps({
+    payload = {
         "type": "proactive_message",
         "text": text,
         "audio": audio_b64,
@@ -2055,7 +2126,8 @@ def push_proactive_message(text: str, session_key: str = None, run_id: str = Non
         # One frame can reach a tab on two sockets (/ws/push and /ws/clawdbot);
         # the client plays each id once.
         "id": uuid.uuid4().hex,
-    })
+    }
+    frame = json.dumps(payload)
     with _push_clients_lock:
         targets = list(_push_clients.items())
         sessions = dict(_push_client_session)
@@ -2067,6 +2139,15 @@ def push_proactive_message(text: str, session_key: str = None, run_id: str = Non
                        f"(text: {text[:100]})")
         _write_push_receipt(text, session_key, 0, 0, run_id)
         return 0
+    # Tags that make sound run in ONE window, chosen as push_app_control chooses it: the newest in
+    # view, else the newest open (never the platform operator's). Only its frame is marked "music".
+    player = None
+    if re.search(r"\[(?:MUSIC_PLAY|MUSIC_STOP|MUSIC_NEXT|SPOTIFY|SOUNDCLOUD|BANDCAMP)[:\]]", text, re.I):
+        mine = [ws for ws, _ in targets
+                if not (session_key and sessions.get(ws) and sessions[ws] != session_key)
+                and not _push_user_is_operator(users.get(ws))]
+        in_view = [ws for ws in mine if _push_client_seen(users.get(ws), visible.get(ws), now)]
+        player = ((in_view or mine) or [None])[-1]
     delivered = 0
     seen = 0
     for ws, q in targets:
@@ -2074,7 +2155,7 @@ def push_proactive_message(text: str, session_key: str = None, run_id: str = Non
         if session_key and reg_key and reg_key != session_key:
             continue  # WS-9: this push belongs to a different session/tab
         try:
-            q.put_nowait(frame)
+            q.put_nowait(json.dumps({**payload, "music": True}) if ws is player else frame)
             delivered += 1
             if _push_client_seen(users.get(ws), visible.get(ws), now):
                 seen += 1
@@ -2697,17 +2778,15 @@ def browse_stream_websocket(ws):
                 ws.close()
             return
 
-    svc_url = os.getenv("BROWSE_SERVICE_URL", "http://jambot-browse:8712").rstrip("/")
-    svc_key = os.getenv("BROWSE_SERVICE_KEY", "").strip()
-    tenant = (os.getenv("JAMBOT_TENANT") or os.getenv("TENANT_NAME") or "default").strip()
-    ws_url = svc_url.replace("http://", "ws://").replace("https://", "wss://")
-    stream_url = f"{ws_url}/session/stream?tenant={tenant}"
-    if svc_key:
-        stream_url += f"&key={svc_key}"
+    from routes.browse import stream_upstream
+    # Tenant + this tenant's key, injected server-side; the key rides a header,
+    # never the URL (URLs end up in access logs).
+    tenant, stream_url, up_headers = stream_upstream()
 
     async def _run():
         try:
-            async with websockets.connect(stream_url, max_size=8 * 1024 * 1024) as up:
+            async with websockets.connect(stream_url, max_size=8 * 1024 * 1024,
+                                          additional_headers=up_headers) as up:
                 logger.info("browse-stream connected upstream tenant=%s", tenant)
 
                 async def _down():

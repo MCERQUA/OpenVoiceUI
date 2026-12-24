@@ -722,17 +722,33 @@ def ensure_vault(username: str):
     _vault_oauth_dir(username).mkdir(parents=True, exist_ok=True)
     creds_path = _vault_creds_path(username)
     if not creds_path.exists():
-        _write_json(creds_path, {
-            'version': 1,
-            'updated': _now_iso(),
-            'credentials': {},
-        })
+        with _vault_lock(username):
+            if not creds_path.exists():
+                _write_json(creds_path, {
+                    'version': 1,
+                    'updated': _now_iso(),
+                    'credentials': {},
+                })
     # Permissions: owner read/write only
     try:
         os.chmod(str(vdir), 0o700)
         os.chmod(str(creds_path), 0o600)
     except OSError:
         pass
+
+
+@contextmanager
+def _vault_lock(username: str):
+    """One writer at a time for the vault file, across threads and processes (flock on the vault folder, so no extra
+    file is made). Hold it around a read-change-write only: never around a network call, never twice in a thread."""
+    vdir = _vault_dir(username)
+    vdir.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(vdir), os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
 
 
 def read_vault(username: str) -> dict:
@@ -784,35 +800,42 @@ def set_credential(username: str, cred_id: str, value: str = None,
 
     Returns: set of container names that will be restarted. Caller can use
         this to inform the user that the agent is restarting.
+
+    Raises NotOneSetting, with nothing stored, for a value that would become more than one setting in an env file.
     """
-    vault = read_vault(username)
-    creds = vault.setdefault('credentials', {})
+    if not saves_as_one_setting(cred_id, value, fields):
+        raise NotOneSetting(NOT_ONE_SETTING)
+    with _vault_lock(username):
+        vault = read_vault(username)
+        creds = vault.setdefault('credentials', {})
 
-    entry = creds.get(cred_id, {})
-    entry['updated'] = _now_iso()
-    entry['source'] = source
+        entry = creds.get(cred_id, {})
+        entry['updated'] = _now_iso()
+        entry['source'] = source
+        entry.pop('host_told', None)     # that was about the save before this one
 
-    if value is not None:
-        entry['value'] = value
-    if fields is not None:
-        # MERGE, never replace (2026-09-26). The admin page sends only the boxes that have
-        # text in them, and the route drops masked '***' values: "not sent" means UNCHANGED.
-        # Replacing wiped every other field of a multi-field credential. A client re-saving
-        # only his Supabase secret key lost the project URL and publishable key saved minutes
-        # earlier. Fields in this save win; fields not in it are kept.
-        entry['fields'] = {**(entry.get('fields') or {}), **fields}
-    if validation is not None:
-        entry['validation'] = validation
-    if meta:
-        entry.update({k: v for k, v in meta.items()
-                      if k not in ('value', 'fields', 'validation', 'source', 'updated')})
+        if value is not None:
+            entry['value'] = value
+        if fields is not None:
+            # MERGE, never replace (2026-09-26). The admin page sends only the boxes that have
+            # text in them, and the route drops masked '***' values: "not sent" means UNCHANGED.
+            # Replacing wiped every other field of a multi-field credential. A client re-saving
+            # only his Supabase secret key lost the project URL and publishable key saved minutes
+            # earlier. Fields in this save win; fields not in it are kept.
+            entry['fields'] = {**(entry.get('fields') or {}), **fields}
+        if validation is not None:
+            entry['validation'] = validation
+        if meta:
+            entry.update({k: v for k, v in meta.items()
+                          if k not in ('value', 'fields', 'validation', 'source', 'updated')})
 
-    creds[cred_id] = entry
-    _write_vault(username, vault)
+        creds[cred_id] = entry
+        _write_vault(username, vault)
 
     # Sync to consumers — this writes env vars to the per-client env files
     # and returns the set of containers that need to be restarted.
     to_restart = sync_credential(username, cred_id)
+    _tell_host_if_not_delivered(username, cred_id)
 
     # Schedule debounced restart so rapid successive writes collapse.
     for container_name in to_restart:
@@ -823,11 +846,12 @@ def set_credential(username: str, cred_id: str, value: str = None,
 
 def delete_credential(username: str, cred_id: str):
     """Remove a credential from the vault (custom credentials only)."""
-    vault = read_vault(username)
-    creds = vault.get('credentials', {})
-    if cred_id in creds:
-        del creds[cred_id]
-        _write_vault(username, vault)
+    with _vault_lock(username):
+        vault = read_vault(username)
+        creds = vault.get('credentials', {})
+        if cred_id in creds:
+            del creds[cred_id]
+            _write_vault(username, vault)
 
     try:
         from services.mcp_connectors_proxy import notify_tools_list_changed
@@ -839,22 +863,21 @@ def delete_credential(username: str, cred_id: str):
 def add_custom_credential(username: str, name: str, env_var: str, value: str,
                           group: str = 'Custom'):
     """Add a user-defined custom credential not in any catalog."""
-    vault = read_vault(username)
-    creds = vault.setdefault('credentials', {})
-
     # Generate ID from env_var
     cred_id = f"custom_{env_var.lower()}"
 
-    creds[cred_id] = {
-        'value': value,
-        'source': 'user',
-        'updated': _now_iso(),
-        'custom': True,
-        'name': name,
-        'env_var': env_var,
-        'group': group,
-    }
-    _write_vault(username, vault)
+    with _vault_lock(username):
+        vault = read_vault(username)
+        vault.setdefault('credentials', {})[cred_id] = {
+            'value': value,
+            'source': 'user',
+            'updated': _now_iso(),
+            'custom': True,
+            'name': name,
+            'env_var': env_var,
+            'group': group,
+        }
+        _write_vault(username, vault)
     return cred_id
 
 
@@ -1059,6 +1082,10 @@ def get_credentials_status(username: str) -> list[dict]:
             item['plugin_id'] = entry['_plugin_id']
             item['plugin_name'] = entry['_plugin_name']
 
+        pending = save_state(cred_id, vault_entry, catalog=catalog)
+        if pending:
+            item.update(not_active=pending['message'], stored_only=pending['message'] == STORED_ONLY)
+
         result.append(item)
 
     # Add custom vault credentials not in catalog
@@ -1067,7 +1094,9 @@ def get_credentials_status(username: str) -> list[dict]:
             continue
         if not vault_entry.get('custom'):
             continue
+        pending = save_state(cred_id, vault_entry, catalog=catalog)
         result.append({
+            **({'not_active': pending['message'], 'stored_only': pending['message'] == STORED_ONLY} if pending else {}),
             'id': cred_id,
             'name': vault_entry.get('name', cred_id),
             'description': '',
@@ -1101,6 +1130,10 @@ def get_credentials_status(username: str) -> list[dict]:
 #
 # Returns the set of container names that should be restarted.
 # ---------------------------------------------------------------------------
+# The consumers that load a saved value from an env file.
+_ENV_FILES = {'openclaw': '.openclaw.env', 'openvoiceui': '.env'}
+
+
 def sync_credential(username: str, cred_id: str) -> set[str]:
     """Push a credential to all its declared consumers. Returns set of
     container names that should be restarted for the new values to apply."""
@@ -1123,6 +1156,7 @@ def sync_credential(username: str, cred_id: str) -> set[str]:
 
     vault = read_vault(username)
     vault_entry = vault.get('credentials', {}).get(cred_id, {})
+    saved = vault_entry.get('updated')      # which save this run is about
     raw_value = vault_entry.get('value', '')
     raw_fields = vault_entry.get('fields', {})
 
@@ -1133,19 +1167,24 @@ def sync_credential(username: str, cred_id: str) -> set[str]:
         return set()
 
     containers_to_restart: set[str] = set()
+    missed: dict = {}           # consumer this value did not reach -> env names and their vault field
+    names = _env_names(cat_entry, env_vars)
     for consumer_name, consumer_cfg in cat_entry.get('consumers', {}).items():
         try:
-            if consumer_name == 'openclaw':
-                # openclaw consumer (regardless of consumer_type) → .openclaw.env
-                env_path = _CLIENTS_DIR / username / 'compose' / '.openclaw.env'
-                if _update_env_file(env_path, env_vars):
-                    containers_to_restart.add(f'openclaw-{username}')
-                    logger.info(f"Synced {cred_id} → {env_path.name} ({len(env_vars)} var(s))")
-            elif consumer_name == 'openvoiceui':
-                # openvoiceui consumer → .env (per-client)
-                env_path = _CLIENTS_DIR / username / 'compose' / '.env'
-                if _update_env_file(env_path, env_vars):
-                    containers_to_restart.add(f'openvoiceui-{username}')
+            if consumer_name in _ENV_FILES:
+                # whatever the consumer_type: these two load the value from their env file
+                env_path = _CLIENTS_DIR / username / 'compose' / _ENV_FILES[consumer_name]
+                refused = [k for k, val in env_vars.items() if not one_setting(val)]
+                if refused:      # nothing of it: the other half of a pair alone would not match what is there
+                    logger.error('Nothing of %s written to %s, not one setting: %s', cred_id, env_path.name,
+                                 ', '.join(refused))
+                    missed[consumer_name] = names
+                    continue
+                written = _update_env_file(env_path, env_vars)
+                if written is None:
+                    missed[consumer_name] = names
+                if written:
+                    containers_to_restart.add(f'{consumer_name}-{username}')
                     logger.info(f"Synced {cred_id} → {env_path.name} ({len(env_vars)} var(s))")
             else:
                 # Plugin consumer (e.g., "hermes") — route credential updates
@@ -1163,20 +1202,171 @@ def sync_credential(username: str, cred_id: str) -> set[str]:
                 consumer_type = consumer_cfg.get('type', 'env_var')
                 if consumer_type == 'env_file':
                     plugin_id = consumer_name
-                    if _sync_to_plugin_via_provision_service(
+                    pushed = _sync_to_plugin_via_provision_service(
                         username, plugin_id, env_vars, consumer_cfg
-                    ):
+                    )
+                    if pushed:
                         logger.info(
                             f"Synced {cred_id} → {plugin_id}-{username} via provision service"
                         )
+                    # None: the service knows no such plugin for this account. That is "not installed" only when
+                    # no installed plugin names it; else it is installed and broken.
+                    elif pushed is not None or _named_by_installed_plugin(consumer_name):
+                        missed[plugin_id] = names
                 elif consumer_type == 'oauth_token':
                     pass  # OAuth tokens are read directly, no push needed
                 else:
                     logger.debug(f"Unhandled consumer {consumer_name} (type={consumer_type}) for {cred_id}")
         except Exception as exc:
             logger.error(f"Sync {cred_id} → {consumer_name} failed: {exc}")
+            if consumer_name in _ENV_FILES or consumer_cfg.get('type') == 'env_file':
+                missed[consumer_name] = names
 
+    _note_delivery(username, cred_id, saved, missed)
     return containers_to_restart
+
+
+STORED_ONLY = 'Saved. It is stored, but nothing uses it yet.'
+NOT_ACTIVE_TOLD = 'Saved. It is not active yet; we have been told and will switch it on.'
+NOT_ACTIVE = 'Saved. It is not active yet. Please ask whoever looks after your account to switch it on.'
+_PLACES = {'openclaw': 'your agent', 'openvoiceui': 'the app'}
+
+
+def _named_by_installed_plugin(consumer: str) -> bool:
+    return any(consumer in (c.get('consumers') or {}) for c in get_plugin_credentials())
+
+
+def _env_names(cat_entry: dict, env_vars: dict) -> dict:
+    """Env name -> the vault field it is filled from ('' for a single value). Names only, never a value."""
+    if cat_entry.get('type') in ('multi_field', 'basic_auth'):
+        return {f['env_var']: f.get('id', '') for f in cat_entry.get('fields', []) if f.get('env_var') in env_vars}
+    return {name: '' for name in env_vars}
+
+
+def _note_delivery(username: str, cred_id: str, saved: str, missed: dict):
+    """Keep on the vault entry which consumers the save did not reach, since when, and under which names."""
+    with _vault_lock(username):
+        vault = read_vault(username)
+        entry = vault.get('credentials', {}).get(cred_id)
+        if entry is None or entry.get('updated') != saved:
+            return      # saved again meanwhile: that save's own run notes it
+        before = entry.get('not_delivered') or {}
+        if missed:
+            entry['not_delivered'] = {c: {'since': (before.get(c) or {}).get('since') or _now_iso(), 'names': names}
+                                      for c, names in missed.items()}
+        elif before:
+            del entry['not_delivered']
+            entry.pop('host_told', None)
+        else:
+            return
+        _write_vault(username, vault)
+
+
+def _tell_host_if_not_delivered(username: str, cred_id: str):
+    entry = read_vault(username).get('credentials', {}).get(cred_id) or {}
+    missed = entry.get('not_delivered')
+    if not missed or not host_broker.report_key_not_active(username, cred_id, sorted(missed)):
+        return
+    with _vault_lock(username):
+        vault = read_vault(username)        # again: other saves went on while the host was asked
+        now = vault.get('credentials', {}).get(cred_id) or {}
+        if now.get('not_delivered') and now.get('updated') == entry.get('updated'):
+            now['host_told'] = True
+            _write_vault(username, vault)
+
+
+def mark_delivered(username: str, cred_id: str, consumers: list, saved: str) -> Optional[list]:
+    """For the host, after it measured that these consumers' env files hold the value: take their mark off.
+    Returns the consumers still marked, or None (nothing changed) when the key was saved again since."""
+    with _vault_lock(username):
+        vault = read_vault(username)
+        entry = vault.get('credentials', {}).get(cred_id)
+        if entry is None or entry.get('updated') != saved:
+            return None
+        left = {c: m for c, m in (entry.get('not_delivered') or {}).items() if c not in consumers}
+        if left:
+            entry['not_delivered'] = left
+        else:
+            entry.pop('not_delivered', None)
+            entry.pop('host_told', None)
+        path = _vault_creds_path(username)
+        mode = stat.S_IMODE(path.stat().st_mode)
+        _write_vault(username, vault)
+        os.chmod(path, mode)
+        return sorted(left)
+
+
+def not_active(entry: dict, restarting=()) -> Optional[dict]:
+    """What to answer and show while a saved value has not reached every consumer that needs it, else None.
+    `restarting`: containers this same save restarts, for a value that arrived in part."""
+    missed = (entry or {}).get('not_delivered')
+    if not missed:
+        return None
+    told = bool(entry.get('host_told'))
+    message = NOT_ACTIVE_TOLD if told else NOT_ACTIVE
+    came = sorted({name.split('-', 1)[0] for name in restarting} - set(missed))
+    if came:
+        first = ' and '.join(_PLACES[c] for c in came)
+        rest = ' and '.join(sorted(_PLACES.get(c, 'one of your add-ons') for c in missed))
+        message = (f'Saved. {first[0].upper()}{first[1:]} {"restarts" if len(came) == 1 else "restart"} in about 15 '
+                   f'seconds; it is not active yet for {rest}'
+                   + (', and we have been told and will switch it on.' if told
+                      else ', so please ask whoever looks after your account to switch it on.'))
+    return {'saved': True, 'active': False, 'not_delivered': sorted(missed), 'told_host': told, 'message': message}
+
+
+def _refused_fields(cat_entry: dict, vault_entry: dict) -> list:
+    """What the saved values that would be more than one setting are called. Names only, never a value."""
+    if cat_entry.get('type') in ('multi_field', 'basic_auth'):
+        saved = vault_entry.get('fields') or {}
+        return [f.get('name') or f['id'] for f in cat_entry.get('fields', [])
+                if f.get('env_var') and not one_setting(saved.get(f['id'], ''))]
+    if cat_entry.get('env_var') and not one_setting(vault_entry.get('value', '')):
+        return [cat_entry.get('name') or cat_entry['id']]
+    return []
+
+
+def _paste_again(names: list) -> str:
+    return (f'Kept, but not in use yet: paste {" and ".join(names)} again as one line, '
+            'without a quote mark at the start.')
+
+
+def save_state(cred_id: str, vault_entry: dict, restarting=(), catalog: Optional[list] = None) -> Optional[dict]:
+    """The one answer to "is what was saved here in use?": None when nothing speaks against it, else what to say.
+
+    A sign-in (oauth2) is used through the connector proxy. Every other value reaches a program only through the
+    consumers its catalog entry names, so with none named (also a custom key, which has no entry) nothing uses it."""
+    entry, cat = vault_entry or {}, None
+    if entry.get('value') or any((entry.get('fields') or {}).values()):
+        cat = next((c for c in (get_merged_catalog() if catalog is None else catalog) if c['id'] == cred_id), None)
+        if not cat or (cat.get('type') != 'oauth2' and not cat.get('consumers')):
+            return {'saved': True, 'active': False, 'not_delivered': [], 'told_host': False, 'message': STORED_ONLY}
+    pending = not_active(entry, restarting)
+    refused = _refused_fields(cat, entry) if pending and cat else []
+    if refused:
+        pending['message'] = _paste_again(refused)
+    return pending
+
+
+def not_active_answer(username: str, cred_id: str = None) -> Optional[dict]:
+    """save_state for one saved key, or not_active for all of them together."""
+    creds = read_vault(username).get('credentials', {})
+    if cred_id:
+        return save_state(cred_id, creds.get(cred_id))
+    marked = {i: e for i, e in creds.items() if e.get('not_delivered')}
+    pending = not_active({'not_delivered': {c for e in marked.values() for c in e['not_delivered']},
+                          'host_told': all(e.get('host_told') for e in marked.values())})
+    if not pending:
+        return None
+    refused = {c['id']: names for c in get_merged_catalog()
+               if c['id'] in marked and (names := _refused_fields(c, marked[c['id']]))}
+    if refused:      # the owner can mend these himself
+        message = _paste_again([n for names in refused.values() for n in names])
+        if len(refused) < len(marked):
+            message += (' Other keys are waiting too' + ('; we have been told and will switch them on.'
+                        if pending['told_host'] else '; please ask whoever looks after your account to switch them on.'))
+        pending['message'] = message
+    return pending
 
 
 def _env_vars_for_credential(cat_entry: dict, raw_value: str,
@@ -1204,6 +1394,11 @@ def _env_vars_for_credential(cat_entry: dict, raw_value: str,
 
 _ENV_NAME_RE = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
 _QUOTED_RE = re.compile(r"""\s*("[^"\\]*"|'[^'\\]*')\s*""")
+NOT_ONE_SETTING = 'This has a line break in it or starts with a quote mark. Copy only the key and paste it as one line.'
+
+
+class NotOneSetting(ValueError):
+    """A value that would stand in an env file as more than one setting."""
 
 
 def one_setting(value) -> bool:
@@ -1222,14 +1417,15 @@ def saves_as_one_setting(cred_id: str, value: str = None, fields: dict = None) -
     return not entry or all(one_setting(v) for v in _env_vars_for_credential(entry, value or '', fields or {}).values())
 
 
-def _update_env_file(path: Path, updates: dict) -> bool:
+def _update_env_file(path: Path, updates: dict) -> Optional[bool]:
     """Update an env file in place, preserving comments, blank lines, and order.
 
     Any key in `updates` that already exists gets its value replaced.
     Keys not present in the file are appended at the end.
     Writes atomically via tmp + rename.
     A value that would become more than one setting is left out.
-    Returns True if the file was actually changed, False otherwise.
+    Returns True if the file was changed, False if it already said the same,
+    None if nothing could be delivered (no folder, not writable, value refused).
     """
     refused = [k for k, v in updates.items()
                if not _ENV_NAME_RE.fullmatch(k) or not one_setting(v)]
@@ -1238,10 +1434,10 @@ def _update_env_file(path: Path, updates: dict) -> bool:
                      ', '.join(k if _ENV_NAME_RE.fullmatch(k) else '(name with odd characters)' for k in refused))
         updates = {k: v for k, v in updates.items() if k not in refused}
     if not updates:
-        return False
+        return None if refused else False
     if not path.parent.exists():
         logger.warning(f"Parent dir missing for env file {path}")
-        return False
+        return None
 
     # No symlink is ever followed here, for read or write (review 2 of PR #597,
     # H-A): the file is opened O_NOFOLLOW, the temp name is random + O_EXCL.
@@ -1257,14 +1453,14 @@ def _update_env_file(path: Path, updates: dict) -> bool:
                 _mode = stat.S_IMODE(_st.st_mode)
                 if not stat.S_ISREG(_st.st_mode):
                     logger.error(f"Refusing env file {path}: not a regular file")
-                    return False
+                    return None
                 with os.fdopen(os.dup(_rfd), 'r', newline='') as _f:
                     existing_text = _f.read()
             finally:
                 os.close(_rfd)
     except (PermissionError, OSError) as exc:
         logger.error(f"Cannot read env file {path} (or it is a symlink): {exc}")
-        return False
+        return None
 
     # Lines as docker compose sees them. splitlines() also breaks at characters compose reads as part of a value, and would
     # write what stands behind them back as a line, so a setting, of its own.
@@ -1332,13 +1528,13 @@ def _update_env_file(path: Path, updates: dict) -> bool:
             logger.info(f"Wrote env file {path} via direct write (parent dir not writable: {exc})")
         except (PermissionError, OSError) as exc2:
             logger.error(f"Cannot write env file {path}: {exc2}")
-            return False
+            return None
     return True
 
 
 def _sync_to_plugin_via_provision_service(
     username: str, plugin_id: str, env_vars: dict, consumer_cfg: dict
-) -> bool:
+) -> Optional[bool]:
     """Update a plugin's per-user config via the JamBot provisioning service.
 
     The provision service (scripts/jambot-provision-service.py on the host,
@@ -1358,8 +1554,14 @@ def _sync_to_plugin_via_provision_service(
         OPENROUTER_API_KEY → openrouter_api_key
         HF_TOKEN           → hf_token
         GITHUB_TOKEN       → github_token
+
+    Returns True when the service took it, None when the plugin is not installed here, else False.
     """
     if not env_vars:
+        return False
+    # The service writes these into the plugin's env file: the same rule as for our own writer.
+    if not all(one_setting(v) for v in [*env_vars.values(), *consumer_cfg.get('also_set', {}).values()]):
+        logger.error('Not sent to %s, a value would become more than one setting: %s', plugin_id, ', '.join(env_vars))
         return False
 
     # Build config body in the provision service's field-ID format.
@@ -1407,7 +1609,7 @@ def _sync_to_plugin_via_provision_service(
             logger.debug(
                 f"[vault] plugin {plugin_id} not installed for {username}, skipping sync"
             )
-            return False
+            return None
         logger.warning(
             f"[vault] provision service {exc.code} for {plugin_id}/{username}: {err_body}"
         )
@@ -1470,42 +1672,8 @@ def _sync_to_openclaw(username: str, cred_id: str, key_value: str, consumer_cfg:
 
 def _sync_to_env_file(username: str, cred_id: str, key_value: str,
                       consumer_cfg: dict, plugin_id: str):
-    """Write/update key in a plugin's env file."""
-    if not key_value:
-        return
-
-    plugin_dir = _CLIENTS_DIR / username / plugin_id
-    if not plugin_dir.exists():
-        logger.debug(f"Plugin dir {plugin_dir} not found, skipping env_file sync")
-        return
-
-    env_path = plugin_dir / '.env'
-    env_var = consumer_cfg.get('env_var', '')
-    if not env_var:
-        return
-
-    # Parse existing env file
-    existing = {}
-    if env_path.exists():
-        for line in env_path.read_text().splitlines():
-            line = line.strip()
-            if not line or line.startswith('#'):
-                continue
-            if '=' in line:
-                k, v = line.split('=', 1)
-                existing[k.strip()] = v.strip()
-
-    existing[env_var] = key_value
-
-    # Also set companion vars
-    for k, v in consumer_cfg.get('also_set', {}).items():
-        existing[k] = v
-
-    # Write back
-    env_path.parent.mkdir(parents=True, exist_ok=True)
-    lines = [f"{k}={v}" for k, v in existing.items()]
-    env_path.write_text('\n'.join(lines) + '\n')
-    logger.info(f"Synced {cred_id} → env_file {env_path}")
+    """DEPRECATED in Phase 1.5. No-op: an env file is written only through _update_env_file(), which checks values."""
+    logger.debug(f"_sync_to_env_file called for {cred_id} — no-op in Phase 1.5")
 
 
 def _sync_to_env_var(username: str, cred_id: str, raw_value: str,
@@ -1603,9 +1771,10 @@ def test_credential(username: str, cred_id: str) -> dict:
             }
         elif resp.status_code == 429:
             return {
-                'ok': True,  # Key is valid, just rate limited
+                'ok': False,
+                'verdict': 'cannot_tell',
                 'status_code': 429,
-                'message': 'Valid key (rate limited)',
+                'message': 'The service answered 429, so this does not say whether the key works.',
                 'latency_ms': latency,
             }
         else:
@@ -1633,9 +1802,11 @@ def _test_with_validator(username: str, cred_id: str, cat_entry: dict) -> dict:
     start = time.time()
     v = _validator_for(cat_entry)(fields)
     latency = int((time.time() - start) * 1000)
-    if cred_id in vault.get('credentials', {}):
-        vault['credentials'][cred_id]['validation'] = validation_record(v, fields)
-        _write_vault(username, vault)
+    with _vault_lock(username):
+        vault = read_vault(username)        # again: the provider took its time
+        if cred_id in vault.get('credentials', {}):
+            vault['credentials'][cred_id]['validation'] = validation_record(v, fields)
+            _write_vault(username, vault)
     return {
         'ok': v['verdict'] == 'pass',
         'verdict': v['verdict'],
@@ -1989,16 +2160,16 @@ def exchange_oauth_code(cred_id: str, code: str, username: str,
                                       'Please try again later.'}
 
     # Also mark in vault credentials
-    vault = read_vault(username)
-    creds = vault.setdefault('credentials', {})
-    creds[cred_id] = {
-        'type': 'oauth2',
-        'source': 'user',
-        'connected_account': account_email,
-        'token_file': f'oauth/{cred_id}.json',
-        'updated': _now_iso(),
-    }
-    _write_vault(username, vault)
+    with _vault_lock(username):
+        vault = read_vault(username)
+        vault.setdefault('credentials', {})[cred_id] = {
+            'type': 'oauth2',
+            'source': 'user',
+            'connected_account': account_email,
+            'token_file': f'oauth/{cred_id}.json',
+            'updated': _now_iso(),
+        }
+        _write_vault(username, vault)
 
     try:
         from services.mcp_connectors_proxy import notify_tools_list_changed
@@ -2201,11 +2372,12 @@ def disconnect_oauth(username: str, cred_id: str):
                 revoked_path = token_path.with_suffix('.revoked')
                 token_path.rename(revoked_path)
 
-    vault = read_vault(username)
-    creds = vault.get('credentials', {})
-    if cred_id in creds:
-        del creds[cred_id]
-        _write_vault(username, vault)
+    with _vault_lock(username):
+        vault = read_vault(username)
+        creds = vault.get('credentials', {})
+        if cred_id in creds:
+            del creds[cred_id]
+            _write_vault(username, vault)
 
     try:
         from services.mcp_connectors_proxy import notify_tools_list_changed
@@ -2330,30 +2502,31 @@ def set_connector_enabled(username: str, cred_id: str, enabled: bool) -> dict:
         }
 
     ensure_vault(username)
-    vault = read_vault(username)
-    creds = vault.setdefault('credentials', {})
-    entry = dict(creds.get(cred_id, {}) or {})
-    if not cat and enabled and not _entry_enabled_strict(vault, cred_id):
-        # Also here: taking it back when it was switched off may have failed.
-        from services.custom_connectors import take_back_writing
-        if not take_back_writing(username, cred_id):
-            return {
-                'ok': False,
-                'code': 'policy_corrupt',
-                'error': 'It stays switched off: the permission to change things could not be taken back.',
-                'status': 503,
-            }
-    if not cat and enabled:
-        # One the owner created is also off when its permissions say so. This switch is the only one they see.
-        from services import mcp_connectors_proxy as _proxy
-        policy = _proxy.get_connector_policy(username, cred_id)
-        if not policy['enabled'] and not policy.get('corrupt_policy'):
-            _proxy.set_connector_policy(username, cred_id, enabled=True, allow_write=False, allow_destructive=False)
-    entry['enabled'] = bool(enabled)
-    entry['updated'] = _now_iso()
-    entry.setdefault('source', 'oauth')
-    creds[cred_id] = entry
-    _write_vault(username, vault)
+    with _vault_lock(username):
+        vault = read_vault(username)
+        creds = vault.setdefault('credentials', {})
+        entry = dict(creds.get(cred_id, {}) or {})
+        if not cat and enabled and not _entry_enabled_strict(vault, cred_id):
+            # Also here: taking it back when it was switched off may have failed.
+            from services.custom_connectors import take_back_writing
+            if not take_back_writing(username, cred_id):
+                return {
+                    'ok': False,
+                    'code': 'policy_corrupt',
+                    'error': 'It stays switched off: the permission to change things could not be taken back.',
+                    'status': 503,
+                }
+        if not cat and enabled:
+            # One the owner created is also off when its permissions say so. This switch is the only one they see.
+            from services import mcp_connectors_proxy as _proxy
+            policy = _proxy.get_connector_policy(username, cred_id)
+            if not policy['enabled'] and not policy.get('corrupt_policy'):
+                _proxy.set_connector_policy(username, cred_id, enabled=True, allow_write=False, allow_destructive=False)
+        entry['enabled'] = bool(enabled)
+        entry['updated'] = _now_iso()
+        entry.setdefault('source', 'oauth')
+        creds[cred_id] = entry
+        _write_vault(username, vault)
     if not cat and not enabled:
         from services.custom_connectors import take_back_writing
         if not take_back_writing(username, cred_id):

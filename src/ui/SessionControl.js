@@ -132,18 +132,26 @@ export class SessionControl {
         this._setStatus('Resetting…', 'pending');
 
         try {
-            const res = await fetch(`${this.serverUrl}/api/session/reset`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ mode })
-            });
+            let data;
+            const request = async () => {
+                const res = await fetch(`${this.serverUrl}/api/session/reset`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ mode })
+                });
 
-            if (!res.ok) {
-                const err = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
-                throw new Error(err.error || `HTTP ${res.status}`);
-            }
+                if (!res.ok) {
+                    const err = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+                    throw new Error(err.error || `HTTP ${res.status}`);
+                }
 
-            const data = await res.json();
+                data = await res.json();
+                return true;
+            };
+            // Nothing that waits is sent while the reset runs; a reset that worked drops it.
+            const cm = window.ModeManager?.clawdbotMode;
+            await (cm ? cm.changeTarget('the session was reset', request) : request());
+
             const modeLabel = mode === 'hard' ? 'Hard' : 'Soft';
             this._setStatus(`${modeLabel} reset done.`, 'success');
 

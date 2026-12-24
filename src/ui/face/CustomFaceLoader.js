@@ -48,8 +48,8 @@ window.CustomFaceLoader = {
 
         // Listen for messages from the face iframe
         this._messageHandler = (e) => {
-            // Only accept messages from our iframe
-            if (!this._iframe || e.source !== this._iframe.contentWindow) return;
+            // Only accept messages from our iframe, while one of our own pages is in it
+            if (!this._iframe || e.source !== this._iframe.contentWindow || e.origin !== window.location.origin) return;
             const d = e.data;
             if (!d || !d.type) return;
 
@@ -143,12 +143,12 @@ window.CustomFaceLoader = {
     // ── Internal ─────────────────────────────────────────────────────────────
 
     _post(msg) {
-        if (this._iframe && this._ready) {
-            try {
-                this._iframe.contentWindow.postMessage(msg, '*');
-            } catch (e) {
-                // iframe may have been removed
-            }
+        if (!this._iframe || !this._ready) return;
+        try {
+            // no document to see = the face has left for an outside page: nothing for that one
+            if (this._iframe.contentDocument) this._iframe.contentWindow.postMessage(msg, window.location.origin);
+        } catch (e) {
+            // iframe may have been removed
         }
     },
 

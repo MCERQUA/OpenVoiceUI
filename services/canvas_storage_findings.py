@@ -28,6 +28,7 @@ import logging
 import os
 import time
 from contextlib import contextmanager
+from urllib.parse import quote
 
 from services.paths import DB_PATH
 from services.safe_open import Anchored
@@ -199,7 +200,7 @@ def consume_agent_notice() -> str:
     parts = [f"{e['page']} ({e['count']} use(s) of {'/'.join(e['apis'])}, line {e['first_line']}: "
              f"{e['first_snippet'][:80]})" for e in shown]
     more = f' and {len(todo) - len(shown)} more' if len(todo) > len(shown) else ''
-    first_id = shown[0]['page'].rsplit('.', 1)[0]
+    first_id = quote(todo[0]['page'].rsplit('.', 1)[0], safe='')      # the real name, written for an address
     return (
         f'[SYSTEM: {LABEL} canvas check (advisory - nothing was blocked or changed): canvas page(s) '
         f'written straight to disk keep state in browser storage: {"; ".join(parts)}{more}. '

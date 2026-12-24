@@ -4,8 +4,8 @@ routes/browse.py — OpenVoiceUI ↔ co-browsing service bridge (issue #154, Pha
 Thin proxy from OVU to the shared `jambot-browse` container (Phase 1). Three roles:
 
   1. HTTP proxy for the agent + frontend: /api/browse/start|action|stop|screenshot|dom|status
-     — injects THIS tenant (the browser client never picks its own tenant) and the
-     shared-secret key, and forwards to http://jambot-browse:8712.
+     — injects THIS tenant (the browser client never picks its own tenant) and
+     this tenant's service key, and forwards to http://jambot-browse:8712.
   2. Serves the viewer canvas page at /browse-viewer (default-pages/browse-viewer.html).
   3. Keeps the per-process "latest browse state" (url/title/dom digest) so the
      conversation route can inject a compact [BROWSE_STATE: …] into the agent's next
@@ -17,10 +17,14 @@ server.py — see `/ws/browse-stream` there. This module is HTTP + page serving 
 Auth: these routes ride the app's normal `before_request` gate (Clerk session or
 the internal agent key for non-admin calls), same as /api/conversation. The
 upstream service key (BROWSE_SERVICE_KEY) is added here, server-side only — it is
-never exposed to the browser.
+never exposed to the browser. When the service runs per-tenant auth it is THIS
+tenant's derived key (HMAC of the tenant name, see deploy/browse-service), which
+the service accepts only for this tenant, so the tenant sent below must be the
+one the key was derived for.
 """
 import logging
 import os
+from urllib.parse import urlencode
 
 import requests
 from flask import Blueprint, Response, jsonify, request
@@ -47,6 +51,18 @@ def _svc_headers() -> dict:
     if BROWSE_SERVICE_KEY:
         h["X-Browse-Key"] = BROWSE_SERVICE_KEY
     return h
+
+
+def stream_upstream():
+    """(tenant, ws_url, headers) for server.py's /ws/browse-stream upstream leg.
+
+    The key travels in the X-Browse-Key header, never in the URL: the URL ends up
+    in access and proxy logs. Headers is None when no key is configured."""
+    tenant = _tenant()
+    ws_base = BROWSE_SERVICE_URL.replace("http://", "ws://", 1).replace("https://", "wss://", 1)
+    url = f"{ws_base}/session/stream?{urlencode({'tenant': tenant})}"
+    headers = {"X-Browse-Key": BROWSE_SERVICE_KEY} if BROWSE_SERVICE_KEY else None
+    return tenant, url, headers
 
 
 # ── Browse-active marker + state (worker-safe) ───────────────────────────────

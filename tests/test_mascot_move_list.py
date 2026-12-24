@@ -97,8 +97,16 @@ def test_the_dances_he_was_asked_to_drop_are_not_offered(data):
     assert set(data["retired"]) == {"dance_hiphop", "dance_groove", "dance_goofy"}
     assert not [i for i in data["ids"] if i.split(":", 1)[1] in data["retired"] or i == "hand:robot"]
     assert not [k for k in data["notes"] if k.split(":", 1)[1] in data["retired"] or k == "hand:robot"]
-    # and the engine does not even load them, so no list, command or lyric can start one
-    assert "if (!RETIRED.includes(c.name)) this.clips.set(c.name, c);" in (MASCOT / "engine.js").read_text(encoding="utf-8")
+
+
+def test_the_engine_itself_does_not_know_the_retired_dances(data):
+    """engine.js Rig.load runs on the shipped model: nothing it does not hold can be started, by any list, command or lyric."""
+    res = subprocess.run(["node", "--no-warnings", str(ROOT / "tests" / "js" / "mascot-engine-clips.mjs")], capture_output=True, text=True, timeout=120)
+    assert res.returncode == 0, res.stderr[-2000:]
+    got = json.loads(res.stdout.strip().splitlines()[-1])
+    retired = set(data["retired"])
+    assert retired <= set(got["inFile"])      # control: the recordings are still in the file, so it is the engine that leaves them out
+    assert set(got["known"]) == set(got["inFile"]) - retired and len(got["known"]) > 30
 
 
 def test_descriptions_are_plain_and_complete(data):

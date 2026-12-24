@@ -13,10 +13,10 @@
  *
  * Without word timings (or with guessed ones) nothing is matched to words: live() lets the audible voice trigger delivery only.
  */
-import { makePose, zero, mix } from './pose.js?v=3';
-import { HANDS, OFF, FingerLayer } from './hands.js?v=3';
+import { makePose, zero, mix } from './pose.js?v=5';
+import { HANDS, OFF, FingerLayer, clapOpen, clapLag, snapAt, stackAt, onBeat } from './hands.js?v=6';
 import { CONCEPTS, LIGHT, conceptOf, grave, idiomAt, norm, syllables, stressAt } from './lyric-words.js?v=3';
-import { groove } from './choreo.js?v=5';
+import { groove } from './choreo.js?v=7';
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const sm = (u) => { u = clamp(u, 0, 1); return u * u * (3 - 2 * u); };
@@ -24,6 +24,8 @@ const sm = (u) => { u = clamp(u, 0, 1); return u * u * (3 - 2 * u); };
  *  of the pose spring this puts the landing of the hand about 40 ms before the written time: on the sound. */
 const LEAD = 0.02;
 const BODY_LEAD = 0.05;
+/** his clock runs this far ahead of the sound (LEAD and the song's own 0.07 s), because what is eased arrives later. A touch is not eased: it takes this off again */
+const AHEAD = LEAD + 0.07;
 /** a silence shorter than this belongs to the performance; in a longer one he dances or plays */
 const GAP = 3;
 
@@ -202,6 +204,7 @@ export class Performer {
   constructor() {
     this.plan = null; this.key = null; this.i = 0; this.w = 0; this.gesture = ''; this.word = ''; this.held = '';
     this.a = makePose(); this.b = makePose(); this.fingers = new FingerLayer(); this.zeroHand = [0, 0, 0]; this.last = [0, 0, 0, 0, 0, 0];
+    this.touch = { hands: [null, null], pair: null }; this.recs = [0, 1].map(() => ({ s: null, w: 1, d: [0, 0, 0], in: 0.24 })); this.two = { s: null, w: 1, in: 0.24, open: [0, 0], lag: [0, 0], lev: [0, 0], aside: [0, 0], m: 0, up: 0, on: NaN, first: undefined, every: undefined };
     this.lv = { on: 0, env: 0, slow: 0, last: -9, n: 0, cur: LIVE(), prev: LIVE(), score: 0, i: 0, rate: 0 }; this.delivery = 'rap'; this.liveOn = false; this.planMs = 0; this.n = 0; this.wrote = -9;
   }
   /** (re)plan when the song, its cue sheet or its known style changed. Guessed timings are not used. */
@@ -231,7 +234,7 @@ export class Performer {
     const t = now.sec + LEAD; this.t = t;
     if (!this.plan && !this.held) this._listen(dt, now, voice, t);
     const w = this.want(t); this.n++;      // (the words may arrive in the middle of a line, and the song may jump: he always takes about 0.3 s to come in or go)
-    this.w = this.held ? w : this.plan ? this.w + clamp(w - this.w, -4 * dt, 4 * dt) : this.w + (w - this.w) * Math.min(1, dt * 4); if (this.w < 0.003) this.w = 0; return this.w;
+    this.w = this.held ? (this.n < 3 ? w : Math.min(w, this.w + 4 * dt)) : this.plan ? this.w + clamp(w - this.w, -4 * dt, 4 * dt) : this.w + (w - this.w) * Math.min(1, dt * 4); if (this.w < 0.003) this.w = 0; return this.w;
   }
 
   /** no word timings: strokes on the audible voice's own accents. It claims a voice only when the cue sheet hears one and nobody else leads. */
@@ -260,7 +263,7 @@ export class Performer {
     zero(o); const D = HANDS[e.g], a = e.m > 0 ? 'L_' : 'R_', b = e.m > 0 ? 'R_' : 'L_', u = t - e.h, A = e.k;
     if (!D.two) OFF[e.off](o, b, e.m, d);
     D.f(o, a, b, e.m, A, u, clamp(u / e.dur, 0, 1)); o[a + 'y'] += e.hi; if (D.two) o[b + 'y'] += e.hi;
-    if (D.claps) { const op = sm((u - 0.1) / 0.15) * (1 - Math.pow(d, 1.6)); o[a + 'x'] += D.claps * op; o[b + 'x'] += D.claps * op; o.clap = sm(1.3 * (1 - op)); }
+    if (D.claps) { const op = sm((u - 0.1) / 0.15) * (1 - Math.pow(d, 1.6)); o[a + 'x'] += D.claps * op; o[b + 'x'] += D.claps * op; }
     // how he stands: weight on one leg for two lines, a step towards the people on the hook
     const f = e.st > 0 ? 'R_' : 'L_', s = f === 'L_' ? 1 : -1; o.px += 0.028 * e.st; o.prz += 1.8 * e.st; o.s1z -= 1.4 * e.st; o.s2z -= e.st; o[f + 'sx'] += 0.03 * s; o[f + 'sz'] += 0.05 + 0.05 * e.fw; o[f + 'fy'] += 8; o.pz += 0.022 * e.fw; o.s1x += 1.5 * e.fw;
     return o;
@@ -271,13 +274,14 @@ export class Performer {
     const t = this.t; this._find(t); const e = this.cur, p = this.prev, D = HANDS[e.g], d = Math.pow(0.5 + 0.5 * Math.cos(c.b * 2 * Math.PI), 1.4);
     const drop = Math.min(D.drop || 0.13, e.T * 0.55), s = sm((t - e.h + e.T) / Math.max(0.08, e.T - drop * 0.6)), W = stroke(t, e.h, e.T, drop, D.soft) * e.k;
     this.gesture = t > e.h - 0.12 ? e.g : p.g; this.word = t > e.h - 0.12 ? e.word : p.word;
-    this._pose(this.a, p, t, d); this._pose(this.b, e, t, d); mix(o, this.a, this.b, s); this.fingers.step(dt, this.a, this.b, s);
+    this._pose(this.a, p, t, d); this._pose(this.b, e, t, d); mix(o, this.a, this.b, s); this.fingers.step(dt, this.a, this.b, s, this.n - this.wrote >= 3);
     // bounces on the words after the hit
     let P = 0, px = 0, last = e.h; for (let i = 0; i < e.pul.length; i++) { const q = e.pul[i]; if (q.t <= last) continue; const g = Math.min(0.26, q.t - last), x = (t - q.t + g) / g; if (x > 0 && x < 1) { P = (x < 0.6 ? sm(x / 0.6) : 1 - Math.pow((x - 0.6) / 0.4, 2)) * q.a; px = q.x * sm(x); } else if (x >= 1 && (i + 1 >= e.pul.length || t < e.pul[i + 1].t - 0.26)) px = q.x; last = q.t; }
     const pre = D.pre, pul = D.pul || this.zeroHand, a = e.m > 0 ? 'L_' : 'R_', b = e.m > 0 ? 'R_' : 'L_', q2 = D.preB || pre;
     o[a + 'x'] += pre[0] * W + pul[0] * P + px; o[a + 'y'] += pre[1] * W + pul[1] * P; o[a + 'z'] += pre[2] * W + pul[2] * P;
     if (D.two) { o[b + 'x'] += q2[0] * W + pul[0] * P; o[b + 'y'] += q2[1] * W + pul[1] * P; o[b + 'z'] += q2[2] * W + pul[2] * P; }
-    if (D.claps) o.clap *= sm(1.3 * (1 - clamp(W, 0, 1)));      // winding up, the hands are apart
+    if (D.snaps || HANDS[p.g].snaps) this._snap(o, D.snaps ? e : p, t - AHEAD);
+    this._touch(D, e, p, t - AHEAD, drop, c);
     // on the way the hand goes around the chest and the monitor, not through them
     if (s > 0 && s < 1) for (let i = 0; i < 2; i++) { const h = i ? 'R_' : 'L_', far = Math.abs(this.a[h + 'x'] - this.b[h + 'x']) + Math.abs(this.a[h + 'y'] - this.b[h + 'y']), arc = Math.sin(Math.PI * s) * Math.min(1, far * 2.2); o[h + 'z'] += (Math.min(this.a[h + 'z'], this.b[h + 'z']) < 0.25 && Math.min(this.a[h + 'x'], this.b[h + 'x']) < 0 ? 0.15 : 0.05) * arc; if (Math.max(this.a[h + 'y'], this.b[h + 'y']) > 0.05) o[h + 'x'] += 0.09 * arc; }
     const go = this.w > 0.05 && this.n - this.wrote < 3; this.wrote = this.n;      // (when he starts, the blend itself is the movement, and `last` is old)
@@ -289,6 +293,34 @@ export class Performer {
     const G = GROOVE[this.delivery], k = 1 - (c.cap || 0), a0 = c.a;      // where a recorded dance is the body, nothing sways on top of it
     if (k >= 1) groove(o, c, G); else if (k > 0.004) { c.a *= k; groove(o, c, { ...G, lean: (G.lean || 0) * k, look: (G.look || 0) * k }); c.a = a0; }
     return o;
+  }
+  /** the click of a snap on the word, and again on the words he bounces on */
+  _snap(o, e, t) {
+    const a = e.m > 0 ? 'L_' : 'R_'; let x = t - e.h, P = 1; for (const q of e.pul) { const y = t - q.t; if (Math.abs(y) < Math.abs(x)) { P = Math.min(1, Math.abs(x - y)); x = y; } else P = Math.min(P, Math.max(0.3, Math.abs(y - x))); }
+    snapAt(o, a, x, P);
+  }
+  /** What the hands have to lie on now, worked out backwards from the word: `t` is the time of the SOUND, and at the word the way that is left is
+   *  exactly nothing. The sign he is on keeps its place until the hand has to leave for the next one. */
+  _touch(D, e, p, t, drop, c) {
+    const T = this.touch, lead = Math.min(Math.max(e.T * 0.95, drop + 0.05, 0.4), Math.max(0.16, e.h - p.h - 0.04)), go = t > e.h - lead, E = go ? e : p, N = go ? D : HANDS[p.g];
+    const out = clamp(lead + 0.05, 0.28, 0.45);      // he lets go in time, and the hand has the whole way for it
+    for (let i = 0; i < 2; i++) this.recs[i].out = out; this.two.out = out;
+    T.hands[0] = T.hands[1] = T.pair = null; if (!N.on && !N.pair) return;
+    const away = !go ? 0 : t < e.h - drop ? 1 : Math.max(0, stroke(t, e.h, e.T, drop, N.soft)), pre = N.pre, pul = N.pul || this.zeroHand; let P = 0;
+    for (let i = 0; i < E.pul.length; i++) { const q = E.pul[i], g = 0.26, x = (t - q.t + g) / g; if (q.t > E.h + 0.1 && x > 0 && x < 1) P = Math.max(P, (x < 0.6 ? sm(x / 0.6) : 1 - Math.pow((x - 0.6) / 0.4, 2)) * q.a); }
+    if (N.pair) {
+      const r = T.pair = this.two; r.s = N.pair; r.id = E.h; r.left = E.h - t; r.in = Math.min(0.24, lead * 0.6); r.m = 0; r.lag[0] = r.lag[1] = 0; r.open[0] = r.open[1] = pre[0] * away * E.k; if (N.pair.stack) {      // with music the hands land on the beat; where is settled once for each word
+        const x = t - E.h; if (r.on !== E.h) { r.on = E.h; r.every = c.spb > 0 ? c.spb : undefined; r.first = c.spb > 0 ? onBeat(x, c.bt, c.spb) : undefined; }
+        stackAt(r, x, E.m > 0 ? 0 : 1, r.first, r.every); return;
+      } if (!N.claps) return;
+      // the word is the first clap; the others fall on the beats while the sign is held
+      const x = t - E.h, i = Math.round(c.bt), y = (c.bt - i) * c.spb, more = x > 0 && t - y > E.h + 0.28, P1 = Math.max(0.5, c.spb), open = Math.min(clapOpen(x, P1, 0.8), more ? clapOpen(y, c.spb, 0.4) : 9), l = more && Math.abs(y) < Math.abs(x) ? clapLag(y, c.spb) : clapLag(x, P1), h = E.m > 0 ? 0 : 1;
+      r.m = E.m; r.open[h] = N.claps * open; r.open[1 - h] = N.claps * 0.3 * open; r.lag[h] = l; r.lag[1 - h] = l * 0.35; return;
+    }
+    for (let i = 0; i < 2; i++) {
+      const lead1 = (i === 0) === E.m > 0, s = lead1 ? N.on.a : N.on.b; if (!s) continue; const r = T.hands[i] = this.recs[i], f = lead1 ? pre : N.preB || pre;
+      const back = N.way ? N.way(t - E.h) : 0; r.s = s; r.id = E.h; r.left = E.h - t; r.in = Math.min(0.24, lead * 0.6); for (let j = 0; j < 3; j++) r.d[j] = f[j] * (away * E.k + back) + pul[j] * P;
+    }
   }
   /** engine.js: after the body is posed, the real finger shapes. P = the pose that was applied, w = how much of it is the dance */
   applyFingers(body, P, w) { this.fingers.apply(body, P, this.w * w); }
