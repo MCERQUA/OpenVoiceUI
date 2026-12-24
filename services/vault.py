@@ -1326,6 +1326,11 @@ def _refused_fields(cat_entry: dict, vault_entry: dict) -> list:
     return []
 
 
+def _paste_again(names: list) -> str:
+    return (f'Kept, but not in use yet: paste {" and ".join(names)} again as one line, '
+            'without a quote mark at the start.')
+
+
 def save_state(cred_id: str, vault_entry: dict, restarting=(), catalog: Optional[list] = None) -> Optional[dict]:
     """The one answer to "is what was saved here in use?": None when nothing speaks against it, else what to say.
 
@@ -1339,8 +1344,7 @@ def save_state(cred_id: str, vault_entry: dict, restarting=(), catalog: Optional
     pending = not_active(entry, restarting)
     refused = _refused_fields(cat, entry) if pending and cat else []
     if refused:
-        pending['message'] = (f'Saved, but nothing was written. Paste {" and ".join(refused)} again as one line, '
-                              'without a quote mark at the start.')
+        pending['message'] = _paste_again(refused)
     return pending
 
 
@@ -1349,9 +1353,20 @@ def not_active_answer(username: str, cred_id: str = None) -> Optional[dict]:
     creds = read_vault(username).get('credentials', {})
     if cred_id:
         return save_state(cred_id, creds.get(cred_id))
-    marked = [e for e in creds.values() if e.get('not_delivered')]
-    return not_active({'not_delivered': {c for e in marked for c in e['not_delivered']},
-                       'host_told': all(e.get('host_told') for e in marked)})
+    marked = {i: e for i, e in creds.items() if e.get('not_delivered')}
+    pending = not_active({'not_delivered': {c for e in marked.values() for c in e['not_delivered']},
+                          'host_told': all(e.get('host_told') for e in marked.values())})
+    if not pending:
+        return None
+    refused = {c['id']: names for c in get_merged_catalog()
+               if c['id'] in marked and (names := _refused_fields(c, marked[c['id']]))}
+    if refused:      # the owner can mend these himself
+        message = _paste_again([n for names in refused.values() for n in names])
+        if len(refused) < len(marked):
+            message += (' Other keys are waiting too' + ('; we have been told and will switch them on.'
+                        if pending['told_host'] else '; please ask whoever looks after your account to switch them on.'))
+        pending['message'] = message
+    return pending
 
 
 def _env_vars_for_credential(cat_entry: dict, raw_value: str,
@@ -1759,7 +1774,7 @@ def test_credential(username: str, cred_id: str) -> dict:
                 'ok': False,
                 'verdict': 'cannot_tell',
                 'status_code': 429,
-                'message': 'Too many requests just now, so this does not say whether the key works.',
+                'message': 'The service answered 429, so this does not say whether the key works.',
                 'latency_ms': latency,
             }
         else:

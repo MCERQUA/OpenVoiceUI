@@ -212,7 +212,7 @@ async function run() {
   check('the key page sends the key with the digest on screen and its page token, to its own route',
     posts[0].url === '/keys/connector/cx_order_desk/confirm' && JSON.parse(posts[0].o.body).key === KEY && JSON.parse(posts[0].o.body).digest === 'd1' &&
     posts[0].o.headers['X-JB-Staff-Surface'] === 'page-token' && bootEl.gone === true);
-  check('and shows the result, without the key', /The key was refused/.test(pageEl.innerHTML) && !pageEl.innerHTML.includes(KEY) && kf.fields[0].value === '' &&
+  check('and shows the result, without the key', /The test did not pass/.test(pageEl.innerHTML) && !pageEl.innerHTML.includes(KEY) && kf.fields[0].value === '' &&
     !/role="alert"/.test(pageEl.innerHTML));
 
   onWin.resize();

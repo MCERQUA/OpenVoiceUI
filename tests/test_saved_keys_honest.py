@@ -297,14 +297,17 @@ def test_the_admin_page_says_it(tmp_path):
 
 # -- what is not known is not said -------------------------------------------------------------------------------------
 
-@pytest.mark.parametrize('word', ['No error', 'No errors', 'OK.', 'Success.', 'Successful', 'Request successful', 'Succeeded!'])
+@pytest.mark.parametrize('word', ['No error', 'No errors', 'OK.', 'Success.', 'Successful', 'Request successful', 'Succeeded!',
+                                  '0 errors', 'No error found', '0 error(s)', 'No errors occurred.', 'Request was successful',
+                                  'Completed successfully'])
 def test_words_that_mean_all_went_well_are_no_error(word):
     from services import mcp_connectors_proxy as proxy
     for name in ('detail', 'description'):
         assert not proxy._error_inside({'error': {'code': 0, name: word}}, True), (name, word)
 
 
-@pytest.mark.parametrize('word', ['Quota used up', 'No errors could be saved.'])
+@pytest.mark.parametrize('word', ['Quota used up', 'No errors could be saved.', 'Unsuccessful', 'Not successful',
+                                  'Success: false', '10 errors found'])
 def test_a_real_error_beside_a_code_of_nothing_is_still_caught(word):
     from services import mcp_connectors_proxy as proxy
     assert proxy._error_inside({'error': {'code': 0, 'detail': word}}, True)
@@ -323,7 +326,14 @@ def test_half_a_pair_is_never_written(v):
     v.set_credential(TENANT, 'pair', fields={'user': 'new-login'})
     assert _files(v) == ['# made up\n'] * 2
     said = _row(v, 'pair')['not_active']
-    assert 'nothing was written' in said and 'Password' in said and 'Login' not in said and 'made' not in said
+    paste = 'Kept, but not in use yet: paste Password again as one line, without a quote mark at the start.'
+    assert said == paste
+    assert v.not_active_answer(TENANT)['message'] == paste           # what "Sync all" answers
+    stored = v.read_vault(TENANT)
+    stored['credentials']['demo'] = {'value': 'made-up', 'not_delivered': {'openclaw': {}}}
+    v._write_vault(TENANT, stored)
+    both = v.not_active_answer(TENANT)['message']
+    assert both.startswith(paste) and 'Other keys are waiting too' in both
     assert _row(v, 'pair')['stored_only'] is False
 
 
