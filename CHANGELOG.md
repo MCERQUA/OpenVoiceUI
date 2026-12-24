@@ -10,6 +10,9 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 - Music: your own songs play after Spotify, SoundCloud or Bandcamp; "play it" plays the new song also when an older one
   has its title; a later command wins over an earlier one; a message sent afterwards can start music, in one window only;
   and when nothing can be heard the screen says why.
+- The agent can read back the page data it saved, so it can update a saved list instead of being refused.
+- Pictures and videos keep loading after the app is re-created: the key that signs their links is kept with the app's data.
+- A new version of a song that changes only later lines is no longer counted as ordering the same song again.
 - Saved keys: when a key is stored but could not be written where the app or the agent loads it, the page says it is
   saved and not active yet (also after a reload), instead of reporting a normal save.
 - Connected apps: the agent is told which of the owner's connectors are on and how to use them, and which services a check
