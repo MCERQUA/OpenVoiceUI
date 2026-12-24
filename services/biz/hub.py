@@ -78,6 +78,8 @@ def _parse_ts(v):
             dt = datetime.strptime(v[:10], '%Y-%m-%d')
         except ValueError:
             return None
+    if not 1970 <= dt.year <= 2100:          # 0001 or 9999 is a broken field, and overflows on conversion
+        return None
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     return dt
