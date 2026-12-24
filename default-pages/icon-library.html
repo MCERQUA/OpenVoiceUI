@@ -1,23 +1,21 @@
 <!DOCTYPE html>
-<!-- openvoiceui-version: 2026.12.13 -->
+<!-- openvoiceui-version: 2026.12.24-phone-pass -->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Icon Library</title>
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
-
 :root{
   --bg:#0d0f17;--surface:#141620;--surface-2:#1a1d2e;--surface-hover:#1f2235;
   --border:#252836;--border-light:#2f3245;
   --brand:#3b82f6;--brand-light:#60a5fa;--brand-dim:rgba(59,130,246,0.12);--brand-border:rgba(59,130,246,0.30);
-  --text:#f3f4f8;--text-secondary:#9498ab;--text-muted:#5f6380;
+  --text:#f3f4f8;--text-secondary:#9498ab;--text-muted:#8b8fa8;
   --radius:14px;--radius-sm:10px;
 }
 *{box-sizing:border-box;margin:0;padding:0}
 body{
-  background:var(--bg);color:var(--text);font-family:'Inter',system-ui,sans-serif;
+  background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,'Segoe UI',sans-serif;
   min-height:100vh;padding:20px;
 }
 .header{
@@ -98,16 +96,25 @@ body{
 @media(max-width:480px){
   .grid{grid-template-columns:repeat(auto-fill,minmax(120px,1fr))}
 }
+/* touch and reading sizes */
+html{background:var(--bg)}
+#search{min-width:0;min-height:44px;font-size:16px}
+.card .tenant,.modal .tenant{font-size:12px}
+.modal{max-height:100%;overflow-y:auto}
+.modal .url-row input{font-size:12px;min-height:44px;min-width:0}
+.modal .url-row button{min-height:44px;min-width:72px;font-size:13px}
+.modal-close{min-height:44px}
+@media(max-width:480px){body{padding:0}}
 </style>
 </head>
 <body>
   <div class="header">
     <h1>Icon Library</h1>
     <span class="stat-pill"><span class="live-dot"></span>system library + yours</span>
-    <div class="sub">Curated system icons, built-in desktop icons, Lucide SVGs, and the icons you generated — searchable and ready to reuse.</div>
+    <div class="sub">Icons for your desktop, buttons and posts: the built-in ones and the ones you made. Tap one to copy its address.</div>
   </div>
   <div class="search-row">
-    <input id="search" type="text" placeholder="Search icons by name or description…" oninput="onSearchInput()">
+    <input id="search" type="text" placeholder="Search icons" aria-label="Search icons" oninput="onSearchInput()">
     <div class="stat-pill" id="count-pill"><b id="count">0</b>&nbsp;icons</div>
   </div>
   <div id="grid" class="grid"></div>
@@ -129,7 +136,7 @@ let limit = 60;
 function setStatus(msg, retry) {
   const el = document.getElementById('status');
   el.style.display = msg ? 'block' : 'none';
-  el.innerHTML = msg ? esc(msg) + (retry ? ' <button class="modal-close" style="display:inline-block;width:auto;padding:6px 14px" onclick="loadIcons(document.getElementById(\'search\').value.trim())">Retry</button>' : '') : '';
+  el.innerHTML = msg ? esc(msg) + (retry ? ' <button class="modal-close" style="display:inline-block;width:auto;padding:6px 14px;margin-top:10px" onclick="loadIcons(document.getElementById(\'search\').value.trim())">Try again</button>' : '') : '';
 }
 function loadMore() { limit = Math.min(limit + 60, 200); loadIcons(document.getElementById('search').value.trim()); }
 async function authedFetch(url) {
@@ -158,7 +165,7 @@ async function loadIcons(query) {
   try {
     const url = '/api/icons/global-library?limit=' + limit + (query ? '&q=' + encodeURIComponent(query) : '');
     const [resp, own] = await Promise.all([authedFetch(url), loadOwnIcons(query)]);
-    if (!resp.ok && !own.length) { if (!allIcons.length) setStatus('Could not load the icon library (HTTP ' + resp.status + ').', true); return; }
+    if (!resp.ok && !own.length) { if (!allIcons.length) setStatus(resp.status === 401 ? 'You are signed out. Sign in again to see the icons.' : 'The icons could not be loaded.', true); return; }
     const data = resp.ok ? await resp.json() : {};
     const lib = data.icons || [];
     libCount = lib.length;
@@ -167,7 +174,7 @@ async function loadIcons(query) {
     render();
   } catch (e) {
     console.warn('[icon-library] load failed', e);
-    if (!allIcons.length) setStatus('Could not load the icon library (' + (e.message || 'network error') + ').', true);
+    if (!allIcons.length) setStatus('The icons could not be loaded. Check your connection.', true);
   }
 }
 
@@ -184,7 +191,7 @@ function render() {
   empty.style.display = 'none';
   grid.innerHTML = allIcons.map((icon, i) => `
     <div class="card" onclick="openModal(${i})">
-      <div class="thumb"><img src="${icon.url}" loading="lazy" alt="${esc(icon.name)}" onerror="this.style.opacity=.25"></div>
+      <div class="thumb"><img src="${esc(icon.url)}" loading="lazy" alt="${esc(icon.name)}" onerror="this.style.opacity=.25"></div>
       <div class="name">${esc(icon.name.replace(/-icon$/, '').replace(/-/g, ' '))}</div>
       <div class="tenant">${esc(icon.tenant)}</div>
     </div>
@@ -202,22 +209,30 @@ function openModal(i) {
   if (!icon) return;
   const body = document.getElementById('modal-body');
   body.innerHTML = `
-    <div class="thumb"><img src="${icon.url}" alt="${esc(icon.name)}"></div>
+    <div class="thumb"><img src="${esc(icon.url)}" alt="${esc(icon.name)}"></div>
     <div class="name">${esc(icon.name)}</div>
     <div class="prompt">${esc(icon.prompt || 'No prompt recorded.')} <span class="tenant" style="margin-left:6px">${esc(icon.tenant)}</span></div>
     <div class="url-row">
       <input readonly value="${esc(icon.url)}" onclick="this.select()">
-      <button onclick="copyUrl('${icon.url.replace(/'/g,"\\'")}')">Copy</button>
+      <button type="button" id="copy-btn">Copy</button>
     </div>
     <button class="modal-close" onclick="closeModal()">Close</button>
   `;
+  document.getElementById('copy-btn').onclick = () => copyUrl(icon.url);
   document.getElementById('modal-overlay').classList.add('show');
 }
 function closeModal() { document.getElementById('modal-overlay').classList.remove('show'); }
 
 function copyUrl(url) {
-  const full = window.location.origin + url;
-  navigator.clipboard?.writeText(full).catch(() => {});
+  const full = new URL(url, window.location.origin).href;
+  const btn = document.getElementById('copy-btn');
+  const byHand = () => {
+    const input = document.querySelector('#modal-body .url-row input');
+    input.value = full; input.select();
+    btn.textContent = 'Press copy';
+  };
+  if (!navigator.clipboard) { byHand(); return; }
+  navigator.clipboard.writeText(full).then(() => { btn.textContent = 'Copied'; }, byHand);
 }
 
 // Live: re-poll every 30s (matches the desktop's manifest poll cadence) so a
