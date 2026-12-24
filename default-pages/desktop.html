@@ -155,7 +155,9 @@ html,body{width:100%!important;height:100%!important;overflow:hidden!important;b
   font-size:12px;display:flex;align-items:center;gap:8px;
   white-space:nowrap;position:relative;
 }
-.sm-item.has-sub::after{content:'▶';position:absolute;right:8px;font-size:8px;opacity:.6}
+.sm-item.has-sub::after{content:'';position:absolute;right:8px;top:50%;margin-top:-4px;border:4px solid transparent;border-left-color:currentColor;opacity:.6}
+.pick-ic{width:20px;height:20px;flex:none;display:inline-flex}
+.pick-ic svg,.pick-ic img{width:100%;height:100%}
 .sm-item .sm-icon{width:24px;height:24px;flex-shrink:0}
 .sm-item .sm-icon svg{width:100%;height:100%}
 .sm-separator{margin:2px 0;border:none}
@@ -719,11 +721,11 @@ html,body{width:100%!important;height:100%!important;overflow:hidden!important;b
    ══════════════════════════════════════════════════════════════ */
 .theme-ubuntu #desktop{
   background:
-    radial-gradient(ellipse at 30% 60%,#77216f 0%,transparent 50%),
-    radial-gradient(ellipse at 70% 30%,#5e2750 0%,transparent 50%),
-    radial-gradient(ellipse at 50% 80%,#2c001e 0%,transparent 60%),
+    radial-gradient(ellipse at 30% 60%,#b5451b 0%,transparent 50%),
+    radial-gradient(ellipse at 70% 30%,#7a2e0e 0%,transparent 50%),
+    radial-gradient(ellipse at 50% 80%,#2b1206 0%,transparent 60%),
     radial-gradient(ellipse at 20% 20%,#e95420 0%,transparent 30%),
-    linear-gradient(180deg,#2c001e 0%,#44133a 30%,#5e2750 50%,#2c001e 100%);
+    linear-gradient(180deg,#2b1206 0%,#4a1e0a 30%,#7a2e0e 50%,#2b1206 100%);
   font-family:'Ubuntu','Segoe UI',sans-serif;
 }
 .theme-ubuntu{--icon-text:#fff;--icon-shadow:0 1px 3px rgba(0,0,0,0.7);--taskbar-h:0px}
@@ -2366,7 +2368,7 @@ async function createShortcut() {
   available.sort((a,b)=>a[1].name.localeCompare(b[1].name)).forEach(([id, p]) => {
     const onDesktop = desktopPages.includes(id);
     html += `<div style="padding:5px 8px;cursor:pointer;display:flex;align-items:center;gap:8px;border-bottom:1px solid #eee${onDesktop?' opacity:.5':''}" onclick="if(!${onDesktop})addShortcutToDesktop('${id}',this)">
-      <span style="font-size:16px">${getIcon(getPageIconType(p.cat,id,p.name)).replace(/<[^>]+>/g,'') ? '📄' : '📄'}</span>
+      <span class="pick-ic">${getIcon(getPageIconType(p.cat,id,p.name))}</span>
       <span style="flex:1">${p.name}</span>
       ${onDesktop ? '<span style="color:#999;font-size:10px">on desktop</span>' : ''}
     </div>`;
@@ -3379,7 +3381,7 @@ function openThemeSettings() {
     {id:'mac',name:'macOS',preview:'linear-gradient(180deg,#0d1117 0%,#00214a 30%,#1a5276 60%,#0f1a3e 100%)'},
     {id:'95',name:'Windows 95',preview:'linear-gradient(180deg,#008080 0%,#008080 70%,#c0c0c0 70%,#c0c0c0 100%)'},
     {id:'31',name:'Windows 3.1',preview:'linear-gradient(180deg,#00807f 0%,#00807f 80%,#c0c0c0 80%,#c0c0c0 100%)'},
-    {id:'ubuntu',name:'Ubuntu',preview:'linear-gradient(180deg,#2c001e 0%,#77216f 30%,#5e2750 60%,#2c001e 80%,#303030 90%,#303030 100%)'},
+    {id:'ubuntu',name:'Ubuntu',preview:'linear-gradient(180deg,#2b1206 0%,#b5451b 30%,#7a2e0e 60%,#2b1206 80%,#303030 90%,#303030 100%)'},
   ];
 
   let html = '<div class="theme-grid">';
