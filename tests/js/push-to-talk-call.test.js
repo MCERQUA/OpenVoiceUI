@@ -9,7 +9,7 @@
 'use strict';
 const assert = require('assert');
 const { check, finish, cut } = require('./app-harness.js');
-const { room } = require('./voice-room.js');
+const { room, sound } = require('./voice-room.js');
 
 // a call after the assistant's first words. ptt: push-to-talk is switched on 'before' the call or 'in' it, or not at
 // all (false: hands-free, and a key is held)
@@ -211,6 +211,53 @@ check('the voice does not cut in while he holds: it waits, and sounds when he sa
         await r.app.advance(3000);
         assert.strictEqual(r.overs, before + 1, 'the answer was never read out');
         assert.strictEqual(r.openWhileVoice, 0);
+    }
+});
+
+// A profile without interruption_enabled: he cannot cut the voice off. The answer comes in two pieces with five seconds
+// between them; he presses ms after the end of the first one (before it: a negative number) and holds for five seconds.
+const heldInPause = async ({ ptt = false, pcm, words, ms = 700, heard }) => {
+    const r = await inCall({ ptt });
+    r.w._interruptionEnabled = false;
+    r.app.answers = [[250, { type: 'delta', text: 'Let me look that up. ' }, sound(2, pcm), 6500, sound(1.5, pcm),
+        { type: 'text_done', response: 'Let me look that up. The offer is four thousand.' }, 30, 'end'], r.answer(['Okay.', 0.5])];
+    if (ptt) await r.hold('what does it cost'); else r.says('what does it cost');
+    for (let i = 0; i < 100 && !r.voice; i++) await r.app.advance(50);
+    await r.app.advance(2000 + ms);
+    r.voices = r.overs;
+    if (heard) r.later(() => r.burst(heard), 300);
+    await r.hold(words, 5200);
+    return r;
+};
+check('he may not cut the voice off, and holds in the pause before its next piece: the rest is spoken, his words go out after it, and he is heard', async () => {
+    for (const pcm of [true, false]) for (const ptt of ['before', false]) for (const words of ['and ask bob about friday', '']) {
+        const why = `${pcm ? 'streamed' : 'in pieces'}, ${ptt ? 'push-to-talk on' : 'a key in a hands-free call'}, ${words || 'without a word'}`;
+        const r = await heldInPause({ ptt, pcm, words });
+        assert.strictEqual(r.voice + r.overs - r.voices, 0, 'the voice cut in: ' + why);
+        for (let i = 0; i < 80 && r.overs === r.voices; i++) await r.app.advance(50);
+        assert.deepStrictEqual([r.overs - r.voices, r.app.sent()], [1, ['what does it cost']], 'the rest was not spoken: ' + why);
+        await r.app.advance(5000);
+        const all = ['what does it cost', words].filter(Boolean);
+        assert.deepStrictEqual(r.app.sent(), all, why);
+        if (words) assert.strictEqual(r.shown().filter((t) => t === words).length, 1, why);
+        assert.strictEqual(r.openWhileVoice, 0, why);
+        if (ptt) { await r.hold('are you there'); await r.app.advance(4000); assert.deepStrictEqual(r.app.sent().slice(all.length), ['are you there'], why); }
+        else assert.ok(await r.alive(), 'the call is deaf: ' + why);
+    }
+});
+
+check('he may not cut the voice off, and holds while it sounds: his words go out after the answer, the voice itself does not', async () => {
+    for (const pcm of [true, false]) {
+        const his = await heldInPause({ pcm, ms: -900, words: 'and ask bob about friday' });
+        await his.app.advance(7000);
+        assert.deepStrictEqual(his.app.sent(), ['what does it cost', 'and ask bob about friday']);
+        const voice = await heldInPause({ pcm, ms: -900, words: '', heard: 'let me look that up' });
+        await voice.app.advance(7000);
+        assert.deepStrictEqual(voice.app.sent(), ['what does it cost']);
+        assert.ok(await voice.alive());
+        const again = await heldInPause({ pcm, words: 'look that up' });       // the voice was over before he pressed
+        await again.app.advance(7000);
+        assert.deepStrictEqual(again.app.sent(), ['what does it cost', 'look that up']);
     }
 });
 

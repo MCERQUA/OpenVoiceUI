@@ -4642,7 +4642,10 @@ connectAiradio();
                     this._heard = { text: '', shown: false };
                     // Ignore any results that arrive while TTS is playing (leftover audio)
                     if (this._ttsPlaying) {
-                        console.log('Ignoring transcript during TTS:', transcript);
+                        // Unless he holds the button to speak, and the profile does not let him cut the voice off: what is
+                        // still to be said is said, and his words are the next message.
+                        if (this._holding() && !this._isOwnVoice(transcript)) this._queueAfterRun(transcript.trim(), { spoken: true, skipDisplay: shown });
+                        else console.log('Ignoring transcript during TTS:', transcript);
                         return;
                     }
                     if (this.stt._micMuted) return;  // PTT mode — ignore leaked transcripts
@@ -4902,9 +4905,10 @@ connectAiradio();
             }
 
             // Did the microphone catch the app's own voice? src/core/ownVoice.js says how that is told. While he
-            // holds the push-to-talk button it is him.
+            // holds the push-to-talk button it is him, unless the voice still sounded when he pressed it and went on.
             _isOwnVoice(text) {
-                if (this._holding()) return false;
+                const over = this._voiceOverAt !== null && this._voiceOverAt <= (this._heldAt || 0);
+                if (this._holding() && (over || !this._ttsPlaying)) return false;
                 const ear = this._ear();
                 const after = this._voiceOverAt === null ? 0 : (ear.heardAt || Date.now()) - this._voiceOverAt;
                 return isOwnVoice(text, this._said, after, this._getTtsEchoCooldownMs());
@@ -6766,6 +6770,8 @@ connectAiradio();
                     this.isPlaying = true;
                     if (!wasPlaying || !this._ttsPlaying) {
                         this.callbacks.onSpeaking();
+                    } else if (this._voiceOverAt !== null) {
+                        this.stt?.mute?.();       // it goes on after a pause: a hold in that may have opened the microphone
                     }
                     this._clearTTSErrorBanner();
 
@@ -6809,30 +6815,26 @@ connectAiradio();
                         return;
                     }
                     if (format === 'pcm_s16le') {
-                        if (this._drainTimer) {
-                            clearTimeout(this._drainTimer);
-                            this._drainTimer = null;
-                        }
                         // If a buffered WAV/MP3 element is currently playing (e.g. fallback),
                         // queue PCM behind it so voices never overlap. Otherwise schedule
                         // immediately onto the continuous WebAudio PCM timeline.
                         const bufferedActive = !!(this.currentSource || this.currentAudio || this.audioQueue.length > 0);
                         if (!bufferedActive && this._audioCtx && !this._holding()) {
+                            if (this._drainTimer) {
+                                clearTimeout(this._drainTimer);
+                                this._drainTimer = null;
+                            }
                             this._schedulePcmChunk(base64Audio, sampleRate);
                             return;
                         }
                         if (!this._audioCtx) {
                             // No AudioContext: wrap PCM in WAV header for HTMLAudioElement path
-                            const wavB64 = this._pcmBase64ToWavBase64(base64Audio, sampleRate);
-                            this.audioQueue.push({ base64: wavB64, format: 'wav' });
-                        } else {
-                            this.audioQueue.push({ base64: base64Audio, format: 'pcm_s16le', sampleRate });
+                            base64Audio = this._pcmBase64ToWavBase64(base64Audio, sampleRate);
+                            format = 'wav';
                         }
-                        if (!this.isPlaying) this.playNextAudio();
-                        return;
                     }
                     // Queue audio - if already playing, it will play after current finishes
-                    this.audioQueue.push({ base64: base64Audio, format });
+                    this.audioQueue.push({ base64: base64Audio, format, sampleRate });
                     // If a drain timer is pending (gap between chunks), cancel it and
                     // trigger playback immediately — the new chunk arrived, no need to wait.
                     // Without this, multi-sentence TTS has a 30s silence gap between
@@ -12277,6 +12279,7 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
 
                 // ⚡ PTT interrupt: if TTS is playing, kill it immediately
                 const cm = ModeManager?.clawdbotMode;
+                if (cm) cm._heldAt = Date.now();
                 if (window._interruptionEnabled && cm?._ttsPlaying) {
                     console.log('⚡ PTT interrupt — killing TTS');
                     cm.stopAudio();
