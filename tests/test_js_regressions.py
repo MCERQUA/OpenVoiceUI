@@ -114,6 +114,7 @@ JS_TESTS = Path(__file__).resolve().parent / "js"
     "takeoffs-proofs-answers.test.js",
     "connectors-plus-menu.test.js",
     "upload-shows-progress.test.js",
+    "button-names-follow.test.js",
     "create-connector.test.js",
     "find-app.test.js",
     "interject-not-delivered.test.js",

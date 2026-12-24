@@ -1296,6 +1296,7 @@ function onShutterTouchStart(e) {
     // Hold >= 400ms — start video recording
     CAM.recording = true;
     document.getElementById('camShutter').classList.add('recording');
+    document.getElementById('camShutter').setAttribute('aria-label', 'Stop recording video');
     document.getElementById('camShutterLabel').textContent = 'Recording...';
   }, 400);
 }
@@ -1311,6 +1312,7 @@ async function onShutterRelease(e) {
   if (CAM.recording) {
     CAM.recording = false;
     document.getElementById('camShutter').classList.remove('recording');
+    document.getElementById('camShutter').setAttribute('aria-label', 'Take photo');
     document.getElementById('camShutterLabel').textContent = 'Photo';
     toast('ok', 'Video recording saved');
     return;

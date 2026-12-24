@@ -1029,6 +1029,8 @@ function updatePlayIcon(){
   $('ic-pause').classList.toggle('hidden', audio.paused);
   $('ts-ic-play').classList.toggle('hidden', !audio.paused);
   $('ts-ic-pause').classList.toggle('hidden', audio.paused);
+  $('play').setAttribute('aria-label', audio.paused ? 'Play song' : 'Pause song');
+  $('ts-play').setAttribute('aria-label', audio.paused ? 'Play track' : 'Pause track');
 }
 /* volume — persisted, both sliders stay in sync */
 function setVolume(v, save=true){

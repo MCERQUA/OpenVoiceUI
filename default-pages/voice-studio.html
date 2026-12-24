@@ -937,6 +937,7 @@ html { background: var(--bg); }
       mediaRecorder.start(250);
       recordingSeconds = 0;
       $('micBtn').classList.add('recording');
+      $('micBtn').setAttribute('aria-label', 'Stop recording');
       $('recordTimer').classList.add('active');
       $('recordHint').textContent = 'Tap to stop recording';
       showError('sampleError', '');
@@ -956,6 +957,7 @@ html { background: var(--bg); }
     if (mediaRecorder && mediaRecorder.state === 'recording') mediaRecorder.stop();
     clearInterval(recordingInterval);
     $('micBtn').classList.remove('recording');
+    $('micBtn').setAttribute('aria-label', 'Record voice');
     $('recordTimer').classList.remove('active');
     $('recordHint').textContent = 'Tap to record again';
   }
