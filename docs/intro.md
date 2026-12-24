@@ -44,7 +44,7 @@ See [Installation](/getting-started/installation) for all install methods includ
 
 OpenVoiceUI is built to be extended. Build [plugins](/extending/plugin-system), [canvas pages](/extending/building-canvas-pages), [custom faces](/extending/building-face-plugins), or connect any LLM provider.
 
-Check out the [Plugins Repository](https://github.com/MCERQUA/openvoiceui-plugins) for community contributions, starting with the [BHB Animated Characters](https://github.com/MCERQUA/openvoiceui-plugins) face pack.
+Check out the [Plugins Repository](https://github.com/MCERQUA/openvoiceui-plugins) for community contributions, starting with the [Animated Characters](https://github.com/MCERQUA/openvoiceui-plugins) face pack.
 
 ## What's Documented Here vs OpenClaw
 

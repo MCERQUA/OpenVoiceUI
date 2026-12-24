@@ -26,6 +26,7 @@ import shutil
 import signal
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -36,6 +37,12 @@ from pathlib import Path
 import websockets
 from dotenv import load_dotenv
 from flask import Response, g, request, jsonify
+
+# The app runs as __main__. Without this line `import server` (routes/conversation.py fallback) would
+# load this file a second time: a second app, a second gateway connection, and an empty set of push
+# sockets that takes over every background message until the next restart.
+if __name__ == "__main__":
+    sys.modules["server"] = sys.modules["__main__"]
 
 faulthandler.enable()  # print traceback on hard crashes (SIGSEGV etc.)
 
@@ -181,11 +188,15 @@ if DEFAULT_PAGES_DIR.is_dir():
                 if src_ver is not None:
                     dest_ver = _extract_page_version(dest)
                     if dest_ver != src_ver:
-                        _dest.write_bytes(src.read_bytes())
-                        logger.info(
-                            "Re-seeded default page %s (version %s -> %s)",
-                            src.name, dest_ver, src_ver,
-                        )
+                        # the installed copy may have been changed: keep it as a page version
+                        from services.canvas_versioning import overwrite_keeping_old
+                        if overwrite_keeping_old(_dest, src.name, src.read_bytes()):
+                            logger.info(
+                                "Re-seeded default page %s (version %s -> %s)",
+                                src.name, dest_ver, src_ver,
+                            )
+                        else:
+                            logger.warning("Kept installed page %s: could not save a version of it", src.name)
         except (PermissionError, OSError) as _seed_exc:
             logger.warning("Skipped seeding default page %s (non-fatal): %s", src.name, _seed_exc)
 
@@ -234,7 +245,7 @@ app.register_blueprint(instructions_bp)
 from routes.greetings import greetings_bp
 app.register_blueprint(greetings_bp)
 
-from routes.suno import suno_bp
+from routes.suno import set_job_listener, start_collector, suno_bp
 app.register_blueprint(suno_bp)
 
 from routes.fal import fal_bp
@@ -333,6 +344,14 @@ from routes.hub import hub_bp
 app.register_blueprint(hub_bp)
 from routes.hub_connectors import hub_connectors_bp
 app.register_blueprint(hub_connectors_bp)
+
+from routes.mcp_connectors import mcp_connectors_bp
+app.register_blueprint(mcp_connectors_bp)
+from routes.custom_connectors import custom_agent_bp, custom_owner_bp
+app.register_blueprint(custom_agent_bp)
+app.register_blueprint(custom_owner_bp)
+from routes.key_page import key_page_bp
+app.register_blueprint(key_page_bp)
 
 # Camera Capture — flagship photo/album system (CompanyCam competitor)
 from routes.capture import capture_bp
@@ -568,6 +587,9 @@ def serve_index():
     config_parts.append(f'serverUrl:"{server_url}"' if server_url else 'serverUrl:window.location.origin')
     if clerk_key:
         config_parts.append(f'clerkPublishableKey:"{clerk_key}"')
+    from routes.key_page import key_origin
+    if key_origin():
+        config_parts.append(f'keyOrigin:{_json.dumps(key_origin())}')      # signed out there when signing out here
     if devsite_map:
         config_parts.append(f'devsiteMap:{_json.dumps(devsite_map)}')
     if client_name:
@@ -1880,6 +1902,69 @@ def _push_client_seen(user_id, visible_at, now):
     return not _push_user_is_operator(user_id)
 
 
+# push id -> (Clerk user id it was sent to, queue the browser's answer goes into)
+_push_ack_waiters: dict = {}
+
+
+def push_app_control(user_id, push_id, text, speak=True, timeout=5.0):
+    """Let an agent act in ONE window of this user, outside a turn, and learn what really happened.
+
+    Tags in `text` run in the browser (src/core/appControl.js); the words around them are shown and
+    spoken once the tags have worked. The newest window in view gets it, else the newest one open.
+    -> {"result": "delivered" | "app not open" | "cannot tell" | "failed", "note": ..., "why": ...}
+    "delivered" comes from the browser alone, never from having put a frame on a socket."""
+    now = time.monotonic()
+    with _push_clients_lock:
+        mine = [(ws, q) for ws, q in _push_clients.items() if user_id and _push_client_user.get(ws) == user_id]
+        seen = [(ws, q) for ws, q in mine
+                if now - _push_client_visible.get(ws, float("-inf")) <= _PUSH_VISIBLE_TTL_S]
+    if not mine:
+        return {"result": "app not open"}
+    window = (seen or mine)[-1][1]
+    tag = re.compile(r"\[[A-Z_]+(?::[^\[\]]*)?\]")
+    tags = "".join(tag.findall(text))
+    words = re.sub(r"\s+", " ", tag.sub(" ", text)).strip()
+
+    def ask(frame):
+        answers = queue.Queue()
+        with _push_clients_lock:
+            _push_ack_waiters[push_id] = (user_id, answers)
+        try:
+            window.put_nowait(json.dumps({**frame, "id": push_id, "ts": time.time()}))
+            # making the voice may have used the time up already: the window still gets a moment to answer
+            got = answers.get(timeout=max(1.5, timeout - (time.monotonic() - now)))
+        except queue.Empty:
+            return {"result": "cannot tell"}
+        finally:
+            with _push_clients_lock:
+                _push_ack_waiters.pop(push_id, None)
+        out = {k: str(got[k])[:300] for k in ("note", "why") if got.get(k)}
+        return {"result": "delivered" if got.get("ok") is True else "failed", **out}
+
+    def say(**extra):
+        audio = None
+        try:
+            audio = _generate_tts_b64(words, **_push_tts_args())
+        except Exception as e:
+            logger.warning(f"App control: TTS failed ({e.__class__.__name__}), text only")
+        return {"type": "proactive_message", "text": words, "audio": audio, "sessionKey": None, **extra}
+
+    if not tags:
+        if not speak or not words:
+            return {"result": "failed", "why": "another agent is chosen in the app, so the words were left out"
+                    if words else "nothing to do"}
+        return ask(say(ack=True))
+    out = ask({"type": "app_control", "text": tags})
+    if words and out["result"] == "delivered":
+        if speak:
+            threading.Thread(target=lambda: window.put_nowait(json.dumps(
+                {**say(), "id": f"{push_id}-words", "ts": time.time()})), daemon=True).start()
+        else:
+            out["note"] = f"{out.get('note', '')}; the words were left out, another agent is chosen in the app".lstrip("; ")
+    logger.info(f"App control {push_id}: {out['result']} ({len(mine)} windows, {len(seen)} in view)")
+    return out
+
+
 def _handle_push_client_frame(ws, msg):
     """Take one frame a browser sent on a push-registered socket. True if used."""
     try:
@@ -1888,6 +1973,12 @@ def _handle_push_client_frame(ws, msg):
         return False
     if isinstance(data, dict) and data.get("type") == "visibility":
         _set_push_client_visible(ws, data.get("visible") is True)
+        return True
+    if isinstance(data, dict) and data.get("type") == "push_ack":
+        with _push_clients_lock:
+            user_id, answers = _push_ack_waiters.get(str(data.get("id"))) or (None, None)
+            if answers is not None and _push_client_user.get(ws) == user_id:
+                answers.put_nowait(data)
         return True
     return False
 
@@ -1968,6 +2059,17 @@ def _serve_push_socket(ws, keepalive_s=None, user_id=None):
             ws.close()
         except Exception:
             pass
+
+
+def push_song_job(job: dict):
+    """A song started / finished / failed (routes/suno.py): tell every open page.
+
+    Not speech: no TTS, no receipt, no session scoping, never held for a voice turn."""
+    frame = json.dumps({**job, "type": "song_job"})
+    with _push_clients_lock:
+        targets = list(_push_clients.values())
+    for q in targets:
+        q.put_nowait(frame)
 
 
 def push_proactive_message(text: str, session_key: str = None, run_id: str = None):
@@ -2984,6 +3086,18 @@ if __name__ == "__main__":
     logger.info(f"  Admin     → http://localhost:{port}/src/admin.html")
     logger.info(f"  Gateway   → {os.getenv('CLAWDBOT_GATEWAY_URL', 'ws://127.0.0.1:18791')}")
     logger.info(f"  Tested OpenClaw version: {_oc_ver}")
+
+    # The company Home reads saved, verified updates and never calls the platform on a page
+    # load; this background pass writes them (services/biz/home_refresh.py, BIZ_HOME_REFRESH_S).
+    try:
+        from services.biz.home_refresh import start_background as _start_home_refresh
+        _start_home_refresh()
+    except Exception:
+        logger.exception("biz home refresh could not start; the Home shows its last saved update")
+
+    # Only here, never at module level: importing this file (tools, tests) must not start it.
+    set_job_listener(push_song_job)
+    start_collector()   # fetches songs no page or webhook brought in
 
     host = os.getenv("HOST", "127.0.0.1")  # Docker sets HOST=0.0.0.0; VPS stays loopback
     app.run(host=host, port=port, debug=False, threaded=True)

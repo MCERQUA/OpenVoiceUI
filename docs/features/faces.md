@@ -91,4 +91,4 @@ The active face is set per-profile via `ui.face_mode` in the profile JSON, or sw
 
 ## Plugin Faces
 
-Community-built faces are installed as plugins. The first community face pack is [BHB Animated Characters](https://github.com/MCERQUA/openvoiceui-plugins). See the [Plugin System](/extending/plugin-system) for installation and development guides.
+Community-built faces are installed as plugins. The first community face pack is [Animated Characters](https://github.com/MCERQUA/openvoiceui-plugins). See the [Plugin System](/extending/plugin-system) for installation and development guides.

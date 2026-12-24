@@ -40,6 +40,20 @@ def _isolate_push_turn_hold():
         _pth._turns.clear()
 
 
+@pytest.fixture(autouse=True)
+def _no_quick_cue_work(request, monkeypatch):
+    """A saved or uploaded song queues a cue sheet. Outside its own tests that would start the
+    real worker and write under the checkout's runtime/."""
+    if request.module.__name__.endswith('test_quick_cues'):
+        return
+    try:
+        from services import quick_cues
+    except Exception:
+        return
+    monkeypatch.setattr(quick_cues, '_enqueue', lambda *a: False)
+    monkeypatch.setattr(quick_cues, '_ask_for_full_sheet', lambda *a: None)
+
+
 @pytest.fixture(scope="session")
 def flask_app():
     """Return a configured Flask test app via the create_app() factory."""

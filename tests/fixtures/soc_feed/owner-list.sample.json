@@ -66,7 +66,9 @@
     "can_approve": true,
     "can_edit": true,
     "role": "owner"
-   }
+   },
+   "series": null,
+   "series_n": null
   },
   {
    "approvals": [],
@@ -137,7 +139,9 @@
     "can_approve": true,
     "can_edit": true,
     "role": "owner"
-   }
+   },
+   "series": null,
+   "series_n": null
   },
   {
    "approvals": [],
@@ -199,7 +203,9 @@
     "can_approve": true,
     "can_edit": true,
     "role": "owner"
-   }
+   },
+   "series": null,
+   "series_n": null
   },
   {
    "approvals": [],
@@ -248,7 +254,9 @@
     "can_approve": false,
     "can_edit": true,
     "role": "owner"
-   }
+   },
+   "series": null,
+   "series_n": null
   },
   {
    "approvals": [
@@ -313,7 +321,9 @@
     "can_approve": false,
     "can_edit": true,
     "role": "owner"
-   }
+   },
+   "series": null,
+   "series_n": null
   },
   {
    "approvals": [],
@@ -369,7 +379,9 @@
     "can_approve": false,
     "can_edit": true,
     "role": "owner"
-   }
+   },
+   "series": null,
+   "series_n": null
   }
  ],
  "settings": {

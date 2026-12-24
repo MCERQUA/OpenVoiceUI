@@ -140,7 +140,9 @@ ROUTES = {
     # and claim its paper is fine in the post itself.
     **{f'biz.soc_{e}': ((f'soc_{e}',), None) for e in (
         'create', 'send', 'approve', 'approve_bulk', 'unapprove', 'reject', 'request_changes', 'image_request', 'edit',
-        'media', 'schedule', 'comment', 'withdraw', 'restore', 'release', 'settings_put', 'postiz', 'postiz_sync')},
+        'media', 'schedule', 'comment', 'withdraw', 'restore', 'reuse', 'release', 'settings_put', 'postiz', 'postiz_sync',
+        'series_tick', 'series_create', 'series_approve', 'series_update', 'series_state', 'series_bulk', 'series_skip',
+        'series_reroll', 'series_remix')},
     # pack:ads approve flow (2026-12-07): the agent proposes an ads change, the owner approves / declines, the agent
     # withdraws. Writes only ads_proposal (route_owned) + ads_experiment, never a record the verdict reads
     'biz.ads_proposals': (('ads_propose',), None),
@@ -208,7 +210,7 @@ def test_matrix_covers_every_state_changing_route(h):
     # pack:social approve-bulk is one owner approval per item (each its own do_approve + activity row) and writes only
     # soc_post records; it is classified above like every other soc route
     assert sorted(e for e in found if re.search(r'batch|import|bulk', e)) == ['biz.import_sources',
-                                                                              'biz.soc_approve_bulk']
+                                                                              'biz.soc_approve_bulk', 'biz.soc_series_bulk']
     # only routes/biz.py opens the business store: no other route can write a record the verdict reads
     users = []
     for p in list(ROOT.glob('routes/*.py')) + list(ROOT.glob('services/**/*.py')) + [ROOT / 'server.py', ROOT / 'app.py']:
@@ -552,10 +554,24 @@ def _act(h, w, verb, t, actor, n):
                     'soc_schedule': ('/schedule', {'scheduled_at': iso(TODAY + timedelta(days=3)) + 'T15:00:00Z',
                                                    'note': claim}),
                     'soc_comment': ('/comment', {'text': claim}), 'soc_withdraw': ('/withdraw', {'reason': claim}),
-                    'soc_restore': ('/restore', {}), 'soc_release': ('/release', {}),
+                    'soc_restore': ('/restore', {}), 'soc_reuse': ('/reuse', {'version': 1, 'mode': 'reuse'}), 'soc_release': ('/release', {}),
                     'soc_postiz': ('/postiz', {'mode': 'dry_run', 'content_hash': '0' * 64}),
                     'soc_postiz_sync': ('/postiz-sync', {'postiz_post_id': 'cmxmatrix0000', 'postiz_state': 'PUBLISHED'})}
-            if verb == 'soc_approve_bulk':
+            if verb.startswith('soc_series_'):
+                mk = a.post('/soc/series', {'post_id': pid, 'version': 1, 'cadence': 'weekly', **src})
+                sid = (mk.get_json() or {}).get('id') if mk.status_code == 201 else None
+                shash = ((mk.get_json() or {}).get('preview') or {}).get('content_hash') if mk.status_code == 201 else None
+                sbody = {'soc_series_tick': ('/soc/series/tick', {}), 'soc_series_create': ('/soc/series', {'post_id': pid, 'version': 1, 'cadence': 'weekly'}),
+                         'soc_series_approve': (f'/soc/series/{sid}/approve', {'content_hash': shash}),
+                         'soc_series_update': (f'/soc/series/{sid}/update', {'cadence': 'monthly'}),
+                         'soc_series_state': (f'/soc/series/{sid}/state', {'state': 'paused'}),
+                         'soc_series_bulk': ('/soc/series/bulk', {'ids': [sid], 'action': 'pause'}),
+                         'soc_series_skip': (f'/soc/series/{sid}/skip-next', {}),
+                         'soc_series_reroll': (f'/soc/series/{sid}/reroll', {}),
+                         'soc_series_remix': (f'/soc/series/{sid}/remix-next', {})}
+                path, b = sbody[verb]
+                r = mk if verb == 'soc_series_create' else a.post(path, {**b, **src})
+            elif verb == 'soc_approve_bulk':
                 r = a.post('/soc/posts/approve-bulk', {'items': [{'id': pid, 'version': 1}]})
             elif verb == 'soc_settings_put':
                 r = a.c.put(B + '/soc/settings', json=a.body({'publisher_mode': 'dry_run'}), headers=a.hdr())
@@ -708,13 +724,13 @@ class _Trace:
             t.colls.add('activity')
             return orig_tl(collection, rid)
 
-        def fv(fid):
+        def fv(fid, *, conn=None):
             t.colls.add('files')
-            return orig_fv(fid)
+            return orig_fv(fid, conn=conn)
 
-        def fm(fid):
+        def fm(fid, *, conn=None):
             t.colls.add('files')
-            return orig_fm(fid)
+            return orig_fm(fid, conn=conn)
         for name, fn in (('get', get), ('list', lst), ('timeline', tl), ('file_verified', fv), ('file_meta', fm)):
             mp.setattr(store, name, fn)
 
@@ -869,6 +885,8 @@ _FS_MARK = re.compile(r'\bopen\(|send_file\(|send_from_directory\(|\bshutil\.|'
                       # rules 1.7.0: PR #597's no-follow file access (services/safe_open.py, services/events_file.py)
                       # is file I/O too
                       r'\bappend_event\(|'
+                      # so is the song manager (services/song_manager.py): it renames, restores and adds song files
+                      r'\bsong_manager\(\)|\bSongManager\(|'
                       r'\bAnchored\(|\b(open|read|write|atomic_write|append|open_dir|lstat|scandir|chmod|rename|send_file)'
                       r'_beneath\(|\.(atomic_write_text|atomic_write_bytes|append_text|append_bytes)\(')
 _REQ_MARK = re.compile(r'\brequest\.(json|args|form|files|get_json|values|data|view_args|headers)\b|\bws\.receive\(')
@@ -950,7 +968,9 @@ def _classify(app, rule):
     params = bool(rule.arguments)
     # read-only helpers of routes/biz.py other routes may call (page names a pack ships; the menu shell tags; active sections; social channels slice)
     # (+ social_connect_url, 2026-12-19: this tenant's own minted Postiz connect link from its feed-inbound slice; read-only)
-    _ro = r'(?:platform_page_names|shell_injection|active_company_sections|social_channels_slice|social_connect_url)'
+    # (+ social_channels_checked_at, 2026-12-23: the time in that same channels slice; reads one file, writes nothing)
+    _ro = (r'(?:platform_page_names|shell_injection|active_company_sections|social_channels_slice|social_channels_checked_at|'
+           r'social_connect_url)')
     helper = re.compile(r'^\s*from routes\.biz import ' + _ro + r'(?:\s*,\s*' + _ro + r')*\s*$', re.M)
     uses_helper = bool(helper.search(src))
     # routes/forms.py (anonymous form capture, SEC-062) keeps its own store in the SAME durable db dir, so it borrows

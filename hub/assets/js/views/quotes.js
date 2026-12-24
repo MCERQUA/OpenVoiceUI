@@ -164,7 +164,7 @@ export async function index({ api }) {
       display: String(quotes.length),
       state: 'ok',
       icon: 'description',
-      label: 'Total quotes',
+      label: d.estimates_truncated ? 'Quotes shown' : 'Total quotes',
       note: `${acceptedCount} accepted · ${declinedCount} declined`
     })
   ];

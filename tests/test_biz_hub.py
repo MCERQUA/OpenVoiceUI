@@ -35,6 +35,7 @@ class _Platform:
     def __init__(self, bound='tenant-a', mode='ok'):
         self.bound, self.mode, self.calls = bound, mode, []
         self.ads = {}              # path -> body for /api/ads/v1/* (empty = the store has nothing for this tenant)
+        self.extra = {}            # path -> body for any other platform path a test needs (course, websites)
         plat = self
 
         class H(BaseHTTPRequestHandler):
@@ -60,6 +61,7 @@ class _Platform:
                 }.get(path)
                 if path.startswith('/api/ads/v1/'):
                     body = plat.ads.get(path, _ADS_EMPTY.get(path))
+                body = plat.extra.get(path, body)
                 if body is None:
                     return self._send(404, {'error': 'nope'})
                 self._send(200, body)

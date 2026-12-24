@@ -10,7 +10,8 @@
     "soc_version",
     "soc_request",
     "soc_comment",
-    "soc_settings"
+    "soc_settings",
+    "soc_series"
   ],
   "extends": {}
 }

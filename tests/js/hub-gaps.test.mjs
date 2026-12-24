@@ -38,9 +38,19 @@ rec('negative: demo mode refuses, never fetches', demo.ok === false && /own busi
 globalThis.JAMDASH_MODE = 'live'; globalThis.JAMDASH_TENANT = 'test-dev';
 const live = await import(pathToFileURL(join(ROOT, 'api.js')).href + '?live');
 let seen = null;
-const ok = await live.editPost('p1', 3, { caption: 'new words' }, async (url, o) => { seen = { url, o }; return { ok: true, status: 200, json: async () => ({ id: 'p1', current_version: 4, effective_state: 'awaiting_approval' }) }; });
+const saved = { id: 'p1', current_version: 4, effective_state: 'awaiting_approval',
+  scheduled_at: null, post_by: null, unchanged: false, content: { caption: 'new words' } };
+const ok = await live.editPost('p1', 3, { caption: 'new words' }, async (url, o) => {
+  seen = { url, o };
+  return { ok: true, status: 200, json: async () => saved };
+});
 rec('editPost: POST /api/biz/v1/soc/posts/p1/edit with version + caption', seen && seen.url === '/api/biz/v1/soc/posts/p1/edit' && seen.o.method === 'POST' && JSON.parse(seen.o.body).version === 3 && JSON.parse(seen.o.body).caption === 'new words');
 rec('editPost: returns the new version + state', ok.ok && ok.version === 4 && ok.state === 'awaiting_approval');
+// When the server validates edit receipts, the incomplete reply must never confirm a save.
+const incomplete = await live.editPost('p1', 3, { caption: 'new words' }, async () => ({
+  ok: true, status: 200, json: async () => ({ ...saved, content: { caption: 'other words' } }),
+}));
+rec('negative: different words on a 200 response cannot confirm the edit', !incomplete.ok && incomplete.uncertain);
 rec('editPost: never sends a tenant', !/tenant/i.test(seen.o.body) && !/tenant/i.test(seen.url));
 const conflict = await live.editPost('p1', 2, { caption: 'x' }, async () => ({ ok: false, status: 409, json: async () => ({ error: 'This post changed since you opened it.' }) }));
 rec('negative: a 409 is shown as the server said it, not saved', conflict.ok === false && /changed since/.test(conflict.error));

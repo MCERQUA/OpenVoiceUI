@@ -112,6 +112,10 @@ def create_app(config_override: dict = None):
     # uploads, websockets). Unset (every tenant today): it does nothing.
     from routes.biz import staff_host_gate as _staff_host_gate
     app.before_request(_staff_host_gate)
+    # OWNER_KEY_ORIGIN, the same idea for the page where the owner types a key (routes/key_page.py).
+    from routes.key_page import check_setting as _check_key_setting, key_host_gate as _key_host_gate
+    _check_key_setting()
+    app.before_request(_key_host_gate)
 
     # ── WebSocket Origin guard ────────────────────────────────────────────────
     # A WebSocket upgrade is a GET, so require_auth's CSRF guard (state-changing
@@ -419,7 +423,9 @@ def create_app(config_override: dict = None):
             # Read-only public prefixes: GET/HEAD/OPTIONS bypass auth (config lists
             # loaded before Clerk init); write methods fall through to the auth
             # path below (agent key or Clerk session required).
-            if request.method in ('GET', 'HEAD', 'OPTIONS') and any(
+            # The song manager's view (own playlists, deleted songs) is not a public track
+            # list: it needs the same login as the changes made from it.
+            if request.method in ('GET', 'HEAD', 'OPTIONS') and path.rstrip('/') != '/api/music/manage' and any(
                 path.startswith(p) for p in _PUBLIC_READ_PREFIXES
             ):
                 _read_actions = _PUBLIC_READ_ACTIONS.get(path.rstrip('/'))
@@ -451,6 +457,11 @@ def create_app(config_override: dict = None):
             # Hub Connector Card endpoints (routes/hub_connectors.py) gate themselves with the same grants and
             # always answer JSON 401/403 (never a 302 HTML redirect).
             if path.startswith('/connect/v1/'):
+                return
+            # Zero-trust per-tenant loopback MCP connector proxy (routes/mcp_connectors.py) gates itself
+            # strictly via AGENT_API_KEY (hmac.compare_digest) and refuses tenant params / missing key
+            # with JSON 401/403/503 (never a 302 HTML redirect).
+            if path == '/mcp/connectors' or path.startswith('/mcp/connectors/'):
                 return
             # Loaded external extensions (OVU_EXT_DIR) may declare self-gated prefixes whose blueprints
             # enforce Clerk / agent-key auth themselves.

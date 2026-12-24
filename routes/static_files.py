@@ -36,6 +36,7 @@ static_files_bp = Blueprint('static_files', __name__)
 
 from services.paths import APP_ROOT, SOUNDS_DIR, UPLOADS_DIR, KNOWN_FACES_DIR, STATIC_DIR
 from services.safe_open import Anchored, UnsafePath, send_file_beneath  # noqa: F401 (re-exported)
+from services.safe_open import atomic_write_beneath, lstat_beneath, read_beneath, rel_under
 
 BASE_DIR = APP_ROOT
 
@@ -1587,6 +1588,50 @@ def list_uploads():
     return jsonify({"files": files, "count": len(files)})
 
 
+# Card previews (perf): `/uploads/<img>?w=640` answers a small WebP instead of the multi-MB original.
+# NOT a browser cache — uploads stay no-cache; the saving is bytes. The derived file is persisted
+# server-side under uploads/.previews/<w>/<rel>.webp (dot dir: never served by serve_upload itself),
+# rebuilt whenever the original is newer. Originals are only ever read.
+_PREVIEW_WIDTHS = (320, 640, 960)
+_PREVIEW_EXTS = {'.png', '.jpg', '.jpeg', '.webp'}
+
+
+def _preview_rel(upload_path, width):
+    """Return the uploads-relative path of the persisted preview (creating it if stale/missing), or
+    None when the original should be served as-is (not a raster we shrink, already small, unreadable).
+    Every read/write is no-follow and beneath UPLOADS_DIR (services/safe_open)."""
+    import io
+    import stat as _stat
+    try:
+        if upload_path.suffix.lower() not in _PREVIEW_EXTS:
+            return None
+        src_rel = rel_under(UPLOADS_DIR, upload_path)
+        dest_rel = '.previews/%d/%s.webp' % (width, src_rel)
+        src_st = lstat_beneath(UPLOADS_DIR, src_rel)
+        if src_st is None or not _stat.S_ISREG(src_st.st_mode):
+            return None
+        dst_st = lstat_beneath(UPLOADS_DIR, dest_rel)
+        if dst_st is not None and _stat.S_ISREG(dst_st.st_mode) and dst_st.st_mtime >= src_st.st_mtime:
+            return dest_rel
+        from PIL import Image, ImageOps
+        data = read_beneath(UPLOADS_DIR, src_rel, max_bytes=64 * 1024 * 1024)
+        with Image.open(io.BytesIO(data)) as im:
+            im = ImageOps.exif_transpose(im)
+            if im.width <= width:
+                return None
+            h = max(1, round(im.height * width / im.width))
+            im = im.resize((width, h), Image.LANCZOS)
+            if im.mode not in ('RGB', 'RGBA'):
+                im = im.convert('RGBA' if 'transparency' in im.info or im.mode in ('LA', 'PA') else 'RGB')
+            out = io.BytesIO()
+            im.save(out, 'WEBP', quality=72, method=4)
+        atomic_write_beneath(UPLOADS_DIR, dest_rel, out.getvalue(), create_dirs=True)
+        return dest_rel
+    except Exception:
+        logging.getLogger(__name__).warning('preview failed for %s', upload_path, exc_info=True)
+        return None
+
+
 @static_files_bp.route('/uploads/<path:filename>')
 def serve_upload(filename):
     """Serve uploaded files (path traversal guarded).
@@ -1627,7 +1672,14 @@ def serve_upload(filename):
         return denied
     if not upload_path.exists():
         return jsonify({"error": "File not found"}), 404
-    resp = send_file_beneath(UPLOADS_DIR, filename)
+    resp = None
+    _w = request.args.get('w', type=int)
+    if _w in _PREVIEW_WIDTHS and not request.args.get('download'):
+        _pv = _preview_rel(upload_path, _w)
+        if _pv is not None:
+            resp = send_file_beneath(UPLOADS_DIR, _pv, mimetype='image/webp')
+    if resp is None:
+        resp = send_file_beneath(UPLOADS_DIR, filename)
     if resp is None:
         return jsonify({"error": "File not found"}), 404
     resp.headers['X-Robots-Tag'] = 'noindex, nofollow, noarchive'
@@ -1713,6 +1765,7 @@ def serve_src(filepath):
         '.html': 'text/html',
         '.json': 'application/json',
         '.glb': 'model/gltf-binary',   # the 3D character face's model (src/face/mascot/)
+        '.woff2': 'font/woff2',        # the admin panel's own fonts (src/fonts/)
     }
     mime_type = mime_types.get(src_path.suffix.lower(), 'text/plain')
     resp = send_file(src_path, mimetype=mime_type)

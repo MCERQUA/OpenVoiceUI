@@ -3,9 +3,9 @@
  * variety, glances, fidgets and gestures, reactions to listening / thinking / speaking, a greeting when the face
  * is picked), with the classic AI Eyes face on his monitor screen.
  *
- * The face on the screen is NOT redrawn: it is the app's own .face-box (the eyes, eyelids, moods, blink and the
- * original thin sound-reactive waveform mouth, driven by FaceModule / WaveformModule in app.js), mapped onto the
- * projected screen glass every frame with one CSS matrix3d.
+ * The face on the screen is the app's own .face-box (the eyes, eyelids, moods, blink and the original thin
+ * sound-reactive waveform mouth, driven by FaceModule / WaveformModule in app.js): its live state is read every
+ * frame and shown on the curved tube of the monitor (mascot/crt.js).
  *
  * This file is tiny and always loaded; it only registers the face. The 3D part (src/face/mascot/engine.js +
  * three-lite.min.js + jambot-mascot.glb) is fetched with a dynamic import() the first time the face starts, so
@@ -13,17 +13,19 @@
  * shows (never a blank).
  *
  * Exposes: window.MascotFullFace.start(container), .stop(), .setMood(), .setThinking(),
- *          ._state() and .beat(name) (test / demo hooks).
+ *          ._state(), .beat(name) and .demo() (test / demo hooks; the movement list page is mascot/moves/).
  */
 window.MascotFullFace = (function () {
     'use strict';
 
-    const ENGINE = '/src/face/mascot/engine.js?v=6';
-    const GLB = '/src/face/mascot/jambot-mascot.glb?v=4';
+    const ENGINE = '/src/face/mascot/engine.js?v=20';
+    const GLB = '/src/face/mascot/jambot-mascot.glb?v=6';
+    const DANCES = '/src/face/mascot/jambot-dances.glb?v=2';
 
     let _run = null, _token = 0, _status = 'idle', _error = '';
 
-    function start(container) {
+    /** opts.motion: move even when the system asks for less motion (the movement list page, where playing them is the point) */
+    function start(container, opts) {
         stop();
         if (!container) return;
         // exactly what the 'eyes' face does: the classic eyes are shown (also the loading / fallback state)
@@ -34,17 +36,18 @@ window.MascotFullFace = (function () {
 
         const tok = ++_token;
         const t0 = performance.now();
-        const reduced = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+        const reduced = !(opts && opts.motion) && !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
         _status = 'loading'; _error = '';
         import(ENGINE)
             .then((m) => {
                 if (tok !== _token) return null;
-                return m.mount({ box: container, container: container.parentElement, glbUrl: GLB, reduced, t0 });
+                return m.mount({ box: container, container: container.parentElement, glbUrl: GLB, dancesUrl: DANCES, reduced, t0 });
             })
             .then((run) => {
                 if (!run) return;
                 if (tok !== _token) { run.stop(); return; }    // switched away while loading
                 _run = run; _status = 'running';
+                window.__mascotMouth = true;                    // WaveformModule (app.js): open the mouth as far as he speaks loud
             })
             .catch((e) => {
                 if (tok !== _token) return;
@@ -55,6 +58,7 @@ window.MascotFullFace = (function () {
 
     function stop() {
         _token++;
+        window.__mascotMouth = false;
         if (_run) { try { _run.stop(); } catch (e) { /* ignore */ } _run = null; }
         if (_status !== 'fallback') _status = 'idle';
     }
@@ -69,7 +73,11 @@ window.MascotFullFace = (function () {
     function probe(names, frames, dt, hook) { return _run && _run.probe ? _run.probe(names, frames, dt, hook) : null; }   // test hook
     function setDanceStyle(style) { return _run && _run.setDanceStyle ? _run.setDanceStyle(style) : false; }
 
-    return { start, stop, setMood, setThinking, _state, beat, musicState, setDanceStyle, probe };
+    function setMove(name) { return _run && _run.setMove ? _run.setMove(name) : false; }   // test hook
+    function demo(opts) { return _run && _run.demo ? _run.demo(opts) : null; }   // movement list page (mascot/moves/)
+    function actingState() { return _run && _run.actingState ? _run.actingState() : null; }
+
+    return { demo, setMove, actingState, start, stop, setMood, setThinking, _state, beat, musicState, setDanceStyle, probe };
 })();
 
 // Self-register with the FaceRenderer plugin system (same pattern as HaloSmokeFace / MonitorHeadFace)

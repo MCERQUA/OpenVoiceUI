@@ -984,7 +984,7 @@ function crmPipeline(raws) {
   return {
     contacts: contactsN,
     deals: jobsN,
-    open_jobs: jobs.length && !(jobsRaw && jobsRaw.next_cursor)
+    open_jobs: jobsRaw && !jobsRaw.next_cursor
       ? jobs.filter(j => JOB_OPEN.has(String(firstOf(bizData(j), ['status', 'stage']) || ''))).length : null,
     value: null, value_display: '—',   // UNBACKED here: money lives on estimates (hub summary)
     stale: [],                          // UNBACKED: no follow-up/staleness tracking on contact/job
@@ -1052,7 +1052,9 @@ function detectListCap(raw, rows, pageLimit) {
   const totalExceeds = totalNum !== null && totalNum > loaded;
   const explicitLimit = finiteNum(raw.limit);
   const cap = explicitLimit !== null && explicitLimit > 0 ? explicitLimit : pageLimit;
-  const truncated = hasNextCursor || hasMore || totalExceeds || (cap > 0 && loaded >= cap);
+  // A terminal store cursor proves an exact page or a fully collected list is complete.
+  const atUnconfirmedCap = raw.next_cursor !== null && cap > 0 && loaded >= cap;
+  const truncated = hasNextCursor || hasMore || totalExceeds || atUnconfirmedCap;
   return {
     truncated,
     loaded,
@@ -1111,6 +1113,15 @@ function normLineItem(rec, idx, fallbackEstimateId = null) {
     amount,
     order: order !== null ? order : idx + 1
   };
+}
+
+// A calendar expiry has no timezone. Timestamps still use the viewer's local day.
+function expiryLabel(value) {
+  const match = typeof value === 'string' && DATE_ONLY.exec(value.trim());
+  if (!match) return dateLabel(value);
+  const day = new Date(match[0]);
+  if (isNaN(day) || day.toISOString().slice(0, 10) !== match[0]) return '—';
+  return `${day.getUTCDate()} ${MONTHS[day.getUTCMonth()]} ${day.getUTCFullYear()}`;
 }
 
 function estimatesList(raws, ctx = {}) {
@@ -1176,7 +1187,7 @@ function estimatesList(raws, ctx = {}) {
       subtotal,
       tax,
       total,
-      valid_until: validRaw ? dateLabel(validRaw) : '—',
+      valid_until: validRaw ? expiryLabel(validRaw) : '—',
       valid_until_raw: validRaw ? String(validRaw) : null,
       sent_at: sentRaw ? dateLabel(sentRaw) : null,
       accepted_at: acceptedRaw ? dateLabel(acceptedRaw) : null,
@@ -1298,7 +1309,7 @@ function teamRoster(raw) {
   };
 }
 
-/* ---------- the hub summary (GET /api/biz/v1/hub/summary, OVU services/biz/hub.py) ---------- */
+/* ---------- the hub summary (GET /api/biz/v1/hub/home, OVU services/biz/hub.py) ---------- */
 const HUB_SECTIONS = ['customers', 'jobs', 'money', 'team', 'inventory', 'leads', 'seo', 'site', 'ads'];
 const VERDICTS = new Set(['ok', 'warn', 'bad', 'unknown']);
 const STATES = new Set(['live', 'empty', 'unreachable', 'not_built', 'sandbox']);   // HUB-SUMMARY-CONTRACT v1
@@ -1306,10 +1317,11 @@ const STATES = new Set(['live', 'empty', 'unreachable', 'not_built', 'sandbox'])
     ShapeError (the whole Home then says "can't read right now"), never a guessed tile.
     A section with no state (or one the contract does not name) is NOT treated as measured:
     state 'unknown' and verdict 'unknown', so it renders grey ("Can't tell"), never as a live tile. */
-function hubSummary(raw) {
+function hubSummary(raw, ctx = {}) {
   const K = 'hub.summary';
   const sections = need(K, raw, 'sections');
-  const order = Array.isArray(raw.order) && raw.order.length ? raw.order : HUB_SECTIONS;
+  const order = Array.isArray(raw.order) && raw.order.length ? raw.order
+    : [...HUB_SECTIONS, ...['crm', 'course', 'social', 'support'].filter(name => sections[name])];
   const out = {};
   for (const name of order) {
     const sct = sections[name];
@@ -1319,12 +1331,28 @@ function hubSummary(raw) {
     const state = STATES.has(sct.state) ? sct.state : 'unknown';
     const verdict = state === 'unknown' ? 'unknown' : served;
     out[name] = {
+      source: sct.source, stale: sct.stale === true,
+      as_of: typeof sct.as_of === 'string' && Number.isFinite(Date.parse(sct.as_of)) ? sct.as_of : null,
       label: sct.label || cap(name), verdict, state,
       reason: sct.reason || (state === 'unknown' ? 'Not confirmed as measured' : ''), counts: (sct.counts && typeof sct.counts === 'object') ? sct.counts : {},
       last_activity: sct.last_activity || null, domains: Array.isArray(sct.domains) ? sct.domains : [],
       // ads only: counts of this business's own ads work records ({unknown:true} = could not be counted); null = pack not on
       work: sct.work && typeof sct.work === 'object' ? sct.work : null
     };
+    if (name === 'course' && state === 'live' && sct.next) {
+      try {
+        // The Plan endpoint historically excludes recurring modules. Home's verified
+        // total includes them, even when only the first two actions are in the preview.
+        const next = courseNext(sct.next, ctx);
+        const waiting = out[name].counts.awaiting_client;
+        if (Number.isSafeInteger(waiting) && waiting >= 0) {
+          out[name].next = { ...next, awaiting_client: waiting };
+        }
+      } catch {
+        // A bad preview must not hide independent, verified company sections.
+        out[name].next = null;
+      }
+    }
   }
   const overall = raw.overall && typeof raw.overall === 'object' ? raw.overall : {};
   return {
@@ -1348,8 +1376,8 @@ function paymentsSummary(raw) {
     state: m.state, verdict: m.verdict, reason: m.reason, empty,
     summary: {
       collectedThisMonth: num(c.payments_30d_value), collectedCount: num(c.payments_30d),
-      pending: num(c.invoices_unpaid_value), pendingCount: num(c.invoices_unpaid),
-      overdue: num(c.invoices_overdue_value), overdueCount: num(c.invoices_overdue),
+      pending: c.invoices_review > 0 ? null : num(c.invoices_unpaid_value), pendingCount: num(c.invoices_unpaid),
+      overdue: c.invoices_review > 0 ? null : num(c.invoices_overdue_value), overdueCount: num(c.invoices_overdue),
       estimatesOpen: num(c.estimates_open), estimatesOpenValue: num(c.estimates_open_value),
       nextPayout: null, avgDaysToPay: null, sharePaidByCard: null
     },
@@ -1428,7 +1456,8 @@ function inventoryStock(raws) {
   // product is never shown as tracked on the strength of a move we could not read.
   const IN_TYPES = new Set(['receive', 'in', 'return', 'restock', 'purchase', 'received']);
   const OUT_TYPES = new Set(['use', 'out', 'consume', 'issue', 'used', 'sale', 'sold']);
-  const DELTA_TYPES = new Set(['adjust', 'adjustment']);
+  // A correction carries its own signed quantity. Optional reverses_id only links the original move.
+  const DELTA_TYPES = new Set(['adjust', 'adjustment', 'correction']);
   const SET_TYPES = new Set(['count', 'set', 'stocktake', 'physical_count', 'physical', 'recount', 'cycle_count',
     'inventory_count', 'opening', 'opening_balance', 'initial', 'import']);
   const norm = t => String(t || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
@@ -2431,7 +2460,8 @@ function socSettings(raw) {
     publisher_mode: typeof s.publisher_mode === 'string' ? s.publisher_mode : 'off',
     approval_authority: typeof s.approval_authority === 'string' ? s.approval_authority : 'owner_only',
     approvers_rule: typeof s.approvers_rule === 'string' ? s.approvers_rule : 'any',
-    undo_window_min: Number.isFinite(Number(s.undo_window_min)) ? Number(s.undo_window_min) : null
+    undo_window_min: Number.isFinite(Number(s.undo_window_min)) ? Number(s.undo_window_min) : null,
+    overview_simple: s.overview_simple === true
   };
 }
 
@@ -3745,7 +3775,7 @@ export const ADAPTERS = {
   'soc.posts':          { fn: socPosts,          provides: ['posts','counts','role','total','has_data','platforms','series','approval_rate_pct','scheduled_share_pct'], unbacked: [] },
   'soc.calendar':       { fn: socCalendar,       provides: ['items','postiz_connected','has_data','scheduled_count'], unbacked: [] },
   'soc.integrations':   { fn: socIntegrations,   provides: ['connected','status','accounts','has_data'], unbacked: [] },
-  'soc.settings':       { fn: socSettings,       provides: ['exists','paused','publisher_mode','approval_authority','approvers_rule','undo_window_min'], unbacked: [] },
+  'soc.settings':       { fn: socSettings,       provides: ['exists','paused','publisher_mode','approval_authority','approvers_rule','undo_window_min','overview_simple'], unbacked: [] },
   'content.articles':   { fn: contentArticles,   provides: ['domain','articles','counts','completion_pct','stages','has_data'], unbacked: [] },
   'content.qc':         { fn: contentQc,         provides: ['total','complete','score_pct','has_data','items'], unbacked: [] },
   'content.calendar':   { fn: contentCalendar,   provides: ['items','has_data'], unbacked: [] },

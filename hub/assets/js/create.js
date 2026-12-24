@@ -13,7 +13,7 @@
    to this business's own assistant through the existing POST /api/biz/v1/hub-ask, and the sheet says so ("Send" not
    "Save"). A failed save keeps what was typed and says why.
    ========================================================================== */
-import { esc } from './ui.js';
+import { esc, icon } from './ui.js';
 import * as api from './api.js';
 
 const BIZ = globalThis.JAMDASH_BIZ_API_BASE || '/api/biz/v1';
@@ -127,7 +127,34 @@ export const FORMS = {
       { name: 'notes', label: 'Notes', type: 'textarea' }
     ]
   },
+  lead: {
+    title: 'Add a lead', collection: 'lead', goto: '#/customers/leads', titleField: 'name',
+    fixed: { status: 'new', lead_source: 'added by hand' },
+    fields: [
+      { name: 'name', label: 'Name', type: 'text', required: true, autocomplete: 'off' },
+      { name: 'phone', label: 'Phone', type: 'tel' },
+      { name: 'email', label: 'Email', type: 'email' },
+      { name: 'service', label: 'What they want done', type: 'text' },
+      { name: 'address', label: 'Address', type: 'text' },
+      { name: 'description', label: 'What they said', type: 'textarea' }
+    ]
+  },
+  expense: {
+    title: 'Add an expense', collection: 'cost_entry', goto: '#/finances/expenses', titleField: 'description',
+    say: d => `expense of $${Number(d.amount).toFixed(2)}`,
+    fields: [
+      { name: 'amount', label: 'Amount ($)', type: 'money', required: true },
+      { name: 'kind', label: 'What kind', type: 'select', value: 'material',
+        options: [['material', 'Materials'], ['labor', 'Labour'], ['fuel', 'Fuel'], ['equipment', 'Equipment'], ['sub', 'Subcontractor'], ['other', 'Other']] },
+      { name: 'date', label: 'Day', type: 'date', required: true, today: true },
+      { name: 'vendor', label: 'Paid to', type: 'text' },
+      { name: 'description', label: 'What it was for', type: 'text' },
+      { name: 'notes', label: 'Notes', type: 'textarea' }
+    ]
+  },
   content: { title: 'Add something', special: 'content', goto: '#/content' },
+  /* Social: the composer lives in the shared post component; this opens Calendar & Queue with its New post box open */
+  newpost: { title: 'New post', special: 'newpost', goto: '#/social/calendar' },
   /* requests to the business's own assistant (no record collection exists for these) */
   service: {
     title: 'Add a service', special: 'ask', view: 'account.services', submit: 'Send',
@@ -148,6 +175,54 @@ export const FORMS = {
       { name: 'amount', label: 'Amount ($), if it is a fixed price', type: 'money' }
     ],
     text: d => `Please set up a payment link for my business: ${d.what}.${d.amount !== undefined ? ` Amount: $${Number(d.amount).toFixed(2)}.` : ''}`
+  },
+  article: {
+    title: 'Ask for an article', special: 'ask', view: 'content.articles', submit: 'Send',
+    intro: 'Tell your assistant what the article should be about. It writes it, asks you for your own stories and photos, and shows it here when it is ready for you to read.',
+    done: 'Sent. Your assistant will write it and show it here.',
+    fields: [
+      { name: 'topic', label: 'What should the article be about', type: 'text', required: true, autocomplete: 'off' },
+      { name: 'notes', label: 'Anything only you would know (a job, a story)', type: 'textarea' }
+    ],
+    text: d => `Please write a new article for my website about: ${d.topic}.${d.notes ? ` Things I want in it: ${d.notes}` : ''} Show it to me to read before it goes live.`
+  },
+  webpage: {
+    title: 'Ask for a page', special: 'ask', view: 'website.pages', submit: 'Send',
+    intro: 'Tell your assistant what page you want on your website. It builds it and tells you when it is ready.',
+    done: 'Sent. Your assistant will build the page and tell you when it is ready.',
+    fields: [
+      { name: 'page', label: 'What should the page be about', type: 'text', required: true, autocomplete: 'off' },
+      { name: 'notes', label: 'Anything we should know', type: 'textarea' }
+    ],
+    text: d => `Please add a new page to my website: ${d.page}.${d.notes ? ` Notes: ${d.notes}` : ''} Tell me when it is ready.`
+  },
+  adrequest: {
+    title: 'Ask for a change to your ads', special: 'ask', view: 'ads.requests', submit: 'Send',
+    intro: 'Tell your ads manager what you want changed or tried. Each request shows here with where it stands.',
+    done: 'Sent. It will show in your requests.',
+    fields: [
+      { name: 'what', label: 'What do you want', type: 'textarea', required: true }
+    ],
+    text: d => `Ads request from my Hub: ${d.what}`
+  },
+  report: {
+    title: 'Ask for a report', special: 'ask', view: 'found.reports', submit: 'Send',
+    intro: 'Tell your assistant which report you want. It builds it and shows it here.',
+    done: 'Sent. Your assistant will build it and show it here.',
+    fields: [
+      { name: 'what', label: 'Which report, or what do you want to know', type: 'textarea', required: true }
+    ],
+    text: d => `Please make me a report: ${d.what}`
+  },
+  location: {
+    title: 'Add a location', special: 'ask', view: 'account.locations', submit: 'Send',
+    intro: 'Tell your assistant about the new place. It adds it to your business profile.',
+    done: 'Sent. Your assistant will add the location.',
+    fields: [
+      { name: 'where', label: 'Address or name of the location', type: 'text', required: true, autocomplete: 'off' },
+      { name: 'notes', label: 'Anything we should know (hours, phone)', type: 'textarea' }
+    ],
+    text: d => `Please add a new location to my business profile: ${d.where}.${d.notes ? ` Notes: ${d.notes}` : ''}`
   },
   ticket: {
     title: 'Ask for help', special: 'ask', view: 'support.tickets', submit: 'Send',
@@ -284,6 +359,77 @@ function showNewRow(form, title, doc = globalThis.document, win = globalThis) {
   setTimeout(look, 300);
 }
 
+/** "New post": go to Calendar & Queue and, once the shared post component has mounted, open its own New post box
+    (its openCompose). The post is written and saved by that component, on the server. */
+export function openNewPost(doc = globalThis.document, win = globalThis) {
+  win.__jdOpenCompose = true;
+  if (win.location.hash === '#/social/calendar') win.dispatchEvent(new win.HashChangeEvent('hashchange'));
+  else win.location.hash = '#/social/calendar';
+  return true;
+}
+
+/** After the shared component mounts: open its New post box if a "New post" button asked for it. Returns true if opened. */
+export function applyPendingCompose(root, win = globalThis) {
+  if (!win.__jdOpenCompose) return false;
+  const node = root && root.querySelector ? root.querySelector('[data-jb-soc]') : null;
+  // A node that still needs to mount may satisfy the request on this calendar.
+  // An absent component or a different route must never open it later.
+  if (!node || (win.location && win.location.hash !== '#/social/calendar')) {
+    win.__jdOpenCompose = false;
+    return false;
+  }
+  const ctl = node.__jbSoc;
+  if (!ctl || typeof ctl.openCompose !== 'function') return false;
+  win.__jdOpenCompose = false;
+  ctl.openCompose('');
+  return true;
+}
+
+const NEWPOST = { kind: 'newpost', label: 'New post', icon: 'edit_square' };
+/* Every page that should offer an add / make action but whose own view does not draw one. One table, so the audit
+   (scripts/playwright-audit-add-actions.py) and the page agree. kind -> FORMS entry; label = the button words. */
+export const ROUTE_ADDS = {
+  'customers/leads': [{ kind: 'lead', label: 'Add a lead', icon: 'person_add' }],
+  'customers/pipeline': [{ kind: 'lead', label: 'Add a lead', icon: 'person_add' }],
+  'finances': [{ kind: 'expense', label: 'Add an expense', icon: 'add' }],
+  'finances/invoices': [{ kind: 'invoice', label: 'New invoice', icon: 'receipt_long' }],
+  'finances/expenses': [{ kind: 'expense', label: 'Add an expense', icon: 'add' }],
+  'schedule/appointments': [{ kind: 'appointment', label: 'New appointment', icon: 'add' }],
+  'content/calendar': [NEWPOST, { kind: 'content', label: 'Add something', icon: 'add' }],
+  'content/approvals': [NEWPOST],
+  'content/social': [NEWPOST],
+  'content/articles': [{ kind: 'article', label: 'Ask for an article', icon: 'article' }],
+  'content/media': [{ kind: 'content', label: 'Add something', icon: 'add' }],
+  'website/pages': [{ kind: 'webpage', label: 'Ask for a page', icon: 'add' }],
+  'website/blog': [{ kind: 'article', label: 'Ask for an article', icon: 'article' }],
+  'ads/requests': [{ kind: 'adrequest', label: 'Ask for a change', icon: 'add' }],
+  'found/reports': [{ kind: 'report', label: 'Ask for a report', icon: 'add' }],
+  'account/locations': [{ kind: 'location', label: 'Add a location', icon: 'add_location' }]
+};
+
+/** After a view draws: give the page any add / make button from ROUTE_ADDS that its own view did not draw. */
+export function ensureAddActions(root, route, doc = globalThis.document) {
+  const adds = ROUTE_ADDS[route];
+  if (!adds || !root || !root.querySelector) return 0;
+  const head = root.querySelector('.page__head');
+  if (!head) return 0;
+  let box = head.querySelector('.page__actions');
+  let n = 0;
+  for (const a of adds) {
+    if (root.querySelector(`[data-create="${a.kind}"]`)) continue;
+    if (!box) { box = doc.createElement('div'); box.className = 'page__actions'; head.appendChild(box); }
+    const b = doc.createElement('button');
+    b.type = 'button';
+    b.className = `btn btn--${box.querySelector('.btn--primary') ? 'ghost' : 'primary'}`;
+    b.setAttribute('data-create', a.kind);
+    b.setAttribute('data-added-by', 'route');
+    b.innerHTML = `${icon(a.icon)}${esc(a.label)}`;
+    box.appendChild(b);
+    n++;
+  }
+  return n;
+}
+
 export function closeCreate(doc = globalThis.document) {
   const n = doc && doc.querySelector ? doc.querySelector('[data-cform]') : null;
   if (n && n.parentNode) n.parentNode.removeChild(n);
@@ -292,6 +438,7 @@ export function closeCreate(doc = globalThis.document) {
 export function openCreate(kind, doc = globalThis.document, win = globalThis) {
   const form = FORMS[kind];
   if (!form || !doc) return false;
+  if (form.special === 'newpost') return openNewPost(doc, win);
   closeCreate(doc);
   const host = doc.createElement('div');
   host.className = 'spop';

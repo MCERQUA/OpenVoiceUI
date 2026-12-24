@@ -1,0 +1,133 @@
+{
+  "collection": "soc_series",
+  "label": "Repeating post",
+  "label_plural": "Repeating posts",
+  "title_field": "title",
+  "description": "One approved post that repeats: once per week, once per month or once per N-day range, on a day the server picks inside each window. The owner approves the series once (approved_hash); an occurrence with identical words goes out under that approval, any changed or remixed occurrence goes back through Approvals. Pausing or turning it off keeps the series and its history.",
+  "required": [
+    "title",
+    "state",
+    "cadence",
+    "template_version"
+  ],
+  "route_owned": "/api/biz/v1/soc",
+  "fields": {
+    "title": {
+      "type": "string",
+      "label": "Title"
+    },
+    "state": {
+      "type": "enum",
+      "label": "State",
+      "values": [
+        "active",
+        "paused",
+        "ended"
+      ]
+    },
+    "cadence": {
+      "type": "enum",
+      "label": "How often",
+      "values": [
+        "weekly",
+        "monthly",
+        "range"
+      ]
+    },
+    "window_days": {
+      "type": "integer",
+      "label": "Days in a range"
+    },
+    "pick": {
+      "type": "enum",
+      "label": "Which day",
+      "values": [
+        "random",
+        "fixed"
+      ]
+    },
+    "day": {
+      "type": "integer",
+      "label": "Fixed day (weekday 0-6, day of month, or day number in the range)"
+    },
+    "time_from": {
+      "type": "string",
+      "label": "Earliest time of day (HH:MM)"
+    },
+    "time_to": {
+      "type": "string",
+      "label": "Latest time of day (HH:MM)"
+    },
+    "tz": {
+      "type": "string",
+      "label": "Time zone"
+    },
+    "starts_on": {
+      "type": "string",
+      "label": "First day (YYYY-MM-DD)"
+    },
+    "ends_on": {
+      "type": "string",
+      "label": "Last day (YYYY-MM-DD), empty = until stopped"
+    },
+    "source_post": {
+      "type": "ref",
+      "label": "Post it was made from",
+      "ref": "soc_post"
+    },
+    "template_version": {
+      "type": "ref",
+      "label": "The approved words and pictures",
+      "ref": "soc_version"
+    },
+    "approved_hash": {
+      "type": "string",
+      "label": "Content hash the owner approved"
+    },
+    "approved_by": {
+      "type": "string",
+      "label": "Owner who approved the series"
+    },
+    "approved_at": {
+      "type": "datetime",
+      "label": "Approved at"
+    },
+    "win_start": {
+      "type": "string",
+      "label": "Current window first day"
+    },
+    "win_end": {
+      "type": "string",
+      "label": "Current window last day"
+    },
+    "next_at": {
+      "type": "datetime",
+      "label": "The day and time picked for this window"
+    },
+    "next_post": {
+      "type": "string",
+      "label": "The post made for this window"
+    },
+    "skip_next": {
+      "type": "boolean",
+      "label": "Skip the next one"
+    },
+    "rerolls": {
+      "type": "integer",
+      "label": "Times the day was re-picked"
+    },
+    "win_skipped": {
+      "type": "boolean",
+      "label": "This window has no post on purpose (skipped, or no day left)"
+    },
+    "approved_role": {
+      "type": "string",
+      "label": "Role of the person who approved the series (owner or delegate)"
+    },
+    "on_behalf_of": {
+      "type": "list",
+      "label": "Owners a delegate approved for",
+      "items": "string"
+    }
+  }
+}

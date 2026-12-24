@@ -193,7 +193,7 @@ export class PlaylistEditor {
 
         row.querySelector('.pe-btn-delete').addEventListener('click', async () => {
             const displayTitle = row.querySelector('.pe-track-title').value || title;
-            if (!confirm(`Delete "${displayTitle}"?\nThis cannot be undone.`)) return;
+            if (!confirm(`Delete "${displayTitle}"?\nYou can get it back in Songs, under Deleted.`)) return;
             await this._deleteTrack(track.filename);
         });
 

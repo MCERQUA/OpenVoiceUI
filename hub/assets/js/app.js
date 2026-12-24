@@ -6,6 +6,7 @@
 
 import { NAV, NAV_GROUPS, TABS, resolve, setTools, setBrandVisionVisible } from './nav.js';
 import * as api from './api.js';
+import { showMoreNeeds } from './views/home-live.js';
 import { isDefaultVisibleTool } from './adapters.js';
 import { icon, esc } from './ui.js';
 import { initTheme, syncControls } from './theme.js';
@@ -17,7 +18,7 @@ import { buildSearchIndex, filterSearchItems } from './search.js';
 import { applyEmbedMode, buildFullHubUrl } from './embed.js';
 import { loadHubExtensions } from './ext.js';
 import { hydrateJbMounts } from './jb-mount.js';
-import { wireCreate } from './create.js';
+import { wireCreate, ensureAddActions, applyPendingCompose } from './create.js';
 import { hydrateCompany } from './company.js';
 import { wireLightbox } from './lightbox.js';
 import { makeNavGuard } from './nav-seq.js';
@@ -209,11 +210,21 @@ function syncEmbedHeader(r) {
 const navGuard = makeNavGuard();   // the newest navigation wins; an older, slower page must never overwrite it
 let lastRouteAt = 0;
 async function route(opts = {}) {
+  const firstDraw = !navGuard.current();
   const { stale } = navGuard.begin();
   // revisit = ask the server again (the server is the truth); within ONE draw reads still share a single fetch
   if (!opts.keepCache && api.revalidate) api.revalidate();
   lastRouteAt = Date.now();
   const r = resolve(location.hash);
+  // Refresh the badges from this draw's company summary. A previous visit cannot set them.
+  if (!ADMIN && api.isLive && (firstDraw || r.path === 'home' || r.path === 'customers')) {
+    badges = {};
+    api.badges().then(b => {
+      if (stale()) return;
+      badges = b;
+      renderRail(r.section, r.path);
+    }).catch(() => {});
+  }
   renderRail(r.section, r.path);
   renderBreadcrumbs(r);
   renderTabs(r.section);
@@ -256,6 +267,8 @@ async function route(opts = {}) {
     });
     if (stale()) return;
     if (r.view === 'account.company') { await hydrateCompany(viewEl); if (stale()) return; }
+    ensureAddActions(viewEl, r.path);          // an add / make button on every page that has something to add (create.js ROUTE_ADDS)
+    applyPendingCompose(viewEl);               // a "New post" button asked for the shared composer to open
   } catch (err) {
     if (stale()) return;
     // A view that throws shows plain client wording; technical reason is logged server-side only.
@@ -275,6 +288,26 @@ async function route(opts = {}) {
   viewEl.dataset.ready = '1';
 }
 
+// Automatic redraws must leave unsent edits alone, even after the field has lost focus.
+function hasFormEdits() {
+  for (const field of viewEl.querySelectorAll('form input:not([type=hidden]), form textarea, form select')) {
+    if (field.type === 'file') {
+      if (field.files?.length) return true;
+    } else if (field.type === 'radio' || field.type === 'checkbox') {
+      if (field.checked !== field.defaultChecked) return true;
+    } else if (field.tagName === 'SELECT') {
+      const options = Array.from(field.options);
+      if (field.multiple) {
+        if (options.some(option => option.selected !== option.defaultSelected)) return true;
+      } else {
+        const index = options.findIndex(option => option.defaultSelected);
+        if (options.length && field.selectedIndex !== Math.max(0, index)) return true;
+      }
+    } else if (field.value !== field.defaultValue) return true;
+  }
+  return false;
+}
+
 /* Coming back to the tab: re-read the page from the server if it has been a while, unless the person is typing. */
 const REVALIDATE_AFTER_MS = 30000;
 document.addEventListener('visibilitychange', () => {
@@ -282,6 +315,8 @@ document.addEventListener('visibilitychange', () => {
   const ae = document.activeElement;
   if (ae && viewEl && viewEl.contains(ae) && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName)) return;
   if (viewEl && viewEl.querySelector('form:not([hidden]) textarea:not([hidden])')) return;
+  // A tab return must not replace a pending action or its uncertain result.
+  if (hasFormEdits() || hasPendingFeedWork() || viewEl.querySelector('[data-feed-blocked]')) return;
   route({ keepScroll: true });
 });
 
@@ -312,7 +347,9 @@ document.addEventListener('click', async e => {
   const box = b.closest('[data-spam-actions]');
   const item = b.closest('[data-spam-item]');
   b.disabled = true;
+  const page = navGuard.current();
   const r = await api.markNotSpam(b.dataset.notSpam);
+  if (page !== navGuard.current()) return;
   box?.querySelector('.spamitem__msg')?.remove();
   if (!r.ok) { b.disabled = false; box?.insertAdjacentHTML('beforeend', `<span class="spamitem__msg" role="alert">Not saved: ${esc(r.error)}</span>`); return; }
   const list = item?.parentElement;
@@ -419,7 +456,7 @@ document.addEventListener('submit', async e => {
   const r = await api.sendHubAsk(text, view);
   if (btnEl) btnEl.disabled = false;
   if (r.ok) {
-    if (ta) ta.value = '';
+    if (ta && ta.value === text) ta.value = '';
     if (statusEl) {
       statusEl.className = `ask-status ${r.delivered === true ? 'ask-status--ok' : 'ask-status--warn'}`;
       statusEl.textContent = r.delivered === true
@@ -531,17 +568,60 @@ document.addEventListener('click', async e => {
 /* demo-only affordance: the approve buttons acknowledge, so the flow reads as
    real without pretending to write anywhere. */
 /* Home "Your turn": the real feed actions. The buttons show what the SERVER answered, never what was merely tapped. */
+function hasPendingFeedWork() {
+  return viewEl.querySelector('[data-feed-pending]') ||
+    Array.from(viewEl.querySelectorAll('[data-feed-form] textarea')).some(field => field.value !== '');
+}
+
 async function feedAction(b, verb, text) {
-  const id = b.dataset.feedId, ver = Number(b.dataset.feedVer) || 0;
-  const note = viewEl.querySelector(`[data-feed-note="${CSS.escape(id)}"]`);
-  const say = t => { if (note) note.textContent = t; };
-  b.disabled = true; say('Saving…');
-  const res = await api.feedAct(id, verb, ver, { text });
-  if (!res.ok) { b.disabled = false; say(res.error || 'Could not save that. Try again.'); return; }
-  say(verb === 'approve' ? 'Approved.' : 'Sent. Your assistant will make the change.');
-  if (typeof route === 'function') setTimeout(() => route({ keepScroll: true }), 600);
+  const box = b.closest('[data-home-item]');
+  if (!box || !viewEl.contains(box) || b.disabled || box.dataset.feedPending || box.dataset.feedBlocked) return;
+  const page = navGuard.current();
+  const { feedId:id, feedVer, feedType:type, feedRef:ref } = b.dataset;
+  const version = /^(0|[1-9]\d*)$/.test(feedVer) ? Number(feedVer) : null;
+  const note = box.querySelector('[data-feed-note]');
+  const field = box.querySelector('textarea');
+  const approve = box.querySelector('[data-feed-act="approve"]');
+  const submit = box.querySelector('button[type="submit"]');
+  const controls = [approve, submit].filter(Boolean);
+  const say = message => { if (note) note.textContent = message; };
+  box.dataset.feedPending = '1';
+  for (const control of controls) control.disabled = true;
+  say('Saving…');
+  const res = await api.feedAct(id, verb, version, { text, source:{ type, ref } });
+  if (page !== navGuard.current() || !viewEl.contains(box)) return;
+  delete box.dataset.feedPending;
+  if (!res.ok) {
+    say(res.message || res.error || 'Check the latest activity before trying again.');
+    if (res.kind === 'input') {
+      for (const control of controls) control.disabled = false;
+    } else {
+      // A lost reply can follow a write. Do not repeat it with a fresh action ID.
+      box.dataset.feedBlocked = '1';
+    }
+    return;
+  }
+  say(res.message);
+  if (verb === 'comment' && field && field.value === text) field.value = '';
+  for (const button of box.querySelectorAll('[data-feed-ver]')) button.dataset.feedVer = String(res.stateVersion);
+  if (approve) approve.disabled = !res.canApprove;
+  if (submit) submit.disabled = !res.canComment;
+  // Preserve edits to this item and all other visible or collapsed editors.
+  setTimeout(() => {
+    if (page === navGuard.current() && !hasPendingFeedWork() && !hasFormEdits() && !viewEl.querySelector('[data-feed-blocked]')) route({ keepScroll: true });
+  }, 600);
 }
 document.addEventListener('click', e => {
+  const more = e.target.closest && e.target.closest('[data-home-more]');
+  if (more && viewEl.contains(more)) {
+    e.preventDefault();
+    if (more.dataset.homeRefresh && hasPendingFeedWork()) {
+      const tip = viewEl.querySelector('[data-home-notice]');
+      if (tip) tip.textContent = 'Finish or copy your comments before refreshing this list.';
+    } else if (more.dataset.homeRefresh) route({ keepScroll: true });
+    else showMoreNeeds(more, api);
+    return;
+  }
   const fb = e.target.closest && e.target.closest('[data-feed-act]');
   if (fb) {
     e.preventDefault();
@@ -994,12 +1074,14 @@ document.addEventListener('click', async e => {
     e.preventDefault();
     if (procBtn.disabled) return;
     const jobId = procBtn.dataset.takeoffProcess;
+    const page = navGuard.current();
     const statusEl = procBtn.parentElement && procBtn.parentElement.querySelector('[data-takeoff-process-status]');
     const idleLabel = procBtn.textContent;
     procBtn.disabled = true;
     procBtn.textContent = 'Starting...';
     if (statusEl) statusEl.textContent = '';
     const started = await api.startTakeoffJob(jobId, 'Process this earlier takeoff with the new system.');
+    if (page !== navGuard.current()) return;
     if (!started.ok) {
       procBtn.disabled = false;
       procBtn.textContent = idleLabel;
@@ -1095,6 +1177,7 @@ document.addEventListener('submit', async e => {
 
   if (submitBtn) submitBtn.disabled = true;
   if (statusEl) statusEl.textContent = 'Creating draft takeoff…';
+  const page = navGuard.current();
   const sourceRef = form.dataset.sourceRefKind && form.dataset.sourceRefId ? {
     kind: form.dataset.sourceRefKind,
     id: form.dataset.sourceRefId,
@@ -1132,7 +1215,7 @@ document.addEventListener('submit', async e => {
     : "Received — we'll start as soon as we can.";
   if (statusEl) statusEl.textContent = msg;
   const targetJob = (started.data && started.data.job) || created.job;
-  if (api.validateTakeoffJobId(targetJob)) {
+  if (page === navGuard.current() && api.validateTakeoffJobId(targetJob)) {
     location.hash = `#/takeoffs/${encodeURIComponent(targetJob)}`;
   }
 });
@@ -1142,10 +1225,13 @@ document.addEventListener('submit', async e => {
    server confirms; 403 locked / 429 cooldown / 5xx render honest inline feedback. */
 let toolsCatalogPages = [];
 let toolsCatalogDegraded = false;
+let catalogRequest = 0;
 
 async function hydrateToolsCatalogCache() {
+  const request = ++catalogRequest;
   try {
     const res = await api.getToolsCatalog();
+    if (request !== catalogRequest) return;
     if (res && res.ok && res.data && Array.isArray(res.data.pages)) {
       toolsCatalogPages = res.data.pages.slice();
       toolsCatalogDegraded = Boolean(res.data.degraded);
@@ -1353,6 +1439,7 @@ function closeToolArchiveModal() {
 }
 
 document.addEventListener('click', async e => {
+  const page = navGuard.current();
   const filterChip = e.target.closest('[data-tools-filter]');
   if (filterChip) {
     const group = filterChip.closest('[data-filter-group="tools"]');
@@ -1372,6 +1459,7 @@ document.addEventListener('click', async e => {
     e.preventDefault();
     const slug = openPrev.dataset.toolOpenPreview;
     if (!toolsCatalogPages.length) await hydrateToolsCatalogCache();
+    if (page !== navGuard.current()) return;
     const tool = findToolBySlug(slug);
     const drawer = document.getElementById('toolPreviewDrawer');
     if (!tool || !drawer) return;
@@ -1419,6 +1507,7 @@ document.addEventListener('click', async e => {
     starBtn.disabled = true;
     setToolStatus(detailWrap, nextStarred ? 'Starring…' : 'Removing star…', '');
     const r = await api.setToolStar(slug, nextStarred);
+    if (page !== navGuard.current()) return;
     starBtn.disabled = false;
     if (r.ok) {
       syncToolStarDom(slug, r.starred);
@@ -1443,6 +1532,7 @@ document.addEventListener('click', async e => {
     visBtn.disabled = true;
     setToolStatus(detailWrap, nextPublic ? 'Making public…' : 'Making private…', '');
     const r = await api.setToolVisibility(slug, nextPublic);
+    if (page !== navGuard.current()) return;
     if (r.ok) {
       visBtn.disabled = false;
       syncToolVisibilityDom(slug, r.is_public, r.is_locked);
@@ -1497,6 +1587,7 @@ document.addEventListener('click', async e => {
     archConfirmBtn.disabled = true;
     if (statusEl) statusEl.textContent = 'Archiving page (.html to .bak)…';
     const r = await api.archiveTool(slug);
+    if (page !== navGuard.current()) return;
     if (!r.ok) {
       archConfirmBtn.disabled = false;
       if (statusEl) statusEl.textContent = `Could not archive: ${r.error}`;
@@ -1721,7 +1812,7 @@ async function liveShell() {
     document.documentElement.dataset.mode = 'admin';
     await adminShell().catch(() => {});
     if (!location.hash) location.hash = '#/home';
-    await route();
+    if (!navGuard.current() || viewEl.dataset.route !== resolve(location.hash).path) await route();
     return;
   }
   if (api.isLive) {
@@ -1733,11 +1824,10 @@ async function liveShell() {
   } else {
     $('#railTenant').textContent = 'demo workspace';
   }
-  if (!location.hash) location.hash = '#/home';
-  // badges: fixture returns the demo counts at once; live only shows a count a real feed measured
-  const bp = api.badges().then(b => { badges = b; });
+  if (!location.hash && api.isLive) history.replaceState(null, '', '#/home');
+  else if (!location.hash) location.hash = '#/home';
   if (api.isLive) { liveShell().catch(() => {}); }
-  else await bp;
+  else badges = await api.badges();
   if (api.isLive) {
     const bvPromise = shouldProbeBrandVision(api.tenant())
       ? api.get('brand.vision')
@@ -1750,8 +1840,11 @@ async function liveShell() {
     setBrandVisionVisible(isBrandVisionEnabledResponse(bv));
   }
   await loadHubExtensions();   // optional extension views from /hub/ext/manifest.json; fail-open, no-op when none
-  await route();
-  if (api.isLive) { await bp.catch(() => {}); const r = resolve(location.hash); renderRail(r.section, r.path); }
+  // The first Home render shares the shell's in-flight company profile. Revisits still revalidate.
+  // The hash may have changed and already rendered while startup was waiting.
+  if (!navGuard.current() || viewEl.dataset.route !== resolve(location.hash).path) {
+    await route({ keepCache: api.isLive && !lastRouteAt && location.hash === '#/home' });
+  }
 })();
 
 document.addEventListener('submit', e => {

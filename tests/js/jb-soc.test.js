@@ -427,6 +427,31 @@ const LIST = 'GET /api/biz/v1/soc/posts?view=all';
         assert.ok(w.last().includes('jbs-cal__grid--week'));
     });
 
+    await test('a post line on its day opens that post (same card, same role gating); a scheduler line does not', async () => {
+        const days = { '2026-12-20': [{ id: 'p1', title: 'Winter special', state: 'awaiting_approval', scheduled_at: at(20, 15), platforms: ['facebook'], view: 'needs_me' }] };
+        const run = async (role, extra) => {
+            const w = calWorld({ [LIST]: [200, list([post({ scheduled_at: at(20, 15), you: { role, can_approve: role === 'owner', can_edit: true } })])],
+                [CAL]: [200, calAnswer(days, extra)], [INTEG]: [200, { accounts: [] }] }, { mode: 'calendar' });
+            await w.ctl.load(false);
+            return w;
+        };
+        const cust = await run('owner');
+        const line = /<span class="jbs-ev[^"]*" role="button" tabindex="0" data-jbs-evpick="p1" data-jbs-evday="2026-12-20"[^>]*>/.exec(cust.last());
+        assert.ok(line, 'the line is a focusable button that names its post and its day');
+        assert.ok(/aria-label="Open post: Winter special"/.test(line[0]));
+        assert.ok(!cust.last().includes('data-jbs-card="p1"'), 'nothing is open before the click');
+        cust.ctl.calOpen('2026-12-20', 'p1');
+        assert.ok(cust.last().includes('data-jbs-card="p1"') && cust.last().includes('data-jbs-verb="approve"'), 'the click opens that post\'s card');
+        assert.ok(cust.ctl.state.cal.sel === '2026-12-20' && cust.ctl.state.cal.picked === 'p1');
+        for (const v of ['edit', 'picture', 'share']) assert.ok(!cust.last().includes('data-jbs-verb="' + v + '"'), 'a customer still does not see ' + v);
+        const mgr = await run('team');
+        mgr.ctl.calOpen('2026-12-20', 'p1');
+        assert.ok(mgr.last().includes('data-jbs-verb="edit"') && mgr.last().includes('data-jbs-verb="picture"') && mgr.last().includes('data-jbs-verb="share"'), 'the manager keeps the manager buttons');
+        const sy = await run('owner', { state: 'connected', as_of: at(18, 9), platforms: ['facebook'],
+            items: [{ id: 'z9', platform: 'facebook', channel_id: 'c1', state: 'scheduled', publish_at: at(20, 11), preview: 'Open house', url: 'https://social.example/p/9' }] });
+        assert.ok(sy.last().includes('Open house') && !sy.last().includes('data-jbs-evpick="scheduler:z9"') && !sy.last().includes('data-jbs-evpick="z9"'), 'a scheduler line is not a post to open here');
+    });
+
     await test('not connected and not checked are different things, and nothing is made up', async () => {
         const none = calWorld({ [LIST]: [200, list([])], [CAL]: [200, calAnswer({})], [INTEG]: [200, { connected: false, accounts: [], says: 'No social accounts linked yet.' }] }, { mode: 'calendar' });
         await none.ctl.load(false);
@@ -666,6 +691,166 @@ const LIST = 'GET /api/biz/v1/soc/posts?view=all';
         assert.ok(!w.soc.cardHtml(nofc, {}).includes('data-jbs-verb="release"'));
     });
 
+    await test('every post in every state is offered Reuse, Repost and Remix; limits are said in one plain sentence', async () => {
+        const w0 = world({});
+        const states = ['draft', 'awaiting_approval', 'approved', 'expired', 'withdrawn', 'rejected', 'published', 'failed'];
+        for (const st of states) {
+            const c = w0.soc.normalizeCard(post({ state: st, effective_state: st, view: 'all', you: { role: 'team', can_approve: false, can_edit: false } }));
+            const html = w0.soc.cardHtml(c, {});
+            for (const v of ['reuse', 'repost', 'remix']) assert.ok(html.includes('data-jbs-verb="' + v + '"'), st + ' offers ' + v);
+            const pending = ['draft', 'awaiting_approval', 'approved', 'expired'].includes(st);
+            assert.strictEqual(html.includes('data-jbs-why'), !pending && st !== 'withdrawn' ? true : st === 'withdrawn', st + ' says why its date cannot change');
+            if (pending) assert.ok(html.includes('data-jbs-verb="schedule"') && html.includes('data-jbs-verb="withdraw"'), st + ' keeps date + take-out');
+        }
+        // negative control: a read-only (agent / view-only) card gets none of them
+        const ro = w0.soc.normalizeCard(post({ you: { role: 'agent', can_approve: false, can_edit: false } }));
+        assert.ok(!w0.soc.cardHtml(ro, {}).includes('data-jbs-verb="reuse"'));
+    });
+
+    await test('reuse, repost and remix call the server copy route and never touch the browser', async () => {
+        const made = post({ id: 'p9', state: 'draft', effective_state: 'draft', view: 'drafts' });
+        const w = world({ [LIST]: [200, list([post({ state: 'published', effective_state: 'published', view: 'published' })])],
+            'POST /api/biz/v1/soc/posts/p1/reuse': [201, made] });
+        await w.ctl.load(false);
+        await w.ctl.act('p1', 'reuse');
+        await w.ctl.act('p1', 'remix', { notes: 'warmer' });
+        w.ctl.openForm('p1', 'repost');
+        assert.ok(w.last().includes('data-jbs-form="repost"'));
+        await w.ctl.act('p1', 'repost', { when: '2099-01-02T17:00:00Z' });
+        const bodies = w.calls.filter((c) => c.url.endsWith('/reuse')).map((c) => c.body);
+        assert.strictEqual(bodies.length, 3);
+        assert.ok(bodies.every((b) => b.version === 2), 'every copy names the version the person was looking at');
+        assert.strictEqual(bodies[0].mode, 'reuse');
+        assert.deepStrictEqual([bodies[1].mode, bodies[1].notes], ['remix', 'warmer']);
+        assert.deepStrictEqual([bodies[2].mode, bodies[2].scheduled_at], ['repost', '2099-01-02T17:00:00Z']);
+    });
+
+    await test('Repost / schedule refuse a time the clocks skip or repeat, keep what was typed, and never shift it silently', async () => {
+        const prev = process.env.TZ; process.env.TZ = 'America/Toronto';
+        try {
+            const w = world({ [LIST]: [200, list([post()])] });
+            assert.ok(/does not exist/.test(w.soc.momentProblem('2030-03-10', '02:30')), 'spring gap');
+            assert.ok(/happens twice/.test(w.soc.momentProblem('2030-11-03', '01:30')), 'autumn repeat');
+            assert.strictEqual(w.soc.momentProblem('2030-03-10', '03:30'), null);
+            assert.strictEqual(w.soc.momentProblem('2030-06-10', '02:30'), null, 'negative: an ordinary day is fine');
+            await w.ctl.load(false);
+            w.ctl.openForm('p1', 'repost');
+            w.ctl.formFail('p1', 'That time does not exist on that day because the clocks change. Pick another time.', { date: '2030-03-10', time: '02:30' });
+            assert.ok(w.last().includes('value="2030-03-10"') && w.last().includes('value="02:30"') && w.last().includes('does not exist'), 'typed input kept, reason shown');
+        } finally { if (prev === undefined) delete process.env.TZ; else process.env.TZ = prev; }
+    });
+
+    await test('a copy of a post that changed since it was opened is refused with the refresh guidance, nothing added', async () => {
+        let fresh = false;
+        const w = world({ [LIST]: () => [200, list([post({ current_version: fresh ? 3 : 2 })])],
+            'POST /api/biz/v1/soc/posts/p1/reuse': () => [409, { code: 'stale_version', error: 'This post changed since you opened it. Reload to see the new version.', current_version: 3 }] });
+        await w.ctl.load(false);
+        fresh = true;
+        await w.ctl.act('p1', 'reuse');
+        assert.strictEqual(w.calls.find((c) => c.url.endsWith('/reuse')).body.version, 2, 'sent the viewed version');
+        assert.ok(w.last().includes('This post changed while you were looking at it'), 'refresh guidance shown');
+        assert.strictEqual(w.ctl.state.cards.length, 1, 'no card added');
+        assert.strictEqual(w.ctl.state.cards[0].version, 3, 'the newest version was reloaded');
+    });
+
+    const SER = (o) => Object.assign({ id: 's1', title: 'Winter special', state: 'active', cadence: 'weekly', pick: 'random', window_days: null,
+        time_from: '09:00', time_to: '12:00', tz: 'UTC', ends_on: null, approved: true, approved_by: 'clerk:o', next_at: '2026-12-18T10:00:00Z',
+        next: { post: 'n1', state: 'approved', scheduled_at: '2026-12-18T10:00:00Z' }, skip_next: false, rerolls: 0, last_posted: [{ post: 'o1', at: '2026-12-11T10:00:00Z' }],
+        posted_count: 1, same_in_a_row: 1, warning: null, platforms: ['facebook'], source_post: 'p1', source_version: 4, caption: 'Stay warm',
+        preview: { caption: 'Stay warm this winter. Full words, not an excerpt.', hashtags: ['#Insulation'], link: null, per_platform: { facebook: { raw_text: 'FB words in full' } }, media: [{ src: '/uploads/a.jpg' }], platforms: ['facebook'], content_hash: 'h'.repeat(64) }, window: { start: '2026-12-16', end: '2026-12-22' } }, o || {});
+    const SL = (items) => ({ series: items, counts: { active: items.filter((x) => x.state === 'active').length, paused: items.filter((x) => x.state === 'paused').length, ended: 0, too_repetitive: items.filter((x) => x.warning).length }, sort: 'next' });
+    const SERIES_URL = 'GET /api/biz/v1/soc/series?sort=next';
+
+    await test('Repeat: every post can be made to repeat; the form says how often, which range, what time, until when', async () => {
+        const w = world({ [LIST]: [200, list([post()])], 'POST /api/biz/v1/soc/series': [201, SER()], [SERIES_URL]: [200, SL([SER()])] });
+        await w.ctl.load(false);
+        assert.ok(w.soc.cardHtml(w.ctl.state.cards[0], {}).includes('data-jbs-verb="repeat"'));
+        w.ctl.openForm('p1', 'repeat');
+        for (const f of ['name="cadence"', 'name="window_days"', 'name="time_from"', 'name="time_to"', 'name="ends_on"']) assert.ok(w.last().includes(f), f);
+        await w.ctl.makeSeries('p1', { cadence: 'range', window_days: 10, time_from: '08:00', time_to: '10:00', ends_on: '2027-01-31' });
+        const b = w.calls.find((c) => c.method === 'POST' && c.url.endsWith('/series')).body;
+        assert.deepStrictEqual([b.post_id, b.cadence, b.window_days, b.ends_on], ['p1', 'range', 10, '2027-01-31']);
+        assert.strictEqual(b.version, 2, 'the repeat copies the version the person was looking at');
+        const ro = w.soc.normalizeCard(post({ you: { role: 'agent', can_approve: false, can_edit: false } }));
+        assert.ok(!w.soc.cardHtml(ro, {}).includes('data-jbs-verb="repeat"'), 'negative: read-only gets none');
+    });
+
+    await test('Repeating page: organised by next date / status / platform, with next date, last posted and a too-repetitive warning', async () => {
+        const items = [SER(), SER({ id: 's2', title: 'Spring', state: 'paused', next_at: null, next: null, platforms: ['instagram'], warning: 'This repeat has gone out 3 times in a row with the same words. Remix the next one, or pause it.', same_in_a_row: 3, approved: false })];
+        const w = world({ [LIST]: [200, list([post()])], [SERIES_URL]: [200, SL(items)], 'GET /api/biz/v1/soc/series?sort=platform': [200, SL(items)], 'GET /api/biz/v1/soc/series?sort=status': [200, SL(items)] });
+        await w.ctl.load(false);
+        await w.ctl.setMode('repeating');
+        const h = w.soc.bodyHtml(w.ctl.state);
+        assert.ok(h.includes('Winter special') && h.includes('Spring') && h.includes('Next:') && h.includes('Last posted:'));
+        assert.ok(h.includes('Once a week, on a random day between 09:00 and 12:00, until stopped'));
+        assert.ok(h.includes('same words') && h.includes('Paused. Nothing is queued.') && h.includes('Needs the owner'));
+        await w.ctl.seriesSort('platform');
+        assert.ok(w.soc.bodyHtml(w.ctl.state).includes('class="jbs-sgroup">Facebook') && w.soc.bodyHtml(w.ctl.state).includes('class="jbs-sgroup">Instagram'));
+        await w.ctl.seriesSort('status');
+        assert.ok(w.soc.bodyHtml(w.ctl.state).includes('class="jbs-sgroup">Running') && w.soc.bodyHtml(w.ctl.state).includes('class="jbs-sgroup">Paused'));
+        w.ctl.state.role = 'agent'; w.ctl.state.series.sel = {};
+        assert.ok(!w.soc.bodyHtml(w.ctl.state).includes('data-jbs-sact="pause"'), 'negative: an agent gets no controls');
+    });
+
+    await test('Repeating page: every control calls its own server route', async () => {
+        const ok = (b) => [200, b || SER()];
+        const base = '/api/biz/v1/soc/series/s1/';
+        const w = world({ [LIST]: [200, list([post()])], [SERIES_URL]: [200, SL([SER()])],
+            ['POST ' + base + 'state']: ok(), ['POST ' + base + 'skip-next']: ok(), ['POST ' + base + 'reroll']: ok(), ['POST ' + base + 'remix-next']: ok(),
+            ['POST ' + base + 'approve']: ok(), ['POST ' + base + 'update']: ok(), 'POST /api/biz/v1/soc/posts/p1/reuse': [201, post({ id: 'p9' })],
+            'POST /api/biz/v1/soc/series/bulk': [200, { results: [{ id: 's1', ok: true }], changed: 1 }], 'POST /api/biz/v1/soc/series/tick': [200, { opened: 0, errors: [], partial: false }] });
+        await w.ctl.load(false); await w.ctl.setMode('repeating');
+        assert.ok(w.calls.some((c) => c.method === 'POST' && c.url.endsWith('/series/tick')), 'opening the page asks the server to open due windows (a deliberate write)');
+        const call = (end, i) => w.calls.filter((c) => c.method === 'POST' && c.url.endsWith(end))[i || 0];
+        await w.ctl.seriesAct('s1', 'pause'); assert.deepStrictEqual(call('/state', 0).body, { state: 'paused' });
+        await w.ctl.seriesAct('s1', 'resume'); assert.deepStrictEqual(call('/state', 1).body, { state: 'active' });
+        await w.ctl.seriesAct('s1', 'off'); assert.deepStrictEqual(call('/state', 2).body, { state: 'ended' });
+        await w.ctl.seriesAct('s1', 'skip'); assert.ok(call('/skip-next'));
+        await w.ctl.seriesAct('s1', 'reroll'); assert.deepStrictEqual(call('/reroll', 0).body, {});
+        await w.ctl.seriesAct('s1', 'date', { when: '2026-12-20T10:00:00Z' }); assert.strictEqual(call('/reroll', 1).body.scheduled_at, '2026-12-20T10:00:00Z');
+        await w.ctl.seriesAct('s1', 'remixnext'); assert.ok(call('/remix-next'));
+        await w.ctl.seriesAct('s1', 'approve');
+        assert.ok(!call('/approve'), 'the first tap only shows the whole preview');
+        const pv = w.soc.bodyHtml(w.ctl.state);
+        assert.ok(pv.includes('Full words, not an excerpt.') && pv.includes('FB words in full') && pv.includes('/uploads/a.jpg') && pv.includes('#Insulation'), 'whole, per-platform, with pictures');
+        await w.ctl.seriesAct('s1', 'approvego');
+        assert.deepStrictEqual(call('/approve').body, { content_hash: 'h'.repeat(64) });
+        await w.ctl.seriesAct('s1', 'update', { body: { cadence: 'monthly' } }); assert.strictEqual(call('/update').body.cadence, 'monthly');
+        await w.ctl.seriesAct('s1', 'copy-reuse'); await w.ctl.seriesAct('s1', 'copy-remix');
+        await w.ctl.seriesAct('s1', 'repost', { when: '2099-01-01T10:00:00Z' });
+        assert.deepStrictEqual(w.calls.filter((c) => c.url.endsWith('/posts/p1/reuse')).map((c) => c.body.mode), ['reuse', 'remix', 'repost']);
+        assert.ok(w.calls.filter((c) => c.url.endsWith('/posts/p1/reuse')).every((c) => c.body.version === 4), 'copies from a repeat name the source post version it showed');
+        w.ctl.seriesSelect('s1', true);
+        await w.ctl.seriesBulk('pause');
+        assert.deepStrictEqual(call('/bulk').body, { ids: ['s1'], action: 'pause' });
+        const n0 = w.calls.length; await w.ctl.seriesBulk('off');
+        assert.strictEqual(w.calls.length, n0, 'negative: nothing selected, nothing sent');
+    });
+
+    await test('Repeating page: a date the clocks skip is refused with the typed input kept; a partial tick is said plainly', async () => {
+        const prev = process.env.TZ; process.env.TZ = 'America/Toronto';
+        try {
+            const w = world({ [LIST]: [200, list([post()])], [SERIES_URL]: [200, SL([SER()])], 'POST /api/biz/v1/soc/series/tick': [200, { opened: 0, errors: [{ series: 's1', error: 'x' }], partial: true }] });
+            await w.ctl.load(false); await w.ctl.setMode('repeating');
+            assert.ok(w.soc.bodyHtml(w.ctl.state).includes('could not open their next window'), 'partial tick reported');
+            await w.ctl.seriesAct('s1', 'datebox');
+            w.ctl.seriesFail('s1', w.soc.momentProblem('2030-03-10', '02:30'), { date: '2030-03-10', time: '02:30' });
+            const h = w.soc.bodyHtml(w.ctl.state);
+            assert.ok(h.includes('does not exist') && h.includes('value="2030-03-10"') && h.includes('value="02:30"'));
+        } finally { if (prev === undefined) delete process.env.TZ; else process.env.TZ = prev; }
+    });
+
+    await test('Repeating page: a repeat whose post moved on explains it and offers no copy of unseen words', async () => {
+        const w = world({ [LIST]: [200, list([post()])], [SERIES_URL]: [200, SL([SER({ source_changed: true, source_version: 1, source_current: 2 })])], 'POST /api/biz/v1/soc/series/tick': [200, { opened: 0, errors: [], partial: false }] });
+        await w.ctl.load(false); await w.ctl.setMode('repeating');
+        const h = w.soc.bodyHtml(w.ctl.state);
+        assert.ok(h.includes('was edited after the repeat was made') && h.includes('version 1'));
+        assert.ok(!h.includes('data-jbs-sact="copy-reuse"') && !h.includes('data-jbs-sact="copy-remix"') && !h.includes('data-jbs-sact="copy-repost"'));
+        const w2 = world({ [LIST]: [200, list([post()])], [SERIES_URL]: [200, SL([SER({ source_changed: false, source_version: 1 })])], 'POST /api/biz/v1/soc/series/tick': [200, { opened: 0, errors: [], partial: false }] });
+        await w2.ctl.load(false); await w2.ctl.setMode('repeating');
+        assert.ok(w2.soc.bodyHtml(w2.ctl.state).includes('data-jbs-sact="copy-reuse"'), 'an unchanged post still offers the copies');
+    });
+
     await test('approve all shown: one approval per post with its own version; partial success is said', async () => {
         const p2 = post({ id: 'p2', current_version: 7 });
         const w = world({ [LIST]: [200, list([post(), p2])],
@@ -698,7 +883,8 @@ const LIST = 'GET /api/biz/v1/soc/posts?view=all';
         await w.ctl.mintShare('p1');
         const b = w.calls.find((c) => c.url === '/api/review-links').body;
         assert.strictEqual(b.post_id, 'p1'); assert.strictEqual(b.media_url, '/uploads/a.jpg');
-        assert.strictEqual(b.captions.instagram, 'IG words'); assert.strictEqual(b.captions.facebook, 'Stay warm this winter.');
+        assert.strictEqual(b.captions.instagram, 'IG words\n\n#Insulation');
+        assert.strictEqual(b.captions.facebook, 'Stay warm this winter.\n\n#Insulation');
         assert.ok(w.soc.cardHtml(w.ctl.state.cards[0], w.ctl.state.ui.p1).includes('/review#t=T'));
         w.ctl.closeForm('p1');
         assert.strictEqual(w.ctl.state.ui.p1.shared, null, 'the link is not kept once closed');
@@ -768,6 +954,61 @@ const LIST = 'GET /api/biz/v1/soc/posts?view=all';
             assert.ok(banner.includes(dp ? 'go to Postiz as drafts' : 'nothing is sent to Postiz'), banner.slice(0, 300));
             assert.ok(!banner.includes(not));
         }
+    });
+
+    await test('a Postiz draft with a target date makes no delivery promise', async () => {
+        const soc = load();
+        const dated = post({ state: 'in_postiz', effective_state: 'in_postiz', view: 'scheduled',
+            scheduled_at: '2099-01-05T10:00:00Z', postiz: { mode: 'draft' } });
+        const html = soc.cardHtml(soc.normalizeCard(dated), {});
+        assert.ok(html.includes('Draft in Postiz') && html.includes('Planned for'));
+        assert.ok(!html.includes('Goes out'));
+        const scheduled = soc.cardHtml(soc.normalizeCard({ ...dated, effective_state: 'scheduled' }), {});
+        assert.ok(scheduled.includes('Goes out'), 'a scheduled post keeps its confirmed date label');
+    });
+
+    await test('review text includes the visible tags with per-platform overrides and explicit opt-outs', async () => {
+        const entry = post();
+        entry.content.platforms = ['facebook', 'instagram', 'linkedin'];
+        entry.content.hashtags = ['example', '#shared'];
+        entry.content.per_platform = { instagram: { hook: 'First', copy: 'Second', hashtags: ['#photo'] },
+            linkedin: { raw_text: 'No tags', hashtags: [] } };
+        const w = world({ [LIST]: [200, list([entry])],
+            'POST /api/review-links': [201, { link_path: '/review#t=T' }] });
+        await w.ctl.load(false);
+        w.ctl.openForm('p1', 'share');
+        await w.ctl.mintShare('p1');
+        const b = w.calls.find(c => c.url === '/api/review-links').body;
+        assert.strictEqual(b.caption, entry.content.caption);
+        assert.deepStrictEqual(b.captions, { facebook: entry.content.caption + '\n\n#example #shared',
+            instagram: 'First\n\nSecond\n\n#photo', linkedin: 'No tags' });
+    });
+
+    await test('a tagged caption at the character limit preserves Unicode and its fallback', async () => {
+        const entry = post();
+        entry.content.caption = 'a' + '🎨'.repeat(25000) + 'x'.repeat(24995);
+        entry.content.hashtags = ['a'];
+        const w = world({ [LIST]: [200, list([entry])],
+            'POST /api/review-links': [201, { link_path: '/review#t=T' }] });
+        await w.ctl.load(false);
+        w.ctl.openForm('p1', 'share');
+        await w.ctl.mintShare('p1');
+        const b = w.calls.find(c => c.url === '/api/review-links').body;
+        assert.strictEqual(Array.from(b.captions.facebook).length, 50000);
+        assert.strictEqual(b.captions.facebook, entry.content.caption + '\n\n#a');
+        assert.ok(b.caption === entry.content.caption, 'the shared fallback must not split emoji');
+        assert.strictEqual(w.ctl.state.ui.p1.shared.note, '', 'the complete caption fits');
+    });
+
+    await test('a hashtag that exceeds the review limit is never silently cut', async () => {
+        const entry = post();
+        entry.content.caption = 'x'.repeat(50000);
+        const w = world({ [LIST]: [200, list([entry])] });
+        await w.ctl.load(false);
+        w.ctl.openForm('p1', 'share');
+        await w.ctl.mintShare('p1');
+        assert.ok(!w.calls.some(c => c.method === 'POST'));
+        assert.ok(w.ctl.state.ui.p1.fail.includes('hashtags'));
     });
 
     await test('GPT-3 the review link carries every picture, the whole caption and the post version', async () => {

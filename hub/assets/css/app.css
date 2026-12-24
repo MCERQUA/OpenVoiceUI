@@ -1,5 +1,4 @@
-/* ==========================================================================
-   JamDash — JamBot dashboard layout & components (Admin + Client Hub)
+/* ===================================================================   JamDash — JamBot dashboard layout & components (Admin + Client Hub)
    Design tokens (colors, typography, radii, shadows, spacing) live ONLY in:
      public/assets/css/tokens.css   (loaded before app.css in index.html)
    Do NOT define :root / [data-theme="dark"] token blocks here; edit tokens.css
@@ -32,7 +31,31 @@ a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible,te
 .material-symbols-outlined{
   font-variation-settings:"FILL" 0,"wght" 300,"GRAD" 0,"opsz" 24;
   font-size:20px;line-height:1;user-select:none;flex:none;
+  display:inline-block;inline-size:1em;block-size:1em;white-space:nowrap;vertical-align:middle;
 }
+/* Reserve one glyph while the icon sheet loads. Network loss must never put
+   the full ligature name in the button or change its touch target. */
+html:not(.symbols-ready) .material-symbols-outlined{
+  position:relative;overflow:clip;text-indent:-100em;direction:ltr;
+}
+html:not(.symbols-ready) .material-symbols-outlined::after{
+  content:var(--symbol-alt,attr(data-fallback));position:absolute;inset:0;text-indent:0;
+  font:500 1em/1 system-ui,sans-serif;text-align:center;
+}
+#menuBtn{--symbol-alt:"☰"}
+html:not(.symbols-ready) :is(#mobileSearchBtn,#topbarSearchTrigger,.cmdk__head) > .material-symbols-outlined::after{
+  content:"";inset:.08em auto auto .08em;width:.65em;height:.65em;border:.1em solid currentColor;border-radius:50%;
+}
+html:not(.symbols-ready) :is(#mobileSearchBtn,#topbarSearchTrigger,.cmdk__head) > .material-symbols-outlined::before{
+  content:"";position:absolute;width:.4em;height:.1em;right:.04em;bottom:.18em;
+  transform:rotate(45deg);background:currentColor;border-radius:1em;
+}
+#themeBtn{--symbol-alt:"◐"}
+.topbar__notif{--symbol-alt:"!"}
+.cmdk__close{--symbol-alt:"×"}
+.embedbar__open{--symbol-alt:"↗"}
+.navlink__toggle,.rail__group-chev{--symbol-alt:"⌄"}
+.cmdk__go{--symbol-alt:"›"}
 
 /* ---------- surfaces (crisp neutral cards, flat 1px hairlines, 12px radius) ---------- */
 .glass{
@@ -842,7 +865,7 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:now
   display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 16px;
 }
 .social-tabs__link{
-  display:inline-flex;align-items:center;padding:7px 14px;border-radius:var(--radius-control,8px);
+  display:inline-flex;align-items:center;min-height:44px;padding:7px 14px;border-radius:var(--radius-control,8px);
   border:1px solid var(--outline-variant,#c8b493);background:var(--surface,#f6f1ea);
   color:var(--on-surface-variant,#5a5046);font-size:13.5px;font-weight:600;text-decoration:none;
 }
@@ -850,6 +873,11 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:now
 .social-tabs__link.is-active{
   background:#3b82f6;border-color:#3b82f6;color:#ffffff;
 }
+.social-repeat-start{color:var(--on-surface-variant);margin-block:16px;line-height:1.5}
+.social-repeat-start a{display:inline-flex;align-items:center;min-height:44px;color:var(--on-surface);text-decoration:underline}
+.social-feed[data-jb-repeating] .jbs-series{min-width:0;overflow-wrap:anywhere}
+.social-feed[data-jb-repeating] .jbs-series__head .jbs-post__title{min-width:0}
+.social-feed[data-jb-repeating] .jbs-btn{max-width:100%;white-space:normal}
 .social-gauges-grid{
   display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:16px;margin:0 0 16px;
 }
@@ -1641,13 +1669,20 @@ tr.is-new,.row.is-new,.mediacard.is-new,.feedcard.is-new{animation:cform-flash 4
 .lbx__media{width:100%;max-height:70vh;object-fit:contain;border-radius:10px;background:#000;display:block}
 @media (min-width:720px){.spop__panel.lbx{max-width:min(92vw,900px)}}
 
-/* post cards in the Hub: the picture is a small thumbnail that opens large in a pop-up (lightbox.js) */
-.social-feed[data-variant="hub"] .jbs-media{width:132px;height:132px;min-height:0;aspect-ratio:auto;max-width:100%;border-radius:10px;overflow:hidden}
-.social-feed[data-variant="hub"] .jbs-media img,.social-feed[data-variant="hub"] .jbs-media video{position:static;width:100%;height:100%;max-height:none;object-fit:cover}
+/* post cards in the Hub: the picture stays FULL SIZE (never a thumbnail); on a wide screen it sits to the LEFT of the words, on a phone it is on top at full width. Tap still opens it large (lightbox.js). */
 .social-feed[data-variant="hub"] .jbs-media--none{width:100%;height:auto;aspect-ratio:4/3}
 .social-feed[data-variant="hub"] .jbs-media__open{display:block;cursor:zoom-in;min-height:44px}
-.social-feed[data-variant="hub"] .jbs-media__open::after{content:"Tap to enlarge";position:absolute;left:0;right:0;bottom:0;padding:3px 4px;
-  font-size:11px;text-align:center;color:#fff;background:rgba(0,0,0,.55)}
+@media (max-width:859.98px){
+  .social-feed[data-variant="hub"] .jbs-post__body>.jbs-media{order:-1}
+}
+@media (min-width:860px){
+  .social-feed[data-variant="hub"] .jbs-post:not(.jbs-post--skel){max-width:none;margin-left:0;margin-right:0}
+  .social-feed[data-variant="hub"] .jbs-post:not(.jbs-post--skel) .jbs-post__body{display:grid;grid-template-columns:minmax(260px,38%) minmax(0,1fr);column-gap:var(--card-pad,20px);row-gap:0;align-items:start}
+  .social-feed[data-variant="hub"] .jbs-post:not(.jbs-post--skel) .jbs-post__body>*{grid-column:2;margin:0 0 12px}
+  .social-feed[data-variant="hub"] .jbs-post:not(.jbs-post--skel) .jbs-post__body>.jbs-media{grid-column:1;grid-row:1 / span 30;margin:0}
+  .social-feed[data-variant="hub"] .jbs-post:not(.jbs-post--skel) .jbs-post__body>.jbs-seg{justify-self:start}
+}
+
 
 /* Home on a phone: two calm columns, never a squeezed 3-up that wraps every word */
 @media (max-width:860px){
@@ -1751,3 +1786,25 @@ tr.is-new,.row.is-new,.mediacard.is-new,.feedcard.is-new{animation:cform-flash 4
 .co-savebar__btn{min-height:44px;min-width:110px}
 .co-savebar__msg{font-size:14px;overflow-wrap:anywhere}
 .co-savebar__msg--ok{color:var(--ok,#1b7f3b)}.co-savebar__msg--bad{color:var(--bad,#b3261e)}.co-savebar__msg--warn{color:var(--warn,#8a5a00)}
+/* Post pop-up: change or clear the day (reschedule a past-day post) */
+.spop__date,.spop__again{display:flex;flex-direction:column;gap:10px;padding:12px;border:1px solid var(--outline-variant);border-radius:12px}
+.spop__sub{margin:0;font-size:15px;font-weight:700}
+.spop__review{padding:12px;border:1px solid var(--outline-variant);border-radius:12px;overflow-wrap:anywhere}
+.spop__review summary{min-height:44px;line-height:1.5;cursor:pointer;font-weight:700}
+.spop__when{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+.spop__when>div,.spop__when input{min-width:0}
+@media (max-width:430px){.spop__when{grid-template-columns:minmax(0,1fr)}}
+.spop__when .cform__ctl{width:100%;min-height:44px;font-size:16px}
+.spop__datebtns{display:flex;flex-wrap:wrap;gap:10px}
+.spop__datebtns .btn{min-height:44px}
+@media (max-width:520px){.spop__datebtns .btn{flex:1 1 100%}}
+
+/* Home company summary. Keep the last sync legible at every tile width. */
+.tiles--company .tile{display:flex;flex-direction:column}
+.tiles--company .tile__label{margin-bottom:10px}
+.tiles--company .tile__foot{flex:1;flex-direction:column;align-items:flex-start;line-height:1.45;color:var(--on-surface-variant)}
+.tiles.tiles--company .tile__foot>span{display:block;white-space:pre-line;overflow:visible;overflow-wrap:anywhere}
+.tiles--company .tile__link{margin:auto 0 0;min-height:44px}
+.home-company-row .row__meta{color:var(--on-surface-variant)}
+.home-review-link{padding:12px 18px}
+.home-review-link .btn{min-height:44px}

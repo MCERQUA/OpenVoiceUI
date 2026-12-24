@@ -89,7 +89,7 @@ import struct
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 from urllib.parse import urlsplit
 
 import httpx
@@ -496,6 +496,20 @@ def check_health(base: str, force: bool = False) -> Dict[str, Any]:
         return _set_health(base, state="bad", error=f"bad health reply: {type(e).__name__}")
 
 
+def _voice_refused(base: str, voice: str) -> bool:
+    """True only when the host says this caller may not use `voice` (`voice_permitted: false` on
+    /health?voice=). A host that does not answer that question is never read as a refusal."""
+    timeout = httpx.Timeout(connect=_float_env("QWEN_MLX_TTS_CONNECT_TIMEOUT", 2.0),
+                            read=_float_env("QWEN_MLX_TTS_HEALTH_TIMEOUT", 2.0),
+                            write=2.0, pool=2.0)
+    try:
+        with httpx.Client(timeout=timeout) as c:
+            r = c.get(f"{base}/health", params={"voice": voice}, headers=_auth_headers())
+        return r.status_code == 200 and r.json().get("voice_permitted") is False
+    except Exception:  # the caller is already failing over; this only picks the wording
+        return False
+
+
 def _any_host_ok() -> bool:
     return any(check_health(b)["state"] in ("ok", "busy") for b, _ in stream_hosts())
 
@@ -513,15 +527,20 @@ class _HostFailure(Exception):
         self.no_audio = no_audio
 
 
-def _stream_once(base: str, sentence: str, voice: str, first_byte_ms: int,
-                 deadline: float, stop_after_first: bool = False,
-                 purpose: Optional[str] = None) -> Tuple[bytes, int, int]:
-    """POST one sentence to one host. Returns (pcm, sample_rate, first_byte_ms).
+def _iter_stream_once(base: str, sentence: str, voice: str, first_byte_ms: int,
+                      deadline: float, stop_after_first: bool = False,
+                      purpose: Optional[str] = None,
+                      first_chunk_ms: Optional[float] = None,
+                      chunk_ms: Optional[float] = None) -> Iterator[Tuple[bytes, int, int]]:
+    """POST one sentence to one host and yield ``(pcm_bytes, sample_rate, first_byte_ms)`` chunks.
 
     Raw http.client so the socket timeout can move between phases: connect,
     then the first-byte deadline (headers AND the first audio byte), then a
     rolling between-reads timeout, all clipped to the sentence deadline.
-    stop_after_first: return as soon as the first audio arrives and close the
+    Every yielded chunk is 2-byte aligned (s16le mono PCM).
+    ``first_chunk_ms`` / ``chunk_ms`` set the target PCM duration buffered before
+    yielding chunk 0 / subsequent chunks (0 or None yields each read1 immediately).
+    ``stop_after_first``: yield as soon as the first audio arrives and close the
     connection (the off-path recheck: proof of speech, audio discarded).
     """
     parts = urlsplit(base)
@@ -584,8 +603,18 @@ def _stream_once(base: str, sentence: str, voice: str, first_byte_ms: int,
         except ValueError:
             raise _HostFailure("stream", f"bad X-Sample-Rate header {rate_hdr!r}")
 
-        buf = bytearray()
+        pending = bytearray()
+        total_bytes = 0
+        yielded_any = False
         first_ms: Optional[int] = None
+        first_thresh = (
+            max(2, (int(rate * (first_chunk_ms / 1000.0)) * 2) & ~1)
+            if (first_chunk_ms and first_chunk_ms > 0) else 2
+        )
+        chunk_thresh = (
+            max(2, (int(rate * (chunk_ms / 1000.0)) * 2) & ~1)
+            if (chunk_ms and chunk_ms > 0) else 2
+        )
         # Runaway guard (2026-12-08: a 194-char line streamed 163.8 s of audio on one node, no end
         # token, and blocked the node's serialized queue for ~2.5 min). Speech runs ~10-15 chars/s;
         # more than chars*0.1 s + 5 s of audio means the model never stopped: close the stream
@@ -618,26 +647,63 @@ def _stream_once(base: str, sentence: str, voice: str, first_byte_ms: int,
                 break
             if first_ms is None:
                 first_ms = int((time.monotonic() - t0) * 1000)
-            buf.extend(part)
+            total_bytes += len(part)
+            pending.extend(part)
             if stop_after_first:
+                even = len(pending) & ~1
+                if even >= 2:
+                    yielded_any = True
+                    yield bytes(pending[:even]), rate, first_ms
+                    pending.clear()
                 break
-            if len(buf) > max_bytes:
-                secs = len(buf) / 2.0 / rate
+            if total_bytes > max_bytes:
+                secs = total_bytes / 2.0 / rate
                 logger.warning(f"[Qwen3Mlx] RUNAWAY audio from {base}: {secs:.1f}s for "
                                f"{len(sentence)} chars (cap {max_audio_s:.1f}s), voice={voice}; "
                                f"stream closed")
                 raise _HostFailure("stream", f"runaway audio: {secs:.1f}s for {len(sentence)} chars "
                                              f"(cap {max_audio_s:.1f}s), stream closed")
-        if not buf:
+            thresh = chunk_thresh if yielded_any else first_thresh
+            if len(pending) >= thresh:
+                even = len(pending) & ~1
+                if even >= 2:
+                    out = bytes(pending[:even])
+                    del pending[:even]
+                    yielded_any = True
+                    yield out, rate, first_ms
+        # Flush any trailing even samples remaining in pending
+        even = len(pending) & ~1
+        if even >= 2:
+            yielded_any = True
+            yield bytes(pending[:even]), rate, first_ms or 0
+        if not yielded_any:
+            if total_bytes > 0 and stop_after_first:
+                # 1-byte first read on recheck still proves speech arrived
+                return
             raise _HostFailure("stream", "empty audio response", no_audio=True)
-        if len(buf) % 2:
-            buf = buf[:-1]  # s16le: drop a dangling half-sample
-        return bytes(buf), rate, first_ms or 0
     finally:
         try:
             conn.close()
         except Exception:
             pass
+
+
+def _stream_once(base: str, sentence: str, voice: str, first_byte_ms: int,
+                 deadline: float, stop_after_first: bool = False,
+                 purpose: Optional[str] = None) -> Tuple[bytes, int, int]:
+    """POST one sentence to one host. Returns (pcm, sample_rate, first_byte_ms)."""
+    buf = bytearray()
+    rate = DEFAULT_SAMPLE_RATE
+    first_ms = 0
+    for part, r, fms in _iter_stream_once(
+        base, sentence, voice, first_byte_ms, deadline,
+        stop_after_first=stop_after_first, purpose=purpose,
+        first_chunk_ms=0, chunk_ms=0,
+    ):
+        rate = r
+        first_ms = fms
+        buf.extend(part)
+    return bytes(buf), rate, first_ms
 
 
 # ── sticky demotion + off-path recheck ───────────────────────────────────────
@@ -769,6 +835,9 @@ class Qwen3MlxProvider(TTSProvider):
                 PROVIDER_ID, f"{len(demoted)} stream host(s) demoted after a no-audio real line; "
                              "sticky fallback until an off-path recheck speaks")
         if misses:
+            if any(_voice_refused(base, voice) for base in misses):
+                raise TTSVoiceNotFoundError(
+                    PROVIDER_ID, f"voice {voice!r} is not permitted for this tenant")
             raise TTSVoiceNotFoundError(
                 PROVIDER_ID, f"voice {voice!r} is not served by any reachable stream host")
         raise TTSGenerationError(PROVIDER_ID, "server unavailable (" + "; ".join(errors) + ")")
@@ -811,7 +880,130 @@ class Qwen3MlxProvider(TTSProvider):
         prefix = f"TTS error {m.group(1)}: " if m and len(hosts) == 1 else ""
         raise TTSGenerationError(PROVIDER_ID, f"{prefix}all stream hosts failed: {msg}")
 
+    def _synth_sentence_stream(self, sentence: str, voice: str, hosts: List[Tuple[str, int]],
+                               deadline: float, first_chunk_ms: float,
+                               chunk_ms: float) -> Iterator[Tuple[bytes, int, int, str]]:
+        """Stream one sentence's PCM chunks. Fails over to the next host ONLY if no
+        audio chunk was emitted yet; a mid-stream failure raises TTSGenerationError."""
+        failures = []
+        for base, fb in hosts:
+            if is_demoted(base):
+                failures.append(f"{base}: demoted")
+                continue
+            if deadline - time.monotonic() <= 0.05:
+                failures.append("budget exhausted")
+                break
+            _inflight(base, +1)
+            emitted = False
+            first_ms: Optional[int] = None
+            try:
+                for pcm_part, rate, fms in _iter_stream_once(
+                    base, sentence, voice, fb, deadline,
+                    first_chunk_ms=first_chunk_ms, chunk_ms=chunk_ms,
+                ):
+                    if not emitted:
+                        emitted = True
+                        first_ms = fms
+                        _note_real_success(base)
+                        if first_ms is not None:
+                            _note_latency(base, float(first_ms))
+                    yield pcm_part, rate, first_ms or 0, base
+                return
+            except _HostFailure as f:
+                _note_latency(base, float(fb))
+                failures.append(f"{base}: {f}")
+                if f.no_audio:
+                    _note_real_no_audio(base, voice, str(f))
+                if f.kind == "down":
+                    _set_health(base, state="down", error=str(f))
+                elif f.kind == "busy":
+                    with _HEALTH_LOCK:
+                        known = list((_HEALTH.get(base) or {}).get("voices") or [])
+                    _set_health(base, state="busy", voices=known, error=str(f))
+                if emitted:
+                    err = TTSGenerationError(PROVIDER_ID, f"{base}: mid-stream failure: {f}")
+                    err.partial_emitted = True  # type: ignore[attr-defined]
+                    raise err from f
+                logger.warning(f"[Qwen3Mlx] stream host failed before first chunk, trying next: {base}: {f}")
+            finally:
+                _inflight(base, -1)
+        msg = "; ".join(failures) or "no host tried"
+        m = re.search(r"TTS error (\d{3})", msg)
+        prefix = f"TTS error {m.group(1)}: " if m and len(hosts) == 1 else ""
+        raise TTSGenerationError(PROVIDER_ID, f"{prefix}all stream hosts failed: {msg}")
+
     # ── synthesis ────────────────────────────────────────────────────────────
+
+    def stream_speech(self, text: str, voice: Optional[str] = None,
+                      first_chunk_ms: Optional[float] = None,
+                      chunk_ms: Optional[float] = None,
+                      **kwargs) -> Iterator[Tuple[bytes, int]]:
+        """Yield raw s16le mono PCM chunks ``(pcm_bytes, sample_rate)`` as they arrive
+        from the upstream Qwen3-MLX stream instead of buffering the full reply into one WAV."""
+        self.validate_text(text)
+        text = sanitize_nonverbal_tags(text)
+        if not text.strip(" .\u2026"):
+            return
+        if not stream_hosts():
+            raise TTSConfigurationError(PROVIDER_ID, "QWEN_MLX_TTS_URLS / QWEN_MLX_TTS_URL not set")
+        call_start = time.monotonic()
+        _TLS.host = None
+        voice = voice or self.get_default_voice()
+        if not voice_allowed(voice) and not (kwargs.get("tool_override") and tool_voice_ok(voice)):
+            raise TTSVoiceNotFoundError(
+                PROVIDER_ID, f"voice {voice!r} is not on the allow-list (QWEN_MLX_TTS_VOICES)")
+        hosts = self._hosts_for(voice)
+
+        budget_s = _float_env("QWEN_MLX_TTS_SENTENCE_BUDGET_MS", 12000.0) / 1000.0
+        fc_ms = _float_env("QWEN_MLX_TTS_STREAM_FIRST_CHUNK_MS", 200.0) if first_chunk_ms is None else float(first_chunk_ms)
+        ch_ms = _float_env("QWEN_MLX_TTS_STREAM_CHUNK_MS", 350.0) if chunk_ms is None else float(chunk_ms)
+        sentences = split_sentences(text)
+        lock_timeout = max(0.0, min(_float_env("QWEN_MLX_TTS_LOCK_TIMEOUT", 30.0),
+                                    call_start + budget_s - time.monotonic()))
+        if not _INFLIGHT.acquire(timeout=lock_timeout):
+            raise TTSGenerationError(PROVIDER_ID, f"busy: no slot within {lock_timeout:.1f}s")
+        hosts = _rank_hosts(hosts)
+        t0 = time.time()
+        total_pcm = 0
+        chunk_count = 0
+        rate = None
+        first_audio_ms = None
+        used = None
+        try:
+            for i, s in enumerate(sentences):
+                order = hosts if used is None else [h for h in hosts if h[0] == used] + \
+                    [h for h in hosts if h[0] != used]
+                deadline = (call_start if i == 0 else time.monotonic()) + budget_s
+                for part, r, first_ms, host_used in self._synth_sentence_stream(
+                    s, voice, order, deadline, first_chunk_ms=fc_ms, chunk_ms=ch_ms,
+                ):
+                    used = host_used
+                    _TLS.host = used
+                    if rate is None:
+                        rate = r
+                        first_audio_ms = first_ms
+                    elif r != rate:
+                        raise TTSGenerationError(
+                            PROVIDER_ID, f"sample rate changed mid-reply ({rate} -> {r})")
+                    total_pcm += len(part)
+                    chunk_count += 1
+                    yield part, rate
+        except TTSGenerationError as e:
+            _LAST.clear()
+            _LAST.update(ok=False, voice=voice, error=str(e)[:300], at=time.time())
+            raise
+        finally:
+            _INFLIGHT.release()
+        total_ms = int((time.time() - t0) * 1000)
+        _TLS.host = used
+        _LAST.clear()
+        _LAST.update(ok=True, voice=voice, host=used, sample_rate=rate,
+                     first_byte_ms=first_audio_ms, total_ms=total_ms,
+                     sentences=len(sentences), pcm_bytes=total_pcm,
+                     stream_chunks=chunk_count, at=time.time())
+        logger.info(f"[Qwen3Mlx] TTS-stream voice={voice} host={used} sentences={len(sentences)} "
+                    f"chunks={chunk_count} chars={len(text)} pcm={total_pcm}B rate={rate} "
+                    f"first_byte={first_audio_ms}ms total={total_ms}ms")
 
     def generate_speech(self, text: str, voice: Optional[str] = None, **kwargs) -> bytes:
         self.validate_text(text)

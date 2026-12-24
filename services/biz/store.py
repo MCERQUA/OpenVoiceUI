@@ -62,6 +62,9 @@ _EMPTY = (None, '', [], {})
 # redesign). Absent = not the staff surface (an agent, a canvas page, an older write).
 SURFACE_KEY = 'staff_surface'
 
+# The db files this thread holds an open write transaction on (BizStore._tx).
+_TX_HELD = threading.local()
+
 
 def utcnow() -> str:
     return datetime.now(timezone.utc).isoformat(timespec='milliseconds').replace('+00:00', 'Z')
@@ -165,14 +168,24 @@ class BizStore(PageRegistryMixin):
     # ── plumbing ─────────────────────────────────────────────────────────
     @contextmanager
     def _tx(self):
+        # BEGIN IMMEDIATE takes this db file's write lock, across every worker. A SECOND write transaction opened on
+        # the same thread while one is still open (a re-entrant request) can only wait on itself until the busy
+        # timeout: refuse it at once instead, nothing written (the caller retries; another worker simply waits).
+        held = _TX_HELD.__dict__.setdefault('paths', set())
+        if self.path in held:
+            raise _err(503, 'write_in_progress', 'Another change to this business is being saved right now. '
+                                                 'Try again in a moment.')
         with self.pool.get_connection() as conn:
             conn.execute('BEGIN IMMEDIATE')
+            held.add(self.path)
             try:
                 yield conn
                 conn.execute('COMMIT')
             except BaseException:
                 conn.execute('ROLLBACK')
                 raise
+            finally:
+                held.discard(self.path)
 
     @contextmanager
     def _read(self):
@@ -386,12 +399,13 @@ class BizStore(PageRegistryMixin):
         self.registry.set_packs(names)
         return {'pack': name, 'enabled': True, 'already': already, 'enabled_packs': list(self.registry.enabled_packs)}
 
-    def note_activity(self, *, collection, record_id, type_, by, source=None, diff=None):
-        """Append one activity row (pack routes: e.g. a person marked a drafted chase as sent)."""
+    def note_activity(self, *, collection, record_id, type_, by, source=None, diff=None, conn=None):
+        """Append one activity row (pack routes: e.g. a person marked a drafted chase as sent).
+        conn: an open self._tx() connection, so the event commits (or not) with the change it records."""
         self._writable()
         if not isinstance(type_, str) or not re.match(r'^[a-z][a-z0-9_]{0,40}$', type_):
             raise _err(422, 'bad_request', 'activity type is lower-case letters, digits and _')
-        with self._tx() as conn:
+        with (self._tx() if conn is None else nullcontext(conn)) as conn:
             self._activity(conn, collection=collection, record_id=record_id, type_=type_, by=by,
                            source=source, diff=diff)
 
@@ -453,8 +467,21 @@ class BizStore(PageRegistryMixin):
             raise _err(404, 'not_found', 'No such record')
         return self._row_to_record(row)
 
+    def get_on(self, conn, collection, rid):
+        """get() on an open self._tx() connection: what this transaction sees, including its own writes."""
+        if self.registry.require(collection).get('read_through'):
+            _read_through_refused(collection)
+        if not isinstance(rid, str) or not ID_RE.match(rid):
+            raise _err(404, 'not_found', 'No such record')
+        row = conn.execute('SELECT * FROM records WHERE id = ? AND collection = ?', (rid, collection)).fetchone()
+        if row is None:
+            raise _err(404, 'not_found', 'No such record')
+        return self._row_to_record(row)
+
     def update(self, collection, rid, patch, *, expected_version, by, source=None, agent=False, clear=None,
-               via_pack=False, surface=False, route=False):
+               via_pack=False, surface=False, route=False, conn=None):
+        """conn: an open self._tx() connection (several writes in ONE transaction, read and decided under the write
+        lock); the record is then read on that connection, so it sees what this transaction already wrote."""
         self._writable()
         spec = self._spec_for_write(collection, route=route)
         self._staff_guard(spec, collection, agent=agent, op='edit',
@@ -477,7 +504,7 @@ class BizStore(PageRegistryMixin):
                 raise _err(422, 'validation_failed', 'A required field cannot be cleared', field=c)
         if not isinstance(expected_version, int):
             raise _err(428, 'if_match_required', 'Send If-Match: <version> (the version you read)')
-        current = self.get(collection, rid)
+        current = self.get(collection, rid) if conn is None else self.get_on(conn, collection, rid)
         if current['archived_at']:
             raise _err(409, 'archived', 'This record is archived; unarchive it first')
         if self.registry.pack_of(collection):
@@ -492,7 +519,7 @@ class BizStore(PageRegistryMixin):
             for c in clear:
                 after.pop(c, None)
             self._pack_hooks('edit', collection, after, current, by=by, agent=agent, via_pack=via_pack)
-        with self._tx() as conn:
+        with (self._tx() if conn is None else nullcontext(conn)) as conn:
             row = conn.execute('SELECT * FROM records WHERE id = ? AND collection = ?', (rid, collection)).fetchone()
             if row is None:
                 raise _err(404, 'not_found', 'No such record')
@@ -608,7 +635,8 @@ class BizStore(PageRegistryMixin):
         return clauses, params
 
     def list(self, collection, *, where=None, sort=None, limit=50, cursor=None, include=None, archived=False,
-             flagged=False):
+             flagged=False, conn=None):
+        """Use the caller's transaction when supplied so a writer can read its changes without another checkout."""
         spec = self.registry.require(collection)
         if spec.get('read_through'):
             _read_through_refused(collection)
@@ -625,7 +653,7 @@ class BizStore(PageRegistryMixin):
             raise _err(400, 'bad_query', 'limit and cursor must be numbers')
         sql = (f'SELECT * FROM records WHERE {" AND ".join(clauses)} '
                f'ORDER BY {order_expr} {"DESC" if desc else "ASC"}, id LIMIT ? OFFSET ?')
-        with self._read() as conn:
+        with (self._read() if conn is None else nullcontext(conn)) as conn:
             rows = conn.execute(sql, (*params, limit + 1, offset)).fetchall()
             more = len(rows) > limit
             records = [self._row_to_record(r) for r in rows[:limit]]
@@ -715,6 +743,12 @@ class BizStore(PageRegistryMixin):
                            diff={'confirmed': fields, 'remaining': source['flags'], 'note': note})
             row = conn.execute('SELECT * FROM records WHERE id = ?', (rid,)).fetchone()
         return self._row_to_record(row)
+
+    def timeline_on(self, conn, collection, rid):
+        """timeline() on an open self._tx() connection (sees the events this transaction already wrote)."""
+        self.get_on(conn, collection, rid)
+        rows = conn.execute('SELECT * FROM activity WHERE record_id = ? ORDER BY id', (rid,)).fetchall()
+        return [self._activity_row(r) for r in rows]
 
     def timeline(self, collection, rid):
         self.get(collection, rid)
@@ -889,10 +923,11 @@ class BizStore(PageRegistryMixin):
                 h.update(chunk)
         return h.hexdigest()
 
-    def file_meta(self, fid):
+    def file_meta(self, fid, *, conn=None):
+        """Read this business's file metadata, optionally on the current transaction."""
         if not isinstance(fid, str) or not FILE_ID_RE.match(fid):
             raise _err(404, 'not_found', 'No such file')
-        with self._read() as conn:
+        with (self._read() if conn is None else nullcontext(conn)) as conn:
             row = conn.execute('SELECT * FROM files WHERE id = ? AND tenant = ?', (fid, self.tenant)).fetchone()
         if row is None:
             raise _err(404, 'not_found', 'No such file')
@@ -915,10 +950,10 @@ class BizStore(PageRegistryMixin):
             'offset': off,
         }
 
-    def file_verified(self, fid) -> bool:
+    def file_verified(self, fid, *, conn=None) -> bool:
         """True when the file is indexed AND its bytes on disk still hash to its id."""
         try:
-            self.file_meta(fid)
+            self.file_meta(fid, conn=conn)
         except SchemaError:
             return False
         path = self.files_dir / fid

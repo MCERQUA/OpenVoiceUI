@@ -7,6 +7,57 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 ## [Unreleased]
 
+- Saved keys: when a key is stored but could not be written where the app or the agent loads it, the page says it is
+  saved and not active yet (also after a reload), instead of reporting a normal save.
+- Connected apps: the agent is told which of the owner's connectors are on and how to use them, and which services a check
+  found connected already. An error inside an answer with a success code counts as not done. After a refused key the card shows the reason, also on a phone; closing the window drops a key that was not sent.
+- 3D character: the mouth on his screen opens as far as he speaks loud (normal speech hardly moved it), and is drawn a
+  little bigger. Other faces draw it as before.
+- File Explorer: text previews and the folder tree work again. File contents, file names and folder names can no longer
+  run script in the page.
+- A newer default page no longer overwrites an installed one without keeping the old copy as a page version.
+- Workspace files opened directly (`/api/workspace/raw`) can no longer run script in your session (sandboxed, PDF excepted),
+  and hidden files are not served.
+- Stored sign-ins: the app refuses when the vault key is missing, unset or does not fit what is already stored, instead of
+  making a new data key over it or writing plain text next to encrypted entries. Installs without a key behave as before.
+- Canvas page PATCH (`/api/canvas/manifest/page/<id>`) no longer answers `ok` while dropping data: an unknown field name, a wrong
+  type or an unreadable body is a 400, and manifest names it does not set are listed in `ignored`. `is_public: false` is always
+  applied. `deliver_to_owner` (JSON boolean; `true` is admin only) and `voice_aliases` are accepted and saved.
+- Connectors: services an account is already connected to (through the platform's own sign-in or a plugin that declares a
+  `connection`) are listed as connected, each with the time of its last read-only check. A check that fails says so.
+- Admin panel in the JamBot look: the hub's dark colours and blue accent, DM Sans and Epilogue served by the app (`src/fonts/`,
+  SIL OFL), one inline line-icon set (Lucide, ISC) instead of emoji, status in words as well as colour, 44px touch targets
+  on phones. Profiles says which agent is answering now.
+- Admin > Workspace Files opens text files again (they are read from the same folder the list, Save and Delete use, via
+  `GET /api/workspace/read`), and a file that could not be opened can no longer be saved over.
+- Admin > Workspace Files no longer damages files on save: text that is not UTF-8 is not opened, CRLF stays CRLF, mixed line ends
+  and byte-order marks open read only, and a file that changed since it was opened is not overwritten. Late answers and late
+  saves no longer replace or discard typed text. File and item names can no longer run script from a button in the panel.
+- Connectors show only where they work: the plus menu has a connector part when the account can store a key encrypted (own
+  connectors) or a sign-in service is set up, and each appears by itself once that is there. The agent is told how to create a
+  connector only on such an account; elsewhere `/mcp/connectors/drafts` answers 503 `not_available`. `CONNECTORS_TEST_VIEW=1`
+  lists everything, marked as a test. "Platform Setup" is in the admin menu only for the operator.
+- Create a connector: a button in the plus menu and in the connector window lets the owner add any app that takes an API key,
+  by voice or by typing. The agent looks up how the app connects and saves a draft (`GET`/`POST /mcp/connectors/drafts`, agent key;
+  the answer explains itself). The owner reads on a card which address receives the key and what the agent can do, and enters the
+  key; a test call says pass, fail or cannot tell. The connector is then in the same list with the same switch, and its actions come
+  through the existing connector proxy: only GET until the owner allows changes. A key is bound to exactly what was confirmed: a
+  changed app is a new connector with a key of its own, and takes the place of the old one only after its test passed. Keys are only
+  accepted when the vault is encrypted (`VAULT_KEK_PATH`). Apps that only offer a login are noted as not available yet. A connector
+  whose test passed also leaves a recipe in `vault/connector-recipes/`: how the app connects, built from an allowlist, without
+  anything about the owner; for an app or a word that is not on the list it only says "private". Removing, replacing or switching off
+  a connector takes its permission to change things back. A tick box on the card (on by default), and later on the finished connector,
+  lets the owner say no to that recipe: without a clear yes, also for a connector saved before the box existed, it only says "private".
+- `OWNER_KEY_ORIGIN` (optional, an https origin of its own whose name starts with `keys-`, for example `https://keys-app.example.com`)
+  moves entering a key for such a connector, allowing it to change things, and saying yes to its recipe again, to a page on that address that canvas pages cannot
+  read, frame or call. The address serves nothing else, and needs the same Clerk instance. Being signed in there lasts 15 minutes and
+  ends when signing out of the app. Known limit: a copy of its cookie made before signing out stays valid until the 15 minutes end.
+  It signs with a secret derived from the vault key; without a usable vault key it lets nobody enter a key (503). Without the setting the key is entered in the app, as for the other connectors; a canvas page,
+  which runs on the app's address, could then read it.
+- Security: an id of a credential or connector in an address has exactly one spelling. One with a space, another letter case or an
+  encoded character is refused with 400 before anything else is checked, on every `/api/vault/` route; a credential that was saved
+  under such a name can still be changed and removed. Switching a connector on or off needs the session
+  token in the `Authorization` header, not only the cookie.
 - Security: anonymous canvas manifest read closed. With `CANVAS_REQUIRE_AUTH=true`, `GET /api/canvas/manifest`,
   `GET /api/canvas/manifest/page/<id>` (including the desktop layout), `GET /api/canvas/manifest/category`,
   `GET /api/canvas/mtime/<file>` and `GET /api/canvas/storage-findings` now need a Clerk session or the agent key
@@ -19,10 +70,26 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 - Parakeet STT image now bakes the idle-memory fix: `MALLOC_MMAP_THRESHOLD_`/`MALLOC_TRIM_THRESHOLD_` pinned at 128 KiB so the
   model is really returned to the OS after the idle unload, and `PARAKEET_WARM_ON_START=0` so a restart no longer loads ~2 GB
   before anyone asks (first request loads it).
-- 3D JamBot ("AI Eyes Character") dances with real full-body movement: three motion-captured dances (hip-hop, groove, goofy;
-  see `src/face/mascot/NOTICE-mocap.md` for the credit) are chosen by the song style, played at a speed matched to the detected
-  tempo and blended in and out of idle, between dances and at the loop point. The procedural layers no longer sway the pelvis on
-  top of them and still run as the fallback (guitar style, narrow frames, no clip).
+- The chat's plus menu has the same size on a phone as on a desktop. It took the full width there.
+- The chat's plus menu, the connector window it opens and their messages show above the chat panel. They opened behind it.
+- A page that plays every movement of the 3D JamBot, says in plain words what it should look like and when he does it, and keeps a
+  mark (good / needs fixing) with a note (`src/face/mascot/moves/`, canvas page in `tools/face-mascot/canvas/`).
+- 3D JamBot's hands touch what they are meant to touch: a clap is two flat palms that meet and part on the beat, and a hand on the
+  hip lies on his jacket. His body is solid for his hands. He also sings songs that have no word times, when their sheet knows a singer.
+- The music player looks and works as it did before the song manager; the manager opens from one small list button in it.
+- After a typed message the status goes back to READY when the answer is complete. It stayed on SPEAKING until a reload, and the 3D
+  character neither danced nor sang.
+- A new song gets a quick cue sheet seconds after it is saved: tempo, beats, energy and sections, so the 3D character follows it at once.
+  Beats that are not certain are left out. The style asked for is now kept with the song. Needs numpy; without it the step stays off.
+- Song files: a second delete is refused, unclear paths get a clear answer, and a downloaded song that cannot be saved is kept.
+- Songs can be managed in a popup in the music player: search, select several, move them to a playlist or to "Other", rename, delete.
+  Nothing is erased: a deleted song goes to "Deleted" and can be put back. "Other" songs stay out of the library and of shuffle.
+  Saving song details is safe when several things happen at once, and a late download no longer overwrites a song or its new title.
+- 3D JamBot ("AI Eyes Character") dances what real dancers danced: recorded dances (CC BY 4.0, credit in
+  `src/face/mascot/NOTICE-dances.md`) are chosen by the song's style, energy and tempo, start at the song's place in the bar and
+  stay on its beat. While his hands perform the words a recorded dancer's hips and legs keep moving underneath. The three earlier
+  clips are no longer used. The dances load after he is on screen; without them he dances his own moves as before. "Push it" in a
+  lyric gets its hip pop, which is also one of his own dance moves.
 - Repository organization pass: root docs moved into `docs/`, stale duplicates moved into
   `archive/`, README rewritten, community files added (Code of Conduct, this changelog,
   `.editorconfig`, issue-template config). See [docs/REPO-ORGANIZATION.md](docs/REPO-ORGANIZATION.md).

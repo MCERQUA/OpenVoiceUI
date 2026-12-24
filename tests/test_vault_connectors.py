@@ -211,6 +211,12 @@ def _platform_on(env, provider):
 def _relay_on(env):
     env.monkeypatch.setenv('OAUTH_RELAY_BASE_URL', 'https://oauth.jam-bot.com')
     env.monkeypatch.setenv('OAUTH_RELAY_ALLOWED_DOMAINS', '.jam-bot.com')
+    key_file = env.clients.parent / 'host-only-keys' / 'relay-signing.key'
+    key_file.parent.mkdir(parents=True, exist_ok=True)
+    if not key_file.is_file():
+        key_file.write_text(hashlib.sha256(b'test-relay-signing-seed-v1').hexdigest(), encoding='utf-8')
+    env.monkeypatch.setenv('OAUTH_RELAY_SIGNING_KEY_FILE', str(key_file))
+    env.monkeypatch.setenv('OAUTH_RELAY_NONCE_STORE', str(env.clients.parent / 'relay-nonces.json'))
 
 
 def _probe_ok(env, ref=REF_A):
@@ -544,7 +550,13 @@ def _authorize(env, cred_id):
     url = env.vault.build_oauth_url(cred_id, env.user, 'alice.jam-bot.com')
     assert url, f'{cred_id} authorize URL not built'
     q = {k: v[0] for k, v in parse_qs(urlparse(url).query).items()}
-    return url, q, json.loads(q['state'])
+    raw_state = q['state']
+    if raw_state.startswith('v1.'):
+        import services.connectors as connectors
+        parsed, why = connectors.verify_relay_state(raw_state, consume_nonce=False, check_domain_allowlist=False)
+        assert parsed is not None, f'signed state failed verify: {why}'
+        return url, q, parsed
+    return url, q, json.loads(raw_state)
 
 
 class TestOAuth:
@@ -688,8 +700,13 @@ class TestOAuth:
 # D. The single-callback relay
 # ---------------------------------------------------------------------------
 class TestRelay:
-    def _state(self, d):
-        return json.dumps({'cred_id': 'supabase_connect', 'username': 'alice', 'nonce': 'n', 'd': d})
+    def _state(self, d, nonce=None):
+        import secrets as _sec
+        import services.connectors as connectors
+        n = nonce or _sec.token_urlsafe(12)
+        if not d or not connectors._HOST_RE.match(d.strip().lower()):
+            return json.dumps({'cred_id': 'supabase_connect', 'username': 'alice', 'nonce': n, 'd': d})
+        return connectors.sign_relay_state(d, 'supabase_connect', 'alice', n)
 
     def test_forwards_code_and_state_to_allowed_tenant(self, env, client):
         _relay_on(env)
@@ -713,13 +730,14 @@ class TestRelay:
     def test_refuses_domains_off_the_allow_list(self, env, client, d):
         _relay_on(env)
         r = client.get('/api/vault/oauth/relay/supabase', query_string={'code': 'c', 'state': self._state(d)})
-        assert r.status_code == 400 and 'Location' not in r.headers
+        assert r.status_code == 403 and 'Location' not in r.headers
 
     def test_empty_allow_list_fails_closed(self, env, client):
-        env.monkeypatch.setenv('OAUTH_RELAY_BASE_URL', 'https://oauth.jam-bot.com')
+        _relay_on(env)
+        env.monkeypatch.delenv('OAUTH_RELAY_ALLOWED_DOMAINS', raising=False)
         r = client.get('/api/vault/oauth/relay/supabase', query_string={
             'code': 'c', 'state': self._state('alice.jam-bot.com')})
-        assert r.status_code == 400
+        assert r.status_code == 403 and 'Location' not in r.headers
 
     def test_relay_is_public_but_connectors_api_is_not(self, env, monkeypatch):
         """With Clerk on, the provider's redirect (no session) must reach the
@@ -808,6 +826,19 @@ class TestProjectPicker:
         envfile = (env.clients / 'alice' / 'compose' / '.openclaw.env').read_text()
         assert 'SUPABASE_SERVICE_ROLE_KEY=' in envfile and env.restarts == ['openclaw-alice']
 
+    def test_select_without_the_compose_folder_says_not_active(self, env, client):
+        _connect_supabase(env)
+        _mgmt(env)
+        _probe_ok(env)
+        compose = env.clients / 'alice' / 'compose'
+        compose.rename(compose.with_name('compose.aside'))
+        d = client.post('/api/vault/connectors/supabase/select', json={'ref': REF_A}).get_json()
+        assert d['ok'] and d['active'] is False and d['told_host'] is False and d['restarting'] == []
+        assert d['message'] == env.vault.NOT_ACTIVE and d['eta_seconds'] == 0 and env.restarts == []
+        assert _creds(env)['supabase']['not_active'] == env.vault.NOT_ACTIVE
+        cards = {c['id']: c for c in client.get('/api/vault/connectors').get_json()['connectors']}
+        assert cards['supabase_connect']['target']['not_active'] == env.vault.NOT_ACTIVE
+
     def test_select_falls_back_to_new_keys_when_legacy_rejected(self, env, client):
         _connect_supabase(env)
         _mgmt(env)
@@ -847,6 +878,8 @@ class TestProjectPicker:
 def test_connectors_endpoint(env, client):
     _platform_on(env, 'supabase')
     _connect_supabase(env)
+    assert [c['id'] for c in client.get('/api/vault/connectors').get_json()['connectors']] == ['supabase_connect']
+    env.monkeypatch.setenv('CONNECTORS_TEST_VIEW', '1')          # also what cannot be connected here yet
     d = client.get('/api/vault/connectors').get_json()
     by = {c['id']: c for c in d['connectors']}
     assert {'supabase_connect', 'github', 'netlify_connect', 'google_analytics'} <= set(by)
@@ -882,3 +915,102 @@ def test_admin_inline_js_parses(tmp_path):
     f.write_text(js)
     r = subprocess.run([node, '--check', str(f)], capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr[:1200]
+
+
+def test_the_test_button_does_not_write_back_an_old_vault(env, monkeypatch):
+    env.vault.set_credential(env.user, 'supabase', fields={'url': f'https://{REF_A}.supabase.co', 'service_role_key': 'sb_secret_x'})
+
+    def slow_provider(entry):
+        def check(fields):
+            env.vault.add_custom_credential(env.user, 'n', 'SAVED_MEANWHILE', 'made-up')
+            return {'verdict': 'pass', 'message': 'ok', 'checks': []}
+        return check
+
+    monkeypatch.setattr(env.vault, '_validator_for', slow_provider)
+    assert env.vault.test_credential(env.user, 'supabase')['ok']
+    creds = env.vault.read_vault(env.user)['credentials']
+    assert 'custom_saved_meanwhile' in creds and creds['supabase']['validation']['verdict'] == 'pass'
+
+
+def test_admin_page_never_shows_an_inactive_key_as_working(tmp_path):
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('node not on PATH')
+    f = tmp_path / 'render.js'
+    f.write_text(_RENDER_JS)
+    src = Path(__file__).resolve().parent.parent / 'src'
+    r = subprocess.run([node, str(f), str(src / 'admin.html'), str(src / 'ui' / 'connectors' / 'ConnectorsMenu.js')],
+                       capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0 and r.stdout.strip() == 'ok', r.stdout[-1500:] + r.stderr[-1500:]
+
+
+# Runs the page's own objects out of admin.html: what a card, a toast and a note say for an inactive key.
+_RENDER_JS = r'''
+const html = require('fs').readFileSync(process.argv[2], 'utf8');
+const cut = name => { const a = html.indexOf('const ' + name + '={'); return html.slice(a, html.indexOf('\n};', a) + 3); };
+const esc = s => String(s == null ? '' : s), ic = () => '', toasts = [], els = {};
+const $ = id => (els[id] = els[id] || { value: 'made-up', textContent: '', innerHTML: '', style: {}, querySelector: () => null,
+  insertAdjacentHTML: (w, h) => { els[id].innerHTML += h; } });
+let reply;
+const fetch = async () => ({ ok: true, status: 200, json: async () => reply });
+let countdowns = 0;
+const make = name => new Function('$', 'fetch', 'toast', 'esc', 'ic', 'document', 'setTimeout', 'setInterval', cut(name) + ' return ' + name + ';')(
+  $, fetch, (m, c) => toasts.push([m, c]), esc, ic, { querySelectorAll: () => [{ id: 'vault-f-supabase-url', value: 'x' }] }, () => 0, () => ++countdowns);
+const Connections = make('Connections'), Connectors = make('Connectors'), STT = make('STT');
+const bad = [], check = (name, ok) => { if (!ok) bad.push(name); };
+Connectors.logo = () => '';
+const said = 'Saved. It is not active yet.';
+const row = { id: 'supabase', name: 'Supabase', type: 'multi_field', fields: [], has_value: true, has_validator: true,
+  validation: { verdict: 'pass', message: 'Both keys work' }, not_active: said };
+let card = Connections._renderCredential(row);
+check('card says not active', card.includes('Not active yet') && card.includes(said));
+check('card does not say working or connected', !/Working|Connected/.test(card));
+check('a rejected key still reads rejected', Connections._renderCredential({ ...row, validation: { verdict: 'fail', message: 'no' } }).includes('Rejected by provider'));
+const target = { has_value: true, validation: row.validation, not_active: said, oauth_project: { name: 'Main' } };
+for (const connected of [true, false]) {
+  card = Connectors.card({ id: 's', name: 'S', connected, platform_configured: true, fills: 'supabase', target });
+  check('connector card, connected=' + connected, card.includes(said) && !card.includes('Both keys work') && !card.includes('in use'));
+}
+const lib = require(process.argv[3]), menu = lib.createConnectorsMenu({ window: {}, document: {} });
+menu.model = lib.buildExplorerModel([{ id: 's', name: 'S', connected: true, platform_configured: true, fills: 'supabase', target }], [], []);
+menu.drawerKey = 'connector:s';
+const drawer = menu._renderDetailDrawer();
+check('chat menu detail', drawer.includes(said) && !drawer.includes('Both keys work'));
+STT.credStatus = { deepgram: { has_value: true, not_active: said } };
+STT.descriptors = [{ id: 'deepgram', name: 'Deepgram' }];
+STT.render();
+check('voice keys page', els['stt-content'].innerHTML.includes(said) && !els['stt-content'].innerHTML.includes('key set'));
+(async () => {
+  Connections.load = STT.load = async () => {};
+  reply = { ok: true, active: false, message: said, verdict: 'pass', verdict_message: 'Both keys work', restarting: [] };
+  await Connections.saveMulti('supabase');
+  check('one toast, the sentence, not green', toasts.length === 1 && toasts[0][0] === said && toasts[0][1] === 'yellow');
+  toasts.length = 0;
+  Connections._handleSaveSuccess('x', { ok: true, active: false, message: said, restarting: ['openclaw-a'], eta_seconds: 15 }, { textContent: '' });
+  check('arrived in part: the sentence only, no countdown', toasts.length === 1 && toasts[0][0] === said && toasts[0][1] === 'yellow' && !countdowns);
+  toasts.length = 0;
+  await STT.saveKey('deepgram');
+  check('voice key toast', toasts.length === 1 && toasts[0][0] === said && toasts[0][1] === 'yellow');
+  toasts.length = 0;
+  Connectors.picker = { s: { sel: 'ref' } };
+  Connectors._rerenderCard = () => {};
+  Connectors.load = async () => {};
+  reply = { ok: true, active: false, message: said, verdict: 'pass', project: { name: 'Main' }, restarting: [] };
+  delete els['cx-card-s'];
+  await Connectors.useProject('s');
+  check('project toast', toasts.length === 1 && toasts[0][0] === said && toasts[0][1] === 'yellow');
+  check('no filled-in note', !$('cx-card-s').innerHTML.includes('Filled in'));
+  console.log(bad.length ? bad.join('; ') : 'ok');
+})();
+'''
+
+
+def test_builtin_catalog_has_agencyzoom_login_entry(env):
+    entry = next(c for c in env.vault.get_platform_catalog() if c['id'] == 'agencyzoom')
+    assert entry['type'] == 'multi_field'
+    fields = {f['id']: f for f in entry['fields']}
+    assert set(fields) == {'username', 'password'}
+    assert fields['username']['secret'] is False
+    assert fields['password']['secret'] is True
+    env.vault.set_credential(env.user, 'agencyzoom', fields={'username': 'a@example.com', 'password': 'pw'})
+    assert env.vault.get_credential_fields(env.user, 'agencyzoom') == {'username': 'a@example.com', 'password': 'pw'}

@@ -75,15 +75,45 @@ def _save_version(filename: str, old_content: bytes) -> Path | None:
         stem = p.stem
         suffix = p.suffix or '.html'   # preserve original extension (svg/json/… not just html)
         timestamp = int(time.time())
-        version_name = f'{stem}.{timestamp}{suffix}'
-        version_path = _versions_dir() / version_name
-        Anchored(CANVAS_PAGES_DIR, version_path).write_bytes(old_content)
+        # Created exclusively: two savers in the same second never share a file, the later one
+        # takes the next second's name (the name has to stay <page>.<number><suffix>).
+        while True:
+            version_name = f'{stem}.{timestamp}{suffix}'
+            version_path = _versions_dir() / version_name
+            version = Anchored(CANVAS_PAGES_DIR, version_path)
+            try:
+                out = version.open('xb')
+                break
+            except FileExistsError:
+                timestamp += 1
+        try:
+            with out:
+                out.write(old_content)
+        except OSError:
+            version.unlink(missing_ok=True)   # our own half-written file, not a version
+            raise
         logger.info(f'Canvas version saved: {version_name} ({len(old_content)} bytes)')
         _cleanup_versions(stem, suffix)
         return version_path
     except Exception as exc:
         logger.error(f'Failed to save canvas version for {filename}: {exc}')
         return None
+
+
+def overwrite_keeping_old(dest: Anchored, name: str, new_content: bytes) -> bool:
+    """Replace a page only once its present bytes are saved as a version.
+
+    False, with the page untouched, when they cannot be saved. The page is replaced through a
+    temporary file, so a full disk leaves the old one and never an empty one."""
+    old = dest.read_bytes()
+    if old == new_content:
+        return True
+    with dest.open('r+b'):      # a page this user may not write stays (a rename needs only the folder)
+        pass
+    if _save_version(name, old) is None:
+        return False
+    dest.atomic_write_bytes(new_content, mode=None)   # mode=None: keeps the page's permissions
+    return True
 
 
 def _cleanup_versions(page_stem: str, suffix: str = '.html') -> None:

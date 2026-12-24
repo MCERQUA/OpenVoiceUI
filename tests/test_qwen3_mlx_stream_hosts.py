@@ -45,11 +45,13 @@ def _make_host(**cfg):
 
         def do_GET(self):
             state["health_gets"] += 1
-            if self.path != "/health":
+            path, _, query = self.path.partition("?")
+            if path != "/health":
                 self.send_response(404); self.send_header("Content-Length", "0"); self.end_headers(); return
             if c["health_delay"]:
                 _pause(c["health_delay"])
-            body = json.dumps({"ok": True, "model": "fake", "loaded": True, "voices": c["voices"]}).encode()
+            body = json.dumps({"ok": True, "model": "fake", "loaded": True, "voices": c["voices"],
+                               **({"voice_permitted": c["permitted"]} if query and "permitted" in c else {})}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -477,6 +479,21 @@ def test_voice_missing_on_host_is_refused_without_a_post(env):
     url, st = host(voices=["char-b"])
     _urls(mp, (url, 2000))
     with pytest.raises(TTSVoiceNotFoundError):
+        _provider().generate_speech(LINE, voice="char-a")
+    assert st["posts"] == []
+
+
+@pytest.mark.parametrize("cfg, expected", [
+    ({"permitted": False}, "is not permitted for this tenant"),
+    ({"permitted": True}, "is not served by any reachable stream host"),
+    ({}, "is not served by any reachable stream host"),   # a host that does not know the question
+])
+def test_refused_voice_and_missing_voice_are_different_messages(env, cfg, expected):
+    from tts_providers.base_provider import TTSVoiceNotFoundError
+    mp, host = env
+    url, st = host(voices=["char-b"], **cfg)
+    _urls(mp, (url, 2000))
+    with pytest.raises(TTSVoiceNotFoundError, match=expected):
         _provider().generate_speech(LINE, voice="char-a")
     assert st["posts"] == []
 

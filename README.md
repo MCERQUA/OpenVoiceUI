@@ -258,7 +258,7 @@ plugin code lives in the [plugins repository](https://github.com/MCERQUA/openvoi
 
 | Plugin | Type | What it adds |
 |---|---|---|
-| BHB Animated Characters | Face pack | Animated BigHead Billionaires characters with lip-sync and moods, by [BHaleyart](https://github.com/BHALEYART) |
+| Animated Characters | Face pack | Animated characters with lip-sync and moods, by [BHaleyart](https://github.com/BHALEYART) |
 | Hermes Agent | Gateway | The [Hermes](https://github.com/NousResearch/hermes-agent) self-improving agent as a standalone or OpenClaw+Hermes hybrid backend (pinned version in its `plugin.json`) |
 | Booking | Canvas pages | Appointment booking pages backed by a Cal.diy instance |
 | MidiViz | Canvas page | Audio-reactive MIDI visualizer |

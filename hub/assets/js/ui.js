@@ -7,7 +7,31 @@
 export const esc = s => String(s ?? '').replace(/[&<>"']/g,
   c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
 
-export const icon = n => `<span class="material-symbols-outlined">${esc(n)}</span>`;
+// FontFaceSet.load resolves with no matching faces if the stylesheet is
+// unavailable. Keep local symbols in that case and on actual font failures.
+if (typeof document !== 'undefined' && document.fonts?.load) {
+  document.fonts.load('300 20px "Material Symbols Outlined"', 'menu').then(faces => {
+    if (faces.some(face => face.status === 'loaded')) document.documentElement.classList.add('symbols-ready');
+  }).catch(() => { /* Local symbols remain visible. */ });
+}
+
+const symbolAlternates = new Map(Object.entries({
+  add: '+', close: '×', remove: '−', check: '✓', done: '✓', check_circle: '✓',
+  search: '⌕', expand_more: '⌄', expand_less: '⌃', chevron_left: '‹', chevron_right: '›',
+  arrow_back: '←', arrow_forward: '→', open_in_new: '↗', more_horiz: '…', more_vert: '⋮',
+  trending_up: '↗', trending_down: '↘', trending_flat: '→', edit: '✎', refresh: '↻',
+  menu: '☰', help: '?', info: 'i', error: '!', warning: '!', notifications: '!',
+  share: '↗', article: '≡', calendar_today: '▦', calendar_month: '▦', home: '⌂',
+  play_arrow: '▷', pause: 'Ⅱ', download: '↓', upload: '↑', bolt: 'ϟ',
+  space_dashboard: '⌂', route: '↝', groups: '♟', auto_awesome: '✦', request_quote: '$',
+  architecture: '△', campaign: '◁', account_balance: '$', credit_card: '▤', inventory_2: '□',
+  travel_explore: '◎', diversity_3: '♟', language: '◎', palette: '◒', forum: '…',
+  support_agent: '?', apps: '▦', settings: '⚙',
+  task_alt: '✓', payments: '$', construction: '⚒', contact_phone: '☎', handshake: '⇄',
+  event: '▣', visibility: '◉', flag: '⚑', insights: '↗', receipt_long: '≡',
+  local_activity: '☆', query_stats: '↗', fact_check: '✓', manage_search: '⌕'
+}));
+export const icon = n => `<span class="material-symbols-outlined" aria-hidden="true" data-fallback="${symbolAlternates.get(n) || '·'}">${esc(n)}</span>`;
 
 /* ---------- page header ---------- */
 export function pageHead({ eyebrow, title, sub, actions = [] }) {

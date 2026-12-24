@@ -118,11 +118,21 @@ return `
             </div>
         </div>
         <div class="tp-messages" id="transcript-messages"></div>
+        <div class="tp-active-connectors" id="tp-active-connectors" style="display:none" aria-label="Active connectors"></div>
         <!-- A FORM, so Enter, a phone keyboard's Send/Go key and the send icon all take ONE path (submit),
              and an IME composition Enter does not send half a word. Every other button in here MUST be
              type="button" or it submits the form. -->
         <form class="tp-input-bar" id="tp-input-form" autocomplete="off"
               onsubmit="event.preventDefault();TranscriptPanel.sendText()">
+            <button type="button" class="tp-plus-btn" id="tp-plus-btn"
+                    aria-label="Open tools and connectors menu"
+                    aria-expanded="false" aria-haspopup="dialog"
+                    title="Attach files or manage connectors">
+                <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <line x1="12" y1="5" x2="12" y2="19"></line>
+                    <line x1="5" y1="12" x2="19" y2="12"></line>
+                </svg>
+            </button>
             <label class="tp-upload-btn" title="Attach file">
                 📎
                 <input type="file" id="tp-file-input" style="display:none" multiple
@@ -494,6 +504,9 @@ return `
                      onchange="window.toggleAutoplay?.(this.checked)"><label for="autoplay-checkbox">Auto</label></div>
                 <div class="mp-toggle"><input type="checkbox" id="visualizer-checkbox"
                      onchange="window.toggleVisualizer?.(this.checked)" checked><label for="visualizer-checkbox">FX</label></div>
+                <button type="button" class="mp-songs-btn" onclick="window.musicPlayer?.openSongs()" title="Manage songs and playlists" aria-label="Manage songs and playlists" aria-haspopup="dialog">
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+                </button>
             </div>
         </div>
         <!-- MINI VIEW -->

@@ -1,5 +1,8 @@
 # Motion-capture credit
 
+**Retired:** he no longer does these three dances (`dances.js`, `RETIRED`): the engine does not load them. The recordings are still in
+the shipped file, so the credit and the terms below still apply.
+
 The three full-body dances in `jambot-mascot.glb` (`dance_hiphop`, `dance_groove`, `dance_goofy`) are baked from
 motion-capture recordings of the CMU Graphics Lab Motion Capture Database (subject 15, trial 4). The shipped file carries only
 baked joint rotations on the JamBot skeleton; the original recordings are not included.

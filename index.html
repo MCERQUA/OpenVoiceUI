@@ -28,8 +28,10 @@
     <!-- Styles -->
     <link rel="stylesheet" href="src/styles/theme-dark.css?v=4">
     <link rel="stylesheet" href="src/styles/face.css?v=11">
-    <link rel="stylesheet" href="src/styles/base.css?v=15">
+    <link rel="stylesheet" href="src/styles/base.css?v=17">
+    <link rel="stylesheet" href="src/ui/SongManager.css?v=1">
     <link rel="stylesheet" href="src/ui/settings/SettingsPanel.css?v=3">
+    <link rel="stylesheet" href="src/ui/connectors/ConnectorsMenu.css?v=7">
 
     <!-- Mobile overrides — inlined to bypass any CSS file caching -->
     <style>
@@ -43,7 +45,7 @@
     <script src="src/ui/face/FaceRenderer.js?v=5"></script>
     <script src="src/face/HaloSmokeFace.js?v=6"></script>
     <script src="src/face/MonitorHeadFace.js?v=2"></script>
-    <script src="src/face/MascotFullFace.js?v=4"></script>
+    <script src="src/face/MascotFullFace.js?v=18"></script>
     <script src="src/face/FaceBench.js?v=3"></script>
     <!-- Plugin face scripts loaded dynamically from /api/plugins/assets -->
     <script>
@@ -69,6 +71,8 @@
     <script src="src/ui/face/FacePicker.js?v=5"></script>
     <script src="src/ui/face/CustomFaceLoader.js?v=1"></script>
     <script src="src/ui/settings/SettingsPanel.js?v=4"></script>
+    <script src="src/ui/connectors/CreateConnector.js?v=3"></script>
+    <script src="src/ui/connectors/ConnectorsMenu.js?v=7"></script>
 
     <!-- Pyodide — Python runtime in the browser (lazy-loaded, non-blocking) -->
     <script>
@@ -114,6 +118,6 @@
 </head>
 <body>
     <!-- App entry point: injects DOM shell + initializes all modules -->
-    <script type="module" src="src/app.js?v=36"></script>
+    <script type="module" src="src/app.js?v=40"></script>
 </body>
 </html>
