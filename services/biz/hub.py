@@ -189,18 +189,23 @@ def _money(conn, now):
     for _, d in rules.records(conn, 'payment'):
         day = rules.day_of(d.get('paid_at'), now.tzinfo)
         if day and day >= since.date():
-            recent.append(rules.money_of(d.get('amount')) or 0.0)
+            recent.append(rules.read_amount(d, 'payment')[0])     # None = written but not readable, or missing
+    quoted = [[rules.read_amount(d, 'estimate') for d in group] for group in (open_quotes, expired_quotes)]
+    open_value, expired_value = [None if any(bad for _, bad in group)
+                                 else round(sum(v or 0.0 for v, _ in group), 2) for group in quoted]
+    unreadable = sum(1 for v in recent if v is None) + sum(1 for group in quoted for _, bad in group if bad)
     counts = {
         'estimates': n_est,
         'estimates_open': len(open_quotes),
-        'estimates_open_value': round(sum(rules.money_of(d.get('total')) or 0.0 for d in open_quotes), 2),
+        'estimates_open_value': open_value,
         'estimates_expired': len(expired_quotes),
-        'estimates_expired_value': round(sum(rules.money_of(d.get('total')) or 0.0 for d in expired_quotes), 2),
+        'estimates_expired_value': expired_value,
         'invoices': n_inv,
         **rules.invoice_totals(balances),
         'payments': n_pay,
         'payments_30d': len(recent),
-        'payments_30d_value': round(sum(recent), 2),
+        'payments_30d_value': None if None in recent else round(sum(recent), 2),
+        **({'amounts_review': unreadable} if unreadable else {}),
         'needs_check': _flagged(conn, ['estimate', 'invoice', 'payment']),
     }
     last = _newest(last_est, last_inv, last_pay)
@@ -222,6 +227,9 @@ def _money(conn, now):
         v = 'warn'
     why += _needs_check(counts['needs_check'])
     review = counts['invoices_review']
+    if unreadable:
+        v = 'bad' if v == 'bad' else 'warn'
+        why = f'Check {unreadable} amount{"s" if unreadable != 1 else ""} that cannot be read'
     if review:
         v = 'bad' if v == 'bad' else 'warn'
         why = f'Check the balance on {review} invoice{"s" if review != 1 else ""}'

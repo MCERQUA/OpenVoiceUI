@@ -449,7 +449,7 @@ class BizStore(PageRegistryMixin):
             if row is None:
                 continue
             data = json.loads(row['data'])
-            new = rules.settled_status(data.get('status'), rules.money_of(data.get('amount')), was,
+            new = rules.settled_status(data.get('status'), rules.read_amount(data, 'invoice')[0], was,
                                        rules.paid_on_invoice(conn, iid))
             if new is None:
                 continue
@@ -460,8 +460,9 @@ class BizStore(PageRegistryMixin):
         return moved
 
     def create(self, collection, data, *, by, source=None, agent=False, via_pack=False, surface=False, route=False,
-               conn=None, identifiers=None, idem=None):
-        """conn: an open self._tx() connection to insert on (several records in ONE write transaction, decided
+               conn=None, identifiers=None, idem=None, confirm=()):
+        """confirm: the fields by which the caller said "yes, record it anyway" (rules.payment_question).
+        conn: an open self._tx() connection to insert on (several records in ONE write transaction, decided
         under the write lock, e.g. lead convert across gunicorn workers); None = this create's own transaction."""
         # identifiers: only the importer passes them (its rows' own source ids; schema._without_identifiers)
         self._writable()
@@ -493,6 +494,12 @@ class BizStore(PageRegistryMixin):
                                 (collection,)).fetchone():
                     raise _err(409, 'singleton_exists', f'There is already a {collection} record; update it instead')
             self._check_refs(conn, refs)
+            # a second payment on a paid or cancelled invoice is asked about first (history is taken as it is)
+            if (collection == 'payment' and (source or {}).get('channel') != 'import'
+                    and (rules.money_of(clean.get('amount')) or 0) > 0):       # money going back is not asked about
+                question = rules.payment_question(conn, clean.get('invoice_id'))
+                if question and question[1] not in confirm:
+                    raise _err(409, question[0], question[2], confirm_field=question[1])
             # an imported payment keeps the status its own system gave the invoice
             linked = (self._paid_before(conn, [clean.get('invoice_id')])
                       if collection == 'payment' and (source or {}).get('channel') != 'import' else {})

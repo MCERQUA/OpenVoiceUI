@@ -794,6 +794,8 @@ def _ws() -> dict:
 @biz_bp.get(f'{API}/health')
 def health():
     out = g.biz_store.health()
+    with g.biz_store._read() as conn:
+        out['zone'] = _rules.zone_report(conn, request.headers.get('X-Time-Zone'))
     if g.biz_sandbox:
         out['sandbox'] = g.biz_sandbox
     return jsonify(out)
@@ -1655,7 +1657,8 @@ def create_record(collection):
         rec = _leads.create_lead(g.biz_store, body.get('data'), source=body.get('source'), by=g.biz_by,
                                  agent=_agent(), sandbox=g.biz_sandbox, idem=body.get('idem'))
     else:
-        rec = g.biz_store.create(collection, body.get('data'), source=body.get('source'), idem=body.get('idem'), **_ws())
+        rec = g.biz_store.create(collection, body.get('data'), source=body.get('source'), idem=body.get('idem'),
+                                 confirm=[k for k in ('also_paid', 'also_cancelled') if body.get(k) is True], **_ws())
     return jsonify(rec), 200 if rec.get('replayed') else 201
 
 

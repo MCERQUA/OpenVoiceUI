@@ -1,5 +1,7 @@
 """The money and date rules (services/biz/rules.py) through the real routes. Made-up data only."""
 import json
+import sqlite3
+import uuid
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -90,13 +92,17 @@ def test_a_payment_that_was_corrected_moves_the_status(client, owner):
 
 def test_marked_paid_by_hand_is_not_taken_back_by_a_later_small_payment(client, owner):
     inv = _inv(client, status='paid', amount=900)
-    _pay(client, 50, inv)
+    r = client.post(f'{B}/payment', json={'data': {'amount': 50, 'invoice_id': inv['id']}, 'source': SRC,
+                                          'also_paid': True})
+    assert r.status_code == 201, r.get_json()
     assert _status(client, inv) == 'paid'
 
 
 def test_void_is_never_touched(client, owner):
     inv = _inv(client, status='void', amount=10)
-    _pay(client, 10, inv)
+    r = client.post(f'{B}/payment', json={'data': {'amount': 10, 'invoice_id': inv['id']}, 'source': SRC,
+                                          'also_cancelled': True})
+    assert r.status_code == 201, r.get_json()
     assert _status(client, inv) == 'void'
 
 
@@ -151,7 +157,7 @@ def _post(c, coll, data, idem=None, **kw):
 
 
 def test_the_same_key_twice_makes_one_payment(client, owner):
-    inv = _inv(client, amount=100)
+    inv = _inv(client, amount=300)                      # room for the second, different payment below
     data = {'amount': 100, 'invoice_id': inv['id'], 'paid_at': '2026-12-01'}
     first = _post(client, 'payment', data, 'hub-key-0001')
     again = _post(client, 'payment', data, 'hub-key-0001')
@@ -237,3 +243,150 @@ def test_an_expired_quote_is_not_open(client, owner):
     c = _money(client)['counts']
     assert (c['estimates_open'], c['estimates_open_value']) == (2, 107)
     assert (c['estimates_expired'], c['estimates_expired_value']) == (1, 9000)
+
+
+# ── older and unusual records (a second reader's cases) ─────────────────────
+def _raw(c, env, collection, data):
+    """A record written straight into the store, as an importer or an older build left it."""
+    rid = str(uuid.uuid4())
+    assert c.get(f'{B}/health').status_code == 200
+    with sqlite3.connect(env['a'] / 'business.db') as conn:
+        conn.execute('INSERT INTO records(id,tenant,collection,data,version,created_at,created_by,updated_at,'
+                     "updated_by,archived_at,source) VALUES (?,?,?,?,1,?,'fixture',?,'fixture',NULL,NULL)",
+                     (rid, 'tenant-a', collection, json.dumps(data), '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'))
+    return {'id': rid}
+
+
+def _balance(c, invoice):
+    return c.get(BALANCES).get_json()['invoices'][invoice['id']]
+
+
+def _post_payment(c, data, headers=None, **body):
+    return c.post(f'{B}/payment', json={'data': data, 'source': SRC, **body}, headers=headers or {})
+
+
+def _paid_now(invoice, amount=900):
+    return {'amount': amount, 'invoice_id': invoice['id'], 'paid_at': _iso(datetime.now(timezone.utc))}
+
+
+def _imported(c, invoice, amount):
+    store = c.application.extensions['biz']['store']
+    store.create('payment', {'amount': amount, 'invoice_id': invoice['id']}, by='import',
+                 source={'channel': 'import'})
+
+
+def test_nothing_owed_and_no_doubt_reads_as_paid(client, owner):
+    inv = _inv(client, amount=800, due_on='2020-01-01')
+    _imported(client, inv, 800)
+    b = _balance(client, inv)
+    assert (b['status'], b['shown'], b['owed'], b['unpaid'], b['overdue']) == ('sent', 'paid', 0, False, False)
+    assert _status(client, inv) == 'sent'                      # nothing is rewritten
+    c = _money(client)['counts']
+    assert (c['invoices_unpaid'], c['invoices_overdue']) == (0, 0)
+
+
+def test_a_paid_invoice_asks_before_taking_another_payment(client, owner):
+    inv = _inv(client, amount=900)
+    _pay(client, 900, inv)
+    r = _post_payment(client, _paid_now(inv))
+    assert r.status_code == 409, r.get_json()
+    j = r.get_json()
+    assert (j['code'], j['confirm_field']) == ('already_paid', 'also_paid')
+    assert j['error'] == 'This invoice is already paid. Record this payment as well?'
+    assert len(client.get(f'{B}/payment').get_json()['records']) == 1
+    assert _post_payment(client, _paid_now(inv), also_paid='yes').status_code == 409     # only a real true
+    assert _post_payment(client, _paid_now(inv), also_paid=True).status_code == 201
+    assert _status(client, inv) == 'paid'
+
+
+def test_the_agent_gets_the_same_question_with_the_field_to_send(client, owner):
+    inv = _inv(client, amount=50)
+    _pay(client, 50, inv)
+    agent = {'X-Agent-Key': KEY_A}
+    j = _post_payment(client, _paid_now(inv, 50), headers=agent).get_json()
+    assert (j['code'], j['confirm_field']) == ('already_paid', 'also_paid')
+    assert _post_payment(client, _paid_now(inv, 50), headers=agent, also_paid=True).status_code == 201
+
+
+def test_a_payment_the_balance_already_covers_is_asked_about_too(client, owner):
+    inv = _inv(client, amount=80)
+    _imported(client, inv, 80)
+    assert _post_payment(client, _paid_now(inv, 80)).get_json()['code'] == 'already_paid'
+
+
+def test_the_same_save_again_on_a_now_paid_invoice_is_still_already_saved(client, owner):
+    inv = _inv(client, amount=40)
+    data = _paid_now(inv, 40)
+    first = _post_payment(client, data, idem='pay-key-000001')
+    again = _post_payment(client, data, idem='pay-key-000001')
+    assert (first.status_code, again.status_code) == (201, 200)
+    assert again.get_json()['id'] == first.get_json()['id']
+
+
+@pytest.mark.parametrize('stored', ['void', 'cancelled'])
+def test_a_cancelled_invoice_asks_and_is_never_turned_into_paid(client, owner, env, stored):
+    inv = _raw(client, env, 'invoice', {'number': 'I-X', 'amount': 100, 'status': stored})
+    r = _post_payment(client, _paid_now(inv, 100))
+    assert r.status_code == 409, r.get_json()
+    assert (r.get_json()['code'], r.get_json()['confirm_field']) == ('invoice_cancelled', 'also_cancelled')
+    assert _post_payment(client, _paid_now(inv, 100), also_paid=True).status_code == 409
+    assert _post_payment(client, _paid_now(inv, 100), also_cancelled=True).status_code == 201
+    b = _balance(client, inv)
+    assert (b['status'], b['shown'], b['owed'], b['unpaid']) == (stored, 'void', 0, False)
+
+
+def test_money_written_as_text_or_under_an_older_name_is_counted(client, owner, env):
+    now = _iso(datetime.now(timezone.utc))
+    for amount in ('1500', '1,500.00', '$1,500'):
+        _raw(client, env, 'payment', {'amount': amount, 'paid_at': now})
+    _raw(client, env, 'estimate', {'title': 'Text', 'status': 'sent', 'total': '$1,500'})
+    _raw(client, env, 'estimate', {'title': 'Older name', 'status': 'sent', 'total_amount': 3100})
+    inv = _raw(client, env, 'invoice', {'number': 'I-T', 'status': 'sent', 'amount': '$2,000.50'})
+    _raw(client, env, 'payment', {'amount': '1,000', 'invoice_id': inv['id']})
+    c = _money(client)['counts']
+    assert (c['estimates_open_value'], c['payments_30d_value'], c['invoices_unpaid_value']) == (4600, 4500, 1000.5)
+    assert 'amounts_review' not in c
+
+
+def test_money_that_cannot_be_read_says_check_and_is_never_zero(client, owner, env):
+    now = _iso(datetime.now(timezone.utc))
+    _raw(client, env, 'payment', {'amount': 'about 500', 'paid_at': now})
+    _raw(client, env, 'payment', {'amount': 100, 'paid_at': now})
+    _raw(client, env, 'estimate', {'title': 'Odd', 'status': 'sent', 'total': '1,50'})
+    m = _money(client)
+    c = m['counts']
+    assert (c['estimates_open_value'], c['payments_30d_value'], c['amounts_review']) == (None, None, 2)
+    assert m['reason'] == 'Check 2 amounts that cannot be read'
+
+
+def test_money_taken_back_from_an_invoice_marked_paid_by_hand_says_check(client, owner):
+    inv = _inv(client, status='paid', amount=900)
+    _pay(client, -200, inv)              # money going back is not "another payment": nothing is asked
+    assert _status(client, inv) == 'paid'
+    b = _balance(client, inv)
+    assert (b['check'], b['owed'], b['shown']) == (True, None, 'check')
+    assert _money(client)['counts']['invoices_review'] == 1
+
+
+def test_balances_are_refused_for_a_database_that_is_another_business(client, owner, env):
+    _inv(client)
+    assert client.get(BALANCES).status_code == 200
+    with sqlite3.connect(env['a'] / 'business.db') as conn:    # a wrong restore: a file without the guards
+        for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type='trigger' "
+                                    "AND tbl_name='records'").fetchall():
+            conn.execute(f'DROP TRIGGER "{name}"')
+        conn.execute('INSERT INTO records(id,tenant,collection,data,version,created_at,created_by,updated_at,'
+                     "updated_by,archived_at,source) VALUES ('x','tenant-b','invoice','{}',1,'2026','f','2026',"
+                     "'f',NULL,NULL)")
+    r = client.get(BALANCES)
+    assert (r.status_code, r.get_json()['code']) == (503, 'biz_tenant_mismatch')
+
+
+@pytest.mark.parametrize('typed,business', [('US/Arizona', 'America/Phoenix'), ('america/phoenix', 'America/Phoenix'),
+                                            ('America/New_York', NY), ('+05:30', None), ('Eastern', None)])
+def test_the_server_says_which_zone_it_uses(client, owner, typed, business):
+    _company(client, typed)
+    z = client.get(f'{B}/health', headers={'X-Time-Zone': 'Europe/Paris'}).get_json()['zone']
+    assert z == {'business': business, 'set': True, 'using': business or 'Europe/Paris',
+                 'from': 'business' if business else 'device'}
+    assert client.get(f'{B}/health').get_json()['zone']['from'] == ('business' if business else 'utc')
