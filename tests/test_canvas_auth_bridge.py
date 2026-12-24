@@ -1,9 +1,6 @@
 """The scripts put into every canvas page: a sign-in pass is taken only from the app around the page, and
 what the page tells the app goes to the app's own address only (2026-12-24).
 
-The bridge kept an `auth-token` from any window that sent one, and everything it sent went to whoever had
-the page in a frame.
-
 Runs the scripts of a really served page under node, with windows that keep the browser's rule: a message
 with a target address reaches only a window of that address. Fails on a routes/canvas.py without the change.
 """

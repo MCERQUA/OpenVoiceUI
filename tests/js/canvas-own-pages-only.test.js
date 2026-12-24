@@ -4,9 +4,8 @@
 //   APP_SRC=/path/to/app.js FACE_SRC=/path/to/CustomFaceLoader.js PAGES_DIR=/path/to/default-pages \
 //       node tests/js/canvas-own-pages-only.test.js
 //
-// The canvas frame can show an outside website: the agent opens one with [CANVAS_URL:...], and a link inside one
-// of our pages can lead to one. The app sent the signed-in user's pass to whatever page was in the frame, at every
-// renewal, and did what any page in it asked. Now an outside page gets nothing and is not listened to.
+// The canvas frame can show an outside website as well as our own pages. An outside page gets nothing and is not
+// listened to.
 //
 // Runs the REAL code sliced out of src/app.js (the pass, the renewal, CANVAS_ACTION, all four message listeners),
 // src/ui/face/CustomFaceLoader.js and the default pages, against windows that keep the browser's one rule: a
