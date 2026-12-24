@@ -24,14 +24,18 @@ def asked_on(url):
         return public_base_url()
 
 
-@pytest.mark.parametrize('came_in_on', ['https://app.example.com', 'http://app.example.com', 'https://app.example.com:8443'])
+@pytest.mark.parametrize('came_in_on', ['https://app.example.com', 'http://app.example.com', 'https://app.example.com:8443',
+                                        'https://openvoiceui.example.com', 'https://local.example.com', 'https://app.xn--p1ai'])
 def test_a_browser_on_the_public_address_gets_that_address(monkeypatch, came_in_on):
     monkeypatch.setenv('DOMAIN', 'other.example.com')
     assert asked_on(came_in_on) == 'https://' + came_in_on.split('//')[1]
 
 
 @pytest.mark.parametrize('inside', [INSIDE, 'http://127.0.0.1:5001', 'http://localhost:5001', 'http://172.18.0.5:5001',
-                                    'http://192.168.1.10:5001', 'http://openvoiceui.net-a:5001', 'http://[::1]:5001'])
+                                    'http://192.168.1.10:5001', 'http://openvoiceui.net-a:5001', 'http://[::1]:5001',
+                                    'http://openvoiceui-shop.net-shop:5001', 'http://localhost.:5001', 'http://mybox.local:5001',
+                                    'http://host.docker.internal:5001', 'http://OpenVoiceUI:5001',
+                                    'http://openvoiceui.backend:5001', 'http://app.shop_default:5001'])
 def test_the_agent_inside_gets_the_address_of_the_settings(monkeypatch, inside):
     monkeypatch.setenv('DOMAIN', 'shop.example.com')
     monkeypatch.setenv('JAMBOT_TENANT', 'another-name')      # the account's name is not always its address
@@ -47,7 +51,8 @@ def test_the_order_of_the_settings(monkeypatch):
     assert asked_on(INSIDE) == 'https://fixed.example.com'
 
 
-@pytest.mark.parametrize('useless', ['', ' ', 'localhost', 'your-domain.com', 'a b.example.com', 'x.example.com/path', '10.0.0.1', '-.com'])
+@pytest.mark.parametrize('useless', ['', ' ', 'localhost', 'your-domain.com', 'a b.example.com',
+                                     'x.example.com/path', '10.0.0.1', '-.com'])
 def test_a_domain_that_is_no_address_is_left_out(monkeypatch, useless):
     monkeypatch.setenv('DOMAIN', useless)
     monkeypatch.setenv('JAMBOT_TENANT', 'tenant-a')
@@ -87,6 +92,6 @@ def test_a_picture_the_agent_uploads_comes_back_with_a_link_people_can_open(clie
 def test_no_route_puts_an_address_together_by_itself():
     """A new link must use public_base_url(): with request.host it is wrong as soon as the agent asks for it."""
     own = re.compile(r"""f["']https?://\{\s*(?:flask\.)?request\.host""")
-    found = [f'{p.relative_to(ROOT)}:{n}' for d in ('routes', 'services') for p in sorted((ROOT / d).rglob('*.py'))
+    found = [f'{p.relative_to(ROOT)}:{n}' for d in ('routes', 'services', 'plugins') for p in sorted((ROOT / d).rglob('*.py'))
              if p.name != 'public_address.py' for n, line in enumerate(p.read_text().splitlines(), 1) if own.search(line)]
     assert found == []

@@ -12,17 +12,20 @@ from flask import request
 
 _NAME = re.compile(r'(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9](?::\d{1,5})?')
 _PLACEHOLDER = 'your-domain.com'     # what .env.example says until somebody fills it in
+# Names only this machine or its own network can resolve: a container as <container>.<network>, a home network. The last
+# part of a public name is letters only (or xn--...).
+_INSIDE = re.compile(r'openvoiceui(?:[-_][^.]*)?\.[^.]+|.*\.(?:local|localhost|internal|lan|home|arpa|(?!xn--)[^.]*[^a-z.][^.]*)')
 
 
 def _outside(host: str) -> bool:
     """True when a host name (without port) can be meant for somebody outside this machine and its networks."""
-    host = host.strip('[]').lower()
+    host = host.strip('[]').lower().rstrip('.')
     if '.' not in host and ':' not in host:         # localhost, openvoiceui
         return False
     try:
         return ipaddress.ip_address(host).is_global
     except ValueError:
-        return not host.startswith('openvoiceui.')
+        return not _INSIDE.fullmatch(host)
 
 
 def _from_settings() -> str:
