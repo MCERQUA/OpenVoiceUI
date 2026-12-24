@@ -824,7 +824,7 @@ html,body{width:100%!important;height:100%!important;overflow:hidden!important;b
 <div id="modal-overlay" onclick="if(event.target===this)closeModal()">
   <div id="modal-box">
     <div id="modal-message"></div>
-    <input type="text" id="modal-input" autocomplete="off">
+    <input type="text" id="modal-input" autocomplete="off" aria-labelledby="modal-message">
     <div class="modal-btns">
       <button class="modal-btn" id="modal-cancel" onclick="closeModal()">Cancel</button>
       <button class="modal-btn primary" id="modal-ok" onclick="submitModal()">OK</button>

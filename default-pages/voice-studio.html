@@ -611,7 +611,7 @@ html { background: var(--bg); }
 
     <div class="tab-content active" id="tab-record">
       <div class="record-area">
-        <button class="mic-btn" id="micBtn" onclick="toggleRecording()">
+        <button class="mic-btn" id="micBtn" onclick="toggleRecording()" aria-label="Record voice">
           <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
             <path d="M19 10v2a7 7 0 0 1-14 0v-2"/>
@@ -790,7 +790,7 @@ html { background: var(--bg); }
     </div>
     <div class="test-section">
       <div class="form-group">
-        <label class="form-label">Voice</label>
+        <label class="form-label" for="testVoiceSelect">Voice</label>
         <select class="form-select" id="testVoiceSelect">
           <option value="">-- Clone a voice first --</option>
         </select>

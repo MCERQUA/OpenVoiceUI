@@ -176,19 +176,19 @@ body { background: #0a0a0a; color: #e2e8f0; font-family: system-ui, -apple-syste
         <button id="modeCustom" onclick="setMode('custom')" title="Cut lines dragged by hand">Custom</button>
       </div>
       <div class="control-group">
-        <label>Cols</label>
+        <label for="cols">Cols</label>
         <input type="number" id="cols" value="4" min="1" max="12" onchange="onGridParamChange()">
       </div>
       <div class="control-group">
-        <label>Rows</label>
+        <label for="rows">Rows</label>
         <input type="number" id="rows" value="4" min="1" max="12" onchange="onGridParamChange()">
       </div>
       <div class="control-group">
-        <label>Trim px</label>
+        <label for="trim">Trim px</label>
         <input type="number" id="trim" value="6" min="0" max="200" onchange="onGridParamChange()">
       </div>
       <div class="control-group">
-        <label>Gutter px</label>
+        <label for="gutter">Gutter px</label>
         <input type="number" id="gutter" value="5" min="0" max="200" onchange="onGridParamChange()">
       </div>
       <div class="control-group">
@@ -204,7 +204,7 @@ body { background: #0a0a0a; color: #e2e8f0; font-family: system-ui, -apple-syste
       <div class="ctl-sep"></div>
 
       <div class="control-group">
-        <label>Format</label>
+        <label for="format">Format</label>
         <select id="format" onchange="onFormatChange()">
           <option value="png" selected>PNG</option>
           <option value="jpeg">JPG</option>
@@ -212,12 +212,12 @@ body { background: #0a0a0a; color: #e2e8f0; font-family: system-ui, -apple-syste
         </select>
       </div>
       <div class="control-group hidden" id="qualityGroup">
-        <label>Quality</label>
+        <label for="quality">Quality</label>
         <input type="range" id="quality" min="40" max="100" value="92" oninput="onQualityInput()">
         <span class="range-val" id="qualityVal">92</span>
       </div>
       <div class="control-group">
-        <label>Size</label>
+        <label for="sizePreset">Size</label>
         <select id="sizePreset" onchange="onSizeChange()">
           <option value="original" selected>Original</option>
           <option value="1080x1080">1080×1080 · IG square</option>
@@ -229,11 +229,11 @@ body { background: #0a0a0a; color: #e2e8f0; font-family: system-ui, -apple-syste
       </div>
       <div class="control-group hidden" id="customSizeGroup">
         <label>W×H</label>
-        <input type="number" id="customW" value="1080" min="1" max="8000" onchange="render()">
-        <input type="number" id="customH" value="1080" min="1" max="8000" onchange="render()">
+        <input type="number" id="customW" value="1080" min="1" max="8000" onchange="render()" aria-label="Custom width">
+        <input type="number" id="customH" value="1080" min="1" max="8000" onchange="render()" aria-label="Custom height">
       </div>
       <div class="control-group hidden" id="fitGroup">
-        <label>Fit</label>
+        <label for="fit">Fit</label>
         <select id="fit" onchange="render()">
           <option value="cover" selected>Cover · crop</option>
           <option value="contain">Contain · pad</option>
@@ -244,7 +244,7 @@ body { background: #0a0a0a; color: #e2e8f0; font-family: system-ui, -apple-syste
       <div class="ctl-sep"></div>
 
       <div class="control-group">
-        <label>Prefix</label>
+        <label for="prefix">Prefix</label>
         <input type="text" id="prefix" value="post-" onchange="render()">
       </div>
     </div>
