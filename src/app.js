@@ -11628,8 +11628,9 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                     }
                     list.innerHTML = faces.map(f => {
                         const count = f.photo_count || 0;
-                        return `<li><span>${f.name}</span><span class="confidence" style="color:var(--text-dim)">${count} photo${count !== 1 ? 's' : ''}</span>` +
-                               `<button onclick="FacePanel.deleteFace('${f.name}')" style="margin-left:8px;font-size:10px;padding:2px 6px;background:transparent;border:1px solid var(--red);color:var(--red);border-radius:3px;cursor:pointer">&#x2715;</button></li>`;
+                        const name = window.richText.esc(f.name);     // letters, never a tag or a piece of code
+                        return `<li><span>${name}</span><span class="confidence" style="color:var(--text-dim)">${count} photo${count !== 1 ? 's' : ''}</span>` +
+                               `<button data-name="${name}" onclick="FacePanel.deleteFace(this.dataset.name)" style="margin-left:8px;font-size:10px;padding:2px 6px;background:transparent;border:1px solid var(--red);color:var(--red);border-radius:3px;cursor:pointer">&#x2715;</button></li>`;
                     }).join('');
                 } catch (e) {
                     document.getElementById('fp-face-list').innerHTML = '<li style="color:var(--text-dim)">The list could not be loaded just now. Close this and open it again.</li>';

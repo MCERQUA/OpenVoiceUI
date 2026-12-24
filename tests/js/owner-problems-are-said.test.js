@@ -672,6 +672,27 @@ check('the private list of faces is asked for when he opens it; not loaded is no
     assert.equal(text('fp-status'), 'Photo saved');
 });
 
+check('a name in the faces panel is shown letter for letter, and its cross removes just that one', async () => {
+    const a = makeApp({
+        html: '<div id="face-panel"><ul id="fp-face-list"></ul><div id="fp-status"></div></div><button id="face-button"></button>',
+        pieces: (run) => run(cut('        // ===== FACE PANEL (Edge Tab) =====', '        // ===== MODE SELECTOR (mode-button) ====='), 'faces'),
+    });
+    const names = ["Sean O'Neil", 'Dana "Dee" & Co', '<b>Sam</b>', "x');alert(1);('", '"><img src=x onerror=alert(1)>', '&#39;'];
+    const gone = [];
+    a.other = (url, init) => { if (init?.method === 'DELETE') gone.push(url); return /\/api\/faces/.test(url) ? reply({ faces: names.map((name) => ({ name, photo_count: 1 })) })() : undefined; };
+    a.w.FacePanel.show();
+    await a.settle();
+    const rows = a.doc.getElementById('fp-face-list').children;
+    assert.deepEqual(rows.map((li) => li.children[0].textContent), names);
+    assert.deepEqual(rows.map((li) => [li.children.map((e) => e.tagName).join(), li.children[0].children.length]), names.map(() => ['SPAN,SPAN,BUTTON', 0]), 'a name became a tag');
+    a.w.confirm = () => true;
+    for (const cross of rows.map((li) => li.children[2])) {
+        assert.equal(cross.getAttribute('onclick'), 'FacePanel.deleteFace(this.dataset.name)', 'a name stands in the code');
+        await a.w.FacePanel.deleteFace(cross.dataset.name);
+    }
+    assert.deepEqual(gone, names.map((name) => `/api/faces/${encodeURIComponent(name)}`));
+});
+
 // ── every line of the app itself ──────────────────────────────────────────────────────────────────────────
 check('all lines the app writes: plain words, or kept for the record only', async () => {
     const calls = [...SRC.matchAll(/this\.addSystemMessage\(((?:'(?:[^'\\]|\\.)*'|`[^`]*`))([^;]*);/g)];
