@@ -2413,20 +2413,15 @@ connectAiradio();
                             ...(repeat ? { repeat } : {}),
                         }),
                     });
-                    const data = await resp.json();
-                    if (data.action === 'generating' && data.job_id) {
+                    const data = await resp.json().catch(() => null);
+                    if (data?.action === 'generating' && data.job_id) {
                         this._startPolling(data.job_id, `${brand} Jingle`, 'jingle');
                     } else {
-                        const err = data.response || 'unknown error';
-                        ActionConsole?.addEntry('error', `Jingle failed to start: ${err}`);
-                        this._notice(`Jingle: ${err}`, 12000);
-                        this._announceFailure('jingle');
+                        this._notOrdered('jingle', brand, data, resp.status);
                     }
                 } catch (err) {
                     console.error('[Suno] jingle error:', err);
-                    ActionConsole?.addEntry('error', `Jingle: connection error: ${err.message || err}`);
-                    this._notice('Jingle: connection error', 8000);
-                    this._announceFailure('jingle');
+                    this._notOrdered('jingle', brand);
                 }
             },
 
@@ -2469,21 +2464,34 @@ connectAiradio();
                     if (useVoice) params.set('voice', '1');
 
                     const resp = await fetch(`${CONFIG.serverUrl}/api/suno?${params}`);
-                    const data = await resp.json();
+                    const data = await resp.json().catch(() => null);
 
-                    if (data.action === 'generating' && data.job_id) {
+                    if (data?.action === 'generating' && data.job_id) {
                         this._startPolling(data.job_id, title, 'song');
                     } else {
-                        const err = data.response || 'Error starting generation';
-                        ActionConsole?.addEntry('error', `Suno failed to start: ${err}`);
-                        this._notice(`Suno: ${err}`, 12000);
-                        this._announceFailure('song');
+                        this._notOrdered('song', title, data, resp.status);
                     }
                 } catch (err) {
                     console.error('[Suno] generate error:', err);
-                    this._notice('Suno: connection error', 8000);
-                    this._announceFailure('song');
+                    this._notOrdered('song', title);
                 }
+            },
+
+            // status 0: no answer from the server.
+            _notOrdered(kind, title, data = null, status = 0) {
+                ActionConsole?.addEntry('error', `Suno ${kind} failed to start: ${data?.response || (status ? `HTTP ${status}` : 'connection error')}`);
+                // A refusal is put down for the assistant by the server, anything else is not.
+                const why = data?.action === 'error' ? '' : window.OwnerNotice.failureKind({ status, online: navigator.onLine });
+                this._notMade(kind, title, { why });
+            },
+
+            // A song that was not made: written where every problem is written, never spoken by the page. The
+            // assistant says it in its own words with the next answer (_suno_failure_prefix in
+            // routes/conversation.py). The line opens only on the page that asked for the song.
+            _notMade(kind, title, { why = '', open = true } = {}) {
+                const line = window.OwnerNotice.songText({ kind, title, why });
+                this._notice(line, 12000);
+                TranscriptPanel?.addNote(line, { open, key: `song ${title || kind}` });
             },
 
             // A song this page asked for.
@@ -2507,13 +2515,10 @@ connectAiradio();
                 console.log('[Suno] Complete:', title);
                 this._notice(`'${title}' is ready in the Generated playlist`, 8000);
                 this._refreshLists();
-                // Only the page that asked for it speaks; the others just write it down.
-                if (job.own) {
-                    this._notifyAgent(title);
-                } else {
-                    TranscriptPanel?.addMessage('system', `Song ready: "${title}"`);
-                    ActionConsole?.addEntry('system', `Song ready: "${title}"`);
-                }
+                // Shown, never spoken: the assistant says it in its own words with the next answer (_suno_prefix in
+                // routes/conversation.py).
+                TranscriptPanel?.addMessage('system', job.own ? `Your song "${title}" is ready. Just say play it to hear it.` : `Song ready: "${title}"`);
+                ActionConsole?.addEntry('system', `Song ready: "${title}"`);
             },
 
             // Made at Suno, but no audio file here. Written, not spoken.
@@ -2528,126 +2533,8 @@ connectAiradio();
             },
 
             _onFailed(job) {
-                const what = job.kind === 'jingle' ? 'jingle' : 'song';
-                const name = job.title ? ` '${job.title}'` : '';
                 ActionConsole?.addEntry('error', `Suno generation failed: ${job.reason || 'unknown error'}`);
-                this._notice(`The ${what}${name} did not go through`, 12000);
-                if (job.own) this._announceFailure(what);
-                else TranscriptPanel?.addMessage('system', `The ${what}${name} did not go through.`);
-            },
-
-            // Play an announcement audio blob through the SAME STT-mute / _ttsPlaying
-            // discipline the main TTS path uses (FE-4). Without this the raw new Audio()
-            // playback is transcribed by the open mic → a paid echo turn ("play it").
-            _playMutedAnnouncement(url) {
-                const cm = (typeof ModeManager !== 'undefined') ? ModeManager?.clawdbotMode : null;
-                const stt = cm?.stt;
-                const audio = new Audio(url);
-                let _restored = false;
-                const _restore = () => {
-                    if (_restored) return;
-                    _restored = true;
-                    try { URL.revokeObjectURL(url); } catch {}
-                    if (!cm) return;
-                    try {
-                        // Match the main path's echo cooldown so buffered STT results
-                        // arriving after the announcement aren't re-submitted as speech.
-                        cm._ttsEchoCooldownUntil = Date.now() + 2500;
-                        setTimeout(() => {
-                            cm._ttsPlaying = false;
-                            if (cm._voiceActive && stt) {
-                                if (stt._micMuted || stt._pttHolding) return;
-                                if (stt.resume) stt.resume();
-                                else if (!stt.isListening && stt.start) stt.start();
-                                cm.callbacks?.onListening?.();
-                            }
-                        }, 300);
-                    } catch (e) { console.warn('[Suno] announce restore failed:', e); }
-                };
-                try {
-                    if (cm) {
-                        if (stt) {
-                            if (stt.mute) stt.mute();
-                            else { if (stt.isListening && stt.stop) stt.stop(); if (stt.resetProcessing) stt.resetProcessing(); }
-                        }
-                        cm._ttsPlaying = true;
-                    }
-                } catch (e) { console.warn('[Suno] announce mute failed:', e); }
-                audio.onended = _restore;
-                audio.onerror = _restore;
-                audio.play().catch(() => _restore());
-            },
-
-            async _speakCompletion(title) {
-                try {
-                    const resp = await fetch(`${CONFIG.serverUrl}/api/tts/generate`, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ text: `Your track "${title}" is ready in the generated playlist.` }),
-                    });
-                    if (!resp.ok) return;
-                    const blob = await resp.blob();
-                    const url = URL.createObjectURL(blob);
-                    this._playMutedAnnouncement(url);
-                } catch (e) {
-                    console.warn('[Suno] TTS completion error:', e);
-                }
-            },
-
-            // A generation that does not go through must be SAID, not only shown in a banner
-            // the user may never look at (2026-09-28: a client was told "45 seconds" for his
-            // son's song; Suno refused it for credits and nothing told him or the agent). The
-            // server queues the failure for the agent's next turn (routes/suno.py
-            // SUNO-REJECT-SURFACED); this says it now — after the agent's own sentence finishes,
-            // so it never talks over it. Deliberately plain: no cause, no promise.
-            async _announceFailure(kind) {
-                const what = kind === 'jingle' ? 'jingle' : 'song';
-                const line = `Heads up, that ${what} didn't go through.`;
-                TranscriptPanel?.addMessage('system', line);
-                const cm = (typeof ModeManager !== 'undefined') ? ModeManager?.clawdbotMode : null;
-                const deadline = Date.now() + 45000;
-                while (cm?._ttsPlaying && Date.now() < deadline) {
-                    await new Promise(r => setTimeout(r, 400));
-                }
-                try {
-                    const provider = window.voiceAgent?.selectedProvider || 'groq';
-                    const voice = window.voiceAgent?.currentVoice || 'autumn';
-                    const resp = await fetch(`${CONFIG.serverUrl}/api/tts/generate`, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ text: line, provider, voice }),
-                    });
-                    if (!resp.ok) throw new Error(`tts ${resp.status}`);
-                    const blob = await resp.blob();
-                    this._playMutedAnnouncement(URL.createObjectURL(blob));
-                } catch (e) {
-                    console.warn('[Suno] failure announce TTS failed:', e);
-                }
-            },
-
-            async _notifyAgent(title) {
-                // Plays a canned TTS announcement only — no ghost LLM call.
-                // The server-side `completed_songs_queue` already has the event; on the
-                // NEXT real user turn, conversation.py injects it as a [SYSTEM] prefix so
-                // the agent has full context when the user says "yeah" / "play it".
-                const line = `Your song "${title}" is ready. Just say play it to hear it.`;
-                TranscriptPanel?.addMessage('system', line);
-                ActionConsole?.addEntry('system', `Song ready: "${title}"`);
-                try {
-                    const provider = window.voiceAgent?.selectedProvider || 'groq';
-                    const voice = window.voiceAgent?.currentVoice || 'autumn';
-                    const resp = await fetch(`${CONFIG.serverUrl}/api/tts/generate`, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ text: line, provider, voice }),
-                    });
-                    if (!resp.ok) throw new Error(`tts ${resp.status}`);
-                    const blob = await resp.blob();
-                    const url = URL.createObjectURL(blob);
-                    this._playMutedAnnouncement(url);
-                } catch (e) {
-                    console.warn('[Suno] announce TTS failed:', e);
-                }
+                this._notMade(job.kind, job.title, { open: job.own });
             },
         };
 

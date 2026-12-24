@@ -2826,7 +2826,8 @@ def _conversation_inner():
                         f'loaded in the Generated playlist. If the user is asking to play the song '
                         f'(e.g. "yeah", "play it", "let\'s hear it"), confirm briefly and emit '
                         f'[MUSIC_PLAY:{_play_tag}] in your response. Copy that tag as it is: it is the '
-                        f'file of the newest one.]\n\n'
+                        f'file of the newest one. Otherwise say in a few words of your own that it is ready: '
+                        f'the user has not been told aloud yet.]\n\n'
                     )
                     # Pop so the note only fires on the turn immediately after completion.
                     _suno_q.clear()

@@ -142,6 +142,13 @@ def test_songs_that_finished_or_failed(ask):
     _held(ask(), '[SYSTEM: Music generation you started did NOT go through')
 
 
+def test_a_song_that_is_ready_is_said_by_the_assistant(ask):
+    """The page only writes it down (tests/js/owner-problems-are-said.test.js), so the note has to ask for it."""
+    ask.patch.setattr(ask.mods['suno'], 'completed_songs_queue', [{'title': 'Roof Song', 'filename': 'roof.mp3'}])
+    assert 'say in a few words of your own that it is ready' in ask()
+    assert 'Roof Song' not in ask()           # once
+
+
 def test_a_fresh_song_is_asked_for_by_the_file_of_the_newest(ask):
     """An older song may have the same title, so "play it" names the file."""
     ask.patch.setattr(ask.mods['suno'], 'completed_songs_queue', [

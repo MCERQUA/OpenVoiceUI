@@ -7,7 +7,7 @@
 // bubble. A hiccup at sign-in told a paying owner that he was on a waiting list.
 'use strict';
 const assert = require('assert');
-const { SRC, cut, makeApp, check, finish } = require('./app-harness.js');
+const { SRC, cut, makeApp, moduleCode, check, finish } = require('./app-harness.js');
 
 // Words that belong to the makers of the app, and code numbers. (The server's name for the assistant's bubble is not a note.)
 const SHOP_TALK = /\b[1-5]\d\d\b|openclaw|clawdbot|hermes|openrouter|groq|deepgram|gateway|provider|\bmodel\b|\bagent\b|\bapi\b|http|stream|token|session|null|undefined|\berror\b|exception|[[\]{}<>]/i;
@@ -393,6 +393,103 @@ check('a call that ends normally leaves the button dark and the dot grey', async
     await a.tapTalk();
     ended(a);
     assert.deepEqual([a.cards().length, a.notes().length], [0, 0]);
+});
+
+// ── a song that is not made ──────────────────────────────────────────────────────────────────────────────────────────
+// Before: the page itself spoke a fixed sentence ("Heads up, that song didn't go through."), and a banner showed the raw
+// text of the song service. Now it is written, and the assistant says it (tests/test_suno_submit_rejection.py).
+const reply = (body, status = 200) => async () => ({ ok: status < 400, status, json: async () => { if (body === null) throw new SyntaxError('not JSON'); return body; } });
+
+// order: what the server answers when a song is ordered
+function withSongs(order, opts = {}) {
+    let played = 0;
+    const a = makeApp({
+        ...opts,
+        browser: { URLSearchParams, Audio: class { constructor() { played++; } async play() {} } },
+        pieces: (run) => {
+            run(moduleCode('src/core/songJobs.js', '_songs') + '\nvar SongJobs = _songs.SongJobs;', 'songJobs.js');
+            run(cut('        // ===== SUNO AI SONG GENERATION MODULE =====', '        // ===== VISUALIZER MODULE =====').replace('const SunoModule', 'var SunoModule'), 'songs');
+        },
+    });
+    a.other = (url) => (!/\/api\/suno/.test(url) ? undefined : /action=active/.test(url) ? reply({ jobs: [] })() : order());
+    a.songs = a.w.SunoModule;
+    a.songs.init();
+    a.w.TranscriptPanel.hide();
+    a.aloud = () => a.posts.filter((p) => /tts/.test(p.url)).length + played;
+    a.banner = () => { const b = a.doc.getElementById('suno-status'); return b.style.display === 'none' ? null : b.textContent; };
+    return a;
+}
+const ORDERS = [
+    ['Your song "Roof Song"', (m) => m.generate('a song for the crew | title:Roof Song')],
+    ['Your song', (m) => m.generate('a song for the crew')],
+    ['Your jingle "Birchwater"', (m) => m.generateJingle('Birchwater')],
+];
+
+check('a song the server refuses: written, the transcript opens, the reason is for the record only, the page speaks nothing', async () => {
+    for (const [name, order] of ORDERS) {
+        const a = withSongs(reply({ action: 'error', response: 'Suno: The current credits are insufficient. Please top up.' }));
+        order(a.songs);
+        await a.advance(2000);
+        const line = `${name} was not made. Ask the assistant about it.`;
+        assert.deepEqual(a.notes(), [line]);
+        assert.equal(a.banner(), line);
+        plain(line);
+        assert.equal(a.w.TranscriptPanel.isVisible, true, 'the transcript stayed closed');
+        assert.match(a.w.ActionConsole.lines.join(), /credits are insufficient/);
+        await a.advance(60000);
+        assert.equal(a.aloud(), 0, 'the page spoke');
+        assert.equal(a.banner(), null, 'the banner stays');
+    }
+});
+
+check('an order that does not get through: the line says why and what to do', async () => {
+    const lost = async () => { throw new TypeError('Failed to fetch'); };
+    for (const [answer, online, words] of [
+        [lost, false, /was not ordered\. You have no internet connection right now\. Ask for it again later\.$/],
+        [lost, true, /may not have been ordered\. The app cannot reach its server right now\. Ask for it again later\.$/],
+        [reply(null, 502), true, /may not have been ordered\. The app cannot reach its server/],
+        [reply({ error: 'x' }, 500), true, /was not ordered\. The app had a problem on its side\./],
+        [reply({ error: 'x' }, 429), true, /was not ordered\. Too many messages .* Then ask for it again\.$/],
+        [reply({ error: 'x' }, 401), true, /was not ordered\. You are signed out\. Sign in again, then ask for it once more\.$/],
+    ]) {
+        for (const [name, order] of ORDERS) {
+            const a = withSongs(answer, { online });
+            order(a.songs);
+            await a.advance(60000);
+            assert.equal(a.notes().length, 1, JSON.stringify(a.notes()));
+            assert.ok(a.notes()[0].startsWith(name + ' '), a.notes()[0]);
+            assert.match(a.notes()[0], words);
+            plain(a.notes()[0]);
+            assert.equal(a.aloud(), 0, 'the page spoke');
+        }
+    }
+});
+
+check('a song that fails while it is made, or is ready: written once, not spoken; another page only writes it down', async () => {
+    const a = withSongs(reply({ action: 'generating', job_id: 'mine' }));
+    a.songs.generate('a song for the crew | title:Roof Song');
+    await a.advance(1000);
+    for (let i = 0; i < 2; i++) a.songs.jobs.onFrame({ event: 'failed', job_id: 'mine', reason: 'SENSITIVE_WORD_ERROR' });
+    assert.deepEqual(a.notes(), ['Your song "Roof Song" was not made. Ask the assistant about it.']);
+    assert.equal(a.w.TranscriptPanel.isVisible, true);
+    const b = withSongs(reply({}));
+    b.songs.jobs.onFrame({ event: 'failed', job_id: 'other', title: 'Truck Song', kind: 'song' });
+    b.songs.jobs.onFrame({ event: 'done', job_id: 'third', title: 'Van Song', kind: 'song' });
+    assert.equal(b.w.TranscriptPanel.isVisible, false, 'it opened on a page that did not ask');
+    b.w.TranscriptPanel.show();
+    assert.deepEqual(b.notes(), ['Your song "Truck Song" was not made. Ask the assistant about it.']);
+    assert.deepEqual(b.bubbles(), ['Song ready: "Van Song"']);
+    const c = withSongs(reply({ action: 'generating', job_id: 'mine' }));
+    c.songs.generate('a song for the crew | title:Roof Song');
+    await c.advance(1000);
+    c.songs.jobs.onFrame({ event: 'done', job_id: 'mine' });
+    assert.deepEqual(c.bubbles(), ['Your song "Roof Song" is ready. Just say play it to hear it.']);
+    for (const page of [a, b, c]) { await page.advance(60000); assert.equal(page.aloud(), 0, 'the page spoke'); }
+});
+
+check('the page has no sentence of its own for the voice', async () => {
+    assert.doesNotMatch(SRC, /api\/tts\/generate|speechSynthesis|SpeechSynthesisUtterance/);
+    assert.doesNotMatch(SRC, /VoiceSession|\/adapters\//);      // ten fixed greetings are in there; the app does not load them
 });
 
 // ── every line of the app itself ──────────────────────────────────────────────────────────────────────────

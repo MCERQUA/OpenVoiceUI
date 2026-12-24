@@ -166,6 +166,18 @@ export const FAILURE_KINDS = Object.keys(WHY);
 // Added to "You stopped this answer." when the server did not say that the work ended there too.
 export const STILL_WORKING = 'The assistant may still finish work it had begun.';
 
+// ── A song that was not made ────────────────────────────────────────────────────────────────────────────────────────
+
+// Without `why` the server said no, or the work failed later: the assistant has the facts and says it in its own words
+// with the next answer (routes/suno.py, failed_songs_queue). `why`, a kind from failureKind: the order did not get
+// through, so nobody could tell the assistant and the line has to be enough.
+export function songText({ kind = 'song', title = '', why = '' } = {}) {
+    const name = `Your ${kind === 'jingle' ? 'jingle' : 'song'}${title ? ` "${title}"` : ''}`;
+    if (!why) return `${name} was not made. Ask the assistant about it.`;
+    const next = { signedout: 'Sign in again, then ask for it once more.', many: 'Then ask for it again.' }[why] || 'Ask for it again later.';
+    return `${name} ${why === 'away' ? 'may not have been' : 'was not'} ordered. ${WHY[why] || WHY.server} ${next}`;
+}
+
 // ── A file that was not sent ───────────────────────────────────────────────────────────────────────────────
 
 // The most the server takes for one file: _MAX_UPLOAD_BYTES in routes/static_files.py (a test compares the two).
