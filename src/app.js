@@ -619,20 +619,23 @@ connectAiradio();
             },
 
             async switchAgent(profileId) {
-                if (profileId !== window._activeProfileData?.id) {
-                    window.ModeManager?.clawdbotMode?.dropWaiting('agent changed');
-                }
                 const statusEl = document.getElementById('agent-status');
                 if (statusEl) statusEl.textContent = '⟳ Switching…';
                 try {
-                    const res = await fetch('/api/profiles/activate', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ profile_id: profileId })
-                    });
-                    const data = await res.json();
+                    let data;
+                    const request = async () => {
+                        const res = await fetch('/api/profiles/activate', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ profile_id: profileId })
+                        });
+                        data = await res.json();
+                        return !!data.ok;
+                    };
+                    const cm = window.ModeManager?.clawdbotMode;
+                    await (cm ? cm.changeTarget('the agent was changed', request, profileId) : request());
                     if (statusEl) statusEl.textContent = data.ok ? `✓ ${profileId}` : '✗ Failed';
-
+                    if (!data.ok) return;   // refused: the old agent stays, so does its routing
 
                     // Store the agentId for this profile so conversation.py routes correctly
                     const profile = this._profiles.find(p => p.id === profileId);
@@ -4348,7 +4351,7 @@ connectAiradio();
                 this._heldSpeech = [];
                 if (!text) return false;
                 console.log(`🕒 Sending speech held during the last reply: "${text.substring(0, 60)}"`);
-                this.sendMessage(text, { skipDisplay: true });  // already on screen (onListenFinal)
+                this.sendMessage(text, { skipDisplay: true, spoken: true });  // already on screen (onListenFinal)
                 if (this.stt?.resetProcessing) this.stt.resetProcessing();  // keep listening
                 return true;
             }
@@ -4566,7 +4569,7 @@ connectAiradio();
                             return;
                         }
                         console.log('Voice input:', transcript);
-                        this.sendMessage(transcript.trim(), { skipDisplay: true });
+                        this.sendMessage(transcript.trim(), { skipDisplay: true, spoken: true });
                         // Keep the mic open while the agent thinks (the default leaves
                         // the STT deaf until the reply's TTS ends). TTS still mutes it
                         // through onSpeaking → stt.mute(), exactly as before.
@@ -4679,11 +4682,12 @@ connectAiradio();
             }
 
             stopVoiceInput() {
+                const wasInCall = this._voiceActive;
                 this._startingSession = false;
                 this._voiceActive = false;  // Mark call as ended — prevents safety-net restart
                 this._greetingInFlight = false;
-                this._heldSpeech = [];      // never sent after hang-up
-                this.dropWaiting('call ended');
+                if (wasInCall) this.dropWaiting('the call had ended', true);  // speech is never sent after hang-up
+                this._heldSpeech = [];
                 this._ttsPlaying = false;
                 if (this._ttsGuardTimer) { clearTimeout(this._ttsGuardTimer); this._ttsGuardTimer = null; }
                 // Abort any in-flight fetch so streaming stops immediately
@@ -4857,20 +4861,55 @@ connectAiradio();
                 this._flushAfterRun();
             }
 
-            // A ticket for a message handed to /interject: void once what waits has been dropped.
-            _waitTicket() {
-                const at = this._drops || 0;
-                return () => at === (this._drops || 0);
+            // A ticket for a message that is on its way (at /interject, or waiting for a retry).
+            // Ask it later: the reason it must not be sent any more, or null.
+            _waitTicket(spoken) {
+                const changes = this._changes || 0, hangups = this._hangups || 0;
+                return () => {
+                    if (changes !== (this._changes || 0)) return this._changedWhy;
+                    return spoken && hangups !== (this._hangups || 0) ? 'the call had ended' : null;
+                };
             }
 
-            // Drop everything that waits to be sent, including answers still on their way. The one
-            // place for it: a call ended, or the agent or the session changed.
-            dropWaiting(why) {
-                this._drops = (this._drops || 0) + 1;
-                if (this._afterRunTimer) { clearTimeout(this._afterRunTimer); this._afterRunTimer = null; }
-                const n = this._afterRun ? this._afterRun.length : 0;
-                this._afterRun = [];
-                if (n) ActionConsole.addEntry('system', `Not sent (${why}): ${n} waiting message(s)`);
+            // Drop what waits to be sent, answers still on their way included, and say so at each
+            // message. A hang-up drops only what was spoken; a change of agent or session, all of it.
+            dropWaiting(why, onlySpoken = false) {
+                if (onlySpoken) this._hangups = (this._hangups || 0) + 1;
+                else { this._changes = (this._changes || 0) + 1; this._changedWhy = why; }
+                const dropped = [];
+                this._afterRun = (this._afterRun || []).filter((w) => {
+                    if (onlySpoken && !w.opts.spoken) return true;
+                    dropped.push(w.text);
+                    return false;
+                });
+                // Speech held while the agent was thinking has not left either.
+                dropped.push(...(this._heldSpeech || []));
+                this._heldSpeech = [];
+                if (!this._afterRun.length && this._afterRunTimer) {
+                    clearTimeout(this._afterRunTimer);
+                    this._afterRunTimer = null;
+                }
+                dropped.forEach((text) => TranscriptPanel.markNotSent(text, `not sent, ${why}`));
+                if (dropped.length) ActionConsole.addEntry('system', `Not sent, ${why}: ${dropped.length} waiting message(s)`);
+            }
+
+            // The one way the agent or the session is changed. `request` does it and answers whether
+            // it worked. Nothing that waits is sent while it runs; only a change that worked drops it.
+            async changeTarget(why, request, agentId = null) {
+                if (agentId && agentId === (this._agentNow || window._activeProfileData?.id)) return request();
+                this._changing = (this._changing || 0) + 1;
+                let ok = false;
+                try {
+                    ok = await request();
+                    return ok;
+                } finally {
+                    this._changing--;
+                    // Not worked: the queue's own timer sends what waited.
+                    if (ok) {
+                        if (agentId) this._agentNow = agentId;
+                        this.dropWaiting(why);
+                    }
+                }
             }
 
             _flushAfterRun() {
@@ -4880,7 +4919,7 @@ connectAiradio();
                 // Reply audio still playing: wait for it, but never more than 60 s.
                 const speaking = (this._ttsPlaying || this.isPlaying || (this.audioQueue && this.audioQueue.length > 0))
                     && (Date.now() - this._afterRun[0].at < 60000);
-                if (busy || speaking) {
+                if (this._changing || busy || speaking) {
                     this._afterRunTimer = setTimeout(() => this._flushAfterRun(), 300);
                     return;
                 }
@@ -4894,6 +4933,12 @@ connectAiradio();
                 // Unlock Web Audio on the user's send gesture so typed-chat TTS plays
                 // through the normal speaker path even when a voice call isn't active.
                 this._unlockAudio();
+
+                // The agent or session is being changed: who would get this is not settled yet.
+                if (this._changing && !text.startsWith('__session_start__')) {
+                    this._queueAfterRun(text, opts);
+                    return;
+                }
 
                 // ── Interrupt vs Steer ─────────────────────────────────────
                 // When a new message arrives while a request is in-flight:
@@ -4960,14 +5005,15 @@ connectAiradio();
                         // Agent working silently → INTERJECT (smart routing)
                         // Server classifies as context/steer/fast_lane and routes accordingly
                         console.log(`🔀 INTERJECT: "${text.substring(0,50)}" into active run`);
-                        const stillWanted = this._waitTicket();
+                        const droppedSince = this._waitTicket(opts.spoken);
                         fetch(`${this.config.serverUrl}${convPath('interject')}`, {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ message: text, source: 'clawdbot-sendMessage' }),
                         }).then(r => r.json()).then(data => {
-                            // Hung up (or switched) since: an undelivered message is dropped, not sent.
-                            if (data && data.delivered === false && !stillWanted()) return;
+                            // Hung up (spoken words) or agent/session changed since: not sent, and shown so.
+                            const gone = data && data.delivered === false && droppedSince();
+                            if (gone) return TranscriptPanel.markNotSent(text, `not sent, ${gone}`);
                             // delivered:false = the server could not hand it to the running
                             // turn (the gateway has no steer). It used to answer "queued" and
                             // the words were lost (test-dev 2026-12-05 16:36Z). Send it as the
@@ -5919,7 +5965,10 @@ connectAiradio();
                             // Clear _sending so the retry can proceed
                             this._sending = false;
                             if (_inactivityTimer) clearTimeout(_inactivityTimer);
+                            const retryDropped = this._waitTicket(opts.spoken);
                             setTimeout(() => {
+                                const gone = retryDropped();
+                                if (gone) return TranscriptPanel.markNotSent(text, `not sent, ${gone}`);
                                 if (!this._voiceActive) return; // call ended during wait
                                 FaceModule.setMood('thinking');
                                 StatusModule.update('thinking', 'RECONNECTING...');
@@ -7157,7 +7206,7 @@ connectAiradio();
             }
 
             disconnect() {
-                ModeManager?.clawdbotMode?.dropWaiting('call ended');
+                ModeManager?.clawdbotMode?.dropWaiting('the call had ended', true);
                 this.stt.stop();
                 this.stopAnalyserAnimation();
                 this.isConnected = false;
@@ -7203,7 +7252,7 @@ connectAiradio();
                     } else {
                         // Agent working silently → INTERJECT (smart routing)
                         console.log(`🔀 INTERJECT: "${transcript.substring(0,50)}" into active run`);
-                        const stillWanted = ModeManager?.clawdbotMode?._waitTicket() || (() => true);
+                        const droppedSince = ModeManager?.clawdbotMode?._waitTicket(true) || (() => null);
                         fetch(`${this.config.serverUrl}${convPath('interject')}`, {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
@@ -7213,9 +7262,10 @@ connectAiradio();
                             // turn once this stream is closed; it is already on screen.
                             if (data && data.delivered === false) {
                                 const send = () => {
-                                    if (!stillWanted()) return;   // hung up (or switched) since
+                                    const gone = droppedSince();
+                                    if (gone) return TranscriptPanel.markNotSent(transcript, `not sent, ${gone}`);
                                     if (this._fetchAbortController) return setTimeout(send, 300);
-                                    ModeManager?.clawdbotMode?._queueAfterRun(transcript, { skipDisplay: true });
+                                    ModeManager?.clawdbotMode?._queueAfterRun(transcript, { skipDisplay: true, spoken: true });
                                 };
                                 send();
                                 return;
@@ -10324,6 +10374,7 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                 }
 
                 msg.innerHTML = `<div class="tp-meta">${name} · ${time}</div><div class="tp-text">${imgIcon}${html}</div>`;
+                if (role === 'user') msg._said = text.trim();
                 this.messages.appendChild(msg);
                 this.messages.scrollTop = this.messages.scrollHeight;
 
@@ -10331,6 +10382,32 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                 if (!this.isVisible && this.unreadDot && role === 'assistant') {
                     this.unreadDot.style.display = 'block';
                 }
+                return msg;
+            },
+
+            // A status line on the person's own message: it was not sent, and why. Only shown, never
+            // spoken. Speech can be on screen in several pieces (one per final) and be sent as one.
+            markNotSent(text, note) {
+                if (!this.messages || !text) return;
+                const mine = Array.from(this.messages.children).filter((m) => m._said && !m._notSent).reverse();
+                const whole = mine.find((m) => m._said === text.trim());
+                const found = whole ? [whole] : [];
+                let rest = whole ? '' : text.trim();
+                for (const m of mine) {
+                    if (!rest) break;
+                    if (!rest.endsWith(m._said)) continue;
+                    found.push(m);
+                    rest = rest.slice(0, -m._said.length).trim();
+                }
+                // Not on screen (cleared, or worded differently): write it there with the mark.
+                const at = rest ? this.addMessage('user', text) : found[0];
+                if (!at) return;
+                (rest ? [at] : found).forEach((m) => { m._notSent = true; });
+                const line = document.createElement('div');
+                line.className = 'tp-not-sent';
+                line.textContent = note;
+                at.appendChild(line);
+                this.messages.scrollTop = this.messages.scrollHeight;
             },
 
             clear() {
@@ -10854,10 +10931,16 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
             },
 
             async resetSession() {
-                window.ModeManager?.clawdbotMode?.dropWaiting('session reset');
                 try {
-                    const resp = await fetch(`${CONFIG.serverUrl}/api/session/reset`, { method: 'POST' });
-                    const data = await resp.json();
+                    let data;
+                    const request = async () => {
+                        const resp = await fetch(`${CONFIG.serverUrl}/api/session/reset`, { method: 'POST' });
+                        data = await resp.json();
+                        return resp.ok;
+                    };
+                    const cm = window.ModeManager?.clawdbotMode;
+                    const ok = await (cm ? cm.changeTarget('the session was reset', request) : request());
+                    if (!ok) throw new Error(data.error || 'refused by the server');
                     this.addEntry('system', `Session reset: ${data.old} → ${data.new}`);
                     this.addEntry('system', 'Next response will be slow (cold start)');
                 } catch (e) {
@@ -11624,7 +11707,7 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                 if (stt._pttHolding) {
                     // Pressed again before this one finished: send it and keep the
                     // borrow for the press in progress.
-                    if (message) ModeManager.clawdbotMode.sendMessage(message);
+                    if (message) ModeManager.clawdbotMode.sendMessage(message, { spoken: true });
                     return;
                 }
                 this._standalone = null;
@@ -11636,7 +11719,7 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                     stt.resetProcessing?.();
                     if (this.pttMode) stt.pttMute();       // stop() clears the provider's PTT mute
                 }
-                if (message) ModeManager.clawdbotMode.sendMessage(message);
+                if (message) ModeManager.clawdbotMode.sendMessage(message, { spoken: true });
             },
 
             // Set PTT mode to a specific target state (idempotent). Delegates to
