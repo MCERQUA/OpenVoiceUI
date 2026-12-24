@@ -41,6 +41,7 @@ class GroqSTT {
         this.vadThreshold = 25;         // FFT average amplitude threshold (profile can override)
         this.minSpeechMs = 300;         // Must sustain above threshold for this long before counting as speech
         this.maxRecordingMs = 45000;    // 45s max before auto-chunk (profile can override)
+        this.maxHoldMs = 300000;        // push-to-talk: longest hold (5 min)
         this.maxRecordingTimer = null;
         this.isSpeaking = false;
         this.stoppingRecorder = false;
@@ -290,7 +291,7 @@ class GroqSTT {
                 // Below threshold and not yet confirmed — reset speech start timer
                 this._speechStartTime = 0;
                 this._resumedSpeechStart = 0;
-            } else if (!isSpeakingNow && this.isSpeaking && !this.isProcessing && !this.stoppingRecorder) {
+            } else if (!isSpeakingNow && this.isSpeaking && !this.isProcessing && !this.stoppingRecorder && !this._pttHolding) {
                 // Silence after confirmed speech — start silence timer
                 this._resumedSpeechStart = 0;
                 if (!this.silenceTimer) {
@@ -425,6 +426,12 @@ class GroqSTT {
         this.audioChunks = [];
         if (this.silenceTimer) { clearTimeout(this.silenceTimer); this.silenceTimer = null; }
         if (this.maxRecordingTimer) { clearTimeout(this.maxRecordingTimer); this.maxRecordingTimer = null; }
+        // Letting go ends the hold. While this timer stands, the cut for hands-free speech does not start;
+        // it only ends a hold whose release never arrives.
+        this.maxRecordingTimer = setTimeout(() => {
+            this.maxRecordingTimer = null;
+            if (this._pttHolding) this.pttRelease();
+        }, this.maxHoldMs);
 
         // Start recording
         if (this.mediaRecorder && this.mediaRecorder.state === 'inactive') {
@@ -479,6 +486,7 @@ class GroqSTT {
         this.stoppingRecorder = false;
         this.hadSpeechInChunk = false;
         this.audioChunks = [];
+        if (this.maxRecordingTimer) { clearTimeout(this.maxRecordingTimer); this.maxRecordingTimer = null; }
 
         if (this.isListening && this.mediaRecorder && this.mediaRecorder.state === 'inactive') {
             this.mediaRecorder.start();

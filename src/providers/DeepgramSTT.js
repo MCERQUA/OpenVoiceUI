@@ -41,6 +41,7 @@ class DeepgramSTT {
         this.vadThreshold = 25;         // FFT average amplitude threshold
         this.minSpeechMs = 300;         // Must sustain above threshold before counting
         this.maxRecordingMs = 45000;    // 45s max before auto-chunk
+        this.maxHoldMs = 300000;        // push-to-talk: longest hold (5 min)
         this.maxRecordingTimer = null;
         this.isSpeaking = false;
         this.stoppingRecorder = false;
@@ -255,7 +256,7 @@ class DeepgramSTT {
             } else if (!isSpeakingNow && !this.isSpeaking) {
                 this._speechStartTime = 0;
                 this._resumedSpeechStart = 0;
-            } else if (!isSpeakingNow && this.isSpeaking && !this.isProcessing && !this.stoppingRecorder) {
+            } else if (!isSpeakingNow && this.isSpeaking && !this.isProcessing && !this.stoppingRecorder && !this._pttHolding) {
                 this._resumedSpeechStart = 0;
                 if (!this.silenceTimer) {
                     this.silenceTimer = setTimeout(() => {
@@ -358,6 +359,12 @@ class DeepgramSTT {
         this.audioChunks = [];
         if (this.silenceTimer) { clearTimeout(this.silenceTimer); this.silenceTimer = null; }
         if (this.maxRecordingTimer) { clearTimeout(this.maxRecordingTimer); this.maxRecordingTimer = null; }
+        // Letting go ends the hold. While this timer stands, the cut for hands-free speech does not start;
+        // it only ends a hold whose release never arrives.
+        this.maxRecordingTimer = setTimeout(() => {
+            this.maxRecordingTimer = null;
+            if (this._pttHolding) this.pttRelease();
+        }, this.maxHoldMs);
 
         if (this.mediaRecorder && this.mediaRecorder.state === 'inactive') {
             this.mediaRecorder.start();
@@ -397,6 +404,7 @@ class DeepgramSTT {
         this.stoppingRecorder = false;
         this.hadSpeechInChunk = false;
         this.audioChunks = [];
+        if (this.maxRecordingTimer) { clearTimeout(this.maxRecordingTimer); this.maxRecordingTimer = null; }
 
         if (this.isListening && this.mediaRecorder && this.mediaRecorder.state === 'inactive') {
             this.mediaRecorder.start();
