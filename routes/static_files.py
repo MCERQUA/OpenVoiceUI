@@ -36,6 +36,7 @@ static_files_bp = Blueprint('static_files', __name__)
 
 from services import own_files
 from services.paths import APP_ROOT, SOUNDS_DIR, UPLOADS_DIR, KNOWN_FACES_DIR, STATIC_DIR
+from services.public_address import public_base_url
 from services.safe_open import Anchored, UnsafePath, send_file_beneath  # noqa: F401 (re-exported)
 from services.safe_open import atomic_write_beneath, lstat_beneath, read_beneath, rel_under
 from services import upload_gate
@@ -435,7 +436,7 @@ def upload_file():
     # Full public URL — the agent (and the index) always get the complete location.
     # url_full is the AGENT's copy (signed under enforce, see agent_upload_url); the index keeps
     # the bare URL because it outlives any signature.
-    url_full = f"https://{request.host}/uploads/{safe_name}"
+    url_full = f"{public_base_url()}/uploads/{safe_name}"
 
     result = {
         'original_name': original_name,
@@ -906,21 +907,6 @@ def _chunk_done_marker(chunk_dir: Path, upload_id: str) -> Path:
     return chunk_dir / f'{upload_id}.done.json'
 
 
-def public_base_url() -> str:
-    """The origin a third party / the owner can reach this instance on.
-
-    The request host when it is public; an internal caller (the agent on http://openvoiceui:5001)
-    gets OVU_PUBLIC_BASE_URL or https://<JAMBOT_TENANT>.jam-bot.com (same rule as
-    routes/conversation.py _public_upload_url)."""
-    from urllib.parse import urlsplit
-    host = urlsplit(request.host_url).hostname or ''
-    if '.' in host and host != '127.0.0.1' and not host.startswith('openvoiceui'):
-        return f"https://{request.host}"
-    tenant = os.getenv('JAMBOT_TENANT', '').strip()
-    return (os.getenv('OVU_PUBLIC_BASE_URL', '').strip()
-            or (f"https://{tenant}.jam-bot.com" if tenant else request.host_url)).rstrip('/')
-
-
 def agent_upload_url(rel_path: str, *, ttl=None, always_sign: bool = False, base_url: str | None = None) -> str:
     """The absolute URL of one upload as handed to the AGENT (SEC-062).
 
@@ -934,11 +920,11 @@ def agent_upload_url(rel_path: str, *, ttl=None, always_sign: bool = False, base
     always_sign=True is for a file under an always-private prefix (UPLOADS_PRIVATE_PREFIXES, e.g.
     voice-stories/): it is denied in EVERY mode once auth is required, so it is signed whenever auth
     is required. ttl overrides DEFAULT_TTL_SECONDS (the signer caps it); base_url overrides the
-    request host (an agent calling http://openvoiceui:5001 has no public host).
+    public address of this app (services/public_address.py).
     Fails open to the bare URL (logged) when the instance has no usable signing key, which is
     exactly today's behaviour. The UI's own display URL ('url', relative) is never signed: the
     logged-in owner's session already grants it."""
-    base = (base_url or f"https://{request.host}").rstrip('/')
+    base = (base_url or public_base_url()).rstrip('/')
     bare = f"{base}/uploads/{rel_path}"
     if not UPLOADS_REQUIRE_AUTH:
         return bare
@@ -1055,7 +1041,7 @@ def _chunk_finish(chunk_dir: Path, uid: str, partial: Path, done_marker: Path, m
             'path': str(dest),
             'filename': safe_name,
             'url': f'/uploads/{safe_name}',
-            'url_full': f"https://{request.host}/uploads/{safe_name}",
+            'url_full': f"{public_base_url()}/uploads/{safe_name}",
             'agent_path': f'workspace/uploads/{safe_name}',
             'file_size': int(meta['size']),
             'mime': mime,

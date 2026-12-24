@@ -5369,18 +5369,11 @@ def _clone_error_response(err, provider_id):
 def _public_upload_url(rel: str) -> str:
     """A link to /uploads/<rel> that an OUTSIDE service (fal.ai) can fetch.
 
-    The request host is used when it is public; an internal caller (the agent on
-    http://openvoiceui:5001) gets OVU_PUBLIC_BASE_URL or https://<JAMBOT_TENANT>.jam-bot.com.
+    On the public address of this app, also when the agent asks from inside (services/public_address.py).
     Signed (1 h) when UPLOADS_SIGNING_KEY is set, because uploads are private under
     UPLOADS_AUTH_MODE=enforce and an unsigned link answers 401 to the provider."""
-    from urllib.parse import urlsplit
-    host = urlsplit(request.host_url).hostname or ''
-    if '.' in host and host not in ('127.0.0.1',) and not host.startswith('openvoiceui'):
-        base = f"https://{request.host}"
-    else:
-        tenant = os.getenv('JAMBOT_TENANT', '').strip()
-        base = (os.getenv('OVU_PUBLIC_BASE_URL', '').strip()
-                or (f"https://{tenant}.jam-bot.com" if tenant else request.host_url)).rstrip('/')
+    from services.public_address import public_base_url
+    base = public_base_url()
     try:
         from services.upload_links import signed_url, signing_configured
         if signing_configured():
