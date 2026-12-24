@@ -62,6 +62,7 @@ Listen mode (`ModeSelector` and `ListenPanel` in `src/app.js`) writes down what 
 - `ModeManager.clawdbotMode.stt` is that object. The page makes a first one at once and replaces it in `ModeManager.attachSTT()`, as soon as the server has said which speech service is set. The first one is never started. Push-to-talk or Listen mode chosen before that begin with the right one. `window._sttInstance` can still be the first one, so do not start or stop that.
 - The wake word waits until Listen mode is over.
 - Chosen during a call, Listen mode writes down what is said until it is left; then the call hears the person again. A call that starts ends Listen mode.
+- On a phone a page or a panel may lie over it. It writes on, and the bar at the lower edge says "Listening": a tap shows the panel, another one what was in front (`src/ui/OneThing.js`).
 - When the assistant speaks, the microphone is shut and opens again with the end of its voice, as in a call.
 
 ### Wake Word

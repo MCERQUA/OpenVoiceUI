@@ -164,6 +164,11 @@ function draw() {
     button.chat.hidden = front !== 'page';
     button.chat.setAttribute('aria-pressed', String(chatUp));
     button.chat.classList.toggle('news', news);
+    // Listen mode writes on under whatever is in front: he sees that, and gets to it and back with one tap.
+    const listens = order.includes('listen') && order.filter((n) => named(n).alone).length > 1;
+    button.listens.hidden = !listens;
+    button.listens.setAttribute('aria-pressed', String(front === 'listen'));
+    bar.classList.toggle('full', listens);
     button.talk.hidden = front !== 'page' && !call;       // a call that runs can be ended from everywhere
     if (button.talk.textContent !== (call ? 'End' : 'Talk')) button.talk.textContent = call ? 'End' : 'Talk';
     button.talk.classList.toggle('ends', call);
@@ -185,6 +190,11 @@ function build() {
     add('close', 'Close', () => (narrow() ? close() : named('page').close()));
     add('pages', 'Pages', () => window.CanvasControl.showMenu());
     add('chat', 'Chat', () => (chatUp ? window.TranscriptPanel.hide() : window.TranscriptPanel.show()));
+    add('listens', 'Listening', () => {
+        const rest = order.filter((n) => n !== 'listen');
+        order = front === 'listen' ? ['listen', ...rest] : [...rest, 'listen'];
+        changed();
+    });
     add('talk', 'Talk', () => find('#call-button').click());                     // the button's own way in (camera check)
     document.body.appendChild(bar);
 }

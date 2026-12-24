@@ -372,6 +372,29 @@ check('a transcript he had closed is closed again after the page', async () => {
     assert.equal(a.w.CanvasControl.isVisible, false);
 });
 
+check('Listen mode writes on under whatever is in front: the bar says so, and one tap shows it or the page again', async () => {
+    for (const other of ['page', 'console', 'settings']) {
+        const a = open(), says = () => a.bar().includes('Listening');
+        await a.step(PANELS[other][0]);
+        assert.ok(!says(), 'it does not listen');
+        await a.step(PANELS.listen[0]);
+        assert.equal(a.front(), 'listen');
+        assert.ok(says(), 'the way back to the ' + other);
+        await a.press('Listening');
+        assert.deepEqual([a.front(), a.w.ModeSelector.currentMode], [other, 'listen']);
+        assert.ok(says());
+        await a.press('Listening');
+        assert.deepEqual([a.front(), PANELS[other][1](a.w)], ['listen', true]);
+        await a.press('Listening');
+        await a.press('Close');
+        assert.deepEqual([a.front(), a.bar()], ['listen', ['Close']], 'alone again: no button for what he sees');
+        await a.step(PANELS[other][0]);
+        await a.step((w) => w.ModeSelector.select('normal'));
+        assert.ok(!says(), 'it is over');
+        assert.equal(a.front(), other);
+    }
+});
+
 check('a line that needs him comes in front of the page, an ordinary one only lights the dot', async () => {
     const a = open();
     await a.step(PANELS.page[0]);

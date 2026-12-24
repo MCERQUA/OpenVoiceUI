@@ -3471,6 +3471,9 @@ body.ot-page .ot-bar { display: block; position: fixed; left: 62px; bottom: 8px;
 .ot-bar .ot-close { display: block; }
 .ot-bar .owner-btn.ends { background: #b42318; border-color: #b42318; color: #fff; font-weight: 600; }
 .ot-bar .owner-btn[aria-pressed="true"] { border-color: var(--blue-bright); }
+.ot-bar .ot-listens::before {
+    content: ''; display: inline-block; width: 9px; height: 9px; margin-right: 6px; border-radius: 50%; background: #ef4444;
+}
 .ot-bar .owner-btn.news { position: relative; }
 .ot-bar .owner-btn.news::after {
     content: ''; position: absolute; top: 6px; right: 6px;
@@ -3510,6 +3513,7 @@ body.ot-page .ot-bar { display: block; position: fixed; left: 62px; bottom: 8px;
         border-top: 1px solid var(--border-strong);
     }
     .ot-bar .owner-btn { display: block; flex: 1 1 0; min-width: 0; height: 44px; padding: 0 6px; }
+    .ot-bar.full .owner-btn { flex-basis: auto; }       /* five of them: each as wide as its word needs */
     .ot-bar .owner-btn[hidden] { display: none; }
     /* One Close is enough: the small crosses do the same as the bar. */
     .settings-close, .listen-close, .a2a-close, .ac-close, .fp-close, .irm-close { display: none !important; }
