@@ -76,6 +76,6 @@ def test_the_shader_hooks_all_landed(crt):
 
 def test_wired_and_versioned():
     eng, look, crt = ((MASCOT / f).read_text() for f in ("engine.js", "look.js", "crt.js"))
-    assert "from './crt.js?v=2'" in eng and "from './crt.js?v=2'" in look and "from './look.js?v=4'" in eng
+    assert "from './crt.js?v=3'" in eng and "from './crt.js?v=3'" in look and "from './look.js?v=5'" in eng
     assert "matrix3d" not in eng.split("const STYLE")[1], "the face is inside the glass, not a sheet behind it"
     assert not any(w in eng + look + crt for w in ("localStorage", "sessionStorage"))

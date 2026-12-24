@@ -10,7 +10,7 @@ import {
   Scene, Mesh, BoxGeometry, PlaneGeometry, MeshBasicMaterial, MeshStandardMaterial, Color, BackSide, RepeatWrapping, PMREMGenerator,
   HemisphereLight, DirectionalLight, PointLight, PCFShadowMap, CanvasTexture, FrontSide,
 } from './three-lite.min.js?v=2';
-import { hiddenScreen, agedPlastic } from './crt.js?v=2';
+import { hiddenScreen, agedPlastic } from './crt.js?v=3';
 
 /** the studio, as a pre-filtered environment map (made once, about 1 MB on the GPU) */
 export function studioEnv(renderer) {
