@@ -40,6 +40,11 @@ ENDPOINT_RATE_LIMITS = {
     'groq_stt':                      '60/minute',
     'local_stt':                     '60/minute',
     'external_stt':                  '60/minute',
+    # Google charges per call for these; the day value is what bounds the bill of a loop.
+    'maps.maps_directions':          '30/minute;200/day',
+    'maps.maps_geocode':             '30/minute;500/day',
+    'maps.maps_roof':                '20/minute;200/day',
+    'maps.maps_satellite':           '60/minute;500/day',
 }
 
 

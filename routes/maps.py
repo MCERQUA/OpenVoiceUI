@@ -28,8 +28,9 @@ as routes/fal.py.
 Key: GOOGLE_MAPS_API_KEY lives in <platform-dir>/.platform-keys.env, which is
 mounted into every openvoiceui container via env_file. Read at request time so
 a key rotation only needs a container restart, never a code change.
-GOOGLE_MAPS_BROWSER_KEY (optional) is a second key, limited to our own addresses and
-to the Maps JavaScript API. When it is set, /api/maps/config hands out that one.
+GOOGLE_MAPS_BROWSER_KEY (optional) is a second key, limited to our own addresses and to
+what pages use: the Maps JavaScript API, and Geocoding, Directions and Places where a page
+calls them itself. When it is set, /api/maps/config hands out that one.
 """
 import logging
 import math
@@ -234,6 +235,7 @@ def maps_directions():
 GEOCODE_URL = 'https://maps.googleapis.com/maps/api/geocode/json'
 ROOF_URL = 'https://solar.googleapis.com/v1/buildingInsights:findClosest'
 SATELLITE_URL = 'https://maps.googleapis.com/maps/api/staticmap'
+_PICTURES = ('image/png', 'image/jpeg', 'image/gif')
 _SIZE = re.compile(r'([0-9]{1,3})x([0-9]{1,3})', re.ASCII)
 
 
@@ -330,6 +332,6 @@ def maps_satellite():
         'center': f'{place[0]},{place[1]}', 'zoom': int(zoom), 'size': size.group(0),
         'scale': 2, 'maptype': 'satellite', 'key': key})
     kind = resp.headers.get('Content-Type', '') if resp is not None else ''
-    if resp is None or resp.status_code != 200 or not kind.startswith('image/'):
+    if resp is None or resp.status_code != 200 or kind.split(';')[0].strip() not in _PICTURES:
         return _bad_answer('the satellite picture', resp)
     return Response(resp.content, content_type=kind)
