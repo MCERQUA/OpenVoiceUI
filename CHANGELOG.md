@@ -7,6 +7,11 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 ## [Unreleased]
 
+- Saved keys and connected apps say what is true: a custom key, or a key no program loads yet, is shown as stored and
+  not in use; a key for an installed add-on that does not take it is no longer a normal save; a value with a line break
+  is refused on every way into a settings file; a key Supabase no longer knows reads as refused. An error detail beside an error code of
+  zero counts as an error. IPv6 addresses, short labels such as "[HD: ...]" in titles and links to pages with brackets
+  in their name stay usable, and a message on the connector page no longer covers the agent's notice.
 - Saved keys: when a key is stored but could not be written where the app or the agent loads it, the page says it is
   saved and not active yet (also after a reload), instead of reporting a normal save.
 - Connected apps: the agent is told which of the owner's connectors are on and how to use them, and which services a check

@@ -3343,7 +3343,7 @@ const Connections={
       const d=await r.json();
       if(d.ok){
         this._handleSaveSuccess(id, d, st);
-      }else{toast(d.error||'Failed','red');if(st) st.textContent='Error'}
+      }else{toast(d.message||d.error||'Failed','red');if(st) st.textContent='Error'}
     }catch(e){toast(e.message,'red');if(st) st.textContent='Error'}
   },
   async saveMulti(id,force){
@@ -3514,7 +3514,7 @@ const Connections={
         body:JSON.stringify({name,env_var,value})
       });
       const d=await r.json();
-      if(d.ok){toast(d.message||'Added','green');setTimeout(()=>this.load(),500)}
+      if(d.ok){toast(d.message||'Added',d.active===false?'yellow':'green');setTimeout(()=>this.load(),500)}
       else toast(d.error||'Failed','red');
     }catch(e){toast(e.message,'red')}
   }

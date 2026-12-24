@@ -230,8 +230,8 @@ def test_a_host_that_does_not_take_it_is_never_claimed_as_told(app, cut_off, sta
     assert d['told_host'] is False and d['message'] == NOT_ACTIVE and _row(app)['not_active'] == NOT_ACTIVE
 
 
-@pytest.mark.parametrize('cred', ['demo_file', 'demo_box'])
-def test_a_key_that_needs_no_env_file_gets_no_such_message(app, cut_off, cred):
+def test_a_key_that_needs_no_env_file_gets_no_such_message(app, cut_off):
+    cred = 'demo_box'                    # one that nothing loads at all: test_saved_keys_honest.py
     cut_off.token.write_text('t' * 64)
     d = cut_off.put(cred)
     assert 'active' not in d and 'no container restart needed' in d['message'] and cut_off.asked == []

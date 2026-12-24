@@ -1090,9 +1090,17 @@
                 el.setAttribute('role', 'status');
                 el.textContent = String(msg || '');
                 doc.body.appendChild(el);
+                this._liftToast();
                 setTimeout(() => {
                     if (el.parentNode) el.parentNode.removeChild(el);
                 }, 3000);
+            },
+
+            /** The agent's notice lies at the bottom too (18px up): a message sits above it, never on it. */
+            _liftToast() {
+                const toast = doc && doc.querySelector('.cm-toast');
+                const bar = doc && doc.getElementById('cc-notice');
+                if (toast) toast.style.bottom = bar && bar.offsetHeight ? (bar.offsetHeight + 26) + 'px' : '';
             }
         };
 

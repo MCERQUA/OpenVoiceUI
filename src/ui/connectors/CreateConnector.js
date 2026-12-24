@@ -267,6 +267,7 @@
                     if (look) this.openExplorer(null, 'connector:' + item.id);
                 };
                 doc.body.appendChild(bar);
+                this._liftToast();
             },
 
             // --- server -------------------------------------------------------------------
