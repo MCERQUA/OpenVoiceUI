@@ -68,7 +68,8 @@ an outside website too: only our own pages get the sign-in pass, and only they c
 test fails on an app.js without the change.
 
 tests/js/owner-problems-are-said.test.js covers what the app says when something does not work: a refused or
-missing microphone, an answer that does not come, a sign-in that could not be checked. It runs the real
+missing microphone, an answer that does not come, a sign-in that could not be checked. It also covers that a call and
+Listen mode go on while the microphone is gone, and that the card about it goes away by itself. It runs the real
 conversation class, mode manager, transcript and buttons over a small page (app-harness.js, mini-dom.js). It fails
 on an app.js without the change.
 

@@ -260,8 +260,9 @@ const ended = (a) => {
     assert.equal(a.dots(), 0);
     assert.equal(a.doc.getElementById('error-message').classList.contains('visible'), false, '"One moment..." is not true here');
 };
-for (const [mic, words] of [['denied', CARD], ['missing', /No microphone was found\. Connect one/], ['nosr', /This browser cannot turn speech into words\. Open this page in Chrome, or type below/]]) {
-    check(`call, microphone ${mic}: the call ends and one card stays`, async () => {
+for (const [mic, words] of [['denied', CARD], ['missing', /No microphone was found\. Connect one/],
+    ['broken', /The microphone did not start\. Try again, or type below/], ['nosr', /This browser cannot turn speech into words\. Open this page in Chrome, or type below/]]) {
+    check(`microphone ${mic}: the call does not begin, the button says Talk again and one card stays`, async () => {
         const a = makeApp({ mic });
         a.w.TranscriptPanel.hide();
         await a.tapTalk();
@@ -302,22 +303,157 @@ check('Try again after allowing it: the call runs, the card is gone, and the rec
     assert.equal(a.cm._voiceActive, true);
 });
 
-check('a running call gets over single microphone errors; trouble that stays ends it (audio-capture too)', async () => {
+// a call that is on (ptt: with push-to-talk on); trouble: from now on every start of the recognizer fails
+const inCall = async ({ ptt = false, ...opts } = {}) => {
+    const a = makeApp(opts);
+    a.answers = [ANSWER];
+    if (ptt) a.w.PTTButton._setPTT(true);
+    await a.tapTalk(); await a.advance(5000);
+    return a;
+};
+const trouble = (a, error) => { a.speechError = error; a.stt.recognition.stop(); };
+const goesOn = (a, why) => assert.deepEqual([a.cm._voiceActive, a.lit(), a.stt.isListening], [true, true, true], `call on, button lit, listening: ${why}`);
+
+check('a running call gets over single microphone errors, however many there are in a long call', async () => {
     for (const err of ['audio-capture', 'not-allowed']) {
-        const a = makeApp();
-        a.answers = [ANSWER];
-        await a.tapTalk(); await a.advance(5000);
-        a.stt.recognition.onerror({ error: err });
-        await a.advance(60000);
-        a.stt.recognition.onerror({ error: err });
-        await a.advance(1000);
-        assert.deepEqual([a.cards().length, a.cm._voiceActive, a.lit()], [0, true, true], err + ' once must not end a call');
-        a.speechError = err;
-        a.stt.recognition.stop();
-        await a.advance(8000);
-        assert.equal(a.cards().length, 1, err + ' again and again: no card');
-        ended(a);
+        const a = await inCall();
+        for (const ms of [6500, 6500, 6500, 6500, 6500, 3000, 9000]) {      // the last two follow each other more quickly
+            a.stt.recognition.onerror({ error: err });
+            for (let t = 0; t < ms; t += 500) {
+                await a.advance(500);
+                assert.deepEqual(a.cards(), [], err);
+            }
+            goesOn(a, err);
+        }
     }
+});
+
+check('no microphone for a while during a call: a card says why, the call goes on, and the card goes by itself', async () => {
+    for (const [err, words] of [['audio-capture', /No microphone was found\. I keep trying/], ['not-allowed', /Allow the microphone for this page, then tap Try again/],
+        ['service-not-allowed', /does not let this page use speech/]]) {
+        const a = await inCall(), made = a.recognizers.length;
+        a.errorAfter = err === 'audio-capture' ? 900 : 30;      // it seems to be open for a moment each time
+        trouble(a, err);
+        await a.advance(1500);
+        assert.deepEqual(a.cards(), [], 'a short break is not worth a word');
+        await a.advance(3500);
+        for (let s = 5; s < 15; s++) {
+            assert.equal(a.cards().length, 1, `${err}, second ${s}`);
+            goesOn(a, err);
+            await a.advance(1000);
+        }
+        assert.match(a.cards()[0], words);
+        assert.equal(!!a.button('Try again'), err === 'not-allowed', 'Try again: only where he has to allow something');
+        assert.doesNotMatch(a.cards()[0], /tap Talk/, 'that would end the call');
+        plain(a.cards()[0]);
+        a.speechError = null;
+        await a.advance(4000);
+        assert.deepEqual(a.cards(), [], 'the microphone is back, the card is still there');
+        a.say('hello again');
+        await a.advance(3000);
+        assert.deepEqual(a.sent(), ['hello again']);
+        goesOn(a, err);
+        assert.equal(a.recognizers.length, made);
+    }
+});
+
+check('he closes that card: it does not come back for the same trouble, and it goes with the call', async () => {
+    const a = await inCall();
+    trouble(a, 'audio-capture');
+    await a.advance(5000);
+    a.button('Type instead').click();
+    await a.advance(20000);
+    assert.deepEqual(a.cards(), []);
+    goesOn(a, 'closed');
+    a.speechError = null;
+    await a.advance(5000);
+    trouble(a, 'audio-capture');
+    await a.advance(5000);
+    assert.equal(a.cards().length, 1, 'new trouble');
+    a.w.ModeManager.endCall();
+    assert.deepEqual(a.cards(), [], 'nobody keeps trying any more');
+    ended(a);
+});
+
+check('listen mode goes on without a microphone as well', async () => {
+    const a = makeApp(), heard = [];
+    a.w.ListenPanel.addFinal = (text) => heard.push(text);
+    a.w.ModeSelector.select('listen');
+    await a.advance(1000);
+    trouble(a, 'audio-capture');
+    await a.advance(8000);
+    assert.match(a.cards().join('|'), /^I can't hear you right now\. No microphone was found/);
+    assert.deepEqual([a.w.ModeSelector.currentMode, a.stt.isListening], ['listen', true]);
+    a.speechError = null;
+    await a.advance(4000);
+    assert.deepEqual(a.cards(), []);
+    a.say('two by four');
+    await a.advance(3000);
+    assert.deepEqual(heard, ['two by four']);
+});
+
+check('the button is held in a call and there is no microphone: said at once, the call goes on, the next hold works', async () => {
+    const a = await inCall({ ptt: true });
+    a.speechError = 'audio-capture';
+    a.w.PTTButton._activateMic();
+    await a.advance(100);
+    const button = a.button('Type instead');
+    await a.advance(1500);
+    assert.ok(button && a.button('Type instead') === button, 'the card is drawn again and again while he holds');
+    a.w.PTTButton._releaseMic();
+    await a.advance(5000);
+    assert.deepEqual(a.cards(), ["I can't hear you yet. No microphone was found. Connect one, then hold the button again. Or type below."]);
+    assert.deepEqual([a.cm._voiceActive, a.lit()], [true, true]);
+    a.speechError = null;
+    a.w.PTTButton._activateMic();
+    await a.advance(300);
+    a.say('send it to bob');
+    await a.advance(700);
+    a.w.PTTButton._releaseMic();
+    await a.advance(3000);
+    assert.deepEqual([a.sent(), a.cards()], [['send it to bob'], []]);
+});
+
+check('push-to-talk is switched off in a call and the microphone does not open: it keeps trying until it does', async () => {
+    for (const [mic, words, permission] of [['missing', /No microphone was found\. I keep trying/], ['broken', /does not answer\. I keep trying/],
+        ['taken', /Another app may be using the microphone\. I keep trying/, 'granted']]) {
+        const a = await inCall({ ptt: true, permission });
+        a.mic = mic;
+        a.w.PTTButton._setPTT(false);
+        await a.advance(6000);
+        assert.equal(a.cards().length, 1, mic);
+        assert.match(a.cards()[0], words);
+        assert.deepEqual([a.cm._voiceActive, a.lit()], [true, true], mic);
+        const { mediaDevices } = a.w.navigator, open = mediaDevices.getUserMedia;
+        let asked = 0;
+        mediaDevices.getUserMedia = () => new Promise((ok) => { asked++; a.w.setTimeout(() => ok({ getTracks: () => [{ stop() {} }] }), 5000); });
+        a.mic = 'ok';
+        await a.advance(6000);
+        assert.ok(asked <= 1, `${mic}: asked ${asked} times while the browser had not answered yet`);
+        mediaDevices.getUserMedia = open;
+        await a.advance(3000);
+        assert.deepEqual(a.cards(), [], mic);
+        goesOn(a, mic);
+    }
+});
+
+check('the same, and the microphone is not allowed: the browser is asked again only when he says so', async () => {
+    const a = await inCall({ ptt: true });
+    a.mic = 'denied';
+    a.w.PTTButton._setPTT(false);
+    await a.advance(1000);
+    const asked = a.gum;
+    await a.advance(20000);
+    assert.equal(a.gum, asked);
+    assert.deepEqual(a.cards(), ["I can't hear you right now. Allow the microphone for this page, then tap Try again. Or type below."]);
+    a.button('Try again').click();
+    await a.advance(1000);
+    assert.deepEqual([a.gum, a.cards().length], [asked + 1, 1], 'still not allowed: the card comes back');
+    a.mic = 'ok';
+    a.button('Try again').click();
+    await a.advance(5000);
+    assert.deepEqual(a.cards(), []);
+    goesOn(a, 'allowed now');
 });
 
 check('the speech service does not answer: said once, the call goes on trying', async () => {

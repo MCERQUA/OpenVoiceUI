@@ -54,7 +54,7 @@ class WebSpeechSTT {
         this._pttRestoreMuted = false;   // what _micMuted goes back to after the hold
         this._interim = '';              // the words that are not final yet
         this._running = false;           // from start() to `end`
-        this._failed = false;            // it stopped because of an error
+        this._refused = false;           // the browser did not allow it the last time
 
         // Keep mic stream alive during active listening (critical on iOS —
         // releasing and re-acquiring the stream can re-trigger permission prompts)
@@ -148,7 +148,7 @@ class WebSpeechSTT {
                 console.log('STT:', event.error, '(normal, will auto-restart)');
                 return;
             }
-            this._failed = true;
+            this._refused = event.error === 'not-allowed' || event.error === 'service-not-allowed';
             if (event.error === 'audio-capture') {
                 console.error('STT: audio-capture — microphone hardware unavailable');
                 _reportSTTError('audio-capture', 'Microphone hardware unavailable', 'stt');
@@ -165,8 +165,8 @@ class WebSpeechSTT {
             if (this._pttHolding) this._keepRest();
             this._pttHandOver();   // let go before: now everything he said is there
             // Listen on: always in a hands-free call, else while the button is held (a phone's recogniser stops
-            // after every pause). A failed hold is not tried again and again: the app says why.
-            const wanted = () => (this._pttHolding && !this._failed)
+            // after every pause). A hold that is not allowed is not tried again: the browser could ask him each time.
+            const wanted = () => (this._pttHolding && !this._refused)
                 || (this.isListening && !this.isProcessing && !this._micMuted);
             if (wanted()) setTimeout(() => { if (wanted()) this._run(); }, _isIOS ? 500 : 300);
         };
@@ -180,7 +180,7 @@ class WebSpeechSTT {
         try {
             this.recognition.start();
             this._running = true;
-            this._failed = false;
+            this._refused = false;
         } catch (e) {}
     }
 

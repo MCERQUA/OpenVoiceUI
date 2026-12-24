@@ -4325,6 +4325,11 @@ connectAiradio();
                 // What he is saying: the words so far, and whether they are on the screen.
                 this._heard = { text: '', shown: false };
 
+                // The microphone: its last error, and while a call or listen mode goes on without it, what is wrong.
+                this._micErrorAt = 0;
+                this._micTrouble = this._micWatch = null;
+                this._openingMic = false;
+
                 // Use shared STT instance instead of creating a new one
                 // This prevents conflicts with VoiceConversation's STT
                 this.stt = sharedSTT || new WebSpeechSTT();
@@ -4346,7 +4351,7 @@ connectAiradio();
                     onListening: () => {},
                     onMessage: (role, text) => {},
                     onError: (error) => {},
-                    onMicProblem: (kind) => {}   // he cannot be heard: kinds in src/ui/OwnerNotice.js
+                    onMicProblem: (kind, running) => {}   // he cannot be heard: kinds in src/ui/OwnerNotice.js
                 };
             }
 
@@ -4735,8 +4740,8 @@ connectAiradio();
                 this._startingSession = false;
             }
 
-            // The microphone did not open for this call. Muted by push-to-talk is meant that way (it opens
-            // while the button is held). Anything else ends the call and is said on the screen.
+            // The microphone did not open, so this call has not begun. Muted by push-to-talk is meant that way (it
+            // opens while the button is held). Anything else is said on the screen, and the button says Talk again.
             _callWithoutMic() {
                 const stt = this.stt;
                 if (window.PTTButton?.pttMode || stt?._micMuted || stt?._fallback?._micMuted) {
@@ -4755,8 +4760,8 @@ connectAiradio();
             }
 
             // The speech provider reports trouble. What it means for the owner is decided here, once, for a
-            // call, push-to-talk and listen mode. The recognizer is never destroyed or made anew here: a
-            // problem that ends the call only stops it.
+            // call, push-to-talk and listen mode. The recognizer is never destroyed or made anew here. A call or
+            // listen mode that is on never ends because of the microphone; only one that could not begin is taken back.
             _onSpeechError(error) {
                 console.error('STT error:', error);
                 const stt = this.stt;
@@ -4769,22 +4774,54 @@ connectAiradio();
                 }
                 if (!kind && error !== 'network') return;
                 this._speechKind = kind || this._speechKind;
+                const now = this._micErrorAt = Date.now(), holding = this._holding();
                 // While it listens, the recognizer starts itself again after every stop (that loop is normal) and
-                // gets over single errors. Only trouble that stays counts: three times within 6 seconds. A start
-                // or a push-to-talk press that failed gets no second try, so that is said at once.
-                if (stt?.isListening && !this._holding()) {
-                    const now = Date.now();
+                // gets over single errors. Only trouble that stays counts: three times within 6 seconds, and longer
+                // than a headset takes to connect. While he holds the button he speaks now, so he is told at once.
+                if (stt?.isListening && !holding) {
                     this._speechErrors = (this._speechErrors || []).filter((t) => now - t < 6000).concat(now);
-                    if (this._speechErrors.length < 3) return;
+                    if (this._speechErrors.length < 3 || now - this._speechErrors[0] < 2500) return;
                     this._speechErrors = [];
                 }
-                if (kind) {
+                if (kind && !holding && (stt?.isListening || this._voiceActive)) {
+                    this._keepTrying(kind);
+                } else if (kind) {
                     this.callbacks.onMicProblem?.(kind);
                 } else if (!this._speechNoted) {
                     this._speechNoted = true;   // once per call; it keeps trying by itself
                     this.addSystemMessage('I can\'t hear you right now. The speech service does not answer. I keep trying. You can type below.',
                         { key: 'speech', open: true });
                 }
+            }
+
+            // The microphone is gone while a call or listen mode is on. Both go on, and so do the tries: the
+            // recogniser's own, or _openMic. He is told once what is wrong.
+            async _keepTrying(kind) {
+                if (this._micTrouble?.kind === kind) return;
+                const trouble = this._micTrouble = { kind, reason: kind };
+                if (!this._micWatch) this._micWatch = setInterval(() => this._lookAtMic(), 1000);
+                trouble.reason = await window.OwnerNotice.micReason(kind);
+                if (this._micTrouble === trouble) this.callbacks.onMicProblem?.(trouble.reason, true);
+            }
+
+            // The card goes by itself: when the microphone has been open for two seconds without an error, and when
+            // nobody waits to be heard any more.
+            _lookAtMic() {
+                const ear = this._ear();
+                const open = (ear?._running ?? ear?.isListening) && Date.now() - this._micErrorAt > 2000;
+                if (this._wantsMic() && !open) {
+                    if (!this.stt.isListening && this._micTrouble?.reason !== 'refused') this._openMic();
+                    return;
+                }
+                clearInterval(this._micWatch);
+                this._micWatch = this._micTrouble = null;
+                window.OwnerNotice?.hideMicCard();
+            }
+
+            // His own "Try again": now the browser may ask him.
+            tryMicAgain() {
+                this._micTrouble = null;
+                this._openMic();
             }
 
             // Does somebody expect to be heard now without holding a button? In a call and in listen mode.
@@ -4796,7 +4833,13 @@ connectAiradio();
             // push-to-talk on. Not while the voice sounds: the end of the voice does it then.
             async _openMic() {
                 const stt = this.stt;
-                if (this._wantsMic() && !stt.isListening && await stt.start() && !this._wantsMic()) return stt.stop();
+                if (this._wantsMic() && !stt.isListening && !this._openingMic) {
+                    this._openingMic = true;                                    // the browser may be asking him
+                    const ok = await stt.start().catch(() => false);
+                    this._openingMic = false;
+                    if (ok && !this._wantsMic()) return stt.stop();
+                    if (!ok && this._wantsMic() && !this._micTrouble) this._keepTrying('unknown');
+                }
                 if (this._ttsPlaying) stt.mute?.();
             }
 
@@ -4912,6 +4955,7 @@ connectAiradio();
                     this.stt.stop();
                     console.log('Voice input stopped');
                 }
+                if (this._micWatch) this._lookAtMic();   // it no longer keeps trying: the card goes too
 
                 // Resume wake word detector after stopping voice input
                 if (this.restartWakeAfter && window.wakeDetector && window.wakeDetector.isSupported()) {
@@ -5164,6 +5208,7 @@ connectAiradio();
 
             async sendMessage(text, opts = {}) {
                 if (!text || !text.trim()) return;
+                if (opts.spoken) window.OwnerNotice?.hideMicCard();   // he can be heard
                 // Unlock Web Audio on the user's send gesture so typed-chat TTS plays
                 // through the normal speaker path even when a voice call isn't active.
                 this._unlockAudio();
@@ -7097,10 +7142,10 @@ connectAiradio();
                         FaceModule.setMood('sad');
                         setTimeout(() => FaceModule.setMood('neutral'), 2000);
                     },
-                    onMicProblem: (kind) => {
-                        const inCall = this.clawdbotMode._voiceActive;
-                        this.micProblem(kind, window.PTTButton?._standalone ? 'ptt'
-                            : !inCall && window.ModeSelector?.currentMode === 'listen' ? 'listen' : 'call');
+                    onMicProblem: (kind, running) => {
+                        const cm = this.clawdbotMode;
+                        this.micProblem(kind, running ? 'running' : window.PTTButton?._standalone || cm._holding() ? 'ptt'
+                            : !cm._voiceActive && window.ModeSelector?.currentMode === 'listen' ? 'listen' : 'call');
                     }
                 });
             },
@@ -7279,8 +7324,8 @@ connectAiradio();
                 window.BigHeadFace?.setThinking(false);
             },
 
-            // He cannot be heard. End what was started and say so on a card that stays until he taps it.
-            // source: what he wanted to do ('call', 'ptt', 'listen', 'wake').
+            // He cannot be heard, and a card says so. source: what he wanted to do ('call', 'ptt', 'listen', 'wake')
+            // and could not even begin, so a call or listen mode is taken back. 'running': it is on and goes on.
             async micProblem(kind, source = 'call') {
                 if (source === 'call') {
                     this.endCall();
@@ -7288,12 +7333,14 @@ connectAiradio();
                 } else if (source === 'listen') {
                     window.ModeSelector?.select('normal');
                 }
+                if (window.OwnerNotice.micCardShown(kind, source)) return;   // he knows (a hold tries several times a second)
                 TranscriptPanel.show();   // the card says "type below"
                 const retry = {
                     call: () => document.getElementById('call-button')?.click(),   // the button's own way in (camera check)
                     wake: () => window.toggleWakeWord(),
                     listen: () => window.ModeSelector?.select('listen'),
                     ptt: () => this._checkMic(),
+                    running: () => this.clawdbotMode.tryMicAgain(),
                 }[source];
                 const show = (k) => window.OwnerNotice.showMicCard(k, {
                     source, onRetry: retry,
@@ -7301,6 +7348,7 @@ connectAiradio();
                 });
                 const no = this._micCards = (this._micCards || 0) + 1;
                 show(kind);
+                if (source === 'running') return;   // _keepTrying has asked for the real reason already
                 const real = await window.OwnerNotice.micReason(kind);
                 if (real !== kind && no === this._micCards && window.OwnerNotice.micCardShown()) show(real);
             },

@@ -59,7 +59,8 @@ const quiet = () => new Proxy({}, { get: (t, k) => (k in t ? t[k] : () => undefi
 
 const named = (name) => Object.assign(new Error(name), { name });
 
-// mic: ok | denied | missing | taken | nosr (no speech recognition in this browser)
+// mic: ok | denied | missing | taken | broken (it does not start and gives no reason) | nosr (no speech recognition
+// in this browser). app.mic and app.speechError change it while the app runs; app.errorAfter: ms until that error comes.
 // html: more of the page; browser: more of the browser (history, matchMedia ...); pieces(run): more of the app
 function makeApp({ mic = 'ok', online = true, permission = 'prompt', profile = {}, html = '', browser = {}, pieces = () => {} } = {}) {
     const doc = makeDocument(PAGE + html);
@@ -91,9 +92,10 @@ function makeApp({ mic = 'ok', online = true, permission = 'prompt', profile = {
         constructor() { app.recognizers.push(this); this.starts = 0; this.on = false; }
         start() {
             if (this.on) throw named('InvalidStateError');
+            if (app.mic === 'broken') throw named('UnknownError');
             this.starts++; this.on = true;
             const err = app.speechError || (app.mic === 'denied' ? 'not-allowed' : null);
-            if (err) setT(() => { this.on = false; this.onerror?.({ error: err }); this.onend?.(); }, 30);
+            if (err) setT(() => { this.on = false; this.onerror?.({ error: err }); this.onend?.(); }, app.errorAfter || 30);
         }
         stop() { if (this.on) { this.on = false; setT(() => this.onend?.(), 10); } }
         abort() { this.stop(); }

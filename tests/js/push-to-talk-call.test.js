@@ -261,6 +261,20 @@ check('without a call: the message goes, and the microphone is given back', asyn
     assert.strictEqual(r.recognizers.length, 2);
 });
 
+check('the microphone drops out for a moment while he holds: what he says after it is heard', async () => {
+    const r = await inCall();
+    r.trouble = 'audio-capture';
+    r.w.PTTButton._activateMic();
+    await r.app.advance(700);
+    r.trouble = null;
+    await r.app.advance(500);
+    r.says('send it to bob');
+    await r.app.advance(1000);
+    r.w.PTTButton._releaseMic();
+    await r.app.advance(5000);
+    assert.deepStrictEqual(r.app.sent(), ['send it to bob']);
+});
+
 check('a hold that the microphone refuses is not tried again and again', async () => {
     const r = room();
     r.trouble = 'not-allowed';

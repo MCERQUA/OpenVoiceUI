@@ -26,7 +26,24 @@ const AGAIN = {
 
 const isApple = () => typeof navigator !== 'undefined' && /iPad|iPhone|iPod/.test(navigator.userAgent || '');
 
+// A call or listen mode that is on goes on, and the app tries the microphone again and again: he is asked only for
+// what the app cannot do itself. The card goes away as soon as he can be heard again.
+function runningText(kind, apple) {
+    const now = "I can't hear you right now.";
+    switch (kind) {
+        case 'refused': return `${now} Allow the microphone for this page, then tap Try again. Or type below.`;
+        case 'missing': return `${now} No microphone was found. I keep trying. Connect one, or type below.`;
+        case 'taken': return `${now} Another app may be using the microphone. I keep trying. Close it, or type below.`;
+        case 'service': return apple
+            ? `${now} The phone does not let this page use speech. Turn on Siri and Dictation in Settings, or type below.`
+            : `${now} The browser does not let this page use speech. I keep trying. You can type below.`;
+        default: return `${now} The microphone does not answer. I keep trying. You can type below.`;
+    }
+}
+
+// source: what he wanted to do and could not even begin ('call', 'ptt', 'wake', 'listen'), or 'running'
 export function micText(kind, source = 'call', apple = isApple()) {
+    if (source === 'running') return runningText(kind, apple);
     const again = AGAIN[source] || AGAIN.call;
     const browser = apple ? 'Safari' : 'Chrome';
     switch (kind) {
@@ -41,8 +58,9 @@ export function micText(kind, source = 'call', apple = isApple()) {
     }
 }
 
-// Asking the same browser again cannot help when it has no speech at all.
-export const micCanRetry = (kind) => kind !== 'unsupported';
+// Asking the same browser again cannot help when it has no speech at all. What is on tries by itself; only a
+// permission has to come from him.
+export const micCanRetry = (kind, source = 'call') => kind !== 'unsupported' && (source !== 'running' || kind === 'refused');
 
 // Some providers say "not allowed" for every failure. Where the browser says the page IS allowed, ask it once for the
 // real reason (that cannot open a question to the owner). Otherwise the first answer stands.
@@ -72,6 +90,7 @@ export function showMicCard(kind, { source = 'call', onRetry = null, onType = nu
         card.setAttribute('role', 'alert');
         document.body.appendChild(card);
     }
+    card.setAttribute('data-about', `${kind} ${source}`);
     card.textContent = '';
     const text = document.createElement('p');
     text.className = 'owner-card-text';
@@ -87,7 +106,7 @@ export function showMicCard(kind, { source = 'call', onRetry = null, onType = nu
         b.addEventListener('click', () => { hideMicCard(); run?.(); });
         row.appendChild(b);
     };
-    if (onRetry && micCanRetry(kind)) button('Try again', 'primary', onRetry);
+    if (onRetry && micCanRetry(kind, source)) button('Try again', 'primary', onRetry);
     button('Type instead', '', onType);
     card.appendChild(row);
     return card;
@@ -97,7 +116,11 @@ export function hideMicCard() {
     document.getElementById(CARD)?.remove();
 }
 
-export const micCardShown = () => !!document.getElementById(CARD);
+// Is there a card; with kind and source: does it say just this?
+export function micCardShown(kind = null, source = 'call') {
+    const card = document.getElementById(CARD);
+    return !!card && (!kind || card.getAttribute('data-about') === `${kind} ${source}`);
+}
 
 // ── An answer that did not come ────────────────────────────────────────────────────────────────────────────
 

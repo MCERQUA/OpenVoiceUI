@@ -214,3 +214,9 @@ Several parts of `app.js` apply monkey-patches to `stt.recognition` (for PTT int
 ### Error Reporting
 
 Real STT errors (not `no-speech` or `aborted`, which are normal Chrome behavior) are reported to `/api/stt-events` for server-side session monitoring. This enables tracking of microphone hardware failures and other issues across sessions.
+
+What the person sees (`_onSpeechError` and `_keepTrying` in `src/app.js`, the words in `src/ui/OwnerNotice.js`):
+
+- **A call or Listen mode that is on goes on.** The recogniser starts itself again after every stop, so a single error, or a break of a second or two while a headset connects, is not worth a word. After three errors within six seconds that last at least 2.5 seconds, a card says what is wrong and that the app keeps trying. The card goes away by itself: when the microphone has been open for two seconds without an error, when the person has been heard, or when the call ends. Only a permission has to come from the person: the browser is then asked again when he taps "Try again", never by itself.
+- **A call or Listen mode that could not begin is taken back.** The card says why, and the button says Talk again.
+- **A push-to-talk hold that does not work is said at once**, with "hold the button again". The call goes on.
