@@ -166,8 +166,7 @@ def registry_checkin():
 
         var msgEl = document.getElementById('status-msg');
 
-        // What is shown is always set as text or as a link's address, never as markup: parts of it come from the
-        // address line and from the registry's answer.
+        // Everything shown is set as text or as a link's address.
         function part(tag, cls, text) {{
             var e = document.createElement(tag);
             if (cls) e.className = cls;

@@ -1,7 +1,6 @@
-"""The install check-in page shows what it was given as text: nothing in it is ever read as markup.
+"""The install check-in page sets its texts as text and its return address as a link's address.
 
-Its return address comes from the address line and its error text from the registry's answer. The page's own script is run
-here in node with a stand-in page that records what the script puts where.
+The page's own script is run here in node with a stand-in page that records what the script puts where.
 """
 import json
 import re
