@@ -173,7 +173,7 @@ def lint_page(page_id):
     if denied:
         return denied
     from services.paths import CANVAS_PAGES_DIR
-    safe = ''.join(c for c in page_id if c.isalnum() or c in '-_')
+    safe = ''.join(c for c in page_id if c.isalnum() or c in '-_[]')
     path = CANVAS_PAGES_DIR / f'{safe}.html'
     if not path.exists():
         return jsonify({'error': 'page not found'}), 404

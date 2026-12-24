@@ -78,6 +78,30 @@ const form = (id, digest, values) => {
 const settle = () => new Promise((go) => setTimeout(go, 30));
 
 async function run() {
+  // ---- the two notices at the bottom of the page do not lie on each other ----
+  {
+    const n = setup([]);
+    const lift = () => n.ctrl._liftToast && n.ctrl._liftToast();
+    let shown = { style: {} };
+    n.doc.querySelector = (sel) => (sel === '.cm-toast' ? shown : null);
+    n.els['cc-notice'] = { offsetHeight: 90, parentNode: null };      // the agent's notice is up, 18px from the bottom
+    lift();
+    check('a message stands above the notice, not on it', parseInt(shown.style.bottom, 10) >= 18 + 90, shown.style.bottom);
+    delete n.els['cc-notice'];
+    shown.style.bottom = '999px';
+    lift();
+    check('with no notice the message is where it always was', shown.style.bottom === '', shown.style.bottom);
+    n.doc.createElement = () => ({ style: {}, setAttribute() {} });
+    n.doc.body.appendChild = (el) => {
+      if (el.id === 'cc-notice') { el.offsetHeight = 70; n.els['cc-notice'] = el; } else shown = el;
+    };
+    n.ctrl._ccNotice({ id: 'cx_order_desk', name: 'Order Desk' });
+    check('a notice that comes later moves the message up', parseInt(shown.style.bottom, 10) >= 18 + 70, shown.style.bottom);
+    shown = null;
+    n.ctrl._toast('Removed.');
+    check('a message that comes later starts above the notice', !!shown && parseInt(shown.style.bottom, 10) >= 18 + 70, shown && shown.style.bottom);
+  }
+
   // ---- the button ----
   let t = setup([]);
   await t.ctrl.refresh({ silent: true });
@@ -188,7 +212,7 @@ async function run() {
   check('the key page sends the key with the digest on screen and its page token, to its own route',
     posts[0].url === '/keys/connector/cx_order_desk/confirm' && JSON.parse(posts[0].o.body).key === KEY && JSON.parse(posts[0].o.body).digest === 'd1' &&
     posts[0].o.headers['X-JB-Staff-Surface'] === 'page-token' && bootEl.gone === true);
-  check('and shows the result, without the key', /The key was refused/.test(pageEl.innerHTML) && !pageEl.innerHTML.includes(KEY) && kf.fields[0].value === '' &&
+  check('and shows the result, without the key', /The test did not pass/.test(pageEl.innerHTML) && !pageEl.innerHTML.includes(KEY) && kf.fields[0].value === '' &&
     !/role="alert"/.test(pageEl.innerHTML));
 
   onWin.resize();
