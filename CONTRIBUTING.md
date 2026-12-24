@@ -62,6 +62,10 @@ venv/bin/pip install pytest
 venv/bin/python3 -m pytest tests/ -q
 ```
 
+CI runs the same files in parts at the same time (`.github/workflows/tests.yml`); the required check
+`test` is green only when every part succeeded. A new test file is picked up by itself. To even out the
+parts again, take the measured times from a full run: `python3 tools/ci/split_tests.py renew <run number>`.
+
 Run the suite in a clean environment. An exported `CLERK_PUBLISHABLE_KEY` switches the app into
 authenticated mode and makes the route tests fail with 401:
 
