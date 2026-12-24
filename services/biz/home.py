@@ -79,6 +79,10 @@ def _section(name, reason, counts, verdict='ok', **extra):
 
 
 def _plan(payload):
+    if payload['next'] is None:          # the course answered that this business has none yet
+        _require(payload['counts'] == {})
+        return hub.section('course', state='empty', verdict='unknown', reason='No course is set up for this business',
+                           counts={}, source='snapshot')
     counts = _counts(payload, 'awaiting_client')
     plan = payload['next']
     _require(isinstance(plan, dict) and set(plan) == {'progress', 'client_actions', 'recent_events'})
@@ -259,6 +263,35 @@ def _money_review(conn, section):
                        reason=f'Check the balance on {review} invoice{"s" if review != 1 else ""}')
 
 
+# Counts the menu needs: a page backed by one of these stands in front only when it holds something.
+_MENU_COUNTS = (('money', 'cost_entries', 'cost_entry'), ('money', 'tax_filings', 'tax_filing'),
+                ('jobs', 'events', 'event'), ('team', 'messages', 'team_message'),
+                ('team', 'time_entries', 'time_entry'))
+
+
+def _support_from_slice(store, records):
+    """Home counts the same requests the Support page lists. With nothing published, the business's own ticket
+    records stand; a list that is there but cannot be trusted is unknown, never zero."""
+    from services.biz import support_tickets
+    status, payload, _ = support_tickets.read_support_tickets(store)
+    if status == 'missing':
+        return records
+    if status != 'ok':
+        return hub.section('support', state='unreachable', verdict='unknown', source='business',
+                           reason='Support requests could not be read')
+    counts = dict(payload['counts'])
+    total, waiting = counts['total'], counts['open']
+    return hub.section('support', state='live' if total else 'empty', source='business', counts=counts,
+                       verdict='unknown' if not total else 'warn' if waiting else 'ok',
+                       reason=f'{waiting} open requests' if total else 'No records yet',
+                       last_activity=_clock_or_none(payload.get('as_of')))
+
+
+def _clock_or_none(value):
+    dt = hub._parse_ts(value) if value else None
+    return dt.astimezone(timezone.utc).strftime(CLOCK) if dt else None
+
+
 def populate(conn, store, sections, now, *, sandbox=None):
     customers = sections['customers']
     suppliers = hub._count_where(conn, 'contact', "json_extract(data, '$.type') IN ('vendor','supplier')")
@@ -267,9 +300,12 @@ def populate(conn, store, sections, now, *, sandbox=None):
         customers['counts'].update(customers=count, suppliers=suppliers)
         customers['reason'] = f'{count} customer records, excluding {suppliers} supplier or vendor records'
     _money_review(conn, sections['money'])
+    for name, field, collection in _MENU_COUNTS:
+        sections[name]['counts'][field] = hub._live(conn, collection)[0]
     sections['social'] = _by_state(conn, 'social', 'soc_post', 'state', ('awaiting_approval',), 'awaiting approval')
     sections['support'] = _by_state(conn, 'support', 'c_support_ticket', 'status',
                                     ('open', 'in_progress', 'pending', 'waiting'), 'open tickets')
+    sections['support'] = _support_from_slice(store, sections['support'])
     for s in sections.values():
         s.update(as_of=s['last_activity'], stale=False)
     for name in SNAPSHOTS:
@@ -281,6 +317,8 @@ def plan_source(store, now, *, sandbox=None):
     from services.biz import feed
     with store._read() as conn:
         plan = snapshot(conn, store.tenant, 'course', now, sandbox=sandbox)
+    if plan['state'] == 'empty':
+        return feed._source('empty', plan['reason'], as_of=plan['as_of'], stale=plan['stale'])
     if not plan.get('next'):
         return feed._source('sandbox' if sandbox else 'unreachable', plan['reason'])
     cards = []
