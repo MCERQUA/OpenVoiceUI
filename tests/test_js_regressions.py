@@ -93,6 +93,7 @@ JS_TESTS = Path(__file__).resolve().parent / "js"
     "ptt-button-standalone.test.js",
     "transcript-panel-input.test.js",
     "upload-body-ios.test.js",
+    "bulk-upload-size.test.js",
     "safe-redirect.test.js",
     "profile-no-stale-restore.test.js",
     "push-channel.test.js",

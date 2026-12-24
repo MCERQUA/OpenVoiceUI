@@ -722,7 +722,7 @@ function upload(file,id,retries){
     activeUploads--;
     if(xhr.status>=200&&xhr.status<300){
       let r=null;try{r=JSON.parse(xhr.responseText)}catch(e){}
-      if(r&&typeof r.size==='number'&&file.size&&r.size!==file.size){
+      if(r&&typeof r.file_size==='number'&&file.size&&r.file_size!==file.size){
         // the server got fewer bytes than the file has: never call that "Done"
         if(retries<2){setQI(id,-1,'up');setTimeout(()=>{enqueue(file,id,retries+1)},1000*(retries+1));return}
         keepForRetry(file,id,'Arrived incomplete');drainQueue();return;
