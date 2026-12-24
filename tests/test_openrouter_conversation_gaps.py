@@ -205,9 +205,10 @@ function runCase(gatewayId, data) {
         stt: { resume: () => { calls.resumed++; } },
         callbacks: { onListening: () => { calls.onListening++; } },
         addSystemMessage: (m) => calls.sys.push(m),
+        _retryBusy: () => false,   // nothing left to queue: the person is asked (queueing: busy-queues-words.test.js)
     };
-    const fn = new Function('data', 'window', 'ActionConsole', 'TranscriptPanel', 'FaceModule', 'StatusModule', block);
-    fn.call(ctx, data, window, ActionConsole, TranscriptPanel, FaceModule, StatusModule);
+    const fn = new Function('data', 'window', 'ActionConsole', 'TranscriptPanel', 'FaceModule', 'StatusModule', 'text', 'opts', block);
+    fn.call(ctx, data, window, ActionConsole, TranscriptPanel, FaceModule, StatusModule, 'hello', {});
     return calls;
 }
 const out = {
