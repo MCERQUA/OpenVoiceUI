@@ -1406,6 +1406,7 @@ def canvas_pages_proxy(path):
         # Non-HTML assets (images, icons, CSS) are open ONLY when a public page references them (below)
         _is_html = path.endswith('.html')
         _viewer_id = None   # set when the private-page gate below verified a session
+        _closed = False     # a file without an extension, asked for without a session
         # _data/ under /pages/ bypasses the *.html gate entirely -- gate it here too.
         if CANVAS_REQUIRE_AUTH and (path.startswith('_data/') or '/_data/' in path):
             denied = _canvas_data_denied(path)
@@ -1433,10 +1434,12 @@ def canvas_pages_proxy(path):
                         if request.headers.get('Accept', '').startswith('text/html'):
                             return redirect('/?redirect=/pages/' + path)
                         return denied
+            elif '.' not in _name:
+                # A short page address or a file without an extension. Without a session such a file is not served,
+                # and the address is answered below by the page's own rule, whether the file is there or not.
+                _closed = _canvas_data_denied(path) is not None
             else:
                 _target = _safe_canvas_path(str(CANVAS_PAGES_DIR), path)
-                # A slug-only URL that is not a file falls through to the .html redirect below, where the
-                # page's own is_public gate applies. Anything that IS a file needs a session.
                 if _ext or (_target is not None and _target.is_file()):
                     denied = _canvas_data_denied(path)
                     if denied:
@@ -1454,7 +1457,7 @@ def canvas_pages_proxy(path):
         # Slug-only URLs (no extension): redirect to .html so shared client links work.
         # is_file(), not exists(): a DIRECTORY with the same name as a page (pages/foo/ beside foo.html) used to
         # block this redirect and then 500 on open() ('Is a directory'). Measured on one tenant 2026-10-26.
-        if not resolved.is_file() and not path.endswith('.html') and '.' not in Path(path).name:
+        if (_closed or not resolved.is_file()) and not path.endswith('.html') and '.' not in Path(path).name:
             # The page's own rule first: without a sign-in only a public page's address is answered differently.
             denied, _ = _page_view_gate(path + '.html')
             if denied is not None:
@@ -1462,6 +1465,8 @@ def canvas_pages_proxy(path):
             html_resolved = _safe_canvas_path(str(CANVAS_PAGES_DIR), path + '.html')
             if html_resolved and html_resolved.is_file():   # same rule as the outer checks (review, PR #561)
                 return redirect('/pages/' + path + '.html', code=301)
+            if _closed:
+                return 'Page not found', 404
         if resolved.is_file():
             # HTML files need custom processing (script stripping, CSS/error injection)
             # canvas-pages is agent-writable: read/serve from ONE no-follow open of

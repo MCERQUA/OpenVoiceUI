@@ -128,8 +128,12 @@ const did = { posted: [], toApp: [], waits: [], reloads: 0, replaced: null, show
               cookie: '', prevented: false };
 const on = {};
 const timers = [];
-const parent = { postMessage: (m, o) => did.posted.push([m.action, o]) };
-const app = { postMessage: (m, o) => did.toApp.push([m.action, o]) };
+const theApp = () => ({ pathname: '/', search: '', hash: '' });
+const parent = { postMessage: (m, o) => did.posted.push([m.action, o]), location: theApp() };
+const app = { postMessage: (m, o) => did.toApp.push([m.action, o]), location: theApp() };
+// the window around everything: the app, another page of ours (spec.around), or one the browser does not let us read
+if (spec.around === 'not-ours') Object.defineProperty(parent, 'location', { get: () => { throw new Error('denied'); } });
+else if (spec.around) parent.location = spec.around;
 global.window = { addEventListener: (type, fn) => { on[type] = fn; }, parent };
 window.top = spec.ontop ? window : spec.nested ? app : parent;
 global.location = { origin, pathname: '/pages/report.html', search: spec.search || '?job=42&t=1', hash: '#part-3',
@@ -137,7 +141,7 @@ global.location = { origin, pathname: '/pages/report.html', search: spec.search 
 global.history = { state: spec.state || null, replaceState: (s) => { history.state = s; } };
 const say = { set textContent(t) { did.say = t; } };
 const again = { style: { set display(v) { did.shown = v !== 'none'; } }, hasAttribute: () => !!spec.ownScreen,
-                set href(v) { did.button = v; }, set textContent(t) { did.label = t; },
+                set href(v) { did.button = v; }, set textContent(t) { did.label = t; }, set target(v) { did.target = v; },
                 addEventListener: (type, fn) => { on[type] = fn; } };
 const click = () => on.click({ preventDefault: () => { did.prevented = true; } });
 const pass = (source = parent) => on.message({ origin, source, data: { type: 'auth-token', token: 't1' } });
@@ -239,9 +243,36 @@ def test_on_top_it_goes_to_the_sign_in_with_the_whole_address():
     assert _run('', ontop=True)['replaced'] == BACK
 
 
-def test_a_very_long_question_part_is_left_out_of_the_way_to_the_sign_in():
-    did = _run('', ontop=True, search='?q=' + 'a' * 5000)
-    assert did['replaced'] == '/?redirect=%2Fpages%2Freport.html%23part-3'
+@pytest.mark.parametrize('length, kept', [(2047, True), (2048, True), (2049, False), (4000, False)])
+def test_a_very_long_question_part_is_left_out_of_the_way_to_the_sign_in(length, kept):
+    start, end = '/?redirect=%2Fpages%2Freport.html', '%23part-3'
+    letters = 'a' * (length - len(start + '%3Fq%3D' + end))
+    did = _run('', ontop=True, search='?q=' + letters)
+    assert did['replaced'] == start + ('%3Fq%3D' + letters if kept else '') + end
+
+
+# another page of ours around the frame, in its own tab: nobody there hands out a sign-in
+AROUND = {'pathname': '/pages/outer.html', 'search': '?a=1', 'hash': '#b'}
+AROUND_BACK = '/?redirect=%2Fpages%2Fouter.html%3Fa%3D1%23b'
+
+
+def test_the_button_does_not_leave_another_page_of_ours_that_is_around():
+    before = _run('for (let i = 0; i < 3; i++) await tick();', around=AROUND)
+    assert before['button'] == BACK and before['replaced'] is None       # nothing happens by itself
+    did = _run('for (let i = 0; i < 3; i++) await tick(); click();', around=AROUND)
+    assert did['button'] == AROUND_BACK and did['prevented'] is False and 'target' not in did
+    own = _run('click();', around=AROUND, ownScreen=True)
+    assert own['button'] == AROUND_BACK
+
+
+def test_around_the_app_the_button_leads_to_the_page_that_was_wanted():
+    did = _run('click();')
+    assert did['button'] == BACK and 'target' not in did
+
+
+def test_a_page_around_that_is_not_ours_is_not_left():
+    did = _run('click();', around='not-ours')
+    assert did['target'] == '_blank' and did['button'] == BACK
 
 
 def test_the_button_leads_back_to_the_page_that_was_wanted():
@@ -288,13 +319,19 @@ def test_a_private_page_in_a_tab_keeps_the_way_over_the_sign_in_with_its_query(c
 
 
 @pytest.mark.parametrize('page', ['report', 'desktop'])
-def test_a_very_long_query_is_not_carried_over_the_sign_in(client, private, page):
-    headers = {'Sec-Fetch-Dest': 'document', 'Accept': 'text/html'}
-    for query, kept in (('q=' + 'a' * 3900, True), ('q=' + 'a' * 4100, False), ('q=' + '%26' * 1500, False)):
-        answer = client.get(f'/pages/{page}.html?{query}', headers=headers)
-        where = answer.headers['Location']
-        assert answer.status_code == 302 and len(where) <= 4096, (query[:20], len(where))
-        assert where.startswith(f'/?redirect=/pages/{page}.html') and ('%3Fq%3D' in where) is kept, query[:20]
+@pytest.mark.parametrize('length, kept', [(2047, True), (2048, True), (2049, False), (4000, False)])
+def test_the_address_kept_over_the_sign_in_has_at_most_2048_characters(client, private, page, length, kept):
+    start = f'/?redirect=/pages/{page}.html'
+    letters = 'a' * (length - len(start + '%3Fq%3D'))
+    answer = client.get(f'/pages/{page}.html?q={letters}', headers={'Sec-Fetch-Dest': 'document', 'Accept': 'text/html'})
+    assert answer.status_code == 302
+    assert answer.headers['Location'] == (start + '%3Fq%3D' + letters if kept else start)
+
+
+def test_a_path_too_long_by_itself_leads_to_the_start_page(client, private):
+    path = '/pages/' + 'abcdefghi/' * 300 + 'report.html'
+    answer = client.get(path, headers={'Sec-Fetch-Dest': 'document', 'Accept': 'text/html'})
+    assert answer.status_code == 302 and answer.headers['Location'] == '/'
 
 
 @pytest.mark.parametrize('method, headers, status', [

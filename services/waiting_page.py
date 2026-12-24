@@ -8,7 +8,8 @@ whether the page opens now. It loads the same address again, so the query and th
 
 After 7 seconds there is a button, "Try again", and the page keeps looking quietly for about two more minutes.
 "Please sign in again" is said only when the app answers that nobody is signed in. When the page was loaded again
-four times and still did not open, only the button goes on.
+four times and still did not open, only the button goes on. Where the page around the frame is another page of ours
+in its own tab, a button that leads to the sign-in comes back to that page.
 
 The page holds nothing of the page that was asked for, and it is the same whether such a page exists or not.
 """
@@ -17,7 +18,7 @@ from urllib.parse import quote
 from flask import Response, redirect, request
 
 _FRAMES = ('iframe', 'frame')
-_LONGEST_ADDRESS = 4096
+_LONGEST_ADDRESS = 2048
 
 FRAME_PAGE = """<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -33,9 +34,12 @@ text-decoration:none}
 <a id="again" href="/" target="_top">Sign in again</a>
 <script>
 (function () {
-  var back = '/?redirect=' + encodeURIComponent(location.pathname + location.search + location.hash);
-  // A very long question part would make an address the web server turns down.
-  if (back.length > 4096) back = '/?redirect=' + encodeURIComponent(location.pathname + location.hash);
+  // /?redirect= for an address of ours. A very long question part is left out: a web server turns such down.
+  function signIn(at) {
+    var whole = '/?redirect=' + encodeURIComponent(at.pathname + at.search + at.hash);
+    return whole.length > 2048 ? '/?redirect=' + encodeURIComponent(at.pathname + at.hash) : whole;
+  }
+  var back = signIn(location);
   if (window.top === window) {
     location.replace(back);
     return;
@@ -87,8 +91,15 @@ text-decoration:none}
     }, waits[tried]);
   }
   // With nobody signed in, or no word from the app, the link goes its way: through the sign-in.
+  // Around this page may be another page of ours in its own tab, not the app (which is at "/"). The link then leads
+  // back to that page. A page that is not ours is not left: the sign-in opens in a new tab.
+  function keepOuterPage() {
+    try {
+      if (window.top.location.pathname !== '/') again.href = signIn(window.top.location);
+    } catch (e) { again.target = '_blank'; }
+  }
   again.addEventListener('click', function (e) {
-    if (signedOut || !heard) return;
+    if (signedOut || !heard) { keepOuterPage(); return; }
     e.preventDefault();
     history.replaceState(null, '');
     location.reload();
@@ -124,14 +135,15 @@ OWN_SCREEN_PAGE = FRAME_PAGE.replace('<a id="again" ', '<a id="again" data-start
 def _sign_in_address():
     """/?redirect= with the address that was asked for, its query included.
 
-    A query that would make the answer longer than about 4 KB is left out: a web server in front may turn down so
-    long a header (502)."""
+    At most 2048 characters, so that the headers of the answer fit a web server in front with a 4 KB buffer (else
+    502). A query that would make it longer is left out; a path that is too long by itself leads to the start page."""
     asked = quote(request.path)
     if request.query_string:
         whole = '/?redirect=' + quote(asked + '?' + request.query_string.decode('latin-1'), safe='/')
         if len(whole) <= _LONGEST_ADDRESS:
             return whole
-    return '/?redirect=' + quote(asked, safe='/')
+    whole = '/?redirect=' + quote(asked, safe='/')
+    return whole if len(whole) <= _LONGEST_ADDRESS else '/'
 
 
 def _waiting(page):

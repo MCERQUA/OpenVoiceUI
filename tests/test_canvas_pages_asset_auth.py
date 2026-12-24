@@ -73,6 +73,35 @@ def test_without_a_session_a_short_address_says_nothing_about_the_page(client, m
     assert there.headers.get("Location", "").replace("slugpage", "no-such-page") == missing.headers.get("Location", "")
 
 
+@pytest.mark.parametrize("headers", [
+    {}, {"Accept": "text/html"}, {"Accept": "text/html", "Sec-Fetch-Dest": "iframe"},
+    {"Accept": "text/html", "Sec-Fetch-Dest": "document"},
+], ids=["plain", "browser", "frame", "tab"])
+@pytest.mark.parametrize("tail", ["", "/", "?x=1"])
+def test_without_a_session_a_file_without_an_extension_looks_like_a_missing_name(client, monkeypatch, headers, tail):
+    _as(monkeypatch, None)
+    there, missing = (client.get(f"/pages/{name}{tail}", headers=headers) for name in ("notes", "no-such-page"))
+    assert there.status_code == missing.status_code and there.status_code in (401, 302)
+    assert b"no extension file" not in there.data
+    assert there.data.replace(b"notes", b"no-such-page") == missing.data
+    assert there.headers.get("Location", "").replace("notes", "no-such-page") == missing.headers.get("Location", "")
+
+
+@pytest.mark.parametrize("has_page", [True, False])
+def test_a_public_page_of_the_same_name_does_not_open_the_file(client, pages, monkeypatch, tmp_path, has_page):
+    manifest = tmp_path / "manifest-of-the-test.json"
+    manifest.write_text('{"pages": {"notes": {"is_public": true}}}')
+    monkeypatch.setattr(pages, "CANVAS_MANIFEST_PATH", manifest)
+    monkeypatch.setattr(pages, "_manifest_cache", {"data": None, "mtime": 0})
+    if has_page:
+        (tmp_path / "notes.html").write_bytes(b"<html>public</html>")
+    _as(monkeypatch, None)
+    r = client.get("/pages/notes")
+    assert r.status_code == (301 if has_page else 404) and b"no extension file" not in r.data
+    _as(monkeypatch, "user_123")
+    assert client.get("/pages/notes").data == b"no extension file"
+
+
 @pytest.mark.parametrize("path", ["plan.json", "report.html.bak-20260626-002747", "legacy.htm", "notes"])
 def test_signed_in_user_gets_non_asset_files(client, monkeypatch, path):
     _as(monkeypatch, "user_123")
