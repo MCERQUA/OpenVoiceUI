@@ -1455,6 +1455,10 @@ def canvas_pages_proxy(path):
         # is_file(), not exists(): a DIRECTORY with the same name as a page (pages/foo/ beside foo.html) used to
         # block this redirect and then 500 on open() ('Is a directory'). Measured on one tenant 2026-10-26.
         if not resolved.is_file() and not path.endswith('.html') and '.' not in Path(path).name:
+            # The page's own rule first: without a sign-in only a public page's address is answered differently.
+            denied, _ = _page_view_gate(path + '.html')
+            if denied is not None:
+                return denied
             html_resolved = _safe_canvas_path(str(CANVAS_PAGES_DIR), path + '.html')
             if html_resolved and html_resolved.is_file():   # same rule as the outer checks (review, PR #561)
                 return redirect('/pages/' + path + '.html', code=301)

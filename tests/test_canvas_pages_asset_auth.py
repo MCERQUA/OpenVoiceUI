@@ -46,9 +46,31 @@ def test_anonymous(client, monkeypatch, path, expected):
 
 
 def test_slug_only_url_still_redirects(client, monkeypatch):
+    _as(monkeypatch, "user_123")
+    r = client.get("/pages/slugpage")
+    assert r.status_code == 301 and r.headers["Location"].endswith("/pages/slugpage.html")
+
+
+def test_slug_only_url_of_a_public_page_redirects_without_a_session(client, pages, monkeypatch, tmp_path):
+    manifest = tmp_path / "manifest-of-the-test.json"
+    manifest.write_text('{"pages": {"slugpage": {"is_public": true}}}')
+    monkeypatch.setattr(pages, "CANVAS_MANIFEST_PATH", manifest)
+    monkeypatch.setattr(pages, "_manifest_cache", {"data": None, "mtime": 0})
     _as(monkeypatch, None)
     r = client.get("/pages/slugpage")
     assert r.status_code == 301 and r.headers["Location"].endswith("/pages/slugpage.html")
+
+
+@pytest.mark.parametrize("headers", [
+    {}, {"Accept": "text/html"}, {"Accept": "text/html", "Sec-Fetch-Dest": "iframe"},
+    {"Accept": "text/html", "Sec-Fetch-Dest": "document"},
+], ids=["plain", "browser", "frame", "tab"])
+def test_without_a_session_a_short_address_says_nothing_about_the_page(client, monkeypatch, headers):
+    _as(monkeypatch, None)
+    there, missing = (client.get(f"/pages/{name}", headers=headers) for name in ("slugpage", "no-such-page"))
+    assert there.status_code == missing.status_code and there.status_code in (401, 302)
+    assert there.data.replace(b"slugpage", b"no-such-page") == missing.data
+    assert there.headers.get("Location", "").replace("slugpage", "no-such-page") == missing.headers.get("Location", "")
 
 
 @pytest.mark.parametrize("path", ["plan.json", "report.html.bak-20260626-002747", "legacy.htm", "notes"])
