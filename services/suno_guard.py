@@ -49,8 +49,10 @@ GEN_OPS = frozenset({'song', 'jingle', 'extend', 'cover', 'add_vocals', 'add_ins
                      'replace_section'})
 
 OWN_ACCOUNTS = frozenset({'test-dev', 'mike'})   # counted, never refused
-CANNOT_CHECK = ("I couldn't check today's song limit, so I didn't start a new song; "
-                "please try again a little later.")
+# What the open page shows. The agent gets facts (below) and words them itself: no line to recite.
+CANNOT_CHECK = 'Song not started: the song limit could not be checked.'
+CANNOT_CHECK_FACTS = ('limit could not be checked; no song was started; '
+                      'sending the request again does not help.')
 DEFAULT_DAILY_CAP = 6
 DEFAULT_RETRY_LIMIT = 3          # this many prior takes of the same fingerprint -> the next is flagged
 DEFAULT_RETRY_WINDOW_S = 6 * 3600
@@ -309,7 +311,10 @@ def evaluate(prior: list, *, op: str, fp: str, now: float, owner_confirmed: bool
     earlier = [r for r in prior if r['ts'] <= now]   # caller passes only PRIOR rows
     day_count = sum(1 for r in earlier
                     if datetime.fromtimestamp(r['ts'], timezone.utc).date() == day)
-    retry_count = sum(1 for r in earlier if r['fp'] == fp and now - r['ts'] <= retry_window_s)
+    same = sorted(r['ts'] for r in earlier if r['fp'] == fp and now - r['ts'] <= retry_window_s)
+    retry_count = len(same)
+    # When the rule stops refusing: the moment enough of those takes are older than the window.
+    free_at = same[-retry_limit] + retry_window_s if 0 < retry_limit <= retry_count else 0.0
     reasons = []
     if day_count >= daily_cap:
         reasons.append(f'daily-cap: generation {day_count + 1} today (cap {daily_cap})')
@@ -319,7 +324,7 @@ def evaluate(prior: list, *, op: str, fp: str, now: float, owner_confirmed: bool
     if owner_confirmed and reasons:
         reasons = [r + ' [owner_confirmed]' for r in reasons]
     return {'would_block': bool(reasons) and not owner_confirmed, 'reasons': reasons,
-            'day_count': day_count, 'retry_count': retry_count, 'fp': fp}
+            'day_count': day_count, 'retry_count': retry_count, 'retry_free_at': free_at, 'fp': fp}
 
 
 def mode() -> str:
@@ -358,13 +363,27 @@ def lifted(tenant: str, now: float, holds_dir=None) -> bool:
     return bool(day) and day[0] == datetime.fromtimestamp(now, timezone.utc).date().isoformat()
 
 
-def refusal_sentence(reasons: list, now: float, cap: int) -> str:
-    """ONE plain sentence the agent can hand to its owner. Keep it under 160 characters."""
+def _hours(seconds: float) -> str:
+    h = max(1, math.ceil(seconds / 3600))
+    return f"about {h} hour{'' if h == 1 else 's'}"
+
+
+def refusal(reasons: list, now: float, cap: int, retry_free_at: float = 0.0,
+            retry_limit: int = DEFAULT_RETRY_LIMIT, retry_window_s: int = DEFAULT_RETRY_WINDOW_S):
+    """(notice, facts). The notice is what the open page shows. The facts go to the agent, which tells
+    its owner in its own words: which limit, how many, when it starts over, that resending is no use."""
+    notices, facts = [], []
     if any(r.startswith('daily-cap') for r in reasons):
         t = datetime.fromtimestamp(now, timezone.utc)
         midnight = t.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)
-        h = max(1, math.ceil((midnight - t).total_seconds() / 3600))
-        return (f"Today's limit of {cap} new songs is used up, so I can't make another one until the "
-                f"count starts over in about {h} hour{'' if h == 1 else 's'}.")
-    return ("I've already made this same song a few times in the last few hours, so I've stopped "
-            "until the owner says what to change.")
+        notices.append('daily limit reached')
+        facts.append(f'daily limit; {cap} new songs per day, all used; the count starts over in '
+                     f'{_hours((midnight - t).total_seconds())}')
+    if any(not r.startswith('daily-cap') for r in reasons):
+        notices.append('this same request was already made several times')
+        again = (f'; this request can be ordered again in {_hours(retry_free_at - now)}'
+                 if retry_free_at > now else '')
+        facts.append(f'repeat limit; the same request at most {retry_limit} times in '
+                     f'{retry_window_s // 3600} hours{again}')
+    return (f"Song not started: {' and '.join(notices)}.",
+            f"{'. '.join(facts)}; sending the request again does not help.")

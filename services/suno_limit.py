@@ -85,6 +85,7 @@ COUNT_TEXT_MAX = 128         # a longer string from the song log is kept as its 
 COUNT_DIR = '/app/suno-count'
 MOUNTINFO = '/proc/self/mountinfo'
 _unsaved: list = []      # rows that could not be written yet; still counted, written with the next save
+_replaced: set = set()   # rows an unwritten row takes the place of: one order stays one row
 
 
 class NotKept(OSError):
@@ -142,10 +143,11 @@ def short(text: str) -> str:
 
 def _count_row(r: dict) -> dict:
     """tid = the song's id in the song log (task_id is the reservation). open = the order has no outcome
-    yet. seen = the clock's time when this row was first found dated later than the clock."""
+    yet. seen = the clock's time when this row was first found dated later than the clock.
+    failed = the provider itself answered that the song was not made."""
     return {'ts': float(r['ts']), 'op': short(str(r['op'])), 'task_id': short(str(r['task_id'])),
             'rfp': short(str(r['rfp'])), 'tid': short(str(r.get('tid') or '')), 'open': bool(r.get('open')),
-            'seen': float(r.get('seen') or 0)}
+            'seen': float(r.get('seen') or 0), 'failed': bool(r.get('failed'))}
 
 
 def _count_read(now: float) -> list:
@@ -169,6 +171,7 @@ def _count_read(now: float) -> list:
             if now - st.st_mtime <= COUNT_KEEP_S:
                 raise ValueError('the song count file is damaged')
             rows = []          # too old to hold a song that still counts
+    rows = [r for r in rows if r['task_id'] not in _replaced]
     return _count_trim(now, list({r['task_id']: r for r in rows + _unsaved}.values()))
 
 
@@ -195,6 +198,7 @@ def _count_save(rows: list) -> None:
         os.fsync(f.fileno())
     os.replace(tmp, path)
     _unsaved.clear()
+    _replaced.clear()
 
 
 def count_check(now: float, logged=()) -> list:
@@ -253,8 +257,34 @@ def count_add(now: float, row: dict, replaces: str = '') -> bool:
         return True
     except Exception as exc:
         _unsaved.append(row)
+        if replaces and short(replaces) != row['task_id']:
+            _replaced.add(short(replaces))
         logger.error(f'Suno limit: the song count could not be written: {type(exc).__name__}')
         return False
+
+
+def count_failed(now: float, tid: str) -> None:
+    """The provider answered that this song was not made. Never raises; not written = it stays counted."""
+    try:
+        rows = _count_read(now)
+        hit = [r for r in rows if short(tid) in (r['tid'], r['task_id']) and not r['failed']]
+        for r in hit:
+            r['failed'] = True
+        if hit:
+            _count_save(rows)
+    except Exception as exc:
+        logger.error(f'Suno limit: a failed song could not be marked in the count: {type(exc).__name__}')
+
+
+def given_back(rows: list, cap: int) -> set:
+    """Ids of the failed songs that leave the count: at most `cap` of them for each UTC day."""
+    ids, per_day = set(), {}
+    for r in sorted((r for r in rows if r['failed']), key=lambda r: r['ts']):
+        day = int(r['ts'] // 86400)
+        per_day[day] = per_day.get(day, 0) + 1
+        if per_day[day] <= cap:
+            ids.update(i for i in (r['task_id'], r['tid']) if i)
+    return ids
 
 
 def count_forget(now: float, task_id: str) -> None:
@@ -330,6 +360,7 @@ def alarm(kind: str, tenant: str, now: float, music_dir) -> None:
 # ---------------------------------------------------------------------------
 TALLY_DAYS = 14
 TALLY_FILE = 'suno-repeat-tally.jsonl'
+TALLY_MAX = 64 * 1024        # fourteen days of numbers are far smaller; the folder is agent-writable
 _tally_lock = threading.Lock()
 _taken: list = []       # [(epoch, request id)] of accepted songs, this process only
 
@@ -348,7 +379,11 @@ def tally_look(now: float, rid: str, limit: int, window: float, music_dir) -> No
         with _tally_lock:
             would = sum(1 for t, r in _taken if r == rid and 0 <= now - t <= window) >= limit
             try:
-                tally = json.loads(log.read_text())
+                with log.open('rb') as f:
+                    data = f.read(TALLY_MAX + 1)
+                if len(data) > TALLY_MAX:
+                    raise ValueError('the repeat count file is too long')
+                tally = json.loads(data)
             except FileNotFoundError:
                 tally = {'first_day': today.isoformat(),
                          'last_day': (today + timedelta(days=TALLY_DAYS - 1)).isoformat(),

@@ -346,7 +346,39 @@ def _cannot_check(kind: str, op: str, fp: str):
                 'cannot_tell': True, 'refused': refuse, 'tenant': tenant})
     if not refuse:
         return None
-    return jsonify({'action': 'error', 'guard': 'suno-spend', 'response': suno_guard.CANNOT_CHECK}), 429
+    return _limit_refusal(suno_guard.CANNOT_CHECK, suno_guard.CANNOT_CHECK_FACTS), 429
+
+
+def _limit_refusal(notice: str, facts: str):
+    return jsonify({'action': 'error', 'guard': 'suno-spend', 'response': notice, 'facts': facts,
+                    'agent_note': f'Facts: {facts} Tell the owner in your own words.'})
+
+
+def _give_back(task_id: str) -> None:
+    """Call only when the provider's own answer says the song failed."""
+    if not (task_id and _switched_on()):
+        return
+    with _guard_lock:
+        suno_limit.count_failed(time.time(), task_id)
+
+
+def _give_back_if_provider_failed(task_id: str) -> None:
+    """The webhook is accepted unsigned, so it is only a hint: ask the provider. Never raises."""
+    if not (task_id and _switched_on()):
+        return
+    try:
+        check = http_requests.get(
+            f'{SUNO_API_BASE}/api/v1/generate/record-info',
+            headers={'Authorization': f'Bearer {SUNO_API_KEY}'},
+            params={'taskId': task_id},
+            timeout=15,
+        )
+        answer = check.json()
+        if (check.status_code == 200 and answer.get('code') == 200
+                and (answer.get('data') or {}).get('status') in _SONG_FAILED_STATES):
+            _give_back(task_id)
+    except Exception as exc:
+        logger.warning(f'Suno limit: could not confirm a failed song: {type(exc).__name__}')
 
 
 def _song_log_writable() -> bool:
@@ -405,7 +437,8 @@ def _larger_verdict(one: dict, two: dict) -> dict:
     reasons = ([r for r in day['reasons'] if r.startswith('daily-cap')]
                + [r for r in rep['reasons'] if not r.startswith('daily-cap')])
     return {'would_block': bool(reasons), 'reasons': reasons,
-            'day_count': day['day_count'], 'retry_count': rep['retry_count']}
+            'day_count': day['day_count'], 'retry_count': rep['retry_count'],
+            'retry_free_at': max(one['retry_free_at'], two['retry_free_at'])}
 
 
 def _spend_guard(op: str, text: str, title: str, body: dict, fields: dict = None):
@@ -525,9 +558,13 @@ def _spend_guard_switched_on(op: str, text: str, title: str, body: dict, fields:
                 kept = server.get(suno_limit.short(r['task_id']), r)
                 return dict(r, fp=r.get('rfp') or '',
                             ts=suno_limit.count_time(kept['ts'], kept.get('seen', 0), now))
-            rows = [dated(r) for r in prior + unclear + list(_guard_inflight.values())]
+            back = suno_limit.given_back(counted, cap)     # failed songs leave both counts
+
+            def live(many):
+                return [dated(r) for r in many if suno_limit.short(r['task_id']) not in back]
+            rows = live(prior + unclear + list(_guard_inflight.values()))
             ids = {r['task_id'] for r in counted}
-            own = [dated(r) for r in counted + [r for r in _guard_inflight.values() if r['task_id'] not in ids]]
+            own = live(counted + [r for r in _guard_inflight.values() if r['task_id'] not in ids])
             verdict = _larger_verdict(*[suno_guard.evaluate(x, op=op, fp=rfp, now=now, owner_confirmed=False,
                                                             daily_cap=cap) for x in (rows, own)])
             reasons = verdict['reasons']
@@ -569,11 +606,8 @@ def _spend_guard_switched_on(op: str, text: str, title: str, body: dict, fields:
                        f"refused={refuse} reason={'; '.join(reasons)}")
         if not refuse:
             return None, fp
-        return (jsonify({'action': 'error', 'guard': 'suno-spend',
-                         'response': suno_guard.refusal_sentence(stopping, now, cap),
-                         'agent_note': ('Give the owner the sentence in "response" as written. Nothing you '
-                                        'send lifts this limit; do not resend.')}),
-                429), fp
+        notice, facts = suno_guard.refusal(stopping, now, cap, verdict['retry_free_at'])
+        return (_limit_refusal(notice, facts), 429), fp
     except Exception as exc:  # a guard bug: a client is refused, the owner is not stopped
         logger.error(f'Suno guard: guard fault {type(exc).__name__}: {exc}')
         return _cannot_check('guard-fault', op, fp), fp
@@ -676,7 +710,7 @@ _FAILED_QUEUE_MAX = 10
 
 
 def _record_submit_rejection(kind: str, reason: str, title: str = '', brand: str = '',
-                             prompt: str = '', guard: str = '') -> None:
+                             prompt: str = '', guard: str = '', facts: str = '') -> None:
     """Queue a submit-time refusal for the agent's next turn + write a durable task-log row."""
     entry = {
         'job_id': f'submit-{uuid.uuid4().hex[:12]}',
@@ -686,6 +720,7 @@ def _record_submit_rejection(kind: str, reason: str, title: str = '', brand: str
         'title': title,
         'reason': reason,
         'guard': guard,
+        'facts': facts,
         'failed_at': datetime.now().isoformat(),
     }
     with _suno_lock:
@@ -713,7 +748,8 @@ def _surface_submit_rejection(response):
 
         _record_submit_rejection(action, str(data.get('response') or 'refused'),
                                  title=_field('title'), brand=_field('brand'),
-                                 prompt=_field('prompt'), guard=str(data.get('guard') or ''))
+                                 prompt=_field('prompt'), guard=str(data.get('guard') or ''),
+                                 facts=str(data.get('facts') or ''))
     except Exception as exc:  # telemetry must never break the response
         logger.debug(f'submit-rejection surfacing skipped: {exc}')
     return response
@@ -2170,6 +2206,7 @@ def _song_status(job_id: str, job: dict, retry: bool = False) -> dict:
                 else:
                     reason = status_data.get('errorMessage') or status_data.get('msg') or gen_status or 'generation failed'
                     _fail_job(job_id, job, task_id, reason)
+                    _give_back(task_id)      # the provider's own answer: it no longer counts
                     return dict({
                         'action': 'failed',
                         'status': 'failed',
@@ -4076,6 +4113,7 @@ def suno_callback():
                     _queue_failure(task_id, {}, task_id, reason)
                     _task_log('failed', task_id=task_id, reason=str(reason)[:300], leg='callback')
                     _notify_job('failed', task_id, {})
+                _give_back_if_provider_failed(task_id)
                 logger.warning(f'Suno callback reported error for task {task_id}: {reason}')
                 return jsonify({'status': 'ok'})
 

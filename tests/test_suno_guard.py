@@ -211,7 +211,7 @@ def test_enforce_mode_refuses_the_fourth_take(client, clean, monkeypatch):
     assert r.status_code == 429 and calls == []       # Suno was never called
     body = r.get_json()
     assert body["action"] == "error" and body["guard"] == "suno-spend"
-    assert "owner" in body["response"].lower()
+    assert "same request" in body["response"] and "does not help" in body["facts"]
     r2, calls2 = _post(client, 4, owner_confirmed=True)
     assert r2.status_code == 429 and calls2 == []      # the agent's claim counts for nothing
 

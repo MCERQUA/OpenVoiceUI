@@ -5775,15 +5775,15 @@ def _suno_failure_prefix() -> str:
         _label = f.get('title') or f.get('brand') or f"a {f.get('kind') or 'song'}"
         _reason = str(f.get('reason') or 'unknown error')
         if f.get('guard'):
-            _limits.append(_tag_text(_reason))
+            _limits.append(_tag_text(str(f.get('facts') or _reason)))
             continue
         _out_of_credits = _out_of_credits or 'credit' in _reason.lower()
         _fail_lines.append(_tag_text(f'{_label!r} ({_reason[:160]})'))
     _hint = ("The platform's music credits are used up, so trying again right now will fail "
              "the same way — offer to make it once that is sorted."
              if _out_of_credits else "Offer to try again.")
-    _limit_note = (f'[SYSTEM: A song was not started. Tell the user exactly this and do not try again: '
-                   f'"{_limits[-1]}"]\n\n') if _limits else ''
+    _limit_note = (f'[SYSTEM: A song was not started because of the song limit. Facts: {_limits[-1]} '
+                   f'Tell the user in your own words, and do not send the request again.]\n\n') if _limits else ''
     if not _fail_lines:
         return _limit_note
     return _limit_note + (
