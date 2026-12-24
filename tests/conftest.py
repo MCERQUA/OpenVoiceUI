@@ -16,6 +16,12 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
+# Some test files import helpers, or each other, by bare name. Set here so that they import in any
+# selection of files, not only when an earlier file has added this folder.
+TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
+if TESTS_DIR not in sys.path:
+    sys.path.insert(0, TESTS_DIR)
+
 
 @pytest.fixture(autouse=True)
 def _isolate_push_turn_hold():
