@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- openvoiceui-version: 2026-07-16-pocket-provider -->
+<!-- openvoiceui-version: 2026-12-24-phone-pass -->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -26,7 +26,7 @@
   --orange: #f97316;
   --text: #e2e8f0;
   --text-secondary: #94a3b8;
-  --text-dim: #64748b;
+  --text-dim: #8391a7;
   --radius: 10px;
   --radius-sm: 6px;
 }
@@ -561,6 +561,31 @@ body {
   .voices-grid { grid-template-columns: 1fr; }
   .mic-btn { width: 66px; height: 66px; }
 }
+
+/* touch, reading sizes, errors */
+html { background: var(--bg); }
+.tab-btn, .btn, .btn-sm, .form-input, .form-select, .drop-zone { min-height: 44px; }
+.tab-btn { font-size: 14px; }
+.form-input, .form-textarea, .form-select { font-size: 16px; }
+.clear-audio-btn { width: 44px; height: 44px; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+.clear-audio-btn svg, .section-number svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2.5; stroke-linecap: round; stroke-linejoin: round; }
+.audio-preview audio, .test-output audio, .voice-card audio, .test-inline-audio { height: 44px; }
+.audio-file-name { overflow-wrap: anywhere; }
+.form-label .optional, .form-hint, .audio-file-info, .platform-sub, .platform-status, .clone-row-status, .clone-row-detail, .status-badge, .voice-card-provider, .voice-card-id, .test-meta, .record-hint, .drop-zone-formats, .tips-box li, .tips-box h4, .results-table th { font-size: 12px; }
+.err-line { display: none; margin-top: 12px; padding: 10px 12px; background: var(--red-dim); border: 1px solid rgba(239, 68, 68, 0.4); border-radius: 8px; font-size: 14px; color: #fca5a5; overflow-wrap: anywhere; }
+.err-line.on { display: block; }
+.empty-state button { margin-top: 10px; }
+@media (max-width: 640px) {
+  .page-header { padding: 14px 12px 10px; }
+  .container { padding: 12px 0 40px; }
+  .section-card { padding: 14px 12px; }
+  .results-table, .results-table tbody, .results-table tr, .results-table td { display: block; width: 100%; }
+  .results-table thead { display: none; }
+  .results-table tr { padding: 8px 0; border-bottom: 1px solid var(--border); }
+  .results-table td { border: 0; padding: 4px 0; max-width: none; }
+  .voice-id-cell { display: none !important; }
+  .test-inline-audio { width: 100%; }
+}
 </style>
 </head>
 <body>
@@ -595,7 +620,8 @@ body {
           </svg>
         </button>
         <div class="record-timer" id="recordTimer">0:00</div>
-        <div class="record-hint" id="recordHint">Click to start recording</div>
+        <div class="record-hint" id="recordHint">Tap to start recording</div>
+        <div class="err-line" id="sampleError" role="alert"></div>
       </div>
     </div>
 
@@ -611,6 +637,7 @@ body {
         <div class="drop-zone-text">Drag and drop or <span>browse files</span></div>
         <div class="drop-zone-formats">WAV, MP3, M4A, OGG, WEBM, FLAC</div>
       </div>
+      <div class="err-line" id="fileError" role="alert"></div>
       <input type="file" class="file-input" id="fileInput" accept=".wav,.mp3,.m4a,.ogg,.webm,.flac,audio/*" />
     </div>
 
@@ -620,7 +647,7 @@ body {
           <div class="audio-file-name" id="audioFileName">Recording</div>
           <div class="audio-file-info" id="audioFileInfo"></div>
         </div>
-        <button class="clear-audio-btn" onclick="clearAudio()" title="Remove">&times;</button>
+        <button class="clear-audio-btn" onclick="clearAudio()" title="Remove" aria-label="Remove recording"><svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
       </div>
       <audio id="audioPlayer" controls></audio>
     </div>
@@ -726,6 +753,8 @@ body {
     <button class="btn btn-primary btn-full" id="cloneBtn" onclick="startClone()" disabled>
       Clone to Selected Platforms
     </button>
+    <div class="form-hint" id="cloneNeeds"></div>
+    <div class="err-line" id="platformError" role="alert"></div>
   </div>
 
   <!-- STEP 3: Progress + Results -->
@@ -768,7 +797,7 @@ body {
       </div>
       <div class="form-group">
         <label class="form-label">Text</label>
-        <textarea class="form-textarea" id="testText">Hello! This is a test of my cloned voice. The quick brown fox jumps over the lazy dog.</textarea>
+        <textarea class="form-textarea" id="testText" placeholder="Type what you want this voice to say"></textarea>
       </div>
       <button class="btn btn-primary btn-full" id="testBtn" onclick="testVoice()" disabled>
         Generate Speech
@@ -777,6 +806,7 @@ body {
         <audio id="testAudioPlayer" controls></audio>
         <div class="test-meta" id="testMeta"></div>
       </div>
+      <div class="err-line" id="testError" role="alert"></div>
     </div>
   </div>
 
@@ -786,6 +816,7 @@ body {
       <h2>Voice Library</h2>
       <button class="btn btn-secondary btn-sm" onclick="loadVoiceLibrary()" style="margin-left:auto;">Refresh</button>
     </div>
+    <div class="err-line" id="libError" role="alert"></div>
     <div id="voiceLibrary">
       <div class="empty-state">Loading voices...</div>
     </div>
@@ -824,6 +855,8 @@ body {
     return (b / 1048576).toFixed(1) + ' MB';
   }
 
+  var DONE = '<svg viewBox="0 0 24 24" aria-label="done"><polyline points="20 6 9 17 4 12"/></svg>';
+
   function escHtml(s) {
     var d = document.createElement('div');
     d.textContent = s;
@@ -834,6 +867,27 @@ body {
     if (window.authFetch) return window.authFetch(url, opts);
     return fetch(url, opts);
   }
+
+  function showError(id, msg) {
+    var el = $(id);
+    if (!el) return;
+    el.textContent = msg || '';
+    el.classList.toggle('on', !!msg);
+  }
+
+  // a server answer that is not OK becomes a sentence a person can use
+  function problem(resp) {
+    return resp.text().then(function(t) {
+      var msg = '';
+      try { msg = JSON.parse(t).error || ''; } catch (e) {}
+      if (!msg) msg = resp.status === 401 ? 'You are signed out. Sign in again.' : 'The server answered with error ' + resp.status + '.';
+      throw new Error(msg);
+    });
+  }
+  function why(err) { return err instanceof TypeError ? 'Check your connection.' : (err.message || 'Try again.'); }
+
+  // a test plays the words in the Test box; with none typed it says the voice's own name
+  function testWords(fallback) { return $('testText').value.trim() || fallback; }
 
   // ── Tab switching ──────────────────────────────────────────────────
   window.switchTab = function(tab) {
@@ -853,6 +907,10 @@ body {
   };
 
   function startRecording() {
+    if (!navigator.mediaDevices || !window.MediaRecorder) {
+      showError('sampleError', 'This browser cannot record here. Use Upload File instead.');
+      return;
+    }
     navigator.mediaDevices.getUserMedia({ audio: true }).then(function(stream) {
       audioChunks = [];
       var opts = {};
@@ -878,7 +936,8 @@ body {
       recordingSeconds = 0;
       $('micBtn').classList.add('recording');
       $('recordTimer').classList.add('active');
-      $('recordHint').textContent = 'Click to stop recording';
+      $('recordHint').textContent = 'Tap to stop recording';
+      showError('sampleError', '');
       $('recordTimer').textContent = '0:00';
 
       recordingInterval = setInterval(function() {
@@ -886,7 +945,8 @@ body {
         $('recordTimer').textContent = formatTime(recordingSeconds);
       }, 1000);
     }).catch(function(err) {
-      alert('Microphone access denied. Please allow microphone access.\n\n' + err.message);
+      showError('sampleError', 'The microphone is blocked or missing. Allow the microphone in your browser, or use Upload File.');
+      console.warn('microphone:', err.message);
     });
   }
 
@@ -895,7 +955,7 @@ body {
     clearInterval(recordingInterval);
     $('micBtn').classList.remove('recording');
     $('recordTimer').classList.remove('active');
-    $('recordHint').textContent = 'Click to record again';
+    $('recordHint').textContent = 'Tap to record again';
   }
 
   // ── File upload ────────────────────────────────────────────────────
@@ -917,13 +977,14 @@ body {
     var allowed = ['.wav', '.mp3', '.m4a', '.ogg', '.webm', '.flac'];
     var ext = file.name.substring(file.name.lastIndexOf('.')).toLowerCase();
     if (allowed.indexOf(ext) === -1) {
-      alert('Unsupported format. Use: ' + allowed.join(', '));
+      showError('fileError', 'That file type does not work. Use one of: ' + allowed.join(', '));
       return;
     }
     if (file.size > 50 * 1024 * 1024) {
-      alert('File too large. Max 50MB.');
+      showError('fileError', 'That file is too large. The limit is 50 MB.');
       return;
     }
+    showError('fileError', '');
     currentAudioBlob = file;
     currentAudioName = file.name;
     showAudioPreview(file, file.name, formatBytes(file.size));
@@ -937,7 +998,7 @@ body {
     $('audioFileInfo').textContent = info;
     $('audioPreview').classList.add('visible');
     $('step1-num').classList.add('done');
-    $('step1-num').textContent = '\u2713';
+    $('step1-num').innerHTML = DONE;
   }
 
   window.clearAudio = function() {
@@ -971,13 +1032,19 @@ body {
     var hasName = !!$('voiceName').value.trim();
     var hasPlatforms = selectedProviders.length > 0;
     $('cloneBtn').disabled = !(hasAudio && hasName && hasPlatforms);
+    var needs = [];
+    if (!hasAudio) needs.push('a voice sample');
+    if (!hasName) needs.push('a name');
+    if (!hasPlatforms) needs.push('a platform that is available');
+    $('cloneNeeds').textContent = needs.length ? 'Still needed: ' + needs.join(', ') + '.' : '';
   }
 
   $('voiceName').addEventListener('input', updateCloneButton);
 
   // ── Check provider availability ────────────────────────────────────
   function checkProviders() {
-    apiFetch('/api/tts/providers').then(function(r) { return r.json(); }).then(function(data) {
+    apiFetch('/api/tts/providers').then(function(r) { return r.ok ? r.json() : problem(r); }).then(function(data) {
+      showError('platformError', '');
       var providers = data.providers || data;
       if (Array.isArray(providers)) {
         providers.forEach(function(p) {
@@ -1016,8 +1083,8 @@ body {
       });
       rebuildSelectedList();
       updateCloneButton();
-    }).catch(function() {
-      // If providers endpoint fails, assume qwen3 is available (it has been working)
+    }).catch(function(err) {
+      showError('platformError', 'The voice platforms could not be checked. ' + why(err) + ' Reload this page to try again.');
       ['qwen3', 'qwen3-local', 'pocket', 'elevenlabs', 'resemble'].forEach(function(pid) {
         var t = $('statusText-' + pid); if (t) t.textContent = 'Unknown';
         var d = $('dot-' + pid); if (d) d.classList.add('err');
@@ -1060,7 +1127,7 @@ body {
       $('cloneBtn').innerHTML = 'Clone to Selected Platforms';
       $('cloneBtn').disabled = false;
       $('step2-num').classList.add('done');
-      $('step2-num').textContent = '\u2713';
+      $('step2-num').innerHTML = DONE;
       showResults();
       loadVoiceLibrary();
       updateTestSelect();
@@ -1128,8 +1195,7 @@ body {
 
       apiFetch('/api/tts/clone', { method: 'POST', body: formData })
         .then(function(resp) {
-          if (!resp.ok) return resp.text().then(function(t) { throw new Error(t); });
-          return resp.json();
+          return resp.ok ? resp.json() : problem(resp);
         })
         .then(function(data) {
           clearInterval(timer);
@@ -1154,8 +1220,7 @@ body {
           $('fill-' + pid).style.width = '0%';
           $('time-' + pid).textContent = elapsed + 's';
 
-          var msg = 'Failed';
-          try { msg = JSON.parse(err.message).error || msg; } catch(e) { msg = err.message || msg; }
+          var msg = why(err);
           $('detail-' + pid).textContent = msg;
           $('detail-' + pid).style.color = 'var(--red)';
 
@@ -1177,7 +1242,7 @@ body {
 
     $('resultsArea').style.display = '';
     $('step3-num').classList.add('done');
-    $('step3-num').textContent = '\u2713';
+    $('step3-num').innerHTML = DONE;
 
     var html = '';
     cloneResults.forEach(function(r) {
@@ -1202,13 +1267,14 @@ body {
 
   // ── Quick test from results ────────────────────────────────────────
   window.quickTest = function(provider, voiceId, btn) {
+    showError('testError', '');
     var audioEl = $('audio-result-' + provider);
     if (!audioEl) return;
 
     btn.disabled = true;
     btn.innerHTML = '<span class="spinner"></span>';
 
-    var testText = 'Hello, this is a test of my cloned voice. How does it sound?';
+    var testText = testWords($('voiceName').value.trim() || voiceId);
 
     apiFetch('/api/tts/generate', {
       method: 'POST',
@@ -1216,8 +1282,7 @@ body {
       body: JSON.stringify({ text: testText, provider: provider, voice: voiceId }),
     })
     .then(function(resp) {
-      if (!resp.ok) throw new Error('Generation failed');
-      return resp.blob();
+      return resp.ok ? resp.blob() : problem(resp);
     })
     .then(function(blob) {
       audioEl.src = URL.createObjectURL(blob);
@@ -1226,10 +1291,11 @@ body {
       btn.innerHTML = 'Test';
       btn.disabled = false;
     })
-    .catch(function() {
+    .catch(function(err) {
       btn.innerHTML = 'Test';
       btn.disabled = false;
-      alert('Test generation failed. The provider may not support this voice yet.');
+      showError('testError', 'The test did not play. ' + why(err));
+      $('testError').scrollIntoView({ block: 'center', behavior: 'smooth' });
     });
   };
 
@@ -1243,7 +1309,8 @@ body {
     var provider = parts[0];
     var voiceId = parts[1];
     var text = $('testText').value.trim();
-    if (!text) return;
+    if (!text) { showError('testError', 'Type what you want the voice to say first.'); return; }
+    showError('testError', '');
 
     $('testBtn').disabled = true;
     $('testBtn').innerHTML = '<span class="spinner"></span> Generating...';
@@ -1257,8 +1324,7 @@ body {
       body: JSON.stringify({ text: text, provider: provider, voice: voiceId }),
     })
     .then(function(resp) {
-      if (!resp.ok) return resp.text().then(function(t) { throw new Error(t); });
-      return resp.blob();
+      return resp.ok ? resp.blob() : problem(resp);
     })
     .then(function(blob) {
       var elapsed = ((Date.now() - startTime) / 1000).toFixed(1);
@@ -1270,9 +1336,7 @@ body {
       $('testBtn').disabled = false;
     })
     .catch(function(err) {
-      var msg = err.message || 'Failed';
-      try { msg = JSON.parse(msg).error || msg; } catch(e) {}
-      alert('Generation failed: ' + msg);
+      showError('testError', 'The speech was not made. ' + why(err));
       $('testBtn').innerHTML = 'Generate Speech';
       $('testBtn').disabled = false;
     });
@@ -1323,7 +1387,7 @@ body {
 
   // ── Voice library ──────────────────────────────────────────────────
   function loadVoiceLibrary() {
-    apiFetch('/api/tts/voices').then(function(r) { return r.json(); }).then(function(data) {
+    apiFetch('/api/tts/voices').then(function(r) { return r.ok ? r.json() : problem(r); }).then(function(data) {
       var voices = data.voices || {};
       allVoices = [];
 
@@ -1343,8 +1407,8 @@ body {
 
       renderVoiceLibrary();
       updateTestSelect();
-    }).catch(function() {
-      $('voiceLibrary').innerHTML = '<div class="empty-state">Could not load voices</div>';
+    }).catch(function(err) {
+      $('voiceLibrary').innerHTML = '<div class="empty-state">Your voices could not be loaded. ' + escHtml(why(err)) + '<br><button class="btn btn-secondary" onclick="loadVoiceLibrary()">Try again</button></div>';
     });
   }
   window.loadVoiceLibrary = loadVoiceLibrary;
@@ -1376,19 +1440,20 @@ body {
 
     btn.disabled = true;
     btn.textContent = '...';
+    showError('libError', '');
+    var found = allVoices.filter(function(v) { return v.voice_id === voiceId; })[0];
 
     apiFetch('/api/tts/generate', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        text: 'Hello, this is a test of my cloned voice.',
+        text: testWords((found && found.name) || voiceId),
         provider: provider,
         voice: voiceId,
       }),
     })
     .then(function(resp) {
-      if (!resp.ok) throw new Error('failed');
-      return resp.blob();
+      return resp.ok ? resp.blob() : problem(resp);
     })
     .then(function(blob) {
       audioEl.src = URL.createObjectURL(blob);
@@ -1397,11 +1462,14 @@ body {
       btn.textContent = 'Test';
       btn.disabled = false;
     })
-    .catch(function() {
+    .catch(function(err) {
       btn.textContent = 'Test';
       btn.disabled = false;
+      showError('libError', 'The test did not play. ' + why(err));
     });
   };
+
+  updateCloneButton();
 
   // ── Init ───────────────────────────────────────────────────────────
   checkProviders();
