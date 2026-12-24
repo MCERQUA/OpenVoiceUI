@@ -170,7 +170,10 @@ Music is enabled per-profile via the `features` section:
 | `GET` | `/api/music/playlist/<playlist>/order` | Get saved track order |
 | `POST` | `/api/music/playlist/<playlist>/order` | Save track order |
 
-All music actions accept an optional `playlist` query parameter (`library`, `generated`, or `spotify`).
+All music actions accept an optional `playlist` query parameter (`library`, `generated`, or `spotify`;
+`music` is the player's word for `library`). `play` with a `track` also finds a song of the other folder by its
+exact file name, name or title. A name or title that fits several songs plays the newest one, and the answer
+then carries `choices` (how many) and `note` (which file).
 
 ### Suno Generation
 

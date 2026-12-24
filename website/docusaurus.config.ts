@@ -7,8 +7,13 @@ const config: Config = {
   tagline: 'The open-source voice AI that actually does work.',
   favicon: 'img/favicon.svg',
 
+  // The two v4 flags that `v4: true` meant in Docusaurus 3.9. From 3.10 `v4: true` also turns on
+  // the Rspack/SWC bundler (needs @docusaurus/faster), new storage keys and strict MDX.
   future: {
-    v4: true,
+    v4: {
+      removeLegacyPostBuildHeadAttribute: true,
+      useCssCascadeLayers: true,
+    },
   },
 
   url: 'https://mcerqua.github.io',

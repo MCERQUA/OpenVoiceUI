@@ -91,15 +91,28 @@ def normalize_section_labels(text: str):
     return out, changes
 
 
-def fingerprint(text: str, title: str = '') -> str:
-    """Stable id of "the same lyrics / the same prompt", blind to section tags, case, accents,
-    punctuation and whitespace. Uses the first 160 significant chars so a one-line tweak at the END
-    of a song still matches, but new lyrics do not. Empty text falls back to the title."""
+def _fp_body(text: str, title: str = '') -> str:
     body = _TAG_LINE.sub('', text or '')
     body = re.sub(r'[^a-z0-9]+', ' ', _fold(body)).strip()
     if not body:
         body = 'title:' + re.sub(r'[^a-z0-9]+', ' ', _fold(title or '')).strip()
-    return hashlib.sha1(body[:160].encode('utf-8')).hexdigest()[:12]
+    return body
+
+
+def fingerprint(text: str, title: str = '') -> str:
+    """Stable id of "the same lyrics / the same prompt", blind to section tags, case, accents,
+    punctuation and whitespace. Hashes the FULL normalized text (2026-12-17: the old first-160-chars
+    rule counted a human-driven v1..v5 revision session, where only later lyric lines change, as
+    identical resubmits and tripped the 4th-take retry rule). A byte-for-byte resubmit, or one that
+    differs only in tags/case/punctuation/whitespace, still matches. Empty text falls back to the title.
+    The submit route logs this value as `fp` on every song/jingle row (computed on the full text)."""
+    return hashlib.sha1(_fp_body(text, title).encode('utf-8')).hexdigest()[:12]
+
+
+def fingerprint_legacy(text: str, title: str = '') -> str:
+    """The pre-2026-12-17 first-160-chars id. ONLY for old task-log rows that carry no `fp` and whose
+    prompt was logged truncated to 300 chars (full text unavailable), so full-hash is impossible there."""
+    return hashlib.sha1(_fp_body(text, title)[:160].encode('utf-8')).hexdigest()[:12]
 
 
 def _epoch(ts) -> float:
@@ -136,7 +149,7 @@ def load_submissions(task_log_path, since_epoch: float = 0.0, root=None) -> list
                     continue
                 seen.add(tid)
                 subs.append({'ts': t, 'op': d.get('op'), 'task_id': tid,
-                             'fp': d.get('fp') or fingerprint(d.get('prompt', ''), d.get('title', ''))})
+                             'fp': d.get('fp') or fingerprint_legacy(d.get('prompt', ''), d.get('title', ''))})
     except OSError:
         return []
     subs.sort(key=lambda r: r['ts'])

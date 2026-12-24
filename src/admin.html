@@ -3219,7 +3219,7 @@ const Connections={
   _renderCredential(c){
     const id=c.id;
     let statusDot=c.has_value
-      ?'<span style="color:var(--ok)">'+ic('check')+' Connected</span>'
+      ?'<span style="color:var(--ok)">'+ic('check')+(c.type==='oauth2'?' Connected':' Saved')+'</span>'
       :'<span style="color:var(--warn)">'+ic('triangle-alert')+' Not configured</span>';
     // Credentials the provider can check (Supabase) show the VERDICT about the saved
     // values, never just "has a value": a rejected key must not read as working.
@@ -3231,7 +3231,7 @@ const Connections={
       if(v.verdict!=='pass'&&v.message) verdictLine='<div class="cx-verdict" style="background:'+(v.verdict==='fail'?'var(--red-bg)':'var(--orange-bg)')+';color:'+(v.verdict==='fail'?'var(--red)':'var(--orange)')+'">'+esc(v.message)+'</div>';
     }
     if(c.not_active){
-      if(!v||v.verdict!=='fail') statusDot='<span style="color:var(--warn)">'+ic('triangle-alert')+' Not active yet</span>';
+      if(!v||v.verdict!=='fail') statusDot='<span style="color:var(--warn)">'+ic('triangle-alert')+(c.stored_only?' Stored only':' Not active yet')+'</span>';
       verdictLine+='<div class="cx-verdict" role="status" style="background:var(--orange-bg);color:var(--orange)">'+esc(c.not_active)+'</div>';
     }
     const filler=this._fillers&&this._fillers[id];
@@ -3343,7 +3343,7 @@ const Connections={
       const d=await r.json();
       if(d.ok){
         this._handleSaveSuccess(id, d, st);
-      }else{toast(d.error||'Failed','red');if(st) st.textContent='Error'}
+      }else{toast(d.message||d.error||'Failed','red');if(st) st.textContent='Error'}
     }catch(e){toast(e.message,'red');if(st) st.textContent='Error'}
   },
   async saveMulti(id,force){
@@ -3514,7 +3514,7 @@ const Connections={
         body:JSON.stringify({name,env_var,value})
       });
       const d=await r.json();
-      if(d.ok){toast(d.message||'Added','green');setTimeout(()=>this.load(),500)}
+      if(d.ok){toast(d.message||'Added',d.active===false?'yellow':'green');setTimeout(()=>this.load(),500)}
       else toast(d.error||'Failed','red');
     }catch(e){toast(e.message,'red')}
   }

@@ -154,7 +154,7 @@ def update_credential(cred_id):
     """
     from services.vault import (
         set_credential, get_catalog_credential, get_merged_catalog,
-        saves_as_one_setting, set_model_selection, ensure_vault, not_active, read_vault
+        saves_as_one_setting, set_model_selection, ensure_vault, save_state, read_vault, NOT_ONE_SETTING
     )
     username = _get_username()
     ensure_vault(username)
@@ -188,8 +188,7 @@ def update_credential(cred_id):
             return jsonify({'ok': True, 'message': 'No change (masked values)'})
 
     if not saves_as_one_setting(cred_id, value, fields):
-        return jsonify({'ok': False, 'saved': False,
-                        'message': 'This has a line break in it or starts with a quote mark. Copy only the key and paste it as one line.'}), 400
+        return jsonify({'ok': False, 'saved': False, 'message': NOT_ONE_SETTING}), 400
 
     # Validate-before-save for credentials the provider can check (Supabase).
     # FAIL = the provider itself rejected the values: not saved unless the user
@@ -220,7 +219,7 @@ def update_credential(cred_id):
         extra = {'verdict': check['verdict'], 'verdict_message': check['message'],
                  'note': check.get('note', '')}
 
-    pending = not_active(read_vault(username).get('credentials', {}).get(cred_id), to_restart)
+    pending = save_state(cred_id, read_vault(username).get('credentials', {}).get(cred_id), to_restart)
     if pending:
         return jsonify({'ok': True, **extra, **pending, 'restarting': sorted(to_restart),
                         'eta_seconds': 15 if to_restart else 0})
@@ -283,7 +282,7 @@ def add_credential():
 
     Body: {"name": "My API", "env_var": "MY_API_KEY", "value": "...", "group": "Custom"}
     """
-    from services.vault import add_custom_credential, ensure_vault
+    from services.vault import add_custom_credential, ensure_vault, save_state, read_vault
     username = _get_username()
     ensure_vault(username)
     data = request.get_json(silent=True) or {}
@@ -297,7 +296,8 @@ def add_credential():
         return jsonify({'error': 'name and env_var are required'}), 400
 
     cred_id = add_custom_credential(username, name, env_var, value, group)
-    return jsonify({'ok': True, 'id': cred_id, 'message': f'Custom credential "{name}" added'})
+    pending = save_state(cred_id, read_vault(username).get('credentials', {}).get(cred_id))
+    return jsonify({'ok': True, 'id': cred_id, 'message': f'Custom credential "{name}" added', **(pending or {})})
 
 
 @vault_bp.route('/api/vault/credentials/<cred_id>', methods=['DELETE'])
@@ -949,7 +949,10 @@ def _write_platform_oauth_env(updates: dict) -> None:
         value is not the evidence; the file is.
     A no-op write (values already present) is a success.
     """
-    from services.vault import _update_env_file
+    from services.vault import _update_env_file, one_setting, NOT_ONE_SETTING
+    # Before anything is written: the writer would leave such a value out and keep the other one of the pair.
+    if not all(one_setting(v) for v in updates.values()):
+        raise PlatformOAuthEnvWriteError('bad_value', f'Nothing was saved. {NOT_ONE_SETTING}')
     path = _platform_oauth_env_path()
     if not path.is_file():
         if not os.access(path.parent, os.W_OK):
@@ -1108,7 +1111,7 @@ def platform_setup_put(provider_id):
     except PlatformOAuthEnvWriteError as exc:
         # Loud, coded, and BEFORE os.environ is touched: a read-only file must
         # never produce a value that is "live" in this process only.
-        return jsonify({'error': exc.message, 'code': exc.code}), 500
+        return jsonify({'error': exc.message, 'code': exc.code}), 400 if exc.code == 'bad_value' else 500
 
     # Update os.environ in the running process so the new values are live
     # immediately. No container restart, no debounce, no rename collision.
