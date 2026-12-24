@@ -39,18 +39,17 @@ function wordsOf(text) {
         .map((w) => (NUMBERS.includes(w) ? String(NUMBERS.indexOf(w)) : w));
 }
 
-// How many of the heard words are not what the voice said, at the place where they fit best. A word misheard, left out
-// or put in counts as one. An answer the voice did not give, or a word after its last one, rules the voice out.
-function strangeWords(heard, said) {
-    const never = heard.length + 1;
+// How much of what was heard (words, or letters) is not what the voice said, at the place where it fits best. One
+// misheard, left out or put in counts as one. wrong: what a strange one counts. after: at least that much after the end.
+function strange(heard, said, wrong = () => 1, after = 0) {
     let row = new Array(said.length + 1).fill(0);              // the echo may begin anywhere in what was said
-    for (const word of heard) {
-        const wrong = ANSWERS.has(word) ? never : 1;
-        const next = [row[0] + wrong];
+    for (const one of heard) {
+        const cost = wrong(one);
+        const next = [row[0] + cost];
         for (let i = 1; i <= said.length; i++) {
             next[i] = Math.min(
-                row[i - 1] + (word === said[i - 1] ? 0 : wrong),
-                row[i] + (i === said.length ? never : wrong),
+                row[i - 1] + (one === said[i - 1] ? 0 : cost),
+                row[i] + (i === said.length ? Math.max(cost, after) : cost),
                 next[i - 1] + 1);
         }
         row = next;
@@ -68,10 +67,14 @@ export function isOwnVoice(heard, said, afterMs, echoMs) {
     const h = wordsOf(heard), s = wordsOf(said);
     if (!h.length || !s.length) return false;
     if (afterMs >= Math.max(echoMs, BEGIN_MS + WORD_MS * h.length)) return false;
-    if (h.length <= 3) {
-        // So few words are the voice only when they are exactly its last ones.
-        const short = h.join(' ');
-        return !REFUSALS.has(short) && short === s.slice(-h.length).join(' ');
-    }
-    return strangeWords(h, s) <= Math.floor(h.length / 4);     // of four words one may be misheard
+    if (REFUSALS.has(h.join(' '))) return false;
+    // Its last words, letter by letter: "today" may be written down as "to day".
+    const letters = h.join(''), end = s.slice(-h.length - 2);
+    if (end.some((_, i) => end.slice(i).join('') === letters)) return true;
+    // Sooner than anybody can begin: its end also when a word is cut off or misheard. An answer it did not give is not.
+    if (afterMs < BEGIN_MS && !h.some((w) => ANSWERS.has(w) && !end.includes(w)) && strange(letters, end.join('')) <= letters.length / 4) return true;
+    // Later than that so few words are the voice only when they are its last ones. Of more, one in four may be misheard;
+    // an answer it did not give, or a word after its last one, rules it out.
+    const never = h.length + 1;
+    return h.length > 3 && strange(h, s, (w) => (ANSWERS.has(w) ? never : 1), never) <= Math.floor(h.length / 4);
 }

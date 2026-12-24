@@ -4911,7 +4911,10 @@ connectAiradio();
                 if (this._holding() && (over || !this._ttsPlaying)) return false;
                 const ear = this._ear();
                 const after = this._voiceOverAt === null ? 0 : (ear.heardAt || Date.now()) - this._voiceOverAt;
-                return isOwnVoice(text, this._said, after, this._getTtsEchoCooldownMs());
+                const echo = this._getTtsEchoCooldownMs();
+                // A profile that gives more than the usual second: the loudspeaker lags that much more than it says.
+                const more = this._quickEar() ? Math.max(0, echo - 1000) : 0;
+                return isOwnVoice(text, this._said, after - more, echo - more);
             }
 
             // He holds the push-to-talk button, or his last words are still being written down.

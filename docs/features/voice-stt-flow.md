@@ -145,8 +145,12 @@ In a call of the app (`ClawdBotMode` in `src/app.js`) the browser's own recognis
 
 What the microphone still catches of the voice is told by the words (`src/core/ownVoice.js`), never by the time alone. It is the app's own voice, and dropped, when both are true:
 
-- The words are what the voice has just said. Four words or more may come from anywhere in it, with one in four misheard. One to three words have to be exactly its last ones.
-- They were there sooner than a person can say them: within a second, or half a second plus a fifth per word for longer ones. `stt.tts_echo_cooldown_ms` in the profile changes the second.
+- The words are what the voice has just said. Four words or more may come from anywhere in it, with one in four misheard. One to three words have to be exactly its last ones ("to day" is "today").
+- They were there sooner than a person can say them: within a second, or half a second plus a fifth per word for longer ones.
+
+In the first half second nobody can have begun to speak. There the end of the voice also counts when it was cut off or misheard ("day", "treat today"): the letters are compared, and one in four may be wrong.
+
+`stt.tts_echo_cooldown_ms` in the profile changes the second. A longer time is for a loudspeaker that lags more than the browser says. The half second then lasts longer by the same amount, and in that time an answer that only repeats the last words of the voice has to be said twice.
 
 A short refusal ("no", "stop", "wait", "cancel it") always counts, also when the voice ended with the same word. A "yes" that is also the last word of the voice counts once the second is over: nothing should happen because the app heard itself say yes. Words that are dropped are not shown as the person's, and the call listens on.
 

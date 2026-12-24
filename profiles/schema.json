@@ -262,7 +262,7 @@
           "minimum": 0,
           "maximum": 5000,
           "default": null,
-          "description": "How long after the end of the voice (ms) the microphone may still catch it: until then words the voice has just said are not taken for the person's. Other words always count. null = provider default (1000ms WebSpeech, 600ms Deepgram streaming, 2500ms the others)."
+          "description": "How long after the end of the voice (ms) the microphone may still catch it: until then words the voice has just said are not taken for the person's. Other words always count. Longer for a loudspeaker that lags more than the browser says. null = provider default (1000ms WebSpeech, 600ms Deepgram streaming, 2500ms the others)."
         },
         "vad_threshold": {
           "type": [

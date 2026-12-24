@@ -23,6 +23,27 @@ check('its own words right after the voice are the voice: whole, in part, with a
         'today', 'Oak Street today', 'street today']) assert.ok(isOwnVoice(heard, Q, 600, 1000), heard);
 });
 
+const ENDS = ['day', 'to day', 'street to day', 'oak street to day', 'treat today', 'streets today', 'eet today', 'oak street'];
+check('the end of its own voice is the voice, also cut off, in two pieces or misheard: before anybody can have begun', () => {
+    for (const heard of ENDS) assert.ok(isOwnVoice(heard, Q, 150, 1000), heard);
+    for (const heard of ['ay yes', 'just say yes']) assert.ok(isOwnVoice(heard, 'If that is fine, just say yes.', 150, 1000), heard);
+    for (const heard of ['yes', 'no', 'stop', 'not today', 'monday', 'call him', 'send it', 'today please']) assert.ok(!isOwnVoice(heard, Q, 150, 1000), heard);
+    assert.ok(!isOwnVoice('ok', 'Shall I write it into the book?', 150, 1000));
+    assert.ok(!isOwnVoice('sure', 'Is that the right measure?', 150, 1000));
+    // a word written down in two is that word as long as the word itself is; everything else may be an answer now
+    for (const heard of ['to day', 'street to day', 'oak street to day']) assert.ok(isOwnVoice(heard, Q, 900, 1000), heard);
+    assert.ok(!isOwnVoice('here', 'Shall they bring it there?', 700, 1000));
+    assert.ok(!isOwnVoice('all', 'Which of them shall I call?', 700, 1000));
+});
+
+check('one in four words may be misheard, not one in three', () => {
+    const said = 'The crew starts at eight and the truck is ready for the roof on Oak Street.';
+    const heard = (...wrong) => 'crew starts at eight and the truck is ready'.split(' ').map((w, i) => (wrong.includes(i) ? 'zebra' : w)).join(' ');
+    assert.ok(isOwnVoice(heard(1, 4), said, 600, 1000));
+    assert.ok(!isOwnVoice(heard(1, 4, 6), said, 600, 1000));
+    assert.ok(!isOwnVoice('crew zebra at eight and zebra truck', said, 600, 1000));      // two of seven
+});
+
 check('an answer is the person, also when it takes up the words of the question', () => {
     for (const heard of ['yes please', 'yes', 'no', 'oak street', 'send it to oak street', 'yes send the estimate to oak street today',
         'no do not send the estimate to oak street today', 'send the estimate to oak street today please', 'send the estimate to oak street instead',
@@ -85,6 +106,17 @@ check('its own voice is neither sent nor shown as his words, nothing hangs, and 
             assert.strictEqual(r.app.dot(), 'listening');
             assert.ok(await r.alive(), 'the call is deaf after: ' + words);
         }
+    }
+});
+
+check('cut-off ends of the voice are not sent; a profile can give a loudspeaker more time that lags more than it says', async () => {
+    const more = { profile: { stt: { tts_echo_cooldown_ms: 2000 } } };
+    for (const words of ENDS) {
+        assert.deepStrictEqual((await after(150, words, { how: 'burst' })).app.sent(), [], words);
+        assert.deepStrictEqual((await after(1300, words, { how: 'burst', ...more })).app.sent(), [], words + ' with more time');
+    }
+    for (const [ms, words] of [[700, 'day'], [100, 'yes please'], [100, 'stop']]) {
+        assert.deepStrictEqual((await after(ms, words, ms === 700 ? { how: 'burst' } : more)).app.sent(), [words]);
     }
 });
 
