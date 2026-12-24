@@ -522,7 +522,7 @@ def _spend_guard_switched_on(op: str, text: str, title: str, body: dict, fields:
             server = {r[k]: r for r in counted for k in ('task_id', 'tid') if r[k]}
 
             def dated(r):
-                kept = server.get(r['task_id'], r)
+                kept = server.get(suno_limit.short(r['task_id']), r)
                 return dict(r, fp=r.get('rfp') or '',
                             ts=suno_limit.count_time(kept['ts'], kept.get('seen', 0), now))
             rows = [dated(r) for r in prior + unclear + list(_guard_inflight.values())]

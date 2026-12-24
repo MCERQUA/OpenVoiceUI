@@ -3,6 +3,7 @@ count, the host alarm and the count of what the repeat rule would have refused.
 """
 
 import fcntl
+import hashlib
 import json
 import logging
 import os
@@ -79,6 +80,8 @@ def server_processes() -> int:
 COUNT_FILE = 'songs.json'
 COUNT_KEEP_S = 2 * 86400     # how old a song can be and still matter
 COUNT_KEEP_ROWS = 2000       # above this, rows that no longer count are dropped; one that counts never is
+COUNT_AHEAD_S = 300          # a log row dated further past the clock than this never enters the count
+COUNT_TEXT_MAX = 128         # a longer string from the song log is kept as its hash
 COUNT_DIR = '/app/suno-count'
 MOUNTINFO = '/proc/self/mountinfo'
 _unsaved: list = []      # rows that could not be written yet; still counted, written with the next save
@@ -129,11 +132,20 @@ def _count_path() -> str:
     return os.path.join(count_dir(), COUNT_FILE)
 
 
+def short(text: str) -> str:
+    """A string as the count holds it. A long one becomes a hash of all of it, so two different ids
+    stay two and one id stays one; shortening a second time changes nothing."""
+    if len(text) <= COUNT_TEXT_MAX:
+        return text
+    return 'long-' + hashlib.sha256(text.encode('utf-8', 'surrogatepass')).hexdigest()
+
+
 def _count_row(r: dict) -> dict:
     """tid = the song's id in the song log (task_id is the reservation). open = the order has no outcome
     yet. seen = the clock's time when this row was first found dated later than the clock."""
-    return {'ts': float(r['ts']), 'op': str(r['op']), 'task_id': str(r['task_id']), 'rfp': str(r['rfp']),
-            'tid': str(r.get('tid') or ''), 'open': bool(r.get('open')), 'seen': float(r.get('seen') or 0)}
+    return {'ts': float(r['ts']), 'op': short(str(r['op'])), 'task_id': short(str(r['task_id'])),
+            'rfp': short(str(r['rfp'])), 'tid': short(str(r.get('tid') or '')), 'open': bool(r.get('open')),
+            'seen': float(r.get('seen') or 0)}
 
 
 def _count_read(now: float) -> list:
@@ -189,12 +201,16 @@ def count_check(now: float, logged=()) -> list:
     """Asked before money is spent: the counted songs, after proving the count can be written.
     Songs the log holds and the count does not (made before a switch went on) are taken in, so that
     emptying the log later gives nothing back. A line torn by a crash has no id and is not taken in.
+    Nor is a row dated more than COUNT_AHEAD_S past the clock: the log is agent-writable, and such a row
+    would stay in the count until its date. (It still counts from the log while it is there.)
     Raises ValueError when there are more songs than the count can hold: nothing is left out in silence."""
     rows = _count_read(now)
     have = {r['task_id'] for r in rows} | {r['tid'] for r in rows if r['tid']}
     for r in logged:
-        if r['task_id'] not in have and not r['task_id'].startswith('broken-') and r['ts'] >= now - COUNT_KEEP_S:
-            have.add(r['task_id'])
+        tid = short(r['task_id'])
+        if (tid not in have and not r['task_id'].startswith('broken-')
+                and now - COUNT_KEEP_S <= r['ts'] <= now + COUNT_AHEAD_S):
+            have.add(tid)
             rows.append(_count_row(r))
     rows = _count_trim(now, rows)
     if len(rows) > COUNT_KEEP_ROWS:
@@ -230,7 +246,7 @@ def count_add(now: float, row: dict, replaces: str = '') -> bool:
     """A song was ordered or bought. A row with the same task_id (or `replaces`) is replaced.
     Never raises; False = not written (kept in memory until it can be)."""
     row = _count_row(row)
-    drop = {row['task_id'], replaces}
+    drop = {row['task_id'], short(replaces)}
     _unsaved[:] = [r for r in _unsaved if r['task_id'] not in drop]
     try:
         _count_save([r for r in _count_read(now) if r['task_id'] not in drop] + [row])
