@@ -83,8 +83,12 @@ function world({ origin = APP } = {}) {
     const app = makeWindow(origin);
     const page = makeWindow(origin, app);
     const loads = [];
+    const watchers = [];
+    const notes = [];
+    let address = '/pages/report.html';
     const frame = {
-        src: '/pages/report.html',
+        get src() { return new URL(address, origin).href; },
+        set src(value) { address = value; for (const fn of watchers) fn(); },
         contentWindow: page,
         // what a browser gives: the document of a page of our own address, null for an outside page
         get contentDocument() {
@@ -108,7 +112,15 @@ function world({ origin = APP } = {}) {
         setInterval: (fn, ms) => { every.push({ fn, ms }); return every.length; },
         clearInterval() {},
         localStorage: { getItem: () => null, setItem() {} },
-        fetch: async () => ({ ok: true, json: async () => ({}) }),
+        fetch: async (url, opts) => {
+            if (url === '/api/canvas/context') notes.push(JSON.parse(opts.body));
+            return { ok: true, json: async () => ({}) };
+        },
+        URL,
+        MutationObserver: class {
+            constructor(fn) { this.fn = fn; }
+            observe(node, how) { if (node === frame && how.attributeFilter.includes('src')) watchers.push(this.fn); }
+        },
         CONFIG: { serverUrl: '' },
         Clerk: { session: { getToken: async () => 'pass-' + (++passes) } },
         ModeManager: { clawdbotMode: { sendMessage: (text) => did.push('told the agent: ' + text) } },
@@ -137,7 +149,7 @@ function world({ origin = APP } = {}) {
     });
     const passesIn = (w) => w.got.filter((m) => m.type === 'auth-token').map((m) => m.token);
     return {
-        app, page, frame, did,
+        app, page, frame, did, notes,
         /** a message to the app; `from` is the window it comes from */
         say: async (from, data, how = {}) => {
             const event = { data, origin: from.origin, source: from.self, ...how };
@@ -148,6 +160,7 @@ function world({ origin = APP } = {}) {
         renew: async () => { for (const t of every) if (t.ms === 50000) await t.fn(); await tick(); },
         /** a link inside the page led away: another page is in the frame, `src` still names ours */
         leave: (to = OUT) => { page.origin = to; },
+        /** the page in the frame has finished loading */
         load: () => { for (const fn of loads) fn(); },
     };
 }
@@ -200,7 +213,7 @@ async function test(name, fn) {
         const w = world();
         await w.app.AuthModule._syncSessionCookie();
         w.leave();
-        assert.strictEqual(w.frame.src, '/pages/report.html', 'the frame still names our page');
+        assert.strictEqual(w.frame.src, APP + '/pages/report.html', 'the frame still names our page');
         await w.renew();
         assert.deepStrictEqual(w.passes(), ['pass-1']);
     });
@@ -232,11 +245,11 @@ async function test(name, fn) {
         const url = '/pages/image-splitter.html?src=x';
         const own = world();
         await own.say(own.page, { type: 'canvas-action', action: 'open-url', url });
-        assert.strictEqual(own.frame.src, url);
+        assert.strictEqual(own.frame.src, APP + url);
         const w = world();
         w.leave();
         await w.say(w.page, { type: 'canvas-action', action: 'open-url', url });
-        assert.strictEqual(w.frame.src, '/pages/report.html');
+        assert.strictEqual(w.frame.src, APP + '/pages/report.html');
     });
 
     await test('the right words from the wrong window do nothing', async () => {
@@ -280,6 +293,34 @@ async function test(name, fn) {
         say();
         w.load();
         assert.strictEqual(w.page.got.length, 1, 'an outside page got what was meant for our page');
+    });
+
+    await test('the server learns how often an outside page is shown, and its domain at most', async () => {
+        const w = world();
+        const loaded = (origin) => { w.leave(origin); w.load(); };
+        const domains = () => w.notes.map((n) => { assert.deepStrictEqual(Object.keys(n), ['outside']); return n.outside; });
+        w.frame.src = '/pages/report.html';
+        loaded(APP);
+        assert.deepStrictEqual(domains(), [], 'our own page is not an outside one');
+        w.frame.src = OUT + '/letter?name=x';
+        loaded(OUT);
+        assert.deepStrictEqual(domains(), ['outside.example'], 'the app opened it, so it knows the domain');
+        loaded(OUT);
+        loaded('https://other.example');
+        assert.strictEqual(w.notes.length, 1, 'an outside page that reloads itself or leads on is one visit');
+        w.frame.src = '/pages/report.html';
+        loaded(APP);
+        loaded(OUT);
+        assert.deepStrictEqual(domains().slice(1), ['unknown'], 'a link in our page led there');
+        w.frame.src = '/pages/report.html';
+        loaded(APP);
+        w.leave();
+        await w.say(w.page, { hello: 'x' });
+        w.load();
+        assert.deepStrictEqual(domains().slice(2), ['outside.example'], 'it said something while it loaded');
+        w.frame.src = '/pages/report.html';
+        loaded('null');
+        assert.strictEqual(w.notes.length, 3, 'our own page that did not load is not an outside one');
     });
 
     await test('a custom face gets its moods; when it has left for an outside page it gets nothing', async () => {

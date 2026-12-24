@@ -10,6 +10,11 @@
  * from that same address.
  */
 
+/** The document in a frame. The browser shows it only for a page of our own address, else null. */
+function pageIn(frame) {
+    try { return frame.contentDocument; } catch (e) { return null; }
+}
+
 /**
  * Send a message to the page in the canvas frame, if it is one of ours.
  *
@@ -21,10 +26,8 @@
  */
 export function postToCanvasPage(message) {
     const frame = document.getElementById('canvas-iframe');
-    let page = null;
-    try { page = frame?.contentDocument; } catch (e) { /* an outside page */ }
     // Only a first look, so the browser does not log an error at every renewal of the pass.
-    if (!page || !frame.contentWindow) return false;
+    if (!frame || !frame.contentWindow || !pageIn(frame)) return false;
     frame.contentWindow.postMessage(message, window.location.origin);
     return true;
 }
@@ -38,4 +41,28 @@ export function isFromOwnPage(event) {
     const sender = event.source;
     return event.origin === window.location.origin
         && !!sender && sender !== window && sender.top === window.top;
+}
+
+/**
+ * Count the outside pages a frame shows: calls note(domain) when the app opened one, or a link in
+ * one of our pages led to one. Never more of its address than the domain. After a link the browser
+ * hides even that, so it is 'unknown' unless the page sends a message while it loads.
+ */
+export function watchOutsidePages(frame, note) {
+    const outsideDomain = (address) => {        // '' for our own address and for no address at all
+        try { const url = new URL(address); return url.origin === window.location.origin ? '' : url.hostname; }
+        catch (e) { return ''; }
+    };
+    let next = '';      // what to note if the page that loads next cannot be read ('' = nothing)
+    // The app opens a page. One of ours that then cannot be read did not load: nothing to note.
+    new MutationObserver(() => { next = outsideDomain(frame.src); })
+        .observe(frame, { attributes: true, attributeFilter: ['src'] });
+    window.addEventListener('message', (event) => {
+        if (next === 'unknown' && event.source === frame.contentWindow) next = outsideDomain(event.origin) || next;
+    });
+    frame.addEventListener('load', () => {
+        if (pageIn(frame)) { next = 'unknown'; return; }    // one of ours: from here only a link leads outside
+        if (next) note(next);
+        next = '';      // an outside page that leads on or reloads itself is not counted again
+    });
 }

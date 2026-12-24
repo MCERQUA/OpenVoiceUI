@@ -12,7 +12,7 @@ import { createSongManager } from './ui/SongManager.js';
 import { initUpdateChecker } from './ui/UpdateBanner.js';
 import { connectAiradio } from './shell/airadio-bridge.js';
 import { safeRedirectTarget } from './core/safeRedirect.js';
-import { postToCanvasPage, isFromOwnPage } from './core/canvasFrame.js';
+import { postToCanvasPage, isFromOwnPage, watchOutsidePages } from './core/canvasFrame.js';
 import { PushChannel, PushWakeGuard, makeProactiveDeduper } from './core/pushChannel.js';
 import { runAppControl } from './core/appControl.js';
 import { SongJobs } from './core/songJobs.js';
@@ -8941,6 +8941,14 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                     // Stamp every canvas navigation/reload — the speak gate below uses
                     // this to suppress pages that "announce themselves" on load.
                     this.iframe.addEventListener('load', () => { window._canvasNavAt = Date.now(); });
+                    // How often an outside page is shown: a note for the server, its domain at most
+                    watchOutsidePages(this.iframe, (outside) => {
+                        fetch(`${CONFIG.serverUrl}/api/canvas/context`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ outside })
+                        }).catch(() => {});
+                    });
                     this.iframe.addEventListener('load', () => {
                         try {
                             const doc = this.iframe.contentDocument;

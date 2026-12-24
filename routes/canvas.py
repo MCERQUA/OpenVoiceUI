@@ -1921,10 +1921,20 @@ def canvas_session_proxy(path):
         return jsonify(_default_session), 200
 
 
+_DOMAIN_RE = re.compile(r'[A-Za-z0-9.-]{1,253}')
+
+
 @canvas_bp.route('/api/canvas/context', methods=['POST'])
 def update_canvas_route():
     """Receive canvas context from frontend — what page is being displayed."""
     data = request.get_json() or {}
+    if 'outside' in data:
+        # An outside website is shown. Only counted, in the events file next to our own pages
+        # ('canvas_display'), with its domain at most. The agent's context stays as it is.
+        domain = data['outside']
+        known = isinstance(domain, str) and _DOMAIN_RE.fullmatch(domain)
+        _notify_brain('canvas_outside_page', domain=domain if known else 'unknown')
+        return jsonify({'status': 'ok'})
     page_path = data.get('page', '')
     title = data.get('title', '')
     content_summary = data.get('content_summary', '')
