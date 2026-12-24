@@ -102,6 +102,7 @@ JS_TESTS = Path(__file__).resolve().parent / "js"
     "song-jobs.test.js",
     "hold-speech-while-thinking.test.js",
     "typed-reply-status.test.js",
+    "busy-queues-words.test.js",
     "player-playlist-select.test.js",
     "proactive-canvas-url.test.js",
     "canvas-page-case.test.js",

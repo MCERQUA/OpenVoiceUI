@@ -5138,6 +5138,21 @@ connectAiradio();
                 this._flushAfterRun();
             }
 
+            // A busy turn keeps the words: they wait, then queue and go again shortly.
+            // Up to three waits (5s, 15s, 30s); a hang-up while waiting drops what was spoken.
+            _retryBusy(text, opts) {
+                const n = opts._busyCount || 0;
+                if (n >= 3 || text.startsWith('__')) return false;
+                const ms = n === 0 ? 5000 : n === 1 ? 15000 : 30000;
+                const droppedSince = this._waitTicket(opts.spoken);
+                setTimeout(() => {
+                    const gone = droppedSince();
+                    if (gone) return TranscriptPanel.markNotSent(text, `not sent, ${gone}`);
+                    this._queueAfterRun(text, { ...opts, _busyCount: n + 1, skipDisplay: true });
+                }, ms);
+                return true;
+            }
+
             // A ticket for a message that is on its way (at /interject, or waiting for a retry).
             // Ask it later: the reason it must not be sent any more, or null.
             _waitTicket(spoken) {
@@ -6034,13 +6049,25 @@ connectAiradio();
                                     if (data.code === 'busy' || data.code === 'budget' || _isOpenRouter) {
                                         // Definitive failure (or stateless openrouter, which has no
                                         // persistent WS to reconnect): say so at once, free the mic.
-                                        const _msg = data.code === 'busy'
-                                            ? 'That model is busy right now — please try again.'
-                                            : data.code === 'budget'
+                                        let _msg = null;
+                                        if (data.code === 'busy') {
+                                            // The words are kept: they wait, then queue and go
+                                            // again shortly. Only when they were not queued is
+                                            // the person asked to try again.
+                                            if (this._retryBusy(text, opts)) {
+                                                ActionConsole.addEntry('system', `That model is busy right now — the words are queued and go again shortly.`);
+                                            } else {
+                                                _msg = 'That model is busy right now — please try again.';
+                                            }
+                                        } else {
+                                            _msg = data.code === 'budget'
                                                 ? 'That answer ran out of room — please try again.'
                                                 : 'That model hit a temporary error — please try again.';
-                                        ActionConsole.addEntry('system', _msg);
-                                        this.addSystemMessage(_msg);
+                                        }
+                                        if (_msg) {
+                                            ActionConsole.addEntry('system', _msg);
+                                            this.addSystemMessage(_msg);
+                                        }
                                         TranscriptPanel.removeThinking();
                                         FaceModule.setMood('neutral');
                                         StatusModule.update('idle', 'READY');

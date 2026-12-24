@@ -1302,6 +1302,23 @@ def log_metrics(metrics: dict) -> None:
     ))
 
 # ---------------------------------------------------------------------------
+# Helper: classify a gateway error as throttled or hard-down
+# ---------------------------------------------------------------------------
+
+_BUSY_RE = re.compile(r'\b429\b|rate.?limit|too many requests|overload|\bbusy\b', re.I)
+_NOT_BUSY_RE = re.compile(r'quota|billing|insufficient|credit|balance|payment', re.I)
+
+
+def _gateway_is_busy(error) -> bool:
+    """True when an error string names a throttle, not money.
+
+    429 / rate-limit / too-many-requests / overload / busy text is busy.
+    The same string naming quota, billing, credit or balance is not busy.
+    """
+    _low = (error or '').lower()
+    return bool(_BUSY_RE.search(_low)) and not _NOT_BUSY_RE.search(_low)
+
+# ---------------------------------------------------------------------------
 # Helper: clean text for TTS
 # ---------------------------------------------------------------------------
 
@@ -3575,19 +3592,72 @@ def _conversation_inner():
                             if evt.get('error') and not evt.get('response'):
                                 error_msg = evt['error']
                                 logger.error(f"### GATEWAY ERROR → fallback: {error_msg}")
-                                # Detect rate limit specifically so the UI can surface it
-                                if 'rate limit' in error_msg.lower():
-                                    # CLIENT-FACING RULE (Mike 2026-06-28): never serialize the
-                                    # raw provider name or rate-limit string into a client-bound
-                                    # event. Send a neutral code only; the browser surfaces
-                                    # nothing and the spoken fallback below stays graceful.
-                                    yield json.dumps({
-                                        'type': 'rate_limit',
-                                        'code': 'throttled',
-                                    }) + '\n'
-                                    metrics['rate_limited'] = 1
-                                evt['response'] = "One moment, still working on that."
-                                metrics['fallback_used'] = 1
+                                # Nothing of a reply is produced yet: a busy error
+                                # ends the turn with no reply and no speech, any
+                                # other error asks Z.AI direct for the reply.
+                                if not _chunks_sent and not _tts_pending and not _tts_buf.strip():
+                                    if _gateway_is_busy(error_msg):
+                                        # Busy: keep the rate_limit event for errors that
+                                        # say "rate limit", re-arm the recovery prime, send
+                                        # a neutral busy code, log rate_limited, end the
+                                        # turn. No reply text, no speech, nothing saved.
+                                        # Only neutral codes go to the client, never a
+                                        # provider name or the raw error text.
+                                        if 'rate limit' in error_msg.lower():
+                                            yield json.dumps({
+                                                'type': 'rate_limit',
+                                                'code': 'throttled',
+                                            }) + '\n'
+                                        restore_recovery_prime(_recovery_prime)
+                                        yield json.dumps({'type': 'error', 'code': 'busy'}) + '\n'
+                                        metrics['rate_limited'] = 1
+                                        log_metrics(metrics)
+                                        break
+                                    # Down: the same Z.AI direct call as the
+                                    # double-empty block, minus its recovery,
+                                    # disconnect and restart-flag steps.
+                                    try:
+                                        from services.zai_direct import zai_messages_post
+                                        _zai_key = os.environ.get('ZAI_API_KEY', '')
+                                        _zai_fb_key = os.environ.get('ZAI_FALLBACK_API_KEY', '')
+                                        _fallback_msg = _with_recent_history(
+                                            message_with_context if message_with_context else user_message
+                                        )
+                                        _fallback_system = _fallback_system_prompt()
+                                        if _zai_key or _zai_fb_key:
+                                            _zai_resp = zai_messages_post(
+                                                {
+                                                    'model': 'glm-5-turbo',
+                                                    'max_tokens': 1500,
+                                                    'system': _fallback_system,
+                                                    'messages': [{'role': 'user', 'content': _fallback_msg}],
+                                                },
+                                                timeout=30,
+                                            )
+                                            if _zai_resp.status_code == 200:
+                                                _zai_text = _zai_resp.json().get('content', [{}])[0].get('text', '')
+                                                if _zai_text:
+                                                    evt['response'] = _zai_text
+                                                    metrics['fallback_used'] = 1
+                                                    logger.info(f'### Z.AI direct fallback succeeded: {len(_zai_text)} chars')
+                                    except Exception as _fbe:
+                                        logger.error(f'### Z.AI direct fallback failed: {_fbe}')
+                                    # The other brain gave nothing: the fixed
+                                    # line stays.
+                                    if not evt.get('response') or not (evt['response'] or '').strip():
+                                        evt['response'] = "One moment, still working on that."
+                                        metrics['fallback_used'] = 1
+                                else:
+                                    # Part of a reply was already produced: the
+                                    # rate-limit event and the fixed line stay.
+                                    if 'rate limit' in error_msg.lower():
+                                        yield json.dumps({
+                                            'type': 'rate_limit',
+                                            'code': 'throttled',
+                                        }) + '\n'
+                                        metrics['rate_limited'] = 1
+                                    evt['response'] = "One moment, still working on that."
+                                    metrics['fallback_used'] = 1
                             full_response = evt.get('response')
                             if full_response:
                                 full_response = normalize_action_tags(full_response)
