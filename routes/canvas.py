@@ -3370,60 +3370,13 @@ def canvas_build_log(project):
 
 
 # ---------------------------------------------------------------------------
-# DataForSEO API proxy — credentials stay server-side
+# DataForSEO: closed here
 # ---------------------------------------------------------------------------
-
-_DATAFORSEO_BASE = 'https://api.dataforseo.com/v3'
-
-def _dataforseo_auth():
-    """Return (login, password) from env or None."""
-    login = os.getenv('DATAFORSEO_LOGIN', '')
-    password = os.getenv('DATAFORSEO_PASSWORD', '')
-    if not login or not password:
-        return None
-    return (login, password)
-
+# These two sent any request with the one shared login. The SEO service of the platform does the same per
+# account, with a record of who asked and which results are whose.
 
 @canvas_bp.route('/api/dataforseo/balance', methods=['GET'])
-def dataforseo_balance():
-    """Return DataForSEO account balance and usage info."""
-    auth = _dataforseo_auth()
-    if not auth:
-        return jsonify({'error': 'DataForSEO credentials not configured'}), 503
-    try:
-        resp = http_requests.get(
-            f'{_DATAFORSEO_BASE}/appendix/user_data',
-            auth=auth,
-            timeout=15,
-        )
-        return jsonify(resp.json()), resp.status_code
-    except Exception as exc:
-        logger.error(f'DataForSEO balance error: {exc}')
-        return jsonify({'error': str(exc)}), 502
-
-
 @canvas_bp.route('/api/dataforseo/proxy', methods=['POST'])
-def dataforseo_proxy():
-    """Proxy a DataForSEO API call. Body: {endpoint: "...", data: [...]}."""
-    auth = _dataforseo_auth()
-    if not auth:
-        return jsonify({'error': 'DataForSEO credentials not configured'}), 503
-    body = request.get_json(silent=True) or {}
-    endpoint = body.get('endpoint', '')
-    data = body.get('data', [])
-    if not endpoint:
-        return jsonify({'error': 'Missing endpoint'}), 400
-    # Sanitize: only allow alphanum, slashes, underscores, hyphens
-    if not re.match(r'^[a-zA-Z0-9/_\-]+$', endpoint):
-        return jsonify({'error': 'Invalid endpoint'}), 400
-    try:
-        resp = http_requests.post(
-            f'{_DATAFORSEO_BASE}/{endpoint}',
-            auth=auth,
-            json=data,
-            timeout=30,
-        )
-        return jsonify(resp.json()), resp.status_code
-    except Exception as exc:
-        logger.error(f'DataForSEO proxy error ({endpoint}): {exc}')
-        return jsonify({'error': str(exc)}), 502
+def dataforseo_closed():
+    logger.warning('DataForSEO: closed route called: %s %s', request.method, request.path)
+    return jsonify({'error': 'This address is closed. Use the SEO service of the platform instead.'}), 410
