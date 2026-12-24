@@ -19,5 +19,8 @@ export function safeRedirectTarget(raw, origin) {
         return null;
     }
     if (target.origin !== base.origin) return null;
+    // Dot segments can leave a path that starts with two slashes, which a browser reads as
+    // another host once it is used on its own.
+    if (target.pathname.startsWith('//')) return null;
     return target.pathname + target.search + target.hash;
 }

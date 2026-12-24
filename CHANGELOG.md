@@ -108,6 +108,13 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 - The list of saved voice recordings needs a sign-in or the agent's key, like the recordings themselves.
 - The app now gives its sign-in pass only to its own pages, and only they can ask it for something: an outside website shown
   in the canvas gets no pass and no answer. The server's own event file counts how often one is shown, by its domain only.
+- Sign-in: the website preview, the page proxy, the checkpoints view and the agent's control page are used with the
+  normal sign-in (or the agent's key), and the preview follows its dev server's redirects inside the preview. The music
+  player, own playlists, songs put away, the DJ transition, finished and failed Suno songs and job status are used the
+  same way. Without a sign-in, the shared songs are listed and the newest is named, and the profile list gives names. A
+  sign-in that has just run out brings you back to the page you asked for (a framed page asks the app around it and
+  loads again); the player and the profile list renew it and ask once more. A test starts the app and holds the whole
+  list of what is public.
 
 ## [2026.9.29] - 2026-09-29
 

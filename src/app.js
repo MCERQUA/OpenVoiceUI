@@ -658,8 +658,14 @@ connectAiradio();
                 // Re-fetch profiles from server and update dropdown
                 // (picks up agents created in admin panel or via API)
                 try {
-                    const res = await fetch('/api/profiles');
-                    const data = await res.json();
+                    const ask = async () => (await fetch('/api/profiles')).json();
+                    // Without a fresh sign-in the answer is names only (no adapter_config): renew
+                    // the cookie, ask once more, and never put such a list over the full one.
+                    const namesOnly = (d) => (d.profiles || []).some(p => !('adapter_config' in p));
+                    let data = await ask();
+                    if (namesOnly(data) && typeof AuthModule !== 'undefined'
+                            && await AuthModule.refreshSessionCookie()) data = await ask();
+                    if (namesOnly(data) && this._profiles.some(p => 'adapter_config' in p)) return;
                     const newProfiles = data.profiles || [];
                     const newIds = new Set(newProfiles.map(p => p.id));
                     const oldIds = new Set(this._profiles.map(p => p.id));
@@ -1690,6 +1696,15 @@ connectAiradio();
                 return jobs.map((j) => j.title).find((t) => plain(t) === wanted) || '';
             },
 
+            // A play request needs a sign-in, and the session cookie lives about a minute: after a
+            // 401 the cookie is renewed once and the request sent once more, if it is still wanted.
+            async _askSignedIn(url, wanted = () => true) {
+                const response = await fetch(url);
+                if (response.status !== 401 || typeof AuthModule === 'undefined') return response;
+                const token = await AuthModule.refreshSessionCookie().catch(() => null);
+                return token && wanted() ? fetch(url) : response;
+            },
+
             // -> {ok, title} once it plays, else {ok: false, why}. A failure is also shown on screen.
             async play(trackName) {
                 // Switching to library/generated — tear down any SC/BC external embed
@@ -1708,7 +1723,7 @@ connectAiradio();
                     url.searchParams.set('playlist', this.currentPlaylist || 'generated');
                     if (trackName) url.searchParams.set('track', trackName);
 
-                    const response = await fetch(url);
+                    const response = await this._askSignedIn(url, () => playId === this._playId);
                     if (playId !== this._playId) return superseded;
                     const data = await response.json();
                     if (playId !== this._playId) return superseded;
@@ -1762,7 +1777,8 @@ connectAiradio();
                         }
                         return { ok: true, title };
                     }
-                    const why = making ? `"${making}" is still being made`
+                    const why = response.status === 401 ? 'the sign-in has run out. Load the page again to sign in'
+                        : making ? `"${making}" is still being made`
                         : data.error ? data.error
                         : trackName ? `there is no song "${trackName}" here`
                         : 'there is no song to play in this list';
@@ -8198,7 +8214,7 @@ connectAiradio();
 
                 try {
                     const url = `${CONFIG.serverUrl}/api/music?action=play&track=${encodeURIComponent(filename)}`;
-                    const response = await fetch(url);
+                    const response = await musicModule._askSignedIn(url);
                     const data = await response.json();
 
                     if (data.track) {

@@ -38,6 +38,7 @@ for (const [raw, want] of [
     ['/uploads/a b.png', '/uploads/a%20b.png'],
     ['/?tab=1#top', '/?tab=1#top'],
     ['/%2F%2Fstill-a-path', '/%2F%2Fstill-a-path'],
+    ['/a/../pages//x.html', '/pages//x.html'],
 ]) {
     assert.strictEqual(safe(raw, ORIGIN), want, `should keep ${JSON.stringify(raw)}`);
     n++;
@@ -54,6 +55,12 @@ const ATTACKS = [
     'https://evil.example/',
     'javascript:alert(1)',
     ' /\t/evil.example',
+    // the parser removes the dot segments and leaves a path that starts with two slashes
+    '/.//evil.example',
+    '/..//x',
+    '/%2e//x',
+    '/a/..//x',
+    '/.\\/evil.example',
     'pages/report.html',
     '',
     null,
