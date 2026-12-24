@@ -1,6 +1,7 @@
 // voice-room.js: a spoken call on the REAL classes of src/app.js (app-harness.js) with a fake clock. In the room: the
 // app's voice, which sounds for as long as a test says, and a person who says one word after the other. The microphone
-// hears only while it is started. As in Chrome, stop() still gives the words that are on their way, abort() does not.
+// hears only while it is started. As in Chrome, stop() still gives the words that are on their way, abort() does not, and
+// a recogniser that starts pushes out the one that is running.
 'use strict';
 const { makeApp } = require('./app-harness.js');
 
@@ -24,6 +25,7 @@ function room({ lag = 0, stopLag = 300, finals = true, short = false, ...opts } 
         constructor() { r.recognizers.push(this); this.starts = 0; this.on = false; this.words = []; this.results = []; }
         start() {
             if (this.on) throw Object.assign(new Error('already started'), { name: 'InvalidStateError' });
+            r.recognizers.forEach((x) => x.fail('aborted'));
             Object.assign(this, { on: true, shut: false, words: [], results: [], hears: now() + OPENS });
             this.starts++;
             if (r.voice) r.openWhileVoice++;

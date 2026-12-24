@@ -101,6 +101,9 @@ said while it was held is sent once, whenever the text is there, and the microph
 tests/js/push-to-talk-off.test.js covers push-to-talk being switched off: the microphone opens in a call and in listen
 mode only, and the wake word gets it back.
 
+tests/js/listen-mode.test.js covers Listen mode where it meets a call, the wake word, push-to-talk, the assistant's voice
+and a page that is still loading: one recogniser for all of them, and what is said is written down once.
+
 Skips only when node is absent, and the skip is visible in pytest output. CI (ubuntu-latest)
 always has node.
 """
@@ -147,6 +150,7 @@ JS_TESTS = Path(__file__).resolve().parent / "js"
     "quick-answer.test.js",
     "push-to-talk-call.test.js",
     "push-to-talk-off.test.js",
+    "listen-mode.test.js",
     "voice-speed-fixes.test.js",
 ])
 def test_js_regression_suite(name: str) -> None:

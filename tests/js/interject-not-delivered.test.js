@@ -101,6 +101,7 @@ function mode() {
         sent: [], sentOpts: [], panel, env, config: { serverUrl: '' }, audioQueue: [], _heldSpeech: [],
         callbacks: { onMessage: () => {} }, displayMessage: () => {}, stopAudio: () => {}, _unlockAudio: () => {},
         stt: { stop: () => {}, resetProcessing: () => {}, _micMuted: false },
+        _openMic: () => {}, _wakeAgain: () => {},          // who gets the microphone after a call: listen-mode.test.js
         _voiceActive: true,                                // in a call
         _fetchAbortController: { abort: () => {} },        // a reply is in flight
         _holdSpeechEnabled: () => false,

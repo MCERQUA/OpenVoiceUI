@@ -4336,6 +4336,7 @@ connectAiradio();
                 // Use shared STT instance instead of creating a new one
                 // This prevents conflicts with VoiceConversation's STT
                 this.stt = sharedSTT || new WebSpeechSTT();
+                this._sttEarly = !sharedSTT;      // nobody uses it yet: ModeManager.attachSTT() brings the right one in a moment
 
                 // Speech heard while a reply is in flight (profile opt-in
                 // conversation.hold_speech_while_thinking). Sent by _flushHeldSpeech.
@@ -4549,6 +4550,8 @@ connectAiradio();
                 this._lastCallToggle = Date.now();
 
                 this._voiceActive = true;  // Mark call as active
+                // In a call his words go to the assistant: listen mode is over, and its microphone just stays open.
+                if (window.ModeSelector?.currentMode === 'listen') window.ModeSelector.select('normal');
                 this._sessionGreeted = false;  // Reset so every new call gets a greeting
                 // Generate new session ID for this call
                 this.sessionId = `session_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -4832,18 +4835,36 @@ connectAiradio();
                 return !!(this._voiceActive || window.ModeSelector?.currentMode === 'listen') && !window.PTTButton?.pttMode;
             }
 
-            // Opens the microphone for a call or listen mode that is on already: it stayed shut when they began with
-            // push-to-talk on. Not while the voice sounds: the end of the voice does it then.
-            async _openMic() {
+            // Opens the microphone for a call or listen mode: when listen mode begins (first), and when it stayed shut
+            // because push-to-talk was on. Not while the voice sounds: the end of the voice does it then.
+            // Gives back false when it did not open.
+            async _openMic(first = false) {
                 const stt = this.stt;
-                if (this._wantsMic() && !stt.isListening && !this._openingMic) {
+                let ok;
+                if (!this._sttEarly && this._wantsMic() && !stt.isListening && !this._openingMic) {
                     this._openingMic = true;                                    // the browser may be asking him
-                    const ok = await stt.start().catch(() => false);
+                    ok = await stt.start().catch(() => false);
                     this._openingMic = false;
-                    if (ok && !this._wantsMic()) return stt.stop();
-                    if (!ok && this._wantsMic() && !this._micTrouble) this._keepTrying('unknown');
+                    if (ok && !this._wantsMic()) return this._shutMic();
+                    if (!ok && !first && this._wantsMic() && !this._micTrouble) this._keepTrying('unknown');
                 }
                 if (this._ttsPlaying) stt.mute?.();
+                return ok;
+            }
+
+            // stop() clears the mute of push-to-talk as well, so that is set again.
+            _shutMic() {
+                this.stt.stop();
+                if (window.PTTButton?.pttMode) this.stt.pttMute?.();
+            }
+
+            // The wake word gets the microphone back once nobody else needs it.
+            _wakeAgain() {
+                if (!this.restartWakeAfter || !window.wakeDetector?.isSupported()) return;
+                if (this._voiceActive || window.ModeSelector?.currentMode === 'listen') return;
+                if (window.PTTButton?.pttMode) window.PTTButton._wakeWasRunning = true;   // off while push-to-talk is on
+                else if (!window.wakeDetector.isListening) window.wakeDetector.start();
+                this.restartWakeAfter = false;
             }
 
             // Push-to-talk and listen mode use the microphone without a call: their problems come here too.
@@ -4959,13 +4980,8 @@ connectAiradio();
                     console.log('Voice input stopped');
                 }
                 if (this._micWatch) this._lookAtMic();   // it no longer keeps trying: the card goes too
-
-                // Resume wake word detector after stopping voice input
-                if (this.restartWakeAfter && window.wakeDetector && window.wakeDetector.isSupported()) {
-                    if (window.PTTButton?.pttMode) window.PTTButton._wakeWasRunning = true;   // off while push-to-talk is on
-                    else window.wakeDetector.start();
-                    this.restartWakeAfter = false;
-                }
+                this._openMic();      // for listen mode, if that is on: it goes on after the call
+                this._wakeAgain();
             }
 
             handleMessage(data) {
@@ -7119,7 +7135,7 @@ connectAiradio();
                         clearTimeout(this.clawdbotMode._openTimer);
                         this.clawdbotMode._openTimer = setTimeout(() => {
                             this.clawdbotMode._ttsPlaying = false;
-                            if (this.clawdbotMode._voiceActive && this.clawdbotMode.stt
+                            if (this.clawdbotMode._wantsMic() && this.clawdbotMode.stt
                                 // Skip resume if PTT mode is on (mic only opens on hold)
                                 && !(this.clawdbotMode.stt._micMuted || this.clawdbotMode.stt._pttHolding)) {
                                 console.log('🎤 Unmuting mic after TTS');
@@ -7274,7 +7290,7 @@ connectAiradio();
                 if (this.currentMode === 'hume') return !!this.humeAdapter?.isConnected;
                 const cm = this.clawdbotMode;
                 if (!cm) return false;
-                if (cm.stt?.isListening) return true;
+                if (cm.stt?.isListening && window.ModeSelector?.currentMode !== 'listen') return true;
                 return !!cm._voiceActive && (!cm._startingSession || Date.now() - (cm._lastCallToggle || 0) > 2000);
             },
 
@@ -7294,6 +7310,17 @@ connectAiradio();
                     await cm.startVoiceInput();
                     if (!cm._voiceActive) this._showIdle();   // lit only for a call that is really on
                 }
+            },
+
+            // The page has a first recogniser object at once, and the right one as soon as it knows which speech service is
+            // set. What he has switched on before that, push-to-talk or listen mode, begins with the right one.
+            attachSTT(stt) {
+                const cm = this.clawdbotMode;
+                cm.stt = stt;
+                cm._sttEarly = false;
+                cm.watchSpeech();
+                if (window.PTTButton?.pttMode) stt.pttMute();
+                if (window.ModeSelector?.currentMode === 'listen') window.ModeSelector.select('listen');
             },
 
             // This browser has no way to turn speech into words (also not the fallback in use).
@@ -7391,7 +7418,7 @@ connectAiradio();
                     cm._hushed = cm._fetchAbortController;
                     cm._streamingResponseActive = false;
                     cm._settleAfterReply();
-                    if (cm._voiceActive) cm.playNextAudio();   // nothing is left to play: he is heard, as after every voice
+                    if (cm._voiceActive || cm._wantsMic()) cm.playNextAudio();   // nothing is left to play: he is heard, as after every voice
                 }
                 // Un-duck music if it was ducked for TTS
                 MusicModule.duck(false);
@@ -8800,8 +8827,7 @@ connectAiradio();
             window._voiceConversation = voiceConversation; // expose for stopAll()
 
             // Attach shared STT to ModeManager (was initialized early without it)
-            ModeManager.clawdbotMode.stt = voiceConversation.stt;
-            ModeManager.clawdbotMode.watchSpeech();
+            ModeManager.attachSTT(voiceConversation.stt);
 
             // Proactive push channel — open it now, in every voice mode.
             // Background-job results land here the moment they finish. It used to
@@ -11814,44 +11840,44 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                     window.ListenPanel?.close();
                 }
 
-                // Apply STT behaviour for listen mode
-                const stt = window._sttInstance;
-                if (stt) {
-                    if (mode === 'listen') {
-                        // Wrap onResult: capture into transcript instead of auto-sending to agent
-                        if (!('_origOnResultListen' in stt)) {
-                            stt._origOnResultListen = stt.onResult;     // null before the first call
-                            stt.onResult = (text) => {
-                                // Accumulate into listen buffer — do NOT send to agent
-                                window.ListenPanel?.addFinal(text);
-                                // Reset processing flag so STT keeps listening
-                                stt.isProcessing = false;
-                                stt.accumulatedText = '';
-                            };
-                        }
-                        // Start mic if not already running (works without an active call)
-                        if (!stt.isListening) {
-                            this._listenStartedSTT = true;
-                            stt.start().then(ok => {
-                                if (ok) { console.log('ListenMode: mic started'); return; }
-                                // A refused microphone was already said (_onSpeechError went back to normal mode).
-                                if (this.currentMode !== 'listen' || window.PTTButton?.pttMode) return;
-                                ModeManager.micProblem(ModeManager._noSpeechHere(stt) ? 'unsupported' : 'unknown', 'listen');
-                            });
-                        } else {
-                            this._listenStartedSTT = false;
-                        }
-                    } else if ('_origOnResultListen' in stt) {
-                        // Leaving listen mode — restore original callback
-                        stt.onResult = stt._origOnResultListen;
-                        delete stt._origOnResultListen;
-                        if (stt.onInterim) delete stt.onInterim;
-                        // Stop mic if we started it ourselves and no call is active
-                        if (this._listenStartedSTT && !ModeManager?.clawdbotMode?._voiceActive) {
-                            stt.stop();
-                            this._listenStartedSTT = false;
-                            console.log('ListenMode: mic stopped (no active call)');
-                        }
+                // Apply STT behaviour for listen mode. A page has one recogniser for calls, push-to-talk and listen mode:
+                // with two of them each start would push the other out, and nobody would be heard.
+                const cm = ModeManager.clawdbotMode, stt = cm?.stt;
+                if (stt && mode === 'listen') {
+                    // Wrap onResult: capture into transcript instead of auto-sending to agent
+                    if (!('_origOnResultListen' in stt)) {
+                        stt._origOnResultListen = stt.onResult;     // null before the first call
+                        stt.onResult = (text) => {
+                            // Accumulate into listen buffer — do NOT send to agent
+                            window.ListenPanel?.addFinal(text);
+                            // Reset processing flag so STT keeps listening
+                            stt.isProcessing = false;
+                            stt.accumulatedText = '';
+                        };
+                    }
+                    // The wake word waits until listen mode is over, also when a spoken message had paused it.
+                    if (window.wakeDetector?.isListening) {
+                        window.wakeDetector.stop();
+                        cm.restartWakeAfter = true;
+                    } else if (cm._pushWake?.takeOver()) {
+                        cm.restartWakeAfter = true;
+                    }
+                    // Start mic if not already running (works without an active call)
+                    cm._openMic(true).then(ok => {
+                        // A refused microphone was already said (_onSpeechError went back to normal mode).
+                        if (ok !== false || this.currentMode !== 'listen' || window.PTTButton?.pttMode) return;
+                        ModeManager.micProblem(ModeManager._noSpeechHere(cm.stt) ? 'unsupported' : 'unknown', 'listen');
+                    });
+                } else if (stt && '_origOnResultListen' in stt) {
+                    // Leaving listen mode — restore original callback
+                    stt.onResult = stt._origOnResultListen;
+                    delete stt._origOnResultListen;
+                    if (!cm._ttsPlaying) stt.resetProcessing?.();    // his last words are in the panel, nothing else takes them up
+                    // Stop mic if no call is active
+                    if (!cm._voiceActive) {
+                        cm._shutMic();
+                        cm._wakeAgain();
+                        console.log('ListenMode: mic stopped (no active call)');
                     }
                 }
 
@@ -11952,8 +11978,9 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
 
             open() {
                 this.panel?.classList.add('open');
-                const stt = window._sttInstance;
+                const stt = ModeManager.clawdbotMode?.stt;
                 if (stt) {
+                    if (!('_origFinalListen' in stt)) stt._origFinalListen = stt.onListenFinal;    // a call's own, close() puts it back
                     stt.onListenFinal = (text) => this.appendWords(text);
                     stt.onInterim     = (text) => this.setInterim(text);
                 }
@@ -11961,8 +11988,12 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
 
             close() {
                 this.panel?.classList.remove('open');
-                const stt = window._sttInstance;
-                if (stt) { delete stt.onListenFinal; delete stt.onInterim; }
+                const stt = ModeManager.clawdbotMode?.stt;
+                if (stt && '_origFinalListen' in stt) {
+                    stt.onListenFinal = stt._origFinalListen;
+                    delete stt._origFinalListen;
+                    stt.onInterim = null;
+                }
                 this._interim = '';
             },
 
@@ -12120,7 +12151,8 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
 
             // Always fetch fresh — ModeManager.clawdbotMode.stt is the canonical STT instance
             _getSTT() {
-                return ModeManager?.clawdbotMode?.stt || window._sttInstance || null;
+                const cm = ModeManager?.clawdbotMode;
+                return (!cm?._sttEarly && cm?.stt) || null;
             },
 
             init() {
@@ -12198,12 +12230,12 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                         stt.pttUnmute();
                         cm?._openMic();     // in a call and in listen mode, nowhere else
                     }
-                    // Restore wake word detector. In a call it would take the microphone away: the end of the call
-                    // starts it then.
-                    if (this._wakeWasRunning && window.wakeDetector?.isSupported()) {
-                        if (cm?._voiceActive) cm.restartWakeAfter = true;
-                        else if (!window.wakeDetector.isListening) window.wakeDetector.start();
+                    // Restore wake word detector. In a call or listen mode it would take the microphone away: it comes
+                    // back after them.
+                    if (this._wakeWasRunning && cm) {
                         this._wakeWasRunning = false;
+                        cm.restartWakeAfter = true;
+                        cm._wakeAgain();
                     }
                     console.log('PTT: OFF — mic unmuted, auto-detect restored');
                 }

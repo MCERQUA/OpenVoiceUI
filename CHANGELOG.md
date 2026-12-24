@@ -14,6 +14,8 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
   he lets go. The assistant's voice waits until then.
 - Switching push-to-talk off opens the microphone in a call and in Listen mode only, and leaving Listen mode always
   closes it. The wake word gets the microphone back.
+- Listen mode works beside a call, the wake word and push-to-talk. It has the same recogniser as they have, so none pushes
+  the other out, and a call after it or around it hears you.
 - A call and Listen mode go on when the microphone drops out. The app keeps trying, a card says what is wrong, and it goes
   away by itself when the microphone is back.
 - When something does not work the app says so on the screen, with the reason and what to do next: a refused microphone, an

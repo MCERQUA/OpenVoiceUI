@@ -522,12 +522,15 @@ check('quick taps on the wake button: it listens, the button is lit, and nobody 
     assert.deepEqual([b.cards(), b.w.wakeDetector.isListening], [["I can't hear you yet. The microphone did not start. Try again, or type below."], false]);
 });
 
-check('listen mode with the microphone refused: the card, and back to normal mode', async () => {
-    const a = makeApp({ mic: 'denied' });
-    a.w.ModeSelector.select('listen');
-    await a.advance(200);
-    assert.match(a.cards().join('|'), /then start listening again/);
-    assert.equal(a.w.ModeSelector.currentMode, 'normal');
+check('listen mode with the microphone refused, or it does not start and gives no reason: the card, and back to normal mode', async () => {
+    for (const [mic, says] of [['denied', /then start listening again/], ['broken', /^I can't hear you yet\. The microphone did not start\./]]) {
+        const a = makeApp({ mic });
+        a.w.ModeSelector.select('listen');
+        await a.advance(200);
+        assert.equal(a.w.ModeSelector.currentMode, 'normal');
+        await a.advance(5000);
+        assert.match(a.cards().join('|'), says);        // it stays until he has read it
+    }
 });
 
 check('a call with push-to-talk on is a call: the button ends it, and push-to-talk stays on', async () => {

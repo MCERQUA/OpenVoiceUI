@@ -55,6 +55,15 @@ PTT bypasses silence detection entirely. Chrome writes the last words down only 
 
 Switched off again, push-to-talk opens the microphone where it is expected and nowhere else: in a call (there at the end of the app's voice, if that sounds just then) and in Listen mode. The wake word does not listen while push-to-talk is on. It comes back when push-to-talk is switched off, or with the end of the call if there is one.
 
+### Listen Mode
+
+Listen mode (`ModeSelector` and `ListenPanel` in `src/app.js`) writes down what is said and sends nothing by itself. **It uses the same recogniser object as calls and push-to-talk.** With two objects every start pushes the other one out, and nobody is heard.
+
+- `ModeManager.clawdbotMode.stt` is that object. The page makes a first one at once and replaces it in `ModeManager.attachSTT()`, as soon as the server has said which speech service is set. The first one is never started. Push-to-talk or Listen mode chosen before that begin with the right one. `window._sttInstance` can still be the first one, so do not start or stop that.
+- The wake word waits until Listen mode is over.
+- Chosen during a call, Listen mode writes down what is said until it is left; then the call hears the person again. A call that starts ends Listen mode.
+- When the assistant speaks, the microphone is shut and opens again with the end of its voice, as in a call.
+
 ### Wake Word
 
 A passive listening mode that waits for a trigger phrase before starting a full conversation:

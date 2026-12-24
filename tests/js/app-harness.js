@@ -61,8 +61,9 @@ const named = (name) => Object.assign(new Error(name), { name });
 
 // mic: ok | denied | missing | taken | broken (it does not start and gives no reason) | nosr (no speech recognition
 // in this browser). app.mic and app.speechError change it while the app runs; app.errorAfter: ms until that error comes.
-// html: more of the page; browser: more of the browser (history, matchMedia ...); pieces(run): more of the app
-function makeApp({ mic = 'ok', online = true, permission = 'prompt', profile = {}, html = '', browser = {}, pieces = () => {} } = {}) {
+// html: more of the page; browser: more of the browser (history, matchMedia ...); pieces(run): more of the app;
+// early(w): what he does before the page has the recogniser for calls
+function makeApp({ mic = 'ok', online = true, permission = 'prompt', profile = {}, html = '', browser = {}, pieces = () => {}, early = () => {} } = {}) {
     const doc = makeDocument(PAGE + html);
     const app = { doc, posts: [], recognizers: [], reloads: 0, mic, permission, answers: [] };
     let now = 1_900_000_000_000, seq = 0;
@@ -127,7 +128,7 @@ function makeApp({ mic = 'ok', online = true, permission = 'prompt', profile = {
         convPath: (a) => '/api/conversation/' + a,
         runMusicTags() {}, openCanvasUrlTag: () => false, openBrowseTag() {}, runBrowseActionTags() {},
         __canvasAction: { extract: () => [], strip: (t) => t, dispatch() {}, dispatchFrom() {} },
-        makeProactiveDeduper: () => () => true, PushWakeGuard: class { takeOver() { return false; } pause() { return false; } resume() {} },
+        makeProactiveDeduper: () => () => true,
         ...browser,
     };
     box.window = box; box.self = box; box.globalThis = box;
@@ -170,6 +171,7 @@ function makeApp({ mic = 'ok', online = true, permission = 'prompt', profile = {
     run(moduleCode('src/providers/WebSpeechSTT.js', '_speechModule'), 'WebSpeechSTT.js');
     run(moduleCode('src/core/ownVoice.js', '_ownVoice') + '\nvar isOwnVoice = window._ownVoice?.isOwnVoice;', 'ownVoice.js');
     run('var WebSpeechSTT = _speechModule.WebSpeechSTT;', 'x');
+    run(moduleCode('src/core/pushChannel.js', '_push') + '\nvar PushWakeGuard = _push.PushWakeGuard;', 'pushChannel.js');
     run(cut('        // ===== STATUS MODULE =====', '        // ===== CAMERA MODULE =====').replace('const StatusModule', 'var StatusModule'), 'status');
     run(cut('        // ===== UI MODULE =====', '        // ===== AGENT ACTIVITY CHIP =====').replace('const UIModule', 'var UIModule'), 'ui');
     run(cut('        window.TranscriptPanel = {', '        // ===== ACTION CONSOLE ====='), 'transcript');
@@ -183,11 +185,14 @@ function makeApp({ mic = 'ok', online = true, permission = 'prompt', profile = {
 
     const w = box;
     w.TranscriptPanel.init();
+    // As the page does it when the server needs a moment: a first recogniser object, which it also passes round, and
+    // later the one for calls.
     w.ModeManager.init(null);
+    w._sttInstance = w.ModeManager.clawdbotMode.stt;
+    early(w);
     const stt = new w.WebSpeechSTT();
-    w.ModeManager.clawdbotMode.stt = stt;
-    w._sttInstance = stt;
-    w.ModeManager.clawdbotMode.watchSpeech?.();
+    if (w.ModeManager.attachSTT) w.ModeManager.attachSTT(stt);
+    else { w.ModeManager.clawdbotMode.stt = stt; w.ModeManager.clawdbotMode.watchSpeech?.(); }
     w.wakeDetector = new w._speechModule.WakeWordDetector();
     const cm = w.ModeManager.clawdbotMode;
     app.spoken = [];

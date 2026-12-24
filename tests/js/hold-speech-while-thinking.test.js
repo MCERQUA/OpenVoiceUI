@@ -112,6 +112,7 @@ function world({ hold }) {
     stt, sent: [], _voiceActive: true, _ttsPlaying: false, _fetchAbortController: null,
     _heard: { text: '', shown: false }, isPlaying: false, audioQueue: [], _heldSpeech: [],
     _isOwnVoice: () => false, _showHeard() {}, _voiceEnds() {}, _quickEar: () => false,   // quick-answer.test.js
+    _wantsMic() { return this._voiceActive; },                                            // listen-mode.test.js
     callbacks: {},
     sendMessage(text) { this.sent.push(text); this._fetchAbortController = { open: true }; },
   };

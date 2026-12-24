@@ -47,7 +47,7 @@ function world(over = {}) {
   const fn = (args, body, kind = '') => vm.runInContext(`(${kind} function(${args})${body})`, ctx);
   const own = {};
   const mode = Object.assign({ audioQueue: [], isPlaying: false, _voiceActive: false, _drainTimer: null, _pcmActiveCount: 0,
-    _fetchAbortController: own, _streamingResponseActive: true, stt: { resume() {} }, _quickEar: () => false, stopped: 0,
+    _fetchAbortController: own, _streamingResponseActive: true, stt: { resume() {} }, _quickEar: () => false, _wantsMic() { return this._voiceActive; }, stopped: 0,
     callbacks: { onListening() { ctx.StatusModule.update('listening', 'LISTENING'); } },
     stopAudio() { this.audioQueue = []; this.isPlaying = false; this._drainTimer = null; this.stopped++; } }, over);
   mode._settleAfterReply = fn('', SETTLE);
