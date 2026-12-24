@@ -22,7 +22,8 @@ What this blueprint guarantees (tests: tests/test_hub.py):
 GET /hub                 -> 308 /hub/
 GET /hub/                index.html + the live-mode boot block + /hub/_ovu/hub-auth.js
 GET /hub/version.json    {hub: 'jamdash', repo, commit, vendored_at, files} (the vendored pin)
-GET /hub/<path>          a static file of the vendored app
+GET /hub/<path>          a static file of the vendored app (its scripts and styles are kept by the browser and
+                         asked about each time; the sign-in check runs first)
 POST /hub/client-log     authenticated, size-capped, PII-scrubbed client error log (server log only, 204)
 GET /shared/jamdash.css  stamped JamDash design tokens stylesheet served same-origin (public static CSS, zero tenant data)
 """
@@ -154,6 +155,19 @@ def _tenant_label() -> str:
     return t if re.fullmatch(r'[a-z0-9][a-z0-9-]{0,40}', t) else ''
 
 
+# JamDash's own scripts, styles, drawings and fonts are the same for every business: the browser keeps them and asks
+# each time whether they changed (services/own_files.py). Pictures, the page itself and every data answer do not.
+_KEPT = ('.js', '.mjs', '.css', '.svg', '.woff2')
+
+
+def _own_file(f: Path):
+    from services import own_files
+    suffix = f.suffix.lower()
+    resp = own_files.answer(f.read_bytes(), _TYPES[suffix], suffix)
+    resp.headers['X-Robots-Tag'] = 'noindex, nofollow'
+    return resp
+
+
 def _no_store(resp):
     # no-transform: Cloudflare must not rewrite the Hub (it injects its analytics beacon into HTML otherwise, which the
     # CSP blocks: a console error on every page view, and a script on the page that this image did not ship).
@@ -177,6 +191,26 @@ def _safe_file(rel: str) -> Path | None:
         if cur.is_symlink():
             return None
     return cur if cur.is_file() else None
+
+
+def _module_text(rel: str) -> str | None:
+    f = _safe_file(rel)
+    try:
+        return f.read_text(encoding='utf-8') if f and f.suffix.lower() in ('.js', '.mjs') else None
+    except (OSError, UnicodeError):
+        return None
+
+
+def _with_preload(html: str) -> str:
+    """The page with one modulepreload line per script it needs before it can run (services/hub_preload.py), so the
+    browser asks for them together. Any trouble leaves the page as it was: it loads without the lines."""
+    try:
+        from services import hub_preload
+        lines = hub_preload.links(str(HUB_DIR), html, '/hub/', _module_text, lambda rel: _safe_file(rel) is not None)
+    except Exception as exc:                       # noqa: BLE001 -- the preload is only a speed-up
+        logger.warning('hub: no script preload (%s)', type(exc).__name__)
+        return html
+    return html.replace('</head>', lines + '</head>', 1)
 
 
 def _boot_block() -> str:
@@ -212,7 +246,7 @@ def hub_index():
     if '<head>' not in html:
         return jsonify({'error': 'The vendored Hub index.html has no <head>', 'code': 'hub_broken'}), 500
     html = html.replace('<head>', '<head>\n' + _boot_block(), 1)
-    return _no_store(Response(html, mimetype='text/html'))
+    return _no_store(Response(_with_preload(html), mimetype='text/html'))
 
 
 @hub_bp.get('/hub/version.json')
@@ -256,6 +290,8 @@ def hub_file(rel):
     f = _safe_file(rel)
     if f is None:
         return jsonify({'error': 'Not found', 'code': 'not_found'}), 404
+    if f.suffix.lower() in _KEPT:
+        return _own_file(f)
     resp = Response(f.read_bytes(), mimetype=_TYPES[f.suffix.lower()])
     return _no_store(resp)
 
@@ -311,9 +347,11 @@ def shared_jamdash_css():
         return jsonify({'error': 'Shared JamDash stylesheet is not installed in this image',
                         'code': 'shared_css_not_installed'}), 404
     data = f.read_bytes()
-    resp = Response(data, mimetype='text/css')
+    from services import own_files
+    resp = own_files.answer(data, 'text/css', '.css')
+    resp.headers['X-Robots-Tag'] = 'noindex, nofollow'
     pin = _pin()
     if pin.get('commit'):
         resp.headers['X-JamDash-Commit'] = str(pin['commit'])[:40]
     resp.headers['X-JamDash-CSS-Sha256'] = hashlib.sha256(data).hexdigest()
-    return _no_store(resp)
+    return resp

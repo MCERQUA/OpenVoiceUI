@@ -42,7 +42,7 @@ function audio(world) {
         removeAttribute() { src = ''; },
         error: null, loads: 0,
         load() { this.error = null; this.loads++; },
-        pause() { this.paused = true; },
+        pause() { if (!this.paused) { this.paused = true; this.fire('pause'); } },
         play() {
             if (!src) return Promise.reject(error('NotSupportedError'));
             const why = world.fail;
@@ -56,6 +56,7 @@ function audio(world) {
                 });
             }
             this.paused = false;
+            this.fire('play');
             return Promise.resolve();
         },
         addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
@@ -114,6 +115,63 @@ function player(songs = { generated: ['alpha', 'beta'] }) {
 }
 const PLAY = '\u25B6';
 const PAUSE = '\u23F8';
+
+// ---- a session cookie that ran out ----
+
+// The first `times` play requests are answered 401, as the server does once the cookie is old.
+function cookieRanOut(w, times) {
+    const real = w.ctx.fetch;
+    const seen = { asked: 0, renewed: 0 };
+    w.ctx.AuthModule = { refreshSessionCookie: async () => { seen.renewed++; return 'token'; } };
+    w.ctx.fetch = async (url) => {
+        if (!String(url).includes('action=play') || ++seen.asked > times) return real(url);
+        return { ok: false, status: 401, json: async () => ({ error: 'Unauthorized' }) };
+    };
+    return seen;
+}
+
+test('a play request answered 401 renews the sign-in once and plays', async () => {
+    const w = player();
+    const seen = cookieRanOut(w, 1);
+    assert.strictEqual((await w.p.play('alpha')).ok, true);
+    assert.deepStrictEqual([seen.asked, seen.renewed, w.shown.length, w.p.audio.paused], [2, 1, 0, false]);
+});
+
+test('answered 401 twice: said once, and no third request', async () => {
+    const w = player();
+    const seen = cookieRanOut(w, 9);
+    assert.strictEqual((await w.p.play('alpha')).ok, false);
+    assert.deepStrictEqual([seen.asked, seen.renewed, w.shown.length, w.p.isPlaying], [2, 1, 1, false]);
+    assert.match(w.shown[0], /sign-in has run out/);
+});
+
+test('a "stop" while the sign-in is renewed: the song is not asked for again', async () => {
+    const w = player();
+    const seen = cookieRanOut(w, 1);
+    w.ctx.AuthModule.refreshSessionCookie = async () => { w.p.pause(); return 'token'; };
+    assert.strictEqual((await w.p.play('alpha')).ok, false);
+    assert.deepStrictEqual([seen.asked, w.p.audio.paused], [1, true]);
+});
+
+test('the song that follows an ended one gets the same second try, and only one song starts', async () => {
+    const w = player();
+    const seen = cookieRanOut(w, 1);
+    w.ctx.window = { musicPlayer: w.p };
+    const ended = between('onTrackEnded() {', '_updateCanvasSize() {').trim().replace(/,$/, '');
+    vm.runInContext(`({ autoplayEnabled: true, ${ended} })`, w.ctx).onTrackEnded();
+    for (let i = 0; i < 9; i++) await tick();
+    assert.deepStrictEqual([seen.asked, w.asked.length, w.p.audio.paused], [2, 1, false]);
+});
+
+test('the song tool gets the same second try', async () => {
+    const w = player();
+    const seen = cookieRanOut(w, 1);
+    w.ctx.window = { musicPlayer: w.p };
+    w.ctx.setTimeout = () => 0;
+    const tool = between('async handleSongTool(toolName, filename) {', 'async handleDJClipTool(').trim();
+    const result = await vm.runInContext(`({ ${tool} })`, w.ctx).handleSongTool('song', 'alpha');
+    assert.deepStrictEqual([result.success, seen.asked, seen.renewed], [true, 2, 1]);
+});
 
 // ---- another service, then an own song ----
 
@@ -297,7 +355,7 @@ test('a tag written twice in a row runs once', async () => {
 });
 
 test('both reply paths use that handler', () => {
-    assert.match(APP, /runMusicTags\(text, \{ processed: canvasCommandsProcessed, guard: _tag, announce: true \}\);/);
+    assert.match(APP, /runMusicTags\(text, \{ processed: musicDone, guard: _tag, announce: true \}\);/);
     assert.match(between('async _processCommandTags(text) {', '// [SUNO_GENERATE:prompt]'), /\n\s*runMusicTags\(text\);/);
 });
 
@@ -331,6 +389,105 @@ test('a pushed [MUSIC_PLAY] runs once, in the marked window only', () => {
     w.late = true;                                                     // the laptop was asleep
     w.take({ id: 'b', text: '[MUSIC_PLAY:x]', music: true });
     assert.strictEqual(w.ran.length, 1);
+});
+
+test('a window told to be quiet stops, and runs none of the tags', () => {
+    const w = socket();
+    w.take({ id: 'q', text: '[MUSIC_PLAY:x]', quiet: true });
+    w.take({ id: 'q', text: '[MUSIC_PLAY:x]', quiet: true });
+    assert.deepStrictEqual(w.ran, ['[MUSIC_STOP]']);
+});
+
+test('the server hears at once when the player starts or stops', async () => {
+    const w = player();
+    const said = [];
+    w.ctx.window = { _pushChannel: { reportVisibility: () => said.push(w.p.isPlaying) } };
+    await w.p.play('alpha');
+    assert.strictEqual(said[said.length - 1], true);
+    w.p.stop();
+    assert.strictEqual(said[said.length - 1], false);
+});
+
+// ---- what this window tells the server about "playing" ----
+
+function reporting() {
+    const w = player();
+    const said = [];
+    w.ctx.window = { _pushChannel: { reportVisibility: () => said.push(w.p.isAudible()) } };
+    w.said = () => said[said.length - 1];
+    return w;
+}
+
+test('a song paused from the lock screen is not "playing", and that is reported', async () => {
+    const w = reporting();
+    await w.p.play('alpha');
+    assert.strictEqual(w.p.isAudible(), true);
+    w.p.audio.pause();                                       // no button was pressed
+    assert.strictEqual(w.p.isAudible(), false);
+    assert.strictEqual(w.said(), false);
+    await w.p.audio.play();
+    assert.strictEqual(w.said(), true);
+});
+
+test('closing the embed box ends "playing"; it leaves an own song alone', async () => {
+    const w = reporting();
+    await w.p.playSoundCloud('https://sc.example/t');
+    assert.strictEqual(w.p.isAudible(), true);
+    w.p._closeEmbed();
+    assert.strictEqual(w.p.isAudible(), false);
+    assert.strictEqual(w.said(), false);
+    assert.strictEqual(w.button(), PLAY);
+    await w.p.play('alpha');
+    w.p._closeEmbed();
+    assert.strictEqual(w.p.isAudible(), true);
+    assert.match(APP, /closeBtn\.addEventListener\('click', \(\) => this\._closeEmbed\(\)\);/);
+});
+
+// ---- an answer in two parts ----
+
+// The streamed reply's own tag pass and its own "part two begins" lines, around the real player.
+function twoParts() {
+    const w = speaking();
+    let release;
+    const held = new Promise((r) => { release = r; });
+    const real = w.ctx.fetch;
+    w.ctx.fetch = async (url, opts) => (String(url).includes('canvas/manifest') ? held : real(url, opts));
+    Object.assign(w.ctx, { CanvasControl: { showPage() {} }, normalizeActionTags: (t) => t });
+    const pass = between('const checkCanvasInStream = async (text) => {', '// [MUSIC_MINIMIZE]');
+    const reset = between('// Reset streaming state for sub-agent result phase', 'continue;');
+    const turn = vm.runInContext(`(() => {
+        let canvasCommandsProcessed = new Set();
+        let streamingText, streamingMsgEl, firstDeltaReceived;
+        ${pass} };
+        return { pass: checkCanvasInStream, partTwo() { ${reset} } };
+    })()`, w.ctx);
+    const settle = async () => { for (let i = 0; i < 6; i++) await tick(); };
+    return { w, turn, release, settle };
+}
+
+test('part two may stop and start the same song again', async () => {
+    const { w, turn, settle } = twoParts();
+    await turn.pass('[MUSIC_PLAY:alpha]');
+    await settle();
+    turn.partTwo();
+    await turn.pass('[MUSIC_STOP] [MUSIC_PLAY:alpha]');
+    await settle();
+    assert.strictEqual(w.heard(), 'alpha.mp3');
+    assert.strictEqual(w.asked.length, 2);
+});
+
+test('a pass of part one that was still waiting does not start its song again', async () => {
+    const { w, turn, release, settle } = twoParts();
+    const part = '[CANVAS:report] [MUSIC_PLAY:alpha]';
+    const waiting = turn.pass(part);          // held up by the page list
+    await turn.pass(part);                    // a later piece of text runs the song
+    await settle();
+    turn.partTwo();
+    await turn.pass('[MUSIC_STOP]');
+    release();
+    await waiting;
+    await settle();
+    assert.strictEqual(w.heard(), '');
 });
 
 // ---- the Songs popup: tap, another service, tap again ----

@@ -9,6 +9,8 @@ warning and the anonymous upload path ran at the 200/minute default, 40x the int
 import io
 import os
 import re
+import shutil
+from collections import namedtuple
 
 import pytest
 from flask import jsonify
@@ -19,6 +21,11 @@ def up(tmp_path, monkeypatch):
     import routes.static_files as sf
     monkeypatch.setattr(sf, "UPLOADS_DIR", tmp_path)
     monkeypatch.setattr(sf, "UPLOADS_INDEX", tmp_path / ".uploads-index.jsonl")
+    from services import upload_gate          # anonymous uploads are counted per day: not in the checkout
+    monkeypatch.setattr(upload_gate, "BUDGET_FILE", tmp_path / "anon-upload-budget.json")
+    # the test machine's free space must not decide this: none is taken from a stranger on a full disk
+    monkeypatch.setattr(shutil, "disk_usage",
+                        lambda p: namedtuple("DU", "total used free")(1 << 40, 0, 1 << 40))
     monkeypatch.setenv("CLERK_PUBLISHABLE_KEY", "pk_test_ratelimit")
     monkeypatch.setenv("AGENT_API_KEY", "agent-key-for-tests-0001")
     import services.auth as auth
@@ -45,7 +52,8 @@ def _app(table=None, anonymous_table=None):
 
 def _post(client, headers=None):
     return client.post("/api/upload", data={"file": (io.BytesIO(b"hi"), "a.txt")},
-                       content_type="multipart/form-data", headers=headers or {}).status_code
+                       content_type="multipart/form-data",
+                       headers={"Origin": "http://localhost", **(headers or {})}).status_code
 
 
 def test_server_registers_the_blueprint_before_its_duplicate_route():

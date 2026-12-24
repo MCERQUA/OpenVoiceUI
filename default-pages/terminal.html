@@ -1,9 +1,10 @@
 <!DOCTYPE html>
+<!-- openvoiceui-version: 2026.12.24-phone-pass -->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<meta name="page-icon" content="🖥️">
+<meta name="page-icon" content="terminal">
 <title>Terminal</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.min.css">
 <style>
@@ -11,16 +12,18 @@
   /* position:fixed + inset:0 fills the viewport, ignoring the canvas
      system's injected body{padding:25px} so the terminal sits flush. */
   #app { position:fixed; inset:0; display:flex; flex-direction:column; background:#0a0a0a; }
-  #bar { height:30px; flex:none; display:flex; align-items:center; gap:8px; padding:0 10px;
-    background:#181818; border-bottom:1px solid #2a2a2a; font:12px -apple-system,Segoe UI,sans-serif; color:#888; }
+  #bar { min-height:52px; flex:none; display:flex; align-items:center; gap:8px; padding:0 10px;
+    background:#181818; border-bottom:1px solid #2a2a2a; font:13px -apple-system,Segoe UI,sans-serif; color:#a3a3a3; }
   #dot { width:9px; height:9px; border-radius:50%; background:#666; flex:none; }
   #dot.on { background:#3fb950; } #dot.off { background:#f85149; }
   #bar .sp { flex:1; }
-  #bar button { background:#262626; color:#ccc; border:1px solid #333; border-radius:4px; font-size:11px; padding:3px 9px; cursor:pointer; }
+  #bar button { background:#262626; color:#ccc; border:1px solid #333; border-radius:8px; font-size:13px; min-height:44px; min-width:44px; padding:0 14px; cursor:pointer; }
   #bar button:hover { background:#303030; }
   #term { flex:1; min-height:0; padding:6px 8px; }
+  #status { min-width:0; }
+  #note { display:none; flex:none; padding:10px 12px; background:#1c1313; border-bottom:1px solid #4a2323; color:#fca5a5; font:14px/1.45 -apple-system,Segoe UI,sans-serif; }
   .xterm .xterm-viewport::-webkit-scrollbar { width:6px; }
-  .xterm .xterm-viewport::-webkit-scrollbar-thumb { background:#3a3a42; border-radius:99px; }
+  .xterm .xterm-viewport::-webkit-scrollbar-thumb { background:#3a3a3a; border-radius:99px; }
 </style>
 </head>
 <body>
@@ -30,6 +33,7 @@
     <span class="sp"></span>
     <button id="reconnect">Reconnect</button>
   </div>
+  <div id="note" role="alert"></div>
   <div id="term"></div>
 </div>
 <script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.min.js"></script>
@@ -38,6 +42,7 @@
 const $ = s => document.querySelector(s);
 let term, fit, ws, closedByUs = false;
 
+function note(text){ $('#note').textContent = text || ''; $('#note').style.display = text ? 'block' : 'none'; }
 function setStatus(state, text){
   $('#dot').className = state==='on'?'on':(state==='off'?'off':'');
   $('#status').textContent = text;
@@ -50,6 +55,7 @@ function sendResize(){
 
 function connect(){
   closedByUs = false;
+  note('');
   const proto = location.protocol==='https:' ? 'wss' : 'ws';
   ws = new WebSocket(proto+'://'+location.host+'/ws/terminal');
   setStatus('', 'Connecting…');
@@ -57,7 +63,9 @@ function connect(){
   ws.onmessage = (e) => {
     // control frames arrive as JSON {type:'error'|...}; shell output is raw text
     if(e.data && e.data[0]==='{'){
-      try { const j=JSON.parse(e.data); if(j.type==='error'){ term.write('\r\n\x1b[31m['+j.message+']\x1b[0m\r\n'); return; } } catch(_){}
+      try { const j=JSON.parse(e.data); if(j.type==='error'){
+        note(j.message === 'Unauthorized' ? 'You are not signed in, so the terminal will not open. Sign in again, then tap Reconnect.' : 'The terminal stopped: ' + j.message);
+        return; } } catch(_){}
     }
     term.write(e.data);
   };
@@ -79,8 +87,13 @@ function init(){
   connect();
 }
 
-if(window.Terminal && window.FitAddon) init();
-else window.addEventListener('load', init);
+function start(){
+  if(window.Terminal && window.FitAddon) { init(); return; }
+  setStatus('off', 'Not loaded');
+  note('The terminal could not be downloaded. Check your connection and reload this page.');
+}
+if(document.readyState === 'complete' || (window.Terminal && window.FitAddon)) start();
+else window.addEventListener('load', start);
 </script>
 </body>
 </html>

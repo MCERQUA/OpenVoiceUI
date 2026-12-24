@@ -37,6 +37,8 @@ export class PushChannel {
         onReady = () => {},
         beforeConnect = null,
         isVisible = () => true,
+        isPlaying = () => false,
+        onLate = () => {},
         setTimer = (fn, ms) => setTimeout(fn, ms),
         // Returns a cancel function. Separate from setTimer so the repeating
         // visibility report never competes with a reconnect.
@@ -52,6 +54,8 @@ export class PushChannel {
         this.onReady = onReady;
         this.beforeConnect = beforeConnect;
         this.isVisible = isVisible;
+        this.isPlaying = isPlaying;
+        this.onLate = onLate;
         this.setTimer = setTimer;
         this.setRepeat = setRepeat;
         this.now = now;
@@ -80,8 +84,12 @@ export class PushChannel {
 
     // A frame that waited in a sleeping laptop's socket must not act minutes later.
     isLate(ts, maxS = 10) {
-        return typeof ts === 'number' && Number.isFinite(this._clockGap)
-            && this.now() / 1000 - ts - this._clockGap > maxS;
+        if (typeof ts !== 'number' || !Number.isFinite(this._clockGap)) return false;
+        const age = this.now() / 1000 - ts - this._clockGap;
+        if (age <= maxS) return false;
+        this.log(`push dropped: it looks ${Math.round(age)}s old (or this device's clock was changed)`);
+        this.onLate();
+        return true;
     }
 
     start() {
@@ -101,11 +109,15 @@ export class PushChannel {
         }
     }
 
-    // Call on document visibilitychange; also runs every VISIBILITY_REPORT_MS.
+    // Call on document visibilitychange and when the player starts or stops; also runs every
+    // VISIBILITY_REPORT_MS.
     reportVisibility() {
         if (!this.connected || !this.ws) return;
         try {
-            this.ws.send(JSON.stringify({ type: 'visibility', visible: !!this.isVisible() }));
+            this.ws.send(JSON.stringify({
+                type: 'visibility', visible: !!this.isVisible(),
+                ...(this.isPlaying() ? { playing: true } : {}),   // "next" goes to the window that plays
+            }));
         } catch (e) { /* socket closing; onclose reconnects */ }
     }
 
@@ -133,6 +145,7 @@ export class PushChannel {
             if (this.ws !== ws) return;
             this.connected = true;
             this._openedAt = this.now();
+            this._clockGap = Infinity;   // measured again: the device's clock may have been set since
             this.log('push channel connected');
             this.reportVisibility();
             this._stopReporting();
@@ -146,6 +159,9 @@ export class PushChannel {
             if (typeof data.ts === 'number') this._clockGap = Math.min(this._clockGap, this.now() / 1000 - data.ts);
             if (data.type === 'proactive_message' || data.type === 'app_control') this.onPush(data);
             else if (data.type === 'song_job') this.onSongJob(data);
+            // The server's idle ping. A locked phone slows the page's timers while its song goes on;
+            // answering the ping needs no timer, so the window stays the one that plays.
+            else if (data.type === 'keepalive') this.reportVisibility();
             // Sent once the server has registered this socket: from here on no frame
             // is missed, so this is the moment to ask what is already running.
             else if (data.type === 'push_ready') this.onReady(++this._readyCount > 1);

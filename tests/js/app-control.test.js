@@ -165,7 +165,7 @@ function player(answer, playError) {
     return vm.runInContext(`({ _playId: 0, volume: 1, trackHistory: [], panelState: 'full', _clearExternalEmbed() {},
         _syncPlayButtons() {}, button: { classList: cls }, panel: { classList: cls }, trackName: {}, audio: a,
         ${['_backToOwnList() {', '_remember() {', '_tell(line, failed = true) {', '_showStopped() {',
-            '_notStarted(song, error) {',
+            '_notStarted(song, error) {', 'async _askSignedIn(url, wanted = () => true) {',
             '_stillMaking(name) {', 'async play(trackName) {'].map(slice).join(', ')} })`, Object.assign(ctx, {
         cls, a: { pause() {}, play: async () => { if (playError) throw Object.assign(new Error('no'), { name: playError }); } },
     }));

@@ -19,6 +19,7 @@ from pathlib import Path
 from flask import Blueprint, jsonify, request, send_file
 
 from services.paths import UPLOADS_DIR
+from services.public_address import public_base_url
 from services.safe_open import Anchored, UnsafePath
 
 logger = logging.getLogger(__name__)
@@ -225,7 +226,7 @@ def upload_photo(album_id: str):
         'id': photo_id,
         'filename': safe_name,
         'url': photo_url,
-        'url_full': f'https://{request.host}/uploads/albums/{album_id}/{safe_name}',
+        'url_full': f'{public_base_url()}/uploads/albums/{album_id}/{safe_name}',
         'lat': lat or None,
         'lng': lng or None,
         'note': note,

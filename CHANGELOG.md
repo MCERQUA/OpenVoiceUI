@@ -7,10 +7,25 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 ## [Unreleased]
 
+- Uploads: `POST /api/upload` now asks for a signed-in session, the agent key or an upload grant. Without one an upload is
+  limited to 25 MB a file and 100 MB a day, only from this site, and not on a nearly full disk; `UPLOAD_POST_AUTH=enforce`
+  refuses it (default `log` stores and records it). A page served to a signed-in viewer keeps uploading after the session
+  token runs out. A refused photo is tried again by itself, and the ones that stay missing are named. A full disk gives a
+  clear message instead of a half file. Agents and scripts must send `X-Agent-Key`.
 - Music: your own songs play after Spotify, SoundCloud or Bandcamp; "play it" plays the new song also when an older one
   has its title; a later command wins over an earlier one; a message sent afterwards can start music, in one window only;
   and when nothing can be heard the screen says why.
+- Music with the app open in several windows: a message sent later that says stop reaches all of them, "next" goes to
+  the one that is playing, and when such a message starts music in another window, the one that was playing stops once
+  the new one plays. Songs you start yourself in two windows both play, with one exception: when a window could not
+  play the song a message asked for, the next song started there within 200 seconds still stops the other window.
+  A push is no longer lost after the device's clock is changed and the connection is renewed, and the second part of
+  an answer can start the same song again.
 - The agent can read back the page data it saved, so it can update a saved list instead of being refused.
+- The app and the Hub open faster the second time: the browser keeps their scripts and styles and only asks
+  whether they changed; the Hub's files are also sent compressed. A new version still arrives at the first visit.
+- The Hub's first screen appears sooner on a slow connection: the page names the scripts it needs, so the browser asks
+  for them all at once.
 - Pictures and videos keep loading after the app is re-created: the key that signs their links is kept with the app's data.
 - A new version of a song that changes only later lines is no longer counted as ordering the same song again.
 - Saved keys and connected apps say what is true: a custom key, or a key no program loads yet, is shown as stored and
@@ -105,12 +120,21 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 - Repository organization pass: root docs moved into `docs/`, stale duplicates moved into
   `archive/`, README rewritten, community files added (Code of Conduct, this changelog,
   `.editorconfig`, issue-template config). See [docs/REPO-ORGANIZATION.md](docs/REPO-ORGANIZATION.md).
+- Ready-made desktop pages fit a phone and say what the server really did; photos removed at the same moment keep the album record whole.
 - The list of saved voice recordings needs a sign-in or the agent's key, like the recordings themselves.
 - The app now gives its sign-in pass only to its own pages, and only they can ask it for something: an outside website shown
   in the canvas gets no pass and no answer. The server's own event file counts how often one is shown, by its domain only.
+- Links to uploaded pictures and files carry the address people open the app on, also when the assistant made the upload.
 - A ready-made page that carries your own changes (an arranged desktop, a tool your agent improved) stays as it is
   when an update brings a new version; unchanged pages go on being updated. The platform admin can list the pages
   that were left alone.
+- Sign-in: the website preview, the page proxy, the checkpoints view and the agent's control page are used with the
+  normal sign-in (or the agent's key), and the preview follows its dev server's redirects inside the preview. The music
+  player, own playlists, songs put away, the DJ transition, finished and failed Suno songs and job status are used the
+  same way. Without a sign-in, the shared songs are listed and the newest is named, and the profile list gives names. A
+  sign-in that has just run out brings you back to the page you asked for (a framed page asks the app around it and
+  loads again); the player and the profile list renew it and ask once more. A test starts the app and holds the whole
+  list of what is public.
 
 ## [2026.9.29] - 2026-09-29
 

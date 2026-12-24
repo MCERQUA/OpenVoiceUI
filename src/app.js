@@ -11,9 +11,9 @@ import { enableMusicPanelDrag } from './ui/music-panel-drag.js';
 import { createSongManager } from './ui/SongManager.js';
 import { initUpdateChecker } from './ui/UpdateBanner.js';
 import { connectAiradio } from './shell/airadio-bridge.js';
-import { safeRedirectTarget } from './core/safeRedirect.js';
+import { safeRedirectTarget } from './core/safeRedirect.js?v=2';
 import { postToCanvasPage, isFromOwnPage, watchOutsidePages } from './core/canvasFrame.js';
-import { PushChannel, PushWakeGuard, makeProactiveDeduper } from './core/pushChannel.js';
+import { PushChannel, PushWakeGuard, makeProactiveDeduper } from './core/pushChannel.js?v=2';
 import { runAppControl } from './core/appControl.js';
 import { SongJobs } from './core/songJobs.js';
 
@@ -658,8 +658,14 @@ connectAiradio();
                 // Re-fetch profiles from server and update dropdown
                 // (picks up agents created in admin panel or via API)
                 try {
-                    const res = await fetch('/api/profiles');
-                    const data = await res.json();
+                    const ask = async () => (await fetch('/api/profiles')).json();
+                    // Without a fresh sign-in the answer is names only (no adapter_config): renew
+                    // the cookie, ask once more, and never put such a list over the full one.
+                    const namesOnly = (d) => (d.profiles || []).some(p => !('adapter_config' in p));
+                    let data = await ask();
+                    if (namesOnly(data) && typeof AuthModule !== 'undefined'
+                            && await AuthModule.refreshSessionCookie()) data = await ask();
+                    if (namesOnly(data) && this._profiles.some(p => 'adapter_config' in p)) return;
                     const newProfiles = data.profiles || [];
                     const newIds = new Set(newProfiles.map(p => p.id));
                     const oldIds = new Set(this._profiles.map(p => p.id));
@@ -1311,6 +1317,15 @@ connectAiradio();
                     }
                 });
 
+                // A pause from the lock screen or a headset goes through no button: tell the server.
+                for (const a of [this.audio1, this.audio2]) {
+                    for (const change of ['play', 'pause']) {
+                        a.addEventListener(change, () => {
+                            if (typeof window !== 'undefined') window._pushChannel?.reportVisibility();
+                        });
+                    }
+                }
+
                 // A file that goes missing or a line that drops while the song is on: say it.
                 for (const a of [this.audio1, this.audio2]) {
                     a.addEventListener('error', () => {
@@ -1690,6 +1705,15 @@ connectAiradio();
                 return jobs.map((j) => j.title).find((t) => plain(t) === wanted) || '';
             },
 
+            // A play request needs a sign-in, and the session cookie lives about a minute: after a
+            // 401 the cookie is renewed once and the request sent once more, if it is still wanted.
+            async _askSignedIn(url, wanted = () => true) {
+                const response = await fetch(url);
+                if (response.status !== 401 || typeof AuthModule === 'undefined') return response;
+                const token = await AuthModule.refreshSessionCookie().catch(() => null);
+                return token && wanted() ? fetch(url) : response;
+            },
+
             // -> {ok, title} once it plays, else {ok: false, why}. A failure is also shown on screen.
             async play(trackName) {
                 // Switching to library/generated — tear down any SC/BC external embed
@@ -1708,7 +1732,7 @@ connectAiradio();
                     url.searchParams.set('playlist', this.currentPlaylist || 'generated');
                     if (trackName) url.searchParams.set('track', trackName);
 
-                    const response = await fetch(url);
+                    const response = await this._askSignedIn(url, () => playId === this._playId);
                     if (playId !== this._playId) return superseded;
                     const data = await response.json();
                     if (playId !== this._playId) return superseded;
@@ -1762,7 +1786,8 @@ connectAiradio();
                         }
                         return { ok: true, title };
                     }
-                    const why = making ? `"${making}" is still being made`
+                    const why = response.status === 401 ? 'the sign-in has run out. Load the page again to sign in'
+                        : making ? `"${making}" is still being made`
                         : data.error ? data.error
                         : trackName ? `there is no song "${trackName}" here`
                         : 'there is no song to play in this list';
@@ -1984,7 +2009,7 @@ connectAiradio();
                         'cursor:pointer',
                         'z-index:1',
                     ].join(';');
-                    closeBtn.addEventListener('click', () => this._clearExternalEmbed());
+                    closeBtn.addEventListener('click', () => this._closeEmbed());
                     wrap.appendChild(closeBtn);
 
                     // Inner content slot (iframe lives here)
@@ -1998,6 +2023,20 @@ connectAiradio();
                 const slot = wrap.querySelector('.embed-content');
                 if (slot) slot.innerHTML = iframeHtml || '';
                 wrap.style.display = iframeHtml ? 'block' : 'none';
+            },
+
+            // The x on the SoundCloud / Bandcamp box: its sound goes with it.
+            _closeEmbed() {
+                this._clearExternalEmbed();
+                if (this.currentPlaylist === 'external') this._showStopped();
+            },
+
+            // Is something on in this window? The server sends "next" to the window that says so. An
+            // own song paused from outside leaves isPlaying set, so the audio element is asked too.
+            isAudible() {
+                if (!this.isPlaying) return false;
+                if (this.currentPlaylist === 'spotify' || this.currentPlaylist === 'external') return true;
+                return !this.audio.paused;
             },
 
             _clearExternalEmbed() {
@@ -2071,6 +2110,8 @@ connectAiradio();
                 const btnMini = document.getElementById('play-pause-btn-mini');
                 if (btn) btn.textContent = icon;
                 if (btnMini) btnMini.textContent = icon;
+                // the server must know at once which window plays
+                if (typeof window !== 'undefined') window._pushChannel?.reportVisibility();
             },
 
             _syncMiniControls() {
@@ -4942,11 +4983,13 @@ connectAiradio();
                             this._handleProactiveMessage(data);
                             if (data.ack) window._pushChannel?.ack(data.id, { ok: true });
                         }
-                        // Music tags ("play it", sent later): the server marks the one window that may
-                        // make sound. A frame that waited out a voice turn is up to two minutes old;
-                        // one older than that reached a laptop that had been asleep.
-                        if (data.music && isNewMusicPush(data.id) && !window._pushChannel?.isLate(data.ts, 180)) {
-                            runMusicTags(data.text, { announce: true });
+                        // Music tags ("play it", sent later). The server marks each window: "music"
+                        // runs the tags here, "quiet" stops (a "stop", or another window has taken over).
+                        // A frame that waited out a voice turn is up to two minutes old; one older
+                        // than that reached a laptop that had been asleep.
+                        if ((data.music || data.quiet) && isNewMusicPush(data.id)
+                            && !window._pushChannel?.isLate(data.ts, 180)) {
+                            runMusicTags(data.music ? data.text : '[MUSIC_STOP]', { announce: true });
                         }
                         break;
 
@@ -5469,6 +5512,9 @@ connectAiradio();
 
                     // Helper: check for canvas/music commands in accumulated text
                     const checkCanvasInStream = async (text) => {
+                        // Taken before any await: a pass still waiting when part two of the answer
+                        // begins keeps part one's music marks, and does not run its tags again.
+                        const musicDone = canvasCommandsProcessed;
                         // Per-tag isolation (FE-3): run each side-effecting tag handler
                         // through _tag() so a throw in one (e.g. a missing player method)
                         // is logged and contained — later tag handlers in the SAME pass
@@ -5510,7 +5556,7 @@ connectAiradio();
                             _tag('canvas_page', () => CanvasControl.showPage?.(pageName));
                         }
                         // [MUSIC_PLAY] [MUSIC_STOP] [MUSIC_NEXT] [SPOTIFY:] [SOUNDCLOUD:] [BANDCAMP:]
-                        runMusicTags(text, { processed: canvasCommandsProcessed, guard: _tag, announce: true });
+                        runMusicTags(text, { processed: musicDone, guard: _tag, announce: true });
                         // [MUSIC_MINIMIZE] / [MUSIC_EXPAND]: shrink the player out of the way / bring it back
                         if (/\[MUSIC_MINIMIZE\]/i.test(text) && !canvasCommandsProcessed.has('MUSIC_MINIMIZE')) {
                             canvasCommandsProcessed.add('MUSIC_MINIMIZE');
@@ -5835,6 +5881,9 @@ connectAiradio();
                                     streamingText = '';
                                     streamingMsgEl = null;
                                     firstDeltaReceived = false;
+                                    // part two is new text: a music tag in it is a new command
+                                    canvasCommandsProcessed = new Set(
+                                        [...canvasCommandsProcessed].filter((key) => !key.startsWith('MUSIC:')));
                                     continue;
                                 }
 
@@ -8198,7 +8247,7 @@ connectAiradio();
 
                 try {
                     const url = `${CONFIG.serverUrl}/api/music?action=play&track=${encodeURIComponent(filename)}`;
-                    const response = await fetch(url);
+                    const response = await musicModule._askSignedIn(url);
                     const data = await response.json();
 
                     if (data.track) {
@@ -8576,6 +8625,8 @@ connectAiradio();
                 onReady: (reconnect) => window.sunoModule?.jobs?.connected(reconnect),
                 beforeConnect: () => AuthModule.refreshSessionCookie(),
                 isVisible: () => document.visibilityState === 'visible',
+                isPlaying: () => !!window.musicPlayer?.isAudible(),
+                onLate: () => ActionConsole.addEntry('system', 'A command arrived too late and was not run.'),
                 log: (msg) => console.log(`[push] ${msg}`),
             });
             window._pushChannel = pushChannel;
@@ -10294,7 +10345,7 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
             _uploadStaged(staged) {
                 staged.error = null;
                 this._setChipStatus(staged, 'Uploading…');
-                const p = this.uploadFile(staged.file, staged,
+                const p = this._uploadPatiently(staged.file, staged,
                     (pct) => this._setChipStatus(staged, `Uploading ${pct}%`))
                     .then((result) => {
                         staged.result = result;
@@ -10724,6 +10775,7 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                 let imagePath = null;
                 let imageThumbUrl = null;
 
+                let notSent = [];
                 // Bulk upload — upload all files, send summary to AI
                 if (stagedBulkFiles && stagedBulkFiles.length > 0) {
                     try {
@@ -10731,6 +10783,14 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                         const results = await this.uploadBulkFiles(stagedBulkFiles);
                         const succeeded = results.filter(r => !r.error);
                         const failed = results.filter(r => r.error);
+                        notSent = stagedBulkFiles.filter((_, i) => results[i].error);
+                        if (notSent.length) {
+                            this.addMessage('assistant', `Not uploaded: ${notSent.map(f => f.name).join(', ')}. ${failed[0].error}. Tap send to try them again.`);
+                        }
+                        if (notSent.length === stagedBulkFiles.length) {
+                            this._setAttachSending(false);
+                            return;   // nothing went: text and files stay staged
+                        }
 
                         let parts = [];
                         if (succeeded.length > 0) {
@@ -10805,6 +10865,8 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                     this._setAttachSending(false, stagedFile);
                     if (input) input.value = '';
                     if (this._pendingFile === stagedFile && this._pendingBulkFiles === stagedBulkFiles) this.clearFile();
+                    // Some of several did not go: keep those staged, so Send can try them again.
+                    if (notSent.length && !this._pendingFile && !this._pendingBulkFiles) this._stageBulkFiles(notSent);
                 }
 
                 if (!messageToSend.trim()) return;
@@ -10934,20 +10996,46 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                 if (!resp.ok) {
                     const errBody = await resp.text().catch(() => '');
                     console.error('Upload server error:', resp.status, errBody, 'file:', file.name);
-                    let msg;
-                    try { msg = JSON.parse(errBody).error; } catch(e) {}
-                    throw new Error(msg || `Server error ${resp.status} uploading ${file.name}`);
+                    let msg, code;
+                    try { ({ error: msg, code } = JSON.parse(errBody)); } catch(e) {}
+                    const err = new Error(msg || `Server error ${resp.status} uploading ${file.name}`);
+                    err.status = resp.status;
+                    err.code = code;
+                    throw err;
                 }
 
                 return await resp.json();
             },
 
+            // uploadFile, and again by itself after a pause and a renewed sign-in when those can cure the
+            // refusal (lapsed sign-in, a limit, no room; the small limits are only for callers without one). `patience` is shared by the files of one batch, so a
+            // long batch that is refused for good does not wait once per file.
+            async _uploadPatiently(file, staged, onProgress, patience = { waits: 0 }) {
+                for (;;) {
+                    try {
+                        const result = await this.uploadFile(file, staged, onProgress);
+                        patience.waits = 0;
+                        return result;
+                    } catch (err) {
+                        const seconds = [5, 15, 30, 60][patience.waits];
+                        const curable = [401, 429, 507].includes(err.status) || err.code === 'anon_too_large';
+                        if (!curable || seconds === undefined) throw err;
+                        patience.waits++;
+                        if (typeof AuthModule !== 'undefined') {
+                            await AuthModule.refreshSessionCookie().catch(() => null);
+                        }
+                        await new Promise((go) => setTimeout(go, seconds * 1000));
+                    }
+                }
+            },
+
             async uploadBulkFiles(files) {
                 const results = [];
+                const patience = { waits: 0 };
                 // Upload sequentially to avoid overwhelming the server
                 for (const file of files) {
                     try {
-                        const result = await this.uploadFile(file);
+                        const result = await this._uploadPatiently(file, undefined, undefined, patience);
                         results.push(result);
                     } catch (err) {
                         results.push({ error: err.message, name: file.name });

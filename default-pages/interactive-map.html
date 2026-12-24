@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<!-- openvoiceui-version: 2026-12-24-phone-pass -->
 <html lang="en">
 <head>
     <meta charset="UTF-8">
@@ -24,6 +25,7 @@
            ================================================================ */
         * { margin: 0; padding: 0; box-sizing: border-box; }
 
+        html { background: #0f172a; }
         body {
             font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
             background: #0f172a;
@@ -31,6 +33,13 @@
             overflow: hidden;
             color: #e2e8f0;
         }
+        /* The host pads the body; the map fills what is inside that padding, never more. */
+        .app {
+            position: fixed; display: flex; flex-direction: column; overflow: hidden;
+            top: var(--canvas-safe-top, 0px); right: var(--canvas-safe-right, 0px);
+            bottom: var(--canvas-safe-bottom, 0px); left: var(--canvas-safe-left, 0px);
+        }
+        .stage { position: relative; flex: 1; min-height: 0; }
 
         .header {
             background: rgba(15, 23, 42, 0.97);
@@ -47,10 +56,7 @@
         .header h1 {
             font-size: 20px;
             font-weight: 700;
-            background: linear-gradient(135deg, #60a5fa, #38a3d1);
-            -webkit-background-clip: text;
-            -webkit-text-fill-color: transparent;
-            letter-spacing: 0.5px;
+            color: #e2e8f0;
         }
 
         .header-right { display: flex; align-items: center; gap: 20px; }
@@ -62,8 +68,8 @@
         }
 
         .stat-label {
-            font-size: 10px; color: #64748b; text-transform: uppercase;
-            letter-spacing: 1.5px; font-weight: 600;
+            font-size: 12px; color: #94a3b8; text-transform: uppercase;
+            letter-spacing: .5px; font-weight: 600;
         }
 
         .stat-number.green { color: #4ade80; }
@@ -72,12 +78,12 @@
 
         .controls select {
             background: #1e293b; color: #e2e8f0; border: 1px solid #334155;
-            padding: 6px 10px; border-radius: 6px; font-size: 12px; outline: none; cursor: pointer;
+            padding: 6px 10px; border-radius: 6px; font-size: 14px; min-height: 44px; cursor: pointer;
         }
 
         .controls select:focus { border-color: #3b82f6; }
 
-        #map { height: calc(100vh - 64px); width: 100%; background: #0f172a; }
+        #map { position: absolute; inset: 0; background: #0f172a; }
 
         .legend {
             position: absolute; bottom: 24px; right: 24px;
@@ -94,12 +100,14 @@
         }
 
         .legend-item {
-            display: flex; align-items: center; margin-bottom: 6px; font-size: 12px;
-            color: #cbd5e1; cursor: pointer; padding: 2px 4px; border-radius: 4px;
+            display: flex; align-items: center; font-size: 13px; min-height: 44px; width: 100%;
+            background: none; border: 0; font-family: inherit; text-align: left;
+            color: #cbd5e1; cursor: pointer; padding: 2px 6px; border-radius: 6px;
             transition: background 0.15s;
         }
 
         .legend-item:hover { background: rgba(59, 130, 246, 0.1); }
+        .legend:empty, .legend[hidden], .empty-note[hidden] { display: none; }
         .legend-item.dimmed { opacity: 0.3; }
 
         .legend-color {
@@ -165,7 +173,7 @@
         .marker-cluster-large div { background-color: rgba(236, 72, 153, 0.7) !important; color: white !important; font-weight: 700; }
 
         .loading-overlay {
-            position: absolute; top: 64px; left: 0; right: 0; bottom: 0;
+            position: absolute; inset: 0;
             background: rgba(15, 23, 42, 0.9); display: flex; align-items: center;
             justify-content: center; z-index: 2000; flex-direction: column; gap: 12px;
         }
@@ -183,17 +191,46 @@
         .leaflet-tile-pane { filter: saturate(0.3) brightness(0.7); }
         .leaflet-control-zoom a { background: #1e293b !important; color: #e2e8f0 !important; border-color: #334155 !important; }
         .leaflet-control-zoom a:hover { background: #334155 !important; }
-        .leaflet-control-attribution { background: rgba(15, 23, 42, 0.8) !important; color: #64748b !important; }
-        .leaflet-control-attribution a { color: #64748b !important; }
+        .leaflet-control-attribution { background: rgba(15, 23, 42, 0.8) !important; color: #94a3b8 !important; }
+        .leaflet-control-attribution a { color: #94a3b8 !important; }
+        /* fingers, not mice */
+        .leaflet-touch .leaflet-bar a, .leaflet-bar a { width: 44px; height: 44px; line-height: 44px; }
+        .leaflet-container a.leaflet-popup-close-button { width: 44px; height: 44px; font: 22px/44px sans-serif; }
+        .popup-content { padding-top: 14px; }
+        .popup-detail a { display: inline-block; min-height: 44px; line-height: 44px; }
+        .popup-tag { font-size: 12px; }
+        .marker-cluster { width: 44px !important; height: 44px !important; margin-left: -22px !important; margin-top: -22px !important; border-radius: 22px; }
+        .marker-cluster div { width: 34px; height: 34px; border-radius: 17px; font-size: 14px; }
+        .marker-cluster span { line-height: 34px; }
+        .empty-note {
+            position: absolute; left: 16px; right: 16px; top: 50%; transform: translateY(-50%); z-index: 1200;
+            margin: 0 auto; max-width: 420px; background: rgba(15, 23, 42, 0.96); border: 1px solid #334155;
+            border-radius: 12px; padding: 20px; text-align: center; font-size: 14px; line-height: 1.5; color: #cbd5e1;
+        }
+        .empty-note strong { display: block; font-size: 16px; color: #f1f5f9; margin-bottom: 6px; }
+        .empty-note button { min-height: 44px; margin-top: 12px; padding: 0 20px; border: 0; border-radius: 8px; background: #3b82f6; color: #fff; font-size: 14px; font-weight: 600; cursor: pointer; }
+        @media (max-width: 720px) {
+            .header { flex-direction: column; align-items: stretch; gap: 8px; padding: 10px; }
+            .header-right { flex-direction: column; align-items: stretch; gap: 8px; }
+            .controls select { flex: 1; min-width: 0; }
+            .stats { justify-content: space-between; gap: 8px; }
+            .stat-number { font-size: 20px; }
+            .info-panel { display: none; }
+            .legend { left: 8px; right: 8px; bottom: 30px; min-width: 0; padding: 4px 8px; }
+            .legend h3 { display: none; }
+            #legend-items { display: flex; overflow-x: auto; gap: 4px; }
+            .legend-item { width: auto; flex: 0 0 auto; white-space: nowrap; }
+        }
     </style>
 </head>
 <body>
+    <div class="app">
     <div class="header">
         <h1 id="map-title">Interactive Map</h1>
         <div class="header-right">
             <div class="controls">
-                <select id="filter-status"><option value="all">All Statuses</option></select>
-                <select id="filter-category"><option value="all">All Categories</option></select>
+                <select id="filter-status" aria-label="Status"><option value="all">All Statuses</option></select>
+                <select id="filter-category" aria-label="Category"><option value="all">All Categories</option></select>
             </div>
             <div class="stats">
                 <div class="stat-item">
@@ -212,22 +249,26 @@
         </div>
     </div>
 
+    <div class="stage">
     <div id="map"></div>
 
-    <div class="legend" id="legend">
+    <div class="legend" id="legend" hidden>
         <h3 id="legend-title">Categories</h3>
         <div id="legend-items"></div>
     </div>
 
     <div class="info-panel" id="info-panel">
         <span class="mapped" id="info-mapped">--</span> mapped &bull;
-        <span class="unmapped" id="info-unmapped">--</span> no location &bull;
-        Click clusters to zoom
+        <span class="unmapped" id="info-unmapped">--</span> no location
     </div>
+
+    <div class="empty-note" id="empty-note" hidden></div>
 
     <div class="loading-overlay" id="loading">
         <div class="spinner"></div>
-        <div class="msg" id="loading-msg">Loading data...</div>
+        <div class="msg" id="loading-msg">Loading the map...</div>
+    </div>
+    </div>
     </div>
 
     <script>
@@ -247,10 +288,10 @@
         defaultZoom: 4,
 
         // --- Data Source ---
-        // Option A: API endpoint (set apiUrl, leave items empty)
-        // Option B: Inline data (set items array, leave apiUrl null)
-        apiUrl: null,           // e.g. '/social-api/api/leads' or '/api/map-data'
-        apiParams: {},          // e.g. { tenant: 'tenant-k' }
+        // The assistant writes {"items":[...]} to canvas data file interactive-map.json.
+        // Or point apiUrl at another endpoint, or fill the items array below.
+        apiUrl: '/api/canvas/data/interactive-map.json',
+        apiParams: {},          // extra query values for apiUrl
         apiItemsKey: 'items',   // key in response that holds the array (e.g. 'leads', 'jobs', 'items')
         refreshInterval: 300000, // auto-refresh ms (0 = disabled, 300000 = 5min)
 
@@ -285,18 +326,9 @@
             'other':        '#64748b',
         },
 
-        // --- Sample Data ---
-        // Replace with your real data or set apiUrl above to fetch from server
-        items: [
-            { id: 1, name: 'Acme Construction', company: 'Acme LLC', category: 'construction', status: 'active', address: '123 Main St, Phoenix, AZ 85001', phone: '6025551234', email: 'info@acme.com' },
-            { id: 2, name: 'Fresh Bites Catering', company: 'Fresh Bites', category: 'food', status: 'new', address: '456 Oak Ave, Austin, TX 78701', phone: '5125559876', email: 'hello@freshbites.com' },
-            { id: 3, name: 'Peak Fitness Gym', company: 'Peak Fitness', category: 'fitness', status: 'active', phone: '3035554567', email: 'contact@peakfit.com' },
-            { id: 4, name: 'Skyline Roofing', company: 'Skyline LLC', category: 'construction', status: 'pending', address: '789 Elm Dr, Denver, CO 80202', phone: '7205553210' },
-            { id: 5, name: 'QuickShip Logistics', company: 'QuickShip', category: 'transport', status: 'completed', address: '321 Harbor Blvd, Miami, FL 33101', phone: '3055558888' },
-            { id: 6, name: 'Urban Cuts Barbershop', company: 'Urban Cuts', category: 'services', status: 'new', phone: '2125557777' },
-            { id: 7, name: 'Mountain View Plumbing', company: 'MV Plumbing', category: 'services', status: 'active', address: '900 Pine St, Salt Lake City, UT 84101', phone: '8015552222' },
-            { id: 8, name: 'Taco Truck Express', company: 'TTE LLC', category: 'food', status: 'new', address: '555 Sunset Blvd, Los Angeles, CA 90028', phone: '3235556666' },
-        ],
+        // --- Inline Data ---
+        // Leave empty to read the places from apiUrl above. Never put made-up places here.
+        items: [],
     };
 
     // ╔═══════════════════════════════════════════════════════════════════╗
@@ -455,14 +487,17 @@
     // ================================================================
     // Map setup
     // ================================================================
-    const map = L.map('map', { zoomControl: true, attributionControl: true })
+    if (typeof L === 'undefined' || !L.markerClusterGroup) {
+        document.getElementById('loading').innerHTML = '<div class="msg">The map could not be loaded. Check your connection and open this page again.</div>';
+    } else {
+    var map = L.map('map', { zoomControl: true, attributionControl: true })
         .setView([MAP_CONFIG.centerLat, MAP_CONFIG.centerLon], MAP_CONFIG.defaultZoom);
 
     L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
         attribution: '&copy; OpenStreetMap', maxZoom: 18
     }).addTo(map);
 
-    const markers = L.markerClusterGroup({
+    var markers = L.markerClusterGroup({
         maxClusterRadius: 50, spiderfyOnMaxZoom: true,
         showCoverageOnHover: false, zoomToBoundsOnClick: true, disableClusteringAtZoom: 10,
     });
@@ -488,10 +523,12 @@
         return String(cat || 'other').replace(/[-_]/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
     }
 
-    function esc(s) { const d = document.createElement('div'); d.textContent = s || ''; return d.innerHTML; }
+    function esc(s) { return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 
     async function fetchItems() {
+        if (MAP_CONFIG.items && MAP_CONFIG.items.length) return MAP_CONFIG.items;
         if (MAP_CONFIG.apiUrl) {
+            const isDataFile = MAP_CONFIG.apiUrl.indexOf('/api/canvas/data/') === 0;
             let allData = [];
             let offset = 0;
             const limit = 200;
@@ -499,12 +536,12 @@
             while (hasMore) {
                 const params = new URLSearchParams({ ...MAP_CONFIG.apiParams, limit, offset });
                 const url = `${MAP_CONFIG.apiUrl}?${params}`;
-                const res = await fetch(url);
-                if (!res.ok) throw new Error(`API ${res.status}`);
+                const res = await (window.authFetch || fetch)(url);
+                if (!res.ok) throw new Error(res.status === 401 ? 'You are signed out. Sign in again.' : `The server answered with error ${res.status}.`);
                 const data = await res.json();
                 const items = data[MAP_CONFIG.apiItemsKey] || data.items || data.data || [];
                 allData = allData.concat(items);
-                if (items.length < limit) hasMore = false;
+                if (isDataFile || items.length < limit) hasMore = false;
                 else offset += limit;
             }
             return allData;
@@ -555,17 +592,17 @@
                     ${email ? `<div class="popup-detail"><a href="mailto:${esc(email)}">${esc(email)}</a></div>` : ''}
                     <div class="popup-tags">
                         <span class="popup-tag cat" style="background:${color}22;color:${color}">${esc(catName)}</span>
-                        <span class="popup-tag status-${status}">${status}</span>
+                        <span class="popup-tag status-${esc(status).replace(/[^a-z]/gi, '')}">${esc(status)}</span>
                         ${loc.precision === 'exact' ? '' : '<span class="popup-tag approx">approx</span>'}
                     </div>
                 </div>`;
 
             const marker = L.circleMarker([loc.lat, loc.lon], {
-                radius: 8, fillColor: color, color: '#fff', weight: 2, opacity: 0.9, fillOpacity: 0.75,
+                radius: 11, fillColor: color, color: '#fff', weight: 2, opacity: 0.9, fillOpacity: 0.75,
             });
             marker.bindPopup(popup, { maxWidth: 300 });
-            marker.on('mouseover', function() { this.setRadius(12); this.setStyle({ fillOpacity: 1, weight: 3 }); });
-            marker.on('mouseout', function() { this.setRadius(8); this.setStyle({ fillOpacity: 0.75, weight: 2 }); });
+            marker.on('mouseover', function() { this.setRadius(14); this.setStyle({ fillOpacity: 1, weight: 3 }); });
+            marker.on('mouseout', function() { this.setRadius(11); this.setStyle({ fillOpacity: 0.75, weight: 2 }); });
             markers.addLayer(marker);
         });
 
@@ -583,10 +620,11 @@
             const color = getCategoryColor(cat);
             const name = formatCategoryName(cat);
             const dim = legendFilter && legendFilter !== cat ? 'dimmed' : '';
-            return `<div class="legend-item ${dim}" onclick="toggleLegend('${cat}')">
-                <div class="legend-color" style="background:${color}"></div>
-                <span>${name}</span><span class="legend-count">${count}</span></div>`;
+            return `<button type="button" class="legend-item ${dim}" data-cat="${esc(cat)}">
+                <span class="legend-color" style="background:${color}"></span>
+                <span>${esc(name)}</span><span class="legend-count">${count}</span></button>`;
         }).join('');
+        document.getElementById('legend').hidden = !sorted.length;
     }
 
     function populateFilters(items) {
@@ -617,6 +655,10 @@
     }
 
     // Event listeners
+    document.getElementById('legend-items').addEventListener('click', e => {
+        const b = e.target.closest('.legend-item');
+        if (b) toggleLegend(b.dataset.cat);
+    });
     document.getElementById('filter-status').addEventListener('change', e => {
         statusFilter = e.target.value; legendFilter = null; renderMap(allItems);
     });
@@ -627,29 +669,47 @@
     // Apply config to UI
     document.getElementById('map-title').textContent = MAP_CONFIG.title;
     document.getElementById('legend-title').textContent = MAP_CONFIG.legendTitle;
-    document.getElementById('loading-msg').textContent = MAP_CONFIG.apiUrl ? 'Loading data from server...' : 'Loading map...';
 
-    // Initialize
-    (async function init() {
+    const note = document.getElementById('empty-note');
+    function showNote(title, text, retry) {
+        note.innerHTML = '';
+        const h = document.createElement('strong'); h.textContent = title;
+        note.append(h, document.createTextNode(text));
+        if (retry) {
+            const b = document.createElement('button'); b.type = 'button'; b.textContent = 'Try again';
+            b.onclick = load; note.append(document.createElement('br'), b);
+        }
+        note.hidden = false;
+    }
+
+    async function load() {
+        const loading = document.getElementById('loading');
+        note.hidden = true; loading.style.display = '';
         try {
             allItems = await fetchItems();
             populateFilters(allItems);
             renderMap(allItems);
-            document.getElementById('loading').style.display = 'none';
+            const points = markers.getLayers().map(m => m.getLatLng());
+            if (points.length) map.fitBounds(L.latLngBounds(points), { padding: [40, 40], maxZoom: 11 });
+            if (!allItems.length) showNote('Nothing on the map yet', 'Ask your assistant to put your jobs or customers on this map. It needs a name and an address for each one.');
+            else if (!points.length) showNote('No locations found', 'These entries have no address the map can place. Ask your assistant to add addresses.');
         } catch (err) {
-            document.getElementById('loading').innerHTML = `
-                <div style="color:#f87171;font-size:16px;text-align:center">
-                    Failed to load data: ${err.message}<br>
-                    <span style="color:#64748b;font-size:13px">Check your MAP_CONFIG.apiUrl or items array</span>
-                </div>`;
+            showNote('The map data could not be loaded', err instanceof TypeError || err instanceof SyntaxError ? 'Check your connection.' : err.message, true);
         }
-    })();
+        loading.style.display = 'none';
+    }
+    load();
 
-    // Auto-refresh
+    // Auto-refresh (a failed refresh keeps what is on screen)
     if (MAP_CONFIG.refreshInterval > 0 && MAP_CONFIG.apiUrl) {
         setInterval(async () => {
-            try { allItems = await fetchItems(); renderMap(allItems); } catch (e) {}
+            try {
+                const items = await fetchItems();
+                if (JSON.stringify(items) === JSON.stringify(allItems)) return;
+                allItems = items; note.hidden = !!items.length; populateFilters(allItems); renderMap(allItems);
+            } catch (e) { console.warn('map refresh failed', e); }
         }, MAP_CONFIG.refreshInterval);
+    }
     }
     </script>
 </body>

@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- openvoiceui-version: 2026.11.24 -->
+<!-- openvoiceui-version: 2026.12.24-phone-pass-and-uploads -->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -140,7 +140,7 @@ html,body{width:100%!important;height:100%!important;overflow:hidden!important;b
 #start-menu{
   position:absolute;z-index:9500;
   display:none;
-  max-height:calc(100% - 40px);
+  max-height:calc(100% - 48px);
   overflow:hidden;
   display:none;
 }
@@ -155,7 +155,9 @@ html,body{width:100%!important;height:100%!important;overflow:hidden!important;b
   font-size:12px;display:flex;align-items:center;gap:8px;
   white-space:nowrap;position:relative;
 }
-.sm-item.has-sub::after{content:'▶';position:absolute;right:8px;font-size:8px;opacity:.6}
+.sm-item.has-sub::after{content:'';position:absolute;right:8px;top:50%;margin-top:-4px;border:4px solid transparent;border-left-color:currentColor;opacity:.6}
+.pick-ic{width:20px;height:20px;flex:none;display:inline-flex}
+.pick-ic svg,.pick-ic img{width:100%;height:100%}
 .sm-item .sm-icon{width:24px;height:24px;flex-shrink:0}
 .sm-item .sm-icon svg{width:100%;height:100%}
 .sm-separator{margin:2px 0;border:none}
@@ -426,7 +428,7 @@ html,body{width:100%!important;height:100%!important;overflow:hidden!important;b
     radial-gradient(ellipse 60% 25% at 40% 100%,#55a845 0%,transparent 25%),
     linear-gradient(180deg,#1b58d0 0%,#2568dc 10%,#3a82e6 25%,#5a9eec 40%,#7db8f0 55%,#9acff5 65%,#b5e0f8 75%,#d4eefb 85%);
 }
-.theme-xp{--icon-text:#fff;--icon-shadow:1px 1px 2px rgba(0,0,0,0.9);--taskbar-h:30px}
+.theme-xp{--icon-text:#fff;--icon-shadow:1px 1px 2px rgba(0,0,0,0.9);--taskbar-h:44px}
 .theme-xp #mac-menubar,.theme-xp #dock{display:none!important}
 .theme-xp #taskbar{
   display:flex;
@@ -435,7 +437,7 @@ html,body{width:100%!important;height:100%!important;overflow:hidden!important;b
 }
 .theme-xp #start-btn{
   background:linear-gradient(180deg,#3d9c38 0%,#3ea83a 8%,#4dbb49 15%,#3fa83b 50%,#3b9d37 85%,#2d8a29 100%);
-  border-radius:0 8px 8px 0;color:#fff;
+  border-radius:0 8px 8px 0;color:#fff;height:44px;
   font:italic bold 13px 'Franklin Gothic Medium',Tahoma,sans-serif;
   text-shadow:1px 1px 1px rgba(0,0,0,0.4);
   letter-spacing:.5px;padding:0 14px 0 6px;
@@ -493,7 +495,7 @@ html,body{width:100%!important;height:100%!important;overflow:hidden!important;b
 .theme-xp .ctx-separator{height:1px;background:#ccc}
 .theme-xp .ctx-submenu{background:#fff;border:1px solid #868686;box-shadow:2px 2px 4px rgba(0,0,0,0.25);padding:2px 0}
 .theme-xp #start-menu{
-  bottom:30px;left:0;width:380px;
+  bottom:44px;left:0;width:380px;
   background:#fff;border:2px solid #0055ea;border-radius:6px 6px 0 0;
   box-shadow:2px 2px 8px rgba(0,0,0,0.4);
 }
@@ -516,7 +518,7 @@ html,body{width:100%!important;height:100%!important;overflow:hidden!important;b
 .theme-xp .sm-separator{height:1px;background:#ddd}
 .theme-xp .explorer-sidebar{background:#d3e5fa}
 .theme-xp .explorer-toolbar{background:#f1f1f1}
-.theme-xp .window.maximized{height:calc(100% - 30px)!important}
+.theme-xp .window.maximized{height:calc(100% - 44px)!important}
 .theme-xp .window.maximized .titlebar{border-radius:0}
 
 /* ══════════════════════════════════════════════════════════════
@@ -591,7 +593,7 @@ html,body{width:100%!important;height:100%!important;overflow:hidden!important;b
    WINDOWS 95 THEME
    ══════════════════════════════════════════════════════════════ */
 .theme-95 #desktop{background:#008080}
-.theme-95{--icon-text:#fff;--icon-shadow:1px 1px 1px #000;--taskbar-h:28px}
+.theme-95{--icon-text:#fff;--icon-shadow:1px 1px 1px #000;--taskbar-h:44px}
 .theme-95 #mac-menubar,.theme-95 #dock{display:none!important}
 .theme-95 #taskbar{
   display:flex;
@@ -603,8 +605,8 @@ html,body{width:100%!important;height:100%!important;overflow:hidden!important;b
   background:#c0c0c0;
   border:2px outset #c0c0c0;
   font:bold 11px 'MS Sans Serif',Tahoma,sans-serif;
-  color:#000;padding:0 6px;margin:2px;
-  height:22px;
+  color:#000;padding:0 6px;margin:0 2px;
+  height:44px;
 }
 .theme-95 #start-btn:active{border-style:inset}
 .theme-95 .taskbar-btn{
@@ -641,7 +643,7 @@ html,body{width:100%!important;height:100%!important;overflow:hidden!important;b
 .theme-95 .ctx-separator{height:1px;border-top:1px solid #808080;border-bottom:1px solid #fff}
 .theme-95 .ctx-submenu{background:#c0c0c0;border:2px outset #c0c0c0;padding:2px 0}
 .theme-95 #start-menu{
-  bottom:28px;left:0;width:200px;
+  bottom:44px;left:0;width:200px;
   background:#c0c0c0;border:2px outset #c0c0c0;
   box-shadow:2px 2px 0 #000;
 }
@@ -661,7 +663,7 @@ html,body{width:100%!important;height:100%!important;overflow:hidden!important;b
 .theme-95 .explorer-sidebar{background:#c0c0c0;border-right:2px solid #808080}
 .theme-95 .explorer-toolbar{background:#c0c0c0;border-bottom:2px solid #808080}
 .theme-95 .explorer-toolbar button{font-size:10px}
-.theme-95 .window.maximized{height:calc(100% - 28px)!important}
+.theme-95 .window.maximized{height:calc(100% - 44px)!important}
 .theme-95 .window.maximized .titlebar{border-radius:0}
 
 /* ══════════════════════════════════════════════════════════════
@@ -719,11 +721,11 @@ html,body{width:100%!important;height:100%!important;overflow:hidden!important;b
    ══════════════════════════════════════════════════════════════ */
 .theme-ubuntu #desktop{
   background:
-    radial-gradient(ellipse at 30% 60%,#77216f 0%,transparent 50%),
-    radial-gradient(ellipse at 70% 30%,#5e2750 0%,transparent 50%),
-    radial-gradient(ellipse at 50% 80%,#2c001e 0%,transparent 60%),
+    radial-gradient(ellipse at 30% 60%,#b5451b 0%,transparent 50%),
+    radial-gradient(ellipse at 70% 30%,#7a2e0e 0%,transparent 50%),
+    radial-gradient(ellipse at 50% 80%,#2b1206 0%,transparent 60%),
     radial-gradient(ellipse at 20% 20%,#e95420 0%,transparent 30%),
-    linear-gradient(180deg,#2c001e 0%,#44133a 30%,#5e2750 50%,#2c001e 100%);
+    linear-gradient(180deg,#2b1206 0%,#4a1e0a 30%,#7a2e0e 50%,#2b1206 100%);
   font-family:'Ubuntu','Segoe UI',sans-serif;
 }
 .theme-ubuntu{--icon-text:#fff;--icon-shadow:0 1px 3px rgba(0,0,0,0.7);--taskbar-h:0px}
@@ -1180,8 +1182,7 @@ function setTheme(theme) {
 function getDesktopHeight() {
   const c = document.getElementById('os-container');
   const th = currentTheme;
-  if (th === 'xp') return c.offsetHeight - 30;
-  if (th === '95') return c.offsetHeight - 28;
+  if (th === 'xp' || th === '95') return c.offsetHeight - 44;
   if (th === 'mac' || th === 'ubuntu') return c.offsetHeight - 25;
   if (th === '31') return c.offsetHeight - 22;
   return c.offsetHeight;
@@ -1326,7 +1327,7 @@ function buildDesktopIcons() {
       : item.icon;
 
     const iconHtml = item.iconUrl
-      ? `<img src="${item.iconUrl}" style="width:100%;height:100%;object-fit:contain;">`
+      ? `<img src="${_escHtml(item.iconUrl)}" style="width:100%;height:100%;object-fit:contain;">`
       : getIcon(recycleIcon);
     const inner = `<div class="icon-img">${iconHtml}</div><div class="icon-label">${getIconName(item)}</div>`;
 
@@ -1629,8 +1630,8 @@ function createWindow(opts) {
         <button class="tb-btn max" onclick="maximizeWindow(${id})" title="Maximize">${btnSymbols.max}</button>
       </div>`;
   const titlebarInnerHtml = isMacLike
-    ? `${btnsHtml}<div class="titlebar-title">${opts.title || 'Window'}</div>`
-    : `<div class="titlebar-title">${opts.title || 'Window'}</div>${btnsHtml}`;
+    ? `${btnsHtml}<div class="titlebar-title">${_escHtml(opts.title || 'Window')}</div>`
+    : `<div class="titlebar-title">${_escHtml(opts.title || 'Window')}</div>${btnsHtml}`;
 
   el.innerHTML = `
     <div class="titlebar" onmousedown="startWindowDrag(event,${id})">
@@ -2365,9 +2366,9 @@ async function createShortcut() {
   html += '<div style="flex:1;overflow-y:auto;border:1px solid #bbb;border-radius:2px">';
   available.sort((a,b)=>a[1].name.localeCompare(b[1].name)).forEach(([id, p]) => {
     const onDesktop = desktopPages.includes(id);
-    html += `<div style="padding:5px 8px;cursor:pointer;display:flex;align-items:center;gap:8px;border-bottom:1px solid #eee${onDesktop?' opacity:.5':''}" onclick="if(!${onDesktop})addShortcutToDesktop('${id}',this)">
-      <span style="font-size:16px">${getIcon(getPageIconType(p.cat,id,p.name)).replace(/<[^>]+>/g,'') ? '📄' : '📄'}</span>
-      <span style="flex:1">${p.name}</span>
+    html += `<div style="padding:5px 8px;cursor:pointer;display:flex;align-items:center;gap:8px;border-bottom:1px solid #eee${onDesktop?' opacity:.5':''}" onclick="if(!${onDesktop})addShortcutToDesktop(${_jsArg(id)},this)">
+      <span class="pick-ic">${getIcon(getPageIconType(p.cat,id,p.name))}</span>
+      <span style="flex:1">${_escHtml(p.name)}</span>
       ${onDesktop ? '<span style="color:#999;font-size:10px">on desktop</span>' : ''}
     </div>`;
   });
@@ -2530,7 +2531,7 @@ function showStartCategoryFlyout(anchorEl, catId) {
     html += '<div class="ctx-item" style="opacity:.5;cursor:default">(empty)</div>';
   } else {
     pages.slice(0, 30).forEach(([pid, p]) => {
-      html += `<div class="ctx-item" onclick="openCanvasPage('${pid}');closeAllMenus()"><span style="display:inline-block;width:16px;height:16px;vertical-align:-3px;margin-right:6px">${getIcon(getPageIconType(catId, pid, p.name))}</span>${p.name}</div>`;
+      html += `<div class="ctx-item" onclick="openCanvasPage(${_jsArg(pid)});closeAllMenus()"><span style="display:inline-block;width:16px;height:16px;vertical-align:-3px;margin-right:6px">${getIcon(getPageIconType(catId, pid, p.name))}</span>${_escHtml(p.name)}</div>`;
     });
   }
   html += '<div class="ctx-separator"></div>';
@@ -2598,7 +2599,7 @@ function buildStartMenu() {
     html += '<div class="ctx-item" onclick="openThemeSettings();closeAllMenus()">'+(isMac?'System Preferences...':(isUbuntu?'Settings...':'Control Panel'))+'</div>';
     html += '<div class="ctx-separator"></div>';
     Object.keys(CATEGORIES).forEach(catId => {
-      html += `<div class="ctx-item has-sub" onmouseenter="showStartCategoryFlyout(this,'${catId}')" onmouseleave="scheduleHideStartFlyout()" onclick="openExplorer('${catId}');closeAllMenus()">${CATEGORIES[catId].name}</div>`;
+      html += `<div class="ctx-item has-sub" onmouseenter="showStartCategoryFlyout(this,${_jsArg(catId)})" onmouseleave="scheduleHideStartFlyout()" onclick="openExplorer(${_jsArg(catId)});closeAllMenus()">${_escHtml(CATEGORIES[catId].name)}</div>`;
     });
     html += '<div class="ctx-separator"></div>';
     html += '<div class="ctx-item" onclick="openCanvasPage(\'file-explorer\');closeAllMenus()">'+(isMac?'Open Finder':(isUbuntu?'Files':'File Manager'))+'</div>';
@@ -2626,12 +2627,12 @@ function buildStartMenu() {
   const recent = recentPages.filter(pid => PAGES[pid] && !recycleBin.includes(pid)).slice(0, 2);
   recent.forEach(pid => {
     const p = PAGES[pid];
-    html += `<div class="sm-item" onclick="openCanvasPage('${pid}');closeAllMenus()"><div class="sm-icon">${getIcon(getPageIconType(p.cat, pid, p.name))}</div>${p.name}</div>`;
+    html += `<div class="sm-item" onclick="openCanvasPage(${_jsArg(pid)});closeAllMenus()"><div class="sm-icon">${getIcon(getPageIconType(p.cat, pid, p.name))}</div>${_escHtml(p.name)}</div>`;
   });
   html += '<div class="sm-separator"></div>';
   // All Programs submenu - show categories, hover expands a flyout of pages in it
   Object.keys(CATEGORIES).forEach(catId => {
-    html += `<div class="sm-item has-sub" onmouseenter="showStartCategoryFlyout(this,'${catId}')" onmouseleave="scheduleHideStartFlyout()" onclick="openExplorer('${catId}');closeAllMenus()"><div class="sm-icon">${getIcon('folder')}</div>${CATEGORIES[catId].name}</div>`;
+    html += `<div class="sm-item has-sub" onmouseenter="showStartCategoryFlyout(this,${_jsArg(catId)})" onmouseleave="scheduleHideStartFlyout()" onclick="openExplorer(${_jsArg(catId)});closeAllMenus()"><div class="sm-icon">${getIcon('folder')}</div>${_escHtml(CATEGORIES[catId].name)}</div>`;
   });
   html += '</div>';
 
@@ -2667,7 +2668,7 @@ function openExplorer(activeCat) {
   Object.keys(CATEGORIES).forEach(catId => {
     const c = CATEGORIES[catId];
     const cnt = Object.values(PAGES).filter(p => p.cat === catId && !recycleBin.includes(catId)).length;
-    sidebarHtml += `<div class="cat-item${catId===activeCat?' active':''}" data-cat-id="${catId}" onclick="switchExplorerCat(this, '${catId}')">${c.name} (${cnt})</div>`;
+    sidebarHtml += `<div class="cat-item${catId===activeCat?' active':''}" data-cat-id="${_escHtml(catId)}" onclick="switchExplorerCat(this, ${_jsArg(catId)})">${_escHtml(c.name)} (${cnt})</div>`;
   });
   sidebarHtml += '</div>';
 
@@ -2679,7 +2680,7 @@ function openExplorer(activeCat) {
       <button onclick="">Forward</button>
       <button onclick="">Up</button>
     </div>
-    <div class="explorer-addr"><span>Address:</span> ${CATEGORIES[activeCat]?.name || 'All'}</div>
+    <div class="explorer-addr"><span>Address:</span> ${_escHtml(CATEGORIES[activeCat]?.name || 'All')}</div>
     <div style="display:flex;flex:1;overflow:hidden">
       ${sidebarHtml}
       <div class="explorer-content" id="explorer-grid-area">${gridHtml}</div>
@@ -2700,13 +2701,10 @@ function openCustomFolder(folderId) {
   if (!folder) return;
   const content = `<div class="cf-view" data-folder-view="${_escHtml(folderId)}" style="display:flex;flex-direction:column;flex:1;min-height:0;height:100%">${renderFolderView(folderId)}</div>`;
   const rawTitle = folderWindowTitle(folderId);
-  const winId = createWindow({
-    title: _escHtml(rawTitle),   // createWindow puts the title into innerHTML
+  createWindow({
+    title: rawTitle,
     content, width: 600, height: 400,
   });
-  // The taskbar renders win.title with textContent, so it must hold the raw name
-  const rec = windows.get(winId);
-  if (rec) { rec.title = rawTitle; updateTaskbar(); }
 }
 
 function folderWindowTitle(folderId) {
@@ -2812,7 +2810,7 @@ function buildCustomFolderGrid(folderId) {
     if (!p) return;
     const pa = _jsArg(id);
     const eiIconHtml = p.iconUrl
-      ? `<img src="${p.iconUrl}" style="width:100%;height:100%;object-fit:contain;">`
+      ? `<img src="${_escHtml(p.iconUrl)}" style="width:100%;height:100%;object-fit:contain;">`
       : getIcon(getPageIconType(p.cat, id, p.name));
     html += `<div class="explorer-item" data-page-id="${_escHtml(id)}" ondblclick="openCanvasPage(${pa})" onclick="_cfTap(event,()=>openCanvasPage(${pa}))" oncontextmenu="event.preventDefault();event.stopPropagation();showFolderItemMenu(event,${pa},${fa})">
       <div class="ei-icon">${eiIconHtml}</div>
@@ -2944,12 +2942,12 @@ async function addPagesToFolder(folderId) {
   );
   if (!available.length) { showConfirmModal('All available pages are already in this folder.', ()=>{}); return; }
   let html = '<div style="padding:12px;font-size:12px;display:flex;flex-direction:column;height:100%">';
-  html += `<div style="font-weight:bold;margin-bottom:8px">Add pages to "${folder.name}":</div>`;
+  html += `<div style="font-weight:bold;margin-bottom:8px">Add pages to "${_escHtml(folder.name)}":</div>`;
   html += '<div style="flex:1;overflow-y:auto;border:1px solid #bbb;border-radius:2px;margin-bottom:10px">';
   available.sort((a,b)=>a[1].name.localeCompare(b[1].name)).forEach(([id, p]) => {
     html += `<label style="display:flex;align-items:center;gap:8px;padding:5px 8px;cursor:pointer;border-bottom:1px solid #eee">
-      <input type="checkbox" value="${id}" style="flex-shrink:0">
-      <span>${p.name}</span>
+      <input type="checkbox" value="${_escHtml(id)}" style="flex-shrink:0">
+      <span>${_escHtml(p.name)}</span>
     </label>`;
   });
   html += '</div>';
@@ -2991,11 +2989,11 @@ function buildExplorerGrid(catId) {
   pages.forEach(([id, p]) => {
     const iconType = getPageIconType(p.cat, id, p.name);
     const catIconHtml = p.iconUrl
-      ? `<img src="${p.iconUrl}" style="width:100%;height:100%;object-fit:contain;">`
+      ? `<img src="${_escHtml(p.iconUrl)}" style="width:100%;height:100%;object-fit:contain;">`
       : getIcon(iconType);
     html += `<div class="explorer-item" ondblclick="openCanvasPage('${id}')" oncontextmenu="event.preventDefault();event.stopPropagation();showExplorerItemMenu(event,'${id}')">
       <div class="ei-icon">${catIconHtml}</div>
-      <div class="ei-name">${p.name}</div>
+      <div class="ei-name">${_escHtml(p.name)}</div>
     </div>`;
   });
   html += '</div>';
@@ -3135,15 +3133,15 @@ function showPageProperties(pageId) {
       <div style="display:flex;align-items:center;gap:12px;padding-bottom:12px;border-bottom:1px solid #ccc">
         <div style="width:32px;height:32px">${getIcon(getPageIconType(page.cat))}</div>
         <div>
-          <div style="font-weight:bold;font-size:14px">${page.name}</div>
+          <div style="font-weight:bold;font-size:14px">${_escHtml(page.name)}</div>
           <div style="color:#666;margin-top:2px">Canvas Page</div>
         </div>
       </div>
       <table style="border-collapse:collapse;width:100%">
         <tr><td style="padding:3px 12px 3px 0;color:#666">Type:</td><td style="padding:3px 0">HTML Canvas Page</td></tr>
         <tr><td style="padding:3px 12px 3px 0;color:#666">Opens with:</td><td style="padding:3px 0">Canvas Viewer</td></tr>
-        <tr><td style="padding:3px 12px 3px 0;color:#666">Location:</td><td style="padding:3px 0">/pages/${pageId}.html</td></tr>
-        <tr><td style="padding:3px 12px 3px 0;color:#666">Category:</td><td style="padding:3px 0">${cat ? cat.name : 'Uncategorized'}</td></tr>
+        <tr><td style="padding:3px 12px 3px 0;color:#666">Location:</td><td style="padding:3px 0">/pages/${_escHtml(pageId)}.html</td></tr>
+        <tr><td style="padding:3px 12px 3px 0;color:#666">Category:</td><td style="padding:3px 0">${_escHtml(cat ? cat.name : 'Uncategorized')}</td></tr>
         <tr><td style="padding:3px 12px 3px 0;color:#666">Modified:</td><td style="padding:3px 0">${now}</td></tr>
       </table>
       <div style="padding-top:8px;border-top:1px solid #ccc">
@@ -3379,7 +3377,7 @@ function openThemeSettings() {
     {id:'mac',name:'macOS',preview:'linear-gradient(180deg,#0d1117 0%,#00214a 30%,#1a5276 60%,#0f1a3e 100%)'},
     {id:'95',name:'Windows 95',preview:'linear-gradient(180deg,#008080 0%,#008080 70%,#c0c0c0 70%,#c0c0c0 100%)'},
     {id:'31',name:'Windows 3.1',preview:'linear-gradient(180deg,#00807f 0%,#00807f 80%,#c0c0c0 80%,#c0c0c0 100%)'},
-    {id:'ubuntu',name:'Ubuntu',preview:'linear-gradient(180deg,#2c001e 0%,#77216f 30%,#5e2750 60%,#2c001e 80%,#303030 90%,#303030 100%)'},
+    {id:'ubuntu',name:'Ubuntu',preview:'linear-gradient(180deg,#2b1206 0%,#b5451b 30%,#7a2e0e 60%,#2b1206 80%,#303030 90%,#303030 100%)'},
   ];
 
   let html = '<div class="theme-grid">';
@@ -3393,7 +3391,7 @@ function openThemeSettings() {
 
   // Wallpaper section
   const thumbHtml = wallpaperUrl
-    ? `<img class="wallpaper-thumb" src="${wallpaperUrl}" onerror="this.style.display='none'">`
+    ? `<img class="wallpaper-thumb" src="${_escHtml(wallpaperUrl)}" onerror="this.style.display='none'">`
     : `<div class="wallpaper-empty">No<br>wallpaper</div>`;
   html += `<div class="wallpaper-section">
     <label>Desktop Wallpaper</label>
@@ -3629,8 +3627,13 @@ async function uploadWallpaper(file) {
     fd.append('file', await readIntoMemory(optimized), optimized.name || 'wallpaper.jpg');
     const opts = { method: 'POST', body: fd };
     if(window._canvasAuthToken) opts.headers = { 'Authorization': 'Bearer ' + window._canvasAuthToken };
-    const resp = await fetch('/api/upload', opts);
-    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    let resp = await fetch('/api/upload', opts);
+    // Refused for a reason a pause can cure (sign-in being renewed, a limit, no room): try again by itself.
+    for (let i = 0; i < 3 && [401, 429, 507].includes(resp.status); i++) {
+      await new Promise(go => setTimeout(go, [5, 15, 30][i] * 1000));
+      resp = await fetch('/api/upload', opts);
+    }
+    if (!resp.ok) throw new Error((await resp.json().catch(() => ({}))).error || 'HTTP ' + resp.status);
     const data = await resp.json();
     const url = data.url || data.path;
     if (!url) throw new Error('No URL in response');
@@ -3641,7 +3644,8 @@ async function uploadWallpaper(file) {
       el.outerHTML = buildWallpaperSection();
     });
   } catch (err) {
-    showConfirmModal('Wallpaper upload failed: ' + err.message, () => {});
+    showConfirmModal('Wallpaper upload failed: ' + err.message + '. Press OK to try again.',
+      (again) => { if (again) uploadWallpaper(file); });
   }
 }
 
@@ -3659,7 +3663,7 @@ function handleWallpaperFile(input) {
 
 function buildWallpaperSection() {
   const thumbHtml = wallpaperUrl
-    ? `<img class="wallpaper-thumb" src="${wallpaperUrl}" onerror="this.style.display='none'">`
+    ? `<img class="wallpaper-thumb" src="${_escHtml(wallpaperUrl)}" onerror="this.style.display='none'">`
     : `<div class="wallpaper-empty">No<br>wallpaper</div>`;
   return `<div class="wallpaper-section">
     <label>Desktop Wallpaper</label>
