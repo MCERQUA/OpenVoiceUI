@@ -3636,7 +3636,7 @@ async function uploadWallpaper(file) {
     if (!resp.ok) throw new Error((await resp.json().catch(() => ({}))).error || 'HTTP ' + resp.status);
     const data = await resp.json();
     const url = data.url || data.path;
-    if (!url) throw new Error('No URL in response');
+    if (!url) throw new Error('No web address came back');
     applyWallpaper(url);
     saveState();
     // Refresh wallpaper section in any open Display Properties window

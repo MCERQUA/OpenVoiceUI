@@ -695,7 +695,7 @@ async function previewFile(path, entry) {
     var ct = r.headers.get('content-type') || '';
     if (!ct.includes('json')) {
       body.className = 'raw';
-      body.textContent = r.status === 403 ? 'Permission denied' : 'File not available (HTTP ' + r.status + ')';
+      body.textContent = r.status === 403 ? 'Permission denied' : 'This file could not be shown.';
       return;
     }
     var data = await r.json();
