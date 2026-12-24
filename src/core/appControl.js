@@ -43,7 +43,7 @@ function openVideo(text, d) {
     if (!url) return { ok: false, why: 'only a YouTube video, alone, can be opened this way' };
     d.openUrl(url);
     if (!d.canvas.isVisible || d.canvasSrc() !== url) return { ok: false, why: 'the video did not open' };
-    // Browsers start a video with sound only on a page somebody has touched since it was opened.
+    // Browsers start a video with sound only on a page somebody has touched since it was opened (one that cannot tell counts as untouched).
     return { ok: true, note: plays && !muted && !d.touched()
         ? 'the video is open, but nobody has touched this screen since the app was opened, so it may wait for a tap'
         : 'the video is open' };

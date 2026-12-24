@@ -240,7 +240,7 @@ test('app.js hands the frame to appControl once, never a stale one, and answers'
     const handler = slice('async _handleAppControl(data) {');
     assert.match(handler, /_pushChannel\?\.ack\(data\.id, result\)/);
     assert.match(handler, /openUrl: \(url\) => openCanvasUrlTag\(/, 'the one handler for outside addresses');
-    assert.match(handler, /touched: \(\) => navigator\.userActivation\?\.hasBeenActive !== false/);
+    assert.match(handler, /touched: \(\) => navigator\.userActivation\?\.hasBeenActive === true/);
 });
 
 (async () => {
