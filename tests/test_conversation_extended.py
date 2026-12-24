@@ -206,24 +206,34 @@ class TestLogMetrics:
 # ---------------------------------------------------------------------------
 
 class TestGetSupertonicForVoice:
-    def test_returns_provider_or_none(self):
-        from routes.conversation import get_supertonic_for_voice
-        # This calls get_provider('supertonic') which may or may not be registered
-        try:
-            result = get_supertonic_for_voice("M1")
-            # Should return a provider or None
-            assert result is not None or result is None
-        except Exception:
-            pass  # OK if provider not available in test env
+    def test_returns_provider_or_none(self, monkeypatch):
+        import routes.conversation as conv
+        marker = object()
+        asked = []
 
-    def test_voice_param_ignored(self):
-        from routes.conversation import get_supertonic_for_voice
-        # Call with different voice styles — should not raise regardless
-        try:
-            get_supertonic_for_voice("M2")
-            get_supertonic_for_voice("F1")
-        except Exception:
-            pass  # OK if provider unavailable
+        def fake_get_provider(provider_name):
+            asked.append(provider_name)
+            return marker
+
+        monkeypatch.setattr(conv, "get_provider", fake_get_provider)
+        result = conv.get_supertonic_for_voice("M1")
+        assert result is marker
+        assert asked == ["supertonic"]
+
+    def test_voice_param_ignored(self, monkeypatch):
+        import routes.conversation as conv
+        marker = object()
+        asked = []
+
+        def fake_get_provider(provider_name):
+            asked.append(provider_name)
+            return marker
+
+        monkeypatch.setattr(conv, "get_provider", fake_get_provider)
+        result_m2 = conv.get_supertonic_for_voice("M2")
+        result_f1 = conv.get_supertonic_for_voice("F1")
+        assert result_m2 is marker and result_f1 is marker
+        assert asked == ["supertonic", "supertonic"]
 
 
 # ---------------------------------------------------------------------------
