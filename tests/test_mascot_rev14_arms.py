@@ -74,13 +74,25 @@ def shuffled():
 
 
 def _longest(off, most):
-    """the most frames in a row further off than `most`, one after the other getting less. (The elbow is braked and takes its time for half a
-    turn; when the pose turns again while it is still at it, a new way begins, not a longer one)"""
+    """the most frames in a row further off than `most`. (The elbow is braked and takes its time for half a turn; when the pose turns again while it is still
+    at it, a new way begins, not a longer one: the count starts again for that once in a run, and only once)"""
     best = now = was = 0
+    again = False
     for x in off:
-        now = 0 if x <= most else 1 if x > was + most else now + 1
+        if x <= most:
+            now, again = 0, False
+        elif now and not again and x > was + most:
+            now, again = 1, True
+        else:
+            now += 1
         best, was = max(best, now), x
     return best
+
+
+def test_the_count_of_frames_off_sees_a_hand_that_never_arrives():
+    assert _longest([80, 60, 50, 10], 40) == 3
+    assert _longest([80, 60, 50, 100, 70, 45, 10], 40) == 3, "one new way in between"
+    assert _longest([45, 90] * 100, 40) > 190, "back and forth for 200 frames is one long miss"
 
 
 def test_a_big_turn_leaves_no_trace_in_the_next_move(shuffled):
@@ -253,7 +265,7 @@ def test_his_hands_are_up_when_he_dances(runs):
         for s in ("Left", "Right"):
             up = [p[1] - h for p, h in zip(pos[s + "Hand"][a], hips)]
             assert sum(up) / len(up) > 0.12, (name, s, sum(up) / len(up))      # metres above the hips: at the ribs or higher, not hanging
-        both = [max(pos["LeftHand"][k][1], pos["RightHand"][k][1]) for k in range(a.start, a.stop)]
+        both = [(min if name == "heart" else max)(pos["LeftHand"][k][1], pos["RightHand"][k][1]) for k in range(a.start, a.stop)]      # (one hand lies on his heart and stays there: the other one)
         assert max(both) - min(both) > 0.03, (name, "the hands move")
 
 

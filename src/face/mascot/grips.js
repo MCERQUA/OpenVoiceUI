@@ -38,6 +38,13 @@ export const GRIPS = {
   press: { Thumb: [[-14, 0, -6], [2, 0, 0], [-2, 0, 0]], Index: [[-14.5, 7, 4], [-3, 0, 0], [-4, 0, 0]], Middle: [[-14, 4.2, 1.3], [-2.5, 0, 0], [-3.9, 0, 0]], Ring: [[-17.5, 10, -3], [2, 0, 0], [-0.3, 0, 0]], Pinky: [[-19, 1, -6.5], [0, 0, 0], [-0.2, 0, 0]] },
   // the index finger dead straight, the rest a fist with the thumb over it
   shh: { Thumb: [[35.9, -84, -32.5], [20.3, 0, -0.4], [21, 0, 0]], Index: [[2, 0, 0], [3, 0, 0], [2, 0, 0]], Middle: [[77.7, 0.3, -1.5], [94.5, 0, 0], [60.4, 0, 0]], Ring: [[78.3, 8, -3.7], [95.2, 0, 0], [60.5, 0, 0]], Pinky: [[80.8, 13.7, -3.4], [99.8, 0, 0], [62, 0, 0]] },
+  // thumb and little finger out, the three between them folded: a telephone
+  phone: { Thumb: [[3.2, -4.4, -56.4], [-2.3, 0, -11.4], [-7.1, 0, 0]], Index: [[78.7, -7.9, 1.6], [92.8, 0, 0], [60.2, 0, 0]], Middle: [[77.7, 0.3, -1.5], [94.5, 0, 0], [60.4, 0, 0]], Ring: [[78.3, 8, -3.7], [95.2, 0, 0], [60.5, 0, 0]], Pinky: [[8, 0, 24], [6, 0, 0], [4, 0, 0]] },
+  // a bit of cloth between thumb and fingertips
+  pinch: { Thumb: [[30, -30, -12], [18, 0, 0], [16, 0, 0]], Index: [[44, 2, 0], [40, 0, 0], [22, 0, 0]], Middle: [[47, 1, 0], [43, 0, 0], [24, 0, 0]], Ring: [[52, 4, -2], [50, 0, 0], [30, 0, 0]], Pinky: [[56, 3, -1], [54, 0, 0], [33, 0, 0]] },
+  // round a stick, and round a glass: closed as far as the thing that is not there leaves room, the thumb opposite the fingers
+  hold: { Thumb: [[38, -52, -14], [24, 0, 0], [22, 0, 0]], Index: [[58, -4, 1], [66, 0, 0], [38, 0, 0]], Middle: [[60, 0, -1], [70, 0, 0], [40, 0, 0]], Ring: [[63, 5, -3], [72, 0, 0], [42, 0, 0]], Pinky: [[67, 9, -3], [74, 0, 0], [44, 0, 0]] },
+  glass: { Thumb: [[34, -34, -30], [10, 0, 0], [12, 0, 0]], Index: [[34, 2, 2], [42, 0, 0], [26, 0, 0]], Middle: [[37, 1, 0], [44, 0, 0], [28, 0, 0]], Ring: [[41, 4, -2], [46, 0, 0], [29, 0, 0]], Pinky: [[46, 4, -2], [47, 0, 0], [30, 0, 0]] },
   // cupped to catch a sound: fingers together and a little round, the thumb up beside them
   ear: { Thumb: [[8, 0, 0], [4, 0, 0], [4, 0, 0]], Index: [[24, 6, 3], [18, 0, 0], [12, 0, 0]], Middle: [[25, 3, 1], [19, 0, 0], [13, 0, 0]], Ring: [[27, 7, -3], [21, 0, 0], [14, 0, 0]], Pinky: [[30, 1, -6], [22, 0, 0], [15, 0, 0]] },
 };
