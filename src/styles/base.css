@@ -929,6 +929,13 @@
             background: rgba(0, 136, 255, 0.15);
             border: 1px solid rgba(0, 136, 255, 0.2);
         }
+        #transcript-panel .tp-not-sent {
+            margin-top: 3px;
+            font-size: 11px;
+            font-style: italic;
+            color: var(--red, #ff6b6b);
+        }
+
         #transcript-panel .tp-msg.assistant {
             align-self: flex-start;
             background: rgba(255, 255, 255, 0.05);
