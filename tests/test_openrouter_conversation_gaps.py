@@ -196,7 +196,7 @@ def test_app_js_stream_error_ends_the_turn_and_frees_the_mic_on_every_gateway():
 
     harness = """
 const block = %s;
-function runCase(gatewayId, data) {
+function runCase(gatewayId, data, sounds = 0) {      // sounds: how long the voice still sounds (ms)
     const calls = { console: [], failed: [], thinkingRemoved: 0, mood: null, status: null, resumed: 0, onListening: 0, over: false };
     const window = { _gatewayState: { gateway_id: gatewayId }, OwnerNotice: { streamKind: (c) => 'kind:' + c } };
     const ActionConsole = { addEntry: (k, m) => calls.console.push([k, m]) };
@@ -205,6 +205,7 @@ function runCase(gatewayId, data) {
     const StatusModule = { update: (s, t) => { calls.status = [s, t]; } };
     const ctx = {
         _voiceActive: true,
+        _soundsFor: () => sounds,
         stt: { resume: () => { calls.resumed++; } },
         callbacks: { onListening: () => { calls.onListening++; } },
         _answerFailed: (kind, text) => calls.failed.push([kind, text]),
@@ -220,6 +221,7 @@ const out = {
     openrouter_busy: runCase('openrouter', { type: 'error', code: 'busy' }),
     openclaw_gateway: runCase('openclaw', { type: 'error', code: 'gateway' }),
     openclaw_budget: runCase('openclaw', { type: 'error', code: 'budget' }),
+    voice_still_sounds: runCase('openclaw', { type: 'error', code: 'gateway' }, 1200),
 };
 process.stdout.write(JSON.stringify(out));
 """ % json.dumps(block)
@@ -229,16 +231,18 @@ process.stdout.write(JSON.stringify(out));
 
     # Said once, the turn is over, the mic is freed, never stuck on RECONNECTING: the same for every code and gateway.
     # The words for each kind are checked in tests/js/owner-problems-are-said.test.js.
-    for name, code in (("openrouter_gateway", "gateway"), ("openclaw_gateway", "gateway"),
-                       ("openrouter_busy", "busy"), ("openclaw_budget", "budget")):
+    # While a piece of the voice still sounds the mic stays shut: the end of that piece opens it.
+    for name, code, freed in (("openrouter_gateway", "gateway", 1), ("openclaw_gateway", "gateway", 1),
+                              ("openrouter_busy", "busy", 1), ("openclaw_budget", "budget", 1),
+                              ("voice_still_sounds", "gateway", 0)):
         r = res[name]
         assert r["failed"] == [[f"kind:{code}", "words"]], name
         assert r["over"] is True, name
         assert r["thinkingRemoved"] == 1, name
         assert r["mood"] == "neutral", name
         assert r["status"] == ["idle", "READY"], name
-        assert r["resumed"] == 1, name
-        assert r["onListening"] == 1, name
+        assert r["resumed"] == freed, name
+        assert r["onListening"] == freed, name
 
 
 @pytest.mark.parametrize("ready", [False, True])
