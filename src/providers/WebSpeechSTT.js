@@ -49,7 +49,12 @@ class WebSpeechSTT {
         // PTT support
         this._micMuted = false;
         this._pttHolding = false;
-        this._pttReleaseTimer = null;
+        this._pttFlushing = false;       // let go: the last words are still being written down
+        this._pttFlushTimer = null;
+        this._pttRestoreMuted = false;   // what _micMuted goes back to after the hold
+        this._interim = '';              // the words that are not final yet
+        this._running = false;           // from start() to `end`
+        this._failed = false;            // it stopped because of an error
 
         // Keep mic stream alive during active listening (critical on iOS —
         // releasing and re-acquiring the stream can re-trigger permission prompts)
@@ -103,6 +108,8 @@ class WebSpeechSTT {
                 console.log('STT Final:', finalTranscript, '| Accumulated:', this.accumulatedText);
             }
 
+            this._interim = interim;
+
             // A final often brings the words of the interim before it once more, half a second later: only a new
             // word counts.
             const count = `${this.accumulatedText} ${interim}`.match(/\S+/g)?.length || 0;
@@ -141,6 +148,7 @@ class WebSpeechSTT {
                 console.log('STT:', event.error, '(normal, will auto-restart)');
                 return;
             }
+            this._failed = true;
             if (event.error === 'audio-capture') {
                 console.error('STT: audio-capture — microphone hardware unavailable');
                 _reportSTTError('audio-capture', 'Microphone hardware unavailable', 'stt');
@@ -153,22 +161,27 @@ class WebSpeechSTT {
         };
 
         this.recognition.onend = () => {
-            if (this.isListening && !this.isProcessing && !this._micMuted) {
-                const restartDelay = _isIOS ? 500 : 300;
-                setTimeout(() => {
-                    if (this.isListening && !this.isProcessing && !this._micMuted) {
-                        try {
-                            this.recognition.start();
-                        } catch (e) {
-                            // Already started
-                        }
-                    }
-                }, restartDelay);
-            }
+            this._running = false;
+            if (this._pttHolding) this._keepRest();
+            this._pttHandOver();   // let go before: now everything he said is there
+            // Listen on: always in a hands-free call, else while the button is held (a phone's recogniser stops
+            // after every pause). A failed hold is not tried again and again: the app says why.
+            const wanted = () => (this._pttHolding && !this._failed)
+                || (this.isListening && !this.isProcessing && !this._micMuted);
+            if (wanted()) setTimeout(() => { if (wanted()) this._run(); }, _isIOS ? 500 : 300);
         };
 
         console.log('STT: SpeechRecognition instance created');
         return true;
+    }
+
+    // start() throws while it runs, and while it is still stopping: fine, `end` starts it again.
+    _run() {
+        try {
+            this.recognition.start();
+            this._running = true;
+            this._failed = false;
+        } catch (e) {}
     }
 
     isSupported() {
@@ -205,6 +218,7 @@ class WebSpeechSTT {
         try {
             this.isListening = true;
             this.recognition.start();
+            this._running = true;
             console.log('STT started');
             return true;
         } catch (e) {
@@ -215,15 +229,13 @@ class WebSpeechSTT {
     }
 
     stop() {
-        if (this.silenceTimer) {
-            clearTimeout(this.silenceTimer);
-            this.silenceTimer = null;
-        }
+        this._forget();   // said just before the end: it must not go out with the next call
         if (this.recognition) {
             this.isListening = false;
             this.isProcessing = false;
             this._micMuted = false;
-            this._pttHolding = false;
+            this._endHold();
+            this._pttRestoreMuted = false;
             this.recognition.stop();
             console.log('STT stopped');
         }
@@ -241,6 +253,7 @@ class WebSpeechSTT {
             this.silenceTimer = null;
         }
         this.accumulatedText = '';
+        this._interim = '';
         this._wordCount = 0;
     }
 
@@ -283,13 +296,7 @@ class WebSpeechSTT {
     resume() {
         if (this.isProcessing) this._forget();
         this.isProcessing = false;
-        if (this.isListening && !this._micMuted) {
-            try {
-                this.recognition.start();
-            } catch (e) {
-                // Already running — fine
-            }
-        }
+        if (this.isListening && !this._micMuted) this._run();
     }
 
     // --- PTT helpers (called from PTT code in app.js) ---
@@ -299,72 +306,61 @@ class WebSpeechSTT {
      * Called when user presses the PTT button.
      */
     pttActivate() {
+        // Muted in push-to-talk mode, listening when a key is held in a hands-free call. Not while the hold
+        // before is still being written down: _micMuted has not been put back yet.
+        if (!this._pttHolding && !this._pttFlushing) this._pttRestoreMuted = this._micMuted;
+        // What he has said so far stays: hands-free before the press, or in the hold just before.
+        if (this.isProcessing) this._forget();
+        this._endHold();
         this._pttHolding = true;
         this._micMuted = false;
         this.isProcessing = false;
-        this.accumulatedText = '';
         if (this.silenceTimer) { clearTimeout(this.silenceTimer); this.silenceTimer = null; }
-
-        // Start recognition fresh
-        if (!this._ensureRecognition()) return;
-        try {
-            this.recognition.start();
-        } catch (e) {
-            // Already running — fine
-        }
+        if (this._ensureRecognition()) this._run();
     }
 
     /**
-     * PTT release — stop listening and force-send transcript.
+     * PTT release — stop listening and hand over what was said.
      * Called when user releases the PTT button.
+     *
+     * The last words are written down only after stop(), and then comes `end`. So the hand-over waits for
+     * that, four seconds at most, and the mic is muted after it: words from a muted mic are dropped here
+     * (onresult) and in the app (onResult).
      */
     pttRelease() {
         this._pttHolding = false;
-        // _micMuted is intentionally NOT set to true here.
-        //
-        // Chrome's SpeechRecognition only emits isFinal=true results at natural
-        // speech boundaries (pauses) or after recognition.stop() — and the post-
-        // stop final fires asynchronously. The onresult guard `if (_micMuted)
-        // return;` would block that final from being collected. So we leave the
-        // mic open until either (a) we've collected immediate text below, or
-        // (b) the 400ms delayed callback below fires (which gives Chrome enough
-        // time to deliver the post-stop final).
-        if (this.silenceTimer) { clearTimeout(this.silenceTimer); this.silenceTimer = null; }
-        if (this._pttReleaseTimer) { clearTimeout(this._pttReleaseTimer); this._pttReleaseTimer = null; }
+        this._pttFlushing = true;
+        if (!this._running) { this._pttHandOver(); return; }
+        this._pttFlushTimer = setTimeout(() => this._pttHandOver(), 4000);
+        try { this.recognition.stop(); } catch (e) {}
+    }
 
-        // Fast path: Chrome already finalized text during the hold (long press
-        // with a natural pause). Send immediately and mute.
-        const immediate = this.accumulatedText.trim();
-        if (immediate && this.onResult) {
-            console.log('PTT release — sending:', immediate);
-            this._micMuted = true;
+    // Let go in the middle of a word, or the recogniser stopped: words that did not become final count as they are.
+    _keepRest() {
+        const rest = this._interim.trim();
+        this._interim = '';
+        if (!rest) return;
+        this.accumulatedText = `${this.accumulatedText} ${rest}`.trim();
+        if (this.onListenFinal) this.onListenFinal(rest);
+    }
+
+    _pttHandOver() {
+        if (!this._pttFlushing) return;
+        this._keepRest();
+        const text = this.accumulatedText.trim();
+        if (text) {
+            console.log('PTT release — sending:', text);
             this.isProcessing = true;
-            this.onResult(immediate);
-            this.accumulatedText = '';
-            if (this.recognition) { try { this.recognition.stop(); } catch (e) {} }
-            return;
+            if (this.onResult) this.onResult(text);
         }
+        this._forget();
+        this._endHold();
+        this._micMuted = this._pttRestoreMuted;
+    }
 
-        // Slow path: nothing finalized yet (typical for short presses).
-        // Stop recognition to make Chrome flush its pending speech as a final
-        // result, then wait 400ms for that result to arrive via onresult.
-        // Crucially: _micMuted stays false during this window so onresult
-        // does not drop the final result.
-        if (this.recognition) { try { this.recognition.stop(); } catch (e) {} }
-
-        this._pttReleaseTimer = setTimeout(() => {
-            this._pttReleaseTimer = null;
-            // Now mute — the post-stop final has had its window.
-            this._micMuted = true;
-            if (this.silenceTimer) { clearTimeout(this.silenceTimer); this.silenceTimer = null; }
-            const text = this.accumulatedText.trim();
-            if (text && this.onResult) {
-                console.log('PTT release (delayed) — sending:', text);
-                this.isProcessing = true;
-                this.onResult(text);
-            }
-            this.accumulatedText = '';
-        }, 400);
+    _endHold() {
+        this._pttHolding = this._pttFlushing = false;
+        clearTimeout(this._pttFlushTimer);
     }
 
     /**
@@ -372,11 +368,12 @@ class WebSpeechSTT {
      * Called when PTT mode is toggled ON (mic off by default).
      */
     pttMute() {
+        this._pttRestoreMuted = true;
+        if (this._pttFlushing) return;   // what he has just said still goes out; the mic is muted after it
         this._pttHolding = false;
         this._micMuted = true;
         this.isProcessing = true;
-        this.accumulatedText = '';
-        if (this.silenceTimer) { clearTimeout(this.silenceTimer); this.silenceTimer = null; }
+        this._forget();
 
         if (this.recognition) {
             try { this.recognition.stop(); } catch (e) {}
@@ -388,17 +385,15 @@ class WebSpeechSTT {
      * Called when PTT mode is toggled OFF.
      */
     pttUnmute() {
-        this._micMuted = false;
-        this._pttHolding = false;
-        this.isProcessing = false;
-        this.accumulatedText = '';
-
-        // Cancel any pending pttRelease delayed callback — it would re-set isProcessing
-        if (this._pttReleaseTimer) { clearTimeout(this._pttReleaseTimer); this._pttReleaseTimer = null; }
-        if (this.silenceTimer) { clearTimeout(this.silenceTimer); this.silenceTimer = null; }
-
-        // Restore listening state — stop()/pttRelease() may have set isListening=false
+        // Restore listening state — stop() may have set isListening=false
         this.isListening = true;
+        this._pttRestoreMuted = false;
+        if (this._pttFlushing) return;   // the same: the mic opens after it
+        this._pttHolding = false;
+        this._micMuted = false;
+        this.isProcessing = false;
+        this._forget();
+
         if (!this.recognition) {
             // Recognition was never created — stt.start() was called while _micMuted=true
             // (e.g. PTT mode was enabled before or during call startup, so start() returned
@@ -407,17 +402,8 @@ class WebSpeechSTT {
             this.start();
             return;
         }
-        // Defer start — a prior stop() may still be in-flight (async onend).
-        // Immediate start() throws InvalidStateError which the catch swallows,
-        // then the onend restart also fails if isProcessing got re-poisoned.
-        try { this.recognition.start(); } catch (e) {
-            // Recognition still stopping — retry after onend fires
-            setTimeout(() => {
-                if (this.isListening && !this.isProcessing && !this._micMuted && this.recognition) {
-                    try { this.recognition.start(); } catch (e2) {}
-                }
-            }, 350);
-        }
+        // A stop() just before may still be on its way: then onend starts it.
+        this._run();
     }
 }
 

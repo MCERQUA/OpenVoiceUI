@@ -49,9 +49,9 @@ The user holds a button to speak, releases to send. When PTT is active:
 
 - Mic is muted by default (recognition is stopped)
 - **Press**: `pttActivate()` -- clears mute, starts recognition
-- **Release**: `pttRelease()` -- sends accumulated text, stops recognition, re-mutes
+- **Release**: `pttRelease()` -- stops recognition, sends everything that was said during the hold, and only then re-mutes
 
-PTT bypasses silence detection entirely. Chrome finalizes any pending speech when `recognition.stop()` is called on release. If Chrome's async finalization hasn't arrived yet, a 400ms fallback waits for it.
+PTT bypasses silence detection entirely. Chrome writes the last words down only after `recognition.stop()` and then fires `end`. The message goes out at that moment (after four seconds at the latest), also with the words that never became final. A recogniser that stops by itself while the button is held, as a phone's does after every pause, is started again. The app's voice waits until the button is released and the message is out.
 
 ### Wake Word
 

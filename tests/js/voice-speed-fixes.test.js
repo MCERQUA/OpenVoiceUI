@@ -190,7 +190,7 @@ function buildClawdbotHarness({ profile = {}, sttKind = 'deepgram', usingFallbac
   const schedPcmSrc = sliceMethod(APP_SRC, /\n\s+async _schedulePcmChunk\([^)]*\)\s*\{/);
   const playAudioSrc = sliceMethod(APP_SRC, /\n\s+playAudio\([^)]*\)\s*\{/);
   const stopAudioSrc = sliceMethod(APP_SRC, /\n\s+stopAudio\(\)\s*\{/);
-  const smallSrc = ['_ear', '_quickEar', '_sounding', '_speakerLag', '_voiceEnds']
+  const smallSrc = ['_ear', '_quickEar', '_holding', '_sounding', '_speakerLag', '_voiceEnds']
     .map((m) => sliceMethod(APP_SRC, new RegExp('\\n\\s+' + m + '\\(\\)\\s*\\{')) || '').join('\n');
   const cbAt = APP_SRC.indexOf('this.clawdbotMode.setCallbacks({');
   const onListeningBody = sliceArrow(APP_SRC, 'onListening: () => {', cbAt);

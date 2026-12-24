@@ -94,6 +94,9 @@ the assistant's own words are not, and the call never goes deaf. voice-room.js i
 who says one word after the other, a microphone that hears only while it is started. It fails on an app.js without the
 change. voice-speed-fixes.test.js covers the start of a call and streamed voices.
 
+tests/js/push-to-talk-call.test.js covers the push-to-talk button, and a key for it, during a call: everything that was
+said while it was held is sent once, whenever the text is there, and the microphone is shut again afterwards.
+
 Skips only when node is absent, and the skip is visible in pytest output. CI (ubuntu-latest)
 always has node.
 """
@@ -138,6 +141,7 @@ JS_TESTS = Path(__file__).resolve().parent / "js"
     "owner-first-minute.test.js",
     "owner-menus.test.js",
     "quick-answer.test.js",
+    "push-to-talk-call.test.js",
     "voice-speed-fixes.test.js",
 ])
 def test_js_regression_suite(name: str) -> None:

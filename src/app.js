@@ -4772,7 +4772,7 @@ connectAiradio();
                 // While it listens, the recognizer starts itself again after every stop (that loop is normal) and
                 // gets over single errors. Only trouble that stays counts: three times within 6 seconds. A start
                 // or a push-to-talk press that failed gets no second try, so that is said at once.
-                if (stt?.isListening && !stt._pttHolding && !stt._fallback?._pttHolding) {
+                if (stt?.isListening && !this._holding()) {
                     const now = Date.now();
                     this._speechErrors = (this._speechErrors || []).filter((t) => now - t < 6000).concat(now);
                     if (this._speechErrors.length < 3) return;
@@ -4819,10 +4819,16 @@ connectAiradio();
             // Did the microphone catch the app's own voice? src/core/ownVoice.js says how that is told. While he
             // holds the push-to-talk button it is him.
             _isOwnVoice(text) {
+                if (this._holding()) return false;
                 const ear = this._ear();
-                if (ear._pttHolding || ear._pttFlushing) return false;
                 const after = this._voiceOverAt === null ? 0 : (ear.heardAt || Date.now()) - this._voiceOverAt;
                 return isOwnVoice(text, this._said, after, this._getTtsEchoCooldownMs());
+            }
+
+            // He holds the push-to-talk button, or his last words are still being written down.
+            _holding() {
+                const ear = this._ear();
+                return !!(ear?._pttHolding || ear?._pttFlushing);
             }
 
             // Does the voice really sound now? A sound system that is blocked or was interrupted (a phone call)
@@ -6707,7 +6713,7 @@ connectAiradio();
                         // queue PCM behind it so voices never overlap. Otherwise schedule
                         // immediately onto the continuous WebAudio PCM timeline.
                         const bufferedActive = !!(this.currentSource || this.currentAudio || this.audioQueue.length > 0);
-                        if (!bufferedActive && this._audioCtx) {
+                        if (!bufferedActive && this._audioCtx && !this._holding()) {
                             this._schedulePcmChunk(base64Audio, sampleRate);
                             return;
                         }
@@ -6801,6 +6807,11 @@ connectAiradio();
                 if (this._drainTimer) {
                     clearTimeout(this._drainTimer);
                     this._drainTimer = null;
+                }
+                // While he holds the button the voice waits: its start shuts the microphone and wipes his words.
+                if (this._holding()) {
+                    this._drainTimer = setTimeout(() => { this._drainTimer = null; this.playNextAudio(); }, 200);
+                    return;
                 }
 
                 const { base64, format, sampleRate } = this.audioQueue.shift();

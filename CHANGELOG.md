@@ -9,6 +9,8 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 - In a call a quick answer is heard: the microphone opens with the end of the assistant's voice, not a second later, and
   the call no longer goes deaf after such an answer. The assistant's own last words are told by the words, not by the time.
+- In a call the push-to-talk button sends what is said while it is held, also the word somebody is in the middle of when
+  he lets go. The assistant's voice waits until then.
 - When something does not work the app says so on the screen, with the reason and what to do next: a refused microphone, an
   answer that did not come, a file that did not go, a sign-in that could not be checked.
 - Answers show links, lists, code to copy and your own pictures. The answer to a typed message can be stopped.

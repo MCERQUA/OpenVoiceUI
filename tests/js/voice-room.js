@@ -9,9 +9,13 @@ const LAG = 300;      // ms until a heard word is written down
 const PAUSE = 450;    // ms of silence until the words are final
 const OPENS = 50;     // ms from start() until it hears
 
-// lag: how many ms the loudspeaker is behind. The rest goes to makeApp.
-function room({ lag = 0, ...opts } = {}) {
-    const r = { recognizers: [], voice: 0, overs: 0, openWhileVoice: 0, log: [] };
+// lag      ms the loudspeaker is behind
+// stopLag  ms from stop() to the last words and the end; Infinity: it never ends
+// finals   false: after stop() it ends without a final text
+// short    it ends by itself after every pause, as on a phone
+// The rest goes to makeApp.
+function room({ lag = 0, stopLag = 300, finals = true, short = false, ...opts } = {}) {
+    const r = { recognizers: [], voice: 0, overs: 0, openWhileVoice: 0, trouble: null };
     let app, after = [];
     const now = () => app.now();
     const later = (fn, ms) => app.w.setTimeout(fn, ms);
@@ -23,14 +27,17 @@ function room({ lag = 0, ...opts } = {}) {
             Object.assign(this, { on: true, shut: false, words: [], results: [], hears: now() + OPENS });
             this.starts++;
             if (r.voice) r.openWhileVoice++;
+            if (r.trouble) later(() => this.fail(r.trouble), 30);      // r.trouble: the microphone does not work now
         }
-        stop() { this.leave(300, true); }
+        fail(error) { if (this.on) { this.on = false; this.onerror?.({ error }); this.onend?.(); } }
+        stop() { if (this.on && !this.shut) this.leave(stopLag, finals); }
         abort() { this.words = []; this.gone = this.on; this.leave(10, false); }
         leave(ms, last) {
-            if (!this.on || (this.shut && last)) return;
+            if (!this.on) return;
+            const session = this.starts;
             this.shut = true;
             later(() => {
-                if (!this.on) return;
+                if (!this.on || this.starts !== session) return;
                 if (last && !this.gone) this.final();
                 this.on = this.gone = false;
                 this.onend?.();
@@ -38,11 +45,11 @@ function room({ lag = 0, ...opts } = {}) {
         }
         hear(word) {
             if (!this.on || this.gone) return;
-            this.words.push(word);
+            this.words.push(this.shut ? word.slice(0, Math.ceil(word.length / 2)) : word);    // stopped in the middle of it
             const words = this.words.slice(), all = this.words;
             later(() => { if (this.on && !this.gone && this.words === all) this.show(words, false); }, LAG);
             app.w.clearTimeout(this.pause);
-            this.pause = later(() => { if (this.on && !this.shut) this.final(); }, LAG + PAUSE);
+            this.pause = later(() => { if (this.on && !this.shut) { this.final(); if (short) this.leave(60, false); } }, LAG + PAUSE);
         }
         final() { const words = this.words; this.words = []; if (words.length) this.show(words, true); }
         show(words, isFinal) {
@@ -84,17 +91,29 @@ function room({ lag = 0, ...opts } = {}) {
         const ears = r.recognizers.filter((x) => x.on && !x.shut && now() >= x.hears);
         later(() => ears.forEach((x) => x.hear(w)), word);
     }, i * word));
+    // one answer of the assistant: its words and how long each piece of its voice is (seconds)
+    const answer = ([text, ...voice], { think = 250, pcm = false } = {}) => [think, { type: 'delta', text }, { type: 'text_done', response: text },
+        ...voice.map((s) => (pcm ? { type: 'audio', audio: btoa('\0'.repeat(48000 * s)), audio_format: 'pcm_s16le', sample_rate: 24000 }
+            : { type: 'audio', audio: btoa(String(s)), audio_format: 'wav' })), ...(voice.length ? [] : [{ type: 'no_audio' }]), 30, 'end'];
 
     return Object.assign(r, {
-        app, w: app.w, cm: app.cm, stt: app.stt, says, later,
-        // what the assistant answers next: its words and how long each piece of its voice is (seconds)
-        answers: (...list) => { app.answers = list.map(([text, ...voice]) => [250, { type: 'delta', text }, { type: 'text_done', response: text },
-            ...voice.map((s) => ({ type: 'audio', audio: btoa(String(s)), audio_format: 'wav' })), ...(voice.length ? [] : [{ type: 'no_audio' }]), 30, 'end']); },
+        app, w: app.w, cm: app.cm, stt: app.stt, says, later, answer,
+        // what the assistant answers next: [text, seconds, seconds ...] each
+        answers: (...list) => { app.answers = list.map((x) => answer(x)); },
         // ms after the voice (after its n-th end from now) the person says something, or a function runs
         afterVoice: (ms, what, n = 1) => { after.push({ ms, parts: n, fn: typeof what === 'string' ? () => says(what) : what }); },
         // words that are in the microphone at once: the app's own voice, written down late
         burst: (text) => r.recognizers.filter((x) => x.on && !x.shut).forEach((x) => { x.words = []; x.show(text.split(' '), true); }),
+        // the push-to-talk button is held while he speaks and for ms from the first word on
+        hold: async (words, ms = words.split(' ').length * WORD) => {
+            app.w.PTTButton._activateMic();
+            await app.advance(100);
+            if (words) says(words);
+            await app.advance(ms);
+            app.w.PTTButton._releaseMic();
+        },
         shown: () => app.bubbles(),
+        listens: () => r.recognizers.filter((x) => x.on && !x.shut).length,
         call: async (ms) => { await app.tapTalk(); await app.advance(ms); },
         // does the call still hear him?
         alive: async () => { const n = app.sent().length; says('are you there'); await app.advance(4000); return app.sent().slice(n).join('|') === 'are you there'; },
