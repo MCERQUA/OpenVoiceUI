@@ -67,6 +67,13 @@ tests/js/canvas-own-pages-only.test.js covers who may talk with the app through 
 an outside website too: only our own pages get the sign-in pass, and only they can ask the app for something. The
 test fails on an app.js without the change.
 
+tests/js/ptt-long-hold.test.js covers one push-to-talk hold in the three speech inputs that record first and send
+afterwards: a pause or 45 seconds do not end it, a release that never arrives does after five minutes, and hands-free
+listening ends its turns as before.
+
+tests/js/website-setup-phone.test.js covers the website setup page on a phone: a build found when the page opens shows
+only its title bar, one just started opens the monitor, and the box for a failed upload stands above the buttons and closes.
+
 Skips only when node is absent, and the skip is visible in pytest output. CI (ubuntu-latest)
 always has node.
 """
@@ -106,6 +113,8 @@ JS_TESTS = Path(__file__).resolve().parent / "js"
     "create-connector.test.js",
     "find-app.test.js",
     "interject-not-delivered.test.js",
+    "ptt-long-hold.test.js",
+    "website-setup-phone.test.js",
 ])
 def test_js_regression_suite(name: str) -> None:
     node = shutil.which("node")

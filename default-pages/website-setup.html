@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- openvoiceui-version: creator-2026.12.24-phone-pass-and-uploads -->
+<!-- openvoiceui-version: creator-2026.12.24b-form-stays-reachable -->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -1955,17 +1955,21 @@ async function readIntoMemory(file){
 }
 // A file that did not go up: say why, and keep it behind a button.
 function uploadFailed(message,again){
-  let box=$('upRetry');
+  const bar=document.querySelector('.action-bar');if(bar)document.documentElement.style.setProperty('--bar-h',bar.offsetHeight+'px');
+  let box=$('upRetry'),closeBtn;
   if(!box){
     box=document.createElement('div');box.id='upRetry';box.setAttribute('role','alert');
-    box.style.cssText='position:fixed;left:12px;right:12px;bottom:12px;z-index:500;max-height:50vh;overflow:auto;background:#1a1a22;border:1px solid #ef4444;border-radius:8px;color:#fff;padding:12px;font-size:.9rem';
+    box.style.cssText='position:fixed;left:12px;right:12px;bottom:calc(var(--bar-h,76px) + 10px);z-index:500;max-height:50vh;overflow:auto;background:#1a1a22;border:1px solid #ef4444;border-radius:8px;color:#fff;padding:12px;font-size:.9rem';
+    closeBtn=document.createElement('button');closeBtn.type='button';closeBtn.className='up-close';closeBtn.textContent='Close';closeBtn.style.cssText='min-height:44px;min-width:44px;padding:0 14px';
+    closeBtn.onclick=()=>box.remove();
+    box.appendChild(closeBtn);
     document.body.appendChild(box);
-  }
-  const row=document.createElement('div');row.style.cssText='display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:4px 0';
+  }else closeBtn=box.querySelector('.up-close');
+  const row=document.createElement('div');row.className='up-row';row.style.cssText='display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:4px 0';
   const text=document.createElement('span');text.style.flex='1';text.textContent=message;
   const btn=document.createElement('button');btn.type='button';btn.textContent='Try again';btn.style.cssText='min-height:44px;padding:0 14px';
-  btn.onclick=()=>{row.remove();if(!box.children.length)box.remove();again()};
-  row.append(text,btn);box.appendChild(row);
+  btn.onclick=()=>{row.remove();if(!box.querySelector('.up-row'))box.remove();again()};
+  row.append(text,btn);box.appendChild(row);if(closeBtn)box.appendChild(closeBtn);
 }
 async function handleUpload(type,file){
   if(!file)return;
@@ -2438,19 +2442,27 @@ const BP_NAMES={'research':'Research','scaffold':'Scaffold','design-system':'Des
 const _ico=d=>'<svg viewBox="0 0 24 24" aria-hidden="true">'+d+'</svg>';
 const I_CHECK=_ico('<polyline points="20 6 9 17 4 12"/>'),I_CROSS=_ico('<path d="M18 6L6 18M6 6l12 12"/>'),I_WAIT=_ico('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'),I_DOT=_ico('<circle cx="12" cy="12" r="5"/>'),I_NONE='';
 const BP_ICONS={'not_started':I_NONE,'running':I_DOT,'in_progress':I_DOT,'building':I_DOT,'complete':I_CHECK,'failed':I_CROSS};
-let _bpExpanded=false,_bpActiveTab='log',_elapsedTimer=null,_bpStartedAt=null;
+let _bpExpanded=false,_bpActiveTab='log',_elapsedTimer=null,_bpStartedAt=null,_bpClosedByHand=false;
 
-function showBuildPanel(){
+// showBuildPanel(started): started=true opens the panel full height on every width;
+// without it, a narrow phone window shows only the title bar, a wide window opens as before.
+// If the person closed it by hand, a call without true stays closed; hideBuildPanel forgets that.
+function showBuildPanel(started){
   const panel=$('buildPanel');
   panel.classList.remove('bp-hidden');
-  if(!_bpExpanded){_bpExpanded=true;panel.classList.add('expanded')}
+  const narrow=window.matchMedia('(max-width: 719px)').matches;
+  if(started===true){_bpExpanded=true;_bpClosedByHand=false;panel.classList.add('expanded')}
+  else if(!_bpClosedByHand){
+    if(narrow){_bpExpanded=false;panel.classList.remove('expanded')}
+    else{_bpExpanded=true;panel.classList.add('expanded')}
+  }
   _positionPanel();
   window.addEventListener('resize',_positionPanel,{passive:true});
 }
 function hideBuildPanel(){
   const panel=$('buildPanel');
   if(panel){panel.classList.add('bp-hidden');panel.classList.remove('expanded')}
-  _bpExpanded=false;
+  _bpExpanded=false;_bpClosedByHand=false;
   window.removeEventListener('resize',_positionPanel);
 }
 
@@ -2463,6 +2475,7 @@ function _positionPanel(){
 function toggleBuildPanel(){
   _bpExpanded=!_bpExpanded;
   $('buildPanel').classList.toggle('expanded',_bpExpanded);
+  _bpClosedByHand=!_bpExpanded;
 }
 
 function bpTab(tab,el){
@@ -2657,7 +2670,7 @@ async function startResearch(){
     $('statusBadge').className='status-badge running';
     $('statusBadge').textContent='Generating 4 styles…';
     $('startResearchBtn').disabled=true;$('startResearchBtn').textContent='Generating…';
-    showBuildPanel();
+    showBuildPanel(true);
     const tabEl=$('bpStylesTab');tabEl.style.display='';bpTab('styles',tabEl);
     $('bpTabInfo').textContent='Generating 4 homepage styles…';
     renderStylesGrid(null);
@@ -2711,7 +2724,7 @@ async function startBuild(){
     $('statusBadge').className='status-badge running';
     $('statusBadge').textContent='Building…';
     $('startBuildBtn').disabled=true;$('startBuildBtn').textContent='Building…';
-    showBuildPanel();
+    showBuildPanel(true);
     renderBuildProgress(_freshBuildStatus(project));
     startBuildPolling(project);
     toast('Build started — research, plan, design conversion, pages, review, deploy. Watch the drawer.');
@@ -2888,7 +2901,7 @@ async function _old_startResearch(){
     startBuildPolling(project);
 
     // Show build monitor panel
-    showBuildPanel();
+    showBuildPanel(true);
     renderBuildProgress(status);
 
     // Update UI
