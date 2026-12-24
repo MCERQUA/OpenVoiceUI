@@ -936,6 +936,62 @@
             color: var(--red, #ff6b6b);
         }
 
+        /* A line from the app itself: something did not work, and what to do about it. */
+        #transcript-panel .tp-note {
+            align-self: stretch;
+            padding: 10px 12px;
+            border-left: 3px solid var(--neutral-400);
+            border-radius: var(--radius-sm);
+            background: rgba(255, 255, 255, 0.05);
+            color: var(--text-secondary);
+            font-family: var(--font-body);
+            font-size: 14px;
+            line-height: 1.45;
+        }
+        #transcript-panel .tp-note.needs-you {
+            border-left-color: #f59e0b;
+            background: rgba(245, 158, 11, 0.09);
+            color: var(--text-primary);
+        }
+        .tp-note-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+
+        /* The plain button of these lines, of the card below and of the sign-in screens: a thumb wide. */
+        .owner-btn {
+            min-height: 44px;
+            padding: 8px 18px;
+            border: 1px solid var(--neutral-400);
+            border-radius: 10px;
+            background: transparent;
+            color: var(--text-primary);
+            font-family: var(--font-body);
+            font-size: 15px;
+            cursor: pointer;
+            -webkit-tap-highlight-color: transparent;
+        }
+        .owner-btn.primary { background: #0a6ed1; border-color: #0a6ed1; color: #fff; font-weight: 600; }
+        .owner-btn:focus-visible { outline: 2px solid var(--blue-bright); outline-offset: 2px; }
+
+        /* He cannot be heard: the card stays until he taps it. Above the transcript and the voice banner,
+           at the top, so that the talk button and the text box stay free. */
+        .owner-card {
+            position: fixed;
+            top: calc(56px + env(safe-area-inset-top, 0px));
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 10060;
+            width: min(420px, calc(100vw - 24px));
+            padding: 16px;
+            background: var(--bg-panel);
+            border: 1px solid #f59e0b;
+            border-radius: 14px;
+            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.6);
+            color: var(--text-primary);
+            font-family: var(--font-body);
+        }
+        .owner-card-text { margin: 0 0 14px; font-size: 16px; line-height: 1.45; }
+        .owner-card-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+        .owner-card-actions .owner-btn { flex: 1 1 120px; }
+
         #transcript-panel .tp-msg.assistant {
             align-self: flex-start;
             background: rgba(255, 255, 255, 0.05);

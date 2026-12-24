@@ -2,8 +2,8 @@
 1. routes/conversation.py skips ~13 KB OpenClaw static prompt + [CANVAS_STYLE] +
    [COMPANY_SYSTEM] when gateway_id == 'openrouter' (keeping [CURRENT_USER]),
    while preserving full injection for openclaw.
-2. src/app.js does not stick stateless openrouter on 'Reconnecting...' for
-   code === 'gateway', while preserving openclaw reconnect behavior.
+2. src/app.js does not stick any gateway on 'Reconnecting...' for
+   code === 'gateway': the server ends the stream there, so the turn ends too.
 """
 
 import json
@@ -172,8 +172,11 @@ def test_openclaw_still_receives_full_static_prompt(app_client, monkeypatch):
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="node not available")
-def test_app_js_openrouter_gateway_error_frees_mic_while_openclaw_reconnects():
-    """Verify the real if (data.type === 'error') block in src/app.js via Node."""
+def test_app_js_stream_error_ends_the_turn_and_frees_the_mic_on_every_gateway():
+    """Verify the real if (data.type === 'error') block in src/app.js via Node.
+
+    The server closes the stream right after an error event, whatever the code: it has already tried to
+    reconnect by then. The browser used to say "reconnecting" for openclaw and keep its thinking dots for ever."""
     src = (ROOT / "src" / "app.js").read_text(encoding="utf-8")
     anchor = "if (data.type === 'error') {"
     start = src.index(anchor)
@@ -194,20 +197,22 @@ def test_app_js_openrouter_gateway_error_frees_mic_while_openclaw_reconnects():
     harness = """
 const block = %s;
 function runCase(gatewayId, data) {
-    const calls = { console: [], sys: [], thinkingRemoved: 0, mood: null, status: null, resumed: 0, onListening: 0 };
-    const window = { _gatewayState: { gateway_id: gatewayId } };
+    const calls = { console: [], failed: [], thinkingRemoved: 0, mood: null, status: null, resumed: 0, onListening: 0, over: false };
+    const window = { _gatewayState: { gateway_id: gatewayId }, OwnerNotice: { streamKind: (c) => 'kind:' + c } };
     const ActionConsole = { addEntry: (k, m) => calls.console.push([k, m]) };
-    const TranscriptPanel = { removeThinking: () => { calls.thinkingRemoved++; } };
+    const TranscriptPanel = { removeThinking: () => { calls.thinkingRemoved++; }, breakOff: () => false };
     const FaceModule = { setMood: (m) => { calls.mood = m; } };
     const StatusModule = { update: (s, t) => { calls.status = [s, t]; } };
     const ctx = {
         _voiceActive: true,
         stt: { resume: () => { calls.resumed++; } },
         callbacks: { onListening: () => { calls.onListening++; } },
-        addSystemMessage: (m) => calls.sys.push(m),
+        _answerFailed: (kind, text) => calls.failed.push([kind, text]),
     };
-    const fn = new Function('data', 'window', 'ActionConsole', 'TranscriptPanel', 'FaceModule', 'StatusModule', block);
-    fn.call(ctx, data, window, ActionConsole, TranscriptPanel, FaceModule, StatusModule);
+    const turn = { over: false };
+    const fn = new Function('data', 'window', 'ActionConsole', 'TranscriptPanel', 'FaceModule', 'StatusModule', 'turn', 'text', 'opts', block);
+    fn.call(ctx, data, window, ActionConsole, TranscriptPanel, FaceModule, StatusModule, turn, 'words', {});
+    calls.over = turn.over;
     return calls;
 }
 const out = {
@@ -222,27 +227,18 @@ process.stdout.write(JSON.stringify(out));
     proc = subprocess.run(["node", "-e", harness], capture_output=True, text=True, check=True)
     res = json.loads(proc.stdout)
 
-    # Positive: stateless openrouter + gateway error -> finite error message, mic freed, never stuck on RECONNECTING
-    og = res["openrouter_gateway"]
-    assert og["sys"] == ["That model hit a temporary error — please try again."]
-    assert og["thinkingRemoved"] == 1
-    assert og["mood"] == "neutral"
-    assert og["status"] == ["idle", "READY"]
-    assert og["resumed"] == 1
-    assert og["onListening"] == 1
-
-    # Negative control: persistent openclaw + gateway error -> reconnect behavior unchanged
-    cg = res["openclaw_gateway"]
-    assert cg["sys"] == ["One moment — reconnecting…"]
-    assert cg["status"] == ["thinking", "RECONNECTING..."]
-    assert cg["thinkingRemoved"] == 0
-    assert cg["resumed"] == 0
-
-    # Existing busy/budget behavior preserved
-    assert res["openrouter_busy"]["sys"] == ["That model is busy right now — please try again."]
-    assert res["openrouter_busy"]["resumed"] == 1
-    assert res["openclaw_budget"]["sys"] == ["That answer ran out of room — please try again."]
-    assert res["openclaw_budget"]["resumed"] == 1
+    # Said once, the turn is over, the mic is freed, never stuck on RECONNECTING: the same for every code and gateway.
+    # The words for each kind are checked in tests/js/owner-problems-are-said.test.js.
+    for name, code in (("openrouter_gateway", "gateway"), ("openclaw_gateway", "gateway"),
+                       ("openrouter_busy", "busy"), ("openclaw_budget", "budget")):
+        r = res[name]
+        assert r["failed"] == [[f"kind:{code}", "words"]], name
+        assert r["over"] is True, name
+        assert r["thinkingRemoved"] == 1, name
+        assert r["mood"] == "neutral", name
+        assert r["status"] == ["idle", "READY"], name
+        assert r["resumed"] == 1, name
+        assert r["onListening"] == 1, name
 
 
 @pytest.mark.parametrize("ready", [False, True])

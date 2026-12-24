@@ -16,6 +16,10 @@ import { postToCanvasPage, isFromOwnPage, watchOutsidePages } from './core/canva
 import { PushChannel, PushWakeGuard, makeProactiveDeduper } from './core/pushChannel.js';
 import { runAppControl } from './core/appControl.js';
 import { SongJobs } from './core/songJobs.js';
+import * as OwnerNotice from './ui/OwnerNotice.js';
+
+// What the app says to its owner when something does not work: one place for the words.
+window.OwnerNotice = OwnerNotice;
 
 // A push frame can arrive on /ws/push AND /ws/clawdbot; play each one once.
 const isNewProactivePush = makeProactiveDeduper();
@@ -3718,6 +3722,7 @@ connectAiradio();
                         TranscriptPanel.userName = Clerk.user.firstName || Clerk.user.username || 'User';
                         this._hideAuthGate();  // hide Clerk spinner immediately
                         const allowed = await this._checkAllowlist();
+                        if (allowed === null) { this._showAuthErrorGate(); return; }
                         if (!allowed) { this._showWaitlistGate(Clerk.user); return; }
                         _grantAccess();
                     } else {
@@ -3731,7 +3736,8 @@ connectAiradio();
                                     this._hideAuthGate();  // hide Clerk spinner immediately
                                     const allowed = await this._checkAllowlist();
                                     if (!allowed) {
-                                        this._showWaitlistGate(user);
+                                        if (allowed === null) this._showAuthErrorGate();
+                                        else this._showWaitlistGate(user);
                                         unsubscribe?.();
                                         resolve();
                                         return;
@@ -3772,7 +3778,7 @@ connectAiradio();
                     ].join(';');
                     gate.innerHTML = [
                         '<div style="text-align:center;margin-bottom:8px">',
-                        '  <div style="font-size:28px;font-weight:700;color:var(--blue-bright);letter-spacing:-0.5px">OpenVoiceUI</div>',
+                        `  <div style="font-size:28px;font-weight:700;color:var(--blue-bright);letter-spacing:-0.5px">${this._brand()}</div>`,
                         '  <div style="color:var(--text-muted);font-size:14px;margin-top:6px">Sign in to continue</div>',
                         '</div>',
                         '<div id="auth-gate-signin"></div>',
@@ -3788,19 +3794,26 @@ connectAiradio();
                 if (gate) gate.style.display = 'none';
             },
 
+            // true = may in, false = the server said no (403), null = could not be checked
+            // (server away, busy, offline, sign-in not ready): that must never look like a refusal.
             async _checkAllowlist() {
                 try {
                     const token = await Clerk.session?.getToken();
-                    if (!token) return false;
+                    if (!token) return null;
                     const resp = await fetch(`${CONFIG.serverUrl}/api/auth/check`, {
                         headers: { 'Authorization': `Bearer ${token}` }
                     });
-                    return resp.ok;
+                    if (resp.ok) return true;
+                    return resp.status === 403 ? false : null;
                 } catch (e) {
                     console.warn('Allowlist check failed:', e);
-                    return false;
+                    return null;
                 }
             },
+
+            // The sign-in screens: his business's name where the server gave it, and text that is safe inside HTML.
+            _plain(s) { return String(s || '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`); },
+            _brand() { return this._plain(window.AGENT_CONFIG?.clientName || 'OpenVoiceUI'); },
 
             _showAuthErrorGate(message) {
                 let gate = document.getElementById('auth-error-gate');
@@ -3817,19 +3830,16 @@ connectAiradio();
                 gate.style.display = 'flex';
                 gate.innerHTML = `
                     <div style="text-align:center;max-width:440px">
-                        <div style="font-size:28px;font-weight:700;color:var(--blue-bright);letter-spacing:-0.5px;margin-bottom:20px">OpenVoiceUI</div>
-                        <div style="font-size:15px;font-weight:600;color:var(--red);margin-bottom:12px">Authentication Error</div>
-                        <div style="color:var(--text-muted);font-size:14px;line-height:1.7;margin-bottom:24px;white-space:pre-line">${message}</div>
-                        <button onclick="location.reload()" style="
-                            background:var(--green);color:var(--neutral-900);border:1px solid var(--green);
-                            padding:10px 24px;border-radius:6px;cursor:pointer;font-size:14px;font-weight:600;
-                        ">Refresh Page</button>
+                        <div style="font-size:28px;font-weight:700;color:var(--blue-bright);letter-spacing:-0.5px;margin-bottom:20px">${this._brand()}</div>
+                        <div style="font-size:18px;font-weight:600;color:var(--text-primary);margin-bottom:12px">We could not check your <span style="white-space:nowrap">sign-in</span></div>
+                        <div style="color:var(--text-secondary);font-size:15px;line-height:1.6;margin-bottom:24px;white-space:pre-line">${message || 'This is usually a short connection problem. Please try again.'}</div>
+                        <button type="button" class="owner-btn primary" onclick="location.reload()">Try again</button>
                     </div>
                 `;
             },
 
             _showWaitlistGate(user) {
-                const email = user?.primaryEmailAddress?.emailAddress || '';
+                const email = this._plain(user?.primaryEmailAddress?.emailAddress);
 
                 let gate = document.getElementById('waitlist-gate');
                 if (!gate) {
@@ -3845,16 +3855,14 @@ connectAiradio();
                 gate.style.display = 'flex';
                 gate.innerHTML = `
                     <div style="text-align:center;max-width:440px">
-                        <div style="font-size:26px;font-weight:700;color:var(--blue-bright);letter-spacing:-0.5px;margin-bottom:20px">OpenVoiceUI</div>
-                        <div style="font-size:15px;font-weight:600;color:var(--text-primary);margin-bottom:12px">We're still in development</div>
-                        <div style="color:var(--text-muted);font-size:14px;line-height:1.7;margin-bottom:24px">
-                            ${email ? `<strong style="color:var(--text-secondary)">${email}</strong> has been added to the waitlist.<br>` : ''}
-                            We'll reach out with updates as we get closer to launch.
+                        <div style="font-size:26px;font-weight:700;color:var(--blue-bright);letter-spacing:-0.5px;margin-bottom:20px">${this._brand()}</div>
+                        <div style="font-size:18px;font-weight:600;color:var(--text-primary);margin-bottom:12px">This sign-in cannot open this app</div>
+                        <div style="color:var(--text-secondary);font-size:15px;line-height:1.6;margin-bottom:24px">
+                            ${email ? `You are signed in as <strong style="color:var(--text-primary)">${email}</strong>.<br>` : ''}
+                            If you should have access, sign out and try the sign-in you were given, or contact the person who set up your account.
                         </div>
-                        <button onclick="Clerk.signOut().then(()=>location.reload())" style="
-                            background:var(--bg-elevated);color:var(--text-muted);border:1px solid var(--neutral-700);
-                            padding:8px 20px;border-radius:6px;cursor:pointer;font-size:13px;
-                        ">Sign out</button>
+                        <button type="button" class="owner-btn primary" onclick="Clerk.signOut().then(()=>location.reload())">Sign out</button>
+                        <button type="button" class="owner-btn" onclick="location.reload()">Try again</button>
                     </div>
                 `;
             },
@@ -4463,7 +4471,8 @@ connectAiradio();
                     onSpeaking: () => {},
                     onListening: () => {},
                     onMessage: (role, text) => {},
-                    onError: (error) => {}
+                    onError: (error) => {},
+                    onMicProblem: (kind) => {}   // he cannot be heard: kinds in src/ui/OwnerNotice.js
                 };
             }
 
@@ -4584,7 +4593,7 @@ connectAiradio();
                         this.isConnecting = false;
                         this._reconnectDelay = 3000;  // reset backoff on success
                         this.updateConnectionStatus('connected');
-                        this.addSystemMessage('Connected to Clawdbot');
+                        this.addSystemMessage('Connected to Clawdbot', { quiet: true });
                         this.enableInput(true);
                         this.callbacks.onConnect();
                     };
@@ -4602,7 +4611,7 @@ connectAiradio();
                         console.error('Clawdbot WebSocket error:', error);
                         this.callbacks.onError('Connection error');
                         this.updateConnectionStatus('error');
-                        this.addSystemMessage('Connection error');
+                        this.addSystemMessage('Connection error', { quiet: true });
                     };
 
                     this.ws.onclose = () => {
@@ -4610,7 +4619,7 @@ connectAiradio();
                         this.isConnected = false;
                         this.isConnecting = false;
                         this.updateConnectionStatus('disconnected');
-                        this.addSystemMessage('Disconnected from Clawdbot');
+                        this.addSystemMessage('Disconnected from Clawdbot', { quiet: true });
                         this.enableInput(false);
                         this.callbacks.onDisconnect();
                         // Auto-reconnect (capped backoff) — this socket doubles
@@ -4784,19 +4793,10 @@ connectAiradio();
                     }
                 };
 
-                this.stt.onError = (error) => {
-                    console.error('STT error:', error);
-                    if (error === 'not-allowed') {
-                        this.callbacks.onError('Microphone access denied');
-                        this.addSystemMessage('Microphone access denied — check browser permissions');
-                    } else if (error === 'no-device') {
-                        this.callbacks.onError('No microphone found');
-                        this.addSystemMessage('No microphone detected — plug in a mic and try again');
-                    } else if (error === 'network' || error === 'service-not-allowed') {
-                        this.callbacks.onError('Speech recognition unavailable');
-                        this.addSystemMessage('Speech recognition unavailable — check internet connection');
-                    }
-                };
+                this._speechKind = null;
+                this._speechErrors = [];
+                this._speechNoted = false;
+                this.stt.onError = (error) => this._onSpeechError(error);
 
                 // Start mic/STT IMMEDIATELY in parallel with the greeting trigger instead
                 // of blocking getUserMedia + Deepgram WS behind 12-17s of greeting LLM+TTS.
@@ -4838,8 +4838,7 @@ connectAiradio();
                             window.BigHeadFace?.setThinking(false);
                         }
                     } else {
-                        console.log('Voice input not started (likely muted by user — text input still works)');
-                        ActionConsole.addEntry('system', 'Mic is muted — text input active');
+                        this._callWithoutMic();
                     }
                 } else {
                     // Legacy serial rollback path (profile conversation.parallel_call_start=false)
@@ -4858,11 +4857,67 @@ connectAiradio();
                             this.callbacks.onListening();
                         }
                     } else {
-                        console.log('Voice input not started (likely muted by user — text input still works)');
-                        ActionConsole.addEntry('system', 'Mic is muted — text input active');
+                        this._callWithoutMic();
                     }
                 }
                 this._startingSession = false;
+            }
+
+            // The microphone did not open for this call. Muted by push-to-talk is meant that way (it opens
+            // while the button is held). Anything else ends the call and is said on the screen.
+            _callWithoutMic() {
+                const stt = this.stt;
+                if (window.PTTButton?.pttMode || stt?._micMuted || stt?._fallback?._micMuted) {
+                    console.log('Voice input not started (muted by push-to-talk, text input still works)');
+                    ActionConsole.addEntry('system', 'Mic is muted — text input active');
+                    if (!this._fetchAbortController && !this.isPlaying) {   // no greeting on its way: nothing is connecting any more
+                        StatusModule.update('idle', 'READY');
+                        FaceModule.setMood('neutral');
+                        document.getElementById('thought-bubbles')?.classList.remove('active');
+                        window.HaloSmokeFace?.setThinking(false);
+                        window.BigHeadFace?.setThinking(false);
+                    }
+                    return;
+                }
+                this.callbacks.onMicProblem?.(this._speechKind || 'unknown');
+            }
+
+            // The speech provider reports trouble. What it means for the owner is decided here, once, for a
+            // call, push-to-talk and listen mode. The recognizer is never destroyed or made anew here: a
+            // problem that ends the call only stops it.
+            _onSpeechError(error) {
+                console.error('STT error:', error);
+                const stt = this.stt;
+                const kind = window.OwnerNotice?.micKind(error) || null;
+                if (!kind && typeof error !== 'string') {
+                    if (this._startingSession) return;   // start() answers false for it, see _callWithoutMic
+                    // One piece of speech could not be written down; listening goes on.
+                    this.addSystemMessage('I did not catch that. Please say it again, or type it.', { key: 'speech' });
+                    return;
+                }
+                if (!kind && error !== 'network') return;
+                this._speechKind = kind || this._speechKind;
+                // While it listens, the recognizer starts itself again after every stop (that loop is normal) and
+                // gets over single errors. Only trouble that stays counts: three times within 6 seconds. A start
+                // or a push-to-talk press that failed gets no second try, so that is said at once.
+                if (stt?.isListening && !stt._pttHolding && !stt._fallback?._pttHolding) {
+                    const now = Date.now();
+                    this._speechErrors = (this._speechErrors || []).filter((t) => now - t < 6000).concat(now);
+                    if (this._speechErrors.length < 3) return;
+                    this._speechErrors = [];
+                }
+                if (kind) {
+                    this.callbacks.onMicProblem?.(kind);
+                } else if (!this._speechNoted) {
+                    this._speechNoted = true;   // once per call; it keeps trying by itself
+                    this.addSystemMessage('I can\'t hear you right now. The speech service does not answer. I keep trying. You can type below.',
+                        { key: 'speech', open: true });
+                }
+            }
+
+            // Push-to-talk and listen mode use the microphone without a call: their problems come here too.
+            watchSpeech() {
+                if (this.stt) this.stt.onError = (error) => this._onSpeechError(error);
             }
 
             /**
@@ -4926,7 +4981,7 @@ connectAiradio();
             handleMessage(data) {
                 switch (data.type) {
                     case 'connected':
-                        this.addSystemMessage(`Clawdbot session started: ${data.sessionId || 'main'}`);
+                        this.addSystemMessage(`Clawdbot session started: ${data.sessionId || 'main'}`, { quiet: true });
                         break;
 
                     case 'assistant_message':
@@ -4975,9 +5030,10 @@ connectAiradio();
                     case 'error':
                         // CLIENT-FACING RULE (Mike 2026-06-28): never dump a raw gateway
                         // message (e.g. "weekly limit"/"overloaded") into the visible chat.
-                        // Show at most a neutral reconnecting line; raw detail to devtools only.
+                        // The owner's messages do not travel on this socket and it comes back by
+                        // itself, so its troubles are kept for the record only.
                         console.warn('Clawdbot WS error:', data.message || 'Unknown error');
-                        this.addSystemMessage('One moment — reconnecting…');
+                        this.addSystemMessage('One moment — reconnecting…', { quiet: true });
                         this.callbacks.onError(data.message || 'Unknown error');
                         break;
 
@@ -5244,7 +5300,7 @@ connectAiradio();
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ message: text, source: 'clawdbot-sendMessage' }),
-                        }).then(r => r.json()).then(data => {
+                        }).then(r => (r.ok === false ? Promise.reject(new Error(`API error: ${r.status}`)) : r.json())).then(data => {
                             // Hung up (spoken words) or agent/session changed since: not sent, and shown so.
                             const gone = data && data.delivered === false && droppedSince();
                             if (gone) return TranscriptPanel.markNotSent(text, `not sent, ${gone}`);
@@ -5271,7 +5327,8 @@ connectAiradio();
                                 window.__canvasAction?.dispatchFrom(data.response);
                             }
                         }).catch(() => {
-                            ActionConsole.addEntry('system', `Interjecting: "${text.substring(0, 60)}"`);
+                            ActionConsole.addEntry('system', `Not delivered: "${text.substring(0, 60)}"`);
+                            this._answerFailed?.('undelivered', text, opts);
                         });
                         // Show the user's message in transcript
                         if (!opts.skipDisplay) {
@@ -5321,6 +5378,9 @@ connectAiradio();
                 // Send via HTTP POST - server connects to Gateway, generates TTS, returns response
                 let _inactivityTimer = null;  // declared here so finally block can clear it
                 let _localAbortController = null;  // declared here so the finally block can compare it (FE-6)
+                // accepted: the server has begun to answer. over: it said how the turn ended (an answer, an
+                // error, nothing to say, an answer that comes later). A stream that stops before that broke off.
+                const turn = { accepted: false, over: false };
                 try {
                     const provider = window.providerManager?.selectedProvider || 'groq';
                     const voice = window.providerManager?.currentVoice || 'autumn';
@@ -5368,6 +5428,7 @@ connectAiradio();
                         apiErr.status = response.status;
                         throw apiErr;
                     }
+                    turn.accepted = true;
                     {
                         const _gwId = (window._gatewayState.gateway_id || '') || 'openclaw';
                         const _gwLabel = _gwId === 'hermes' ? 'Hermes' :
@@ -5722,6 +5783,8 @@ connectAiradio();
                                 if (data.type === 'filtered') {
                                     console.log('[stream] Garbage STT filtered by server:', data.reason);
                                     this._lastStreamFiltered = true;
+                                    // Noise from the microphone is dropped without a word. What he typed is not noise.
+                                    if (!opts.spoken && !isSystemTrigger) this._answerFailed('short', text, opts);
                                     continue;
                                 }
 
@@ -5738,6 +5801,7 @@ connectAiradio();
                                         StatusModule.update('speaking', 'SPEAKING');
                                         TranscriptPanel.removeThinking();
                                         TranscriptPanel.startStreaming();
+                                        TranscriptPanel.updateStreaming(stripCanvasTags(streamingText));
                                         document.getElementById('thought-bubbles')?.classList.remove('active');
                                         window.HaloSmokeFace?.setThinking(false);
                 window.BigHeadFace?.setThinking(false);
@@ -5778,6 +5842,7 @@ connectAiradio();
                                 // Queued: openclaw is busy, message will be processed after current run
                                 if (data.type === 'queued') {
                                     StatusModule.update('thinking', 'QUEUED — agent busy');
+                                    TranscriptPanel.updateThinkingElapsed?.('finishing the job before this one');
                                     ActionConsole.addEntry('system', 'Agent is busy — message queued for next turn');
                                 }
 
@@ -5799,6 +5864,7 @@ connectAiradio();
                                 if (data.type === 'retrying') {
                                     console.log('[Conversation] Server retrying empty response — waiting for result...');
                                     StatusModule.update('thinking', 'RETRYING...');
+                                    TranscriptPanel.updateThinkingElapsed?.('trying again');
                                     continue;
                                 }
 
@@ -5817,6 +5883,11 @@ connectAiradio();
                                     } else if (displayInterim) {
                                         this.displayMessage('assistant', displayInterim);
                                     }
+
+                                    // The first part stays in the transcript, and the dots under it say that
+                                    // the work goes on.
+                                    TranscriptPanel.finalizeStreaming(displayInterim, { replace: true });
+                                    TranscriptPanel.showThinking();
 
                                     // Process canvas commands from interim response
                                     this.handleCanvasCommands(cleanedInterim, canvasCommandsProcessed);
@@ -5852,6 +5923,7 @@ connectAiradio();
                                     // through /interject (which would steer into a
                                     // closed turn and poison the session).
                                     this._textDoneReceived = true;
+                                    turn.over = true;
                                     // Deferred turn: the gateway ended the turn on purpose
                                     // with nothing to say yet — the agent will answer later
                                     // via the proactive push channel. Not an error and not
@@ -5865,6 +5937,7 @@ connectAiradio();
                                         window.HaloSmokeFace?.setThinking(false);
                                         window.BigHeadFace?.setThinking(false);
                                         ActionConsole.addEntry('system', 'Agent is still working — the answer will arrive when ready');
+                                        this.addSystemMessage('Still working on it. The answer will show up here when it is ready.', { key: 'later' });
                                         continue;
                                     }
                                     const fullResponse = data.response || streamingText;
@@ -5891,14 +5964,14 @@ connectAiradio();
                                             return;
                                         }
                                         // Cascade exhausted — every recovery layer failed.
-                                        // Do NOT inject "Sorry, I couldn't process that" into
-                                        // the transcript: it pollutes conversation history and
-                                        // most users just need to retry naturally. Log in the
-                                        // action console (for debugging / transparency) and
-                                        // silently re-enable the mic so the user can re-speak.
-                                        console.warn('[text_done] Empty response after full cascade — silent resume');
+                                        // Do NOT inject "Sorry, I couldn't process that" as words of
+                                        // the assistant: it pollutes conversation history. The app
+                                        // itself says that nothing came (never spoken). An answer of
+                                        // tags only (a page opens, a song plays) is not empty.
+                                        console.warn('[text_done] Empty response after full cascade');
                                         TranscriptPanel.finalizeStreaming(null);
                                         ActionConsole.addEntry('error', 'No response from agent after recovery — mic re-enabled, please retry');
+                                        if (!(fullResponse || '').trim()) this._answerFailed('empty', text, opts);
                                         reader.cancel();
                                         return;
                                     }
@@ -5964,7 +6037,7 @@ connectAiradio();
                                 if (data.type === 'session_reset') {
                                     console.warn('Session auto-reset:', data.old, '→', data.new);
                                     ActionConsole.addEntry('system', `Session reset: ${data.old} → ${data.new} (${data.reason})`);
-                                    this.addSystemMessage('Session reset — next response may be slow.');
+                                    this.addSystemMessage('I had to start fresh. The next answer may take a little longer.');
                                 }
 
                                 // AI provider rate limited. CLIENT-FACING RULE (Mike 2026-06-28):
@@ -5976,38 +6049,28 @@ connectAiradio();
                                 }
 
                                 // Generic server error. CLIENT-FACING RULE (Mike 2026-06-28):
-                                // the server now sends a neutral `code` (no raw text). Show a
-                                // single neutral reconnecting line; raw detail (if any) to
-                                // devtools only. Never echo a raw gateway/exception string.
+                                // the server sends a neutral `code` (no raw text); raw detail (if
+                                // any) to devtools only. Never echo a raw gateway/exception string.
+                                // The server ends the turn right after this event, whatever the code
+                                // (its own reconnect is over by then): the answer will not come. Say
+                                // so at once and free the mic.
                                 if (data.type === 'error') {
                                     console.error('Stream error:', data.code || data.error);
-                                    const _isOpenRouter = window._gatewayState?.gateway_id === 'openrouter';
-                                    if (data.code === 'busy' || data.code === 'budget' || _isOpenRouter) {
-                                        // Definitive failure (or stateless openrouter, which has no
-                                        // persistent WS to reconnect): say so at once, free the mic.
-                                        const _msg = data.code === 'busy'
-                                            ? 'That model is busy right now — please try again.'
-                                            : data.code === 'budget'
-                                                ? 'That answer ran out of room — please try again.'
-                                                : 'That model hit a temporary error — please try again.';
-                                        ActionConsole.addEntry('system', _msg);
-                                        this.addSystemMessage(_msg);
-                                        TranscriptPanel.removeThinking();
-                                        FaceModule.setMood('neutral');
-                                        StatusModule.update('idle', 'READY');
-                                        if (this._voiceActive && this.stt) {
-                                            if (this.stt.resume) {
-                                                this.stt.resume();
-                                            } else {
-                                                if (this.stt.resetProcessing) this.stt.resetProcessing();
-                                                if (!this.stt.isListening) this.stt.start();
-                                            }
-                                            this.callbacks.onListening?.();
+                                    turn.over = true;
+                                    ActionConsole.addEntry('error', `No answer (${data.code || 'gateway'})`);
+                                    TranscriptPanel.removeThinking();
+                                    const partly = TranscriptPanel.breakOff();
+                                    this._answerFailed(window.OwnerNotice.streamKind(data.code), text, opts, { partly });
+                                    FaceModule.setMood('neutral');
+                                    StatusModule.update('idle', 'READY');
+                                    if (this._voiceActive && this.stt) {
+                                        if (this.stt.resume) {
+                                            this.stt.resume();
+                                        } else {
+                                            if (this.stt.resetProcessing) this.stt.resetProcessing();
+                                            if (!this.stt.isListening) this.stt.start();
                                         }
-                                    } else {
-                                        ActionConsole.addEntry('system', 'Reconnecting…');
-                                        this.addSystemMessage('One moment — reconnecting…');
-                                        StatusModule.update('thinking', 'RECONNECTING...');
+                                        this.callbacks.onListening?.();
                                     }
                                 }
 
@@ -6042,6 +6105,7 @@ connectAiradio();
                                 // No audio: response had no speakable text (e.g. only a [CANVAS:] tag).
                                 // Server signals this explicitly so we can unblock isProcessing immediately.
                                 if (data.type === 'no_audio') {
+                                    turn.over = true;
                                     console.log('No audio for this response — resetting STT');
                                     ActionConsole.addEntry('system', data.deferred
                                         ? 'Waiting on the agent — mic re-enabled'
@@ -6065,6 +6129,10 @@ connectAiradio();
                             }
                         }
                     }
+                    // The connection closed before the server had said how the turn ended.
+                    if (!turn.over && !text.startsWith('__')) {
+                        this._answerFailed('cut', text, opts, { partly: TranscriptPanel.breakOff() });
+                    }
                 } catch (error) {
                     if (error.name === 'AbortError') {
                         console.log('Previous request aborted (interrupt)');
@@ -6081,21 +6149,18 @@ connectAiradio();
                         // users ("why does it say redirected when I didn't?").
                         const _reason = this._abortReason;
                         this._abortReason = null;
-                        const _wasAgentic = this._wasAgentic;
                         this._wasAgentic = false;
+                        // What was already on the screen stays, with a line under it that says why it stops
+                        // there. An answer that was complete has no open bubble any more and gets no line.
+                        const partly = TranscriptPanel.breakOff(_reason === 'user' ? 'Stopped here, because you sent a new message.'
+                            : _reason === 'inactivity' ? null : 'Stopped here.');
                         if (_reason === 'user') {
-                            TranscriptPanel.finalizeStreaming('🔀 Redirected.');
                             ActionConsole.addEntry('system', 'Task redirected by user');
                         } else if (_reason === 'inactivity') {
-                            TranscriptPanel.finalizeStreaming('⏳ Agent went quiet — stream timed out.');
                             ActionConsole.addEntry('system', 'Stream timed out (agent silent 300s) — not a user action');
-                        } else if (_wasAgentic && !_reason) {
-                            // Unknown-source abort during agentic work — don't blame
-                            // the user; just close the stream quietly.
-                            TranscriptPanel.finalizeStreaming(null);
-                        } else {
-                            TranscriptPanel.finalizeStreaming(null);
                         }
+                        const _kind = { inactivity: 'quiet', user: 'replaced', stop: 'hungup' }[_reason];
+                        if (_kind && !turn.over && (!partly || _kind === 'quiet')) this._answerFailed(_kind, text, opts, { partly });
                         document.getElementById('thought-bubbles')?.classList.remove('active');
                         window.HaloSmokeFace?.setThinking(false);
                 window.BigHeadFace?.setThinking(false);
@@ -6106,11 +6171,11 @@ connectAiradio();
                         // the existing 401/403 handler ('Not signed in — please sign in...').
                         if (error.status === 401 || error.status === 403) {
                             this._wasAgentic = false;
-                            this.addSystemMessage('Your sign-in has expired — reload the page and sign in again.');
                             ActionConsole.addEntry('error', `Error: ${error.message}`);
                             FaceModule.setMood('sad');
                             TranscriptPanel.removeThinking();
-                            TranscriptPanel.finalizeStreaming('⚠️ Sign-in expired — reload and sign in again.');
+                            TranscriptPanel.breakOff();
+                            this._answerFailed('signedout', text, opts);
                             document.getElementById('thought-bubbles')?.classList.remove('active');
                             window.HaloSmokeFace?.setThinking(false);
                             window.BigHeadFace?.setThinking(false);
@@ -6130,7 +6195,7 @@ connectAiradio();
                         if (isNetworkError && retryCount < 2 && this._voiceActive) {
                             const delay = retryCount === 0 ? 5000 : 15000;
                             console.warn(`[Conversation] Connection error, retrying in ${delay/1000}s (attempt ${retryCount + 1}/2)...`);
-                            this.addSystemMessage('Connection interrupted — reconnecting...');
+                            this.addSystemMessage('That did not get through. I\'m trying again.', { key: 'again' });
                             ActionConsole.addEntry('system', `Connection lost — retrying in ${delay/1000}s...`);
                             StatusModule.update('thinking', 'RECONNECTING...');
                             FaceModule.setMood('sad');
@@ -6144,25 +6209,24 @@ connectAiradio();
                             if (_inactivityTimer) clearTimeout(_inactivityTimer);
                             const retryDropped = this._waitTicket(opts.spoken);
                             setTimeout(() => {
+                                TranscriptPanel.dropNote?.('again');
                                 const gone = retryDropped();
                                 if (gone) return TranscriptPanel.markNotSent(text, `not sent, ${gone}`);
-                                if (!this._voiceActive) return; // call ended during wait
+                                if (!this._voiceActive) return this._answerFailed('hungup', text, opts); // call ended during wait
                                 FaceModule.setMood('thinking');
                                 StatusModule.update('thinking', 'RECONNECTING...');
                                 this.sendMessage(text, { ...opts, _retryCount: retryCount + 1, skipDisplay: true });
                             }, delay);
                             return; // skip finally block's safety net — retry will handle it
                         }
-                        const lostMsg = this._wasAgentic
-                            ? 'Agent restarted mid-task — your task was interrupted. Try again.'
-                            : 'Connection lost. The agent may have restarted. Try talking again in a moment.';
                         this._wasAgentic = false;
-                        this.addSystemMessage(lostMsg);
                         ActionConsole.addEntry('error', `Error: ${error.message}`);
                         // Clear thinking state on error
                         FaceModule.setMood('sad');
                         TranscriptPanel.removeThinking();
-                        TranscriptPanel.finalizeStreaming('⚠️ Task interrupted — agent restarted.');
+                        this._answerFailed(window.OwnerNotice.failureKind({
+                            status: error.status, accepted: turn.accepted, length: text.length, online: navigator.onLine,
+                        }), text, opts, { partly: TranscriptPanel.breakOff() });
                         document.getElementById('thought-bubbles')?.classList.remove('active');
                         window.HaloSmokeFace?.setThinking(false);
                 window.BigHeadFace?.setThinking(false);
@@ -6176,6 +6240,7 @@ connectAiradio();
                     if (this._fetchAbortController === _localAbortController) {
                         this._fetchAbortController = null;
                         if (isSystemTrigger) this._greetingInFlight = false;
+                        this._turnOver?.();
                     }
                     // Stream is done. Future drain timer fires should use the short
                     // 800ms wait again. If an extended-wait drain timer is currently
@@ -6396,15 +6461,54 @@ connectAiradio();
                 }).catch(e => console.warn('Canvas context notification failed:', e));
             }
 
-            addSystemMessage(text) {
+            // A line from the app itself, in the transcript. (#chat-history is a hidden box of an older
+            // layout: what is only written there, nobody reads.) Never spoken.
+            //   quiet  for the record only, the owner has nothing from it
+            //   open, key, actions: see TranscriptPanel.addNote
+            addSystemMessage(text, { quiet = false, open = false, key = '', actions = [] } = {}) {
                 const historyDiv = document.getElementById('chat-history');
-                if (!historyDiv) return;
+                if (historyDiv) {
+                    const systemDiv = document.createElement('div');
+                    systemDiv.className = 'message message-system';
+                    systemDiv.textContent = `[${text}]`;
+                    historyDiv.appendChild(systemDiv);
+                    historyDiv.scrollTop = historyDiv.scrollHeight;
+                }
+                if (!quiet) window.TranscriptPanel?.addNote?.(text, { open, key, actions });
+            }
 
-                const systemDiv = document.createElement('div');
-                systemDiv.className = 'message message-system';
-                systemDiv.textContent = `[${text}]`;
-                historyDiv.appendChild(systemDiv);
-                historyDiv.scrollTop = historyDiv.scrollHeight;
+            // An answer that did not come: one true sentence under the message, and "Try again", which sends
+            // the same text once, only when he taps it. Kinds and words: src/ui/OwnerNotice.js.
+            // Work that goes on (heartbeat, queued, retrying, tasks running, deferred) never comes here.
+            _answerFailed(kind, text, opts = {}, { partly = false } = {}) {
+                const say = window.OwnerNotice.answerText(kind, { greeting: text.startsWith('__'), partly });
+                if (!this._voiceActive) StatusModule.update('idle', 'READY');
+                if (!say) return;
+                const actions = [];
+                if (say.retry) actions.push({ label: 'Try again', primary: true, run: () => this._tryAgain(kind, text, opts) });
+                if (say.signIn) actions.push({ label: 'Sign in again', run: () => window.location.reload() });
+                this.addSystemMessage(say.text, { open: say.open, actions });
+            }
+
+            async _tryAgain(kind, text, opts) {
+                // "Signed out" is often only a sign-in that ran out while the phone slept: fetch a fresh one first.
+                if (kind === 'signedout') {
+                    try { await window.AuthModule?.refreshSessionCookie?.(); } catch (e) { /* the next answer tells */ }
+                }
+                const { _retryCount, ...rest } = opts;   // his own tap: counted from the start again
+                return this.sendMessage(text, { ...rest, skipDisplay: true, spoken: false });
+            }
+
+            // The turn is over, however it ended: no dots, no empty bubble, no thinking face stay behind.
+            _turnOver() {
+                TranscriptPanel.endTurn();
+                document.getElementById('thought-bubbles')?.classList.remove('active');
+                window.HaloSmokeFace?.setThinking(false);
+                window.BigHeadFace?.setThinking(false);
+                if (!this._voiceActive && !this.isPlaying && StatusModule.dot?.classList.contains('thinking')) {
+                    StatusModule.update('idle', 'READY');
+                    FaceModule.setMood('neutral');
+                }
             }
 
             updateConnectionStatus(status) {
@@ -6715,8 +6819,7 @@ connectAiradio();
                                     window._sleepAfterResponse = false;
                                     console.log('[Sleep] Farewell audio done — activating wake word mode');
                                     setTimeout(() => {
-                                        ModeManager.clawdbotMode?.stopVoiceInput();
-                                        UIModule.setCallButtonState('disconnected');
+                                        ModeManager.endCall();
                                         if (window.ModeSelector?.currentMode !== 'normal') {
                                             window.ModeSelector?.select('normal');
                                         }
@@ -7008,6 +7111,11 @@ connectAiradio();
                         UIModule.showError('One moment…');
                         FaceModule.setMood('sad');
                         setTimeout(() => FaceModule.setMood('neutral'), 2000);
+                    },
+                    onMicProblem: (kind) => {
+                        const inCall = this.clawdbotMode._voiceActive;
+                        this.micProblem(kind, window.PTTButton?._standalone ? 'ptt'
+                            : !inCall && window.ModeSelector?.currentMode === 'listen' ? 'listen' : 'call');
                     }
                 });
             },
@@ -7090,7 +7198,8 @@ connectAiradio();
                                 UIModule.showError('One moment…');
                                 FaceModule.setMood('sad');
                                 setTimeout(() => FaceModule.setMood('neutral'), 2000);
-                            }
+                            },
+                            onMicProblem: (kind) => this.micProblem(kind, 'call')
                         });
                     }
                     // Set HumeAdapter as the active voice agent
@@ -7125,21 +7234,106 @@ connectAiradio();
                 return this.currentMode;
             },
 
-            toggleVoice() {
+            // Is a call on, so that a tap on the button ends it? A quick second tap while it starts does not
+            // count. With push-to-talk on, the microphone is closed during a call and it is a call all the same.
+            inCall() {
+                if (this.currentMode === 'hume') return !!this.humeAdapter?.isConnected;
+                const cm = this.clawdbotMode;
+                if (!cm) return false;
+                if (cm.stt?.isListening) return true;
+                return !!cm._voiceActive && (!cm._startingSession || Date.now() - (cm._lastCallToggle || 0) > 2000);
+            },
+
+            async toggleVoice() {
                 if (this.currentMode === 'hume') {
                     // Hume mode: use HumeAdapter
+                    window.OwnerNotice?.hideMicCard();
                     window.voiceAgent?.toggle();
                 } else if (this.currentMode === 'supertonic') {
                     // Supertonic mode: toggle voice input
-                    if (this.clawdbotMode && this.clawdbotMode.stt) {
-                        if (this.clawdbotMode.stt.isListening) {
-                            this.clawdbotMode.stopVoiceInput();
-                            UIModule.setCallButtonState('disconnected');
-                        } else {
-                            this.clawdbotMode.startVoiceInput();
-                            UIModule.setCallButtonState('connected');
-                        }
-                    }
+                    const cm = this.clawdbotMode;
+                    if (!cm || !cm.stt) return;
+                    if (this.inCall()) { this.endCall(); return; }
+                    window.OwnerNotice?.hideMicCard();
+                    if (this._noSpeechHere(cm.stt)) { this.micProblem('unsupported'); return; }
+                    UIModule.setCallButtonState('connected');
+                    await cm.startVoiceInput();
+                    if (!cm._voiceActive) this._showIdle();   // lit only for a call that is really on
+                }
+            },
+
+            // This browser has no way to turn speech into words (also not the fallback in use).
+            _noSpeechHere(stt) {
+                const used = stt?._usingFallback && stt._fallback ? stt._fallback : stt;
+                return used?.isSupported?.() === false;
+            },
+
+            endCall() {
+                const cm = this.clawdbotMode;
+                if (this.currentMode === 'hume') {
+                    if (this.humeAdapter?.isConnected) this.humeAdapter.disconnect();
+                } else if (cm) {
+                    cm.stopVoiceInput();
+                    if (window.PTTButton?.pttMode) cm.stt?.pttMute?.();   // stop() clears the provider's own mute
+                }
+                this._showIdle();
+            },
+
+            // Nothing runs any more: the button back to normal, the dot grey, the face at rest.
+            _showIdle() {
+                UIModule.setCallButtonState('disconnected');
+                StatusModule.update('idle', 'READY');
+                FaceModule.setMood('neutral');
+                WaveformModule.setSpeaking(false);
+                WaveformModule.setAmplitude(0);
+                MusicModule.duck(false);
+                AgentActivityChip.setSpeaking(false);
+                document.getElementById('stop-button').style.display = 'none';
+                document.getElementById('thought-bubbles')?.classList.remove('active');
+                window.HaloSmokeFace?.setThinking(false);
+                window.BigHeadFace?.setThinking(false);
+            },
+
+            // He cannot be heard. End what was started and say so on a card that stays until he taps it.
+            // source: what he wanted to do ('call', 'ptt', 'listen', 'wake').
+            async micProblem(kind, source = 'call') {
+                if (source === 'call') {
+                    this.endCall();
+                    if (this.clawdbotMode) this.clawdbotMode._lastCallToggle = 0;   // his next tap must count
+                } else if (source === 'listen') {
+                    window.ModeSelector?.select('normal');
+                }
+                TranscriptPanel.show();   // the card says "type below"
+                const retry = {
+                    call: () => document.getElementById('call-button')?.click(),   // the button's own way in (camera check)
+                    wake: () => window.toggleWakeWord(),
+                    listen: () => window.ModeSelector?.select('listen'),
+                    ptt: () => this._checkMic(),
+                }[source];
+                const show = (k) => window.OwnerNotice.showMicCard(k, {
+                    source, onRetry: retry,
+                    onType: () => { TranscriptPanel.show(); document.getElementById('tp-text-input')?.focus(); },
+                });
+                const no = this._micCards = (this._micCards || 0) + 1;
+                show(kind);
+                const real = await window.OwnerNotice.micReason(kind);
+                if (real !== kind && no === this._micCards && window.OwnerNotice.micCardShown()) show(real);
+            },
+
+            // Push-to-talk keeps the microphone closed, so the wake word has nothing to listen to.
+            wakeBlocked() {
+                TranscriptPanel.addNote('The wake word cannot listen while push-to-talk is on. Tap the push-to-talk button once to turn that off.',
+                    { key: 'wake', open: true });
+            },
+
+            // "Try again" for push-to-talk: the button has to be held, so only look whether the microphone opens.
+            async _checkMic() {
+                try {
+                    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+                    stream.getTracks().forEach((t) => t.stop());
+                    TranscriptPanel.addNote('The microphone works now. Hold the button and speak.', { key: 'speech' });
+                } catch (e) {
+                    this.micProblem(window.OwnerNotice.micKind(e) || 'unknown', 'ptt');
                 }
             },
 
@@ -8000,7 +8194,7 @@ connectAiradio();
                     this.mediaRecorder.start(100);
                 } catch (error) {
                     console.error('Audio capture error:', error);
-                    this.callbacks.onError('Microphone access denied');
+                    this.callbacks.onMicProblem?.(window.OwnerNotice?.micKind(error) || 'unknown');
                 }
             }
 
@@ -8457,13 +8651,17 @@ connectAiradio();
         // ===== WAKE WORD TOGGLE FUNCTION =====
         // Global function for wake button onclick
         window.toggleWakeWord = async function() {
-            if (!window.wakeDetector) return;
-            if (window.PTTButton?.pttMode) return; // wake word blocked while PTT is active
+            const detector = window.wakeDetector;
+            if (!detector) return;
+            if (window.PTTButton?.pttMode) return ModeManager.wakeBlocked(); // blocked while PTT is active
+            if (detector.isSupported?.() === false) return ModeManager.micProblem('unsupported', 'wake');
+            const turnOn = !detector.isListening;
 
             const wakeButton = document.getElementById('wake-button');
             // The user's choice wins over a push-audio pause.
             ModeManager.clawdbotMode?._pushWake?.takeOver();
             const isListening = await window.wakeDetector.toggle();
+            if (turnOn && !isListening) ModeManager.micProblem('refused', 'wake');
 
             if (isListening) {
                 wakeButton.classList.add('listening');
@@ -8562,6 +8760,7 @@ connectAiradio();
 
             // Attach shared STT to ModeManager (was initialized early without it)
             ModeManager.clawdbotMode.stt = voiceConversation.stt;
+            ModeManager.clawdbotMode.watchSpeech();
 
             // Proactive push channel — open it now, in every voice mode.
             // Background-job results land here the moment they finish. It used to
@@ -8647,8 +8846,7 @@ connectAiradio();
                     wakeButton.classList.add('active');
                     setTimeout(() => { callButton.classList.remove('auto-triggered'); }, 500);
 
-                    ModeManager.toggleVoice();
-                    UIModule.setCallButtonState('connected');
+                    ModeManager.toggleVoice();   // lights the button, and puts it out again if the call cannot start
                 };
 
                 // Sync button visual state with detector state
@@ -8786,8 +8984,8 @@ connectAiradio();
             if (_callBtn) {
                 _callBtn.removeAttribute('onclick');
                 _callBtn.addEventListener('click', async () => {
-                    // If already listening, toggle off via ModeManager — no need to identify
-                    if (ModeManager.clawdbotMode?.stt?.isListening) {
+                    // If a call is on, toggle off via ModeManager — no need to identify
+                    if (ModeManager.inCall()) {
                         ModeManager.toggleVoice();
                         return;
                     }
@@ -10574,6 +10772,51 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                 if (this.messages) this.messages.innerHTML = '';
             },
 
+            // A line from the app itself: neither the owner nor the assistant said it. Shown, never spoken.
+            //   open     he has to do something: open the transcript for it, once. Otherwise only the dot lights up.
+            //   key      a newer line with the same key takes the place of the older one
+            //   actions  [{ label, run, primary }]: buttons. The first tap takes the line away, so nothing is
+            //            sent twice.
+            addNote(text, { open = false, key = '', actions = [] } = {}) {
+                if (!this.messages || !text) return null;
+                if (key) this.dropNote(key);
+                const note = document.createElement('div');
+                note.className = `tp-note${open ? ' needs-you' : ''}`;
+                note.setAttribute('role', open ? 'alert' : 'status');
+                note._noteKey = key;
+                const line = document.createElement('div');
+                line.className = 'tp-note-text';
+                line.textContent = text;
+                note.appendChild(line);
+                if (actions.length) {
+                    const row = document.createElement('div');
+                    row.className = 'tp-note-actions';
+                    actions.forEach((a) => {
+                        const b = document.createElement('button');
+                        b.type = 'button';
+                        b.className = `owner-btn${a.primary ? ' primary' : ''}`;
+                        b.textContent = a.label;
+                        b.addEventListener('click', () => {
+                            if (note._used) return;
+                            note._used = true;
+                            note.remove();
+                            a.run();
+                        });
+                        row.appendChild(b);
+                    });
+                    note.appendChild(row);
+                }
+                this.messages.appendChild(note);
+                if (open && !this.isVisible) this.show();
+                else if (!this.isVisible && this.unreadDot) this.unreadDot.style.display = 'block';
+                this.messages.scrollTop = this.messages.scrollHeight;
+                return note;
+            },
+
+            dropNote(key) {
+                Array.from(this.messages?.children || []).filter((m) => m._noteKey === key).forEach((m) => m.remove());
+            },
+
             showThinking() {
                 if (!this.messages) return;
                 this.removeThinking();
@@ -10689,10 +10932,27 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                             if (this.messages) this.messages.scrollTop = this.messages.scrollHeight;
                         }
                     }
+                    // Nothing was said in it: an empty bubble does not stay.
+                    if (!(this._streamingEl.querySelector('.tp-text')?.textContent || '').trim()) this._streamingEl.remove();
                     this._streamingEl = null;
                 } else if (text) {
                     this.addMessage('assistant', text);
                 }
+            },
+
+            // The answer broke off. What is on the screen stays, with the line under it; without any text the
+            // bubble goes. Answers whether some of the answer could be read.
+            breakOff(line = null) {
+                const open = this._streamingEl;
+                const partly = !!(open && (open.querySelector('.tp-text')?.textContent || '').trim());
+                if (open) this.finalizeStreaming(partly ? line : null);
+                return partly;
+            },
+
+            // The turn is over, however it ended: no dots and no empty bubble stay behind.
+            endTurn() {
+                this.removeThinking();
+                this.breakOff();
             },
 
             // --- Text input + file upload ---
@@ -10830,11 +11090,11 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                         if (data.response) {
                             this.addMessage('assistant', data.response);
                         } else {
-                            this.addMessage('assistant', 'No response received. Try starting a call first.');
+                            throw new Error('empty answer');
                         }
                     } catch (err) {
                         console.error('[TranscriptPanel] Direct send failed:', err);
-                        this.addMessage('assistant', 'Failed to send — try starting a call first.');
+                        this.addNote('Your message was not answered. Please send it again.', { open: true });
                     }
                 }
             },
@@ -11417,7 +11677,10 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                         if (!stt.isListening) {
                             this._listenStartedSTT = true;
                             stt.start().then(ok => {
-                                if (ok) console.log('ListenMode: mic started');
+                                if (ok) { console.log('ListenMode: mic started'); return; }
+                                // A refused microphone was already said (_onSpeechError went back to normal mode).
+                                if (this.currentMode !== 'listen' || window.PTTButton?.pttMode) return;
+                                ModeManager.micProblem(ModeManager._noSpeechHere(stt) ? 'unsupported' : 'unknown', 'listen');
                             });
                         } else {
                             this._listenStartedSTT = false;
@@ -11787,8 +12050,13 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
             },
 
             _activateMic() {
-                this.button.classList.add('holding');
                 const stt = this._getSTT();
+                if (stt?.isSupported?.() === false) {
+                    // Holding the button would do nothing at all in this browser: say so.
+                    ModeManager.micProblem('unsupported', 'ptt');
+                    return;
+                }
+                this.button.classList.add('holding');
                 if (!stt) return;
 
                 // ⚡ PTT interrupt: if TTS is playing, kill it immediately

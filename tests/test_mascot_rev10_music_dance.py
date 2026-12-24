@@ -112,7 +112,7 @@ def test_the_mouth_opens_as_far_as_he_speaks_loud():
 def test_cache_busters_and_hooks_wired():
     idx = INDEX_HTML.read_text(encoding="utf-8")
     assert "src/face/MascotFullFace.js?v=18" in idx
-    assert "src/app.js?v=43" in idx
+    assert "src/app.js?v=44" in idx
 
     sw_src = SW_JS.read_text(encoding="utf-8")
     assert "const VERSION = 'v4';" in sw_src

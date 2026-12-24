@@ -67,6 +67,11 @@ tests/js/canvas-own-pages-only.test.js covers who may talk with the app through 
 an outside website too: only our own pages get the sign-in pass, and only they can ask the app for something. The
 test fails on an app.js without the change.
 
+tests/js/owner-problems-are-said.test.js covers what the app says when something does not work: a refused or
+missing microphone, an answer that does not come, a sign-in that could not be checked. It runs the real
+conversation class, mode manager, transcript and buttons over a small page (app-harness.js, mini-dom.js). It fails
+on an app.js without the change.
+
 Skips only when node is absent, and the skip is visible in pytest output. CI (ubuntu-latest)
 always has node.
 """
@@ -105,6 +110,7 @@ JS_TESTS = Path(__file__).resolve().parent / "js"
     "create-connector.test.js",
     "find-app.test.js",
     "interject-not-delivered.test.js",
+    "owner-problems-are-said.test.js",
 ])
 def test_js_regression_suite(name: str) -> None:
     node = shutil.which("node")
