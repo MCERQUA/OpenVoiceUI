@@ -76,6 +76,16 @@ check('before the first word the transcript says what to do', () => {
     assert.equal(page().getElementById('transcript-messages').innerHTML, '', 'not empty: the line would not show');
 });
 
+check('the button that stops the voice is red, whatever colours he has chosen', () => {
+    // as strong as a selector: ids first, then classes and attributes, then tags
+    const weight = (s) => [(s.match(/#[\w-]+/g) || []).length, (s.match(/\.[\w-]+|\[[^\]]*\]/g) || []).length, (s.match(/(^|\s)[a-z][\w-]*/g) || []).length];
+    const rules = [...css().matchAll(/([^{}]+)\{([^{}]*)\}/g)].map(([, s, body]) => [s.trim(), body]).filter(([, body]) => /background:/.test(body));
+    const [mine] = rules.find(([s, body]) => /stop-button/.test(s) && /239, 68, 68/.test(body));
+    const theme = rules.map(([s]) => s.split(',')).flat().map((s) => s.trim()).filter((s) => /data-theme-preset.*\.edge-tab$/.test(s));
+    assert.ok(theme.length, 'the theme has no such rule any more: this check can go');
+    for (const s of theme) assert.ok(weight(mine).join() > weight(s).join(), `${mine} is weaker than ${s}`);
+});
+
 // ── words ─────────────────────────────────────────────────────────────────────────────────────────────────────
 check('every side button carries a short word', () => {
     const tabs = page().querySelectorAll('.edge-tab');

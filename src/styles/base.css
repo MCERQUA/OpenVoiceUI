@@ -197,7 +197,7 @@
         }
 
         /* Active states per button type */
-        .edge-tab.stop-button { background: rgba(239, 68, 68, 0.25); border-color: rgba(239, 68, 68, 0.6); }
+        #stop-button.edge-tab { background: rgba(239, 68, 68, 0.25); border-color: rgba(239, 68, 68, 0.6); }      /* red in every colour theme */
         .edge-tab.wake-button.active { background: rgba(0, 255, 102, 0.12); border-color: rgba(0, 255, 102, 0.4); color: var(--green); box-shadow: 0 0 20px rgba(0, 255, 102, 0.3); }
         .edge-tab.wake-button.listening { background: rgba(255, 221, 0, 0.12); border-color: rgba(255, 221, 0, 0.4); color: var(--yellow); box-shadow: 0 0 20px rgba(255, 221, 0, 0.3); animation: yellow-pulse-glow 1.5s ease-in-out infinite; }
         .edge-tab.camera-button.active { background: rgba(0, 136, 255, 0.18); border-color: var(--blue-bright); }
