@@ -1383,6 +1383,23 @@ PROMISE_RE = re.compile(
 )
 
 
+def _gateway_in_charge(data):
+    """Which gateway answers this request: its own gateway_id, else the active profile's
+    adapter_config.gateway_id, else None (= openclaw). A profile that cannot be read counts as none."""
+    gateway_id = data.get('gateway_id') or None
+    if not gateway_id:
+        try:
+            from profiles.manager import get_profile_manager
+            import routes.profiles as _profiles_mod
+            _pm = get_profile_manager()
+            _ap = _pm.get_profile(_profiles_mod._active_profile_id)
+            if _ap and _ap.adapter_config:
+                gateway_id = _ap.adapter_config.get('gateway_id') or None
+        except Exception:
+            pass
+    return gateway_id
+
+
 def gateway_reports_tools(gateway_id) -> bool:
     """True only for the OpenClaw gateway, the one gateway that reports tool_count.
     A plugin gateway (comms-brain, hermes, ...) always reports 0 tools, so the
@@ -1907,18 +1924,7 @@ def _conversation_inner():
     # turns correctly. Fail-open: missing g.clerk_user_id → None.
     _clerk_user_id = getattr(g, 'clerk_user_id', None)
     agent_id = data.get('agent_id') or None  # e.g. 'default'; None = default 'main'
-    gateway_id = data.get('gateway_id') or None  # plugin gateway id; None = 'openclaw'
-    # Fall back to active profile's adapter_config.gateway_id
-    if not gateway_id:
-        try:
-            from profiles.manager import get_profile_manager
-            import routes.profiles as _profiles_mod
-            _pm = get_profile_manager()
-            _ap = _pm.get_profile(_profiles_mod._active_profile_id)
-            if _ap and _ap.adapter_config:
-                gateway_id = _ap.adapter_config.get('gateway_id') or None
-        except Exception:
-            pass
+    gateway_id = _gateway_in_charge(data)  # plugin gateway id; None = 'openclaw'
     max_response_chars = data.get('max_response_chars') or None  # profile cap, truncates at sentence boundary
     image_path = data.get('image_path') or None  # uploaded image for vision analysis
     skip_tts = data.get('skip_tts', False)  # browser extension skips TTS during task steps
@@ -4818,6 +4824,18 @@ def conversation_interject():
     lane = classify_message(message, agent_busy=True)
     session_key = get_voice_session_key()
 
+    # Steering and the fast lane below both talk to openclaw. When another gateway answers this
+    # account, neither may run: the words would reach an agent the user is not talking to. Say
+    # "not delivered"; the client then sends them as the next turn, to the right one (and that
+    # turn logs them).
+    if _gateway_in_charge(body) not in (None, 'openclaw'):
+        logger.info(
+            f"### INTERJECT [{lane}] session={session_key} action=not_delivered "
+            f"source={source} (the gateway in charge is not openclaw)"
+        )
+        return jsonify({'ok': True, 'lane': lane, 'action': 'not_delivered',
+                        'steered': False, 'delivered': False})
+
     if lane == 'context':
         # Queue alongside the current run — gateway's collect mode handles this.
         # We still send via steer because the message needs to reach the session,
@@ -4871,6 +4889,7 @@ def conversation_interject():
 
             # Collect the fast lane response (with timeout)
             _fast_text = ''
+            _fast_done = False
             _fast_start = time.time()
             while time.time() - _fast_start < 15:
                 try:
@@ -4880,9 +4899,19 @@ def conversation_interject():
                     elif ev.get('type') == 'text_done':
                         if ev.get('response'):
                             _fast_text = ev['response']
+                        _fast_done = True
                         break
                 except Exception:
                     continue
+
+            # No answer (empty, or not finished in time): say so, or the words are lost.
+            if not _fast_done or not _fast_text.strip():
+                logger.info(
+                    f"### INTERJECT [fast_lane] session={fast_session_key} action=not_delivered "
+                    f"source={source} ({'empty answer' if _fast_done else 'timed out'})"
+                )
+                return jsonify({'ok': True, 'lane': 'fast_lane', 'action': 'not_delivered',
+                                'response': None, 'steered': False, 'delivered': False})
 
             action = 'fast_lane'
             logger.info(

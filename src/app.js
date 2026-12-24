@@ -7184,6 +7184,15 @@ connectAiradio();
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ message: transcript, source: 'voice-handleUserTranscript' }),
                         }).then(r => r.json()).then(data => {
+                            // delivered:false = the server handed it to nobody. Send it as the next
+                            // turn once this stream is closed; it is already on screen.
+                            if (data && data.delivered === false) {
+                                const send = () => this._fetchAbortController
+                                    ? setTimeout(send, 300)
+                                    : ModeManager?.clawdbotMode?._queueAfterRun(transcript, { skipDisplay: true });
+                                send();
+                                return;
+                            }
                             const lane = data.lane || 'context';
                             const labels = { context: 'Note', steer: 'Steering', fast_lane: 'Quick' };
                             ActionConsole.addEntry('system', `${labels[lane]}: "${transcript.substring(0, 60)}"`);
