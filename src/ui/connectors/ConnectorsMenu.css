@@ -1424,3 +1424,212 @@ a.cc-btn {
         width: 100%;
     }
 }
+
+/* Search apps (FindApp.js): the field at "Add a connector", and the box it opens */
+.cm-find-field {
+    flex: none;
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 44px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 11px;
+    border: 1px solid #2e3650;
+    border-radius: 10px;
+    background: #0b0e17;
+    color: #94a3b8;
+    font-size: 13px;
+    text-align: left;
+    cursor: text;
+}
+
+.cm-find-field:hover,
+.cm-find-field:focus-visible {
+    border-color: #3b82f6;
+}
+
+.cm-finder-backdrop {
+    z-index: 10022;
+}
+
+.cm-finder {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 560px;
+    height: min(84vh, 640px);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    background: #101421;
+    border: 1px solid #2f3854;
+    border-radius: 16px;
+    box-shadow: 0 28px 80px rgba(0, 0, 0, 0.72);
+}
+
+.cm-finder-head {
+    display: flex;
+    gap: 8px;
+    padding: 10px 12px;
+    border-bottom: 1px solid #242b42;
+    background: #151a2a;
+}
+
+.cm-find-input {
+    flex: 1;
+    min-width: 0;
+    min-height: 44px;
+    padding: 0 12px;
+    border: 1px solid #2e3650;
+    border-radius: 9px;
+    background: #0b0e17;
+    color: #edf0f7;
+    font-size: 16px; /* below 16px a phone zooms the page on focus */
+}
+
+.cm-find-input:focus {
+    outline: 2px solid #3b82f6;
+    outline-offset: 1px;
+}
+
+.cm-finder-head .cm-close-btn {
+    flex: none;
+    width: 44px;
+    height: 44px;
+}
+
+.cm-finder-body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 10px 12px 18px;
+}
+
+.cm-finder-body > * {
+    flex: none;
+}
+
+.cm-finder-body .cm-btn {
+    min-height: 44px;
+    justify-content: center;
+}
+
+.cm-find-back {
+    align-self: flex-start;
+}
+
+.cm-find-title {
+    margin: 0;
+    font-size: 19px;
+    overflow-wrap: anywhere;
+    outline: none;
+}
+
+.cm-find-head {
+    color: #ffffff;
+}
+
+.cm-find-count {
+    margin: 0;
+    font-size: 12px;
+    color: #94a3b8;
+}
+
+.cm-find-list {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.cm-find-row {
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 52px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 8px;
+    border: none;
+    border-radius: 10px;
+    background: none;
+    color: #edf0f7;
+    text-align: left;
+    cursor: pointer;
+}
+
+.cm-find-row:hover {
+    background: #1e253b;
+}
+
+.cm-find-row:focus-visible {
+    background: #1e253b;
+    outline: 2px solid #3b82f6;
+    outline-offset: -2px;
+}
+
+.cm-find-text {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+}
+
+.cm-find-name {
+    font-size: 14px;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+}
+
+.cm-find-line {
+    font-size: 12px;
+    line-height: 1.35;
+    color: #94a3b8;
+}
+
+.cm-find-state {
+    flex: none;
+    max-width: 92px;
+    padding: 2px 8px;
+    border: 1px solid #303a57;
+    border-radius: 999px;
+    background: #1e253b;
+    color: #94a3b8;
+    font-size: 10.5px;
+    font-weight: 600;
+    line-height: 1.3;
+    text-align: center;
+}
+
+.cm-find-state.ready,
+.cm-find-state.mine {
+    border-color: rgba(59, 130, 246, 0.55);
+    background: rgba(59, 130, 246, 0.16);
+    color: #93c5fd;
+}
+
+.cc-steps {
+    margin: 0;
+    padding-left: 22px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+.cc-steps li {
+    margin-bottom: 4px;
+}
+
+@media (max-width: 760px) {
+    .cm-finder-backdrop {
+        padding: 0;
+    }
+    .cm-finder {
+        max-width: none;
+        height: 100%;
+        border: none;
+        border-radius: 0;
+    }
+}

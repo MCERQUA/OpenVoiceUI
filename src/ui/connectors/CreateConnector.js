@@ -63,6 +63,18 @@
 
         const list = (actions) => '<ul class="cc-can">' + actions.map((a) => '<li>' + esc(a.description) + '</li>').join('') + '</ul>';
 
+        /** "1. Get your key". A connector out of the app list (card.listed) has its steps as a list. */
+        function getKeyHtml(card) {
+            const docs = safeExternalUrl(card.docs_url);
+            const listed = card.listed;
+            const steps = listed
+                ? '<ol class="cc-steps">' + (listed.steps || []).map((s) => '<li>' + esc(s) + '</li>').join('') + '</ol>' +
+                    (listed.note ? '<div class="cm-notice warn">' + esc(listed.note) + '</div>' : '')
+                : '<p>' + esc(card.key_help) + '</p>';
+            return '<div class="cc-step"><strong>1. Get your key</strong>' + steps +
+                (docs ? '<a class="cm-btn cc-btn" href="' + esc(docs) + '" target="_blank" rel="noopener noreferrer">Open the help page</a>' : '') + '</div>';
+        }
+
         /** What the owner has to know before typing a key, in the order they need it. The rest is in detailsHtml. */
         function cardHtml(item) {
             const card = item.custom.card;
@@ -75,8 +87,11 @@
                 html += '<div class="cm-notice">This is a new version of ' + esc(item.custom.replaces) + '. The one you have keeps working until this one works.</div>';
             }
             html += '<p class="cc-lead">' + esc(card.summary) + '</p>' +
-                '<div class="cm-notice"><strong>Your agent made this.</strong> It says: ' + esc(card.why) +
-                (card.kind === 'login' ? '' : '<br>Not something you asked for? Do not enter a key.') + '</div>';
+                (card.listed
+                    ? '<div class="cm-notice"><strong>From the app list.</strong> Its address and test were read from the vendor\'s own pages on ' +
+                        esc(card.listed.checked) + '. Nobody has tried them with your account. Not something you want? Do not enter a key.</div>'
+                    : '<div class="cm-notice"><strong>Your agent made this.</strong> It says: ' + esc(card.why) +
+                        (card.kind === 'login' ? '' : '<br>Not something you asked for? Do not enter a key.') + '</div>');
             if (card.kind === 'login') {
                 return html + '<div class="cm-notice warn"><strong>Needs a login, not available yet.</strong> There is nothing for you to do. It stays in your list.</div>';
             }
@@ -99,7 +114,7 @@
             const test = card.test || {};
             return '<details class="cc-details" data-cc-details="1"><summary>Details</summary>' +
                 line('App address:', esc(card.host)) +
-                (item.custom.state === 'ready' ? line('Why your agent made this:', esc(card.why)) : '') +
+                (item.custom.state === 'ready' && !card.listed ? line('Why your agent made this:', esc(card.why)) : '') +
                 (card.kind === 'login' ? '' :
                     line('How the key is sent:', esc(card.auth_words)) + line('Note:', esc(card.auth_reason)) +
                     line('Also sent every time:', pairs(card.headers)) +
@@ -148,14 +163,12 @@
         /** `share`: what the owner last ticked, when the card is drawn again. */
         function formHtml(item, label, busy, promise, share) {
             const card = item.custom.card;
-            const docs = safeExternalUrl(card.docs_url);
             const field = (name, text, type) => '<label class="cc-field"><span>' + text + '</span>' +
                 '<input type="' + type + '" data-cc-input="' + name + '" autocomplete="' + (type === 'password' ? 'new-password' : 'off') +
                 '" autocapitalize="off" spellcheck="false" maxlength="8192"' + (busy ? ' disabled' : '') + '></label>';
             // No name attributes and method post: a form sent by accident carries nothing.
             return '<form class="cc-form" method="post" data-cc-form="' + esc(item.id) + '" data-cc-digest="' + esc(card.digest) + '">' +
-                '<div class="cc-step"><strong>1. Get your key</strong><p>' + esc(card.key_help) + '</p>' +
-                (docs ? '<a class="cm-btn cc-btn" href="' + esc(docs) + '" target="_blank" rel="noopener noreferrer">Open the help page</a>' : '') + '</div>' +
+                getKeyHtml(card) +
                 '<div class="cc-step"><strong>2. Paste it here</strong>' +
                 (card.auth_type === 'basic' ? field('username', 'User name', 'text') + field('key', 'Password', 'password') : field('key', 'Your key', 'password')) +
                 shareBox('data-cc-input="share"', share === undefined ? item.custom.share === true : share, busy) +
@@ -189,13 +202,13 @@
                 (on ? '<p class="cc-small">Switching the connector off also takes this back.</p>' : '');
         }
 
-        return { verdictHtml, cardHtml, detailsHtml, keyPageHtml, blockedHtml, shareSwitch, formHtml, takeForm, writeSwitch, list };
+        return { verdictHtml, cardHtml, detailsHtml, keyPageHtml, blockedHtml, shareSwitch, formHtml, getKeyHtml, takeForm, writeSwitch, list };
     })();
 
     function extend(ctrl, deps) {
         const { win, doc } = deps;
         const esc = escapeHtml;
-        const { verdictHtml, cardHtml, detailsHtml, keyPageHtml, blockedHtml, shareSwitch, formHtml, takeForm, writeSwitch } = views;
+        const { verdictHtml, cardHtml, detailsHtml, keyPageHtml, blockedHtml, shareSwitch, formHtml, getKeyHtml, takeForm, writeSwitch } = views;
         const IN_APP = 'Your key is stored encrypted. Never type it into the chat.';
 
         const act = (item, what, label, cls) => '<button type="button" class="cm-btn cc-btn ' + (cls || '') + '" data-cc-act="' + what +
@@ -227,8 +240,8 @@
                 return true;
             },
 
-            startCreate() {
-                return this._ccSay(ASK_TEXT, ASK_NOTE);
+            startCreate(appName) {
+                return this._ccSay(appName ? 'I want to connect ' + appName + '. Please walk me through it.' : ASK_TEXT, ASK_NOTE);
             },
 
             // --- the agent's [CONNECTOR:id] tag ------------------------------------------
@@ -354,7 +367,7 @@
                 const help = act(item, 'help', 'Ask your agent for help');
                 if (c.state !== 'ready') {
                     return error + verdictHtml(c.card.verdict) + cardHtml(item) +
-                        (blockedHtml(item) || (c.key_page ? keyPageHtml(item, 'Check and enter key', 'primary cc-wide') : formHtml(item, 'Connect', busy, IN_APP))) +
+                        (blockedHtml(item) || (c.key_page ? (c.card.listed ? getKeyHtml(c.card) : '') + keyPageHtml(item, 'Check and enter key', 'primary cc-wide') : formHtml(item, 'Connect', busy, IN_APP))) +
                         help + detailsHtml(item);
                 }
                 const editing = this._ccEditKey === item.id;

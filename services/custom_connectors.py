@@ -60,6 +60,7 @@ from urllib.parse import quote, unquote, urlparse
 import requests
 from urllib3.exceptions import NewConnectionError
 
+from services import app_directory as _directory
 from services import connector_recipes as _recipes
 from services import mcp_connectors_proxy as _proxy
 
@@ -501,8 +502,11 @@ def _new_id(name: str, records: dict) -> str:
     return cid
 
 
-def save_draft(tenant: str, body: Any) -> dict:
-    """The one thing the agent can write. A confirmed connector is never touched by it."""
+def save_draft(tenant: str, body: Any, listed: Optional[dict] = None) -> dict:
+    """The one thing the agent can write. A confirmed connector is never touched by it.
+
+    `listed` is only passed by routes/app_directory.py, with a definition out of the app list: the card then
+    says that instead of "your agent made this". An agent's later draft is a new record without the mark."""
     definition = normalize_definition(body)
     why = _text(body.get('why'), 'why (what the owner asked you for, in one sentence)', 200)
     login = definition['kind'] == 'login'
@@ -517,6 +521,10 @@ def save_draft(tenant: str, body: Any) -> dict:
             same = [k for k, r in live.items() if r['definition']['name'].lower() == definition['name'].lower()]
             cid = min(same, key=lambda k: bool(live[k].get('confirmed_at')), default=None)
         replaces = None
+        if listed:          # an app that is connected already is opened, not made a second time
+            used = next((k for k, r in live.items() if r.get('confirmed_at') and r['definition']['host'] == definition['host']), None)
+            if used:
+                return {'id': used, 'state': 'unchanged'}
         if cid and live[cid].get('confirmed_at'):
             if live[cid]['definition'] == definition:
                 return {'id': cid, 'state': 'unchanged'}
@@ -534,10 +542,11 @@ def save_draft(tenant: str, body: Any) -> dict:
         # draft. Later corrections do not make it look as if nothing had moved.
         before = old.get('moved_from') or _way((records.get(replaces or '') or old).get('definition') or definition)
         records[cid] = {
-            'definition': definition, 'why': why, 'moved_from': before if before != _way(definition) else '',
+            'definition': definition, 'why': why, 'moved_from': before if before != _way(definition) and not listed else '',
             'saved_at': _proxy._now_iso(), 'replaces': old.get('replaces') or replaces, 'verdict': None,
             'passed_at': None, 'confirmed_at': None, 'removed_at': None,
             **({'share': old['share']} if 'share' in old else {}),     # kept, never taken from the draft
+            **({'listed': listed} if listed else {}),
         }
         _write(tenant, records)
     return {'id': cid, 'state': 'login' if login else 'draft'}
@@ -815,7 +824,7 @@ def run_test(definition: dict, secret: str, http_override=None) -> dict:
         return verdict(FAIL, f'{host} could not be found as a public address, so the key was not sent.')
     except UpstreamError as exc:
         return verdict(CANNOT_TELL, f'Cannot tell yet. {exc}')
-    if status in (401, 403):
+    if status in (401, 403) or status in _directory.refused_codes(definition):
         return verdict(FAIL, f'{host} refused this key.', status)
     if not 200 <= status < 300:
         return verdict(CANNOT_TELL, f'Cannot tell yet: {host} answered the test with code {status}, '
@@ -880,6 +889,8 @@ def _say_no_locked(tenant: str, records: dict, ids: list) -> None:
             raise ConnectorActionError('not_writable', 'Your choice could not be saved. Please try again.', 503)
     for cid in ids:
         records[cid]['share'] = False
+        if records[cid].get('confirmed_at'):     # a draft never worked, so it takes no note with it
+            _directory.note_worked(tenant, records[cid]['definition'], False)
     _write(tenant, records)
 
 
@@ -904,6 +915,7 @@ def _write_recipe(tenant: str, cid: str, definition: dict, result: dict) -> None
                 site = os.getenv('DOMAIN', '').split('.')[0]
                 _save_recipe(path, _recipes.build(definition, [tenant, site, user, *re.split(r'[^A-Za-z0-9]+', user)],
                                                   [raw.get('access_token', ''), raw.get('basic_password', '')]))
+                _directory.note_worked(tenant, definition)
     except Exception as exc:  # noqa: BLE001
         logger.error('custom_connectors: recipe not written (%s)', exc.__class__.__name__)
 
@@ -1061,6 +1073,8 @@ def remove(tenant: str, cid: str) -> dict:
         record = _live(records, cid)
         _take_back_locked(tenant, cid, 'removed')     # offers nothing any more
         record['removed_at'] = _proxy._now_iso()
+        if record.get('confirmed_at'):
+            _directory.note_worked(tenant, record['definition'], False)
         _write(tenant, records)
     take_back_writing(tenant, cid)
     _notify(tenant, cid, 'custom_connector_removed')
@@ -1108,7 +1122,8 @@ def _card(record: dict) -> dict:
     out = {'kind': d['kind'], 'name': d['name'], 'summary': d['summary'], 'host': d['host'], 'docs_url': d['docs_url'],
            'digest': digest(d), 'verdict': record.get('verdict'), 'why': str(record.get('why') or ''),
            'moved_from': str(record.get('moved_from') or ''),
-           'docs_elsewhere': _recipes.vendor_domain(urlparse(d['docs_url']).hostname or '') != _recipes.vendor_domain(d['host'])}
+           'listed': record.get('listed') or None,
+           'docs_elsewhere': not _recipes.docs_belong(urlparse(d['docs_url']).hostname or '', _recipes.vendor_domain(d['host']))}
     if d['kind'] == 'key':
         out.update(
             auth_type=d['auth']['type'], auth_words=_auth_words(d), auth_reason=d['auth'].get('reason', ''),
