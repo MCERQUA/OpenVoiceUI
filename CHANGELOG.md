@@ -7,6 +7,8 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 ## [Unreleased]
 
+- The app and the Hub open faster the second time: the browser keeps their scripts and styles and only asks
+  whether they changed; the Hub's files are also sent compressed. A new version still arrives at the first visit.
 - Music: your own songs play after Spotify, SoundCloud or Bandcamp; "play it" plays the new song also when an older one
   has its title; a later command wins over an earlier one; a message sent afterwards can start music, in one window only;
   and when nothing can be heard the screen says why.

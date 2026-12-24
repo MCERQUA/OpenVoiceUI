@@ -34,6 +34,7 @@ static_files_bp = Blueprint('static_files', __name__)
 # Paths
 # ---------------------------------------------------------------------------
 
+from services import own_files
 from services.paths import APP_ROOT, SOUNDS_DIR, UPLOADS_DIR, KNOWN_FACES_DIR, STATIC_DIR
 from services.safe_open import Anchored, UnsafePath, send_file_beneath  # noqa: F401 (re-exported)
 from services.safe_open import atomic_write_beneath, lstat_beneath, read_beneath, rel_under
@@ -1732,6 +1733,10 @@ def serve_upload(filename):
     return resp
 
 
+# What under src/ is a program file of the image. The pages there (.html) and anything else stay uncached.
+_SRC_KEPT = frozenset({'.js', '.mjs', '.css', '.json', '.svg', '.woff2', '.glb'})
+
+
 @static_files_bp.route('/src/<path:filepath>')
 def serve_src(filepath):
     """Serve frontend source files (JS, CSS modules)"""
@@ -1750,7 +1755,11 @@ def serve_src(filepath):
         '.glb': 'model/gltf-binary',   # the 3D character face's model (src/face/mascot/)
         '.woff2': 'font/woff2',        # the admin panel's own fonts (src/fonts/)
     }
-    mime_type = mime_types.get(src_path.suffix.lower(), 'text/plain')
+    suffix = src_path.suffix.lower()
+    mime_type = mime_types.get(suffix, 'text/plain')
+    if suffix in _SRC_KEPT and src_path.is_file():
+        # The app's own program files: the browser keeps them and asks each time (services/own_files.py).
+        return own_files.send_kept(src_path.read_bytes(), mime_type, src_path.name)
     resp = send_file(src_path, mimetype=mime_type)
     resp.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
     return resp
