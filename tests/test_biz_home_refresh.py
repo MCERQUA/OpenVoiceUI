@@ -53,8 +53,18 @@ STATE = {'tenant': 'tenant-a', 'tpl_vars': {'CITY': 'Sampleton'}, 'modules': [{'
                                  client_title='New flyer')]}]}
 
 
+def _marked(item, source='agent', before='in_progress'):
+    return {'item': item, 'from': before, 'to': 'done', 'source': source, 'at': STAMP}
+
+
+# the step log: what our agent marked done
+HISTORY = {'tenant': 'tenant-a', 'events': [_marked(i) for i in
+                                            ('m2.old', 'm2.mine', 'm2.blank', 'm2.gap', 'm2.city', 'dyn.a')]}
+
+
 @pytest.fixture()
 def sources(platform):
+    platform.extra['/api/course/item-history'] = HISTORY
     platform.extra['/api/course/state'] = STATE
     platform.extra.update({'/api/course/next': COURSE, '/api/websites/available': SITES})
     platform.ads.update(_ads_live())
@@ -210,10 +220,41 @@ def test_home_keeps_only_finished_work_by_name(client, owner, env, sources):
 
 @pytest.mark.parametrize('state', [dict(STATE, tenant='tenant-b'), 'not a course',
                                    dict(STATE, modules=[{'items': [{'tenant': 'tenant-b'}]}])])
-def test_steps_that_cannot_be_trusted_keep_the_last_good_update(client, owner, env, sources, state):
+def test_steps_that_cannot_be_trusted_keep_the_last_list(client, owner, env, sources, state):
     client.get(HOME)
     assert _refresh()[1]['course'] == 'written'
-    good = _envelopes(env)['hub.snapshot.v1.course']
+    good = _finished(env)
     sources.extra['/api/course/state'] = state
-    assert _refresh()[1]['course'].startswith('kept:')
-    assert _envelopes(env)['hub.snapshot.v1.course'] == good
+    assert _refresh()[1]['course'] == 'written'
+    assert good and _finished(env) == good
+
+
+def _finished(env):
+    return json.loads(_envelopes(env)['hub.snapshot.v1.course'])['payload']['next']['recent_events']
+
+
+@pytest.mark.parametrize('broken', ['/api/course/state', '/api/course/item-history'])
+def test_a_failed_step_read_does_not_stop_the_plan_update(client, owner, env, sources, broken):
+    from services.biz import home_refresh
+    client.get(HOME)
+    assert _refresh()[1]['course'] == 'written'
+    before = _finished(env)
+    getattr(home_refresh, '_OURS', {}).clear()
+    changed = json.loads(json.dumps(COURSE))
+    changed['progress']['overall_pct'] = 55.5
+    sources.extra['/api/course/next'] = changed
+    sources.extra[broken] = {'tenant': 'tenant-b'}                  # not an answer we may use
+    assert _refresh()[1]['course'] == 'written'
+    course = json.loads(_envelopes(env)['hub.snapshot.v1.course'])['payload']
+    assert course['next']['progress']['overall_pct'] == 55.5       # the plan itself moved on
+    assert before and course['next']['recent_events'] == before
+
+
+def test_a_step_found_already_done_is_not_called_our_work(client, owner, env, sources):
+    sources.extra['/api/course/item-history'] = {'tenant': 'tenant-a', 'events': [
+        _marked('m2.old', source='sync', before='queued'),          # found on their own website
+        _marked('m2.city', before='done'),                          # noted again after it was found
+        _marked('dyn.a')]}
+    client.get(HOME)
+    assert _refresh()[1]['course'] == 'written'
+    assert [e['title'] for e in _finished(env)] == ['New flyer']

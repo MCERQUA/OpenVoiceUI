@@ -443,6 +443,16 @@ def test_a_ticket_list_that_cannot_be_trusted_is_unknown_not_zero(client, owner,
     assert support['state'] == 'unreachable' and support['verdict'] == 'unknown' and support['counts'] == {}
 
 
+@pytest.mark.parametrize('raw', [b'{"schema": "feed-inbound/1", "title": "\xff\xfe"}', b'[' * 200000],
+                         ids=['not-utf8', 'nested-too-deep'])
+def test_a_broken_ticket_file_never_takes_home_down(client, owner, env, platform, raw):
+    inbound = env['a'] / 'feed-inbound'
+    inbound.mkdir(parents=True, exist_ok=True)
+    (inbound / 'support-tickets.json').write_bytes(raw)
+    support = _get(client)['support']
+    assert support['state'] == 'unreachable' and support['verdict'] == 'unknown' and support['counts'] == {}
+
+
 def test_home_says_what_the_menu_needs_to_know(client, owner, env, platform):
     sections = _get(client)
     assert sections['money']['counts']['cost_entries'] == 0 and sections['money']['counts']['tax_filings'] == 0
