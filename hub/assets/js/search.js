@@ -21,7 +21,7 @@ export function withLoadedLeads(data, loaded = []) {
   return { data: added.length ? { ...data, leads: [...(data?.leads || []), ...added] } : data, added: added.length };
 }
 
-/** What to say under an empty result when the business has more leads than the search looks at, else ''. */
+/** What to say with the results when the business has more leads than the search looks at, else ''. */
 export function leadSearchNote(data, added = 0) {
   const read = data?.leads?.length || 0, total = data?.counts?.total;
   if (!read || !(Number.isFinite(total) ? total > read : read >= 50)) return '';

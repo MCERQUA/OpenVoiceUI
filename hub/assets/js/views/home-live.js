@@ -14,6 +14,7 @@ import { usd } from '../money.js';
 import { todayKey } from '../dates.js';
 import { sayDay, sayAgo, sayWhen, sayAsOf } from '../say.js';
 import { phoneNumber } from '../phone-number.js';
+import { NEW_LEADS, leadsWaiting } from '../adapters.js';
 
 const DOW_NAMES = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
 const MONTH_NAMES = ['January','February','March','April','May','June','July',
@@ -292,15 +293,17 @@ export function firstName(name) {
 const asTyped = value => String(value ?? '').replace(/\s+/g, ' ').replace(/[\p{Cc}\p{Cf}]/gu, '').trim().slice(0, 80);
 
 function leadsBlock(hub, sec, newest) {
-  const n = count(sec, 'new');
+  const counted = count(sec, 'new');
+  const n = leadsWaiting(counted, newest);
+  const unanswered = newest?.ok ? (newest.data.recent || []).filter(l => !l.outcome) : [];
   const see = label => `<a class="btn btn--ghost" href="#/customers/leads">${icon('contact_phone')}${esc(label)}</a>`;
   let body, action = null;
   // an old zero is not "none waiting": say when it was counted
   const oldZero = none => `<p class="home-line">${none} as of ${esc(sayAsOf(sec.as_of) || 'the last count')}. We could not check since.</p>`;
   if (!hub.ok || sec?.state === 'unreachable' || (sec?.state === 'live' && n === null)) {
-    body = `${cannot('your new leads', hub)}<div class="home-act">${see('See leads')}</div>`;
+    body = `${cannot('your new leads', counted > 0 ? newest : hub)}<div class="home-act">${see('See leads')}</div>`;
   } else if (n > 0) {
-    const top = newest?.ok ? newest.data.recent?.[0] : null;
+    const top = unanswered[0];
     const first = top ? firstName(top.name) : null;
     const dial = top ? phoneNumber(top.phone) : null;
     const who = top ? [first, top.at ? sayDay(top.at) : sayWhen(top.when)].filter(Boolean).join(' · ') : '';
@@ -461,7 +464,7 @@ export async function fillPublishWarning(root, api) {
 export async function liveHome({ api }) {
   const hubRead = api.get('hub.summary');
   const newestRead = hubRead.then(h => (h.ok && count(h.data.sections.leads, 'new') > 0
-    ? api.get('leads.stats', { status: 'new' }) : null)).catch(() => ({ ok: false }));
+    ? api.get('leads.stats', NEW_LEADS) : null)).catch(() => ({ ok: false }));   // all of them, for their answers
   const [hub, profile, schedRes, needsRes, newest] = await Promise.all([
     hubRead,
     api.get('business.profile'),

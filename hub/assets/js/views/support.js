@@ -5,11 +5,15 @@ import { pageHead, tiles, block, empty, rows, table, pill, liveBody, note } from
 import { filterSet } from '../filters.js';
 import { shortDay } from '../dates.js';
 
-/* The titles in the ticket feed are written by agents for agents. An owner sees their own words when the feed has
-   them (owner_title), and otherwise what kind of request it is and when it was made. */
+/* A ticket is named by its subject: the owner's own words when the feed has them (owner_title), else the ticket's title.
+   A ticket with neither says what kind of request it is and when it was made. So does one whose title is the agents'
+   note to each other (a file, an address of theirs, server talk): that is no subject an owner could read. */
+const AGENT_TALK = /\b[\w-]+\.(json|html|bak|md|py|js|sh)\b|@mesh\b|\bpack:\w+|\b(postiz|oneup|endpoint)\b|\bAPI\b/i;
 const kindOf = r => (r.urgent || r.tag === 'URGENT' ? 'Urgent request' : r.tag === 'UPDATE' || r.section === 'update' ? 'Update' : 'Request');
 const titleFor = r => {
-  if (typeof r.owner_title === 'string' && r.owner_title.trim()) return r.owner_title.trim();
+  const title = String(r.title ?? '').trim();
+  const subject = String(r.owner_title ?? '').trim() || (AGENT_TALK.test(title) ? '' : title);
+  if (subject) return subject;
   const day = shortDay(r.added);
   return day ? `${kindOf(r)} from ${day}` : kindOf(r);
 };

@@ -796,6 +796,19 @@ function seoLocalGrid(raw) {
 
 /* ---------- leads ---------- */
 
+/** The read of the leads still at the stage "new", with their answers. Home, the menu badge and Customers ask for the same,
+    so it is read once. */
+export const NEW_LEADS = { status: 'new', limit: 500 };
+/** New leads still waiting: the stage's count less those marked Booked, Junk or No answer (an answer leaves the stage as
+    it is). counted = the stage's count (null = not known); newest = the read of NEW_LEADS.
+    -> a number, or null when it cannot be told: no number is better than a wrong one. */
+export function leadsWaiting(counted, newest) {
+  if (!(counted > 0)) return counted;
+  if (!newest?.ok) return null;
+  const read = newest.data.recent || [], unanswered = read.filter(l => !l.outcome).length;
+  return Math.max(counted - (read.length - unanswered), unanswered);
+}
+
 const leadWhat = l => l.service_type || (l.message ? String(l.message).slice(0, 60) : '—');
 
 function leadsStats(raws) {
@@ -808,6 +821,7 @@ function leadsStats(raws) {
     name: l.name || '—', what: leadWhat(l), when: when(l.created_at),
     phone: l.phone || '',
     at: l.created_at || '',
+    outcome: ['booked', 'junk', 'no_answer'].includes(l.outcome) ? l.outcome : null,
     source: l.form_type ? `${cap(l.form_type)} form` : sourceName(l.source_site)
   })) : [];
   return { stats, recent };
@@ -1171,7 +1185,6 @@ function takeoffAreas(raw) {
   }).filter(a => a.name || a.material || a.net_sqft !== null || a.recorded_sqft !== null || a.board_feet !== null);
   return { areas, unread: raw.length - areas.length };
 }
-
 
 function estimatesList(raws, ctx = {}) {
   const K = 'estimates.list';
@@ -2541,7 +2554,8 @@ function socSettings(raw) {
     publisher_mode: typeof s.publisher_mode === 'string' ? s.publisher_mode : 'off',
     approval_authority: typeof s.approval_authority === 'string' ? s.approval_authority : 'owner_only',
     approvers_rule: typeof s.approvers_rule === 'string' ? s.approvers_rule : 'any',
-    undo_window_min: Number.isFinite(Number(s.undo_window_min)) ? Number(s.undo_window_min) : null
+    undo_window_min: Number.isFinite(Number(s.undo_window_min)) ? Number(s.undo_window_min) : null,
+    overview_simple: s.overview_simple === true
   };
 }
 
@@ -3168,6 +3182,7 @@ function supportTickets(raw) {
       status: st,
       status_label: st === 'open' ? 'Open' : 'Closed',
       title: String(it.title || ''),
+      owner_title: String(it.owner_title || ''),
       added: String(it.added || '—') || '—',
       urgent: Boolean(it.urgent)
     };
@@ -3857,7 +3872,7 @@ export const ADAPTERS = {
   'soc.posts':          { fn: socPosts,          provides: ['posts','counts','role','total','has_data','platforms','series','approval_rate_pct','scheduled_share_pct'], unbacked: [] },
   'soc.calendar':       { fn: socCalendar,       provides: ['items','postiz_connected','has_data','scheduled_count'], unbacked: [] },
   'soc.integrations':   { fn: socIntegrations,   provides: ['connected','status','accounts','has_data'], unbacked: [] },
-  'soc.settings':       { fn: socSettings,       provides: ['exists','paused','publisher_mode','approval_authority','approvers_rule','undo_window_min'], unbacked: [] },
+  'soc.settings':       { fn: socSettings,       provides: ['exists','paused','publisher_mode','approval_authority','approvers_rule','undo_window_min','overview_simple'], unbacked: [] },
   'content.articles':   { fn: contentArticles,   provides: ['domain','articles','counts','completion_pct','stages','has_data'], unbacked: [] },
   'content.qc':         { fn: contentQc,         provides: ['total','complete','score_pct','has_data','items'], unbacked: [] },
   'content.calendar':   { fn: contentCalendar,   provides: ['items','has_data'], unbacked: [] },

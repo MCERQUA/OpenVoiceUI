@@ -17,6 +17,7 @@ import { telHref, showPhone } from '../detail-sheet.js';
 import { leadList } from './lead-list.js';
 import { getTheme } from '../theme.js';
 import { platformName } from '../post-popup.js';
+import { NEW_LEADS, leadsWaiting } from '../adapters.js';
 import { sectionTile, money, flagWords, teamWords } from './home-live.js';
 import { withBalances, invoiceCell, owedCell, invoiceState, quotesByJob, quoteMark, usd, checkAmounts } from '../money.js';
 import { zoneNote, dayText } from '../dates.js';
@@ -35,13 +36,19 @@ export const customers = {
     const [hub, crm] = await Promise.all([api.get('hub.summary'), api.get('crm.pipeline')]);
     const S = hub.ok ? hub.data.sections : {};
     const mc = S.money?.counts || {};
+    // an answered lead is not waiting: the same rule as Home and the menu badge
+    const stage = S.leads?.counts?.new, counted = S.leads?.state === 'live' && stage > 0;
+    const newest = counted ? await api.get('leads.stats', NEW_LEADS) : null;
+    const waiting = counted ? leadsWaiting(stage, newest) : stage;
+    const leadLink = { href: '#/customers/leads', label: 'Open' };
     return `
     ${pageHead({ eyebrow: 'Customers', title: 'Your customers',
       sub: 'Everyone who has reached out, everyone you have worked with, and what is in flight.',
       actions: [{ label: 'Add a customer', kind: 'primary', icon: 'person_add', create: 'customer' }] })}
     ${hub.ok ? tiles([
-      sectionTile(api, S.leads, { label: 'New leads', icon: 'contact_phone', value: S.leads?.counts?.new,
-        note: S.leads?.counts?.new > 0 ? 'Not contacted yet' : undefined, link: { href: '#/customers/leads', label: 'Open' } }),
+      counted && waiting === null ? api.unknownMetric('New leads', newest, { icon: 'contact_phone', link: leadLink })
+        : sectionTile(api, counted && waiting === 0 ? { ...S.leads, verdict: 'ok' } : S.leads, { label: 'New leads', icon: 'contact_phone',
+          value: waiting, note: waiting > 0 ? 'Not contacted yet' : counted ? 'None waiting' : undefined, link: leadLink }),
       sectionTile(api, S.customers, { label: 'Customers', icon: 'groups', value: S.customers?.counts?.customers,
         note: [flagWords('customers', S.customers), S.customers?.counts?.suppliers > 0
           && `${S.customers.counts.suppliers} supplier${S.customers.counts.suppliers === 1 ? '' : 's'} not counted`].filter(Boolean).join(' · '),

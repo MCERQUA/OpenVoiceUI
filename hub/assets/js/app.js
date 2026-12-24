@@ -23,7 +23,7 @@ import { buildSearchIndex, leadSearchNote, withLoadedLeads, filterSearchItems } 
 import { applyEmbedMode, buildFullHubUrl } from './embed.js';
 import { loadHubExtensions } from './ext.js';
 import { hydrateJbMounts } from './jb-mount.js';
-import { wireCreate, ensureAddActions, applyPendingCompose } from './create.js';
+import { wireCreate, ensureAddActions, applyPendingCompose, toast } from './create.js';
 import { hydrateCompany } from './company.js';
 import { wireLightbox } from './lightbox.js';
 import { wireRecordSheets, openLead } from './record-sheets.js';
@@ -379,14 +379,33 @@ document.addEventListener('click', async e => {
   // The same lead can be on screen twice (its row and its open panel): both show the same answer.
   const btns = [...document.querySelectorAll(`[data-lead="${id}"] button`)];
   const focused = document.activeElement === b;          // a button that is switched off loses the focus
+  // read now: the panel or the row may be gone when the server answers
+  const who = (b.closest('[data-dsheet]')?.querySelector('.spop__title')
+    || b.closest('[data-record]')?.querySelector('[data-open-row]'))?.textContent.trim();
   btns.forEach(x => { x.disabled = true; });
   const r = await api.markLeadOutcome(Number(wrap.dataset.lead), outcome);
   btns.forEach(x => { x.disabled = false; });
   if (focused && b.isConnected && (!document.activeElement || document.activeElement === document.body)) b.focus({ preventScroll: true });
   wrap.querySelector('.outcomemsg')?.remove();
-  if (!r.ok) { wrap.insertAdjacentHTML('beforeend', `<span class="outcomemsg" role="alert">Not saved: ${esc(r.error)}</span>`); return; }
+  if (!r.ok) {
+    // a lost answer is not a refusal: the server may hold the new answer
+    const lost = 'We could not tell if it was saved. Check the lead.';
+    if (wrap.isConnected) wrap.insertAdjacentHTML('beforeend', `<span class="outcomemsg" role="alert">${r.unknown ? lost : `Not saved: ${esc(r.error)}`}</span>`);
+    else {                     // the panel was closed meanwhile: said on the page, and it stays until closed
+      const word = `“${{ booked: 'Booked', junk: 'Junk', no_answer: 'No answer' }[b.dataset.outcome]}”`;
+      const what = `${outcome ? word : `taking back ${word}`}${who ? ` for ${who}` : ''}`;
+      const why = r.error.charAt(0).toUpperCase() + r.error.slice(1).replace(/\.?$/, '.');
+      toast(r.unknown ? `${what.charAt(0).toUpperCase()}${what.slice(1)}: ${lost}` : `Not saved: ${what}. ${why}`, 'bad');
+    }
+    return;
+  }
   btns.forEach(x => { const on = x.dataset.outcome === r.outcome; x.classList.toggle('is-picked', on); x.setAttribute('aria-pressed', String(on)); });
   document.dispatchEvent(new CustomEvent('jd:lead-outcome', { detail: { id, outcome: r.outcome } }));
+});
+
+/* an answered lead no longer waits: the menu's number is read again */
+document.addEventListener('jd:lead-outcome', () => {
+  if (!ADMIN) api.badges().then(b => { badges = b; redrawMenu(); }).catch(() => {});
 });
 
 /* Spam folder "Not spam" (live only): the server moves a wrongly caught lead back to Leads; the row leaves the folder only after
@@ -1682,7 +1701,9 @@ function renderCmdkResults() {
     return;
   }
   let lastCat = null;
-  cmdkResults.innerHTML = cmdkFiltered.map((it, idx) => {
+  // said above what was found too: the lead looked for may be one the search does not reach
+  const reach = searchNote ? `<p class="cmdk__note">${esc(searchNote)}</p>` : '';
+  cmdkResults.innerHTML = reach + cmdkFiltered.map((it, idx) => {
     const hdr = it.category !== lastCat
       ? `<div class="cmdk__cat">${esc(it.category)}</div>`
       : '';

@@ -12,7 +12,7 @@
    ========================================================================== */
 
 import { readCompleteList, verifyPipeline, requireOwnRows } from './complete-lists.js';
-import { normalize, ADAPTERS, buildCatalogSummary } from './adapters.js';
+import { normalize, ADAPTERS, buildCatalogSummary, NEW_LEADS, leadsWaiting } from './adapters.js';
 import { setBusinessZone, zoneUnread, browserZone } from './dates.js';
 import { signInFirst } from './ui.js';
 
@@ -115,9 +115,8 @@ export const SOURCES = {
                        needsDomain:true },
   'seo.localGrid':   { live:`${BASE}/seo/local-grid/runs`, fixture:null,               ready:'live',
                        needsDomain:true },
-  // leads.stats = the server's counts. No live page shows the newest rows from here (the Leads page reads the list
-  // itself), so the list is not read a second time.
-  'leads.stats':     { live:`${BASE}/leads/stats`,
+  // leads.stats = the server's counts + the newest rows (Home names the newest lead and calls it), test entries left out
+  'leads.stats':     { live:[`${BASE}/leads/stats`, [`${BASE}/leads`, { limit: 4, exclude_test: true }]],
                                                           fixture:'leads.json',         ready:'live' },
   'leads.list':      { live:[[`${BASE}/leads`, { all: true, limit: 500, exclude_test: true }]],
                                                           fixture:'leads-list.json',    ready:'live' },
@@ -519,6 +518,7 @@ async function getLive(key, src, params) {
     }));
     if (key === 'crm.pipeline') verifyPipeline(raws, tenant());
     if (key === 'leads.page') requireOwnRows(raws[0], raws[0]?.leads, tenant());
+    if (key === 'leads.stats') requireOwnRows(raws[1], raws[1]?.leads, tenant());
     let ctx = undefined;
     if (key === 'course.state') {
       const domInfo = await tenantDomains().catch(() => ({ domains: [] }));
@@ -703,11 +703,15 @@ export async function badges() {
     return section?.state === 'live' && !section.stale && section.verdict !== 'unknown'
       && Number.isSafeInteger(n) && n > 0 ? n : null;
   };
-  return { newLeads:count(s.leads, 'new'), yourTurn:count(s.course, 'awaiting_client') };
+  // an answered lead is not waiting: the same rule as Home and Customers, and no badge when it cannot be told
+  const stage = count(s.leads, 'new');
+  const waiting = stage && leadsWaiting(stage, await get('leads.stats', NEW_LEADS));
+  return { newLeads:waiting || null, yourTurn:count(s.course, 'awaiting_client') };
 }
 
 /** Owner marks a lead Booked / Junk / No answer (null clears a mis-click). Same-origin PUT to the platform lead store,
-    which checks the lead belongs to this business. Never throws: {ok:true, outcome} or {ok:false, error}. Live mode only. */
+    which checks the lead belongs to this business. Never throws: {ok:true, outcome} or {ok:false, error, unknown};
+    unknown = no clear answer, it may have been saved. Live mode only. */
 export const LEAD_OUTCOMES = ['booked', 'junk', 'no_answer'];
 export async function markLeadOutcome(id, outcome) {
   if (MODE !== 'live') return { ok: false, error: 'outcomes are saved only on a live business hub' };
@@ -718,12 +722,19 @@ export async function markLeadOutcome(id, outcome) {
       method: 'PUT', credentials: 'same-origin',
       headers: { Accept: 'application/json', 'Content-Type': 'application/json' }, body: JSON.stringify({ outcome })
     });
-    if (!res.ok) return { ok: false, error: whyNot(res.status), status: res.status };
+    if (!res.ok) {
+      const unknown = res.status >= 500 || res.status === 408;
+      if (unknown) revalidate();
+      return { ok: false, error: whyNot(res.status), status: res.status, unknown };
+    }
     const j = await res.json().catch(() => null);
-    if (!j || !('outcome' in j)) return { ok: false, error: 'the server did not confirm the change' };
     revalidate();   // the lead list must re-read what the server now holds
+    if (!j || !('outcome' in j)) return { ok: false, unknown: true, error: 'the server did not confirm the change' };
     return { ok: true, outcome: j.outcome };
-  } catch (e) { return { ok: false, error: 'the server could not be reached' }; }
+  } catch (e) {
+    revalidate();
+    return { ok: false, unknown: true, error: 'the server could not be reached' };
+  }
 }
 
 /* Spam folder "Not spam": POST /api/biz/v1/lead/<id>/not-spam. The server moves ONLY a spam lead back to new (anything else
