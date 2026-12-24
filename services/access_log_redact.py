@@ -1,17 +1,27 @@
 """Werkzeug access-log redaction.
 
 The Flask server logs every request line, query string included. Some routes carry
-a short-lived bearer-ish value in the query (the review-link media signature), which
-must not sit in container logs. This filter rewrites the logged request line for
-those paths to path-only. Fail-open: any error leaves the record untouched.
+in the query what must not sit in container logs: a short-lived bearer-ish value (the
+review-link media signature), or a street address or a place (the address lookups).
+This filter rewrites the logged request line for those paths to path-only.
+Fail-open: any error leaves the record untouched.
 """
 import logging
 import re
 
 # Path prefixes whose query string is never logged.
-REDACT_QUERY_PATHS = ('/api/review/v1/media',)
+REDACT_QUERY_PATHS = (
+    '/api/review/v1/media',
+    '/api/geo/census',
+    '/api/maps/geocode',
+    '/api/maps/roof',
+    '/api/maps/satellite',
+)
 
-_LINE = re.compile(r'("[A-Z]+ )(\S+?)\?\S*( HTTP/[\d.]+")')
+# The server colours the line of every answer that is not 200, so colour codes may stand before the method and
+# after the version. The query is everything up to the last " HTTP/x": decoded, it can hold odd spaces.
+# Tried at the first quote only (^[^"]*): tried everywhere, a long malformed request line stalls the server.
+_LINE = re.compile(r'^([^"]*"(?:\x1b\[\d+m)*[A-Z]+ )([^? ]+)\?.*( HTTP/[\d.]+)')
 
 
 class _RedactQuery(logging.Filter):
