@@ -235,18 +235,33 @@ async function readIntoMemory(file) {
 
 async function uploadRefs(files) {
   if (!files || !files.length) return;
+  files = [...files];   // the input is cleared below: keep our own list of what was chosen
   $('refHint').textContent = 'Uploading…';
-  const failed = [];
+  const failed = [], notSent = [];
+  let waits = 0;   // pauses in a row without one file getting through
   for (const f of files) {
     try {
       const fd = new FormData(); fd.append('file', await readIntoMemory(f), f.name);
-      const r = await fetch('/api/upload', { method: 'POST', body: fd });
-      if (!r.ok) throw new Error(f.name + ' was not uploaded (error ' + r.status + ')');
-      const d = await r.json(); if (d.filename) addRef(d.filename, d.url);
-    } catch (e) { failed.push(e.message); }
+      let r = await fetch('/api/upload', { method: 'POST', body: fd });
+      // Refused for a reason a pause can cure (sign-in being renewed, a limit, no room): try again by itself.
+      while ([401, 429, 507].includes(r.status) && waits < 3) {
+        $('refHint').textContent = 'Waiting to try ' + f.name + ' again…';
+        await new Promise(go => setTimeout(go, [5, 15, 30][waits++] * 1000));
+        r = await fetch('/api/upload', { method: 'POST', body: fd });
+      }
+      if (r.ok) { waits = 0; const d = await r.json(); if (d.filename) addRef(d.filename, d.url); }
+      else { failed.push(f.name + ': ' + ((await r.json().catch(() => ({}))).error || 'Upload failed (' + r.status + ')')); notSent.push(f); }
+    } catch (e) { failed.push(e.message.includes(f.name) ? e.message : f.name + ': ' + e.message); notSent.push(f); }
   }
   $('refUpload').value = ''; renderRefs();
-  if (failed.length) $('refHint').textContent = failed.join(' · ');
+  if (failed.length) {
+    const hint = $('refHint');
+    hint.textContent = [...new Set(failed)].join(' · ') + ' ';
+    const again = document.createElement('button');
+    again.type = 'button'; again.textContent = 'Try again'; again.style.minHeight = '44px';
+    again.onclick = () => uploadRefs(notSent);
+    hint.appendChild(again);
+  }
 }
 
 async function openPicker() {
