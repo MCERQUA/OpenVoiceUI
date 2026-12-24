@@ -1245,6 +1245,15 @@ connectAiradio();
                     }
                 });
 
+                // A file that goes missing or a line that drops while the song is on: say it.
+                for (const a of [this.audio1, this.audio2]) {
+                    a.addEventListener('error', () => {
+                        if (a !== this.audio || !this.isPlaying || !a.getAttribute('src')) return;
+                        if (this.currentPlaylist === 'spotify' || this.currentPlaylist === 'external') return;
+                        this._notStarted(this.currentMetadata || { title: this.trackName.textContent }, { name: 'NotSupportedError' });
+                    });
+                }
+
                 // Initialize timeline seek bar
                 this._initTimeline();
 
@@ -1396,27 +1405,27 @@ connectAiradio();
             // phones allow the sound to start.
             async playSong(song) {
                 this._clearExternalEmbed();
+                this._backToOwnList();
                 const playId = ++this._playId;
-                if (this.currentTrack) {
-                    this.trackHistory.push(this.currentTrack);
-                    if (this.trackHistory.length > 20) this.trackHistory.shift();
-                }
+                this._remember();
+                this.isPlaying = false;
                 this.audio.pause();
                 this.audio.src = new URL(song.url, new URL(CONFIG.serverUrl || '/', location.href)).href;
                 this.audio.volume = this.volume;
+                this.currentTrack = song.filename;
+                this.currentMetadata = { ...song, playlist: song.source };
+                this.trackName.textContent = song.title || song.filename;
                 try {
                     await this.audio.play();
                 } catch (e) {
-                    if (e.name === 'AbortError') return;
+                    if (e.name === 'AbortError' || playId !== this._playId) return;
+                    this._notStarted(this.currentMetadata, e);
                     throw e;
                 }
                 if (playId !== this._playId) return;
                 this.isPlaying = true;
-                this.currentTrack = song.filename;
-                this.currentMetadata = { ...song, playlist: song.source };
                 this.button.classList.add('active');
                 this.panel.classList.add('playing');
-                this.trackName.textContent = song.title || song.filename;
                 this._syncPlayButtons(true);
                 if (this.panelState === 'closed') this.openPanel();
                 if (VisualizerModule.enabled) {
@@ -1543,14 +1552,73 @@ connectAiradio();
 
             _playId: 0,
 
-            // -> {ok, title} once it plays, else {ok: false, why}. Callers may ignore it.
+            // Spotify, SoundCloud and Bandcamp are not lists of songs: keep which list was open, and
+            // go back to it for the next own song.
+            _leaveOwnList(mode) {
+                if (this.currentPlaylist !== 'spotify' && this.currentPlaylist !== 'external') this._ownPlaylist = this.currentPlaylist;
+                this.currentPlaylist = mode;
+            },
+
+            _backToOwnList() {
+                if (this.currentPlaylist === 'spotify' || this.currentPlaylist === 'external') {
+                    this.currentPlaylist = this._ownPlaylist || 'generated';
+                }
+                this.panel.classList.remove('spotify-mode');
+            },
+
+            // What "previous" goes back to: own songs only.
+            _remember() {
+                if (!this.currentTrack || ['spotify', 'soundcloud', 'bandcamp'].includes(this.currentMetadata?.source)) return;
+                this.trackHistory.push(this.currentTrack);
+                if (this.trackHistory.length > 20) this.trackHistory.shift();
+            },
+
+            // Why nothing, or another song, is heard: put on screen, not only returned to the caller.
+            _tell(line, failed = true) {
+                if (failed && typeof UIModule !== 'undefined') UIModule.showError(line);
+                if (typeof TranscriptPanel !== 'undefined') TranscriptPanel.addMessage('system', line);
+                if (typeof ActionConsole !== 'undefined') ActionConsole.addEntry(failed ? 'error' : 'system', line);
+            },
+
+            // Nothing is heard: the player must not show that something plays.
+            _showStopped() {
+                this.isPlaying = false;
+                this.panel.classList.remove('playing');
+                this._syncPlayButtons(false);
+            },
+
+            // The song is in the player but no sound comes: a play button, and why.
+            _notStarted(song, error) {
+                const title = song.title || song.filename;
+                this._showStopped();
+                if (this.panelState === 'closed') this.openPanel();
+                if (typeof VisualizerModule !== 'undefined') VisualizerModule.stopAnimation?.();
+                if (error?.name === 'NotAllowedError') this._tell(`Tap play to hear "${title}". The browser only starts sound after a tap.`);
+                else if (error?.name === 'NotSupportedError') this._tell(`"${title}" could not be played: the file is missing or cannot be read.`);
+                else this._tell(`"${title}" did not start.`);
+            },
+
+            // The title of a song that is still being made and goes by this name, else ''.
+            _stillMaking(name) {
+                const plain = (t) => String(t || '').toLowerCase().replace(/\.(mp3|wav|ogg|m4a|webm)$/, '').replace(/[^\p{L}\p{N}]+/gu, '');
+                const wanted = plain(name);
+                if (!wanted || typeof SunoModule === 'undefined') return '';
+                const jobs = [...(SunoModule.jobs?.jobs.values() || [])];
+                return jobs.map((j) => j.title).find((t) => plain(t) === wanted) || '';
+            },
+
+            // -> {ok, title} once it plays, else {ok: false, why}. A failure is also shown on screen.
             async play(trackName) {
                 // Switching to library/generated — tear down any SC/BC external embed
                 // that may still be on-screen from a prior [SOUNDCLOUD:...] / [BANDCAMP:...]
                 this._clearExternalEmbed();
-                if (this.currentPlaylist === 'external') this.currentPlaylist = 'library';
+                this._backToOwnList();
 
                 const playId = ++this._playId;
+                const superseded = { ok: false, why: 'another song was started meanwhile' };
+                const skipHistory = this._skipHistoryPush;
+                this._skipHistoryPush = false;
+                let loaded = null;   // the song handed to the audio element, not heard yet
                 try {
                     const url = new URL(`${CONFIG.serverUrl}/api/music`);
                     url.searchParams.set('action', 'play');
@@ -1558,36 +1626,48 @@ connectAiradio();
                     if (trackName) url.searchParams.set('track', trackName);
 
                     const response = await fetch(url);
-                    if (playId !== this._playId) return { ok: false, why: 'another song was started meanwhile' };
+                    if (playId !== this._playId) return superseded;
                     const data = await response.json();
+                    if (playId !== this._playId) return superseded;
+                    const making = trackName ? this._stillMaking(trackName) : '';
 
                     if (data.track) {
                         // Save current track to history before switching
-                        if (this.currentTrack && !this._skipHistoryPush) {
-                            this.trackHistory.push(this.currentTrack);
-                            if (this.trackHistory.length > 20) this.trackHistory.shift();
-                        }
-                        this._skipHistoryPush = false;
+                        if (!skipHistory) this._remember();
                         const filename = data.track.filename || data.track;
+                        const title = data.track.title || filename;
                         const trackUrl = data.url || `${CONFIG.serverUrl}/music/${filename}`;
+                        this.isPlaying = false;   // a load error from here on is told once, below
                         this.audio.pause();
                         this.audio.src = trackUrl;
                         this.audio.volume = this.volume;
+                        // named at once: what the player shows is what its play button will start
+                        this.currentTrack = filename;
+                        this.currentMetadata = data.track;
+                        this.trackName.textContent = data.choices > 1 ? `${title} (newest of ${data.choices})` : title;
+                        loaded = { ...data.track, filename };
                         try {
                             await this.audio.play();
                         } catch (e) {
-                            if (e.name === 'AbortError') return { ok: false, why: 'another song was started meanwhile' };
+                            if (e.name === 'AbortError') return superseded;
                             throw e;
                         }
-                        if (playId !== this._playId) return { ok: false, why: 'another song was started meanwhile' };
+                        if (playId !== this._playId) {
+                            // overtaken while it was starting, and the newer one has no song yet
+                            if (this.audio.getAttribute('src') === trackUrl) {
+                                this.audio.pause();
+                                this._showStopped();
+                            }
+                            return superseded;
+                        }
+                        loaded = null;
                         this.isPlaying = true;
-                        this.currentTrack = filename;
-                        this.currentMetadata = data.track;
                         this.button.classList.add('active');
                         this.panel.classList.add('playing');
-                        this.trackName.textContent = data.track.title || filename;
                         this._syncPlayButtons(true);
                         console.log('Now playing:', data.track.title, 'from playlist:', data.playlist);
+                        if (data.note) this._tell(data.note, false);
+                        else if (making) this._tell(`The new "${making}" is still being made. This is an earlier song with that name.`, false);
 
                         // Open panel if closed
                         if (this.panelState === 'closed') this.openPanel();
@@ -1597,11 +1677,23 @@ connectAiradio();
                             await VisualizerModule.setupAnalyser();
                             VisualizerModule.startAnimation();
                         }
-                        return { ok: true, title: data.track.title || filename };
+                        return { ok: true, title };
                     }
-                    return { ok: false, why: trackName ? `there is no song "${trackName}" in this playlist` : 'there is no song to play' };
+                    const why = making ? `"${making}" is still being made`
+                        : data.error ? data.error
+                        : trackName ? `there is no song "${trackName}" here`
+                        : 'there is no song to play in this list';
+                    if (this.audio.paused) this._showStopped();   // e.g. the Spotify view just closed
+                    this._tell(`Music: ${why}`);
+                    return { ok: false, why };
                 } catch (error) {
+                    if (playId !== this._playId) return superseded;
                     console.error('Music play error:', error);
+                    if (loaded) this._notStarted(loaded, error);
+                    else {
+                        if (this.audio.paused) this._showStopped();
+                        this._tell('Music: the song did not start');
+                    }
                     return {
                         ok: false,
                         why: error?.name === 'NotAllowedError'
@@ -1612,6 +1704,7 @@ connectAiradio();
             },
 
             pause() {
+                ++this._playId;   // a song still on its way must not start after this
                 this.audio.pause();
                 this.isPlaying = false;
                 this.panel.classList.remove('playing');
@@ -1622,6 +1715,7 @@ connectAiradio();
             },
 
             stop() {
+                ++this._playId;   // a song still on its way must not start after this
                 this.audio.pause();
                 this.audio.currentTime = 0;
                 this.isPlaying = false;
@@ -1641,7 +1735,9 @@ connectAiradio();
             async playSoundCloud(trackUrl) {
                 console.log('[MusicModule] playSoundCloud:', trackUrl);
                 try { this.audio?.pause?.(); } catch {}
-                this.currentPlaylist = 'external';
+                this._leaveOwnList('external');
+                const playId = ++this._playId;
+                this.panel?.classList.remove('spotify-mode');
                 this.isPlaying = true;
                 this.currentMetadata = { source: 'soundcloud', url: trackUrl, playlist: 'external' };
 
@@ -1659,6 +1755,7 @@ connectAiradio();
                         this.currentMetadata = { ...this.currentMetadata, title, artist, artwork: m.thumbnail_url };
                     }
                 } catch (e) { console.warn('[MusicModule] SC oembed metadata failed:', e); }
+                if (playId !== this._playId) return;
 
                 this.currentTrack = title;
                 if (this.trackName) this.trackName.textContent = title;
@@ -1679,7 +1776,9 @@ connectAiradio();
             async playBandcamp(trackOrAlbumUrl) {
                 console.log('[MusicModule] playBandcamp:', trackOrAlbumUrl);
                 try { this.audio?.pause?.(); } catch {}
-                this.currentPlaylist = 'external';
+                this._leaveOwnList('external');
+                const playId = ++this._playId;
+                this.panel?.classList.remove('spotify-mode');
                 this.isPlaying = true;
                 this.currentMetadata = { source: 'bandcamp', url: trackOrAlbumUrl, playlist: 'external' };
 
@@ -1695,6 +1794,7 @@ connectAiradio();
                         this.currentMetadata = { ...this.currentMetadata, title, artist, kind: r.kind, artwork: r.artwork, embedUrl: r.embed_url, embedHtml };
                     }
                 } catch (e) { console.warn('[MusicModule] BC resolve failed:', e); }
+                if (playId !== this._playId) return;
 
                 this.currentTrack = title;
                 if (this.trackName) this.trackName.textContent = title;
@@ -1723,7 +1823,8 @@ connectAiradio();
                 console.log('[MusicModule] playSpotify:', trackName, artist);
                 try {
                     try { this.audio?.pause?.(); } catch {}
-                    this.currentPlaylist = 'spotify';
+                    this._leaveOwnList('spotify');
+                    ++this._playId;
                     this.isPlaying = true;
                     this.currentTrack = trackName;
                     this.currentMetadata = { title: trackName, artist, source: 'spotify', playlist: 'spotify' };
@@ -1842,8 +1943,24 @@ connectAiradio();
             },
 
             togglePlay() {
+                // Spotify / SoundCloud / Bandcamp: the song left in the audio element is not the one
+                // named on screen, so the button never resumes it.
+                if (this.currentPlaylist === 'spotify' || this.currentPlaylist === 'external') {
+                    if (!this.isPlaying) { this.play(); return; }
+                    ++this._playId;
+                    this._clearExternalEmbed();
+                    this.isPlaying = false;
+                    this.panel.classList.remove('playing');
+                    this._syncPlayButtons(false);
+                    return;
+                }
                 if (this.audio.paused) {
-                    this.audio.play();
+                    if (!this.audio.getAttribute('src')) { this.play(); return; }
+                    const playId = this._playId;
+                    this.audio.play()?.catch((e) => {
+                        if (e.name === 'AbortError' || playId !== this._playId || !this.isPlaying) return;
+                        this._notStarted(this.currentMetadata || { title: this.trackName.textContent }, e);
+                    });
                     this.isPlaying = true;
                     this.button.classList.add('active');
                     this.panel.classList.add('playing');
@@ -1855,6 +1972,7 @@ connectAiradio();
                         VisualizerModule.startAnimation();
                     }
                 } else {
+                    ++this._playId;   // pause also cancels a song still on its way
                     this.audio.pause();
                     this.isPlaying = false;
                     this.panel.classList.remove('playing');
@@ -1928,7 +2046,7 @@ connectAiradio();
             },
 
             next() {
-                this.play(); // Server returns random track
+                return this.play(); // Server returns random track
             },
 
             prev() {
@@ -5324,7 +5442,9 @@ connectAiradio();
                             });
                         }
                         // Check for [MUSIC_STOP]
-                        if (/\[MUSIC_STOP\]/i.test(text) && !canvasCommandsProcessed.has('MUSIC_STOP')) {
+                        // (written after the last [MUSIC_PLAY]: a stop before it is replaced by that song)
+                        if (text.toUpperCase().lastIndexOf('[MUSIC_STOP]') > text.toUpperCase().lastIndexOf('[MUSIC_PLAY')
+                                && !canvasCommandsProcessed.has('MUSIC_STOP')) {
                             canvasCommandsProcessed.add('MUSIC_STOP');
                             ActionConsole.addEntry('system', 'Music: stopped');
                             AgentActivityChip.handleTag('music_stop');
@@ -7493,8 +7613,8 @@ connectAiradio();
                         window.musicPlayer?.play();
                     }
                 }
-                // [MUSIC_STOP]
-                if (/\[MUSIC_STOP\]/i.test(text)) {
+                // [MUSIC_STOP] — only when written after the last [MUSIC_PLAY]
+                if (text.toUpperCase().lastIndexOf('[MUSIC_STOP]') > text.toUpperCase().lastIndexOf('[MUSIC_PLAY')) {
                     window.musicPlayer?.stop();
                 }
                 // [MUSIC_NEXT]
@@ -8223,7 +8343,8 @@ connectAiradio();
                             }))
                         };
                     case 'play':
-                        await musicModule.play(params.track);
+                        const started = await musicModule.play(params.track);
+                        if (started && !started.ok) return { success: false, error: started.why };
                         // Small delay to ensure metadata is set
                         await new Promise(r => setTimeout(r, 100));
                         const playingTrack = musicModule.currentMetadata;
@@ -8239,7 +8360,8 @@ connectAiradio();
                         musicModule.stop();
                         return { success: true, message: 'Music stopped' };
                     case 'skip':
-                        await musicModule.next();
+                        const skipped = await musicModule.next();
+                        if (skipped && !skipped.ok) return { success: false, error: skipped.why };
                         // Small delay to ensure metadata is set
                         await new Promise(r => setTimeout(r, 100));
                         const skippedToTrack = musicModule.currentMetadata;
