@@ -43,7 +43,7 @@ function world(file, cls) {
       constructor() { this.state = 'running'; }
       createMediaStreamSource() { return { connect() {} }; }
       createAnalyser() { return { frequencyBinCount: 4, getByteFrequencyData: (a) => a.fill(level) }; }
-      resume() {} close() {}
+      resume() {} close() { return Promise.resolve(); }
     },
     Blob: class { constructor(parts) { this.parts = parts; this.size = parts.reduce((n, p) => n + p.size, 0); } },
     FormData: class { constructor() { this.v = {}; } append(k, v) { this.v[k] = v; } },
@@ -114,6 +114,13 @@ async function one(file, cls) {
   check(n('push-to-talk switched off: the 45 second cut is back'), w.stops.length === 1, JSON.stringify(w.stops));
   await w.pass(400000);
   check(n('and no late timer switches the microphone off'), w.stt._micMuted === false);
+
+  // the call ends in the middle of a hold and the release never arrives: the next hands-free call works
+  w = world(file, cls);
+  await w.stt.start(); w.stt.pttMute(); await w.pass(500); w.stt.pttActivate(); await w.quiet(1000); w.stt.stop(); await w.pass(500);
+  await w.stt.start(); await w.quiet(500); w.results.length = 0;
+  await w.say(2000); await w.quiet(w.stt.silenceDelayMs + 5000);
+  check(n('a call ended during a hold: the next call hears a turn'), w.results.length === 1, JSON.stringify(w.results));
 }
 
 (async () => {

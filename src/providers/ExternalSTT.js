@@ -294,6 +294,7 @@ class ExternalSTT {
         this.stoppingRecorder = false;
         this._micMuted = false;
         this._muteActive = false;
+        this._pttHolding = false;   // a hold ends here too, also when its release never arrives
 
         if (this.silenceTimer) { clearTimeout(this.silenceTimer); this.silenceTimer = null; }
         if (this.maxRecordingTimer) { clearTimeout(this.maxRecordingTimer); this.maxRecordingTimer = null; }
