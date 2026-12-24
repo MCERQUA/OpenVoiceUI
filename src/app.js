@@ -13,7 +13,7 @@ import { initUpdateChecker } from './ui/UpdateBanner.js';
 import { connectAiradio } from './shell/airadio-bridge.js';
 import { safeRedirectTarget } from './core/safeRedirect.js?v=2';
 import { postToCanvasPage, isFromOwnPage, watchOutsidePages } from './core/canvasFrame.js';
-import { PushChannel, PushWakeGuard, makeProactiveDeduper } from './core/pushChannel.js';
+import { PushChannel, PushWakeGuard, makeProactiveDeduper } from './core/pushChannel.js?v=2';
 import { runAppControl } from './core/appControl.js';
 import { SongJobs } from './core/songJobs.js';
 
@@ -1317,6 +1317,15 @@ connectAiradio();
                     }
                 });
 
+                // A pause from the lock screen or a headset goes through no button: tell the server.
+                for (const a of [this.audio1, this.audio2]) {
+                    for (const change of ['play', 'pause']) {
+                        a.addEventListener(change, () => {
+                            if (typeof window !== 'undefined') window._pushChannel?.reportVisibility();
+                        });
+                    }
+                }
+
                 // A file that goes missing or a line that drops while the song is on: say it.
                 for (const a of [this.audio1, this.audio2]) {
                     a.addEventListener('error', () => {
@@ -2000,7 +2009,7 @@ connectAiradio();
                         'cursor:pointer',
                         'z-index:1',
                     ].join(';');
-                    closeBtn.addEventListener('click', () => this._clearExternalEmbed());
+                    closeBtn.addEventListener('click', () => this._closeEmbed());
                     wrap.appendChild(closeBtn);
 
                     // Inner content slot (iframe lives here)
@@ -2014,6 +2023,20 @@ connectAiradio();
                 const slot = wrap.querySelector('.embed-content');
                 if (slot) slot.innerHTML = iframeHtml || '';
                 wrap.style.display = iframeHtml ? 'block' : 'none';
+            },
+
+            // The x on the SoundCloud / Bandcamp box: its sound goes with it.
+            _closeEmbed() {
+                this._clearExternalEmbed();
+                if (this.currentPlaylist === 'external') this._showStopped();
+            },
+
+            // Is something on in this window? The server sends "next" to the window that says so. An
+            // own song paused from outside leaves isPlaying set, so the audio element is asked too.
+            isAudible() {
+                if (!this.isPlaying) return false;
+                if (this.currentPlaylist === 'spotify' || this.currentPlaylist === 'external') return true;
+                return !this.audio.paused;
             },
 
             _clearExternalEmbed() {
@@ -2087,6 +2110,8 @@ connectAiradio();
                 const btnMini = document.getElementById('play-pause-btn-mini');
                 if (btn) btn.textContent = icon;
                 if (btnMini) btnMini.textContent = icon;
+                // the server must know at once which window plays
+                if (typeof window !== 'undefined') window._pushChannel?.reportVisibility();
             },
 
             _syncMiniControls() {
@@ -4958,11 +4983,13 @@ connectAiradio();
                             this._handleProactiveMessage(data);
                             if (data.ack) window._pushChannel?.ack(data.id, { ok: true });
                         }
-                        // Music tags ("play it", sent later): the server marks the one window that may
-                        // make sound. A frame that waited out a voice turn is up to two minutes old;
-                        // one older than that reached a laptop that had been asleep.
-                        if (data.music && isNewMusicPush(data.id) && !window._pushChannel?.isLate(data.ts, 180)) {
-                            runMusicTags(data.text, { announce: true });
+                        // Music tags ("play it", sent later). The server marks each window: "music"
+                        // runs the tags here, "quiet" stops (a "stop", or another window has taken over).
+                        // A frame that waited out a voice turn is up to two minutes old; one older
+                        // than that reached a laptop that had been asleep.
+                        if ((data.music || data.quiet) && isNewMusicPush(data.id)
+                            && !window._pushChannel?.isLate(data.ts, 180)) {
+                            runMusicTags(data.music ? data.text : '[MUSIC_STOP]', { announce: true });
                         }
                         break;
 
@@ -5485,6 +5512,9 @@ connectAiradio();
 
                     // Helper: check for canvas/music commands in accumulated text
                     const checkCanvasInStream = async (text) => {
+                        // Taken before any await: a pass still waiting when part two of the answer
+                        // begins keeps part one's music marks, and does not run its tags again.
+                        const musicDone = canvasCommandsProcessed;
                         // Per-tag isolation (FE-3): run each side-effecting tag handler
                         // through _tag() so a throw in one (e.g. a missing player method)
                         // is logged and contained — later tag handlers in the SAME pass
@@ -5526,7 +5556,7 @@ connectAiradio();
                             _tag('canvas_page', () => CanvasControl.showPage?.(pageName));
                         }
                         // [MUSIC_PLAY] [MUSIC_STOP] [MUSIC_NEXT] [SPOTIFY:] [SOUNDCLOUD:] [BANDCAMP:]
-                        runMusicTags(text, { processed: canvasCommandsProcessed, guard: _tag, announce: true });
+                        runMusicTags(text, { processed: musicDone, guard: _tag, announce: true });
                         // [MUSIC_MINIMIZE] / [MUSIC_EXPAND]: shrink the player out of the way / bring it back
                         if (/\[MUSIC_MINIMIZE\]/i.test(text) && !canvasCommandsProcessed.has('MUSIC_MINIMIZE')) {
                             canvasCommandsProcessed.add('MUSIC_MINIMIZE');
@@ -5851,6 +5881,9 @@ connectAiradio();
                                     streamingText = '';
                                     streamingMsgEl = null;
                                     firstDeltaReceived = false;
+                                    // part two is new text: a music tag in it is a new command
+                                    canvasCommandsProcessed = new Set(
+                                        [...canvasCommandsProcessed].filter((key) => !key.startsWith('MUSIC:')));
                                     continue;
                                 }
 
@@ -8592,6 +8625,8 @@ connectAiradio();
                 onReady: (reconnect) => window.sunoModule?.jobs?.connected(reconnect),
                 beforeConnect: () => AuthModule.refreshSessionCookie(),
                 isVisible: () => document.visibilityState === 'visible',
+                isPlaying: () => !!window.musicPlayer?.isAudible(),
+                onLate: () => ActionConsole.addEntry('system', 'A command arrived too late and was not run.'),
                 log: (msg) => console.log(`[push] ${msg}`),
             });
             window._pushChannel = pushChannel;
