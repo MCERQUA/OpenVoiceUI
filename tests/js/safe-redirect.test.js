@@ -86,6 +86,39 @@ assert.ok(!/redirectTo\s*&&\s*redirectTo\.startsWith\('\/'\)/.test(app),
     "app.js must not redirect on a bare startsWith('/')");
 n++;
 
+// After the sign-in the app always stays on its own address: what comes back is used on its own, so
+// that is how it is read here.
+const TRIES = [
+    '/.//x', '/..//x', '/./..//x', '/a/..//x', '/a/b/../..//x', '/%2e//x', '/%2E%2E//x',
+    '/.\\/x', '/a/..\\/x', '/\\x', '/\\/x', '//x', '///x', '/\t/x', '/\n/x', '/.\t//x',
+    '/.\n//x', '/.\r\\\\x', 'javascript:alert(1)', 'https://evil.example/', 'http://tenant.example.com/x',
+    'https://tenant.example.com:8443/x', 'https://someone@tenant.example.com/x', '//tenant.example.com:8443/x',
+    '//someone@evil.example/x', '/%2f/x',
+];
+for (const raw of TRIES) {
+    const got = safe(raw, ORIGIN);
+    if (got !== null) {
+        assert.strictEqual(new URL(got, ORIGIN).origin, ORIGIN, `${JSON.stringify(raw)} gave ${JSON.stringify(got)}`);
+        assert.ok(/^\/(?![\/\\])/.test(got), `${JSON.stringify(raw)} gave ${JSON.stringify(got)}`);
+    }
+    n++;
+}
+for (const good of [
+    '/',
+    '/pages/report.html',
+    '/pages/report.html?job=42&t=1#part-3',
+    '/uploads/reports/list.xlsx',
+    '/admin#connectors',
+    '/hub/',
+    '/pages/a%20b.html',
+    '/pages//x.html',
+    '/?next=//elsewhere.example/x',
+    '/pages/@someone/x.html',
+]) {
+    assert.strictEqual(safe(good, ORIGIN), good, `should stay as it is: ${JSON.stringify(good)}`);
+    n++;
+}
+
 // The #... part never reaches the server: the browser carries it over to /?redirect=..., and app.js puts it back.
 const from = app.indexOf('const redirectTo = safeRedirectTarget(');
 const goes = app.indexOf('window.location.href = redirectTo', from);

@@ -112,6 +112,7 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
   the app's frame asks for one of them, or for any private page, a moment too early or just after a phone woke up, it
   waits for the fresh sign-in and opens the page without a click, with its query and #... part; the whole app is no
   longer loaded inside its own frame. Without login (the self-hosted default) nothing changes.
+- After the sign-in the app always stays on its own address.
 
 ## [2026.9.29] - 2026-09-29
 
