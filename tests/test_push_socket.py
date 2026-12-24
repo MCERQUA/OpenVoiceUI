@@ -47,7 +47,7 @@ _NAMES = {
     "_register_push_client", "_unregister_push_client", "_push_queue_for",
     "_note_push_client_session", "_set_push_client_visible",
     "_serve_push_socket", "push_proactive_message", "_write_push_receipt",
-    "_push_tts_args",
+    "_push_tts_args", "_push_client_state", "_PUSH_HEARD_TTL_S",
 }
 
 
@@ -413,34 +413,60 @@ def test_non_owner_list_grants_nothing_and_unset_changes_nothing(monkeypatch):
     assert ns["_push_user_is_operator"](OPERATOR) is True
 
 
-def test_only_the_newest_window_in_view_is_told_to_make_sound(tmp_path, monkeypatch):
-    """A pushed [MUSIC_PLAY] must not start in every open window; the words reach all of them."""
-    _with_operator(monkeypatch)
-    ns = _load(tmp_path / "r.jsonl")
+def _open_windows(ns, users):
     windows = []
-    for user in (None, None, None, OPERATOR):              # old, newest in view, hidden, operator
+    for user in users:
         ws = FakeBrowserSocket()
         threading.Thread(target=ns["_serve_push_socket"], args=(ws,),
                          kwargs={"keepalive_s": 5.0, "user_id": user}, daemon=True).start()
         ws.wait_for(lambda f: f["type"] == "push_ready")
         windows.append(ws)
-    old, newest, hidden, operator = windows
-    for ws in (old, newest, operator):
-        ws.browser_send({"type": "visibility", "visible": True})
-    assert _wait_until(lambda: len(ns["_push_client_visible"]) == 3)
+    return windows
 
-    def marked(text):
-        ns["push_proactive_message"](text, "main")
-        frames = [ws.wait_for(lambda f: f.get("text") == text)[0] for ws in windows]
-        return [bool(f.get("music")) for f in frames]
 
-    assert marked("Here it is [MUSIC_PLAY:a.mp3]") == [False, True, False, False]
-    assert marked("Quiet now [MUSIC_STOP]") == [False, True, False, False]
-    assert marked("No music in this one [CANVAS:report]") == [False, False, False, False]
-    for ws in (old, newest, operator):
-        ws.browser_send({"type": "visibility", "visible": False})
-    assert _wait_until(lambda: not any(ns["_push_client_seen"](None, v, time.monotonic())
-                                       for v in ns["_push_client_visible"].values()))
-    assert marked("Later [MUSIC_PLAY]") == [False, False, True, False]     # none in view: the newest open
+def _report(ns, ws, visible, playing=False):
+    ns["_handle_push_client_frame"](ws, json.dumps({"type": "visibility", "visible": visible, "playing": playing}))
+
+
+def _told(ns, windows, text):
+    """What each window is told to do with a pushed text: "music", "quiet" or nothing."""
+    ns["push_proactive_message"](text, "main")
+    frames = [ws.wait_for(lambda f: f.get("text") == text)[0] for ws in windows]
+    return ["music" if f.get("music") else "quiet" if f.get("quiet") else "" for f in frames]
+
+
+def test_a_pushed_music_command_reaches_the_window_it_is_about(tmp_path, monkeypatch):
+    """A plays out of view, B is in view: stop must reach A, next must not start a second song in B."""
+    _with_operator(monkeypatch)
+    ns = _load(tmp_path / "r.jsonl")
+    windows = a, b, operator = _open_windows(ns, (None, None, OPERATOR))
+    _report(ns, a, False, playing=True)
+    _report(ns, b, True)
+    _report(ns, operator, True, playing=True)
+    assert _told(ns, windows, "Quiet now [MUSIC_STOP]") == ["quiet", "quiet", ""]
+    assert _told(ns, windows, "Another [MUSIC_NEXT]") == ["music", "", ""]
+    assert _told(ns, windows, "Here it is [MUSIC_PLAY:a.mp3]") == ["quiet", "music", ""]
+    assert _told(ns, windows, "[MUSIC_STOP] then [MUSIC_PLAY:b.mp3]") == ["quiet", "music", ""]
+    assert _told(ns, windows, "[MUSIC_PLAY:b.mp3] no, [MUSIC_STOP]") == ["quiet", "quiet", ""]
+    assert _told(ns, windows, "No music in this one [CANVAS:report]") == ["", "", ""]
+    _report(ns, a, False)                                   # nothing plays any more
+    assert _told(ns, windows, "Next one [MUSIC_NEXT]") == ["", "music", ""]
+    for ws in windows:
+        ws.browser_close()
+
+
+def test_with_nothing_in_view_the_window_used_last_gets_the_music(tmp_path, monkeypatch):
+    """The newest open window may be a sleeping phone: it says nothing and would drop the push later."""
+    _with_operator(monkeypatch)
+    ns = _load(tmp_path / "r.jsonl")
+    windows = desk, other, phone = _open_windows(ns, (None, None, None))
+    _report(ns, other, True)
+    _report(ns, other, False)
+    _report(ns, desk, True)
+    _report(ns, desk, False)
+    _report(ns, other, False)                               # a hidden tab's report is not use
+    assert _told(ns, windows, "Play it [MUSIC_PLAY:a.mp3]") == ["music", "", ""]
+    ns["_push_client_state"][desk]["heard"] -= 1000         # the desk machine went to sleep
+    assert _told(ns, windows, "And again [MUSIC_PLAY:a.mp3]") == ["", "music", ""]
     for ws in windows:
         ws.browser_close()

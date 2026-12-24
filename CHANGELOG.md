@@ -7,6 +7,9 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 ## [Unreleased]
 
+- Music with the app open in several windows: a message sent later stops all of them, "next" goes to the one that is
+  playing, and only one window plays at a time. A push is no longer lost after the device's clock is changed and the
+  connection is renewed, and the second part of an answer can start the same song again.
 - Music: your own songs play after Spotify, SoundCloud or Bandcamp; "play it" plays the new song also when an older one
   has its title; a later command wins over an earlier one; a message sent afterwards can start music, in one window only;
   and when nothing can be heard the screen says why.

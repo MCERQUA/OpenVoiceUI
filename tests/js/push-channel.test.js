@@ -114,7 +114,7 @@ function harness(m, extra = {}) {
 
     await test('the push channel does not depend on a voice-mode switch', () => {
         assert.doesNotMatch(switchModeBody(appSrc), /PushChannel|pushChannel/);
-        assert.match(appSrc, /import \{[^}]*PushChannel[^}]*\} from '\.\/core\/pushChannel\.js'/);
+        assert.match(appSrc, /import \{[^}]*PushChannel[^}]*\} from '\.\/core\/pushChannel\.js(\?v=\d+)?'/);
     });
 
     await test('a frame on both sockets is handled once', () => {
@@ -216,6 +216,41 @@ function harness(m, extra = {}) {
             h.setVisible(false);
             h.ch.reportVisibility();
             assert.deepStrictEqual(ws.sent[1], { type: 'visibility', visible: false });
+        });
+
+        await test('a window says when its player plays', async () => {
+            let playing = true;
+            const h = harness(m, { isPlaying: () => playing });
+            h.ch.start(); await flush();
+            const ws = FakeWS.all[0];
+            ws.open();
+            playing = false;
+            h.ch.reportVisibility();
+            assert.deepStrictEqual(ws.sent, [
+                { type: 'visibility', visible: true, playing: true }, { type: 'visibility', visible: true }]);
+            assert.match(initBody(appSrc), /isPlaying:\s*\(\)\s*=>\s*!!window\.musicPlayer\?\.isPlaying/);
+            assert.match(initBody(appSrc), /onLate:\s*\(\)\s*=>\s*ActionConsole\.addEntry\(/);
+        });
+
+        await test('a new connection measures the clocks again, and a dropped push is said', async () => {
+            const said = [];
+            const dropped = [];
+            const h = harness(m, { log: (line) => said.push(line), onLate: () => dropped.push(1) });
+            let server = 1000000;
+            h.clock.t = server * 1000;
+            h.ch.start(); await flush();
+            FakeWS.all[0].open();
+            FakeWS.all[0].msg({ type: 'push_ready', ts: server });
+            h.clock.t += 300000;                              // the phone's clock is set forward
+            assert.strictEqual(h.ch.isLate(server), true);
+            assert.strictEqual(said.filter((line) => /push dropped/.test(line)).length, 1);
+            assert.strictEqual(dropped.length, 1);
+            FakeWS.all[0].drop();
+            h.timers.shift().fn(); await flush();
+            FakeWS.all[1].open();
+            FakeWS.all[1].msg({ type: 'push_ready', ts: server });
+            assert.strictEqual(h.ch.isLate(server), false, 'a fresh push is still dropped');
+            assert.strictEqual(h.ch.isLate(server - 60), true, 'an old one must still be dropped');
         });
 
         await test('only proactive_message frames reach onPush', async () => {
