@@ -867,7 +867,7 @@
                     '<input type="search" class="cm-search-input" id="cm-modal-search" placeholder="Search connectors or plugins..." value="' + escapeHtml(this.searchQuery) + '">' +
                     '<a class="cm-btn" href="/admin#connectors" target="_blank" rel="noopener noreferrer">Admin Panel</a>' +
                     '<button type="button" class="cm-btn" data-cm-refresh="1">Refresh</button>' +
-                    '<button type="button" class="cm-close-btn" data-cm-close-modal="1" aria-label="Close">&times;</button>' +
+                    '<button type="button" class="cm-close-btn" data-cm-close-modal="1">Close</button>' +
                     '</div></div>' +
                     '<div class="cm-modal-body">' +
                     '<nav class="cm-sidebar" aria-label="Categories">' + sidebarHtml + '</nav>' +
@@ -1038,7 +1038,7 @@
                     this._renderLogo(item, 'cm-card-logo') +
                     '<div style="min-width:0;"><div class="cm-card-name">' + escapeHtml(item.name) + '</div>' +
                     '<div class="cm-card-sub">' + escapeHtml(item.category) + '</div></div></div>' +
-                    '<button type="button" class="cm-close-btn" data-cm-close-drawer="1" aria-label="Close details">&times;</button>' +
+                    '<button type="button" class="cm-close-btn" data-cm-close-drawer="1">Close details</button>' +
                     '</div>' +
                     '<div class="cm-drawer-body">' + body + '</div>' +
                     '<div class="cm-drawer-footer">' + footer + '</div>' +

@@ -59,8 +59,9 @@ const quiet = () => new Proxy({}, { get: (t, k) => (k in t ? t[k] : () => undefi
 const named = (name) => Object.assign(new Error(name), { name });
 
 // mic: ok | denied | missing | taken | nosr (no speech recognition in this browser)
-function makeApp({ mic = 'ok', online = true, permission = 'prompt', profile = {} } = {}) {
-    const doc = makeDocument(PAGE);
+// html: more of the page; browser: more of the browser (history, matchMedia ...); pieces(run): more of the app
+function makeApp({ mic = 'ok', online = true, permission = 'prompt', profile = {}, html = '', browser = {}, pieces = () => {} } = {}) {
+    const doc = makeDocument(PAGE + html);
     const app = { doc, posts: [], recognizers: [], reloads: 0, mic, permission, answers: [] };
     let now = 1_900_000_000_000, seq = 0;
     let timers = [];
@@ -124,6 +125,7 @@ function makeApp({ mic = 'ok', online = true, permission = 'prompt', profile = {
         runMusicTags() {}, openCanvasUrlTag: () => false, openBrowseTag() {}, runBrowseActionTags() {},
         __canvasAction: { extract: () => [], strip: (t) => t, dispatch() {}, dispatchFrom() {} },
         makeProactiveDeduper: () => () => true, PushWakeGuard: class { takeOver() { return false; } pause() { return false; } resume() {} },
+        ...browser,
     };
     box.window = box; box.self = box; box.globalThis = box;
     if (mic !== 'nosr') { box.SpeechRecognition = SpeechRecognition; box.webkitSpeechRecognition = SpeechRecognition; }
@@ -161,7 +163,7 @@ function makeApp({ mic = 'ok', online = true, permission = 'prompt', profile = {
 
     vm.createContext(box);
     const run = (code, name) => vm.runInContext(code, box, { filename: name });
-    for (const name of ['OwnerNotice', 'richText']) run(moduleCode(`src/ui/${name}.js`, name), name + '.js');
+    for (const name of ['OwnerNotice', 'richText', 'OneThing']) run(moduleCode(`src/ui/${name}.js`, name), name + '.js');
     run(moduleCode('src/providers/WebSpeechSTT.js', '_speechModule'), 'WebSpeechSTT.js');
     run('var WebSpeechSTT = _speechModule.WebSpeechSTT;', 'x');
     run(cut('        // ===== STATUS MODULE =====', '        // ===== CAMERA MODULE =====').replace('const StatusModule', 'var StatusModule'), 'status');
@@ -173,6 +175,7 @@ function makeApp({ mic = 'ok', online = true, permission = 'prompt', profile = {
     run('window.ListenPanel = { open() {}, close() {} }; window.AgentToAgentPanel = { show() {}, hide() {} };', 'x');
     run(cut('        // ===== MODE SELECTOR (mode-button) =====', '        // ===== AGENT-TO-AGENT PANEL ====='), 'selector');
     run(cut('        // ===== WAKE WORD TOGGLE FUNCTION =====', '        // ===== CLAWDBOT EVENT HANDLERS ====='), 'wake');
+    pieces(run);
 
     const w = box;
     w.TranscriptPanel.init();

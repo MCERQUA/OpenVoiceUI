@@ -1374,6 +1374,56 @@ def _page_history_denied(page_id: str):
     return denied
 
 
+# Shown in the app's page frame when a page is not there. The two buttons talk to the app around it, so somebody who
+# opened the link outside the app does not get them.
+_PAGE_MISSING = """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Page not found</title>
+<style>
+body{margin:0;min-height:100vh;box-sizing:border-box;padding:24px;display:flex;align-items:center;justify-content:center;
+background:#0d0f1a;color:#e5e7eb;font:17px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:420px;width:100%}
+h1{margin:0 0 12px;font-size:24px;line-height:1.25}
+p{margin:0 0 24px;overflow-wrap:anywhere}
+div{display:flex;flex-wrap:wrap;gap:12px}
+div[hidden]{display:none}
+button{flex:1 1 170px;min-height:48px;padding:8px 18px;border:1px solid #6b7280;border-radius:10px;background:none;color:inherit;font:inherit;cursor:pointer}
+button.first{background:#0a6ed1;border-color:#0a6ed1;color:#fff;font-weight:600}
+button:focus-visible{outline:2px solid #4aa3ff;outline-offset:2px}
+</style></head><body><main>
+<h1>Page not found</h1>
+<p>There is no page called &ldquo;<span id="name">%s</span>&rdquo;. It may have a new name, or it was removed.</p>
+<div id="ways" hidden><button type="button" class="first" id="all">All pages</button><button type="button" id="ask">Ask the assistant</button></div>
+</main><script>
+(function () {
+  var inApp = false;
+  try { inApp = window.parent !== window && window.parent.location.origin === location.origin; } catch (e) { /* another site */ }
+  if (!inApp) return;
+  function tell(what) { what.type = 'canvas-action'; window.parent.postMessage(what, location.origin); }
+  document.getElementById('all').onclick = function () { tell({ action: 'menu' }); };
+  document.getElementById('ask').onclick = function () {
+    var name = document.getElementById('name').textContent;
+    tell({ action: 'speak', userInitiated: true, text: 'I wanted to open the page "' + name + '", but it is not there. Can you find it for me?' });
+    tell({ action: 'close' });
+  };
+  document.getElementById('ways').hidden = false;
+}());
+</script></body></html>"""
+
+
+def _page_missing(path: str):
+    """404 for something under /pages/. A page says which one is missing and offers two ways on; other files stay plain."""
+    name = Path(path).name
+    if Path(name).suffix.lower() not in ('', '.html', '.htm'):
+        return 'Page not found', 404
+    words = re.sub(r'[-_\s]+', ' ', re.sub(r'\.html?$', '', name, flags=re.I)).strip()[:80] or 'this one'
+    resp = Response(_PAGE_MISSING.replace('%s', html_module.escape(words), 1), status=404, mimetype='text/html')
+    resp.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'       # the page can be there a minute later
+    resp.headers['CDN-Cache-Control'] = 'no-store'
+    resp.headers['Cloudflare-CDN-Cache-Control'] = 'no-store'
+    return resp
+
+
 @canvas_bp.route('/pages/<path:path>')
 def canvas_pages_proxy(path):
     """Serve files from Canvas pages directory.
@@ -1472,13 +1522,13 @@ def canvas_pages_proxy(path):
             try:
                 _page = Anchored(CANVAS_PAGES_DIR, path)
             except UnsafePath:
-                return 'Page not found', 404
+                return _page_missing(path)
             if path.endswith('.html'):
                 try:
                     content = _page.read_bytes(max_bytes=32 * 1024 * 1024)
                     _page_st = _page.lstat()
                 except (OSError, UnsafePath):
-                    return 'Page not found', 404
+                    return _page_missing(path)
                 # Tailwind CDN is allowed through — CSP controls script loading.
                 import re as _re
                 content_str = content.decode('utf-8', errors='replace')
@@ -1647,7 +1697,7 @@ def canvas_pages_proxy(path):
                 # audio/video streaming playback; only the cache headers change.
                 resp = _page.send(conditional=True)
                 if resp is None:
-                    return 'Page not found', 404
+                    return _page_missing(path)
                 resp.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
                 resp.headers['Pragma'] = 'no-cache'
                 resp.headers['Expires'] = '0'
@@ -1655,7 +1705,7 @@ def canvas_pages_proxy(path):
                 resp.headers['Cloudflare-CDN-Cache-Control'] = 'no-store'
                 resp.headers['Accept-Ranges'] = 'bytes'
                 return resp
-        return 'Page not found', 404
+        return _page_missing(path)
     except Exception as exc:
         logger.error(f'Canvas pages proxy error: {exc}')
         return 'Internal server error', 500

@@ -34,7 +34,7 @@ window.SettingsPanel = {
             <div class="settings-modal">
                 <div class="settings-header">
                     <h2>Settings</h2>
-                    <button class="settings-close" onclick="SettingsPanel.close()">&times;</button>
+                    <button class="settings-close" onclick="SettingsPanel.close()">Close</button>
                 </div>
                 <div class="settings-content" id="settings-content">
                     <!-- Dynamic content loaded here -->

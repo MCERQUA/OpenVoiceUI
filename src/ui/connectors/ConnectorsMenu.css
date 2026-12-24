@@ -639,14 +639,15 @@
 }
 
 .cm-close-btn {
-    width: 32px;
-    height: 32px;
-    border-radius: 9px;
+    flex: none;
+    height: 44px;
+    padding: 0 14px;
+    border-radius: 10px;
     border: 1px solid #2e3650;
     background: #1a2135;
-    color: #94a3b8;
-    font-size: 18px;
-    line-height: 1;
+    color: #edf0f7;
+    font: inherit;
+    font-size: 14px;
     cursor: pointer;
     display: inline-flex;
     align-items: center;
@@ -1113,12 +1114,6 @@ a.cc-btn {
     overflow-wrap: anywhere;
 }
 
-.cm-drawer .cm-close-btn {
-    flex: none;
-    width: 44px;
-    height: 44px;
-}
-
 /* With the keyboard open there is only room for the field and its button. */
 @media (max-width: 760px) and (max-height: 620px) {
     .cm-modal:has(.cc-form :focus) .cm-modal-header,
@@ -1365,10 +1360,6 @@ a.cc-btn {
     .cm-modal .cm-search-input {
         min-height: 44px;
     }
-    .cm-modal .cm-close-btn {
-        min-width: 44px;
-        min-height: 44px;
-    }
     /* the same box as on a desktop, with rows and buttons a finger can hit */
     .cm-popover .cm-tree-group-btn,
     .cm-popover .cm-leaf {
@@ -1494,7 +1485,6 @@ a.cc-btn {
 
 .cm-finder-head .cm-close-btn {
     flex: none;
-    width: 44px;
     height: 44px;
 }
 

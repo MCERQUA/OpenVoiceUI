@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- openvoiceui-version: 2026.11.24 -->
+<!-- openvoiceui-version: 2026.12.24 -->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -246,6 +246,9 @@ html,body{width:100%!important;height:100%!important;overflow:hidden!important;b
 .cf-empty .cf-empty-icon{width:40px;height:40px;margin:0 auto 10px}
 .cf-empty .cf-empty-icon svg{width:100%;height:100%}
 .cf-empty button{padding:4px 12px;cursor:pointer;margin:0 3px}
+#pages-failed{position:fixed;left:50%;top:40%;transform:translate(-50%,-50%);z-index:8000;width:min(300px,80vw);
+  padding:20px;border-radius:12px;background:#0d0f1a;color:#e5e7eb;font:17px/1.4 system-ui,sans-serif;text-align:center}
+#pages-failed button{margin-top:14px;min-height:44px;padding:8px 20px;border:0;border-radius:10px;background:#0a6ed1;color:#fff;font:inherit;font-weight:600;cursor:pointer}
 /* Touch screens: 44px targets for folder-window buttons and menu rows (nested folders, 2026-11-24) */
 @media (pointer:coarse){
   .explorer-toolbar button{min-height:44px!important;min-width:44px;padding:0 12px!important}
@@ -1059,7 +1062,7 @@ async function fetchManifest(forceSync) {
     const url = '/api/canvas/manifest' + (forceSync ? '?sync=1' : '');
     const resp = await fetch(url, _manifestEtag ? { headers: { 'If-None-Match': _manifestEtag } } : undefined);
     if (resp.status === 304) return; // manifest unchanged — skip re-parse/re-render
-    if (!resp.ok) { console.warn('[desktop] manifest fetch failed:', resp.status); return; }
+    if (!resp.ok) throw new Error('manifest fetch failed: ' + resp.status);
     _manifestEtag = resp.headers.get('ETag');
     const data = await resp.json();
 
@@ -1105,6 +1108,7 @@ async function fetchManifest(forceSync) {
       });
     }
     PAGES = newPages;
+    pagesFailed(false);
 
     // Apply saved category overrides (drag-to-folder assignments survive fetchManifest)
     Object.keys(savedPageCategories).forEach(pageId => {
@@ -1145,7 +1149,20 @@ async function fetchManifest(forceSync) {
 
     rebuildDesktopItems();
     buildDesktopIcons();
-  } catch(e) { console.warn('[desktop] fetchManifest error:', e); }
+  } catch(e) { console.warn('[desktop] fetchManifest error:', e); pagesFailed(true); }
+}
+
+// "Could not be fetched" must not look like "you have no pages". Only while there is nothing to show yet: a later
+// refresh that fails leaves the pages that are here.
+function pagesFailed(on) {
+  let box = document.getElementById('pages-failed');
+  if (!on || Object.keys(PAGES).length) { if (box) box.remove(); return; }
+  if (box) return;
+  box = document.createElement('div');
+  box.id = 'pages-failed';
+  box.setAttribute('role', 'alert');
+  box.innerHTML = '<p>Could not load your pages.</p><button type="button" onclick="fetchManifest(true)">Try again</button>';
+  document.body.appendChild(box);
 }
 
 /* ══════════════════════════════════════════════════════════════
@@ -2993,7 +3010,7 @@ function buildExplorerGrid(catId) {
     const catIconHtml = p.iconUrl
       ? `<img src="${p.iconUrl}" style="width:100%;height:100%;object-fit:contain;">`
       : getIcon(iconType);
-    html += `<div class="explorer-item" ondblclick="openCanvasPage('${id}')" oncontextmenu="event.preventDefault();event.stopPropagation();showExplorerItemMenu(event,'${id}')">
+    html += `<div class="explorer-item" ondblclick="openCanvasPage('${id}')" onclick="_cfTap(event,()=>openCanvasPage('${id}'))" oncontextmenu="event.preventDefault();event.stopPropagation();showExplorerItemMenu(event,'${id}')">
       <div class="ei-icon">${catIconHtml}</div>
       <div class="ei-name">${p.name}</div>
     </div>`;

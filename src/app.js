@@ -18,11 +18,14 @@ import { runAppControl } from './core/appControl.js';
 import { SongJobs } from './core/songJobs.js';
 import * as OwnerNotice from './ui/OwnerNotice.js';
 import * as richText from './ui/richText.js';
+import * as OneThing from './ui/OneThing.js';
 
 // What the app says to its owner when something does not work: one place for the words.
 window.OwnerNotice = OwnerNotice;
 // How an answer is shown: links, code to copy, headings, lists, own pictures. Escaped in one place.
 window.richText = richText;
+// What is open, what steps back for it on a phone, and what Back closes.
+window.OneThing = OneThing;
 
 // A push frame can arrive on /ws/push AND /ws/clawdbot; play each one once.
 const isNewProactivePush = makeProactiveDeduper();
@@ -8755,6 +8758,7 @@ connectAiradio();
             TranscriptPanel.init();
             window.ConnectorsMenu?.init();
             ActionConsole.init();
+            OneThing.init();
 
             // Initialize ModeManager EARLY so transcript text input works immediately.
             // STT will be attached later when VoiceConversation is ready.
@@ -10612,16 +10616,19 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
 
             show() {
                 if (this.panel) {
+                    const wasClosed = !this.isVisible;
                     this.panel.style.display = 'flex';
                     this.isVisible = true;
                     this.button?.classList.add('active');
                     if (this.unreadDot) this.unreadDot.style.display = 'none';
+                    window.OneThing?.chat(true, wasClosed);      // on a phone: in front of the page that is open
                     // Scroll to bottom
                     if (this.messages) this.messages.scrollTop = this.messages.scrollHeight;
                 }
             },
 
             hide() {
+                if (window.OneThing?.chat(false)) return;        // it only steps back behind the page again
                 if (this.panel) {
                     this.panel.style.display = 'none';
                     this.isVisible = false;
@@ -10854,7 +10861,7 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                     note.appendChild(row);
                 }
                 this.messages.appendChild(note);
-                if (open && !this.isVisible) this.show();
+                if (open) this.show();                           // also when it is only behind a page
                 else if (!this.isVisible && this.unreadDot) this.unreadDot.style.display = 'block';
                 this.messages.scrollTop = this.messages.scrollHeight;
                 return note;

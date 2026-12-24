@@ -76,6 +76,11 @@ tests/js/owner-answers-and-files.test.js covers how an answer is shown (links, c
 and that no text ever becomes a tag), how an attached file looks to the owner and what the agent gets, the reasons
 why a file did not go, and Send as Stop. It fails on an app.js without the change.
 
+tests/js/owner-one-thing.test.js covers what happens on a phone when something is opened: it gets the screen, the
+transcript and the side buttons step back and come back untouched, and the browser's Back closes one thing per press
+and leaves the app only when nothing is open. It runs the app's real page control, transcript, console and panels
+with a made-up browser history. It fails on an app.js without the change.
+
 Skips only when node is absent, and the skip is visible in pytest output. CI (ubuntu-latest)
 always has node.
 """
@@ -116,6 +121,7 @@ JS_TESTS = Path(__file__).resolve().parent / "js"
     "interject-not-delivered.test.js",
     "owner-problems-are-said.test.js",
     "owner-answers-and-files.test.js",
+    "owner-one-thing.test.js",
 ])
 def test_js_regression_suite(name: str) -> None:
     node = shutil.which("node")

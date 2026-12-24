@@ -7,6 +7,11 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 ## [Unreleased]
 
+- When something does not work the app says so on the screen, with the reason and what to do next: a refused microphone, an
+  answer that did not come, a file that did not go, a sign-in that could not be checked.
+- Answers show links, lists, code to copy and your own pictures. The answer to a typed message can be stopped.
+- On a phone what you open has the screen, with a Close in words, and Back closes it one step at a time. A page that is not
+  there says which one is missing and offers a way on.
 - Music: your own songs play after Spotify, SoundCloud or Bandcamp; "play it" plays the new song also when an older one
   has its title; a later command wins over an earlier one; a message sent afterwards can start music, in one window only;
   and when nothing can be heard the screen says why.

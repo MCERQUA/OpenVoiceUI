@@ -3357,3 +3357,82 @@
                 top: 8px;
             }
         }
+
+/* ===== One thing at a time (src/ui/OneThing.js) =====
+   data-front  the thing that has the screen (page, quick, settings, menu, listen, console, ...)
+   .ot-page    a page is open        .ot-chat    the transcript was brought in front of it
+   .ot-player  the player is open    .ot-behind  open too, but something else is in front */
+:root { --ot-bar: calc(60px + env(safe-area-inset-bottom, 0px)); }
+
+/* A desktop has room for all of it at once. There the bar is only a Close for the page, which had no other way out
+   than the small screen button at the side. */
+.ot-bar { display: none; }
+body.ot-page .ot-bar { display: block; position: fixed; left: 62px; bottom: 8px; z-index: 201; }
+.ot-bar .owner-btn { display: none; background: var(--bg-panel); }
+.ot-bar .ot-close { display: block; }
+.ot-bar .owner-btn.ends { background: #b42318; border-color: #b42318; color: #fff; font-weight: 600; }
+.ot-bar .owner-btn[aria-pressed="true"] { border-color: var(--blue-bright); }
+.ot-bar .owner-btn.news { position: relative; }
+.ot-bar .owner-btn.news::after {
+    content: ''; position: absolute; top: 6px; right: 6px;
+    width: 9px; height: 9px; border-radius: 50%; background: #f59e0b;
+}
+
+/* A phone (the same words stand in OneThing.js) */
+@media (max-width: 768px), (max-width: 950px) and (max-height: 500px) {
+    /* What is opened has the screen. The rest is only out of sight: nothing is closed or forgotten for it. */
+    body[data-front] .edge-tab,
+    body[data-front] .console-button,
+    body[data-front] .transcript-button,
+    body[data-front] .profile-mode-badge,
+    body[data-front]:not(.ot-chat) #transcript-panel,
+    body[data-front]:not([data-front="page"]) .music-panel,
+    body[data-front="page"] #canvas-menu-button,
+    body[data-front="page"] .settings-drawer,
+    body[data-front="page"] .issue-report-btn,
+    body[data-front="page"] #auth-section,
+    body[data-front="listen"] #canvas-menu-button,
+    body[data-front="listen"] .settings-drawer,
+    body[data-front="listen"] .issue-report-btn,
+    body[data-front="listen"] #auth-section,
+    .ot-behind { visibility: hidden !important; }
+    /* What runs stays in reach: the voice that is speaking, push-to-talk, the camera */
+    body[data-front] #stop-button,
+    body[data-front] .ptt-button.ptt-mode,
+    body[data-front] .camera-button.active { visibility: visible !important; }
+
+    body[data-front] .ot-bar {
+        position: fixed; left: 0; right: 0; bottom: 0;
+        z-index: 9998;                      /* right under the transcript */
+        display: flex; gap: 8px;
+        height: var(--ot-bar);
+        padding: 7px 8px 0;
+        background: var(--bg-deep);
+        border-top: 1px solid var(--border-strong);
+    }
+    .ot-bar .owner-btn { display: block; flex: 1 1 0; min-width: 0; height: 44px; padding: 0 6px; }
+    .ot-bar .owner-btn[hidden] { display: none; }
+    /* One Close is enough: the small crosses do the same as the bar. */
+    .settings-close, .listen-close, .a2a-close, .ac-close, .fp-close, .irm-close { display: none !important; }
+
+    /* Everything that opens ends above the bar. */
+    body[data-front="page"] #canvas-container { height: auto !important; bottom: var(--ot-bar); }
+    body[data-front="page"] #canvas-container:not(.canvas-padded) #canvas-iframe { height: 100% !important; }
+    body[data-front="page"] .music-panel.open { bottom: var(--ot-bar); }
+    #settings-panel-container, .issue-report-modal { height: calc(100% - var(--ot-bar)); bottom: auto; }
+    .listen-panel { bottom: var(--ot-bar); }
+    .listen-panel.open { right: 0; width: 100%; }
+    .face-panel, .a2a-panel { top: calc(50% - var(--ot-bar) / 2); max-height: calc(100% - var(--ot-bar) - 20px); }
+    .user-dropdown { max-height: calc(100vh - var(--ot-bar) - 66px); max-height: calc(100dvh - var(--ot-bar) - 66px); }
+    .settings-drawer.open .settings-panel {
+        max-height: calc(100vh - var(--ot-bar) - 44px); max-height: calc(100dvh - var(--ot-bar) - 44px);
+        overflow-y: auto;
+    }
+
+    /* The transcript in front of a page: the page stays in sight above it. */
+    body.ot-chat #transcript-panel {
+        max-height: 62vh !important; max-height: 62dvh !important;
+        margin-bottom: env(safe-area-inset-bottom, 0px);
+    }
+    body.ot-chat.ot-player #transcript-panel { margin-bottom: var(--ot-bar); }
+}
