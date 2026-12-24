@@ -5862,14 +5862,15 @@ def _suno_pending_prefix(jobs, now) -> str:
                 _newest, _newest_age = _job, _age
         if _newest is None:
             return ''
-        _title = _tag_name(_newest.get('title') or 'Unknown Track')
+        # Named, never given back by the agent, so _tag_text (no brackets at all) and short.
+        _title = _tag_text(_newest.get('title') or 'Unknown Track')[:80]
         _elapsed = max(0, int(_newest_age))
         return (
-            f'[SYSTEM: A Suno song is still being made: "{_title}" '
-            f'(started {_elapsed} second{"s" if _elapsed != 1 else ""} ago). '
-            f'If the user asks to play it or asks whether it is done, say it is not ready yet. '
-            f'Do not send [MUSIC_PLAY] without a name, and do not play another song in its place. '
-            f'Asking for another song by name stays allowed.]\n\n'
+            f'[SYSTEM: If they ask for this song, or whether it is done, say it is not ready yet. '
+            f'"{_title}" is still being made (started {_elapsed} second{"s" if _elapsed != 1 else ""} ago). '
+            f'Do not answer that with a bare MUSIC_PLAY tag or with another song in its place. '
+            f'A song reported as finished may still be played by its tag, '
+            f'and asking for another song by name stays allowed.]\n\n'
         )
     except Exception as _e:
         logger.warning(f'Suno pending-note injection failed: {_e}')

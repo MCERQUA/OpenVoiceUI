@@ -7,6 +7,8 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 ## [Unreleased]
 
+- Music: while a song or jingle is still being made, the assistant is told so with each message, so asking for it gets
+  "not ready yet" instead of some other track from the library.
 - Hub: a quote that a takeoff filled with measured surfaces, and that has no line items yet, shows them as a table
   (surface, material, thickness, net sq ft, board feet) under "Quantities, not priced yet".
 - Maps: the server can look up an address, the roof planes of a building and a satellite picture for a page
