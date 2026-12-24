@@ -9,10 +9,9 @@
 <title>Image Splitter</title>
 <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
 * { margin: 0; padding: 0; box-sizing: border-box; }
 html, body { max-width: 100vw; overflow-x: hidden; }
-body { background: #0a0a0a; color: #e2e8f0; font-family: 'Inter', sans-serif; padding: 12px; min-height: 100vh; }
+body { background: #0a0a0a; color: #e2e8f0; font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; padding: 12px; min-height: 100vh; }
 
 .header { text-align: center; margin: 44px 0 14px; }
 .header h1 { font-size: 20px; font-weight: 700; margin-bottom: 4px; }
@@ -120,6 +119,12 @@ body { background: #0a0a0a; color: #e2e8f0; font-family: 'Inter', sans-serif; pa
 .lightbox-caption { position: absolute; bottom: -30px; left: 0; right: 0; text-align: center; color: #94a3b8; font-size: 12px; }
 
 /* ---- DESKTOP (mobile-first: enhancements layer up from 720px) ---- */
+/* touch sizes */
+.back-btn, .mode-toggle button, .btn, .btn-tiny, .cell .cell-dl, .cell .cell-save, .lightbox-close,
+.control-group input[type=number], .control-group input[type=text] { min-height: 44px; }
+.control-group input[type=number], .control-group input[type=text] { font-size: 16px; }
+.lightbox-close { top: -52px; }
+
 @media (min-width: 720px) {
   body { padding: 16px; }
   .header { margin-top: 8px; }
