@@ -232,21 +232,30 @@ check('a step that is not ours (an address with #) closes nothing', async () => 
 });
 
 // ── pages ─────────────────────────────────────────────────────────────────────────────────────────────────
-check('a page opened from the list goes back to the list, then to the start', async () => {
-    const a = open();
-    await a.step((w) => w.CanvasControl.showMenu());
-    assert.deepEqual(a.bar(), ['Close', 'Chat', 'Talk'], 'on the list itself "Pages" leads nowhere');
-    await a.step((w) => w.CanvasControl.showPageById('offer'));
-    assert.equal(a.page(), '/pages/offer.html');
-    assert.deepEqual(a.bar(), ['Close', 'Pages', 'Chat', 'Talk']);
-    await a.back();
-    assert.equal(a.page(), '/pages/desktop.html');
-    await a.back();
-    assert.equal(a.page(), 'none');
-    assert.equal(a.b.left, false);
-    await a.step((w) => w.CanvasControl.openPage('offer.html'));     // not from the list this time
-    await a.press('Close');
-    assert.equal(a.page(), 'none');
+check('Close and Back only put a page out of sight, also one from the list: what he typed stays, an upload goes on', async () => {
+    for (const away of [(a) => a.press('Close'), (a) => a.back()]) {
+        const a = open(), f = a.w.CanvasControl.iframe;
+        await a.step((w) => w.CanvasControl.showMenu());
+        assert.deepEqual(a.bar(), ['Close', 'Chat', 'Talk'], 'on the list itself "Pages" leads nowhere');
+        await a.step((w) => w.CanvasControl.showPageById('offer'));
+        assert.equal(a.page(), '/pages/offer.html');
+        assert.deepEqual(a.bar(), ['Close', 'Pages', 'Chat', 'Talk']);
+        // From here on nothing may touch the frame: a new address, a reload and taking it out all end the page in it.
+        const ended = [], set = f.setAttribute.bind(f), remove = f.remove.bind(f);
+        f.setAttribute = (n, v) => { if (n === 'src') ended.push(v); set(n, v); };
+        f.remove = () => { ended.push('taken out'); remove(); };
+        for (let i = 0; i < 2; i++) {
+            await away(a);
+            assert.equal(a.page(), 'none');
+            assert.equal(a.b.left, false);
+            await a.step((w) => w.CanvasControl.toggle());          // "Pages" at the side brings it back
+            assert.equal(a.page(), '/pages/offer.html');
+        }
+        await away(a);
+        assert.deepEqual([ended, a.b.again], [[], []], 'the page was ended');
+        await a.back();
+        assert.equal(a.b.left, true, 'nothing is open, and one press of Back leaves');
+    }
 });
 
 check('a new page leaves no step of its own in the history: the frame is out of the page while its address changes', async () => {

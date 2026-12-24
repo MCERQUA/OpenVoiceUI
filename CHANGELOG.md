@@ -28,8 +28,9 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 - The menu at the top right starts with Settings, Connectors, Pages, Music, Report a problem and Sign out; everything else
   is under Advanced. Three entries led to the wrong page of the admin dashboard. The settings and the report form use plain
   words, and an open menu lies over the transcript.
-- On a phone what you open has the screen, with a Close in words, and Back closes it one step at a time. A page that is not
-  there says which one is missing and offers a way on.
+- On a phone what you open has the screen, with a Close in words, and Back closes it one step at a time. A page that is
+  closed is only put away: what you typed on it stays, and an upload goes on. A page that is not there says which one is
+  missing and offers a way on.
 - Music: your own songs play after Spotify, SoundCloud or Bandcamp; "play it" plays the new song also when an older one
   has its title; a later command wins over an earlier one; a message sent afterwards can start music, in one window only;
   and when nothing can be heard the screen says why.

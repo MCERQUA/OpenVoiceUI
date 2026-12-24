@@ -19,7 +19,6 @@ const shown = (sel) => (['', 'none'].includes(find(sel)?.style.display ?? '') ? 
 // The same words stand in base.css. The second half is a phone on its side, not a tablet with its keyboard open.
 const narrow = () => window.matchMedia('(max-width: 768px), (max-width: 950px) and (max-height: 500px)').matches;
 
-let fromList = 0;       // 1 = the page was opened from the list of pages: one step back is that list
 let order = [];         // the names of what is open, in the order it was opened
 let front = '';         // the thing that has the screen
 let chatUp = false;     // the transcript was brought over it ...
@@ -34,9 +33,10 @@ let inBack = false;     // Back is being answered: no new steps meanwhile
 // alone    it gets the screen, the rest steps back
 // over     a window that lies over everything, the transcript too: Back closes it first, the highest one first
 const THINGS = [
+    // Only out of sight, wherever it was opened from: what he typed stays, an upload goes on. Another page in the
+    // frame, the list too, would end both.
     { name: 'page', sel: '#canvas-container', alone: true,
-        steps: () => (window.CanvasControl?.isVisible ? 1 + fromList : 0),
-        close: () => (fromList ? window.CanvasControl.showMenu() : window.CanvasControl.hide()) },
+        steps: () => (window.CanvasControl?.isVisible ? 1 : 0), close: () => window.CanvasControl.hide() },
     { name: 'quick', sel: '#settings-drawer', alone: true,
         steps: () => opened('#settings-drawer'), close: () => find('#settings-drawer').classList.remove('open') },
     { name: 'settings', sel: '#settings-panel-container', alone: true,
@@ -135,7 +135,6 @@ function changed() {
     const open = THINGS.filter((t) => t.steps()).map((t) => t.name);
     const before = order;
     order = before.filter((n) => open.includes(n)).concat(open.filter((n) => !before.includes(n)));
-    if (!open.includes('page')) fromList = 0;
     const now = order.filter((n) => named(n).alone).pop() || '';
     if (now !== front) {
         front = now;
@@ -281,8 +280,7 @@ function withoutHistory(frame) {
         configurable: true,
         get() { return coming || own.get.call(this); },
         set(url) {
-            const from = pageOf(this.src), to = pageOf(url), list = pageOf(LIST);
-            if (from === to && !coming) {                       // the same page, only newer: without a flash
+            if (pageOf(this.src) === pageOf(url) && !coming) {  // the same page, only newer: without a flash
                 this.contentWindow.location.replace(url);
                 return;
             }
@@ -291,7 +289,6 @@ function withoutHistory(frame) {
             // A page is only believed while its frame is there. One that asks for another page may have said something
             // more right behind it ("open the list", "tell the assistant it is approved"): that is heard first.
             if (asking) setTimeout(swap, 50); else swap();
-            fromList = window.CanvasControl?.isVisible && to !== list && (fromList || from === list) ? 1 : 0;
             order = order.filter((n) => n !== 'page');          // a page that is opened comes to the front
             if (chatUp && !typing()) window.TranscriptPanel.hide();
             changed();
