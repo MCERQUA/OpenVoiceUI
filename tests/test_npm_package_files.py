@@ -103,3 +103,13 @@ def test_npm_pack_includes_runtime_assets():
     assert 'default-faces/template.html' in packed
     assert any(p.startswith('default-styles/') and p.endswith('.json') for p in packed)
     assert 'skills/suno-music/SKILL.md' in packed
+    # without it the app keeps every installed ready-made page as the owner's own (services/default_pages.py)
+    assert 'default-pages/.shipped.json' in packed
+
+
+def test_the_image_build_keeps_the_list_of_shipped_pages():
+    assert (ROOT / 'default-pages' / '.shipped.json').is_file()
+    ignored = [ln.strip() for ln in (ROOT / '.dockerignore').read_text().splitlines()
+               if ln.strip() and not ln.startswith('#')]
+    for rel in ('default-pages', 'default-pages/.shipped.json'):
+        assert not any(fnmatch.fnmatch(rel, pat.rstrip('/')) for pat in ignored), rel
