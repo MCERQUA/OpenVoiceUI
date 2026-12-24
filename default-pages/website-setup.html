@@ -390,6 +390,7 @@ details[open] summary .arrow{transform:rotate(90deg)}
 .up-retry{display:inline-flex;align-items:center;padding:9px 18px;border-radius:var(--r-sm);border:1px solid var(--brand-border);background:var(--brand);color:#fff;font-size:.8rem;font-weight:600;cursor:pointer;transition:all .15s;font-family:inherit;min-height:44px}
 .up-retry:hover{background:#2563eb;border-color:var(--border-light)}
 .up-retry:disabled{opacity:.4;cursor:not-allowed}
+#upload-status{position:fixed;top:12px;right:12px;max-width:calc(100% - 24px);z-index:510;background:var(--surface-3);border:1px solid var(--border);border-radius:var(--r-sm);padding:8px 14px;color:var(--text);font-size:.85rem;overflow-wrap:anywhere;pointer-events:none}
 
 /* ── Toast ── */
 .toast{
@@ -1974,8 +1975,21 @@ function uploadFailed(message,again){
   btn.onclick=()=>{row.remove();if(!box.querySelector('.up-row'))box.remove();again()};
   row.append(text,btn);box.appendChild(row);if(closeBtn)box.appendChild(closeBtn);
 }
+// One line per upload, on the screen from the start until it has arrived or failed.
+function uploadStatus(name){
+  let box = document.getElementById('upload-status');
+  if(!box){ box = document.createElement('div'); box.id = 'upload-status'; box.setAttribute('role','status'); document.body.appendChild(box); }
+  const line = document.createElement('div');
+  line.textContent = 'Uploading ' + name + '…';
+  box.appendChild(line);
+  return {
+    again(){ line.textContent = 'Trying to upload ' + name + ' again…'; },
+    done(){ line.remove(); if(!box.firstChild) box.remove(); },
+  };
+}
 async function handleUpload(type,file){
   if(!file)return;
+  const status=uploadStatus(file.name);
   try{
     const fd=new FormData();fd.append('file',await readIntoMemory(file),file.name);
     const resp=await authUpload('/api/upload',fd);
@@ -1989,6 +2003,7 @@ async function handleUpload(type,file){
     scheduleSave();
     toast('Uploaded: '+file.name);
   }catch(e){uploadFailed(file.name+': '+e.message,()=>handleUpload(type,file))}
+  finally{status.done()}
 }
 
 function showUploadPreview(zoneId,url){

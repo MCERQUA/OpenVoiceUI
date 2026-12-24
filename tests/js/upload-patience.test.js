@@ -386,7 +386,9 @@ function appShell(time, extra = {}) {
     return { status, ok: status === 200, json: async () => answer, text: async () => JSON.stringify(answer) };
   };
   const run = (name, functions, globals) => {
-    const sandbox = Object.assign({ window: {}, FormData: class { append() {} }, File: class {} }, globals);
+    // uploadStatus (the line on the screen) has its own test: upload-shows-progress.test.js
+    const sandbox = Object.assign({ window: {}, FormData: class { append() {} }, File: class {},
+      uploadStatus: () => ({ again() {}, done() {} }) }, globals);
     vm.createContext(sandbox);
     vm.runInContext(functions.map((f) => fn(page(name), f)).join('\n'), sandbox);
     return sandbox;

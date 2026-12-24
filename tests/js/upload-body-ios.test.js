@@ -87,6 +87,8 @@ function loadPanel() {
     Blob,
     FormData: RecordingFormData,
     console: { log() {}, warn() {}, error() {} },
+    // uploadStatus (the line on the screen) has its own test: upload-shows-progress.test.js
+    uploadStatus: () => ({ again() {}, done() {} }),
     fetch(url, opts) {
       posts.push({ url, opts });
       return Promise.resolve({ ok: true, json: async () => ({ path: 'uploads/x.jpg', type: 'image' }) });
@@ -204,6 +206,8 @@ function pageSandbox(file, names, prelude, stubs) {
   const sandbox = Object.assign({
     window: {}, Blob, FormData: RecordingFormData, setTimeout, TextEncoder, crypto: globalThis.crypto,
     console: { log() {}, warn() {}, error() {} },
+    // uploadStatus (the line on the screen) has its own test: upload-shows-progress.test.js
+    uploadStatus: () => ({ again() {}, done() {} }),
     fetch(url, opts) {
       posts.push({ url, body: opts && opts.body });
       return Promise.resolve({ ok: true, json: async () => ({ url: '/uploads/x.jpg', filename: 'x.jpg' }) });
