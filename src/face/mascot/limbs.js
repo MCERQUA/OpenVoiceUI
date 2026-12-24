@@ -66,7 +66,7 @@ export class ArmLayer {
       const up = B[s + 'Arm'], lo = B[s + 'ForeArm'], hd = B[s + 'Hand']; if (!up || !lo || !hd) return;
       const help = (p, n) => { const b = new p.constructor(); b.name = p.name + 'Turn' + n; p.add(b); return b; };
       const a = { s, sg: i ? -1 : 1, up, lo, hd, th: B[s + 'HandThumb1'], th2: B[s + 'HandThumb2'], th3: B[s + 'HandThumb3'], u0: help(up, 0), u1: help(up, 1), u2: help(up, 2), f1: help(lo, 1), f2: help(lo, 2),
-        restUp: rest(up), restLo: rest(lo), restHd: rest(hd), lenU: lo.position.length(), lenF: hd.position.length(), hinge: new Vector3(), bend: 0, inUp: new Quaternion(), roll: 0, at: 0, tw0: 0, live: false, tuck: 0, stats: { twist: 0, flex: 0, tilt: 0 } };
+        restUp: rest(up), restLo: rest(lo), restHd: rest(hd), lenU: lo.position.length(), lenF: hd.position.length(), hinge: new Vector3(), bend: 0, inUp: new Quaternion(), roll: 0, at: 0, tw0: 0, live: false, tuck: 0, thumbed: false, firm: 0, stats: { twist: 0, flex: 0, tilt: 0 } };
       // the hinge as the sleeve was cut: across the slight bend of the bind pose
       const f = new Vector3(0, 1, 0).applyQuaternion(a.restLo); a.bend = Math.acos(clamp(f.y, -1, 1)); a.hinge.crossVectors(Y, f).normalize();
       a.inUp.setFromRotationMatrix(this.m.makeBasis(a.hinge, Y, new Vector3().crossVectors(a.hinge, Y))).invert();
@@ -103,13 +103,22 @@ export class ArmLayer {
     a.th.quaternion.multiply(q[7]);
   }
 
+  /** the thumb of hand h (0 left), once per frame: grips.js asks for it before it lays its shapes over the fingers; otherwise update() does it */
+  thumbs(h) {
+    const a = this.arms[h], across = this.rig.thumbAcross;      // hands.js FingerLayer: how far this frame's hand shape lays each thumb across the palm
+    a.tuck = across ? across[h] : 0; if (across) across[h] = 0; if (a.th) this.thumb(a); a.thumbed = true;
+  }
   /** again: the elbows and wrists were moved after this layer had its turn; put the arms right once more, palms and thumbs as they are */
   update(dt, again) {
-    const across = this.rig.thumbAcross;      // hands.js FingerLayer: how far this frame's hand shape lays each thumb across the palm
-    for (const a of this.arms) {
-      const h = a.sg > 0 ? 0 : 1; if (!again) { a.tuck = across ? across[h] : 0; if (across) across[h] = 0; }
-      this.arm(a, dt || 0, again);
-    }
+    for (let h = 0; h < this.arms.length; h++) { const a = this.arms[h]; if (!again) { if (!a.thumbed) this.thumbs(h); a.thumbed = false; } this.arm(a, dt || 0, again); }
+  }
+  /** how hard the wrist of arm a would be asked: 1 = at its limit, for a hand held as Q on a forearm along f, the upper arm along u */
+  strain(a, u, f, Q) {
+    const h = this.v[5].crossVectors(u, f); if (h.lengthSq() < 1e-6) return 0; h.normalize();
+    const rel = this.neutral(a, h, f, this.q[4]).invert().multiply(Q); if (rel.w < 0) rel.set(-rel.x, -rel.y, -rel.z, -rel.w);
+    const tw = turnY(rel), S = rel.premultiply(this.q[6].setFromAxisAngle(Y, -tw)); if (S.w < 0) S.set(-S.x, -S.y, -S.z, -S.w);
+    const sn = Math.hypot(S.x, S.z), ang = sn > 1e-6 ? 2 * Math.atan2(sn, S.w) / DEG / sn : 0;
+    return Math.max(Math.abs(tw) / (LIMITS.twist * DEG), Math.hypot(ang * S.x / LIMITS.flex, ang * S.z / LIMITS.tilt));
   }
 
   arm(a, dt, again) {
@@ -127,8 +136,8 @@ export class ArmLayer {
     let tw = turnY(rel);
     const S = rel.premultiply(q[6].setFromAxisAngle(Y, -tw)); if (S.w < 0) S.set(-S.x, -S.y, -S.z, -S.w);
     const sn = Math.hypot(S.x, S.z), ang = 2 * Math.atan2(sn, S.w) / DEG, fx = sn > 1e-6 ? ang * S.x / sn : 0, tz = sn > 1e-6 ? ang * S.z / sn : 0;
-    let r = Math.hypot(fx / L.flex, tz / L.tilt); const c = again ? (r > 1 ? 1 / r : 1) : r > 1e-6 ? soft(r) / r : 1;      // softened once, not twice
-    tw = again ? a.at : palmTurn(tw);
+    let r = Math.hypot(fx / L.flex, tz / L.tilt); const hard = r > 1 ? 1 / r : 1, c = again ? hard : r > 1e-6 ? soft(r) / r * (1 - a.firm) + hard * a.firm : 1;      // softened once, not twice
+    tw = again ? a.at : palmTurn(tw) * (1 - a.firm) + clamp(tw, -L.twist * DEG, L.twist * DEG) * a.firm;      // firm: a hand that lies on something (contact.js) is held as it has to lie, up to the limit itself
     // a hand asked to be on the other side in one frame takes a moment to get there
     if (!again && a.live && dt > 0) { const m = 14 * dt; tw = a.at + clamp(tw - a.at, -m, m); } a.at = tw; a.live = true;
     const fl = fx * c, ti = tz * c, an = Math.hypot(fl, ti) * DEG; if (an > 1e-6) q[7].setFromAxisAngle(v[6].set(fl * DEG / an, 0, ti * DEG / an), an); else q[7].identity();
@@ -141,7 +150,6 @@ export class ArmLayer {
     // the roll is let in by thirds: between neighbours the skin turns a third of it, and keeps its thickness
     const sh = sharedRoll(a.roll);
     a.u0.quaternion.setFromAxisAngle(Y, -a.roll); a.u1.quaternion.setFromAxisAngle(Y, -sh * 2 / 3); a.u2.quaternion.setFromAxisAngle(Y, -sh / 3);
-    if (a.th && !again) this.thumb(a);
     a.up.updateMatrixWorld(true);
   }
 }

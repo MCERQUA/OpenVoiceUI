@@ -276,6 +276,8 @@ export class CrtHead {
     this.mesh = new Mesh(tubeGeometry(o), glassMaterial(env, u, o)); this.mesh.name = 'Tube'; this.mesh.receiveShadow = true; this.mesh.frustumCulled = false; head.add(this.mesh);
   }
   measure() { this.picture.measure(); }
+  /** how high his mouth is drawn on the glass, -1..1 of the opening (the picture is spread over a curved face: undone here, as the shader does it); NaN = not laid out yet */
+  mouth() { const p = this.picture, H = p.canvas.height, y = 1 - 2 * ((p.my + p.mh / 2) * p.k + p.oy) / H, c = 1 + TUBE.barrel * 0.22; let v = y; if (!p.ready || !p.mh) return NaN; for (let i = 0; i < 4; i++) v = y * c / (1 + TUBE.barrel * v * v); return v; }
   /** once per drawn frame, before the render; true when the picture changed. slow = a device that cannot keep up: every second frame will do */
   update(talking) { if (this.slow && (this.skip = !this.skip)) return false; const ch = this.picture.draw(talking); if (ch) this.tex.needsUpdate = true; return ch; }
   dispose() { this.tex.dispose(); this.grain.dispose(); }

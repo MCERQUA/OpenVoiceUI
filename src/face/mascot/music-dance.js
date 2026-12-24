@@ -20,8 +20,8 @@
  */
 
 import { SongContext } from './song-context.js?v=2';
-import { Choreo, feelOf } from './choreo.js?v=5';
-import { Performer } from './perform.js?v=7';
+import { Choreo, feelOf } from './choreo.js?v=6';
+import { Performer } from './perform.js?v=9';
 import { CLIPS, dancesFor, tempoOf } from './dances.js?v=2';
 
 
@@ -288,6 +288,8 @@ function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
  */
 /** measured on a rapped verse: the hands land on their words as well as standing still, and the hips still travel 14 to 24 cm */
 const CALM = 0.75;
+/** the clock of the song runs this much ahead for the body (s): a movement takes that long to arrive. What has to be ON the beat (a clap, a snap) takes it off again */
+const AHEAD = 0.07;
 
 export class MusicDance {
   constructor() {
@@ -561,14 +563,14 @@ export class MusicDance {
     }
 
     // where are we in the song -> what does he do
-    const cues = this.song.cues, N = this.song.step(dt, tel, lyr, { beat: this.beatPhase, bpm: this.bpm, energy: this.audioAvg.energy }, 0.07);
+    const cues = this.song.cues, N = this.song.step(dt, tel, lyr, { beat: this.beatPhase, bpm: this.bpm, energy: this.audioAvg.energy }, AHEAD);
     if (N.exact) this.bpm = N.tempo;
     const feel = this.overrideStyle !== 'auto' ? feelOf(this.style, '', this.slow) : feelOf(this.style, this.styleSource === 'override' ? '' : cues && cues.style, this.slow);
     const can = (n) => !!rig && typeof rig.setCapture === 'function' && rig.has(n) && rig.fits(n) && wantActive && this.time - (this.refusedAt[n] === undefined ? -99 : this.refusedAt[n]) > 5;
     // the words' performer. Its style is only what is known about the song (sheet, metadata, a choice by hand), never the live guess: the plan must not change while he performs
     const known = this.overrideStyle !== 'auto' ? this.overrideStyle : (cues && cues.style) || (this.styleSource === 'meta' ? this.style : '');
     const perf = this.performer; perf.setSong(this.lyricTrack, cues, known); VOICE.mid = tel.mid; perf.step(dt, N, VOICE);
-    this.pose = this.choreo.step(dt, N, { perf, feel, slow: this.slow, soft: this.slow || feel === 'ballad' || feel === 'chill', word: this.wordPulse, amp: this.singAmp, canCapture: can,
+    this.pose = this.choreo.step(dt, N, { perf, feel, ahead: N.exact ? AHEAD : 0, slow: this.slow, soft: this.slow || feel === 'ballad' || feel === 'chill', word: this.wordPulse, amp: this.singAmp, canCapture: can,
       dances: (under) => dancesFor(feel, N.energy, this.bpm, this.style, under), capBeats: (n) => CLIPS[n] ? CLIPS[n].beats / tempoOf(n, this.bpm, this.style).fold : 16, capW: rig && rig.cap ? rig.cap.e : 0 });
     this.feel = feel;
     this._driveCapture(rig, wantActive, N);
@@ -578,6 +580,9 @@ export class MusicDance {
 
   /** while the hands perform the words over a recorded dance: how much the trunk holds still */
   get calm() { return this._calm || 0; }
+
+  /** what his hands have to touch at this moment (contact.js), or null */
+  get touch() { return this.choreo.touch; }
 
   /** Ask the rig for the recorded dance the director features, or release the layer. */
   _driveCapture(rig, on, N) {
