@@ -125,6 +125,17 @@ const server = http.createServer((req, res) => {
     check('an earlier answer does not take away the Undo of a newer removal', await undoShown(page), 'no button');
     await page.close();
 
+    page = await open(500);
+    await remove(page, ['p1', 'p2']);
+    await remove(page, ['p3']);      // sends the first two, which are refused, while the third waits
+    await page.waitForFunction(() => /could not be removed/.test(document.getElementById('toastMsg').textContent), { timeout: 30000 });
+    await page.click('#toast button').catch(() => {});      // a real tap, not a call of the button
+    const tapped = await page.evaluate(() => document.getElementById('toastMsg').textContent);
+    check('the Undo beside a refusal can be tapped', tapped === 'Put back', tapped);
+    const order = await page.evaluate(() => albumPhotos.map(p => p.id).join());
+    check('that Undo shows every photo again, in order', order === ALL.join(), order);
+    await page.close();
+
     for (const [status, words] of [[500, /^2 photos could not be removed\.$/], [401, /sign-in ran out: 2 photos could not be removed/]]) {
       page = await open(status);
       await remove(page, ['p1', 'p2']);

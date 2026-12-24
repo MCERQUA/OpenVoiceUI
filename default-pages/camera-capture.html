@@ -1055,11 +1055,17 @@ async function commitRemove() {
     if (!later) toast('ok', `Removed ${job.ids.length} photo${job.ids.length === 1 ? '' : 's'}`);
     return;
   }
+  // the server still has these, so they come back, in their old places
+  const bringBack = list => job.before.filter(p => kept.includes(p.id) || list.some(q => q.id === p.id))
+    .concat(list.filter(q => !job.before.some(p => p.id === q.id)));
   if (currentAlbum && currentAlbum.id === job.albumId) {
-    // the server still has these, so they come back into view, in their old places
-    albumPhotos = job.before.filter(p => kept.includes(p.id) || albumPhotos.some(q => q.id === p.id))
-      .concat(albumPhotos.filter(q => !job.before.some(p => p.id === q.id)));
+    albumPhotos = bringBack(albumPhotos);
     showPhotos();
+  }
+  // a newer removal's Undo restores the view it started from, so that view gets them too
+  if (pendingRemove && pendingRemove.albumId === job.albumId) {
+    const waiting = pendingRemove.before;
+    waiting.splice(0, waiting.length, ...bringBack(waiting));
   }
   const what = `${kept.length} photo${kept.length === 1 ? '' : 's'} could not be removed`;
   toast('err', answers.includes(401) ? `Your sign-in ran out: ${what}. Sign in again.` : `${what}.`, later);
@@ -1919,7 +1925,7 @@ function toast(type, msg, undo) {
     ok: '<path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/>',
     err: '<circle cx="12" cy="12" r="10"/><path d="M15 9l-6 6M9 9l6 6"/>'
   };
-  el.className = `toast show ${type}`;
+  el.className = `toast show ${type}${undo ? ' undo' : ''}`;   // .undo lets the button be tapped
   icon.innerHTML = paths[type] || paths.ok;
   msgEl.textContent = msg;
   const old = el.querySelector('button');
