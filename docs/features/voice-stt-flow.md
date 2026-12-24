@@ -51,7 +51,7 @@ The user holds a button to speak, releases to send. When PTT is active:
 - **Press**: `pttActivate()` -- clears mute, starts recognition
 - **Release**: `pttRelease()` -- stops recognition, sends everything that was said during the hold, and only then re-mutes
 
-PTT bypasses silence detection entirely. Chrome writes the last words down only after `recognition.stop()` and then fires `end`. The message goes out at that moment (after four seconds at the latest), also with the words that never became final. A recogniser that stops by itself while the button is held, as a phone's does after every pause, is started again. The app's voice waits until the button is released and the message is out.
+PTT bypasses silence detection entirely. Chrome writes the last words down only after `recognition.stop()` and then fires `end`. The message goes out at that moment (after four seconds at the latest), also with the words that never became final. A recogniser that stops by itself while the button is held, as a phone's does after every pause, is started again. The app's voice waits until the button is released and the message is out. A hold ends by itself after five minutes (`maxHoldMs`): the browser can lose the moment of the release.
 
 Switched off again, push-to-talk opens the microphone where it is expected and nowhere else: in a call (there at the end of the app's voice, if that sounds just then) and in Listen mode. The wake word does not listen while push-to-talk is on. It comes back when push-to-talk is switched off, or with the end of the call if there is one.
 
@@ -74,7 +74,7 @@ A passive listening mode that waits for a trigger phrase before starting a full 
 3. When detected, the wake word detector stops and a full voice session starts
 4. When the session ends (e.g., user says "go to sleep"), the wake word detector restarts
 
-It never takes the microphone away from a call, Listen mode or push-to-talk. A tap on its button during a call or in Listen mode switches it on for afterwards, and the transcript says so (`ModeManager.wakeBlocked()`). `ClawdBotMode._wakeAgain()` starts it once nobody else needs the microphone.
+It never takes the microphone away from a call, Listen mode or push-to-talk. A tap on its button during a call or in Listen mode switches it on for afterwards, and the transcript says so (`ModeManager.wakeBlocked()`). `ClawdBotMode._wakeAgain()` starts it once nobody else needs the microphone. It counts as switched on from the tap, also while the browser still asks for the microphone, so a call that begins in that time switches it off.
 
 **Chrome constraint:** Only one `SpeechRecognition` instance can be actively `.start()`ed at a time. The wake word detector and conversation STT use separate instances but never run simultaneously.
 
@@ -146,7 +146,7 @@ In a call of the app (`ClawdBotMode` in `src/app.js`) the browser's own recognis
 
 While the answer is not complete, the microphone stays shut between two pieces of the voice, but not for good: `_guardMic()` opens it 20 seconds after a piece began, or at the end of that piece when it is longer. The assistant may work on without a word for minutes, and a piece may never report that it is over.
 
-What the microphone still catches of the voice is told by the words (`src/core/ownVoice.js`), never by the time alone. It is the app's own voice, and dropped, when both are true:
+What the microphone still catches of the voice is told by the words (`src/core/ownVoice.js`), never by the time alone. The app keeps them with every piece of the voice, because the microphone can open before the answer is complete. It is the app's own voice, and dropped, when both are true:
 
 - The words are what the voice has just said. Four words or more may come from anywhere in it, with one in four misheard. One to three words have to be exactly its last ones ("to day" is "today").
 - They were there sooner than a person can say them: within a second, or half a second plus a fifth per word for longer ones.
