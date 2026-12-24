@@ -22,7 +22,7 @@ jobs:
   part:
     name: test part ${{ matrix.part }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: ${{ matrix.part == 2 && 1 || 20 }}
     strategy:
       fail-fast: false
       matrix:

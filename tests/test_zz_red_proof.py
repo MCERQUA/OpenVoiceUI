@@ -1,2 +1,2 @@
 def test_red_proof():
-    assert False, 'throw-away: shows that a failing part turns the required check red'
+    assert True, 'throw-away: the second proof is a part that runs out of time'
