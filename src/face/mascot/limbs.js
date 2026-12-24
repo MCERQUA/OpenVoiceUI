@@ -15,6 +15,8 @@ import { Vector3, Quaternion, Matrix4, BufferAttribute } from './three-lite.min.
 const DEG = Math.PI / 180, PI2 = Math.PI * 2;
 const X = new Vector3(1, 0, 0), Y = new Vector3(0, 1, 0), Z = new Vector3(0, 0, 1);
 const SIDES = ['Left', 'Right'];
+/** how fast an elbow swings round the line from shoulder to hand, at most (rad/s) */
+const HINGE_SPEED = 14;
 /** degrees from the neutral hand (thumb up, elbow bent, palm facing the body) */
 export const LIMITS = { twist: 88, flex: 58, tilt: 24 };
 /** the thumb stands this far out of the palm; less when it closes */
@@ -58,7 +60,7 @@ function shareWeights(mesh, bone, turns, s0, s1, len) {
 export class ArmLayer {
   /** rig: the bone helpers BodyLayer uses, with the model in its bind pose or any other */
   constructor(rig) {
-    this.rig = rig; const B = rig.bones, meshes = []; this.v = Array.from({ length: 8 }, () => new Vector3()); this.q = Array.from({ length: 8 }, () => new Quaternion()); this.m = new Matrix4(); this.m2 = new Matrix4();
+    this.rig = rig; const B = rig.bones, meshes = []; this.v = Array.from({ length: 10 }, () => new Vector3()); this.q = Array.from({ length: 8 }, () => new Quaternion()); this.m = new Matrix4(); this.m2 = new Matrix4();
     rig.model.traverse((o) => { if (o.isSkinnedMesh && B.LeftArm && o.skeleton.bones.includes(B.LeftArm)) meshes.push(o); });
     this.arms = []; if (!meshes.length) return;
     const sk = meshes[0].skeleton, rest = (b) => { const a = new Matrix4().copy(sk.boneInverses[sk.bones.indexOf(b.parent)]), c = new Matrix4().copy(sk.boneInverses[sk.bones.indexOf(b)]).invert(), q = new Quaternion(); a.multiply(c).decompose(new Vector3(), q, new Vector3()); return q; };
@@ -66,7 +68,7 @@ export class ArmLayer {
       const up = B[s + 'Arm'], lo = B[s + 'ForeArm'], hd = B[s + 'Hand']; if (!up || !lo || !hd) return;
       const help = (p, n) => { const b = new p.constructor(); b.name = p.name + 'Turn' + n; p.add(b); return b; };
       const a = { s, sg: i ? -1 : 1, up, lo, hd, th: B[s + 'HandThumb1'], th2: B[s + 'HandThumb2'], th3: B[s + 'HandThumb3'], u0: help(up, 0), u1: help(up, 1), u2: help(up, 2), f1: help(lo, 1), f2: help(lo, 2),
-        restUp: rest(up), restLo: rest(lo), restHd: rest(hd), lenU: lo.position.length(), lenF: hd.position.length(), hinge: new Vector3(), bend: 0, inUp: new Quaternion(), roll: 0, at: 0, tw0: 0, live: false, tuck: 0, thumbed: false, firm: 0, stats: { twist: 0, flex: 0, tilt: 0 } };
+        restUp: rest(up), restLo: rest(lo), restHd: rest(hd), lenU: lo.position.length(), lenF: hd.position.length(), hinge: new Vector3(), bend: 0, inUp: new Quaternion(), roll: 0, at: 0, tw0: 0, live: false, tuck: 0, h: new Vector3(), D: new Vector3(0, 1, 0), h0: new Vector3(), D0: new Vector3(0, 1, 0), room: 9, thumbed: false, firm: 0, stats: { twist: 0, flex: 0, tilt: 0 } };
       // the hinge as the sleeve was cut: across the slight bend of the bind pose
       const f = new Vector3(0, 1, 0).applyQuaternion(a.restLo); a.bend = Math.acos(clamp(f.y, -1, 1)); a.hinge.crossVectors(Y, f).normalize();
       a.inUp.setFromRotationMatrix(this.m.makeBasis(a.hinge, Y, new Vector3().crossVectors(a.hinge, Y))).invert();
@@ -125,9 +127,19 @@ export class ArmLayer {
     const rig = this.rig, v = this.v, q = this.q, L = LIMITS;
     const A = rig.mpos(a.up, v[0]), E = rig.mpos(a.lo, v[1]), W = rig.mpos(a.hd, v[2]), hq = rig.mquat(a.hd, q[0]), uq = rig.mquat(a.up, q[1]), pq = rig.mquat(a.up.parent, q[2]).invert();
     const u = v[3].subVectors(E, A).normalize(), f = v[4].subVectors(W, E).normalize(), th = Math.acos(clamp(u.dot(f), -1, 1));
-    // the hinge lies across the bend; a straight arm has no bend to go by and keeps the roll it was given
-    const h = v[5].copy(a.hinge).applyQuaternion(uq); h.addScaledVector(u, -h.dot(u)).normalize();
-    const k = sstep(th, 6 * DEG, 24 * DEG); if (k > 0) { h.multiplyScalar(1 - k).addScaledVector(v[6].crossVectors(u, f).normalize(), k); h.addScaledVector(u, -h.dot(u)).normalize(); }
+    // the hinge lies across the bend; a straight arm has no bend to go by and keeps the roll it was given. An arm that goes through straight and bends to the
+    // other side would throw its elbow round in one frame: the hinge turns with HINGE_SPEED at most. Hand and shoulder stay where they are, whatever
+    // the hinge does: the arm is built on the line between them
+    const D = v[8].subVectors(W, A).normalize(), h = v[5].copy(a.hinge).applyQuaternion(uq), k = sstep(th, 6 * DEG, 24 * DEG); h.addScaledVector(D, -h.dot(D)).normalize();
+    if (k > 0) { const c = v[6].crossVectors(u, f).normalize(), t = Math.atan2(v[7].crossVectors(h, c).dot(D), h.dot(c)); h.applyQuaternion(q[6].setFromAxisAngle(D, t * k)); }
+    // (every pass of a frame is measured against the frame before: a later pass may not take the elbow further than the first)
+    if (!again) { a.h0.copy(a.h); a.D0.copy(a.D); a.room = a.live && dt > 0 ? HINGE_SPEED * dt : 9; }
+    if (a.room < 9) {
+      const was = v[6].copy(a.h0).applyQuaternion(q[6].setFromUnitVectors(a.D0, D)); was.addScaledVector(D, -was.dot(D)).normalize();
+      const t = Math.atan2(v[7].crossVectors(h, was).dot(D), h.dot(was)); if (Math.abs(t) > a.room) h.applyQuaternion(q[6].setFromAxisAngle(D, t - Math.sign(t) * a.room));
+    }
+    a.h.copy(h); a.D.copy(D);
+    const l1 = E.distanceTo(A), l2 = W.distanceTo(E); u.copy(D).applyQuaternion(q[6].setFromAxisAngle(h, -Math.atan2(l2 * Math.sin(th), l1 + l2 * Math.cos(th)))); f.copy(u).applyQuaternion(q[6].setFromAxisAngle(h, th));
     const Q = q[3].setFromRotationMatrix(this.m.makeBasis(h, u, v[6].crossVectors(h, u))).multiply(a.inUp);
     a.up.quaternion.copy(pq).multiply(Q);
     a.lo.quaternion.setFromAxisAngle(a.hinge, th - a.bend).multiply(a.restLo);
