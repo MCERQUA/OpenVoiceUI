@@ -7,6 +7,8 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 ## [Unreleased]
 
+- Hub: a quote that a takeoff filled with measured surfaces, and that has no line items yet, shows them as a table
+  (surface, material, thickness, net sq ft, board feet) under "Quantities, not priced yet".
 - Maps: the server can look up an address, the roof planes of a building and a satellite picture for a page
   (`/api/maps/geocode`, `/roof`, `/satellite`); `/api/maps/config` follows the normal sign-in, and an optional
   `GOOGLE_MAPS_BROWSER_KEY` is the one handed to pages.

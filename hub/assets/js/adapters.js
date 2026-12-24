@@ -1115,6 +1115,28 @@ function normLineItem(rec, idx, fallbackEstimateId = null) {
   };
 }
 
+/** The finished surfaces of a takeoff, written on an estimate before anything is priced. A figure that is missing or
+    not a plain amount is null (shown as "—"), never 0. unread = entries that say nothing at all, so that a shorter
+    list is never shown without a word. */
+function takeoffAreas(raw) {
+  if (raw === null || raw === undefined) return { areas: [], unread: 0 };
+  if (!Array.isArray(raw)) return { areas: [], unread: 1 };
+  const word = v => (typeof v === 'string' || typeof v === 'number' ? String(v).trim() : '');
+  const amount = v => { const n = Array.isArray(v) ? null : finiteNum(v); return n !== null && n >= 0 ? n : null; };
+  const areas = raw.map(a => {
+    const d = a && typeof a === 'object' && !Array.isArray(a) ? a : {};
+    const product = word(d.product);
+    return {
+      name: word(d.name),
+      material: product ? cap(product.replace(/_/g, ' ')) : '',
+      thickness_in: amount(d.thickness_in),
+      net_sqft: amount(d.net_sqft),
+      board_feet: amount(d.board_feet)
+    };
+  }).filter(a => a.name || a.material || a.net_sqft !== null || a.board_feet !== null);
+  return { areas, unread: raw.length - areas.length };
+}
+
 // A calendar expiry has no timezone. Timestamps still use the viewer's local day.
 function expiryLabel(value) {
   const match = typeof value === 'string' && DATE_ONLY.exec(value.trim());
@@ -1174,6 +1196,7 @@ function estimatesList(raws, ctx = {}) {
       ? d.lines.map((l, i) => normLineItem(l, i, id)).filter(Boolean)
       : [];
     const line_items = (linkedItems.length ? linkedItems : embeddedItems).map(({ estimate_id, ...rest }) => rest);
+    const takeoff = takeoffAreas(d.areas);
 
     return {
       id,
@@ -1195,7 +1218,9 @@ function estimatesList(raws, ctx = {}) {
       when: updatedRaw ? when(updatedRaw, now) : '—',
       notes: typeof d.notes === 'string' ? d.notes.trim() : '',
       frozen: flagOrNull(d.frozen),
-      line_items
+      line_items,
+      areas: takeoff.areas,
+      areas_unread: takeoff.unread
     };
   });
 

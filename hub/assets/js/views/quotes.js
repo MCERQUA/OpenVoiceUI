@@ -45,6 +45,46 @@ function sampleBanner(api, data) {
   return `<div data-sample-banner="true">${demobar('Sample data — preview quotes only. Live business hubs show only your own recorded estimates.')}</div>`;
 }
 
+const amount = n => (n === null || n === undefined ? '—' : n.toLocaleString('en-US', { maximumFractionDigits: 2 }));
+
+/* What a takeoff measured, one row per surface, with no money in it. On a phone each surface is a small card
+   (app.css .quote-areas); the roles keep it a table for a screen reader there too. */
+function areasTable(areas) {
+  const cell = (label, value, num = true) => `<td role="cell" class="${num ? 'num' : ''}" data-label="${label}">${esc(value)}</td>`;
+  return `<div class="tablewrap quote-areas"><table role="table">
+    <thead role="rowgroup"><tr role="row">
+      <th role="columnheader">Surface</th><th role="columnheader">Material</th><th role="columnheader" class="num">Thickness</th>
+      <th role="columnheader" class="num">Net sq ft</th><th role="columnheader" class="num">Board feet</th>
+    </tr></thead>
+    <tbody role="rowgroup">${areas.map(a => `<tr role="row">
+      <td role="cell" class="cell-strong">${esc(a.name || 'Unnamed surface')}</td>
+      ${cell('Material', a.material || '—', false)}
+      ${cell('Thickness', a.thickness_in === null ? '—' : `${amount(a.thickness_in)} in`)}
+      ${cell('Net sq ft', amount(a.net_sqft))}
+      ${cell('Board feet', amount(a.board_feet))}
+    </tr>`).join('')}</tbody>
+  </table></div>`;
+}
+
+/* An estimate without line items that carries measured surfaces. "Not priced yet" is said only when that is known:
+   no amount is recorded and every line item was loaded. */
+function quantitiesBlock(q, data) {
+  const areas = Array.isArray(q.areas) ? q.areas : [];
+  const unread = q.areas_unread || 0;
+  if (!areas.length && !unread) return '';
+  const unpriced = [q.total, q.subtotal].every(n => n === null || n === undefined) && !data.line_items_truncated;
+  const missing = !unread ? ''
+    : !areas.length ? 'The measured surfaces on this estimate could not be read.'
+    : unread === 1 ? '1 more surface could not be read and is not in this list.'
+    : `${unread} more surfaces could not be read and are not in this list.`;
+  return `<div data-quote-areas data-unpriced="${unpriced}">${block({
+    title: unpriced ? 'Quantities, not priced yet' : 'Quantities',
+    icon: 'square_foot',
+    flush: true,
+    body: `${missing ? note(missing, 'warn') : ''}${areas.length ? areasTable(areas) : ''}`
+  })}</div>`;
+}
+
 function truncationNotice(data) {
   if (!data || typeof data !== 'object') return '';
   const parts = [];
@@ -306,6 +346,9 @@ export async function detail({ api, page, params } = {}) {
         note: 'Line items attached to this estimate will appear here.'
       });
 
+  const quantities = lineItems.length ? '' : quantitiesBlock(q, d);
+  const showLineItems = !quantities.includes('data-unpriced="true"');
+
   const metaRows = [
     { icon: 'person', title: 'Customer', meta: q.customer || '—', side: quoteStatusPill(q.status, q.status_label) },
     ...(q.number ? [{ icon: 'tag', title: 'Quote version', meta: q.number }] : []),
@@ -328,14 +371,15 @@ export async function detail({ api, page, params } = {}) {
   ${truncationNotice(d)}
   <div data-quotes-view="detail" data-quote-id="${esc(q.id)}">
     ${tiles(summaryTiles)}
-    <div data-quote-line-items>
+    ${quantities}
+    ${showLineItems ? `<div data-quote-line-items>
       ${block({
         title: `Line items (${lineItems.length})`,
         icon: 'receipt_long',
         flush: lineItems.length > 0,
         body: lineItemsBody
       })}
-    </div>
+    </div>` : ''}
     ${block({ title: 'Quote details', icon: 'info', flush: true, body: rows(metaRows) })}
     ${q.notes ? block({ title: 'Notes', icon: 'notes', body: openText(q.notes) }) : ''}
   </div>`;
