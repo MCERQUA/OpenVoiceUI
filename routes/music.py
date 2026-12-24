@@ -521,6 +521,45 @@ def _is_named(track, query):
     return wanted in {str(track.get(k) or "").lower().translate(quotes) for k in ("name", "filename", "title")}
 
 
+def _made_at(track):
+    folder = GENERATED_MUSIC_DIR if track["playlist"] == "generated" else MUSIC_DIR
+    try:
+        return (folder / track["filename"]).stat().st_mtime
+    except OSError:
+        return 0.0
+
+
+def _named_song(query, music_files, folders):
+    """The song with exactly this file name, name or title, in the open list or in either folder.
+
+    -> (track or None, how many songs it could have meant). A file name means that file: the open list
+    first. A name or title that fits several songs means the newest one. Songs in Other are taken only
+    when the open list holds them or nothing else fits.
+    """
+    def key(t):
+        return t["playlist"], t["filename"]
+
+    songs = {}
+    for t in [*music_files, *(t for folder in folders for t in _folder_tracks(folder))]:
+        songs.setdefault(key(t), t)
+    named = [t for t in songs.values() if _is_named(t, query)]
+    if len(named) < 2:
+        return (named[0], 1) if named else (None, 0)
+    open_keys = {key(t) for t in music_files}
+    hidden = song_manager().hidden()
+    named = [t for t in named if key(t) in open_keys or key(t) not in hidden] or named
+    by_file = [t for t in named if _is_named({"filename": t["filename"]}, query)]
+    if by_file:
+        return by_file[0], 1
+    return max(named, key=_made_at), len(named)
+
+
+def _track_url(track):
+    # '%', '#' and '?' would change the address or cut it short: the file would be a 404, and silence
+    name = track["filename"].replace("%", "%25").replace("#", "%23").replace("?", "%3F")
+    return f"{track.get('url_prefix', '/music/')}{name}"
+
+
 @music_bp.route("/api/music", methods=["GET"])
 def handle_music():
     """
@@ -541,6 +580,8 @@ def handle_music():
     preview = bool(request.args.get("preview")) or bool(
         action == "play" and track_param and requested == "other")
     playlist = requested or current_music_state.get("current_playlist", "library")
+    if playlist == "music":   # the player's own word for the library ("Playlist 1")
+        playlist = "library"
 
     if playlist == "other" or playlist.startswith("pl_"):
         if song_manager().playlist_exists(playlist):
@@ -664,24 +705,19 @@ def handle_music():
         elif action == "play":
             # A song named exactly plays from any list: also from the folder that is not open in the
             # player (a tag for a fresh song names its file), and from Other.
-            named_other = []
+            named, choices = None, 0
             if track_param and playlist not in ("spotify", "external"):
                 folders = ("library", "generated") if playlist == "library" else ("generated", "library")
-                named_other = [t for folder in folders for t in _folder_tracks(folder) if _is_named(t, track_param)]
-                hidden = song_manager().hidden() if len(named_other) > 1 else ()
-                named_other.sort(key=lambda t: (t["playlist"], t["filename"]) in hidden)   # Other last
-            if not music_files and not named_other:
+                named, choices = _named_song(track_param, music_files, folders)
+            if not music_files and not named:
                 return jsonify({"action": "error", "response": "No music files! My DJ booth is empty. Get me some tunes!"})
 
-            selected = None
+            selected = named
             if track_param:
                 track_lower = track_param.lower()
                 # Normalize smart quotes to ASCII for matching
                 _quote_map = str.maketrans({'\u2018': "'", '\u2019': "'", '\u201c': '"', '\u201d': '"'})
                 track_norm = track_lower.translate(_quote_map)
-                exact = [t for t in music_files if _is_named(t, track_param)] or named_other
-                if exact:
-                    selected = exact[0]
                 for t in ([] if selected else music_files):
                     t_name = t["name"].lower()
                     t_file = t["filename"].lower()
@@ -712,16 +748,22 @@ def handle_music():
             description = selected.get("description", "")
             duration = selected.get("duration_seconds", 120)
 
-            return jsonify({
+            answer = {
                 "action": "play",
                 "track": selected,
-                "url": f"{selected.get('url_prefix', '/music/')}{selected['filename']}",
+                "url": _track_url(selected),
                 "playlist": playlist,
                 "duration_seconds": duration,
                 "dj_hints": _build_dj_hints(selected),
                 "reservation_id": reservation_id,
                 "response": f"Now playing '{title}'! {description if description else 'Lets gooo!'}",
-            })
+            }
+            if choices > 1:
+                answer["choices"] = choices
+                answer["note"] = (f"{choices} songs are called \"{track_param}\". "
+                                  f"Playing the newest one, file {selected['filename']}.")
+                answer["response"] = f"{answer['note']} {answer['response']}"
+            return jsonify(answer)
 
         # ── PAUSE ─────────────────────────────────────────────────────────
         elif action == "pause":
@@ -761,7 +803,7 @@ def handle_music():
             return jsonify({
                 "action": "play",
                 "track": selected,
-                "url": f"{selected.get('url_prefix', '/music/')}{selected['filename']}",
+                "url": _track_url(selected),
                 "playlist": playlist,
                 "duration_seconds": duration,
                 "dj_hints": _build_dj_hints(selected),
@@ -884,7 +926,7 @@ def handle_music():
                 return jsonify({
                     "action": "play",
                     "track": reserved,
-                    "url": f"{reserved.get('url_prefix', '/music/')}{reserved['filename']}",
+                    "url": _track_url(reserved),
                     "duration_seconds": duration,
                     "reservation_id": current_music_state.get("reservation_id"),
                     "synced": True,
@@ -899,7 +941,7 @@ def handle_music():
                 return jsonify({
                     "action": "play",
                     "track": track,
-                    "url": f"{track.get('url_prefix', '/music/')}{track['filename']}",
+                    "url": _track_url(track),
                     "duration_seconds": duration,
                     "synced": True,
                     "response": f"Synced to '{title}'",
@@ -929,7 +971,8 @@ def handle_music():
 
     except Exception as e:
         print(f"Music error: {e}")
-        return jsonify({"action": "error", "response": "Music playback error"})
+        return jsonify({"action": "error", "response": "Music playback error",
+                        "error": "the music server had an error"})
 
 
 @music_bp.route("/api/music/transition", methods=["POST", "GET"])

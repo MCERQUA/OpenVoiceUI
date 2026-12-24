@@ -1087,7 +1087,10 @@ _MAYBE = ' It may or may not have happened: look in the app before you try again
 
 
 _ERROR_NAME_RE = re.compile(r'error|.*(errors?|exceptions?|(?<!de)faults?|failures?|failed|rejected)$')
-_NOTHING = {'', 'false', 'none', 'null', 'no', 'ok', 'success', 'noerror', 'noerrors', '[]', '{}'}
+_NOTHING = {'', 'false', 'none', 'null', 'no', 'ok', 'success', 'successful', 'succeeded', 'requestsuccessful',
+            'requestwassuccessful', 'completedsuccessfully',
+            'noerror', 'noerrors', '[]', '{}'}
+_NO_ERRORS_RE = re.compile(r'(0|no)errors?(found|occurred|reported)?')
 _BAD_STATES = {'error', 'fail', 'failed', 'failure', 'rejected', 'refused', 'denied', 'declined', 'invalid', 'notsaved'}
 _ERROR_TEXT_RE = re.compile(r"\W*(error|fail|exception|invalid|denied|rejected|forbidden|unauthori[sz]ed|unable|"
                             r"could ?n[o']t|can ?not|can't|not (saved|found|allowed|accepted))", re.IGNORECASE)
@@ -1108,11 +1111,15 @@ def _kind_of_key(key: str) -> str:
 
 def _is_nothing(value: Any) -> bool:
     if isinstance(value, dict) and 'code' in value and not value.get('message'):
-        return _is_nothing(value['code'])                # "error": {"code": "ok", "message": ""}
+        # "error": {"code": "ok", "message": ""}. A code of nothing beside words that say something is still an error.
+        return _is_nothing(value['code']) and all(_is_nothing(value.get(k)) for k in ('detail', 'details', 'description'))
     if value is None or isinstance(value, (dict, list)):
         return not value
     word = str(value).strip().lower()
-    return word in _NOTHING or not word.strip('0.')
+    plain = re.sub(r'[\W_]+', '', word)                     # "No errors", "OK.", "Request successful"
+    if word in _NOTHING or plain and plain in _NOTHING or _NO_ERRORS_RE.fullmatch(plain):
+        return True
+    return not word.strip('0.')
 
 
 def _says_error(record: dict) -> bool:

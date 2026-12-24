@@ -27,7 +27,7 @@ psutil==7.2.2
 # Image processing (icon generation, uploads)
 Pillow>=13.0.0
 pillow-heif>=1.9.0
-PyYAML>=6.0.3
+PyYAML>=6.0.5
 
 # Speech-to-text (optional — adds ~200MB for onnxruntime + ctranslate2)
 # Only needed for LOCAL on-device STT. Most users use Groq or Deepgram API instead.
@@ -39,7 +39,7 @@ groq==1.7.0                 # Groq Orpheus TTS (required if using groq provider)
 
 # Auth (Clerk JWT — optional, only if CANVAS_REQUIRE_AUTH=true)
 PyJWT==2.15.1
-cryptography==50.0.2
+cryptography==51.0.1
 
 # Face recognition (optional — adds ~700MB for TensorFlow)
 # Installs on first use if not present. To pre-install:

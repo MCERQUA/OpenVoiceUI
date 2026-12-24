@@ -566,33 +566,16 @@ def _chunk_dirfd() -> int:
 
 
 def _chunk_key() -> bytes:
-    """This instance's signing key. Created once with O_EXCL; a reader that catches another
-    worker between create and write waits for the bytes instead of minting a second key."""
-    import secrets
-    import time
-    # Server-private state, NOT in agent-readable uploads/ (it used to live in
-    # uploads/.chunks/, where the agent could read it and forge upload grants).
+    """This instance's signing key for upload grants, chunk tokens and the /pages/ + /uploads/ media cookies.
+
+    Kept in the instance's durable db dir (services/durable_keys), so a container recreate or image roll no longer
+    mints a new key and 401s every owner's media until a re-mint. Never in agent-readable uploads/ (it once lived
+    in uploads/.chunks/, where the agent could read it and forge upload grants), and never in the container's
+    writable layer (the old PRIVATE_DIR file is adopted once on upgrade if this container still has it). If that
+    store cannot be used safely, serving_key keeps media loading with a key held in memory."""
+    from services.durable_keys import serving_key
     from services.private_dir import private_path
-    p = private_path('upload-grant.key')
-    for _ in range(50):
-        try:
-            _kfd = os.open(str(p), os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
-            with os.fdopen(_kfd, 'rb') as _kf:
-                raw = _kf.read(4096).strip()
-            if len(raw) >= 32:
-                return raw
-        except FileNotFoundError:
-            try:
-                fd = os.open(str(p), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-            except FileExistsError:
-                continue
-            with os.fdopen(fd, 'wb') as fh:
-                fh.write(secrets.token_hex(32).encode('ascii'))
-                fh.flush()
-                os.fsync(fh.fileno())
-            continue
-        time.sleep(0.02)
-    raise RuntimeError('chunked upload signing key is unreadable')
+    return serving_key('upload-grant.key', legacy=private_path('upload-grant.key'))
 
 
 def _chunk_tenant() -> str:

@@ -16,6 +16,10 @@
     const create = root && root.CreateConnectorLib
         ? root.CreateConnectorLib
         : (typeof require === 'function' ? require('./CreateConnector.js') : null);
+    // "Search 360 apps": FindApp.js
+    const finder = root && root.FindAppLib
+        ? root.FindAppLib
+        : (typeof require === 'function' ? require('./FindApp.js') : null);
 
     // Brand marks (CC0 Simple Icons paths, matching src/admin.html — brand blue/cyan/green palette).
     const BRAND_ICONS = {
@@ -301,7 +305,9 @@
 
                 doc.addEventListener('keydown', (e) => {
                     if (e.key !== 'Escape') return;
-                    if (this.drawerKey) {
+                    if (this.finderOpen) {
+                        this.finderEscape();
+                    } else if (this.drawerKey) {
                         this.drawerKey = null;
                         this.renderModal();
                     } else if (this.modalOpen) {
@@ -677,8 +683,10 @@
                     .map((g) => Object.assign({}, g, { items: g.items.filter((i) => !(i.kind === 'connector' && (i.connected || i.live))) }))
                     .filter((g) => g.items.length);
                 const unproven = this.model.connectors.filter((c) => c.live && !c.connected);    // no "Connected" over these
+                const find = this.findFieldHtml();
+                const adding = '<div class="cm-section-label">' + (connected.length ? 'Add more' : 'Add a connector') + '</div>' + find;
                 if (!groups.length && !connected.length && !unproven.length) {
-                    return '<div class="cm-notice">Nothing connected yet.</div>';
+                    return '<div class="cm-notice">Nothing connected yet.</div>' + (find ? adding : '');
                 }
 
                 let html = '';
@@ -691,11 +699,11 @@
                     html += unproven.map((c) => this._renderTreeLeaf(c)).join('');
                 }
                 if (html) {
-                    if (!groups.length) return html;
+                    if (!groups.length && !find) return html;
                     html += '<div class="cm-divider"></div>';
                 }
 
-                html += '<div class="cm-section-label">' + (connected.length ? 'Add more' : 'Add a connector') + '</div>';
+                html += adding;
                 html += groups.map((g) => {
                     const expanded = this.expandedGroups[g.name] !== undefined
                         ? Boolean(this.expandedGroups[g.name])
@@ -775,6 +783,11 @@
                     return;
                 }
 
+                if (e.target.closest('[data-cm-find]')) {
+                    this.openFinder();
+                    return;
+                }
+
                 const openExp = e.target.closest('[data-cm-open-explorer]');
                 if (openExp) {
                     this.openExplorer(openExp.getAttribute('data-cm-open-explorer'));
@@ -849,7 +862,8 @@
                     '<h2 id="cm-modal-title">Connectors and plugins</h2>' +
                     '</div><p class="cm-modal-sub">' + (this.testView ? TEST_VIEW : 'What your agent can work with') + '</p></div>' +
                     '<div class="cm-modal-controls">' +
-                    (this.authDenied || !(this.canCreate || this.testView) ? '' : '<button type="button" class="cm-btn primary cc-btn" data-cc-create="1">Create a connector</button>') +
+                    (this.authDenied || !(this.canCreate || this.testView) ? '' : '<button type="button" class="cm-btn cc-btn" data-cm-find="1">Find an app</button>' +
+                        '<button type="button" class="cm-btn primary cc-btn" data-cc-create="1">Create a connector</button>') +
                     '<input type="search" class="cm-search-input" id="cm-modal-search" placeholder="Search connectors or plugins..." value="' + escapeHtml(this.searchQuery) + '">' +
                     '<a class="cm-btn" href="/admin#connectors" target="_blank" rel="noopener noreferrer">Admin Panel</a>' +
                     '<button type="button" class="cm-btn" data-cm-refresh="1">Refresh</button>' +
@@ -1033,6 +1047,11 @@
 
             _handleModalClick(e) {
                 if (this._ccClick(e)) return;
+                if (e.target.closest('[data-cm-find]')) {
+                    this.closeExplorer();
+                    this.openFinder();
+                    return;
+                }
                 if (e.target.closest('[data-cm-close-modal]')) {
                     this.closeExplorer();
                     return;
@@ -1090,13 +1109,21 @@
                 el.setAttribute('role', 'status');
                 el.textContent = String(msg || '');
                 doc.body.appendChild(el);
+                this._liftToast();
                 setTimeout(() => {
                     if (el.parentNode) el.parentNode.removeChild(el);
                 }, 3000);
+            },
+
+            /** The agent's notice lies at the bottom too (18px up): a message sits above it, never on it. */
+            _liftToast() {
+                const toast = doc && doc.querySelector('.cm-toast');
+                const bar = doc && doc.getElementById('cc-notice');
+                if (toast) toast.style.bottom = bar && bar.offsetHeight ? (bar.offsetHeight + 26) + 'px' : '';
             }
         };
 
-        return create.extend(ctrl, { win, doc });
+        return finder.extend(create.extend(ctrl, { win, doc }), { win, doc });
     }
 
     const exported = {

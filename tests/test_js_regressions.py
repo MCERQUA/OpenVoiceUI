@@ -56,6 +56,13 @@ and pictures still go). A change of agent or session drops all that waits, but o
 nothing waiting is sent while it runs; the two agent switches and the two resets are all run. What is
 dropped is marked at that message in the transcript. The test fails on an app.js without the change.
 
+tests/js/music-player.test.js covers what the player plays and what it says when it cannot: an own song after
+Spotify or SoundCloud (it answered "No music files" where every song is generated), two commands close
+together, and a browser that wants a tap, a missing file or a song still being made (nothing was shown).
+
+tests/js/song-banner-head.test.js covers the "song in the making" banner on a phone: the face area the 3D
+character is drawn in has to keep the top of his head under it.
+
 Skips only when node is absent, and the skip is visible in pytest output. CI (ubuntu-latest)
 always has node.
 """
@@ -78,6 +85,8 @@ JS_TESTS = Path(__file__).resolve().parent / "js"
     "safe-redirect.test.js",
     "push-channel.test.js",
     "app-control.test.js",
+    "music-player.test.js",
+    "song-banner-head.test.js",
     "song-jobs.test.js",
     "hold-speech-while-thinking.test.js",
     "typed-reply-status.test.js",
@@ -89,6 +98,7 @@ JS_TESTS = Path(__file__).resolve().parent / "js"
     "takeoffs-proofs-answers.test.js",
     "connectors-plus-menu.test.js",
     "create-connector.test.js",
+    "find-app.test.js",
     "interject-not-delivered.test.js",
 ])
 def test_js_regression_suite(name: str) -> None:

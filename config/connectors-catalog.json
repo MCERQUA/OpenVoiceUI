@@ -64,8 +64,8 @@
     {
       "id": "agencyzoom",
       "name": "AgencyZoom",
-      "description": "Your AgencyZoom login (email and password). Stored in your private vault; your agent reads it only when it needs to sign in for you.",
-      "unlocks": "Your agent can sign in to AgencyZoom on your behalf.",
+      "description": "Your AgencyZoom login (email and password), kept in your private vault.",
+      "unlocks": "A place to keep your AgencyZoom sign-in.",
       "type": "multi_field",
       "group": "Services",
       "fields": [
