@@ -9,6 +9,8 @@ from __future__ import annotations
 import json
 import re
 import sys
+import threading
+import time
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -98,6 +100,119 @@ def test_app_for_a_host_by_domain_and_name():
     assert directory.app_for({'host': 'mail.google.com', 'name': 'Gmail'})['id'] == 'gmail'
     assert directory.app_for({'host': 'mail.google.com', 'name': 'Pat Example'}) is None
     assert directory.app_for({'host': 'files.owner-own.example', 'name': 'Stripe'}) is None
+
+
+def test_no_link_opens_as_raw_text():
+    for a in APPS:
+        assert not a.get('link', '').rstrip('/').lower().endswith(('.md', '.txt', 'llms')), (a['id'], a['link'])
+
+
+def test_a_wrong_key_code_counts_only_for_that_apps_own_test():
+    """Cloudflare answers a short wrong key with 400. Said of its hand-checked test call and of nothing else."""
+    def verdict(app_id, status, **changes):
+        body, _ = directory.draft(next(a for a in READY if a['id'] == app_id))
+        body.pop('why')
+        definition = cc.normalize_definition({**body, **changes})
+        return cc.run_test(definition, 'k' * 20, http_override=lambda *a, **kw: (status, {}))['verdict']
+
+    assert verdict('cloudflare', 400) == cc.FAIL
+    assert verdict('cloudflare', 500) == cc.CANNOT_TELL
+    assert verdict('stripe', 400) == cc.CANNOT_TELL
+    assert verdict('cloudflare', 400, test={'path': '/client/v4/zones'}) == cc.CANNOT_TELL
+
+
+# ---------------------------------------------------------------------------
+# What an account has saved (no Flask needed)
+# ---------------------------------------------------------------------------
+
+TENANT = 'tenant-alpha'
+
+
+@pytest.fixture()
+def account(tmp_path, monkeypatch):
+    from services import vault
+    monkeypatch.setattr(vault, '_CLIENTS_DIR', tmp_path / 'clients')
+    monkeypatch.setattr(vault, '_RUNTIME_VAULT_DIR', tmp_path / 'nowhere')
+    monkeypatch.setattr(cc, '_notify', lambda *a: None)
+    vault.ensure_vault(TENANT)
+    return tmp_path / 'clients' / TENANT / 'vault' / directory.WISHES_FILENAME
+
+
+def _listed_stripe():
+    return directory.draft(next(a for a in READY if a['id'] == 'stripe'))
+
+
+def _own_stripe(**changes):
+    """A draft an agent made for the same address, under its own name."""
+    body, _ = _listed_stripe()
+    return {**body, 'name': 'Stripe billing', 'actions': body['actions'][:1], **changes}
+
+
+def _confirmed(cid):
+    """As if the owner had entered a key that worked."""
+    records = cc._read(TENANT)
+    records[cid].update(confirmed_at='2026-12-01T00:00:00Z', share=True)
+    cc._write(TENANT, records)
+
+
+@pytest.mark.parametrize('bad', ['not json', '{"version": 1}', '{"wishes": {}}',
+                                 '{"wishes": [{"app": "jobber", "date": "2026-12-01", "kind": "other"}]}'])
+def test_an_unreadable_or_odd_wish_file_is_never_written_over(account, bad):
+    account.write_text(bad)
+    with pytest.raises((ValueError, KeyError)):
+        directory.add_wish(TENANT, 'quickbooks')
+    assert account.read_text() == bad
+
+
+def test_a_note_that_cannot_be_written_does_not_stop_the_owner(account):
+    account.write_text('not json')
+    directory.note_worked(TENANT, {'host': 'api.stripe.com', 'name': 'Stripe'})      # no exception
+    assert account.read_text() == 'not json'
+
+
+def test_two_wishes_at_the_same_moment_are_both_kept(account, monkeypatch):
+    real = directory.wishes
+
+    def slow(tenant):
+        found = real(tenant)
+        time.sleep(0.2)          # long enough for the other one to read the same, were there no lock
+        return found
+
+    monkeypatch.setattr(directory, 'wishes', slow)
+    both = [threading.Thread(target=directory.add_wish, args=(TENANT, a)) for a in ('jobber', 'quickbooks')]
+    for t in both:
+        t.start()
+    for t in both:
+        t.join(5)
+    assert sorted(w['app'] for w in json.loads(account.read_text())['wishes']) == ['jobber', 'quickbooks']
+
+
+def test_an_app_that_is_connected_already_gets_no_second_draft_from_the_list(account):
+    cid = cc.save_draft(TENANT, _own_stripe())['id']
+    _confirmed(cid)
+    body, listed = _listed_stripe()
+    assert cc.save_draft(TENANT, body, listed=listed) == {'id': cid, 'state': 'unchanged'}
+    assert list(cc._read(TENANT)) == [cid]
+
+
+@pytest.mark.parametrize('how', ['remove', 'say_no'])
+def test_dropping_a_draft_leaves_the_note_of_the_one_that_worked(account, how):
+    def drop(cid):
+        if how == 'remove':
+            cc.remove(TENANT, cid)
+        else:
+            with cc._locked(TENANT):
+                cc._say_no_locked(TENANT, cc._read(TENANT), [cid])
+
+    first = cc.save_draft(TENANT, _own_stripe())['id']
+    _confirmed(first)
+    directory.note_worked(TENANT, cc._read(TENANT)[first]['definition'])
+    second = cc.save_draft(TENANT, _own_stripe(name='Stripe two'))['id']
+    assert second != first
+    drop(second)                 # never confirmed: it never worked, so it takes nothing back
+    assert [w['kind'] for w in directory.wishes(TENANT)] == ['worked']
+    drop(first)                  # the one that did
+    assert directory.wishes(TENANT) == []
 
 
 # ---------------------------------------------------------------------------

@@ -84,11 +84,13 @@ Each app has one state. None of them says "connected": for an app that already h
 | `no` | Not possible yet, with the other way where one was checked | nothing |
 | `unchecked` | Not checked yet | **Let your agent find out** (guided creation) |
 
+401 and 403 to the key test always count as "refused". A `ready` entry may name further codes in `connect.refused` (Cloudflare answers a short wrong key with 400); they count only for that entry's own test call.
+
 The file is generated outside this repository and holds vendor facts in our own words only. `tests/test_app_directory.py` checks its shape, that every link is https on the vendor's own domain, that nothing else is in it, and that every `ready` entry passes `services/connector_recipes.py`.
 
 ### Wishes, for whoever runs the installation
 
-`vault/connector-wishes.json` in the account's own folder (mode 0644, like the recipes in `vault/connector-recipes/`):
+`vault/connector-wishes.json` in the account's own folder (mode 0600: whoever collects it runs as the same user as the server):
 
 ```json
 {"version": 1, "wishes": [{"app": "jobber", "date": "2026-12-24", "kind": "wish"}]}

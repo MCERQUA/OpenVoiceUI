@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 from datetime import datetime, timezone
 from functools import lru_cache
@@ -68,6 +67,20 @@ def app_for(definition: dict) -> Optional[dict]:
     return found[0] if len(found) == 1 else None
 
 
+def refused_codes(definition: dict) -> list:
+    """Status codes, beyond 401 and 403, by which a `ready` app says the key is wrong. Only for its own
+    test call: the same host, path and way of sending the key as the hand-checked entry."""
+    try:
+        app = app_for(definition)
+        connect = app.get('connect') if app and app['state'] == 'ready' else None
+        if connect and (connect['host'], connect['test']['path'], connect['auth']['type']) == (
+                definition['host'], definition['test']['path'], definition['auth']['type']):
+            return connect.get('refused', [])
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        logger.error('app_directory: list not read (%s)', exc.__class__.__name__)
+    return []
+
+
 # ---------------------------------------------------------------------------
 # Wishes
 # ---------------------------------------------------------------------------
@@ -102,8 +115,7 @@ def _change(tenant: str, app_id: str, kind: str, keep: bool) -> None:
             found.append({'app': app_id, 'date': datetime.now(timezone.utc).strftime('%Y-%m-%d'), 'kind': kind})
         else:
             found = [w for w in found if (w['app'], w['kind']) != (app_id, kind)]
-        _proxy._atomic_write_json(path, {'version': 1, 'wishes': found})
-        os.chmod(path, 0o644)       # nothing secret in it; the collector is another user
+        _proxy._atomic_write_json(path, {'version': 1, 'wishes': found})     # 0600: the collector runs as this user
 
 
 def add_wish(tenant: str, app_id: str) -> None:

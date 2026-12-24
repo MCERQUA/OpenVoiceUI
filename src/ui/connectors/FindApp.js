@@ -19,10 +19,10 @@
 
     // state -> [short word on a row, heading, what it means]
     const STATES = {
-        ready: ['Ready', 'Ready to connect', 'You copy one key from the app and type it on the key page. It is tested before it counts.'],
+        ready: ['Ready', 'Ready to connect', 'You copy one key from the app and type it in yourself. It is tested right away; if the test cannot tell, it says so.'],
         try: ['Try with a key', 'You can try it with a key', 'Your agent sets it up with you. Nobody here has tried it with a real account.'],
         signin: ['Sign-in coming', 'Sign-in is being set up', 'This app is connected by signing in on its own page. That is not ready here yet.'],
-        shared: ['Nothing to connect', 'Nothing to connect', 'Whoever runs your service sets this up once for everybody. Ask your agent to use it.'],
+        shared: ['Nothing to connect', 'Nothing to connect', 'This is set up once for the whole service, not here. Ask your agent whether it is ready.'],
         no: ['Not possible yet', 'Not possible yet', 'The app gives no public way in that we can use.'],
         unchecked: ['Not checked', 'Not checked yet', 'We have not looked into this one. Your agent can.'],
         mine: ['In your list', 'In your connectors', 'This is already in your list. Open it to see how it stands.']
@@ -126,6 +126,18 @@
             '<span class="cm-find-state ' + esc(state) + '">' + esc((STATES[state] || STATES.unchecked)[0]) + '</span></button></li>';
     }
 
+    const CONTROLS = ['back', 'retry', 'more', 'app', 'start', 'wish', 'ask', 'ask-typed', 'open'];
+
+    /** A selector that finds this control again after the body is written anew. */
+    function again(el) {
+        if (!el.getAttribute) return '';
+        for (const name of CONTROLS) {
+            const v = el.getAttribute('data-cf-' + name);
+            if (v !== null) return '[data-cf-' + name + '="' + v + '"]';
+        }
+        return el.getAttribute('href') !== null ? 'a[href]' : '.cm-find-title';
+    }
+
     /** `ui`: {row, canCreate, wished, busy, error} */
     function detailHtml(app, ui) {
         const state = ui.row ? 'mine' : (STATES[app.state] ? app.state : 'unchecked');
@@ -165,6 +177,7 @@
         const { doc } = deps;
         let index = [];
         let shownHtml = null;
+        let held = '';          // the control in the body that had the focus last
         const baseRenderAll = ctrl.renderAll;
 
         Object.assign(ctrl, {
@@ -210,6 +223,7 @@
                     input.focus();          // inside the press, so a phone opens its keyboard
                 }
                 shownHtml = null;
+                held = '';
                 this._cfDraw();
                 if (!directory) this._cfLoad();
             },
@@ -291,7 +305,18 @@
                 const html = this._cfBody();
                 if (html === shownHtml) return;          // a refresh that changes nothing moves nothing
                 shownHtml = html;
+                const on = doc.activeElement;
+                const inside = Boolean(on && (on === body || (body.contains && body.contains(on))));
+                if (inside && on !== body) held = again(on);
                 body.innerHTML = html;
+                if (!inside) return;
+                // The focused control was just replaced: back onto its successor, else stay in the box.
+                let to = held ? body.querySelector(held) : null;
+                if (!to || to.disabled) {
+                    body.setAttribute('tabindex', '-1');
+                    to = body;
+                }
+                to.focus({ preventScroll: true });
             },
 
             _cfShow(id) {

@@ -824,7 +824,7 @@ def run_test(definition: dict, secret: str, http_override=None) -> dict:
         return verdict(FAIL, f'{host} could not be found as a public address, so the key was not sent.')
     except UpstreamError as exc:
         return verdict(CANNOT_TELL, f'Cannot tell yet. {exc}')
-    if status in (401, 403):
+    if status in (401, 403) or status in _directory.refused_codes(definition):
         return verdict(FAIL, f'{host} refused this key.', status)
     if not 200 <= status < 300:
         return verdict(CANNOT_TELL, f'Cannot tell yet: {host} answered the test with code {status}, '
@@ -889,7 +889,8 @@ def _say_no_locked(tenant: str, records: dict, ids: list) -> None:
             raise ConnectorActionError('not_writable', 'Your choice could not be saved. Please try again.', 503)
     for cid in ids:
         records[cid]['share'] = False
-        _directory.note_worked(tenant, records[cid]['definition'], False)
+        if records[cid].get('confirmed_at'):     # a draft never worked, so it takes no note with it
+            _directory.note_worked(tenant, records[cid]['definition'], False)
     _write(tenant, records)
 
 
@@ -1072,7 +1073,8 @@ def remove(tenant: str, cid: str) -> dict:
         record = _live(records, cid)
         _take_back_locked(tenant, cid, 'removed')     # offers nothing any more
         record['removed_at'] = _proxy._now_iso()
-        _directory.note_worked(tenant, record['definition'], False)
+        if record.get('confirmed_at'):
+            _directory.note_worked(tenant, record['definition'], False)
         _write(tenant, records)
     take_back_writing(tenant, cid)
     _notify(tenant, cid, 'custom_connector_removed')

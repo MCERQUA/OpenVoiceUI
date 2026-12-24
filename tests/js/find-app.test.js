@@ -218,6 +218,72 @@ async function run() {
   key('Enter');
   check('Enter in the field opens the first', /data-cf-wish="jobber"/.test(body(t)));
 
+  // ---- the focus stays in the box when the pressed button is written anew ----
+  const focusBox = async (options) => {
+    const f = await open([], options);
+    const box = f.els['cm-finder-body'];
+    let html = box.innerHTML, controls = {};
+    const control = (selector) => {
+      const m = selector.match(/^\[data-cf-([a-z-]+)="(.*)"\]$/);
+      const tag = m && (html.match(new RegExp(`<button[^>]*data-cf-${m[1]}="${m[2]}"[^>]*>`)) || [])[0];
+      if (!tag) return null;
+      controls[selector] = controls[selector] || {
+        disabled: / disabled/.test(tag), getAttribute: (n) => (n === `data-cf-${m[1]}` ? m[2] : null),
+        focus(how) { if (!this.disabled) { f.doc.activeElement = this; this.how = how; } }
+      };
+      return controls[selector];
+    };
+    box.contains = (el) => el === box || Object.values(controls).includes(el);
+    // As in a browser: writing the body anew takes the focus away from a control in it, and from nothing else.
+    Object.defineProperty(box, 'innerHTML', { get: () => html, set: (v) => {
+      if (Object.values(controls).includes(f.doc.activeElement)) f.doc.activeElement = null;
+      html = v;
+      controls = {};
+    } });
+    box.querySelector = control;
+    box.setAttribute = (n, v) => { box[n] = v; };
+    box.focus = function (how) { f.doc.activeElement = this; this.how = how; };
+    return Object.assign(f, { box, press: (selector) => control(selector).focus() });
+  };
+  let f = await focusBox();
+  const many = 'send';
+  check('(a search that still has more after one "Show more")', names(many).length > 16, String(names(many).length));
+  f.ctrl.findType(many);
+  f.press('[data-cf-more="1"]');
+  const before = f.doc.activeElement;
+  f.ctrl._cfClick(click({ 'data-cf-more': '1' }));
+  check('after "Show more" the focus is on the new "Show more"', f.doc.activeElement !== before && f.doc.activeElement &&
+    f.doc.activeElement.getAttribute('data-cf-more') === '1' && f.doc.activeElement.how.preventScroll === true);
+  f.ctrl.findType('jobber');
+  f.ctrl._cfClick(click({ 'data-cf-app': 'jobber' }));
+  f.press('[data-cf-wish="jobber"]');
+  await f.ctrl.findWish('jobber');
+  check('a button that is gone leaves the focus on the box', f.doc.activeElement === f.box && f.box.tabindex === '-1' && f.box.how.preventScroll === true);
+  f = await focusBox({ answer: (url) => (url.endsWith('/start') ? { ok: false, status: 409, json: async () => ({ error: 'no' }) } : null) });
+  f.ctrl._cfClick(click({ 'data-cf-app': 'stripe' }));
+  f.press('[data-cf-start="stripe"]');
+  await f.ctrl.findStart('stripe');
+  check('a button that was only waiting gets the focus back', f.doc.activeElement && f.doc.activeElement !== f.box &&
+    f.doc.activeElement.getAttribute('data-cf-start') === 'stripe');
+  f.doc.activeElement = f.els['cm-find-input'];
+  f.ctrl.findType('stripe');
+  check('focus in the field is left in the field', f.doc.activeElement === f.els['cm-find-input']);
+
+  // ---- what is typed is not lost, and a press is not sent twice ----
+  t = await open([]);
+  const field = t.els['cm-find-input'];
+  field.value = 'jobb';
+  t.ctrl.findType('jobb');
+  const frame = t.els['cm-finder'].innerHTML;
+  t.els['cm-finder-body'].innerHTML = 'as it was';
+  t.ctrl.renderAll();
+  check('a refresh of the list redraws neither the field nor unchanged results', t.els['cm-find-input'] === field && field.value === 'jobb' &&
+    t.els['cm-finder'].innerHTML === frame && body(t) === 'as it was');
+  t = await open([]);
+  t.ctrl._cfClick(click({ 'data-cf-app': 'jobber' }));
+  await Promise.all([t.ctrl.findWish('jobber'), t.ctrl.findWish('jobber')]);
+  check('pressed twice while waiting, it is sent once', t.calls.filter((c) => c.method === 'POST').length === 1);
+
   // ---- the card of a connector out of the list ----
   const card = { kind: 'key', name: 'Stripe', summary: 's', host: 'api.stripe.com', docs_url: 'https://docs.stripe.com/keys', digest: 'd', verdict: null,
     auth_type: 'bearer', key_help: '1. One 2. Two', why: 'You picked it.', actions: [], test: { path: '/v1/balance' }, headers: {},
