@@ -360,7 +360,7 @@ def _unknown(name, why, state='unreachable'):
 def _leads(base, tenant, now):
     try:
         st = _get(base, '/api/leads/stats?exclude_test=true', tenant)
-        newest = _get(base, '/api/leads?limit=1', tenant)
+        newest = _get(base, '/api/leads?exclude_test=true&limit=1', tenant)
     except Unreachable as e:
         return _unknown('leads', f'Leads unknown: {e.why}')
     s = st.get('stats') if isinstance(st, dict) else None

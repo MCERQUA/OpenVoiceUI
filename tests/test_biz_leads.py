@@ -268,7 +268,7 @@ def test_list_filters_and_paging(client, owner, platform):
     r = client.get(f'{B}/lead', query_string={'where': json.dumps({'status': 'quoted'})})
     assert [x['id'] for x in r.get_json()['records']] == ['3']             # platform 'proposal' == biz 'quoted'
     assert r.get_json()['records'][0]['data']['status'] == 'quoted'
-    assert ('GET', '/api/leads?status=proposal&limit=50&offset=0', 'tenant-a') in platform.calls
+    assert ('GET', '/api/leads?status=proposal&exclude_test=true&limit=50&offset=0', 'tenant-a') in platform.calls
     r = client.get(f'{B}/lead', query_string={'where': json.dumps({'lead_source': 'permit'})})
     assert [x['id'] for x in r.get_json()['records']] == ['2']
     p1 = client.get(f'{B}/lead', query_string={'limit': 2}).get_json()

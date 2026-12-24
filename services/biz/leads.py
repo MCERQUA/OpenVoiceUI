@@ -219,7 +219,8 @@ def list_leads(store, *, sandbox=None, where=None, sort=None, limit=50, cursor=N
     if flagged:     # no lead carries agent "needs check" flags: the queue is empty, not unknown
         return {'records': [], 'next_cursor': None, 'read_through': 'platform-leads'}
     from urllib.parse import urlencode
-    q = urlencode({**params, 'limit': limit, 'offset': offset})
+    # without our own test leads, by the platform's one rule: this list and the count beside it are then of the same leads
+    q = urlencode({**params, 'exclude_test': 'true', 'limit': limit, 'offset': offset})
     status, body = _call('GET', f'/api/leads?{q}', tenant)
     rows = body.get('leads') if status == 200 and isinstance(body, dict) else None
     if not isinstance(rows, list):
