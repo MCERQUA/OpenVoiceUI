@@ -17,7 +17,7 @@ const links = (root) => root.querySelectorAll('a').map((a) => [a.textContent, a.
 
 // Everything between < and > has to be one of these, written by the app itself, with nothing else in it.
 const TAGS = new RegExp('^(?:' + [
-    '</?(?:p|br|hr|strong|code|pre|ul|ol|blockquote|h3|h4|h5|li|div|a|button|span)>',
+    '</?(?:p|br|hr|strong|code|pre|ul|ol|blockquote|h3|h4|h5|li|div|a|button|span)>', '<bdi class="tp-host">', '</bdi>',
     '<li value="\\d{1,4}">', '<h[345] class="tp-h">', '<(?:div|span) class="(?:tp-code|tp-pic-wait|tp-files?)">',
     '<button type="button" class="tp-copy">',
     '<button type="button" class="tp-pic" data-full="https://app\\.test/[^"<>]*" aria-label="[^"<>]*">',
@@ -53,10 +53,27 @@ check('other kinds of address stay text', () => {
     assert.equal(rich.address('//evil.example/x', ORIGIN).own, false);
     assert.equal(rich.address('/\\evil.example/x', ORIGIN).own, false);
 });
-check('words that name another address than the link say where it leads', () => {
-    assert.match(shown('[www.my-bank.example](https://evil.example/login)').textContent, /my-bank\.example \(evil\.example\)/);
-    assert.equal(shown('[www.example.com/shop](https://example.com/shop)').textContent, 'www.example.com/shop');
-    assert.equal(shown('[estimate.pdf](https://example.com/e)').textContent, 'estimate.pdf');
+check('beside a link to another site stands where it leads, whatever its words say', () => {
+    const says = (text) => { const d = shown(text), a = d.querySelector('a'); return [a.textContent, a.nextElementSibling?.className, a.nextElementSibling?.textContent, d.textContent]; };
+    for (const words of ['Sign in at app.test', '/pages/offer.html', 'https://app.test/pages/offer.html', 'www.my-bank.example', 'estimate.pdf', 'Your offer (app.test)',
+        'evil.example', 'https://evil.example (app.test)', 'https://evil.example/', 'https://evil.example/login?x', '\u202Etset.ppa', '\u2067x']) {
+        assert.deepEqual(says(`[${words}](https://evil.example/login)`), [words, 'tp-host', '(evil.example)', `${words} (evil.example)`]);
+    }
+    // bold, a heading, a picture, code: it stands outside the link, in an element of its own (base.css: plain letters)
+    for (const t of ['**[Sign in](https://evil.example/)**', '[**Sign in**](https://evil.example/)', '# [Sign in](https://evil.example/)', '- [`Sign in`](https://evil.example/)', '![Sign in](https://evil.example/)']) {
+        assert.deepEqual(says(t).slice(0, 3), ['Sign in', 'tp-host', '(evil.example)'], t);
+    }
+    assert.match(shown('![](https://evil.example/uploads/a.png)').textContent, /^Picture \(evil\.example\)$/);
+    // the address itself says it, and our own pages, mail and telephone are no other site
+    for (const t of ['https://example.com/a?b=c', 'www.example.org', '[https://example.com/a](https://example.com/a)', '[](https://example.com/a)', '[www.example.org](https://www.example.org)',
+        '[Offer](/pages/offer.html)', `[Offer](${ORIGIN}/pages/offer.html)`, '[Mail](mailto:a@example.com)', '[Call us](tel:+15550100)', 'office@example.com']) {
+        assert.equal(shown(t).querySelectorAll('.tp-host').length, 0, t);
+    }
+    // letters that only look like another address: the browser goes by its own reading, and that is what is shown
+    for (const [t, host] of [['https://\u0430pp.test/x', new URL('https://\u0430pp.test/').hostname], ['https://app.test\u200B.evil.example/', 'app.test.evil.example'], ['https://EXAMPLE.com/a', null]]) {
+        assert.equal(shown(t).querySelector('.tp-host')?.textContent ?? null, host && `(${host})`, t);
+    }
+    assert.equal(page(rich.attached([{ name: 'a.pdf', url: 'https://evil.example/a.pdf' }], ORIGIN)).textContent, 'Attached a.pdf (evil.example)');
 });
 
 // ── code ──────────────────────────────────────────────────────────────────────────────────────────────────
@@ -122,7 +139,7 @@ check('his own words are shown as he typed them, with links to tap', () => {
 // ── pictures ──────────────────────────────────────────────────────────────────────────────────────────────
 check('a picture of this app shows small and opens large; a foreign one stays a link', () => {
     const app = makeApp();
-    app.w.TranscriptPanel.addMessage('assistant', '![The roof](/uploads/roof.jpg) ![Other](https://pixel.example/p.png?who=me) ![Page](/api/status)');
+    app.w.TranscriptPanel.addMessage('assistant', '![The roof](/uploads/roof.jpg) ![Other](https://pixel.example/uploads/p.png?who=me) ![Page](/api/status)');
     const imgs = app.doc.querySelectorAll('#transcript-messages img');
     assert.deepEqual(imgs.map((i) => i.getAttribute('src')), [ORIGIN + '/uploads/roof.jpg']);
     assert.deepEqual(app.doc.querySelectorAll('#transcript-messages a').map((a) => a.textContent), ['Other', 'Page']);

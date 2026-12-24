@@ -17,7 +17,8 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
   away by itself when the microphone is back.
 - When something does not work the app says so on the screen, with the reason and what to do next: a refused microphone, an
   answer that did not come, a file that did not go, a sign-in that could not be checked.
-- Answers show links, lists, code to copy and your own pictures. The answer to a typed message can be stopped.
+- Answers show links, lists, code to copy and your own pictures. Beside a link to another site stands where it leads. The
+  answer to a typed message can be stopped.
 - The first screen says what to do: Talk (End while a call runs) and Type at the lower edge, a word on every side button,
   and buttons a thumb can hit. The music player and the connector menu say when their list could not be loaded. A screen
   reader gets a name for every button and is told when an answer is there.

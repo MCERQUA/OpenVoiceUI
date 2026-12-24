@@ -4,7 +4,8 @@
  *
  * The text is not trusted: the assistant repeats what it has read in mails and on web pages. Every piece of it is
  * escaped first and only then put between tags that are written here. No tag, attribute or style comes from the text.
- *   links     only http, https, mailto, tel and this app's own addresses, in a new tab, so that a call goes on
+ *   links     only http, https, mailto, tel and this app's own addresses, in a new tab, so that a call goes on. Beside a
+ *             link to another site stands where it leads
  *   pictures  only from this app itself. A foreign picture stays a link: loading it would tell its owner who reads.
  *
  * html() needs time in proportion to the length of the text. The patterns use no lookbehind: an iPhone older than
@@ -35,17 +36,21 @@ export function address(raw, origin = here()) {
 const NEW_TAB = ' target="_blank" rel="noopener noreferrer"';
 const isWeb = (href) => /^https?:/i.test(href);
 
-function link(a, inner, label = '') {
-    // Words that look like one address but lead to another say where they lead.
-    let says = '';
-    const named = !a.own && isWeb(a.href) && /^\s*(?:https?:\/\/)?((?:[a-z\d-]+\.)+[a-z]{2,24})(?=[/:?#\s]|$)/i.exec(label);
-    if (named && !/\.(?:pdf|docx?|xlsx?|csv|txt|html?|png|jpe?g|zip|mp[34])$/i.test(named[1])) {
-        const bare = (h) => h.toLowerCase().replace(/^www\./, '');
-        const host = new URL(a.href).hostname;
-        if (bare(named[1]) !== bare(host)) says = ` (${esc(host)})`;
-    }
-    return `<a href="${esc(a.href)}"${isWeb(a.href) ? NEW_TAB : ''}${a.page ? ` data-page="${esc(a.page)}"` : ''}>${inner}</a>${says}`;
+// The words of a link to another site are not ours either, and they can say anything: that it is a page of this app, a
+// sign-in, another address. So the app writes beside them where it leads, outside the link. Left out only where the words
+// are that very address and its host can be read in them, letter for letter. <bdi>: marks in the words that turn the
+// direction of writing end before it.
+function leadsTo(a, words) {
+    if (a.own || !isWeb(a.href)) return '';
+    const host = new URL(a.href).hostname;
+    const read = words.toLowerCase().replace(/^https?:\/\//, '');
+    if (address(words)?.href === a.href && read.startsWith(host)) return '';
+    return ` <bdi class="tp-host">(${esc(host)})</bdi>`;
 }
+
+// inner: what is shown, already written as tags. words: the same as it came.
+const link = (a, inner, words) => `<a href="${esc(a.href)}"${isWeb(a.href) ? NEW_TAB : ''}${a.page ? ` data-page="${esc(a.page)}"` : ''}>${inner}</a>`
+    + leadsTo(a, words);
 
 const picture = (href, alt) => `<button type="button" class="tp-pic" data-full="${esc(href)}" `
     + `aria-label="${esc(alt ? `Open picture: ${alt}` : 'Open picture')}"><img src="${esc(href)}" alt="${esc(alt)}" loading="lazy" decoding="async"></button>`;
@@ -84,13 +89,16 @@ function inline(text, o, links = true) {
             const a = address(target, o.origin);
             if (!a) continue;                                     // stays as it was written
             if (bang && a.picture) put(m, all.length, o.live ? `<span class="tp-pic-wait">${esc(words || 'Picture')}</span>` : picture(a.href, words));
-            else put(m, all.length, link(a, words ? inline(words, o, false) : esc(bang ? 'Picture' : target), words));
+            else {
+                const shown = words || (bang ? 'Picture' : target);
+                put(m, all.length, link(a, words ? inline(words, o, false) : esc(shown), shown));
+            }
         } else {
             if ((own || mail) && /[\w/.@-]/.test(text[m.index - 1] || '')) continue;    // in the middle of something else
             if (o.growing && m.index + all.length === text.length) continue;            // the rest of it is still coming
             const raw = trimmed(web || own || mail);
             const a = address(mail ? `mailto:${raw}` : raw, o.origin);
-            if (a) put(m, raw.length, link(a, esc(raw)));
+            if (a) put(m, raw.length, link(a, esc(raw), raw));
         }
     }
     return out + esc(text.slice(at));
@@ -227,7 +235,7 @@ export function attached(files, origin = here()) {
         const words = esc(one ? `Attached ${name}` : name);
         const pic = f.image && (local || a?.own) ? picture(local ? f.url : a.href, f.name || '') : '';
         if (pic) return `<div class="tp-file">${pic}<div>${words}</div></div>`;
-        return a ? `<a class="tp-file" href="${esc(a.href)}"${NEW_TAB}>${words}</a>` : `<div class="tp-file">${words}</div>`;
+        return a ? `<a class="tp-file" href="${esc(a.href)}"${NEW_TAB}>${words}</a>${leadsTo(a, name)}` : `<div class="tp-file">${words}</div>`;
     });
     return `<div class="tp-files">${one ? '' : `<div>Attached ${files.length} files</div>`}${rows.join('')}</div>`;
 }

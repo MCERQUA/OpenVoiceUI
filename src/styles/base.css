@@ -1050,6 +1050,15 @@
             text-underline-offset: 2px;
             overflow-wrap: anywhere;
         }
+        /* Where a link to another site leads. Plain letters, whatever stands around it: bold, a heading, marks in the words
+           of the link that turn the direction of writing. */
+        #transcript-panel .tp-text a { unicode-bidi: isolate; }
+        #transcript-panel .tp-host {
+            font: 400 13px/1.4 var(--font-body);
+            color: var(--text-primary);
+            overflow-wrap: anywhere;
+            unicode-bidi: isolate;
+        }
         #transcript-panel .tp-h {
             margin: 12px 0 4px;
             color: var(--text-primary);
