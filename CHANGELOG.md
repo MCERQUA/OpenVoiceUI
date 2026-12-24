@@ -109,6 +109,7 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 - Repository organization pass: root docs moved into `docs/`, stale duplicates moved into
   `archive/`, README rewritten, community files added (Code of Conduct, this changelog,
   `.editorconfig`, issue-template config). See [docs/REPO-ORGANIZATION.md](docs/REPO-ORGANIZATION.md).
+- The list of saved voice recordings needs a sign-in or the agent's key, like the recordings themselves.
 
 ## [2026.9.29] - 2026-09-29
 
