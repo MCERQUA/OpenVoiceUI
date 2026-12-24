@@ -50,6 +50,12 @@ out first without the photo, and the photo message then hit /interject mid-reply
 now uploads on attach with progress on a thumbnail chip, text and chip stay until it was handed over, and a
 mid-reply photo message goes as its own turn. The test fails on an app.js without the change.
 
+tests/js/interject-not-delivered.test.js covers a message sent while a reply is still coming: what the
+server could not deliver goes out as the next turn, once. A hang-up drops only what was spoken (typed words
+and pictures still go). A change of agent or session drops all that waits, but only once it worked, and
+nothing waiting is sent while it runs; the two agent switches and the two resets are all run. What is
+dropped is marked at that message in the transcript. The test fails on an app.js without the change.
+
 Skips only when node is absent, and the skip is visible in pytest output. CI (ubuntu-latest)
 always has node.
 """
@@ -82,6 +88,7 @@ JS_TESTS = Path(__file__).resolve().parent / "js"
     "takeoffs-proofs-answers.test.js",
     "connectors-plus-menu.test.js",
     "create-connector.test.js",
+    "interject-not-delivered.test.js",
 ])
 def test_js_regression_suite(name: str) -> None:
     node = shutil.which("node")

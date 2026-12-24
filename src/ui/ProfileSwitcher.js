@@ -141,18 +141,26 @@ export class ProfileSwitcher {
         this._setStatus('Switching profile\u2026', 'pending');
 
         try {
-            const resp = await fetch(`${this.serverUrl}/api/profiles/activate`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ profile_id: profileId }),
-            });
+            let data;
+            const request = async () => {
+                const resp = await fetch(`${this.serverUrl}/api/profiles/activate`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ profile_id: profileId }),
+                });
 
-            if (!resp.ok) {
-                const err = await resp.json().catch(() => ({ error: `HTTP ${resp.status}` }));
-                throw new Error(err.error || `HTTP ${resp.status}`);
-            }
+                if (!resp.ok) {
+                    const err = await resp.json().catch(() => ({ error: `HTTP ${resp.status}` }));
+                    throw new Error(err.error || `HTTP ${resp.status}`);
+                }
 
-            const data = await resp.json();
+                data = await resp.json();
+                return true;
+            };
+            // Same rule as the agent select for what still waits to be sent.
+            const cm = window.ModeManager?.clawdbotMode;
+            await (cm ? cm.changeTarget('the agent was changed', request, profileId) : request());
+
             const profile = data.profile || {};
 
             this._activeId = profileId;
