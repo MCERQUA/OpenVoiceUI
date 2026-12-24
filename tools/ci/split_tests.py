@@ -9,8 +9,8 @@ Loaded as a pytest plugin (`-p tools.ci.split_tests`) it also reports the second
 which is what `renew` reads.
 
 A file listed in test_times.json is placed by its time, longest first, into the lightest part.
-A file that is not listed yet counts as average and is added afterwards, so a new test file does
-not move the others around.
+A file that is not listed yet counts as average and is added afterwards: it moves none of the
+listed files, but it can move other files that are not listed yet.
 """
 import json
 import re

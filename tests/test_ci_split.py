@@ -35,6 +35,12 @@ def test_the_parts_are_every_test_file_exactly_once():
     _assert_whole(chosen, ROOT)
 
 
+def test_the_splitter_looks_for_the_names_pytest_collects(pytestconfig):
+    # wider names in pytest.ini would collect files that no part runs: change split_tests.test_files with them
+    assert pytestconfig.getini('python_files') == ['test_*.py']
+    assert pytestconfig.getini('testpaths') == ['tests']
+
+
 def test_a_new_file_lands_in_one_part_and_moves_no_other(tmp_path):
     names = [f'tests/test_{letter}.py' for letter in 'abcdefg']
     (tmp_path / 'tests' / 'deeper').mkdir(parents=True)
