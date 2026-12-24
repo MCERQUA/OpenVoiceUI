@@ -4319,9 +4319,11 @@ connectAiradio();
                 // releases the mic promptly. Origin: 2026-05-19 echo capture bug.
                 this._streamingResponseActive = false;
 
-                // The app's own voice: the words it said last, and when it was over (null while it speaks).
+                // The app's own voice: the words it said last, when it was over (null while it speaks), and when the
+                // piece that sounds now should be over.
                 this._said = '';
                 this._voiceOverAt = 0;
+                this._voiceUntil = 0;
                 // What he is saying: the words so far, and whether they are on the screen.
                 this._heard = { text: '', shown: false };
 
@@ -4848,7 +4850,10 @@ connectAiradio();
                     if (ok && !this._wantsMic()) return this._shutMic();
                     if (!ok && !first && this._wantsMic() && !this._micTrouble) this._keepTrying('unknown');
                 }
-                if (this._ttsPlaying) stt.mute?.();
+                if (this._ttsPlaying) {
+                    if (this._voiceActive || this._soundsFor()) stt.mute?.();
+                    else this._guardMic(0);         // listen mode writes on in the pause before the next piece
+                }
                 return ok;
             }
 
@@ -4911,10 +4916,28 @@ connectAiradio();
                 return !!(ear?._pttHolding || ear?._pttFlushing);
             }
 
-            // Does the voice really sound now? A sound system that is blocked or was interrupted (a phone call)
-            // plays nothing, whatever isPlaying says.
-            _sounding() {
-                return this.isPlaying && (!this._audioCtx || this._audioCtx.state === 'running');
+            // How long the voice still sounds (ms); Infinity when a piece is about to begin. Nothing sounds in the pause
+            // before the next piece, or when the sound system is blocked or was interrupted (a phone call), whatever
+            // isPlaying says.
+            _soundsFor() {
+                if (!this.isPlaying || this._voiceOverAt !== null || (this._audioCtx && this._audioCtx.state !== 'running')) return 0;
+                return Math.max(0, this._voiceUntil + this._speakerLag() - Date.now());
+            }
+
+            // The microphone is shut while the voice sounds, but never for good: after ms this looks whether anything still
+            // sounds, and opens it if not. The assistant may work on without a word, and a piece may never tell that it is
+            // over. While something sounds it waits for the end of that: an open microphone would hear it.
+            _guardMic(ms) {
+                clearTimeout(this._ttsGuardTimer);
+                this._ttsGuardTimer = setTimeout(() => {
+                    if (!this._ttsPlaying || !(this._voiceActive || window.ModeSelector?.currentMode === 'listen')) return;
+                    const left = this._soundsFor();
+                    if (left > 0 && left < Infinity) return this._guardMic(left);
+                    console.warn('[STT] Nothing sounds, and the microphone is still shut: opening it');
+                    this._ttsPlaying = false;
+                    this.stt?.resume?.();
+                    this.callbacks.onListening();
+                }, ms);
             }
 
             // How far the loudspeaker lags behind (ms): some tenths of a second with a car kit or a wireless headset.
@@ -4922,9 +4945,9 @@ connectAiradio();
                 return Math.min(1000, Math.round((this._audioCtx?.outputLatency || 0) * 1000));
             }
 
-            // The voice is over once the loudspeaker is silent.
-            _voiceEnds() {
-                if (this._voiceOverAt === null) this._voiceOverAt = Date.now() + this._speakerLag();
+            // The voice is over once the loudspeaker is silent. A piece that never tells: when it should have been.
+            _voiceEnds(at = Math.min(Date.now(), this._voiceUntil)) {
+                if (this._voiceOverAt === null) this._voiceOverAt = at + this._speakerLag();
             }
 
             /**
@@ -6076,7 +6099,7 @@ connectAiradio();
                                     this._answerFailed(window.OwnerNotice.streamKind(data.code), text, opts, { partly });
                                     FaceModule.setMood('neutral');
                                     StatusModule.update('idle', 'READY');
-                                    if (this._voiceActive && this.stt && !this.isPlaying) {   // while a piece still sounds, its end opens the mic
+                                    if (this._voiceActive && this.stt && !this._soundsFor()) {   // while a piece still sounds, its end opens the mic
                                         if (this.stt.resume) {
                                             this.stt.resume();
                                         } else {
@@ -6104,7 +6127,7 @@ connectAiradio();
                                     AgentActivityChip.show('⚠️', 'Audio unavailable');
                                     AgentActivityChip.hide(6000);
                                     // Restart STT so the mic comes back (only if call still active)
-                                    if (this._voiceActive && this.stt && !this.isPlaying) {
+                                    if (this._voiceActive && this.stt && !this._soundsFor()) {
                                         if (this.stt.resume) {
                                             this.stt.resume();
                                         } else {
@@ -6124,7 +6147,7 @@ connectAiradio();
                                         ? 'Waiting on the agent — mic re-enabled'
                                         : 'Silent response — canvas/action only, mic re-enabled');
                                     FaceModule.setMood('neutral');
-                                    if (this._voiceActive && this.stt && !this.isPlaying) {
+                                    if (this._voiceActive && this.stt && !this._soundsFor()) {
                                         if (this.stt.resume) {
                                             this.stt.resume();
                                         } else {
@@ -6276,7 +6299,7 @@ connectAiradio();
                     // Only fires if call is still active (_voiceActive) and no newer turn
                     // is in flight — prevents restart after hang-up or greeting barge-in.
                     setTimeout(() => {
-                        if (this._voiceActive && this.stt && !this.isPlaying && !this._fetchAbortController) {
+                        if (this._voiceActive && this.stt && !this._soundsFor() && !this._drainTimer && !this._fetchAbortController) {
                             console.log('🎤 Safety net: restarting STT (no audio played)');
                             this._ttsPlaying = false;
                             if (this._ttsGuardTimer) { clearTimeout(this._ttsGuardTimer); this._ttsGuardTimer = null; }
@@ -6752,6 +6775,8 @@ connectAiradio();
                     const now = this._audioCtx.currentTime;
                     const startAt = Math.max(now + 0.015, this._pcmNextTime || 0);
                     this._pcmNextTime = startAt + audioBuffer.duration;
+                    this._voiceOverAt = null;       // also after a pause: that goes on without onSpeaking()
+                    this._voiceUntil = Date.now() + (this._pcmNextTime - now) * 1000;
                     this._pcmActiveCount = (this._pcmActiveCount || 0) + 1;
                     this._pcmScheduledSources.push(source);
 
@@ -6841,8 +6866,12 @@ connectAiradio();
                     // timer so the mic releases promptly after the stream ends.
                     // Once it is closed nothing more can come: whoever answers at once must be
                     // heard, so the browser's own recogniser opens without a pause.
-                    const drainMs = this._streamingResponseActive ? 30000 : this._quickEar() ? 0 : 800;
+                    const pause = this._quickEar() ? 0 : 800;
+                    const drainMs = this._streamingResponseActive ? 30000 : pause;
                     if (!this._drainTimer) {
+                        this._voiceEnds(Date.now() + pause);
+                        // Listen mode is no conversation: it writes on in the pause before the next piece.
+                        if (!this._voiceActive && window.ModeSelector?.currentMode === 'listen') this._guardMic(1000);
                         this._drainTimer = setTimeout(() => {
                             this._drainTimer = null;
                             if (this.audioQueue.length > 0) {
@@ -6939,6 +6968,7 @@ connectAiradio();
                             source.connect(this._analyser || this._audioCtx.destination);
                             source.onended = resolve;
                             this.currentSource = source;
+                            this._voiceUntil = Date.now() + audioBuffer.duration * 1000;
                             source.start(0);
                         });
 
@@ -6994,6 +7024,7 @@ connectAiradio();
                     const playPromise = audio.play();
                     if (playPromise) {
                         playPromise.then(() => {
+                            this._voiceUntil = Date.now() + (audio.duration || Infinity) * 1000;
                             this._clearTTSErrorBanner();
                         }).catch(err => {
                             console.error('Audio play blocked:', err.message);
@@ -7103,22 +7134,11 @@ connectAiradio();
                         }
                         this.clawdbotMode._ttsPlaying = true;
                         this.clawdbotMode._voiceOverAt = null;
+                        this.clawdbotMode._voiceUntil = Infinity;     // until the piece begins
                         this.clawdbotMode._heard = { text: '', shown: false };
                         clearTimeout(this.clawdbotMode._openTimer);   // it speaks again before the mic was open
                         // Reset guard timer — TTS is now actually playing, give it a fresh 20s window
-                        if (this.clawdbotMode._ttsGuardTimer) clearTimeout(this.clawdbotMode._ttsGuardTimer);
-                        const guard = () => {
-                            if (!this.clawdbotMode._ttsPlaying || !this.clawdbotMode._voiceActive) return;
-                            if (this.clawdbotMode._sounding()) {   // a long voice is not stuck: an open mic would hear it
-                                this.clawdbotMode._ttsGuardTimer = setTimeout(guard, 20000);
-                                return;
-                            }
-                            console.warn('[STT] Hard timeout: _ttsPlaying stuck for 20s — force-clearing');
-                            this.clawdbotMode._ttsPlaying = false;
-                            if (this.clawdbotMode.stt?.resume) this.clawdbotMode.stt.resume();
-                            this.clawdbotMode.callbacks.onListening();
-                        };
-                        this.clawdbotMode._ttsGuardTimer = setTimeout(guard, 20000);
+                        this.clawdbotMode._guardMic(20000);
                     },
                     onListening: () => {
                         StatusModule.update('listening', 'LISTENING');

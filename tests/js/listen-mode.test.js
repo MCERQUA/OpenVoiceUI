@@ -9,7 +9,7 @@
 'use strict';
 const assert = require('assert');
 const { cut, check, finish } = require('./app-harness.js');
-const { room } = require('./voice-room.js');
+const { room, sound } = require('./voice-room.js');
 
 const PANEL = `<div id="listen-panel"></div><div id="listen-transcript"></div><span id="listen-word-count"></span>
 <button id="listen-save-btn"></button><button id="listen-send-btn"></button><button id="listen-talk-btn"></button>`;
@@ -142,6 +142,34 @@ check('chosen while the voice sounds: it opens with the end of the voice', async
     await mode(r, 'listen');
     assert.deepStrictEqual([r.voice, open(r)], [1, 'nobody']);
     await r.app.advance(3000);
+    await writes(r, 'two by four');
+});
+
+check('the assistant says something and works on without a word: Listen mode writes on, also when it is chosen only then', async () => {
+    for (const chosen of ['before', 'then']) for (const pcm of [false, true]) {
+        const r = start();
+        r.app.answers = [[250, { type: 'delta', text: 'Let me look.' }, sound(2, pcm), 10000, sound(2, pcm), 60000, { type: 'text_done', response: 'Let me look.' }, 'end']];
+        if (chosen === 'before') await mode(r, 'listen');
+        r.app.type('how many');
+        await r.app.advance(2300);
+        if (chosen === 'then') await mode(r, 'listen', 100);
+        for (const nth of [1, 2]) {
+            await r.app.advance(1100);
+            assert.deepStrictEqual([r.voice, open(r)], [0, 'shared'], `chosen ${chosen}, after piece ${nth}`);
+            await writes(r, 'two by four');
+            await r.app.advance(nth === 1 ? 5900 : 0);       // the second piece is over
+        }
+        assert.deepStrictEqual([r.overs, r.openWhileVoice], [2, 0]);
+    }
+});
+
+check('a piece of the voice never says that it is over: Listen mode does not wait for it', async () => {
+    const r = start();
+    r.answers(['Twelve boards.', 2]);
+    r.noEnd = true;
+    await mode(r, 'listen');
+    r.app.type('how many');
+    await r.app.advance(20500);
     await writes(r, 'two by four');
 });
 

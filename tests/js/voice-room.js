@@ -10,13 +10,17 @@ const LAG = 300;      // ms until a heard word is written down
 const PAUSE = 450;    // ms of silence until the words are final
 const OPENS = 50;     // ms from start() until it hears
 
+// a piece of the voice as the server sends it, so many seconds long; pcm: one of a streamed voice
+const sound = (seconds, pcm) => (pcm ? { type: 'audio', audio: btoa('\0'.repeat(48000 * seconds)), audio_format: 'pcm_s16le', sample_rate: 24000 }
+    : { type: 'audio', audio: btoa(String(seconds)), audio_format: 'wav' });
+
 // lag      ms the loudspeaker is behind
 // stopLag  ms from stop() to the last words and the end; Infinity: it never ends
 // finals   false: after stop() it ends without a final text
 // short    it ends by itself after every pause, as on a phone
 // The rest goes to makeApp.
 function room({ lag = 0, stopLag = 300, finals = true, short = false, ...opts } = {}) {
-    const r = { recognizers: [], voice: 0, overs: 0, openWhileVoice: 0, trouble: null };
+    const r = { recognizers: [], voice: 0, overs: 0, openWhileVoice: 0, trouble: null, noEnd: false };
     let app, after = [];
     const now = () => app.now();
     const later = (fn, ms) => app.w.setTimeout(fn, ms);
@@ -62,7 +66,8 @@ function room({ lag = 0, stopLag = 300, finals = true, short = false, ...opts } 
         }
     }
 
-    // a piece of the voice is its length in seconds; the sound system counts how many pieces sound now
+    // a piece of the voice is its length in seconds; the sound system counts how many pieces sound now. r.noEnd: it does
+    // not say when a piece is over
     class AudioContext {
         constructor() { this.state = 'running'; this.destination = {}; this.outputLatency = lag / 1000; }
         get currentTime() { return now() / 1000; }
@@ -71,14 +76,14 @@ function room({ lag = 0, stopLag = 300, finals = true, short = false, ...opts } 
         decodeAudioData(bytes, ok) { ok({ duration: Number(Buffer.from(bytes).toString()) }); }
         createBuffer(channels, samples, rate) { return { duration: samples / rate, getChannelData: () => new Float32Array(samples) }; }
         createBufferSource() {
+            const over = () => { s.done = true; r.voice--; app.w.clearTimeout(s.timer); if (!r.voice) { r.overs++; r.overAt = now(); } };
             const s = { connect() {}, start(at = 0) {
                 r.voice++;
                 r.openWhileVoice += r.recognizers.filter((x) => x.on && !x.shut).length;
-                s.timer = later(s.stop, Math.max(0, at - this.currentTime || 0) * 1000 + s.buffer.duration * 1000);
+                s.timer = later(r.noEnd ? over : s.stop, Math.max(0, at - this.currentTime || 0) * 1000 + s.buffer.duration * 1000);
             }, stop() {
                 if (s.done) return;
-                s.done = true; r.voice--; app.w.clearTimeout(s.timer);
-                if (!r.voice) { r.overs++; r.overAt = now(); }
+                over();
                 s.onended?.();
                 if (!r.voice) after = after.filter((x) => (--x.parts > 0 ? true : (later(x.fn, x.ms), false)));
             } };
@@ -95,8 +100,7 @@ function room({ lag = 0, stopLag = 300, finals = true, short = false, ...opts } 
     }, i * word));
     // one answer of the assistant: its words and how long each piece of its voice is (seconds)
     const answer = ([text, ...voice], { think = 250, pcm = false } = {}) => [think, { type: 'delta', text }, { type: 'text_done', response: text },
-        ...voice.map((s) => (pcm ? { type: 'audio', audio: btoa('\0'.repeat(48000 * s)), audio_format: 'pcm_s16le', sample_rate: 24000 }
-            : { type: 'audio', audio: btoa(String(s)), audio_format: 'wav' })), ...(voice.length ? [] : [{ type: 'no_audio' }]), 30, 'end'];
+        ...voice.map((s) => sound(s, pcm)), ...(voice.length ? [] : [{ type: 'no_audio' }]), 30, 'end'];
 
     return Object.assign(r, {
         app, w: app.w, cm: app.cm, stt: app.stt, says, later, answer,
@@ -122,4 +126,4 @@ function room({ lag = 0, stopLag = 300, finals = true, short = false, ...opts } 
     });
 }
 
-module.exports = { room };
+module.exports = { room, sound };

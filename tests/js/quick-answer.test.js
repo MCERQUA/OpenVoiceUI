@@ -9,7 +9,7 @@
 'use strict';
 const assert = require('assert');
 const { check, finish, moduleCode } = require('./app-harness.js');
-const { room } = require('./voice-room.js');
+const { room, sound } = require('./voice-room.js');
 
 const box = {};
 new Function('window', moduleCode('src/core/ownVoice.js', 'own'))(box);
@@ -183,14 +183,77 @@ check('the microphone stays shut while a long voice sounds', async () => {
 });
 
 check('one piece of the voice failed: the microphone waits for the end of the others', async () => {
-    for (const type of ['tts_error', 'no_audio', 'error']) {
+    for (const type of ['tts_error', 'no_audio', 'error']) for (const ms of [[], [200]]) {      // right behind it: it does not sound yet
         const r = room();
-        r.app.answers = [[250, { type: 'text_done', response: Q }, { type: 'audio', audio: btoa('3'), audio_format: 'wav' }, 200, { type }, 'end']];
+        r.app.answers = [[250, { type: 'text_done', response: Q }, sound(3), ...ms, { type }, 'end']];
         r.afterVoice(300, 'yes please');
         await r.call(9000);
-        assert.strictEqual(r.openWhileVoice, 0, type);
-        assert.deepStrictEqual(r.app.sent(), ['yes please'], type);
+        assert.strictEqual(r.openWhileVoice, 0, `${type} ${ms}`);
+        assert.deepStrictEqual(r.app.sent(), ['yes please'], `${type} ${ms}`);
     }
+});
+
+// He asks, the answer begins with one piece of the voice, and then the assistant works on for two minutes without a word.
+const works = async (seconds, { pcm, then = [], noEnd = false, ...opts } = {}) => {
+    const r = room(opts);
+    r.app.answers = [r.answer(['Good morning.', 1]), [250, { type: 'delta', text: Q }, sound(seconds, pcm), ...then, 120000, { type: 'text_done', response: Q }, 'end'],
+        r.answer(['Okay.', 0.5])];
+    r.app.other = (url) => (/interject/.test(url) ? Promise.resolve({ ok: true, json: async () => ({ delivered: true, lane: 'steer' }) }) : undefined);
+    await r.call(5000);
+    r.noEnd = noEnd;
+    r.says('what is on the list');
+    await speaks(r);
+    return r;
+};
+// ms until the microphone is open; then it hears
+const untilOpen = async (r) => { let ms = 0; for (; !r.listens() && ms < 90000; ms += 50) await r.app.advance(50); await r.app.advance(60); return ms; };
+const handedOver = (r) => r.app.posts.filter((p) => /interject/.test(p.url)).map((p) => p.body.message);
+
+check('one sentence, then silent work: he is heard 20 seconds after it began at the latest, also when it never says that it is over', async () => {
+    for (const pcm of [false, true]) for (const noEnd of [false, true]) {
+        const r = await works(2, { pcm, noEnd }), why = `${pcm ? 'streamed' : 'in pieces'}${noEnd ? ', no end' : ''}`;
+        const ms = await untilOpen(r);
+        assert.ok(ms <= 20000, `${why}: open after ${ms} ms`);
+        r.says('never mind call bob instead');
+        await r.app.advance(4000);
+        assert.deepStrictEqual(handedOver(r), ['never mind call bob instead'], why);
+        assert.strictEqual(r.openWhileVoice, 0, why);
+        r.noEnd = false;
+        await r.app.advance(120000);
+        assert.ok(await r.alive(), 'deaf after the work: ' + why);
+    }
+});
+
+check('a longer voice, then silent work: the microphone opens as soon as the loudspeaker is silent', async () => {
+    for (const [name, seconds, opts] of [['in pieces', 25, {}], ['streamed', 25, { pcm: true }], ['streamed, it goes on after a pause', 2, { pcm: true, then: [15000, sound(10, true)] }]]) {
+        const r = await works(seconds, { lag: 300, ...opts });
+        await r.app.advance(16000);
+        await untilOpen(r);
+        const after = r.app.now() - r.overAt;
+        assert.ok(!r.voice && after >= 300 && after < 450, `${name}: ${r.voice ? 'in the middle of the voice' : after + ' ms after it'}`);
+        assert.strictEqual(r.openWhileVoice, 0, name);
+    }
+});
+
+check('the next piece of the voice fails while the assistant works on: he is heard at once', async () => {
+    const r = await works(2, { then: [5000, { type: 'tts_error' }] });
+    const ms = await untilOpen(r);
+    assert.ok(ms <= 5100, `open after ${ms} ms`);
+});
+
+check('the voice was over long before the microphone opened: his words are his, also when they are its last ones', async () => {
+    const r = await works(2);
+    await untilOpen(r);
+    r.says('oak street today');
+    await r.app.advance(4000);
+    assert.deepStrictEqual(handedOver(r), ['oak street today']);
+    const late = room();                                       // the answer is closed five seconds after the voice
+    late.app.answers = [[250, { type: 'delta', text: Q }, sound(1), 6000, { type: 'text_done', response: Q }, 'end'], late.answer(['Okay.', 0.5])];
+    await late.call(1000);
+    await untilOpen(late);
+    late.says('oak street today');
+    await late.app.advance(4000);
+    assert.deepStrictEqual(late.app.sent(), ['oak street today']);
 });
 
 check('the voice goes on before the microphone is open: it stays shut', async () => {
