@@ -146,14 +146,14 @@ def test_the_arm_layer_leaves_elbows_and_hands_where_the_dance_put_them(runs):
 
 
 def test_a_counting_hand_lays_its_thumb_across_the_palm():
-    """a folded thumb beside open fingers crosses further over the palm than the thumb of a fist, which stays as it was"""
+    """a folded thumb beside open fingers crosses over the palm; so does the thumb of a fist, over the outside of the fingers"""
     def beside(sign):
         joints = _play(("g:" + sign,), each=90)["joints"]
         return min(x for f in joints[40:57] for x in f["thumb"])      # cm the tip stands out beside the index finger, while the sign is held
 
-    fist = beside("clench")
-    for sign in ("four", "two", "three"):
-        assert beside(sign) < fist - 0.3, (sign, beside(sign), fist)
+    for sign in ("four", "two", "three", "clench"):
+        assert beside(sign) < -3, (sign, beside(sign))
+    assert beside("stop") > 0, "control: an open hand's thumb stands beside it"
 
 
 COUNTS = ("two", "three", "four", "count")      # "count" steps through one (a point), two, three
@@ -229,9 +229,10 @@ def test_in_a_song_the_thumb_is_back_before_the_hands_meet():
 
 
 def test_he_has_thumbs(runs):
-    # cm that the tip of the thumb stands out beside the index finger; folded into the palm it is negative
+    # cm that the tip of the thumb stands out beside the index finger; folded into the palm it is negative. A thumb over the outside of a fist
+    # (more than 4 cm in front of the palm) belongs across and does not count
     def spread(r):
-        return sorted(x for f in r["joints"] for x in f["thumb"])
+        return sorted(x for f in r["joints"] for x, tip in zip(f["thumb"], f["tip"]) if tip[2] < 4)
 
     new, old = spread(runs["dances", True]), spread(runs["dances", False])
     assert new[len(new) // 10] > 0.2 and new[len(new) // 2] > 2.0, (new[len(new) // 10], new[len(new) // 2])
@@ -260,7 +261,7 @@ def test_the_skin_is_shared_out_without_losing_any():
 def test_the_engine_runs_it_last_and_the_head_fits_the_shoulders():
     e = (MASCOT / "engine.js").read_text()
     first, arms = e.index("this.clearHead();"), e.index("this.arms.update(still ? 0 : dt);")
-    again = e.index("this.clearHead(); this.arms.update(0, true);")
+    again = e.index("this.clearHead(true); this.arms.update(0, true);")
     assert first < arms < again < e.index("this.floorStep();")      # turning the palm moves the fingers: the monitor is checked after it too
     scale = float(e.split("HEAD_SCALE = ")[1].split(",")[0])
     assert 1.0 <= scale <= 1.12      # the site's portrait is 1.0

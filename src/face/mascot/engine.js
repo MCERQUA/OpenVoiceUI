@@ -31,17 +31,18 @@ import {
   WebGLRenderer, Scene, PerspectiveCamera, AnimationMixer, LoopOnce, LoopRepeat,
   Box3, Vector3, Quaternion, Matrix4, SRGBColorSpace, NeutralToneMapping, Group, TextureLoader, GLTFLoader, MeshoptDecoder,
 } from './three-lite.min.js?v=2';
-import { MusicDance } from './music-dance.js?v=10';
+import { MusicDance } from './music-dance.js?v=11';
 import { RETIRED } from './dances.js?v=2';
 import { CaptureLayer } from './capture-layer.js?v=2';
-import { makePose, mix, copy, fade } from './pose.js?v=3';
-import { BodyLayer } from './body.js?v=3';
-import { Acting } from './acting.js?v=3';
+import { makePose, mix, copy, fade } from './pose.js?v=4';
+import { BodyLayer } from './body.js?v=4';
+import { Acting } from './acting.js?v=4';
 import { Governor } from './governor.js?v=1';
-import { studioEnv, addLights, dress, Ground, screenGlow } from './look.js?v=4';
-import { ArmLayer } from './limbs.js?v=5';
-import { ContactLayer } from './contact.js?v=1';
-import { CrtHead, crtUniforms } from './crt.js?v=2';
+import { studioEnv, addLights, dress, Ground, screenGlow } from './look.js?v=5';
+import { ArmLayer } from './limbs.js?v=6';
+import { ContactLayer } from './contact.js?v=2';
+import { GripLayer } from './grips.js?v=1';
+import { CrtHead, crtUniforms } from './crt.js?v=3';
 
 const DEG = Math.PI / 180;
 const X = new Vector3(1, 0, 0);
@@ -338,7 +339,7 @@ export class Rig {
     for (const n of touched) { const b = this.bones[n]; if (b) this.clipPose.push([b, b.quaternion.clone()]); }
     const B = this.bones;
     this.hipClip = B.Hips ? B.Hips.position.clone() : null;
-    this.body = new BodyLayer(this); this.contact = new ContactLayer(this, this.body); this.arms = new ArmLayer(this);
+    this.body = new BodyLayer(this); this.contact = new ContactLayer(this, this.body); this.arms = new ArmLayer(this); this.contact.limits = this.arms; this.grips = new GripLayer(this, this.arms);
     this.pose = makePose();
     if (this.screen && B.Head) {
       const m = this.screen.mesh, c = new Vector3(); for (const k of this.screen.corners) c.add(m.getVertexPosition(k, this.fx.v).applyMatrix4(m.matrixWorld)); c.multiplyScalar(1 / this.screen.corners.length);
@@ -701,14 +702,15 @@ export class Rig {
 
   /** rig.ts clearHead (CLIP_FIX): a hand point inside the monitor (grown by headPad) is moved out along the
    *  line from the monitor's middle through the hand, by IK on the wrist; the wrist keeps the clip's orientation */
-  clearHead() {
+  /** placed: after contact.js, a hand it put on the monitor is where it belongs and is left alone */
+  clearHead(placed) {
     const B = this.bones, head = B.Head;
     if (!head || !this.hull) return;
     const { d, h, c } = this.hull, f = this.fx, st = this.fixStats;
     st.frames++;
     let before = false, after = false;
     for (let si = 0; si < 2; si++) {
-      const side = si ? 'Right' : 'Left';
+      const side = si ? 'Right' : 'Left'; if (placed && this.contact.holds(si)) continue;
       for (let pass = 0; pass < 2; pass++) {
         const mh = f.m.multiplyMatrices(this.modelInv, head.matrixWorld);
         const mi = f.mi.copy(mh).invert();
@@ -902,10 +904,12 @@ export class Rig {
     // 5. hands outside the monitor, toes never through the floor (only while an authored clip shows)
     if (this.fixOn) this.clearHead();
     if (this.arms) {      // elbows, forearms, wrists and thumbs as a body has them; that turns the fingers, so the monitor is checked once more
-      const os2 = this.oneShot, P = this.pose; this.contact.apply(still ? 0 : dt, { clip: os2 ? os2.getClip().name : '', weight: os2 ? os2.getEffectiveWeight() : 0, flat: this.fixOn ? P.flat : 0, clap: this.fixOn ? P.clap : 0 });
+      const os2 = this.oneShot, P = this.pose; const C = this.touching || (this.touching = { clip: '', weight: 0, flat: 0, touch: null });
+      C.clip = os2 ? os2.getClip().name : ''; C.weight = os2 ? os2.getEffectiveWeight() : 0; C.flat = this.fixOn ? P.flat : 0; C.touch = !still && dance && dance.danceW * (1 - C.weight) > 0.5 ? dance.touch : null;
+      this.grips.apply(C.clip, C.weight, still ? 0 : dt); this.contact.apply(still ? 0 : dt, C);
       this.arms.update(still ? 0 : dt);
-      for (let i = 0; i < 2 && this.contact.settle(); i++) this.arms.update(0, true);
-      if (this.fixOn) { this.clearHead(); this.arms.update(0, true); }
+      for (let i = 0; i < 4 && this.contact.settle(i); i++) this.arms.update(0, true);
+      if (this.fixOn) { this.clearHead(true); this.arms.update(0, true); }
     }
     if (this.fixOn || this.lift !== 0) this.floorStep();
     // the eyes lead the head
@@ -1034,13 +1038,13 @@ export async function mount(opts) {
    *  it; the edge-tab columns at the sides only cover part of the height, so they are passed to the fit as obstacles
    *  (he may be wider than the gap between them above and below, never across them). Re-read about once a second,
    *  so a panel that opens or closes re-frames. */
-  const CHROME = ['#transcript-panel', '.controls-left', '.controls-right'];
+  const NOTICE = '#suno-status', CHROME = ['#transcript-panel', '.controls-left', '.controls-right', NOTICE];
   const GAP = 4;
   let FX = 0, FY = 0, FW = 0, FH = 0, chromeKey = '', OBS = [];
   const freeRect = () => {
     const cw = container.clientWidth, ch = container.clientHeight;
     const cr = container.getBoundingClientRect();
-    let y1 = ch, key = '';
+    let y0 = 0, y1 = ch, key = '';
     const obs = [];
     for (const sel of CHROME) {
       const el = document.querySelector(sel);
@@ -1052,11 +1056,12 @@ export async function mount(opts) {
       const l = r.left - cr.left, t = r.top - cr.top, rr = r.right - cr.left, b = r.bottom - cr.top;
       if (rr <= 0 || l >= cw || b <= 0 || t >= ch) continue;
       key += sel + Math.round(l) + ',' + Math.round(t) + ',' + Math.round(r.width) + ',' + Math.round(r.height) + ';';
-      if (r.width > cw * 0.5 && t > ch * 0.45) y1 = Math.min(y1, t - 6);   // a panel across the lower part
+      if (sel === NOTICE) y0 = Math.min(Math.max(0, b + 8 - FIT.padTop), ch * 0.25);      // the notice about a song in the making stands at the top for minutes: his head stays under it
+      else if (r.width > cw * 0.5 && t > ch * 0.45) y1 = Math.min(y1, t - 6);   // a panel across the lower part
       else if (r.width < cw * 0.3) obs.push({ l: l - GAP, t: t - GAP, r: rr + GAP, b: b + GAP });
     }
     y1 = Math.max(y1, ch * 0.55);
-    return { x: 0, y: 0, w: cw, h: y1, obs, key: key + cw + 'x' + ch };
+    return { x: 0, y: y0, w: cw, h: y1 - y0, obs, key: key + cw + 'x' + ch };
   };
   const layout = () => {
     const cw = container.clientWidth, ch = container.clientHeight;
@@ -1075,7 +1080,7 @@ export async function mount(opts) {
     box.classList.add(MODE);
     box.style.width = W.toFixed(1) + 'px'; box.style.height = H.toFixed(1) + 'px';
     box.style.paddingTop = ((H - gh) / 2).toFixed(1) + 'px';
-    if (rig.crt) rig.crt.measure();
+    if (rig.crt) { rig.crt.measure(); rig.contact.mouthAt(rig.crt.mouth()); }
     rig.setSize(FW, FH, dpr, OBS);
   };
   layout();
