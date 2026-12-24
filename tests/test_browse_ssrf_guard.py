@@ -349,6 +349,7 @@ def test_h_start_refuses_before_starting_a_session(monkeypatch, body):
         calls.append(a)
         raise AssertionError("start_session must not run for a refused request")
     monkeypatch.setattr(bs, "SERVICE_KEY", "")
+    monkeypatch.setattr(bs, "SERVICE_MASTER", "", raising=False)
     monkeypatch.setattr(bs.svc, "start_session", fake_start)
     with pytest.raises(bs.web.HTTPBadRequest):
         _run(bs.h_start(_Req(body)))
