@@ -387,8 +387,11 @@ check('Send is Stop while the answer is coming; a tap ends it here and at the se
     app.w.AgentActivityChip.show = (icon, words) => chip.push(words);
     app.w.AgentActivityChip.hide = () => chip.push('gone');
     await app.ask();
+    await app.advance(500);                                      // the button has been looked at again twice
     assert.ok(!app.stops(), 'the second tap of a double tap on Send must not stop it');
-    await app.advance(1000);
+    await app.tap();
+    assert.equal(app.aborts(), 0);
+    await app.advance(500);
     assert.ok(app.stops());
     assert.equal(app.btn.getAttribute('aria-label'), 'Stop this answer');
     assert.equal(await app.tap(), false, 'the form is not sent');
