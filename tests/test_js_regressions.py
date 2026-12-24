@@ -63,6 +63,10 @@ together, and a browser that wants a tap, a missing file or a song still being m
 tests/js/song-banner-head.test.js covers the "song in the making" banner on a phone: the face area the 3D
 character is drawn in has to keep the top of his head under it.
 
+tests/js/canvas-own-pages-only.test.js covers who may talk with the app through the canvas frame. It can show
+an outside website, and that one got the sign-in pass at every renewal and could ask the app for anything our
+own pages can ask for. The test fails on an app.js without the change.
+
 Skips only when node is absent, and the skip is visible in pytest output. CI (ubuntu-latest)
 always has node.
 """
@@ -93,6 +97,7 @@ JS_TESTS = Path(__file__).resolve().parent / "js"
     "player-playlist-select.test.js",
     "proactive-canvas-url.test.js",
     "canvas-page-case.test.js",
+    "canvas-own-pages-only.test.js",
     "transcript-attach-flow.test.js",
     "takeoffs-previous.test.js",
     "takeoffs-proofs-answers.test.js",

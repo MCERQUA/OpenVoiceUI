@@ -105,6 +105,8 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 - Repository organization pass: root docs moved into `docs/`, stale duplicates moved into
   `archive/`, README rewritten, community files added (Code of Conduct, this changelog,
   `.editorconfig`, issue-template config). See [docs/REPO-ORGANIZATION.md](docs/REPO-ORGANIZATION.md).
+- The app now gives its sign-in pass only to its own pages, and only they can ask it for something: an outside website shown
+  in the canvas gets no pass and no answer.
 
 ## [2026.9.29] - 2026-09-29
 

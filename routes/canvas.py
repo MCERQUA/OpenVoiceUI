@@ -1505,11 +1505,11 @@ def canvas_pages_proxy(path):
                     b'<script id="canvas-error-bridge">'
                     b"window.onerror=function(msg,src,line,col,err){"
                     b"window.parent.postMessage({type:'canvas-error',"
-                    b"error:msg,source:src,line:line,col:col},'*');"
+                    b"error:msg,source:src,line:line,col:col},location.origin);"
                     b"};"
                     b"window.addEventListener('unhandledrejection',function(e){"
                     b"window.parent.postMessage({type:'canvas-error',"
-                    b"error:'Unhandled promise: '+e.reason},'*');"
+                    b"error:'Unhandled promise: '+e.reason},location.origin);"
                     b"});"
                     b'</script>'
                 )
@@ -1521,31 +1521,35 @@ def canvas_pages_proxy(path):
                 # without the flag a button calling speak() was throttled like a page that
                 # announces itself on open. Calls with no gesture (page load, timers that
                 # outlive the activation) stay untagged and keep that throttle.
+                # Everything these scripts send goes to location.origin: the app around the page has
+                # the page's own address, and nobody else is meant to read it.
                 _nav_helpers = (
                     b'<script id="canvas-nav-helpers">'
                     b'if(!window.nav){window.nav=function(p){'
-                    b'window.parent.postMessage({type:"canvas-action",action:"navigate",page:p},"*");};}'
+                    b'window.parent.postMessage({type:"canvas-action",action:"navigate",page:p},location.origin);};}'
                     b'if(!window.speak){window.speak=function(t){'
                     b'var a=navigator.userActivation,e=window.event;'
                     b'var u=!!((a&&a.isActive)||(!a&&e&&e.isTrusted&&'
                     b'/^(click|pointerup|mouseup|touchend|keydown|keyup|submit|change)$/.test(e.type)));'
-                    b'window.parent.postMessage({type:"canvas-action",action:"speak",text:t,userInitiated:u},"*");};}'
+                    b'window.parent.postMessage({type:"canvas-action",action:"speak",text:t,userInitiated:u},location.origin);};}'
                     b'</script>'
                 )
                 # Inject auth token bridge — parent pushes fresh Clerk JWT,
-                # canvas pages use it via authFetch() or _canvasAuthToken
+                # canvas pages use it via authFetch() or _canvasAuthToken.
+                # Taken only from the app: the window directly around this page, at this address. Not
+                # from a website shown inside this page, the window that opened it, or another site.
                 _auth_bridge = (
                     b'<script id="canvas-auth-bridge">'
                     b'window._canvasAuthToken=null;'
                     b'window.addEventListener("message",function(e){'
-                    b'if(e.data&&e.data.type==="auth-token"){'
+                    b'if(e.origin===location.origin&&e.source===window.parent&&e.data&&e.data.type==="auth-token"){'
                     b'window._canvasAuthToken=e.data.token;}});'
                     b'window.authFetch=function(url,opts){'
                     b'opts=opts||{};'
                     b'if(window._canvasAuthToken){'
                     b'opts.headers=Object.assign(opts.headers||{},{"Authorization":"Bearer "+window._canvasAuthToken});}'
                     b'return fetch(url,opts);};'
-                    b'window.parent.postMessage({type:"canvas-action",action:"request-auth-token"},"*");'
+                    b'window.parent.postMessage({type:"canvas-action",action:"request-auth-token"},location.origin);'
                     b'</script>'
                 )
                 # Upload grant, only for pages that do sliced uploads (bulk-image-uploader).

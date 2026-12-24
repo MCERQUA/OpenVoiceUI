@@ -12,6 +12,7 @@ import { createSongManager } from './ui/SongManager.js';
 import { initUpdateChecker } from './ui/UpdateBanner.js';
 import { connectAiradio } from './shell/airadio-bridge.js';
 import { safeRedirectTarget } from './core/safeRedirect.js';
+import { postToCanvasPage, isFromOwnPage } from './core/canvasFrame.js';
 import { PushChannel, PushWakeGuard, makeProactiveDeduper } from './core/pushChannel.js';
 import { runAppControl } from './core/appControl.js';
 import { SongJobs } from './core/songJobs.js';
@@ -104,7 +105,7 @@ connectAiradio();
                 while (pending.length > 0) {
                     const a = pending.shift();
                     console.log('[Canvas] CANVAS_ACTION dispatch (flush):', a.action, a.payload);
-                    iframe.contentWindow.postMessage({ type: 'canvas-action', action: a.action, payload: a.payload }, '*');
+                    postToCanvasPage({ type: 'canvas-action', action: a.action, payload: a.payload });
                 }
             };
             const dispatch = (action, payload) => {
@@ -126,17 +127,19 @@ connectAiradio();
                     iframe.addEventListener('load', () => setTimeout(flush, 50));
                 }
                 const doc = (() => { try { return iframe?.contentDocument; } catch { return null; } })();
-                // Ready = cross-origin (can't inspect, assume ready) OR same-origin doc
+                // Ready = an outside page (postToCanvasPage sends it nothing) OR same-origin doc
                 // fully loaded AND not the initial about:blank — a just-created iframe's
                 // blank document reports readyState 'complete', and posting into it loses
                 // the message when the real page loads (caught by the race test 2026-07-02).
                 const ready = iframe?.contentWindow && (
-                    doc === null /* cross-origin: assume ready */ ||
+                    doc === null /* outside page: nothing to wait for */ ||
                     (doc?.readyState === 'complete' && doc?.location?.href !== 'about:blank')
                 );
                 if (ready) {
                     console.log('[Canvas] CANVAS_ACTION dispatch:', action, payload);
-                    iframe.contentWindow.postMessage({ type: 'canvas-action', action, payload }, '*');
+                    if (!postToCanvasPage({ type: 'canvas-action', action, payload })) {
+                        console.warn('[Canvas] CANVAS_ACTION not sent, an outside page is open:', action);
+                    }
                 } else {
                     console.log('[Canvas] CANVAS_ACTION queued (iframe not ready):', action);
                     pending.push({ action, payload });
@@ -758,6 +761,7 @@ connectAiradio();
 
         // Listen for postMessage from canvas iframes (e.g. BigHead builder creating a character)
         window.addEventListener('message', (e) => {
+            if (!isFromOwnPage(e)) return;
             if (e.data?.type === 'profile-created' || e.data?.type === 'profile-updated') {
                 console.log('[QuickSettings] canvas iframe created/updated profile:', e.data.profileId);
                 window.QuickSettings?.refresh().then(() => {
@@ -3857,12 +3861,10 @@ connectAiradio();
             async _pushAuthTokenToCanvas() {
                 // Push current Clerk JWT to the active canvas iframe via postMessage.
                 // The injected canvas-auth-bridge script stores it as _canvasAuthToken.
+                // Only one of our own pages gets it, never an outside page (canvasFrame.js).
                 try {
                     const token = await Clerk.session?.getToken();
-                    const iframe = document.getElementById('canvas-iframe');
-                    if (token && iframe?.contentWindow) {
-                        iframe.contentWindow.postMessage({type: 'auth-token', token}, '*');
-                    }
+                    if (token) postToCanvasPage({type: 'auth-token', token});
                 } catch (e) { /* session may be gone */ }
             },
 
@@ -3904,10 +3906,7 @@ connectAiradio();
                         if (token) {
                             // Also push fresh token to canvas iframe so long-running
                             // uploads/API calls never hit an expired cookie
-                            const iframe = document.getElementById('canvas-iframe');
-                            if (iframe?.contentWindow) {
-                                iframe.contentWindow.postMessage({type: 'auth-token', token}, '*');
-                            }
+                            postToCanvasPage({type: 'auth-token', token});
                         }
                     } catch (e) { /* session may be gone */ }
                 };
@@ -8966,8 +8965,13 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                 // postMessage bridge: canvas pages can send actions to the parent app
                 // Actions: speak (send text to AI), navigate (open canvas page),
                 //          open-url (load URL in iframe), menu (open canvas menu), close (close canvas)
+                // Only our own pages: an outside website in the frame can ask for none of these.
                 window.addEventListener('message', (event) => {
                     if (!event.data || event.data.type !== 'canvas-action') return;
+                    if (!isFromOwnPage(event)) {
+                        console.warn('[Canvas] ignored a request that is not from one of our pages:', event.origin);
+                        return;
+                    }
                     const { action, text, page, url } = event.data;
                     console.log('[Canvas] postMessage action:', action, event.data);
                     switch (action) {
@@ -9054,10 +9058,11 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                     }
                 });
 
-                // Canvas error bridge: catch JS errors from sandboxed canvas pages
+                // Canvas error bridge: catch JS errors from sandboxed canvas pages (our own: the
+                // text goes to the agent with the next message)
                 window._canvasErrorBuffer = [];
                 window.addEventListener('message', (event) => {
-                    if (!event.data || event.data.type !== 'canvas-error') return;
+                    if (!event.data || event.data.type !== 'canvas-error' || !isFromOwnPage(event)) return;
                     const { error, source, line, col } = event.data;
                     console.error(`[Canvas JS Error] ${error} at ${source}:${line}:${col}`);
                     ActionConsole.addEntry('error', `Canvas JS: ${error} (line ${line})`);
@@ -12261,10 +12266,10 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
             }
 
             window.addEventListener('message', function (e) {
-                if (!e.data || e.data.type !== 'camera-arbitration') return;
+                if (!e.data || e.data.type !== 'camera-arbitration' || !isFromOwnPage(e)) return;
                 const action = e.data.action;
                 const reply  = (ok, msg) => {
-                    e.source.postMessage({ type: 'camera-arbitration-reply', ok, msg, reqId: e.data.reqId }, '*');
+                    e.source.postMessage({ type: 'camera-arbitration-reply', ok, msg, reqId: e.data.reqId }, window.location.origin);
                 };
 
                 switch (action) {

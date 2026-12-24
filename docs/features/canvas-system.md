@@ -221,6 +221,8 @@ When serving `.html` files, the server injects several helpers automatically:
 - **`speak(text)`:** Send text to the voice agent from within a page.
 - **`authFetch(url, opts)`:** A `fetch()` wrapper that automatically attaches the Clerk JWT token. Use this instead of raw `fetch()` for any `/api/*` calls that require authentication.
 
+These work between the app and its own pages only. An outside website shown in the canvas gets no token, and what it asks for (navigate, speak, open a URL, close the canvas) is ignored.
+
 ### Server API Access
 
 Canvas pages can call any `/api/*` endpoint on the server. Common patterns:
