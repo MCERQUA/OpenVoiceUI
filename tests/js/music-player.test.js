@@ -115,6 +115,63 @@ function player(songs = { generated: ['alpha', 'beta'] }) {
 const PLAY = '\u25B6';
 const PAUSE = '\u23F8';
 
+// ---- a session cookie that ran out ----
+
+// The first `times` play requests are answered 401, as the server does once the cookie is old.
+function cookieRanOut(w, times) {
+    const real = w.ctx.fetch;
+    const seen = { asked: 0, renewed: 0 };
+    w.ctx.AuthModule = { refreshSessionCookie: async () => { seen.renewed++; return 'token'; } };
+    w.ctx.fetch = async (url) => {
+        if (!String(url).includes('action=play') || ++seen.asked > times) return real(url);
+        return { ok: false, status: 401, json: async () => ({ error: 'Unauthorized' }) };
+    };
+    return seen;
+}
+
+test('a play request answered 401 renews the sign-in once and plays', async () => {
+    const w = player();
+    const seen = cookieRanOut(w, 1);
+    assert.strictEqual((await w.p.play('alpha')).ok, true);
+    assert.deepStrictEqual([seen.asked, seen.renewed, w.shown.length, w.p.audio.paused], [2, 1, 0, false]);
+});
+
+test('answered 401 twice: said once, and no third request', async () => {
+    const w = player();
+    const seen = cookieRanOut(w, 9);
+    assert.strictEqual((await w.p.play('alpha')).ok, false);
+    assert.deepStrictEqual([seen.asked, seen.renewed, w.shown.length, w.p.isPlaying], [2, 1, 1, false]);
+    assert.match(w.shown[0], /sign-in has run out/);
+});
+
+test('a "stop" while the sign-in is renewed: the song is not asked for again', async () => {
+    const w = player();
+    const seen = cookieRanOut(w, 1);
+    w.ctx.AuthModule.refreshSessionCookie = async () => { w.p.pause(); return 'token'; };
+    assert.strictEqual((await w.p.play('alpha')).ok, false);
+    assert.deepStrictEqual([seen.asked, w.p.audio.paused], [1, true]);
+});
+
+test('the song that follows an ended one gets the same second try, and only one song starts', async () => {
+    const w = player();
+    const seen = cookieRanOut(w, 1);
+    w.ctx.window = { musicPlayer: w.p };
+    const ended = between('onTrackEnded() {', '_updateCanvasSize() {').trim().replace(/,$/, '');
+    vm.runInContext(`({ autoplayEnabled: true, ${ended} })`, w.ctx).onTrackEnded();
+    for (let i = 0; i < 9; i++) await tick();
+    assert.deepStrictEqual([seen.asked, w.asked.length, w.p.audio.paused], [2, 1, false]);
+});
+
+test('the song tool gets the same second try', async () => {
+    const w = player();
+    const seen = cookieRanOut(w, 1);
+    w.ctx.window = { musicPlayer: w.p };
+    w.ctx.setTimeout = () => 0;
+    const tool = between('async handleSongTool(toolName, filename) {', 'async handleDJClipTool(').trim();
+    const result = await vm.runInContext(`({ ${tool} })`, w.ctx).handleSongTool('song', 'alpha');
+    assert.deepStrictEqual([result.success, seen.asked, seen.renewed], [true, 2, 1]);
+});
+
 // ---- another service, then an own song ----
 
 for (const [name, leave] of [

@@ -558,6 +558,11 @@ Server-side music player state and library management. The server tracks playbac
 
 All-in-one music endpoint controlled by the `action` query parameter.
 
+When login is required (Clerk configured), only `list` (the shared `library` and `generated` lists)
+and `latest` answer without a sign-in, and they do not move the player. Every other action, and the
+list of an own playlist or of the songs put away, needs a signed-in session or the agent key
+(`X-Agent-Key`).
+
 **Query params:**
 
 | Param | Values | Description |
@@ -590,7 +595,8 @@ Signal that the current song is ending and pre-queue the next track (DJ transiti
 
 ### GET /api/music/transition
 
-Check if a DJ transition is pending.
+Check if a DJ transition is pending. Reading it uses it up. Needs a sign-in or the agent key, and so do
+`GET /api/music/playlists` and the two `order` reads.
 
 ### POST /api/music/upload
 
@@ -649,9 +655,9 @@ Generate songs using the Suno API. Generated songs are saved to the `generated_m
 Unified Suno endpoint. Action is specified via query param or POST body.
 
 When login is required (Clerk configured), only the read actions `list`, `list_jingles`,
-`jingle_styles`, `status` and `credits` are public on GET. Every other action spends Suno credits
-or changes state, and needs a signed-in session or the agent key (`X-Agent-Key`) on GET and POST
-alike.
+`jingle_styles` and `credits` are public on GET. Every other action spends Suno credits, changes
+state or reports on a job (`status`), and needs a signed-in session or the agent key (`X-Agent-Key`)
+on GET and POST alike.
 
 **Actions:**
 
@@ -690,6 +696,8 @@ alike.
 Webhook endpoint for sunoapi.org. Called when song generation completes. Verifies HMAC signature if `SUNO_WEBHOOK_SECRET` is configured.
 
 ### GET/POST /api/suno/completed
+
+Both need a sign-in or the agent key (`X-Agent-Key`), as `/api/suno/failed` does.
 
 - **GET** -- Returns completed songs waiting for frontend notification.
 - **POST** -- Clear specific song or all from the completed queue. Body: `{ "song_id": "..." }`
@@ -767,7 +775,8 @@ Agent profile management. Profiles control LLM provider, TTS voice, system promp
 
 ### GET /api/profiles
 
-List all profiles (summary) with the active profile ID.
+List all profiles (summary) with the active profile ID. Without a sign-in (Clerk configured) each
+profile is only its `id` and `name`.
 
 **Response:**
 

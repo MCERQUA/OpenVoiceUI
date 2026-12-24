@@ -111,6 +111,13 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 - A ready-made page that carries your own changes (an arranged desktop, a tool your agent improved) stays as it is
   when an update brings a new version; unchanged pages go on being updated. The platform admin can list the pages
   that were left alone.
+- Sign-in: the website preview, the page proxy, the checkpoints view and the agent's control page are used with the
+  normal sign-in (or the agent's key), and the preview follows its dev server's redirects inside the preview. The music
+  player, own playlists, songs put away, the DJ transition, finished and failed Suno songs and job status are used the
+  same way. Without a sign-in, the shared songs are listed and the newest is named, and the profile list gives names. A
+  sign-in that has just run out brings you back to the page you asked for (a framed page asks the app around it and
+  loads again); the player and the profile list renew it and ask once more. A test starts the app and holds the whole
+  list of what is public.
 
 ## [2026.9.29] - 2026-09-29
 
