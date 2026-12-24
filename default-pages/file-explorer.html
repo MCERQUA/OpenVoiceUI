@@ -246,6 +246,7 @@ tr.sel .fi-size,tr.sel .fi-date{color:#cde!important}
 .empty-state{padding:40px;text-align:center;color:#888!important;font-size:12px}
 .loading-state{padding:24px;text-align:center;color:#316AC5!important;font-size:11px}
 .err-state{padding:24px;text-align:center;color:#c00!important;font-size:11px}
+.signin-link{display:flex;align-items:center;justify-content:center;min-height:44px;color:#316AC5;font-size:14px;font-weight:600}
 .unavail-state{padding:40px;text-align:center;color:#888!important}
 .unavail-state h3{font-size:14px;color:#555!important;margin-bottom:8px}
 
@@ -515,8 +516,9 @@ async function loadDir(path) {
   try {
     const r = await fetch('/api/workspace/browse?path=' + encodeURIComponent(path));
     const ct = r.headers.get('content-type') || '';
+    if (r.status === 401) { showSignedOut(); return; }
     if (!ct.includes('json')) {
-      showListMsg('err', r.status === 401 ? 'You are signed out. Sign in again.' : r.status === 403 ? 'You are not allowed to open this folder.' : 'This folder could not be opened (error ' + r.status + ').');
+      showListMsg('err', r.status === 403 ? 'You are not allowed to open this folder.' : 'This folder could not be opened (error ' + r.status + ').');
       return;
     }
     const data = await r.json();
@@ -537,6 +539,17 @@ function showListMsg(type, msg) {
   el.textContent = msg;
 }
 function hideListMsg() { document.getElementById('list-msg').style.display = 'none'; }
+
+// loads the app itself again, which shows the sign-in box
+function showSignedOut() {
+  showListMsg('err', 'You are signed out.');
+  const a = document.createElement('a');
+  a.className = 'signin-link';
+  a.href = '/';
+  a.target = '_top';
+  a.textContent = 'Sign in again';
+  document.getElementById('list-msg').appendChild(a);
+}
 
 function showUnavail() {
   document.getElementById('file-tbody').innerHTML = '';
@@ -713,14 +726,17 @@ async function buildTree() {
   treeEl.innerHTML = '<div class="loading-state" style="padding:8px">Loading...</div>';
   const data = await fetchTree('');
   treeEl.innerHTML = '';
+  if (data.signedOut) treeEl.textContent = 'Signed out';
   data.dirs.forEach(function(d) { treeEl.appendChild(buildTreeNode(d, 0)); });
 }
 async function fetchTree(path) {
   try {
     const r = await fetch('/api/workspace/dirs?path=' + encodeURIComponent(path));
+    if (r.status === 401) return {dirs:[], signedOut:true};
     const ct = r.headers.get('content-type') || '';
-    if (!ct.includes('json')) return {dirs:[]};
-    return await r.json();
+    if (!r.ok || !ct.includes('json')) return {dirs:[]};
+    const data = await r.json();
+    return data.dirs ? data : {dirs:[]};
   } catch(e) { return {dirs:[]}; }
 }
 function buildTreeNode(dir, depth) {
