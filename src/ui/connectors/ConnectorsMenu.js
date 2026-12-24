@@ -973,7 +973,11 @@
                             '</div></div>';
                     }
 
-                    if (item.target && item.target.validation) {
+                    if (item.target && item.target.not_active) {
+                        body += '<div class="cm-notice warn">' + escapeHtml(item.target.not_active) + '</div>';
+                    }
+
+                    if (item.target && item.target.validation && !(item.target.not_active && item.target.validation.verdict === 'pass')) {
                         const v = item.target.validation;
                         body += '<div class="cm-notice"><strong>Target (' + escapeHtml(item.target.name || item.fills) + '):</strong> ' +
                             escapeHtml((v.verdict || 'unknown').toUpperCase() + ' — ' + (v.message || '')) + '</div>';

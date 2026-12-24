@@ -290,6 +290,7 @@ def _credential_status() -> dict:
             'group': row.get('group'),
             'has_value': bool(row.get('has_value')),
             'env_var': row.get('env_var', ''),
+            'not_active': row.get('not_active', ''),
         }
     return status
 
