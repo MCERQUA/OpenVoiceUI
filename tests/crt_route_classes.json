@@ -15,6 +15,7 @@
  "admin.gateway_rpc_proxy": "no-fs",
  "admin.gateway_status": "no-fs",
  "admin.get_ai_config": "fs-fixed",
+ "admin.get_kept_default_pages": "no-fs",
  "admin.get_tts_fallback": "no-fs",
  "admin.install_start": "no-fs",
  "admin.list_clients": "fs-fixed",

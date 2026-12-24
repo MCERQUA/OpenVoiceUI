@@ -2,9 +2,10 @@
 
 WHY THIS EXISTS
 ===============
-server.py seeds default-pages/ into each install's canvas-pages/ on boot, but it only copies a
-page OVER an existing copy when the page carries an `<!-- openvoiceui-version: X -->` stamp in
-its first 5 lines and X differs from the copy's. An unstamped page is seeded once, at install,
+The app seeds default-pages/ into each install's canvas-pages/ on boot (services/default_pages.py),
+but it only copies a page OVER an existing copy when the page carries an
+`<!-- openvoiceui-version: X -->` stamp in its first 5 lines and X differs from the copy's (and the
+copy is a shipped version, see tests/test_default_pages_keep_own.py). An unstamped page is seeded once, at install,
 and never again.
 
 PR #586 shipped the sliced upload for phone videos over Cloudflare's 100 MB edge cap: the server
@@ -29,8 +30,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 PAGES_DIR = ROOT / 'default-pages'
 
-# Mirrors server.py's _VERSION_RE and _extract_page_version(max_lines=5);
-# test_reader_matches_server_py keeps the two in step.
+# Mirrors VERSION_RE and extract_version(max_lines=5) of services/default_pages.py;
+# test_reader_matches_the_seeder keeps the two in step.
 VERSION_RE = re.compile(r'<!--\s*openvoiceui-version:\s*(\S+)\s*-->')
 MAX_LINES = 5
 
@@ -69,11 +70,11 @@ def _pages():
     return pages
 
 
-def test_reader_matches_server_py():
-    src = (ROOT / 'server.py').read_text(encoding='utf-8')
-    assert VERSION_RE.pattern in src, 'server.py _VERSION_RE changed; update VERSION_RE here'
-    assert re.search(r'def _extract_page_version\(path, max_lines=5\)', src), \
-        'server.py _extract_page_version max_lines changed; update MAX_LINES here'
+def test_reader_matches_the_seeder():
+    src = (ROOT / 'services' / 'default_pages.py').read_text(encoding='utf-8')
+    assert VERSION_RE.pattern in src, 'services/default_pages.py VERSION_RE changed; update VERSION_RE here'
+    assert re.search(r'def extract_version\(path: Anchored, max_lines: int = 5\)', src), \
+        'services/default_pages.py extract_version max_lines changed; update MAX_LINES here'
 
 
 def test_every_default_page_is_reseedable_when_it_must_be():

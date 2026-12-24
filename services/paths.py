@@ -21,6 +21,9 @@ TRANSCRIPTS_DIR = RUNTIME_DIR / "transcripts"
 # graceful "[SESSION_RECOVERED]" pickup. OVUI_DB_PATH points it at a bind-mounted
 # dir (/app/runtime/db) so history survives recreates. See docs/jambot.
 DB_PATH = Path(os.getenv("OVUI_DB_PATH", str(RUNTIME_DIR / "usage.db")))
+# Ready-made pages held back from an update (services/default_pages.py): beside the database, so it
+# is on the server's own volume.
+KEPT_PAGES_PATH = DB_PATH.parent / "default-pages-kept.json"
 CANVAS_MANIFEST_PATH = RUNTIME_DIR / "canvas-manifest.json"
 VOICE_CLONES_DIR = RUNTIME_DIR / "voice-clones"
 # Voice-clone PROVIDER-SEAM state (policy.json now; codes/consent/audit/jobs

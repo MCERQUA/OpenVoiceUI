@@ -145,60 +145,12 @@ from routes.canvas import (
 )
 app.register_blueprint(canvas_bp)
 
-# Seed default pages into canvas-pages on startup (ships with the app image)
-# Default pages are app infrastructure (e.g. desktop menu) — auth is skipped in canvas.py.
-# Pages with a <!-- openvoiceui-version: X --> comment are re-seeded when version changes.
-from services.paths import DEFAULT_PAGES_DIR
+# Ready-made pages: placed when missing, updated when stamped anew, left alone when they carry their
+# own changes. Default pages are app infrastructure (e.g. desktop menu): auth is skipped in canvas.py.
+from services.paths import DEFAULT_PAGES_DIR, KEPT_PAGES_PATH
+from services.default_pages import seed_default_pages
+seed_default_pages(DEFAULT_PAGES_DIR, CANVAS_PAGES_DIR, KEPT_PAGES_PATH)
 
-_VERSION_RE = re.compile(r'<!--\s*openvoiceui-version:\s*(\S+)\s*-->')
-
-def _extract_page_version(path, max_lines=5):
-    """Read version stamp from the first few lines of an HTML file (no-follow open:
-    the runtime copy lives in agent-writable canvas-pages)."""
-    from services.safe_open import Anchored as _Anchored
-    try:
-        with _Anchored(Path(path).parent, Path(path).name).open('r', encoding='utf-8') as f:
-            for _, line in zip(range(max_lines), f):
-                m = _VERSION_RE.search(line)
-                if m:
-                    return m.group(1)
-    except (OSError, UnicodeDecodeError):
-        pass
-    return None
-
-if DEFAULT_PAGES_DIR.is_dir():
-    CANVAS_PAGES_DIR.mkdir(parents=True, exist_ok=True)
-    for src in DEFAULT_PAGES_DIR.iterdir():
-        if not src.is_file():
-            continue
-        dest = CANVAS_PAGES_DIR / src.name
-        from services.safe_open import Anchored as _Anchored
-        _dest = _Anchored(CANVAS_PAGES_DIR, src.name)   # no-follow (canvas-pages is agent-writable)
-        # A single non-writable tenant page (e.g. a canvas-pages copy owned by a
-        # different uid with restrictive perms) must NOT crash the whole server boot.
-        # Log-and-skip so seeding stays best-effort. (host 2026-06-28 — fleet-roll fix:
-        # tenant-k crash-looped here when website-creator.html was uid-1000/664 vs appuser 1001.)
-        try:
-            if not _dest.exists():
-                _dest.write_bytes(src.read_bytes())
-                logger.info("Seeded default page: %s", src.name)
-            else:
-                # Re-seed if the shipped version is newer than the runtime copy
-                src_ver = _extract_page_version(src)
-                if src_ver is not None:
-                    dest_ver = _extract_page_version(dest)
-                    if dest_ver != src_ver:
-                        # the installed copy may have been changed: keep it as a page version
-                        from services.canvas_versioning import overwrite_keeping_old
-                        if overwrite_keeping_old(_dest, src.name, src.read_bytes()):
-                            logger.info(
-                                "Re-seeded default page %s (version %s -> %s)",
-                                src.name, dest_ver, src_ver,
-                            )
-                        else:
-                            logger.warning("Kept installed page %s: could not save a version of it", src.name)
-        except (PermissionError, OSError) as _seed_exc:
-            logger.warning("Skipped seeding default page %s (non-fatal): %s", src.name, _seed_exc)
 
 # Seed shared canvas modules (canvas-shared/*) into canvas-pages/_shared/ so pages can import
 # them from /pages/_shared/<file> (e.g. html-surfaces.js for the bundled threejs-html-surfaces skill).

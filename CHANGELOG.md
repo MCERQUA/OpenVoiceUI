@@ -117,6 +117,9 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
   `archive/`, README rewritten, community files added (Code of Conduct, this changelog,
   `.editorconfig`, issue-template config). See [docs/REPO-ORGANIZATION.md](docs/REPO-ORGANIZATION.md).
 - The list of saved voice recordings needs a sign-in or the agent's key, like the recordings themselves.
+- A ready-made page that carries your own changes (an arranged desktop, a tool your agent improved) stays as it is
+  when an update brings a new version; unchanged pages go on being updated. The platform admin can list the pages
+  that were left alone.
 - The app now gives its sign-in pass only to its own pages, and only they can ask it for something: an outside website shown
   in the canvas gets no pass and no answer. The server's own event file counts how often one is shown, by its domain only.
 - Sign-in: the website preview, the page proxy, the checkpoints view and the agent's control page are used with the
