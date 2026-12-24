@@ -270,9 +270,10 @@ const PAGE_CASES = [
     page: 'grid-creator.html',
     make() {
       const els = {};
-      const $ = (id) => (els[id] = els[id] || { textContent: '', value: 'C:\\fakepath\\x' });
+      const $ = (id) => (els[id] = els[id] || { textContent: '', value: 'C:\\fakepath\\x', appendChild() {} });
       const { sandbox, posts } = pageSandbox('grid-creator.html', ['readIntoMemory', 'uploadRefs'], '',
-        () => ({ $, addRef() {}, renderRefs() { $('refHint').textContent = ''; } }));
+        () => ({ $, addRef() {}, renderRefs() { $('refHint').textContent = ''; },
+                 document: { createElement: () => ({ style: {} }) } }));
       const errors = { get length() { return $('refHint').textContent ? 1 : 0; },
                        join() { return $('refHint').textContent; } };
       return { posts, errors, send: (f) => sandbox.uploadRefs([f]) };
