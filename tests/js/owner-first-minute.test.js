@@ -8,22 +8,12 @@
 const fs = require('fs');
 const path = require('path');
 const assert = require('assert/strict');
-const { ROOT, makeApp, moduleCode, check, finish, cut } = require('./app-harness.js');
+const { ROOT, makeApp, moduleCode, shell, check, finish, cut } = require('./app-harness.js');
 const { makeDocument } = require('./mini-dom.js');
 
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
 const css = () => read('src/styles/base.css').replace(/\/\*[\s\S]*?\*\//g, '');
 
-// The page as the app builds it.
-function shell() {
-    let html = '';
-    const box = {};
-    const doc = { body: { insertAdjacentHTML: (_, h) => { html = h; } }, head: { appendChild() {} }, createElement: () => ({}) };
-    const lists = read('src/core/constants.js').replace(/^export /gm, '');
-    new Function('window', 'document', `${lists}\n${moduleCode('src/ui/AppShell.js', 'AppShell')}`)(box, doc);
-    box.AppShell.inject();
-    return html;
-}
 const page = () => makeDocument(shell());
 
 // What a screen reader says for a control. Pictures and signs are not words.
@@ -189,15 +179,16 @@ async function player(list) {
     const m = a.w.MusicModule;
     m.init();
     await a.settle();
+    const sign = (id) => a.doc.getElementById(id).querySelector('svg')?.getAttribute('class').replace('ic i-', '');
     const seen = () => ({
         says: a.doc.getElementById('track-name').textContent, over: a.doc.querySelector('.track-label').textContent,
-        button: a.doc.getElementById('play-pause-btn').textContent, reads: a.doc.getElementById('play-pause-btn').getAttribute('aria-label'),
-        small: a.doc.getElementById('play-pause-btn-mini').textContent,
+        button: sign('play-pause-btn'), reads: a.doc.getElementById('play-pause-btn').getAttribute('aria-label'),
+        small: sign('play-pause-btn-mini'),
     });
     return Object.assign(a, { m, seen });
 }
 const songs = (...names) => async () => ({ ok: true, status: 200, json: async () => ({ tracks: names.map((title) => ({ title })) }) });
-const PLAY = '\u25B6', PAUSE = '\u23F8';
+const PLAY = 'play', PAUSE = 'pause';
 
 check('the button shows Play while nothing plays, Pause while a song plays', async () => {
     const a = await player(songs('Roof Song'));

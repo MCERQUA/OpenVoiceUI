@@ -89,6 +89,9 @@ tests/js/owner-menus.test.js covers the menus: the gear menu starts with what an
 closed entry, every entry opens a place that is there (held against src/admin.html and the settings window), and an owner
 reads plain words in the settings and the report form. It fails on an app.js without the change.
 
+tests/js/owner-icons.test.js holds the main screen free of emoji, in every state it can show, and its line icons to the
+set of the admin panel.
+
 Skips only when node is absent, and the skip is visible in pytest output. CI (ubuntu-latest)
 always has node.
 """
@@ -132,6 +135,7 @@ JS_TESTS = Path(__file__).resolve().parent / "js"
     "owner-one-thing.test.js",
     "owner-first-minute.test.js",
     "owner-menus.test.js",
+    "owner-icons.test.js",
 ])
 def test_js_regression_suite(name: str) -> None:
     node = shutil.which("node")

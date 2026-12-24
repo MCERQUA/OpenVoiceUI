@@ -98,6 +98,7 @@ function player(songs = { generated: ['alpha', 'beta'] }) {
         TranscriptPanel: { addMessage: (role, m) => world.told.push(m) },
         ActionConsole: { addEntry() {} },
         SunoModule: { jobs: { jobs: world.jobs } },
+        lineIcon: (name) => name,
     });
     const p = vm.runInContext(`${MODULE}\nMusicModule`, ctx);
     p.audio1 = audio(world);
@@ -109,11 +110,11 @@ function player(songs = { generated: ['alpha', 'beta'] }) {
     p._initSongManager = () => {};
     const initSongManager = p._initSongManagerReal;
     p.init();
-    Object.assign(world, { initSongManager, p, ctx, last: () => world.asked[world.asked.length - 1], button: () => byId['play-pause-btn'].textContent });
+    Object.assign(world, { initSongManager, p, ctx, last: () => world.asked[world.asked.length - 1], button: () => byId['play-pause-btn'].innerHTML });
     return world;
 }
-const PLAY = '\u25B6';
-const PAUSE = '\u23F8';
+const PLAY = 'play';
+const PAUSE = 'pause';
 
 // ---- another service, then an own song ----
 
