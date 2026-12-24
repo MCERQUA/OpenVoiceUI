@@ -1055,6 +1055,18 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums;white-space:now
   padding-top:8px;margin-top:4px;border-top:1px solid var(--outline-variant);
   font-size:16px;color:var(--on-surface);
 }
+[data-quote-areas] .note{margin:14px 18px}
+.quote-areas td{overflow-wrap:anywhere}
+@media (max-width:640px){
+  .quote-areas table{display:block;min-width:0}
+  .quote-areas tbody{display:block}
+  .quote-areas thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .quote-areas tr{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px 12px;padding:14px 18px;border-bottom:1px solid var(--outline-variant)}
+  .quote-areas tr:last-child{border-bottom:0}
+  .quote-areas td,.quote-areas td.num{display:block;padding:0;border:0;text-align:left;white-space:normal}
+  .quote-areas td:nth-child(-n+2){grid-column:1/-1}
+  .quote-areas td[data-label]::before{content:attr(data-label);display:block;font-size:12px;font-weight:600;color:var(--outline)}
+}
 
 @media (max-width:520px){
   .cmdk{padding:16px 10px}
