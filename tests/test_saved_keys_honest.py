@@ -293,3 +293,88 @@ def test_the_admin_page_says_it(tmp_path):
     r = subprocess.run([node, str(script), str(SRC / 'admin.html')], capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr[-1500:]
     assert json.loads(r.stdout) == [['stored only', 'yellow'], ['added', 'green'], ['one line, please', 'red']]
+
+
+# -- what is not known is not said -------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize('word', ['No error', 'No errors', 'OK.', 'Success.', 'Successful', 'Request successful', 'Succeeded!'])
+def test_words_that_mean_all_went_well_are_no_error(word):
+    from services import mcp_connectors_proxy as proxy
+    for name in ('detail', 'description'):
+        assert not proxy._error_inside({'error': {'code': 0, name: word}}, True), (name, word)
+
+
+@pytest.mark.parametrize('word', ['Quota used up', 'No errors could be saved.'])
+def test_a_real_error_beside_a_code_of_nothing_is_still_caught(word):
+    from services import mcp_connectors_proxy as proxy
+    assert proxy._error_inside({'error': {'code': 0, 'detail': word}}, True)
+
+
+def test_half_a_pair_is_never_written(v):
+    catalog = json.loads(v._PLATFORM_CATALOG_PATH.read_text())
+    catalog['credentials'].append({'id': 'pair', 'name': 'Pair', 'type': 'basic_auth', 'consumers': {'openclaw': {}},
+                                   'fields': [{'id': 'user', 'name': 'Login', 'env_var': 'PAIR_LOGIN'},
+                                              {'id': 'word', 'name': 'Password', 'env_var': 'PAIR_WORD'}]})
+    v._PLATFORM_CATALOG_PATH.write_text(json.dumps(catalog))
+    v._catalog_cache = None
+    stored = v.read_vault(TENANT)
+    stored['credentials']['pair'] = {'fields': {'word': TWO_LINES}}
+    v._write_vault(TENANT, stored)
+    v.set_credential(TENANT, 'pair', fields={'user': 'new-login'})
+    assert _files(v) == ['# made up\n'] * 2
+    said = _row(v, 'pair')['not_active']
+    assert 'nothing was written' in said and 'Password' in said and 'Login' not in said and 'made' not in said
+    assert _row(v, 'pair')['stored_only'] is False
+
+
+def test_the_stored_only_row_is_marked_so(v):
+    v.set_credential(TENANT, 'unused', value='made-up')
+    assert _row(v, 'unused')['stored_only'] is True
+
+
+def test_too_many_requests_says_nothing_about_the_key(v, monkeypatch):
+    catalog = json.loads(v._PLATFORM_CATALOG_PATH.read_text())
+    catalog['credentials'][0]['test'] = {'url': 'https://api.example.com/me'}
+    v._PLATFORM_CATALOG_PATH.write_text(json.dumps(catalog))
+    v._catalog_cache = None
+    v.set_credential(TENANT, 'demo', value='made-up')
+    monkeypatch.setattr(v.requests, 'request', lambda *a, **k: SimpleNamespace(status_code=429))
+    out = v.test_credential(TENANT, 'demo')
+    assert out['ok'] is False and out['verdict'] == 'cannot_tell' and 'Valid' not in out['message']
+
+
+@pytest.mark.parametrize('status, said', [(401, 'refused this key'), (403, 'did not allow the test with this key')])
+def test_a_403_of_a_connector_is_not_called_a_refused_key(monkeypatch, status, said):
+    from services import custom_connectors as own
+    monkeypatch.setattr(own, 'build_request', lambda *a: ('https://api.example.com/me', {}, None, None))
+    monkeypatch.setattr(own, '_auth_parts', lambda *a: ({}, {}))
+    monkeypatch.setattr(own, '_http_for', lambda *a: None)
+    monkeypatch.setattr(own, '_send', lambda *a: (status, None))
+    out = own.run_test({'host': 'api.example.com', 'test': {'path': '/me', 'query': {}}}, 'made-up')
+    assert out['verdict'] == 'fail' and said in out['message']
+    assert ('refused' in out['message']) is (status == 401)
+
+
+_CARD_JS = r"""
+const html = require('fs').readFileSync(process.argv[2], 'utf8');
+const a = html.indexOf('const Connections={');
+const Connections = new Function('esc', 'ic', html.slice(a, html.indexOf('\n};', a) + 3) + ' return Connections;')(
+  s => String(s == null ? '' : s), () => '');
+const badge = more => {
+  const card = Connections._renderCredential(Object.assign({ id: 'x', name: 'X', type: 'api_key', has_value: true }, more));
+  return ['Stored only', 'Not active yet', 'Connected', 'Saved<'].filter(w => card.includes(w)).join();
+};
+console.log(JSON.stringify([badge({ not_active: 'n', stored_only: true }), badge({ not_active: 'n' }), badge({}),
+  badge({ type: 'oauth2' })]));
+"""
+
+
+def test_the_badge_of_a_card_says_only_what_is_known(tmp_path):
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('node not on PATH')
+    script = tmp_path / 'card.js'
+    script.write_text(_CARD_JS)
+    r = subprocess.run([node, str(script), str(SRC / 'admin.html')], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr[-1500:]
+    assert json.loads(r.stdout) == ['Stored only', 'Not active yet', 'Saved<', 'Connected']

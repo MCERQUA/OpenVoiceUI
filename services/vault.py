@@ -1084,7 +1084,7 @@ def get_credentials_status(username: str) -> list[dict]:
 
         pending = save_state(cred_id, vault_entry, catalog=catalog)
         if pending:
-            item['not_active'] = pending['message']
+            item.update(not_active=pending['message'], stored_only=pending['message'] == STORED_ONLY)
 
         result.append(item)
 
@@ -1096,7 +1096,7 @@ def get_credentials_status(username: str) -> list[dict]:
             continue
         pending = save_state(cred_id, vault_entry, catalog=catalog)
         result.append({
-            **({'not_active': pending['message']} if pending else {}),
+            **({'not_active': pending['message'], 'stored_only': pending['message'] == STORED_ONLY} if pending else {}),
             'id': cred_id,
             'name': vault_entry.get('name', cred_id),
             'description': '',
@@ -1174,8 +1174,14 @@ def sync_credential(username: str, cred_id: str) -> set[str]:
             if consumer_name in _ENV_FILES:
                 # whatever the consumer_type: these two load the value from their env file
                 env_path = _CLIENTS_DIR / username / 'compose' / _ENV_FILES[consumer_name]
+                refused = [k for k, val in env_vars.items() if not one_setting(val)]
+                if refused:      # nothing of it: the other half of a pair alone would not match what is there
+                    logger.error('Nothing of %s written to %s, not one setting: %s', cred_id, env_path.name,
+                                 ', '.join(refused))
+                    missed[consumer_name] = names
+                    continue
                 written = _update_env_file(env_path, env_vars)
-                if written is None or not all(one_setting(v) for v in env_vars.values()):
+                if written is None:
                     missed[consumer_name] = names
                 if written:
                     containers_to_restart.add(f'{consumer_name}-{username}')
@@ -1309,17 +1315,33 @@ def not_active(entry: dict, restarting=()) -> Optional[dict]:
     return {'saved': True, 'active': False, 'not_delivered': sorted(missed), 'told_host': told, 'message': message}
 
 
+def _refused_fields(cat_entry: dict, vault_entry: dict) -> list:
+    """What the saved values that would be more than one setting are called. Names only, never a value."""
+    if cat_entry.get('type') in ('multi_field', 'basic_auth'):
+        saved = vault_entry.get('fields') or {}
+        return [f.get('name') or f['id'] for f in cat_entry.get('fields', [])
+                if f.get('env_var') and not one_setting(saved.get(f['id'], ''))]
+    if cat_entry.get('env_var') and not one_setting(vault_entry.get('value', '')):
+        return [cat_entry.get('name') or cat_entry['id']]
+    return []
+
+
 def save_state(cred_id: str, vault_entry: dict, restarting=(), catalog: Optional[list] = None) -> Optional[dict]:
     """The one answer to "is what was saved here in use?": None when nothing speaks against it, else what to say.
 
     A sign-in (oauth2) is used through the connector proxy. Every other value reaches a program only through the
     consumers its catalog entry names, so with none named (also a custom key, which has no entry) nothing uses it."""
-    entry = vault_entry or {}
+    entry, cat = vault_entry or {}, None
     if entry.get('value') or any((entry.get('fields') or {}).values()):
         cat = next((c for c in (get_merged_catalog() if catalog is None else catalog) if c['id'] == cred_id), None)
         if not cat or (cat.get('type') != 'oauth2' and not cat.get('consumers')):
             return {'saved': True, 'active': False, 'not_delivered': [], 'told_host': False, 'message': STORED_ONLY}
-    return not_active(entry, restarting)
+    pending = not_active(entry, restarting)
+    refused = _refused_fields(cat, entry) if pending and cat else []
+    if refused:
+        pending['message'] = (f'Saved, but nothing was written. Paste {" and ".join(refused)} again as one line, '
+                              'without a quote mark at the start.')
+    return pending
 
 
 def not_active_answer(username: str, cred_id: str = None) -> Optional[dict]:
@@ -1734,9 +1756,10 @@ def test_credential(username: str, cred_id: str) -> dict:
             }
         elif resp.status_code == 429:
             return {
-                'ok': True,  # Key is valid, just rate limited
+                'ok': False,
+                'verdict': 'cannot_tell',
                 'status_code': 429,
-                'message': 'Valid key (rate limited)',
+                'message': 'Too many requests just now, so this does not say whether the key works.',
                 'latency_ms': latency,
             }
         else:

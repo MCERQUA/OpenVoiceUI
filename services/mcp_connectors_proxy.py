@@ -1087,7 +1087,8 @@ _MAYBE = ' It may or may not have happened: look in the app before you try again
 
 
 _ERROR_NAME_RE = re.compile(r'error|.*(errors?|exceptions?|(?<!de)faults?|failures?|failed|rejected)$')
-_NOTHING = {'', 'false', 'none', 'null', 'no', 'ok', 'success', 'noerror', 'noerrors', '[]', '{}'}
+_NOTHING = {'', 'false', 'none', 'null', 'no', 'ok', 'success', 'successful', 'succeeded', 'requestsuccessful',
+            'noerror', 'noerrors', '[]', '{}'}
 _BAD_STATES = {'error', 'fail', 'failed', 'failure', 'rejected', 'refused', 'denied', 'declined', 'invalid', 'notsaved'}
 _ERROR_TEXT_RE = re.compile(r"\W*(error|fail|exception|invalid|denied|rejected|forbidden|unauthori[sz]ed|unable|"
                             r"could ?n[o']t|can ?not|can't|not (saved|found|allowed|accepted))", re.IGNORECASE)
@@ -1113,7 +1114,8 @@ def _is_nothing(value: Any) -> bool:
     if value is None or isinstance(value, (dict, list)):
         return not value
     word = str(value).strip().lower()
-    return word in _NOTHING or not word.strip('0.')
+    plain = re.sub(r'[\W_]+', '', word)                     # "No errors", "OK.", "Request successful"
+    return word in _NOTHING or bool(plain) and plain in _NOTHING or not word.strip('0.')
 
 
 def _says_error(record: dict) -> bool:

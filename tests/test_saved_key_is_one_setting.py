@@ -243,8 +243,8 @@ def test_a_stored_value_the_writer_refuses_or_a_write_that_breaks_is_not_deliver
     vault_data = vault.read_vault(TENANT)
     vault_data['credentials']['demo_two'] = {'fields': {'user': 'a', 'word': f'x\n{SECOND}'}}
     vault._write_vault(TENANT, vault_data)
-    vault.sync_credential(TENANT, 'demo_two')          # the other field still reaches the file
-    assert 'DEMO_USER=a' in _files(app)[0].read_text()
+    vault.sync_credential(TENANT, 'demo_two')          # half a pair is not written
+    assert 'DEMO_USER' not in _files(app)[0].read_text()
     assert set(vault.read_vault(TENANT)['credentials']['demo_two']['not_delivered']) == {'openvoiceui'}
 
     def broken(path, updates):
