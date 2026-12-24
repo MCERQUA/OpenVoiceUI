@@ -20,6 +20,7 @@ import time
 from datetime import datetime, timezone
 import mimetypes
 from pathlib import Path
+from urllib.parse import urljoin, urlsplit
 
 import requests as http_requests
 from flask import Blueprint, Response, g, jsonify, redirect, request, send_file
@@ -1602,13 +1603,14 @@ def canvas_pages_proxy(path):
                     b'window.parent.postMessage({type:"canvas-action",action:"request-auth-token"},location.origin);'
                     b'</script>'
                 )
-                # Upload grant, only for pages that do sliced uploads (bulk-image-uploader).
+                # Upload grant for a signed-in viewer: a cookie on every page (below), so any page's
+                # plain fetch('/api/upload') keeps working after the 60 s token lapses; also a script
+                # variable on the pages that do sliced uploads (bulk-image-uploader).
+                _grant = _upload_grant_for_viewer(_viewer_id)
                 _grant_js = b''
-                if b'/api/upload/chunk' in content:
-                    _grant = _upload_grant_for_viewer(_viewer_id)
-                    if _grant:
-                        _grant_js = (b'<script id="canvas-upload-grant">window._canvasUploadGrant="'
-                                     + _grant.encode('ascii') + b'";</script>')
+                if _grant and b'/api/upload/chunk' in content:
+                    _grant_js = (b'<script id="canvas-upload-grant">window._canvasUploadGrant="'
+                                 + _grant.encode('ascii') + b'";</script>')
                 _inject = _base_css + _error_bridge + _grant_js
                 if b'</head>' in content:
                     content = content.replace(b'</head>', _inject + b'</head>', 1)
@@ -1629,6 +1631,12 @@ def canvas_pages_proxy(path):
                 else:
                     content += _body_inject
                 resp = Response(content, mimetype='text/html')
+                if _grant:
+                    try:
+                        from routes.static_files import set_upload_grant_cookie
+                        set_upload_grant_cookie(resp, _grant)
+                    except Exception as exc:  # never fail a page serve over the grant
+                        logger.warning('[canvas] could not set upload grant cookie: %s', exc)
                 if _viewer_id:
                     # Verified viewer of a private page: let its assets keep loading after the 60 s Clerk
                     # token expires (see _ASSET_GRANT_COOKIE). Never set for an anonymous or public serve.
@@ -1738,32 +1746,68 @@ def canvas_images_proxy(path):
 # Dev server proxy for website preview in canvas
 WEBSITE_DEV_PORT = int(os.getenv('WEBSITE_DEV_PORT', '15050'))
 
+
+def _website_dev_location(dev_url, location):
+    """The dev server's redirect as an address below /website-dev, or None to drop it.
+
+    Kept: a path, a relative address, or a full address of the dev server itself.
+    Dropped: any other host, port or scheme: the preview stays on the dev server.
+    """
+    value = (location or '').strip()
+    if not value or any(ord(c) < 0x20 or ord(c) == 0x7f for c in value):
+        return None
+    try:
+        target = urlsplit(urljoin(dev_url, value))
+        local = (target.scheme in ('http', 'https')
+                 and target.hostname in ('localhost', '127.0.0.1', '0.0.0.0', '::1')
+                 and target.port == WEBSITE_DEV_PORT)
+    except ValueError:
+        return None
+    if not local:
+        return None
+    path = target.path or '/'
+    if path != '/website-dev' and not path.startswith('/website-dev/'):
+        path = '/website-dev' + path
+    query = f'?{target.query}' if target.query else ''
+    fragment = f'#{target.fragment}' if target.fragment else ''
+    return path + query + fragment
+
+
 @canvas_bp.route('/website-dev', methods=['GET', 'POST', 'PUT', 'DELETE'], strict_slashes=False)
 @canvas_bp.route('/website-dev/<path:path>', methods=['GET', 'POST', 'PUT', 'DELETE'])
 def website_dev_proxy(path=''):
-    """Proxy requests to the local website dev server (for HTTPS canvas compatibility)."""
+    """Proxy requests to the local website dev server (for HTTPS canvas compatibility).
+
+    Auth: the normal app-wide gate (Clerk session or agent key).
+    Redirects are passed back to the browser: one to the dev server's own pages is kept below
+    /website-dev, any other is dropped.
+    """
     import re as re_module
     try:
         dev_url = f'http://localhost:{WEBSITE_DEV_PORT}/{path}'
         if request.method == 'GET':
-            resp = http_requests.get(dev_url, params=request.args, timeout=30, stream=True)
+            resp = http_requests.get(dev_url, params=request.args, timeout=30, stream=True, allow_redirects=False)
         elif request.method == 'POST':
-            resp = http_requests.post(dev_url, json=request.get_json(silent=True), data=request.get_data(), timeout=30, stream=True)
+            resp = http_requests.post(dev_url, json=request.get_json(silent=True), data=request.get_data(), timeout=30, stream=True, allow_redirects=False)
         elif request.method == 'PUT':
-            resp = http_requests.put(dev_url, json=request.get_json(silent=True), data=request.get_data(), timeout=30, stream=True)
+            resp = http_requests.put(dev_url, json=request.get_json(silent=True), data=request.get_data(), timeout=30, stream=True, allow_redirects=False)
         elif request.method == 'DELETE':
-            resp = http_requests.delete(dev_url, timeout=30, stream=True)
+            resp = http_requests.delete(dev_url, timeout=30, stream=True, allow_redirects=False)
         else:
             return 'Method not allowed', 405
 
         content_type = resp.headers.get('content-type', '')
+        location = _website_dev_location(dev_url, resp.headers.get('location'))
 
         # For HTML responses, rewrite absolute URLs to go through proxy
         if 'text/html' in content_type:
             content = resp.content.decode('utf-8', errors='replace')
             # Rewrite absolute URLs: src="/..." -> src="/website-dev/..."
             content = re_module.sub(r'(src|href|action)=("|\')/(?!website-dev)', r'\1=\2/website-dev/', content)
-            return Response(content.encode('utf-8'), status=resp.status_code, content_type=content_type)
+            page = Response(content.encode('utf-8'), status=resp.status_code, content_type=content_type)
+            if location:
+                page.headers['Location'] = location
+            return page
 
         def generate():
             for chunk in resp.iter_content(chunk_size=8192):
@@ -1771,8 +1815,10 @@ def website_dev_proxy(path=''):
                     yield chunk
 
         # Forward content type and other relevant headers
-        excluded_headers = ['content-encoding', 'content-length', 'transfer-encoding', 'connection']
+        excluded_headers = ['content-encoding', 'content-length', 'transfer-encoding', 'connection', 'location']
         headers = [(k, v) for k, v in resp.headers.items() if k.lower() not in excluded_headers]
+        if location:
+            headers.append(('Location', location))
 
         return Response(generate(), status=resp.status_code, headers=headers)
     except Exception as exc:
@@ -1784,8 +1830,7 @@ def website_dev_proxy(path=''):
 # OpenClaw Control UI proxy — serves the built-in dashboard behind Clerk auth
 # ---------------------------------------------------------------------------
 
-# The proxy is reachable without a Clerk session (app.py lists '/openclaw-ui/'
-# in _PUBLIC_PREFIXES so the SPA shell loads before login), and everything it
+# The proxy needs a Clerk session or the agent key like every other route, and everything it
 # relays is served on the tenant's own origin. The gateway behind it runs
 # agent-controllable code (plugins register HTTP routes; the agent can rewrite
 # its own openclaw.json), so the proxy must (1) never reach a gateway path
@@ -1904,9 +1949,10 @@ def openclaw_ui_proxy(path=''):
     Routes HTTP requests to the internal openclaw gateway container, which
     serves the built-in dashboard SPA at its basePath (/openclaw-ui). The
     operator-scope part (gateway RPC) is the /openclaw-ui WebSocket in
-    server.py, which is admin-gated; this HTTP path is public (see the block
-    comment above _OPENCLAW_UI_UPSTREAM), so it is confined to the prefix,
-    relays only allowlisted headers, and never follows upstream redirects.
+    server.py, which is admin-gated; this HTTP path takes the normal auth gate.
+    The gateway runs agent-controllable code (see the block comment above
+    _OPENCLAW_UI_UPSTREAM), so the proxy is also confined to the prefix, relays
+    only allowlisted headers, and never follows upstream redirects.
     """
     target_url = _openclaw_ui_target(path)
     if target_url is None:
@@ -2927,7 +2973,9 @@ def _canvas_data_merge(target, data):
 def canvas_data_write(filename):
     """Write JSON data from canvas pages (e.g. approval actions).
 
-    With ?merge=1 the sent object is merged into the stored one (_canvas_data_merge)."""
+    With ?merge=1 the sent object is merged into the stored one (_canvas_data_merge).
+    With ?replace=1 the website record is written as sent (the owner cleared the form); the
+    backup is still taken."""
     if not filename.endswith('.json'):
         return jsonify({'error': 'only .json files'}), 400
     data = request.get_json(silent=True)
@@ -2950,6 +2998,7 @@ def canvas_data_write(filename):
         # Scoped protection for the website-setup record: timestamped backup + a merge
         # that never blanks already-populated fields (prevents a full-record save from
         # wiping the stitch design block). All other canvas data keys keep replace.
+        replace = request.args.get('replace') == '1'
         if target.name in ('website-setup.json', 'website-creator.json'):
             existing = {}
             if target.is_file():
@@ -2980,12 +3029,12 @@ def canvas_data_write(filename):
                             pass
                 except Exception as bexc:
                     logger.warning(f'website-setup backup failed (non-fatal): {bexc}')
-            if isinstance(existing, dict) and isinstance(data, dict):
+            if not replace and isinstance(existing, dict) and isinstance(data, dict):
                 data = _ovu_merge_preserve(existing, data)
         # in place (no-follow, O_TRUNC) like before: keeps the owner/mode of a file
         # the agent created, so the agent can still edit it
         target.write_text(json.dumps(data, indent=2))
-        return jsonify({'ok': True})
+        return jsonify({'ok': True, 'replaced': True} if replace else {'ok': True})
     except Exception as exc:
         logger.error(f'canvas_data write error: {exc}')
         return jsonify({'error': str(exc)}), 500

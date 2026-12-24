@@ -287,7 +287,9 @@ def test_free_space_floor_at_start(client, up, monkeypatch):
     monkeypatch.setattr(sf, "_CHUNK_FREE_FLOOR_BYTES", 1000)
     monkeypatch.setattr(shutil, "disk_usage", lambda p: DU(BIG, 0, 1500))
     assert _start(client, 400).status_code == 200              # 1500 - 400 >= 1000
-    assert _start(client, 400).status_code == 507              # 1500 - 400 pending - 400 < 1000
+    r = _start(client, 400)                                    # 1500 - 400 pending - 400 < 1000
+    assert r.status_code == 507
+    assert "no room left on the server" in r.get_json()["error"]   # ours is full, the file is not wrong
     assert len(_partials(up)) == 1
 
 
@@ -301,6 +303,7 @@ def test_free_space_floor_checked_on_every_slice(client, up, monkeypatch):
     free["v"] = 1150                    # another tenant filled the shared disk meanwhile
     r = _send(client, b"b" * 100, 100, u)
     assert r.status_code == 507 and r.get_json()["received"] == 100
+    assert "no room left on the server" in r.get_json()["error"]
     rid = u.split(".")[1]
     assert (up / ".chunks" / f"{rid}.partial").stat().st_size == 100   # nothing written
     free["v"] = 10_000

@@ -263,16 +263,26 @@ check('a long answer in 3000 pieces is not drawn 3000 times', async () => {
 // ── files ─────────────────────────────────────────────────────────────────────────────────────────────────
 const file = (name, size = 10, type = 'application/pdf') => ({ name, size, type, arrayBuffer: async () => new ArrayBuffer(Math.min(size, 10)) });
 const result = (name, over) => ({ original_name: name, url: '/uploads/' + name.replace(/\W+/g, '_') + '.x', path: '/srv/data/uploads/' + name, type: 'document', ...over });
-function withUploads(answers) {        // one per file: a result, or a status
+function withUploads(answers) {        // one per try: a result, a status, or [status, code]
     const app = makeApp();
     app.uploads = 0;
     app.other = (url) => {
         if (!String(url).includes('/api/upload')) return undefined;
         const a = answers[Math.min(app.uploads++, answers.length - 1)];
         if (a === 'offline') return Promise.reject(new TypeError('Failed to fetch'));
-        return Promise.resolve(typeof a === 'number' ? { ok: false, status: a, text: async () => '{"error":"raw error of the server"}' } : { ok: true, status: 200, json: async () => a });
+        const [status, code] = Array.isArray(a) ? a : [typeof a === 'number' ? a : 200];
+        return Promise.resolve(status === 200 ? { ok: true, status, json: async () => a } : { ok: false, status, text: async () => JSON.stringify({ error: 'raw error of the server', code }) });
     };
-    app.send = async (text) => { app.doc.getElementById('tp-text-input').value = text; await app.w.TranscriptPanel.sendText(); await app.settle(); };
+    app.send = async (text) => {
+        app.doc.getElementById('tp-text-input').value = text;
+        let done = false;
+        const all = app.w.TranscriptPanel.sendText().then(() => { done = true; });
+        await app.settle();
+        for (let s = 0; !done && s < 400; s++) await app.advance(1000);        // some refusals are waited out
+        assert.ok(done, 'the box stays locked');
+        await all;
+        await app.settle();
+    };
     app.mine = () => app.doc.querySelectorAll('.tp-msg.user').pop();
     return app;
 }
@@ -309,14 +319,23 @@ check('several files: what went is listed, what did not go is said with the reas
     await app.send('Three');
     assert.match(app.mine().textContent, /Attached 3 files|Attached 2 filesa\.pdfc\.pdf/);
     assert.equal(app.mine().querySelectorAll('a.tp-file').length, 2);
-    assert.match(app.notes().join('|'), /1 of 3 files were not sent\. b\.mov is too large\. A file can be up to 100 MB\./);
+    assert.match(app.notes().join('|'), /^1 of 3 files were not sent\. b\.mov is too large\. A file can be up to 100 MB\. What was not sent is still attached: tap Send to try again, or the cross to remove it\.$/);
     assert.match(app.sent()[0], /BULK UPLOAD: 2 files/);
+    // the one that did not go is still there, and he reads how to go on without it
+    assert.deepEqual(app.w.TranscriptPanel._pendingBulkFiles.map((f) => f.name), ['b.mov']);
+    const next = withUploads([413]);
+    next.w.TranscriptPanel._stageBulkFiles([file('b.mov')]);
+    await next.send('Thanks');
+    assert.match(next.notes().pop(), /^Nothing was sent\. b\.mov is too large.* the cross to go on without the files\.$/);
+    next.w.TranscriptPanel.clearFile();
+    await next.send('Thanks');
+    assert.deepEqual([next.sent(), next.notes()], [['Thanks'], []]);
     // none went: nothing is sent, and they stay to be sent again
     const none = withUploads([500, 500, result('a.pdf'), result('b.pdf')]);
     none.w.TranscriptPanel._stageBulkFiles([file('a.pdf'), file('b.pdf')]);
     await none.send('Two');
     assert.equal(none.sent().length, 0);
-    assert.match(none.notes().pop(), /^Nothing was sent\. a\.pdf was not sent\. The app had a problem on its side\.$/);
+    assert.match(none.notes().pop(), /^Nothing was sent\. a\.pdf was not sent\. The app had a problem on its side\. Tap Send to try again, or the cross to go on without the files\.$/);
     assert.equal(none.doc.getElementById('tp-text-input').value, 'Two');
     await none.send('Two');
     assert.equal(none.sent().length, 1);
@@ -336,12 +355,27 @@ check('"too large" says how large is allowed, before a single byte is sent, and 
     assert.deepEqual(app.notes(), []);
     await app.send('without it');
     assert.deepEqual(app.sent(), ['without it']);
-    // the number is the one of the server
-    const py = fs.readFileSync(path.join(__dirname, '..', '..', 'routes', 'static_files.py'), 'utf8');
-    assert.equal(eval(/^_MAX_UPLOAD_BYTES = ([\d* ]+)$/m.exec(py)[1]), app.w.OwnerNotice.MAX_UPLOAD_MB * 1024 * 1024);
+    // the numbers are the ones of the server
+    const py = (...name) => fs.readFileSync(path.join(__dirname, '..', '..', ...name), 'utf8');
+    assert.equal(eval(/^_MAX_UPLOAD_BYTES = ([\d* ]+)$/m.exec(py('routes', 'static_files.py'))[1]), app.w.OwnerNotice.MAX_UPLOAD_MB * 1024 * 1024);
+    assert.equal(/^ANON_MAX_FILE_BYTES = (\d+) \* MB$/m.exec(py('services', 'upload_gate.py'))[1], String(app.w.OwnerNotice.SIGNED_OUT_MB));
+});
+check('signed out meanwhile: he reads the limit that counts then, and the file is not called too large for good', async () => {
+    const app = withUploads([[413, 'anon_too_large'], [413, 'anon_too_large'], result('site.mov')]);
+    app.w.TranscriptPanel._stageFile(file('site.mov', 40 * 1024 * 1024, 'video/quicktime'));
+    await app.settle();
+    assert.deepEqual(app.notes(), [], 'it is tried again by itself');
+    await app.send('Look');
+    assert.equal(app.sent().length, 1, app.notes().join('|'));
+    const out = withUploads([[413, 'anon_too_large']]);
+    out.w.TranscriptPanel._stageFile(file('site.mov', 40 * 1024 * 1024, 'video/quicktime'));
+    await out.settle();
+    await out.send('Look');
+    assert.deepEqual(out.notes(), ['site.mov was not sent. You are signed out, and then a file can be up to 25 MB only. Sign in again, then send it once more.']);
+    assert.equal(out.doc.getElementById('tp-file-status').textContent, 'Not sent. Tap Send to try again.');
 });
 check('every reason why a file did not go is said in plain words, never as the raw error', async () => {
-    for (const [status, words] of [[413, /too large\. A file can be up to 100 MB/], [415, /does not take files of this kind/], [401, /signed out/], [403, /signed out/], [500, /problem on its side/], [502, /cannot reach its server/], ['offline', /cannot reach its server/], [400, /arrived empty/], [429, /Wait a minute/]]) {
+    for (const [status, words] of [[413, /too large\. A file can be up to 100 MB/], [415, /does not take files of this kind/], [401, /signed out/], [403, /signed out/], [500, /problem on its side/], [502, /cannot reach its server/], ['offline', /cannot reach its server/], [400, /arrived empty/], [429, /Wait a minute/], [[429, 'anon_daily_limit'], /signed out\. Sign in again/], [[507, 'no_room'], /no room for it on the server/]]) {
         const app = withUploads([status]);
         app.w.TranscriptPanel._stageFile(file('estimate.pdf'));
         await app.settle();

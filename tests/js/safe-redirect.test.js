@@ -38,6 +38,7 @@ for (const [raw, want] of [
     ['/uploads/a b.png', '/uploads/a%20b.png'],
     ['/?tab=1#top', '/?tab=1#top'],
     ['/%2F%2Fstill-a-path', '/%2F%2Fstill-a-path'],
+    ['/a/../pages//x.html', '/pages//x.html'],
 ]) {
     assert.strictEqual(safe(raw, ORIGIN), want, `should keep ${JSON.stringify(raw)}`);
     n++;
@@ -54,6 +55,12 @@ const ATTACKS = [
     'https://evil.example/',
     'javascript:alert(1)',
     ' /\t/evil.example',
+    // the parser removes the dot segments and leaves a path that starts with two slashes
+    '/.//evil.example',
+    '/..//x',
+    '/%2e//x',
+    '/a/..//x',
+    '/.\\/evil.example',
     'pages/report.html',
     '',
     null,
@@ -78,7 +85,7 @@ n++;
 
 // Wiring: app.js imports the guard and no longer redirects on a bare startsWith('/').
 const app = fs.readFileSync(APP, 'utf8');
-assert.ok(/import\s*\{\s*safeRedirectTarget\s*\}\s*from\s*'\.\/core\/safeRedirect\.js'/.test(app),
+assert.ok(/import\s*\{\s*safeRedirectTarget\s*\}\s*from\s*'\.\/core\/safeRedirect\.js(?:\?v=\d+)?'/.test(app),
     'app.js must import safeRedirectTarget');
 assert.ok(/safeRedirectTarget\(\s*new URLSearchParams\(window\.location\.search\)\.get\('redirect'\)/.test(app),
     'app.js must pass ?redirect= through safeRedirectTarget');

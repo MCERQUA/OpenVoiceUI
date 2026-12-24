@@ -9,6 +9,7 @@
 import base64
 import json
 import struct
+import time
 
 import pytest
 
@@ -72,6 +73,41 @@ def test_story_list_needs_a_login_or_the_agent_key(story_app):
         r = story_app.get("/api/tts/stories", headers=h)
         assert r.status_code == 401, h
         assert b"sig=" not in r.data and j["filename"].encode() not in r.data, h
+
+
+def _expires_in(url):
+    return int(url.split("exp=", 1)[1].split("&", 1)[0]) - time.time()
+
+
+def test_links_in_the_list_open_for_a_day_and_a_named_story_keeps_the_long_one(story_app):
+    """The list hands out one link per recording: one day is enough to listen. What an owner is sent lives long."""
+    key = {"X-Agent-Key": "agent-key-private-areas"}
+    first, second = _post_story(story_app).get_json(), _post_story(story_app).get_json()
+    assert first["filename"] != second["filename"]
+    rows = story_app.get("/api/tts/stories", headers=key).get_json()["stories"]
+    assert len(rows) == 2
+    for row in rows:
+        assert row["signed_url_ttl_s"] == 86400 and 86000 < _expires_in(row["signed_url"]) <= 86400
+        assert story_app.get(row["signed_url"].split("https://tenant.example.test", 1)[1]).status_code == 200
+
+    named = story_app.get("/api/tts/stories", query_string={"file": first["filename"]}, headers=key).get_json()["stories"]
+    assert [r["filename"] for r in named] == [first["filename"]]
+    assert named[0]["signed_url_ttl_s"] == first["signed_url_ttl_s"] > 7 * 86400
+    assert _expires_in(named[0]["signed_url"]) > 7 * 86400
+
+    # `file` only picks a saved row by its exact name: a path, or another file of that folder, gets no link
+    for other in ("not-there.mp3", "manifest.json", "../voice-stories/" + first["filename"],
+                  "./" + first["filename"], "/etc/passwd"):
+        missing = story_app.get("/api/tts/stories", query_string={"file": other}, headers=key)
+        assert missing.status_code == 404 and b"sig=" not in missing.data, other
+    assert story_app.get("/api/tts/stories", query_string={"file": first["filename"]}).status_code == 401
+
+
+def test_a_shorter_lifetime_set_by_the_operator_also_holds_for_the_list(story_app, monkeypatch):
+    monkeypatch.setenv("OVU_STORY_LINK_TTL_D", "0.5")
+    j = _post_story(story_app).get_json()
+    row = story_app.get("/api/tts/stories", headers={"X-Agent-Key": "agent-key-private-areas"}).get_json()["stories"][0]
+    assert j["signed_url_ttl_s"] == row["signed_url_ttl_s"] == 43200
 
 
 def test_story_link_falls_open_to_bare_when_no_signing_key(story_app, monkeypatch):

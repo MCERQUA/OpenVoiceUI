@@ -47,6 +47,7 @@ _PUSH_NAMES = {
     "_push_client_visible", "_push_client_user", "_push_receipt_lock",
     "_PUSH_RECEIPT_PATH", "_PUSH_VISIBLE_TTL_S",
     "_register_push_client", "_unregister_push_client", "_set_push_client_visible",
+    "_push_client_state", "_PUSH_HEARD_TTL_S", "_PUSH_PLAYING_TTL_S",
     "_push_user_is_operator", "_push_client_seen",
     "_note_push_client_session", "push_proactive_message", "_write_push_receipt", "_push_tts_args",
 }

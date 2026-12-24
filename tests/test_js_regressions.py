@@ -108,6 +108,13 @@ tests/js/microphone-asked.test.js covers the time while the browser still asks f
 begun again or left for Listen mode, and the wake word switched on just before. What was chosen last has the microphone,
 and nothing else keeps it open.
 
+tests/js/ptt-long-hold.test.js covers one push-to-talk hold in the three speech inputs that record first and send
+afterwards: a pause or 45 seconds do not end it, a release that never arrives does after five minutes, and hands-free
+listening ends its turns as before.
+
+tests/js/website-setup-phone.test.js covers the website setup page on a phone: a build found when the page opens shows
+only its title bar, one just started opens the monitor, and the box for a failed upload stands above the buttons and closes.
+
 Skips only when node is absent, and the skip is visible in pytest output. CI (ubuntu-latest)
 always has node.
 """
@@ -128,6 +135,7 @@ JS_TESTS = Path(__file__).resolve().parent / "js"
     "transcript-panel-input.test.js",
     "upload-body-ios.test.js",
     "safe-redirect.test.js",
+    "profile-no-stale-restore.test.js",
     "push-channel.test.js",
     "app-control.test.js",
     "music-player.test.js",
@@ -157,6 +165,8 @@ JS_TESTS = Path(__file__).resolve().parent / "js"
     "listen-mode.test.js",
     "microphone-asked.test.js",
     "voice-speed-fixes.test.js",
+    "ptt-long-hold.test.js",
+    "website-setup-phone.test.js",
 ])
 def test_js_regression_suite(name: str) -> None:
     node = shutil.which("node")

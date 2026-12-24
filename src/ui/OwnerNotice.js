@@ -203,15 +203,22 @@ export function songText({ kind = 'song', title = '', why = '' } = {}) {
 
 // ── A file that was not sent ───────────────────────────────────────────────────────────────────────────────
 
-// The most the server takes for one file: _MAX_UPLOAD_BYTES in routes/static_files.py (a test compares the two).
+// The most the server takes for one file: _MAX_UPLOAD_BYTES in routes/static_files.py. From somebody who is not signed
+// in, also when his sign-in has run out: ANON_MAX_FILE_BYTES in services/upload_gate.py. A test compares them.
 export const MAX_UPLOAD_MB = 100;
+export const SIGNED_OUT_MB = 25;
 export const tooLarge = (file) => file.size > MAX_UPLOAD_MB * 1024 * 1024;
 
-// status: what the server answered (0: nothing). name: the file as he knows it.
-export function uploadText(status, name, online = true) {
+// The same file will be refused every time: too large, or a kind the app does not take.
+export const neverTaken = (err) => err.status === 415 || (err.status === 413 && err.code !== 'anon_too_large');
+
+// status and code: what the server answered (0: nothing). name: the file as he knows it.
+export function uploadText(status, name, online = true, code = '') {
+    if (code === 'anon_too_large') return `${name} was not sent. You are signed out, and then a file can be up to ${SIGNED_OUT_MB} MB only. Sign in again, then send it once more.`;
     if (status === 413) return `${name} is too large. A file can be up to ${MAX_UPLOAD_MB} MB.`;
     if (status === 415) return `${name} was not sent. The app does not take files of this kind.`;
-    if (status === 401 || status === 403) return `${name} was not sent. You are signed out. Sign in again, then send it once more.`;
+    if (status === 401 || status === 403 || code === 'anon_daily_limit') return `${name} was not sent. You are signed out. Sign in again, then send it once more.`;
+    if (status === 507) return `${name} was not sent. There is no room for it on the server right now. Tell the assistant.`;
     if (status === 429) return `${name} was not sent. Too much came in a short time. Wait a minute, then send it once more.`;
     if (status === 400) return `${name} arrived empty. Attach it again.`;
     if (!status || [502, 503, 504].includes(status) || (status >= 520 && status < 530)) {

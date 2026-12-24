@@ -5370,18 +5370,11 @@ def _clone_error_response(err, provider_id):
 def _public_upload_url(rel: str) -> str:
     """A link to /uploads/<rel> that an OUTSIDE service (fal.ai) can fetch.
 
-    The request host is used when it is public; an internal caller (the agent on
-    http://openvoiceui:5001) gets OVU_PUBLIC_BASE_URL or https://<JAMBOT_TENANT>.jam-bot.com.
+    On the public address of this app, also when the agent asks from inside (services/public_address.py).
     Signed (1 h) when UPLOADS_SIGNING_KEY is set, because uploads are private under
     UPLOADS_AUTH_MODE=enforce and an unsigned link answers 401 to the provider."""
-    from urllib.parse import urlsplit
-    host = urlsplit(request.host_url).hostname or ''
-    if '.' in host and host not in ('127.0.0.1',) and not host.startswith('openvoiceui'):
-        base = f"https://{request.host}"
-    else:
-        tenant = os.getenv('JAMBOT_TENANT', '').strip()
-        base = (os.getenv('OVU_PUBLIC_BASE_URL', '').strip()
-                or (f"https://{tenant}.jam-bot.com" if tenant else request.host_url)).rstrip('/')
+    from services.public_address import public_base_url
+    base = public_base_url()
     try:
         from services.upload_links import signed_url, signing_configured
         if signing_configured():
@@ -5815,7 +5808,7 @@ def _suno_failure_prefix() -> str:
         return ''
     if not _taken:
         return ''
-    _fail_lines, _out_of_credits, _seen = [], False, set()
+    _fail_lines, _out_of_credits, _seen, _limits = [], False, set(), []
     for f in _taken:
         # the status poll AND the callback can both queue the same job
         if f.get('job_id') in _seen:
@@ -5823,12 +5816,19 @@ def _suno_failure_prefix() -> str:
         _seen.add(f.get('job_id'))
         _label = f.get('title') or f.get('brand') or f"a {f.get('kind') or 'song'}"
         _reason = str(f.get('reason') or 'unknown error')
+        if f.get('guard'):
+            _limits.append(_tag_text(str(f.get('facts') or _reason)))
+            continue
         _out_of_credits = _out_of_credits or 'credit' in _reason.lower()
         _fail_lines.append(_tag_text(f'{_label!r} ({_reason[:160]})'))
     _hint = ("The platform's music credits are used up, so trying again right now will fail "
              "the same way — offer to make it once that is sorted."
              if _out_of_credits else "Offer to try again.")
-    return (
+    _limit_note = (f'[SYSTEM: A song was not started because of the song limit. Facts: {_limits[-1]} '
+                   f'Tell the user in your own words, and do not send the request again.]\n\n') if _limits else ''
+    if not _fail_lines:
+        return _limit_note
+    return _limit_note + (
         f'[SYSTEM: Music generation you started did NOT go through: {"; ".join(_fail_lines)}. '
         f'If you told the user it was on its way, correct that now: say plainly that it did '
         f'not go through, with no technical detail and no time promise. {_hint}]\n\n'
