@@ -1433,15 +1433,34 @@ connectAiradio();
             },
 
             async loadMetadata() {
+                if (!await this._loadList()) this.metadata = [];
+            },
+
+            // The list of songs. One that did not come is not an empty one: the player says which it is.
+            async _loadList(playlist = '') {
                 try {
-                    const response = await fetch(`${CONFIG.serverUrl}/api/music?action=list`);
+                    const which = playlist ? `&playlist=${encodeURIComponent(playlist)}` : '';
+                    const response = await fetch(`${CONFIG.serverUrl}/api/music?action=list${which}`);
+                    if (!response.ok) throw new Error(`the server answered ${response.status}`);
                     const data = await response.json();
                     this.metadata = data.tracks || [];
-                    console.log('Music metadata loaded:', this.metadata.length, 'tracks');
+                    this.listFailed = false;
+                    console.log('Songs loaded:', this.metadata.length);
                 } catch (error) {
-                    console.warn('Failed to load music metadata:', error);
-                    this.metadata = [];
+                    console.warn('The list of songs could not be loaded:', error);
+                    this.listFailed = true;
                 }
+                this._sayEmpty();
+                return !this.listFailed;
+            },
+
+            // Where the name of the song stands, while no song is in the player.
+            _sayEmpty() {
+                if (!this.trackName || this.audio?.getAttribute('src') || ['spotify', 'external'].includes(this.currentPlaylist)) return;
+                this.trackName.textContent = this.listFailed ? 'Could not load your songs. Tap Play.'
+                    : !this.metadata ? 'Loading your songs…'
+                    : this.metadata.length ? 'Nothing is playing'
+                    : this.currentPlaylist === 'generated' ? 'No songs yet' : 'No songs in this list';
             },
 
             // --- Song manager popup ---
@@ -1546,7 +1565,7 @@ connectAiradio();
                 this.isPlaying = false;
                 this.currentTrack = null;
                 this.currentMetadata = null;
-                this.trackName.textContent = '-';
+                this._sayEmpty();
                 this.panel.classList.remove('playing');
                 this._syncPlayButtons(false);
                 VisualizerModule.stopAnimation();
@@ -1569,7 +1588,10 @@ connectAiradio();
             _adjustOverlayPanels() {
                 const mpHeight = (this.panelState !== 'closed' && this.panel)
                     ? this.panel.offsetHeight : 0;
-                const offset = mpHeight > 0 ? `${mpHeight + 4}px` : '60px';
+                // --ot-bar, --mp-bottom, --mp-lifts: "The lower edge" in base.css
+                const over = `calc(var(--mp-bottom) + ${mpHeight + 4}px)`;
+                const offset = mpHeight > 0 ? `max(var(--ot-bar), calc(var(--mp-lifts) * ${over}))` : 'var(--ot-bar)';
+                document.body?.style?.setProperty?.('--mp-height', `${mpHeight}px`);
                 const tp = document.getElementById('transcript-panel');
                 const ac = document.getElementById('action-console');
                 if (tp && !(typeof TranscriptPanel !== 'undefined' && TranscriptPanel.detached)) {
@@ -1579,10 +1601,10 @@ connectAiradio();
                     if (typeof TranscriptPanel !== 'undefined' && TranscriptPanel.userHeight) {
                         tp.style.height = `min(${TranscriptPanel.userHeight}, calc(100dvh - ${offset} - 10px))`;
                     } else {
-                        tp.style.maxHeight = `calc(100dvh - ${offset} - 10px)`;
+                        tp.style.maxHeight = `calc(100dvh - ${offset} - var(--tp-top))`;
                     }
                 }
-                if (ac) { ac.style.bottom = offset; ac.style.transition = 'bottom 0.3s ease'; }
+                if (ac) { ac.style.bottom = mpHeight > 0 ? `max(var(--ot-bar), ${over})` : offset; ac.style.transition = 'bottom 0.3s ease'; }
             },
 
             openPanel() {
@@ -1962,7 +1984,7 @@ connectAiradio();
                         'position:fixed',
                         'left:50%',
                         'transform:translateX(-50%)',
-                        'bottom:86px',
+                        'bottom:calc(var(--mp-bottom) + max(86px, var(--mp-height, 0px) - 19px))',
                         'width:calc(100% - 128px)',
                         'max-width:520px',
                         'background:rgba(5, 10, 20, 0.97)',
@@ -2048,7 +2070,13 @@ connectAiradio();
                     return;
                 }
                 if (this.audio.paused) {
-                    if (!this.audio.getAttribute('src')) { this.play(); return; }
+                    if (!this.audio.getAttribute('src')) {
+                        if (!this.listFailed) { this.play(); return; }
+                        this._loadList(this.currentPlaylist).then((ok) => {
+                            if (ok) this.play(); else this._tell('Your songs could not be loaded just now.');
+                        });
+                        return;
+                    }
                     if (this.audio.error) this.audio.load();   // after a failure only a reload can start it again
                     const playId = this._playId;
                     this.audio.play()?.catch((e) => {
@@ -2076,6 +2104,14 @@ connectAiradio();
             },
 
             _syncPlayButtons(playing) {
+                const label = document.getElementById('track-label');
+                if (label) label.textContent = playing ? 'NOW PLAYING' : 'MUSIC';
+                for (const id of ['play-pause-btn', 'play-pause-btn-mini']) {      // read out: what a tap does now
+                    const button = document.getElementById(id);
+                    if (!button) continue;
+                    button.title = playing ? 'Pause' : 'Play';
+                    button.setAttribute?.('aria-label', button.title);
+                }
                 const icon = playing ? '\u23F8' : '\u25B6';
                 const btn = document.getElementById('play-pause-btn');
                 const btnMini = document.getElementById('play-pause-btn-mini');
@@ -2137,6 +2173,7 @@ connectAiradio();
                 });
                 timeline.addEventListener('mouseup', () => { timeline._dragging = false; });
                 timeline.addEventListener('touchend', () => { timeline._dragging = false; });
+                timeline.addEventListener('touchcancel', () => { timeline._dragging = false; });
             },
 
             next() {
@@ -2271,15 +2308,7 @@ connectAiradio();
             async switchPlaylist(playlist) {
                 console.log('Switching playlist to:', playlist);
                 this.currentPlaylist = playlist;
-                // Reload metadata for new playlist
-                try {
-                    const response = await fetch(`${CONFIG.serverUrl}/api/music?action=list&playlist=${encodeURIComponent(playlist)}`);
-                    const data = await response.json();
-                    this.metadata = data.tracks || [];
-                    console.log('Playlist switched, loaded', this.metadata.length, 'tracks');
-                } catch (error) {
-                    console.warn('Failed to load playlist metadata:', error);
-                }
+                await this._loadList(playlist);
                 // If playing, switch to a track from the new playlist
                 if (this.isPlaying) {
                     this.play();
@@ -3369,7 +3398,7 @@ connectAiradio();
             errorMessage: document.getElementById('error-message'),
             faceNotification: document.getElementById('face-notification'),
             callButton: document.getElementById('call-button'),
-            callIcon: document.getElementById('call-icon'),
+            callWord: document.getElementById('call-word'),
 
             showError(message) {
                 this.errorMessage.textContent = message;
@@ -3388,16 +3417,11 @@ connectAiradio();
             },
 
             setCallButtonState(state) {
-                this.callButton.classList.remove('active', 'connecting');
-                if (state === 'connected') {
-                    this.callButton.classList.add('active');
-                    this.callIcon.textContent = '📵';
-                } else if (state === 'connecting') {
-                    this.callButton.classList.add('connecting');
-                    this.callIcon.textContent = '⏳';
-                } else {
-                    this.callIcon.textContent = '📞';
-                }
+                this.callButton.classList.toggle('active', state === 'connected');
+                this.callButton.classList.toggle('connecting', state === 'connecting');
+                const on = state === 'connected' || state === 'connecting';
+                this.callWord.textContent = on ? 'End' : 'Talk';        // what a tap does now
+                this.callButton.title = on ? 'End the call' : 'Start a voice call';
             }
         };
 
@@ -3945,7 +3969,7 @@ connectAiradio();
 
                 container.innerHTML = `
                     <div class="user-menu-container">
-                        <button class="user-avatar-btn" onclick="AuthModule.toggleDropdown()" title="${name}">
+                        <button class="user-avatar-btn" onclick="AuthModule.toggleDropdown()" title="${name}" aria-label="Menu">
                             <img src="${avatarUrl}" alt="${initials}" onerror="this.style.display='none';this.parentElement.querySelector('.avatar-fallback').style.display='flex'" />
                             <span class="avatar-fallback" style="display:none">${initials}</span>
                         </button>
@@ -4017,7 +4041,7 @@ connectAiradio();
                 const container = document.getElementById('user-button');
                 container.innerHTML = `
                     <div class="user-menu-container">
-                        <button class="user-avatar-btn" onclick="AuthModule.toggleDropdown()" title="Menu">
+                        <button class="user-avatar-btn" onclick="AuthModule.toggleDropdown()" title="Menu" aria-label="Menu">
                             <span class="avatar-fallback" style="display:flex">⚙️</span>
                         </button>
                         <div class="user-dropdown" id="user-dropdown">
@@ -7349,7 +7373,7 @@ connectAiradio();
                 }[source];
                 const show = (k) => window.OwnerNotice.showMicCard(k, {
                     source, onRetry: retry,
-                    onType: () => { TranscriptPanel.show(); document.getElementById('tp-text-input')?.focus(); },
+                    onType: () => TranscriptPanel.type(),
                 });
                 const no = this._micCards = (this._micCards || 0) + 1;
                 show(kind);
@@ -10468,8 +10492,8 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                 // Init voice/text mode toggle
                 this._updateModeUI();
                 this._initResizeAndMove();
-                // Open by default (Mike 2026-11-01): someone can just click in and type. The x and the
-                // chat button still close and reopen it.
+                // Open by default (Mike 2026-11-01): someone can just click in and type. The x closes it,
+                // Type opens it again.
                 this.show();
                 console.log('Transcript Panel initialized');
             },
@@ -10493,13 +10517,14 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                     btn.classList.add('text-mode');
                     icon.textContent = '\u2328';  // keyboard icon
                     label.textContent = 'Text';
-                    btn.title = 'Text mode — TTS off. Click for voice mode.';
+                    btn.title = 'Answers are not read aloud. Tap to hear them.';
                 } else {
                     btn.classList.remove('text-mode');
                     icon.textContent = '\uD83D\uDD0A';  // speaker icon
                     label.textContent = 'Voice';
-                    btn.title = 'Voice mode — TTS on. Click for text mode.';
+                    btn.title = 'Answers are read aloud. Tap to switch that off.';
                 }
+                btn.setAttribute('aria-label', `${label.textContent}: ${btn.title}`);
             },
 
             _stageFile(file) {
@@ -10638,6 +10663,24 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
 
             toggle() {
                 if (this.isVisible) this.hide(); else this.show();
+            },
+
+            // "Type": the transcript, with the cursor in its box.
+            type() {
+                this.show();
+                document.getElementById('tp-text-input')?.focus();
+            },
+
+            // For a screen reader: an answer is there. In a call he hears it. One that is read aloud is only
+            // mentioned, so that two voices do not speak over each other; in text mode it is read out in full.
+            _announce(msg, role = 'assistant') {
+                const live = document.getElementById('tp-live');
+                const said = (msg?.querySelector('.tp-text')?.textContent || '').trim();
+                if (!live || !said || window.ModeManager?.inCall?.()) return;
+                // a line of the app itself (a song that does not play) is read as it is
+                live.textContent = role !== 'assistant' ? said : this.textMode ? `${this.agentName}: ${said}` : `New answer from ${this.agentName}`;
+                clearTimeout(this._announced);      // the same words again must count as new
+                this._announced = setTimeout(() => { live.textContent = ''; }, 10000);
             },
 
             // ── Size + position (Mike 2026-11-01) ───────────────────────────────────────────────────────
@@ -10789,6 +10832,7 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                 if (role === 'user') msg._said = text.trim();
                 this.messages.appendChild(msg);
                 this.messages.scrollTop = this.messages.scrollHeight;
+                if (role !== 'user') this._announce(msg, role);
 
                 // Show unread dot if panel is closed
                 if (!this.isVisible && this.unreadDot && role === 'assistant') {
@@ -11004,6 +11048,7 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                     // Nothing was said in it: an empty bubble does not stay. (An answer can be one picture.)
                     const said = this._streamingEl.querySelector('.tp-text');
                     if (!(said?.textContent || '').trim() && !said?.querySelector('img')) this._streamingEl.remove();
+                    else this._announce(this._streamingEl);
                     this._streamingEl = null;
                 } else if (text) {
                     this.addMessage('assistant', text);
@@ -12524,8 +12569,10 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
 
             // 4. Mode badge
             try {
-                const showBadge = profile?.ui?.show_mode_badge;
+                // The ready-made profile used to carry its engine settings as a badge. That says nothing to an
+                // owner, and installs have a copy of it: not shown. A badge someone wrote himself is.
                 const badgeText = profile?.ui?.mode_badge_text;
+                const showBadge = profile?.ui?.show_mode_badge && badgeText !== 'Stream / Interrupt';
                 let badge = document.getElementById('profile-mode-badge');
                 if (!badge && showBadge) {
                     badge = document.createElement('div');

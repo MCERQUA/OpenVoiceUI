@@ -36,7 +36,7 @@ class Element extends Node {
         this.tagName = tag.toUpperCase();
         this.attributes = new Map();
         this.listeners = {};
-        this.style = {};
+        this.style = Object.defineProperty({}, 'setProperty', { value(k, v) { this[k] = v; } });
         this.scrollTop = 0;
         this.clientHeight = 0;
         this.disabled = false;

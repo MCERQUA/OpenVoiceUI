@@ -504,7 +504,7 @@ check('the style: transcript, side buttons and what is behind go out of sight, w
     assert.ok(from > 0, 'the phone rule in base.css is not the one in OneThing.js');
     const block = css.slice(from);
     const hidden = block.slice(0, block.indexOf('visibility: hidden !important'));
-    for (const s of ['.edge-tab', '#transcript-panel', '.console-button', '.transcript-button', '.ot-behind', '#auth-section']) assert.ok(hidden.includes(s), `${s} does not step back`);
+    for (const s of ['.edge-tab', '#transcript-panel', '.console-button', '.talk-bar', '.ot-behind', '#auth-section']) assert.ok(hidden.includes(s), `${s} does not step back`);
     const kept = block.slice(hidden.length, block.indexOf('visibility: visible !important'));
     for (const s of ['#stop-button', '.ptt-mode', '.camera-button.active']) assert.ok(kept.includes(s), `${s} is out of reach while it runs`);
     assert.match(block, /\.ot-bar \.owner-btn \{[^}]*height: 44px/);

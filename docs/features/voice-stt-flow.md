@@ -9,6 +9,16 @@ OpenVoiceUI is a voice-first interface. The full pipeline runs: **microphone -> 
 
 For agent-side processing (prompt construction, tool execution, response generation), see the [OpenClaw documentation](https://openclaw.org).
 
+## On the Screen
+
+| Button | What it does |
+|--------|--------------|
+| **Talk** (lower edge) | Starts a call. While a call starts or runs it is red and says **End**. |
+| **Type** (beside it) | Opens the transcript with the cursor in the message box. |
+| **Wake**, **Mode**, **Hold** (left) | The wake word, the conversation mode, and push-to-talk, described below. |
+
+The dot beside "Settings" is grey while nothing runs, green while it listens, yellow while the agent works and light blue while it speaks.
+
 ## Voice Session Lifecycle
 
 A voice session is managed by `VoiceSession` (`src/core/VoiceSession.js`). The session coordinates STT input, AI communication, and TTS output in a continuous loop:

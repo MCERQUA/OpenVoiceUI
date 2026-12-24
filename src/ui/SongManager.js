@@ -95,7 +95,8 @@ export function createSongManager(hooks) {
         let data = null;
         try { data = await res.json(); } catch (_) { /* not JSON */ }
         if (!res.ok || !data) {
-            const why = data && typeof data.error === 'string' ? data.error
+            const why = res.status >= 500 ? 'Please try again in a moment.'      // what broke inside it says nothing to him
+                : data && typeof data.error === 'string' ? data.error
                 : res.status === 401 || res.status === 403 ? 'Please sign in again.'
                 : 'The server did not accept that.';
             throw new Error(why);

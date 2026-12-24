@@ -8,9 +8,11 @@
 .tp-active-connectors {
     display: flex;
     align-items: center;
-    gap: 5px;
-    flex-wrap: wrap;
-    padding: 6px 10px 4px;
+    gap: 6px;
+    flex: none;
+    overflow-x: auto;       /* one row, however many are on */
+    scrollbar-width: none;
+    padding: 6px 10px;
     border-top: 1px solid rgba(59, 130, 246, 0.16);
     background: rgba(10, 14, 24, 0.45);
 }
@@ -26,11 +28,13 @@
 
 .tp-conn-chip {
     display: inline-flex;
+    flex: none;
     align-items: center;
-    gap: 5px;
-    padding: 2px 7px;
+    gap: 6px;
+    height: 32px;
+    padding: 0 0 0 11px;
     border-radius: 999px;
-    font-size: 11px;
+    font-size: 12px;
     font-weight: 600;
     color: #e2e8f0;
     background: rgba(30, 41, 59, 0.85);
@@ -49,11 +53,14 @@
 .tp-conn-chip-x {
     background: none;
     border: none;
-    color: #94a3b8;
+    color: #cbd5e1;
     cursor: pointer;
-    font-size: 12px;
+    width: 44px;            /* a tap here pauses the connector: it must not happen by a near miss */
+    height: 44px;
+    margin: -6px 0;
+    font-size: 18px;
     line-height: 1;
-    padding: 0 2px;
+    padding: 0;
     border-radius: 50%;
     transition: color 0.14s ease, background 0.14s ease;
 }
@@ -65,8 +72,8 @@
 
 /* Rounded '+' button inside the transcript input bar */
 .tp-plus-btn {
-    width: 30px;
-    height: 30px;
+    width: 44px;
+    height: 44px;
     border-radius: 9px;
     border: 1px solid rgba(59, 130, 246, 0.32);
     background: rgba(59, 130, 246, 0.12);
@@ -439,6 +446,13 @@
     border: 1px solid #2e3650;
 }
 
+.cm-again {
+    justify-content: center;
+    min-height: 44px;
+    margin-top: 8px;
+    font-size: 14px;
+}
+
 .cm-notice.warn {
     color: #fde68a;
     background: rgba(251, 191, 36, 0.1);
@@ -613,13 +627,13 @@
 }
 
 .cm-btn.primary {
-    background: #3b82f6;
+    background: #2563eb;        /* white on it 5.2 to 1; on the lighter blue only 3.7 */
     border-color: #60a5fa;
     color: #ffffff;
 }
 
 .cm-btn.primary:hover {
-    background: #2563eb;
+    background: #1d4ed8;
 }
 
 .cm-btn.guided {
@@ -973,8 +987,9 @@
 .cm-toast {
     position: fixed;
     right: 18px;
-    bottom: 18px;
+    bottom: calc(var(--ot-bar, 10px) + 8px);    /* over the row with Talk and Type */
     z-index: 10030;
+    pointer-events: none;
     padding: 9px 14px;
     border-radius: 11px;
     background: rgba(15, 19, 31, 0.96);
@@ -1327,7 +1342,7 @@ a.cc-btn {
 .cc-notice {
     position: fixed;
     left: 50%;
-    bottom: 18px;
+    bottom: calc(var(--ot-bar, 10px) + 8px);
     transform: translateX(-50%);
     z-index: 10025;
     display: flex;
@@ -1346,15 +1361,6 @@ a.cc-btn {
 
 /* phones, also held sideways */
 @media (max-width: 760px), (pointer: coarse) {
-    /* looks as before, but a finger hits it */
-    .tp-plus-btn {
-        position: relative;
-    }
-    .tp-plus-btn::after {
-        content: "";
-        position: absolute;
-        inset: -8px -7px;
-    }
     .cm-modal .cm-btn,
     .cm-modal .cm-cat-btn,
     .cm-modal .cm-search-input {

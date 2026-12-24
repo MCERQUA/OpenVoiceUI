@@ -44,7 +44,8 @@ const PAGE = `
 <div class="error-message" id="error-message"></div><div id="face-notification"></div>
 <div class="thought-bubbles" id="thought-bubbles"></div>
 <div id="clawdbot-container" style="display: none !important"><div id="chat-history"></div></div>
-<button class="edge-tab call-button" id="call-button"><span id="call-icon"></span></button>
+<button class="talk-btn call-button" id="call-button"><span id="call-icon"></span><span id="call-word"></span></button>
+<div id="tp-live"></div>
 <button id="stop-button"></button><button id="wake-button"></button><button id="ptt-button"></button>
 <button id="mode-button"></button><div id="mode-picker"></div>
 <button id="transcript-button"><span id="transcript-unread"></span></button>

@@ -254,7 +254,10 @@ async function run() {
   const quickOnly = (h) => /cm-quick-row/.test(h) && (h.match(/cm-quick-btn/g) || []).length === 3 && !/onnector|cm-tree-header|See all/.test(h);
   let m = await menuFor({ connectors: [], can_create: false, test_view: false });
   check('nothing usable: only the quick actions are there', quickOnly(m.menu) && quickOnly(m.before), m.menu);
-  for (const code of [401, 403, 500]) check('list refused or failed (' + code + '): only the quick actions', quickOnly((await menuFor(code)).menu), 'connector part shown');
+  for (const code of [401, 403]) check('list refused (' + code + '): only the quick actions', quickOnly((await menuFor(code)).menu), 'connector part shown');
+  m = await menuFor(500);
+  check('list failed (500): one plain sentence and "Try again", nothing is promised', /could not be loaded just now/.test(m.menu) && /Try again/.test(m.menu) &&
+    /cm-quick-row/.test(m.menu) && !/See all|Create a connector|data-cm-connect|500/.test(m.menu), m.menu);
   m = await menuFor({ connectors: [] });
   check('a server that does not say it can: only the quick actions', quickOnly(m.menu), m.menu);
   m = await menuFor({ connectors: [], can_create: true });

@@ -143,7 +143,7 @@ After installing via any method:
 
 3. **Check the admin dashboard** at `http://localhost:5001/admin`. This shows the active profile, connected providers, system health, and all configuration options.
 
-4. **Test the voice connection.** Click the call button (or say the wake word if configured). The agent should greet you. If you see connection errors, verify:
+4. **Test the voice connection.** Tap **Talk** at the lower edge (or say the wake word if configured). The agent should greet you. If you see connection errors, verify:
    - `CLAWDBOT_AUTH_TOKEN` in `.env` matches your OpenClaw gateway token
    - The OpenClaw container is healthy: `docker compose ps`
    - Gateway logs show no errors: `docker compose logs openclaw`

@@ -81,6 +81,10 @@ transcript and the side buttons step back and come back untouched, and the brows
 and leaves the app only when nothing is open. It runs the app's real page control, transcript, console and panels
 with a made-up browser history. It fails on an app.js without the change.
 
+tests/js/owner-first-minute.test.js covers what someone meets who opens the app for the first time: Talk and Type in
+words, a name for a screen reader on every button, box and list, answers that are announced, a player that says why
+there is no song, and a connector list that says it did not come. It fails on an app.js without the change.
+
 Skips only when node is absent, and the skip is visible in pytest output. CI (ubuntu-latest)
 always has node.
 """
@@ -122,6 +126,7 @@ JS_TESTS = Path(__file__).resolve().parent / "js"
     "owner-problems-are-said.test.js",
     "owner-answers-and-files.test.js",
     "owner-one-thing.test.js",
+    "owner-first-minute.test.js",
 ])
 def test_js_regression_suite(name: str) -> None:
     node = shutil.which("node")
