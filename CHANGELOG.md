@@ -13,6 +13,8 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 - The first screen says what to do: Talk (End while a call runs) and Type at the lower edge, a word on every side button,
   and buttons a thumb can hit. The music player and the connector menu say when their list could not be loaded. A screen
   reader gets a name for every button and is told when an answer is there.
+- The private list of faces is no longer asked for before the sign-in. The faces panel says when the list could not be
+  loaded or a photo was not saved.
 - The page no longer speaks fixed sentences about songs. It writes them down, and the assistant says them in its own
   words with the next answer.
 - The menu at the top right starts with Settings, Connectors, Pages, Music, Report a problem and Sign out; everything else

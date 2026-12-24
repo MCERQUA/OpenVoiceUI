@@ -11433,21 +11433,21 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                 }
             },
 
+            // The list is private: it is only asked for where something shows it (no page has this line today), and
+            // never at the start, when the sign-in is not there yet.
             async loadKnownFaces() {
+                const el = document.getElementById('face-id-known');
+                if (!el) return;
                 try {
                     const response = await fetch(`${CONFIG.serverUrl}/api/faces`);
                     const data = await response.json();
                     const faces = data.faces || [];
-                    const el = document.getElementById('face-id-known');
-                    if (el) el.textContent = faces.length ? `Known: ${faces.map(f=>f.name).join(', ')}` : 'No faces saved';
+                    el.textContent = faces.length ? `Known: ${faces.map(f=>f.name).join(', ')}` : 'No faces saved';
                 } catch (e) {
                     // ignore
                 }
             }
         };
-
-        // Load known faces on init
-        window.FaceID.loadKnownFaces();
 
         // ===== FACE PANEL (Edge Tab) =====
         window.FacePanel = {
@@ -11475,6 +11475,7 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
             async loadFaces() {
                 try {
                     const response = await fetch(`${CONFIG.serverUrl}/api/faces`);
+                    if (!response.ok) throw new Error(`faces ${response.status}`);     // not the same as "none"
                     const data = await response.json();
                     const faces = data.faces || [];
                     const list = document.getElementById('fp-face-list');
@@ -11488,7 +11489,7 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                                `<button onclick="FacePanel.deleteFace('${f.name}')" style="margin-left:8px;font-size:10px;padding:2px 6px;background:transparent;border:1px solid var(--red);color:var(--red);border-radius:3px;cursor:pointer">&#x2715;</button></li>`;
                     }).join('');
                 } catch (e) {
-                    document.getElementById('fp-face-list').innerHTML = '<li style="color:var(--text-dim)">Could not load faces</li>';
+                    document.getElementById('fp-face-list').innerHTML = '<li style="color:var(--text-dim)">The list could not be loaded just now. Close this and open it again.</li>';
                 }
             },
 
@@ -11575,13 +11576,15 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ image: imageData })
                     });
+                    if (!response.ok) throw new Error(`photo ${response.status}`);
                     const data = await response.json();
                     statusEl.textContent = data.message || 'Photo saved';
                     statusEl.style.color = 'var(--green)';
                     this.loadFaces();
                     window.FaceID.loadKnownFaces();
                 } catch (error) {
-                    statusEl.textContent = 'Error: ' + error.message;
+                    console.warn('Photo not saved:', error);
+                    statusEl.textContent = 'The photo was not saved. Please try again.';
                     statusEl.style.color = 'var(--red)';
                 }
             }

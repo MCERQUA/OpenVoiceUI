@@ -492,6 +492,31 @@ check('the page has no sentence of its own for the voice', async () => {
     assert.doesNotMatch(SRC, /VoiceSession|\/adapters\//);      // ten fixed greetings are in there; the app does not load them
 });
 
+// ── the list of faces ───────────────────────────────────────────────────────────────────────────────────────────────
+// Before: asked for at every start, before the sign-in was there (a sure 401), for a line that no page has any more. And
+// the panel called a list that did not come "No faces registered", and a photo the server refused "Photo saved".
+check('the private list of faces is asked for when he opens it; not loaded is not "none", not saved is not "saved"', async () => {
+    const a = makeApp({
+        html: '<div id="face-panel"><ul id="fp-face-list"></ul><div id="fp-status"></div></div><button id="face-button"></button>',
+        pieces: (run) => run(cut('        // ===== FACE RECOGNITION MODULE =====', '        // ===== MODE SELECTOR (mode-button) ====='), 'faces'),
+    });
+    let status = 401;
+    a.other = (url) => (/\/api\/faces/.test(url) ? reply(status === 200 ? { faces: [{ name: 'Dana', photo_count: 2 }] } : { error: 'x' }, status)() : undefined);
+    const text = (id) => a.doc.getElementById(id).textContent;
+    const open = async () => { a.w.FacePanel.hide(); a.w.FacePanel.show(); await a.settle(); };
+    await a.advance(5000);
+    assert.deepEqual(a.posts.filter((p) => /api\/faces/.test(p.url)), [], 'asked for at the start');
+    await open();
+    assert.equal(text('fp-face-list'), 'The list could not be loaded just now. Close this and open it again.');
+    await a.w.FacePanel._savePhoto('Dana', 'data:,x');
+    assert.equal(text('fp-status'), 'The photo was not saved. Please try again.');
+    status = 200;                                                                // signed in by now
+    await open();
+    assert.match(text('fp-face-list'), /Dana.*2 photos/);
+    await a.w.FacePanel._savePhoto('Dana', 'data:,x');
+    assert.equal(text('fp-status'), 'Photo saved');
+});
+
 // ── every line of the app itself ──────────────────────────────────────────────────────────────────────────
 check('all lines the app writes: plain words, or kept for the record only', async () => {
     const calls = [...SRC.matchAll(/this\.addSystemMessage\(((?:'(?:[^'\\]|\\.)*'|`[^`]*`))([^;]*);/g)];
