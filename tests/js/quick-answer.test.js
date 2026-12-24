@@ -267,6 +267,19 @@ check('a longer voice, then silent work: the microphone opens as soon as the lou
     }
 });
 
+check('the answer goes on after five seconds: the microphone stays shut in between, and opens at the end', async () => {
+    for (const pcm of [false, true]) {
+        const r = await works(2, { pcm, then: [7000, sound(2, pcm)] });
+        await r.app.advance(2000);
+        for (let ms = 0; ms < 6900; ms += 100) {
+            await r.app.advance(100);
+            assert.strictEqual(r.listens(), 0, `open ${ms} ms after the first piece`);
+        }
+        await untilOpen(r);
+        assert.deepStrictEqual([r.overs, r.voice, r.openWhileVoice], [3, 0, 0]);
+    }
+});
+
 check('the next piece of the voice fails while the assistant works on: he is heard at once', async () => {
     const r = await works(2, { then: [5000, { type: 'tts_error' }] });
     const ms = await untilOpen(r);

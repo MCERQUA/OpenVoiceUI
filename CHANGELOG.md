@@ -8,16 +8,21 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 ## [Unreleased]
 
 - In a call a quick answer is heard: the microphone opens with the end of the assistant's voice, not a second later, and
-  the call no longer goes deaf after such an answer. The assistant's own last words are told by the words, not by the time.
+  the call no longer goes deaf after such an answer. The assistant's own last words are told by the words, not by the time,
+  also when a loudspeaker lags and only the end of a word comes in.
+- When the assistant says one sentence and then works on without a word, the call hears you again 20 seconds after that
+  sentence began at the latest, and Listen mode writes on a second after it.
 - After Stop during a call the app hears you at once. The rest of that answer is written, not spoken.
 - In a call the push-to-talk button sends what is said while it is held, also the word somebody is in the middle of when
-  he lets go. The assistant's voice waits until then.
+  he lets go. The assistant's voice waits until then, and the rest of its answer is spoken afterwards. A hold ends by itself
+  after five minutes when the button is never let go.
 - Switching push-to-talk off opens the microphone in a call and in Listen mode only, and leaving Listen mode always
   closes it. The wake word gets the microphone back.
 - Listen mode works beside a call, the wake word and push-to-talk. It has the same recogniser as they have, so none pushes
   the other out, and a call after it or around it hears you.
-- A tap on Wake during a call leaves the microphone with the call. The app says that the wake word waits, and it listens
-  when the call is over.
+- On a phone the bar at the lower edge says "Listening" while Listen mode writes on under an open page. A tap shows it.
+- A tap on Wake during a call, or just before one, leaves the microphone with the call. The app says that the wake word
+  waits, and it listens when the call is over. What you tap while the browser still asks for the microphone counts.
 - A call and Listen mode go on when the microphone drops out. The app keeps trying, a card says what is wrong, and it goes
   away by itself when the microphone is back.
 - When something does not work the app says so on the screen, with the reason and what to do next: a refused microphone, an
@@ -27,8 +32,7 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 - The first screen says what to do: Talk (End while a call runs) and Type at the lower edge, a word on every side button,
   and buttons a thumb can hit. The music player and the connector menu say when their list could not be loaded. A screen
   reader gets a name for every button and is told when an answer is there.
-- The private list of faces is no longer asked for before the sign-in. The faces panel says when the list could not be
-  loaded or a photo was not saved.
+- The faces panel loads its list after the sign-in, and says when the list could not be loaded or a photo was not saved.
 - The page no longer speaks fixed sentences about songs. It writes them down, and the assistant says them in its own
   words with the next answer.
 - The menu at the top right starts with Settings, Connectors, Pages, Music, Report a problem and Sign out; everything else

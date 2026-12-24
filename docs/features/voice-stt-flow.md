@@ -63,7 +63,7 @@ Listen mode (`ModeSelector` and `ListenPanel` in `src/app.js`) writes down what 
 - The wake word waits until Listen mode is over.
 - Chosen during a call, Listen mode writes down what is said until it is left; then the call hears the person again. A call that starts ends Listen mode.
 - On a phone a page or a panel may lie over it. It writes on, and the bar at the lower edge says "Listening": a tap shows the panel, another one what was in front (`src/ui/OneThing.js`).
-- When the assistant speaks, the microphone is shut and opens again with the end of its voice, as in a call.
+- When the assistant speaks, the microphone is shut. It opens again with the end of the answer, as in a call, and also a second after each sentence while the assistant works on.
 
 ### Wake Word
 
@@ -143,6 +143,8 @@ The 250ms delay was reduced from 600ms. Providers like DeepgramStreamingSTT that
 ### Its own last words, or an answer?
 
 In a call of the app (`ClawdBotMode` in `src/app.js`) the browser's own recogniser opens as soon as the answer is complete and the loudspeaker is silent (`AudioContext.outputLatency` says how far it lags behind). So a quick "yes please" is heard. The other providers open 1.1 seconds after the voice.
+
+While the answer is not complete, the microphone stays shut between two pieces of the voice, but not for good: `_guardMic()` opens it 20 seconds after a piece began, or at the end of that piece when it is longer. The assistant may work on without a word for minutes, and a piece may never report that it is over.
 
 What the microphone still catches of the voice is told by the words (`src/core/ownVoice.js`), never by the time alone. It is the app's own voice, and dropped, when both are true:
 
@@ -235,6 +237,6 @@ Real STT errors (not `no-speech` or `aborted`, which are normal Chrome behavior)
 
 What the person sees (`_onSpeechError` and `_keepTrying` in `src/app.js`, the words in `src/ui/OwnerNotice.js`):
 
-- **A call or Listen mode that is on goes on.** The recogniser starts itself again after every stop, so a single error, or a break of a second or two while a headset connects, is not worth a word. After three errors within six seconds that last at least 2.5 seconds, a card says what is wrong and that the app keeps trying. The card goes away by itself: when the microphone has been open for two seconds without an error, when the person has been heard, or when the call ends. Only a permission has to come from the person: the browser is then asked again when he taps "Try again", never by itself.
+- **A call or Listen mode that is on goes on.** The recogniser starts itself again after every stop, so a single error, or a break of a second or two while a headset connects, is not worth a word. After three errors within six seconds that last at least 2.5 seconds, a card says what is wrong and that the app keeps trying. The card goes away by itself: when the microphone has been open for two seconds without an error, when the person has been heard, or when the call ends. Only a permission has to come from the person. The recogniser goes on starting itself then, about three times a second, and hears him as soon as the browser allows it. The app's own request for the microphone is made again only when he taps "Try again".
 - **A call or Listen mode that could not begin is taken back.** The card says why, and the button says Talk again.
 - **A push-to-talk hold that does not work is said at once**, with "hold the button again". The call goes on.
