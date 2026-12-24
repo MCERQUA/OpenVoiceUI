@@ -113,6 +113,9 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
   waits for the fresh sign-in and opens the page without a click, with its query and #... part; the whole app is no
   longer loaded inside its own frame. Without login (the self-hosted default) nothing changes.
 - After the sign-in the app always stays on its own address.
+- A page inside a page gets the fresh sign-in too. "Please sign in again" is shown only when nobody is signed in; else the
+  waiting page offers "Try again". A program that comes with a key gets 401 on the desktop, the file explorer and the
+  terminal. Without a sign-in, `/pages/<name>` answers the same for every name that is not a public page.
 
 ## [2026.9.29] - 2026-09-29
 

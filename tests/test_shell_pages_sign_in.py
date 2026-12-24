@@ -72,7 +72,8 @@ def test_a_stranger_gets_401_and_nothing_of_the_page(client, name, headers):
 
 @pytest.mark.parametrize('name', SHELL)
 def test_a_frame_gets_the_small_page_and_is_not_sent_elsewhere(client, name):
-    for headers in ({'Sec-Fetch-Dest': 'iframe', 'Accept': 'text/html'}, {'Accept': 'text/html'}):
+    for headers in ({'Sec-Fetch-Dest': 'iframe', 'Accept': 'text/html'}, {'Accept': 'text/html'},
+                    {'Sec-Fetch-Dest': 'empty', 'Sec-Fetch-Mode': 'navigate', 'Accept': 'text/html'}):
         answer = client.get(f'/pages/{name}.html', headers=headers)
         assert answer.status_code == 401 and answer.data.decode() == OWN_SCREEN_PAGE
         assert 'no-store' in answer.headers['Cache-Control'] and 'Location' not in answer.headers
@@ -123,18 +124,24 @@ def test_self_hosted_stays_open(client, canvas, monkeypatch, name):
 HARNESS = r"""
 const origin = 'https://app.example';
 const spec = JSON.parse(process.argv[1]);
-const did = { posted: [], waits: [], reloads: 0, replaced: null, shown: false, say: '', looks: 0, cookie: '' };
+const did = { posted: [], toApp: [], waits: [], reloads: 0, replaced: null, shown: false, say: '', label: '', looks: 0,
+              cookie: '', prevented: false };
 const on = {};
 const timers = [];
 const parent = { postMessage: (m, o) => did.posted.push([m.action, o]) };
+const app = { postMessage: (m, o) => did.toApp.push([m.action, o]) };
 global.window = { addEventListener: (type, fn) => { on[type] = fn; }, parent };
-window.top = spec.ontop ? window : parent;
-global.location = { origin, pathname: '/pages/report.html', search: '?job=42&t=1', hash: '#part-3',
+window.top = spec.ontop ? window : spec.nested ? app : parent;
+global.location = { origin, pathname: '/pages/report.html', search: spec.search || '?job=42&t=1', hash: '#part-3',
                     reload: () => did.reloads++, replace: (u) => { did.replaced = u; } };
 global.history = { state: spec.state || null, replaceState: (s) => { history.state = s; } };
 const say = { set textContent(t) { did.say = t; } };
 const again = { style: { set display(v) { did.shown = v !== 'none'; } }, hasAttribute: () => !!spec.ownScreen,
-                set href(v) { did.button = v; } };
+                set href(v) { did.button = v; }, set textContent(t) { did.label = t; },
+                addEventListener: (type, fn) => { on[type] = fn; } };
+const click = () => on.click({ preventDefault: () => { did.prevented = true; } });
+const pass = (source = parent) => on.message({ origin, source, data: { type: 'auth-token', token: 't1' } });
+const nobody = (source = parent) => on.message({ origin, source, data: { type: 'auth-signed-out' } });
 global.document = { visibilityState: 'visible', addEventListener: (type, fn) => { on[type] = fn; },
                     getElementById: (id) => (id === 'say' ? say : again),
                     set cookie(v) { did.cookie = v; } };
@@ -150,19 +157,41 @@ def _run(script_after, **spec):
     body = FRAME_PAGE.split('<script>')[1].split('</script>')[0]
     program = (HARNESS + body + '\n(async () => {\n'
                'const tick = async () => { const fn = timers.shift(); if (fn) fn(); await null; await null; };\n'
-               + script_after + '\nconsole.log(JSON.stringify(did));\n})();')
+               + script_after + '\ndid.state = history.state;\nconsole.log(JSON.stringify(did));\n})();')
     done = subprocess.run([node, '-e', program, json.dumps(spec)], capture_output=True, text=True, timeout=60)
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout.strip().splitlines()[-1])
 
 
-def test_it_asks_the_app_and_offers_the_sign_in_only_after_three_tries():
+def test_it_asks_the_app_and_offers_another_try_only_after_three_tries():
     early = _run('await tick(); await tick();')
     assert early['posted'][0] == ['request-auth-token', 'https://app.example']
     assert early['shown'] is False and early['say'] == ''
     third = _run('await tick(); await tick(); await tick();')
-    assert third['shown'] is True and third['say'] == 'Please sign in again.'
+    assert third['shown'] is True and (third['say'], third['label']) == ('Still signing you in\u2026', 'Try again')
     assert third['waits'][:3] == [1000, 2000, 4000]
+
+
+def test_it_says_sign_in_again_only_when_the_app_says_nobody_is_signed_in():
+    did = _run('nobody(); for (let i = 0; i < 6; i++) await tick(); click();')
+    assert (did['shown'], did['say'], did['label']) == (True, 'Please sign in again.', 'Sign in again')
+    assert did['prevented'] is False and did['reloads'] == 0      # the link goes its way, to the sign-in
+    later = _run('nobody(); pass();')                             # somebody signed in meanwhile
+    assert later['reloads'] == 1
+
+
+def test_from_a_page_inside_a_page_it_asks_the_app_itself():
+    did = _run('pass(app);', nested=True)
+    assert did['toApp'] == [['request-auth-token', 'https://app.example']] == did['posted']
+    assert did['reloads'] == 1 and did['cookie'].startswith('__session=t1; path=/')
+    assert _run('nobody(app);', nested=True)['say'] == 'Please sign in again.'
+
+
+def test_try_again_loads_again_and_starts_the_count_afresh():
+    did = _run("history.state = { passLoads: 4, passAt: Date.now() }; pass(); click();")
+    assert did['prevented'] is True and did['reloads'] == 1 and did['state'] is None
+    silent = _run('for (let i = 0; i < 3; i++) await tick(); click();')      # no word from the app
+    assert silent['prevented'] is False and silent['reloads'] == 0              # the link: through the sign-in
 
 
 def test_it_stops_looking_after_about_two_minutes():
@@ -185,18 +214,21 @@ def test_a_fresh_sign_in_from_the_app_loads_the_page_without_a_click():
     "{ origin: 'https://elsewhere.example', source: parent, data: { type: 'auth-token', token: 't' } }",
     "{ origin, source: {}, data: { type: 'auth-token', token: 't' } }",
     "{ origin, source: parent, data: { type: 'something-else', token: 't' } }",
+    "{ origin: 'https://elsewhere.example', source: parent, data: { type: 'auth-signed-out' } }",
+    "{ origin, source: {}, data: { type: 'auth-signed-out' } }",
 ])
 def test_nobody_else_can_hand_it_a_sign_in(message):
     did = _run(f'on.message({message});')
-    assert did['reloads'] == 0 and did['cookie'] == ''
+    assert did['reloads'] == 0 and did['cookie'] == '' and did['say'] == ''
 
 
-def test_it_never_loads_again_without_an_end():
+def test_after_four_loads_only_the_button_goes_on():
     state = {'passLoads': 4, 'passAt': 9_999_999_999_999}
-    did = _run("on.message({ origin, source: parent, data: { type: 'auth-token', token: 't1' } });", state=state)
-    assert did['reloads'] == 0 and did['shown'] is True
-    old = _run("on.message({ origin, source: parent, data: { type: 'auth-token', token: 't1' } });",
-               state={'passLoads': 4, 'passAt': 1})
+    after = 'pass(); history.state.passAt = 1; pass(); for (let i = 0; i < 30; i++) await tick();'
+    did = _run(after, state=state, okAt=1)
+    assert did['reloads'] == 0 and did['looks'] == 0 and did['shown'] is True
+    assert (did['say'], did['label']) == ('This page did not open.', 'Try again')
+    old = _run('pass();', state={'passLoads': 4, 'passAt': 1})     # a visit long ago does not count
     assert old['reloads'] == 1
 
 
@@ -205,6 +237,11 @@ BACK = '/?redirect=%2Fpages%2Freport.html%3Fjob%3D42%26t%3D1%23part-3'
 
 def test_on_top_it_goes_to_the_sign_in_with_the_whole_address():
     assert _run('', ontop=True)['replaced'] == BACK
+
+
+def test_a_very_long_question_part_is_left_out_of_the_way_to_the_sign_in():
+    did = _run('', ontop=True, search='?q=' + 'a' * 5000)
+    assert did['replaced'] == '/?redirect=%2Fpages%2Freport.html%23part-3'
 
 
 def test_the_button_leads_back_to_the_page_that_was_wanted():
@@ -223,8 +260,13 @@ def private(canvas):
     return canvas
 
 
-@pytest.mark.parametrize('headers', [FRAME, {'Sec-Fetch-Dest': 'frame', 'Accept': 'text/html'}, {'Accept': 'text/html'}],
-                         ids=['iframe', 'frame', 'unsaid'])
+# what arrives when the app's service worker hands a page load on
+WORKER = {'Sec-Fetch-Dest': 'empty', 'Sec-Fetch-Mode': 'navigate', 'Accept': 'text/html,application/xhtml+xml'}
+
+
+@pytest.mark.parametrize('headers', [FRAME, {'Sec-Fetch-Dest': 'frame', 'Accept': 'text/html'}, {'Accept': 'text/html'},
+                                     WORKER],
+                         ids=['iframe', 'frame', 'unsaid', 'service-worker'])
 def test_a_private_page_in_a_frame_waits_and_says_nothing_about_the_page(client, private, headers):
     there = client.get('/pages/report.html?job=42', headers=headers)
     missing = client.get('/pages/no-such-page.html?job=42', headers=headers)
@@ -245,10 +287,22 @@ def test_a_private_page_in_a_tab_keeps_the_way_over_the_sign_in_with_its_query(c
         assert parse_qs(urlsplit(answer.headers['Location']).query)['redirect'] == [wanted], path
 
 
+@pytest.mark.parametrize('page', ['report', 'desktop'])
+def test_a_very_long_query_is_not_carried_over_the_sign_in(client, private, page):
+    headers = {'Sec-Fetch-Dest': 'document', 'Accept': 'text/html'}
+    for query, kept in (('q=' + 'a' * 3900, True), ('q=' + 'a' * 4100, False), ('q=' + '%26' * 1500, False)):
+        answer = client.get(f'/pages/{page}.html?{query}', headers=headers)
+        where = answer.headers['Location']
+        assert answer.status_code == 302 and len(where) <= 4096, (query[:20], len(where))
+        assert where.startswith(f'/?redirect=/pages/{page}.html') and ('%3Fq%3D' in where) is kept, query[:20]
+
+
 @pytest.mark.parametrize('method, headers, status', [
     ('GET', {'Sec-Fetch-Dest': 'iframe'}, 401),                                   # asks for no HTML
     ('GET', {'Sec-Fetch-Dest': 'iframe', 'Accept': '*/*'}, 401),
     ('GET', {'Sec-Fetch-Dest': 'empty', 'Accept': 'text/html'}, 302),             # a script's own request
+    ('GET', {'Sec-Fetch-Dest': 'empty', 'Sec-Fetch-Mode': 'cors', 'Accept': 'text/html'}, 302),
+    ('GET', {'Sec-Fetch-Dest': 'empty', 'Sec-Fetch-Mode': 'same-origin', 'Accept': 'text/html'}, 302),
     ('HEAD', FRAME, 302),
     ('GET', {'Accept': 'text/html', 'X-Agent-Key': 'not-the-key'}, 302),
     ('GET', {'Accept': 'text/html', 'Authorization': 'Bearer run-out'}, 302),
