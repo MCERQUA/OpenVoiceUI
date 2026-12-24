@@ -20,6 +20,8 @@ import json
 import queue
 from unittest.mock import patch
 
+import pytest
+
 from services.gateways.openclaw import (
     EventDispatcher,
     GatewayConnection,
