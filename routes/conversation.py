@@ -2807,12 +2807,16 @@ def _conversation_inner():
                 _pending_titles = [_tag_name(s.get('title', 'Unknown Track')) for s in list(_suno_q)]
                 if _pending_titles:
                     _titles_str = ', '.join(f'"{t}"' for t in _pending_titles)
-                    _play_tag = _pending_titles[0]  # most recent — what "yeah/play it" refers to
+                    # The newest one is what "yeah/play it" means, and it is asked for by its FILE:
+                    # an older song may have the same title.
+                    _newest = list(_suno_q)[-1]
+                    _play_tag = _tag_name(_newest.get('filename') or _newest.get('title', 'Unknown Track'))
                     _suno_prefix = (
                         f'[SYSTEM: Suno just finished generating {_titles_str} and they are now '
                         f'loaded in the Generated playlist. If the user is asking to play the song '
                         f'(e.g. "yeah", "play it", "let\'s hear it"), confirm briefly and emit '
-                        f'[MUSIC_PLAY:{_play_tag}] in your response.]\n\n'
+                        f'[MUSIC_PLAY:{_play_tag}] in your response. Copy that tag as it is: it is the '
+                        f'file of the newest one.]\n\n'
                     )
                     # Pop so the note only fires on the turn immediately after completion.
                     _suno_q.clear()

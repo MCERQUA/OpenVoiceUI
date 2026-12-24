@@ -7,6 +7,9 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 ## [Unreleased]
 
+- Music: your own songs play after Spotify, SoundCloud or Bandcamp; "play it" plays the new song also when an older one
+  has its title; a later command wins over an earlier one; a message sent afterwards can start music, in one window only;
+  and when nothing can be heard the screen says why.
 - Saved keys: when a key is stored but could not be written where the app or the agent loads it, the page says it is
   saved and not active yet (also after a reload), instead of reporting a normal save.
 - Connected apps: the agent is told which of the owner's connectors are on and how to use them, and which services a check

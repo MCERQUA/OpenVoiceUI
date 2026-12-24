@@ -164,7 +164,9 @@ function player(answer, playError) {
     vm.createContext(ctx);
     return vm.runInContext(`({ _playId: 0, volume: 1, trackHistory: [], panelState: 'full', _clearExternalEmbed() {},
         _syncPlayButtons() {}, button: { classList: cls }, panel: { classList: cls }, trackName: {}, audio: a,
-        ${slice('async play(trackName) {')} })`, Object.assign(ctx, {
+        ${['_backToOwnList() {', '_remember() {', '_tell(line, failed = true) {', '_showStopped() {',
+            '_notStarted(song, error) {',
+            '_stillMaking(name) {', 'async play(trackName) {'].map(slice).join(', ')} })`, Object.assign(ctx, {
         cls, a: { pause() {}, play: async () => { if (playError) throw Object.assign(new Error('no'), { name: playError }); } },
     }));
 }

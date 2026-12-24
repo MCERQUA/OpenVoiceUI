@@ -141,6 +141,13 @@ def test_songs_that_finished_or_failed(ask):
     _held(ask(), '[SYSTEM: Music generation you started did NOT go through')
 
 
+def test_a_fresh_song_is_asked_for_by_the_file_of_the_newest(ask):
+    """An older song may have the same title, so "play it" names the file."""
+    ask.patch.setattr(ask.mods['suno'], 'completed_songs_queue', [
+        {'title': 'Same Name', 'filename': 'same-name.mp3'}, {'title': 'Same Name', 'filename': 'same-name-2.mp3'}])
+    assert '[MUSIC_PLAY:same-name-2.mp3]' in ask()
+
+
 def test_a_recognised_face_and_the_camera(ask):
     text = ask(identified_person={'name': EVIL, 'confidence': 0})
     _held(text, '[FACE RECOGNITION:')

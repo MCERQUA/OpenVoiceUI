@@ -2117,7 +2117,7 @@ def push_proactive_message(text: str, session_key: str = None, run_id: str = Non
             audio_b64 = _generate_tts_b64(spoken, **_push_tts_args())
         except Exception as e:
             logger.warning(f"Proactive push: TTS failed ({e}) — sending text-only")
-    frame = json.dumps({
+    payload = {
         "type": "proactive_message",
         "text": text,
         "audio": audio_b64,
@@ -2126,7 +2126,8 @@ def push_proactive_message(text: str, session_key: str = None, run_id: str = Non
         # One frame can reach a tab on two sockets (/ws/push and /ws/clawdbot);
         # the client plays each id once.
         "id": uuid.uuid4().hex,
-    })
+    }
+    frame = json.dumps(payload)
     with _push_clients_lock:
         targets = list(_push_clients.items())
         sessions = dict(_push_client_session)
@@ -2138,6 +2139,15 @@ def push_proactive_message(text: str, session_key: str = None, run_id: str = Non
                        f"(text: {text[:100]})")
         _write_push_receipt(text, session_key, 0, 0, run_id)
         return 0
+    # Tags that make sound run in ONE window, chosen as push_app_control chooses it: the newest in
+    # view, else the newest open (never the platform operator's). Only its frame is marked "music".
+    player = None
+    if re.search(r"\[(?:MUSIC_PLAY|MUSIC_STOP|MUSIC_NEXT|SPOTIFY|SOUNDCLOUD|BANDCAMP)[:\]]", text, re.I):
+        mine = [ws for ws, _ in targets
+                if not (session_key and sessions.get(ws) and sessions[ws] != session_key)
+                and not _push_user_is_operator(users.get(ws))]
+        in_view = [ws for ws in mine if _push_client_seen(users.get(ws), visible.get(ws), now)]
+        player = ((in_view or mine) or [None])[-1]
     delivered = 0
     seen = 0
     for ws, q in targets:
@@ -2145,7 +2155,7 @@ def push_proactive_message(text: str, session_key: str = None, run_id: str = Non
         if session_key and reg_key and reg_key != session_key:
             continue  # WS-9: this push belongs to a different session/tab
         try:
-            q.put_nowait(frame)
+            q.put_nowait(json.dumps({**payload, "music": True}) if ws is player else frame)
             delivered += 1
             if _push_client_seen(users.get(ws), visible.get(ws), now):
                 seen += 1
