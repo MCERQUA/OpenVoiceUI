@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- openvoiceui-version: 2026-10-01-upload-in-memory -->
+<!-- openvoiceui-version: 2026-12-24-phone-pass -->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -8,10 +8,9 @@
 <meta name="page-icon" content="grid">
 <title>Grid Creator</title>
 <style>
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
 * { margin: 0; padding: 0; box-sizing: border-box; }
 html, body { max-width: 100vw; overflow-x: hidden; }
-body { background: #0a0a0a; color: #e2e8f0; font-family: 'Inter', sans-serif; padding: 12px; min-height: 100vh; }
+body { background: #0a0a0a; color: #e2e8f0; font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; padding: 12px; min-height: 100vh; }
 .back-btn { position: fixed; top: 12px; left: 12px; background: rgba(30,41,59,0.95); border: 1px solid #334155; color: #e2e8f0; padding: 9px 14px; border-radius: 8px; font-size: 13px; cursor: pointer; z-index: 100; min-height: 40px; }
 .back-btn:hover { background: #1e3a5f; border-color: #3b82f6; }
 .header { text-align: center; margin: 44px 0 16px; }
@@ -30,8 +29,8 @@ body { background: #0a0a0a; color: #e2e8f0; font-family: 'Inter', sans-serif; pa
 .seg { display: flex; background: #1e293b; border-radius: 10px; padding: 4px; gap: 3px; }
 .seg button { flex: 1; background: transparent; border: none; color: #94a3b8; padding: 9px 6px; border-radius: 7px; font-size: 13px; font-weight: 600; cursor: pointer; font-family: inherit; min-height: 40px; }
 .seg button.active { background: #3b82f6; color: white; }
-.btn { width: 100%; background: #10b981; color: white; border: none; padding: 13px; border-radius: 10px; font-size: 15px; font-weight: 700; cursor: pointer; font-family: inherit; min-height: 48px; }
-.btn:hover { background: #059669; }
+.btn { width: 100%; background: #3b82f6; color: white; border: none; padding: 13px; border-radius: 10px; font-size: 15px; font-weight: 700; cursor: pointer; font-family: inherit; min-height: 48px; }
+.btn:hover { background: #2563eb; }
 .btn:disabled { opacity: 0.5; cursor: not-allowed; }
 .hint { font-size: 12px; color: #64748b; margin-top: 8px; line-height: 1.5; }
 
@@ -70,22 +69,37 @@ body { background: #0a0a0a; color: #e2e8f0; font-family: 'Inter', sans-serif; pa
 .picker-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px; }
 .picker-head h3 { font-size: 15px; font-weight: 700; }
 .picker-head button { background: #1e293b; border: 1px solid #334155; color: #e2e8f0; padding: 8px 14px; border-radius: 8px; font-size: 13px; font-weight: 600; cursor: pointer; font-family: inherit; min-height: 40px; }
-.picker-head .done-btn { background: #10b981; border-color: #10b981; color: #fff; }
+.picker-head .done-btn { background: #3b82f6; border-color: #3b82f6; color: #fff; }
 .picker-grid { flex: 1; overflow-y: auto; display: grid; grid-template-columns: repeat(auto-fill, minmax(90px, 1fr)); gap: 8px; align-content: start; }
 .picker-cell { position: relative; aspect-ratio: 1; border-radius: 8px; overflow: hidden; border: 2px solid transparent; background: #13141a; cursor: pointer; }
 .picker-cell img { width: 100%; height: 100%; object-fit: cover; display: block; background: #fff; }
 .picker-cell.sel { border-color: #3b82f6; }
-.picker-cell.sel::after { content: '✓'; position: absolute; top: 3px; right: 5px; color: #fff; background: #3b82f6; border-radius: 50%; width: 20px; height: 20px; line-height: 20px; text-align: center; font-size: 13px; font-weight: 700; }
+.picker-cell.sel::before { content: ''; position: absolute; z-index: 1; top: 8px; right: 12px; width: 6px; height: 11px; border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+.picker-cell.sel::after { content: ''; position: absolute; top: 3px; right: 5px; background: #3b82f6; border-radius: 50%; width: 22px; height: 22px; }
 
 @media (min-width: 720px) { body { padding: 16px; } .header { margin-top: 8px; } }
+
+/* line icons, touch and reading sizes */
+svg.ic { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; vertical-align: -3px; }
+.back-btn, .seg button, .picker-head button { min-height: 44px; }
+.field label, .queue h3, .pill { font-size: 12px; }
+.hint, .empty, .queue h3 { color: #94a3b8; }
+.field input, .field select, .field textarea { font-size: 16px; }
+.job-actions a, .job-actions button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; }
+.job-sub { overflow-wrap: anywhere; }
+@media (max-width: 360px) { .seg button { font-size: 12px; padding-left: 2px; padding-right: 2px; min-width: 0; } .card { padding: 10px; } }
+.ref-chosen { grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); }
+.ref-thumb .x { top: 0; right: 0; width: 44px; height: 44px; display: flex; align-items: center; justify-content: center; border-radius: 0 0 0 10px; }
+.err-line { display: none; margin-top: 10px; padding: 10px 12px; border-radius: 8px; border: 1px solid rgba(239,68,68,0.4); background: rgba(239,68,68,0.1); color: #fca5a5; font-size: 14px; }
+.err-line.on { display: block; }
 </style>
 </head>
 <body>
-<button class="back-btn" onclick="window.parent.postMessage({type:'canvas-action',action:'menu'},'*')">← Back</button>
+<button class="back-btn" onclick="window.parent.postMessage({type:'canvas-action',action:'menu'},'*')"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M19 12H5M12 19l-7-7 7-7"/></svg> Back</button>
 
 <div class="header">
   <h1>Grid Creator</h1>
-  <div class="subtitle">Order a grid of options — logos, characters, or branded posts</div>
+  <div class="subtitle">Order a set of options: logos, characters or posts in your brand</div>
 </div>
 
 <div class="card">
@@ -99,14 +113,14 @@ body { background: #0a0a0a; color: #e2e8f0; font-family: 'Inter', sans-serif; pa
     </div>
   </div>
   <div class="field">
-    <label>Brief — describe what you want (not a finished prompt)</label>
+    <label for="brief">Describe what you want, in your own words</label>
     <textarea id="brief" placeholder="e.g. bold modern logo options for a spray-foam insulation company, clean and trustworthy"></textarea>
   </div>
   <div class="field">
-    <label>Reference images (optional) — a logo, a real photo, a style to match</label>
+    <label>Pictures to go by (optional): a logo, a real photo, a style</label>
     <div class="ref-actions">
-      <button type="button" onclick="document.getElementById('refUpload').click()">⬆ Upload</button>
-      <button type="button" onclick="openPicker()">🗂 Choose from uploads</button>
+      <button type="button" onclick="document.getElementById('refUpload').click()"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/></svg> Upload</button>
+      <button type="button" onclick="openPicker()"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg> Choose from uploads</button>
     </div>
     <input type="file" id="refUpload" accept="image/*,.heic,.heif,.avif,.webp" multiple style="display:none" onchange="uploadRefs(this.files)">
     <div class="ref-chosen" id="refChosen"></div>
@@ -118,28 +132,30 @@ body { background: #0a0a0a; color: #e2e8f0; font-family: 'Inter', sans-serif; pa
       <input type="number" id="count" value="9" min="1" max="24">
     </div>
     <div class="field">
-      <label>Aspect</label>
+      <label for="aspect">Shape</label>
       <select id="aspect">
-        <option value="1:1" selected>1:1 · square</option>
-        <option value="4:5">4:5 · portrait</option>
-        <option value="9:16">9:16 · story</option>
-        <option value="16:9">16:9 · wide</option>
+        <option value="1:1" selected>Square</option>
+        <option value="4:5">Portrait</option>
+        <option value="9:16">Story</option>
+        <option value="16:9">Wide</option>
       </select>
     </div>
   </div>
   <div class="field">
     <label>Layout</label>
     <div class="seg" id="layoutSeg">
-      <button data-layout="composite" class="active">One grid (cut in splitter)</button>
+      <button data-layout="composite" class="active">One picture, cut up later</button>
       <button data-layout="separate">Separate images</button>
     </div>
   </div>
   <button class="btn" id="orderBtn" onclick="placeOrder()">Generate grid</button>
-  <div class="hint">Your brand is applied automatically — the creative node uses this account's brand kit. Generation runs on the Mac via ChatGPT (no per-image cost) and one order runs at a time (~90s per image).</div>
+  <div class="err-line" id="orderError" role="alert"></div>
+  <div class="hint">Your brand colors and logo are used when your brand kit is set up. Orders are made one at a time, about a minute and a half per picture.</div>
 </div>
 
 <div class="queue">
   <h3>Your orders</h3>
+  <div class="err-line" id="listError" role="alert"></div>
   <div id="jobList"><div class="empty">No orders yet. Place one above.</div></div>
 </div>
 
@@ -169,11 +185,20 @@ document.querySelectorAll('#layoutSeg button').forEach(b => b.onclick = () => {
 
 // Orders persist to the SERVER (VPS is the source of truth — never localStorage).
 let jobs = [];
+const esc = v => String(v == null ? '' : v).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+function showError(id, msg) { const el = $(id); el.textContent = msg || ''; el.classList.toggle('on', !!msg); }
 async function loadJobs() {
   try {
     const r = await fetch('/api/grid-gen/orders', { cache: 'no-store' });
-    if (r.ok) { jobs = await r.json(); renderJobs(); }
-  } catch (e) {}
+    if (!r.ok) throw new Error('error ' + r.status);
+    const next = await r.json();
+    jobs = Array.isArray(next) ? next : [];
+    showError('listError', '');
+    renderJobs();
+  } catch (e) {
+    showError('listError', 'Your orders could not be loaded. The page keeps trying.');
+    if (!jobs.length) $('jobList').innerHTML = '';
+  }
 }
 
 function uuid() { return 'gg-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8); }
@@ -186,7 +211,7 @@ let chosenRefs = [];  // [{name, url}]
 function renderRefs() {
   const el = $('refChosen');
   el.innerHTML = chosenRefs.map((r, i) =>
-    `<div class="ref-thumb"><img src="${r.url}" loading="lazy"><button class="x" onclick="removeRef(${i})">×</button></div>`
+    `<div class="ref-thumb"><img src="${esc(r.url)}" loading="lazy" alt="${esc(r.name)}"><button class="x" type="button" aria-label="Remove this picture" onclick="removeRef(${i})"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6L6 18M6 6l12 12"/></svg></button></div>`
   ).join('');
   $('refHint').textContent = chosenRefs.length ? `${chosenRefs.length} reference image${chosenRefs.length>1?'s':''} attached` : '';
 }
@@ -216,7 +241,8 @@ async function uploadRefs(files) {
     try {
       const fd = new FormData(); fd.append('file', await readIntoMemory(f), f.name);
       const r = await fetch('/api/upload', { method: 'POST', body: fd });
-      if (r.ok) { const d = await r.json(); if (d.filename) addRef(d.filename, d.url); }
+      if (!r.ok) throw new Error(f.name + ' was not uploaded (error ' + r.status + ')');
+      const d = await r.json(); if (d.filename) addRef(d.filename, d.url);
     } catch (e) { failed.push(e.message); }
   }
   $('refUpload').value = ''; renderRefs();
@@ -227,14 +253,18 @@ async function openPicker() {
   const grid = $('pickerGrid'); grid.innerHTML = '<div class="empty">Loading…</div>';
   $('picker').classList.add('open');
   let items = [];
-  try { const r = await fetch('/api/grid-gen/uploads', { cache: 'no-store' }); if (r.ok) items = await r.json(); } catch (e) {}
+  try {
+    const r = await fetch('/api/grid-gen/uploads', { cache: 'no-store' });
+    if (!r.ok) throw new Error('error ' + r.status);
+    items = await r.json();
+  } catch (e) { grid.innerHTML = '<div class="empty">Your uploads could not be loaded. Close this and try again.</div>'; return; }
   if (!items.length) { grid.innerHTML = '<div class="empty">No images in your uploads yet. Use Upload instead.</div>'; return; }
   const picked = new Set(chosenRefs.map(r => r.name));
   grid.innerHTML = '';
   for (const it of items) {
     const c = document.createElement('div');
     c.className = 'picker-cell' + (picked.has(it.name) ? ' sel' : '');
-    c.innerHTML = `<img src="${it.url}" loading="lazy">`;
+    c.innerHTML = `<img src="${esc(it.url)}" loading="lazy" alt="${esc(it.name)}">`;
     c.onclick = () => { c.classList.toggle('sel'); };
     c.dataset.name = it.name; c.dataset.url = it.url;
     grid.appendChild(c);
@@ -257,14 +287,23 @@ function closePicker(apply) {
 
 async function placeOrder() {
   const brief = $('brief').value.trim();
-  if (!brief) { $('brief').focus(); return; }
+  if (!brief) { showError('orderError', 'Describe what you want first.'); $('brief').focus(); return; }
+  showError('orderError', '');
   const count = Math.max(1, Math.min(24, parseInt($('count').value) || 9));
   const req = { request_id: uuid(), grid_type: gridType, brief, count, aspect: $('aspect').value, layout,
                 refs: chosenRefs.map(r => r.name) };
   $('orderBtn').disabled = true; $('orderBtn').textContent = 'Sending…';
   // Record the order server-side (status starts 'queued', includes refs); agent + Mac fill the rest.
-  try { await fetch('/api/grid-gen/orders', { method: 'POST', headers: {'Content-Type':'application/json'},
-        body: JSON.stringify(req) }); } catch (e) {}
+  try {
+    const r = await fetch('/api/grid-gen/orders', { method: 'POST', headers: {'Content-Type':'application/json'},
+          body: JSON.stringify(req) });
+    if (!r.ok) throw new Error('error ' + r.status);
+  } catch (e) {
+    // keep what was typed: an order that was not recorded must not be sent on
+    showError('orderError', 'Your order was not saved. Nothing was sent. Try again.');
+    $('orderBtn').disabled = false; $('orderBtn').textContent = 'Generate grid';
+    return;
+  }
   // Agent-shortcut: send the order to THIS tenant's voice agent as a turn. The agent
   // mesh-sends it to the Mac under its own identity, so the Mac knows which client/brand.
   const line = `[GRID-GEN] request_id=${req.request_id} type=${req.grid_type} count=${req.count} `
@@ -290,17 +329,17 @@ function renderJobs() {
     const div = document.createElement('div'); div.className = 'job';
     const status = j.status || 'queued';
     let inner = `<div class="job-head">
-        <div><div class="job-title">${j.grid_type || 'grid'} · ${j.count || '?'} · ${j.layout || ''}</div>
-        <div class="job-sub">${(j.brief||'').slice(0,80)}${etaText(j)}</div></div>
-        <span class="pill ${status}">${status.replace('-',' ')}</span></div>`;
+        <div><div class="job-title">${esc(j.grid_type || 'grid')} · ${esc(j.count || '?')} · ${j.layout === 'separate' ? 'separate pictures' : 'one picture'}</div>
+        <div class="job-sub">${esc((j.brief||'').slice(0,80))}${etaText(j)}</div></div>
+        <span class="pill ${esc(status)}">${esc(status.replace(/-/g,' '))}</span></div>`;
     if (status === 'needs-brand-kit')
-      inner += `<div class="hint">This client has no brand kit on the Mac yet — the creative node asked for palette + logo before it can generate.</div>`;
+      inner += `<div class="hint">Your brand kit is not set up yet. Ask your assistant to add your colors and logo, then order again.</div>`;
     if (status === 'failed' && j.error)
-      inner += `<div class="hint">Error: ${j.error}</div>`;
+      inner += `<div class="hint">It did not work: ${esc(j.error)}</div>`;
     if (status === 'done' && (j.files||[]).length) {
-      inner += `<div class="job-results">` + j.files.map(f => `<img src="/uploads/${f}" loading="lazy">`).join('') + `</div>`;
+      inner += `<div class="job-results">` + j.files.map(f => `<img src="/uploads/${esc(f)}" loading="lazy" alt="">`).join('') + `</div>`;
       inner += `<div class="job-actions">
-        <a href="#" onclick="cutInSplitter('${(j.files||[])[0]||''}');return false;">Cut in splitter →</a>
+        <button type="button" data-file="${esc((j.files||[])[0]||'')}" onclick="cutInSplitter(this.dataset.file)">Cut into single pictures</button>
       </div>`;
     }
     div.innerHTML = inner; el.appendChild(div);
