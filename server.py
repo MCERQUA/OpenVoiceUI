@@ -287,6 +287,10 @@ app.register_blueprint(services_bp)
 from routes.maps import maps_bp
 app.register_blueprint(maps_bp)
 
+# Free US Census address lookup for pages — /api/geo/census (no key)
+from routes.geo import geo_bp
+app.register_blueprint(geo_bp)
+
 # JamBot client backend — /api/biz/v1 (per-tenant business.db) + the /jb/v1/jb.js page SDK
 from routes.biz import biz_bp, jb_sdk_bp, register_ext_biz_routes
 register_ext_biz_routes()
