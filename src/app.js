@@ -10310,7 +10310,7 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
             _uploadStaged(staged) {
                 staged.error = null;
                 this._setChipStatus(staged, 'Uploading…');
-                const p = this.uploadFile(staged.file, staged,
+                const p = this._uploadPatiently(staged.file, staged,
                     (pct) => this._setChipStatus(staged, `Uploading ${pct}%`))
                     .then((result) => {
                         staged.result = result;
@@ -10740,6 +10740,7 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                 let imagePath = null;
                 let imageThumbUrl = null;
 
+                let notSent = [];
                 // Bulk upload — upload all files, send summary to AI
                 if (stagedBulkFiles && stagedBulkFiles.length > 0) {
                     try {
@@ -10747,6 +10748,14 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                         const results = await this.uploadBulkFiles(stagedBulkFiles);
                         const succeeded = results.filter(r => !r.error);
                         const failed = results.filter(r => r.error);
+                        notSent = stagedBulkFiles.filter((_, i) => results[i].error);
+                        if (notSent.length) {
+                            this.addMessage('assistant', `Not uploaded: ${notSent.map(f => f.name).join(', ')}. ${failed[0].error}. Tap send to try them again.`);
+                        }
+                        if (notSent.length === stagedBulkFiles.length) {
+                            this._setAttachSending(false);
+                            return;   // nothing went: text and files stay staged
+                        }
 
                         let parts = [];
                         if (succeeded.length > 0) {
@@ -10821,6 +10830,8 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                     this._setAttachSending(false, stagedFile);
                     if (input) input.value = '';
                     if (this._pendingFile === stagedFile && this._pendingBulkFiles === stagedBulkFiles) this.clearFile();
+                    // Some of several did not go: keep those staged, so Send can try them again.
+                    if (notSent.length && !this._pendingFile && !this._pendingBulkFiles) this._stageBulkFiles(notSent);
                 }
 
                 if (!messageToSend.trim()) return;
@@ -10950,20 +10961,46 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                 if (!resp.ok) {
                     const errBody = await resp.text().catch(() => '');
                     console.error('Upload server error:', resp.status, errBody, 'file:', file.name);
-                    let msg;
-                    try { msg = JSON.parse(errBody).error; } catch(e) {}
-                    throw new Error(msg || `Server error ${resp.status} uploading ${file.name}`);
+                    let msg, code;
+                    try { ({ error: msg, code } = JSON.parse(errBody)); } catch(e) {}
+                    const err = new Error(msg || `Server error ${resp.status} uploading ${file.name}`);
+                    err.status = resp.status;
+                    err.code = code;
+                    throw err;
                 }
 
                 return await resp.json();
             },
 
+            // uploadFile, and again by itself after a pause and a renewed sign-in when those can cure the
+            // refusal (lapsed sign-in, a limit, no room; the small limits are only for callers without one). `patience` is shared by the files of one batch, so a
+            // long batch that is refused for good does not wait once per file.
+            async _uploadPatiently(file, staged, onProgress, patience = { waits: 0 }) {
+                for (;;) {
+                    try {
+                        const result = await this.uploadFile(file, staged, onProgress);
+                        patience.waits = 0;
+                        return result;
+                    } catch (err) {
+                        const seconds = [5, 15, 30, 60][patience.waits];
+                        const curable = [401, 429, 507].includes(err.status) || err.code === 'anon_too_large';
+                        if (!curable || seconds === undefined) throw err;
+                        patience.waits++;
+                        if (typeof AuthModule !== 'undefined') {
+                            await AuthModule.refreshSessionCookie().catch(() => null);
+                        }
+                        await new Promise((go) => setTimeout(go, seconds * 1000));
+                    }
+                }
+            },
+
             async uploadBulkFiles(files) {
                 const results = [];
+                const patience = { waits: 0 };
                 // Upload sequentially to avoid overwhelming the server
                 for (const file of files) {
                     try {
-                        const result = await this.uploadFile(file);
+                        const result = await this._uploadPatiently(file, undefined, undefined, patience);
                         results.push(result);
                     } catch (err) {
                         results.push({ error: err.message, name: file.name });

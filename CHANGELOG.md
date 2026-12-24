@@ -7,6 +7,11 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 ## [Unreleased]
 
+- Uploads: `POST /api/upload` now asks for a signed-in session, the agent key or an upload grant. Without one an upload is
+  limited to 25 MB a file and 100 MB a day, only from this site, and not on a nearly full disk; `UPLOAD_POST_AUTH=enforce`
+  refuses it (default `log` stores and records it). A page served to a signed-in viewer keeps uploading after the session
+  token runs out. A refused photo is tried again by itself, and the ones that stay missing are named. A full disk gives a
+  clear message instead of a half file. Agents and scripts must send `X-Agent-Key`.
 - Music: your own songs play after Spotify, SoundCloud or Bandcamp; "play it" plays the new song also when an older one
   has its title; a later command wins over an earlier one; a message sent afterwards can start music, in one window only;
   and when nothing can be heard the screen says why.

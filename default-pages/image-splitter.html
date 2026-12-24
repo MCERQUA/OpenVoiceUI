@@ -767,11 +767,17 @@ async function saveCellToUploads(r, pad, btn) {
     if (!blob) throw new Error('encode failed');
     const fd = new FormData();
     fd.append('file', new File([blob], cellFilename(r, pad), { type: fmt().mime }));
-    const resp = await fetch('/api/upload', {
+    const send = () => fetch('/api/upload', {
       method: 'POST', body: fd,
       headers: token ? { 'Authorization': 'Bearer ' + token } : {},
     });
-    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    let resp = await send();
+    // Refused for a reason a pause can cure (sign-in being renewed, a limit, no room): try again by itself.
+    for (let i = 0; i < 3 && [401, 429, 507].includes(resp.status); i++) {
+      await new Promise(go => setTimeout(go, [5, 15, 30][i] * 1000));
+      resp = await send();
+    }
+    if (!resp.ok) throw new Error((await resp.json().catch(() => ({}))).error || 'HTTP ' + resp.status);
     btn.textContent = '✓ Saved';
     setStatus(`Saved ${cellFilename(r, pad)} to uploads/`, 'success');
   } catch (e) {
@@ -1134,6 +1140,12 @@ function setStatus(msg, kind) {
   bar.className = 'status-bar' + (kind ? ' ' + kind : '');
 }
 
+// The server's own words when it refused (sign in again, no room), else the status.
+function refusalText(xhr) {
+  try { const r = JSON.parse(xhr.responseText); if (r.error) return r.error; } catch (e) {}
+  return `HTTP ${xhr.status}: ${xhr.responseText.slice(0, 120)}`;
+}
+
 // ====== UPLOAD CELLS TO WORKSPACE ======
 // Uploads each selected cell to this tenant's uploads/ folder via the OpenVoiceUI
 // /api/upload endpoint. Same auth pattern as bulk-image-uploader.html.
@@ -1151,7 +1163,7 @@ async function uploadCellsToWorkspace() {
 
   setStatus(`Uploading ${rects.length} cells to workspace uploads/…`);
   const pad = String(all.length).length;
-  let ok = 0, fail = 0;
+  let ok = 0, fail = 0, waits = 0;   // waits: pauses in a row without one cell getting through
   const failMsgs = [];
 
   for (const r of rects) {
@@ -1162,29 +1174,39 @@ async function uploadCellsToWorkspace() {
     const fd = new FormData();
     fd.append('file', new File([blob], name, { type: fmt().mime }));
 
-    try {
+    const send = () => new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
       xhr.open('POST', '/api/upload');
       if (token) xhr.setRequestHeader('Authorization', 'Bearer ' + token);
-      await new Promise((resolve, reject) => {
-        xhr.onload = () => (xhr.status >= 200 && xhr.status < 300)
-          ? resolve(xhr.responseText)
-          : reject(new Error(`HTTP ${xhr.status}: ${xhr.responseText.slice(0, 120)}`));
-        xhr.onerror = () => reject(new Error('Network error'));
-        xhr.send(fd);
-      });
-      ok++;
-      setStatus(`Uploading… ${ok + fail}/${rects.length} (${ok} ok, ${fail} failed)`);
-    } catch (err) {
-      fail++;
-      failMsgs.push(`${name}: ${err.message}`);
+      xhr.onload = () => (xhr.status >= 200 && xhr.status < 300)
+        ? resolve(xhr.responseText)
+        : reject(Object.assign(new Error(refusalText(xhr)), { status: xhr.status }));
+      xhr.onerror = () => reject(new Error('Network error'));
+      xhr.send(fd);
+    });
+
+    for (;;) {
+      try {
+        await send();
+        ok++; waits = 0;
+        setStatus(`Uploading… ${ok + fail}/${rects.length} (${ok} ok, ${fail} failed)`);
+      } catch (err) {
+        if ([401, 429, 507].includes(err.status) && waits < 3) {
+          setStatus(`Waiting to try ${name} again…`);
+          await new Promise(go => setTimeout(go, [5, 15, 30][waits++] * 1000));
+          continue;
+        }
+        fail++;
+        failMsgs.push(`${name}: ${err.message}`);
+      }
+      break;
     }
   }
 
   if (fail === 0) {
     setStatus(`Uploaded all ${ok} cells to workspace uploads/ as .${fmt().ext}`, 'success');
   } else {
-    setStatus(`Uploaded ${ok}/${rects.length}, ${fail} failed — ${failMsgs.slice(0,2).join('; ')}`, 'error');
+    setStatus(`Uploaded ${ok}/${rects.length}, ${fail} not uploaded — ${failMsgs.join('; ')}. The cells are still here: press upload to try again.`, 'error');
   }
 }
 

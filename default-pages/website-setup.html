@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- openvoiceui-version: creator-2026.12.24 -->
+<!-- openvoiceui-version: creator-2026.12.24-upload-sign-in -->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -1890,13 +1890,27 @@ async function readIntoMemory(file){
   if(!buf.byteLength)throw new Error(name+' came back empty — re-attach it and try again');
   return new Blob([buf],{type:file.type||'application/octet-stream'});
 }
+// A file that did not go up: say why, and keep it behind a button.
+function uploadFailed(message,again){
+  let box=$('upRetry');
+  if(!box){
+    box=document.createElement('div');box.id='upRetry';box.setAttribute('role','alert');
+    box.style.cssText='position:fixed;left:12px;right:12px;bottom:12px;z-index:500;max-height:50vh;overflow:auto;background:#1a1a22;border:1px solid #ef4444;border-radius:8px;color:#fff;padding:12px;font-size:.9rem';
+    document.body.appendChild(box);
+  }
+  const row=document.createElement('div');row.style.cssText='display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:4px 0';
+  const text=document.createElement('span');text.style.flex='1';text.textContent=message;
+  const btn=document.createElement('button');btn.type='button';btn.textContent='Try again';btn.style.cssText='min-height:44px;padding:0 14px';
+  btn.onclick=()=>{row.remove();if(!box.children.length)box.remove();again()};
+  row.append(text,btn);box.appendChild(row);
+}
 async function handleUpload(type,file){
   if(!file)return;
   try{
     const fd=new FormData();fd.append('file',await readIntoMemory(file),file.name);
     const resp=await authUpload('/api/upload',fd);
-    const r=await resp.json();
-    if(!resp.ok||r.error){toast('Upload failed: '+(r.error||''));return}
+    const r=await resp.json().catch(()=>({}));
+    if(!resp.ok||r.error||!r.url){uploadFailed(file.name+': '+(r.error||'Upload failed'),()=>handleUpload(type,file));return}
     const url=r.url;
     if(type==='logo'){formData.images.logo.url=url;showUploadPreview('logoZone',url)}
     else if(type==='favicon'){formData.branding.faviconUrl=url;showUploadPreview('faviconZone',url)}
@@ -1904,7 +1918,7 @@ async function handleUpload(type,file){
     else if(type==='team'){formData.images.team.url=url;showUploadPreview('teamZone',url)}
     scheduleSave();
     toast('Uploaded: '+file.name);
-  }catch(e){toast('Upload error: '+e.message)}
+  }catch(e){uploadFailed(file.name+': '+e.message,()=>handleUpload(type,file))}
 }
 
 function showUploadPreview(zoneId,url){
@@ -1922,13 +1936,13 @@ async function handleBulkUpload(files){
     try{
       const fd=new FormData();fd.append('file',await readIntoMemory(file),file.name);
       const resp=await authUpload('/api/upload',fd);
-      const r=await resp.json();
+      const r=await resp.json().catch(()=>({}));
       if(resp.ok&&r.url){
         formData.images.gallery.push({url:r.url,name:file.name,notes:'',tags:[]});
         renderGallery();
         scheduleSave();
-      }
-    }catch(e){toast('Upload error: '+e.message)}
+      }else uploadFailed(file.name+': '+(r.error||'Upload failed'),()=>handleBulkUpload([file]));
+    }catch(e){uploadFailed(file.name+': '+e.message,()=>handleBulkUpload([file]))}
   }
 }
 
@@ -2240,7 +2254,14 @@ function _authHeaders(extra){
 }
 function authGet(url){return fetch(url,{headers:_authHeaders(),credentials:'same-origin'})}
 function authPost(url,data){return fetch(url,{method:'POST',headers:_authHeaders({'Content-Type':'application/json'}),credentials:'same-origin',body:JSON.stringify(data)})}
-function authUpload(url,formData){return fetch(url,{method:'POST',headers:_authHeaders(),credentials:'same-origin',body:formData})}
+// A refusal that a pause can cure (the sign-in is being renewed, a limit, no room) is tried again by itself.
+async function authUpload(url,formData){
+  for(let i=0;;i++){
+    const r=await fetch(url,{method:'POST',headers:_authHeaders(),credentials:'same-origin',body:formData});
+    if(![401,429,507].includes(r.status)||i>=3)return r;
+    await new Promise(go=>setTimeout(go,[5,15,30][i]*1000));
+  }
+}
 
 function setAIBtnLoading(btn,loading){
   if(loading){
