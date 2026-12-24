@@ -63,9 +63,10 @@ const CORNER = { in: 0.22, out: 0.26, side: 0.31, front: 0.38, time: 0.42 };
 /** and never faster than an arm goes: metres per second, on average over the way */
 const PACE = 1.9;
 // The way to a place on his chest and back from it stands off the surface (m, at its most): the hand is laid on the mesh, and the way out is that played backwards,
-// straight off first and only then across to where the pose has it. A straight line between the two drags long fingers through the jacket (not at his head:
-// there it throws the elbow round when one sign follows another)
-const LIFT = 0.05;
+// straight off first and only then across to where the pose has it. A straight line between the two drags long fingers through the jacket. Off and a little
+// down: the chest leans back, and straight out of it is up into the screen. At his head only a place that asks for it (`lift` in hands.js): on the others
+// it throws the elbow round when one sign follows another
+const LIFT = 0.08, DOWN = -0.7;
 const Y0 = 0.78, DY = 0.03, NY = 25, NA = 24;
 
 /** While an arm is being placed its bones are written several times over; the fingers only have to come along at the end. Without them in the tree that costs a quarter */
@@ -159,7 +160,7 @@ export class ContactLayer {
    *  r.s: { at, part, far, f, p, gap, off, level, grip, el } (hands.js says what they mean);  r.d: how far it is still away, chest axes, m */
   _place(a, r) {
     const v = this.v, s = r.s, P = v[16], N = v[17], U = v[18], i = s.far ? 1 - a.i : a.i; this._spot(s.at, i, P, N, U);
-    const O = v[8].copy(N); if (this.spots[s.at][i].b === this.rig.bones.Head) a.nrm.set(0, 0, 0); else a.nrm.copy(O); if (s.level) { N.lerp(v[19].set(0, 0, 1).applyQuaternion(this._chest(this.q[6])), s.level / 2); U.lerp(v[19].set(0, 1, 0), s.level); N.y *= 1 - s.level; N.normalize(); U.normalize(); }      // held upright whatever the head does, and turned only half as far as the head
+    const O = v[8].copy(N), head = this.spots[s.at][i].b === this.rig.bones.Head; if (head) a.nrm.copy(O).multiplyScalar(s.lift || 0); else a.nrm.copy(O).setY(Math.min(DOWN, O.y)).normalize(); if (s.level) { N.lerp(v[19].set(0, 0, 1).applyQuaternion(this._chest(this.q[6])), s.level / 2); U.lerp(v[19].set(0, 1, 0), s.level); N.y *= 1 - s.level; N.normalize(); U.normalize(); }      // held upright whatever the head does, and turned only half as far as the head
     U.addScaledVector(N, -U.dot(N)).normalize(); const R = v[19].crossVectors(U, N), put = (o, d) => o.set(0, 0, 0).addScaledVector(R, d[0] * a.sg).addScaledVector(U, d[1]).addScaledVector(N, d[2]);
     if (r.tip) { N.applyAxisAngle(R, r.tip * DEG); U.applyAxisAngle(R, r.tip * DEG); }      // a glass tips round its rim
     const F = put(v[20], s.f).normalize(), n = put(v[21], s.p || IN); n.addScaledVector(F, -n.dot(F)).normalize();
@@ -168,7 +169,7 @@ export class ContactLayer {
     // what is left of the way: as the sign winds up, but the last bit of it straight onto the surface, and never from behind it
     const d = r.d, l = d ? Math.hypot(d[0], d[1], d[2]) : 0;
     if (s.free) { if (l > 1e-5) a.goal.add(v[22].set(d[0] * a.sg, d[1], d[2]).applyQuaternion(this._chest(this.q[6]))); }      // in the air near that place: it touches nothing, any way there is right
-    else if (l > 1e-5) { const D = v[22].set(d[0] * a.sg, d[1], d[2]).applyQuaternion(this._chest(this.q[6])), g = sstep(l, 0, 0.09), into = D.dot(N); if (into < 0) D.addScaledVector(N, -into); a.goal.addScaledVector(D, g).addScaledVector(N, l * (1 - g)); }
+    else if (l > 1e-5) { const D = v[22].set(d[0] * a.sg, d[1], d[2]).applyQuaternion(this._chest(this.q[6])), g = sstep(l, 0, 0.09), into = D.dot(N); if (into < 0) D.addScaledVector(N, -into); if (!head && D.y > 0) D.y = 0;      /* (and a hand on the chest does not wind up towards the screen) */ a.goal.addScaledVector(D, g).addScaledVector(N, l * (1 - g)); }
     // the wrist: back from that point by the hand as it is shaped now
     const hq = this.rig.mquat(a.hd, this.q[7]).invert(); a.gW.copy(this._part(a, s.part, v[22])).sub(this.rig.mpos(a.hd, v[23])).applyQuaternion(hq).applyQuaternion(a.gQ).negate().add(a.goal);
   }

@@ -84,14 +84,16 @@ def test_the_hand_does_not_slip_on_any_word(sign):
 
 # A whole sung song, not only the held sign: the way to a place and back from it is where a finger or an elbow cuts through.
 WORDS = "rain road gold sky hand heart phone drink think look hush sleep pray listen mic".split()
-SUNG = {"rock96": ("Rock", 96, 2024), "hiphop172": ("Hip-Hop", 172, 55)}
+# (genre, beats a minute, seed, the words it sings, the signs that have to turn up)
+SUNG = {"rock96": ("Rock", 96, 2024, WORDS, {"heart", "look"}), "hiphop172": ("Hip-Hop", 172, 55, WORDS, {"heart"}),
+        "hiphop88": ("Hip-Hop", 88, 47, "heart look sleep pray me oath".split(), {"heart", "pray", "sleep"})}
 
 
-def _lyrics(bpm, sec):
+def _lyrics(bpm, sec, words):
     """a line of six words on the half beats, every fourth beat"""
     beat, lines = 60 / bpm, []
     for i in range(int((sec / beat - 2) / 4) + 1):
-        ws = [{"w": WORDS[(i * 4 + k * 7) % len(WORDS)], "t0": round((2 + 4 * i + k / 2) * beat, 3), "t1": round((2 + 4 * i + (k + 0.8) / 2) * beat, 3)} for k in range(6)]
+        ws = [{"w": words[(i * 4 + k * 7) % len(words)], "t0": round((2 + 4 * i + k / 2) * beat, 3), "t1": round((2 + 4 * i + (k + 0.8) / 2) * beat, 3)} for k in range(6)]
         lines.append({"t0": ws[0]["t0"], "t1": ws[-1]["t1"], "w": " ".join(w["w"] for w in ws), "words": ws})
     return {"source": "aligned", "lines": lines}
 
@@ -99,9 +101,9 @@ def _lyrics(bpm, sec):
 @pytest.fixture(scope="module")
 def sung():
     def play(s):
-        genre, bpm, seed = s
-        return _play(meta={"genre": genre}, bpm=bpm, energy=0.65, fps=60, seed=seed, hulls=True, guard=True, skin=True, lyrics=_lyrics(bpm, 65))
-    with ThreadPoolExecutor(2) as ex:
+        genre, bpm, seed, words, _ = s
+        return _play(meta={"genre": genre}, bpm=bpm, energy=0.65, fps=60, seed=seed, hulls=True, guard=True, skin=True, lyrics=_lyrics(bpm, 65, words))
+    with ThreadPoolExecutor(3) as ex:
         return dict(zip(SUNG, ex.map(play, SUNG.values())))
 
 
@@ -109,10 +111,10 @@ def sung():
 def test_no_finger_and_no_elbow_goes_into_him_in_a_whole_song(sung, song):
     """`skin`: per frame [cm the deepest finger joint is under the jacket, which, cm inside the monitor, which], on the drawn triangles"""
     r = sung[song]
-    assert {"heart", "look", "sleep"} & set(r["gesture"]) >= ({"heart", "look"} if song == "rock96" else {"heart"}), "the song has to have the signs"
+    assert set(r["gesture"]) >= SUNG[song][4], "the song has to have the signs"
     cloth = max((s[0], k / 60, s[1], r["gesture"][k]) for k, s in enumerate(r["skin"]) if k >= 90)
     glass = max((s[2], k / 60, s[3], r["gesture"][k]) for k, s in enumerate(r["skin"]) if k >= 90)
     elbow = max((d, k / 60, r["gesture"][k]) for k, d in enumerate(r["elbowInChest"]) if k >= 90)
     assert cloth[0] < 0.3, ("a finger under the jacket (cm, s, joint, sign)", cloth)
     assert elbow[0] < 0.5, ("an elbow in the ribs (cm, s, sign)", elbow)
-    assert glass[0] < 3, ("a finger in the monitor (cm, s, joint, sign)", glass)      # (still open: for one frame of "sleep" an index tip is 2.8 cm in, and thumbs going together graze its side)
+    assert glass[0] < 1.2, ("a finger in the monitor (cm, s, joint, sign)", glass)      # (a fingertip of "sleep" still touches its side, under 1 cm)

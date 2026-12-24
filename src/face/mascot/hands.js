@@ -18,7 +18,8 @@
  *            part    what touches it (contact.js PARTS);  gap: cm in front of the surface;  off: cm along it [outward, up, out of the surface]
  *            f, p    where the fingers point and the palm faces, seen from that surface [outward, up, out of it] (p default: onto it)
  *            free    not touching it, only carried along with it
- *            level   1 = held upright, whatever the head does;  grip: the shape of the hand (grips.js);  el: elbow, 0 tucked .. 1 raised }
+ *            level   1 = held upright, whatever the head does;  grip: the shape of the hand (grips.js);  el: elbow, 0 tucked .. 1 raised;
+ *            lift    on his head: the way there and back stands off the surface, as it always does on the chest (contact.js LIFT) }
  *          `pre` and `pul` are then the way there and the bounce, seen from that place: it is reached exactly on the word
  *   way    (u) how far the hand goes back along `pre` while it is held
  *   pair   both hands on each other: { at, off, f, tilt, cross, grip }  cross: degrees between the hands, tilt: how far the lower palm looks up
@@ -30,7 +31,7 @@ const sm = (u) => { u = clamp(u, 0, 1); return u * u * (3 - 2 * u); };
 const osc = (u, hz) => Math.sin(u * PI2 * hz);
 
 /** two hands in prayer: flat on each other from the heel of the hand to the fingertips, fingers up, thumbs towards the chest */
-export const PRAY = { at: 'chest', off: [0, -1, 12], f: [0, 1, 0.7], tilt: 0, cross: 0, grip: 'press', heel: 18, on: [0, 5, 3.5], el: 0.1 };
+export const PRAY = { at: 'chest', off: [0, -5, 12], f: [0, 1, 0.7], tilt: 0, cross: 0, grip: 'press', heel: 18, on: [0, 5, 3.5], el: 0.1 };
 /** hands stacked: flat, palms down, lying across each other in front of his stomach; the pile climbs from there */
 export const STACK = { stack: true, at: 'belly', off: [0, -4, 15], f: [0.8, 0, 0.6], grip: 'flat', el: 0.4 };
 const STEP = 0.46, GO = 0.34, STEPS = 5;      // (seconds from landing to landing when there is no beat, seconds a hand is on its way, landings: an odd number)
@@ -144,7 +145,7 @@ export const HANDS = {
   talk: { pre: [-0.09, 0.1, -0.08], hold: 0.6, drop: 0.2, on: { a: { at: 'mouth', part: 'palm', free: true, off: [18, -21, 17], f: [0.4, 0.12, 0.9], p: [-0.35, 0.92, 0.1], grip: 'loose', el: 0.45 } }, way: outward, f(o, a, b, m, k, u) { H(o, a, 0.03, -0.1, 0.42, 0.45, -0.35, 0.92, 0.1, 0.35, 0.12, 0.9, 'loose'); o.hy -= 4 * m; o.hx += 2; o.pz += 0.01; } },
   phone: { pre: [0.1, -0.16, 0.08], hold: 0.65, drop: 0.2, on: { a: { at: 'cheek', part: 'thumbTip', gap: 0.85, off: [-4.8, -0.3, 0], f: [-0.86, 0.33, -0.4], p: [0.65, -0.59, -0.48], grip: 'phone', el: 0.26 } }, f(o, a, b, m) { H(o, a, 0.16, 0.11, 0.19, 0.6, -1, 0, 0.1, -0.12, 0.72, 0.6, 'phone'); o.hz += 9 * m; turn(o, -m, 4, 17); } },
   mic: { two: true, pre: [0.06, -0.12, -0.03], pul: [0, -0.02, 0], hold: 0.6, drop: 0.18, on: { a: { at: 'mouth', part: 'fist', free: true, off: [2.7, -8.9, 6.7], f: [-0.82, 0.27, 0.5], p: [-0.67, -0.68, -0.3], grip: 'hold', el: 1.3 } }, f(o, a, b, m) { H(o, a, mid(0.06), -0.02, 0.4, 0.5, -0.85, 0, -0.5, -0.45, 0.6, 0.1, 'fist'); H(o, b, 0.2, -0.2, 0.27, 0.3, 0, 0.85, 0.4, 0.5, 0.2, 0.7, 'loose'); o.hx -= 5; o.hz -= 5 * m; o.s2x -= 3; } },
-  sleep: { pre: [0.1, -0.14, 0.08], hold: 0.7, drop: 0.3, soft: true, on: { a: { at: 'cheek', part: 'palm', gap: 0.9, off: [0, 1, 0], f: [0.27, 0.8, 0.08], grip: 'flat', el: 0 } }, f(o, a, b, m) { H(o, a, 0.2, 0.15, 0.14, 0.5, -1, 0.1, 0, 0.25, 1, 0.1, 'flat'); o.hz -= 11 * m; o.hx += 5; turn(o, -m, 4, 12); o.s2z -= 2 * m; } },
+  sleep: { pre: [0.1, -0.14, 0.08], hold: 0.7, drop: 0.3, soft: true, on: { a: { at: 'cheek', part: 'palm', gap: 1.8, off: [0, 1, 0], f: [0.27, 0.8, 0.17], grip: 'flat', el: 0.15, lift: 1 } }, f(o, a, b, m) { H(o, a, 0.2, 0.15, 0.14, 0.5, -1, 0.1, 0, 0.25, 1, 0.1, 'flat'); o.hz -= 11 * m; o.hx += 5; turn(o, -m, 4, 12); o.s2z -= 2 * m; } },
   tapHead: { pre: [0.13, 0.02, 0.02], pul: [0.07, 0, 0], hold: 0.45, on: { a: { at: 'temple', part: 'middlePad', gap: 0.2, f: [-0.15, 0.95, -0.3], grip: 'ear', el: 0.6 } }, f(o, a, b, m) { H(o, a, 0.205, 0.17, 0.15, 0.6, -1, 0, 0, 0.35, 1, 0.05, 'flat'); o.hz -= 3 * m; } },
   frame: { two: true, pre: [0.12, -0.05, 0.03], pul: [0.05, 0, 0], hold: 0.55, drop: 0.15, f(o) { both(o, 0.19, 0.12, 0.25, 0.4, -1, 0, 0, 0.35, 1, 0, 'flat'); o.hx -= 2; } },
 
