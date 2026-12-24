@@ -33,12 +33,18 @@ const osc = (u, hz) => Math.sin(u * PI2 * hz);
 export const PRAY = { at: 'chest', off: [0, -1, 12], f: [0, 1, 0.7], tilt: 0, cross: 0, grip: 'press', heel: 18, on: [0, 5, 3.5], el: 0.1 };
 /** hands stacked: flat, palms down, lying across each other in front of his stomach; the pile climbs from there */
 export const STACK = { stack: true, at: 'belly', off: [0, -4, 15], f: [0.8, 0, 0.6], grip: 'flat', el: 0.4 };
-const STEP = 0.46, GO = 0.34, STEPS = 5;      // (seconds from landing to landing, seconds a hand is on its way, landings: an odd number)
-/** The stack x seconds after the first hand landed: every STEP seconds the lower hand slides out, goes round and lands on top, and lies still until the
- *  next one. h = the hand that lands first. Writes r.lev (hands above the bottom) and r.aside (m beside the pile). */
-export function stackAt(r, x, h) {
+const STEP = 0.46, GO = 0.34, STEPS = 5;      // (seconds from landing to landing when there is no beat, seconds a hand is on its way, landings: an odd number)
+/** when landing n is: the first with the word, the second `first` seconds after it, every S seconds from there */
+const landing = (n, first, S) => (n < 1 ? n * S : first + (n - 1) * S);
+/** How long after the word (x = now, seconds after it) the second hand lands, so that it and all that follow fall on beats: bt = the beat now, spb = seconds per beat as he counts
+ *  it (choreo.js: a fast song by every other beat). Never so soon that the first one is not seen lying there */
+export const onBeat = (x, bt, spb) => x + (Math.ceil(bt + (GO + 0.1 - x) / spb - 1e-6) - bt) * spb;
+/** The stack x seconds after the first hand landed: at every landing the lower hand has slid out and gone round and lies on top, still until the next one.
+ *  h = the hand that lands first; first, S: see landing(). Writes r.lev (hands above the bottom) and r.aside (m beside the pile). */
+export function stackAt(r, x, h, first = STEP, S = STEP) {
+  const at = x <= 0 ? x / S : x < first ? x / first : 1 + (x - first) / S;      // counted in landings
   for (let i = 0; i < 2; i++) {
-    const odd = i === h ? 0 : 1, n = Math.min(STEPS - 1 - odd, 2 * Math.ceil((x - odd * STEP) / STEP / 2 - 1e-6) + odd), last = n - 2, p = n < 0 ? 0 : clamp((x - (n * STEP - GO)) / GO, 0, 1);
+    const odd = i === h ? 0 : 1, n = Math.min(STEPS - 1 - odd, 2 * Math.ceil((at - odd) / 2 - 1e-6) + odd), last = n - 2, p = n < 0 ? 0 : clamp((x - (landing(n, first, S) - GO)) / GO, 0, 1);
     const from = last < 0 ? (odd ? 0 : 2.6) : last + 1, to = n < 0 ? from : n + 1, up = sm((p - 0.22) / 0.45), dn = sm((p - 0.72) / 0.28), top = to + 0.9;
     r.lev[i] = from < to ? from + (top - from) * up - (top - to) * dn : from + (to - from) * sm(p); r.aside[i] = 0.17 * (last < 0 && !odd ? 1 - sm(p / 0.85) : Math.pow(Math.sin(Math.PI * Math.min(1, p * 1.12)), 0.8) * (p * 1.12 < 1 ? 1 : 0));
   }

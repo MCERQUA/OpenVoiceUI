@@ -59,7 +59,7 @@ export const NOTES = {
   'hand:up': ['Up', 'One finger shoots straight up above his head.'],
   'hand:grow': ['Growing', 'An open palm, facing up, rises slowly from the waist.'],
   'hand:lift': ['Lifting', 'Both curled hands, palms up, lift something heavy from the waist to the chest, knees straightening.'],
-  'hand:stack': ['Stacking', 'Flat hands lie on each other, palms down; the lower one goes round and lands on top, and the pile climbs.'],
+  'hand:stack': ['Stacking', 'Flat hands lie on each other, palms down; the lower one goes round and lands on top on every beat, and the pile climbs.'],
   'hand:down': ['Down', 'One finger points down low, head tipping after it.'],
   'hand:press': ['Press down', 'Both flat palms push slowly downwards in front of his waist.'],
   'hand:here': ['Right here', 'Both index fingers point down at the ground in front of him, knees dipping.'],

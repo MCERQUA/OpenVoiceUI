@@ -64,8 +64,16 @@ def test_his_hands_rest_when_he_pauses(speech):
 def _landings(run):
     """per landing of the pile: (which one, how far beside, how far above the lower palm, how high the two are against his head), cm"""
     out = []
-    for k in range(5):
-        for f, lead in _held(run, 0.46 * k + 0.02, 0.46 * k + 0.1) if k < 4 else []:
+    # the first hand lands with the word, the others from then on with the beat
+    for k in range(3):
+        for f, lead in _held(run, 0, 1.5):      # (after that he makes ready for the next word)
+            n, u = divmod(f["t"] - 0.6, 2.2)
+            at = n * 2.2 + 0.6
+            beat = 60 / BPM
+            second = math.ceil((at + 0.44) / beat - 1e-6) * beat - at      # (it needs 0.34 s, and the first one lies there for a moment)
+            due = 0 if k == 0 else second + (k - 1) * beat
+            if not due + 0.02 <= u <= due + 0.1:
+                continue
             a, b = (_j(f, s, "Middle", 1) for s in SIDES)
             wr = [_j(f, s) for s in SIDES]
             # the place of the palm 8 cm from the wrist towards the knuckles
@@ -78,10 +86,10 @@ def _landings(run):
 
 def test_stacked_hands_lie_on_each_other_and_climb():
     got = _landings(_hands("g:stack", fps=60, seconds=14))
-    assert len(got) > 40
+    assert len(got) > 30
     for k, side, up, _ in got:
         assert side < 3 and 3.8 < up < 6.6, f"landing {k}: {side:.1f} cm beside, {up:.1f} cm above"
-    high = [sum(y for k, _, _, y in got if k == n) / sum(1 for k, *_ in got if k == n) for n in range(4)]
+    high = [sum(y for k, _, _, y in got if k == n) / sum(1 for k, *_ in got if k == n) for n in range(3)]
     assert all(b - a > 2.5 for a, b in zip(high, high[1:])), high
 
 

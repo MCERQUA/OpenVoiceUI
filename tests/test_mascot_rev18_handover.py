@@ -37,7 +37,7 @@ def _run(fps, moment, **kw):
         ev.append({"at": k, "shot": h[1:] if h[0] == "@" else None, **({} if h[0] == "@" else {"force": h})})
         marks.append((k, name))
         t += STAY if moment != "on the way back" else 1.4
-    sc = {"force": "groove", "bpm": BPM, "cues": CUES, "contact": True, "lead": 0, "seconds": math.ceil(t + 1), "fps": fps, "start": 2.2 * 5 - 1.0 + (0.6 - {"early": 0.25, "on it": -0.1, "on the way back": -1.6}[moment]), "hands": True, "events": ev, **kw}
+    sc = {"force": "groove", "bpm": BPM, "cues": CUES, "contact": True, "lead": 0, "seconds": math.ceil(t + 1), "fps": fps, "start": 2.2 * 5 - 1.0 + (0.6 - {"early": 0.25, "on it": -0.1, "on the way back": -1.6}[moment]), "hands": True, "guard": True, "events": ev, **kw}
     return _play(**sc)["hands"], marks
 
 
