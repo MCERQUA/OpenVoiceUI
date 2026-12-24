@@ -8,6 +8,7 @@
 'use strict';
 const assert = require('assert');
 const { SRC, cut, makeApp, moduleCode, check, finish } = require('./app-harness.js');
+const { room } = require('./voice-room.js');
 
 // Words that belong to the makers of the app, and code numbers. (The server's name for the assistant's bubble is not a note.)
 const SHOP_TALK = /\b[1-5]\d\d\b|openclaw|clawdbot|hermes|openrouter|groq|deepgram|gateway|provider|\bmodel\b|\bagent\b|\bapi\b|http|stream|token|session|null|undefined|\berror\b|exception|[[\]{}<>]/i;
@@ -501,6 +502,24 @@ check('wake word with the microphone refused: the card; blocked by push-to-talk:
     const c = makeApp();                      // switching it on and off again is no problem at all
     await c.w.toggleWakeWord(); await c.w.toggleWakeWord();
     assert.deepEqual([c.cards().length, c.notes().length], [0, 0]);
+});
+
+check('quick taps on the wake button: it listens, the button is lit, and nobody asks for the microphone he has allowed', async () => {
+    const r = room(), { mediaDevices } = r.w.navigator, open = mediaDevices.getUserMedia;
+    mediaDevices.getUserMedia = async () => { await new Promise((ok) => r.later(ok, 200)); return open(); };     // a browser takes a moment
+    const tap = async (ms) => { r.w.toggleWakeWord(); await r.app.advance(ms); };
+    const is = (on, when) => assert.deepEqual([r.app.cards(), r.w.document.getElementById('wake-button').classList.contains('listening'), r.w.wakeDetector.isListening, r.listens(), r.recognizers.length],
+        [[], on, on, on ? 1 : 0, 1], when);
+    await tap(80); await tap(5000);
+    is(true, 'a second tap while the microphone is opening');
+    await tap(80); await tap(5000);
+    is(true, 'off, and on again while it is still stopping');
+    await tap(5000);
+    is(false, 'off');
+    const b = makeApp({ mic: 'broken' });                      // a start that really fails is said, and it is not a permission
+    await b.w.toggleWakeWord();
+    await b.advance(200);
+    assert.deepEqual([b.cards(), b.w.wakeDetector.isListening], [["I can't hear you yet. The microphone did not start. Try again, or type below."], false]);
 });
 
 check('listen mode with the microphone refused: the card, and back to normal mode', async () => {

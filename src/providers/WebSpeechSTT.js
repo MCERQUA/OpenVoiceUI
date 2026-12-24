@@ -495,6 +495,9 @@ class WakeWordDetector {
             console.log('Wake word detector started');
             return true;
         } catch (e) {
+            // It runs already (a second tap while the browser was still opening the microphone), or a stop() just before
+            // is still on its way, and then `end` starts it again. Either way it is on, as he wants it.
+            if (e.name === 'InvalidStateError') return true;
             console.error('Failed to start wake word detector:', e);
             this.isListening = false;
             return false;

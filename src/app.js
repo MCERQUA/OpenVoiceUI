@@ -8692,7 +8692,7 @@ connectAiradio();
             // The user's choice wins over a push-audio pause.
             ModeManager.clawdbotMode?._pushWake?.takeOver();
             const isListening = await window.wakeDetector.toggle();
-            if (turnOn && !isListening) ModeManager.micProblem('refused', 'wake');
+            if (turnOn && !isListening) ModeManager.micProblem(detector._micPermissionGranted ? 'unknown' : 'refused', 'wake');
 
             if (isListening) {
                 wakeButton.classList.add('listening');
