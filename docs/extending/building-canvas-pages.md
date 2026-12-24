@@ -85,6 +85,8 @@ For pages that need authenticated API calls (e.g., when `CANVAS_REQUIRE_AUTH=tru
 let authToken = null;
 
 window.addEventListener('message', (e) => {
+  // Only from the app around this page, not from another site or window
+  if (e.origin !== location.origin || e.source !== window.parent) return;
   if (e.data?.type === 'auth-token') {
     authToken = e.data.token;
   }
@@ -96,6 +98,8 @@ async function authFetch(url, opts = {}) {
   return fetch(url, { ...opts, headers });
 }
 ```
+
+The app sends the token, and listens to messages, only for pages served from its own address. A website opened with `[CANVAS_URL:https://...]` or through a link in a page gets no token, and its messages are ignored.
 
 ## Distributing as a Plugin
 

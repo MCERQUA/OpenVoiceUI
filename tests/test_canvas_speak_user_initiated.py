@@ -50,7 +50,7 @@ function run(activation, event) {
   const posted = [];
   const win = { parent: { postMessage: (m) => posted.push(m) }, event };
   const nav = activation === undefined ? {} : { userActivation: { isActive: activation } };
-  const ctx = { window: win, navigator: nav };
+  const ctx = { window: win, navigator: nav, location: { origin: 'https://app.example' } };
   vm.createContext(ctx);
   vm.runInContext(helper, ctx);
   win.speak('I scored 10');
