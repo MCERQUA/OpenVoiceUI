@@ -164,6 +164,7 @@ def _own_file(f: Path):
     from services import own_files
     suffix = f.suffix.lower()
     resp = own_files.answer(f.read_bytes(), _TYPES[suffix], suffix)
+    resp.headers['X-Robots-Tag'] = 'noindex, nofollow'
     return resp
 
 
@@ -348,6 +349,7 @@ def shared_jamdash_css():
     data = f.read_bytes()
     from services import own_files
     resp = own_files.answer(data, 'text/css', '.css')
+    resp.headers['X-Robots-Tag'] = 'noindex, nofollow'
     pin = _pin()
     if pin.get('commit'):
         resp.headers['X-JamDash-Commit'] = str(pin['commit'])[:40]
