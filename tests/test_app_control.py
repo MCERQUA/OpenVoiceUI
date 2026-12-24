@@ -21,6 +21,7 @@ NAMES = {
     "_push_clients_lock", "_push_clients", "_push_client_session", "_push_client_visible", "_push_client_user",
     "_PUSH_VISIBLE_TTL_S", "_push_ack_waiters", "push_app_control", "_handle_push_client_frame",
     "_register_push_client", "_unregister_push_client", "_set_push_client_visible",
+    "_push_client_state",
 }
 OWNER, OTHER = "user_owner", "user_other"
 
