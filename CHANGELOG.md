@@ -15,8 +15,12 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
   signed in before.
 - Ready-made pages: every field, list and button has a name, some technical words are now plain ones, and on narrow
   phones Download and Save stay inside their card.
+- Maps: the server can look up an address, the roof planes of a building and a satellite picture for a page
+  (`/api/maps/geocode`, `/roof`, `/satellite`); `/api/maps/config` follows the normal sign-in, and an optional
+  `GOOGLE_MAPS_BROWSER_KEY` is the one handed to pages.
 - Several windows behind one address can open the app at the same time: its own files have a limit of their own
   (3000 a minute); `RATELIMIT_DEFAULT` still applies to everything else.
+- An agent that acts in the open app can also open a YouTube video there; closing the canvas ends the video.
 - Push-to-talk with the speech inputs `groq`, `deepgram-batch` and `external`: one hold is one message, also with a pause
   in it or longer than 45 seconds.
 - Website setup on a phone: an earlier build no longer covers the form when the page opens, the build monitor stays as
