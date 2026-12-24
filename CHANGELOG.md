@@ -116,6 +116,9 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 - A page inside a page gets the fresh sign-in too. "Please sign in again" is shown only when nobody is signed in; else the
   waiting page offers "Try again". A program that comes with a key gets 401 on the desktop, the file explorer and the
   terminal. Without a sign-in, `/pages/<name>` answers the same for every name that is not a public page.
+- A ready-made page that carries your own changes (an arranged desktop, a tool your agent improved) stays as it is
+  when an update brings a new version; unchanged pages go on being updated. The platform admin can list the pages
+  that were left alone.
 
 ## [2026.9.29] - 2026-09-29
 

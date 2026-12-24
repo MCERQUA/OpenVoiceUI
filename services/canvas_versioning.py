@@ -100,17 +100,22 @@ def _save_version(filename: str, old_content: bytes) -> Path | None:
         return None
 
 
-def overwrite_keeping_old(dest: Anchored, name: str, new_content: bytes) -> bool:
+def overwrite_keeping_old(dest: Anchored, name: str, new_content: bytes, expected: bytes | None = None) -> bool:
     """Replace a page only once its present bytes are saved as a version.
 
-    False, with the page untouched, when they cannot be saved. The page is replaced through a
-    temporary file, so a full disk leaves the old one and never an empty one."""
+    False, with the page untouched, when they cannot be saved, when the page is not ``expected`` (what
+    the caller decided about), or when it is saved again while the version is being written. The page
+    is replaced through a temporary file, so a full disk leaves the old one and never an empty one."""
     old = dest.read_bytes()
+    if expected is not None and old != expected:
+        return False
     if old == new_content:
         return True
     with dest.open('r+b'):      # a page this user may not write stays (a rename needs only the folder)
         pass
     if _save_version(name, old) is None:
+        return False
+    if dest.read_bytes() != old:   # saved in the meantime: that change stays, the next start looks again
         return False
     dest.atomic_write_bytes(new_content, mode=None)   # mode=None: keeps the page's permissions
     return True

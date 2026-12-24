@@ -14,6 +14,9 @@ Provides two groups of endpoints:
    POST /api/refactor/control       — pause / resume / skip a task
    GET  /api/server-stats           — CPU, RAM, disk, uptime (psutil)
 
+3. Ready-made pages (platform admin only)
+   GET  /api/admin/default-pages/kept — installed pages an update left alone
+
 Ref: Canvas Section 11 (OpenClaw Integration), P2-T6 spec, ADR-005 (header versioning)
 """
 
@@ -1182,6 +1185,22 @@ def update_tts_fallback():
                 len(policy['chain']), len(policy['voice_gender']))
     return jsonify({'ok': True, 'chain': policy['chain'],
                     'voice_gender': policy['voice_gender']})
+
+
+# ---------------------------------------------------------------------------
+# Ready-made pages that were not updated because the installed copy carries its
+# own changes (services/default_pages.py). Read only, platform admin only.
+# ---------------------------------------------------------------------------
+
+@admin_bp.route('/api/admin/default-pages/kept', methods=['GET'])
+def get_kept_default_pages():
+    """{"pages": {"<page>": {"installed": "<stamp>", "shipped": "<stamp>", "since": "<UTC>"}}}"""
+    from routes.vault import _is_operator
+    from services.default_pages import read_kept
+    from services.paths import KEPT_PAGES_PATH
+    if not _is_operator():
+        return jsonify({'error': 'This list is for the platform operator.', 'code': 'platform_admin_only'}), 403
+    return jsonify({'pages': read_kept(KEPT_PAGES_PATH)})
 
 
 # ---------------------------------------------------------------------------
