@@ -84,6 +84,8 @@ function world({ origin = APP } = {}) {
     const loads = [];
     const watchers = [];
     const notes = [];
+    const lines = [];
+    let readyState = 'complete';
     let address = '/pages/report.html';
     const frame = {
         get src() { return new URL(address, origin).href; },
@@ -92,7 +94,7 @@ function world({ origin = APP } = {}) {
         // what a browser gives: the document of a page of our own address, null for an outside page
         get contentDocument() {
             return page.origin === app.origin
-                ? { readyState: 'complete', location: { href: origin + '/pages/report.html' }, createElement: () => ({}), head: { appendChild() {} } }
+                ? { readyState, location: { href: origin + '/pages/report.html' }, createElement: () => ({}), head: { appendChild() {} } }
                 : null;
         },
         addEventListener: (type, fn) => { if (type === 'load') loads.push(fn); },
@@ -123,7 +125,7 @@ function world({ origin = APP } = {}) {
         CONFIG: { serverUrl: '' },
         Clerk: { session: { getToken: async () => 'pass-' + (++passes) } },
         ModeManager: { clawdbotMode: { sendMessage: (text) => did.push('told the agent: ' + text) } },
-        ActionConsole: { addEntry: (kind, text) => { if (kind === 'error') did.push('noted: ' + text); } },
+        ActionConsole: { addEntry: (kind, text) => { lines.push(text); if (kind === 'error') did.push('noted: ' + text); } },
         AgentActivityChip: { handleTag() {} },
         QuickSettings: {
             refresh: async () => { did.push('agents reloaded'); },
@@ -148,7 +150,7 @@ function world({ origin = APP } = {}) {
     });
     const passesIn = (w) => w.got.filter((m) => m.type === 'auth-token').map((m) => m.token);
     return {
-        app, page, frame, did, notes,
+        app, page, frame, did, notes, lines,
         /** a message to the app; `from` is the window it comes from */
         say: async (from, data, how = {}) => {
             const event = { data, origin: from.origin, source: from.self, ...how };
@@ -159,8 +161,9 @@ function world({ origin = APP } = {}) {
         renew: async () => { for (const t of every) if (t.ms === 50000) await t.fn(); await tick(); },
         /** a link inside the page led away: another page is in the frame, `src` still names ours */
         leave: (to = OUT) => { page.origin = to; },
+        loading: () => { readyState = 'loading'; },
         /** the page in the frame has finished loading */
-        load: () => { for (const fn of loads) fn(); },
+        load: () => { readyState = 'complete'; for (const fn of loads) fn(); },
     };
 }
 
@@ -289,10 +292,23 @@ async function test(name, fn) {
         const say = () => w.app.__canvasAction.dispatchFrom('[CANVAS_ACTION:{"action":"fill","payload":{"phone":"555"}}]');
         say();
         assert.deepStrictEqual(w.page.got.map((m) => m.payload.phone), ['555']);
+        const notDone = (x) => x.lines.filter((line) => line === 'Not done: the page on screen is an outside website.').length;
+        assert.strictEqual(notDone(w), 0);
         w.leave();
         say();
         w.load();
         assert.strictEqual(w.page.got.length, 1, 'an outside page got what was meant for our page');
+        assert.strictEqual(notDone(w), 1, 'the owner is not told that it was not done');
+
+        for (const [origin, got, lines] of [[APP, 1, 0], [OUT, 0, 1]]) {
+            const q = world();
+            q.loading();
+            q.app.__canvasAction.dispatchFrom('[CANVAS_ACTION:{"action":"fill","payload":{}}]');
+            assert.strictEqual(q.page.got.length + notDone(q), 0, 'it waits while the page loads');
+            q.leave(origin);
+            q.load();
+            assert.deepStrictEqual([q.page.got.length, notDone(q)], [got, lines], 'after the wait: ' + origin);
+        }
     });
 
     await test('the server learns how often an outside page is shown, and its domain at most', async () => {
@@ -305,13 +321,15 @@ async function test(name, fn) {
         w.frame.src = OUT + '/letter?name=x';
         loaded(OUT);
         assert.deepStrictEqual(domains(), ['outside.example'], 'the app opened it, so it knows the domain');
+        await w.say(w.page, { hello: 'x' });
         loaded(OUT);
         loaded('https://other.example');
         assert.strictEqual(w.notes.length, 1, 'an outside page that reloads itself or leads on is one visit');
         w.frame.src = '/pages/report.html';
         loaded(APP);
+        await w.say(makeWindow('https://other.example', w.page), { hello: 'x' });
         loaded(OUT);
-        assert.deepStrictEqual(domains().slice(1), ['unknown'], 'a link in our page led there');
+        assert.deepStrictEqual(domains().slice(1), ['unknown'], 'a link in our page led there, and no other window tells its domain');
         w.frame.src = '/pages/report.html';
         loaded(APP);
         w.leave();
@@ -326,7 +344,8 @@ async function test(name, fn) {
     await test('a custom face gets its moods; when it has left for an outside page it gets nothing', async () => {
         const app = makeWindow(APP);
         const face = makeWindow(APP, app);
-        const iframe = { contentWindow: face, setAttribute() {}, get contentDocument() { return face.origin === APP ? {} : null; } };
+        let early = false;      // true: the look at the frame came before the page in it changed
+        const iframe = { contentWindow: face, setAttribute() {}, get contentDocument() { return early || face.origin === APP ? {} : null; } };
         Object.assign(app, {
             window: app, console, document: { createElement: () => iframe },
             requestAnimationFrame: () => 1, cancelAnimationFrame() {},
@@ -334,18 +353,23 @@ async function test(name, fn) {
         vm.createContext(app);
         vm.runInContext(FACE, app);
         app.CustomFaceLoader.start({ classList: { add() {}, remove() {} }, appendChild() {} }, 'robot');
-        const say = (origin) => app.listeners.forEach((fn) => fn({ data: { type: 'face:ready' }, origin, source: face }));
+        const say = (origin, source = face) => app.listeners.forEach((fn) => fn({ data: { type: 'face:ready' }, origin, source }));
         app.console = { log() {} };
         say(OUT);
+        say(APP, makeWindow(APP, app));
         app.CustomFaceLoader.setMood('sad');
-        assert.deepStrictEqual(face.got, [], 'a face counts as ready only when our own page says so');
+        assert.deepStrictEqual(face.got, [], 'a face counts as ready only when our own page in its frame says so');
         say(APP);
         app.CustomFaceLoader.setMood('happy');
         assert.ok(face.got.some((m) => m.type === 'face:mood' && m.mood === 'happy'), 'our own face got no mood');
         const before = face.got.length;
         face.origin = OUT;
         app.CustomFaceLoader.setMood('angry');
+        assert.strictEqual(face.refused.length, 0, 'not even tried: the browser logs an error for each try');
+        early = true;
+        app.CustomFaceLoader.setMood('angry');
         assert.strictEqual(face.got.length, before, 'an outside page got the mood');
+        assert.strictEqual(face.refused.length, 1, 'this case must reach postMessage, or it proves nothing');
     });
 
     // The default pages with a listener of their own take a pass only from the app around them.

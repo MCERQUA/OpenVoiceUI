@@ -99,13 +99,20 @@ connectAiradio();
             // (the page's listener isn't armed yet). Queue + flush on iframe `load`.
             const pending = [];
             let flushHooked = false;
+            // To the open page, if it is one of ours. An outside website gets nothing, and the owner
+            // reads that it was not done (or it looks as if a form had been filled in).
+            const send = (action, payload) => {
+                if (postToCanvasPage({ type: 'canvas-action', action, payload })) return;
+                console.warn('[Canvas] CANVAS_ACTION not sent, an outside page is open:', action);
+                window.ActionConsole?.addEntry?.('system', 'Not done: the page on screen is an outside website.');
+            };
             const flush = () => {
                 const iframe = document.getElementById('canvas-iframe');
                 if (!iframe?.contentWindow) return;
                 while (pending.length > 0) {
                     const a = pending.shift();
                     console.log('[Canvas] CANVAS_ACTION dispatch (flush):', a.action, a.payload);
-                    postToCanvasPage({ type: 'canvas-action', action: a.action, payload: a.payload });
+                    send(a.action, a.payload);
                 }
             };
             const dispatch = (action, payload) => {
@@ -127,7 +134,7 @@ connectAiradio();
                     iframe.addEventListener('load', () => setTimeout(flush, 50));
                 }
                 const doc = (() => { try { return iframe?.contentDocument; } catch { return null; } })();
-                // Ready = an outside page (postToCanvasPage sends it nothing) OR same-origin doc
+                // Ready = an outside page (send() gives it nothing) OR same-origin doc
                 // fully loaded AND not the initial about:blank — a just-created iframe's
                 // blank document reports readyState 'complete', and posting into it loses
                 // the message when the real page loads (caught by the race test 2026-07-02).
@@ -137,9 +144,7 @@ connectAiradio();
                 );
                 if (ready) {
                     console.log('[Canvas] CANVAS_ACTION dispatch:', action, payload);
-                    if (!postToCanvasPage({ type: 'canvas-action', action, payload })) {
-                        console.warn('[Canvas] CANVAS_ACTION not sent, an outside page is open:', action);
-                    }
+                    send(action, payload);
                 } else {
                     console.log('[Canvas] CANVAS_ACTION queued (iframe not ready):', action);
                     pending.push({ action, payload });

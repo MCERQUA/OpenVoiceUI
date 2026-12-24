@@ -39,12 +39,16 @@ setImmediate(() => setImmediate(() => {
 """
 
 
-@pytest.fixture()
-def page():
+def _open(**query):
     from routes.registry import registry_bp
     app = Flask(__name__)
     app.register_blueprint(registry_bp)
-    return app.test_client().get('/registry/checkin', query_string={'return': ODD, 'app': 'a'}).get_data(as_text=True)
+    return app.test_client().get('/registry/checkin', query_string=query).get_data(as_text=True)
+
+
+@pytest.fixture()
+def page():
+    return _open(**{'return': ODD, 'app': 'a'})
 
 
 def _run(page, url_hash):
@@ -65,6 +69,14 @@ def test_nothing_is_written_as_markup(page):
 def test_the_return_address_is_only_a_links_address(page):
     link = _run(page, '')['msg']['kids'][0]
     assert (link['tag'], link['href'], link['text']) == ('a', ODD, 'Complete Check-in on Pinokio')
+
+
+def test_the_way_back_is_a_web_address_or_none():
+    assert '"returnUrl": ""' in _open(**{'return': 'javascript:x()'})
+
+
+def test_no_text_can_end_the_pages_script():
+    assert _open(repo='</script><b>x</b>').count('</script>') == 1
 
 
 def test_the_registrys_answer_is_shown_as_text(page):
