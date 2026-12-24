@@ -36,6 +36,50 @@ function sampleBanner(api, data) {
   return `<div data-sample-banner="true">${demobar('Sample data — preview quotes only. Live business hubs show only your own recorded estimates.')}</div>`;
 }
 
+const amount = n => (n === null || n === undefined ? '—'
+  : n > 0 && n < 0.01 ? 'less than 0.01' : n.toLocaleString('en-US', { maximumFractionDigits: 2 }));
+
+/* What a takeoff measured, one row per surface, with no money in it. On a phone each surface is a small card
+   (app.css .quote-areas); the roles keep it a table for a screen reader there too. */
+function areasTable(areas) {
+  const recorded = areas.some(a => a.recorded_sqft !== null);      // an area that does not say what is taken off is never called net
+  const cell = (label, value, num = true) => `<td role="cell" class="${num ? 'num' : ''}" data-label="${label}">${esc(value)}</td>`;
+  return `<div class="tablewrap quote-areas"><table role="table">
+    <thead role="rowgroup"><tr role="row">
+      <th role="columnheader">Surface</th><th role="columnheader">Material</th><th role="columnheader" class="num">Thickness</th>
+      <th role="columnheader" class="num">Net sq ft</th>${recorded ? '<th role="columnheader" class="num">Area as recorded, sq ft</th>' : ''}<th role="columnheader" class="num">Board feet</th>
+    </tr></thead>
+    <tbody role="rowgroup">${areas.map(a => `<tr role="row">
+      <td role="cell" class="cell-strong">${esc(a.name || 'Unnamed surface')}</td>
+      ${cell('Material', a.material || '—', false)}
+      ${cell('Thickness', a.thickness_in === null ? '—' : `${amount(a.thickness_in)} in`)}
+      ${cell('Net sq ft', amount(a.net_sqft))}
+      ${recorded ? cell('Area as recorded, sq ft', amount(a.recorded_sqft)) : ''}
+      ${cell('Board feet', amount(a.board_feet))}
+    </tr>`).join('')}</tbody>
+  </table></div>`;
+}
+
+/* An estimate without line items that carries measured surfaces. "Not priced yet" is said only when that is known:
+   it is a draft, no amount is recorded in any form, and every line item was loaded. */
+function quantitiesBlock(q, data) {
+  const areas = Array.isArray(q.areas) ? q.areas : [];
+  const unread = q.areas_unread || 0;
+  if (!areas.length && !unread) return { html: '', unpriced: false };
+  const unpriced = q.status === 'draft' && q.amount_recorded === false && !data.line_items_truncated;
+  const missing = !unread ? ''
+    : !areas.length ? 'The measured surfaces on this estimate could not be read.'
+    : unread === 1 ? '1 more surface could not be read and is not in this list.'
+    : `${unread} more surfaces could not be read and are not in this list.`;
+  const html = `<div data-quote-areas>${block({
+    title: unpriced ? 'Quantities, not priced yet' : 'Quantities',
+    icon: 'square_foot',
+    flush: true,
+    body: `${missing ? note(missing, 'warn') : ''}${areas.length ? areasTable(areas) : ''}`
+  })}</div>`;
+  return { html, unpriced };
+}
+
 function truncationNotice(data) {
   if (!data || typeof data !== 'object') return '';
   const parts = [];
@@ -303,6 +347,8 @@ export async function detail({ api, page, params } = {}) {
         note: 'Line items attached to this estimate will appear here.'
       });
 
+  const quantities = lineItems.length ? { html: '', unpriced: false } : quantitiesBlock(q, d);
+
   const metaRows = [
     { icon: 'person', title: 'Customer', meta: q.customer || '—', side: quoteStatusPill(q.status, q.status_label) },
     ...(q.number ? [{ icon: 'tag', title: 'Quote version', meta: q.number }] : []),
@@ -328,14 +374,15 @@ export async function detail({ api, page, params } = {}) {
   <div data-quotes-view="detail" data-quote-id="${esc(q.id)}">
     ${actions ? block({ title: q.status === 'expired' ? 'Expired. Did you follow up?' : 'What happened with this quote?', icon: 'task_alt', body: actions }) : ''}
     ${tiles(summaryTiles)}
-    <div data-quote-line-items>
+    ${quantities.html}
+    ${!quantities.unpriced ? `<div data-quote-line-items>
       ${block({
         title: `Line items (${lineItems.length})`,
         icon: 'receipt_long',
         flush: lineItems.length > 0,
         body: lineItemsBody
       })}
-    </div>
+    </div>` : ''}
     ${block({ title: 'Quote details', icon: 'info', flush: true, body: rows(metaRows) })}
     ${q.notes ? block({ title: 'Notes', icon: 'notes', body: openText(q.notes) }) : ''}
   </div>`;

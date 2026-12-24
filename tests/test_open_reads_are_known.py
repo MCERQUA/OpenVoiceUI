@@ -49,7 +49,6 @@ OPEN = {
     '/api/icons/library': 'shared icon list',
     '/api/icons/library/<name>.svg': 'one shared icon',
     '/api/icons/library/search': 'shared icon list',
-    '/api/maps/config': 'map key that is public by design; where it works is limited at the provider',
     '/api/music': 'without a sign-in only the shared song lists and the newest song (_PUBLIC_READ_ACTIONS)',
     '/api/music/bandcamp/resolve': 'title and picture of a public song, asked for on bandcamp addresses only',
     '/api/music/soundcloud/resolve': 'title and picture of a public song, asked for at soundcloud only',

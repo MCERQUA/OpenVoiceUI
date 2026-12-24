@@ -1898,7 +1898,8 @@ def push_app_control(user_id, push_id, text, speak=True, timeout=5.0):
     window = (seen or mine)[-1][1]
     tag = re.compile(r"\[[A-Z_]+(?::[^\[\]]*)?\]")
     tags = "".join(tag.findall(text))
-    words = re.sub(r"\s+", " ", tag.sub(" ", text)).strip()
+    # what is left is shown and spoken, so nothing in it may look like a tag to the window, in any spelling
+    words = re.sub(r"\s+", " ", re.sub(r"(?i)\[[a-z_]+(?::[^\]]*)?\]", " ", text)).strip()
 
     def ask(frame):
         answers = queue.Queue()
