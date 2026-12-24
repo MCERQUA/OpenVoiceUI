@@ -6121,6 +6121,8 @@ connectAiradio();
                                         ActionConsole.addEntry('tts', `Playing TTS (TTS: ${data.timing?.tts_ms}ms)`);
                                         AgentActivityChip.show('🔊', 'Speaking...');
                                         this._clearTTSErrorBanner();
+                                        // The text is not complete yet, but the microphone can open before it is.
+                                        if (!turn.over && streamingText.trim()) this._said = stripCanvasTags(this.stripReasoningTokens(streamingText));
                                         this.playAudio(data.audio, data.audio_format || 'wav', data.sample_rate || 24000);
                                     } else {
                                         console.warn('No audio in TTS response');

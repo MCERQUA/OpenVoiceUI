@@ -392,6 +392,8 @@ check('Listen mode writes on under whatever is in front: the bar says so, and on
         await a.step((w) => w.ModeSelector.select('normal'));
         assert.ok(!says(), 'it is over');
         assert.equal(a.front(), other);
+        await a.step(PANELS.agents[0]);
+        assert.deepEqual([a.front(), says()], ['agents', false], 'two things, and it does not listen');
     }
 });
 

@@ -47,7 +47,7 @@ check('one in four words may be misheard, not one in three', () => {
 check('an answer is the person, also when it takes up the words of the question', () => {
     for (const heard of ['yes please', 'yes', 'no', 'oak street', 'send it to oak street', 'yes send the estimate to oak street today',
         'no do not send the estimate to oak street today', 'send the estimate to oak street today please', 'send the estimate to oak street instead',
-        'send the estimate to oak street today and call bob', 'good morning', 'send it tomorrow']) assert.ok(!isOwnVoice(heard, Q, 600, 1000), heard);
+        'send the estimate to oak street today and call bob', 'send the estimate to oak street today at noon', 'good morning', 'send it tomorrow']) assert.ok(!isOwnVoice(heard, Q, 600, 1000), heard);
 });
 
 check('nobody says seven words in a second: what comes later is the person, word for word', () => {
@@ -264,6 +264,11 @@ check('a longer voice, then silent work: the microphone opens as soon as the lou
         const after = r.app.now() - r.overAt;
         assert.ok(!r.voice && after >= 300 && after < 450, `${name}: ${r.voice ? 'in the middle of the voice' : after + ' ms after it'}`);
         assert.strictEqual(r.openWhileVoice, 0, name);
+        r.burst('oak street today');                           // the end of that voice, written down late
+        await r.app.advance(3000);
+        r.says('call bob instead');
+        await r.app.advance(3000);
+        assert.deepStrictEqual(handedOver(r), ['call bob instead'], name);
     }
 });
 
@@ -280,10 +285,24 @@ check('the answer goes on after five seconds: the microphone stays shut in betwe
     }
 });
 
-check('the next piece of the voice fails while the assistant works on: he is heard at once', async () => {
-    const r = await works(2, { then: [5000, { type: 'tts_error' }] });
-    const ms = await untilOpen(r);
-    assert.ok(ms <= 5100, `open after ${ms} ms`);
+check('something fails after the first piece, or that one cannot be played, while the assistant works on: he is heard at once', async () => {
+    for (const type of ['tts_error', 'no_audio', 'error']) for (const seconds of [2, 'broken']) {
+        const r = seconds === 2 ? await works(2, { then: [5000, { type }] }) : room();
+        if (seconds !== 2) {
+            r.app.answers = [[250, { type: 'delta', text: Q }, sound(seconds), 5000, { type }, 120000, 'end']];
+            await r.call(300);
+        }
+        const ms = await untilOpen(r);
+        assert.ok(ms <= 5100, `${type}, ${seconds}: open after ${ms} ms`);
+    }
+});
+
+check('the sound system is interrupted in the middle of a long voice, by a phone call: he does not wait for the end of it', async () => {
+    const r = await works(60);
+    await r.app.advance(5000);
+    r.cm._audioCtx.state = 'interrupted';
+    const ms = 5000 + await untilOpen(r);
+    assert.ok(ms <= 20000, `open after ${ms} ms`);
 });
 
 check('the voice was over long before the microphone opened: his words are his, also when they are its last ones', async () => {
@@ -292,6 +311,11 @@ check('the voice was over long before the microphone opened: his words are his, 
     r.says('oak street today');
     await r.app.advance(4000);
     assert.deepStrictEqual(handedOver(r), ['oak street today']);
+    const silent = await works(2, { noEnd: true });            // the voice never says that it is over
+    await untilOpen(silent);
+    silent.says('today');
+    await silent.app.advance(4000);
+    assert.deepStrictEqual(handedOver(silent), ['today']);
     const late = room();                                       // the answer is closed five seconds after the voice
     late.app.answers = [[250, { type: 'delta', text: Q }, sound(1), 6000, { type: 'text_done', response: Q }, 'end'], late.answer(['Okay.', 0.5])];
     await late.call(1000);

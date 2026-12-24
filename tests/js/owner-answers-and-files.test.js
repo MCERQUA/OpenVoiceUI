@@ -360,6 +360,15 @@ check('"too large" says how large is allowed, before a single byte is sent, and 
     assert.equal(eval(/^_MAX_UPLOAD_BYTES = ([\d* ]+)$/m.exec(py('routes', 'static_files.py'))[1]), app.w.OwnerNotice.MAX_UPLOAD_MB * 1024 * 1024);
     assert.equal(/^ANON_MAX_FILE_BYTES = (\d+) \* MB$/m.exec(py('services', 'upload_gate.py'))[1], String(app.w.OwnerNotice.SIGNED_OUT_MB));
 });
+check('a kind of file that is not taken: he reads it before he taps Send, and nobody tells him to try again', async () => {
+    const app = withUploads([415]), chip = () => app.doc.getElementById('tp-file-status').textContent;
+    app.w.TranscriptPanel._stageFile(file('setup.exe'));
+    await app.settle();
+    const why = 'setup.exe was not sent. The app does not take files of this kind.';
+    assert.deepEqual([app.notes(), chip()], [[why + ' Tap the cross to remove it.'], 'Cannot be sent']);
+    await app.send('Look');
+    assert.deepEqual([app.notes(), chip()], [[why], 'Cannot be sent']);
+});
 check('signed out meanwhile: he reads the limit that counts then, and the file is not called too large for good', async () => {
     const app = withUploads([[413, 'anon_too_large'], [413, 'anon_too_large'], result('site.mov')]);
     app.w.TranscriptPanel._stageFile(file('site.mov', 40 * 1024 * 1024, 'video/quicktime'));

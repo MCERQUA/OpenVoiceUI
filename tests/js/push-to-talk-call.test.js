@@ -215,8 +215,9 @@ check('the voice does not cut in while he holds: it waits, and sounds when he sa
 });
 
 // A profile without interruption_enabled: he cannot cut the voice off. The answer comes in two pieces with five seconds
-// between them; he presses ms after the end of the first one (before it: a negative number) and holds for five seconds.
-const heldInPause = async ({ ptt = false, pcm, words, ms = 700, heard }) => {
+// between them; he presses ms after the end of the first one (before it: a negative number) and holds until the next one
+// is there.
+const heldInPause = async ({ ptt = false, pcm, words, ms = 700, hold = 5200, heard }) => {
     const r = await inCall({ ptt });
     r.w._interruptionEnabled = false;
     r.app.answers = [[250, { type: 'delta', text: 'Let me look that up. ' }, sound(2, pcm), 6500, sound(1.5, pcm),
@@ -226,7 +227,7 @@ const heldInPause = async ({ ptt = false, pcm, words, ms = 700, heard }) => {
     await r.app.advance(2000 + ms);
     r.voices = r.overs;
     if (heard) r.later(() => r.burst(heard), 300);
-    await r.hold(words, 5200);
+    await r.hold(words, hold);
     return r;
 };
 check('he may not cut the voice off, and holds in the pause before its next piece: the rest is spoken, his words go out after it, and he is heard', async () => {
@@ -255,9 +256,11 @@ check('he may not cut the voice off, and holds while it sounds: his words go out
         await voice.app.advance(7000);
         assert.deepStrictEqual(voice.app.sent(), ['what does it cost']);
         assert.ok(await voice.alive());
-        const again = await heldInPause({ pcm, words: 'look that up' });       // the voice was over before he pressed
-        await again.app.advance(7000);
-        assert.deepStrictEqual(again.app.sent(), ['what does it cost', 'look that up']);
+        for (const [ms, words, hold] of [[100, 'up', 900], [700, 'look that up']]) {      // the voice was over before he pressed
+            const again = await heldInPause({ pcm, ms, words, hold });
+            await again.app.advance(11000);
+            assert.deepStrictEqual(again.app.sent(), ['what does it cost', words], `${ms} ms after the voice`);
+        }
     }
 });
 

@@ -73,7 +73,10 @@ function room({ lag = 0, stopLag = 300, finals = true, short = false, ...opts } 
         get currentTime() { return now() / 1000; }
         async resume() {}
         createAnalyser() { return { connect() {}, frequencyBinCount: 4 }; }
-        decodeAudioData(bytes, ok) { ok({ duration: Number(Buffer.from(bytes).toString()) }); }
+        decodeAudioData(bytes, ok, no) {
+            const duration = Number(Buffer.from(bytes).toString());
+            if (duration > 0) ok({ duration }); else no(new Error('no piece of a voice'));
+        }
         createBuffer(channels, samples, rate) { return { duration: samples / rate, getChannelData: () => new Float32Array(samples) }; }
         createBufferSource() {
             const over = () => { s.done = true; r.voice--; app.w.clearTimeout(s.timer); if (!r.voice) { r.overs++; r.overAt = now(); } };
