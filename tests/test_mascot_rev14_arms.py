@@ -235,6 +235,8 @@ def test_he_has_thumbs(runs):
         return sorted(x for f in r["joints"] for x, tip in zip(f["thumb"], f["tip"]) if tip[2] < 4)
 
     new, old = spread(runs["dances", True]), spread(runs["dances", False])
+    n = 2 * len(runs["dances", True]["joints"])
+    assert len(new) > 0.4 * n and len(old) > 0.4 * n, ("too few hands left to say anything", len(new), len(old), n)
     assert new[len(new) // 10] > 0.2 and new[len(new) // 2] > 2.0, (new[len(new) // 10], new[len(new) // 2])
     assert old[len(old) // 2] < 0.5, ("control: before, it lay in his palm", old[len(old) // 2])
 

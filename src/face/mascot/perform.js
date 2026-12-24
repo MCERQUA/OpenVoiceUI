@@ -234,7 +234,7 @@ export class Performer {
     const t = now.sec + LEAD; this.t = t;
     if (!this.plan && !this.held) this._listen(dt, now, voice, t);
     const w = this.want(t); this.n++;      // (the words may arrive in the middle of a line, and the song may jump: he always takes about 0.3 s to come in or go)
-    this.w = this.held ? w : this.plan ? this.w + clamp(w - this.w, -4 * dt, 4 * dt) : this.w + (w - this.w) * Math.min(1, dt * 4); if (this.w < 0.003) this.w = 0; return this.w;
+    this.w = this.held ? (this.n < 3 ? w : Math.min(w, this.w + 4 * dt)) : this.plan ? this.w + clamp(w - this.w, -4 * dt, 4 * dt) : this.w + (w - this.w) * Math.min(1, dt * 4); if (this.w < 0.003) this.w = 0; return this.w;
   }
 
   /** no word timings: strokes on the audible voice's own accents. It claims a voice only when the cue sheet hears one and nobody else leads. */
@@ -309,14 +309,14 @@ export class Performer {
     const away = !go ? 0 : t < e.h - drop ? 1 : Math.max(0, stroke(t, e.h, e.T, drop, N.soft)), pre = N.pre, pul = N.pul || this.zeroHand; let P = 0;
     for (let i = 0; i < E.pul.length; i++) { const q = E.pul[i], g = 0.26, x = (t - q.t + g) / g; if (q.t > E.h + 0.1 && x > 0 && x < 1) P = Math.max(P, (x < 0.6 ? sm(x / 0.6) : 1 - Math.pow((x - 0.6) / 0.4, 2)) * q.a); }
     if (N.pair) {
-      const r = T.pair = this.two; r.s = N.pair; r.in = Math.min(0.24, lead * 0.6); r.m = 0; r.lag[0] = r.lag[1] = 0; r.open[0] = r.open[1] = pre[0] * away * E.k; if (!N.claps) return;
+      const r = T.pair = this.two; r.s = N.pair; r.id = E.h; r.left = E.h - t; r.in = Math.min(0.24, lead * 0.6); r.m = 0; r.lag[0] = r.lag[1] = 0; r.open[0] = r.open[1] = pre[0] * away * E.k; if (!N.claps) return;
       // the word is the first clap; the others fall on the beats while the sign is held
       const x = t - E.h, i = Math.round(c.bt), y = (c.bt - i) * c.spb, more = x > 0 && t - y > E.h + 0.28, P1 = Math.max(0.5, c.spb), open = Math.min(clapOpen(x, P1, 0.8), more ? clapOpen(y, c.spb, 0.4) : 9), l = more && Math.abs(y) < Math.abs(x) ? clapLag(y, c.spb) : clapLag(x, P1), h = E.m > 0 ? 0 : 1;
       r.m = E.m; r.open[h] = N.claps * open; r.open[1 - h] = N.claps * 0.3 * open; r.lag[h] = l; r.lag[1 - h] = l * 0.35; return;
     }
     for (let i = 0; i < 2; i++) {
       const lead1 = (i === 0) === E.m > 0, s = lead1 ? N.on.a : N.on.b; if (!s) continue; const r = T.hands[i] = this.recs[i], f = lead1 ? pre : N.preB || pre;
-      r.s = s; r.in = Math.min(0.24, lead * 0.6); for (let j = 0; j < 3; j++) r.d[j] = f[j] * away * E.k + pul[j] * P;
+      r.s = s; r.id = E.h; r.left = E.h - t; r.in = Math.min(0.24, lead * 0.6); for (let j = 0; j < 3; j++) r.d[j] = f[j] * away * E.k + pul[j] * P;
     }
   }
   /** engine.js: after the body is posed, the real finger shapes. P = the pose that was applied, w = how much of it is the dance */

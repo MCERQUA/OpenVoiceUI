@@ -108,6 +108,11 @@ if (sc.hulls) {
 const dance = new MusicDance();
 const body = dance.choreo ? new BodyLayer(rig) : null, touch = body && !sc.bare && !sc.noArms ? new ContactLayer(rig, body) : null, arms = body && !sc.bare && !sc.noArms ? new ArmLayer(rig) : null;
 const grips = arms && GripLayer && !sc.noGrips ? new GripLayer(rig, arms) : null; if (touch && arms) { touch.limits = arms; rig.grips = grips; }
+// controls: the hand-over rule (contact.js) with one part of it taken away
+if (touch && sc.without === 'contact') sc.noContact = true;
+if (touch && sc.without === 'holder') { const f = touch._holder.bind(touch); touch._holder = (a, kind, rec, dt, w) => { if (a.hk !== kind) { a.hk = kind; a.own = rec; a.what = rec && rec.s || null; a.id = rec && rec.id || 0; } f(a, kind, rec, dt, w); }; }
+if (touch && sc.without === 'word') { const f = touch._holder.bind(touch); touch._holder = (a, kind, rec, dt, w) => { if (rec) a.id = rec.id || 0; f(a, kind, rec, dt, w); }; }
+if (touch && sc.without === 'clock') touch._drop = () => {};
 if (sc.weights) {      // the helper bones' share of the skin
   const w = out0.weights = { verts: 0, worst_sum: 0, shared: 0, bad_index: 0 };
   model.traverse((m) => { if (!m.isSkinnedMesh) return; const I = m.geometry.attributes.skinIndex, W = m.geometry.attributes.skinWeight, B = m.skeleton.bones; for (let i = 0; i < I.count; i++) { let t = 0, h = false; for (let k = 0; k < 4; k++) { const x = W.getComponent(i, k), b = B[I.getComponent(i, k)]; t += x; if (!b) w.bad_index++; else if (x > 0 && /Turn\d$/.test(b.name)) h = true; } w.verts++; if (h) w.shared++; w.worst_sum = Math.max(w.worst_sum, Math.abs(t - 1)); } });
@@ -116,8 +121,8 @@ if (sc.weights) {      // the helper bones' share of the skin
 const HINGE = Object.fromEntries(['Left', 'Right'].map((s) => { const f = new T.Vector3(0, 1, 0).applyQuaternion(bones[s + 'ForeArm'].quaternion.clone()); const m = []; model.traverse((o) => { if (o.isSkinnedMesh && !m.length && o.skeleton.bones.includes(bones[s + 'Arm'])) m.push(o.skeleton); }); const k = m[0], a = k.boneInverses[k.bones.indexOf(bones[s + 'Arm'])], b = k.boneInverses[k.bones.indexOf(bones[s + 'ForeArm'])], q = new T.Quaternion(); a.clone().multiply(b.clone().invert()).decompose(new T.Vector3(), q, new T.Vector3()); f.set(0, 1, 0).applyQuaternion(q); return [s, new T.Vector3(0, 1, 0).cross(f).normalize()]; }));
 const LAST = {};
 // the same pose solved by a layer that remembers nothing: degrees between its hand and the one shown
-function fresh() { return arms.arms.map((a) => { if (a.firm > 0) return 0;      // (a hand contact.js holds on something is where that puts it)
-  const sv = [a.up, a.lo, a.hd, a.th, a.u0, a.u1, a.u2, a.f1, a.f2].map((b) => [b, b.quaternion.clone()]), st = { roll: a.roll, at: a.at, live: a.live, stats: { ...a.stats } }; for (const [b, q] of before[a.s]) b.quaternion.copy(q); a.up.updateMatrixWorld(true); a.live = false; a.roll = 0; if (a.firm) a.firm = 0; arms.arm(a, 0); const t = a.stats.twist; Object.assign(a, st); for (const [b, q] of sv) b.quaternion.copy(q); a.up.updateMatrixWorld(true); return Math.abs(t - a.stats.twist); }); }
+function fresh() { return arms.arms.map((a) => {      // (how firmly contact.js holds the hand is part of the question, not a memory)
+  const sv = [a.up, a.lo, a.hd, a.th, a.u0, a.u1, a.u2, a.f1, a.f2].map((b) => [b, b.quaternion.clone()]), st = { roll: a.roll, at: a.at, live: a.live, stats: { ...a.stats } }; for (const [b, q] of before[a.s]) b.quaternion.copy(q); a.up.updateMatrixWorld(true); a.live = false; a.roll = 0; arms.arm(a, 0); const t = a.stats.twist; Object.assign(a, st); for (const [b, q] of sv) b.quaternion.copy(q); a.up.updateMatrixWorld(true); return Math.abs(t - a.stats.twist); }); }
 const before = {};
 function readArms() {
   const D = 180 / Math.PI, at = (n) => new T.Vector3().setFromMatrixPosition(bones[n].matrixWorld), o = { wrist: [], turn: [], hinge: [], thumb: [], tuck: arms ? arms.arms.map((a) => +(a.tuck || 0).toFixed(4)) : [], tip: [], past: [] };
@@ -147,6 +152,7 @@ globalThis.window = { __musicTelemetry: tel };
 let seed = 1234567; Math.random = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
 
 const FPS = sc.fps || 30, dt = 1 / FPS, lead = Math.round(sc.lead * FPS), meas = Math.round(sc.seconds * FPS);
+const SHOT = { on: '', to: '', w: 0 };
 const names = ['Hips', 'Spine', 'Spine1', 'Spine2', 'Neck', 'Head', 'LeftShoulder', 'RightShoulder', 'LeftArm', 'RightArm', 'LeftForeArm', 'RightForeArm', 'LeftHand', 'RightHand',
   'LeftUpLeg', 'RightUpLeg', 'LeftLeg', 'RightLeg', 'LeftFoot', 'RightFoot', 'LeftToeBase', 'RightToeBase', 'LeftToe_End', 'RightToe_End'];
 const out = { pos: Object.fromEntries(names.map((n) => [n, []])), capture: [], weight: [], rate: [], loopw: [], active: [], headYaw: [], headPitch: [], style: '' };
@@ -171,7 +177,7 @@ const readLegs = () => ['Left', 'Right'].map((s) => {
   return [+low.toFixed(2), knee.length() > 0.03 ? off(bones[s + 'UpLeg'], R.thigh, h, kn) : null, knee.length() > 0.03 ? off(bones[s + 'Leg'], R.shin, kn, a) : null, +slid.toFixed(2), knee.length() > 0.03 ? Math.round(apart) : null];
 });
 for (let k = 0; k < lead + meas; k++) {
-  for (const ev of sc.events || []) if (ev.at === k) { Object.assign(tel, ev.set || {}); if (ev.force !== undefined) dance.choreo.force(ev.force); }
+  for (const ev of sc.events || []) if (ev.at === k) { Object.assign(tel, ev.set || {}); if (ev.force !== undefined) dance.choreo.force(ev.force); if (ev.shot !== undefined) SHOT.to = ev.shot || ''; }
   const t = k * dt; tel.currentTime = (sc.start ?? 10) + t; const b = Math.floor(t * sc.bpm / 60); tel.isBeat = b !== lastBeat; if (tel.isBeat) { tel.beatCount = b + 1; lastBeat = b; }
   if (k === 1 && (sc.lyrics || sc.cues)) await new Promise((r) => setTimeout(r, 30));      // the two files arrive
   dance.step(dt, voiceAt.some(([a, b]) => k >= a && k < b), rig);
@@ -179,6 +185,8 @@ for (let k = 0; k < lead + meas; k++) {
   for (const [bn, q] of clipPose) bn.quaternion.copy(q);   // engine.js: the joints the pose layer writes go back to last frame's clip pose,
   if (body) bones.Hips.position.copy(hipClip);
   if (sc.shot) { tel.active = false; const a = rig.oneShot || (rig.oneShot = mixer.clipAction(clips.get(sc.shot)).setLoop(T.LoopOnce, 1)); a.clampWhenFinished = true; if (k === lead) a.reset().play(); const s = (k - lead) * dt, D = a.getClip().duration, w = k < lead ? 0 : Math.max(0, Math.min(1, s / 0.35, (D - s) / 0.35)); a.setEffectiveWeight(w); loop.setEffectiveWeight(1 - w); }
+  // gestures that come and go in between, as engine.js fades them: { at, shot: clip } and { at, shot: null }
+  if (SHOT.on || SHOT.to) { if (SHOT.to && SHOT.to !== SHOT.on) { if (rig.oneShot) rig.oneShot.stop(); SHOT.on = SHOT.to; rig.oneShot = mixer.clipAction(clips.get(SHOT.on)).setLoop(T.LoopRepeat); rig.oneShot.reset().play(); } SHOT.w = Math.max(0, Math.min(1, SHOT.w + (SHOT.to ? dt : -dt) / (sc.fade || 0.35))); rig.oneShot.setEffectiveWeight(SHOT.w); loop.setEffectiveWeight((1 - (rig.cap ? rig.cap.e : 0)) * (1 - SHOT.w)); if (!SHOT.w && !SHOT.to) { rig.oneShot.stop(); rig.oneShot = null; SHOT.on = ''; } }
   mixer.update(dt); hipClip.copy(bones.Hips.position);                      // then the clip, then the layer again
   for (const [bn, q] of clipPose) q.copy(bn.quaternion);
   model.updateMatrixWorld(true); modelInv.copy(model.matrixWorld).invert();
@@ -187,7 +195,7 @@ for (let k = 0; k < lead + meas; k++) {
     if (!sc.bare) body.apply(P, dt, { clip: rig.cap && rig.cap.e > 0.002 && rig.cap.cur ? rig.cap.cur.getClip().name : '', fading: (lw > 0.02 && lw < 0.98) || !!(rig.cap && rig.cap.cur && rig.cap.changing), arms: 1, calm: dance.danceW * (sc.calm ?? dance.calm ?? 0) });
     if (!sc.bare && dance.performer) dance.performer.applyFingers(body, P, dance.danceW);
     if (sc.look) { rig.rot(bones.Head, Y, sc.look[0] * Math.PI / 180); rig.rot(bones.Head, X, sc.look[1] * Math.PI / 180); }      // the head turned and nodded by so much on top (deg)
-    if (arms) { model.updateMatrixWorld(true); if (sc.fresh) for (const a of arms.arms) before[a.s] = [a.up, a.lo, a.hd, a.th].map((b) => [b, b.quaternion.clone()]); const cw = rig.oneShot ? rig.oneShot.getEffectiveWeight() : 0; if (grips) grips.apply(sc.shot || '', cw, dt); if (touch && !sc.noContact) touch.apply(dt, { clip: sc.shot || '', weight: cw, flat: P.flat, clap: P.clap, touch: dance.danceW * (1 - cw) > 0.5 ? dance.touch : null }); arms.update(dt); if (touch && !sc.noContact) for (let i = 0; i < 4 && touch.settle(i); i++) arms.update(0, true); if (sc.fingers) { model.updateMatrixWorld(true); (out.fingers || (out.fingers = [])).push(readFingers()); } if (sc.contact) { const m = touch.measure(); (out.touch || (out.touch = [])).push({ palms: +(m.palms * 100).toFixed(2), hip: m.hip.map((x) => +(x * 100).toFixed(2)), pair: +m.pair.toFixed(3), hipW: m.hipW.map((x) => +x.toFixed(3)), clap: +(P.clap || 0).toFixed(3) }); } if (sc.twice) arms.update(0, true); if (sc.fresh) (out.fresh || (out.fresh = [])).push(fresh()); }
+    if (arms) { model.updateMatrixWorld(true); const cw = rig.oneShot ? rig.oneShot.getEffectiveWeight() : 0; if (grips) grips.apply(sc.shot || SHOT.on, cw, dt); if (touch && !sc.noContact) touch.apply(dt, { clip: sc.shot || SHOT.on, weight: cw, flat: P.flat, clap: P.clap, touch: dance.danceW * (1 - cw) > 0.5 ? dance.touch : null }); if (sc.fresh) for (const a of arms.arms) before[a.s] = [a.up, a.lo, a.hd, a.th].map((b) => [b, b.quaternion.clone()]); arms.update(dt); if (sc.fresh) (out.fresh || (out.fresh = [])).push(fresh()); if (touch && !sc.noContact) for (let i = 0; i < 4 && touch.settle(i); i++) arms.update(0, true); if (touch && !sc.noContact && touch.shown) touch.shown(dt); if (sc.hands && touch) { model.updateMatrixWorld(true); (out.hands || (out.hands = [])).push([touch.arms.map((a) => { const p = new T.Vector3().setFromMatrixPosition(a.hd.matrixWorld).applyMatrix4(modelInv), q = new T.Vector3().setFromMatrixPosition(a.tip.matrixWorld).applyMatrix4(modelInv); return [p.x, p.y, p.z, q.x, q.y, q.z].map((x) => +(x * 100).toFixed(2)); }), touch.arms.map((a) => a.kind), touch.arms.map((a) => +a.t.toFixed(3)), +touch.pr.t.toFixed(3)]); } if (sc.fingers) { model.updateMatrixWorld(true); (out.fingers || (out.fingers = [])).push(readFingers()); } if (sc.contact) { const m = touch.measure(); (out.touch || (out.touch = [])).push({ palms: +(m.palms * 100).toFixed(2), hip: m.hip.map((x) => +(x * 100).toFixed(2)), pair: +m.pair.toFixed(3), hipW: m.hipW.map((x) => +x.toFixed(3)), clap: +(P.clap || 0).toFixed(3) }); } if (sc.twice) arms.update(0, true); }
     if (sc.arms) { model.updateMatrixWorld(true); (out.joints || (out.joints = [])).push(readArms()); }
     if (sc.arms && dance.performer) { const Q = dance.performer, c = Q.cur; (out.sign || (out.sign = [])).push(c && dance.choreo.pw > 0.5 ? [c.g, c.m, +(Q.t - c.h).toFixed(3)] : null); }      // the sign, the hand that leads it (+1 left), seconds since it landed
     (out.move || (out.move = [])).push(dance.choreo.move);

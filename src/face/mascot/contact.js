@@ -45,7 +45,10 @@ export const PARTS = {
   middleTip: { joint: 'Middle3', dir: [0, 1, 0] }, middlePad: { joint: 'Middle3', dir: [0, 0.5, 1] }, fist: { joint: 'Index2', dir: [1, 0, 0] },
 };
 /** the way in and out of a touch (s); and from one touch to the next */
-const REACH = 0.24, CHANGE = 0.24;
+const REACH = 0.24;
+/** Whenever a hand gets another holder or another target (nobody, touch, pair, hip, the other palm, the next word), it goes on from where it IS, and what is left of the old place
+ *  runs out: s0..s1 seconds, by how far (m/s) and how much it has to turn (rad/s) */
+const EASE = { s0: 0.14, s1: 0.3, v: 2.1, w: 16 };
 /** and never faster than an arm goes: metres per second, on average over the way */
 const PACE = 1.9;
 const Y0 = 0.78, DY = 0.03, NY = 25, NA = 24;
@@ -78,7 +81,10 @@ export class ContactLayer {
     // the skin of the palm, in the hand's own frame
     this.arms = SIDES.map((s, i) => { let z = 0.02, z2 = 0.02; for (const a of hand[i]) { if (Math.abs(a[0]) < 0.025 && a[1] > 0.06 && a[1] < 0.1) z = Math.max(z, a[2]); if (Math.abs(a[0]) < 0.04 && a[1] > 0.03 && a[1] < 0.1) z2 = Math.max(z2, a[2]); } z2 -= 0.002;      // z2: the ball of the thumb, the highest place of a palm; it gives a little
       return { s, i, k: 0, sg: i ? -1 : 1, up: B[s + 'Arm'], lo: B[s + 'ForeArm'], hd: B[s + 'Hand'], tip: B[s + 'HandMiddle3'] || B[s + 'Hand'], palm: new Vector3(0, 0.08, z), ball: new Vector3(0, 0.08, z2), w: 0, goal: new Vector3(), pull: 0,
-      hold: new Vector3(), far: 0, from: new Vector3(), kind: '', was: '', parts: {}, r: null, t: 0, c: 1, seen: false, gW: new Vector3(), gQ: new Quaternion(), oW: new Vector3(), oQ: new Quaternion(), phi: 0 }; });
+      hold: new Vector3(), far: 0, from: new Vector3(), kind: '', was: '', parts: {}, r: null, t: 0, gW: new Vector3(), gQ: new Quaternion(), phi: 0,
+      // its way from one holder to the next: hk own what id = whose it is; sW sQ sE = wrist, turn and elbow as last shown (chest axes), pW the frame before; dW dQ dE = what is left of that; e of T seconds, go = the speed it leaves with, rest = 1..0 what is left of the old place
+      rec: null, own: null, what: null, hk: '', id: 0, pp: 0, rel: new Quaternion(), seen: false, begun: false, fresh: false, sW: new Vector3(), pW: new Vector3(), sQ: new Quaternion(), sE: new Vector3(), dW: new Vector3(), dQ: new Quaternion(), dE: new Vector3(), e: 0, T: 1, go: 0, rest: 0, ef: 0, turn: new Quaternion(), add: new Vector3(),
+      joints: FINGERS.concat('Thumb').flatMap((f) => [1, 2, 3].map((j) => B[s + 'Hand' + f + j])).filter(Boolean).map((b) => ({ b, s: b.quaternion.clone(), d: new Quaternion() })) }; });
     this.pr = { r: null, t: 0, far: 0, C: new Vector3(), ax: new Vector3(), f: new Vector3() }; this.chestRest = rig.mquat(B.Spine2, new Quaternion()).invert();
     this._places(); this.ok = true;
   }
@@ -160,19 +166,24 @@ export class ContactLayer {
     this.body.chain(a.up, a.lo, a.hd, p, pole);
     rig.rotateInChar(a.hd, this.q[5].copy(Q).multiply(rig.mquat(a.hd, this.q[4]).invert())); a.up.updateMatrixWorld(true);
   }
+  /** the hand turned by w of the way from the pose to a.gQ. Half a turn apart the short way flips from one side to the other: once on its way it keeps the way round */
+  _turn(a, w) {
+    const q = this.rig.mquat(a.hd, this.q[3]), R = this.q[4].copy(q).invert().premultiply(a.gQ), o = a.rel; if (a.was === a.hk && !a.fresh && a.pp > 0.002 ? R.x * o.x + R.y * o.y + R.z * o.z + R.w * o.w < 0 : R.w < 0) R.set(-R.x, -R.y, -R.z, -R.w); o.copy(R);
+    const n = Math.hypot(R.x, R.y, R.z); return n < 1e-6 ? q : q.premultiply(this.q[5].setFromAxisAngle(this.v[22].set(R.x / n, R.y / n, R.z / n), 2 * Math.atan2(n, R.w) * w));
+  }
   /** one hand on its place. r: null, or the touch that is wanted now */
   _touch(a, r, dt) {
     const rig = this.rig, dl = dt > 0 ? dt : 9, on = r && r.w > 0.5 && this.spots[r.s.at];
-    if (on) { if (a.r && a.r !== r.s && a.t > 0.3) { a.c = 0; a.oW.copy(a.gW); a.oQ.copy(a.gQ); } a.r = r.s; a.rec = r; }
-    a.t = clamp(a.t + (on ? dl / Math.max(r.in || REACH, a.far / PACE) : -dl / Math.max((a.rec && a.rec.out) || REACH, a.far / PACE)), 0, 1); a.c = Math.min(1, a.c + dl / CHANGE); if (a.t <= 0 || !a.r) { a.r = null; a.far = 0; return; }
-    const w = sstep(a.t, 0, 1), s = a.r; if (s.grip && rig.grips) rig.grips.put(a.i, s.grip, w); a.hd.updateMatrixWorld(true);
-    this._place(a, a.rec); const c = sstep(a.c, 0, 1); if (c < 1) { a.gW.lerp(a.oW, 1 - c); a.gQ.slerp(a.oQ, 1 - c); }
-    this._part(a, s.part, a.from); const to = this.v[15].copy(rig.mpos(a.hd, this.v[23])); a.far = to.distanceTo(a.gW); to.lerp(a.gW, w); const q = rig.mquat(a.hd, this.q[3]).slerp(a.gQ, w);
+    if (on) { if (!a.r && a.hk === 'pair') a.t = a.pp; a.r = r.s; a.rec = r; }      // (a hand that was held stays held, and _ease brings it over)
+    a.t = clamp(a.t + (on ? dl / Math.max(r.in || REACH, a.far / PACE) : -dl / Math.max((a.rec && a.rec.out) || REACH, a.far / PACE)), 0, 1); if (a.t <= 0 || !a.r) { a.r = null; a.far = 0; return; }
+    const w = sstep(a.t, 0, 1), s = a.r; if (s.grip && rig.grips) rig.grips.put(a.i, s.grip, w); this._holder(a, 'touch', a.rec, dt, w); a.hd.updateMatrixWorld(true);
+    this._place(a, a.rec);
+    this._part(a, s.part, a.from); const to = this.v[15].copy(rig.mpos(a.hd, this.v[23])); a.far = to.distanceTo(a.gW); to.lerp(a.gW, w); const q = this._turn(a, w);
     this._solve(a, to, q, s.el === undefined ? 0.4 : s.el, dt, w); a.pull = w; a.kind = 'touch';
   }
   /** both hands on each other. r.s: { at, off, f, tilt, cross, grip, heel: how far the fingertips lean to the other hand (deg), on: the point of the hand that lies on the other one (cm) };  r.open: how far each hand is still away (m);  r.lag: its wrist (deg);  r.m: the hand that strikes (+1 left, 0 none) */
   _pair(r, dt) {
-    const p = this.pr, v = this.v, rig = this.rig, dl = dt > 0 ? dt : 9, on = r && r.w > 0.5 && this.spots[r.s.at]; if (on) p.r = r;
+    const p = this.pr, v = this.v, rig = this.rig, dl = dt > 0 ? dt : 9, on = r && r.w > 0.5 && this.spots[r.s.at]; if (on) { if (!p.r) for (const a of this.arms) if (a.hk === 'touch') p.t = Math.max(p.t, a.pp); p.r = r; }
     p.t = clamp(p.t + (on ? dl / Math.max(r.in || REACH, p.far / PACE) : -dl / Math.max((p.r && p.r.out) || REACH, p.far / PACE)), 0, 1); p.far = 0; if (p.t <= 0 || !p.r) { p.r = null; return false; }
     r = p.r; const s = r.s, w = sstep(p.t, 0, 1), m = r.m || 0; this._spot(s.at, 0, v[16], v[17], v[18]); const Q = this._chest(this.q[8]), U = v[17].set(0, 1, 0).applyQuaternion(Q), Z = v[18].set(0, 0, 1).applyQuaternion(Q);
     p.C.copy(v[16]).addScaledVector(U, (s.off[1] + (r.up || 0)) * 0.01).addScaledVector(Z, s.off[2] * 0.01);
@@ -180,14 +191,46 @@ export class ContactLayer {
     const X2 = (r.cross === undefined ? s.cross || 0 : r.cross) * DEG / 2;
     for (const a of this.arms) {
       const n = v[19].copy(ax).multiplyScalar(a.sg), F = v[20].copy(p.f).applyAxisAngle(ax, m ? (a.sg === m ? X2 : -X2) : 0), o = r.open[a.i], lag = r.lag ? r.lag[a.i] : 0;
-      if (rig.grips) rig.grips.put(a.i, s.grip || 'flat', w * (1 - 0.65 * clamp(o / 0.25, 0, 1))); a.hd.updateMatrixWorld(true);
+      if (rig.grips) rig.grips.put(a.i, s.grip || 'flat', w * (1 - 0.65 * clamp(o / 0.25, 0, 1))); this._holder(a, 'pair', r, dt, w); a.hd.updateMatrixWorld(true);
       a.gQ.setFromRotationMatrix(this.m.makeBasis(v[21].crossVectors(F, n), F, n)); if (lag || s.heel) a.gQ.multiply(this.q[7].setFromAxisAngle(X, (lag + (s.heel || 0)) * DEG));
       if (s.on) a.hold.set(s.on[0] * -a.sg, s.on[1], s.on[2]).multiplyScalar(0.01); else a.hold.copy(a.ball);
       a.goal.copy(p.C).addScaledVector(n, -o); if (o > 0 && a.sg === m) a.goal.addScaledVector(U, o * 0.06);      // the hand that strikes comes a little from above
-      a.gW.copy(a.hold).applyQuaternion(a.gQ).negate().add(a.goal); a.from.copy(a.hold).applyQuaternion(rig.mquat(a.hd, this.q[4])).add(rig.mpos(a.hd, v[23])); const to = v[15].copy(rig.mpos(a.hd, v[23])); p.far = Math.max(p.far, to.distanceTo(a.gW)); to.lerp(a.gW, w); const q = rig.mquat(a.hd, this.q[3]).slerp(a.gQ, w);
-      this._solve(a, to, q, s.el === undefined ? 0.3 : s.el, dt, w); a.pull = w; a.kind = 'pair'; a.t = 0; a.r = null;
+      a.gW.copy(a.hold).applyQuaternion(a.gQ).negate().add(a.goal); a.from.copy(a.hold).applyQuaternion(rig.mquat(a.hd, this.q[4])).add(rig.mpos(a.hd, v[23])); const to = v[15].copy(rig.mpos(a.hd, v[23])); p.far = Math.max(p.far, to.distanceTo(a.gW)); to.lerp(a.gW, w); const q = this._turn(a, w);
+      this._solve(a, to, q, s.el === undefined ? 0.3 : s.el, dt, w); a.pull = w; a.kind = 'pair'; a.t = a.far = 0; a.r = null;
     }
     this.stats.pair = w; return true;
+  }
+
+  // ── from one holder to the next ──────────────────────────────────────────────────────────────────────
+  /** who has hand a in this frame; rec.id: the word it is for (perform.js). When that is somebody else than before, the hand starts from where it was shown last.
+   *  The fingers come first: where a fingertip lands depends on them. w: how much of the hand the new one takes at once */
+  _holder(a, kind, rec, dt, w = 0) {
+    const id = rec && rec.id || 0, what = rec ? rec.s : null, other = a.hk !== kind || a.own !== rec || a.what !== what || a.id !== id; a.begun = true; a.hk = kind; a.own = rec; a.what = what; a.id = id; if (dt <= 0 || !a.seen) { a.e = a.ef = 0; a.fresh = false; return; }
+    if (other && (a.pp > 0.02 || w > 0.08 || kind === a.was || kind === 'palms' || a.was === 'palms')) {      // (out of nowhere a holder starts with no pull at all: nothing to ease)
+      a.fresh = true; a.ef = EASE.s0; for (const j of a.joints) j.d.copy(j.s);
+    }
+    if (a.ef > 0) { a.ef = Math.max(0, a.ef - dt); const s = sstep(a.ef / EASE.s0, 0, 1); for (const j of a.joints) j.b.quaternion.slerp(j.d, s); }
+  }
+  /** after the hand was put where its holder wants it: the rest of the way from the old place, on top. It leaves with the speed it had */
+  _ease(a, dt) {
+    const rig = this.rig, v = this.v; if (!a.begun) this._holder(a, a.kind, null, dt, a.pull); a.begun = false; a.add.set(0, 0, 0); a.turn.identity(); a.rest = 0; if (!a.fresh && a.e <= 0) return;
+    const C = this._chest(this.q[6]), Ci = this.q[7].copy(C).invert(), O = rig.mpos(rig.bones.Spine2, v[0]), W = rig.mpos(a.hd, v[1]), Q = rig.mquat(a.hd, this.q[2]), E = rig.mpos(a.lo, v[2]).sub(rig.mpos(a.up, v[3])), D = v[4];
+    if (a.fresh) {
+      D.copy(a.sW).sub(a.pW).divideScalar(dt); a.dW.copy(a.sW).sub(v[5].copy(W).sub(O).applyQuaternion(Ci)); a.dE.copy(a.sE); a.dQ.copy(a.sQ).multiply(this.q[3].copy(Ci).multiply(Q).invert()); if (a.dQ.w < 0) a.dQ.set(-a.dQ.x, -a.dQ.y, -a.dQ.z, -a.dQ.w);
+      const l = a.dW.length(), left = a.own && a.own.left > 0 ? a.own.left : 9; a.T = clamp(Math.max(1.5 * l / EASE.v, 3 * Math.acos(Math.min(1, a.dQ.w)) / EASE.w), EASE.s0, EASE.s1); a.T = Math.min(a.T, Math.max(a.T * 0.7, left)); a.go = l > 1e-3 ? clamp(D.dot(a.dW) / l * a.T / l, -3, 0) : 0; a.e = a.T; a.fresh = false;
+    }
+    a.e = Math.max(0, a.e - dt); const u = 1 - a.e / a.T, s = 1 + u * (a.go + u * (-3 - 2 * a.go + u * (2 + a.go))), sr = 1 - sstep(u, 0, 1); if (sr < 1e-5) return; a.rest = sr;
+    const p = a.kind === 'touch' ? this._part(a, a.r.part, v[6]) : this.palmAt(a, v[6]); W.addScaledVector(D.copy(a.dW).applyQuaternion(C), s); E.lerp(D.copy(a.dE).applyQuaternion(C), sr);
+    a.turn.copy(C).multiply(this.q[3].identity().slerp(a.dQ, sr)).multiply(Ci); Q.premultiply(a.turn);
+    a.add.copy(p).negate(); this.body.chain(a.up, a.lo, a.hd, v[15].copy(W), v[14].copy(E)); rig.rotateInChar(a.hd, this.q[5].copy(Q).multiply(rig.mquat(a.hd, this.q[4]).invert())); a.up.updateMatrixWorld(true);
+    a.add.add(a.kind === 'touch' ? this._part(a, a.r.part, v[6]) : this.palmAt(a, v[6]));      // settle() has to leave it that far off
+  }
+  /** a hand was called away to the hip: what both hands were at is over, and its clock with it */
+  _drop() { const p = this.pr; p.t = p.far = 0; p.r = null; for (const a of this.arms) if (a.kind) { a.t = a.far = 0; a.r = null; } }
+  /** engine.js, last thing in a frame: where the hands are now that everybody had his say */
+  shown(dt) {
+    if (!this.ok || !(dt > 0)) return; const rig = this.rig, C = this._chest(this.q[6]).invert(), O = rig.mpos(rig.bones.Spine2, this.v[0]);
+    for (const a of this.arms) { a.pW.copy(a.sW); rig.mpos(a.hd, a.sW).sub(O).applyQuaternion(C); if (!a.seen) a.pW.copy(a.sW); rig.mquat(a.hd, a.sQ).premultiply(C); rig.mpos(a.lo, a.sE).sub(rig.mpos(a.up, this.v[1])).applyQuaternion(C); for (const j of a.joints) j.s.copy(j.b.quaternion); a.seen = true; }
   }
 
   /** radius of the trunk at a height and direction (bind pose), smooth in both */
@@ -226,8 +269,8 @@ export class ContactLayer {
     if (!this.ok) return; const rig = this.rig, v = this.v, q = this.q; this._trunk();
     const side = ON_HIP[opt.clip] || '', flat = clamp(opt.flat || 0, 0, 1), T = opt.touch || null, st = this.stats;
     for (const a of this.arms) {
-      a.was = a.kind; a.pull = 0; a.kind = ''; const want = side.includes(a.s[0]) ? opt.weight || 0 : 0; a.w += (want - a.w) * (dt > 0 ? 1 - Math.exp(-dt * 9) : 1); st.hipW[a.i] = 0; if (a.w <= 0.01) a.k = 0;
-      if (a.w > 0.01) {
+      a.was = a.kind; a.pp = a.pull; a.pull = 0; a.kind = ''; const want = side.includes(a.s[0]) ? opt.weight || 0 : 0; a.w += (want - a.w) * (dt > 0 ? 1 - Math.exp(-dt * 9) : 1); st.hipW[a.i] = 0; if (a.w <= 0.01 && a.k <= 0.004) a.k = 0;      // (its share runs out after the gesture; cut off, the hand would step)
+      if (a.w > 0.01 || a.k > 0) {
         // the spot on the waist, in the hips' frame: palm on the cloth, fingers forward and down along it
         const H = this.trunk[0], home = this.v[13].setFromMatrixPosition(this.m.copy(H.inv).invert()).y, y = home + HIP.up, ang = a.sg > 0 ? HIP.round * DEG : Math.PI - HIP.round * DEG, e = 0.12, R = this.radius(y, ang);
         const n = v[1].set(R * Math.cos(ang), 0, R * Math.sin(ang)), t = v[2].set(this.radius(y, ang + e) * Math.cos(ang + e), 0, this.radius(y, ang + e) * Math.sin(ang + e)).sub(v[3].set(this.radius(y, ang - e) * Math.cos(ang - e), 0, this.radius(y, ang - e) * Math.sin(ang - e))).normalize(); if (t.z < 0) t.negate();
@@ -235,11 +278,12 @@ export class ContactLayer {
         F.transformDirection(H.cur); N.transformDirection(H.cur); N.addScaledVector(F, -N.dot(F)).normalize();
         const Q = q[0].setFromRotationMatrix(this.m.makeBasis(v[6].crossVectors(F, N), F, N)), W = v[7].copy(a.palm).applyQuaternion(Q).negate().add(S), now = rig.mpos(a.hd, v[8]);
         const near = a.w * (1 - sstep(now.distanceTo(W), 0.16, 0.34)), w = a.k += (near - a.k) * (dt > 0 ? 1 - Math.exp(-dt * 8) : 1); st.hipW[a.i] = w;      // eased: a hand that swings past is not grabbed
-        if (w > 0.002) { const hq = rig.mquat(a.hd, q[1]); hq.slerp(Q, w); this._reach(a, v[9].copy(now).lerp(W, w), hq, 0.12 * w); this._fingers(a, w, WRAP); a.goal.copy(S); a.pull = w; a.kind = 'hip'; }
+        if (w > 0.002 && (w > a.pp || a.was !== 'touch' && a.was !== 'pair')) {      // (what holds it more keeps it)
+          const hq = rig.mquat(a.hd, q[1]); hq.slerp(Q, w); this._reach(a, v[9].copy(now).lerp(W, w), hq, 0.12 * w); this._fingers(a, w, WRAP); a.goal.copy(S); a.pull = w; a.kind = 'hip'; }
       }
     }
     // both hands on each other, or each on its own place
-    const [L, R] = this.arms, hip = L.kind || R.kind; st.pair = 0; if (hip || !this._pair(T && T.pair, dt)) for (const a of this.arms) { if (a.kind) continue; this._touch(a, T && T.hands[a.i], dt); }
+    const [L, R] = this.arms, hip = L.kind || R.kind; st.pair = 0; if (hip) this._drop(); if (hip || !this._pair(T && T.pair, dt)) for (const a of this.arms) { if (a.kind) continue; this._touch(a, T && T.hands[a.i], dt); }
     // two palms that come near each other by themselves
     if (flat > 0.01 && L.kind !== 'pair') { this._fingers(L, flat, FLAT); this._fingers(R, flat, FLAT); }
     if (!L.pull && !R.pull) {
@@ -256,6 +300,7 @@ export class ContactLayer {
         }
       }
     }
+    for (const a of this.arms) this._ease(a, dt);
     // nothing goes into the trunk
     st.into = 0; for (const a of this.arms) { if (a.pull < 0.5) this._out(a); if (this.limits && this.limits.arms[a.i]) this.limits.arms[a.i].firm = a.kind === 'touch' || a.kind === 'pair' ? a.pull : 0; }
   }
@@ -269,7 +314,7 @@ export class ContactLayer {
    *  On the way in or out the hand is only as far as it is (a.from: where the pose alone has it), not pulled all the way */
   settle(n = 0) {
     if (!this.ok) return false; let moved = false; const v = this.v;
-    for (const a of this.arms) if (a.pull > 0.01) { const placed = a.kind === 'touch' || a.kind === 'pair'; if (n > 1 && !placed) continue; if (a.kind === 'touch') this._place(a, a.rec); const at = a.kind === 'touch' ? this._part(a, a.r.part, v[2]) : this.palmAt(a, v[2]), miss = v[1]; if (placed) miss.copy(a.from).lerp(a.goal, a.pull).sub(at).multiplyScalar(a.pull * (a.kind === 'touch' ? sstep(a.c, 0, 1) : 1)); else miss.subVectors(a.goal, at).multiplyScalar(a.pull); if (miss.lengthSq() > 1e-8) { const Q = this.rig.mquat(a.hd, this.q[2]); if (n < 2 && placed) Q.slerp(a.gQ, a.pull); this._reach(a, v[4].copy(this.rig.mpos(a.hd, v[5])).add(miss), Q, 0); moved = true; } }
+    for (const a of this.arms) if (a.pull > 0.01) { const placed = a.kind === 'touch' || a.kind === 'pair'; if (n > 1 && !placed) continue; if (a.kind === 'touch') this._place(a, a.rec); const at = a.kind === 'touch' ? this._part(a, a.r.part, v[2]) : this.palmAt(a, v[2]), miss = v[1]; if (placed) miss.copy(a.from).lerp(a.goal, a.pull).add(a.add).sub(at).multiplyScalar(a.pull); else miss.subVectors(a.goal, at).multiplyScalar(a.pull * (1 - a.rest)); if (miss.lengthSq() > 1e-8) { const Q = this.rig.mquat(a.hd, this.q[2]); if (n < 2 && placed) Q.slerp(this.q[8].copy(a.turn).multiply(a.gQ), a.pull); this._reach(a, v[4].copy(this.rig.mpos(a.hd, v[5])).add(miss), Q, 0); moved = true; } }
     return moved;
   }
   /** what is left, for tests: palm to palm and palm to cloth (m) */

@@ -31,7 +31,7 @@ import {
   WebGLRenderer, Scene, PerspectiveCamera, AnimationMixer, LoopOnce, LoopRepeat,
   Box3, Vector3, Quaternion, Matrix4, SRGBColorSpace, NeutralToneMapping, Group, TextureLoader, GLTFLoader, MeshoptDecoder,
 } from './three-lite.min.js?v=2';
-import { MusicDance } from './music-dance.js?v=11';
+import { MusicDance } from './music-dance.js?v=12';
 import { RETIRED } from './dances.js?v=2';
 import { CaptureLayer } from './capture-layer.js?v=2';
 import { makePose, mix, copy, fade } from './pose.js?v=4';
@@ -40,7 +40,7 @@ import { Acting } from './acting.js?v=4';
 import { Governor } from './governor.js?v=1';
 import { studioEnv, addLights, dress, Ground, screenGlow } from './look.js?v=5';
 import { ArmLayer } from './limbs.js?v=6';
-import { ContactLayer } from './contact.js?v=2';
+import { ContactLayer } from './contact.js?v=3';
 import { GripLayer } from './grips.js?v=1';
 import { CrtHead, crtUniforms } from './crt.js?v=3';
 
@@ -910,6 +910,7 @@ export class Rig {
       this.arms.update(still ? 0 : dt);
       for (let i = 0; i < 4 && this.contact.settle(i); i++) this.arms.update(0, true);
       if (this.fixOn) { this.clearHead(true); this.arms.update(0, true); }
+      this.contact.shown(still ? 0 : dt);
     }
     if (this.fixOn || this.lift !== 0) this.floorStep();
     // the eyes lead the head
