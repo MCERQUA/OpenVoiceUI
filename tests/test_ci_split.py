@@ -33,6 +33,8 @@ def _assert_whole(chosen, root):
 def test_the_parts_are_every_test_file_exactly_once():
     chosen, _ = split_tests.split(split_tests.test_files(), split_tests.load_times(), PARTS)
     _assert_whole(chosen, ROOT)
+    # neither the splitter nor _on_disk looks into a linked folder, so its tests would be in no part
+    assert not [name for folder, names, _ in os.walk(ROOT / 'tests') for name in names if Path(folder, name).is_symlink()]
 
 
 def test_the_splitter_looks_for_the_names_pytest_collects(pytestconfig):
