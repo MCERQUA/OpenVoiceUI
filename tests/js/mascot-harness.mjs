@@ -10,7 +10,8 @@
 //            of the shin looks away from where the knee points (degrees; null while the leg is straight), how far the
 //            shoe moved over the floor (cm), and how far the knee points away from where the shoe points (degrees, seen from above)
 // hands:   `fingers` reports every finger joint of both hands per frame (cm, in character space and in the hand's own frame), the head's matrix and what each
-//            placed hand still misses; `fps` = frames per second (30); `look` = [turn, nod] of the head on top.
+//            placed hand still misses; `fps` = frames per second (30); `look` = [turn, nod] of the head on top; `seed` for the choices left to chance.
+// skin:    with `hulls` or `guard`: `skin` reports per frame the deepest finger joint under the jacket and inside the monitor (mascot-skin.mjs, cm, name).
 //   node mascot-harness.mjs <music-dance.js> <glb> <scenario-json>
 import * as T from '../../src/face/mascot/three-lite.min.js?v=2';
 import { CaptureLayer } from '../../src/face/mascot/capture-layer.js';
@@ -115,6 +116,7 @@ if (sc.guard) {
 }
 const inside = () => { const q = new T.Vector3(), m = new T.Matrix4().copy(bones.Head.matrixWorld).invert(), H = rig.hull; let x = -99; for (const s of ['Left', 'Right']) for (const n of rig.HAND_PTS) { q.setFromMatrixPosition(bones[s + n].matrixWorld).applyMatrix4(m); let d = 99; for (let k = 0; k < H.d.length; k++) d = Math.min(d, H.h[k] - q.dot(H.d[k])); x = Math.max(x, d); } return +(x * bones.Head.matrixWorld.getMaxScaleOnAxis() * 100).toFixed(2); };
 const dance = new MusicDance();
+const skin = sc.skin ? (await import('./mascot-skin.mjs')).skinMeter(T, model, bones) : null;
 const body = dance.choreo ? new BodyLayer(rig) : null, touch = body && !sc.bare && !sc.noArms ? new ContactLayer(rig, body) : null, arms = body && !sc.bare && !sc.noArms ? new ArmLayer(rig) : null;
 const grips = arms && GripLayer && !sc.noGrips ? new GripLayer(rig, arms) : null; if (touch && arms) { touch.limits = arms; rig.grips = grips; } rig.contact = touch;
 // controls: the hand-over rule (contact.js) with one part of it taken away
@@ -158,7 +160,7 @@ if (sc.force) dance.choreo.force(sc.force);
 const voiceAt = sc.voice || [];
 const tel = { active: true, track: 'sim.mp3', meta: sc.meta, bass: 0.55, subBass: 0.6, lowMid: 0.3, mid: 0.3, highMid: 0.2, treble: 0.2, fullBass: 0.55, energy: sc.energy, isBeat: false, beatCount: 0, bpm: sc.bpm, currentTime: sc.start ?? 10, duration: sc.duration || 180 };
 globalThis.window = { __musicTelemetry: tel };
-let seed = 1234567; Math.random = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+let seed = sc.seed ?? 1234567; Math.random = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
 
 const FPS = sc.fps || 30, dt = 1 / FPS, lead = Math.round(sc.lead * FPS), meas = Math.round(sc.seconds * FPS);
 const SHOT = { on: '', to: '', w: 0 };
@@ -216,6 +218,7 @@ for (let k = 0; k < lead + meas; k++) {
     for (const n of names) { v.setFromMatrixPosition(bones[n].matrixWorld).applyMatrix4(modelInv); out.pos[n].push([+v.x.toFixed(5), +v.y.toFixed(5), +v.z.toFixed(5)]); }
     { const f = new T.Vector3(0, 0, 1).transformDirection(bones.Head.matrixWorld).transformDirection(modelInv); out.headYaw.push(Math.atan2(f.x, f.z) * 180 / Math.PI); out.headPitch.push(Math.asin(Math.max(-1, Math.min(1, f.y))) * 180 / Math.PI); }
     if (sc.hulls) { let a = -9, b = -9, an = '', bn = ''; for (const s of ['Left', 'Right']) for (const j of HANDPTS) { v.setFromMatrixPosition(bones[s + j].matrixWorld); const x = headHull.depth(v) * 100, y = chestHull.depth(v) * 100; if (x > a) { a = x; an = s + j; } if (y > b) { b = y; bn = s + j; } } let c = -9; for (const s of ['Left', 'Right']) c = Math.max(c, chestHull.depth(v.setFromMatrixPosition(bones[s + 'ForeArm'].matrixWorld)) * 100); (out.elbowInChest || (out.elbowInChest = [])).push(+c.toFixed(2)); (out.inHead || (out.inHead = [])).push(+a.toFixed(2)); (out.inChest || (out.inChest = [])).push(+b.toFixed(2)); }
+    if (skin) (out.skin || (out.skin = [])).push(skin());
     if (dance.performer) (out.gesture || (out.gesture = [])).push(dance.choreo.pw > 0.5 ? dance.performer.gesture : '');
     out.capture.push(dance.capture); out.loopw.push(+loop.getEffectiveWeight().toFixed(3)); out.active.push(dance.active); out.weight.push(rig.cap ? +rig.cap.e.toFixed(3) : 0); (out.offbeat || (out.offbeat = [])).push(rig.cap && rig.cap.cur && rig.cap.beat ? +rig.cap.off.toFixed(3) : null); out.rate.push(rig.cap ? +rig.cap.curRate.toFixed(3) : 1);
   }

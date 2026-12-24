@@ -2,8 +2,10 @@
 
 Read off the finger joints as they are shown, in cm. Control: without the contact layer every one of them is off its place."""
 import math
+from concurrent.futures import ThreadPoolExecutor
 import pytest
 
+from test_mascot_rev15_dancers import _play
 from test_mascot_rev17_hands import FINGERS, _ang, _hands, _held, _in_head, _j, _len, _sub
 
 LOOKS = [[0, 0], [25, 0], [-25, 0], [0, 15], [0, -15]]
@@ -78,3 +80,39 @@ def test_the_hand_does_not_slip_on_any_word(sign):
     """the arm can do what is asked of it, whatever the rest of him is doing: ten words, either hand. Asked for too much turn, the forearm flips over in the middle of the hold"""
     worst = _miss(_held(_hands("g:" + sign, seconds=24), 0.05, 0.42), 1)
     assert worst < (20 if sign == "crazy" else 8), f"{worst:.0f} mm"      # (the finger that circles touches nothing)
+
+
+# A whole sung song, not only the held sign: the way to a place and back from it is where a finger or an elbow cuts through.
+WORDS = "rain road gold sky hand heart phone drink think look hush sleep pray listen mic".split()
+SUNG = {"rock96": ("Rock", 96, 2024), "hiphop172": ("Hip-Hop", 172, 55)}
+
+
+def _lyrics(bpm, sec):
+    """a line of six words on the half beats, every fourth beat"""
+    beat, lines = 60 / bpm, []
+    for i in range(int((sec / beat - 2) / 4) + 1):
+        ws = [{"w": WORDS[(i * 4 + k * 7) % len(WORDS)], "t0": round((2 + 4 * i + k / 2) * beat, 3), "t1": round((2 + 4 * i + (k + 0.8) / 2) * beat, 3)} for k in range(6)]
+        lines.append({"t0": ws[0]["t0"], "t1": ws[-1]["t1"], "w": " ".join(w["w"] for w in ws), "words": ws})
+    return {"source": "aligned", "lines": lines}
+
+
+@pytest.fixture(scope="module")
+def sung():
+    def play(s):
+        genre, bpm, seed = s
+        return _play(meta={"genre": genre}, bpm=bpm, energy=0.65, fps=60, seed=seed, hulls=True, guard=True, skin=True, lyrics=_lyrics(bpm, 65))
+    with ThreadPoolExecutor(2) as ex:
+        return dict(zip(SUNG, ex.map(play, SUNG.values())))
+
+
+@pytest.mark.parametrize("song", SUNG)
+def test_no_finger_and_no_elbow_goes_into_him_in_a_whole_song(sung, song):
+    """`skin`: per frame [cm the deepest finger joint is under the jacket, which, cm inside the monitor, which], on the drawn triangles"""
+    r = sung[song]
+    assert {"heart", "look", "sleep"} & set(r["gesture"]) >= ({"heart", "look"} if song == "rock96" else {"heart"}), "the song has to have the signs"
+    cloth = max((s[0], k / 60, s[1], r["gesture"][k]) for k, s in enumerate(r["skin"]) if k >= 90)
+    glass = max((s[2], k / 60, s[3], r["gesture"][k]) for k, s in enumerate(r["skin"]) if k >= 90)
+    elbow = max((d, k / 60, r["gesture"][k]) for k, d in enumerate(r["elbowInChest"]) if k >= 90)
+    assert cloth[0] < 0.3, ("a finger under the jacket (cm, s, joint, sign)", cloth)
+    assert elbow[0] < 0.5, ("an elbow in the ribs (cm, s, sign)", elbow)
+    assert glass[0] < 2, ("a finger in the monitor (cm, s, joint, sign)", glass)      # (the thumbs of two hands going together still graze its side)

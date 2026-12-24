@@ -10,7 +10,7 @@
  *  - The recorded full-body dances (motion capture) are featured moves too: `cap:` names ask the engine for that clip.
  */
 import { makePose, zero, mix, PoseSpring } from './pose.js?v=5';
-import { HANDS, CLAP, clapOpen, clapLag, snapAt, blast } from './hands.js?v=7';
+import { HANDS, CLAP, clapOpen, clapLag, snapAt, blast } from './hands.js?v=8';
 
 const PI2 = Math.PI * 2;
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
