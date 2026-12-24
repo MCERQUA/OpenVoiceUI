@@ -1115,6 +1115,35 @@ function normLineItem(rec, idx, fallbackEstimateId = null) {
   };
 }
 
+/** The finished surfaces of a takeoff, written on an estimate before anything is priced. A figure that is missing,
+    blank or not a plain amount is null (shown as "—"), never 0. Imported estimates name the thickness `inches`; their
+    `sqft` / `area_sqft` does not say whether openings are taken off, so it stays apart from the net area.
+    unread = entries that say nothing at all, so that a shorter list is never shown without a word. */
+function takeoffAreas(raw) {
+  if (raw === null || raw === undefined) return { areas: [], unread: 0 };
+  if (!Array.isArray(raw)) return { areas: [], unread: 1 };
+  const word = v => (typeof v === 'string' || typeof v === 'number' ? String(v).trim() : '');
+  const amount = v => {
+    if (typeof v === 'string' ? !/^\s*\d+(\.\d+)?\s*$/.test(v) : typeof v !== 'number') return null;
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 0 ? n + 0 : null;      // + 0: never "-0"
+  };
+  const areas = raw.map(a => {
+    const d = a && typeof a === 'object' && !Array.isArray(a) ? a : {};
+    const product = word(d.product) || word(d.material);
+    const net = amount(d.net_sqft);
+    return {
+      name: word(d.name),
+      material: product ? cap(product.replace(/_/g, ' ')) : '',
+      thickness_in: amount(firstOf(d, ['thickness_in', 'inches'])),
+      net_sqft: net,
+      recorded_sqft: net === null ? amount(firstOf(d, ['area_sqft', 'sqft'])) : null,
+      board_feet: amount(d.board_feet)
+    };
+  }).filter(a => a.name || a.material || a.net_sqft !== null || a.recorded_sqft !== null || a.board_feet !== null);
+  return { areas, unread: raw.length - areas.length };
+}
+
 // A calendar expiry has no timezone. Timestamps still use the viewer's local day.
 function expiryLabel(value) {
   const match = typeof value === 'string' && DATE_ONLY.exec(value.trim());
@@ -1174,6 +1203,7 @@ function estimatesList(raws, ctx = {}) {
       ? d.lines.map((l, i) => normLineItem(l, i, id)).filter(Boolean)
       : [];
     const line_items = (linkedItems.length ? linkedItems : embeddedItems).map(({ estimate_id, ...rest }) => rest);
+    const takeoff = takeoffAreas(d.areas);
 
     return {
       id,
@@ -1195,7 +1225,11 @@ function estimatesList(raws, ctx = {}) {
       when: updatedRaw ? when(updatedRaw, now) : '—',
       notes: typeof d.notes === 'string' ? d.notes.trim() : '',
       frozen: flagOrNull(d.frozen),
-      line_items
+      line_items,
+      areas: takeoff.areas,
+      areas_unread: takeoff.unread,
+      // an amount in any form, also one that cannot be read: then nobody may say that this is not priced
+      amount_recorded: firstOf(d, ['total', 'total_amount', 'amount', 'subtotal', 'tax', 'tax_amount', 'total_cents', 'amount_cents', 'subtotal_cents', 'tax_cents', 'tax_amount_cents']) !== null
     };
   });
 
