@@ -114,7 +114,7 @@ function harness(m, extra = {}) {
 
     await test('the push channel does not depend on a voice-mode switch', () => {
         assert.doesNotMatch(switchModeBody(appSrc), /PushChannel|pushChannel/);
-        assert.match(appSrc, /import \{[^}]*PushChannel[^}]*\} from '\.\/core\/pushChannel\.js(\?v=\d+)?'/);
+        assert.match(appSrc, /import \{[^}]*PushChannel[^}]*\} from '\.\/core\/pushChannel\.js\?v=([2-9]|\d{2,})'/);   // raised with the file
     });
 
     await test('a frame on both sockets is handled once', () => {
@@ -228,8 +228,9 @@ function harness(m, extra = {}) {
             h.ch.reportVisibility();
             assert.deepStrictEqual(ws.sent, [
                 { type: 'visibility', visible: true, playing: true }, { type: 'visibility', visible: true }]);
-            assert.match(initBody(appSrc), /isPlaying:\s*\(\)\s*=>\s*!!window\.musicPlayer\?\.isPlaying/);
-            assert.match(initBody(appSrc), /onLate:\s*\(\)\s*=>\s*ActionConsole\.addEntry\(/);
+            assert.match(initBody(appSrc), /isPlaying:\s*\(\)\s*=>\s*!!window\.musicPlayer\?\.isAudible\(\)/);
+            assert.match(initBody(appSrc),
+                /onLate:\s*\(\)\s*=>\s*ActionConsole\.addEntry\('system', 'A command arrived too late and was not run\.'\)/);
         });
 
         await test('a new connection measures the clocks again, and a dropped push is said', async () => {

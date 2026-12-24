@@ -42,7 +42,7 @@ function audio(world) {
         removeAttribute() { src = ''; },
         error: null, loads: 0,
         load() { this.error = null; this.loads++; },
-        pause() { this.paused = true; },
+        pause() { if (!this.paused) { this.paused = true; this.fire('pause'); } },
         play() {
             if (!src) return Promise.reject(error('NotSupportedError'));
             const why = world.fail;
@@ -56,6 +56,7 @@ function audio(world) {
                 });
             }
             this.paused = false;
+            this.fire('play');
             return Promise.resolve();
         },
         addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
@@ -348,6 +349,41 @@ test('the server hears at once when the player starts or stops', async () => {
     assert.strictEqual(said[said.length - 1], true);
     w.p.stop();
     assert.strictEqual(said[said.length - 1], false);
+});
+
+// ---- what this window tells the server about "playing" ----
+
+function reporting() {
+    const w = player();
+    const said = [];
+    w.ctx.window = { _pushChannel: { reportVisibility: () => said.push(w.p.isAudible()) } };
+    w.said = () => said[said.length - 1];
+    return w;
+}
+
+test('a song paused from the lock screen is not "playing", and that is reported', async () => {
+    const w = reporting();
+    await w.p.play('alpha');
+    assert.strictEqual(w.p.isAudible(), true);
+    w.p.audio.pause();                                       // no button was pressed
+    assert.strictEqual(w.p.isAudible(), false);
+    assert.strictEqual(w.said(), false);
+    await w.p.audio.play();
+    assert.strictEqual(w.said(), true);
+});
+
+test('closing the embed box ends "playing"; it leaves an own song alone', async () => {
+    const w = reporting();
+    await w.p.playSoundCloud('https://sc.example/t');
+    assert.strictEqual(w.p.isAudible(), true);
+    w.p._closeEmbed();
+    assert.strictEqual(w.p.isAudible(), false);
+    assert.strictEqual(w.said(), false);
+    assert.strictEqual(w.button(), PLAY);
+    await w.p.play('alpha');
+    w.p._closeEmbed();
+    assert.strictEqual(w.p.isAudible(), true);
+    assert.match(APP, /closeBtn\.addEventListener\('click', \(\) => this\._closeEmbed\(\)\);/);
 });
 
 // ---- an answer in two parts ----
