@@ -290,14 +290,15 @@ export function showPicture(src, alt = '') {
     close.focus();
 }
 
-// One listener for the whole transcript. openPage(name): shows one of this app's own pages inside the app.
+// One listener for the whole transcript. openPage(name, address): shows one of this app's own pages inside the app; the
+// address may say more than the name: "?id=42".
 export function onTap(e, openPage) {
     const on = (sel) => e.target?.closest?.(sel);
     if (on('.tp-copy')) return copy(on('.tp-copy'));
     const pic = on('.tp-pic');
     if (pic) return showPicture(pic.getAttribute('data-full'), pic.querySelector('img')?.getAttribute('alt') || '');
     const page = on('a[data-page]');
-    if (page && openPage) { e.preventDefault(); return openPage(page.getAttribute('data-page')); }
+    if (page && openPage) { e.preventDefault(); return openPage(page.getAttribute('data-page'), new URL(page.getAttribute('href'))); }
 }
 
 // A picture that does not load says so instead of leaving a hole. (Listen in the capture phase: "error" does not bubble.)

@@ -18,8 +18,9 @@ const HTML = `<button id="canvas-menu-button"></button><button id="canvas-button
 <div id="listen-panel"></div><div id="a2a-panel"></div><div id="issue-report-modal"></div><div id="music-panel"></div>
 <div id="cm-popover"></div><div id="cm-explorer-modal"></div>`;
 
-// phone: narrow screen. state: what the browser's history says at the start (a reload keeps it).
-function open({ phone = true, state = null } = {}) {
+// phone: narrow screen. state: what the browser's history says at the start (a reload keeps it). pages: the app's real menu
+// with these pages in it.
+function open({ phone = true, state = null, pages = null } = {}) {
     const b = { phone, on: {}, left: false, went: [], entries: ['the page before the app', state], at: 1, watchers: [], todo: [], again: [] };
     const copy = (s) => JSON.parse(JSON.stringify(s));
     const travel = (n) => {
@@ -63,6 +64,7 @@ function open({ phone = true, state = null } = {}) {
             run('HTMLIFrameElement.prototype = Object.getPrototypeOf(document.body); var inside = () => window;', 'x');
             run(moduleCode('src/core/canvasFrame.js', '_frame') + '\nvar { postToCanvasPage, isFromOwnPage, watchOutsidePages } = _frame;', 'canvasFrame');
             run(cut('        window.CanvasControl = {', '        // ===== CANVAS MENU SYSTEM ====='), 'pages');
+            if (pages) run(cut('        window.CanvasMenu = {', '        // ===== TRANSCRIPT PANEL =====') + `\nCanvasMenu.manifest = { pages: ${JSON.stringify(pages)} };`, 'menu');
             run(cut('        window.ActionConsole = {', '        // ===== FACE RECOGNITION MODULE ====='), 'console');
             run(cut('        // ===== FACE PANEL (Edge Tab) =====', '        // ===== MODE SELECTOR (mode-button) ====='), 'faces');
             run(cut('        // ===== AGENT-TO-AGENT PANEL =====', '        // ===== LISTEN MODE PANEL ====='), 'agents');
@@ -255,6 +257,22 @@ check('Close and Back only put a page out of sight, also one from the list: what
         assert.deepEqual([ended, a.b.again], [[], []], 'the page was ended');
         await a.back();
         assert.equal(a.b.left, true, 'nothing is open, and one press of Back leaves');
+    }
+});
+
+check('a link to one of his pages opens it where the link says, and it stays there when the page is loaded anew', async () => {
+    for (const pages of [null, { offer: { filename: 'offer.html', display_name: 'Offer' } }]) {       // not in the menu yet, or in it
+        const a = open({ pages }), f = a.w.CanvasControl.iframe;
+        for (const [link, says] of [['/pages/offer.html?id=42&who=a%20b&t=7#roof', /^\/pages\/offer\.html\?id=42&who=a%20b&t=7&t=\d{13}#roof$/], ['/pages/offer.html', /^\/pages\/offer\.html\?t=\d{13}$/]]) {
+            await a.step((w) => w.TranscriptPanel.addMessage('assistant', `Here is [your offer](${link}).`));
+            await a.step(() => a.doc.querySelectorAll('#transcript-messages a').pop().click());
+            assert.match(a.b.again.pop() || f.src, says);
+            assert.equal(a.w.CanvasControl.isVisible, true);
+            a.w.CanvasControl._lastMtime = 1;                       // the assistant has changed the page
+            a.w.fetch = async () => ({ ok: true, json: async () => ({ mtime: 2 }) });
+            await a.step((w) => w.CanvasControl._checkForUpdates());
+            assert.match(a.b.again.pop() || 'not loaded anew', says);
+        }
     }
 });
 

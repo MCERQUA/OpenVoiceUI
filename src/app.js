@@ -9355,7 +9355,7 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                     const data = await resp.json();
                     if (this._lastMtime !== null && data.mtime > this._lastMtime) {
                         console.log('Canvas page updated, refreshing:', filename);
-                        this.iframe.src = `/pages/${filename}?t=${Date.now()}`;
+                        this.iframe.src = this._pageAddress(filename, new URL(src, location.href));
                     }
                     this._lastMtime = data.mtime;
                 } catch (e) {
@@ -9430,24 +9430,32 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                 this.openPage('desktop.html');
             },
 
-            showPageById(pageId) {
+            // The address of one of his pages, loaded anew (t = now). What a link carries behind the name stays:
+            // "?id=42" says which offer, "#roof" which part of it.
+            _pageAddress(filename, { search = '', hash = '' } = {}) {
+                const kept = search.slice(1).split('&').filter((part) => part && !/^t=\d{13}$/.test(part));
+                return `/pages/${filename}?${[...kept, `t=${Date.now()}`].join('&')}${hash}`;
+            },
+
+            showPageById(pageId, link) {
                 // Exact match ONLY — no fuzzy scoring. Used by the desktop's
                 // postMessage navigation and any other caller that already
                 // knows the precise page id/filename stem (never voice input).
+                // link: the address it was opened with, when it says more than the name.
                 if (!pageId) return;
                 const menu = window.CanvasMenu;
                 const filename = pageId.endsWith('.html') ? pageId : pageId + '.html';
                 const stem = filename.replace(/\.html$/, '');
                 if (menu?.manifest?.pages?.[stem]) {
                     console.log('[Canvas] showPageById exact:', stem);
-                    menu.showPage(menu.manifest.pages[stem].filename);
+                    menu.showPage(menu.manifest.pages[stem].filename, link);
                     return;
                 }
                 // Manifest doesn't have it (not synced yet, or a raw filename
                 // stem) — direct-load by filename. Still exact, no fuzzy fallback.
                 console.log('[Canvas] showPageById direct:', filename);
                 if (this.iframe) {
-                    this.iframe.src = `/pages/${filename}?t=${Date.now()}`;
+                    this.iframe.src = this._pageAddress(filename, link);
                     localStorage.setItem('canvas_last_page', filename);
                     this._lastMtime = null;
                     this.show();
@@ -10084,13 +10092,13 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                 });
             },
 
-            async showPage(filename) {
+            async showPage(filename, link) {
                 if (!filename) return;
                 console.log('CanvasMenu: Showing page', filename);
 
                 const iframe = document.getElementById('canvas-iframe');
                 if (iframe) {
-                    iframe.src = `/pages/${filename}?t=${Date.now()}`;
+                    iframe.src = CanvasControl._pageAddress(filename, link);
                     // Clear padded mode when navigating to a canvas page
                     const container = document.getElementById('canvas-container');
                     if (container) container.classList.remove('canvas-padded');
@@ -10443,7 +10451,7 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                 }
 
                 // Copy, a picture to see it large, a link to one of this app's own pages
-                this.messages?.addEventListener('click', (ev) => window.richText.onTap(ev, (page) => window.CanvasControl?.showPageById(page)));
+                this.messages?.addEventListener('click', (ev) => window.richText.onTap(ev, (page, link) => window.CanvasControl?.showPageById(page, link)));
                 this.messages?.addEventListener('error', window.richText.onPictureError, true);
                 // A picture that comes in after its text must not push the end of the answer out of sight.
                 this.messages?.addEventListener('load', (ev) => {
