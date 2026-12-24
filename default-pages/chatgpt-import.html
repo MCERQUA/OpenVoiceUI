@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- openvoiceui-version: 2026-12-24-pass-from-the-app-only -->
+<!-- openvoiceui-version: 2026.12.24-phone-pass -->
 <html lang="en">
 <head>
   <meta charset="UTF-8">
@@ -7,8 +7,6 @@
 <meta name="page-icon" content="chatgpt-import">
   <title>Import Conversations</title>
   <style>
-    @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap');
-
     *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
 
     :root {
@@ -21,7 +19,7 @@
       --border-light: #2e3848;
       --text-primary: #e2e8f0;
       --text-secondary: #8b95a5;
-      --text-muted: #5c6777;
+      --text-muted: #8b95a5;
       --accent: #3b82f6;
       --accent-hover: #2563eb;
       --accent-muted: rgba(59, 130, 246, 0.12);
@@ -39,7 +37,7 @@
     }
 
     body {
-      font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+      font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
       background: var(--bg-primary);
       color: var(--text-primary);
       line-height: 1.5;
@@ -489,6 +487,16 @@
       .toolbar { flex-wrap: wrap; }
       .search-box { min-width: 100%; }
     }
+
+    /* touch and reading sizes */
+    html { background: var(--bg-primary); }
+    .filter-btn, .load-more-btn, .search-box input { min-height: 44px; }
+    .search-box input { font-size: 16px; }
+    .modal-close { width: 44px; height: 44px; align-items: center; justify-content: center; flex: none; }
+    .conv-title { overflow-wrap: anywhere; }
+    .topic-tag, .msg-role { font-size: 12px; }
+    .result-banner button { display: block; margin-top: 10px; }
+    @media (max-width: 640px) { .container { padding: 0; } .page-header { margin-bottom: 20px; } .modal { width: 100%; max-height: 100%; } .modal-overlay { padding: 10px; } }
   </style>
 </head>
 <body>
@@ -496,7 +504,7 @@
     <!-- Header -->
     <div class="page-header">
       <h1>Import Conversations</h1>
-      <p>Bring in your ChatGPT history so your agent has full context on your business</p>
+      <p>Bring in your ChatGPT history so your assistant knows your business</p>
     </div>
 
     <!-- Upload Zone -->
@@ -510,7 +518,7 @@
         </svg>
       </div>
       <h3>Upload ChatGPT Export</h3>
-      <p class="hint">Drop your ZIP file here or click to browse</p>
+      <p class="hint">Tap to choose your ZIP file, or drop it here</p>
     </div>
 
     <!-- Result Banner -->
@@ -598,7 +606,7 @@
     <div class="modal">
       <div class="modal-header">
         <h3 id="modalTitle">Conversation</h3>
-        <button class="modal-close" id="modalClose">
+        <button class="modal-close" id="modalClose" aria-label="Close">
           <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <line x1="18" y1="6" x2="6" y2="18"/>
             <line x1="6" y1="6" x2="18" y2="18"/>
@@ -652,27 +660,38 @@
     }
 
     // ---- Init: check for existing import ----
+    // an import that cannot be checked must not look like no import at all
+    function showCheckFailed() {
+      showBanner('Your earlier imports could not be checked. Do not upload again yet.', 'error');
+      const again = document.createElement('button');
+      again.type = 'button';
+      again.className = 'filter-btn';
+      again.textContent = 'Try again';
+      again.onclick = () => { resultBanner.classList.remove('visible'); init(); };
+      resultBanner.appendChild(again);
+    }
+
     async function init() {
       try {
         const res = await authFetch('/api/import/chatgpt/status');
-        if (!res.ok) return;
+        if (!res.ok) { showCheckFailed(); return; }
         const data = await res.json();
         if (data.has_import && data.total_conversations > 0) {
           loadExistingImport();
         }
-      } catch (e) { /* no existing import */ }
+      } catch (e) { showCheckFailed(); }
     }
 
     async function loadExistingImport() {
       try {
         const res = await authFetch('/api/import/chatgpt/conversations');
-        if (!res.ok) return;
+        if (!res.ok) { showCheckFailed(); return; }
         const data = await res.json();
         if (data.conversations && data.conversations.length > 0) {
           allConversations = data.conversations;
-          showResults(data.conversations.length, 0, 0);
+          showResults(0, 0, 0);
         }
-      } catch (e) { /* silently fail */ }
+      } catch (e) { showCheckFailed(); }
     }
 
     // ---- Upload ----
@@ -709,7 +728,7 @@
       formData.append('file', file);
 
       try {
-        setProgress(30, 'Parsing conversations...');
+        setProgress(30, 'Uploading and reading your file. A large export can take a few minutes.');
 
         const res = await authFetch('/api/import/chatgpt', {
           method: 'POST',
@@ -738,7 +757,7 @@
         }
 
       } catch (e) {
-        showBanner('Network error: ' + e.message, 'error');
+        showBanner('The upload did not finish. Check your connection and try again.', 'error');
         uploadZone.classList.remove('processing');
         progressSection.classList.remove('visible');
         stepsCard.style.display = '';
@@ -918,7 +937,7 @@
         const data = await res.json();
         renderConversationContent(data.content);
       } catch (e) {
-        modalBody.innerHTML = '<div style="padding:24px;color:var(--error)">Error: ' + esc(e.message) + '</div>';
+        modalBody.innerHTML = '<div style="padding:24px;color:var(--error)">Could not load this conversation. Check your connection.</div>';
       }
     }
 
@@ -950,7 +969,7 @@
         .filter(b => b.text)
         .map(b =>
           '<div class="msg-block">' +
-            '<div class="msg-role ' + b.role + '">' + (b.role === 'user' ? 'You' : 'ChatGPT') + '</div>' +
+            '<div class="msg-role ' + esc(b.role) + '">' + (b.role === 'user' ? 'You' : 'ChatGPT') + '</div>' +
             '<div class="msg-text">' + esc(b.text) + '</div>' +
           '</div>'
         ).join('');
@@ -967,9 +986,7 @@
 
     // ---- Utilities ----
     function esc(s) {
-      const d = document.createElement('div');
-      d.textContent = s || '';
-      return d.innerHTML;
+      return String(s || '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
     }
 
     function debounce(fn, ms) {
