@@ -159,6 +159,9 @@ export class PushChannel {
             if (typeof data.ts === 'number') this._clockGap = Math.min(this._clockGap, this.now() / 1000 - data.ts);
             if (data.type === 'proactive_message' || data.type === 'app_control') this.onPush(data);
             else if (data.type === 'song_job') this.onSongJob(data);
+            // The server's idle ping. A locked phone slows the page's timers while its song goes on;
+            // answering the ping needs no timer, so the window stays the one that plays.
+            else if (data.type === 'keepalive') this.reportVisibility();
             // Sent once the server has registered this socket: from here on no frame
             // is missed, so this is the moment to ask what is already running.
             else if (data.type === 'push_ready') this.onReady(++this._readyCount > 1);

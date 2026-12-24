@@ -218,6 +218,28 @@ function harness(m, extra = {}) {
             assert.deepStrictEqual(ws.sent[1], { type: 'visibility', visible: false });
         });
 
+        // A locked phone slows the page's timers while its song goes on. The server's ping (every 25 s of
+        // quiet) must be enough to stay "the window that plays"; a paused or vanished one must not be.
+        await test('with the timers stopped, the answer to the keepalive still says what plays', async () => {
+            let playing = true;
+            const h = harness(m, { isPlaying: () => playing, setRepeat: () => () => {} });
+            h.setVisible(false);
+            h.ch.start(); await flush();
+            const ws = FakeWS.all[0];
+            ws.open();
+            ws.sent.length = 0;
+            ws.msg({ type: 'keepalive' });
+            ws.msg({ type: 'keepalive' });
+            const still = { type: 'visibility', visible: false, playing: true };
+            assert.deepStrictEqual(ws.sent, [still, still]);
+            playing = false;                                  // paused: the next answer says so
+            ws.msg({ type: 'keepalive' });
+            assert.deepStrictEqual(ws.sent[2], { type: 'visibility', visible: false });
+            ws.drop();                                        // gone: no ping reaches it, nothing is said
+            ws.msg({ type: 'keepalive' });
+            assert.strictEqual(ws.sent.length, 3);
+        });
+
         await test('a window says when its player plays', async () => {
             let playing = true;
             const h = harness(m, { isPlaying: () => playing });
