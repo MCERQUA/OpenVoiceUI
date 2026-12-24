@@ -653,7 +653,7 @@ check('the page has no sentence of its own for the voice', async () => {
 // ── the list of faces ───────────────────────────────────────────────────────────────────────────────────────────────
 // Before: asked for at every start, before the sign-in was there (a sure 401), for a line that no page has any more. And
 // the panel called a list that did not come "No faces registered", and a photo the server refused "Photo saved".
-check('the private list of faces is asked for when he opens it; not loaded is not "none", not saved is not "saved"', async () => {
+check('the list of faces loads when he opens it; not loaded is not "none", not saved is not "saved"', async () => {
     const a = makeApp({
         html: '<div id="face-panel"><ul id="fp-face-list"></ul><div id="fp-status"></div></div><button id="face-button"></button>',
         pieces: (run) => run(cut('        // ===== FACE RECOGNITION MODULE =====', '        // ===== MODE SELECTOR (mode-button) ====='), 'faces'),
