@@ -4554,6 +4554,8 @@ connectAiradio();
                 this._voiceActive = true;  // Mark call as active
                 // In a call his words go to the assistant: listen mode is over, and its microphone just stays open.
                 if (window.ModeSelector?.currentMode === 'listen') window.ModeSelector.select('normal');
+                // A hold from before whose release never arrived would keep his words to itself.
+                if (this._ear()?._pttHolding) window.PTTButton?._releaseMic();
                 this._sessionGreeted = false;  // Reset so every new call gets a greeting
                 // Generate new session ID for this call
                 this.sessionId = `session_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -12364,9 +12366,9 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                 }
                 this._standalone = null;
                 clearTimeout(s.timer);
-                stt.onResult = s.onResult;
-                stt.onListenFinal = s.onListenFinal;
-                if (!ModeManager.clawdbotMode._voiceActive) {
+                if (!ModeManager.clawdbotMode._voiceActive) {      // a call that has begun meanwhile has its own callbacks
+                    stt.onResult = s.onResult;
+                    stt.onListenFinal = s.onListenFinal;
                     stt.stop();                            // release the mic
                     stt.resetProcessing?.();
                     if (this.pttMode) stt.pttMute();       // stop() clears the provider's PTT mute

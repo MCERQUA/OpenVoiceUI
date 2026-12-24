@@ -261,6 +261,57 @@ check('he may not cut the voice off, and holds while it sounds: his words go out
     }
 });
 
+check('the release never arrives: after five minutes the hold ends by itself, its words are sent, and the microphone is shut', async () => {
+    for (const call of [true, false]) for (const short of [true, false]) {      // short: a phone stops after every pause
+        const r = room({ short }), why = `${call ? 'in a call' : 'without a call'}${short ? ', a phone' : ''}`;
+        r.answers(['Good morning.', 1], ['Okay.', 0.5]);
+        r.w.PTTButton._toggleMode();
+        if (call) await r.call(3000);
+        r.w.PTTButton._activateMic();
+        await r.app.advance(100);
+        r.says('send it to bob');
+        await r.app.advance(298000);
+        assert.deepStrictEqual([r.app.sent(), r.stt._pttHolding], [[], true], 'the hold ended too early ' + why);
+        await r.app.advance(8000);
+        assert.deepStrictEqual([r.app.sent(), r.stt._pttHolding, r.listens()], [['send it to bob'], false, 0], why);
+        await r.hold('are you there');
+        await r.app.advance(8000);
+        assert.deepStrictEqual(r.app.sent(), ['send it to bob', 'are you there'], 'the next hold ' + why);
+    }
+});
+
+check('an earlier hold does not end a later one', async () => {
+    const r = await inCall();
+    await r.hold('send it to bob');
+    await r.app.advance(295000);
+    r.w.PTTButton._activateMic();
+    await r.app.advance(100);
+    r.says('and one more thing');
+    await r.app.advance(9000);                                  // five minutes after the first press
+    r.says('call jim');
+    await r.app.advance(600);
+    r.w.PTTButton._releaseMic();
+    await r.app.advance(5000);
+    assert.deepStrictEqual(r.app.sent(), ['send it to bob', 'and one more thing call jim']);
+});
+
+check('a hold without a word and without a call, then Talk: the call hears him, whether or not the release arrived', async () => {
+    for (const released of [true, false]) {
+        const r = room();
+        r.answers(['Good morning.', 1], ['Okay.', 0.5]);
+        r.w.PTTButton._activateMic();
+        await r.app.advance(700);
+        if (released) r.w.PTTButton._releaseMic();
+        await r.call(9000);
+        assert.ok(await r.alive(), `released: ${released}`);
+        await r.app.advance(3000);
+        await r.hold('send it to bob');
+        await r.app.advance(9000);
+        assert.deepStrictEqual(r.app.sent(), ['are you there', 'send it to bob']);
+        assert.ok(await r.alive(), `after a hold in the call, released: ${released}`);
+    }
+});
+
 check('the key is let go in another window: that counts', async () => {
     const heard = {};
     const r = await inCall({ ptt: false, browser: { addEventListener: (type, fn) => { heard[type] = fn; } },

@@ -51,6 +51,8 @@ class WebSpeechSTT {
         this._pttHolding = false;
         this._pttFlushing = false;       // let go: the last words are still being written down
         this._pttFlushTimer = null;
+        this.maxHoldMs = 300000;         // push-to-talk: longest hold (5 min)
+        this._pttMaxTimer = null;
         this._pttRestoreMuted = false;   // what _micMuted goes back to after the hold
         this._interim = '';              // the words that are not final yet
         this._running = false;           // from start() to `end`
@@ -317,6 +319,8 @@ class WebSpeechSTT {
         if (this.isProcessing) this._forget();
         this._endHold();
         this._pttHolding = true;
+        // Letting go ends the hold. This only ends one whose release never arrives.
+        this._pttMaxTimer = setTimeout(() => { if (this._pttHolding) this.pttRelease(); }, this.maxHoldMs);
         this._micMuted = false;
         this.isProcessing = false;
         if (this.silenceTimer) { clearTimeout(this.silenceTimer); this.silenceTimer = null; }
@@ -365,6 +369,7 @@ class WebSpeechSTT {
     _endHold() {
         this._pttHolding = this._pttFlushing = false;
         clearTimeout(this._pttFlushTimer);
+        clearTimeout(this._pttMaxTimer);
     }
 
     /**
