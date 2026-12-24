@@ -347,7 +347,7 @@ def test_every_gesture_can_be_held_without_a_hand_in_the_monitor():
 
     def run(p):
         p = [{**e, "at": 45 * i} for i, e in enumerate(p)]
-        return p, _play(MASCOT / "music-dance.js", None, len(p) * 1.5, events=p, hulls=True)
+        return p, _play(MASCOT / "music-dance.js", None, len(p) * 1.5, events=p, hulls=True, guard=True)
 
     with ThreadPoolExecutor(3) as ex:
         for p, r in ex.map(run, parts):
@@ -371,7 +371,7 @@ console.log(best);
         t = (MASCOT / f).read_text()
         assert "localStorage" not in t and "sessionStorage" not in t and "fetch(" not in t
     md, eng = (MASCOT / "music-dance.js").read_text(), (MASCOT / "engine.js").read_text()
-    assert "from './perform.js?v=10'" in md and "performer.applyFingers(" in eng
+    assert "from './perform.js?v=11'" in md and "performer.applyFingers(" in eng
 
 
 def test_his_strokes_read_a_long_songs_loudness_at_the_songs_own_speed():

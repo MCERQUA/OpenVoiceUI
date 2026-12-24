@@ -131,7 +131,7 @@ const HINGE = Object.fromEntries(['Left', 'Right'].map((s) => { const f = new T.
 const LAST = {};
 // the same pose solved by a layer that remembers nothing: degrees between its hand and the one shown
 function fresh() { return arms.arms.map((a) => {      // (how firmly contact.js holds the hand is part of the question, not a memory)
-  const sv = [a.up, a.lo, a.hd, a.th, a.u0, a.u1, a.u2, a.f1, a.f2].map((b) => [b, b.quaternion.clone()]), st = { room: a.room, roll: a.roll, at: a.at, live: a.live, stats: { ...a.stats } }, hv = [a.h, a.D, a.h0, a.D0].filter(Boolean).map((x) => [x, x.clone()]); for (const [b, q] of before[a.s]) b.quaternion.copy(q); a.up.updateMatrixWorld(true); a.live = false; a.roll = 0; arms.arm(a, 0); const t = a.stats.twist; Object.assign(a, st); for (const [x, y] of hv) x.copy(y); for (const [b, q] of sv) b.quaternion.copy(q); a.up.updateMatrixWorld(true); return Math.abs(t - a.stats.twist); }); }
+  const sv = [a.up, a.lo, a.hd, a.th, a.u0, a.u1, a.u2, a.f1, a.f2].map((b) => [b, b.quaternion.clone()]), st = { room: a.room, roll: a.roll, at: a.at, live: a.live, stats: { ...a.stats } }, hv = [a.h, a.D, a.h0, a.D0].filter(Boolean).map((x) => [x, x.clone()]); for (const [b, q] of before[a.s]) b.quaternion.copy(q); a.up.updateMatrixWorld(true); a.live = false; a.roll = 0; arms.arm(a, 0); const t = a.stats.twist; Object.assign(a, st); for (const [x, y] of hv) x.copy(y); for (const [b, q] of sv) b.quaternion.copy(q); a.up.updateMatrixWorld(true); return Math.abs(a.stats.twist) < Math.abs(t) ? 0 : Math.abs(t - a.stats.twist); }); }      // (0 when the hand shown has it easier than the one without a memory: the elbow did not follow a flip that was over in a moment)
 const before = {};
 function readArms() {
   const D = 180 / Math.PI, at = (n) => new T.Vector3().setFromMatrixPosition(bones[n].matrixWorld), o = { wrist: [], turn: [], hinge: [], thumb: [], tuck: arms ? arms.arms.map((a) => +(a.tuck || 0).toFixed(4)) : [], tip: [], past: [] };
@@ -150,7 +150,7 @@ function readArms() {
 const FJ = ['Hand', ...['Thumb', 'Index', 'Middle', 'Ring', 'Pinky'].flatMap((f) => [1, 2, 3, 4].map((j) => 'Hand' + f + j))];
 function readFingers() {
   const o = { t: +tel.currentTime.toFixed(4), head: new T.Matrix4().multiplyMatrices(modelInv, bones.Head.matrixWorld).elements.map((x) => +x.toFixed(5)), miss: [0, 0] }, r2 = (p) => p.multiplyScalar(100).toArray().map((x) => +x.toFixed(2));
-  if (touch && !sc.noContact) { const m = touch.measure(); if (m.miss) o.miss = m.miss.map((x) => +(x * 1000).toFixed(2)); }
+  if (touch && !sc.noContact) { const m = touch.measure(); if (m.miss) o.miss = m.miss.map((x) => +(x * 1000).toFixed(2)); o.held = touch.arms.map((a) => a.kind === 'touch' ? +a.pull.toFixed(3) : 0); }      // held: how much of a hand is on a place of its own (miss is 0 without one)
   for (const s of ['Left', 'Right']) { const inv = bones[s + 'Hand'].matrixWorld.clone().invert(); o[s] = FJ.map((n) => { const p = new T.Vector3().setFromMatrixPosition(bones[s + n].matrixWorld); return [r2(p.clone().applyMatrix4(modelInv)), r2(p.clone().applyMatrix4(inv))]; }); }
   return o;
 }

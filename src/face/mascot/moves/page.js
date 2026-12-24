@@ -8,12 +8,12 @@
  * Marks: canvas data file MARKS_FILE, one JSON object { updated, marks: { "<kind>:<name>": { verdict: "good"|"fix"|"", note, name, group, at } } }.
  * Saving is marks.js: only what changed is sent, and the server merges it. Nothing is kept in the browser.
  */
-import { MOVES, FEEL } from '../choreo.js?v=7';
-import { HANDS } from '../hands.js?v=6';
+import { MOVES, FEEL } from '../choreo.js?v=8';
+import { HANDS } from '../hands.js?v=7';
 import { GESTURES, RESTS } from '../acting.js?v=5';
 import { CLIPS } from '../dances.js?v=2';
 import { CONCEPTS, IDIOMS } from '../lyric-words.js?v=3';
-import { STYLE } from '../perform.js?v=10';
+import { STYLE } from '../perform.js?v=11';
 import { NOTES } from './notes.js';
 import { GROUPS, groupOf, listIds, nextIn, STATES } from './catalog.js';
 import { createMarks, saveLine } from './marks.js';

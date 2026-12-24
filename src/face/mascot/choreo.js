@@ -10,7 +10,7 @@
  *  - The recorded full-body dances (motion capture) are featured moves too: `cap:` names ask the engine for that clip.
  */
 import { makePose, zero, mix, PoseSpring } from './pose.js?v=5';
-import { CLAP, clapOpen, clapLag, snapAt, blast } from './hands.js?v=6';
+import { HANDS, CLAP, clapOpen, clapLag, snapAt, blast } from './hands.js?v=7';
 
 const PI2 = Math.PI * 2;
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -32,6 +32,8 @@ function hand(o, k, w, x, y, z, el, nx, ny, nz, dx, dy, dz, cu) {
   o[k + 'dx'] = dx; o[k + 'dy'] = dy; o[k + 'dz'] = dz; o[k + 'cu'] = cu;
 }
 const side = (m) => (m > 0 ? ['L_', 'R_'] : ['R_', 'L_']);
+/** hand h has to lie on a place of the body; x, y, z: how far it is lifted off it now (outward, up, forward; m) */
+const on = (c, h, s, x, y, z) => { const r = c.pair.on[h === 'L_' ? 0 : 1]; r.s = s; r.w = 1; r.d[0] = x; r.d[1] = y; r.d[2] = z; };
 const CLAPS = new Set(['clap', 'stepTouch']);
 /** a value that is another one for every clap, and goes from the last one to this one while the hands are far apart */
 const each = (i, x, P, s) => { const a = rnd(i - 1, s), b = rnd(i, s); return a + (b - a) * sm((x + P / 2) / Math.max(0.05, P / 2 - 0.12)); };
@@ -176,7 +178,7 @@ export const MOVES = {
   heart(o, c) {
     groove(o, c, { knee: 0.008, sway: 0.05, roll: 3, twist: 3, nod: 2.5, tilt: 6, look: 7, chest: 1, half: true });
     const [a, b] = side(c.m), A = c.amp, p = sm(0.5 + 0.5 * Math.sin(c.b * Math.PI * 0.25));
-    hand(o, a, 1, -0.16, -0.13, 0.205, 0.3, 0, 0, -1, -1, 0.3, 0, 0.05); hand(o, b, 0.95, 0.07 + 0.16 * p, -0.25 + 0.15 * p, 0.27 + 0.05 * p, 0.2, 0, 0.75, 0.6, 0.4, 0, 0.8, 0.05);
+    on(c, a, HANDS.heartOne.on.a, 0, 0, 0); hand(o, a, 1, -0.16, -0.13, 0.205, 0.3, 0, 0, -1, -1, 0.3, 0, 0.05); hand(o, b, 0.95, 0.07 + 0.16 * p, -0.25 + 0.15 * p, 0.27 + 0.05 * p, 0.2, 0, 0.75, 0.6, 0.4, 0, 0.8, 0.05);
     o.hx -= 3 * A; o.s2x -= 2 * A;
   },
   /** slow hips, nothing to prove */
@@ -301,7 +303,7 @@ export class Choreo {
     this.cur = null; this.prev = null; this.x = 1; this.recent = []; this.danced = []; this.under = ''; this.underTill = 0; this.until = -1; this.key = ''; this.forced = ''; this.time = 0; this.seed = Math.random() * 10; this.n = 0;
     this.c = { b: 0, m: 1, a: 1, e: 0.5, build: 0, w1: 0, w2: 0, v1: 0, v2: 0, seed: 0, pb: 0, word: 0, amp: 0, slow: false, fast: false, soft: false, solo: false, lead: '', hit: 0, left: 1e9, bt: 0, spb: 0.5, pair: null };
     // what the hands touch (contact.js): the move now, the one before it
-    const pr = () => ({ s: null, w: 0, in: 0.24, open: [0, 0], lag: [0, 0], m: 0, up: 0, tilt: 0, cross: 0, out: 0 }); this.pairs = [pr(), pr()]; this.touch = { hands: [null, null], pair: null };
+    const pr = () => ({ s: null, w: 0, in: 0.24, open: [0, 0], lag: [0, 0], m: 0, up: 0, tilt: 0, cross: 0, out: 0, on: [0, 1].map(() => ({ s: null, w: 0, d: [0, 0, 0], in: 0.24, out: 0.3 })) }); this.pairs = [pr(), pr()]; this.touch = { hands: [null, null], pair: null };
   }
   /** name of the recorded dance the current move wants, or '' */
   get capture() { return this.under && this.pw > 0.02 ? this.under : this.cur && this.cur.name.startsWith('cap:') ? this.cur.name.slice(4) : ''; }
@@ -380,14 +382,14 @@ export class Choreo {
       // size follows the song and drifts a little; nobody repeats a movement exactly
       c.m = q.m; c.a = q.a * (0.72 + 0.5 * c.e) * (1 + 0.1 * wander(this.time * 1.3, q.seed)); c.v1 = q.v1; c.v2 = q.v2; c.seed = q.seed; c.pb = b - q.b0; c.w1 = wander(this.time, q.seed); c.w2 = wander(this.time * 0.8, q.seed + 5);
       c.b = b + 0.018 * wander(this.time * 2.1, q.seed + 2);
-      c.pair = this.pairs[q === this.cur ? 0 : 1]; c.pair.w = c.pair.out = 0; c.pair.in = 0.24;
+      c.pair = this.pairs[q === this.cur ? 0 : 1]; c.pair.w = c.pair.out = 0; c.pair.in = 0.24; c.pair.on[0].w = c.pair.on[1].w = 0;
       fn(o, c); return o;
     };
     c.cap = s.capW || 0;
     let t = this.a; if (this.cur) run(t, this.cur); else c.b = b;
     if (this.prev) { run(this.b, this.prev); t = mix(this.t, this.b, this.a, sm(this.x)); }
     if (pw > 0) { c.m = 1; c.a = 0.72 + 0.5 * c.e; c.w1 = wander(this.time, this.seed); c.w2 = wander(this.time * 0.8, this.seed + 5); c.b = b; perf.write(this.p, c, dt); t = this.cur ? mix(this.t2, t, this.p, pw) : this.p; }
-    const now = this.x > 0.5 || !this.prev ? this.pairs[0] : this.pairs[1], T = this.touch; if (pw > 0.5) { T.hands[0] = perf.touch.hands[0]; T.hands[1] = perf.touch.hands[1]; T.pair = perf.touch.pair; } else { T.hands[0] = T.hands[1] = null; T.pair = this.cur && now.w > 0.5 ? now : null; }
+    const now = this.x > 0.5 || !this.prev ? this.pairs[0] : this.pairs[1], T = this.touch; if (pw > 0.5) { T.hands[0] = perf.touch.hands[0]; T.hands[1] = perf.touch.hands[1]; T.pair = perf.touch.pair; } else { for (let i = 0; i < 2; i++) T.hands[i] = this.cur && now.on[i].w > 0.5 ? now.on[i] : null; T.pair = this.cur && now.w > 0.5 ? now : null; }
     // the whole body takes the big hits
     if (N.hit > 0.01) { t.py -= 0.022 * N.hit; t.nx += 5 * N.hit; t.s2x += 3 * N.hit; }
     return this.out.step(t, dt, 1, 1 + pw * 1.5);
