@@ -322,6 +322,7 @@ Update the canvas context (what page is currently displayed).
 | `page` | string | Page path (e.g. `/pages/dashboard.html`) |
 | `title` | string | Display title |
 | `content_summary` | string | Brief content summary for the agent |
+| `outside` | string | Sent instead of the fields above when an outside website is shown: its domain, or `unknown`. Only counted (`canvas_outside_page` in the server's event file), the context stays as it is |
 
 ### GET /api/canvas/context
 

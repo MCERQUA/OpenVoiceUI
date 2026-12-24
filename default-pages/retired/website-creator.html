@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- openvoiceui-version: creator-2026.06.24 -->
+<!-- openvoiceui-version: creator-2026.12.24 -->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -1363,7 +1363,7 @@ function openDesignGallery(){
   // Use parent canvas bridge to navigate to the design template gallery.
   try{
     if(window.parent&&window.parent!==window){
-      window.parent.postMessage({type:'canvas-action',action:'navigate',page:'design-templates'},'*');
+      window.parent.postMessage({type:'canvas-action',action:'navigate',page:'design-templates'},location.origin);
       return;
     }
   }catch(e){}
@@ -3007,7 +3007,7 @@ function startBuildPolling(project){
       if(s.status==='complete'){
         badge.className='status-badge ready';badge.textContent='Complete';
         btn.disabled=false;btn.textContent='View Site';
-        btn.onclick=()=>window.parent.postMessage({type:'canvas-action',action:'open-url',url:s.devUrl||getDevUrl()},'*');
+        btn.onclick=()=>window.parent.postMessage({type:'canvas-action',action:'open-url',url:s.devUrl||getDevUrl()},location.origin);
         clearInterval(_pollInterval);_pollInterval=null;
         _setConsoleDotActive(false);
         // Final log poll to show last output
@@ -3131,7 +3131,7 @@ function toast(msg){
 if(window._canvasAuthToken){init()}else{
   let inited=false;
   window.addEventListener('message',function(e){
-    if(e.data&&e.data.type==='auth-token'&&!inited){inited=true;init()}
+    if(e.origin===location.origin&&e.source===window.parent&&e.data&&e.data.type==='auth-token'&&!inited){inited=true;init()}
   });
   setTimeout(()=>{if(!inited){inited=true;init()}},200);
 }

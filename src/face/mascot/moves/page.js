@@ -207,7 +207,7 @@ export async function mount(root) {
   for (const ev of ['pointerup', 'pointercancel']) pad.addEventListener(ev, () => { drag = null; });
 
   // ── marks on the server (marks.js holds what is not confirmed yet) ──
-  const askToken = () => { if (window.parent !== window) window.parent.postMessage({ type: 'canvas-action', action: 'request-auth-token' }, '*'); };
+  const askToken = () => { if (window.parent !== window) window.parent.postMessage({ type: 'canvas-action', action: 'request-auth-token' }, location.origin); };
   async function request(method, body, { signal, keepalive } = {}) {
     const url = method === 'POST' ? API + '?merge=1' : API;
     const opt = (token) => ({ method, cache: 'no-store', credentials: 'same-origin', body, signal, keepalive, headers: { ...(body ? { 'Content-Type': 'application/json' } : {}), ...(token ? { Authorization: 'Bearer ' + token } : {}) } });

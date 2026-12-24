@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- openvoiceui-version: 2026-12-16-signed-copy-gallery-paged -->
+<!-- openvoiceui-version: 2026-12-24-pass-from-the-app-only -->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -799,7 +799,7 @@ if(window._canvasAuthToken){init()}else{
   let inited=false;
   const origHandler=window.onmessage;
   window.addEventListener('message',function onAuth(e){
-    if(e.data&&e.data.type==='auth-token'&&!inited){inited=true;init()}
+    if(e.origin===location.origin&&e.source===window.parent&&e.data&&e.data.type==='auth-token'&&!inited){inited=true;init()}
   });
   setTimeout(()=>{if(!inited){inited=true;init()}},200);
 }
