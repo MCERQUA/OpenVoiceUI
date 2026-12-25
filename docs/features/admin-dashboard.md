@@ -5,7 +5,7 @@ title: Admin Dashboard
 
 # Admin Dashboard
 
-Access the admin dashboard at **localhost:5001/admin**. It's mobile-responsive and provides full control over agents, content, providers, and system health.
+Access the admin dashboard at **localhost:5001/admin**, or in the app through the round button at the top right: **Advanced**, then **Admin dashboard**. It's mobile-responsive and provides full control over agents, content, providers, and system health.
 
 ## Panels
 

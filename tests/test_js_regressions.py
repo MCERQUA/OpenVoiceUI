@@ -67,6 +67,47 @@ tests/js/canvas-own-pages-only.test.js covers who may talk with the app through 
 an outside website too: only our own pages get the sign-in pass, and only they can ask the app for something. The
 test fails on an app.js without the change.
 
+tests/js/owner-problems-are-said.test.js covers what the app says when something does not work: a refused or
+missing microphone, an answer that does not come, a sign-in that could not be checked. It also covers that a call and
+Listen mode go on while the microphone is gone, and that the card about it goes away by itself. It runs the real
+conversation class, mode manager, transcript and buttons over a small page (app-harness.js, mini-dom.js). It fails
+on an app.js without the change.
+
+tests/js/owner-answers-and-files.test.js covers how an answer is shown (links, code to copy, lists, own pictures,
+and that no text ever becomes a tag), how an attached file looks to the owner and what the agent gets, the reasons
+why a file did not go, and Send as Stop. It fails on an app.js without the change.
+
+tests/js/owner-one-thing.test.js covers what happens on a phone when something is opened: it gets the screen, the
+transcript and the side buttons step back and come back untouched, and the browser's Back closes one thing per press
+and leaves the app only when nothing is open. It runs the app's real page control, transcript, console and panels
+with a made-up browser history. It fails on an app.js without the change.
+
+tests/js/owner-first-minute.test.js covers what someone meets who opens the app for the first time: Talk and Type in
+words, a name for a screen reader on every button, box and list, answers that are announced, a player that says why
+there is no song, and a connector list that says it did not come. It fails on an app.js without the change.
+
+tests/js/owner-menus.test.js covers the menus: the gear menu starts with what an owner uses and keeps the rest under one
+closed entry, every entry opens a place that is there (held against src/admin.html and the settings window), and an owner
+reads plain words in the settings and the report form. It fails on an app.js without the change.
+
+tests/js/quick-answer.test.js covers a spoken call right after the assistant's voice: a quick answer is heard and sent,
+the assistant's own words are not, and the call never goes deaf. The same after Stop. voice-room.js is the room: a voice
+that sounds, a person who says one word after the other, a microphone that hears only while it is started. It fails on an
+app.js without the change. voice-speed-fixes.test.js covers the start of a call and streamed voices.
+
+tests/js/push-to-talk-call.test.js covers the push-to-talk button, and a key for it, during a call: everything that was
+said while it was held is sent once, whenever the text is there, and the microphone is shut again afterwards.
+
+tests/js/push-to-talk-off.test.js covers push-to-talk being switched off: the microphone opens in a call and in listen
+mode only, and the wake word gets it back.
+
+tests/js/listen-mode.test.js covers Listen mode where it meets a call, the wake word, push-to-talk, the assistant's voice
+and a page that is still loading: one recogniser for all of them, and what is said is written down once.
+
+tests/js/microphone-asked.test.js covers the time while the browser still asks for the microphone: a call that is ended,
+begun again or left for Listen mode, and the wake word switched on just before. What was chosen last has the microphone,
+and nothing else keeps it open.
+
 tests/js/ptt-long-hold.test.js covers one push-to-talk hold in the three speech inputs that record first and send
 afterwards: a pause or 45 seconds do not end it, a release that never arrives does after five minutes, and hands-free
 listening ends its turns as before.
@@ -113,6 +154,17 @@ JS_TESTS = Path(__file__).resolve().parent / "js"
     "create-connector.test.js",
     "find-app.test.js",
     "interject-not-delivered.test.js",
+    "owner-problems-are-said.test.js",
+    "owner-answers-and-files.test.js",
+    "owner-one-thing.test.js",
+    "owner-first-minute.test.js",
+    "owner-menus.test.js",
+    "quick-answer.test.js",
+    "push-to-talk-call.test.js",
+    "push-to-talk-off.test.js",
+    "listen-mode.test.js",
+    "microphone-asked.test.js",
+    "voice-speed-fixes.test.js",
     "ptt-long-hold.test.js",
     "website-setup-phone.test.js",
 ])

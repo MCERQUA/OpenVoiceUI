@@ -210,7 +210,7 @@
                 box.className = 'cm-modal-backdrop cm-finder-backdrop open';
                 box.innerHTML = '<div class="cm-finder"><div class="cm-finder-head">' +
                     '<input type="search" class="cm-find-input" id="cm-find-input" placeholder="' + PROMPT + '" aria-label="' + PROMPT + '" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="80">' +
-                    '<button type="button" class="cm-close-btn" data-cf-close="1" aria-label="Close">&times;</button></div>' +
+                    '<button type="button" class="cm-close-btn" data-cf-close="1">Close</button></div>' +
                     '<div class="cm-finder-body" id="cm-finder-body"></div></div>';
                 box.onclick = (e) => {
                     if (e.target === box) this.closeFinder();

@@ -9,6 +9,7 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
+const { uiModules } = require('./app-harness.js');
 
 const ROOT = path.join(__dirname, '..', '..');
 const page = (name) => fs.readFileSync(path.join(ROOT, 'default-pages', name), 'utf8');
@@ -150,13 +151,13 @@ function panel(statuses, time) {
 }
 
 // The app's chat panel with only as much page as staging and Send touch.
-const refusal = (status) => Object.assign(new Error('refused ' + status), { status });
+const refusal = (status, name = '') => Object.assign(new Error(`refused ${status} ${name}`), { status });
 function appShell(time, extra = {}) {
   const src = fs.readFileSync(path.join(ROOT, 'src', 'app.js'), 'utf8');
   const start = src.indexOf('window.TranscriptPanel = {');
   const input = { value: '', focus() {} };
   const said = [], sent = [];
-  const window = { ModeManager: { clawdbotMode: { sendMessage: (text) => sent.push({ text }) } } };
+  const window = { ModeManager: { clawdbotMode: { sendMessage: (text) => sent.push({ text }) } }, ...uiModules() };
   const sandbox = Object.assign({
     window, console: { log() {}, warn() {}, error() {} }, setTimeout: time.setTimeout,
     document: { getElementById: (id) => (id === 'tp-text-input' ? input : null), querySelector: () => null },
@@ -165,6 +166,8 @@ function appShell(time, extra = {}) {
   vm.runInContext(src.slice(start, src.indexOf('window.ActionConsole = {', start)), sandbox);
   const p = window.TranscriptPanel;
   p.addMessage = (who, text) => said.push(text);
+  p.addNote = (text) => said.push(text);
+  p.dropNote = () => {};
   p.isVisible = true;
   return { p, input, said, sent };
 }
@@ -262,14 +265,14 @@ function appShell(time, extra = {}) {
 
   await check('app: of several files the missing ones stay staged, the others are sent', async () => {
     const a = appShell(clock());
-    a.p.uploadFile = async (f) => { if (f.name === 'b.jpg') throw refusal(415); return picture(f.name); };
+    a.p.uploadFile = async (f) => { if (f.name === 'b.jpg') throw refusal(415, 'b.jpg'); return picture(f.name); };
     a.p._stageBulkFiles([{ name: 'a.jpg' }, { name: 'b.jpg' }, { name: 'c.jpg' }]);
     a.input.value = 'look';
     await a.p.sendText();
     assert.strictEqual(a.sent.length, 1);
     assert.ok(a.sent[0].text.includes('a.jpg') && a.sent[0].text.includes('c.jpg'), a.sent[0].text);
     assert.strictEqual(names(a.p._pendingBulkFiles), 'b.jpg');
-    assert.ok(a.said.some((t) => t.startsWith('Not uploaded: b.jpg')), a.said.join(' | '));
+    assert.ok(a.said.some((t) => /^1 of 3 files .*b\.jpg.* still attached: tap Send to try again/.test(t)), a.said.join(' | '));
   });
 
   await check('app: when none of several goes up, text and files stay and nothing is sent', async () => {

@@ -225,6 +225,12 @@ When serving `.html` files, the server injects several helpers automatically:
 
 These work between the app and its own pages only. An outside website shown in the canvas gets no token, and what it asks for (navigate, speak, open a URL, close the canvas) is ignored.
 
+### On a Phone
+
+An open page has the screen to itself. The side buttons and the transcript step back, and a bar below the page keeps Close, Pages, Chat and Talk in reach. The phone's Back closes the page. A page is told as usual when it is left (`beforeunload`, `pagehide`), and one that asks first is asked about.
+
+A page that does not exist answers 404 with a small page that names it. Inside the app it offers "All pages" and "Ask the assistant".
+
 ### Server API Access
 
 Canvas pages can call any `/api/*` endpoint on the server. Common patterns:

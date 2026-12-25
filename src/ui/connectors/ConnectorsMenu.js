@@ -47,6 +47,9 @@
 
     const { escapeHtml, safeExternalUrl } = create;
     const LOAD_FAILED = 'The list could not be loaded just now.';
+
+    /** The server's own words where they tell him something. What went wrong inside it (5xx) does not. */
+    const sentence = (r, d, otherwise) => (r.status < 500 && d.error) || otherwise + ' Please try again.';
     const TEST_VIEW = 'Test view: clients do not see what cannot be connected yet';
 
     /** One line for a connection that is made outside this menu. Only a real check of the server makes it "Connected". */
@@ -411,7 +414,7 @@
                     });
                     const d = await r.json().catch(() => ({}));
                     if (!r.ok || !d.ok) {
-                        throw new Error(d.error || ('Update failed (' + r.status + ')'));
+                        throw new Error(sentence(r, d, 'That could not be changed just now.'));
                     }
                     this._changes++;         // a list that is on its way was read before this
                     const target = this.model.connectors.find((c) => c.id === credId);
@@ -501,7 +504,7 @@
                     });
                     const d = await r.json().catch(() => ({}));
                     if (!r.ok || !d.ok) {
-                        throw new Error(d.error || ('Could not disconnect (' + r.status + ')'));
+                        throw new Error(sentence(r, d, 'It could not be disconnected just now.'));
                     }
                     this._toast('Disconnected ' + label);
                     await this.refresh();
@@ -519,7 +522,7 @@
                 try {
                     const r = await this._api('/api/vault/oauth/' + encodeURIComponent(credId) + '/status');
                     const d = await r.json().catch(() => ({}));
-                    if (!r.ok) throw new Error(d.error || ('Status check failed (' + r.status + ')'));
+                    if (!r.ok) throw new Error(sentence(r, d, 'It could not be checked just now.'));
                     await this.refresh({ silent: true });
                     this._toast(d.connected ? 'Status verified: Connected' : 'Status: Not connected');
                     return d;
@@ -640,6 +643,7 @@
                 const isTextMode = Boolean(win && win.TranscriptPanel && win.TranscriptPanel.textMode);
 
                 const subText = this.testView ? TEST_VIEW
+                    : this.errorMessage ? this.errorMessage + ' This is the last one.'
                     : (enabled.length + ' active · ' + connected.length + ' connected');
 
                 const icon = (paths) => '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">' + paths + '</svg>';
@@ -648,7 +652,7 @@
                 // Connectors are what this box is for; the quick actions are one slim row under them. Where nothing
                 // can be connected, the quick actions are all there is.
                 pop.innerHTML =
-                    '<div class="cm-tree-panel">' + (!this.hasConnectorPart() ? '' :
+                    '<div class="cm-tree-panel">' + (!this.hasConnectorPart() ? this._listMissing() :
                     '<div class="cm-tree-header">' +
                     '<div><div class="cm-tree-title">Connectors</div>' +
                     '<div class="cm-tree-sub">' + escapeHtml(subText) + '</div></div>' +
@@ -669,6 +673,14 @@
                 if (newList) newList.scrollTop = scrolled;   // a switch or a group must not jump the list to the top
 
                 pop.onclick = (e) => this._handlePopoverClick(e);
+            },
+
+            /** The list did not come: said where he looks for it, with a way to ask again. */
+            _listMissing() {
+                if (this.loaded || !(this.errorMessage || this._askedAgain)) return '';
+                return '<div class="cm-tree-header"><div class="cm-tree-title">Connectors</div></div>' +
+                    '<div class="cm-tree-scroll"><div class="cm-notice" role="status">' + (this.loading ? 'Loading...' : escapeHtml(LOAD_FAILED)) + '</div>' +
+                    (this.loading ? '' : '<button type="button" class="cm-cta-btn cm-again" data-cm-action="try-again">Try again</button>') + '</div>';
             },
 
             /** Something can be used here. Not known yet, or refused: no, so nothing is promised. */
@@ -779,6 +791,10 @@
                         }
                     } else if (act === 'create-connector') {
                         this.startCreate();
+                    } else if (act === 'try-again') {
+                        this._askedAgain = true;
+                        this.refresh({ silent: true });     // draws the menu again when it has an answer
+                        this.renderMenu();
                     }
                     return;
                 }
@@ -867,7 +883,7 @@
                     '<input type="search" class="cm-search-input" id="cm-modal-search" placeholder="Search connectors or plugins..." value="' + escapeHtml(this.searchQuery) + '">' +
                     '<a class="cm-btn" href="/admin#connectors" target="_blank" rel="noopener noreferrer">Admin Panel</a>' +
                     '<button type="button" class="cm-btn" data-cm-refresh="1">Refresh</button>' +
-                    '<button type="button" class="cm-close-btn" data-cm-close-modal="1" aria-label="Close">&times;</button>' +
+                    '<button type="button" class="cm-close-btn" data-cm-close-modal="1">Close</button>' +
                     '</div></div>' +
                     '<div class="cm-modal-body">' +
                     '<nav class="cm-sidebar" aria-label="Categories">' + sidebarHtml + '</nav>' +
@@ -1038,7 +1054,7 @@
                     this._renderLogo(item, 'cm-card-logo') +
                     '<div style="min-width:0;"><div class="cm-card-name">' + escapeHtml(item.name) + '</div>' +
                     '<div class="cm-card-sub">' + escapeHtml(item.category) + '</div></div></div>' +
-                    '<button type="button" class="cm-close-btn" data-cm-close-drawer="1" aria-label="Close details">&times;</button>' +
+                    '<button type="button" class="cm-close-btn" data-cm-close-drawer="1">Close details</button>' +
                     '</div>' +
                     '<div class="cm-drawer-body">' + body + '</div>' +
                     '<div class="cm-drawer-footer">' + footer + '</div>' +
@@ -1115,11 +1131,12 @@
                 }, 3000);
             },
 
-            /** The agent's notice lies at the bottom too (18px up): a message sits above it, never on it. */
+            /** The agent's notice lies at the bottom too: a message sits above it, never on it. */
             _liftToast() {
                 const toast = doc && doc.querySelector('.cm-toast');
                 const bar = doc && doc.getElementById('cc-notice');
-                if (toast) toast.style.bottom = bar && bar.offsetHeight ? (bar.offsetHeight + 26) + 'px' : '';
+                const top = !bar || !bar.offsetHeight ? 0 : bar.getBoundingClientRect ? win.innerHeight - bar.getBoundingClientRect().top : bar.offsetHeight + 68;
+                if (toast) toast.style.bottom = top ? (top + 8) + 'px' : '';
             }
         };
 

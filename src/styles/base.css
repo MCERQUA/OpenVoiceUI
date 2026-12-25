@@ -146,14 +146,18 @@
         .controls-right { right: 0; }
 
         .edge-tab {
-            width: 44px;
+            width: 52px;
             height: 52px;
+            padding: 0;
             background: rgba(0, 136, 255, 0.08);
             border: 1px solid rgba(0, 136, 255, 0.25);
             display: flex;
+            flex-direction: column;
             align-items: center;
             justify-content: center;
-            font-size: 20px;
+            gap: 2px;
+            font-size: 18px;
+            line-height: 1.15;
             color: var(--blue);
             backdrop-filter: blur(8px);
             cursor: pointer;
@@ -167,6 +171,17 @@
             border-right: none;
             border-radius: var(--radius-lg) 0 0 var(--radius-lg);
         }
+        .tab-word {
+            font-family: var(--font-body);
+            font-size: 11px;
+            font-weight: 600;
+            color: var(--text-secondary);
+        }
+        /* A desktop shows a page and the side buttons together: there they stay as narrow as they were. */
+        @media (min-width: 769px) and (min-height: 501px) {
+            body.ot-page .edge-tab { width: 44px; font-size: 20px; }
+            body.ot-page .tab-word { display: none; }
+        }
         /* Hover-capable pointers only — on touch devices a tap leaves the element
            in a sticky :hover state that overrides state classes (e.g. .ptt-mode
            orange) until the user taps elsewhere. @media (hover: hover) keeps
@@ -176,13 +191,13 @@
                 background: rgba(0, 136, 255, 0.18);
                 border-color: var(--blue-bright);
                 box-shadow: 0 0 15px rgba(0, 136, 255, 0.2);
-                width: 52px;
+                width: 58px;
             }
+            body.ot-page .edge-tab:hover { width: 52px; }
         }
 
         /* Active states per button type */
-        .edge-tab.call-button.active { background: rgba(0, 255, 102, 0.18); border-color: rgba(0, 255, 102, 0.6); color: var(--green); box-shadow: 0 0 25px rgba(0, 255, 102, 0.5), 0 0 50px rgba(0, 255, 102, 0.2); }
-        .edge-tab.call-button.connecting { background: rgba(255, 221, 0, 0.12); border-color: rgba(255, 221, 0, 0.4); color: var(--yellow); box-shadow: 0 0 20px rgba(255, 221, 0, 0.3); }
+        #stop-button.edge-tab { background: rgba(239, 68, 68, 0.25); border-color: rgba(239, 68, 68, 0.6); }      /* red in every colour theme */
         .edge-tab.wake-button.active { background: rgba(0, 255, 102, 0.12); border-color: rgba(0, 255, 102, 0.4); color: var(--green); box-shadow: 0 0 20px rgba(0, 255, 102, 0.3); }
         .edge-tab.wake-button.listening { background: rgba(255, 221, 0, 0.12); border-color: rgba(255, 221, 0, 0.4); color: var(--yellow); box-shadow: 0 0 20px rgba(255, 221, 0, 0.3); animation: yellow-pulse-glow 1.5s ease-in-out infinite; }
         .edge-tab.camera-button.active { background: rgba(0, 136, 255, 0.18); border-color: var(--blue-bright); }
@@ -210,10 +225,11 @@
             border-radius: var(--radius-lg) 0 0 var(--radius-lg);
             padding: 15px;
             z-index: 150;
-            transition: right 0.3s ease;
+            visibility: hidden;     /* closed: not there for the keyboard and a screen reader either */
+            transition: right 0.3s ease, visibility 0s 0.3s;
             overflow-y: auto;
         }
-        .face-panel.open { right: 0; }
+        .face-panel.open { right: 0; visibility: visible; transition-delay: 0s; }
         .fp-header {
             display: flex;
             justify-content: space-between;
@@ -304,7 +320,7 @@
         /* Mode Picker Popup */
         .mode-picker {
             position: fixed;
-            left: 52px;
+            left: 60px;
             top: 50%;
             transform: translateY(-50%);
             width: 230px;
@@ -364,13 +380,14 @@
             border-radius: 0 var(--radius-lg) var(--radius-lg) 0;
             padding: 16px;
             z-index: 150;
-            transition: left 0.3s ease;
+            visibility: hidden;
+            transition: left 0.3s ease, visibility 0s 0.3s;
             overflow-y: auto;
             display: flex;
             flex-direction: column;
             gap: 12px;
         }
-        .a2a-panel.open { left: 0; }
+        .a2a-panel.open { left: 0; visibility: visible; transition-delay: 0s; }
         .a2a-header {
             display: flex;
             justify-content: space-between;
@@ -464,10 +481,11 @@
             flex-direction: column;
             padding: 16px;
             gap: 12px;
-            transition: right 0.3s ease;
+            visibility: hidden;
+            transition: right 0.3s ease, visibility 0s 0.3s;
             backdrop-filter: blur(12px);
         }
-        .listen-panel.open { right: 44px; } /* leave room for right edge controls */
+        .listen-panel.open { right: 52px; visibility: visible; transition-delay: 0s; } /* leave room for right edge controls */
         .listen-header {
             display: flex;
             justify-content: space-between;
@@ -578,11 +596,11 @@
         body[data-theme-preset] .listen-panel { border-color: rgba(var(--theme-accent),0.35); }
 
         /* ── Profile mode badge ── */
-        /* Shown bottom-right when profile.ui.show_mode_badge = true */
+        /* Shown top-left, under the button for all pages, when profile.ui.show_mode_badge = true */
         .profile-mode-badge {
             position: fixed;
-            bottom: 12px;
-            right: 12px;
+            top: calc(60px + env(safe-area-inset-top, 0px));
+            left: 10px;
             z-index: 50;
             font-size: 10px;
             font-weight: 600;
@@ -611,9 +629,9 @@
         /* Action Console button - bottom left floating */
         .console-button {
             position: fixed;
-            bottom: 10px;
-            left: 10px;
-            width: 40px; height: 40px;
+            bottom: calc(8px + env(safe-area-inset-bottom, 0px));
+            left: 8px;
+            width: 44px; height: 44px;
             border-radius: var(--radius-full);
             border: 1px solid var(--green);
             background: transparent;
@@ -644,7 +662,7 @@
         /* Action Console panel */
         #action-console {
             position: fixed;
-            bottom: 60px;
+            bottom: var(--ot-bar);
             left: 10px;
             width: 400px;
             max-height: 50vh;
@@ -762,39 +780,35 @@
         @media (max-width: 500px) {
             #action-console { width: calc(100vw - 20px); left: 10px; }
         }
-        @media (max-width: 768px) {
-            .console-button {
-                width: 36px;
-                height: 36px;
-                font-size: 16px;
-                bottom: 8px;
-                left: 8px;
-            }
-        }
-
-        /* Transcript button - bottom right floating */
-        .transcript-button {
+        /* Talk and Type: one row at the lower edge, as wide as the transcript above it */
+        .talk-bar {
             position: fixed;
-            bottom: 10px;
             right: 10px;
-            width: 40px; height: 40px;
-            border-radius: var(--radius-full);
-            border: 1px solid var(--blue);
-            background: transparent;
-            cursor: pointer;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            font-size: 24px;
-            transition: all 0.3s;
+            bottom: calc(6px + env(safe-area-inset-bottom, 0px));
+            width: 380px;
+            height: 48px;
             z-index: 9999;
+            display: flex;
+            gap: 8px;
         }
-        .transcript-button:hover {
-            border-color: var(--blue-bright);
-            box-shadow: 0 0 15px rgba(0, 136, 255, 0.3);
-            transform: scale(1.05);
+        .talk-btn {
+            position: relative;
+            flex: 1 1 0;
+            min-width: 0;
+            border: 1px solid var(--neutral-400);
+            border-radius: 14px;
+            background: var(--bg-panel);
+            color: var(--text-primary);
+            font-family: var(--font-body);
+            font-size: 17px;
+            font-weight: 600;
+            cursor: pointer;
+            -webkit-tap-highlight-color: transparent;
         }
-        .transcript-button.active { border-color: var(--cyan); box-shadow: 0 0 15px rgba(0, 255, 255, 0.3); }
+        .talk-btn.call-button { flex-grow: 2; background: #0a6ed1; border-color: #0a6ed1; color: #fff; }
+        .talk-btn.call-button.active,
+        .talk-btn.call-button.connecting { background: #b42318; border-color: #b42318; }
+        @media (hover: hover) { .talk-btn:hover { filter: brightness(1.15); } }
         .transcript-button .unread-dot {
             position: absolute; top: 8px; right: 8px;
             width: 10px; height: 10px;
@@ -806,7 +820,7 @@
         /* Transcript panel */
         #transcript-panel {
             position: fixed;
-            bottom: 60px;
+            bottom: var(--ot-bar);
             right: 10px;
             width: 380px;
             /* grows with the conversation up to the top of the screen (60px offset + 10px margin) */
@@ -825,7 +839,8 @@
             display: flex;
             justify-content: space-between;
             align-items: center;
-            padding: 10px 14px;
+            min-height: 44px;
+            padding: 0 2px 0 14px;
             border-bottom: 1px solid rgba(0, 136, 255, 0.15);
             font-size: 13px;
             color: var(--cyan);
@@ -838,6 +853,7 @@
             gap: 8px;
         }
         #transcript-panel .tp-mode-toggle {
+            position: relative;
             display: flex;
             align-items: center;
             gap: 5px;
@@ -855,6 +871,7 @@
             min-width: 80px;
             justify-content: center;
         }
+        #transcript-panel .tp-mode-toggle::after { content: ''; position: absolute; inset: -12px -4px; }  /* 44 px to tap */
         #transcript-panel .tp-mode-toggle:hover {
             background: rgba(34, 197, 94, 0.2);
         }
@@ -870,8 +887,9 @@
             font-size: 12px;
         }
         #transcript-panel .tp-close {
-            background: none; border: none; color: var(--text-dim);
-            cursor: pointer; font-size: 18px; padding: 0 4px;
+            width: 44px; height: 44px;
+            background: none; border: none; color: var(--text-secondary);
+            cursor: pointer; font-size: 24px; padding: 0;
         }
         #transcript-panel .tp-close:hover { color: var(--text-primary); }
         #transcript-panel form.tp-input-bar { margin: 0; }
@@ -894,10 +912,12 @@
         #transcript-panel.tp-resizing { transition: none !important; user-select: none; }
         #transcript-panel .tp-dock {
             display: none;
+            width: 44px; height: 44px;
             background: none; border: none; color: var(--text-secondary);
-            font-size: 16px; cursor: pointer; padding: 0 4px;
+            font-size: 18px; cursor: pointer; padding: 0;
         }
         #transcript-panel .tp-dock:hover { color: var(--text-primary); }
+        #transcript-panel .tp-header :focus-visible { outline-offset: -2px; }      /* they touch the edge */
         #transcript-panel.tp-detached .tp-dock { display: inline-block; }
         #transcript-panel.tp-detached { resize: both; min-width: 260px; min-height: 140px; }
         @media (pointer: fine) and (min-width: 769px) {
@@ -914,6 +934,16 @@
             display: flex;
             flex-direction: column;
             gap: 8px;
+        }
+        /* Before the first word */
+        #transcript-panel .tp-messages:empty::before {
+            content: 'Tap Talk and speak, or type here.';
+            margin: auto;
+            padding: 6px 0;
+            text-align: center;
+            color: var(--text-secondary);
+            font-family: var(--font-body);
+            font-size: 15px;
         }
         #transcript-panel .tp-msg {
             max-width: 85%;
@@ -936,6 +966,62 @@
             color: var(--red, #ff6b6b);
         }
 
+        /* A line from the app itself: something did not work, and what to do about it. */
+        #transcript-panel .tp-note {
+            align-self: stretch;
+            padding: 10px 12px;
+            border-left: 3px solid var(--neutral-400);
+            border-radius: var(--radius-sm);
+            background: rgba(255, 255, 255, 0.05);
+            color: var(--text-secondary);
+            font-family: var(--font-body);
+            font-size: 14px;
+            line-height: 1.45;
+        }
+        #transcript-panel .tp-note.needs-you {
+            border-left-color: #f59e0b;
+            background: rgba(245, 158, 11, 0.09);
+            color: var(--text-primary);
+        }
+        .tp-note-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+
+        /* The plain button of these lines, of the card below and of the sign-in screens: a thumb wide. */
+        .owner-btn {
+            min-height: 44px;
+            padding: 8px 18px;
+            border: 1px solid var(--neutral-400);
+            border-radius: 10px;
+            background: transparent;
+            color: var(--text-primary);
+            font-family: var(--font-body);
+            font-size: 15px;
+            cursor: pointer;
+            -webkit-tap-highlight-color: transparent;
+        }
+        .owner-btn.primary { background: #0a6ed1; border-color: #0a6ed1; color: #fff; font-weight: 600; }
+        .owner-btn:focus-visible { outline: 2px solid var(--blue-bright); outline-offset: 2px; }
+
+        /* He cannot be heard: the card stays until he taps it. Above the transcript and the voice banner,
+           at the top, so that the talk button and the text box stay free. */
+        .owner-card {
+            position: fixed;
+            top: calc(56px + env(safe-area-inset-top, 0px));
+            left: 50%;
+            transform: translateX(-50%);
+            z-index: 10060;
+            width: min(420px, calc(100vw - 24px));
+            padding: 16px;
+            background: var(--bg-panel);
+            border: 1px solid #f59e0b;
+            border-radius: 14px;
+            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.6);
+            color: var(--text-primary);
+            font-family: var(--font-body);
+        }
+        .owner-card-text { margin: 0 0 14px; font-size: 16px; line-height: 1.45; }
+        .owner-card-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+        .owner-card-actions .owner-btn { flex: 1 1 120px; }
+
         #transcript-panel .tp-msg.assistant {
             align-self: flex-start;
             background: rgba(255, 255, 255, 0.05);
@@ -954,6 +1040,109 @@
             border-radius: var(--radius-sm);
             font-size: 12px;
         }
+        /* What the assistant writes: headings, lists, links, code to copy, pictures (src/ui/richText.js) */
+        #transcript-panel .tp-text p { margin: 0 0 8px; }
+        #transcript-panel .tp-text > :last-child { margin-bottom: 0; }
+        #transcript-panel .tp-text a,
+        #transcript-panel a.tp-file {
+            color: var(--blue-bright);
+            text-decoration: underline;
+            text-underline-offset: 2px;
+            overflow-wrap: anywhere;
+        }
+        /* Where a link to another site leads. Plain letters, whatever stands around it: bold, a heading, marks in the words
+           of the link that turn the direction of writing. */
+        #transcript-panel .tp-text a { unicode-bidi: isolate; }
+        #transcript-panel .tp-host {
+            font: 400 13px/1.4 var(--font-body);
+            color: var(--text-primary);
+            overflow-wrap: anywhere;
+            unicode-bidi: isolate;
+        }
+        #transcript-panel .tp-h {
+            margin: 12px 0 4px;
+            color: var(--text-primary);
+            font-size: 14px;
+            font-weight: 700;
+            line-height: 1.3;
+        }
+        #transcript-panel .tp-text > .tp-h:first-child { margin-top: 0; }
+        #transcript-panel h3.tp-h { font-size: 16px; }
+        #transcript-panel h4.tp-h { font-size: 15px; }
+        #transcript-panel .tp-text ul,
+        #transcript-panel .tp-text ol { margin: 0 0 8px; padding-left: 24px; }
+        #transcript-panel .tp-text li { margin: 3px 0; }
+        #transcript-panel .tp-text li > ul,
+        #transcript-panel .tp-text li > ol { margin-bottom: 0; }
+        #transcript-panel .tp-text blockquote {
+            margin: 0 0 8px;
+            padding-left: 10px;
+            border-left: 3px solid var(--neutral-400);
+        }
+        #transcript-panel .tp-text hr { margin: 10px 0; border: 0; border-top: 1px solid var(--neutral-400); }
+        #transcript-panel .tp-code {
+            margin: 0 0 8px;
+            border: 1px solid rgba(255, 255, 255, 0.14);
+            border-radius: var(--radius-md);
+            background: rgba(0, 0, 0, 0.45);
+            overflow: hidden;
+        }
+        #transcript-panel .tp-code pre { margin: 0; padding: 10px; overflow-x: auto; }
+        #transcript-panel .tp-code code { padding: 0; background: none; color: var(--text-primary); white-space: pre; }
+        #transcript-panel .tp-copy {
+            display: block;
+            width: 100%;
+            min-height: 44px;
+            border: 0;
+            border-top: 1px solid rgba(255, 255, 255, 0.14);
+            background: rgba(255, 255, 255, 0.06);
+            color: var(--text-primary);
+            font-family: var(--font-body);
+            font-size: 14px;
+            cursor: pointer;
+        }
+        #transcript-panel .tp-pic {
+            display: block;
+            max-width: 100%;
+            margin: 4px 0;
+            padding: 0;
+            border: 0;
+            border-radius: var(--radius-md);
+            background: none;
+            cursor: zoom-in;
+        }
+        #transcript-panel .tp-pic img {
+            display: block;
+            max-width: 100%;
+            max-height: 160px;
+            min-width: 44px;
+            min-height: 44px;
+            border-radius: inherit;
+        }
+        #transcript-panel .tp-pic-wait { font-style: italic; color: var(--text-secondary); }
+        #transcript-panel .tp-copy:focus-visible,
+        #transcript-panel .tp-pic:focus-visible,
+        #transcript-panel .tp-text a:focus-visible { outline: 2px solid var(--blue-bright); outline-offset: 2px; }
+        /* What he attached to his own message */
+        #transcript-panel .tp-files { color: var(--text-primary); }
+        #transcript-panel .tp-files + .tp-text { margin-top: 6px; }
+        #transcript-panel a.tp-file { display: block; padding: 6px 0; }
+
+        /* A picture of the transcript, large */
+        .tp-viewer {
+            position: fixed;
+            inset: 0;
+            z-index: 10070;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            gap: 14px;
+            padding: calc(12px + env(safe-area-inset-top, 0px)) 12px calc(12px + env(safe-area-inset-bottom, 0px));
+            background: rgba(0, 0, 0, 0.92);
+        }
+        .tp-viewer img { max-width: 100%; max-height: calc(100vh - 110px); max-height: calc(100dvh - 110px); object-fit: contain; }
+
         #transcript-panel .tp-img-icon {
             width: 28px;
             height: 28px;
@@ -972,62 +1161,56 @@
             outline: 2px dashed rgba(0, 229, 255, 0.5);
             outline-offset: -4px;
         }
-        @media (max-width: 500px) {
-            #transcript-panel { width: calc(100vw - 40px); right: 20px; }
-            .controls-left, .controls-right { gap: 2px; }
-            .edge-tab {
-                width: 44px;
-                min-width: 44px;
-                height: 48px;
-                min-height: 48px;
-                font-size: 16px;
-            }
-            @media (hover: hover) {
-                .edge-tab:hover { width: 48px; }
-            }
-            #canvas-menu-button {
-                width: 36px;
-                height: 36px;
-                font-size: 14px;
-            }
-            .transcript-button {
-                width: 36px;
-                height: 36px;
-                font-size: 16px;
-            }
-        }
         @media (max-width: 768px) {
             /* face-box uses smooth vw scaling — no override needed */
 
-            /* Tighter edge tabs */
             .controls-left, .controls-right { gap: 3px; }
-            .edge-tab {
-                width: 38px;
-                height: 46px;
-                font-size: 16px;
-            }
-            .edge-tab:hover { width: 44px; }
+            .edge-tab { height: 48px; }
 
-            /* Corner buttons - slightly bigger than sides but smaller than desktop */
-            #canvas-menu-button {
-                width: 36px;
-                height: 36px;
-                font-size: 16px;
-                top: 8px;
-                left: 8px;
+            #canvas-menu-button { top: 8px; left: 8px; }
+            #auth-section { top: 8px; right: 8px; }
+        }
+        @media (max-width: 500px) {
+            /* The transcript is a sheet over the whole width, right above Talk and Type. Between the side buttons
+               it covered them by half once it had grown. */
+            #transcript-panel {
+                left: 0;
+                right: 0;
+                width: auto;
+                max-height: calc(100vh - var(--ot-bar) - var(--tp-top));
+                max-height: calc(100dvh - var(--ot-bar) - var(--tp-top));
+                border-width: 1px 0 0;
+                border-radius: 14px 14px 0 0;
+                background: var(--bg-deep);
+                backdrop-filter: none;
             }
-            #auth-section {
-                top: 8px;
-                right: 8px;
+            .talk-bar { left: 60px; right: 8px; width: auto; }
+            .face-container { margin-bottom: calc(var(--ot-bar) + var(--mp-height, 0px)); }      /* above the player too */
+
+            /* The side buttons stand in the middle, but never under the sheet as it is before the first word (214 px),
+               and never over the row at the top. The player pushes the sheet up. */
+            .controls-left, .controls-right {
+                top: clamp(156px, calc(100% - var(--ot-bar) - 322px), 50%);
+                transition: top 0.3s ease;
             }
-            .transcript-button {
-                width: 36px;
-                height: 36px;
-                font-size: 20px;
-                bottom: 8px;
-                right: 8px;
+            body.ot-player .controls-left, body.ot-player .controls-right {
+                top: clamp(156px, calc(100% - var(--ot-bar) - 502px), 50%);
             }
 
+            /* The sheet grows over them with the conversation. What runs stays in reach then, over the sheet: the
+               voice that is speaking, push-to-talk, the camera. */
+            .controls-left:has(#stop-button:not([style*="none"]), .ptt-mode),
+            .controls-right:has(.camera-button.active) { z-index: 10000; }
+            #stop-button, .ptt-mode, .camera-button.active { backdrop-filter: blur(8px) brightness(0.3); }
+            #transcript-panel:not([style*="display: none"]):has(.tp-msg) ~ .controls-left:has(#stop-button:not([style*="none"]), .ptt-mode) .edge-tab:not(#stop-button, .ptt-mode),
+            #transcript-panel:not([style*="display: none"]):has(.tp-msg) ~ .controls-right:has(.camera-button.active) .edge-tab:not(.active) { visibility: hidden; transition: none; }
+        }
+        /* A phone on its side: beside the side buttons, not over them */
+        @media (min-width: 501px) and (max-width: 950px) and (max-height: 500px) {
+            #transcript-panel, .talk-bar { right: 60px; }
+            /* low enough for the row at the top and for the player below */
+            .edge-tab { height: 44px; }
+            .controls-left, .controls-right { gap: 2px; top: calc(50% - 25px); }
         }
         /* Transcript thinking indicator */
         #transcript-panel .tp-msg.tp-thinking {
@@ -1065,9 +1248,10 @@
         /* Transcript input bar */
         .tp-input-bar {
             display: flex;
+            flex-wrap: wrap;      /* an attached file gets a line of its own above the box */
             align-items: center;
-            gap: 6px;
-            padding: 8px 10px;
+            gap: 4px;
+            padding: 6px 8px;
             border-top: 1px solid rgba(0, 136, 255, 0.15);
             background: rgba(0, 0, 0, 0.3);
         }
@@ -1076,35 +1260,54 @@
             background: rgba(255, 255, 255, 0.06);
             border: 1px solid rgba(0, 136, 255, 0.2);
             border-radius: var(--radius-md);
-            color: var(--text-secondary);
-            padding: 8px 10px;
-            font-size: 13px;
+            color: var(--text-primary);
+            min-height: 44px;
+            padding: 8px 12px;
+            font-size: 16px;      /* an iPhone zooms the whole app into a box with smaller letters */
             font-family: inherit;
-            outline: none;
             min-width: 0;
         }
         .tp-text-input:focus { border-color: rgba(0, 229, 255, 0.5); }
-        .tp-text-input::placeholder { color: rgba(255, 255, 255, 0.25); }
+        .tp-text-input::placeholder { color: rgba(255, 255, 255, 0.6); }
         .tp-send-btn {
             background: none;
             border: none;
             color: var(--cyan);
             cursor: pointer;
-            font-size: 18px;
-            padding: 4px;
-            opacity: 0.7;
+            min-width: 56px;      /* as wide as Stop, so that the box does not jump */
+            min-height: 44px;
+            font-size: 22px;
+            padding: 0;
+            opacity: 0.85;
             transition: opacity 0.2s;
         }
         .tp-send-btn:hover { opacity: 1; }
+        .tp-send-btn.stops {
+            padding: 0 8px;
+            border: 1px solid var(--neutral-400);
+            border-radius: 10px;
+            color: var(--text-primary);
+            font-family: var(--font-body);
+            font-size: 14px;
+            font-weight: 600;
+            opacity: 1;
+        }
         .tp-upload-btn {
+            position: relative;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            width: 44px;
+            height: 44px;
+            border-radius: var(--radius-md);
             cursor: pointer;
-            font-size: 16px;
-            padding: 4px;
-            opacity: 0.5;
+            font-size: 18px;
+            opacity: 0.8;
             transition: opacity 0.2s;
             line-height: 1;
         }
-        .tp-upload-btn:hover { opacity: 1; }
+        .tp-upload-btn:hover, .tp-upload-btn:focus-within { opacity: 1; }
+        .tp-upload-btn:has(:focus-visible) { outline: 2px solid var(--blue-bright); }
 
         .tp-file-preview {
             display: flex;
@@ -1113,10 +1316,12 @@
             background: rgba(0, 136, 255, 0.12);
             border: 1px solid rgba(0, 136, 255, 0.25);
             border-radius: var(--radius-md);
-            padding: 3px 8px;
-            font-size: 11px;
+            padding: 3px 4px 3px 8px;
+            font-size: 12px;
             color: var(--cyan);
-            max-width: 160px;
+            order: -1;
+            flex: 1 0 100%;
+            box-sizing: border-box;
             white-space: nowrap;
             overflow: hidden;
             text-overflow: ellipsis;
@@ -1126,8 +1331,10 @@
             border: none;
             color: var(--text-dim);
             cursor: pointer;
-            font-size: 12px;
-            padding: 0 2px;
+            font-size: 14px;
+            min-width: 44px;
+            min-height: 44px;
+            margin-left: auto;
             flex-shrink: 0;
         }
         .tp-file-clear:hover { color: var(--text-primary); }
@@ -1147,26 +1354,30 @@
             line-height: 1.2;
         }
         .tp-file-label > span { overflow: hidden; text-overflow: ellipsis; }
-        .tp-file-status { font-size: 10px; color: var(--text-dim); }
+        .tp-file-status { font-size: 12px; color: var(--text-secondary); }
         .tp-file-status:empty { display: none; }
         .tp-file-status.error { color: #f87171; }
         .tp-file-clear:disabled { opacity: 0.3; cursor: default; }
         .tp-send-btn.sending { opacity: 0.4; cursor: progress; }
         .tp-text-input:read-only { opacity: 0.7; }
 
-        /* Error message */
+        /* Error message: at the top. The lower edge belongs to Talk and Type and the transcript. */
         .error-message {
             position: fixed;
-            bottom: 20px;
+            top: calc(64px + env(safe-area-inset-top, 0px));
             left: 50%;
             transform: translateX(-50%);
-            background: rgba(255, 0, 0, 0.2);
+            width: max-content;
+            max-width: calc(100vw - 24px);
+            background: #3a1118;
             border: 1px solid var(--red);
-            color: var(--red);
+            color: var(--text-primary);
+            font-family: var(--font-body);
             padding: 10px 20px;
             border-radius: var(--radius-md);
             display: none;
-            z-index: 1000;
+            pointer-events: none;
+            z-index: 10040;
         }
 
         .error-message.visible { display: block; }
@@ -1265,7 +1476,8 @@
             border-bottom: none;
             border-radius: var(--radius-lg) var(--radius-lg) 0 0;
             transform: translateX(-50%) translateY(100%);
-            transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+            visibility: hidden;
+            transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1), visibility 0s 0.3s;
             --mp-dx: 0px; --mp-dy: 0px;
             z-index: 200;
             overflow: hidden;
@@ -1274,7 +1486,10 @@
                         inset 0 1px 0 rgba(0, 229, 255, 0.1);
         }
         .music-panel.open {
+            bottom: var(--mp-bottom);
             transform: translateX(calc(-50% + var(--mp-dx))) translateY(var(--mp-dy));
+            visibility: visible;
+            transition-delay: 0s;
         }
         .music-panel.mp-dragging { transition: none; }
         /* drag grip: touch-action none so a finger drags the panel instead of scrolling the page */
@@ -1336,7 +1551,7 @@
             background: rgba(5, 10, 20, 0.95);
             border: 1px solid rgba(0, 229, 255, 0.3);
             border-radius: var(--radius-full);
-            color: var(--blue-dim);
+            color: var(--text-secondary);
             font-size: 0.7rem;
             cursor: pointer;
             padding: 0;
@@ -1347,10 +1562,6 @@
             transition: all 0.2s;
             box-shadow: 0 0 8px rgba(0, 229, 255, 0.15);
             line-height: 1;
-        }
-        @media (pointer: coarse) {
-            .mp-collapse { width: 44px; height: 44px; top: 0; right: 4px; font-size: 1rem; }
-            .mp-expand { width: 44px !important; min-width: 44px !important; height: 44px !important; min-height: 44px !important; font-size: 1rem; }
         }
         .mp-collapse:hover {
             color: var(--cyan);
@@ -1372,8 +1583,8 @@
             flex: 1;
         }
         .mp-track-info .track-label {
-            font-size: 0.6rem;
-            color: var(--blue-dim);
+            font-size: 0.65rem;
+            color: var(--text-muted);
             text-transform: uppercase;
             letter-spacing: 0.5px;
             line-height: 1.1;
@@ -1395,44 +1606,50 @@
             z-index: 1;
         }
         .mp-time {
-            font-size: 0.6rem;
-            color: var(--blue-dim);
-            min-width: 28px;
+            font-size: 0.75rem;
+            color: var(--text-secondary);
+            min-width: 34px;
             text-align: center;
             font-variant-numeric: tabular-nums;
         }
         .mp-timeline-wrap {
             flex: 1;
             position: relative;
-            height: 4px;
         }
-        .mp-timeline {
-            width: 100%;
-            height: 4px;
+        /* Both sliders are as high as a finger or a mouse needs. The line in them is drawn thin. */
+        .mp-timeline, .mp-vol {
+            display: block;
+            height: 24px;
             -webkit-appearance: none;
             appearance: none;
-            background: rgba(0, 229, 255, 0.15);
-            border-radius: 2px;
+            background: none;
             cursor: pointer;
-            position: relative;
-            z-index: 2;
             margin: 0;
         }
-        .mp-timeline::-webkit-slider-thumb {
+        .mp-timeline { width: 100%; position: relative; z-index: 2; }
+        .mp-timeline::-webkit-slider-runnable-track, .mp-vol::-webkit-slider-runnable-track {
+            height: 6px; border-radius: 3px; background: rgba(0, 229, 255, 0.22);
+        }
+        .mp-timeline::-moz-range-track, .mp-vol::-moz-range-track {
+            height: 6px; border-radius: 3px; background: rgba(0, 229, 255, 0.22);
+        }
+        .mp-timeline::-webkit-slider-thumb, .mp-vol::-webkit-slider-thumb {
             -webkit-appearance: none;
-            width: 10px;
-            height: 10px;
+            width: 16px; height: 16px; margin-top: -5px;
             border-radius: var(--radius-full);
             background: var(--cyan);
-            cursor: pointer;
-            box-shadow: 0 0 6px rgba(0, 229, 255, 0.5);
+        }
+        .mp-timeline::-moz-range-thumb, .mp-vol::-moz-range-thumb {
+            width: 16px; height: 16px; border: 0;
+            border-radius: var(--radius-full);
+            background: var(--cyan);
         }
         .mp-timeline-fill {
             position: absolute;
-            top: 0; left: 0;
-            height: 4px;
+            top: calc(50% - 3px); left: 0;
+            height: 6px;
             background: var(--cyan);
-            border-radius: 2px;
+            border-radius: 3px;
             pointer-events: none;
             z-index: 1;
         }
@@ -1479,22 +1696,7 @@
             box-shadow: 0 0 8px rgba(0, 229, 255, 0.3);
         }
 
-        .mp-vol {
-            width: 50px;
-            height: 4px;
-            -webkit-appearance: none;
-            background: var(--blue-dim);
-            border-radius: 2px;
-            cursor: pointer;
-        }
-        .mp-vol::-webkit-slider-thumb {
-            -webkit-appearance: none;
-            width: 12px;
-            height: 12px;
-            border-radius: var(--radius-full);
-            background: var(--cyan);
-            cursor: pointer;
-        }
+        .mp-vol { width: 60px; }
 
         .mp-toggle {
             display: flex;
@@ -1502,8 +1704,8 @@
             gap: 4px;
         }
         .mp-toggle label {
-            color: var(--text-dim);
-            font-size: 0.65rem;
+            color: var(--text-muted);
+            font-size: 0.7rem;
             cursor: pointer;
         }
         .mp-toggle input[type="checkbox"] {
@@ -1529,17 +1731,17 @@
         .mp-mini .mp-mini-vol {
             width: 55px;
         }
-        .mp-expand {
+        .mp-mini .mp-expand {
             background: none !important;
             border: 1px solid rgba(0, 229, 255, 0.3) !important;
-            color: var(--blue-dim) !important;
+            color: var(--text-secondary) !important;
             font-size: 0.7rem;
             cursor: pointer;
             padding: 0;
-            width: 24px !important;
-            min-width: 24px !important;
-            height: 24px !important;
-            min-height: 24px !important;
+            width: 24px;
+            min-width: 24px;
+            height: 24px;
+            min-height: 24px;
             border-radius: var(--radius-full) !important;
             display: flex;
             align-items: center;
@@ -1553,21 +1755,40 @@
         }
 
         /* --- Music panel responsive --- */
-        @media (max-width: 600px) {
-            .music-panel { width: calc(100% - 100px); }
-            .mp-full { padding: 8px 12px 6px; }
-            .mp-track-info .track-name { font-size: 0.75rem; }
-        }
         @media (max-width: 500px) {
-            .music-panel { width: calc(100% - 92px); }
+            .music-panel { width: calc(100% - 16px); }
+            .mp-full { padding: 4px 12px; gap: 0; }
+            .mp-mini { padding: 4px 10px; }
             .mp-mini .mp-mini-vol { display: none; }
-            .mp-vol { width: 40px; }
             .mp-controls-row .mp-toggle { display: none; }
         }
-        @media (max-width: 400px) {
-            .music-panel { width: calc(100% - 88px); }
-            .mp-full { padding: 6px 8px 4px; gap: 3px; }
-            .mp-mini { padding: 4px 10px; gap: 6px; }
+        /* A finger needs 44 px */
+        @media (pointer: coarse), (max-width: 768px) {
+            .mp-controls-row button,
+            .mp-mini button,
+            .mp-controls-row .mp-play,
+            .mp-mini .mp-expand,
+            .mp-mini .mp-play { width: 44px; height: 44px; min-width: 44px; min-height: 44px; font-size: 1.1rem; }
+            .mp-collapse { width: 44px; height: 44px; top: 0; right: 4px; font-size: 1rem; }
+            .mp-timeline, .mp-vol { height: 44px; }
+            .mp-vol { flex: 0 1 90px; min-width: 60px; }
+            .mp-info-row { min-height: 44px; margin-right: 44px; }      /* the button that makes it small stands there */
+            .mp-full select { min-height: 44px; max-width: 42%; font-size: 16px; }
+            .mp-toggle { position: relative; min-height: 44px; }
+            .mp-toggle label::after { content: ''; position: absolute; inset: 0 -3px; }
+            /* a long name, or why there is no song: two lines */
+            .mp-track-info .track-name {
+                display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+                white-space: normal;
+            }
+        }
+        /* A phone on its side has little height and much width: all of the player in one row */
+        @media (max-width: 950px) and (max-height: 500px) {
+            .music-panel { width: calc(100% - 16px); max-width: none; }
+            .mp-full { flex-direction: row; align-items: center; gap: 12px; padding: 0 52px 0 12px; }
+            .mp-full .mp-grip { width: 24px; }
+            .mp-full .mp-info-row { flex: 1 1 0; min-width: 0; margin-right: 0; }
+            .mp-full .mp-timeline-row { flex: 1 1 0; }
         }
 
         /* Playlist selector in music panel */
@@ -1577,9 +1798,8 @@
             color: var(--cyan);
             padding: 3px 6px;
             border-radius: var(--radius-md);
-            font-size: 0.7rem;
+            font-size: 0.75rem;
             cursor: pointer;
-            outline: none;
             transition: all 0.2s;
             flex-shrink: 0;
         }
@@ -1794,14 +2014,16 @@
         }
 
         .settings-tab {
-            padding: 5px 18px;
+            position: relative;
+            padding: 7px 18px;
             background: var(--panel-bg);
             border: 1px solid var(--blue-dim);
             border-top: none;
             border-radius: 0 0 var(--radius-md) var(--radius-md);
             cursor: pointer;
-            color: var(--text-muted);
-            font-size: 11px;
+            color: var(--text-secondary);
+            font-family: inherit;
+            font-size: 12px;
             letter-spacing: 1px;
             transition: all 0.2s;
             user-select: none;
@@ -1809,6 +2031,8 @@
             align-items: center;
             gap: 6px;
         }
+        .settings-tab::after { content: ''; position: absolute; inset: 0 -6px -16px; }      /* 44 px to tap */
+        .settings-drawer.open .settings-tab::after { bottom: 0; }
 
         .settings-tab:hover {
             background: var(--blue-dim);
@@ -1826,7 +2050,9 @@
             border-top: none;
             border-radius: 0 0 var(--radius-md) var(--radius-md);
             padding: 16px;
-            width: 240px;
+            width: 280px;
+            max-height: calc(100dvh - 40px);
+            overflow-y: auto;
             display: flex;
             flex-direction: column;
             gap: 14px;
@@ -1834,10 +2060,13 @@
             transform-origin: top;
             opacity: 0;
             pointer-events: none;
-            transition: transform 0.25s ease, opacity 0.2s ease;
+            visibility: hidden;
+            transition: transform 0.25s ease, opacity 0.2s ease, visibility 0s 0.25s;
         }
 
         .settings-drawer.open .settings-panel {
+            visibility: visible;
+            transition-delay: 0s;
             transform: scaleY(1);
             opacity: 1;
             pointer-events: auto;
@@ -1964,6 +2193,16 @@
         .ptt-hotkey-btn:hover { background: rgba(0,136,255,0.2); }
         .ptt-hotkey-clear { color: var(--text-muted); border-color: var(--border-default); background: transparent; }
         .ptt-hotkey-clear:hover { color: var(--red); border-color: var(--red); background: transparent; }
+
+        @media (pointer: coarse), (max-width: 768px) {
+            .settings-panel { width: min(320px, calc(100vw - 108px)); }      /* between the two round buttons */
+            .settings-panel select { min-height: 44px; font-size: 16px; }      /* an iPhone zooms into smaller letters */
+            .settings-hub-link, .ptt-hotkey-btn { min-height: 44px; }
+        }
+        /* a phone has no key to hold */
+        @media (pointer: coarse) and (max-width: 500px), (pointer: coarse) and (max-height: 500px) {
+            .settings-key, .settings-key + .settings-divider { display: none; }
+        }
 
         .settings-btn {
             background: var(--neutral-700);
@@ -2097,6 +2336,8 @@
             right: 10px;
             z-index: 1000;
         }
+        /* an open menu lies over the transcript: its last entries stood under it */
+        #auth-section:has(.user-dropdown.open), .settings-drawer.open { z-index: 10000; }
 
         /* Custom User Menu */
         .user-menu-container {
@@ -2105,8 +2346,8 @@
         }
 
         .user-avatar-btn {
-            width: 38px;
-            height: 38px;
+            width: 44px;
+            height: 44px;
             border-radius: 50%;
             border: 2px solid var(--blue-dim);
             padding: 0;
@@ -2146,7 +2387,7 @@
 
         .user-dropdown {
             position: absolute;
-            top: 46px;
+            top: 50px;
             right: 0;
             width: 260px;
             background: var(--bg-panel);
@@ -2157,6 +2398,7 @@
             overflow: hidden;
             animation: dropdownFade 0.18s ease;
             max-height: 80vh;
+            max-height: calc(100dvh - 80px);      /* the last entry stays above a phone's own bar */
             overflow-y: auto;
             z-index: 10000;
         }
@@ -2222,38 +2464,51 @@
             margin-top: 2px;
         }
 
-        .udm-section-label {
-            padding: 10px 14px 4px;
-            font-size: 10px;
-            font-weight: 700;
-            letter-spacing: 1.2px;
-            text-transform: uppercase;
-            color: var(--text-disabled);
-        }
-
         .user-dropdown-item {
             display: flex;
             align-items: center;
             gap: 10px;
-            padding: 9px 14px;
-            color: var(--text-muted);
+            width: 100%;
+            min-height: 44px;
+            padding: 6px 14px;
+            border: 0;
+            background: none;
+            color: var(--text-secondary);
             cursor: pointer;
             transition: background 0.12s, color 0.12s;
-            font-size: 13px;
+            font: inherit;
+            font-size: 14px;
             line-height: 1.3;
+            text-align: left;
         }
+        .user-dropdown-item[hidden] { display: none; }
+        .user-dropdown-item:focus-visible { outline-offset: -2px; }
 
         .user-dropdown-item:hover {
             background: var(--border-subtle);
             color: var(--text-primary);
         }
 
-        .udi-icon {
-            font-size: 15px;
-            width: 20px;
-            text-align: center;
-            flex-shrink: 0;
-            opacity: 0.85;
+        /* one closed entry with all the rest */
+        .udm-more { border-top: 1px solid var(--border-subtle); }
+        .udm-more::after {
+            content: '';
+            width: 7px;
+            height: 7px;
+            margin: -4px 3px 0 auto;
+            border: solid currentColor;
+            border-width: 0 2px 2px 0;
+            transform: rotate(45deg);
+        }
+        .udm-more[aria-expanded="true"]::after { margin-top: 4px; transform: rotate(-135deg); }
+        .udm-advanced { background: rgba(255, 255, 255, 0.025); }
+        .udm-advanced .user-dropdown-item { color: var(--text-muted); font-size: 13px; }
+        .udm-advanced .user-dropdown-item:hover { color: var(--text-primary); }
+        .user-dropdown-item.outside::after {
+            content: '\2197\FE0E';
+            content: '\2197\FE0E' / 'opens in a new tab';
+            margin-left: auto;
+            opacity: 0.6;
         }
 
         .user-dropdown-item.danger {
@@ -2265,16 +2520,11 @@
             color: var(--red);
         }
 
-        .user-dropdown-divider {
-            height: 1px;
-            background: rgba(255, 255, 255, 0.05);
-            margin: 4px 0;
-        }
-
         #login-btn {
             background: var(--blue);
             color: var(--text-primary);
             border: none;
+            min-height: 44px;
             padding: 8px 16px;
             border-radius: var(--radius-md);
             cursor: pointer;
@@ -2437,8 +2687,8 @@
             position: fixed;
             top: 10px;
             left: 10px;
-            width: 40px;
-            height: 40px;
+            width: 44px;
+            height: 44px;
             border-radius: 50%;
             background: var(--bg-panel);
             border: 1px solid rgba(74, 158, 255, 0.5);
@@ -2989,9 +3239,9 @@
             transform: translateX(-50%);
             background: transparent;
             border: 1px solid rgba(245, 158, 11, 0.0);
-            color: rgba(245, 158, 11, 0.35);
-            width: 30px;
-            height: 30px;
+            color: rgba(245, 158, 11, 0.7);
+            width: 44px;
+            height: 44px;
             border-radius: var(--radius-md);
             cursor: pointer;
             display: flex;
@@ -3092,7 +3342,6 @@
             padding: 8px 10px;
             font-family: inherit;
             transition: border-color 0.2s;
-            outline: none;
             width: 100%;
             box-sizing: border-box;
         }
@@ -3183,10 +3432,105 @@
             opacity: 0.4;
             cursor: not-allowed;
         }
-
-        @media (max-width: 768px) {
-            .issue-report-btn {
-                left: 75%;
-                top: 8px;
-            }
+        @media (pointer: coarse), (max-width: 768px) {
+            .irm-select, .irm-textarea { font-size: 16px; }
+            .irm-select, .irm-btn { min-height: 44px; }
+            .irm-btn { font-size: 14px; }
         }
+
+/* Where the keyboard is */
+:is(a, button, select, input, textarea, [tabindex]):focus-visible {
+    outline: 2px solid var(--blue-bright);
+    outline-offset: 2px;
+}
+/* Only for a screen reader */
+.for-readers {
+    position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0;
+    overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+}
+
+/* ===== The lower edge =====
+   --ot-bar     the row at the lower edge: Talk and Type, or on a phone the bar of what is open
+   --mp-bottom  how high the music player stands: beside that row on a wide screen, above it where both do not fit
+   --mp-lifts   1: the transcript goes up when the player opens. 0: there is room beside it
+   --tp-top     what stays free over the transcript when it grows by itself: on a phone the row at the top */
+:root { --ot-bar: calc(60px + env(safe-area-inset-bottom, 0px)); --mp-bottom: 0px; --mp-lifts: 0; --tp-top: 10px; }
+@media (max-width: 1300px) { :root { --mp-bottom: var(--ot-bar); --mp-lifts: 1; } }
+@media (max-width: 500px) { :root { --tp-top: calc(60px + env(safe-area-inset-top, 0px)); } }
+
+/* ===== One thing at a time (src/ui/OneThing.js) =====
+   data-front  the thing that has the screen (page, quick, settings, menu, listen, console, ...)
+   .ot-page    a page is open        .ot-chat    the transcript was brought in front of it
+   .ot-player  the player is open    .ot-behind  open too, but something else is in front */
+
+/* A desktop has room for all of it at once. There the bar is only a Close for the page, which had no other way out
+   than the small screen button at the side. */
+.ot-bar { display: none; }
+body.ot-page .ot-bar { display: block; position: fixed; left: 62px; bottom: 8px; z-index: 201; }
+.ot-bar .owner-btn { display: none; background: var(--bg-panel); }
+.ot-bar .ot-close { display: block; }
+.ot-bar .owner-btn.ends { background: #b42318; border-color: #b42318; color: #fff; font-weight: 600; }
+.ot-bar .owner-btn[aria-pressed="true"] { border-color: var(--blue-bright); }
+.ot-bar .ot-listens::before {
+    content: ''; display: inline-block; width: 9px; height: 9px; margin-right: 6px; border-radius: 50%; background: #ef4444;
+}
+.ot-bar .owner-btn.news { position: relative; }
+.ot-bar .owner-btn.news::after {
+    content: ''; position: absolute; top: 6px; right: 6px;
+    width: 9px; height: 9px; border-radius: 50%; background: #f59e0b;
+}
+
+/* A phone (the same words stand in OneThing.js) */
+@media (max-width: 768px), (max-width: 950px) and (max-height: 500px) {
+    /* What is opened has the screen. The rest is only out of sight: nothing is closed or forgotten for it. */
+    body[data-front] .edge-tab,
+    body[data-front] .console-button,
+    body[data-front] .talk-bar,
+    body[data-front] .profile-mode-badge,
+    body[data-front]:not(.ot-chat) #transcript-panel,
+    body[data-front]:not([data-front="page"]) .music-panel,
+    body[data-front="page"] #canvas-menu-button,
+    body[data-front="page"] .settings-drawer,
+    body[data-front="page"] .issue-report-btn,
+    body[data-front="page"] #auth-section,
+    body[data-front="listen"] #canvas-menu-button,
+    body[data-front="listen"] .settings-drawer,
+    body[data-front="listen"] .issue-report-btn,
+    body[data-front="listen"] #auth-section,
+    .ot-behind { visibility: hidden !important; }
+    /* What runs stays in reach: the voice that is speaking, push-to-talk, the camera */
+    body[data-front] #stop-button,
+    body[data-front] .ptt-button.ptt-mode,
+    body[data-front] .camera-button.active { visibility: visible !important; }
+
+    body[data-front] .ot-bar {
+        position: fixed; left: 0; right: 0; bottom: 0;
+        z-index: 9998;                      /* right under the transcript */
+        display: flex; gap: 8px;
+        height: var(--ot-bar);
+        padding: 7px 8px 0;
+        background: var(--bg-deep);
+        border-top: 1px solid var(--border-strong);
+    }
+    .ot-bar .owner-btn { display: block; flex: 1 1 0; min-width: 0; height: 44px; padding: 0 6px; }
+    .ot-bar.full .owner-btn { flex-basis: auto; }       /* five of them: each as wide as its word needs */
+    .ot-bar .owner-btn[hidden] { display: none; }
+    /* One Close is enough: the small crosses do the same as the bar. */
+    .settings-close, .listen-close, .a2a-close, .ac-close, .fp-close, .irm-close { display: none !important; }
+
+    /* Everything that opens ends above the bar. */
+    body[data-front="page"] #canvas-container { height: auto !important; bottom: var(--ot-bar); }
+    body[data-front="page"] #canvas-container:not(.canvas-padded) #canvas-iframe { height: 100% !important; }
+    #settings-panel-container, .issue-report-modal { height: calc(100% - var(--ot-bar)); bottom: auto; }
+    .listen-panel { bottom: var(--ot-bar); }
+    .listen-panel.open { right: 0; width: 100%; }
+    .face-panel, .a2a-panel { top: calc(50% - var(--ot-bar) / 2); max-height: calc(100% - var(--ot-bar) - 20px); }
+    .user-dropdown { max-height: calc(100vh - var(--ot-bar) - 66px); max-height: calc(100dvh - var(--ot-bar) - 66px); }
+    .settings-drawer.open .settings-panel {
+        max-height: calc(100vh - var(--ot-bar) - 44px); max-height: calc(100dvh - var(--ot-bar) - 44px);
+        overflow-y: auto;
+    }
+
+    /* The transcript in front of a page: the page stays in sight above it. */
+    body.ot-chat #transcript-panel { max-height: 62vh !important; max-height: 62dvh !important; }
+}
