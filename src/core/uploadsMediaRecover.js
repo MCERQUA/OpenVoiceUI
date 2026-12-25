@@ -77,15 +77,16 @@
 
     function parentToken() {
       // A canvas page in the shell's iframe: ask the shell for a fresh Clerk token (existing bridge).
+      // Only the app at this address is asked and believed, not another site's window around the page.
       return new Promise(function (resolve) {
         if (!win.parent || win.parent === win) { resolve(null); return; }
         var done = false;
         function onMsg(e) {
-          if (done || e.source !== win.parent || !e.data || e.data.type !== 'auth-token' || !e.data.token) return;
+          if (done || e.source !== win.parent || e.origin !== loc.origin || !e.data || e.data.type !== 'auth-token' || !e.data.token) return;
           done = true; win.removeEventListener('message', onMsg); resolve(e.data.token);
         }
         win.addEventListener('message', onMsg);
-        try { win.parent.postMessage({ type: 'canvas-action', action: 'request-auth-token' }, '*'); } catch (e) { /* ignore */ }
+        try { win.parent.postMessage({ type: 'canvas-action', action: 'request-auth-token' }, loc.origin); } catch (e) { /* ignore */ }
         win.setTimeout(function () {
           if (done) return;
           done = true; win.removeEventListener('message', onMsg); resolve(win._canvasAuthToken || null);

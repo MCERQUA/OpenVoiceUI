@@ -19,7 +19,8 @@ function el(tag, attrs, parent) {
 }
 
 // probe: status the HEAD probe sees; grant: status of POST /api/uploads/grant; framed: page sits in the shell iframe.
-function page({ probe = 401, grant = 204, framed = false, href = 'https://t.example/pages/gallery.html', opts } = {}) {
+// around: the address of the window around the page (a browser hands a message only to the address it names).
+function page({ probe = 401, grant = 204, framed = false, href = 'https://t.example/pages/gallery.html', around = 'https://t.example', opts } = {}) {
     const calls = [], winListeners = {}, docListeners = {}, replaced = [], history = [];
     const shell = { posted: [] };
     const win = {
@@ -37,12 +38,12 @@ function page({ probe = 401, grant = 204, framed = false, href = 'https://t.exam
     };
     if (framed) {
         win.parent = {
-            postMessage(m) {
+            postMessage(m, to) {
+                const answer = () => setTimeout(() => winListeners.message && winListeners.message({ source: win.parent, origin: around, data: { type: 'auth-token', token: 'fresh-tok' } }), 0);
+                if (to !== '*' && to !== around) return answer();   // never sees the message, but sends a pass all the same
                 shell.posted.push(m);
                 // the shell answers request-auth-token with a fresh token (AuthModule._pushAuthTokenToCanvas)
-                if (m.action === 'request-auth-token') {
-                    setTimeout(() => winListeners.message && winListeners.message({ source: win.parent, data: { type: 'auth-token', token: 'fresh-tok' } }), 0);
-                }
+                if (m.action === 'request-auth-token') answer();
             },
         };
     } else {
@@ -78,6 +79,14 @@ function page({ probe = 401, grant = 204, framed = false, href = 'https://t.exam
     assert.deepStrictEqual(img.sets, ['/uploads/IMG_1.png'], 'the picture is loaded again once');
     assert.deepStrictEqual(p.outcomes.map((x) => x[0]), ['granted']);
     console.log('PASS positive: framed page 401 -> fresh token -> grant -> picture reloaded');
+
+    // NEGATIVE: another site around the page is not asked, and a pass it sends is not used.
+    const q = page({ framed: true, around: 'https://other.example', grant: 401 });
+    await q.fire(el('IMG', { src: '/uploads/IMG_1.png' }));
+    assert.deepStrictEqual(q.shell.posted, [], 'the question goes to our own app only');
+    const alone = q.calls.find((c) => c.url === '/api/uploads/grant');
+    assert.ok(alone && !alone.o.headers.Authorization, 'the pass of another site is not used');
+    console.log('PASS negative: another site around the page is neither asked nor believed');
 
     // Only once per element: a second failure of the same element does nothing (no loop).
     const before = p.calls.length;
