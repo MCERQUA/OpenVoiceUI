@@ -1,7 +1,7 @@
 /**
- * MascotFullFace — "AI Eyes Character": the full 3D JamBot mascot (body, suit, tie, monitor head), alive (idle
+ * MascotFullFace — "JamBot": the full 3D JamBot mascot (body, suit, tie, monitor head), alive (idle
  * variety, glances, fidgets and gestures, reactions to listening / thinking / speaking, a greeting when the face
- * is picked), with the classic AI Eyes face on his monitor screen.
+ * is picked), with the classic eyes on his monitor screen.
  *
  * The face on the screen is the app's own .face-box (the eyes, eyelids, moods, blink and the original thin
  * sound-reactive waveform mouth, driven by FaceModule / WaveformModule in app.js): its live state is read every
@@ -18,7 +18,7 @@
 window.MascotFullFace = (function make(view) {
     'use strict';
 
-    const ENGINE = '/src/face/mascot/engine.js?v=26';
+    const ENGINE = '/src/face/mascot/engine.js?v=27';
     const GLB = '/src/face/mascot/jambot-mascot.glb?v=6';
     const DANCES = '/src/face/mascot/jambot-dances.glb?v=2';
 
@@ -86,7 +86,7 @@ window.MascotFullFace = (function make(view) {
 // Self-register with the FaceRenderer plugin system (same pattern as HaloSmokeFace)
 if (window.FaceRenderer?.registerFace) {
     window.FaceRenderer.registerFace('mascot-full', window.MascotFullFace, {
-        name: 'AI Eyes Character',
-        description: 'The full 3D JamBot character, alive, with the classic AI Eyes on his monitor screen'
+        name: 'JamBot',
+        description: 'The full 3D JamBot character, alive, with the classic eyes on his monitor screen'
     });
 }

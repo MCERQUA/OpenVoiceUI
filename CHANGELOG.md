@@ -7,8 +7,12 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 ## [Unreleased]
 
-- The face "AI Eyes Monitor" is the 3D character up close: his monitor head, his shoulders, suit and tie, with the same
-  eyes, mouth and gestures as the full figure.
+- The faces have new names: "JamBot Simple" (the eyes, before: AI Eyes), "JamBot Head" (before: AI Eyes Monitor) and "JamBot"
+  (the full figure, before: AI Eyes Character). A face you chose stays chosen.
+- "JamBot Head" is the 3D character up close: his monitor head, his shoulders, suit and tie, with the same eyes, mouth and
+  gestures as the full figure. His head goes with your mouse or finger.
+- JamBot counts on his fingers so that you can read it: the fingers that are up are straight and apart, the others folded.
+  When he says "two" or "step three" he holds up that many.
 - The main screen has its earlier look again: icon buttons at the sides, the call button on the left and the transcript
   button at the lower right. The call and microphone changes that came with the other look are out with it for now.
 - A page that is not there says which one is missing and offers a way on.

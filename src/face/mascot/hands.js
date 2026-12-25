@@ -82,6 +82,8 @@ const EXACT = { horns: 'horns' };
 /** the counting shapes: beside their open fingers the thumb lies across the palm (limbs.js turns it there). The sign says so itself; read off
  *  the finger joints it came out different after every dance, and flat hands took it for a count */
 const THUMB_ACROSS = { two: 1, three: 1, four: 1 };
+/** signs that show a number: every finger is really up or really down (grips.js `count`), whatever hand is underneath */
+const NUMBER = { one: 1, two: 1, three: 1, four: 1 };
 /** the thumb's way across and back, at most this share of it per second: it has further to travel than a finger bending, and in one or two
  *  frames it looked like a snap */
 const THUMB_SPEED = 5;
@@ -260,13 +262,14 @@ const X = { x: 1, y: 0, z: 0 };      // (three's setFromAxisAngle reads x y z)
 const FINGERS = ['Index', 'Middle', 'Ring', 'Pinky'];
 /** eased finger curls of both hands: [index, middle, ring, pinky, thumb] left, then right */
 export class FingerLayer {
-  constructor() { this.x = new Float32Array(10); this.across = [0, 0]; this.exact = ['', '']; this.ew = [0, 0]; this.t = 0; }
+  constructor() { this.x = new Float32Array(10); this.across = [0, 0]; this.number = [0, 0]; this.exact = ['', '']; this.ew = [0, 0]; this.t = 0; }
   /** a, b: the two poses being blended (their hands carry the shape names), s: 0..1, w: how much of the hands is ours */
   step(dt, a, b, s, fresh) {
     this.t += dt; const e = 1 - Math.exp(-dt * 30), most = THUMB_SPEED * dt;
     for (let h = 0; h < 2; h++) {
       const k = h ? 'R_sh' : 'L_sh', f = h ? 'R_flut' : 'L_flut', A = SHAPES[a[k]] || SHAPES.loose, B = SHAPES[b[k]] || SHAPES.loose, fl = (a[f] || 0) * (1 - s) + (b[f] || 0) * s;
       const th = THUMB_ACROSS[b[k]] ? (THUMB_ACROSS[a[k]] || 0) * (1 - s) + s : 0, at = fresh ? 0 : this.across[h] + clamp((th - this.across[h]) * e, -most, most); this.across[h] = Math.abs(th - at) < 0.004 ? th : at;      // on the way to another sign it leaves at once, before the hands meet; fresh: nothing left over from last time
+      const nr = (NUMBER[a[k]] || 0) * (1 - s) + (NUMBER[b[k]] || 0) * s; this.number[h] = fresh ? 0 : this.number[h] + clamp(nr - this.number[h], -most, most);
       const x = EXACT[b[k]] && s > 0 ? EXACT[b[k]] : EXACT[a[k]] || '', xw = !x ? 0 : (EXACT[a[k]] === x ? 1 - s : 0) + (EXACT[b[k]] === x ? s : 0); if (x && x !== this.exact[h] && this.ew[h] < 0.05) this.exact[h] = x;
       this.ew[h] = fresh ? 0 : this.ew[h] + clamp((this.exact[h] === x ? xw : 0) - this.ew[h], -most, most);
       for (let i = 0; i < 5; i++) { const i5 = h * 5 + i, to = A[i] + (B[i] - A[i]) * s + (fl > 0 && i < 4 ? fl * 0.28 * Math.sin(this.t * 31 + i * 1.9 + h) : 0); this.x[i5] += (to - this.x[i5]) * e; }
@@ -281,7 +284,8 @@ export class FingerLayer {
       for (let i = 0; i < 4; i++) { const have = i === 0 ? cu * (1 - pt) - 0.35 * pt : Math.max(cu, pt * 0.95), d = (this.x[h * 5 + i] - have) * W; for (let j = 1; j <= 3; j++) body.local(B[s + 'Hand' + FINGERS[i] + j], X, d * (j === 1 ? 52 : 62)); }
       const d = (this.x[h * 5 + 4] - Math.max(cu, pt * 0.8)) * W; body.local(B[s + 'HandThumb2'], X, d * 26); body.local(B[s + 'HandThumb3'], X, d * 34);
       (body.rig.thumbAcross || (body.rig.thumbAcross = [0, 0]))[h] = this.across[h] * W;      // for limbs.js, which takes it this frame
-      const o = (body.rig.shaped || (body.rig.shaped = [0, 1].map(() => ({ w: 0, out: 0, m: 0, ix: 0, pk: 0, exact: '', ew: 0 }))))[h], x = this.x, z = h * 5;      // for grips.js: how much of the hand is ours, whether its thumb is meant to stand out, and which fingers are closed
+      const o = (body.rig.shaped || (body.rig.shaped = [0, 1].map(() => ({ w: 0, out: 0, m: 0, ix: 0, pk: 0, exact: '', ew: 0, nr: 0, up: [0, 0, 0, 0] }))))[h], x = this.x, z = h * 5;      // for grips.js: how much of the hand is ours, whether its thumb is meant to stand out, and which fingers are closed
+      o.nr = this.number[h] * W; for (let i = 0; i < 4; i++) o.up[i] = x[z + i];
       o.exact = this.ew[h] > 0.002 ? this.exact[h] : ''; o.ew = this.ew[h] * W; o.w = W; o.out = clamp((-0.08 - x[z + 4]) / 0.25, 0, 1); o.m = clamp((Math.min(x[z + 1], x[z + 2]) - 0.6) / 0.3, 0, 1); o.ix = clamp((x[z] - 0.6) / 0.3, 0, 1); o.pk = clamp((x[z + 3] - 0.6) / 0.3, 0, 1);
     }
   }

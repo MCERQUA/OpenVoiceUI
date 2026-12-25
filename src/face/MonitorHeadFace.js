@@ -1,5 +1,5 @@
 /**
- * MonitorHeadFace — "AI Eyes Monitor": the JamBot character up close. The very same 3D character as "AI Eyes Character"
+ * MonitorHeadFace — "JamBot Head": the JamBot character up close. The very same 3D character as "JamBot"
  * (MascotFullFace.js: model, eyes, waveform mouth, gestures, dances), seen from the upper chest up: his monitor head, his
  * shoulders, a bit of the suit and the tie. The camera for it is `closeup` in mascot/engine.js.
  *
@@ -12,7 +12,7 @@ window.MonitorHeadFace = window.MascotFullFace.withView({ closeup: true });
 // Self-register with the FaceRenderer plugin system (same pattern as HaloSmokeFace)
 if (window.FaceRenderer?.registerFace) {
     window.FaceRenderer.registerFace('monitor-head', window.MonitorHeadFace, {
-        name: 'AI Eyes Monitor',
-        description: 'The 3D JamBot character up close: his monitor head with the classic AI Eyes, his shoulders, suit and tie'
+        name: 'JamBot Head',
+        description: 'The 3D JamBot character up close: his head, shoulders, suit and tie. He looks where your mouse or finger goes'
     });
 }

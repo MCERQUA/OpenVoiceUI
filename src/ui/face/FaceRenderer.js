@@ -15,7 +15,7 @@ window.FaceRenderer = {
     // placeholder look). Its renderer below is kept so profiles already set
     // to face_mode 'orb' keep working; it just can't be picked anymore.
     modes: {
-        'eyes': { name: 'AI Eyes', description: 'Classic animated eyes' }
+        'eyes': { name: 'JamBot Simple', description: 'Classic animated eyes' }
     },
 
     // Plugin registry: id → { start(container, config), stop(), setMood?, setThinking?, detectMood? }

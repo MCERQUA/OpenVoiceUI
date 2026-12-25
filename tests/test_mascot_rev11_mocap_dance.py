@@ -334,11 +334,11 @@ def test_blends_in_and_out_switches_at_the_loop_and_never_pops():
 # ── wiring: cache busters, versions, credit ─────────────────────────────────────────────────────────────────────────────
 def test_every_changed_file_has_a_fresh_version_in_its_url():
     face = (REPO_ROOT / "src" / "face" / "MascotFullFace.js").read_text()
-    assert "/src/face/mascot/engine.js?v=26" in face and "/src/face/mascot/jambot-mascot.glb?v=6" in face
-    assert 'src/face/MascotFullFace.js?v=21' in (REPO_ROOT / "index.html").read_text()
+    assert "/src/face/mascot/engine.js?v=27" in face and "/src/face/mascot/jambot-mascot.glb?v=6" in face
+    assert 'src/face/MascotFullFace.js?v=22' in (REPO_ROOT / "index.html").read_text()
     assert "const VERSION = 'v4';" in (REPO_ROOT / "static" / "sw.js").read_text()
     eng = "\n".join(p.read_text() for p in sorted(MASCOT.glob("*.js")) if "three-lite" not in p.name)
-    assert "from './music-dance.js?v=15'" in eng and "from './capture-layer.js?v=2'" in eng and "from './dances.js?v=2'" in eng and "from './body.js?v=6'" in eng
+    assert "from './music-dance.js?v=16'" in eng and "from './capture-layer.js?v=2'" in eng and "from './dances.js?v=2'" in eng and "from './body.js?v=7'" in eng
     # every local module the engine imports carries a version (a returning browser must never keep an old dance); three-lite too: one URL, or there would be two copies of three
     for m in re.finditer(r"from '(\./[^']+)'", eng):
         assert "?v=" in m.group(1), f"unversioned import {m.group(1)}"

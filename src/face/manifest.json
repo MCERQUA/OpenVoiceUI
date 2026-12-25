@@ -4,7 +4,7 @@
   "faces": [
     {
       "id": "eyes",
-      "name": "AI Eyes",
+      "name": "JamBot Simple",
       "description": "Classic animated eyes with mood-based eyelid expressions and mouse tracking",
       "module": "/src/face/EyeFace.js",
       "preview": "/src/face/previews/eyes.svg",
@@ -25,8 +25,8 @@
     },
     {
       "id": "monitor-head",
-      "name": "AI Eyes Monitor",
-      "description": "The 3D JamBot character up close: his monitor head with the classic AI Eyes, his shoulders, suit and tie. Real 3D (WebGL): the model loads only when this face is picked",
+      "name": "JamBot Head",
+      "description": "The 3D JamBot character up close: his head, shoulders, suit and tie. He looks where your mouse or finger goes. Real 3D (WebGL): the model loads only when this face is picked",
       "module": "/src/face/MonitorHeadFace.js",
       "preview": "/src/face/previews/monitor-head.svg",
       "moods": ["neutral", "happy", "sad", "angry", "thinking", "surprised", "listening"],
@@ -35,8 +35,8 @@
     },
     {
       "id": "mascot-full",
-      "name": "AI Eyes Character",
-      "description": "The full 3D JamBot character with the classic AI Eyes on his monitor screen: idles, gestures, reacts to listening, thinking and speaking. Real 3D (WebGL): the model loads only when this face is picked",
+      "name": "JamBot",
+      "description": "The full 3D JamBot character with the classic eyes on his monitor screen: idles, gestures, reacts to listening, thinking and speaking. Real 3D (WebGL): the model loads only when this face is picked",
       "module": "/src/face/MascotFullFace.js",
       "preview": "/src/face/previews/mascot-full.svg",
       "moods": ["neutral", "happy", "sad", "angry", "thinking", "surprised", "listening"],
