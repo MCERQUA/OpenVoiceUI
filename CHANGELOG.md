@@ -28,6 +28,8 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 - Music: your own songs play after Spotify, SoundCloud or Bandcamp; "play it" plays the new song also when an older one
   has its title; a later command wins over an earlier one; a message sent afterwards can start music, in one window only;
   and when nothing can be heard the screen says why.
+- Music: while a song or jingle is still being made, the assistant is told so with each message, so asking for it gets
+  "not ready yet" instead of some other track from the library.
 - Music with the app open in several windows: a message sent later that says stop reaches all of them, "next" goes to
   the one that is playing, and when such a message starts music in another window, the one that was playing stops once
   the new one plays. Songs you start yourself in two windows both play, with one exception: when a window could not
