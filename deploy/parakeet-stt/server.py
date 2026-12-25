@@ -1,11 +1,15 @@
 """
 jambot-parakeet — shared on-box speech-to-text for the JamBot fleet.
 
-  POST /transcribe   multipart 'audio'  -> {"text": ..., "duration_s": ..., "rtf": ...}
-  GET  /health                          -> {"ok": true, "model": ..., "loaded": bool}
+  POST /transcribe   multipart 'audio'  -> {"text": ..., "duration_s": ..., "rtf": ..., "by": ...}
+  GET  /health                          -> {"ok": true, "model": ..., "loaded": bool, "remotes": [...]}
+
+With PARAKEET_REMOTES set, /transcribe asks those addresses first and
+does the local work only if none answers well; otherwise it is local.
 
 NVIDIA Parakeet TDT 0.6B v3 (INT8 ONNX) via onnx-asr. CPU-only by design — this
-box has no GPU. No API key, no per-call cost, nothing leaves the server.
+box has no GPU. No API key, no per-call cost, and a clip never leaves our own
+computers (the remotes are ours, on the private network).
 
 MODEL LICENCE: CC-BY-4.0. Commercial use is allowed WITH ATTRIBUTION.
 See ATTRIBUTION.md beside this file.
@@ -14,15 +18,20 @@ import array
 import asyncio
 import ctypes
 import gc
+import http.client
+import json
 import logging
 import operator
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import uuid
+import urllib.parse
 import wave
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
@@ -45,6 +54,53 @@ except ValueError:
 CHUNK_SEARCH_S = 10.0   # look for a quiet cut in the last this many seconds
 CHUNK_WINDOW_S = 0.2    # loudness is measured in windows of this length
 
+# REMOTE TRANSCRIPTION — ask another computer running this same service first.
+# PARAKEET_REMOTES is a comma-separated list of base addresses, e.g.
+# "http://10.0.0.5:8770,http://10.0.0.6:8770". Empty, missing, or only
+# commas/whitespace (e.g. " , ") means no remotes: transcribe() behaves
+# exactly as before, locally. The list is re-read from the environment on
+# each request (falling back to the value parsed at import time), so a
+# changed environment is picked up without a reload of this module.
+def _parse_remotes(value=None):
+    """Split a PARAKEET_REMOTES value into addresses, dropping empties."""
+    if value is None:
+        value = os.getenv("PARAKEET_REMOTES", "")
+    if not value:
+        return []
+    return [part.strip() for part in value.split(",") if part.strip()]
+
+
+REMOTES = _parse_remotes()
+REMOTE_CONNECT_TIMEOUT_S = 3.0   # seconds to connect to a remote
+REMOTE_COOLDOWN_S = 60.0         # leave out a remote that failed to connect or did not answer in time
+
+
+def _parse_remote_timeout(value=None):
+    """PARAKEET_REMOTE_TIMEOUT_S, seconds to wait for the answer (default 120)."""
+    if value is None:
+        value = os.getenv("PARAKEET_REMOTE_TIMEOUT_S", "120")
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError):
+        return 120.0
+    return parsed if parsed > 0 else 120.0
+
+
+REMOTE_TIMEOUT_S = _parse_remote_timeout()
+
+
+def _get_remotes():
+    """Current remote addresses, as parsed from the environment if it is set."""
+    if "PARAKEET_REMOTES" in os.environ:
+        return _parse_remotes()
+    return list(REMOTES)
+
+
+def _get_remote_timeout():
+    if "PARAKEET_REMOTE_TIMEOUT_S" in os.environ:
+        return _parse_remote_timeout()
+    return REMOTE_TIMEOUT_S
+
 # IDLE UNLOAD — why this exists (2026-07-25 incident).
 # This service is used occasionally but held the ONNX model resident 24/7:
 # 2,258 MB RSS + 2,052 MB swap = 4.3 GB, the single largest memory AND swap
@@ -66,6 +122,144 @@ _model_lock = threading.Lock()      # guards load/unload
 _inflight = 0                       # transcriptions currently using the model
 _inflight_lock = threading.Lock()
 _last_used = time.time()
+
+# Remote state: an address that failed to connect is left out until
+# _remote_down_until[address] (a time.time() expiry). _remote_succeeded holds
+# addresses that have once returned a good answer. /health derives "ok" from
+# these two alone and never asks a remote itself.
+_remote_down_until = {}
+_remote_succeeded = set()
+_remote_state_lock = threading.RLock()
+
+
+def _remote_is_down(address, now=None):
+    if now is None:
+        now = time.time()
+    with _remote_state_lock:
+        expiry = _remote_down_until.get(address)
+        return expiry is not None and now < expiry
+
+
+def _remote_mark_down(address, now=None):
+    if now is None:
+        now = time.time()
+    with _remote_state_lock:
+        _remote_down_until[address] = now + REMOTE_COOLDOWN_S
+
+
+def _remote_mark_ok(address):
+    with _remote_state_lock:
+        _remote_down_until.pop(address, None)
+        _remote_succeeded.add(address)
+
+
+def _remote_ok_state(address, now=None):
+    """True if a good answer was once seen, False if left out right now,
+    None if not asked yet (or asked but never good and not left out)."""
+    if _remote_is_down(address, now=now):
+        return False
+    with _remote_state_lock:
+        return True if address in _remote_succeeded else None
+
+
+class _RemoteFailure(Exception):
+    """A remote attempt failed. ``kind`` is a short fault label only
+    ("connect", "connection", "timeout", "http_status", "bad_json",
+    "bad_address", "error"); it is what gets logged, never audio or text."""
+
+    def __init__(self, kind, status=None):
+        super().__init__(kind)
+        self.kind = kind
+        self.status = status
+
+
+def _escape_filename(filename):
+    """Make a file name safe inside a quoted multipart header value.
+
+    Backslashes and quote marks are backslash-escaped; CR/LF cannot appear
+    in a header line at all, so they become "_" instead of breaking the body.
+    """
+    if not filename:
+        filename = "audio"
+    return (filename.replace("\\", "\\\\").replace('"', '\\"')
+            .replace("\r", "_").replace("\n", "_"))
+
+
+def _build_multipart(raw, filename, boundary=None):
+    """Return (body_bytes, content_type) for one multipart field 'audio'."""
+    if boundary is None:
+        boundary = uuid.uuid4().hex
+    header = (
+        f"--{boundary}\r\n"
+        f'Content-Disposition: form-data; name="audio"; '
+        f'filename="{_escape_filename(filename)}"\r\n'
+        f"Content-Type: application/octet-stream\r\n"
+        f"\r\n"
+    ).encode("utf-8")
+    body = header + raw + f"\r\n--{boundary}--\r\n".encode("ascii")
+    return body, f"multipart/form-data; boundary={boundary}"
+
+
+def _post_remote(address, raw, filename, timeout_s=None,
+                 connect_timeout_s=REMOTE_CONNECT_TIMEOUT_S):
+    """Blocking multipart POST of ``raw``/``filename`` to <address>/transcribe.
+
+    This is the one sending function; transcribe() calls it via
+    asyncio.to_thread so the event loop is not blocked, and tests replace
+    this function outright (no sockets needed there). Returns the parsed
+    JSON body (any JSON value — transcribe() checks for a string ``text``).
+    Raises _RemoteFailure for connect / timeout / non-200 / bad-JSON faults.
+
+    The connection is opened with a 3 second connect timeout, then the
+    socket timeout is switched to ``timeout_s`` (PARAKEET_REMOTE_TIMEOUT_S,
+    default 120) for the answer.
+    """
+    if timeout_s is None:
+        timeout_s = _get_remote_timeout()
+    parsed = urllib.parse.urlparse(address)
+    if not parsed.hostname:
+        raise _RemoteFailure("bad_address")
+    scheme = (parsed.scheme or "http").lower()
+    port = parsed.port or (443 if scheme == "https" else 80)
+    path = parsed.path.rstrip("/") + "/transcribe" if parsed.path else "/transcribe"
+    conn_class = http.client.HTTPSConnection if scheme == "https" else http.client.HTTPConnection
+    conn = conn_class(parsed.hostname, port, timeout=connect_timeout_s)
+    try:
+        try:
+            conn.connect()
+        except (TimeoutError, socket.timeout):
+            # A connect timeout is a failure to connect: leave it out.
+            raise _RemoteFailure("connect")
+        except (ConnectionError, OSError):
+            raise _RemoteFailure("connect")
+        if getattr(conn, "sock", None) is not None:
+            try:
+                conn.sock.settimeout(timeout_s)
+            except Exception:
+                pass
+        body, content_type = _build_multipart(raw, filename)
+        try:
+            conn.request("POST", path, body=body,
+                         headers={"Content-Type": content_type})
+            response = conn.getresponse()
+            status = response.status
+            payload = response.read()
+        except (TimeoutError, socket.timeout):
+            raise _RemoteFailure("timeout")
+        except (ConnectionError, OSError):
+            raise _RemoteFailure("connection")
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+    if status != 200:
+        raise _RemoteFailure("http_status", status=status)
+    try:
+        return json.loads(payload.decode("utf-8"))
+    except Exception:
+        raise _RemoteFailure("bad_json")
+
 
 
 def get_model():
@@ -148,12 +342,18 @@ def health():
     not that the service is broken. `ok` is the liveness signal; a caller that
     treats loaded:false as "down" would be reading a memory optimisation as an
     outage."""
+    # Remotes are reported from local state only: asking nobody here keeps
+    # /health fast even when a remote is down.
     return {
         "ok": True,
         "model": MODEL_ID,
         "loaded": _model is not None,
         "idle_unload_s": IDLE_UNLOAD_S,
         "idle_s": round(time.time() - _last_used, 1),
+        "remotes": [
+            {"address": address, "url": address, "ok": _remote_ok_state(address)}
+            for address in _get_remotes()
+        ],
     }
 
 
@@ -319,6 +519,49 @@ async def transcribe(audio: UploadFile = File(...)):
     if len(raw) > MAX_BYTES:
         raise HTTPException(status_code=413, detail=f"audio exceeds {MAX_BYTES} bytes")
 
+    # Remote first, one address after the other. The first good answer
+    # (a JSON object whose "text" is a string) is returned with "by" set
+    # to that address; no local model is loaded and no ffmpeg runs.
+    # Anything else moves on to the next address, then to local work.
+    # One warning per failed address: address and fault kind only,
+    # never the audio or any text. An address left out after a connect
+    # failure is skipped for REMOTE_COOLDOWN_S without a new attempt.
+    for address in _get_remotes():
+        if _remote_is_down(address):
+            continue
+        try:
+            result = await asyncio.to_thread(_post_remote, address, raw, audio.filename)
+        except _RemoteFailure as exc:
+            # a computer that takes the clip and then hangs would cost every clip the full waiting time
+            if exc.kind in ("connect", "connection", "timeout"):
+                _remote_mark_down(address)
+            if exc.status is not None:
+                logger.warning("remote %s failed: %s (%s)", address, exc.kind, exc.status)
+            else:
+                logger.warning("remote %s failed: %s", address, exc.kind)
+            continue
+        except (TimeoutError, socket.timeout):
+            _remote_mark_down(address)
+            logger.warning("remote %s failed: timeout", address)
+            continue
+        except (ConnectionError, OSError):
+            _remote_mark_down(address)
+            logger.warning("remote %s failed: connect", address)
+            continue
+        except Exception:
+            logger.warning("remote %s failed: error", address)
+            continue
+        if not isinstance(result, dict):
+            logger.warning("remote %s failed: bad_response", address)
+            continue
+        if not isinstance(result.get("text"), str):
+            logger.warning("remote %s failed: missing_text", address)
+            continue
+        _remote_mark_ok(address)
+        out = dict(result)
+        out["by"] = address
+        return out
+
     tmpdir = tempfile.mkdtemp(prefix="parakeet-")
     try:
         src = os.path.join(tmpdir, "in" + (os.path.splitext(audio.filename or "")[1] or ".bin"))
@@ -392,6 +635,7 @@ async def transcribe(audio: UploadFile = File(...)):
         if dur:
             out["duration_s"] = dur
             out["rtf"] = round(elapsed / dur, 3) if dur > 0 else None
+        out["by"] = "local"
         logger.info("transcribed %.1fs audio in %.2fs (rtf=%s)", dur or -1, elapsed, out.get("rtf"))
         return out
     finally:
