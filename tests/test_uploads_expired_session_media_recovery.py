@@ -14,6 +14,8 @@ fresh Clerk token, then load the element again. The server side is unchanged, an
       expired session cannot mint a grant;
   (b) positive: the recovery path (fresh token -> grant -> same media request) gets the bytes.
 """
+from pathlib import Path
+import re
 import json
 
 import pytest
@@ -158,3 +160,10 @@ def test_inlined_script_is_the_shared_source_and_cannot_close_its_tag():
     assert src in canvas._uploads_media_recover_script()
     for banned in (b"localStorage", b"sessionStorage", b"indexedDB"):
         assert banned not in src, "nothing is stored in the browser"
+
+
+def test_the_app_loads_and_installs_the_recovery():
+    """The parts were covered, the wiring was not: a later change of app.js took both lines out and every test stayed green."""
+    app = (Path(__file__).resolve().parents[1] / "src" / "app.js").read_text(encoding="utf-8")
+    assert re.search(r"^import '\./core/uploadsMediaRecover\.js'", app, re.M)
+    assert re.search(r"globalThis\.ovuInstallUploadsMediaRecover\?\.\(window, \{\s*getToken:", app)
