@@ -1112,7 +1112,7 @@ def _kind_of_key(key: str) -> str:
 def _is_nothing(value: Any) -> bool:
     if isinstance(value, dict) and 'code' in value and not value.get('message'):
         # "error": {"code": "ok", "message": ""}. A code of nothing beside words that say something is still an error.
-        return _is_nothing(value['code']) and all(_is_nothing(value.get(k)) for k in ('detail', 'details', 'description'))
+        return _is_nothing(value['code']) and all(_is_nothing(value.get(k)) for k in ('detail', 'details', 'description', 'reason', 'title', 'msg', 'text', 'error'))
     if value is None or isinstance(value, (dict, list)):
         return not value
     word = str(value).strip().lower()

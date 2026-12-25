@@ -7,6 +7,16 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 ## [Unreleased]
 
+- Voice: when the assistant's gateway is busy, nothing is spoken. Your words are sent again after 5, 15 and 30 seconds
+  only when the gateway refused them before anything was started; otherwise the screen says it is busy and you decide.
+  When it is down, the other model answers.
+- Connectors: an answer that carries words about an error is reported as a failed call.
+- Uploads and pages: the bulk uploader and the image splitter show a file as saved only when the server's answer says so;
+  website setup and the desktop say that a picture is going up; the sign-in message also fits a visitor who was not
+  signed in before.
+- Ready-made pages: every field, list and button has a name, some technical words are now plain ones, and on narrow
+  phones Download and Save stay inside their card.
+- Addresses in the United States can be looked up through the free Census service (`/api/geo/census`), without a key.
 - Hub light and dark: the server now keeps each signed-in person's choice (System, Light or Dark) at `/hub/appearance`,
   so it follows them to another device, and the Hub page arrives already in it. The button in the Hub's top bar uses it.
 - Several windows behind one address can open the app at the same time: its own files have a limit of their own

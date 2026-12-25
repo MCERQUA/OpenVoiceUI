@@ -1302,6 +1302,43 @@ def log_metrics(metrics: dict) -> None:
     ))
 
 # ---------------------------------------------------------------------------
+# Helper: classify a gateway error as throttled or hard-down
+# ---------------------------------------------------------------------------
+
+_BUSY_RE = re.compile(r'\b429\b|rate.?limit|too many requests|overload|\bbusy\b', re.I)
+_NOT_BUSY_RE = re.compile(r'quota|billing|insufficient|credit|balance|payment', re.I)
+
+
+def _gateway_is_busy(error) -> bool:
+    """True when an error string names a throttle, not money.
+
+    429 / rate-limit / too-many-requests / overload / busy text is busy.
+    The same string naming quota, billing, credit or balance is not busy.
+    """
+    _low = (error or '').lower()
+    return bool(_BUSY_RE.search(_low)) and not _NOT_BUSY_RE.search(_low)
+
+# Turns that were answered "busy, send again": their words are already in the
+# log. The app marks the resend; both must match, so a person typing the same
+# words again is logged as usual.
+_BUSY_RESENDS: dict = {}
+_BUSY_RESEND_KEEP_S = 600
+
+
+def _note_busy_resend(session_id, message) -> None:
+    now = time.time()
+    for key, noted in list(_BUSY_RESENDS.items()):
+        if now - noted > _BUSY_RESEND_KEEP_S:
+            _BUSY_RESENDS.pop(key, None)
+    _BUSY_RESENDS[(session_id, message)] = now
+
+
+def _take_busy_resend(session_id, message) -> bool:
+    noted = _BUSY_RESENDS.pop((session_id, message), None)
+    return noted is not None and time.time() - noted <= _BUSY_RESEND_KEEP_S
+
+
+# ---------------------------------------------------------------------------
 # Helper: clean text for TTS
 # ---------------------------------------------------------------------------
 
@@ -2695,8 +2732,10 @@ def _conversation_inner():
     if t_context_ms > 50:
         logger.info(f"### CONTEXT BUILD TIMING: {t_context_ms}ms ({len(context_parts)} parts, {len(context_prefix)} chars)")
 
-    log_conversation('user', user_message, session_id=session_id,
-                     tts_provider=tts_provider, voice=voice)
+    # A turn the app sends again after "busy" is already in the log.
+    if not (data.get('busy_resend') and _take_busy_resend(session_id, user_message)):
+        log_conversation('user', user_message, session_id=session_id,
+                         tts_provider=tts_provider, voice=voice)
 
     # Replace the legacy __session_start__ sentinel with a natural-language greeting
     # prompt so the LLM produces a real greeting instead of a system sentinel ("NO").
@@ -3245,6 +3284,8 @@ def _conversation_inner():
                     _tts_buf = ''       # raw incremental text buffer
                     _tts_pending = []   # [(done_event, result_dict), ...]
                     _chunks_sent = 0    # audio chunks already yielded early
+                    _first_queue = event_queue   # a later queue means the message was sent again
+                    _turn_started = False        # text or a tool of this turn has gone out
                     # True once THIS answer leg's own text was sent to TTS from
                     # streamed deltas. _chunks_sent alone cannot answer "was the
                     # answer already spoken?": it also counts the spoken status
@@ -3370,6 +3411,9 @@ def _conversation_inner():
                                     _last_audio_time = time.time()
                                     _status_tts_count += 1
                             continue
+
+                        if evt['type'] in ('delta', 'action', 'text_interim', 'queued'):
+                            _turn_started = True
 
                         if evt['type'] == 'delta':
                             _tts_buf += evt['text']
@@ -3583,19 +3627,71 @@ def _conversation_inner():
                             if evt.get('error') and not evt.get('response'):
                                 error_msg = evt['error']
                                 logger.error(f"### GATEWAY ERROR → fallback: {error_msg}")
-                                # Detect rate limit specifically so the UI can surface it
-                                if 'rate limit' in error_msg.lower():
-                                    # CLIENT-FACING RULE (Mike 2026-06-28): never serialize the
-                                    # raw provider name or rate-limit string into a client-bound
-                                    # event. Send a neutral code only; the browser surfaces
-                                    # nothing and the spoken fallback below stays graceful.
-                                    yield json.dumps({
-                                        'type': 'rate_limit',
-                                        'code': 'throttled',
-                                    }) + '\n'
+                                # Busy: no reply text, no speech, nothing saved. The app
+                                # sends the words again by itself only with resend true,
+                                # that is when nothing of the turn was started; otherwise
+                                # it says so and the person decides. Any other error with
+                                # nothing produced yet asks Z.AI direct for the reply.
+                                if _gateway_is_busy(error_msg):
+                                    # Only neutral codes go to the client, never a
+                                    # provider name or the raw error text.
+                                    if 'rate limit' in error_msg.lower():
+                                        yield json.dumps({
+                                            'type': 'rate_limit',
+                                            'code': 'throttled',
+                                        }) + '\n'
+                                    _started = bool(_turn_started or _chunks_sent or _tts_pending
+                                                    or _tts_buf.strip() or captured_actions)
+                                    _resend = bool(evt.get('not_accepted') and not _started
+                                                   and event_queue is _first_queue)
+                                    if _resend:
+                                        restore_recovery_prime(_recovery_prime)
+                                        _note_busy_resend(session_id, user_message)
+                                    yield json.dumps({'type': 'error', 'code': 'busy',
+                                                      'resend': _resend, 'started': _started}) + '\n'
                                     metrics['rate_limited'] = 1
-                                evt['response'] = "One moment, still working on that."
-                                metrics['fallback_used'] = 1
+                                    log_metrics(metrics)
+                                    break
+                                if not _chunks_sent and not _tts_pending and not _tts_buf.strip():
+                                    # Down: the same Z.AI direct call as the
+                                    # double-empty block, minus its recovery,
+                                    # disconnect and restart-flag steps.
+                                    try:
+                                        from services.zai_direct import zai_messages_post
+                                        _zai_key = os.environ.get('ZAI_API_KEY', '')
+                                        _zai_fb_key = os.environ.get('ZAI_FALLBACK_API_KEY', '')
+                                        _fallback_msg = _with_recent_history(
+                                            message_with_context if message_with_context else user_message
+                                        )
+                                        _fallback_system = _fallback_system_prompt()
+                                        if _zai_key or _zai_fb_key:
+                                            _zai_resp = zai_messages_post(
+                                                {
+                                                    'model': 'glm-5-turbo',
+                                                    'max_tokens': 1500,
+                                                    'system': _fallback_system,
+                                                    'messages': [{'role': 'user', 'content': _fallback_msg}],
+                                                },
+                                                timeout=30,
+                                            )
+                                            if _zai_resp.status_code == 200:
+                                                _zai_text = _zai_resp.json().get('content', [{}])[0].get('text', '')
+                                                if _zai_text:
+                                                    evt['response'] = _zai_text
+                                                    metrics['fallback_used'] = 1
+                                                    logger.info(f'### Z.AI direct fallback succeeded: {len(_zai_text)} chars')
+                                    except Exception as _fbe:
+                                        logger.error(f'### Z.AI direct fallback failed: {_fbe}')
+                                    # The other brain gave nothing: the fixed
+                                    # line stays.
+                                    if not evt.get('response') or not (evt['response'] or '').strip():
+                                        evt['response'] = "One moment, still working on that."
+                                        metrics['fallback_used'] = 1
+                                else:
+                                    # Part of a reply was already produced: the
+                                    # fixed line stays.
+                                    evt['response'] = "One moment, still working on that."
+                                    metrics['fallback_used'] = 1
                             full_response = evt.get('response')
                             if full_response:
                                 full_response = normalize_action_tags(full_response)
@@ -4481,10 +4577,19 @@ def _conversation_inner():
                             # browser can say "model busy, try again" at once instead
                             # of a silent reconnect. Never raw text.
                             _err_code = evt.get('code')
-                            yield json.dumps({
+                            _out = {
                                 'type': 'error',
                                 'code': _err_code if _err_code in ('busy', 'budget') else 'gateway',
-                            }) + '\n'
+                            }
+                            if _err_code == 'busy':
+                                _started = bool(_turn_started or _chunks_sent or _tts_pending
+                                                or _tts_buf.strip() or captured_actions)
+                                _out['resend'] = bool(evt.get('not_accepted') and not _started
+                                                      and event_queue is _first_queue)
+                                _out['started'] = _started
+                                if _out['resend']:
+                                    _note_busy_resend(session_id, user_message)
+                            yield json.dumps(_out) + '\n'
                             break
 
                     # Exit-path TTS flush (#487) — if we're leaving via a path that

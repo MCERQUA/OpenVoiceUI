@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- openvoiceui-version: 2026.12.24-phone-pass-and-uploads -->
+<!-- openvoiceui-version: 2026.12.24-small-repairs -->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -321,6 +321,9 @@ html,body{width:100%!important;height:100%!important;overflow:hidden!important;b
 .theme-95 .modal-btn,.theme-31 .modal-btn{border:2px outset #c0c0c0;background:#c0c0c0;border-radius:0}
 .theme-95 .modal-btn:active,.theme-31 .modal-btn:active{border-style:inset}
 .theme-95 .modal-btn.primary,.theme-31 .modal-btn.primary{background:#c0c0c0;color:#000;border:2px outset #c0c0c0}
+
+/* ── Upload status ── */
+#upload-status{position:fixed;top:12px;right:12px;max-width:calc(100% - 24px);z-index:2147483646;background:#fff;border:1px solid #888;border-radius:4px;padding:6px 12px;color:#222;font-size:13px;overflow-wrap:anywhere;box-shadow:0 8px 30px rgba(0,0,0,0.5);pointer-events:none}
 
 /* ── Wallpaper preview ── */
 .wallpaper-section{padding:12px 16px;border-top:1px solid #ddd;font-size:12px}
@@ -824,7 +827,7 @@ html,body{width:100%!important;height:100%!important;overflow:hidden!important;b
 <div id="modal-overlay" onclick="if(event.target===this)closeModal()">
   <div id="modal-box">
     <div id="modal-message"></div>
-    <input type="text" id="modal-input" autocomplete="off">
+    <input type="text" id="modal-input" autocomplete="off" aria-labelledby="modal-message">
     <div class="modal-btns">
       <button class="modal-btn" id="modal-cancel" onclick="closeModal()">Cancel</button>
       <button class="modal-btn primary" id="modal-ok" onclick="submitModal()">OK</button>
@@ -3619,10 +3622,23 @@ async function readIntoMemory(file) {
   return new Blob([buf], { type: file.type || 'application/octet-stream' });
 }
 
+// One line per upload, on the screen from the start until it has arrived or failed.
+function uploadStatus(name){
+  let box = document.getElementById('upload-status');
+  if(!box){ box = document.createElement('div'); box.id = 'upload-status'; box.setAttribute('role','status'); document.body.appendChild(box); }
+  const line = document.createElement('div');
+  line.textContent = 'Uploading ' + name + '…';
+  box.appendChild(line);
+  return {
+    again(){ line.textContent = 'Trying to upload ' + name + ' again…'; },
+    done(){ line.remove(); if(!box.firstChild) box.remove(); },
+  };
+}
 async function uploadWallpaper(file) {
   if (!file) return;
-  const optimized = await optimizeWallpaperImage(file);
+  const status = uploadStatus(file.name);
   try {
+    const optimized = await optimizeWallpaperImage(file);
     const fd = new FormData();
     fd.append('file', await readIntoMemory(optimized), optimized.name || 'wallpaper.jpg');
     const opts = { method: 'POST', body: fd };
@@ -3630,13 +3646,14 @@ async function uploadWallpaper(file) {
     let resp = await fetch('/api/upload', opts);
     // Refused for a reason a pause can cure (sign-in being renewed, a limit, no room): try again by itself.
     for (let i = 0; i < 3 && [401, 429, 507].includes(resp.status); i++) {
+      status.again();
       await new Promise(go => setTimeout(go, [5, 15, 30][i] * 1000));
       resp = await fetch('/api/upload', opts);
     }
     if (!resp.ok) throw new Error((await resp.json().catch(() => ({}))).error || 'HTTP ' + resp.status);
     const data = await resp.json();
     const url = data.url || data.path;
-    if (!url) throw new Error('No URL in response');
+    if (!url) throw new Error('No web address came back');
     applyWallpaper(url);
     saveState();
     // Refresh wallpaper section in any open Display Properties window
@@ -3646,6 +3663,8 @@ async function uploadWallpaper(file) {
   } catch (err) {
     showConfirmModal('Wallpaper upload failed: ' + err.message + '. Press OK to try again.',
       (again) => { if (again) uploadWallpaper(file); });
+  } finally {
+    status.done();
   }
 }
 

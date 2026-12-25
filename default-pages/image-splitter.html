@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- openvoiceui-version: 2026-12-24-phone-pass-and-uploads -->
+<!-- openvoiceui-version: 2026-12-24-small-repairs -->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -98,11 +98,11 @@ body { background: #0a0a0a; color: #e2e8f0; font-family: system-ui, -apple-syste
 .cell .cell-idx input[type=checkbox] { accent-color: #3b82f6; width: 15px; height: 15px; cursor: pointer; }
 .cell .cell-size { color: #64748b; font-family: 'SF Mono', monospace; }
 .cell canvas { width: 100%; height: auto; border-radius: 4px; display: block; background: #fff; cursor: zoom-in; }
-.cell .cell-dl { background: #1e293b; border: 1px solid #334155; color: #93c5fd; padding: 7px 10px; border-radius: 6px; font-size: 12px; cursor: pointer; text-align: center; text-decoration: none; transition: all 0.15s; font-family: inherit; min-height: 34px; display: flex; align-items: center; justify-content: center; }
+.cell .cell-dl { background: #1e293b; border: 1px solid #334155; color: #93c5fd; padding: 7px 10px; border-radius: 6px; font-size: 12px; cursor: pointer; text-align: center; text-decoration: none; transition: all 0.15s; font-family: inherit; min-height: 36px; display: flex; align-items: center; justify-content: center; }
 .cell .cell-dl:hover { background: #1e3a5f; border-color: #3b82f6; }
-.cell .cell-actions { display: flex; gap: 6px; }
-.cell .cell-actions .cell-dl { flex: 1; }
-.cell .cell-save { flex: 1; background: #065f46; border: 1px solid #10b981; color: #d1fae5; padding: 7px 10px; border-radius: 6px; font-size: 12px; cursor: pointer; text-align: center; font-family: inherit; font-weight: 600; transition: all 0.15s; min-height: 34px; }
+.cell .cell-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.cell .cell-actions .cell-dl, .cell .cell-actions .cell-save { flex: 1; min-width: 0; }
+.cell .cell-save { flex: 1; background: #065f46; border: 1px solid #10b981; color: #d1fae5; padding: 7px 10px; border-radius: 6px; font-size: 12px; cursor: pointer; text-align: center; font-family: inherit; font-weight: 600; transition: all 0.15s; min-height: 36px; }
 .cell .cell-save:hover { background: #047857; }
 .cell .cell-save:disabled { opacity: 0.6; cursor: default; background: #064e3b; }
 
@@ -176,19 +176,19 @@ body { background: #0a0a0a; color: #e2e8f0; font-family: system-ui, -apple-syste
         <button id="modeCustom" onclick="setMode('custom')" title="Cut lines dragged by hand">Custom</button>
       </div>
       <div class="control-group">
-        <label>Cols</label>
+        <label for="cols">Cols</label>
         <input type="number" id="cols" value="4" min="1" max="12" onchange="onGridParamChange()">
       </div>
       <div class="control-group">
-        <label>Rows</label>
+        <label for="rows">Rows</label>
         <input type="number" id="rows" value="4" min="1" max="12" onchange="onGridParamChange()">
       </div>
       <div class="control-group">
-        <label>Trim px</label>
+        <label for="trim">Trim px</label>
         <input type="number" id="trim" value="6" min="0" max="200" onchange="onGridParamChange()">
       </div>
       <div class="control-group">
-        <label>Gutter px</label>
+        <label for="gutter">Gutter px</label>
         <input type="number" id="gutter" value="5" min="0" max="200" onchange="onGridParamChange()">
       </div>
       <div class="control-group">
@@ -204,7 +204,7 @@ body { background: #0a0a0a; color: #e2e8f0; font-family: system-ui, -apple-syste
       <div class="ctl-sep"></div>
 
       <div class="control-group">
-        <label>Format</label>
+        <label for="format">Format</label>
         <select id="format" onchange="onFormatChange()">
           <option value="png" selected>PNG</option>
           <option value="jpeg">JPG</option>
@@ -212,12 +212,12 @@ body { background: #0a0a0a; color: #e2e8f0; font-family: system-ui, -apple-syste
         </select>
       </div>
       <div class="control-group hidden" id="qualityGroup">
-        <label>Quality</label>
+        <label for="quality">Quality</label>
         <input type="range" id="quality" min="40" max="100" value="92" oninput="onQualityInput()">
         <span class="range-val" id="qualityVal">92</span>
       </div>
       <div class="control-group">
-        <label>Size</label>
+        <label for="sizePreset">Size</label>
         <select id="sizePreset" onchange="onSizeChange()">
           <option value="original" selected>Original</option>
           <option value="1080x1080">1080×1080 · IG square</option>
@@ -229,11 +229,11 @@ body { background: #0a0a0a; color: #e2e8f0; font-family: system-ui, -apple-syste
       </div>
       <div class="control-group hidden" id="customSizeGroup">
         <label>W×H</label>
-        <input type="number" id="customW" value="1080" min="1" max="8000" onchange="render()">
-        <input type="number" id="customH" value="1080" min="1" max="8000" onchange="render()">
+        <input type="number" id="customW" value="1080" min="1" max="8000" onchange="render()" aria-label="Custom width">
+        <input type="number" id="customH" value="1080" min="1" max="8000" onchange="render()" aria-label="Custom height">
       </div>
       <div class="control-group hidden" id="fitGroup">
-        <label>Fit</label>
+        <label for="fit">Fit</label>
         <select id="fit" onchange="render()">
           <option value="cover" selected>Cover · crop</option>
           <option value="contain">Contain · pad</option>
@@ -244,7 +244,7 @@ body { background: #0a0a0a; color: #e2e8f0; font-family: system-ui, -apple-syste
       <div class="ctl-sep"></div>
 
       <div class="control-group">
-        <label>Prefix</label>
+        <label for="prefix">Prefix</label>
         <input type="text" id="prefix" value="post-" onchange="render()">
       </div>
     </div>
@@ -761,6 +761,19 @@ function cellToBlob(cvs) {
   const f = fmt();
   return new Promise(res => cvs.toBlob(res, f.mime, f.lossy ? quality() : undefined));
 }
+
+// The answer of POST /api/upload, read: saved ONLY when the answer is JSON with a
+// non-empty url and no error. A 2xx answer without url ({"error": "…"}, a sign-in
+// page in HTML) is NOT saved — so it fails with the server's own words (error field)
+// or "the server did not confirm the file". Shared by both save paths below, so the
+// test can cut this one function out and prove they both call it.
+function uploadAnswerError(answer) {
+  let r = null;
+  try { r = JSON.parse(answer); } catch (e) { return 'the server did not confirm the file'; }
+  if (r && r.error) return r.error;
+  if (r && r.url) return null;   // saved: JSON with a non-empty url and no error
+  return 'the server did not confirm the file';
+}
 // Save one cell to the tenant's uploads/ via /api/upload — same auth + endpoint as the
 // batch "Save to workspace", scoped to a single cell (the per-image Save button).
 async function saveCellToUploads(r, pad, btn) {
@@ -783,6 +796,12 @@ async function saveCellToUploads(r, pad, btn) {
       resp = await send();
     }
     if (!resp.ok) throw new Error((await resp.json().catch(() => ({}))).error || 'HTTP ' + resp.status);
+    // 2xx alone is not proof of saving — read the answer itself with uploadAnswerError:
+    // saved only when JSON with a non-empty url and no error; otherwise the server's
+    // error words or "the server did not confirm the file". Retry 401/429/507 stays.
+    const body = await resp.text().catch(() => '');
+    const answerErr = uploadAnswerError(body);
+    if (answerErr) throw new Error(answerErr);
     btn.textContent = '✓ Saved';
     setStatus(`Saved ${cellFilename(r, pad)} to uploads/`, 'success');
   } catch (e) {
@@ -1183,8 +1202,13 @@ async function uploadCellsToWorkspace() {
       const xhr = new XMLHttpRequest();
       xhr.open('POST', '/api/upload');
       if (token) xhr.setRequestHeader('Authorization', 'Bearer ' + token);
+      // 2xx alone is not proof of saving — read the answer itself: saved only when JSON with a non-empty url and no error.
       xhr.onload = () => (xhr.status >= 200 && xhr.status < 300)
-        ? resolve(xhr.responseText)
+        ? (() => {
+            const answerErr = uploadAnswerError(xhr.responseText);
+            if (answerErr) reject(Object.assign(new Error(answerErr), { status: xhr.status }));
+            else resolve(xhr.responseText);
+          })()
         : reject(Object.assign(new Error(refusalText(xhr)), { status: xhr.status }));
       xhr.onerror = () => reject(new Error('Network error'));
       xhr.send(fd);
