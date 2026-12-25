@@ -14,10 +14,11 @@
  *                       el  elbow out (0 tucked .. 1 raised);  nx ny nz  where the palm faces;  dx dy dz  where the fingers point
  *                       (0 0 0 = straight on from the forearm);  cu  finger curl (-0.4 open .. 1 fist);  pt  index finger pointing
  *                       ck rl  a finger snap: thumb and middle finger pressed together, and let go (grips.js); these two are not smoothed;  lo  the fingers loose and still (a hand that talks), whatever the recording underneath does with them
+ *                       ct  counting while he talks: so many fingers up, 1..4 (grips.js)
  */
 const BODY = ['px', 'py', 'pz', 'prx', 'pry', 'prz', 's1x', 's1y', 's1z', 's2x', 's2y', 's2z', 'nx', 'ny', 'nz', 'hx', 'hy', 'hz', 'shl', 'shr', 'flat', 'clap'];
 const FOOT = ['sx', 'sz', 'fx', 'fz', 'fl', 'toe', 'heel', 'fy'];
-const HAND = ['w', 'x', 'y', 'z', 'el', 'nx', 'ny', 'nz', 'dx', 'dy', 'dz', 'cu', 'pt', 'ck', 'rl', 'lo'];
+const HAND = ['w', 'x', 'y', 'z', 'el', 'nx', 'ny', 'nz', 'dx', 'dy', 'dz', 'cu', 'pt', 'ck', 'rl', 'lo', 'ct'];
 
 export const CHANNELS = BODY.slice();
 for (const s of ['L_', 'R_']) { for (const f of FOOT) CHANNELS.push(s + f); for (const h of HAND) CHANNELS.push(s + h); }
@@ -62,7 +63,7 @@ for (const k of CHANNELS) {
   else if (/_(fx|fz|fl|toe|heel|fy)$/.test(k)) w = 34; else if (/_s[xz]$/.test(k)) w = 60; else if (/_(x|y|z)$/.test(k)) w = 19; else if (/_w$/.test(k)) w = 11; else if (/_(ck|rl)$/.test(k)) w = 400;
   OMEGA[k] = w;
 }
-const IS_HAND = CHANNELS.map((k) => /^[LR]_(w|x|y|z|el|n[xyz]|d[xyz]|cu|pt|ck|rl|lo)$/.test(k));
+const IS_HAND = CHANNELS.map((k) => /^[LR]_(w|x|y|z|el|n[xyz]|d[xyz]|cu|pt|ck|rl|lo|ct)$/.test(k));
 /** Critically damped follow of every channel. */
 export class PoseSpring {
   constructor() { this.x = makePose(); this.v = makePose(); }

@@ -648,6 +648,12 @@
     return 'This post is already with the scheduler, so its date cannot change here. Reuse, remix or repost it to make another.';
   }
 
+  /** Someone on the manager side sees no Approve button: say who approves, and what this person can do meanwhile. */
+  function whoApproves(card, verbs) {
+    if (card.role !== 'team' || card.state !== 'awaiting_approval' || has(verbs, 'approve')) return '';
+    return has(verbs, 'changes') ? 'The owner approves this post. You can ask for changes.' : 'The owner approves this post.';
+  }
+
   function actionsHtml(card, U) {
     if (U.form) return '';
     var verbs = verbsFor(card), id = esc(card.id), busy = U.busy, h = [];
@@ -673,8 +679,9 @@
     if (has(verbs, 'remix')) h.push(btn('remix', 'ghost', 'edit', 'Remix with your agent', 'Asking'));
     if (has(verbs, 'repeat')) h.push(btn('repeat', 'ghost', 'refresh', 'Repeat this post', 'Repeat this post'));
     if (!h.length) return '';
-    var why = whyLimited(card, verbs);
-    return '<div class="jbs-actions">' + h.join('') + '</div>' + (why ? '<p class="jbs-hint" data-jbs-why>' + esc(why) + '</p>' : '');
+    var why = whyLimited(card, verbs), who = whoApproves(card, verbs);
+    return '<div class="jbs-actions">' + h.join('') + '</div>' + (who ? '<p class="jbs-hint" data-jbs-who>' + esc(who) + '</p>' : '') +
+      (why ? '<p class="jbs-hint" data-jbs-why>' + esc(why) + '</p>' : '');
   }
 
   function threadHtml(card, U, now) {
@@ -896,12 +903,12 @@
     plats.forEach(function (p) {
       var names = ch.byPlatform[p];
       rows.push('<li><b>' + esc(PLATFORM[p]) + '</b>' + (names ? pillHtml('ok', 'Connected') + '<span>' + esc(names.join(', ')) + '</span>'
-        : !ch.known ? pillHtml('neutral', 'Not checked') + '<span>We could not check this just now.</span>'
+        : !ch.known ? pillHtml('neutral', ch.asked ? 'Not checked' : 'Checking') + '<span>' + (ch.asked ? 'We could not check this just now.' : 'Looking now.') + '</span>'
           : pillHtml('neutral', 'Not connected yet') + '<span>Posts wait here until it is connected.</span>') + '</li>');
     });
     var pz = (S.cal.data && S.cal.data.postiz_items) || {};
     var checked = pz.as_of || pz.synced_at;
-    var sync = pz.state === 'connected' ? 'In step with your scheduler' + (checked ? ', last checked ' + timeLabel(checked) : '') + '.'
+    var sync = !S.cal.loaded ? 'Looking for your scheduler…' : S.cal.fail ? 'We could not read your scheduler just now.' : pz.state === 'connected' ? 'In step with your scheduler' + (checked ? ', last checked ' + timeLabel(checked) : '') + '.'
       : pz.state === 'not_synced' ? 'Your account is linked, but its calendar has not been read yet. This calendar shows the posts planned here.'
         : pz.state === 'unknown' ? 'We could not read your scheduler just now. This calendar shows the posts planned here.'
           : 'Your scheduler is not connected yet. This calendar shows the posts planned here.';
@@ -932,7 +939,7 @@
       days.map(function (d) {
         var k = ymd(d), list = items[k] || [];
         var cls = 'jbs-day' + (cal.span === 'month' && d.getMonth() !== month ? ' is-out' : '') + (k === today ? ' is-today' : '') + (k === cal.sel ? ' is-sel' : '');
-        var label = d.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' }) + ', ' + (list.length ? plural(list.length, 'post') : 'no posts');
+        var label = d.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' }) + ', ' + (list.length ? plural(list.length, 'post') : !cal.loaded ? 'still loading' : cal.fail ? 'not read' : 'no posts');
         return '<button type="button" class="' + cls + '" data-jbs-day="' + k + '" aria-pressed="' + (k === cal.sel) + '" aria-label="' + esc(label) + '">' +
           '<span class="jbs-day__n">' + d.getDate() + '</span>' +
           (list.length ? '<span class="jbs-day__count" aria-hidden="true">' + list.length + '</span>' : '') +
@@ -956,7 +963,7 @@
         (!mine && it.url ? '<a class="jbs-btn jbs-btn--ghost" href="' + esc(it.url) + '" target="_blank" rel="noopener noreferrer">See the post</a>' : '') +
         (mine ? '<button type="button" class="jbs-btn jbs-btn--ghost" data-jbs-pick="' + esc(it.id) + '" aria-expanded="' + open + '">' + (open ? 'Close' : 'Open') + '</button>' : '') +
         '</div>' + (open && mine ? (card ? cardHtml(card, S.ui[card.id], now) : noteHtml('This post could not be opened. Refresh and try again.', 'warn')) : '') + '</li>';
-    }).join('') + '</ul>' : '<p class="jbs-agenda__none">Nothing is planned for this day.</p>';
+    }).join('') + '</ul>' : '<p class="jbs-agenda__none">' + (!cal.loaded ? 'Getting your posts…' : cal.fail ? 'The posts for this day could not be read.' : 'Nothing is planned for this day.') + '</p>';
     var agenda = '<section class="jbs-card jbs-agenda" aria-label="Posts on ' + esc(selTitle) + '"><header class="jbs-agenda__head"><h3>' + esc(selTitle) + '</h3>' + plan + '</header>' + rows + '</section>';
     return bar + fail + grid + agenda + connHtml(S);
   }
@@ -1198,9 +1205,9 @@
       return S.compose.open || Object.keys(S.ui).some(function (k) { return S.ui[k].busy || S.ui[k].form || S.ui[k].uploading; });
     }
     function loadChannels() {
-      if (!backend.integrations) return Promise.resolve();
-      return backend.integrations().then(function (raw) { S.channels = channelsOf(raw); },
-        function () { S.channels = { known: false, byPlatform: {} }; });
+      if (!backend.integrations) { S.channels.asked = true; return Promise.resolve(); }
+      return backend.integrations().then(function (raw) { S.channels = channelsOf(raw); S.channels.asked = true; },
+        function () { S.channels = { known: false, byPlatform: {}, asked: true }; });
     }
     function loadCalendar() {
       if (!backend.calendar) return Promise.resolve();

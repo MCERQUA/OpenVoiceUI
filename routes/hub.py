@@ -25,6 +25,8 @@ GET /hub/version.json    {hub: 'jamdash', repo, commit, vendored_at, files} (the
 GET /hub/<path>          a static file of the vendored app (its scripts and styles are kept by the browser and
                          asked about each time; the sign-in check runs first)
 POST /hub/client-log     authenticated, size-capped, PII-scrubbed client error log (server log only, 204)
+GET  /hub/appearance     the signed-in person's light / dark choice {theme, saved}
+POST /hub/appearance     save it: {"theme": "system" | "light" | "dark"} and nothing else
 GET /shared/jamdash.css  stamped JamDash design tokens stylesheet served same-origin (public static CSS, zero tenant data)
 """
 from __future__ import annotations
@@ -37,6 +39,8 @@ import re
 from pathlib import Path
 
 from flask import Blueprint, Response, current_app, jsonify, redirect, request
+
+from services import appearance
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +65,7 @@ _TYPES = {
 _SEGMENT = re.compile(r'^[A-Za-z0-9_][A-Za-z0-9_.-]{0,100}$')
 _REFUSED_TOP = ('data',)          # the fixture folder: never served on a business's host
 
+_APPEARANCE_MAX_BYTES = 256
 _CLIENT_LOG_MAX_BYTES = 2048
 _CLIENT_LOG_KINDS = frozenset({'shape', 'unreachable', 'render_error', 'error', 'http', 'timeout'})
 _CLIENT_LOG_KEY_RE = re.compile(r'^[A-Za-z0-9._:-]{1,64}$')
@@ -215,7 +220,10 @@ def _with_preload(html: str) -> str:
 
 def _boot_block() -> str:
     pin = _pin()
+    theme, theme_saved = appearance.read_theme(appearance.person_for(*_who()))
     cfg = {
+        'theme': theme,
+        'themeSaved': theme_saved,
         'tenant': _tenant_label(),
         'commit': str(pin.get('commit') or '')[:40],
         'auth': _auth_enabled(),
@@ -225,7 +233,12 @@ def _boot_block() -> str:
     data = json.dumps(cfg).replace('<', '\\u003c').replace('>', '\\u003e').replace('&', '\\u0026')
     return ('<meta name="jambot-hub" content="%s">\n'
             '<script id="jambot-hub-boot">globalThis.JAMDASH_MODE=\'live\';'
-            'globalThis.JAMBOT_HUB=%s;globalThis.JAMDASH_TENANT=globalThis.JAMBOT_HUB.tenant||undefined;</script>\n'
+            'globalThis.JAMBOT_HUB=%s;globalThis.JAMDASH_TENANT=globalThis.JAMBOT_HUB.tenant||undefined;'
+            # set before the first paint, so a saved choice never flashes the device's colours first
+            # "?theme=" is a choice whose save was still on the way when a link was followed (theme.js)
+            '(function(t){var q=/[?&]theme=(system|light|dark)(&|$)/.exec(location.search);if(q)t=q[1];'
+            'if(t===\'light\'||t===\'dark\'){var r=document.documentElement;'
+            'r.setAttribute(\'data-theme\',t);r.style.colorScheme=t}})(globalThis.JAMBOT_HUB.theme)</script>\n'
             '<script src="/hub/_ovu/hub-auth.js"></script>\n') % (cfg['commit'] or 'unpinned', data)
 
 
@@ -260,6 +273,47 @@ def hub_version():
     return _no_store(jsonify({'hub': 'jamdash', 'repo': pin.get('repo'), 'commit': pin.get('commit'),
                               'vendored_at': pin.get('vendored_at'), 'files': pin.get('file_count'),
                               'mode': 'live', 'tenant': _tenant_label()}))
+
+
+def _appearance_person():
+    """(person, None) for a signed-in person, else (None, refusal)."""
+    kind, uid = _who()
+    person = appearance.person_for(kind, uid)
+    if person:
+        return person, None
+    if kind == 'agent':
+        return None, (jsonify({'error': 'An agent key has no appearance setting', 'code': 'person_required'}), 403)
+    refused = _gate()
+    if refused is None:                            # nobody to act for: never go on without a person
+        refused = (jsonify({'error': 'Sign in first', 'code': 'auth_required'}), 401)
+    return None, refused
+
+
+@hub_bp.get('/hub/appearance')
+def hub_appearance():
+    person, refused = _appearance_person()
+    if refused is not None:
+        return refused
+    theme, saved = appearance.read_theme(person)
+    return _no_store(jsonify({'theme': theme, 'saved': saved}))
+
+
+@hub_bp.post('/hub/appearance')
+def hub_appearance_save():
+    person, refused = _appearance_person()
+    if refused is not None:
+        return refused
+    if (request.content_length or 0) > _APPEARANCE_MAX_BYTES:
+        return _no_store(jsonify({'error': 'Payload too large', 'code': 'payload_too_large'})), 413
+    body = request.get_json(silent=True)           # application/json only
+    if not isinstance(body, dict) or set(body) != {'theme'} or body['theme'] not in appearance.THEMES:
+        return _no_store(jsonify({'error': 'Send only theme: system, light or dark', 'code': 'bad_theme'})), 400
+    try:
+        appearance.save_theme(person, body['theme'])
+    except Exception as exc:                       # noqa: BLE001 -- the page keeps the choice and says so
+        logger.warning('hub: appearance not saved (%s)', type(exc).__name__)
+        return _no_store(jsonify({'error': 'Not saved', 'code': 'not_saved'})), 503
+    return _no_store(jsonify({'theme': body['theme'], 'saved': True}))
 
 
 @hub_bp.get('/hub/<path:rel>')

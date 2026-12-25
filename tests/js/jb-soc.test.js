@@ -91,6 +91,17 @@ const LIST = 'GET /api/biz/v1/soc/posts?view=all';
         }
     });
 
+    await test('a waiting post tells the manager side who approves it, and tells nobody else', () => {
+        const soc = load();
+        const html = (over) => soc.cardHtml(soc.normalizeCard(post(over)), {});
+        const team = { role: 'team', can_approve: false, can_edit: true };
+        assert.ok(html({ view: 'waiting', you: team }).includes('The owner approves this post. You can ask for changes.'));
+        assert.ok(!html().includes('data-jbs-who'), 'the owner has the button, not the sentence');
+        assert.ok(!html({ view: 'waiting', you: { role: 'owner', can_approve: false, can_edit: true } }).includes('data-jbs-who'));
+        assert.ok(!html({ view: 'waiting', you: { role: 'agent', can_approve: false, can_edit: true } }).includes('data-jbs-who'));
+        assert.ok(!html({ view: 'waiting', you: {} }).includes('data-jbs-who'), 'no role from the server: nothing is claimed');
+        ['draft', 'approved', 'published', 'withdrawn'].forEach((st) => assert.ok(!html({ state: st, effective_state: st, view: 'all', you: team }).includes('data-jbs-who'), st));
+    });
     await test('the buttons are the server\'s answer: owner approves, team sends and asks, agent and view-only get none', () => {
         const soc = load();
         const owner = soc.cardHtml(soc.normalizeCard(post()), {});
@@ -479,6 +490,19 @@ const LIST = 'GET /api/biz/v1/soc/posts?view=all';
             assert.ok(w.last().includes(words), state);
             assert.ok(!w.last().includes('Ghost'), state + ': nothing is drawn unless the scheduler is connected');
         }
+    });
+
+    await test('an answer that has not come is never stated as one: days, connection and scheduler', async () => {
+        const w = calWorld({ [LIST]: [200, list([])], [CAL]: [200, calAnswer({})], [INTEG]: [200, { accounts: [] }] }, { mode: 'calendar' });
+        const before = w.soc.calendarHtml(w.ctl.state, NOW);
+        for (const words of ['Getting your posts', ', still loading"', 'Checking', 'Looking now.', 'Looking for your scheduler']) assert.ok(before.includes(words), words);
+        for (const words of ['Nothing is planned for this day', ', no posts"', 'We could not check this just now', 'Your scheduler is not connected yet']) assert.ok(!before.includes(words), words);
+        await w.ctl.load(false);
+        for (const words of ['Nothing is planned for this day', ', no posts"', 'Not connected yet', 'Your scheduler is not connected yet']) assert.ok(w.last().includes(words), words);
+        const down = calWorld({ [LIST]: [200, list([])], [CAL]: [500, {}], [INTEG]: [502, {}] }, { mode: 'calendar' });
+        await down.ctl.load(false);
+        for (const words of ['The posts for this day could not be read.', ', not read"', 'Not checked', 'We could not check this just now.', 'We could not read your scheduler just now.']) assert.ok(down.last().includes(words), words);
+        assert.ok(!down.last().includes('Nothing is planned for this day'));
     });
 
     // ── the composer ──────────────────────────────────────────────────────────────────────────────

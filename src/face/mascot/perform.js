@@ -13,10 +13,10 @@
  *
  * Without word timings (or with guessed ones) nothing is matched to words: live() lets the audible voice trigger delivery only.
  */
-import { makePose, zero, mix } from './pose.js?v=5';
-import { HANDS, OFF, FingerLayer, clapOpen, clapLag, snapAt, stackAt, onBeat } from './hands.js?v=8';
+import { makePose, zero, mix } from './pose.js?v=6';
+import { HANDS, OFF, FingerLayer, clapOpen, clapLag, snapAt, stackAt, onBeat } from './hands.js?v=9';
 import { CONCEPTS, LIGHT, conceptOf, grave, idiomAt, norm, syllables, stressAt } from './lyric-words.js?v=3';
-import { groove } from './choreo.js?v=9';
+import { groove } from './choreo.js?v=10';
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const sm = (u) => { u = clamp(u, 0, 1); return u * u * (3 - 2 * u); };

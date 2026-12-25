@@ -31,6 +31,7 @@ from pathlib import Path
 
 from services.biz import BIZ_API, BIZ_ENGINE_VERSION
 from services.biz import field_gate
+from services.biz import rules
 from services.biz.pages import PageRegistryMixin
 from services.biz.migrations import discover, script
 from services.biz.schema import (COLLECTION_RE, FIELD_RE, ID_RE, Registry, SchemaError,
@@ -42,6 +43,10 @@ logger = logging.getLogger(__name__)
 TENANT_RE = re.compile(r'^[a-z0-9][a-z0-9-]{0,62}$')
 COUNTER_RE = re.compile(r'^[a-z][a-z0-9_]{0,40}$')
 PREFIX_RE = re.compile(r'^[A-Za-z0-9-]{0,12}$')
+# A create may carry "idem": the same key again answers the record the first one made and writes nothing.
+IDEM_RE = re.compile(r'^[A-Za-z0-9_.:-]{8,80}\Z')
+# What a page may rely on here (GET /health); a page asks before it promises the owner anything.
+FEATURES = ('create_idem', 'money_balances', 'estimate_valid_until')
 SOURCE_CHANNELS = {'sms', 'voice', 'email', 'photo', 'web', 'manual', 'import'}
 AGENT_CHANNELS = {'sms', 'voice', 'email', 'photo', 'web'}
 MAX_RECORD_BYTES = 256 * 1024
@@ -417,9 +422,47 @@ class BizStore(PageRegistryMixin):
              (source or {}).get('channel'), (source or {}).get('ref'),
              json.dumps(diff) if diff is not None else None))
 
+    @staticmethod
+    def idem_slot(collection, idem, clean):
+        """(meta key, fingerprint of what was sent) for one create's idempotency key. Hashed: a raw key may look
+        like a card number."""
+        if not isinstance(idem, str) or not IDEM_RE.match(idem):
+            raise _err(422, 'bad_idem', 'idem is 8-80 letters, digits, _.:-')
+        return (f'idem.v1.{collection}.{hashlib.sha256(idem.encode()).hexdigest()}',
+                hashlib.sha256(json.dumps(clean, sort_keys=True).encode()).hexdigest())
+
+    @staticmethod
+    def idem_reused(rid):
+        return _err(409, 'idem_reused', 'This was already saved with different details. Nothing new was added; '
+                                        'check the list before you add it again.', record_id=rid)
+
+    # ── a payment moves its invoice (the rule: services/biz/rules.py) ───
+    def _paid_before(self, conn, invoice_ids):
+        return {iid: rules.paid_on_invoice(conn, iid) for iid in invoice_ids if isinstance(iid, str) and iid}
+
+    def _settle(self, conn, before, *, by):
+        """After a payment changed on this same transaction: paid / part paid / back to sent. Returns what moved."""
+        moved = []
+        for iid, was in before.items():
+            row = conn.execute("SELECT data FROM records WHERE id = ? AND collection = 'invoice' "
+                               "AND archived_at IS NULL", (iid,)).fetchone()
+            if row is None:
+                continue
+            data = json.loads(row['data'])
+            new = rules.settled_status(data.get('status'), rules.read_amount(data, 'invoice')[0], was,
+                                       rules.paid_on_invoice(conn, iid))
+            if new is None:
+                continue
+            # the one edit path every record change takes (checks, history), inside this same transaction
+            self.update('invoice', iid, {'status': new}, expected_version=self.get_on(conn, 'invoice', iid)['version'],
+                        by=by, conn=conn)
+            moved.append({'id': iid, 'number': data.get('number'), 'status': new})
+        return moved
+
     def create(self, collection, data, *, by, source=None, agent=False, via_pack=False, surface=False, route=False,
-               conn=None, identifiers=None):
-        """conn: an open self._tx() connection to insert on (several records in ONE write transaction, decided
+               conn=None, identifiers=None, idem=None, confirm=()):
+        """confirm: the fields by which the caller said "yes, record it anyway" (rules.payment_question).
+        conn: an open self._tx() connection to insert on (several records in ONE write transaction, decided
         under the write lock, e.g. lead convert across gunicorn workers); None = this create's own transaction."""
         # identifiers: only the importer passes them (its rows' own source ids; schema._without_identifiers)
         self._writable()
@@ -434,13 +477,32 @@ class BizStore(PageRegistryMixin):
         blob = json.dumps(clean, separators=(',', ':'))
         if len(blob) > MAX_RECORD_BYTES:
             raise _err(413, 'record_too_large', 'Record is larger than 256 KB')
+        slot = None if idem is None else self.idem_slot(collection, idem, clean)
         rid, now = str(uuid.uuid4()), utcnow()
+        moved = []
         with (self._tx() if conn is None else nullcontext(conn)) as conn:
+            if slot:                                   # under the write lock: two workers cannot both insert
+                seen = self._meta(conn, slot[0])
+                if seen:
+                    first, fingerprint = json.loads(seen)
+                    if fingerprint != slot[1]:
+                        raise self.idem_reused(first)
+                    row = conn.execute('SELECT * FROM records WHERE id = ?', (first,)).fetchone()
+                    return dict(self._row_to_record(row), replayed=True)
             if spec.get('singleton'):
                 if conn.execute('SELECT 1 FROM records WHERE collection = ? AND archived_at IS NULL',
                                 (collection,)).fetchone():
                     raise _err(409, 'singleton_exists', f'There is already a {collection} record; update it instead')
             self._check_refs(conn, refs)
+            # a second payment on a paid or cancelled invoice is asked about first (history is taken as it is)
+            if (collection == 'payment' and (source or {}).get('channel') != 'import'
+                    and (rules.money_of(clean.get('amount')) or 0) > 0):       # money going back is not asked about
+                question = rules.payment_question(conn, clean.get('invoice_id'))
+                if question and question[1] not in confirm:
+                    raise _err(409, question[0], question[2], confirm_field=question[1])
+            # an imported payment keeps the status its own system gave the invoice
+            linked = (self._paid_before(conn, [clean.get('invoice_id')])
+                      if collection == 'payment' and (source or {}).get('channel') != 'import' else {})
             conn.execute(
                 'INSERT INTO records(id, tenant, collection, data, version, created_at, created_by, '
                 'updated_at, updated_by, source) VALUES (?, ?, ?, ?, 1, ?, ?, ?, ?, ?)',
@@ -453,8 +515,14 @@ class BizStore(PageRegistryMixin):
                 diff[SURFACE_KEY] = sorted(clean)
             self._activity(conn, collection=collection, record_id=rid, type_='created', by=by, source=source,
                            diff=diff)
+            if slot:
+                conn.execute('INSERT INTO meta(key, value) VALUES (?, ?)', (slot[0], json.dumps([rid, slot[1]])))
+            moved = self._settle(conn, linked, by=by)
             row = conn.execute('SELECT * FROM records WHERE id = ?', (rid,)).fetchone()
-        return self._row_to_record(row)
+        rec = self._row_to_record(row)
+        if moved:
+            rec['invoices_moved'] = moved
+        return rec
 
     def get(self, collection, rid):
         if self.registry.require(collection).get('read_through'):
@@ -553,6 +621,8 @@ class BizStore(PageRegistryMixin):
             if len(blob) > MAX_RECORD_BYTES:
                 raise _err(413, 'record_too_large', 'Record is larger than 256 KB')
             now = utcnow()
+            linked = (self._paid_before(conn, [json.loads(row['data']).get('invoice_id'), data.get('invoice_id')])
+                      if collection == 'payment' else {})
             cur = conn.execute(
                 'UPDATE records SET data = ?, version = version + 1, updated_at = ?, updated_by = ?, '
                 'source = COALESCE(?, source) WHERE id = ? AND version = ?',
@@ -566,8 +636,11 @@ class BizStore(PageRegistryMixin):
                 diff[SURFACE_KEY] = sorted(changes)
             self._activity(conn, collection=collection, record_id=rid, type_='updated', by=by, source=source,
                            diff=diff)
+            moved = self._settle(conn, linked, by=by)
             row = conn.execute('SELECT * FROM records WHERE id = ?', (rid,)).fetchone()
         rec = self._row_to_record(row)
+        if moved:
+            rec['invoices_moved'] = moved
         if preserved:
             rec['preserved'] = preserved
         return rec
@@ -586,6 +659,8 @@ class BizStore(PageRegistryMixin):
             if bool(row['archived_at']) == archived:
                 return self._row_to_record(row)
             now = utcnow()
+            linked = (self._paid_before(conn, [json.loads(row['data']).get('invoice_id')])
+                      if collection == 'payment' else {})
             conn.execute('UPDATE records SET archived_at = ?, version = version + 1, updated_at = ?, '
                          'updated_by = ? WHERE id = ?', (now if archived else None, now, by, rid))
             # host ruling P (rules 1.5.0): archiving and unarchiving are provenance events -- who did it (by) and
@@ -593,6 +668,7 @@ class BizStore(PageRegistryMixin):
             self._activity(conn, collection=collection, record_id=rid,
                            type_='archived' if archived else 'unarchived', by=by, source=source,
                            diff={SURFACE_KEY: ['archived_at']} if surface and not agent else {'off_surface': True})
+            self._settle(conn, linked, by=by)
             row = conn.execute('SELECT * FROM records WHERE id = ?', (rid,)).fetchone()
         return self._row_to_record(row)
 
@@ -1014,6 +1090,7 @@ class BizStore(PageRegistryMixin):
     def health(self):
         return {
             'engine': BIZ_ENGINE_VERSION, 'api': BIZ_API, 'schema': self.schema_version,
+            'features': list(FEATURES),
             'schema_latest': self.latest_schema, 'tenant': self.tenant,
             'mode': 'read-only' if self.read_only else 'read-write', 'mode_reason': self.mode_reason,
             'engine_too_old': self.engine_too_old,

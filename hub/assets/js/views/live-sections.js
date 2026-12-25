@@ -10,14 +10,24 @@
    reads; changes are made through the business's agent until write flows are built. */
 
 import { pageHead, tiles, block, table, rows, pill, filterbar, note, esc, grid, icon,
-         notConnected, empty, liveBody, outcomeButtons, btn, themePicker } from '../ui.js';
+         notConnected, empty, liveBody, btn, themePicker, failed, couldNotLoad, partFailed } from '../ui.js';
+import { filterSet } from '../filters.js';
+import { remember, rowAttr } from '../record-sheets.js';
+import { telHref, showPhone } from '../detail-sheet.js';
+import { leadList } from './lead-list.js';
 import { getTheme } from '../theme.js';
-import { leadStageKey } from './customers.js';
-import { sectionTile, money } from './home-live.js';
+import { platformName } from '../post-popup.js';
+import { NEW_LEADS, leadsWaiting } from '../adapters.js';
+import { sectionTile, money, flagWords, teamWords } from './home-live.js';
+import { withBalances, invoiceCell, owedCell, invoiceState, quotesByJob, quoteMark, usd, checkAmounts } from '../money.js';
+import { zoneNote, dayText } from '../dates.js';
 import { connectorCard, connectorCards, resolveConnectorState, ALL_CONNECTOR_IDS } from '../connector-card.js';
 
 /** active flag: true / false / null (not recorded) -> its own pill; null is never shown as 'Active'. */
 const activePill = a => (a === true ? pill('Active', 'ok') : a === false ? pill('Not active', 'neutral') : pill('Not set', 'unknown'));
+/* The name in a list row is a button (the whole row opens it too); a phone number can be dialled where it stands. */
+const openName = name => `<button type="button" class="rowopen" data-open-row>${esc(name)}</button>`;
+const phoneLink = p => (telHref(p) ? `<a class="quote-link" href="${esc(telHref(p))}">${esc(showPhone(p))}</a>` : esc(p));
 const nothing = (what, note) => empty({ icon: 'inbox', title: 'Nothing here yet', note: note || `No ${what} recorded yet.` });
 
 /* ============================== CUSTOMERS ============================== */
@@ -26,20 +36,32 @@ export const customers = {
     const [hub, crm] = await Promise.all([api.get('hub.summary'), api.get('crm.pipeline')]);
     const S = hub.ok ? hub.data.sections : {};
     const mc = S.money?.counts || {};
+    // an answered lead is not waiting: the same rule as Home and the menu badge
+    const stage = S.leads?.counts?.new, counted = S.leads?.state === 'live' && stage > 0;
+    const newest = counted ? await api.get('leads.stats', NEW_LEADS) : null;
+    const waiting = counted ? leadsWaiting(stage, newest) : stage;
+    const leadLink = { href: '#/customers/leads', label: 'Open' };
     return `
     ${pageHead({ eyebrow: 'Customers', title: 'Your customers',
       sub: 'Everyone who has reached out, everyone you have worked with, and what is in flight.',
       actions: [{ label: 'Add a customer', kind: 'primary', icon: 'person_add', create: 'customer' }] })}
     ${hub.ok ? tiles([
-      sectionTile(api, S.leads, { label: 'New leads', icon: 'contact_phone', value: S.leads?.counts?.new,
-        link: { href: '#/customers/leads', label: 'Open' } }),
+      counted && waiting === null ? api.unknownMetric('New leads', newest, { icon: 'contact_phone', link: leadLink })
+        : sectionTile(api, counted && waiting === 0 ? { ...S.leads, verdict: 'ok' } : S.leads, { label: 'New leads', icon: 'contact_phone',
+          value: waiting, note: waiting > 0 ? 'Not contacted yet' : counted ? 'None waiting' : undefined, link: leadLink }),
       sectionTile(api, S.customers, { label: 'Customers', icon: 'groups', value: S.customers?.counts?.customers,
+        note: [flagWords('customers', S.customers), S.customers?.counts?.suppliers > 0
+          && `${S.customers.counts.suppliers} supplier${S.customers.counts.suppliers === 1 ? '' : 's'} not counted`].filter(Boolean).join(' · '),
         link: { href: '#/customers/contacts', label: 'Open' } }),
       sectionTile(api, S.jobs, { label: 'Open jobs', icon: 'handshake', value: S.jobs?.counts?.open,
-        link: { href: '#/customers/jobs', label: 'Open' } }),
-      sectionTile(api, S.money, { label: 'Open estimates', icon: 'request_quote',
-        value: mc.estimates_open_value, display: money(mc.estimates_open_value),
-        link: { href: '#/quotes', label: 'Quotes' } })
+        note: flagWords('jobs', S.jobs) || (S.jobs?.counts?.done > 0 ? `${S.jobs.counts.done} done` : ''), link: { href: '#/customers/jobs', label: 'Open' } }),
+      mc.estimates_open_value === null && mc.amounts_review
+        ? api.unknownMetric('Open quotes', { note: checkAmounts(mc.amounts_review) }, { icon: 'request_quote', link: { href: '#/quotes', label: 'Quotes' } })
+        : sectionTile(api, S.money, { label: 'Open quotes', icon: 'request_quote',
+          value: mc.estimates_open_value, display: money(mc.estimates_open_value),
+          note: `${mc.estimates_open ?? 0} quote${mc.estimates_open === 1 ? '' : 's'} waiting for an answer${
+            mc.estimates_expired > 0 ? ` · ${mc.estimates_expired} expired` : ''}`,
+          link: { href: '#/quotes', label: 'Quotes' } })
     ]) : block({ body: liveBody(hub, () => '', { what: 'your customer numbers' }) })}
     ${block({ title: 'Recently updated customers', icon: 'groups', flush: true,
       action: { label: 'All contacts', href: '#/customers/contacts' },
@@ -52,41 +74,15 @@ export const customers = {
   },
 
   async leads({ api }) {
-    const [res, st] = await Promise.all([api.get('leads.list'), api.get('leads.stats')]);
-    // A separate stats request can race new arrivals. Count the rows the buttons actually filter.
-    const leads = res.ok ? res.data.leads : [];
-    const counts = new Map();
-    for (const lead of leads) {
-      const stage = leadStageKey(lead.stage);
-      counts.set(stage, (counts.get(stage) || 0) + 1);
-    }
-    // The folder can include spam excluded from the visible Leads list.
+    const [list, st] = await Promise.all([leadList(api), api.get('leads.stats')]);
     const reported = st.ok ? st.data?.stats?.spam : null;
-    const spam = Number.isSafeInteger(reported) && reported >= 0 ? reported
-      : res.ok ? (counts.get('spam') || 0) : null;
+    const spam = Number.isSafeInteger(reported) && reported >= 0 ? reported : list.spam;
     return `
     ${pageHead({ eyebrow: 'Customers', title: 'Leads',
-      sub: 'Every enquiry from your website forms, in one list.',
+      sub: 'Every inquiry from your website forms. The ones waiting for you are on top.',
       actions: Number.isFinite(spam) ? [{ label: spam > 0 ? `Spam folder (${spam})` : 'Spam folder', icon: 'shield', href: '#/plan/spam-folder' }] : [] })}
-    ${leads.length ? filterbar([
-      { label: 'All', val: 'all', count: leads.length },
-      ...['New', 'Contacted', 'Quoted', 'Won'].map(label => {
-        const val = leadStageKey(label);
-        return { label, val, count: counts.get(val) || 0 };
-      })
-    ], 0, { group: 'leads' }) : ''}
-    ${block({ flush: true, body: liveBody(res, d => table({
-      cols: [
-        { label: 'Name', key: 'name', strong: true },
-        { label: 'What they want', key: 'what' },
-        { label: 'From', key: 'site', mute: true },
-        { label: 'When', key: 'when', mute: true },
-        { label: 'Stage', html: true, get: r => pill(r.stage, r.stage === 'New' ? 'info' : 'ok') },
-        { label: 'What happened', html: true, get: r => outcomeButtons(r) }
-      ], rows: d.leads,
-      rowAttrs: r => ` data-lead-stage="${esc(leadStageKey(r.stage))}"`,
-      empty: { icon: 'inbox', title: 'Nothing here yet', note: 'New enquiries from your website appear here as they arrive.' }
-    }), { what: 'your leads' }) })}`;
+    ${failed(st) ? partFailed('how many are in your spam folder', st) : ''}
+    ${list.html}`;
   },
 
   async contacts({ api }) {
@@ -97,23 +93,23 @@ export const customers = {
       sub: n !== null && n !== undefined ? `Your customer book — ${n} ${n === 1 ? 'person' : 'people'} on file.`
                                          : 'Your customer book — everyone you have quoted, worked for, or spoken to.',
       actions: [{ label: 'Add a contact', kind: 'primary', icon: 'person_add', create: 'customer' }] })}
-    ${block({ flush: true, body: liveBody(res, d => table({
+    ${block({ flush: true, body: liveBody(res, d => (remember('contact', d.contacts_list), table({
       cols: [
-        { label: 'Name', key: 'name', strong: true },
-        { label: 'Company', key: 'company' },
-        { label: 'Phone', key: 'phone', mute: true },
+        { label: 'Name', key: 'name', strong: true, html: true, get: r => openName(r.name) },
+        { label: 'Company', key: 'company', card: 'what' },
+        { label: 'Phone', mute: true, html: true, card: 'line', get: r => phoneLink(r.phone) },
         { label: 'Last update', key: 'last', mute: true },
         { label: 'Jobs', key: 'jobs', num: true }
-      ], rows: d.contacts_list,
+      ], rows: d.contacts_list, rowAttrs: r => rowAttr('contact', r.record_id),
       empty: { icon: 'groups', title: 'Nothing here yet', note: 'Customers you or your agent add will appear here.' }
-    }), { what: 'your contacts' }) })}`;
+    })), { what: 'your contacts' }) })}`;
   },
 
   async pipeline({ api }) {
     const res = await api.get('crm.pipeline');
     return `
-    ${pageHead({ eyebrow: 'Customers', title: 'Pipeline',
-      sub: 'Your jobs by stage, from first enquiry to paid.' })}
+    ${pageHead({ eyebrow: 'Customers', title: 'Job stages',
+      sub: 'Your jobs by stage, from first inquiry to paid.' })}
     ${block({ title: 'Stages', icon: 'view_kanban', body: liveBody(res, d => d.stages.length ? `
       <div class="grid grid--3">
         ${d.stages.map(s => `<div class="card" style="padding:16px">
@@ -123,7 +119,7 @@ export const customers = {
           <div style="font-family:var(--font-display);font-size:26px;font-weight:700;color:var(--primary)">${esc(s.count)}</div>
           <div style="font-size:12.5px;color:var(--outline);margin-top:5px">job${s.count === 1 ? '' : 's'}</div>
         </div>`).join('')}
-      </div>` : nothing('jobs', 'Jobs appear here by stage once they are recorded.'), { what: 'your pipeline' }) })}`;
+      </div>` : nothing('jobs', 'Jobs appear here by stage once they are recorded.'), { what: 'your job stages' }) })}`;
   },
 
   async jobs({ api }) {
@@ -131,45 +127,55 @@ export const customers = {
       api.get('jobs.list'),
       api.get('estimates.list').catch(() => ({ ok: false }))
     ]);
-    const estByJob = new Map();
     const quotesList = estRes && estRes.ok && Array.isArray(estRes.data?.quotes) ? estRes.data.quotes : [];
-    for (const q of quotesList) {
-      if (q && q.job_id && !estByJob.has(q.job_id)) estByJob.set(q.job_id, q);
-    }
+    const estByJob = quotesByJob(quotesList);      // accepted first, then sent; never a declined or replaced price
     return `
     ${pageHead({ eyebrow: 'Customers', title: 'Jobs & quotes',
       sub: 'Every job, who it is for, where, and what stage it is at.',
       actions: [{ label: 'Add a job', kind: 'primary', icon: 'add', create: 'job' },
         { label: 'Quotes & estimates', icon: 'request_quote', href: '#/quotes' }] })}
-    ${block({ flush: true, body: liveBody(res, d => table({
+    ${res.ok && failed(estRes) ? partFailed('the quote amounts', estRes) : ''}
+    ${block({ flush: true, body: liveBody(res, d => (remember('job', d.jobs.map(r => {
+      const q = r.record_id ? estByJob.get(r.record_id) : null;
+      const quoted = q && q.total !== null ? q.total : r.quoted;
+      return { ...r, quote: q ? `#/quotes/${encodeURIComponent(q.id)}` : '',
+        quoted_label: quoted !== null && quoted !== undefined ? money(quoted) : '' };
+    })), table({
       cols: [
-        { label: 'Job', key: 'id', strong: true },
-        { label: 'What', key: 'title' },
-        { label: 'Customer', key: 'customer' },
-        { label: 'Site', key: 'site', mute: true },
-        { label: 'Quoted', num: true, html: true, get: r => {
+        { label: 'Job', key: 'id', strong: true, card: 'meta', cls: 'nowrap' },
+        { label: 'What', key: 'title', card: 'what' },
+        { label: 'Customer', card: 'who', html: true, get: r => openName(r.customer !== '—' ? r.customer : r.title) },
+        { label: 'Site', key: 'site', mute: true, card: 'line' },
+        { label: 'Quoted', num: true, html: true, card: 'money', get: r => {
           const linked = r.record_id ? estByJob.get(r.record_id) : null;
           if (linked) {
-            return `<a class="quote-link" href="#/quotes/${encodeURIComponent(linked.id)}">${esc(linked.total !== null ? money(linked.total) : (linked.number || 'View quote'))}</a>`;
+            const word = quoteMark(linked);
+            return `<a class="quote-link" href="#/quotes/${encodeURIComponent(linked.id)}">${esc(linked.total !== null ? money(linked.total) : linked.amount_bad ? 'Check' : (linked.number || 'View quote'))}</a>${word ? ` <span class="muted">${esc(word)}</span>` : ''}`;
           }
+          if (r.amount_bad) return 'Check';
           return r.quoted !== null && r.quoted !== undefined ? esc(money(r.quoted)) : '<span class="muted">—</span>';
         } },
         { label: 'Scheduled', key: 'when', mute: true },
         { label: 'Stage', html: true, get: r => pill(r.status, 'info') }
-      ], rows: d.jobs,
+      ], rows: d.jobs, rowAttrs: r => (r.record_id ? ` data-record="job:${esc(r.record_id)}"` : '') + rowAttr('job', r.record_id),
       empty: { icon: 'construction', title: 'Nothing here yet', note: 'Jobs you or your agent record will appear here.' }
-    }), { what: 'your jobs' }) })}`;
+    })), { what: 'your jobs' }) })}`;
   }
 };
 
 /* ============================== PAYMENTS ============================== */
-const statusPill = s =>
-  s === 'paid' ? pill('Paid', 'ok')
-  : s === 'overdue' ? pill('Overdue', 'bad')
-  : s === 'sent' || s === 'partial' ? pill(s === 'partial' ? 'Part paid' : 'Awaiting payment', 'warn')
-  : s === 'draft' ? pill('Draft', 'neutral')
-  : s === 'void' ? pill('Void', 'neutral')
-  : pill(s, 'neutral');
+/* the server keeps a file's type and who added it as codes ("application/pdf", "agent:…"): an owner reads words */
+const KIND_BY_NAME = [['PDF', /\.pdf$/i], ['Photo', /\.(jpe?g|png|webp|gif|heic|avif|svg)$/i], ['Video', /\.(mp4|mov|webm|m4v)$/i],
+  ['Audio', /\.(mp3|wav|m4a|ogg)$/i], ['Document', /\.(docx?|xlsx?|pptx?|csv|txt|md|rtf|odt|ods)$/i]];
+const fileKind = f => (f._cat === 'Logo' ? 'Logo' : /pdf/i.test(f.content_type || '') ? 'PDF'
+  : { doc: 'Document', image: 'Photo', audio: 'Audio', video: 'Video' }[f.kind]
+    || KIND_BY_NAME.find(([, re]) => re.test(f.name || f.filename || ''))?.[0] || f._cat || 'File');
+const KIND_ICON = { PDF: 'description', Document: 'description', Photo: 'image', Audio: 'graphic_eq', Video: 'movie' };
+const fileIcon = f => KIND_ICON[fileKind(f)] || 'folder_shared';
+const addedBy = by => (/^agent:/.test(by || '') ? 'by your agent' : /^(clerk|local):/.test(by || '') ? 'by your team'
+  : by && !/[:@]/.test(by) ? `by ${by}` : '');
+
+const statusPill = s => pill(...invoiceState(s));
 
 export const payments = {
   async overview({ api }) {
@@ -183,9 +189,11 @@ export const payments = {
       actions: [{ label: 'Record a payment', kind: 'primary', icon: 'add', create: 'payment' },
         { label: 'New invoice', icon: 'receipt_long', create: 'invoice' }] })}
     ${d ? tiles([
-      sectionTile(api, sec, { label: 'Collected in the last 30 days', icon: 'payments',
-        value: s.collectedThisMonth, display: money(s.collectedThisMonth),
-        note: s.collectedCount === null ? undefined : `${s.collectedCount} payment${s.collectedCount === 1 ? '' : 's'} received` }),
+      s.collectedThisMonth === null && s.unreadable
+        ? api.unknownMetric('Collected in the last 30 days', { note: checkAmounts(s.unreadable) }, { icon: 'payments' })
+        : sectionTile(api, sec, { label: 'Collected in the last 30 days', icon: 'payments',
+          value: s.collectedThisMonth, display: money(s.collectedThisMonth),
+          note: s.collectedCount === null ? undefined : `${s.collectedCount} payment${s.collectedCount === 1 ? '' : 's'} received` }),
       sectionTile(api, sec, { label: 'Awaiting payment', icon: 'hourglass_top',
         value: s.pending, display: money(s.pending), link: { href: '#/payments/invoices', label: 'Invoices' },
         note: s.pendingCount === null ? undefined : `${s.pendingCount} unpaid invoice${s.pendingCount === 1 ? '' : 's'}` }),
@@ -199,7 +207,7 @@ export const payments = {
         action: { label: 'All invoices', href: '#/payments/invoices' },
         body: liveBody(recent, r => r.recent.length ? rows(r.recent.map(p => ({
           icon: /transfer|e-?transfer|bank/i.test(p.method) ? 'swap_horiz' : 'credit_card',
-          title: money(p.amount), meta: [p.method, p.when].filter(Boolean).join(' · '),
+          title: p.amount_bad ? 'Check amount' : money(p.amount), meta: [p.method, p.when].filter(Boolean).join(' · '),
           side: pill('Received', 'ok') }))) : nothing('payments', 'No payments recorded yet.'),
           { what: 'your payments' }) })}
       ${block({ title: 'Payment links', icon: 'add_link',
@@ -208,29 +216,34 @@ export const payments = {
   },
 
   async invoices({ api }) {
-    const res = await api.get('payments.invoices');
-    const inv = res.ok ? res.data.invoices : null;
+    const [res, bal] = await Promise.all([api.get('payments.invoices'), api.get('money.balances')]);
+    const lost = res.ok && Boolean(failed(bal));
+    const inv = res.ok ? withBalances(res.data.invoices, bal.ok ? bal.data : null, { lost }) : null;
+    const set = filterSet('invoices', [
+      { label: 'All' },
+      { label: 'Awaiting', test: i => i.status === 'sent' || i.status === 'partial' },
+      { label: 'Overdue', test: i => i.status === 'overdue' },
+      { label: 'Paid', test: i => i.status === 'paid' }
+    ], inv || []);
     return `
     ${pageHead({ eyebrow: 'Payments', title: 'Invoices',
       sub: 'Every invoice you have sent, what is paid, and what is still out.',
       actions: [{ label: 'New invoice', kind: 'primary', icon: 'receipt_long', create: 'invoice' }] })}
-    ${inv && inv.length ? filterbar([
-      { label: 'All', count: inv.length },
-      { label: 'Awaiting', count: inv.filter(i => i.status === 'sent' || i.status === 'partial').length },
-      { label: 'Overdue', count: inv.filter(i => i.status === 'overdue').length },
-      { label: 'Paid', count: inv.filter(i => i.status === 'paid').length }
-    ]) : ''}
-    ${block({ flush: true, body: liveBody(res, d => table({
+    ${lost && inv.length ? partFailed('what is still owed', bal) : ''}
+    ${inv && inv.length ? set.bar : ''}
+    ${zoneNote() ? note(zoneNote(), 'info') : ''}
+    ${block({ flush: true, body: liveBody(res, () => (remember('invoice', inv), table({
       cols: [
-        { label: 'Invoice', key: 'number', strong: true },
-        { label: 'Customer', key: 'to' },
-        { label: 'Notes', key: 'for', mute: true },
-        { label: 'Amount', key: 'amount', num: true, html: true, get: r => money(r.amount) },
+        { label: 'Invoice', strong: true, html: true, card: 'line', get: invoiceCell },
+        { label: 'Customer', card: 'who', html: true, get: r => openName(r.to !== '—' ? r.to : `Invoice ${r.number}`) },
+        { label: 'Notes', key: 'for', mute: true, card: 'what' },
+        { label: 'Amount', key: 'amount', num: true, html: true, card: 'meta', get: r => (r.amount_bad ? 'Check' : usd(r.amount)) },
+        { label: 'Still owed', num: true, html: true, card: 'money', get: owedCell },
         { label: 'Status', html: true, get: r => statusPill(r.status) },
-        { label: 'Due / paid', key: 'due', mute: true }
-      ], rows: d.invoices,
+        { label: 'Due / paid', key: 'due', mute: true, card: 'line' }
+      ], rows: inv, rowAttrs: r => set.attrs(r) + rowAttr('invoice', r.record_id),
       empty: { icon: 'receipt_long', title: 'Nothing here yet', note: 'Invoices you or your agent create will appear here.' }
-    }), { what: 'your invoices' }) })}`;
+    })), { what: 'your invoices' }) })}`;
   },
 
   async links({ api } = {}) {
@@ -256,6 +269,7 @@ export const payments = {
 };
 
 /* ============================== TEAM ============================== */
+const CHANNEL = { hub: 'JamDash', sms: 'Text', email: 'Email', note: 'Note' };
 export const team = {
   async overview({ api }) {
     const [res, hub, storedRes, kit, threadsRes] = await Promise.all([
@@ -270,29 +284,32 @@ export const team = {
       ? storedRes.data.files.map(f => ({
           name: f.name,
           url: f.url,
-          _cat: f.kind === 'image' ? 'Image' : f.kind === 'doc' ? 'Document' : 'Stored file',
-          meta: [f.size_label, f.when !== '—' ? f.when : null].filter(Boolean).join(' · ') || 'Stored file'
+          kind: f.kind, content_type: f.content_type,
+          meta: [f.size_label, f.when !== '—' ? f.when : null].filter(Boolean).join(' · ')
         }))
       : [];
     const kitFiles = kit && kit.ok && kit.data
       ? [
-          ...(kit.data.docs || []).map(f => ({ ...f, _cat: 'Document', meta: 'Document' })),
-          ...(kit.data.other || []).map(f => ({ ...f, _cat: 'File', meta: 'File' })),
-          ...(kit.data.logos || []).map(f => ({ ...f, _cat: 'Logo', meta: 'Logo' }))
+          ...(kit.data.docs || []).map(f => ({ ...f, _cat: 'Document', meta: '' })),
+          ...(kit.data.other || []).map(f => ({ ...f, _cat: 'File', meta: '' })),
+          ...(kit.data.logos || []).map(f => ({ ...f, _cat: 'Logo', meta: '' }))
         ]
       : [];
-    const files = storedFiles.length ? storedFiles : kitFiles;
+    // the uploads list stands in when nothing is stored; it must not stand in for a list that could not be read
+    const files = storedFiles.length ? storedFiles : failed(storedRes) ? [] : kitFiles;
+    const filesDown = !files.length && failed(storedRes, kit);
     const chatThreads = threadsRes && threadsRes.ok && Array.isArray(threadsRes.data?.threads) ? threadsRes.data.threads : [];
     return `
     ${pageHead({ eyebrow: 'Team', title: 'Your team',
-      sub: sec && sec.state === 'live' ? sec.reason + '.' : 'Everyone on your crew, in one place.',
+      sub: teamWords(sec?.counts) ? `${teamWords(sec.counts)}.` : 'Everyone on your crew, in one place.',
       actions: [{ label: 'Add a team member', kind: 'primary', icon: 'person_add', create: 'person' }] })}
+    ${failed(hub) ? partFailed('your team summary', hub) : ''}
     ${block({ title: 'Everyone', icon: 'diversity_3', flush: true, body: liveBody(res, d => d.roster.length
       ? d.roster.map(p => `<div class="row">
           <div class="tavatar tavatar--row">${esc(p.initials)}</div>
           <div class="row__main">
             <div class="row__title">${esc(p.name)}</div>
-            <div class="row__meta">${esc([p.role, p.phone].filter(x => x && x !== '—').join(' · ') || '—')}</div>
+            <div class="row__meta">${esc([p.role, showPhone(p.phone)].filter(x => x && x !== '—').join(' · ') || '—')}</div>
           </div>
           <div class="row__side">${pill(p.status, p.status === 'Active' ? 'ok' : 'neutral')}</div>
         </div>`).join('')
@@ -300,29 +317,30 @@ export const team = {
     ${grid(`
       ${block({ title: 'Team chat', icon: 'forum', flush: chatThreads.length > 0,
         action: { label: 'Open chat', href: '#/team/chat' },
-        body: chatThreads.length
+        body: failed(threadsRes) ? couldNotLoad('your team messages', { icon: 'forum', from: threadsRes })
+          : chatThreads.length
           ? rows(chatThreads.slice(0, 5).map(th => ({
               icon: 'forum',
               title: th.title,
               meta: [th.last_sender, th.last_preview, th.last_when !== '—' ? th.last_when : null].filter(Boolean).join(' · '),
-              side: pill(`${th.message_count} msg${th.message_count === 1 ? '' : 's'}`, 'info')
+              side: pill(`${th.message_count} message${th.message_count === 1 ? '' : 's'}`, 'info')
             })))
           : empty({ icon: 'forum', title: 'No messages yet', note: 'Crew updates and job conversations will appear here.' }) })}
       ${block({ title: 'Shared files', icon: 'folder_shared', flush: files.length > 0,
         action: { label: 'All files', href: '#/team/files' },
         body: files.length
           ? rows(files.slice(0, 6).map(f => ({
-              icon: f._cat === 'Document' ? 'description' : f._cat === 'Image' ? 'image' : 'folder_shared',
+              icon: fileIcon(f),
               title: f.name || f.filename || 'Uploaded file',
-              meta: f.meta || f._cat,
-              side: pill(f._cat, 'info')
+              meta: f.meta,
+              side: pill(fileKind(f), 'info')
             })))
-          : empty({ icon: 'folder_shared', title: 'No files uploaded yet', note: 'Photos, sign-offs, and documents uploaded for your business will appear here.' }) })}
+          : empty({ from: filesDown, what: 'your shared files', icon: 'folder_shared', title: 'No files uploaded yet', note: 'Photos, sign-offs, and documents uploaded for your business will appear here.' }) })}
     `)}`;
   },
 
   async chat({ api }) {
-    const head = pageHead({ eyebrow: 'Team', title: 'Chat', sub: 'Recorded crew threads and job updates (read-only view).' });
+    const head = pageHead({ eyebrow: 'Team', title: 'Chat', sub: 'What your crew wrote about the jobs.' });
     const res = await api.get('team.threads');
     const notReady = !res.ok && (res.status === 404 || res.kind === 'not_connected');
     if (notReady) {
@@ -334,7 +352,7 @@ export const team = {
     }
     const d = res.ok ? res.data : null;
     return `${head}
-    ${note('Read-only in Phase 1 — recorded crew messages appear here automatically. Direct replies from the Hub will arrive in Phase 2.')}
+    ${d ? note('Messages your crew records show up here. You can’t reply from this page yet.') : ''}
     <div data-team-chat="live">
       ${!res.ok
         ? block({ body: liveBody(res, () => '', { what: 'your team messages', icon: 'forum' }) })
@@ -348,7 +366,7 @@ export const team = {
                 icon: 'chat_bubble_outline',
                 title: m.sender,
                 meta: [m.body, m.when !== '—' ? m.when : null].filter(Boolean).join(' · '),
-                side: pill(m.channel.toUpperCase(), 'neutral')
+                side: pill(CHANNEL[m.channel] || m.channel, 'neutral')
               })))
             })).join('')
           : block({ body: empty({ icon: 'forum', title: 'No messages yet',
@@ -377,42 +395,44 @@ export const team = {
       return `${head}
       <div data-team-files="live">
         ${block({ flush: true, body: rows(kitFiles.map(f => ({
-          icon: f._cat === 'Document' ? 'description' : 'folder_shared',
+          icon: fileIcon(f),
           title: f.name || f.filename || 'Uploaded file',
-          meta: f._cat,
-          side: f.url ? btn({ label: 'Open', small: true, href: f.url, target: '_blank' }) : pill(f._cat, 'info')
+          meta: fileKind(f),
+          side: f.url ? btn({ label: 'Open', small: true, href: f.url, target: '_blank' }) : ''
         }))) })}
       </div>`;
     }
 
-    const storedBlock = block({
+    // nothing stored, but uploads to show: one list, and no "No files uploaded yet" above it
+    const onlyUploads = storedRes.ok && !storedRes.data.files.length && kitFiles.length > 0;
+    const storedBlock = onlyUploads ? '' : block({
       title: 'Stored files',
       icon: 'folder_shared',
       flush: Boolean(storedRes.ok && storedRes.data && storedRes.data.files.length),
       body: liveBody(storedRes, d => d.files.length
         ? rows(d.files.map(f => ({
-            icon: f.kind === 'doc' ? 'description' : f.kind === 'image' ? 'image' : f.kind === 'audio' ? 'graphic_eq' : f.kind === 'video' ? 'movie' : 'folder_shared',
+            icon: fileIcon(f),
             title: f.name,
-            meta: [f.content_type, f.size_label, f.when !== '—' ? f.when : null, f.created_by ? `by ${f.created_by}` : null].filter(Boolean).join(' · '),
-            side: f.url ? btn({ label: 'Open', small: true, href: f.url, target: '_blank' }) : pill(f.kind, 'info')
+            meta: [fileKind(f), f.size_label, f.when !== '—' ? f.when : null, addedBy(f.created_by)].filter(Boolean).join(' · '),
+            side: f.url ? btn({ label: 'Open', small: true, href: f.url, target: '_blank' }) : ''
           })))
-        : empty({ icon: 'folder_shared', title: 'No files uploaded yet', note: 'Photos, sign-offs, and documents stored for your business will appear here.' }),
+        : empty({ from: kit, what: 'your shared files', icon: 'folder_shared', title: 'No files uploaded yet', note: 'Photos, sign-offs, and documents stored for your business will appear here.' }),
         { what: 'your shared files', icon: 'folder_shared' })
     });
 
     const uploadsBlock = kitFiles.length
       ? block({
-          title: 'Workspace uploads',
+          title: onlyUploads ? 'Your files' : 'Other uploads',
           icon: 'perm_media',
           flush: true,
           body: rows(kitFiles.map(f => ({
-            icon: f._cat === 'Document' ? 'description' : 'folder_shared',
+            icon: fileIcon(f),
             title: f.name || f.filename || 'Uploaded file',
-            meta: f._cat,
-            side: f.url ? btn({ label: 'Open', small: true, href: f.url, target: '_blank' }) : pill(f._cat, 'info')
+            meta: fileKind(f),
+            side: f.url ? btn({ label: 'Open', small: true, href: f.url, target: '_blank' }) : ''
           })))
         })
-      : '';
+      : failed(kit) && storedRes.ok && storedRes.data.files.length ? partFailed('your other uploads', kit) : '';
 
     return `${head}<div data-team-files="live">${storedBlock}${uploadsBlock}</div>`;
   }
@@ -442,7 +462,7 @@ export const account = {
     ${block({ title: 'The basics', icon: 'storefront', flush: true, body: liveBody(res, d => d.name === null && !d.phone && !d.email
       ? empty({ icon: 'storefront', title: 'Nothing here yet', note: 'Your business details have not been filled in yet. Your agent can do it from a quick chat.' })
       : [kv('Business name', d.name), kv('Phone', d.phone), kv('Email', d.email), kv('Address', d.address),
-         kv('Website', d.website), kv('Google Business Profile', d.gbp_url), kv('Licence number', d.license_no)].join(''),
+         kv('Website', d.website), kv('Google Business Profile', d.gbp_url), kv('License number', d.license_no)].join(''),
       { what: 'your business details' }) })}
     ${res.ok ? grid(`
       ${block({ title: 'What you sell', icon: 'sell', body: (res.data.services.length
@@ -458,7 +478,9 @@ export const account = {
       api.get('soc.integrations').catch(() => ({ ok: false }))
     ]);
     const socChannels = socRes && socRes.ok && Array.isArray(socRes.data?.accounts) ? socRes.data.accounts : [];
-    const socialBlock = socChannels.length
+    const socialBlock = failed(socRes)
+      ? block({ title: 'Linked social channels', icon: 'share', body: couldNotLoad('your linked social channels', { icon: 'share', from: socRes }) })
+      : socChannels.length
       ? block({
           title: 'Linked social channels',
           icon: 'share',
@@ -468,13 +490,13 @@ export const account = {
             icon: 'share',
             title: ch.name || ch.platform || 'Social channel',
             meta: [ch.platform, ch.handle && ch.handle !== '—' ? ch.handle : null].filter(Boolean).join(' · ') || 'Social channel',
-            side: pill(ch.connected ? 'Active' : 'Linked', ch.connected ? 'ok' : 'info')
+            side: pill(ch.connected ? 'Connected' : ch.status || 'Linked', ch.connected ? 'ok' : 'warn')
           })))
         })
       : '';
-    return `${pageHead({ eyebrow: 'Account', title: 'Connected apps', sub: 'Connect the accounts and tools you want synced with your JamBot Hub.' })}
+    return `${pageHead({ eyebrow: 'Account', title: 'Connected apps', sub: 'Connect the accounts and tools JamDash should work with.' })}
     <div class="stack" style="display:flex;flex-direction:column;gap:14px">
-      <div class="cc-grid">${connectorCards(ALL_CONNECTOR_IDS, connRes, false)}</div>
+      <div class="cc-grid">${connectorCards(ALL_CONNECTOR_IDS, connRes, false, socRes)}</div>
       ${socialBlock}
     </div>`;
   },
@@ -496,7 +518,7 @@ export const account = {
           icon: 'lock',
           title: h.title,
           meta: h.detail,
-          side: pill('Always enforced', 'ok')
+          side: pill('Always on', 'ok')
         }))), { what: 'your approval rules', icon: 'verified_user' }) })}
       ${res.ok && res.data ? block({
         title: 'Social publishing & approvals',
@@ -511,7 +533,7 @@ export const account = {
             meta: res.data.social.publisher_label,
             side: pill(res.data.social.pause_all ? 'Paused' : (res.data.social.publisher_mode === 'live' ? 'Live' : 'Safe'), res.data.social.pause_all ? 'warn' : 'ok') },
           { icon: 'public', title: 'Enabled channels',
-            meta: res.data.social.platforms_enabled.length ? res.data.social.platforms_enabled.join(', ') : 'None selected yet',
+            meta: res.data.social.platforms_enabled.length ? res.data.social.platforms_enabled.map(platformName).join(', ') : 'None selected yet',
             side: pill(`${res.data.social.platforms_enabled.length} channel${res.data.social.platforms_enabled.length === 1 ? '' : 's'}`, 'info') }
         ])
       }) : ''}
@@ -527,7 +549,7 @@ export const account = {
                 side: pill('Active', 'ok') },
               { icon: 'account_balance_wallet', title: 'Monthly budget plan',
                 meta: res.data.ads.summary.monthly_budget_plan !== null && res.data.ads.summary.monthly_budget_plan !== undefined
-                  ? `Planned ceiling: $${res.data.ads.summary.monthly_budget_plan}/mo (never raised without your approval)`
+                  ? `Planned ceiling: ${usd(res.data.ads.summary.monthly_budget_plan)}/mo (never raised without your approval)`
                   : 'No monthly budget plan recorded yet',
                 side: pill('Guarded', 'info') }
             ])
@@ -537,13 +559,13 @@ export const account = {
   },
   async team({ api }) {
     const res = await api.get('team.roster');
-    return `${pageHead({ eyebrow: 'Account', title: 'Staff & logins', sub: 'Everyone on your team in JamDash.' })}
+    return `${pageHead({ eyebrow: 'Account', title: 'Staff logins', sub: 'Everyone on your team in JamDash.' })}
     ${block({ flush: true, body: liveBody(res, d => d.roster.length
       ? table({
           cols: [
             { label: 'Person', key: 'name', strong: true },
             { label: 'Role', key: 'role' },
-            { label: 'Phone', key: 'phone', mute: true },
+            { label: 'Phone', mute: true, get: r => showPhone(r.phone) },
             { label: 'Status', html: true, get: r => pill(r.status, r.status === 'Active' ? 'ok' : 'neutral') }
           ],
           rows: d.roster
@@ -571,17 +593,18 @@ export const ask = {
     return `${pageHead({ eyebrow: 'Ask', title: 'Ask your agent',
       sub: 'Send a request straight to your business agent in plain words. It replies to you directly.',
       actions: [
-        { label: 'Past requests', icon: 'assignment', href: '#/ask/requests' },
-        { label: 'Open my agent', kind: 'primary', icon: 'auto_awesome', href: '/' }
+        { label: 'Open my agent', kind: 'primary', icon: 'auto_awesome', href: '/' },
+        { label: 'Past requests', icon: 'assignment', href: '#/ask/requests' }
       ] })}
     ${block({ body: `
       <form data-hub-ask-form data-hub-ask-view="ask.chat">
+        <label for="hub-ask-text" style="display:block;font-size:13px;font-weight:650;margin-bottom:6px">What do you want to ask or have done?</label>
         <div style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap">
-          <textarea name="text" rows="3" maxlength="2000" required
+          <textarea id="hub-ask-text" name="text" rows="3" maxlength="2000" required
             placeholder="Ask anything, or tell your agent what you want done…"
-            style="flex:1;min-width:240px;border:1px solid var(--outline-variant);border-radius:14px;
-            padding:14px 16px;resize:vertical;background:rgba(255,255,255,.8);outline:none;
-            font-size:15px;line-height:1.5"></textarea>
+            style="flex:1;min-width:240px;border:1px solid var(--border-control);border-radius:14px;
+            padding:14px 16px;resize:vertical;background:var(--surface);color:var(--on-surface);
+            font-size:16px;line-height:1.5"></textarea>
           <button type="submit" class="btn btn--primary">${icon('arrow_upward')}Send</button>
         </div>
         <div class="ask-status" role="status" aria-live="polite"></div>
@@ -597,7 +620,7 @@ export const ask = {
   },
   async requests({ api }) {
     const res = await api.get('ask.requests');
-    return `${pageHead({ eyebrow: 'Ask', title: 'Requests', sub: 'Work you have asked your agent for from the Hub.',
+    return `${pageHead({ eyebrow: 'Ask', title: 'Requests', sub: 'Work you have asked your agent for from JamDash.',
       actions: [{ label: 'New ask', kind: 'primary', icon: 'add', href: '#/ask' }] })}
     ${res.ok && res.data.more ? note('Showing your 50 newest requests.', 'warn') : ''}
     ${block({ flush: true, body: liveBody(res, d => d.requests.length ? rows(d.requests.map(r => ({
@@ -610,7 +633,7 @@ export const ask = {
   },
   async history({ api }) {
     const res = await api.get('ask.history');
-    const head = pageHead({ eyebrow: 'Ask', title: 'History', sub: 'Recent conversations, saved transcripts, and Hub requests.' });
+    const head = pageHead({ eyebrow: 'Ask', title: 'History', sub: 'Recent conversations, saved transcripts, and requests from JamDash.' });
     const isNotBuiltYet = !res.ok && (res.status === 404 || res.kind === 'not_connected');
     if (isNotBuiltYet) {
       return `${head}
@@ -619,14 +642,15 @@ export const ask = {
     }
     const d = res.ok ? res.data : null;
     const chTone = ch => (ch === 'request' ? 'info' : ch === 'transcript' ? 'ok' : 'neutral');
+    const set = filterSet('history', [
+      { label: 'All' },
+      { label: 'Chat', test: i => i.channel === 'chat' },
+      { label: 'Transcripts', test: i => i.channel === 'transcript' },
+      { label: 'Requests', test: i => i.channel === 'request' }
+    ], d?.items || []);
     return `${head}
     <div data-ask-history="live">
-      ${d && d.total > 0 ? filterbar([
-        { label: 'All', count: d.total },
-        { label: 'Chat', count: d.counts.chat },
-        { label: 'Transcripts', count: d.counts.transcript },
-        { label: 'Requests', count: d.counts.request }
-      ]) : ''}
+      ${d && d.total > 0 ? set.bar : ''}
       ${d && d.capped ? note('Showing your 50 newest redacted entries.') : ''}
       ${block({ flush: Boolean(d && d.items.length), body: liveBody(res, data => data.items.length
         ? table({
@@ -636,10 +660,10 @@ export const ask = {
               { label: 'Topic', key: 'title', strong: true },
               { label: 'Summary', key: 'preview', mute: true }
             ],
-            rows: data.items
+            rows: data.items, rowAttrs: set.attrs
           })
         : empty({ icon: 'forum', title: 'No conversation history yet',
-            note: 'Conversations, saved transcripts, and requests you send from the Hub will appear here.' }),
+            note: 'Conversations, saved transcripts, and requests you send from JamDash will appear here.' }),
         { what: 'your conversation history', icon: 'forum' }) })}
     </div>`;
   }
@@ -656,7 +680,9 @@ export const inventory = {
     const sec = hub.ok ? hub.data.sections.inventory : null;
     const c = sec?.counts || {};
     const st = stockRes && stockRes.ok && stockRes.data ? stockRes.data.summary : null;
-    const lowTile = st && st.trackedCount > 0
+    const lowTile = failed(stockRes)
+      ? api.unknownMetric('Low stock', stockRes, { icon: 'warning', link: { href: '#/inventory/stock', label: 'Stock alerts' } })
+      : st && st.trackedCount > 0
       ? api.metric({
           value: st.alertCount,
           display: String(st.alertCount),
@@ -673,8 +699,9 @@ export const inventory = {
       actions: [{ label: 'Add a product', kind: 'primary', icon: 'add', create: 'product' }] })}
     ${hub.ok ? tiles([
       sectionTile(api, sec, { label: 'Active products', icon: 'inventory_2', value: c.products_active,
-        link: { href: '#/inventory/products', label: 'Products' } }),
-      sectionTile(api, sec, { label: 'Stock moves in 30 days', icon: 'swap_vert', value: c.stock_moves_30d }),
+        note: c.products > c.products_active ? `of ${c.products} on your list` : '', link: { href: '#/inventory/products', label: 'Products' } }),
+      sectionTile(api, sec, { label: 'Stock moves in 30 days', icon: 'swap_vert', value: c.stock_moves_30d,
+        note: 'Stock in and out' }),
       lowTile
     ]) : block({ body: liveBody(hub, () => '', { what: 'your inventory numbers' }) })}
     ${block({ title: 'Products', icon: 'inventory_2', flush: true, action: { label: 'All products', href: '#/inventory/products' },
@@ -722,7 +749,7 @@ export const inventory = {
             { label: 'On hand', num: true, get: r => r.on_hand === null ? '—' : `${r.on_hand}${r.unit && r.unit !== '—' ? ` ${r.unit}` : ''}` },
             { label: 'Status', html: true, get: r => stockPill(r.status) },
             { label: 'Supplier', key: 'supplier', mute: true },
-            { label: 'Last move', key: 'last_move_date', mute: true, get: r => r.last_move_date || '—' }
+            { label: 'Last move', key: 'last_move_date', mute: true, get: r => dayText(r.last_move_date) || '—' }
           ],
           rows: d.alerts
         })
@@ -745,7 +772,7 @@ export const inventory = {
     const movesBody = d.recentMoves.length
       ? table({
           cols: [
-            { label: 'Date', key: 'date', strong: true },
+            { label: 'Date', key: 'date', strong: true, get: r => dayText(r.date) },
             { label: 'Product', key: 'product_name' },
             { label: 'Type', html: true, get: r => pill(r.type, r.type === 'receive' ? 'ok' : r.type === 'use' ? 'info' : 'neutral') },
             { label: 'Qty', num: true, get: r => r.qty === null ? '—' : String(r.qty) },

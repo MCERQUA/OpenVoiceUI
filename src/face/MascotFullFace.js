@@ -1,7 +1,7 @@
 /**
- * MascotFullFace — "AI Eyes Character": the full 3D JamBot mascot (body, suit, tie, monitor head), alive (idle
+ * MascotFullFace — "JamBot": the full 3D JamBot mascot (body, suit, tie, monitor head), alive (idle
  * variety, glances, fidgets and gestures, reactions to listening / thinking / speaking, a greeting when the face
- * is picked), with the classic AI Eyes face on his monitor screen.
+ * is picked), with the classic eyes on his monitor screen.
  *
  * The face on the screen is the app's own .face-box (the eyes, eyelids, moods, blink and the original thin
  * sound-reactive waveform mouth, driven by FaceModule / WaveformModule in app.js): its live state is read every
@@ -15,10 +15,10 @@
  * Exposes: window.MascotFullFace.start(container), .stop(), .setMood(), .setThinking(),
  *          ._state(), .beat(name) and .demo() (test / demo hooks; the movement list page is mascot/moves/).
  */
-window.MascotFullFace = (function () {
+window.MascotFullFace = (function make(view) {
     'use strict';
 
-    const ENGINE = '/src/face/mascot/engine.js?v=22';
+    const ENGINE = '/src/face/mascot/engine.js?v=27';
     const GLB = '/src/face/mascot/jambot-mascot.glb?v=6';
     const DANCES = '/src/face/mascot/jambot-dances.glb?v=2';
 
@@ -41,7 +41,7 @@ window.MascotFullFace = (function () {
         import(ENGINE)
             .then((m) => {
                 if (tok !== _token) return null;
-                return m.mount({ box: container, container: container.parentElement, glbUrl: GLB, dancesUrl: DANCES, reduced, t0 });
+                return m.mount({ box: container, container: container.parentElement, glbUrl: GLB, dancesUrl: DANCES, reduced, t0, ...view });
             })
             .then((run) => {
                 if (!run) return;
@@ -77,13 +77,16 @@ window.MascotFullFace = (function () {
     function demo(opts) { return _run && _run.demo ? _run.demo(opts) : null; }   // movement list page (mascot/moves/)
     function actingState() { return _run && _run.actingState ? _run.actingState() : null; }
 
-    return { demo, setMove, actingState, start, stop, setMood, setThinking, _state, beat, musicState, setDanceStyle, probe };
+    /** the same character seen another way, as a face of its own (MonitorHeadFace.js: { closeup: true }) */
+    const withView = (v) => make(v);
+
+    return { withView, demo, setMove, actingState, start, stop, setMood, setThinking, _state, beat, musicState, setDanceStyle, probe };
 })();
 
-// Self-register with the FaceRenderer plugin system (same pattern as HaloSmokeFace / MonitorHeadFace)
+// Self-register with the FaceRenderer plugin system (same pattern as HaloSmokeFace)
 if (window.FaceRenderer?.registerFace) {
     window.FaceRenderer.registerFace('mascot-full', window.MascotFullFace, {
-        name: 'AI Eyes Character',
-        description: 'The full 3D JamBot character, alive, with the classic AI Eyes on his monitor screen'
+        name: 'JamBot',
+        description: 'The full 3D JamBot character, alive, with the classic eyes on his monitor screen'
     });
 }

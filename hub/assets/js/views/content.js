@@ -13,17 +13,23 @@
 import {
   pageHead, tiles, block, table, rows, pill, filterbar, note, empty,
   approval, calendar as calGrid, mediaCard, notConnected, esc, grid, icon, liveBody,
-  safeGauge, safeDonut, safeHbar, notConnectedChart
+  safeGauge, safeDonut, safeHbar, notConnectedChart, failed, couldNotLoad, partFailed
 } from '../ui.js';
+import { publishWarning } from './social.js';
 import { cleanMediaTitle, prioritizeMediaAssets, when as whenLabel } from '../adapters.js';
 import { rememberPosts, wirePostPopup } from '../post-popup.js';
+import { capped } from '../show-more.js';
+
+/* the same two buttons, in the same order, on every page that shows what was made */
+const ADD_OR_ASK = [{ label: 'Add something', kind: 'primary', icon: 'add', create: 'content' },
+  { label: 'Ask for something', icon: 'auto_awesome', href: '#/ask' }];
 
 const SUB_TABS = [
   { id: 'feed',      label: 'Feed',      href: '#/content' },
   { id: 'overview',  label: 'Overview',  href: '#/content/overview' },
   { id: 'articles',  label: 'Articles',  href: '#/content/articles' },
   { id: 'media',     label: 'Media',     href: '#/content/media' },
-  { id: 'calendar',  label: 'Calendar',  href: '#/content/calendar' },
+  { id: 'calendar',  label: 'Publishing dates', href: '#/content/calendar' },
   { id: 'approvals', label: 'Approvals', href: '#/content/approvals' },
   { id: 'social',    label: 'Social',    href: '#/content/social' }
 ];
@@ -36,18 +42,21 @@ function subTabBar(activeId) {
 
 async function resolvePrimaryFolder(api) {
   const sitesRes = await api.get('website.sites');
+  // what a read that needs the site answers when there is no folder: the site list could not be read, or there is no site
+  const noSite = failed(sitesRes) || { ok: false, kind: 'not_connected' };
   if (!sitesRes.ok || !sitesRes.data || !Array.isArray(sitesRes.data.sites) || !sitesRes.data.sites.length) {
-    return { folder: null, sites: [] };
+    return { folder: null, sites: [], noSite };
   }
   const sites = sitesRes.data.sites;
   const preferred = sites.find(s => s.has_topical_map || s.has_ai) || sites[0];
-  return { folder: preferred.folder || null, sites };
+  return { folder: preferred.folder || null, sites, noSite };
 }
 
 async function checkSocialPackEnabled(api) {
   const packsRes = await api.get('biz.packs');
   const enabled = Boolean(packsRes.ok && packsRes.data && packsRes.data.social_enabled === true);
-  return { enabled, packsRes };
+  const noPosts = failed(packsRes) || { ok: false, kind: 'not_connected' };
+  return { enabled, packsRes, noPosts, down: failed(packsRes) };
 }
 
 function isSafeUploadUrl(url) {
@@ -107,7 +116,7 @@ function mediaAssetCard(item, category) {
   </div>`;
 }
 
-function stagePill(bucket, label) {
+export function stagePill(bucket, label) {
   const kind = bucket === 'completed' ? 'ok' : bucket === 'research' ? 'blue' : 'warn';
   return pill(label || 'Draft', kind);
 }
@@ -200,19 +209,18 @@ function wireFeedFilter(doc = globalThis.document) {
 export async function feed({ api }) {
   const head = pageHead({ eyebrow: 'Content', title: 'Everything we make for you',
     sub: 'Your videos, photos, posts and articles, newest first. Tap a picture to see it large.',
-    actions: [{ label: 'Add something', kind: 'primary', icon: 'add', create: 'content' },
-              { label: 'Ask for something', icon: 'auto_awesome', href: '#/ask' }] });
+    actions: ADD_OR_ASK });
   if (!api.isLive) {
     const med = await api.get('media.state');
     return `${head}${subTabBar('feed')}${block({ body: empty({ icon: 'dynamic_feed', title: 'Your feed appears on your own business hub',
       note: med.ok ? 'This is the demo. On a real business the videos, photos, posts and articles made for it show here.' : 'This is the demo.' }) })}`;
   }
-  const [{ folder }, packGate, mediaRes] = await Promise.all([
+  const [{ folder, noSite }, packGate, mediaRes] = await Promise.all([
     resolvePrimaryFolder(api), checkSocialPackEnabled(api), api.get('media.state')
   ]);
   const [articlesRes, postsRes] = await Promise.all([
-    folder ? api.getWebsiteArticles(folder) : Promise.resolve({ ok: false }),
-    packGate.enabled ? api.get('soc.posts') : Promise.resolve({ ok: false })
+    folder ? api.getWebsiteArticles(folder) : Promise.resolve(noSite),
+    packGate.enabled ? api.get('soc.posts') : Promise.resolve(packGate.noPosts)
   ]);
   const posts = postsRes.ok && postsRes.data ? postsRes.data.posts || [] : [];
   if (posts.length) { rememberPosts(posts); wirePostPopup(); }
@@ -222,8 +230,14 @@ export async function feed({ api }) {
     articles: articlesRes.ok && articlesRes.data ? (articlesRes.data.articles || []).slice(0, 8) : []
   }).slice(0, 60);
   wireFeedFilter();
-  if (!mediaRes.ok && !items.length) {
-    return `${head}${subTabBar('feed')}${block({ body: liveBody(mediaRes, () => '', { what: 'your content feed', icon: 'dynamic_feed' }) })}`;
+  const gaps = [];
+  if (failed(mediaRes) || !mediaRes.ok) gaps.push('your uploaded videos and photos');
+  if (failed(postsRes)) gaps.push('your social posts');
+  if (failed(articlesRes)) gaps.push('your articles');
+  if (!items.length && (!mediaRes.ok || failed(postsRes, articlesRes))) {
+    return `${head}${subTabBar('feed')}${block({ body: failed(mediaRes, postsRes, articlesRes)
+      ? couldNotLoad('your content feed', { icon: 'dynamic_feed', from: [mediaRes, postsRes, articlesRes] })
+      : liveBody(mediaRes, () => '', { what: 'your content feed', icon: 'dynamic_feed' }) })}`;
   }
   if (!items.length) {
     return `${head}${subTabBar('feed')}${block({ body: empty({ icon: 'dynamic_feed', title: 'Nothing in your feed yet',
@@ -231,14 +245,12 @@ export async function feed({ api }) {
   }
   const count = k => items.filter(i => k === 'all' || i.kind === k).length;
   const chips = FEED_KINDS.filter(k => k.val === 'all' || count(k.val) > 0);
-  const gaps = [];
-  if (!mediaRes.ok) gaps.push('your uploaded videos and photos');
-  if (packGate.enabled && !postsRes.ok) gaps.push('your social posts');
+  const unread = Boolean(failed(mediaRes, postsRes, articlesRes));
   return `${head}${subTabBar('feed')}
     <div data-content-feed="live">
-      ${gaps.length ? note(`Can’t show ${gaps.join(' or ')} right now. Everything else is here.`, 'warn') : ''}
+      ${gaps.length ? partFailed(gaps.join(' or '), [mediaRes, postsRes, articlesRes]) : ''}
       <div class="filterbar" role="group" aria-label="Show">${chips.map((k, i) =>
-        `<button type="button" class="chip${i === 0 ? ' is-active' : ''}" data-feed-filter="${esc(k.val)}" aria-pressed="${i === 0}">${icon(k.icon)}${esc(k.label)}<span class="chip__count">${count(k.val)}</span></button>`).join('')}</div>
+        `<button type="button" class="chip${i === 0 ? ' is-active' : ''}" data-feed-filter="${esc(k.val)}" aria-pressed="${i === 0}">${icon(k.icon)}${esc(k.label)}${unread ? '' : `<span class="chip__count">${count(k.val)}</span>`}</button>`).join('')}</div>
       <div class="feedgrid">${items.map(feedCard).join('')}</div>
       <div data-feed-none hidden>${empty({ icon: 'dynamic_feed', title: 'Nothing of that kind yet' })}</div>
     </div>`;
@@ -254,7 +266,7 @@ export async function overview({ api }) {
       sub: 'Posts, articles, videos and images — what is coming, what needs your nod, and everything ever made.',
       actions: [
         { label: 'Ask for something', kind: 'primary', icon: 'auto_awesome', href: '#/ask' },
-        { label: 'Calendar', icon: 'calendar_month', href: '#/content/calendar' }] })}
+        { label: 'Publishing dates', icon: 'calendar_month', href: '#/content/calendar' }] })}
     ${subTabBar('overview')}
     ${tiles([
       api.metric({ value: s.pending, display: String(s.pending ?? ''), state: 'warn',
@@ -273,7 +285,7 @@ export async function overview({ api }) {
         action: { label: 'All', href: '#/content/approvals' },
         body: (s.queue || []).slice(0, 2).map(approval).join('') })}
       ${block({ title: 'Going out next', icon: 'upcoming', flush: true,
-        action: { label: 'Calendar', href: '#/content/calendar' },
+        action: { label: 'Publishing dates', href: '#/content/calendar' },
         body: rows((s.upcoming || []).map(u => ({
           icon: u.icon, title: u.title, meta: u.meta,
           side: pill(u.status, u.status === 'Scheduled' ? 'ok' : 'neutral') }))) })}
@@ -281,16 +293,16 @@ export async function overview({ api }) {
   }
 
   // Live mode: strict tenant-scoped reads, pack:social gate checked FIRST
-  const [{ folder }, brandRes, packGate] = await Promise.all([
+  const [{ folder, noSite }, brandRes, packGate] = await Promise.all([
     resolvePrimaryFolder(api),
     api.get('brand.kit'),
     checkSocialPackEnabled(api)
   ]);
 
   const [articlesRes, qcRes, socPostsRes] = await Promise.all([
-    folder ? api.getWebsiteArticles(folder) : Promise.resolve({ ok: false, kind: 'not_connected' }),
-    folder ? api.getWebsiteQc(folder) : Promise.resolve({ ok: false, kind: 'not_connected' }),
-    packGate.enabled ? api.get('soc.posts') : Promise.resolve({ ok: false, kind: 'pack_off' })
+    folder ? api.getWebsiteArticles(folder) : Promise.resolve(noSite),
+    folder ? api.getWebsiteQc(folder) : Promise.resolve(noSite),
+    packGate.enabled ? api.get('soc.posts') : Promise.resolve(packGate.noPosts)
   ]);
 
   const artOk = Boolean(articlesRes.ok && articlesRes.data);
@@ -314,7 +326,7 @@ export async function overview({ api }) {
           note: `${art.counts.completed} completed · ${art.counts.draft} draft`,
           link: { href: '#/content/articles', label: 'Articles' }
         })
-      : api.unknownMetric('Website articles', { note: folder ? 'No articles recorded yet' : 'No website on file yet' }, { icon: 'article' }),
+      : api.unknownMetric('Website articles', failed(articlesRes) || { note: folder ? 'No articles recorded yet' : 'No website on file yet' }, { icon: 'article' }),
     brandOk
       ? api.metric({
           value: totalMedia, display: String(totalMedia),
@@ -334,31 +346,33 @@ export async function overview({ api }) {
             link: { href: '#/content/approvals', label: 'Review' }
           });
         })()
-      : api.unknownMetric('Waiting for approval', { note: 'No posts waiting for approval yet' }, { icon: 'rate_review' }),
+      : api.unknownMetric('Waiting for approval', failed(socPostsRes) || { note: packGate.enabled ? 'No posts waiting for approval yet' : 'Social posting isn’t switched on yet' }, { icon: 'rate_review' }),
     socOk
       ? api.metric({
           value: soc.counts.scheduled, display: String(soc.counts.scheduled),
           state: 'ok', icon: 'schedule_send', label: 'Scheduled social posts',
-          link: { href: '#/content/calendar', label: 'Calendar' }
+          link: { href: '#/content/calendar', label: 'See dates' }
         })
-      : api.unknownMetric('Scheduled social posts', { note: 'No scheduled posts yet' }, { icon: 'schedule_send' })
+      : api.unknownMetric('Scheduled social posts', failed(socPostsRes) || { note: packGate.enabled ? 'No scheduled posts yet' : 'Social posting isn’t switched on yet' }, { icon: 'schedule_send' })
   ]);
 
   const qcGauge = safeGauge({
+    from: [qcRes, articlesRes], what: 'your article quality score',
     connected: (qcOk || artOk) && qcPct !== null,
-    label: 'Article QC readiness',
+    label: 'Articles finished and checked',
     value: qcPct,
     display: qcPct !== null ? `${qcPct}%` : null,
     max: 100,
     stopLine: 75,
     stopDisplay: '75%',
     direction: 'above',
-    note: (qcOk || artOk) && qcPct !== null ? 'Share of website articles completed & passing QC' : 'No article QC scores recorded yet'
+    note: (qcOk || artOk) && qcPct !== null ? 'Of your website articles' : 'No articles checked yet'
   });
 
   const approvalGauge = safeGauge({
+    from: socPostsRes, what: 'your post approvals',
     connected: socOk && soc.approval_rate_pct !== null,
-    label: 'Social approval readiness',
+    label: 'Posts approved',
     value: soc ? soc.approval_rate_pct : null,
     display: soc && soc.approval_rate_pct !== null ? `${soc.approval_rate_pct}%` : null,
     max: 100,
@@ -366,7 +380,7 @@ export async function overview({ api }) {
     stopDisplay: '70%',
     direction: 'above',
     note: !packGate.enabled
-      ? 'No social posts recorded yet'
+      ? 'Social posting isn’t switched on yet'
       : (socOk ? 'Share of social posts approved, scheduled, or published' : 'No social posts recorded yet')
   });
 
@@ -378,6 +392,7 @@ export async function overview({ api }) {
   if (socOk && soc.counts.all > 0) outputRows.push({ label: 'Social posts', value: soc.counts.all, display: String(soc.counts.all) });
 
   const pipelineHbar = safeHbar({
+    from: [articlesRes, brandRes, socPostsRes], what: 'your content totals',
     connected: outputRows.length > 0,
     label: 'Content output & pipeline',
     rows: outputRows,
@@ -388,7 +403,7 @@ export async function overview({ api }) {
     ? block({
         title: 'Recent articles', icon: 'article',
         action: { label: 'All articles', href: '#/content/articles' },
-        body: notConnectedChart({ label: 'Website articles', note: folder ? 'No articles found for this site yet' : 'No website on file yet', icon: 'article' })
+        body: notConnectedChart({ from: articlesRes, what: 'your recent articles', label: 'Website articles', note: folder ? 'No articles found for this site yet' : 'No website on file yet', icon: 'article' })
       })
     : block({
         title: 'Recent articles', icon: 'article', flush: true,
@@ -396,7 +411,7 @@ export async function overview({ api }) {
         body: rows(art.articles.slice(0, 5).map(a => ({
           icon: 'article',
           title: a.title,
-          meta: `${a.category}${a.word_count ? ` · ${a.word_count.toLocaleString()} words` : ''} · ${a.updated_label}`,
+          meta: `${a.category}${a.word_count ? ` · ${a.word_count.toLocaleString('en-US')} words` : ''} · ${a.updated_label}`,
           side: stagePill(a.bucket, a.stage_label)
         })))
       });
@@ -411,7 +426,7 @@ export async function overview({ api }) {
     ? block({
         title: 'Brand & media library', icon: 'perm_media',
         action: { label: 'Open library', href: '#/content/media' },
-        body: notConnectedChart({ label: 'Media assets', note: 'No uploaded logos, images, or docs on file yet', icon: 'perm_media' })
+        body: notConnectedChart({ from: brandRes, what: 'your brand and media files', label: 'Media assets', note: 'No uploaded logos, images, or docs on file yet', icon: 'perm_media' })
       })
     : block({
         title: 'Brand & media library', icon: 'perm_media', flush: true,
@@ -433,7 +448,6 @@ export async function overview({ api }) {
               : isVid ? 'videocam' : 'image',
             title: cleanMediaTitle(a, a._cat),
             meta: metaParts.join(' · '),
-            side: pill(a._cat, 'blue')
           };
         }))
       });
@@ -444,9 +458,8 @@ export async function overview({ api }) {
       title: 'Everything we make for you',
       sub: 'Articles, brand media, and scheduled content — live from your workspace.',
       actions: [
-        { label: 'Add something', kind: 'primary', icon: 'add', create: 'content' },
-        { label: 'Ask for something', icon: 'auto_awesome', href: '#/ask' },
-        { label: 'Calendar', icon: 'calendar_month', href: '#/content/calendar' }
+        ...ADD_OR_ASK,
+        { label: 'Publishing dates', icon: 'calendar_month', href: '#/content/calendar' }
       ]
     })}
     ${subTabBar('overview')}
@@ -485,12 +498,12 @@ export async function articles({ api }) {
     }) })}`;
   }
 
-  const { folder } = await resolvePrimaryFolder(api);
+  const { folder, noSite } = await resolvePrimaryFolder(api);
   if (!folder) {
     return `
       ${pageHead({ eyebrow: 'Content', title: 'Articles', sub: 'Long-form pieces written for your website.' })}
       ${subTabBar('articles')}
-      ${block({ body: notConnectedChart({ label: 'Website articles', note: 'No website is on file for this business yet', icon: 'article' }) })}`;
+      ${block({ body: notConnectedChart({ from: noSite, what: 'your articles', label: 'Website articles', note: 'No website is on file for this business yet', icon: 'article' }) })}`;
   }
 
   const [artRes, qcRes] = await Promise.all([
@@ -503,8 +516,9 @@ export async function articles({ api }) {
       ${pageHead({ eyebrow: 'Content', title: 'Articles', sub: `Long-form pieces written for ${folder}.` })}
       ${subTabBar('articles')}
       ${block({ body: notConnectedChart({
+        from: artRes, what: 'your articles',
         label: 'Website articles',
-        note: artRes.ok ? `No articles have been created for ${folder} yet` : 'Nothing is lost — try again in a minute.',
+        note: artRes.ok ? `No articles have been created for ${folder} yet` : 'Article writing isn’t switched on for this website yet',
         icon: 'article'
       }) })}`;
   }
@@ -513,8 +527,9 @@ export async function articles({ api }) {
   const qcPct = qcRes.ok && qcRes.data && qcRes.data.score_pct !== null ? qcRes.data.score_pct : d.completion_pct;
 
   const qcGauge = safeGauge({
+    from: qcRes, what: 'your article quality score',
     connected: qcPct !== null,
-    label: 'Article QC completion',
+    label: 'Articles finished and checked',
     value: qcPct,
     display: qcPct !== null ? `${qcPct}%` : null,
     max: 100,
@@ -526,20 +541,20 @@ export async function articles({ api }) {
 
   const stageHbar = safeHbar({
     connected: d.stages.length > 0,
-    label: 'Pipeline stages',
+    label: 'Articles by stage',
     rows: d.stages.map(s => ({ label: s.label, value: s.count, display: String(s.count) })),
     note: 'No article pipeline stages recorded yet'
   });
 
   const rowsHtml = d.articles.map(a => `
     <tr data-article-bucket="${esc(a.bucket)}" data-article-title="${esc(a.title.toLowerCase())}" data-article-cat="${esc(a.category.toLowerCase())}">
-      <td class="cell-strong">
+      <td class="cell-strong tc-who">
         <button type="button" class="article-link" data-article-preview data-folder="${esc(folder)}" data-slug="${esc(a.slug)}">${esc(a.title)}</button>
       </td>
-      <td class="cell-mute">${esc(a.category)}</td>
-      <td>${stagePill(a.bucket, a.stage_label)}</td>
-      <td class="num">${a.word_count !== null ? esc(a.word_count.toLocaleString()) : '—'}</td>
-      <td class="cell-mute">${esc(a.updated_label)}</td>
+      <td class="cell-mute tc-what">${esc(a.category)}</td>
+      <td class="tc-state tc-top">${stagePill(a.bucket, a.stage_label)}</td>
+      <td class="num tc-meta" data-label="Words">${a.word_count !== null ? esc(a.word_count.toLocaleString('en-US')) : '—'}</td>
+      <td class="cell-mute tc-meta nowrap" data-label="Updated">${esc(a.updated_label)}</td>
     </tr>`).join('');
 
   return `
@@ -551,7 +566,7 @@ export async function articles({ api }) {
     ${subTabBar('articles')}
     <div class="social-charts-grid">
       <div class="card social-gauge-card">${qcGauge}</div>
-      ${block({ title: 'Article pipeline', icon: 'bar_chart', body: stageHbar })}
+      ${block({ title: 'Articles by stage', icon: 'bar_chart', body: stageHbar })}
     </div>
     <div class="content-toolbar">
       ${filterbar([
@@ -567,7 +582,7 @@ export async function articles({ api }) {
     </div>
     ${block({
       flush: true,
-      body: `<div class="tablewrap"><table id="articlesTable">
+      body: `<div class="tablewrap"><table id="articlesTable" class="cards">
         <thead><tr><th>Title</th><th>Topic</th><th>Stage</th><th class="num">Words</th><th>Updated</th></tr></thead>
         <tbody>${rowsHtml}</tbody>
       </table></div>`
@@ -583,7 +598,7 @@ export async function media({ api }) {
     return `
     ${pageHead({ eyebrow: 'Content', title: 'Media library',
       sub: 'Every video, image, song and voiceover we have made for you — all in one place, all yours to download.',
-      actions: [{ label: 'Ask for something new', kind: 'primary', icon: 'auto_awesome', href: '#/ask' }] })}
+      actions: ADD_OR_ASK })}
     ${subTabBar('media')}
     ${filterbar([
       { label: 'Everything', count: d.total }, { label: 'Video', count: d.videos?.length, icon: 'movie' },
@@ -624,7 +639,7 @@ export async function media({ api }) {
           note: 'No images, videos, or documents uploaded yet',
           icon: 'perm_media'
         })
-      : `<div class="media" id="mediaGrid">${visualCards.join('')}</div>`;
+      : capped(visualCards.join(''), visualCards.length, 12, 'media', ' id="mediaGrid"');
 
     const audioBody = audio.length
       ? rows(audio.map(a => ({
@@ -642,7 +657,7 @@ export async function media({ api }) {
         eyebrow: 'Content',
         title: 'Media library',
         sub: 'Images, videos, audio tracks, and documents uploaded for your business — ready to view or download.',
-        actions: [{ label: 'Ask for something new', kind: 'primary', icon: 'auto_awesome', href: '#/ask' }]
+        actions: ADD_OR_ASK
       })}
       ${subTabBar('media')}
       <div data-content-media="live">
@@ -658,7 +673,18 @@ export async function media({ api }) {
       </div>`;
   }
 
-  // Fallback to brand.kit when /api/biz/v1/media/uploads is 404/absent (or surface error honestly)
+  if (failed(uploadsRes)) {
+    return `
+      ${pageHead({ eyebrow: 'Content', title: 'Media library',
+        sub: 'Images, videos, audio tracks, and documents uploaded for your business — ready to view or download.',
+        actions: ADD_OR_ASK })}
+      ${subTabBar('media')}
+      <div data-content-media="live">
+        ${block({ title: 'Uploaded media', icon: 'perm_media', body: couldNotLoad('your media library', { icon: 'perm_media', from: uploadsRes }) })}
+      </div>`;
+  }
+
+  // Fallback to brand.kit when /api/biz/v1/media/uploads is 404/absent
   const d = brandOk ? brandRes.data : null;
   const logos = d ? d.logos : [];
   const other = d ? d.other : [];
@@ -671,23 +697,21 @@ export async function media({ api }) {
     ...docs.map(x => mediaAssetCard(x, 'Documents'))
   ];
 
-  const isHardError = !brandOk && uploadsRes && !uploadsRes.ok && uploadsRes.status && uploadsRes.status !== 404;
-  const libraryBody = isHardError
-    ? liveBody(uploadsRes, () => '', { what: 'your media library', icon: 'perm_media' })
-    : (!brandOk || !cards.length
-        ? notConnectedChart({
-            label: 'Uploaded brand & media files',
-            note: !brandOk ? 'Could not read your brand media library right now' : 'No logos, images, or documents uploaded yet',
-            icon: 'perm_media'
-          })
-        : `<div class="media" id="mediaGrid">${cards.join('')}</div>`);
+  const libraryBody = !brandOk || !cards.length
+    ? notConnectedChart({
+        from: brandRes, what: 'your brand media library',
+        label: 'Uploaded brand & media files',
+        note: !brandOk ? 'Your media library isn’t switched on yet' : 'No logos, images, or documents uploaded yet',
+        icon: 'perm_media'
+      })
+    : capped(cards.join(''), cards.length, 12, 'media', ' id="mediaGrid"');
 
   return `
     ${pageHead({
       eyebrow: 'Content',
       title: 'Media library',
       sub: 'Logos, images, and documents uploaded for your business — ready to view or download.',
-      actions: [{ label: 'Ask for something new', kind: 'primary', icon: 'auto_awesome', href: '#/ask' }]
+      actions: ADD_OR_ASK
     })}
     ${subTabBar('media')}
     <div data-content-media="live">
@@ -711,7 +735,7 @@ export async function calendar({ api }) {
     const res = await api.get('calendar.items');
     const items = res.data?.items || [];
     return `
-    ${pageHead({ eyebrow: 'Content', title: 'Content calendar',
+    ${pageHead({ eyebrow: 'Content', title: 'Publishing dates',
       sub: 'Everything planned for the month ahead, across every channel.',
       actions: [{ label: 'Add something', kind: 'primary', icon: 'add', create: 'content' }] })}
     ${subTabBar('calendar')}
@@ -729,16 +753,17 @@ export async function calendar({ api }) {
       </div>` })}`;
   }
 
-  const [{ folder }, packGate] = await Promise.all([
+  const [{ folder, noSite }, packGate] = await Promise.all([
     resolvePrimaryFolder(api),
     checkSocialPackEnabled(api)
   ]);
 
   const [webCalRes, socCalRes, socPostsRes] = await Promise.all([
-    folder ? api.getWebsiteCalendar(folder) : Promise.resolve({ ok: false }),
-    packGate.enabled ? api.get('soc.calendar') : Promise.resolve({ ok: false, kind: 'pack_off' }),
-    packGate.enabled ? api.get('soc.posts') : Promise.resolve({ ok: false, kind: 'pack_off' })
+    folder ? api.getWebsiteCalendar(folder) : Promise.resolve(noSite),
+    packGate.enabled ? api.get('soc.calendar') : Promise.resolve(packGate.noPosts),
+    packGate.enabled ? api.get('soc.posts') : Promise.resolve(packGate.noPosts)
   ]);
+  const calDown = Boolean(failed(webCalRes, socCalRes, socPostsRes));
 
   const combined = [];
   const seenIds = new Set();
@@ -784,23 +809,25 @@ export async function calendar({ api }) {
           { label: 'Item', key: 'title', strong: true },
           { label: 'Channel', key: 'channel' },
           { label: 'When', key: 'when_label', mute: true },
-          { label: 'Stage', html: true, get: r => pill(r.stage_label, r.kind === 'done' ? 'ok' : r.kind === 'pending' ? 'warn' : 'blue') }
+          { label: 'Stage', html: true, get: r => pill(r.stage_label, r.kind === 'done' ? 'ok' : r.kind === 'pending' ? 'warn' : 'info') }
         ],
         rows: combined
       })
     : notConnectedChart({
-        label: 'Content calendar',
+        label: 'Publishing dates',
         note: packGate.enabled
           ? 'No scheduled website articles or social posts on file yet'
-          : 'No scheduled website automation runs on file yet (Social pack is not enabled)',
+          : 'Nothing scheduled yet. Social posting isn’t switched on for your business.',
         icon: 'calendar_month'
       });
+  const shown = !calDown ? body : combined.length ? partFailed('part of your calendar', [webCalRes, socCalRes, socPostsRes]) + body
+    : couldNotLoad('your publishing dates', { icon: 'calendar_month', from: [webCalRes, socCalRes, socPostsRes] });
 
   return `
     ${pageHead({
       eyebrow: 'Content',
-      title: 'Content calendar',
-      sub: 'Scheduled website content runs and social queue items for your business.'
+      title: 'Publishing dates',
+      sub: 'When your articles and posts go out.'
     })}
     ${subTabBar('calendar')}
     <div data-content-calendar="live">
@@ -808,7 +835,7 @@ export async function calendar({ api }) {
       <div class="social-feed" data-jb-soc data-variant="hub" data-mode="calendar">
         ${block({ body: empty({ icon: 'hourglass_top', title: 'Loading your posting calendar' }) })}
       </div>` : ''}
-      ${block({ title: 'Scheduled & recent runs', icon: 'calendar_month', flush: combined.length > 0, body })}
+      ${block({ title: 'Coming up and published', icon: 'calendar_month', flush: combined.length > 0 && !calDown, body: shown })}
     </div>`;
 }
 
@@ -834,6 +861,10 @@ export async function approvals({ api }) {
   }
 
   const packGate = await checkSocialPackEnabled(api);
+  if (packGate.down) {
+    return `${pageHead({ eyebrow: 'Content', title: 'Waiting for you', sub: 'Nothing goes out until you approve it.' })}
+      ${subTabBar('approvals')}${block({ body: couldNotLoad('your posts waiting for approval', { icon: 'rate_review', from: packGate.down }) })}`;
+  }
   if (!packGate.enabled) {
     return `
       ${pageHead({
@@ -846,7 +877,7 @@ export async function approvals({ api }) {
         ${block({
           body: notConnectedChart({
             label: 'Content approvals',
-            note: 'Social Media (pack:social) is not enabled for this business yet. Ask your team to turn it on.',
+            note: 'Social posting is not enabled for your business yet. Ask your agent when you want it.',
             icon: 'rate_review'
           })
         })}
@@ -856,6 +887,7 @@ export async function approvals({ api }) {
   /* ONE feed: the same shared component (/jb/v1/social-approvals.js, mounted by jb-mount.js) as
      Social Media > Approvals and the Post Feed page, on the same /api/biz/v1/soc records. No second list here
      that could drift from it; the component makes its own reads. */
+  const warning = publishWarning(await api.get('soc.integrations'));
   return `
     ${pageHead({
       eyebrow: 'Content',
@@ -864,6 +896,7 @@ export async function approvals({ api }) {
       actions: [{ label: 'Open Social Approvals', kind: 'primary', icon: 'share', href: '#/social/approvals' }]
     })}
     ${subTabBar('approvals')}
+    ${warning}
     <div data-content-approvals="live">
       <div class="social-feed" data-jb-soc data-variant="hub" data-mode="feed" data-view="needs_me">
         ${block({ body: empty({ icon: 'hourglass_top', title: 'Loading your posts' }) })}
@@ -894,6 +927,10 @@ export async function social({ api }) {
   }
 
   const packGate = await checkSocialPackEnabled(api);
+  if (packGate.down) {
+    return `${pageHead({ eyebrow: 'Content', title: 'Social posts', sub: 'What has gone out and what is queued.' })}
+      ${subTabBar('social')}${block({ body: couldNotLoad('your social posts', { icon: 'share', from: packGate.down }) })}`;
+  }
   if (!packGate.enabled) {
     return `
       ${pageHead({
@@ -906,7 +943,7 @@ export async function social({ api }) {
         ${block({
           body: notConnectedChart({
             label: 'Social posts',
-            note: 'Social Media (pack:social) is not enabled for this business yet. Ask your team to turn it on.',
+            note: 'Social posting is not enabled for your business yet. Ask your agent when you want it.',
             icon: 'share'
           })
         })}
@@ -919,9 +956,7 @@ export async function social({ api }) {
       ${pageHead({ eyebrow: 'Content', title: 'Social posts', sub: 'What has gone out and what is queued.' })}
       ${subTabBar('social')}
       <div data-content-social="live">
-        ${block({ body: res.status && res.status !== 404
-          ? liveBody(res, () => '', { what: 'your social posts', icon: 'share' })
-          : notConnectedChart({ label: 'Social posts', note: 'No social posts recorded yet', icon: 'share' }) })}
+        ${block({ body: notConnectedChart({ from: res, what: 'your social posts', label: 'Social posts', note: 'No social posts recorded yet', icon: 'share' }) })}
       </div>`;
   }
 
@@ -961,7 +996,7 @@ export async function social({ api }) {
                 { label: 'Post', key: 'title', strong: true },
                 { label: 'Platforms', key: 'platforms_display' },
                 { label: 'When', key: 'when_label', mute: true },
-                { label: 'Stage', html: true, get: r => pill(r.stage_label, r.is_published ? 'ok' : r.needs_approval ? 'warn' : 'blue') }
+                { label: 'Stage', html: true, get: r => pill(r.stage_label, r.is_published ? 'ok' : r.needs_approval ? 'warn' : 'info') }
               ],
               rows: d.posts
             })

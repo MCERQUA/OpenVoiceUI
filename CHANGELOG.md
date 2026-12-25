@@ -7,15 +7,31 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 ## [Unreleased]
 
-- Addresses in the United States can be looked up through the free Census service (`/api/geo/census`), without a key.
+- The faces have new names: "JamBot Simple" (the eyes, before: AI Eyes), "JamBot Head" (before: AI Eyes Monitor) and "JamBot"
+  (the full figure, before: AI Eyes Character). A face you chose stays chosen.
+- "JamBot Head" is the 3D character up close: his monitor head, his shoulders, suit and tie, with the same eyes, mouth and
+  gestures as the full figure. His head goes with your mouse or finger.
+- JamBot counts on his fingers so that you can read it: the fingers that are up are straight and apart, the others folded.
+  When he says "two" or "step three" he holds up that many.
+- The main screen has its earlier look again: icon buttons at the sides, the call button on the left and the transcript
+  button at the lower right. The call and microphone changes that came with the other look are out with it for now.
+- A page that is not there says which one is missing and offers a way on.
+- Hub light and dark: the server now keeps each signed-in person's choice (System, Light or Dark) at `/hub/appearance`,
+  so it follows them to another device, and the Hub page arrives already in it. The button in the Hub's top bar uses it.
+- Several windows behind one address can open the app at the same time: its own files have a limit of their own
+  (3000 a minute); `RATELIMIT_DEFAULT` still applies to everything else.
+- An agent that acts in the open app can also open a YouTube video there; closing the canvas ends the video.
+- Social posts work without a scheduler: when an approved post's time comes it stands under "Time to post" with the words
+  for each platform ready to copy and the picture to save; "I posted it" closes it, and can be undone.
+- Social posts, with a scheduler: an approved post with a day and time can go out by itself on that day, and can be taken out
+  again or moved. Off everywhere until the server names the business in `SOC_POSTIZ_SCHEDULE_TENANTS` and its owner turns
+  it on. A post that did not go out says why in plain words. A post that is in the scheduler is shown once in the calendar.
 - Hub: a quote that a takeoff filled with measured surfaces, and that has no line items yet, shows them as a table
   (surface, material, thickness, net sq ft, board feet) under "Quantities, not priced yet".
 - Maps: the server can look up an address, the roof planes of a building and a satellite picture for a page
   (`/api/maps/geocode`, `/roof`, `/satellite`); `/api/maps/config` follows the normal sign-in, and an optional
   `GOOGLE_MAPS_BROWSER_KEY` is the one handed to pages.
-- Several windows behind one address can open the app at the same time: its own files have a limit of their own
-  (3000 a minute); `RATELIMIT_DEFAULT` still applies to everything else.
-- An agent that acts in the open app can also open a YouTube video there; closing the canvas ends the video.
+- Addresses in the United States can be looked up through the free Census service (`/api/geo/census`), without a key.
 - Push-to-talk with the speech inputs `groq`, `deepgram-batch` and `external`: one hold is one message, also with a pause
   in it or longer than 45 seconds.
 - Website setup on a phone: an earlier build no longer covers the form when the page opens, the build monitor stays as

@@ -195,3 +195,28 @@ def test_fingers_do_not_jump(move):
     run = _hands(move, fps=60, seconds=9)["fingers"][60:]
     worst = max((_len(_sub(_j(a, s, g, 4, True), _j(b, s, g, 4, True))), b["t"], s, g) for a, b in zip(run, run[1:]) for s in SIDES for g in FINGERS)
     assert worst[0] < 3.6, (worst, "cm in a sixtieth of a second: as fast as his signs always changed shape, no faster")
+
+
+def _up(f, s):
+    """the fingers (without the thumb) that are up: straight from root to tip. A folded one ends close to its root; anything between is neither"""
+    up, half = [], []
+    for g in FINGERS[1:]:
+        p = [_j(f, s, g, n, True) for n in (1, 2, 3, 4)]
+        k = _len(_sub(p[3], p[0])) / sum(_len(_sub(b, a)) for a, b in zip(p, p[1:]))
+        (up if k > 0.97 else half if k > 0.75 else []).append(g)
+    return up, half
+
+
+@pytest.mark.parametrize("sign,n", [("one", 1), ("two", 2), ("three", 3), ("four", 4)])
+def test_a_number_shows_that_many_fingers(sign, n):
+    want = FINGERS[1:1 + n]
+    for f, s in _held(_hands(f"g:{sign}"), 0.1, 0.35):
+        assert _up(f, s) == (want, []), (sign, f["t"], s)
+    if n > 1:      # control: without the layer that lays the fingers, nobody can count them
+        assert any(_up(f, s) != (want, []) for f, s in _held(_hands(f"g:{sign}", noGrips=True), 0.1, 0.35))
+
+
+def test_the_fingers_that_count_stand_apart():
+    for f, s in _held(_hands("g:three"), 0.1, 0.35):
+        tips = [_j(f, s, g, 4, True) for g in FINGERS[1:4]]
+        assert min(_len(_sub(a, b)) for a, b in zip(tips, tips[1:])) > 2.2, "side by side they read as one"

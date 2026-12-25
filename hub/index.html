@@ -4,8 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex, nofollow">
+<meta name="color-scheme" content="light dark">
 <meta name="theme-color" content="#f6f1ea">
-<script>(function(){try{var d=window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches;var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute('content',d?'#0a0a0c':'#f6f1ea');var q=new URLSearchParams(location.search).get('embed');var f=false;try{f=window.self!==window.top;}catch(_){f=true;}if(q==='1'||q==='true'||f)document.documentElement.setAttribute('data-embed','1');}catch(_){}})();</script>
+<script>(function(){try{var a=document.documentElement.getAttribute('data-theme');var d=a?a==='dark':window.matchMedia&&window.matchMedia('(prefers-color-scheme: dark)').matches;var m=document.querySelector('meta[name="theme-color"]');if(m)m.setAttribute('content',d?'#0a0a0c':'#f6f1ea');var q=new URLSearchParams(location.search).get('embed');var f=false;try{f=window.self!==window.top;}catch(_){f=true;}if(q==='1'||q==='true'||f)document.documentElement.setAttribute('data-embed','1');}catch(_){}})();</script>
+<!-- Fade between separately loaded dashboard pages; ignored where unknown. Inline: Chrome did not honour it from app.css. -->
+<style>@media (prefers-reduced-motion:no-preference){@view-transition{navigation:auto}}</style>
 <title>JamDash — your business, one place</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -25,12 +28,12 @@
       <div class="rail__mark"><img src="assets/img/jambot-mark.jpg" alt="Jam-Bot" width="38" height="38"></div>
       <div>
         <div class="rail__name">JamDash</div>
-        <div class="rail__sub" id="railTenant">demo workspace</div>
+        <div class="rail__sub" id="railTenant">&nbsp;</div>
       </div>
     </div>
     <div class="rail__scroll" id="railNav"></div>
     <div class="rail__foot">
-      <a class="navlink rail__mobile-only" href="#/account/notifications"><span class="material-symbols-outlined">notifications</span>Notifications</a>
+      <a class="navlink rail__mobile-only" href="#/home" data-needs-open><span class="material-symbols-outlined">notifications</span>Notifications</a>
       <a class="navlink" href="#/account/help"><span class="material-symbols-outlined">help</span>Help</a>
     </div>
   </nav>
@@ -52,39 +55,48 @@
     </div>
     <div class="topbar__spacer"></div>
     <button type="button" class="iconbtn topbar__msearch" id="mobileSearchBtn" aria-label="Search everything" aria-haspopup="dialog" aria-controls="searchPalette"><span class="material-symbols-outlined">search</span></button>
-    <div class="tenantchip">
+    <div class="tenantchip" hidden>
       <span class="material-symbols-outlined" style="font-size:18px">storefront</span>
-      <select id="tenantSel" aria-label="Workspace">
-        <option>Demo Insulation Co.</option>
-      </select>
+      <select id="tenantSel" aria-label="Workspace"></select>
     </div>
     <button type="button" class="themebtn" id="themeBtn" aria-label="Theme: System. Click to switch." title="Theme: System">
-      <span class="material-symbols-outlined">contrast</span>
+      <span class="themebtn__icon" aria-hidden="true"></span>
       <span class="themebtn__label">System</span>
     </button>
     <button type="button" class="iconbtn topbar__notif" aria-label="Notifications">
       <span class="material-symbols-outlined">notifications</span><span class="iconbtn__dot"></span>
     </button>
-    <div class="avatar">AD</div>
+    <div class="avatar"></div>
   </header>
 
   <!-- ===== compact embedded header (shown ONLY when ?embed=1 or inside an iframe) ===== -->
-  <header class="embedbar" id="embedBar" aria-label="Embedded Hub header">
+  <header class="embedbar" id="embedBar" aria-label="JamDash">
     <div class="embedbar__left">
       <span class="embedbar__mark"><img class="embedbar__logo" src="assets/img/jambot-mark.jpg" alt="Jam-Bot" width="28" height="28"></span>
       <span class="embedbar__title" id="embedTitle">Home</span>
     </div>
     <a class="btn btn--primary btn--sm embedbar__open" id="embedOpenFull" href="#/home" target="_top" rel="noopener">
       <span class="material-symbols-outlined">open_in_new</span>
-      <span>Open full Hub</span>
+      <span>Open full screen</span>
     </a>
   </header>
 
   <!-- ===== the one mount point ===== -->
-  <main class="main"><div class="page" id="view"></div></main>
+  <main class="main"><div class="page" id="view">
+    <!-- What stands here until the first page is drawn. Works without app.js, for a slow phone or a busy server. -->
+    <div class="startup" id="startup">
+      <div class="startup__ring" aria-hidden="true"></div>
+      <p class="startup__words" role="status">Loading your dashboard…</p>
+      <div class="startup__slow" hidden><p>This takes longer than usual.</p>
+        <button type="button" class="btn btn--primary" onclick="location.reload()">Load again</button></div>
+    </div>
+    <script>setTimeout(function(){var s=document.querySelector('#startup .startup__slow');if(s)s.hidden=false;},10000);</script>
+  </div></main>
 </div>
 
 <nav class="tabbar" id="tabbar" aria-label="Sections"></nav>
+
+<div class="themenote" id="themeNote" role="status" hidden></div>
 
 <!-- ===== Global Find-My-Stuff Search Palette (strictly in-memory; zero storage) ===== -->
 <div class="cmdk" id="searchPalette" hidden role="dialog" aria-modal="true" aria-label="Find my stuff">
@@ -101,7 +113,7 @@
       <span><kbd>↑</kbd><kbd>↓</kbd> Move</span>
       <span><kbd>Enter</kbd> Open</span>
       <span><kbd>Esc</kbd> Close</span>
-      <span class="cmdk__privacy">In-memory only · this business only</span>
+      <span class="cmdk__privacy">Only your own business is searched</span>
     </div>
   </div>
 </div>

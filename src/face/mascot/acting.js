@@ -6,7 +6,7 @@
  * hands, "you" goes to you, a no shakes the head, a number is counted). The big recorded gestures (laugh, proud, finger guns ...)
  * only come when the words call for them: he laughs at something funny and at nothing else.
  */
-import { makePose, zero, layer, mix, PoseSpring } from './pose.js?v=5';
+import { makePose, zero, layer, mix, PoseSpring } from './pose.js?v=6';
 
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
 const sm = (u) => { u = clamp(u, 0, 1); return u * u * (3 - 2 * u); };
@@ -58,7 +58,8 @@ export const GESTURES = {
   me: { beat: 0.012, f(o, m) { hand(o, lead(m), 1, -0.15, -0.165, 0.215, 0.32, 0, 0, -1, -0.95, 0.3, 0, LOOSE); o.hx += 2; } },
   no: { beat: 0.02, shake: 1, f(o, m, k) { hand(o, lead(m), 1, 0.02, -0.18, 0.34, 0.35, -0.2, -0.3, 0.9, -0.1, 0.9, 0.3, LOOSE); o.s2x -= 2 * k; } },
   yes: { beat: 0.035, nod: 1, f(o, m, k) { free(o, lead(m), 0.04, -0.28 + 0.03 * k, 0.32, 0.25, 0.6, -0.05, 0.15, 1); } },
-  count: { beat: 0.045, f(o, m) { hand(o, lead(m), 1, 0.02, -0.12, 0.33, 0.35, 0, 0, 1, 0.05, 1, 0.15, 0.95, 1); } },
+  // as many fingers as he says (n = 1..4)
+  count: { beat: 0.045, f(o, m, k, u, v, n = 1) { hand(o, lead(m), 1, 0.02, -0.12, 0.33, 0.35, 0, 0, 1, 0.05, 1, 0.15, n > 1 ? 0.1 : 0.95, n > 1 ? 0 : 1); o[lead(m) + 'ct'] = n; } },
   chin: { beat: 0, f(o, m) { const a = m > 0 ? 'L_' : 'R_', b = m > 0 ? 'R_' : 'L_'; hand(o, a, 1, -0.115, -0.025, 0.3, 0.12, 0.1, 0.1, -1, -0.35, 0.9, 0, 0.7, 0.5); hand(o, b, 1, -0.13, -0.27, 0.235, 0.2, 0, 0.2, -1, -1, 0.05, 0.1, 0.35); o.hz += 4 * m; o.hy += 5 * m; } },
 };
 /** the ordinary ones, by what he says: a few words, or quietly; a normal sentence; a long one; loud */
@@ -80,7 +81,7 @@ const CUES = [
   [/\b(i('m| am) not sure|i don'?t know|no idea|hard to say|who knows|maybe|not certain|could be either)\b/i, { g: 'shrug' }],
   [/\b(no|nope|not|don'?t|can'?t|won'?t|never|unfortunately|sorry)\b/i, { g: 'no', soft: 0.6 }],
   [/^(yes|yeah|yep|absolutely|exactly|right|correct|definitely|of course|sure|perfect|great)\b/i, { g: 'yes' }],
-  [/^(one|two|three|first|second|third|step \w+|number \w+|\d+[.)])\b/i, { g: 'count' }],
+  [/^(one|two|three|four|first|second|third|fourth|step \w+|number \w+|\d+[.)])\b/i, { g: 'count' }],
   [/\b(important|remember|the key|one thing|heads up|careful|note that|idea)\b/i, { g: 'count', clip: 'point_up', rare: 1 }],
   [/\?\s*$/, { g: 'question' }],
   [/\b(i|me|my|i'll|i've|i'm)\b/i, { g: 'me', soft: 0.35 }],
@@ -93,6 +94,12 @@ export function cueFor(sentence, r) {
   const t = String(sentence || '').trim(); if (!t) return null;
   for (const [re, c] of CUES) if (re.test(t) && (!c.soft || r < c.soft)) return c;
   return null;
+}
+/** how many fingers go with a sentence that counts: "second", "Step 3", "2." -> 2, 3, 2; one for everything else (and for what one hand cannot show) */
+const NUMBERS = { one: 1, first: 1, two: 2, second: 2, three: 3, third: 3, four: 4, fourth: 4 };
+export function fingersFor(sentence) {
+  const m = /^(?:(?:step|number)\s+)?(\w+)/i.exec(String(sentence || '').trim()), w = m ? m[1].toLowerCase() : '', n = NUMBERS[w] || +w;
+  return n >= 1 && n <= 4 && n % 1 === 0 ? n : 1;
 }
 export function splitSentences(text) {
   const out = []; let at = 0;
@@ -123,7 +130,7 @@ export class Acting {
     return '';
   }
 
-  _start(name, dur) { if (!GESTURES[name]) return; if (Math.random() < 0.3) this.side = -this.side; this.ges = { name, m: this.side, t: 0, dur: dur || R(0.9, 1.9), k: R(0.6, 1.1) * clamp(0.55 + 0.45 * this.slow / Math.max(0.05, this.usual), 0.7, 1.35), v: Math.random() }; this.beforeG = this.lastG; this.lastG = name; }
+  _start(name, dur, n) { if (!GESTURES[name]) return; if (Math.random() < 0.3) this.side = -this.side; this.ges = { name, m: this.side, t: 0, dur: dur || R(0.9, 1.9), k: R(0.6, 1.1) * clamp(0.55 + 0.45 * this.slow / Math.max(0.05, this.usual), 0.7, 1.35), v: Math.random(), n: n || 1 }; this.beforeG = this.lastG; this.lastG = name; }
 
   /** may this recorded clip play now? big gestures stay rare */
   _clip(name) {
@@ -162,7 +169,7 @@ export class Acting {
     if (talk) {
       this.beatT += dt; const line = this._speech(dt, s.amp || 0, s.text), A = this.accent, E = this.env;
       let cue = null;
-      if (line) { cue = cueFor(line, Math.random()); if (cue && cue.clip && !(cue.rare && Math.random() < 0.6) && !s.busy && this._clip(cue.clip)) this.ges = null; else if (cue && cue.g && cue.g !== this.lastG) this._start(cue.g, R(1.1, 2)); }
+      if (line) { cue = cueFor(line, Math.random()); if (cue && cue.clip && !(cue.rare && Math.random() < 0.6) && !s.busy && this._clip(cue.clip)) this.ges = null; else if (cue && cue.g) { const n = cue.g === 'count' ? fingersFor(line) : 1; if (cue.g !== this.lastG || n > 1) this._start(cue.g, R(1.1, 2), n); } }
       this.nextG -= dt;
       // an ordinary gesture starts on a stressed syllable, and not on every one; what it is comes from the sentence, never one of the last two
       if (!this.ges) this.idle += dt; else this.idle = 0;
@@ -185,7 +192,7 @@ export class Acting {
       const G = this.ges, D = GESTURES[G.name]; G.t += dt;
       const hold = talk ? G.dur : 1e9, e = sm(G.t / 0.3) * (1 - sm((G.t - hold) / 0.55));
       if ((talk || think) && !(think && s.busy) && !(G.t > hold + 0.55)) {
-        const g = zero(this.g); D.f(g, G.m, G.k, G.t, G.v === undefined ? 0.5 : G.v);
+        const g = zero(this.g); D.f(g, G.m, G.k, G.t, G.v === undefined ? 0.5 : G.v, G.n);
         // the beat: the arm drops on the stressed syllable from the shoulder, the hand trails behind it and swings through; back up slowly
         const b = this.beatT, dn = b < 0.13 ? sm(b / 0.13) : 1 - sm((b - 0.19) / 0.42), lag = b < 0.13 ? Math.sin(Math.PI * b / 0.13) : -0.6 * Math.sin(Math.PI * clamp((b - 0.13) / 0.3, 0, 1)), K = talk ? this.beatK : 0;
         for (const k of ['L_', 'R_']) if (g[k + 'w'] > 0) { if (g[k + 'cu'] === LOOSE) g[k + 'lo'] = 1; const own = k === lead(G.m) ? 1 : 0.7, drop = D.beat * K * own * (dn - 0.25); g[k + 'y'] -= drop; g[k + 'z'] += drop * 0.45; g[k + 'dy'] += 0.3 * K * own * lag * (D.beat > 0.015 ? 1 : 0); g[k === 'L_' ? 'shl' : 'shr'] -= 1.6 * K * own * dn; g[k + 'x'] += 0.008 * wander(t * 2.2, k === 'L_' ? 1 : 6); g[k + 'y'] += 0.008 * wander(t * 1.8, k === 'L_' ? 3 : 8); }
