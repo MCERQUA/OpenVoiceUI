@@ -111,14 +111,14 @@ def test_the_mouth_opens_as_far_as_he_speaks_loud():
 
 def test_cache_busters_and_hooks_wired():
     idx = INDEX_HTML.read_text(encoding="utf-8")
-    assert "src/face/MascotFullFace.js?v=20" in idx
+    assert "src/face/MascotFullFace.js?v=21" in idx
     assert "src/app.js?v=46" in idx
 
     sw_src = SW_JS.read_text(encoding="utf-8")
     assert "const VERSION = 'v4';" in sw_src
 
     face_src = FACE_JS.read_text(encoding="utf-8")
-    assert "/src/face/mascot/engine.js?v=22" in face_src
+    assert "/src/face/mascot/engine.js?v=26" in face_src
     assert "/src/face/mascot/jambot-mascot.glb?v=6" in face_src
     assert "musicState" in face_src
     assert "setDanceStyle" in face_src
