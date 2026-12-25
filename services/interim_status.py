@@ -1,5 +1,5 @@
 """
-Interim spoken status for DELEGATED voice turns (pledge 25dfb03c).
+When a DELEGATED voice turn is due a spoken status, and the facts it may say (pledge 25dfb03c).
 
 The incident (test-dev, 2026-09-16, postmortem
 docs/incidents/2026-11-voice-stall-postmortem.md in the ops repo): the agent
@@ -13,8 +13,9 @@ handed a research ask to a sub-agent and the user then heard NOTHING for
   * after the agent's own spoken acknowledgement (`text_interim`) the first
     status was pushed out to the 90 s repeat interval.
 
-This module keeps the decision pure and testable. It speaks ONLY facts it
-observed on the stream (NO FAKE REPLIES, Mike 2026-10-20):
+This module keeps the decision pure and testable. It holds no sentence: it hands
+over facts (services/own_words.py words them as the active assistant). Only what it
+observed on the stream counts (no invented progress):
 
   * how many background tasks were started / have finished,
   * how many steps (tool calls) the sub-agent(s) have made,
@@ -62,14 +63,6 @@ STEP_DESCRIPTIONS = {
     'grep': 'searching through files',
     'image': 'looking at an image',
 }
-
-_NUMBER_WORDS = ['zero', 'one', 'two', 'three', 'four', 'five', 'six',
-                 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve']
-
-
-def _num(n):
-    return _NUMBER_WORDS[n] if 0 <= n < len(_NUMBER_WORDS) else str(n)
-
 
 def describe_step(tool_name):
     if not tool_name:
@@ -139,27 +132,24 @@ class DelegatedStatus:
     def _facts(self):
         return (self.tasks, self.ended, self.steps)
 
-    def _text(self):
+    def _fact(self):
         tasks = self.tasks
         running = max(tasks - self.ended, 0)
         if tasks and running == 0:
-            return ('The background work has finished. '
-                    'I am putting the answer together now.')
+            return 'background_finished', {'total': tasks}
+        details = {}
         if tasks > 1:
-            parts = [f'{_num(running).capitalize()} of {_num(tasks)} '
-                     f'background tasks {"is" if running == 1 else "are"} still running.']
-        else:
-            parts = ['That is running in the background.']
+            details.update(running=running, total=tasks)
         if self.steps:
-            step = f'{_num(self.steps).capitalize()} {"step" if self.steps == 1 else "steps"} so far'
-            desc = describe_step(self.last_step)
-            parts.append(f'{step}, most recently {desc}.' if desc else f'{step}.')
-        parts.append('You will hear the result when it is done.')
-        return ' '.join(parts)
+            details['steps'] = self.steps
+        doing = describe_step(self.last_step)
+        if doing:
+            details['doing'] = doing
+        return 'background_running', details
 
     # ── decision ──────────────────────────────────────────────────────
     def due(self, now, last_audio_time, tts_enabled=True):
-        """Return the status sentence to speak now, or None."""
+        """Return (fact, details) for a status due now, or None."""
         if not tts_enabled or not self.delegated or self.answer_streaming:
             return None
         if self.spoken >= self.max_per_turn:
@@ -173,7 +163,7 @@ class DelegatedStatus:
                 return None
             if self._facts() == self._last_spoken_facts:
                 return None  # nothing new = say nothing
-        text = self._text()
+        fact = self._fact()
         self.spoken += 1
         self._last_spoken_facts = self._facts()
-        return text
+        return fact
