@@ -119,4 +119,4 @@ Copy your plugin directory to the `plugins/` folder in your OpenVoiceUI installa
 
 ## Distribution
 
-Submit your face plugin to the [OpenVoiceUI Plugins Repository](https://github.com/MCERQUA/openvoiceui-plugins). See the [BHB Animated Characters](https://github.com/MCERQUA/openvoiceui-plugins) plugin as a reference implementation.
+Submit your face plugin to the [OpenVoiceUI Plugins Repository](https://github.com/MCERQUA/openvoiceui-plugins). See the [Animated Characters](https://github.com/MCERQUA/openvoiceui-plugins) plugin as a reference implementation.

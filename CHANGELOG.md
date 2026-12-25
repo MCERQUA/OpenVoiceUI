@@ -7,6 +7,115 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 ## [Unreleased]
 
+- The faces have new names: "JamBot Simple" (the eyes, before: AI Eyes), "JamBot Head" (before: AI Eyes Monitor) and "JamBot"
+  (the full figure, before: AI Eyes Character). A face you chose stays chosen.
+- "JamBot Head" is the 3D character up close: his monitor head, his shoulders, suit and tie, with the same eyes, mouth and
+  gestures as the full figure. His head goes with your mouse or finger.
+- JamBot counts on his fingers so that you can read it: the fingers that are up are straight and apart, the others folded.
+  When he says "two" or "step three" he holds up that many.
+- The main screen has its earlier look again: icon buttons at the sides, the call button on the left and the transcript
+  button at the lower right. The call and microphone changes that came with the other look are out with it for now.
+- A page that is not there says which one is missing and offers a way on.
+- Hub light and dark: the server now keeps each signed-in person's choice (System, Light or Dark) at `/hub/appearance`,
+  so it follows them to another device, and the Hub page arrives already in it. The button in the Hub's top bar uses it.
+- Several windows behind one address can open the app at the same time: its own files have a limit of their own
+  (3000 a minute); `RATELIMIT_DEFAULT` still applies to everything else.
+- An agent that acts in the open app can also open a YouTube video there; closing the canvas ends the video.
+- Social posts work without a scheduler: when an approved post's time comes it stands under "Time to post" with the words
+  for each platform ready to copy and the picture to save; "I posted it" closes it, and can be undone.
+- Social posts, with a scheduler: an approved post with a day and time can go out by itself on that day, and can be taken out
+  again or moved. Off everywhere until the server names the business in `SOC_POSTIZ_SCHEDULE_TENANTS` and its owner turns
+  it on. A post that did not go out says why in plain words. A post that is in the scheduler is shown once in the calendar.
+- Hub: a quote that a takeoff filled with measured surfaces, and that has no line items yet, shows them as a table
+  (surface, material, thickness, net sq ft, board feet) under "Quantities, not priced yet".
+- Maps: the server can look up an address, the roof planes of a building and a satellite picture for a page
+  (`/api/maps/geocode`, `/roof`, `/satellite`); `/api/maps/config` follows the normal sign-in, and an optional
+  `GOOGLE_MAPS_BROWSER_KEY` is the one handed to pages.
+- Addresses in the United States can be looked up through the free Census service (`/api/geo/census`), without a key.
+- Push-to-talk with the speech inputs `groq`, `deepgram-batch` and `external`: one hold is one message, also with a pause
+  in it or longer than 45 seconds.
+- Website setup on a phone: an earlier build no longer covers the form when the page opens, the build monitor stays as
+  you have it, and the box for a failed upload stands above the buttons and can be closed.
+- Uploads: `POST /api/upload` now asks for a signed-in session, the agent key or an upload grant. Without one an upload is
+  limited to 25 MB a file and 100 MB a day, only from this site, and not on a nearly full disk; `UPLOAD_POST_AUTH=enforce`
+  refuses it (default `log` stores and records it). A page served to a signed-in viewer keeps uploading after the session
+  token runs out. A refused photo is tried again by itself, and the ones that stay missing are named. A full disk gives a
+  clear message instead of a half file. Agents and scripts must send `X-Agent-Key`.
+- Music: your own songs play after Spotify, SoundCloud or Bandcamp; "play it" plays the new song also when an older one
+  has its title; a later command wins over an earlier one; a message sent afterwards can start music, in one window only;
+  and when nothing can be heard the screen says why.
+- Music: while a song or jingle is still being made, the assistant is told so with each message, so asking for it gets
+  "not ready yet" instead of some other track from the library.
+- Music with the app open in several windows: a message sent later that says stop reaches all of them, "next" goes to
+  the one that is playing, and when such a message starts music in another window, the one that was playing stops once
+  the new one plays. Songs you start yourself in two windows both play, with one exception: when a window could not
+  play the song a message asked for, the next song started there within 200 seconds still stops the other window.
+  A push is no longer lost after the device's clock is changed and the connection is renewed, and the second part of
+  an answer can start the same song again.
+- The agent can read back the page data it saved, so it can update a saved list instead of being refused.
+- The app and the Hub open faster the second time: the browser keeps their scripts and styles and only asks
+  whether they changed; the Hub's files are also sent compressed. A new version still arrives at the first visit.
+- The Hub's first screen appears sooner on a slow connection: the page names the scripts it needs, so the browser asks
+  for them all at once.
+- Pictures and videos keep loading after the app is re-created: the key that signs their links is kept with the app's data.
+- A new version of a song that changes only later lines is no longer counted as ordering the same song again.
+- Saved keys and connected apps say what is true: a custom key, or a key no program loads yet, is shown as stored and
+  not in use; a key for an installed add-on that does not take it is no longer a normal save; a value with a line break
+  is refused where the app itself writes a settings file or sends a saved key to an add-on (what the add-on install and
+  settings forms send on is checked by the host service, not by the app), and a pair is written whole or not at all; a key Supabase no longer knows reads as refused. An error detail beside an error code of
+  zero counts as an error. IPv6 addresses, short labels such as "[HD: ...]" in titles and links to pages with brackets
+  in their name stay usable, and a message on the connector page no longer covers the agent's notice.
+- Saved keys: when a key is stored but could not be written where the app or the agent loads it, the page says it is
+  saved and not active yet (also after a reload), instead of reporting a normal save.
+- Connected apps: the agent is told which of the owner's connectors are on and how to use them, and which services a check
+  found connected already. An error inside an answer with a success code counts as not done. After a refused key the card shows the reason, also on a phone; closing the window drops a key that was not sent.
+- 3D character: the mouth on his screen opens as far as he speaks loud (normal speech hardly moved it), and is drawn a
+  little bigger. Other faces draw it as before.
+- File Explorer: text previews and the folder tree work again. File contents, file names and folder names can no longer
+  run script in the page.
+- A newer default page no longer overwrites an installed one without keeping the old copy as a page version.
+- Workspace files opened directly (`/api/workspace/raw`) can no longer run script in your session (sandboxed, PDF excepted),
+  and hidden files are not served.
+- Stored sign-ins: the app refuses when the vault key is missing, unset or does not fit what is already stored, instead of
+  making a new data key over it or writing plain text next to encrypted entries. Installs without a key behave as before.
+- Canvas page PATCH (`/api/canvas/manifest/page/<id>`) no longer answers `ok` while dropping data: an unknown field name, a wrong
+  type or an unreadable body is a 400, and manifest names it does not set are listed in `ignored`. `is_public: false` is always
+  applied. `deliver_to_owner` (JSON boolean; `true` is admin only) and `voice_aliases` are accepted and saved.
+- Connectors: services an account is already connected to (through the platform's own sign-in or a plugin that declares a
+  `connection`) are listed as connected, each with the time of its last read-only check. A check that fails says so.
+- Admin panel in the JamBot look: the hub's dark colours and blue accent, DM Sans and Epilogue served by the app (`src/fonts/`,
+  SIL OFL), one inline line-icon set (Lucide, ISC) instead of emoji, status in words as well as colour, 44px touch targets
+  on phones. Profiles says which agent is answering now.
+- Admin > Workspace Files opens text files again (they are read from the same folder the list, Save and Delete use, via
+  `GET /api/workspace/read`), and a file that could not be opened can no longer be saved over.
+- Admin > Workspace Files no longer damages files on save: text that is not UTF-8 is not opened, CRLF stays CRLF, mixed line ends
+  and byte-order marks open read only, and a file that changed since it was opened is not overwritten. Late answers and late
+  saves no longer replace or discard typed text. File and item names can no longer run script from a button in the panel.
+- Connectors show only where they work: the plus menu has a connector part when the account can store a key encrypted (own
+  connectors) or a sign-in service is set up, and each appears by itself once that is there. The agent is told how to create a
+  connector only on such an account; elsewhere `/mcp/connectors/drafts` answers 503 `not_available`. `CONNECTORS_TEST_VIEW=1`
+  lists everything, marked as a test. "Platform Setup" is in the admin menu only for the operator.
+- Create a connector: a button in the plus menu and in the connector window lets the owner add any app that takes an API key,
+  by voice or by typing. The agent looks up how the app connects and saves a draft (`GET`/`POST /mcp/connectors/drafts`, agent key;
+  the answer explains itself). The owner reads on a card which address receives the key and what the agent can do, and enters the
+  key; a test call says pass, fail or cannot tell. The connector is then in the same list with the same switch, and its actions come
+  through the existing connector proxy: only GET until the owner allows changes. A key is bound to exactly what was confirmed: a
+  changed app is a new connector with a key of its own, and takes the place of the old one only after its test passed. Keys are only
+  accepted when the vault is encrypted (`VAULT_KEK_PATH`). Apps that only offer a login are noted as not available yet. A connector
+  whose test passed also leaves a recipe in `vault/connector-recipes/`: how the app connects, built from an allowlist, without
+  anything about the owner; for an app or a word that is not on the list it only says "private". Removing, replacing or switching off
+  a connector takes its permission to change things back. A tick box on the card (on by default), and later on the finished connector,
+  lets the owner say no to that recipe: without a clear yes, also for a connector saved before the box existed, it only says "private".
+- `OWNER_KEY_ORIGIN` (optional, an https origin of its own whose name starts with `keys-`, for example `https://keys-app.example.com`)
+  moves entering a key for such a connector, allowing it to change things, and saying yes to its recipe again, to a page on that address that canvas pages cannot
+  read, frame or call. The address serves nothing else, and needs the same Clerk instance. Being signed in there lasts 15 minutes and
+  ends when signing out of the app. Known limit: a copy of its cookie made before signing out stays valid until the 15 minutes end.
+  It signs with a secret derived from the vault key; without a usable vault key it lets nobody enter a key (503). Without the setting the key is entered in the app, as for the other connectors; a canvas page,
+  which runs on the app's address, could then read it.
+- Security: an id of a credential or connector in an address has exactly one spelling. One with a space, another letter case or an
+  encoded character is refused with 400 before anything else is checked, on every `/api/vault/` route; a credential that was saved
+  under such a name can still be changed and removed. Switching a connector on or off needs the session
+  token in the `Authorization` header, not only the cookie.
 - Security: anonymous canvas manifest read closed. With `CANVAS_REQUIRE_AUTH=true`, `GET /api/canvas/manifest`,
   `GET /api/canvas/manifest/page/<id>` (including the desktop layout), `GET /api/canvas/manifest/category`,
   `GET /api/canvas/mtime/<file>` and `GET /api/canvas/storage-findings` now need a Clerk session or the agent key
@@ -19,13 +128,44 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 - Parakeet STT image now bakes the idle-memory fix: `MALLOC_MMAP_THRESHOLD_`/`MALLOC_TRIM_THRESHOLD_` pinned at 128 KiB so the
   model is really returned to the OS after the idle unload, and `PARAKEET_WARM_ON_START=0` so a restart no longer loads ~2 GB
   before anyone asks (first request loads it).
-- 3D JamBot ("AI Eyes Character") dances with real full-body movement: three motion-captured dances (hip-hop, groove, goofy;
-  see `src/face/mascot/NOTICE-mocap.md` for the credit) are chosen by the song style, played at a speed matched to the detected
-  tempo and blended in and out of idle, between dances and at the loop point. The procedural layers no longer sway the pelvis on
-  top of them and still run as the fallback (guitar style, narrow frames, no clip).
+- The chat's plus menu has the same size on a phone as on a desktop. It took the full width there.
+- The chat's plus menu, the connector window it opens and their messages show above the chat panel. They opened behind it.
+- A page that plays every movement of the 3D JamBot, says in plain words what it should look like and when he does it, and keeps a
+  mark (good / needs fixing) with a note (`src/face/mascot/moves/`, canvas page in `tools/face-mascot/canvas/`).
+- 3D JamBot's hands touch what they are meant to touch: a clap is two flat palms that meet and part on the beat, and a hand on the
+  hip lies on his jacket. His body is solid for his hands. He also sings songs that have no word times, when their sheet knows a singer.
+- The music player looks and works as it did before the song manager; the manager opens from one small list button in it.
+- After a typed message the status goes back to READY when the answer is complete. It stayed on SPEAKING until a reload, and the 3D
+  character neither danced nor sang.
+- A new song gets a quick cue sheet seconds after it is saved: tempo, beats, energy and sections, so the 3D character follows it at once.
+  Beats that are not certain are left out. The style asked for is now kept with the song. Needs numpy; without it the step stays off.
+- Song files: a second delete is refused, unclear paths get a clear answer, and a downloaded song that cannot be saved is kept.
+- Songs can be managed in a popup in the music player: search, select several, move them to a playlist or to "Other", rename, delete.
+  Nothing is erased: a deleted song goes to "Deleted" and can be put back. "Other" songs stay out of the library and of shuffle.
+  Saving song details is safe when several things happen at once, and a late download no longer overwrites a song or its new title.
+- 3D JamBot ("AI Eyes Character") dances what real dancers danced: recorded dances (CC BY 4.0, credit in
+  `src/face/mascot/NOTICE-dances.md`) are chosen by the song's style, energy and tempo, start at the song's place in the bar and
+  stay on its beat. While his hands perform the words a recorded dancer's hips and legs keep moving underneath. The three earlier
+  clips are no longer used. The dances load after he is on screen; without them he dances his own moves as before. "Push it" in a
+  lyric gets its hip pop, which is also one of his own dance moves.
 - Repository organization pass: root docs moved into `docs/`, stale duplicates moved into
   `archive/`, README rewritten, community files added (Code of Conduct, this changelog,
   `.editorconfig`, issue-template config). See [docs/REPO-ORGANIZATION.md](docs/REPO-ORGANIZATION.md).
+- Ready-made desktop pages fit a phone and say what the server really did; photos removed at the same moment keep the album record whole.
+- The list of saved voice recordings needs a sign-in or the agent's key, like the recordings themselves.
+- The app now gives its sign-in pass only to its own pages, and only they can ask it for something: an outside website shown
+  in the canvas gets no pass and no answer. The server's own event file counts how often one is shown, by its domain only.
+- Links to uploaded pictures and files carry the address people open the app on, also when the assistant made the upload.
+- A ready-made page that carries your own changes (an arranged desktop, a tool your agent improved) stays as it is
+  when an update brings a new version; unchanged pages go on being updated. The platform admin can list the pages
+  that were left alone.
+- Sign-in: the website preview, the page proxy, the checkpoints view and the agent's control page are used with the
+  normal sign-in (or the agent's key), and the preview follows its dev server's redirects inside the preview. The music
+  player, own playlists, songs put away, the DJ transition, finished and failed Suno songs and job status are used the
+  same way. Without a sign-in, the shared songs are listed and the newest is named, and the profile list gives names. A
+  sign-in that has just run out brings you back to the page you asked for (a framed page asks the app around it and
+  loads again); the player and the profile list renew it and ask once more. A test starts the app and holds the whole
+  list of what is public.
 
 ## [2026.9.29] - 2026-09-29
 

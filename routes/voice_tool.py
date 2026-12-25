@@ -30,7 +30,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, g, jsonify, request
 
 from services.paths import UPLOADS_DIR
 from services.safe_open import Anchored
@@ -99,9 +99,12 @@ def agent_voices():
             for e in cat if not e['usable']]
     from services.voice_tool_state import load_state
     st = load_state()
+    sticky = st.get('sticky')
+    if sticky and g.get('signed_out', False):   # app.py: the voice, not who asked for it, why or when
+        sticky = {k: sticky.get(k) for k in ('profile_id', 'provider', 'voice')}
     return jsonify({
         'default_voice': _profile_voice(),
-        'sticky': st.get('sticky'),
+        'sticky': sticky,
         'providers': cat,
         'cast': [{k: c[k] for k in ('name', 'aliases', 'voice', 'provider')}
                  for c in vm.cast_for(vm.agent_voice_catalog())],
@@ -127,13 +130,17 @@ def _encode_mp3(wav: bytes) -> bytes:
             pass
 
 
-def _story_links(filename: str) -> dict:
+LIST_LINK_TTL_S = 24 * 3600     # the links in GET /api/tts/stories: long enough to listen, not to keep
+
+
+def _story_links(filename: str, list_view: bool = False) -> dict:
     """The owner-shareable link for a saved story (SEC-062). `url` stays the bare path (back-compat);
     `signed_url` is the ABSOLUTE public link the agent texts to the owner. It reuses
     routes.static_files.agent_upload_url (the one signer, this instance's UPLOADS_SIGNING_KEY) and is
     signed whenever auth is required, because voice-stories/ is meant to be an always-private prefix.
     TTL: OVU_STORY_LINK_TTL_D days, default 29 (the signer's cap is 30): owners open texted links days
-    later. Never stored in the manifest (it expires); GET /api/tts/stories re-mints it each read."""
+    later. Never stored in the manifest (it expires); GET /api/tts/stories re-mints it each read: one day for the
+    list (list_view), the long one when a single story is asked for by its file name."""
     try:
         from routes.static_files import agent_upload_url, public_base_url
         from services import upload_links
@@ -142,6 +149,8 @@ def _story_links(filename: str) -> dict:
         except ValueError:
             days = 29.0
         ttl = max(60, min(int(days * 86400), upload_links.MAX_TTL_SECONDS - 3600))
+        if list_view:
+            ttl = min(ttl, LIST_LINK_TTL_S)
         return {'signed_url': agent_upload_url(f'{STORIES_DIR_NAME}/{filename}', ttl=ttl,
                                                always_sign=True, base_url=public_base_url()),
                 'signed_url_ttl_s': ttl}
@@ -244,9 +253,21 @@ def tts_story():
 
 @voice_tool_bp.route('/api/tts/stories', methods=['GET'])
 def tts_stories():
+    # PRIVATE: every row carries a signed address, and that opens the recording without a login. Under app.py's public-read
+    # /api/tts/ prefix, so it gates itself like /api/faces: signed-in user or the tenant's own agent key (2026-12-24).
+    from routes.canvas import _private_canvas_api_denied
+    denied = _private_canvas_api_denied('stories')
+    if denied:
+        return denied
     m = _load_manifest()
-    return jsonify({**m, 'stories': [{**e, **_story_links(e['filename'])} if e.get('filename') else e
-                                     for e in m.get('stories', [])]})
+    rows = m.get('stories', [])
+    one = (request.args.get('file') or '').strip()
+    if one:                                       # the link to send an owner again, who may open it days later
+        rows = [e for e in rows if e.get('filename') == one]
+        if not rows:
+            return jsonify({'error': f'no saved story named {one[:120]!r}'}), 404
+    return jsonify({**m, 'stories': [{**e, **_story_links(e['filename'], list_view=not one)} if e.get('filename') else e
+                                     for e in rows]})
 
 
 @voice_tool_bp.route('/api/tts/voice/stick', methods=['POST'])

@@ -26,6 +26,18 @@ def _pause(seconds):
     threading.Event().wait(seconds)
 
 
+def _posts(state, n, within=5.0):
+    """How many requests the host has written down, waiting until there are n, then half a second more for one too many. A call that
+    gives up on a busy host can end before that host's thread has run, so on a loaded machine a count read once can be too low."""
+    end = time.monotonic() + within
+    while len(state["posts"]) < n and time.monotonic() < end:
+        _pause(0.01)
+    end = time.monotonic() + 0.5
+    while len(state["posts"]) == n and time.monotonic() < end:
+        _pause(0.01)
+    return len(state["posts"])
+
+
 def _make_host(**cfg):
     """Start one fake stream host. cfg keys:
     voices, rate (None = no X-Sample-Rate), ctype (None = no Content-Type),
@@ -45,11 +57,13 @@ def _make_host(**cfg):
 
         def do_GET(self):
             state["health_gets"] += 1
-            if self.path != "/health":
+            path, _, query = self.path.partition("?")
+            if path != "/health":
                 self.send_response(404); self.send_header("Content-Length", "0"); self.end_headers(); return
             if c["health_delay"]:
                 _pause(c["health_delay"])
-            body = json.dumps({"ok": True, "model": "fake", "loaded": True, "voices": c["voices"]}).encode()
+            body = json.dumps({"ok": True, "model": "fake", "loaded": True, "voices": c["voices"],
+                               **({"voice_permitted": c["permitted"]} if query and "permitted" in c else {})}).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -275,7 +289,7 @@ def test_busy_first_host_fails_over_inside_budget(env):
     t = time.monotonic()
     _provider().generate_speech(LINE, voice="char-a")
     assert time.monotonic() - t < 1.5
-    assert len(slow_st["posts"]) == 1 and len(good_st["posts"]) == 1
+    assert _posts(slow_st, 1) == 1 and len(good_st["posts"]) == 1
     assert m._LAST["host"] == good
 
 
@@ -362,7 +376,7 @@ def test_wedged_host_costs_one_real_line_then_replies_go_straight_to_fallback(en
     assert base64.b64decode(out1) == b"RIFF-fallback-groq"
     assert 0.25 <= first < 1.5                         # paid the first-byte timeout, once
     assert m.is_demoted(url)
-    posts, gets = len(st["posts"]), st["health_gets"]
+    posts, gets = _posts(st, 1), st["health_gets"]
 
     t = time.monotonic()
     out2 = tts.generate_tts_b64(LINE, voice="char-a", tts_provider="qwen3-mlx", fallback_state={})
@@ -400,7 +414,7 @@ def test_demote_after_knob_counts_consecutive_no_audio_lines(env):
     with pytest.raises(TTSGenerationError):
         _provider().generate_speech(LINE, voice="char-a")
     assert m.is_demoted(url)
-    assert len(st["posts"]) == 2
+    assert _posts(st, 2) == 2
 
 
 def test_offpath_recheck_restores_the_host_only_after_it_speaks(env):
@@ -466,7 +480,7 @@ def test_demoted_host_is_skipped_and_second_host_serves_without_delay(env):
     t = time.monotonic()
     _provider().generate_speech(LINE, voice="char-a")
     assert time.monotonic() - t < 0.5
-    assert len(w_st["posts"]) == 1 and len(g_st["posts"]) == 2
+    assert _posts(w_st, 1) == 1 and len(g_st["posts"]) == 2
 
 
 # ── voice pre-check ──────────────────────────────────────────────────────────
@@ -477,6 +491,21 @@ def test_voice_missing_on_host_is_refused_without_a_post(env):
     url, st = host(voices=["char-b"])
     _urls(mp, (url, 2000))
     with pytest.raises(TTSVoiceNotFoundError):
+        _provider().generate_speech(LINE, voice="char-a")
+    assert st["posts"] == []
+
+
+@pytest.mark.parametrize("cfg, expected", [
+    ({"permitted": False}, "is not permitted for this tenant"),
+    ({"permitted": True}, "is not served by any reachable stream host"),
+    ({}, "is not served by any reachable stream host"),   # a host that does not know the question
+])
+def test_refused_voice_and_missing_voice_are_different_messages(env, cfg, expected):
+    from tts_providers.base_provider import TTSVoiceNotFoundError
+    mp, host = env
+    url, st = host(voices=["char-b"], **cfg)
+    _urls(mp, (url, 2000))
+    with pytest.raises(TTSVoiceNotFoundError, match=expected):
         _provider().generate_speech(LINE, voice="char-a")
     assert st["posts"] == []
 

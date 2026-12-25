@@ -1,4 +1,4 @@
-# BHB Animated Characters Plugin
+# Animated Characters Plugin
 
 Animated character avatars from the **BigHead Billionaires** animated series for OpenVoiceUI.
 

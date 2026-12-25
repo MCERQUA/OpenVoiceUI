@@ -102,6 +102,10 @@
   function safePath(u) {
     return typeof u === 'string' && /^\/(?!\/)[^\s"'<>\\]*$/.test(u) ? u : null;
   }
+  /** Card thumbnails ask the server for a small WebP (~640px); the lightbox, the open-link and downloads keep the full file. */
+  function previewSrc(u) {
+    return typeof u === 'string' && u.indexOf('/uploads/') === 0 && u.indexOf('?') === -1 ? u + '?w=640' : u;
+  }
   function has(list, x) { return (list || []).indexOf(x) !== -1; }
   function plural(n, one, many) { return n + ' ' + (n === 1 ? one : (many || one + 's')); }
 
@@ -405,6 +409,11 @@
     return '<div class="jbs-card jbs-empty">' + svg(icon) + '<div class="jbs-empty__title">' + esc(title) + '</div>' +
       (note ? '<div class="jbs-empty__note">' + esc(note) + '</div>' : '') + (action || '') + '</div>';
   }
+  /** A picture that did not go up is kept; `id` '' is the new-post form. */
+  function retryHtml(id) {
+    return '<button type="button" class="jbs-btn jbs-btn--ghost" data-jbs-retry="' + (id || 'compose') + '">Try the same file again</button>';
+  }
+
   function noteHtml(text, kind) {
     return '<div class="jbs-note' + (kind ? ' jbs-note--' + kind : '') + '" role="' + (kind === 'bad' ? 'alert' : 'status') +
       '">' + svg(kind === 'bad' || kind === 'warn' ? 'alert' : 'clock') + '<span>' + esc(text) + '</span></div>';
@@ -435,7 +444,7 @@
         more + '</div>';
     }
     return '<div class="jbs-media"><a class="jbs-media__open" href="' + esc(m.src) + '" target="_blank" rel="noopener" aria-label="Open the picture full size">' +
-      '<img src="' + esc(m.src) + '" alt="' + esc(m.alt || ('Picture for ' + card.title)) + '" loading="lazy" decoding="async"></a>' +
+      '<img src="' + esc(previewSrc(m.src)) + '" alt="' + esc(m.alt || ('Picture for ' + card.title)) + '" loading="lazy" decoding="async"></a>' +
       more + '</div>';
   }
 
@@ -639,6 +648,12 @@
     return 'This post is already with the scheduler, so its date cannot change here. Reuse, remix or repost it to make another.';
   }
 
+  /** Someone on the manager side sees no Approve button: say who approves, and what this person can do meanwhile. */
+  function whoApproves(card, verbs) {
+    if (card.role !== 'team' || card.state !== 'awaiting_approval' || has(verbs, 'approve')) return '';
+    return has(verbs, 'changes') ? 'The owner approves this post. You can ask for changes.' : 'The owner approves this post.';
+  }
+
   function actionsHtml(card, U) {
     if (U.form) return '';
     var verbs = verbsFor(card), id = esc(card.id), busy = U.busy, h = [];
@@ -664,8 +679,9 @@
     if (has(verbs, 'remix')) h.push(btn('remix', 'ghost', 'edit', 'Remix with your agent', 'Asking'));
     if (has(verbs, 'repeat')) h.push(btn('repeat', 'ghost', 'refresh', 'Repeat this post', 'Repeat this post'));
     if (!h.length) return '';
-    var why = whyLimited(card, verbs);
-    return '<div class="jbs-actions">' + h.join('') + '</div>' + (why ? '<p class="jbs-hint" data-jbs-why>' + esc(why) + '</p>' : '');
+    var why = whyLimited(card, verbs), who = whoApproves(card, verbs);
+    return '<div class="jbs-actions">' + h.join('') + '</div>' + (who ? '<p class="jbs-hint" data-jbs-who>' + esc(who) + '</p>' : '') +
+      (why ? '<p class="jbs-hint" data-jbs-why>' + esc(why) + '</p>' : '');
   }
 
   function threadHtml(card, U, now) {
@@ -706,7 +722,8 @@
     var id = esc(card.id);
     var badges = stagePill(card) + (card.version && card.version > 1 ? pillHtml('neutral', 'Version ' + card.version) : '') +
       (card.readOnly ? pillHtml('neutral', 'View only') : '');
-    var msg = U.fail ? noteHtml(U.fail, 'bad') : (U.notice ? noteHtml(U.notice, 'ok') : '');
+    var msg = U.fail ? noteHtml(U.fail, 'bad') + (U.unsent && U.unsent.why === U.fail ? retryHtml(id) : '')
+      : (U.notice ? noteHtml(U.notice, 'ok') : '');
     var gone = card.state === 'expired' ? noteHtml('This post was not posted. Its must-go-out-by date' + (card.postBy ? ' (' + dayLabel(card.postBy, now) + ')' : '') +
       ' passed before it was approved, so nothing was sent. ' + (has(verbsFor(card), 'schedule') ? 'Pick a new date to bring it back, or take it out.' : 'Ask the team for a new date.'), 'bad') : '';
     var pastDate = card.state !== 'expired' && card.scheduledAt && has(PRE_PUBLISH, card.state) && new Date(card.scheduledAt) < (now || new Date())
@@ -857,7 +874,7 @@
       '<textarea id="jbs-c-caption" name="caption" rows="6" maxlength="60000" placeholder="What should the post say?"></textarea>' +
       '</div><div class="jbs-compose__side">' +
       '<div class="jbs-label">Picture</div>' + media +
-      (C.uploadFail ? noteHtml(C.uploadFail, 'bad') : '') +
+      (C.uploadFail ? noteHtml(C.uploadFail, 'bad') + (C.unsent ? retryHtml('') : '') : '') +
       '<fieldset class="jbs-kinds"><legend>Where</legend>' + where + '</fieldset>' +
       (fbOff ? '<p class="jbs-hint">Facebook is not connected yet. You can plan the post now; it waits here until Facebook is connected.</p>' : '') +
       '<p class="jbs-hint">More platforms show here as they are connected.</p>' +
@@ -886,12 +903,12 @@
     plats.forEach(function (p) {
       var names = ch.byPlatform[p];
       rows.push('<li><b>' + esc(PLATFORM[p]) + '</b>' + (names ? pillHtml('ok', 'Connected') + '<span>' + esc(names.join(', ')) + '</span>'
-        : !ch.known ? pillHtml('neutral', 'Not checked') + '<span>We could not check this just now.</span>'
+        : !ch.known ? pillHtml('neutral', ch.asked ? 'Not checked' : 'Checking') + '<span>' + (ch.asked ? 'We could not check this just now.' : 'Looking now.') + '</span>'
           : pillHtml('neutral', 'Not connected yet') + '<span>Posts wait here until it is connected.</span>') + '</li>');
     });
     var pz = (S.cal.data && S.cal.data.postiz_items) || {};
     var checked = pz.as_of || pz.synced_at;
-    var sync = pz.state === 'connected' ? 'In step with your scheduler' + (checked ? ', last checked ' + timeLabel(checked) : '') + '.'
+    var sync = !S.cal.loaded ? 'Looking for your scheduler…' : S.cal.fail ? 'We could not read your scheduler just now.' : pz.state === 'connected' ? 'In step with your scheduler' + (checked ? ', last checked ' + timeLabel(checked) : '') + '.'
       : pz.state === 'not_synced' ? 'Your account is linked, but its calendar has not been read yet. This calendar shows the posts planned here.'
         : pz.state === 'unknown' ? 'We could not read your scheduler just now. This calendar shows the posts planned here.'
           : 'Your scheduler is not connected yet. This calendar shows the posts planned here.';
@@ -922,12 +939,14 @@
       days.map(function (d) {
         var k = ymd(d), list = items[k] || [];
         var cls = 'jbs-day' + (cal.span === 'month' && d.getMonth() !== month ? ' is-out' : '') + (k === today ? ' is-today' : '') + (k === cal.sel ? ' is-sel' : '');
-        var label = d.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' }) + ', ' + (list.length ? plural(list.length, 'post') : 'no posts');
+        var label = d.toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric' }) + ', ' + (list.length ? plural(list.length, 'post') : !cal.loaded ? 'still loading' : cal.fail ? 'not read' : 'no posts');
         return '<button type="button" class="' + cls + '" data-jbs-day="' + k + '" aria-pressed="' + (k === cal.sel) + '" aria-label="' + esc(label) + '">' +
           '<span class="jbs-day__n">' + d.getDate() + '</span>' +
           (list.length ? '<span class="jbs-day__count" aria-hidden="true">' + list.length + '</span>' : '') +
-          '<span class="jbs-day__items" aria-hidden="true">' + list.slice(0, max).map(function (it) {
-            return '<span class="jbs-ev jbs-ev--' + stageKind(it.state) + '"><b>' + esc(hourLabel(it.at)) + '</b> ' + esc(it.title) + '</span>';
+          '<span class="jbs-day__items">' + list.slice(0, max).map(function (it) {
+            // a line for one of our own posts opens that post's card (the same card Approvals draws, same role gating)
+            var openAttrs = it.source === 'post' ? ' role="button" tabindex="0" data-jbs-evpick="' + esc(it.id) + '" data-jbs-evday="' + k + '" aria-label="' + esc('Open post: ' + it.title) + '"' : ' aria-hidden="true"';
+            return '<span class="jbs-ev jbs-ev--' + stageKind(it.state) + '"' + openAttrs + '><b>' + esc(hourLabel(it.at)) + '</b> ' + esc(it.title) + '</span>';
           }).join('') + (list.length > max ? '<span class="jbs-ev jbs-ev--more">' + (list.length - max) + ' more</span>' : '') + '</span></button>';
       }).join('') + '</div>';
     var selDate = fromYmd(cal.sel) || now, sel = items[cal.sel] || [];
@@ -944,7 +963,7 @@
         (!mine && it.url ? '<a class="jbs-btn jbs-btn--ghost" href="' + esc(it.url) + '" target="_blank" rel="noopener noreferrer">See the post</a>' : '') +
         (mine ? '<button type="button" class="jbs-btn jbs-btn--ghost" data-jbs-pick="' + esc(it.id) + '" aria-expanded="' + open + '">' + (open ? 'Close' : 'Open') + '</button>' : '') +
         '</div>' + (open && mine ? (card ? cardHtml(card, S.ui[card.id], now) : noteHtml('This post could not be opened. Refresh and try again.', 'warn')) : '') + '</li>';
-    }).join('') + '</ul>' : '<p class="jbs-agenda__none">Nothing is planned for this day.</p>';
+    }).join('') + '</ul>' : '<p class="jbs-agenda__none">' + (!cal.loaded ? 'Getting your posts…' : cal.fail ? 'The posts for this day could not be read.' : 'Nothing is planned for this day.') + '</p>';
     var agenda = '<section class="jbs-card jbs-agenda" aria-label="Posts on ' + esc(selTitle) + '"><header class="jbs-agenda__head"><h3>' + esc(selTitle) + '</h3>' + plan + '</header>' + rows + '</section>';
     return bar + fail + grid + agenda + connHtml(S);
   }
@@ -1033,7 +1052,14 @@
         var fd = new global.FormData();
         fd.append('file', file, file.name);
         var f = fetchImpl || (typeof global.authFetch === 'function' ? global.authFetch : global.fetch);
-        return f('/api/upload', { method: 'POST', body: fd, credentials: 'same-origin' }).then(function (resp) {
+        // Refused for a reason a pause can cure (sign-in being renewed, a limit, no room): try again by itself.
+        function send(tries) {
+          return f('/api/upload', { method: 'POST', body: fd, credentials: 'same-origin' }).then(function (resp) {
+            if ([401, 429, 507].indexOf(resp.status) < 0 || tries >= 2) return resp;
+            return new Promise(function (go) { global.setTimeout(go, [5000, 15000][tries]); }).then(function () { return send(tries + 1); });
+          });
+        }
+        return send(0).then(function (resp) {
           return resp.text().then(function (text) {
             var data = {};
             try { data = text ? JSON.parse(text) : {}; } catch (e) { data = {}; }
@@ -1102,7 +1128,7 @@
     if (f === 'approve') {
       var pv = c.preview || {}, per = pv.per_platform || {};
       var copies = Object.keys(per).map(function (k) { var t = per[k] && (per[k].raw_text || [per[k].hook, per[k].copy].filter(Boolean).join('\n\n')); return t ? '<p class="jbs-caption"><strong>' + esc(PLATFORM[k] || k) + '</strong><br>' + esc(t) + '</p>' : ''; }).join('');
-      var pics = (pv.media || []).map(function (m) { return m.src && /^\/|^https?:/.test(m.src) ? '<img class="jbs-series__pic" alt="" src="' + esc(m.src) + '">' : ''; }).join('');
+      var pics = (pv.media || []).map(function (m) { return m.src && /^\/|^https?:/.test(m.src) ? '<img class="jbs-series__pic" alt="" src="' + esc(previewSrc(m.src)) + '">' : ''; }).join('');
       form = '<div class="jbs-form" data-jbs-spreview="' + id + '"><div class="jbs-label">This is exactly what will repeat</div>' +
         '<p class="jbs-caption">' + esc(pv.caption || '') + '</p>' + copies + pics +
         ((pv.hashtags || []).length ? '<p class="jbs-hint">' + esc(pv.hashtags.join(' ')) + '</p>' : '') + (pv.link ? '<p class="jbs-hint">' + esc(pv.link) + '</p>' : '') +
@@ -1179,9 +1205,9 @@
       return S.compose.open || Object.keys(S.ui).some(function (k) { return S.ui[k].busy || S.ui[k].form || S.ui[k].uploading; });
     }
     function loadChannels() {
-      if (!backend.integrations) return Promise.resolve();
-      return backend.integrations().then(function (raw) { S.channels = channelsOf(raw); },
-        function () { S.channels = { known: false, byPlatform: {} }; });
+      if (!backend.integrations) { S.channels.asked = true; return Promise.resolve(); }
+      return backend.integrations().then(function (raw) { S.channels = channelsOf(raw); S.channels.asked = true; },
+        function () { S.channels = { known: false, byPlatform: {}, asked: true }; });
     }
     function loadCalendar() {
       if (!backend.calendar) return Promise.resolve();
@@ -1335,9 +1361,9 @@
     function upload(file) {
       var C = S.compose;
       if (!C.open || C.uploading || !file) return Promise.resolve();
-      C.uploading = true; C.uploadFail = null; draw();
+      C.uploading = true; C.uploadFail = null; C.unsent = null; draw();
       return backend.upload(file).then(function (m) { C.uploading = false; C.media = m; draw(); },
-        function (err) { C.uploading = false; C.uploadFail = err.message; draw(); });
+        function (err) { C.uploading = false; C.uploadFail = err.message; C.unsent = { file: file }; draw(); });
     }
     /** A new picture for a post: on the server first (/api/upload), then attached as a new version. */
     function replacePicture(id, file) {
@@ -1347,7 +1373,12 @@
       return backend.upload(file).then(function (m) {
         u.uploading = false;
         return act(id, 'media', { media: m });
-      }, function (err) { u.uploading = false; u.fail = err.message; draw(); });
+      }, function (err) { u.uploading = false; u.fail = err.message; u.unsent = { file: file, why: err.message }; draw(); });
+    }
+    function retryUpload(id) {
+      if (id === 'compose') { var c = S.compose.unsent; return c ? upload(c.file) : Promise.resolve(); }
+      var n = ui(id).unsent;
+      return n ? replacePicture(id, n.file) : Promise.resolve();
     }
     function bulkApprove() {
       if (S.bulkBusy) return Promise.resolve();
@@ -1519,7 +1550,7 @@
     }
     return {
       state: S, load: load, poll: poll, act: act, openThread: openThread, create: create, upload: upload,
-      replacePicture: replacePicture, bulkApprove: bulkApprove, togglePause: togglePause, togglePractice: togglePractice, mintShare: mintShare,
+      replacePicture: replacePicture, retryUpload: retryUpload, bulkApprove: bulkApprove, togglePause: togglePause, togglePractice: togglePractice, mintShare: mintShare,
       slide: function (id, dir) { var u = ui(id), c = card(id); if (!c) return; u.slide = Math.min(Math.max((u.slide || 0) + dir, 0), c.media.length - 1); draw(); },
       copied: function (id) { ui(id).copied = true; draw(); },
       setMode: function (m) {
@@ -1559,6 +1590,7 @@
         });
       },
       calSelect: function (k) { S.cal.sel = k; S.cal.picked = null; draw(); },
+      calOpen: function (k, id) { S.cal.sel = k; S.cal.picked = id; draw(); },
       calPick: function (id) { S.cal.picked = S.cal.picked === id ? null : id; draw(); },
       openCompose: function (date) { S.compose = { open: true, date: date || '' }; S.flash = null; draw(); return loadChannels().then(draw); },
       closeCompose: function () { S.compose = { open: false }; draw(); },
@@ -1743,6 +1775,8 @@
     '.jbs-day__count{min-width:20px;height:20px;padding:0 6px;border-radius:var(--radius-pill);background:var(--accent-tint);color:var(--on-secondary-container);font-size:12px;font-weight:700;display:inline-flex;align-items:center;justify-content:center}',
     '.jbs-day__items{display:none;flex-direction:column;gap:3px;min-width:0}',
     '.jbs-ev{display:block;font-size:12px;line-height:1.35;padding:2px 6px;border-radius:4px;border-left:3px solid var(--outline);background:var(--surface-container-low);color:var(--on-surface);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
+    '.jbs-ev[data-jbs-evpick]{cursor:pointer;min-height:44px;display:flex;align-items:center;gap:4px}',
+    '.jbs-ev[data-jbs-evpick]:hover{filter:brightness(.96)}',
     '.jbs-ev b{font-weight:700;font-variant-numeric:tabular-nums}',
     '.jbs-ev--ok{border-left-color:var(--ok);background:var(--ok-bg)}.jbs-ev--warn{border-left-color:var(--warn);background:var(--warn-bg)}',
     '.jbs-ev--bad{border-left-color:var(--bad);background:var(--bad-bg)}.jbs-ev--info{border-left-color:var(--accent);background:var(--accent-tint)}',
@@ -1847,7 +1881,7 @@
     function cssId(id) { return global.CSS && global.CSS.escape ? global.CSS.escape(id) : id; }
     function focusIn(sel) { var f = el.querySelector(sel); if (f && f.focus) f.focus(); }
     el.addEventListener('click', function (e) {
-      var t = e.target.closest && e.target.closest('[data-jbs-view],[data-jbs-verb],[data-jbs-platform],[data-jbs-expand],[data-jbs-cancel],[data-jbs-thread],[data-jbs-refresh],[data-jbs-mode],[data-jbs-compose],[data-jbs-compose-close],[data-jbs-unpick],[data-jbs-cal],[data-jbs-span],[data-jbs-day],[data-jbs-pick],[data-jbs-slide],[data-jbs-bulk],[data-jbs-pause],[data-jbs-practice],[data-jbs-cleardate],[data-jbs-mint],[data-jbs-copy],[data-jbs-sact],[data-jbs-ssort],[data-jbs-sbulk]');
+      var t = e.target.closest && e.target.closest('[data-jbs-view],[data-jbs-verb],[data-jbs-platform],[data-jbs-expand],[data-jbs-cancel],[data-jbs-thread],[data-jbs-refresh],[data-jbs-mode],[data-jbs-compose],[data-jbs-compose-close],[data-jbs-unpick],[data-jbs-cal],[data-jbs-span],[data-jbs-evpick],[data-jbs-day],[data-jbs-pick],[data-jbs-slide],[data-jbs-bulk],[data-jbs-pause],[data-jbs-practice],[data-jbs-cleardate],[data-jbs-mint],[data-jbs-copy],[data-jbs-sact],[data-jbs-ssort],[data-jbs-sbulk],[data-jbs-retry]');
       if (!t || t === el || !el.contains(t)) return;
       var d = t.dataset;
       if (d.jbsSact) return d.jbsSact === 'reload' ? ctl.loadSeries() : ctl.seriesAct(d.jbsSid, d.jbsSact);
@@ -1865,10 +1899,17 @@
       if (d.jbsCal === 'today') return ctl.calToday();
       if (d.jbsCal) return ctl.calMove(d.jbsCal === 'next' ? 1 : -1);
       if (d.jbsSpan) return ctl.calSpan(d.jbsSpan);
+      if (d.jbsEvpick) {
+        ctl.calOpen(d.jbsEvday, d.jbsEvpick);
+        var opened = el.querySelector('[data-jbs-card="' + cssId(d.jbsEvpick) + '"]');
+        if (opened && opened.scrollIntoView) opened.scrollIntoView({ block: 'start', behavior: 'auto' });
+        return;
+      }
       if (d.jbsDay) return ctl.calSelect(d.jbsDay);
       if (d.jbsPick) return ctl.calPick(d.jbsPick);
       if (d.jbsSlide) return ctl.slide(d.jbsSlide, +d.jbsDir || 1);
       if (d.jbsBulk) return ctl.bulkApprove();
+      if (d.jbsRetry) return ctl.retryUpload(d.jbsRetry);
       if (d.jbsCleardate) return ctl.act(d.jbsCleardate, 'cleardate');
       if (d.jbsPause) return ctl.togglePause(d.jbsPause === 'pause' || d.jbsPause === 'resume' ? d.jbsPause : undefined);
       if (d.jbsPractice) return ctl.togglePractice();
@@ -1896,6 +1937,7 @@
     el.addEventListener('keydown', function (e) {
       var step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[e.key];
       var t = e.target;
+      if ((e.key === 'Enter' || e.key === ' ') && t && t.getAttribute && t.getAttribute('data-jbs-evpick')) { e.preventDefault(); t.click(); return; }
       if (!step || !t || !t.getAttribute || !t.getAttribute('data-jbs-day')) return;
       var days = Array.prototype.slice.call(el.querySelectorAll('[data-jbs-day]'));
       var to = days[days.indexOf(t) + step];

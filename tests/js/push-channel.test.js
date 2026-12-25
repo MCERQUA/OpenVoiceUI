@@ -41,6 +41,16 @@ function switchModeBody(src) {
     return src.slice(start, end);
 }
 
+function clawdbotPlayNextBody(src) {
+    const playAudioAt = src.indexOf('playAudio(base64Audio,');
+    assert.ok(playAudioAt >= 0, 'app.js has no ClawdbotMode.playAudio()');
+    const pn = src.indexOf('async playNextAudio()', playAudioAt);
+    assert.ok(pn >= 0, 'app.js has no ClawdbotMode.playNextAudio()');
+    const stopAt = src.indexOf('stopAudio() {', pn);
+    assert.ok(stopAt > pn, 'app.js has no ClawdbotMode.stopAudio() after playNextAudio()');
+    return { pn, stopAt, body: src.slice(pn, stopAt) };
+}
+
 // ---- Part 2: the module ------------------------------------------------------
 function loadModule() {
     assert.ok(fs.existsSync(MOD), `missing ${path.relative(ROOT, MOD)}`);
@@ -104,7 +114,7 @@ function harness(m, extra = {}) {
 
     await test('the push channel does not depend on a voice-mode switch', () => {
         assert.doesNotMatch(switchModeBody(appSrc), /PushChannel|pushChannel/);
-        assert.match(appSrc, /import \{[^}]*PushChannel[^}]*\} from '\.\/core\/pushChannel\.js'/);
+        assert.match(appSrc, /import \{[^}]*PushChannel[^}]*\} from '\.\/core\/pushChannel\.js\?v=([2-9]|\d{2,})'/);   // raised with the file
     });
 
     await test('a frame on both sockets is handled once', () => {
@@ -127,8 +137,8 @@ function harness(m, extra = {}) {
         assert.match(handler, /this\.playAudio\(data\.audio/, 'push audio must use ClawdbotMode.playAudio');
         assert.doesNotMatch(handler, /new Audio\(|SpeechRecognition|\.recognition\b/,
             'push audio must not bypass the TTS queue or touch recognition');
-        const pn = appSrc.indexOf('async playNextAudio()', appSrc.indexOf('playAudio(base64Audio, format = \'wav\')'));
-        assert.match(appSrc.slice(pn, pn + 4000), /this\.callbacks\.onSpeaking\(\)/,
+        const { body: playNext } = clawdbotPlayNextBody(appSrc);
+        assert.match(playNext, /this\.callbacks\.onSpeaking\(\)/,
             'ClawdbotMode playback must fire onSpeaking');
         const cb = appSrc.indexOf('this.clawdbotMode.setCallbacks({');
         const speaking = appSrc.slice(cb, appSrc.indexOf('onListening:', cb));
@@ -150,10 +160,9 @@ function harness(m, extra = {}) {
         assert.match(g, /getDetector:\s*\(\)\s*=>\s*window\.wakeDetector/, 'must reuse the existing detector');
         assert.match(g, /inCall:[^\n]*_voiceActive/);
         assert.match(g, /pttActive:[^\n]*pttMode/);
-        const pn = appSrc.indexOf('async playNextAudio()', appSrc.indexOf("playAudio(base64Audio, format = 'wav')"));
-        assert.match(appSrc.slice(pn, pn + 5000), /Truly done[\s\S]{0,300}try \{[\s\S]{0,200}onListening\(\)[\s\S]{0,200}\} finally \{[\s\S]{0,240}_pushWake\?\.resume\(\)/,
+        const { pn, stopAt: sa, body: playNext } = clawdbotPlayNextBody(appSrc);
+        assert.match(playNext, /Truly done[\s\S]{0,300}try \{[\s\S]{0,200}onListening\(\)[\s\S]{0,200}\} finally \{[\s\S]{0,240}_pushWake\?\.resume\(\)/,
             'the drained queue must restore wake word even if onListening throws');
-        const sa = appSrc.indexOf('stopAudio() {', pn);
         assert.match(appSrc.slice(sa, appSrc.indexOf('base64ToBlob(', sa)), /_pushWake\?\.resume\(\)/,
             'stopAudio must restore wake word (HTMLAudio never fires onended after pause)');
         const sv = appSrc.indexOf('// Stop wake word detector before starting STT');
@@ -207,6 +216,64 @@ function harness(m, extra = {}) {
             h.setVisible(false);
             h.ch.reportVisibility();
             assert.deepStrictEqual(ws.sent[1], { type: 'visibility', visible: false });
+        });
+
+        // A locked phone slows the page's timers while its song goes on. The server's ping (every 25 s of
+        // quiet) must be enough to stay "the window that plays"; a paused or vanished one must not be.
+        await test('with the timers stopped, the answer to the keepalive still says what plays', async () => {
+            let playing = true;
+            const h = harness(m, { isPlaying: () => playing, setRepeat: () => () => {} });
+            h.setVisible(false);
+            h.ch.start(); await flush();
+            const ws = FakeWS.all[0];
+            ws.open();
+            ws.sent.length = 0;
+            ws.msg({ type: 'keepalive' });
+            ws.msg({ type: 'keepalive' });
+            const still = { type: 'visibility', visible: false, playing: true };
+            assert.deepStrictEqual(ws.sent, [still, still]);
+            playing = false;                                  // paused: the next answer says so
+            ws.msg({ type: 'keepalive' });
+            assert.deepStrictEqual(ws.sent[2], { type: 'visibility', visible: false });
+            ws.drop();                                        // gone: no ping reaches it, nothing is said
+            ws.msg({ type: 'keepalive' });
+            assert.strictEqual(ws.sent.length, 3);
+        });
+
+        await test('a window says when its player plays', async () => {
+            let playing = true;
+            const h = harness(m, { isPlaying: () => playing });
+            h.ch.start(); await flush();
+            const ws = FakeWS.all[0];
+            ws.open();
+            playing = false;
+            h.ch.reportVisibility();
+            assert.deepStrictEqual(ws.sent, [
+                { type: 'visibility', visible: true, playing: true }, { type: 'visibility', visible: true }]);
+            assert.match(initBody(appSrc), /isPlaying:\s*\(\)\s*=>\s*!!window\.musicPlayer\?\.isAudible\(\)/);
+            assert.match(initBody(appSrc),
+                /onLate:\s*\(\)\s*=>\s*ActionConsole\.addEntry\('system', 'A command arrived too late and was not run\.'\)/);
+        });
+
+        await test('a new connection measures the clocks again, and a dropped push is said', async () => {
+            const said = [];
+            const dropped = [];
+            const h = harness(m, { log: (line) => said.push(line), onLate: () => dropped.push(1) });
+            let server = 1000000;
+            h.clock.t = server * 1000;
+            h.ch.start(); await flush();
+            FakeWS.all[0].open();
+            FakeWS.all[0].msg({ type: 'push_ready', ts: server });
+            h.clock.t += 300000;                              // the phone's clock is set forward
+            assert.strictEqual(h.ch.isLate(server), true);
+            assert.strictEqual(said.filter((line) => /push dropped/.test(line)).length, 1);
+            assert.strictEqual(dropped.length, 1);
+            FakeWS.all[0].drop();
+            h.timers.shift().fn(); await flush();
+            FakeWS.all[1].open();
+            FakeWS.all[1].msg({ type: 'push_ready', ts: server });
+            assert.strictEqual(h.ch.isLate(server), false, 'a fresh push is still dropped');
+            assert.strictEqual(h.ch.isLate(server - 60), true, 'an old one must still be dropped');
         });
 
         await test('only proactive_message frames reach onPush', async () => {

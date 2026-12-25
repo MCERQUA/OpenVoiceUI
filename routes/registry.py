@@ -19,6 +19,11 @@ from flask import Blueprint, Response, jsonify, request
 
 registry_bp = Blueprint('registry', __name__)
 
+# The registry /checkpoints/snapshot publishes to (SEC-100). A self-hoster running a private
+# registry adds it here in their own fork.
+PINOKIO_REGISTRY = 'https://api.pinokio.co'
+ALLOWED_REGISTRIES = frozenset({PINOKIO_REGISTRY})
+
 
 @registry_bp.route('/registry/checkin')
 def registry_checkin():
@@ -166,22 +171,37 @@ def registry_checkin():
 
         var msgEl = document.getElementById('status-msg');
 
+        // Everything shown is set as text or as a link's address.
+        function part(tag, cls, text) {{
+            var e = document.createElement(tag);
+            if (cls) e.className = cls;
+            e.textContent = text;
+            return e;
+        }}
+
+        function show(parts) {{
+            msgEl.textContent = '';
+            parts.forEach(function(p) {{ msgEl.appendChild(p); }});
+        }}
+
+        function goBack(result, ms) {{
+            if (!cfg.returnUrl) return;
+            var sep = cfg.returnUrl.includes('?') ? '&' : '?';
+            setTimeout(function() {{ window.location.href = cfg.returnUrl + sep + result; }}, ms);
+        }}
+
         function showError(msg) {{
-            msgEl.innerHTML = '<span class="error">' + msg + '</span>';
-            if (cfg.returnUrl) {{
-                var sep = cfg.returnUrl.includes('?') ? '&' : '?';
-                setTimeout(function() {{
-                    window.location.href = cfg.returnUrl + sep + 'error=checkin_failed';
-                }}, 3000);
-            }}
+            show([part('span', 'error', msg)]);
+            goBack('error=checkin_failed', 3000);
         }}
 
         function showManualBtn() {{
             if (cfg.returnUrl) {{
-                msgEl.innerHTML = '<a href="' + cfg.returnUrl + '" class="checkin-btn">Complete Check-in on Pinokio</a>' +
-                    '<p class="hint">Click to confirm your install on the Pinokio community page.</p>';
+                var a = part('a', 'checkin-btn', 'Complete Check-in on Pinokio');
+                a.href = cfg.returnUrl;
+                show([a, part('p', 'hint', 'Click to confirm your install on the Pinokio community page.')]);
             }} else {{
-                msgEl.innerHTML = '<p class="hint">Check-in confirmed locally (no return URL).</p>';
+                show([part('p', 'hint', 'Check-in confirmed locally (no return URL).')]);
             }}
         }}
 
@@ -208,23 +228,14 @@ def registry_checkin():
                 var detail = (res.data && res.data.detail) || '';
                 var msg = 'Check-in failed: ' + err;
                 if (detail) msg += ' — ' + (typeof detail === 'object' ? JSON.stringify(detail) : detail);
-                showError(msg + '. Redirecting&hellip;');
-                if (cfg.returnUrl) {{
-                    var sep = cfg.returnUrl.includes('?') ? '&' : '?';
-                    setTimeout(function() {{
-                        window.location.href = cfg.returnUrl + sep + 'error=' + encodeURIComponent(err);
-                    }}, 5000);
-                }}
+                showError(msg + '. Redirecting\u2026');
                 return;
             }}
             var cpHash = (res.data.created && res.data.created.hash) || '';
-            msgEl.innerHTML = '<span style="color:#4ade80">&#10004; Check-in complete!</span><p class="hint">Redirecting back to Pinokio&hellip;</p>';
-            if (cfg.returnUrl) {{
-                var sep = cfg.returnUrl.includes('?') ? '&' : '?';
-                setTimeout(function() {{
-                    window.location.href = cfg.returnUrl + sep + 'ok=1' + (cpHash ? '&hash=' + encodeURIComponent(cpHash) : '');
-                }}, 1000);
-            }}
+            var done = part('span', '', '\u2714 Check-in complete!');
+            done.style.color = '#4ade80';
+            show([done, part('p', 'hint', 'Redirecting back to Pinokio\u2026')]);
+            goBack('ok=1' + (cpHash ? '&hash=' + encodeURIComponent(cpHash) : ''), 1000);
         }})
         .catch(function(e) {{
             showError('Network error: ' + e.message);
@@ -322,7 +333,11 @@ def checkpoints_snapshot():
     Creates a git snapshot of the app and publishes it to api.pinokio.co.
     """
     token    = request.headers.get('X-Registry-Token', '').strip()
-    registry = request.args.get('registry', 'https://api.pinokio.co').rstrip('/')
+    registry = request.args.get('registry', PINOKIO_REGISTRY).strip().rstrip('/')
+    # Only a registry named in ALLOWED_REGISTRIES is contacted.
+    if registry not in ALLOWED_REGISTRIES:
+        return jsonify({'ok': False, 'error': 'registry_not_allowed',
+                        'allowed': sorted(ALLOWED_REGISTRIES)}), 400
     publish  = request.args.get('publish', '0') == '1'
     repo_url = request.args.get('repo', 'https://github.com/MCERQUA/OpenVoiceUI')
     app_slug = request.args.get('app', 'github-com-mcerqua-openvoiceui')
@@ -372,11 +387,12 @@ def checkpoints_snapshot():
             },
             json=post_body,
             timeout=15,
+            allow_redirects=False,   # a redirect is a failure, never a second request elsewhere
         )
     except requests.RequestException as e:
         return jsonify({'ok': False, 'error': 'publish_failed', 'detail': str(e)}), 502
 
-    if not resp.ok:
+    if not resp.ok or resp.status_code >= 300:   # a 3xx is not a publish (redirects are not followed)
         try:
             detail = resp.json()
         except Exception:

@@ -4,14 +4,10 @@
    Every link is /pages/<file> on this business's own host, built ONLY by the adapter from a validated bare
    file name. Zero browser storage, zero hardcoded client names, zero hard-delete copy. */
 
-import { pageHead, block, pill, empty, esc, icon, note, demobar } from '../ui.js';
+import { couldNotLoad, pageHead, block, pill, empty, esc, icon, note, demobar } from '../ui.js';
+import { sayDay } from '../say.js';
 
-function formatShortDate(iso) {
-  if (!iso || typeof iso !== 'string') return '';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '';
-  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
-}
+const formatShortDate = iso => (typeof iso === 'string' ? sayDay(iso) : '');
 
 /** Pure filter helper used by both SSR/initial view render and live client-side filtering.
     Default mode ('featured'): shows ONLY starred + named, categorized (non-scratch) pages.
@@ -75,7 +71,7 @@ export function renderToolCard(t, { hidden = false } = {}) {
     <div class="tool-card__top">
       <div class="tool-card__icon" aria-hidden="true">${icon(ic)}</div>
       <div class="tool-card__badges">
-        ${pill(t.category_label || t.category || 'Uncategorized', t.is_scratch ? 'unknown' : 'info')}
+        ${pill(t.category_label || t.category || 'Other', t.is_scratch ? 'unknown' : 'info')}
         ${visibilityBadges(t)}
       </div>
       <button type="button" class="tool-card__star${t.starred ? ' is-starred' : ''}"
@@ -90,8 +86,7 @@ export function renderToolCard(t, { hidden = false } = {}) {
       <h3 class="tool-card__title">${esc(t.display_name)}</h3>
       <p class="tool-card__desc">${esc(t.description || 'Interactive page built for your business.')}</p>
       <div class="tool-card__meta">
-        <span>${esc(t.file)}</span>
-        ${updated ? `<span>· Updated ${esc(updated)}</span>` : ''}
+        ${updated ? `<span>Updated ${esc(updated)}</span>` : ''}
       </div>
     </button>
     <div class="tool-card__foot">
@@ -112,20 +107,19 @@ export function renderToolDetailPanel(t, { standalone = false, degraded = false,
   const visLabel = t.is_public ? 'Make Private' : 'Make Public';
   const visTitle = t.is_locked
     ? 'Locked by administrator — visibility cannot be changed here'
-    : (degraded ? 'Requires the updated Tools catalog API' : (t.is_public ? 'Switch this page to Private' : 'Switch this page to Public'));
+    : (degraded ? 'Not available here yet' : (t.is_public ? 'Switch this page to Private' : 'Switch this page to Public'));
   return `<section class="card tool-detail" data-tool-detail="${esc(t.slug)}" aria-label="Tool preview: ${esc(t.display_name)}">
     <div class="tool-detail__head">
       <div class="tool-detail__titles">
         <div class="tool-detail__badges">
-          ${pill(t.category_label || t.category || 'Uncategorized', t.is_scratch ? 'unknown' : 'info')}
+          ${pill(t.category_label || t.category || 'Other', t.is_scratch ? 'unknown' : 'info')}
           ${visibilityBadges(t)}
           ${t.starred ? `<span class="pill pill--blue" data-tool-star-pill="${esc(t.slug)}">${icon('star')}Starred</span>` : ''}
         </div>
         <h2 class="tool-detail__title">${esc(t.display_name)}</h2>
         ${t.description ? `<p class="tool-detail__desc">${esc(t.description)}</p>` : ''}
         <div class="tool-detail__meta">
-          <span>${esc(t.file)}</span>
-          ${updated ? `<span>· Updated ${esc(updated)}</span>` : ''}
+          ${updated ? `<span>Updated ${esc(updated)}</span>` : ''}
           ${!standalone ? `<span>· <a class="tool-detail__permalink" href="#/tools/${encodeURIComponent(t.slug)}">Direct link</a></span>` : ''}
         </div>
       </div>
@@ -156,7 +150,7 @@ export function renderToolDetailPanel(t, { standalone = false, degraded = false,
         data-tool-archive-open="${esc(t.slug)}"
         data-tool-archive-name="${esc(t.display_name)}"
         ${t.is_locked || degraded ? 'disabled' : ''}>
-        ${icon('archive')}Archive
+        ${icon('archive')}Put away
       </button>
     </div>
 
@@ -167,15 +161,14 @@ export function renderToolDetailPanel(t, { standalone = false, degraded = false,
 
     <div class="tool-preview" data-tool-preview-stage>
       <div class="tool-preview__bar">
-        <span class="tool-preview__label">${icon('web')}Live same-origin preview</span>
-        <span class="tool-preview__path">${esc(t.url)}</span>
+        <span class="tool-preview__label">${icon('web')}Preview</span>
         <button type="button" class="btn btn--ghost btn--sm tool-preview__size" data-tool-iframe-expand aria-pressed="false">
           ${icon('open_in_full')}Expand
         </button>
       </div>
       <div class="tool-preview__wrap">
         <div class="tool-preview__loading" data-tool-iframe-loading>
-          ${icon('hourglass_top')}<span>Loading live preview…</span>
+          ${icon('hourglass_top')}<span>Loading preview…</span>
         </div>
         <iframe class="tool-preview__frame"
           data-tool-iframe="${esc(t.slug)}"
@@ -201,18 +194,18 @@ export function renderArchiveModal() {
     <div class="tool-modal__panel card">
       <div class="tool-modal__head">
         <span class="tool-modal__icon">${icon('archive')}</span>
-        <h3 class="tool-modal__title" id="toolArchiveModalTitle">Archive this page?</h3>
+        <h3 class="tool-modal__title" id="toolArchiveModalTitle">Put this page away?</h3>
         <button type="button" class="iconbtn" data-tool-archive-cancel aria-label="Close modal">${icon('close')}</button>
       </div>
       <p class="tool-modal__body">
-        <strong id="toolArchiveTargetName">This page</strong> will be <strong>archived</strong> (moves file from <code>.html</code> to <code>.bak</code> on disk) and hidden from Your Tools.
-        Nothing is deleted — the <code>.bak</code> file remains on disk.
+        <strong id="toolArchiveTargetName">This page</strong> will be <strong>put away</strong> and hidden from Your Tools.
+        Nothing is deleted. Your agent can bring it back.
       </p>
       <div class="tool-modal__status" id="toolArchiveModalStatus" role="alert" aria-live="polite"></div>
       <div class="tool-modal__actions">
         <button type="button" class="btn btn--ghost" data-tool-archive-cancel>Cancel</button>
         <button type="button" class="btn btn--primary" id="toolArchiveConfirmBtn" data-tool-archive-confirm="">
-          ${icon('archive')}Archive page
+          ${icon('archive')}Put away
         </button>
       </div>
     </div>
@@ -224,14 +217,10 @@ function renderCatalogError(res) {
     return empty({
       icon: 'apps',
       title: 'No tools library available yet',
-      note: 'Custom tools and pages built for your business will appear here once enabled.'
+      note: 'Tools and pages made for your business will appear here.'
     });
   }
-  return empty({
-    icon: 'cloud_off',
-    title: "Can't show your tools right now",
-    note: 'Nothing is lost — try again in a minute.'
-  });
+  return couldNotLoad('your tools', { from: res });
 }
 
 async function fetchCatalog(api) {
@@ -239,7 +228,7 @@ async function fetchCatalog(api) {
   return api.get('tools.catalog');
 }
 
-function renderCatalogView({ res, api, defaultMode = 'featured', title = 'Your Tools', sub = 'Starred and categorized business tools with live preview.' }) {
+function renderCatalogView({ res, api, defaultMode = 'featured', title = 'Your Tools', sub = 'Your own pages and calculators.' }) {
   const head = pageHead({ eyebrow: 'Your Tools', title, sub });
   if (!res || !res.ok || !res.data) {
     return `${head}${block({ body: renderCatalogError(res) })}`;
@@ -257,7 +246,7 @@ function renderCatalogView({ res, api, defaultMode = 'featured', title = 'Your T
 
   const banners = [
     isSample ? demobar('Sample data — showing demo tools. Visibility, star, and archive changes save only on a live business hub.') : '',
-    data.degraded ? note(data.degraded_reason || 'Basic catalog mode — visibility, star, and archive controls require the updated Tools catalog endpoint.', 'warn') : ''
+    data.degraded ? note('You can open your pages here. Starring, hiding and putting away are not available yet.', 'warn') : ''
   ].filter(Boolean).join('');
 
   if (!pages.length) {
@@ -265,7 +254,7 @@ function renderCatalogView({ res, api, defaultMode = 'featured', title = 'Your T
       body: empty({
         icon: 'apps',
         title: 'No tools yet',
-        note: 'Custom calculators, estimators, and pages built for your business will appear here.'
+        note: 'Calculators and pages made for your business will appear here.'
       })
     })}`;
   }
@@ -296,13 +285,13 @@ function renderCatalogView({ res, api, defaultMode = 'featured', title = 'Your T
       </div>
       <label class="content-search tools-search">
         ${icon('search')}
-        <input type="search" data-tools-search placeholder="Search all tools & pages…" aria-label="Search all tools and pages" autocomplete="off">
+        <input type="search" data-tools-search placeholder="Search your tools…" aria-label="Search all tools and pages" autocomplete="off">
       </label>
     </div>
 
     <div class="tools-hint" id="toolsScratchHint"${scratchHiddenCount > 0 ? '' : ' hidden'}>
       ${icon('filter_list')}
-      <span id="toolsScratchHintText">Showing starred and categorized tools. ${esc(scratchHiddenCount)} scratch ${scratchHiddenCount === 1 ? 'page is' : 'pages are'} hidden — search or click <strong>All</strong> to view them.</span>
+      <span id="toolsScratchHintText">Showing your main tools. ${esc(scratchHiddenCount)} ${scratchHiddenCount === 1 ? 'draft is' : 'drafts are'} hidden — search or tap <strong>All</strong> to see them.</span>
     </div>
 
     <div class="tools-grid" id="toolsGrid">
@@ -327,7 +316,7 @@ export async function index({ api }) {
   return renderCatalogView({
     res, api, defaultMode: 'featured',
     title: 'Your Tools',
-    sub: 'Starred and categorized business tools. Click any card for a live preview.'
+    sub: 'Your own pages and calculators. Tap one to look at it.'
   });
 }
 
@@ -336,7 +325,7 @@ export async function starred({ api }) {
   return renderCatalogView({
     res, api, defaultMode: 'starred',
     title: 'Starred Tools',
-    sub: 'Your pinned calculators, estimators, and frequently used business pages.'
+    sub: 'The pages you starred.'
   });
 }
 
@@ -345,7 +334,7 @@ export async function all({ api }) {
   return renderCatalogView({
     res, api, defaultMode: 'all',
     title: 'All Pages',
-    sub: 'Every tool and canvas page in this workspace, including scratch pages.'
+    sub: 'Every page made for your business, drafts included.'
   });
 }
 
@@ -368,7 +357,7 @@ export async function page({ api, page: p }) {
       body: empty({
         icon: 'apps',
         title: 'This tool page was not found',
-        note: 'It may have been archived or renamed. Browse Your Tools to see active pages.'
+        note: 'It may have been put away or renamed. Look in Your Tools.'
       })
     })}`;
   }
@@ -376,10 +365,10 @@ export async function page({ api, page: p }) {
   return `${pageHead({
     eyebrow: 'Your Tools',
     title: found.display_name,
-    sub: found.description || 'Live preview and controls for this business page.'
+    sub: found.description || 'Look at this page, open it or put it away.'
   })}
   ${isSample ? demobar('Sample data — showing demo tool. Owner actions save only on a live business hub.') : ''}
-  ${res.data.degraded ? note(res.data.degraded_reason || 'Basic catalog mode.', 'warn') : ''}
+  ${res.data.degraded ? note('Starring, hiding and putting away are not available yet.', 'warn') : ''}
   <div class="tools-root" data-tools-root data-tools-standalone="1" data-tools-degraded="${res.data.degraded ? '1' : '0'}">
     ${renderToolDetailPanel(found, { standalone: true, degraded: Boolean(res.data.degraded), isLive: api.isLive })}
   </div>

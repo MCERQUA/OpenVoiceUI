@@ -200,7 +200,7 @@ def test_agent_drafts_owner_approves_and_the_verdict_is_derived_from_the_timelin
     assert a.team('GET', f'{S}/posts?view=waiting').get_json()['counts']['waiting'] == 1       # team waits
     r = _approve(a, p)
     assert r.status_code == 200, r.get_json()
-    assert r.get_json()['state'] == 'approved' and 'publisher is off' in r.get_json()['next_step']
+    assert r.get_json()['state'] == 'approved' and 'post it yourself' in r.get_json()['next_step']
     full = _get(a, p['id'])
     assert full['verdict']['verdict'] == 'OWNER-APPROVED'
     types = [e['type'] for e in a.owner('GET', f'{S}/posts/{p["id"]}/timeline').get_json()['events']]
@@ -1582,5 +1582,18 @@ def test_series_a_delegates_approval_keeps_the_delegate_and_who_they_acted_for(t
         a0 = full['approvals'][0]
         assert a0['role'] == 'delegate' and a0['on_behalf_of'] and a0['by'] == 'clerk:' + TEAM['tenant-a']
         assert full['verdict']['verdict'] == 'OWNER-APPROVED'
+    finally:
+        c.close()
+
+
+def test_overview_simple_setting_default_off_per_business_and_owner_settable(tmp_path, platform, clerk):  # noqa: F811
+    c = SocContainer('initech', tmp_path / 'c', platform, clerk)
+    try:
+        c.owner('POST', f'{B}/packs/social/enable', json={})
+        assert c.owner('GET', f'{S}/settings').get_json()['overview_simple'] is False            # default OFF for everyone
+        r = c.owner('PUT', f'{S}/settings', json={'overview_simple': 'yes'})
+        assert r.status_code == 422 and r.get_json()['code'] == 'bad_setting'                    # only a real boolean
+        r = c.owner('PUT', f'{S}/settings', json={'overview_simple': True})
+        assert r.status_code == 200 and r.get_json()['overview_simple'] is True
     finally:
         c.close()

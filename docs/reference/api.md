@@ -322,6 +322,7 @@ Update the canvas context (what page is currently displayed).
 | `page` | string | Page path (e.g. `/pages/dashboard.html`) |
 | `title` | string | Display title |
 | `content_summary` | string | Brief content summary for the agent |
+| `outside` | string | Sent instead of the fields above when an outside website is shown: its domain, or `unknown`. Only counted (`canvas_outside_page` in the server's event file), the context stays as it is |
 
 ### GET /api/canvas/context
 
@@ -358,7 +359,7 @@ Force-sync the manifest with the pages directory. Adds new pages and removes ent
 Manage individual page metadata.
 
 - **GET** -- Return full metadata for a page.
-- **PATCH** -- Update metadata fields: `display_name`, `description`, `category`, `tags`, `starred`, `is_public`, `is_locked`, `icon`. Publishing (`is_public: true`) is self-service for the tenant agent on an unlocked page. Error bodies carry a `code` that names the real cause: `page_locked` (403 — admin lock; no credential opens it, ask an admin), `page_lock_unset` (403 — entry has no `is_locked` key, registered outside the app, treated as locked until an admin sets it), `admin_only` (403 — only an admin may change `is_locked`), `publish_cooldown` (429 — within 30 s of creation, `retry_after_seconds` given), `created_unverifiable` (409), `page_not_found` (404 — with `file_on_disk`). `<page_id>.html` is accepted as an alias of `<page_id>`. If the file exists in `canvas-pages/` but has no manifest entry yet, the route discovers it before judging the request, so the first PATCH after writing a file never returns 404.
+- **PATCH** -- Update metadata fields: `display_name`, `description`, `category`, `tags`, `starred`, `is_public`, `is_locked`, `icon`, `style`, `deliver_to_owner`, `voice_aliases`. `is_public: false` is always applied, whatever else the request holds, so a request that is refused for another reason still makes the page private (the error body then carries `applied: ["is_public"]`). `is_public`, `is_locked` and `deliver_to_owner` take a JSON boolean only; `display_name`, `description`, `category`, `icon` and `style` take a string (`null` is refused); `voice_aliases` takes a list of strings. `deliver_to_owner: false` marks a page as not ready for the owner yet and stays with the page when its file is renamed without a content change; the agent key may set `false` only, `true` needs an admin (403 `admin_only`). Names a manifest entry carries but PATCH does not set (`filename`, `title`, `file`, `id`, `created`, `created_at`, `added`, `modified`, `last_modified`, `access_count`, `icon_gen_failed_at`, `visibility_changed_at`, `visibility_note`, `deliver_hold_sha256`) are skipped and listed in `ignored` on the 200 answer. Any other name (`unknown_field`; `fields` lists up to 20 names of 64 characters, `fields_total` the count), a wrong type (`invalid_type`) or a body that is not a JSON object (`bad_request`) gets a 400 and nothing else is saved. A refused request does not register a page that is not listed yet. A request with no body at all answers 200. Publishing (`is_public: true`) is self-service for the tenant agent on an unlocked page. Error bodies carry a `code` that names the real cause: `page_locked` (403 — admin lock; no credential opens it, ask an admin), `page_lock_unset` (403 — entry has no `is_locked` key, registered outside the app, treated as locked until an admin sets it), `admin_only` (403 — only an admin may change `is_locked`), `publish_cooldown` (429 — within 30 s of creation, `retry_after_seconds` given), `created_unverifiable` (409), `page_not_found` (404 — with `file_on_disk`). `<page_id>.html` is accepted as an alias of `<page_id>`. If the file exists in `canvas-pages/` but has no manifest entry yet, the route discovers it before judging the request, so the first PATCH after writing a file never returns 404.
 - **DELETE** -- Archive the page (renames file to `.bak`, removes from manifest).
 
 ### GET/POST/PATCH /api/canvas/manifest/category
@@ -557,6 +558,11 @@ Server-side music player state and library management. The server tracks playbac
 
 All-in-one music endpoint controlled by the `action` query parameter.
 
+When login is required (Clerk configured), only `list` (the shared `library` and `generated` lists)
+and `latest` answer without a sign-in, and they do not move the player. Every other action, and the
+list of an own playlist or of the songs put away, needs a signed-in session or the agent key
+(`X-Agent-Key`).
+
 **Query params:**
 
 | Param | Values | Description |
@@ -589,7 +595,8 @@ Signal that the current song is ending and pre-queue the next track (DJ transiti
 
 ### GET /api/music/transition
 
-Check if a DJ transition is pending.
+Check if a DJ transition is pending. Reading it uses it up. Needs a sign-in or the agent key, and so do
+`GET /api/music/playlists` and the two `order` reads.
 
 ### POST /api/music/upload
 
@@ -648,9 +655,9 @@ Generate songs using the Suno API. Generated songs are saved to the `generated_m
 Unified Suno endpoint. Action is specified via query param or POST body.
 
 When login is required (Clerk configured), only the read actions `list`, `list_jingles`,
-`jingle_styles`, `status` and `credits` are public on GET. Every other action spends Suno credits
-or changes state, and needs a signed-in session or the agent key (`X-Agent-Key`) on GET and POST
-alike.
+`jingle_styles` and `credits` are public on GET. Every other action spends Suno credits, changes
+state or reports on a job (`status`), and needs a signed-in session or the agent key (`X-Agent-Key`)
+on GET and POST alike.
 
 **Actions:**
 
@@ -689,6 +696,8 @@ alike.
 Webhook endpoint for sunoapi.org. Called when song generation completes. Verifies HMAC signature if `SUNO_WEBHOOK_SECRET` is configured.
 
 ### GET/POST /api/suno/completed
+
+Both need a sign-in or the agent key (`X-Agent-Key`), as `/api/suno/failed` does.
 
 - **GET** -- Returns completed songs waiting for frontend notification.
 - **POST** -- Clear specific song or all from the completed queue. Body: `{ "song_id": "..." }`
@@ -766,7 +775,8 @@ Agent profile management. Profiles control LLM provider, TTS voice, system promp
 
 ### GET /api/profiles
 
-List all profiles (summary) with the active profile ID.
+List all profiles (summary) with the active profile ID. Without a sign-in (Clerk configured) each
+profile is only its `id` and `name`.
 
 **Response:**
 
@@ -834,7 +844,7 @@ List all installed plugins with status.
   "plugins": [
     {
       "id": "bighead-avatar",
-      "name": "BigHead Avatar",
+      "name": "Character Avatar",
       "version": "1.0.0",
       "type": "face",
       "status": "active",
@@ -1000,6 +1010,20 @@ File upload and serving.
 
 Upload a file. Accepts multipart form with a `file` field. Files are saved with UUID filenames. Supports text extraction from PDF, DOCX, XLSX, and PPTX files. Max 100 MB.
 
+**Credential (when sign-in is configured):** a Clerk session (Bearer token or `__session` cookie), `X-Agent-Key`, or an
+upload grant. A served canvas page (and the app shell) sets the grant for a signed-in viewer as an HttpOnly cookie sent
+only to `/api/upload`, so a page's plain `fetch('/api/upload', ...)` keeps working after the 60 s token has run out.
+Without a sign-in configured nothing is asked.
+
+**Without a credential** the upload is limited in every mode: 25 MB a file, 100 MB a day per install, `Origin` or
+`Referer` must be this site, and none is taken that would leave less than 1 GB of disk free. `UPLOAD_POST_AUTH=log`
+(default) stores what passes and writes one line to `uploads/.upload-post-auth.jsonl` (time, mode, outcome, reason,
+limit, page, size; no file name or content). `UPLOAD_POST_AUTH=enforce` refuses it. To see what `enforce` would
+refuse, look for `"outcome": "let_through"` lines.
+
+**Refusals** are JSON with `error` (words for the person) and `code`: `auth_required` / `not_from_this_site` (401),
+`anon_too_large` (413), `anon_daily_limit` (429), `anon_disk_low` / `no_room` (507).
+
 **Response:**
 
 ```json
@@ -1158,6 +1182,11 @@ Return directories only (one level deep) for sidebar navigation. Query param: `?
 
 Read a text file's content (max 500 KB). Query param: `?path=Agent/MEMORY.md`
 
+### GET /api/workspace/read
+
+Same answer as above, always from the folder that `browse`, `PUT` and `DELETE` use. `GET /api/workspace/file`
+is answered by the code-workspace route, so anything that lists with `browse` should open files here.
+
 ### PUT /api/workspace/file
 
 Write content to a file in a writable workspace area.
@@ -1165,6 +1194,9 @@ Write content to a file in a writable workspace area.
 **Query param:** `?path=Uploads/notes.txt`
 
 **Request body:** `{ "content": "File content..." }`
+
+Optional `base_sha256` (the `sha256` returned by `read`): the save is refused with 409 `{"changed": true}` if the file is no
+longer that text.
 
 ### DELETE /api/workspace/file
 

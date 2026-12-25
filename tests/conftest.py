@@ -16,6 +16,16 @@ PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
+# Some test files import helpers, or each other, by bare name. Set here so that they import in any
+# selection of files, not only when an earlier file has added this folder.
+TESTS_DIR = os.path.dirname(os.path.abspath(__file__))
+if TESTS_DIR not in sys.path:
+    sys.path.insert(0, TESTS_DIR)
+
+# services.auth reads the sign-in settings once, at its first import. Imported here, before any test
+# sets a sign-in key, so that the result does not depend on which test file happens to import it first.
+import services.auth  # noqa: E402,F401
+
 
 @pytest.fixture(autouse=True)
 def _isolate_push_turn_hold():
@@ -38,6 +48,20 @@ def _isolate_push_turn_hold():
     yield
     with _pth._lock:
         _pth._turns.clear()
+
+
+@pytest.fixture(autouse=True)
+def _no_quick_cue_work(request, monkeypatch):
+    """A saved or uploaded song queues a cue sheet. Outside its own tests that would start the
+    real worker and write under the checkout's runtime/."""
+    if request.module.__name__.endswith('test_quick_cues'):
+        return
+    try:
+        from services import quick_cues
+    except Exception:
+        return
+    monkeypatch.setattr(quick_cues, '_enqueue', lambda *a: False)
+    monkeypatch.setattr(quick_cues, '_ask_for_full_sheet', lambda *a: None)
 
 
 @pytest.fixture(scope="session")

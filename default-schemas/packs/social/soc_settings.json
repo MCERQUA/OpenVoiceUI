@@ -79,6 +79,11 @@
       "type": "boolean",
       "label": "The owner may approve posts the owner made",
       "description": "Default false: creator and approver must differ. Set only by the platform admin (platform ruling 2026-12-07): true only for a business whose posts are the operator's own brand; client businesses stay false. A self-approval is marked self_approved in the approval and its activity row."
+    },
+    "overview_simple": {
+      "type": "boolean",
+      "label": "Simple Social Overview",
+      "description": "Default false. When true this business's Hub Social Overview hides the approval and schedule dials, the publishing cadence graph and the pipeline donut. Display only; changes no data."
     }
   }
 }

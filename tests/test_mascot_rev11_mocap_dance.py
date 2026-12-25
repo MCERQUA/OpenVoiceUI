@@ -32,10 +32,11 @@ HARNESS = REPO_ROOT / "tests" / "js" / "mascot-harness.mjs"
 NOTICE = MASCOT / "NOTICE-mocap.md"
 
 REV10_GLB_SIZE = 1653208
-MAX_ADDED_BYTES = 260_000
-# sha256 of the 71 nodes (name, translation, rotation, scale, children) of the rev10 GLB: the skeleton and rest pose the dances are baked on
-REV10_NODES_SHA256 = "07e18c627ef81ea36cb331bb32815472bfb811f3fdc2b05e22af10b3e6d85c96"
-DANCES = ("dance_hiphop", "dance_groove", "dance_goofy")
+MAX_ADDED_BYTES = 320_000      # three dances (rev11) + normal / roughness maps and baked occlusion (rev12)
+# sha256 of the 65 joints (translation, rotation, scale, parent) of the rev10 GLB: the skeleton and rest pose the dances are baked on.
+# The finger joints are compared without their lengths: rev13 has hands of a natural size, the clips only turn those joints.
+REV10_NODES_SHA256 = "58ed3c3834361bec3921223e0e5b50b6303b2102e541b67419894dd510b20286"
+DANCES = ("dance_hiphop", "dance_groove", "dance_goofy")      # the three takes of the first session: still in the file, retired
 JOINTS_65 = 65
 
 SCENARIOS = {
@@ -62,20 +63,6 @@ def _glb(path: pathlib.Path = GLB_PATH):
     off = 20 + jl
     bl = struct.unpack("<I", raw[off : off + 4])[0]
     return j, raw[off + 8 : off + 8 + bl]
-
-
-def _accessor(j, b, idx):
-    a = j["accessors"][idx]
-    bv = j["bufferViews"][a["bufferView"]]
-    assert "extensions" not in bv, "dance accessors are plain (not meshopt)"
-    n = {"SCALAR": 1, "VEC3": 3, "VEC4": 4}[a["type"]]
-    fmt, size = {5126: ("f", 4), 5122: ("h", 2)}[a["componentType"]]
-    off = bv.get("byteOffset", 0) + a.get("byteOffset", 0)
-    vals = struct.unpack("<" + fmt * (n * a["count"]), b[off : off + a["count"] * n * size])
-    rows = [list(vals[i * n : (i + 1) * n]) for i in range(a["count"])]
-    if a.get("normalized"):
-        rows = [[max(v / 32767.0, -1.0) for v in r] for r in rows]
-    return rows
 
 
 @functools.lru_cache(maxsize=None)
@@ -110,54 +97,8 @@ def _node(script: str) -> str:
     return res.stdout
 
 
-# ── the GLB ────────────────────────────────────────────────────────────────────────────────────────────────────────────
-def test_glb_has_the_captured_dances_on_the_unchanged_rev10_skeleton():
-    j, b = _glb()
-    # skeleton, rest pose, hierarchy: byte for byte what rev10 shipped
-    nodes = [[n.get("name"), n.get("translation"), n.get("rotation"), n.get("scale"), n.get("children")] for n in j["nodes"]]
-    assert len(nodes) == 71
-    assert hashlib.sha256(json.dumps(nodes, sort_keys=True).encode()).hexdigest() == REV10_NODES_SHA256
-    joint_names = [j["nodes"][i]["name"] for i in j["skins"][0]["joints"]]
-    assert len(joint_names) == JOINTS_65 and joint_names[0] == "Hips"
-
-    # 3 dances added to the 43 rev10 clips; nothing else removed
-    anims = {a["name"]: a for a in j["animations"]}
-    assert len(anims) == 46
-    for name in DANCES:
-        assert name in anims
-    for must in ("idle_breathe", "air_guitar", "spin", "juggle", "finger_guns", "proud", "tie_flip", "weight_shift", "walk"):
-        assert must in anims
-
-    for name in DANCES:
-        a = anims[name]
-        moving = 0
-        for ch in a["channels"]:
-            assert j["nodes"][ch["target"]["node"]]["name"] in joint_names
-            s = a["samplers"][ch["sampler"]]
-            t = _accessor(j, b, s["input"])
-            vals = _accessor(j, b, s["output"])
-            if len(vals) <= 2:
-                continue
-            moving += 1
-            # the loop closes on its own first pose, and the time axis starts at 0 and is increasing
-            assert t[0][0] == 0.0 and all(t[i][0] < t[i + 1][0] for i in range(len(t) - 1))
-            tol = 1e-3 if ch["target"]["path"] == "rotation" else 1e-4
-            assert max(abs(x - y) for x, y in zip(vals[0], vals[-1])) <= tol, f"{name}: loop does not close on {ch['target']}"
-        assert moving >= 15, f"{name}: only {moving} animated tracks"
-        duration = max(_accessor(j, b, a["samplers"][0]["input"]))[0]
-        assert 8.0 <= duration <= 15.0
-
-
-def test_glb_stays_loadable_by_three_lite_and_small():
-    j, _ = _glb()
-    assert "KHR_texture_basisu" not in (j.get("extensionsUsed") or []) + (j.get("extensionsRequired") or [])
-    assert {i["mimeType"] for i in j["images"]} == {"image/webp"}
-    assert set(j.get("extensionsUsed") or []) <= {"EXT_meshopt_compression", "KHR_materials_emissive_strength", "KHR_mesh_quantization"}
-    added = GLB_PATH.stat().st_size - REV10_GLB_SIZE
-    assert 0 < added <= MAX_ADDED_BYTES, f"the dances add {added} bytes"
-    # three-lite really parses it (GLTFLoader + meshopt, no KTX2 / basis loader involved) and sees the clips
-    out = _node(
-        f"""
+# the shipped GLB through the shipped loader (textures left out: no DOM here) -> `g`
+LOAD_GLB = f"""
 import * as T from 'file://{MASCOT}/three-lite.min.js';
 import fs from 'node:fs';
 const raw = fs.readFileSync('{GLB_PATH}');
@@ -172,9 +113,66 @@ buf.write('glTF', 0); buf.writeUInt32LE(2, 4); buf.writeUInt32LE(buf.length, 8);
 await T.MeshoptDecoder.ready;
 const l = new T.GLTFLoader(); l.setMeshoptDecoder(T.MeshoptDecoder);
 const g = await new Promise((res, rej) => l.parse(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength), '', res, rej));
-console.log(JSON.stringify(g.animations.filter((a) => a.name.startsWith('dance_')).map((a) => [a.name, +a.duration.toFixed(2)])), g.animations.length);
 """
-    )
+
+
+def _skeleton_sha(j):
+    parent = {c: i for i, n in enumerate(j["nodes"]) for c in n.get("children", [])}
+    r = lambda v: [round(x, 5) + 0.0 for x in v] if v else None
+    out = {}
+    for i in j["skins"][0]["joints"]:
+        n = j["nodes"][i]
+        finger = re.search(r"Hand(Thumb|Index|Middle|Ring|Pinky)\d", n["name"])
+        out[n["name"]] = [None if finger else r(n.get("translation")), r(n.get("rotation")), r(n.get("scale")), j["nodes"][parent[i]]["name"] if i in parent else None]
+    return hashlib.sha256(json.dumps(out, sort_keys=True).encode()).hexdigest()
+
+
+# ── the GLB ────────────────────────────────────────────────────────────────────────────────────────────────────────────
+def test_glb_has_the_captured_dances_on_the_unchanged_rev10_skeleton():
+    j, _ = _glb()
+    # skeleton, rest pose, hierarchy: byte for byte what rev10 shipped
+    assert _skeleton_sha(j) == REV10_NODES_SHA256
+    moved = json.loads(json.dumps(j))      # control: one bone a millimetre longer is noticed
+    next(n for n in moved["nodes"] if n["name"] == "LeftForeArm")["translation"][1] += 0.001
+    assert _skeleton_sha(moved) != REV10_NODES_SHA256
+    joint_names = [j["nodes"][i]["name"] for i in j["skins"][0]["joints"]]
+    assert len(joint_names) == JOINTS_65 and joint_names[0] == "Hips"
+
+    # 3 dances added to the 43 rev10 clips; nothing else removed
+    anims = {a["name"]: a for a in j["animations"]}
+    assert len(anims) == 46
+    for name in DANCES:
+        assert name in anims
+    for must in ("idle_breathe", "air_guitar", "spin", "juggle", "finger_guns", "proud", "tie_flip", "weight_shift", "walk"):
+        assert must in anims
+
+    for name in DANCES:
+        assert all(j["nodes"][ch["target"]["node"]]["name"] in joint_names for ch in anims[name]["channels"])
+    # read back through the shipped loader (rev12 packs the tracks with meshopt): every loop closes on its own first pose
+    rows = json.loads(_node(LOAD_GLB + """
+console.log(JSON.stringify(g.animations.filter((a) => a.name.startsWith('dance_')).map((a) => ({ name: a.name, duration: a.duration, tracks: a.tracks.map((t) => {
+  const n = t.getValueSize(), v = t.values, e = v.length - n, T = t.times; let gap = 0, up = T[0] === 0; for (let i = 0; i < n; i++) gap = Math.max(gap, Math.abs(v[i] - v[e + i])); for (let i = 1; i < T.length; i++) up = up && T[i] > T[i - 1];
+  return { name: t.name, keys: T.length, gap, up }; }) }))));
+"""))
+    assert {r["name"] for r in rows} == set(DANCES)
+    for r in rows:
+        moving = [t for t in r["tracks"] if t["keys"] > 2]
+        assert len(moving) >= 15, f"{r['name']}: only {len(moving)} animated tracks"
+        assert 8.0 <= r["duration"] <= 15.0
+        for t in moving:
+            assert t["up"], (r["name"], t["name"], "time axis")
+            assert t["gap"] <= (1e-3 if t["name"].endswith("quaternion") else 2e-4), f"{r['name']}: loop does not close on {t}"
+
+
+def test_glb_stays_loadable_by_three_lite_and_small():
+    j, _ = _glb()
+    assert "KHR_texture_basisu" not in (j.get("extensionsUsed") or []) + (j.get("extensionsRequired") or [])
+    assert {i["mimeType"] for i in j["images"]} == {"image/webp"}
+    assert set(j.get("extensionsUsed") or []) <= {"EXT_meshopt_compression", "KHR_materials_emissive_strength", "KHR_mesh_quantization"}
+    added = GLB_PATH.stat().st_size - REV10_GLB_SIZE
+    assert 0 < added <= MAX_ADDED_BYTES, f"the dances add {added} bytes"
+    # three-lite really parses it (GLTFLoader + meshopt, no KTX2 / basis loader involved) and sees the clips
+    out = _node(LOAD_GLB + "console.log(JSON.stringify(g.animations.filter((a) => a.name.startsWith('dance_')).map((a) => [a.name, +a.duration.toFixed(2)])), g.animations.length);")
     clips, count = out.strip().rsplit(" ", 1)
     assert int(count) == 46
     assert {c[0] for c in json.loads(clips)} == set(DANCES)
@@ -183,8 +181,9 @@ console.log(JSON.stringify(g.animations.filter((a) => a.name.startsWith('dance_'
 # ── not rigid, and the control that proves the check can fail ──────────────────────────────────────────────────────────
 @pytest.mark.parametrize("scenario", ["hiphop", "groove", "goofy", "chill"])
 def test_captured_dance_moves_the_whole_body(scenario):
-    r = _harness(str(DANCE_JS), scenario)
-    expect = {"hiphop": "dance_hiphop", "groove": "dance_groove", "goofy": "dance_goofy", "chill": "dance_groove"}[scenario]
+    expect = {"hiphop": "dance_hiphop_2", "groove": "dance_funk_1", "goofy": "dance_lock_1", "chill": "dance_slow_2"}[scenario]
+    # rev12: a recorded dance is one of many moves the director features; hold it here to measure it
+    r = _harness(str(DANCE_JS), scenario, json.dumps({"force": f"cap:{expect}"}))
     assert set(r["capture"]) == {expect}, r["capture"][:3]
     assert _verdict(r["metrics"]) == [], _verdict(r["metrics"])
 
@@ -199,32 +198,42 @@ def test_control_the_rev10_dance_is_rigid_and_fails_the_same_limits(scenario):
     assert any(x.startswith("spine_bend_range_deg") for x in bad) or any(x.startswith("hips_range_y_cm") for x in bad)
 
 
+def test_the_harness_refuses_the_retired_takes_as_the_engine_does():
+    for name in DANCES:
+        r = _harness(str(DANCE_JS), "groove", json.dumps({"force": f"cap:{name}", "lead": 0, "seconds": 6}))
+        assert name not in set(map(str, r["capture"])), name
+    r = _harness(str(DANCE_JS), "groove", json.dumps({"force": "cap:dance_jazz_1", "lead": 3, "seconds": 6}))
+    assert set(r["capture"]) == {"dance_jazz_1"}      # control: a dance he does do is taken the same way
+
+
 def test_no_second_pelvis_sway_on_top_of_a_captured_dance():
-    """while a captured dance plays at full weight the procedural body / arm layers write nothing (only the singing head lift may)"""
+    """while a recorded dance plays the director's own Pose is still: no second body, no arms on top of the recording"""
     out = _node(
         f"""
 import assert from 'node:assert/strict';
-import {{ MusicDance }} from 'file://{DANCE_JS}';
-globalThis.window = {{ __musicTelemetry: {{ active: true, track: 't.mp3', meta: {{ genre: 'Hip-Hop' }}, energy: 0.5, bpm: 96, isBeat: false, beatCount: 0, currentTime: 20, duration: 100 }} }};
-const run = (e, capture) => {{
-  const d = new MusicDance(); const calls = [];
-  const rig = {{ bones: new Proxy({{}}, {{ get: (_, k) => String(k) }}), oneShot: null, cap: {{ e }}, has: () => true, fits: () => true, play: () => 0,
-    setCapture: () => capture, rot: (b, ax, ang) => calls.push(b) }};
-  for (let i = 0; i < 40; i++) {{ d.step(0.033, false, rig); d.applyPose(rig, 'X', 'Y', 'Z'); }}
-  return calls;
-}};
-const body = new Set(['Hips', 'Spine', 'Spine1', 'Spine2', 'LeftUpLeg', 'RightUpLeg', 'LeftLeg', 'RightLeg', 'LeftFoot', 'RightFoot', 'LeftArm', 'RightArm', 'LeftForeArm', 'RightForeArm', 'LeftShoulder', 'RightShoulder']);
-const full = run(1, true).filter((b) => body.has(b));
-const fallback = run(0, false).filter((b) => body.has(b));
-assert.equal(full.length, 0, 'captured dance at full weight: procedural body writes ' + full.length);
-assert.ok(fallback.length > 100, 'fallback keeps the procedural layers: ' + fallback.length);
-const half = run(0.5, true).filter((b) => b === 'Hips').length;
-const none = run(0, true).filter((b) => b === 'Hips').length;
-assert.ok(half > 0 && half <= none, 'the procedural layer fades out with the capture, not before');
+import {{ Choreo }} from 'file://{MASCOT}/choreo.js';
+const N = (beat) => ({{ beat, tempo: 100, exact: false, energy: 0.8, kind: 'hook', next: '', toNext: 9, build: 0, lead: '', hit: 0, sing: false, left: 60, sec: 0, section: '', down: 0 }});
+const run = (name) => {{ const c = new Choreo(); c.force(name); let m = 0; for (let i = 0; i < 240; i++) {{ const P = c.step(1 / 30, N(i / 18), {{ feel: 'dance', slow: false, soft: false, word: 0, amp: 0, canCapture: () => true }}); if (i > 60) m = Math.max(m, Math.abs(P.px), Math.abs(P.py), P.L_w, P.R_w); }} return m; }};
+assert.ok(run('cap:dance_jazz_1') < 0.02, 'pose on top of a recording: ' + run('cap:dance_jazz_1'));
+assert.ok(run('stepTouch') > 0.05, 'control: a move of its own does move');
 console.log('PELVIS OK');
 """
     )
     assert "PELVIS OK" in out
+
+
+def test_the_engine_layer_leaves_a_recorded_dance_as_it_was_recorded():
+    """on the real skeleton: with the body layer (feet, hips, arms, spine) the joints stay where the recording puts them"""
+    names = ("Head", "Spine2", "LeftHand", "RightHand", "LeftForeArm", "RightForeArm", "Hips", "LeftFoot", "RightFoot")
+
+    def worst(force):
+        kw = {"force": force, "raw": True, "lead": 4, "seconds": 8}
+        a = _harness(str(DANCE_JS), "groove", json.dumps(kw))["pos"]
+        b = _harness(str(DANCE_JS), "groove", json.dumps({**kw, "bare": True}))["pos"]
+        return max(max(abs(x - y) for x, y in zip(p, q)) for n in names for p, q in zip(a[n], b[n])) * 100
+
+    assert worst("cap:dance_groove_1") < 6.5      # cm: at most the carried foot offset, nothing on arms or spine
+    assert worst("raise") > 20                  # control: a move of his own does change the joints
 
 
 # ── tempo, clip choice, fallbacks ──────────────────────────────────────────────────────────────────────────────────────
@@ -232,57 +241,66 @@ def test_tempo_matching_is_inside_a_natural_range_and_folds_octaves():
     out = _node(
         f"""
 import assert from 'node:assert/strict';
-import {{ captureRate }} from 'file://{DANCE_JS}';
-for (const clip of ['dance_hiphop', 'dance_groove', 'dance_goofy']) {{
-  for (let bpm = 50; bpm <= 200; bpm += 3) {{
-    const r = captureRate(clip, bpm, 'dance');
-    assert.ok(r >= 0.8 - 1e-9 && r <= 1.3 + 1e-9, clip + ' ' + bpm + ' -> ' + r);
-    const c = captureRate(clip, bpm, 'chill');
-    assert.ok(c >= 0.75 - 1e-9 && c <= 1.0 + 1e-9, 'chill ' + bpm + ' -> ' + c);
-  }}
+import {{ CLIPS, DANCES, dancesFor, tempoOf }} from 'file://{MASCOT}/dances.js';
+for (const clip of DANCES) for (let bpm = 50; bpm <= 200; bpm += 3) {{
+  const r = tempoOf(clip, bpm, 'dance'); assert.ok(r.rate >= 0.78 && r.rate <= 1.3, clip + ' ' + bpm + ' -> ' + r.rate);
+  if (r.fits) assert.ok(Math.abs(CLIPS[clip].bpm * r.rate - bpm * r.fold) < 1e-6, 'on the beat: ' + clip + ' ' + bpm);
+  const c = tempoOf(clip, bpm, 'chill').rate; assert.ok(c >= 0.75 && c <= 1.1, 'chill ' + bpm + ' -> ' + c);
 }}
-assert.ok(Math.abs(captureRate('dance_hiphop', 92, 'hiphop') - 0.92) < 1e-9);       // 92 bpm vs a cadence of 100
-assert.ok(Math.abs(captureRate('dance_hiphop', 180, 'hiphop') - 0.9) < 1e-9);       // double-time song: half-time dance, not 1.8x
-assert.ok(Math.abs(captureRate('dance_groove', 60, 'dance') - 1.2) < 1e-9);         // 60 bpm ballad-speed dance song: x2 folded
-assert.equal(captureRate('dance_groove', undefined, 'dance'), 1.0);                   // no tempo at all -> recorded speed
+const T = (bpm) => tempoOf('dance_jazz_1', bpm, 'dance');      // danced at 108
+assert.deepEqual(T(108), {{ rate: 1, fold: 1, fits: true }}); assert.equal(T(200).fold, 0.5); assert.equal(T(55).fold, 2);
+assert.equal(tempoOf('dance_jazz_1', undefined, 'dance').rate, 1);      // no tempo at all -> recorded speed
+assert.ok(!tempoOf('dance_hiphop_1', 97, 'dance').fits, 'too slow for this one: it is not offered');
+// whatever the tempo, there is a dance for a club song, and it is on the beat
+for (let bpm = 60; bpm <= 190; bpm++) for (const f of ['hiphop', 'dance']) assert.ok(dancesFor(f, .6, bpm, f).length >= 1, f + ' ' + bpm);
+assert.equal(dancesFor('dance', .2, 112, 'dance').length, 0, 'a quiet moment has no big dance'); assert.ok(dancesFor('dance', .2, 112, 'dance', true).every(([n]) => CLIPS[n].energy <= .32), 'nor under the words'); assert.equal(dancesFor('ballad', .7, 80, 'chill').length, 0);
 console.log('RATE OK');
 """
     )
     assert "RATE OK" in out
 
 
-def test_style_picks_the_clip_and_fallbacks_keep_the_old_layers():
+def test_recorded_dances_are_featured_by_feel_and_released_when_they_must_be():
     out = _node(
         f"""
 import assert from 'node:assert/strict';
 import {{ MusicDance }} from 'file://{DANCE_JS}';
-const T = (meta, bpm, energy, extra = {{}}) => ({{ active: true, track: meta.genre + '.mp3', meta, bass: .5, subBass: .5, lowMid: .3, mid: .3, highMid: .2, treble: .2, fullBass: .5, energy, isBeat: false, beatCount: 0, bpm, currentTime: 20, duration: 100, ...extra }});
-function drive(tel, {{ voice = false, accept = true, steps = 60, ret = null }} = {{}}) {{
+import {{ CLIPS }} from 'file://{MASCOT}/dances.js';
+const {{ FEEL }} = await import('file://{DANCE_JS.parent}/' + /choreo\.js\?v=\d+/.exec(await (await import('node:fs/promises')).readFile('{DANCE_JS}', 'utf8'))[0]);      // the very module he uses
+const T = (meta, bpm, energy, extra = {{}}) => ({{ active: true, track: meta.genre + '.mp3', meta, bass: .5, subBass: .5, lowMid: .3, mid: .3, highMid: .2, treble: .2, fullBass: .5, energy, isBeat: false, beatCount: 0, bpm, currentTime: 20, duration: 200, ...extra }});
+// the director picks by chance: every run of this test draws the same numbers, and the 'never' rules are tried on many draws
+let seed = 7; Math.random = () => {{ seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }};
+function drive(tel, {{ voice = false, accept = true, steps = 3600, has = () => true }} = {{}}) {{
   globalThis.window = {{ __musicTelemetry: tel }};
-  const d = new MusicDance(); const asked = []; const rots = [];
-  const rig = {{ bones: new Proxy({{}}, {{ get: (_, k) => String(k) }}), oneShot: null, cap: {{ e: ret === null ? (accept ? 1 : 0) : ret }}, has: () => true, fits: () => true,
-    play: () => 0, rot: (b) => rots.push(b), setCapture: (n, r) => {{ asked.push([n, r]); return !!n && accept; }} }};
-  for (let i = 0; i < steps; i++) {{ d.step(0.033, voice, rig); d.applyPose(rig, 'X', 'Y', 'Z'); }}
-  return {{ asked, rots, d }};
+  const d = new MusicDance(), asked = new Set(), moves = new Set(); let last = null, still = 0, run = 0;
+  const rig = {{ bones: {{}}, oneShot: null, cap: {{ e: 0 }}, has, fits: () => true, play: () => 0, rot() {{}}, setCapture: (n) => {{ last = n; if (n) asked.add(n); return !!n && accept; }} }};
+  for (let i = 0; i < steps; i++) {{ tel.currentTime = 20 + i / 30 % 150; d.step(1 / 30, voice, rig); moves.add(d.choreo.move); run = d.choreo.capture && !d.capture ? run + 1 / 30 : 0; still = Math.max(still, run); }}
+  return {{ asked, moves, last, d, still }};
 }}
-const last = (x) => x.asked[x.asked.length - 1];
-assert.equal(last(drive(T({{ genre: 'Hip-Hop' }}, 92, .5)))[0], 'dance_hiphop');
-assert.equal(last(drive(T({{ genre: 'Pop' }}, 112, .4)))[0], 'dance_groove');
-assert.equal(last(drive(T({{ genre: 'Electronic' }}, 126, .7)))[0], 'dance_goofy');
-assert.equal(last(drive(T({{ genre: 'Jazz' }}, 84, .3)))[0], 'dance_groove');
-// guitar: no captured dance, the air_guitar clip + strumming layers stay
-const g = drive(T({{ genre: 'Rock', description: 'acoustic guitar' }}, 100, .45), {{ ret: 0 }});
-assert.equal(last(g)[0], ''); assert.ok(g.rots.includes('RightForeArm') || g.rots.includes('LeftArm'));
-// music stopped (inactive telemetry) and a voice turn: the layer is released
-const off = drive({{ ...T({{ genre: 'Hip-Hop' }}, 92, .5), active: false }}); assert.equal(last(off)[0], '');
-const voice = drive(T({{ genre: 'Hip-Hop' }}, 92, .5), {{ voice: true }}); assert.equal(last(voice)[0], '');
-// the rig refuses the clip (missing from the GLB, or it does not fit a narrow frame): the procedural dance runs as in rev10
-const refused = drive(T({{ genre: 'Hip-Hop' }}, 92, .5), {{ accept: false }});
-assert.equal(refused.d.capture, ''); assert.ok(refused.rots.includes('Hips') && refused.rots.includes('LeftLeg'));
-// no music data at all (no telemetry, no player): nothing happens, nothing throws
-globalThis.window = {{}}; const idle = new MusicDance(); const calls = [];
-idle.step(0.033, false, {{ bones: {{}}, setCapture: (n) => {{ calls.push(n); return false; }}, has: () => true, fits: () => true, rot() {{}} }}); assert.equal(idle.active, false); assert.deepEqual(calls, ['']);
-// a rig without the capture layer (older engine / test double): procedural only
+// the three takes of the first session (novelty dances) are in nobody's list
+for (const g of ['Hip-Hop', 'Pop', 'Electronic', 'Jazz', 'Rock', 'Reggae']) for (const e of [.3, .6, .9]) {{ const r = drive(T({{ genre: g }}, 110, e)); for (const n of ['dance_hiphop', 'dance_groove', 'dance_goofy']) assert.ok(!r.asked.has(n), g + ' ' + n); assert.ok(!r.moves.has('robot')); }}
+const own = (r) => [...r.asked];
+const hh = drive(T({{ genre: 'Hip-Hop' }}, 140, .7)); assert.ok(own(hh).length >= 3, own(hh)); 
+assert.ok(hh.moves.size >= 6, 'two minutes of one song show many moves: ' + [...hh.moves]);
+const pop = drive(T({{ genre: 'Pop' }}, 112, .7)); assert.ok(own(pop).length >= 3, own(pop));
+const jazz = drive(T({{ genre: 'Jazz' }}, 84, .8), {{ steps: 7200 }}); assert.ok(own(jazz).length >= 3 && own(jazz).every((n) => CLIPS[n].feel.includes('chill') || CLIPS[n].feel.includes('dance')), own(jazz));
+// the same song quiet and loud is danced differently
+const quiet = drive(T({{ genre: 'Pop' }}, 112, .2)), loud = drive(T({{ genre: 'Pop' }}, 112, .9)); assert.equal(quiet.asked.size, 0, 'no big recorded dance in a quiet song'); assert.ok(loud.moves.has('raise') || loud.moves.has('pump')); assert.ok(!quiet.moves.has('raise') && !quiet.moves.has('pump'));
+for (let s = 1; s <= 25; s++) {{ seed = s * 7919; const q = drive(T({{ genre: 'Pop' }}, 112, .2), {{ steps: 900 }}); assert.equal(q.asked.size, 0, 'draw ' + s + ': a quiet song also opens quietly'); }}
+// the engine refuses the clip although it said it fits: he does not stand still, he goes on with his own moves
+{{ const r = drive(T({{ genre: 'Hip-Hop' }}, 92, .7), {{ accept: false }}); assert.ok(r.still < 0.2, 'stood still for ' + r.still + ' s'); assert.ok(r.moves.size >= 5); }}
+// the frame gets too narrow in the middle of a recorded dance
+{{ globalThis.window = {{ __musicTelemetry: T({{ genre: 'Hip-Hop' }}, 92, .7) }}; let fits = true; const d = new MusicDance(), rig = {{ bones: {{}}, oneShot: null, cap: {{ e: 0 }}, has: () => true, fits: () => fits, play: () => 0, rot() {{}}, setCapture: (n) => !!n && fits }};
+  let i = 0; while (!d.choreo.capture && i++ < 9000) {{ window.__musicTelemetry.currentTime = 20 + i / 30 % 150; d.step(1 / 30, false, rig); }} assert.ok(d.choreo.capture); fits = false; d.step(1 / 30, false, rig); d.step(1 / 30, false, rig); assert.equal(d.choreo.capture, ''); }}
+// guitar song: air guitar, never one of the recorded club dances
+const g = drive(T({{ genre: 'Rock', description: 'acoustic guitar' }}, 100, .45)); assert.ok(g.moves.has('airGuitar')); assert.equal(g.asked.size, 0);
+// clip missing from the model: never asked, he dances with his own moves
+const none = drive(T({{ genre: 'Hip-Hop' }}, 92, .7), {{ has: (n) => !n.startsWith('dance_') }}); assert.equal(none.asked.size, 0); assert.ok(none.moves.size >= 5);
+// music stopped, a voice turn: released
+assert.equal(drive({{ ...T({{ genre: 'Hip-Hop' }}, 92, .7), active: false }}, {{ steps: 60 }}).last, '');
+assert.equal(drive(T({{ genre: 'Hip-Hop' }}, 92, .7), {{ voice: true, steps: 300 }}).last, '');
+// no music data at all, and a rig without the capture layer: nothing throws
+globalThis.window = {{}}; const idle = new MusicDance(); idle.step(0.033, false, {{ bones: {{}}, setCapture: () => false, has: () => true, fits: () => true, rot() {{}} }}); assert.equal(idle.active, false);
 globalThis.window = {{ __musicTelemetry: T({{ genre: 'Hip-Hop' }}, 92, .5) }}; const old = new MusicDance(); old.step(0.033, false, {{ bones: {{}}, has: () => true, fits: () => true, rot() {{}} }}); assert.equal(old.capture, '');
 console.log('CLIPS OK');
 """
@@ -291,12 +309,12 @@ console.log('CLIPS OK');
 
 
 def test_blends_in_and_out_switches_at_the_loop_and_never_pops():
-    # 40 s: groove -> (quicker, louder) goofy at frame 450 -> (quiet, slow) groove at 900 -> voice turn 1000-1060 -> music off at 1100
-    ev = [{"at": 450, "set": {"energy": 0.8, "bpm": 126}}, {"at": 900, "set": {"energy": 0.2, "bpm": 96}}, {"at": 1100, "set": {"active": False}}]
-    r = _harness(str(DANCE_JS), "groove", json.dumps({"lead": 0, "seconds": 44, "events": ev, "voice": [[1000, 1060]]}))
+    # 40 s: funk -> lock at frame 450 -> funk at 900 -> voice turn 1000-1060 -> music off at 1100
+    ev = [{"at": 450, "force": "cap:dance_lock_1"}, {"at": 900, "force": "cap:dance_funk_1"}, {"at": 1100, "set": {"active": False}}]
+    r = _harness(str(DANCE_JS), "groove", json.dumps({"lead": 0, "seconds": 44, "force": "cap:dance_funk_1", "events": ev, "voice": [[1000, 1060]]}))
     caps = [c for c in r["capture_all"]]
     seq = [caps[0]] + [c for i, c in enumerate(caps[1:], 1) if c != caps[i - 1]]
-    assert seq[:3] == ["dance_groove", "dance_goofy", "dance_groove"], seq
+    assert seq[:3] == ["dance_funk_1", "dance_lock_1", "dance_funk_1"], seq
     w = r["weight_all"]
     assert w[0] == 0 or w[0] < 0.05
     assert max(w) == 1.0
@@ -316,16 +334,15 @@ def test_blends_in_and_out_switches_at_the_loop_and_never_pops():
 # ── wiring: cache busters, versions, credit ─────────────────────────────────────────────────────────────────────────────
 def test_every_changed_file_has_a_fresh_version_in_its_url():
     face = (REPO_ROOT / "src" / "face" / "MascotFullFace.js").read_text()
-    assert "/src/face/mascot/engine.js?v=6" in face and "/src/face/mascot/jambot-mascot.glb?v=4" in face
-    assert 'src/face/MascotFullFace.js?v=4' in (REPO_ROOT / "index.html").read_text()
+    assert "/src/face/mascot/engine.js?v=27" in face and "/src/face/mascot/jambot-mascot.glb?v=6" in face
+    assert 'src/face/MascotFullFace.js?v=22' in (REPO_ROOT / "index.html").read_text()
     assert "const VERSION = 'v4';" in (REPO_ROOT / "static" / "sw.js").read_text()
-    eng = ENGINE_JS.read_text()
-    assert "from './music-dance.js?v=2'" in eng and "from './capture-layer.js?v=1'" in eng
-    # every local module the engine imports carries a version (a returning browser must never keep an old dance), the vendored three build excepted
+    eng = "\n".join(p.read_text() for p in sorted(MASCOT.glob("*.js")) if "three-lite" not in p.name)
+    assert "from './music-dance.js?v=16'" in eng and "from './capture-layer.js?v=2'" in eng and "from './dances.js?v=2'" in eng and "from './body.js?v=7'" in eng
+    # every local module the engine imports carries a version (a returning browser must never keep an old dance); three-lite too: one URL, or there would be two copies of three
     for m in re.finditer(r"from '(\./[^']+)'", eng):
-        if "three-lite" in m.group(1):
-            continue
         assert "?v=" in m.group(1), f"unversioned import {m.group(1)}"
+    assert len(set(re.findall(r"three-lite\.min\.js\?v=\d+", eng))) == 1
     assert not any(re.search(r"\?v=\d+", p.name) for p in MASCOT.iterdir())     # versions live in the URL, never in a file name
 
 

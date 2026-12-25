@@ -6,6 +6,7 @@ and manifest management helpers that other modules (e.g. server.py's
 conversation handler) need via direct import.
 """
 
+import fcntl
 import hashlib
 import html as html_module
 import json
@@ -19,6 +20,7 @@ import time
 from datetime import datetime, timezone
 import mimetypes
 from pathlib import Path
+from urllib.parse import urljoin, urlsplit
 
 import requests as http_requests
 from flask import Blueprint, Response, g, jsonify, redirect, request, send_file
@@ -50,7 +52,7 @@ from services.safe_open import Anchored  # noqa: E402
 # sees the route's real file I/O (tests/test_biz_crt_matrix.py follows module globals only).
 import services.canvas_storage_findings as _storage_findings  # noqa: E402
 from services.safe_open import (
-    UnsafePath, open_beneath as safe_open_beneath, open_dir_beneath as safe_open_dir_beneath,
+    UnsafePath, atomic_write_beneath, open_beneath as safe_open_beneath, open_dir_beneath as safe_open_dir_beneath,
     read_fd as safe_read_fd, split_rel as safe_split_rel, write_beneath as safe_write_beneath)
 CANVAS_SSE_PORT = int(os.getenv('CANVAS_SSE_PORT', '3030'))
 CANVAS_SESSION_PORT = int(os.getenv('CANVAS_SESSION_PORT', '3002'))
@@ -554,6 +556,8 @@ def _normalize_manifest_page_keys(manifest: dict) -> list[str]:
                 canon['is_locked'] = True
             if canon.get('is_public') is not True or dup.get('is_public') is not True:
                 canon['is_public'] = False
+            if canon.get('deliver_to_owner') is False or dup.get('deliver_to_owner') is False:
+                canon['deliver_to_owner'] = False
         else:
             pages[stem] = dup
         for cat in (manifest.get('categories') or {}).values():
@@ -573,6 +577,46 @@ def _normalize_manifest_page_keys(manifest: dict) -> list[str]:
                 lst[:] = seen
         fixed.append(key)
     return fixed
+
+
+# A page held with deliver_to_owner=false stays held when its file is renamed. The
+# manifest knows a page only by file name, so the entry remembers what the held
+# file contained; a file with the same content under a new name is that page.
+_HOLD_MARK = 'deliver_hold_sha256'
+
+
+def _page_file_sha(filename) -> str | None:
+    try:
+        raw = Anchored(CANVAS_PAGES_DIR, CANVAS_PAGES_DIR / str(filename)).read_bytes(max_bytes=8 * 1024 * 1024)
+    except (OSError, ValueError):
+        return None
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _mark_held_page(entry: dict) -> None:
+    """Refresh (or drop) the content mark that follows a held page across a rename."""
+    if entry.get('deliver_to_owner') is not False:
+        entry.pop(_HOLD_MARK, None)
+        return
+    sha = _page_file_sha(entry.get('filename')) if entry.get('filename') else None
+    if sha:
+        entry[_HOLD_MARK] = sha
+
+
+def _carry_hold_to_renamed(manifest: dict, gone_files: set, existing_files: set) -> None:
+    """Before entries for vanished files are dropped: hand their hold to the same content."""
+    held = {e.get(_HOLD_MARK) for e in manifest['pages'].values()
+            if e.get('filename') in gone_files and e.get('deliver_to_owner') is False}
+    held.discard(None)
+    if not held:
+        return
+    for entry in manifest['pages'].values():
+        # An entry with deliver_to_owner=true was released by an admin: leave it.
+        if entry.get('filename') in existing_files and entry.get('deliver_to_owner') is not True:
+            sha = _page_file_sha(entry['filename'])
+            if sha in held:
+                entry['deliver_to_owner'] = False
+                entry[_HOLD_MARK] = sha
 
 
 def _sync_canvas_manifest_locked() -> dict:
@@ -691,6 +735,10 @@ def _sync_canvas_manifest_locked() -> dict:
             logger.info(f'Reconciled missing category entry: {page_id} → {cat}')
 
     deleted_files = manifest_files - existing_files
+    _carry_hold_to_renamed(manifest, deleted_files, existing_files)
+    for entry in manifest['pages'].values():
+        if entry.get('filename') in existing_files and entry.get('deliver_to_owner') is False:
+            _mark_held_page(entry)
     for filename in list(deleted_files):
         page_id = Path(filename).stem
         if page_id in manifest['pages']:
@@ -1356,6 +1404,56 @@ def _page_history_denied(page_id: str):
     return denied
 
 
+# Shown in the app's page frame when a page is not there. The two buttons talk to the app around it, so somebody who
+# opened the link outside the app does not get them.
+_PAGE_MISSING = """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Page not found</title>
+<style>
+body{margin:0;min-height:100vh;box-sizing:border-box;padding:24px;display:flex;align-items:center;justify-content:center;
+background:#0d0f1a;color:#e5e7eb;font:17px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:420px;width:100%}
+h1{margin:0 0 12px;font-size:24px;line-height:1.25}
+p{margin:0 0 24px;overflow-wrap:anywhere}
+div{display:flex;flex-wrap:wrap;gap:12px}
+div[hidden]{display:none}
+button{flex:1 1 170px;min-height:48px;padding:8px 18px;border:1px solid #6b7280;border-radius:10px;background:none;color:inherit;font:inherit;cursor:pointer}
+button.first{background:#0a6ed1;border-color:#0a6ed1;color:#fff;font-weight:600}
+button:focus-visible{outline:2px solid #4aa3ff;outline-offset:2px}
+</style></head><body><main>
+<h1>Page not found</h1>
+<p>There is no page called &ldquo;<span id="name">%s</span>&rdquo;. It may have a new name, or it was removed.</p>
+<div id="ways" hidden><button type="button" class="first" id="all">All pages</button><button type="button" id="ask">Ask the assistant</button></div>
+</main><script>
+(function () {
+  var inApp = false;
+  try { inApp = window.parent !== window && window.parent.location.origin === location.origin; } catch (e) { /* another site */ }
+  if (!inApp) return;
+  function tell(what) { what.type = 'canvas-action'; window.parent.postMessage(what, location.origin); }
+  document.getElementById('all').onclick = function () { tell({ action: 'menu' }); };
+  document.getElementById('ask').onclick = function () {
+    var name = document.getElementById('name').textContent;
+    tell({ action: 'speak', userInitiated: true, text: 'I wanted to open the page "' + name + '", but it is not there. Can you find it for me?' });
+    tell({ action: 'close' });
+  };
+  document.getElementById('ways').hidden = false;
+}());
+</script></body></html>"""
+
+
+def _page_missing(path: str):
+    """404 for something under /pages/. A page says which one is missing and offers two ways on; other files stay plain."""
+    name = Path(path).name
+    if Path(name).suffix.lower() not in ('', '.html', '.htm'):
+        return 'Page not found', 404
+    words = re.sub(r'[-_\s]+', ' ', re.sub(r'\.html?$', '', name, flags=re.I)).strip()[:80] or 'this one'
+    resp = Response(_PAGE_MISSING.replace('%s', html_module.escape(words), 1), status=404, mimetype='text/html')
+    resp.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'       # the page can be there a minute later
+    resp.headers['CDN-Cache-Control'] = 'no-store'
+    resp.headers['Cloudflare-CDN-Cache-Control'] = 'no-store'
+    return resp
+
+
 @canvas_bp.route('/pages/<path:path>')
 def canvas_pages_proxy(path):
     """Serve files from Canvas pages directory.
@@ -1454,13 +1552,13 @@ def canvas_pages_proxy(path):
             try:
                 _page = Anchored(CANVAS_PAGES_DIR, path)
             except UnsafePath:
-                return 'Page not found', 404
+                return _page_missing(path)
             if path.endswith('.html'):
                 try:
                     content = _page.read_bytes(max_bytes=32 * 1024 * 1024)
                     _page_st = _page.lstat()
                 except (OSError, UnsafePath):
-                    return 'Page not found', 404
+                    return _page_missing(path)
                 # Tailwind CDN is allowed through — CSP controls script loading.
                 import re as _re
                 content_str = content.decode('utf-8', errors='replace')
@@ -1487,11 +1585,11 @@ def canvas_pages_proxy(path):
                     b'<script id="canvas-error-bridge">'
                     b"window.onerror=function(msg,src,line,col,err){"
                     b"window.parent.postMessage({type:'canvas-error',"
-                    b"error:msg,source:src,line:line,col:col},'*');"
+                    b"error:msg,source:src,line:line,col:col},location.origin);"
                     b"};"
                     b"window.addEventListener('unhandledrejection',function(e){"
                     b"window.parent.postMessage({type:'canvas-error',"
-                    b"error:'Unhandled promise: '+e.reason},'*');"
+                    b"error:'Unhandled promise: '+e.reason},location.origin);"
                     b"});"
                     b'</script>'
                 )
@@ -1503,40 +1601,45 @@ def canvas_pages_proxy(path):
                 # without the flag a button calling speak() was throttled like a page that
                 # announces itself on open. Calls with no gesture (page load, timers that
                 # outlive the activation) stay untagged and keep that throttle.
+                # Everything these scripts send goes to location.origin: the app around the page has
+                # the page's own address, and nobody else is meant to read it.
                 _nav_helpers = (
                     b'<script id="canvas-nav-helpers">'
                     b'if(!window.nav){window.nav=function(p){'
-                    b'window.parent.postMessage({type:"canvas-action",action:"navigate",page:p},"*");};}'
+                    b'window.parent.postMessage({type:"canvas-action",action:"navigate",page:p},location.origin);};}'
                     b'if(!window.speak){window.speak=function(t){'
                     b'var a=navigator.userActivation,e=window.event;'
                     b'var u=!!((a&&a.isActive)||(!a&&e&&e.isTrusted&&'
                     b'/^(click|pointerup|mouseup|touchend|keydown|keyup|submit|change)$/.test(e.type)));'
-                    b'window.parent.postMessage({type:"canvas-action",action:"speak",text:t,userInitiated:u},"*");};}'
+                    b'window.parent.postMessage({type:"canvas-action",action:"speak",text:t,userInitiated:u},location.origin);};}'
                     b'</script>'
                 )
                 # Inject auth token bridge — parent pushes fresh Clerk JWT,
-                # canvas pages use it via authFetch() or _canvasAuthToken
+                # canvas pages use it via authFetch() or _canvasAuthToken.
+                # Taken only from the app: the window directly around this page, at this address. Not
+                # from a website shown inside this page, the window that opened it, or another site.
                 _auth_bridge = (
                     b'<script id="canvas-auth-bridge">'
                     b'window._canvasAuthToken=null;'
                     b'window.addEventListener("message",function(e){'
-                    b'if(e.data&&e.data.type==="auth-token"){'
+                    b'if(e.origin===location.origin&&e.source===window.parent&&e.data&&e.data.type==="auth-token"){'
                     b'window._canvasAuthToken=e.data.token;}});'
                     b'window.authFetch=function(url,opts){'
                     b'opts=opts||{};'
                     b'if(window._canvasAuthToken){'
                     b'opts.headers=Object.assign(opts.headers||{},{"Authorization":"Bearer "+window._canvasAuthToken});}'
                     b'return fetch(url,opts);};'
-                    b'window.parent.postMessage({type:"canvas-action",action:"request-auth-token"},"*");'
+                    b'window.parent.postMessage({type:"canvas-action",action:"request-auth-token"},location.origin);'
                     b'</script>'
                 )
-                # Upload grant, only for pages that do sliced uploads (bulk-image-uploader).
+                # Upload grant for a signed-in viewer: a cookie on every page (below), so any page's
+                # plain fetch('/api/upload') keeps working after the 60 s token lapses; also a script
+                # variable on the pages that do sliced uploads (bulk-image-uploader).
+                _grant = _upload_grant_for_viewer(_viewer_id)
                 _grant_js = b''
-                if b'/api/upload/chunk' in content:
-                    _grant = _upload_grant_for_viewer(_viewer_id)
-                    if _grant:
-                        _grant_js = (b'<script id="canvas-upload-grant">window._canvasUploadGrant="'
-                                     + _grant.encode('ascii') + b'";</script>')
+                if _grant and b'/api/upload/chunk' in content:
+                    _grant_js = (b'<script id="canvas-upload-grant">window._canvasUploadGrant="'
+                                 + _grant.encode('ascii') + b'";</script>')
                 # Owner-media recovery (SEC-062): only for a viewer this serve verified, the same viewer the
                 # /uploads/ grant cookie below is minted for. Never on an anonymous or public serve, so a public
                 # page's visitor is never sent to sign-in. See src/core/uploadsMediaRecover.js.
@@ -1561,6 +1664,12 @@ def canvas_pages_proxy(path):
                 else:
                     content += _body_inject
                 resp = Response(content, mimetype='text/html')
+                if _grant:
+                    try:
+                        from routes.static_files import set_upload_grant_cookie
+                        set_upload_grant_cookie(resp, _grant)
+                    except Exception as exc:  # never fail a page serve over the grant
+                        logger.warning('[canvas] could not set upload grant cookie: %s', exc)
                 if _viewer_id:
                     # Verified viewer of a private page: let its assets keep loading after the 60 s Clerk
                     # token expires (see _ASSET_GRANT_COOKIE). Never set for an anonymous or public serve.
@@ -1629,7 +1738,7 @@ def canvas_pages_proxy(path):
                 # audio/video streaming playback; only the cache headers change.
                 resp = _page.send(conditional=True)
                 if resp is None:
-                    return 'Page not found', 404
+                    return _page_missing(path)
                 resp.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
                 resp.headers['Pragma'] = 'no-cache'
                 resp.headers['Expires'] = '0'
@@ -1637,7 +1746,7 @@ def canvas_pages_proxy(path):
                 resp.headers['Cloudflare-CDN-Cache-Control'] = 'no-store'
                 resp.headers['Accept-Ranges'] = 'bytes'
                 return resp
-        return 'Page not found', 404
+        return _page_missing(path)
     except Exception as exc:
         logger.error(f'Canvas pages proxy error: {exc}')
         return 'Internal server error', 500
@@ -1670,32 +1779,68 @@ def canvas_images_proxy(path):
 # Dev server proxy for website preview in canvas
 WEBSITE_DEV_PORT = int(os.getenv('WEBSITE_DEV_PORT', '15050'))
 
+
+def _website_dev_location(dev_url, location):
+    """The dev server's redirect as an address below /website-dev, or None to drop it.
+
+    Kept: a path, a relative address, or a full address of the dev server itself.
+    Dropped: any other host, port or scheme: the preview stays on the dev server.
+    """
+    value = (location or '').strip()
+    if not value or any(ord(c) < 0x20 or ord(c) == 0x7f for c in value):
+        return None
+    try:
+        target = urlsplit(urljoin(dev_url, value))
+        local = (target.scheme in ('http', 'https')
+                 and target.hostname in ('localhost', '127.0.0.1', '0.0.0.0', '::1')
+                 and target.port == WEBSITE_DEV_PORT)
+    except ValueError:
+        return None
+    if not local:
+        return None
+    path = target.path or '/'
+    if path != '/website-dev' and not path.startswith('/website-dev/'):
+        path = '/website-dev' + path
+    query = f'?{target.query}' if target.query else ''
+    fragment = f'#{target.fragment}' if target.fragment else ''
+    return path + query + fragment
+
+
 @canvas_bp.route('/website-dev', methods=['GET', 'POST', 'PUT', 'DELETE'], strict_slashes=False)
 @canvas_bp.route('/website-dev/<path:path>', methods=['GET', 'POST', 'PUT', 'DELETE'])
 def website_dev_proxy(path=''):
-    """Proxy requests to the local website dev server (for HTTPS canvas compatibility)."""
+    """Proxy requests to the local website dev server (for HTTPS canvas compatibility).
+
+    Auth: the normal app-wide gate (Clerk session or agent key).
+    Redirects are passed back to the browser: one to the dev server's own pages is kept below
+    /website-dev, any other is dropped.
+    """
     import re as re_module
     try:
         dev_url = f'http://localhost:{WEBSITE_DEV_PORT}/{path}'
         if request.method == 'GET':
-            resp = http_requests.get(dev_url, params=request.args, timeout=30, stream=True)
+            resp = http_requests.get(dev_url, params=request.args, timeout=30, stream=True, allow_redirects=False)
         elif request.method == 'POST':
-            resp = http_requests.post(dev_url, json=request.get_json(silent=True), data=request.get_data(), timeout=30, stream=True)
+            resp = http_requests.post(dev_url, json=request.get_json(silent=True), data=request.get_data(), timeout=30, stream=True, allow_redirects=False)
         elif request.method == 'PUT':
-            resp = http_requests.put(dev_url, json=request.get_json(silent=True), data=request.get_data(), timeout=30, stream=True)
+            resp = http_requests.put(dev_url, json=request.get_json(silent=True), data=request.get_data(), timeout=30, stream=True, allow_redirects=False)
         elif request.method == 'DELETE':
-            resp = http_requests.delete(dev_url, timeout=30, stream=True)
+            resp = http_requests.delete(dev_url, timeout=30, stream=True, allow_redirects=False)
         else:
             return 'Method not allowed', 405
 
         content_type = resp.headers.get('content-type', '')
+        location = _website_dev_location(dev_url, resp.headers.get('location'))
 
         # For HTML responses, rewrite absolute URLs to go through proxy
         if 'text/html' in content_type:
             content = resp.content.decode('utf-8', errors='replace')
             # Rewrite absolute URLs: src="/..." -> src="/website-dev/..."
             content = re_module.sub(r'(src|href|action)=("|\')/(?!website-dev)', r'\1=\2/website-dev/', content)
-            return Response(content.encode('utf-8'), status=resp.status_code, content_type=content_type)
+            page = Response(content.encode('utf-8'), status=resp.status_code, content_type=content_type)
+            if location:
+                page.headers['Location'] = location
+            return page
 
         def generate():
             for chunk in resp.iter_content(chunk_size=8192):
@@ -1703,8 +1848,10 @@ def website_dev_proxy(path=''):
                     yield chunk
 
         # Forward content type and other relevant headers
-        excluded_headers = ['content-encoding', 'content-length', 'transfer-encoding', 'connection']
+        excluded_headers = ['content-encoding', 'content-length', 'transfer-encoding', 'connection', 'location']
         headers = [(k, v) for k, v in resp.headers.items() if k.lower() not in excluded_headers]
+        if location:
+            headers.append(('Location', location))
 
         return Response(generate(), status=resp.status_code, headers=headers)
     except Exception as exc:
@@ -1716,8 +1863,7 @@ def website_dev_proxy(path=''):
 # OpenClaw Control UI proxy — serves the built-in dashboard behind Clerk auth
 # ---------------------------------------------------------------------------
 
-# The proxy is reachable without a Clerk session (app.py lists '/openclaw-ui/'
-# in _PUBLIC_PREFIXES so the SPA shell loads before login), and everything it
+# The proxy needs a Clerk session or the agent key like every other route, and everything it
 # relays is served on the tenant's own origin. The gateway behind it runs
 # agent-controllable code (plugins register HTTP routes; the agent can rewrite
 # its own openclaw.json), so the proxy must (1) never reach a gateway path
@@ -1836,9 +1982,10 @@ def openclaw_ui_proxy(path=''):
     Routes HTTP requests to the internal openclaw gateway container, which
     serves the built-in dashboard SPA at its basePath (/openclaw-ui). The
     operator-scope part (gateway RPC) is the /openclaw-ui WebSocket in
-    server.py, which is admin-gated; this HTTP path is public (see the block
-    comment above _OPENCLAW_UI_UPSTREAM), so it is confined to the prefix,
-    relays only allowlisted headers, and never follows upstream redirects.
+    server.py, which is admin-gated; this HTTP path takes the normal auth gate.
+    The gateway runs agent-controllable code (see the block comment above
+    _OPENCLAW_UI_UPSTREAM), so the proxy is also confined to the prefix, relays
+    only allowlisted headers, and never follows upstream redirects.
     """
     target_url = _openclaw_ui_target(path)
     if target_url is None:
@@ -1903,10 +2050,20 @@ def canvas_session_proxy(path):
         return jsonify(_default_session), 200
 
 
+_DOMAIN_RE = re.compile(r'[A-Za-z0-9.-]{1,253}')
+
+
 @canvas_bp.route('/api/canvas/context', methods=['POST'])
 def update_canvas_route():
     """Receive canvas context from frontend — what page is being displayed."""
     data = request.get_json() or {}
+    if 'outside' in data:
+        # An outside website is shown. Only counted, in the events file next to our own pages
+        # ('canvas_display'), with its domain at most. The agent's context stays as it is.
+        domain = data['outside']
+        known = isinstance(domain, str) and _DOMAIN_RE.fullmatch(domain)
+        _notify_brain('canvas_outside_page', domain=domain if known else 'unknown')
+        return jsonify({'status': 'ok'})
     page_path = data.get('page', '')
     title = data.get('title', '')
     content_summary = data.get('content_summary', '')
@@ -1984,7 +2141,11 @@ def sync_manifest():
     })
 
 
-def _resolve_page_entry_locked(page_id: str) -> tuple[dict, str | None, bool]:
+def _page_stem(page_id: str) -> str:
+    return page_id[:-5] if page_id.endswith('.html') and len(page_id) > 5 else page_id
+
+
+def _resolve_page_entry_locked(page_id: str, discover: bool = True) -> tuple[dict, str | None, bool]:
     """Find the manifest entry for ``page_id`` — caller must hold _manifest_lock.
 
     Returns ``(manifest, resolved_key_or_None, file_on_disk)``.
@@ -1997,9 +2158,11 @@ def _resolve_page_entry_locked(page_id: str) -> tuple[dict, str | None, bool]:
       file returned "Page not found" (measured on test-dev 2026-10-14:
       PATCH -> 404, GET manifest, PATCH -> 200). Discovery must happen before
       the request is judged, not after a poller happens to run.
+    - ``discover=False`` looks only. PATCH uses it so that a refused request
+      never registers a page that was not listed.
     """
     manifest = load_canvas_manifest()
-    stem = page_id[:-5] if page_id.endswith('.html') and len(page_id) > 5 else page_id
+    stem = _page_stem(page_id)
     # page_id comes from a non-path URL segment (no '/'), so it cannot escape the
     # pages dir; a NUL byte would make is_file() raise, and '.'/'..'/'' are not
     # page ids. All of those are simply "no file".
@@ -2019,7 +2182,7 @@ def _resolve_page_entry_locked(page_id: str) -> tuple[dict, str | None, bool]:
     for key in (stem, page_id):
         if key in manifest['pages']:
             return manifest, key, file_on_disk
-    if file_on_disk:
+    if file_on_disk and discover:
         manifest = _sync_canvas_manifest_locked()
         for key in (stem, page_id):
             if key in manifest['pages']:
@@ -2044,6 +2207,185 @@ def _page_not_found(page_id: str, file_on_disk: bool):
     }), 404
 
 
+# What PATCH on a page saves.
+_PATCHABLE_PAGE_FIELDS = (
+    'display_name', 'description', 'category', 'tags', 'starred', 'is_public', 'is_locked',
+    'icon', 'style', 'deliver_to_owner', 'voice_aliases',
+)
+# Names a manifest entry carries that PATCH does not set (a caller that sends a
+# record back, or a legacy script, includes them). Skipped and named in `ignored`.
+# Any name in neither list is a typo and is refused.
+_UNSAVED_PAGE_FIELDS = (
+    'filename', 'title', 'file', 'id', 'created', 'created_at', 'added', 'modified',
+    'last_modified', 'access_count', 'icon_gen_failed_at', 'visibility_changed_at',
+    'visibility_note', _HOLD_MARK,
+)
+_TEXT_PAGE_FIELDS = ('display_name', 'description', 'category', 'icon', 'style')
+_ECHO_MAX_NAMES = 20
+_ECHO_MAX_NAME_LEN = 64
+
+
+def _page_patch_refusal(data, page: dict) -> tuple[dict, int] | None:
+    """Why this PATCH must be refused, as ``(body, status)``, or None. Writes nothing."""
+    # A body that did not parse (bad JSON, or no JSON Content-Type) is None
+    # here and is refused: answering "ok" would drop every field in it.
+    if not isinstance(data, dict):
+        return {'error': 'Request body must be a JSON object.', 'code': 'bad_request'}, 400
+
+    unknown = sorted(set(data) - set(_PATCHABLE_PAGE_FIELDS) - set(_UNSAVED_PAGE_FIELDS))
+    if unknown:
+        # Caller-supplied names: bound what is echoed back.
+        shown = [n if len(n) <= _ECHO_MAX_NAME_LEN else n[:_ECHO_MAX_NAME_LEN] + '...'
+                 for n in unknown[:_ECHO_MAX_NAMES]]
+        more = f' (and {len(unknown) - len(shown)} more)' if len(unknown) > len(shown) else ''
+        return {
+            'error': f'Unknown field(s): {", ".join(shown)}{more}. '
+                     f'Accepted fields: {", ".join(_PATCHABLE_PAGE_FIELDS)}.',
+            'code': 'unknown_field',
+            'field': shown[0],
+            'fields': shown,
+            'fields_total': len(unknown),
+        }, 400
+
+    # TYPE GATE, before any guard (#477 review, pre-existing on main). The
+    # lock and cooldown guards below test `data.get('is_public') is True`,
+    # but the field loop stored ANY value and the /pages/ gate reads it
+    # truthy — so {"is_public": 1}, "true", "no" or [1] from the agent key
+    # PUBLISHED A LOCKED PAGE with no cooldown. Security flags are booleans
+    # or the request is rejected; nothing below may see a non-bool.
+    for _flag in ('is_public', 'is_locked', 'deliver_to_owner'):
+        if _flag in data and not isinstance(data[_flag], bool):
+            return {
+                'error': f'{_flag} must be a JSON boolean (true/false), got {type(data[_flag]).__name__}.',
+                'code': 'invalid_type',
+                'field': _flag,
+            }, 400
+    for _name in _TEXT_PAGE_FIELDS:
+        if _name in data and not isinstance(data[_name], str):
+            return {
+                'error': f'{_name} must be a string, got {type(data[_name]).__name__}.',
+                'code': 'invalid_type',
+                'field': _name,
+            }, 400
+    if 'voice_aliases' in data:
+        aliases = data['voice_aliases']
+        if not isinstance(aliases, list) or not all(isinstance(a, str) for a in aliases):
+            return {
+                'error': 'voice_aliases must be a list of strings.',
+                'code': 'invalid_type',
+                'field': 'voice_aliases',
+            }, 400
+
+    # Admin identity — only a Clerk-authenticated admin may lock/unlock pages
+    # or flip visibility on a locked page. Resolve from g.clerk_user_id (set
+    # by require_auth) — never trust the agent key for these mutations.
+    from services.auth import is_admin_user
+    is_admin = is_admin_user(getattr(g, 'clerk_user_id', None))
+
+    # Guard: locked pages — visibility can only be changed by an admin.
+    # The unauthenticated path is already 401'd by require_auth (SEC-2 fix in
+    # app.py); this guard is defense-in-depth and blocks the agent key too.
+    # Only the UNSAFE direction is blocked: making a page PUBLIC needs an admin.
+    # Making a page PRIVATE is always allowed — an agent that realises it exposed
+    # something must never be prevented from closing it.
+    #
+    # ABSENT KEY = LOCKED (fail closed) — kept from e3b9c5e (2026-08-29), on
+    # purpose. Every path in THIS app now writes is_locked explicitly
+    # (creation + discovery, #477), so an absent key can only come from an
+    # entry registered by something outside the app (a host-side script, a
+    # hand edit) or from before the key existed; those are not this
+    # container's agent's deliverables and no admin ever chose to unlock
+    # them. Flipping the default would silently unlock every such entry
+    # (measured 2026-10-14 across 24 tenants: 196 key-absent of 2131, 0 of
+    # them lacking a filename). What #477 DOES require is that the refusal
+    # names the real cause — lock vs absent key, never "auth" — and how to
+    # clear it.
+    if data.get('is_public') is True and page.get('is_locked', True) and not is_admin:
+        lock_recorded = page.get('is_locked')  # True, or None when absent
+        if 'is_locked' in page:
+            return {
+                'error': 'This page is admin-locked. It can only be made public by an admin '
+                         '(admin dashboard → Canvas → unlock). This is an authorization '
+                         'state, not a credential problem — no token or key will open it; '
+                         'ask the admin to unlock the page.',
+                'code': 'page_locked',
+                'is_locked': lock_recorded,
+                'lock_source': 'explicit',
+                'how_to_unlock': 'admin: PATCH {"is_locked": false} with a Clerk admin session, '
+                                 'or toggle the lock in the admin dashboard',
+            }, 403
+        return {
+            'error': 'This page has no is_locked key in the manifest (it was registered '
+                     'outside the app) and is treated as LOCKED until an admin sets it. '
+                     'This is an authorization state, not a credential problem — no token '
+                     'or key will open it; ask the admin to unlock the page.',
+            'code': 'page_lock_unset',
+            'is_locked': None,
+            'lock_source': 'absent_key',
+            'how_to_unlock': 'admin: PATCH {"is_locked": false} with a Clerk admin session, '
+                             'or set "is_locked": false on the manifest entry',
+        }, 403
+
+    # Guard: only an admin may lock/unlock pages (never the agent).
+    if 'is_locked' in data and not is_admin:
+        return {
+            'error': 'Page lock status can only be changed from the admin dashboard.',
+            'code': 'admin_only',
+        }, 403
+
+    # Guard: the owner-delivery hold. The agent may set it (false); releasing a
+    # held page is an admin action, whoever set the hold.
+    if data.get('deliver_to_owner') is True and not is_admin:
+        return {
+            'error': 'deliver_to_owner can only be set to true from the admin dashboard. '
+                     'The agent may set false.',
+            'code': 'admin_only',
+            'field': 'deliver_to_owner',
+        }, 403
+
+    # Guard: reject is_public=True if page was created less than 30 seconds ago.
+    # Prevents agents from making pages public immediately on creation.
+    if data.get('is_public') is True:
+        created_str = page.get('created', '')
+        if created_str:
+            try:
+                created_dt = datetime.fromisoformat(created_str.replace('Z', '+00:00'))
+                # Compare like with like: naive values come from datetime.now() on this
+                # same clock; tz-aware ones (meshy, custom faces) against aware UTC.
+                now = datetime.now(timezone.utc) if created_dt.tzinfo else datetime.now()
+                age_seconds = (now - created_dt).total_seconds()
+                if age_seconds < 30:
+                    return {
+                        'error': 'Cannot make a page public within 30 seconds of creation. '
+                                 'Wait a moment and try again.',
+                        'code': 'publish_cooldown',
+                        'age_seconds': round(age_seconds, 1),
+                        'retry_after_seconds': round(30 - age_seconds, 1),
+                    }, 429
+            except (ValueError, TypeError):
+                # FAIL CLOSED: an unparseable 'created' must not become a free pass
+                # past the cooldown. Previously this allowed the change through.
+                return {
+                    'error': 'Cannot verify page age; refusing to make public.',
+                    'code': 'created_unverifiable',
+                    'created': created_str,
+                }, 409
+
+    return None
+
+
+def _unlisted_page_preview(manifest: dict, stem: str) -> dict:
+    """The flags discovery would give a page with no entry yet, to judge a PATCH without writing."""
+    phantom = manifest['pages'].get(f'{stem}.html')
+    if phantom is not None:
+        return phantom
+    try:
+        created = datetime.fromtimestamp((CANVAS_PAGES_DIR / f'{stem}.html').stat().st_ctime).isoformat()
+    except OSError:
+        created = ''
+    return {'is_locked': False, 'created': created}
+
+
 @canvas_bp.route('/api/canvas/manifest/page/<page_id>', methods=['GET', 'PATCH', 'DELETE'])
 def handle_page_metadata(page_id):
     """Get, update, or delete page metadata.
@@ -2064,12 +2406,13 @@ def handle_page_metadata(page_id):
 
     # PATCH/DELETE — hold lock to prevent concurrent manifest clobbering
     with _manifest_lock:
-        manifest, key, file_on_disk = _resolve_page_entry_locked(page_id)
-        if key is None:
+        patching = request.method == 'PATCH'
+        manifest, key, file_on_disk = _resolve_page_entry_locked(page_id, discover=not patching)
+        if key is None and not (patching and file_on_disk):
             return _page_not_found(page_id, file_on_disk)
-        page_id = key
 
         if request.method == 'DELETE':
+            page_id = key
             page = manifest['pages'][page_id]
             filename = page.get('filename')
             page_title = page.get('display_name', page_id)
@@ -2137,115 +2480,48 @@ def handle_page_metadata(page_id):
             return jsonify({'status': 'ok', 'message': 'Page archived', 'page_id': page_id, 'title': page_title})
 
         # PATCH — update metadata
-        data = request.get_json(silent=True) or {}
-        if not isinstance(data, dict):
-            return jsonify({'error': 'Request body must be a JSON object', 'code': 'bad_request'}), 400
+        data = request.get_json(silent=True)
+        if data is None and not (request.content_length or request.get_data()):
+            data = {}
+
+        # MAKING A PAGE PRIVATE IS NEVER REFUSED. is_public=false is saved before
+        # anything else in the request is judged: a typo, a wrong type, a field
+        # that needs an admin or a missing Content-Type must not leave it public.
+        sent = data if isinstance(data, dict) else request.get_json(force=True, silent=True)
+        made_private = isinstance(sent, dict) and sent.get('is_public') is False
+        if made_private:
+            stem = _page_stem(page_id)
+            entries = [manifest['pages'][k] for k in (stem, f'{stem}.html') if k in manifest['pages']]
+            for entry in entries:
+                entry['is_public'] = False
+            # No entry at all = already private to the /pages/ gate; nothing to write.
+            if entries and not save_canvas_manifest(manifest):
+                return jsonify({'status': 'error', 'error': 'manifest write failed — see server log'}), 500
+
+        def refused(refusal):
+            body, status = refusal
+            if made_private:
+                body['applied'] = ['is_public']
+                body['error'] += ' Only is_public=false was applied: the page is private.'
+            else:
+                body['error'] += ' Nothing was saved.'
+            return jsonify(body), status
+
+        if key is None:
+            # On disk but not listed: judge first, register only an accepted request.
+            refusal = _page_patch_refusal(data, _unlisted_page_preview(manifest, _page_stem(page_id)))
+            if refusal:
+                return refused(refusal)
+            manifest, key, file_on_disk = _resolve_page_entry_locked(page_id)
+            if key is None:
+                return _page_not_found(page_id, file_on_disk)
+        page_id = key
         page = manifest['pages'][page_id]
+        refusal = _page_patch_refusal(data, page)
+        if refusal:
+            return refused(refusal)
 
-        # TYPE GATE, before any guard (#477 review, pre-existing on main). The
-        # lock and cooldown guards below test `data.get('is_public') is True`,
-        # but the field loop stored ANY value and the /pages/ gate reads it
-        # truthy — so {"is_public": 1}, "true", "no" or [1] from the agent key
-        # PUBLISHED A LOCKED PAGE with no cooldown. Security flags are booleans
-        # or the request is rejected; nothing below may see a non-bool.
-        for _flag in ('is_public', 'is_locked'):
-            if _flag in data and not isinstance(data[_flag], bool):
-                return jsonify({
-                    'error': f'{_flag} must be a JSON boolean (true/false), got {type(data[_flag]).__name__}',
-                    'code': 'invalid_type',
-                    'field': _flag,
-                }), 400
-
-        # Detect agent requests (X-Agent-Key header) vs admin requests (Clerk JWT)
-        _agent_api_key = os.getenv('AGENT_API_KEY', '').strip()
-        is_agent_request = bool(_agent_api_key and request.headers.get('X-Agent-Key') == _agent_api_key)
-
-        # Admin identity — only a Clerk-authenticated admin may lock/unlock pages
-        # or flip visibility on a locked page. Resolve from g.clerk_user_id (set
-        # by require_auth) — never trust the agent key for these mutations.
-        from services.auth import is_admin_user
-        is_admin = is_admin_user(getattr(g, 'clerk_user_id', None))
-
-        # Guard: locked pages — visibility can only be changed by an admin.
-        # The unauthenticated path is already 401'd by require_auth (SEC-2 fix in
-        # app.py); this guard is defense-in-depth and blocks the agent key too.
-        # Only the UNSAFE direction is blocked: making a page PUBLIC needs an admin.
-        # Making a page PRIVATE is always allowed — an agent that realises it exposed
-        # something must never be prevented from closing it.
-        #
-        # ABSENT KEY = LOCKED (fail closed) — kept from e3b9c5e (2026-08-29), on
-        # purpose. Every path in THIS app now writes is_locked explicitly
-        # (creation + discovery, #477), so an absent key can only come from an
-        # entry registered by something outside the app (a host-side script, a
-        # hand edit) or from before the key existed; those are not this
-        # container's agent's deliverables and no admin ever chose to unlock
-        # them. Flipping the default would silently unlock every such entry
-        # (measured 2026-10-14 across 24 tenants: 196 key-absent of 2131, 0 of
-        # them lacking a filename). What #477 DOES require is that the refusal
-        # names the real cause — lock vs absent key, never "auth" — and how to
-        # clear it.
-        if data.get('is_public') is True and page.get('is_locked', True) and not is_admin:
-            lock_recorded = page.get('is_locked')  # True, or None when absent
-            if 'is_locked' in page:
-                return jsonify({
-                    'error': 'This page is admin-locked. It can only be made public by an admin '
-                             '(admin dashboard → Canvas → unlock). This is an authorization '
-                             'state, not a credential problem — no token or key will open it; '
-                             'ask the admin to unlock the page.',
-                    'code': 'page_locked',
-                    'is_locked': lock_recorded,
-                    'lock_source': 'explicit',
-                    'how_to_unlock': 'admin: PATCH {"is_locked": false} with a Clerk admin session, '
-                                     'or toggle the lock in the admin dashboard',
-                }), 403
-            return jsonify({
-                'error': 'This page has no is_locked key in the manifest (it was registered '
-                         'outside the app) and is treated as LOCKED until an admin sets it. '
-                         'This is an authorization state, not a credential problem — no token '
-                         'or key will open it; ask the admin to unlock the page.',
-                'code': 'page_lock_unset',
-                'is_locked': None,
-                'lock_source': 'absent_key',
-                'how_to_unlock': 'admin: PATCH {"is_locked": false} with a Clerk admin session, '
-                                 'or set "is_locked": false on the manifest entry',
-            }), 403
-
-        # Guard: only an admin may lock/unlock pages (never the agent).
-        if 'is_locked' in data and not is_admin:
-            return jsonify({
-                'error': 'Page lock status can only be changed from the admin dashboard.',
-                'code': 'admin_only',
-            }), 403
-
-        # Guard: reject is_public=True if page was created less than 30 seconds ago.
-        # Prevents agents from making pages public immediately on creation.
-        if data.get('is_public') is True:
-            created_str = page.get('created', '')
-            if created_str:
-                try:
-                    created_dt = datetime.fromisoformat(created_str.replace('Z', '+00:00'))
-                    # Compare like with like: naive values come from datetime.now() on this
-                    # same clock; tz-aware ones (meshy, custom faces) against aware UTC.
-                    now = datetime.now(timezone.utc) if created_dt.tzinfo else datetime.now()
-                    age_seconds = (now - created_dt).total_seconds()
-                    if age_seconds < 30:
-                        return jsonify({
-                            'error': 'Cannot make a page public within 30 seconds of creation. '
-                                     'Wait a moment and try again.',
-                            'code': 'publish_cooldown',
-                            'age_seconds': round(age_seconds, 1),
-                            'retry_after_seconds': round(30 - age_seconds, 1),
-                        }), 429
-                except (ValueError, TypeError):
-                    # FAIL CLOSED: an unparseable 'created' must not become a free pass
-                    # past the cooldown. Previously this allowed the change through.
-                    return jsonify({
-                        'error': 'Cannot verify page age; refusing to make public.',
-                        'code': 'created_unverifiable',
-                        'created': created_str,
-                    }), 409
-
-        for field in ['display_name', 'description', 'category', 'tags', 'starred', 'is_public', 'is_locked', 'icon', 'style']:
+        for field in _PATCHABLE_PAGE_FIELDS:
             if field in data:
                 old_category = page.get('category')
                 page[field] = data[field]
@@ -2268,9 +2544,15 @@ def handle_page_metadata(page_id):
                     if page_id not in manifest['categories'][new_cat]['pages']:
                         manifest['categories'][new_cat]['pages'].append(page_id)
 
+        if 'deliver_to_owner' in data:
+            _mark_held_page(page)
         if not save_canvas_manifest(manifest):
             return jsonify({'status': 'error', 'error': 'manifest write failed — see server log'}), 500
-        return jsonify({'status': 'ok', 'page': page})
+        answer = {'status': 'ok', 'page': page}
+        ignored = sorted(set(data) & set(_UNSAVED_PAGE_FIELDS))
+        if ignored:
+            answer['ignored'] = ignored
+        return jsonify(answer)
 
 
 @canvas_bp.route('/api/canvas/manifest/category', methods=['GET', 'POST', 'PATCH'])
@@ -2518,12 +2800,21 @@ _PUBLIC_DATA_FILES = {
 def _canvas_data_denied(filename):
     """401 Response if this _data file needs auth and the caller lacks it, else None.
 
-    Fails CLOSED: any error while verifying denies rather than allows.
+    Accepts a verified Clerk session or the tenant's own agent key (X-Agent-Key), the same
+    grants as _private_canvas_api_denied. Fails CLOSED: any error while verifying denies rather than allows.
+
+    This gate also guards /canvas-data/ and the gated files under /pages/ (_data/, page backups, plans, assets no
+    public page references), so the key opens those too: this instance's own files, which its agent already has
+    on the shared canvas-pages mount. A private page's live .html is decided by _page_view_gate, not here.
     """
     if not CANVAS_REQUIRE_AUTH:
         return None                                   # self-hosted default: open
     if Path(filename).name in _PUBLIC_DATA_FILES:
         return None                                   # explicit, audited exemption
+    # The tenant's own agent key: app.py's gate already lets it POST the same file
+    # (canvas_data_write), so refusing its GET only broke read-modify-write by the agent.
+    if _agent_key_presented():
+        return None
     return _clerk_session_denied('canvas-data-auth', filename)
 
 
@@ -2630,9 +2921,94 @@ def _ovu_merge_preserve(base, incoming):
     return incoming
 
 
+def _merge_keys(base, incoming):
+    """Objects merge key by key; anything else (an empty string too) replaces what was there."""
+    if isinstance(base, dict) and isinstance(incoming, dict):
+        out = dict(base)
+        for k, v in incoming.items():
+            out[k] = _merge_keys(base[k], v) if k in base else v
+        return out
+    return incoming
+
+
+_MERGE_LOCK_WAIT_S = 5.0
+# records with their own protection on the plain write (backups, never blanked): merge=1 must not go round it
+_NO_MERGE_DATA_FILES = ('website-setup.json', 'website-creator.json')
+
+
+def _stale_write(stored, incoming):
+    """True when the sender numbers its requests ({"_seq": {sender: n}}) and this one is not
+    newer than one already taken from it: a request given up on can still arrive late."""
+    sent, seen = incoming.get('_seq'), stored.get('_seq')
+    if not (isinstance(sent, dict) and isinstance(seen, dict)):
+        return False
+    return any(isinstance(n, int) and isinstance(seen.get(k), int) and seen[k] >= n for k, n in sent.items())
+
+
+def _canvas_data_merge(target, data):
+    """POST ...?merge=1: merge the sent object into the stored one and return the result.
+
+    The read and the write happen under an flock on the file's folder, so two devices, or two
+    worker processes, cannot each write over what the other just saved (a folder needs no lock
+    file, so there is nothing whose owner or mode could shut a writer out). A stored file that
+    cannot be read or parsed is left exactly as it is: treating it as empty would throw it away.
+    A numbered request that is out of date (_stale_write) changes nothing.
+    """
+    if not isinstance(data, dict):
+        return jsonify({'error': 'merge needs a JSON object'}), 400
+    parent_rel = target.rel.rsplit('/', 1)[0]
+    lock_fd = safe_open_dir_beneath(target.root, parent_rel)
+    try:
+        deadline = time.monotonic() + _MERGE_LOCK_WAIT_S
+        while True:
+            try:
+                fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() > deadline:      # never hang a worker on a held lock
+                    return jsonify({'error': 'busy, try again'}), 503
+                time.sleep(0.02)
+        raw, stored = None, {}
+        try:
+            raw = target.read_bytes(max_bytes=32 * 1024 * 1024)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:                       # UnsafePath included
+            logger.error(f'canvas_data merge: cannot read {target.name}: {exc}')
+            return jsonify({'error': 'the stored file cannot be read; nothing was changed'}), 409
+        if raw is not None:
+            try:
+                stored = json.loads(raw.decode('utf-8'))
+            except ValueError:
+                stored = None
+            if not isinstance(stored, dict):
+                logger.error(f'canvas_data merge: {target.name} is not a JSON object; left alone')
+                return jsonify({'error': 'the stored file is damaged; nothing was changed'}), 409
+            try:                                     # at most one copy an hour, none ever removed
+                backup = Anchored(target.root, f'{parent_rel}/.backups/{target.stem}.merge-{datetime.now():%Y%m%dT%H}.json')
+                if not backup.exists():
+                    backup.atomic_write_bytes(raw, create_dirs=True)
+            except OSError as exc:
+                logger.warning(f'canvas_data merge backup failed (non-fatal): {exc}')
+        if _stale_write(stored, data):
+            return jsonify(stored)
+        merged = _merge_keys(stored, data)
+        # atomic (a reader never sees half a file) and 0666 like canvas pages, so the agent,
+        # another uid, can still edit it in place
+        atomic_write_beneath(target.root, target.rel, json.dumps(merged, indent=2).encode('utf-8'),
+                             mode=0o666, fsync=True)
+        return jsonify(merged)
+    finally:
+        os.close(lock_fd)                            # closing releases the lock
+
+
 @canvas_bp.route('/api/canvas/data/<path:filename>', methods=['POST'])
 def canvas_data_write(filename):
-    """Write JSON data from canvas pages (e.g. approval actions)."""
+    """Write JSON data from canvas pages (e.g. approval actions).
+
+    With ?merge=1 the sent object is merged into the stored one (_canvas_data_merge).
+    With ?replace=1 the website record is written as sent (the owner cleared the form); the
+    backup is still taken."""
     if not filename.endswith('.json'):
         return jsonify({'error': 'only .json files'}), 400
     data = request.get_json(silent=True)
@@ -2648,9 +3024,14 @@ def canvas_data_write(filename):
         # swapped target symlink is refused; review 2 of PR #597, H-C).
         parent_rel = target.rel.rsplit('/', 1)[0]
         Anchored(target.root, parent_rel).mkdir(parents=True, exist_ok=True)
+        if request.args.get('merge') == '1':
+            if target.name in _NO_MERGE_DATA_FILES:
+                return jsonify({'error': 'merge is not available for this file'}), 400
+            return _canvas_data_merge(target, data)
         # Scoped protection for the website-setup record: timestamped backup + a merge
         # that never blanks already-populated fields (prevents a full-record save from
         # wiping the stitch design block). All other canvas data keys keep replace.
+        replace = request.args.get('replace') == '1'
         if target.name in ('website-setup.json', 'website-creator.json'):
             existing = {}
             if target.is_file():
@@ -2681,12 +3062,12 @@ def canvas_data_write(filename):
                             pass
                 except Exception as bexc:
                     logger.warning(f'website-setup backup failed (non-fatal): {bexc}')
-            if isinstance(existing, dict) and isinstance(data, dict):
+            if not replace and isinstance(existing, dict) and isinstance(data, dict):
                 data = _ovu_merge_preserve(existing, data)
         # in place (no-follow, O_TRUNC) like before: keeps the owner/mode of a file
         # the agent created, so the agent can still edit it
         target.write_text(json.dumps(data, indent=2))
-        return jsonify({'ok': True})
+        return jsonify({'ok': True, 'replaced': True} if replace else {'ok': True})
     except Exception as exc:
         logger.error(f'canvas_data write error: {exc}')
         return jsonify({'error': str(exc)}), 500
@@ -3144,60 +3525,13 @@ def canvas_build_log(project):
 
 
 # ---------------------------------------------------------------------------
-# DataForSEO API proxy — credentials stay server-side
+# DataForSEO: closed here
 # ---------------------------------------------------------------------------
-
-_DATAFORSEO_BASE = 'https://api.dataforseo.com/v3'
-
-def _dataforseo_auth():
-    """Return (login, password) from env or None."""
-    login = os.getenv('DATAFORSEO_LOGIN', '')
-    password = os.getenv('DATAFORSEO_PASSWORD', '')
-    if not login or not password:
-        return None
-    return (login, password)
-
+# These two sent any request with the one shared login. The SEO service of the platform does the same per
+# account, with a record of who asked and which results are whose.
 
 @canvas_bp.route('/api/dataforseo/balance', methods=['GET'])
-def dataforseo_balance():
-    """Return DataForSEO account balance and usage info."""
-    auth = _dataforseo_auth()
-    if not auth:
-        return jsonify({'error': 'DataForSEO credentials not configured'}), 503
-    try:
-        resp = http_requests.get(
-            f'{_DATAFORSEO_BASE}/appendix/user_data',
-            auth=auth,
-            timeout=15,
-        )
-        return jsonify(resp.json()), resp.status_code
-    except Exception as exc:
-        logger.error(f'DataForSEO balance error: {exc}')
-        return jsonify({'error': str(exc)}), 502
-
-
 @canvas_bp.route('/api/dataforseo/proxy', methods=['POST'])
-def dataforseo_proxy():
-    """Proxy a DataForSEO API call. Body: {endpoint: "...", data: [...]}."""
-    auth = _dataforseo_auth()
-    if not auth:
-        return jsonify({'error': 'DataForSEO credentials not configured'}), 503
-    body = request.get_json(silent=True) or {}
-    endpoint = body.get('endpoint', '')
-    data = body.get('data', [])
-    if not endpoint:
-        return jsonify({'error': 'Missing endpoint'}), 400
-    # Sanitize: only allow alphanum, slashes, underscores, hyphens
-    if not re.match(r'^[a-zA-Z0-9/_\-]+$', endpoint):
-        return jsonify({'error': 'Invalid endpoint'}), 400
-    try:
-        resp = http_requests.post(
-            f'{_DATAFORSEO_BASE}/{endpoint}',
-            auth=auth,
-            json=data,
-            timeout=30,
-        )
-        return jsonify(resp.json()), resp.status_code
-    except Exception as exc:
-        logger.error(f'DataForSEO proxy error ({endpoint}): {exc}')
-        return jsonify({'error': str(exc)}), 502
+def dataforseo_closed():
+    logger.warning('DataForSEO: closed route called: %s %s', request.method, request.path)
+    return jsonify({'error': 'This address is closed. Use the SEO service of the platform instead.'}), 410

@@ -7,11 +7,15 @@ GET /api/workspace/raw?path=<relative>      → raw file (images, PDFs, etc.)
 GET /api/workspace/tree?path=<relative>     → dirs only (for sidebar tree)
 """
 
+import errno
+import hashlib
 import os
 from pathlib import Path
 from flask import Blueprint, jsonify, request, send_file
 from services.paths import RUNTIME_DIR
-from services.safe_open import Anchored, UnsafePath  # no-follow I/O (agent-writable dirs)
+from services.safe_open import Anchored, UnsafePath, open_dir_beneath  # no-follow I/O (agent-writable dirs)
+from services.song_manager import (AUDIO_EXTENSIONS, NO_SAFE_RENAME, NoSafeRename,
+                                   deleted_name, rename_no_replace)
 
 workspace_bp = Blueprint('workspace', __name__)
 
@@ -46,6 +50,23 @@ _WRITABLE_MAP = {
     'Voice-Clones': RUNTIME_DIR / 'voice-clones',
     'Icons':        RUNTIME_DIR / 'icons',
 }
+
+
+# What the music folders hold: songs, sound effects, WAV conversions and music videos.
+_SONG_ENDINGS = frozenset(AUDIO_EXTENSIONS) | {'.flac', '.aac', '.mp4', '.m4v', '.mov'}
+
+
+def _is_song(target: Anchored) -> bool:
+    """A media file, or a deleted one, inside one of the two music folders.
+
+    Decided from the target that will really be written or renamed, never from the
+    path as typed: "theme.mp3/." and "theme.mp3//" are that same file."""
+    name = target.name.lower()
+    if not (name.endswith('.deleted') or os.path.splitext(name)[1] in _SONG_ENDINGS):
+        return False
+    full = os.path.normpath(target.path)
+    return any(full.startswith(os.path.normpath(str(_WRITABLE_MAP[area])) + os.sep)
+               for area in ('Music', 'AI-Music'))
 
 
 def _writable_path(rel: str):
@@ -211,6 +232,8 @@ def browse():
     return jsonify({'path': rel_path, 'entries': entries})
 
 
+# Also served as /api/workspace/dirs, for the same reason as /read: routes/canvas.py answers /tree.
+@workspace_bp.route('/api/workspace/dirs')
 @workspace_bp.route('/api/workspace/tree')
 def tree():
     """Return only directories for the sidebar tree (one level deep)."""
@@ -223,10 +246,20 @@ def tree():
     if target is None or not target.exists() or not target.is_dir():
         return jsonify({'dirs': []})
 
+    # As browse does: nothing hidden on the way, and no symlink is followed or listed.
+    if any(_is_hidden(part) for part in rel.split('/') if part):
+        return jsonify({'dirs': []})
+    try:
+        if rel.strip('/'):
+            _ws(rel).iterdir()   # refuses a symlink anywhere on the way
+    except (OSError, UnsafePath):
+        return jsonify({'dirs': []})
+
     try:
         dirs = []
         for item in sorted(target.iterdir(), key=lambda p: p.name.lower()):
-            if item.is_dir() and not _is_hidden(item.name) and not _is_seam(item):
+            if (item.is_dir() and not item.is_symlink() and not _is_hidden(item.name)
+                    and not _is_seam(item)):
                 try:
                     rel_p = str(item.relative_to(WORKSPACE_DIR.resolve()))
                 except ValueError:
@@ -234,7 +267,7 @@ def tree():
                 # Check if this dir has subdirectories (for expand arrow)
                 try:
                     has_subdirs = any(
-                        c.is_dir() and not _is_hidden(c.name) and not _is_seam(c)
+                        c.is_dir() and not c.is_symlink() and not _is_hidden(c.name) and not _is_seam(c)
                         for c in item.iterdir()
                     )
                 except PermissionError:
@@ -245,6 +278,10 @@ def tree():
         return jsonify({'dirs': []})
 
 
+# Also served as /api/workspace/read: GET /api/workspace/file is answered by routes/canvas.py
+# (the code workspace), so a caller that lists with /api/workspace/browse reads here to open
+# the file from the same folder that list, save and delete use.
+@workspace_bp.route('/api/workspace/read')
 @workspace_bp.route('/api/workspace/file')
 def read_file():
     rel = request.args.get('path', '')
@@ -253,7 +290,8 @@ def read_file():
     if target is None:
         return jsonify({'error': 'Invalid path'}), 400
 
-    if not target.exists():
+    # What browse does not list is not opened either.
+    if any(_is_hidden(part) for part in rel.split('/') if part) or not target.exists():
         return jsonify({'error': 'File not found'}), 404
 
     if target.is_dir():
@@ -273,8 +311,17 @@ def read_file():
         return jsonify({'error': 'Binary file — no preview available', 'binary': True})
 
     try:
-        content = _ws(rel).read_text(errors='replace', max_bytes=MAX_FILE_SIZE)  # no-follow
+        data = _ws(rel).read_bytes(max_bytes=MAX_FILE_SIZE)  # no-follow
+        # Only text that survives a round trip is handed to an editor: replacing bad bytes
+        # would damage the file on the next save.
+        try:
+            content = None if b'\0' in data else data.decode('utf-8')
+        except UnicodeDecodeError:
+            content = None
+        if content is None:
+            return jsonify({'error': 'Binary file or not UTF-8 text — no preview available', 'binary': True})
         return jsonify({
+            'sha256': hashlib.sha256(data).hexdigest(),
             'path': rel,
             'name': target.name,
             'ext': ext,
@@ -283,6 +330,18 @@ def read_file():
         })
     except Exception as e:
         return jsonify({'error': str(e)}), 500
+
+
+@workspace_bp.after_request
+def _raw_is_never_a_page(response):
+    """/raw serves files the agent writes, from the app's own address. Opened directly, an HTML or
+    SVG file would run with the signed-in admin's session; `sandbox` stops that. <img>, <audio> and
+    <video> are unaffected. PDF is left out: the browser's PDF viewer does not run sandboxed."""
+    if request.path == '/api/workspace/raw':
+        response.headers['X-Content-Type-Options'] = 'nosniff'
+        if response.mimetype != 'application/pdf':
+            response.headers['Content-Security-Policy'] = 'sandbox'
+    return response
 
 
 @workspace_bp.route('/api/workspace/raw')
@@ -294,7 +353,8 @@ def raw_file():
     if target is None:
         return jsonify({'error': 'Invalid path'}), 400
 
-    if not target.exists():
+    # What browse does not list is not opened either.
+    if any(_is_hidden(part) for part in rel.split('/') if part) or not target.exists():
         return jsonify({'error': 'File not found'}), 404
 
     if target.is_dir():
@@ -356,10 +416,15 @@ def write_file():
     rel = request.args.get('path', '')
     if not rel:
         return jsonify({'error': 'Missing path parameter'}), 400
+    if '\x00' in rel:
+        return jsonify({'error': 'That file name is not allowed'}), 400
 
     target = _writable_anchored(rel)
     if target is None:
         return jsonify({'error': 'Cannot write here (read-only area)'}), 403
+
+    if target.is_dir():   # "Music/./" is the folder itself
+        return jsonify({'error': 'That is a folder. Give a file name.'}), 400
 
     data = request.get_json(silent=True) or {}
     content = data.get('content')
@@ -368,17 +433,41 @@ def write_file():
 
     # A canvas page saved through the file explorer gets the same browser-storage rule as
     # POST /api/canvas/pages (services/canvas_storage_guard.py).
-    _parts = rel.strip('/').split('/')
-    if (_parts[0] == 'Canvas' and isinstance(content, str)
-            and _parts[-1].lower().endswith(('.html', '.htm'))):
+    if (rel.strip('/').split('/')[0] == 'Canvas' and isinstance(content, str)
+            and target.name.lower().endswith(('.html', '.htm'))):
         from services.canvas_storage_guard import find_browser_storage, rejection_payload
         _storage = find_browser_storage(content)
         if _storage:
-            return jsonify(rejection_payload(_storage, _parts[-1])), 422
+            return jsonify(rejection_payload(_storage, target.name)), 422
 
     try:
-        target.write_text(content, create_dirs=True)   # no-follow walk, creates parents
-        return jsonify({'ok': True, 'path': rel, 'size': len(content)})
+        # A caller that says which text it started from (the sha256 given on read) is refused
+        # when the file has changed since, e.g. the agent edited it. Without it, as before.
+        base = data.get('base_sha256')
+        if base:
+            try:
+                now = hashlib.sha256(target.read_bytes(max_bytes=MAX_FILE_SIZE)).hexdigest()
+            except (OSError, ValueError) as exc:
+                if isinstance(exc, UnsafePath) and exc.errno != errno.EFBIG:
+                    raise    # a symlink on the way: refused below
+                now = None   # gone, or grown past what could have been opened
+            if now != base:
+                return jsonify({'error': 'The file changed since you opened it. Nothing was saved. '
+                                         'Copy your text, then open the file again.', 'changed': True}), 409
+        if _is_song(target):
+            # a song is never written over: a taken name gets the next free one
+            from routes.music import song_manager
+            used = song_manager().add_file(target.root, target.rel,
+                                           lambda out: out.write(content.encode()))
+            # the path to hand back: the area as asked, then the folders really written to
+            folders = target.rel.split('/')[1:-1]
+            rel = '/'.join([rel.strip('/').split('/')[0], *folders, used])
+        else:
+            target.write_text(content, create_dirs=True)   # no-follow walk, creates parents
+        return jsonify({'ok': True, 'path': rel, 'size': len(content),
+                        'sha256': hashlib.sha256(content.encode()).hexdigest()})
+    except NoSafeRename:
+        return jsonify({'error': NO_SAFE_RENAME}), 409
     except UnsafePath:
         return jsonify({'error': 'Cannot write here (symlinked path)'}), 403
     except PermissionError:
@@ -393,6 +482,8 @@ def delete_file():
     rel = request.args.get('path', '')
     if not rel:
         return jsonify({'error': 'Missing path parameter'}), 400
+    if '\x00' in rel:
+        return jsonify({'error': 'That file name is not allowed'}), 400
 
     target = _writable_anchored(rel)
     if target is None:
@@ -404,10 +495,26 @@ def delete_file():
     if target.is_dir():
         return jsonify({'error': 'Cannot delete directories'}), 400
 
+    if _is_song(target) and target.name.lower().endswith('.deleted'):
+        return jsonify({'error': 'This song is already deleted. It can be restored from the '
+                                 'Deleted list in the music player.'}), 409
+
     try:
-        renamed = target.sibling(target.name + '.deleted')
-        target.rename(renamed)   # parents pinned, nothing followed
-        return jsonify({'ok': True, 'archived': renamed.name})
+        # A rename that never replaces, so an earlier deleted file stays. A song always
+        # gets a name of its own; other files keep "name.deleted" while that is free.
+        parent = target.rel.rpartition('/')[0]
+        dfd = open_dir_beneath(target.root, parent or None)   # parents pinned, nothing followed
+        try:
+            names = set(os.listdir(dfd))
+            archived = f'{target.name}.deleted'
+            if _is_song(target) or archived in names:
+                archived = deleted_name(target.name, names.__contains__)
+            rename_no_replace(dfd, target.name, archived)
+        finally:
+            os.close(dfd)
+        return jsonify({'ok': True, 'archived': archived})
+    except NoSafeRename:
+        return jsonify({'error': NO_SAFE_RENAME}), 409
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 

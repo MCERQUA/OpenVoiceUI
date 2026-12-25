@@ -86,10 +86,13 @@ def create_app(config_override: dict = None):
     # Per-IP limits protect expensive endpoints from abuse.
     # Override default via RATELIMIT_DEFAULT env var (e.g. "100 per minute").
     # Disable for tests: config_override={'RATELIMIT_ENABLED': False}.
+    # The app's own files have a larger limit of their own: one opening asks for about forty of them,
+    # so several windows behind one address must not share the default.
+    from services.own_files_limit import default_limit
     limiter = Limiter(
         get_remote_address,
         app=app,
-        default_limits=[os.getenv('RATELIMIT_DEFAULT', '200 per minute')],
+        default_limits=[default_limit],
         storage_uri='memory://',
     )
     app.limiter = limiter
@@ -112,6 +115,10 @@ def create_app(config_override: dict = None):
     # uploads, websockets). Unset (every tenant today): it does nothing.
     from routes.biz import staff_host_gate as _staff_host_gate
     app.before_request(_staff_host_gate)
+    # OWNER_KEY_ORIGIN, the same idea for the page where the owner types a key (routes/key_page.py).
+    from routes.key_page import check_setting as _check_key_setting, key_host_gate as _key_host_gate
+    _check_key_setting()
+    app.before_request(_key_host_gate)
 
     # ── WebSocket Origin guard ────────────────────────────────────────────────
     # A WebSocket upgrade is a GET, so require_auth's CSRF guard (state-changing
@@ -261,8 +268,10 @@ def create_app(config_override: dict = None):
             '/plugins/',      # Plugin static assets — face scripts, CSS, previews
             '/faces/custom/', # custom face HTML — loaded in iframe by face-box
             '/registry/',     # Pinokio registry check-in — accessed by Pinokio, not logged-in user
-            '/checkpoints/',  # Pinokio snapshot endpoint — called from /registry/checkin page JS
-            '/openclaw-ui/',  # OpenClaw Control UI SPA + assets — proxied to internal gateway
+            # '/checkpoints/' and '/openclaw-ui/' are not public prefixes: both need a Clerk session (or
+            # the agent key). The /registry/checkin page's fetch and the Control UI SPA are same-origin,
+            # so a signed-in browser sends __session. The /openclaw-ui WebSocket (exact path) is in
+            # _PUBLIC_EXACT because it authenticates itself as an ADMIN (server.py openclaw_ui_websocket).
             '/share/capture/', # Camera Capture share portal — token-gated public access for clients
             '/jb/',        # JamBot client-backend page SDK (/jb/v1/jb.js): a fixed JS asset served from
                            # the image (routes/biz.py). The data behind it (/api/biz/) is NOT public.
@@ -286,26 +295,36 @@ def create_app(config_override: dict = None):
                               # itself with routes/canvas.py _private_canvas_api_denied.
             '/api/tts/',      # GET provider list — clone/default-writes gated (SEC-9)
             '/api/chat',      # LLM proxy — POST gated so anon can't burn the LLM budget (SEC-6)
-            '/api/music',     # GET track list — upload/delete gated
+            '/api/music',     # GET shared track list — see _PUBLIC_READ_ACTIONS and _PRIVATE_READS
             '/api/faces',     # GET face list — enrollment writes gated
             '/api/custom-faces',  # GET manifest — HTML-face writes gated (SEC-3 stored XSS)
             '/api/icons/library',        # GET Lucide shared icon library — curated system icons only
             '/api/icons/global-library', # GET curated shared system icon library — zero tenant data;
                                          # /api/icons/generated* and /api/icons/generate stay gated (host 465)
-            '/api/suno',      # GET read actions only (status/list/...) — see _PUBLIC_READ_ACTIONS;
+            '/api/suno',      # GET read actions only (list/...) — see _PUBLIC_READ_ACTIONS;
                               # every generation action is gated on GET and POST (SEC-9)
             '/api/profiles',  # GET profile config — activate/save writes gated (SEC-10)
             '/api/theme',     # GET theme colours — loaded before Clerk init. POST /api/theme and
                               # /api/theme/reset were all-method public until 2026-11-27, so anyone
                               # could restyle a tenant's UI; their callers (ThemeManager via the
                               # signed-in SettingsPanel / ProfileSwitcher) carry the __session cookie.
-            '/api/maps/config',  # GET Google-Maps JS API key — canvas iframe pages can't
-                                 # authenticate (window.authFetch not injected there) and the
-                                 # JS key is browser-exposed BY DESIGN (Google Maps JS loads it
-                                 # client-side). Security boundary = HTTP-referrer restriction on
-                                 # the key in Google Cloud (must be *.jam-bot.com). /api/maps/
-                                 # directions (POST, billable server-side calls) stays gated.
         )
+        # PRIVATE reads below one of those prefixes: they need the same sign-in or agent key as a write.
+        # The prefixes are open for the lists the app shows before sign-in; these are not such lists.
+        # tests/test_open_reads_are_known.py holds the whole list of what is open, so a new route below
+        # an open prefix has to be named there (open, gated by its handler, or added here).
+        _PRIVATE_READS = frozenset({
+            '/api/music/manage',      # own playlists, songs put away or deleted
+            '/api/music/playlists',   # the names of the own playlists
+            '/api/music/transition',  # which song comes next; reading it also uses it up
+            '/api/suno/completed',    # titles of finished songs waiting for their notice
+            '/api/suno/failed',       # titles and reasons of songs that did not work out
+            '/api/tts/stories',       # saved recordings and their links
+            '/api/tts/voice/state',   # who asked for which voice, and when
+            '/api/tts/voice/timing',  # when the assistant spoke, and how much
+        })
+        # ... and everything below these. The order of a song list names the songs put away too.
+        _PRIVATE_BELOW = ('/api/music/playlist/',)
         # Public-read paths that also run PAID work on GET. `/api/suno` selects its
         # operation with ?action= on GET as well as POST, so the method-only test
         # below let an anonymous `GET /api/suno?action=generate` (or jingle, sfx,
@@ -313,11 +332,24 @@ def create_app(config_override: dict = None):
         # exact paths only the listed read actions stay public; every other action
         # falls through to the agent-key / Clerk check, the same gate the POSTs use.
         # The default action when none is given is the endpoint's own default.
+        # /api/music does everything on GET, so here too only named reads answer without a sign-in: the
+        # shared song lists (public canvas pages play from them) and the newest song (the agent asks
+        # without a key). Every other action takes the sign-in or the agent key.
         _PUBLIC_READ_ACTIONS = {
+            '/api/music': ('list', frozenset({'list', 'latest'})),
             '/api/suno': ('list', frozenset({
-                'list', 'list_jingles', 'jingle_styles', 'status', 'credits',
+                'list', 'list_jingles', 'jingle_styles', 'credits',
             })),
         }
+        # Open addresses that answer less without a sign-in: the route reads g.signed_out.
+        _LESS_WHEN_SIGNED_OUT = frozenset({'/api/music', '/api/profiles', '/api/tts/agent-voices'})
+
+        def _has_sign_in():
+            if _agent_api_key and request.headers.get('X-Agent-Key') == _agent_api_key:
+                return True
+            from services.auth import get_token_from_request, verify_clerk_token
+            token = get_token_from_request()
+            return bool(token and verify_clerk_token(token))
         # NOTE: /api/stt/ is intentionally NOT public — the Deepgram token
         # endpoint returns a live secret (SEC-1). All /api/stt/* now requires a
         # Clerk session or the agent key.
@@ -327,7 +359,10 @@ def create_app(config_override: dict = None):
             '/health/live',
             '/health/ready',
             '/api/auth/check',      # Auth check endpoint — does its own token verification
-            '/api/upload',          # file upload (POST) — canvas pages lose Clerk JWT on long sessions.
+            '/api/upload',          # file upload (POST). Public here because canvas pages lose the Clerk JWT
+                                    # on long sessions; the handler SELF-AUTHENTICATES like chunk/start
+                                    # (session, agent key or upload grant) and limits the rest, see
+                                    # services/upload_gate.py and UPLOAD_POST_AUTH.
                                     # EXACT match only: /api/uploads (the listing) is NOT public.
             '/api/upload/chunk',    # slices of a file over Cloudflare's ~100 MB edge cap (phone
                                     # videos). Write-only, no listing; the signed upload_id that
@@ -419,9 +454,12 @@ def create_app(config_override: dict = None):
             # Read-only public prefixes: GET/HEAD/OPTIONS bypass auth (config lists
             # loaded before Clerk init); write methods fall through to the auth
             # path below (agent key or Clerk session required).
-            if request.method in ('GET', 'HEAD', 'OPTIONS') and any(
-                path.startswith(p) for p in _PUBLIC_READ_PREFIXES
-            ):
+            # Private reads below such a prefix take the same path as a write (_PRIVATE_READS).
+            if (request.method in ('GET', 'HEAD', 'OPTIONS') and path.rstrip('/') not in _PRIVATE_READS
+                    and not path.startswith(_PRIVATE_BELOW)
+                    and any(path.startswith(p) for p in _PUBLIC_READ_PREFIXES)):
+                if path.rstrip('/') in _LESS_WHEN_SIGNED_OUT:
+                    g.signed_out = not _has_sign_in()
                 _read_actions = _PUBLIC_READ_ACTIONS.get(path.rstrip('/'))
                 if _read_actions is None:
                     return
@@ -441,8 +479,10 @@ def create_app(config_override: dict = None):
                     if is_curated_system_icon(_icon_name):
                         return
             # Canvas pages and images have their own auth logic (public flag)
-            # handled inside canvas_bp — let them through here
-            if path.startswith('/pages/') or path.startswith('/canvas-proxy') or path.startswith('/website-dev'):
+            # handled inside canvas_bp — let them through here.
+            # /canvas-proxy and /website-dev take the normal gate below; a signed-in browser's
+            # same-origin iframe sends __session.
+            if path.startswith('/pages/'):
                 return
             # The JamBot Hub (routes/hub.py) gates itself with the SAME grants (this business's Clerk users or its
             # own agent key) and sends a page navigation to /?redirect=/hub/ so sign-in comes back to the Hub.
@@ -451,6 +491,11 @@ def create_app(config_override: dict = None):
             # Hub Connector Card endpoints (routes/hub_connectors.py) gate themselves with the same grants and
             # always answer JSON 401/403 (never a 302 HTML redirect).
             if path.startswith('/connect/v1/'):
+                return
+            # Zero-trust per-tenant loopback MCP connector proxy (routes/mcp_connectors.py) gates itself
+            # strictly via AGENT_API_KEY (hmac.compare_digest) and refuses tenant params / missing key
+            # with JSON 401/403/503 (never a 302 HTML redirect).
+            if path == '/mcp/connectors' or path.startswith('/mcp/connectors/'):
                 return
             # Loaded external extensions (OVU_EXT_DIR) may declare self-gated prefixes whose blueprints
             # enforce Clerk / agent-key auth themselves.
@@ -518,8 +563,9 @@ def create_app(config_override: dict = None):
                             'X-Agent-Key: <AGENT_API_KEY> (tenant agent, non-admin paths only)',
                         ],
                     }), 401
-                # HTML page request — redirect to root (login gate)
-                return redirect('/')
+                # A page load goes to the sign-in and comes back; a frame and a sub-resource do not
+                from services.sign_in_page import signed_out_answer
+                return signed_out_answer()
 
             # Stash for downstream routes (e.g. conversation.py reads g.clerk_user_id
             # to inject a [CURRENT_USER: ...] tag into the gateway message context).

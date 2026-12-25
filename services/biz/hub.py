@@ -37,6 +37,8 @@ import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
+from services.biz import rules
+
 HUB_VERSION = 1
 SECTIONS = ('customers', 'jobs', 'money', 'team', 'inventory', 'leads', 'seo', 'site', 'ads')
 LABELS = {
@@ -49,8 +51,6 @@ _RANK = {'unknown': 0, 'ok': 1, 'warn': 2, 'bad': 3}
 
 JOB_OPEN = ('lead', 'quoted', 'scheduled', 'in_progress', 'on_hold')
 JOB_DONE = ('completed', 'invoiced', 'paid')
-EST_OPEN = ('issued', 'sent')
-INV_UNPAID = ('sent', 'partial', 'overdue')
 SEO_STALE_DAYS = 45
 ADS_STALE_DAYS = 2            # the collector runs daily; older than this = warn
 ADS_READ_LIMIT = 5000         # /api/ads/v1 MAX_READ_LIMIT
@@ -78,6 +78,8 @@ def _parse_ts(v):
             dt = datetime.strptime(v[:10], '%Y-%m-%d')
         except ValueError:
             return None
+    if not 1970 <= dt.year <= 2100:          # 0001 or 9999 is a broken field, and overflows on conversion
+        return None
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)
     return dt
@@ -156,8 +158,8 @@ def _jobs(conn, now):
         'scheduled': _count_where(conn, 'job', "json_extract(data, '$.status') = 'scheduled'"),
         'in_progress': _count_where(conn, 'job', "json_extract(data, '$.status') = 'in_progress'"),
         'done': _count_where(conn, 'job', c_done, p_done),
-        'late': _count_where(conn, 'job', "json_extract(data, '$.status') = 'scheduled' AND "
-                                          "json_extract(data, '$.scheduled_at') < ?", (_iso(now),)),
+        'late': sum(1 for _, d in rules.records(conn, 'job')
+                    if d.get('status') == 'scheduled' and rules.has_passed(d.get('scheduled_at'), now)),
         'needs_check': _flagged(conn, ['job']),
     }
     if not n:
@@ -174,36 +176,46 @@ def _jobs(conn, now):
 
 
 def _money(conn, now):
-    today = now.date().isoformat()
+    """now: aware, in the business's own zone (services/biz/rules.py holds the rules)."""
+    today = now.date()
     n_est, last_est = _live(conn, 'estimate')
     n_inv, last_inv = _live(conn, 'invoice')
     n_pay, last_pay = _live(conn, 'payment')
-    c_eo, p_eo = _in('status', EST_OPEN)
-    c_iu, p_iu = _in('status', INV_UNPAID)
-    overdue_clause = (f"({c_iu}) AND (json_extract(data, '$.status') = 'overdue' OR "
-                      f"json_extract(data, '$.due_on') < ?)")
-    bad_cut = (now - timedelta(days=OVERDUE_BAD_DAYS)).date().isoformat()
-    since30 = _iso(now - timedelta(days=30))
+    open_quotes, expired_quotes = [], []
+    for _, d in rules.records(conn, 'estimate'):
+        if rules.status_of(d) in rules.EST_OPEN:
+            (expired_quotes if rules.estimate_expired(d, today, now.tzinfo) else open_quotes).append(d)
+    balances = rules.invoice_balances(conn, now)
+    since = now - timedelta(days=30)
+    recent = []
+    for _, d in rules.records(conn, 'payment'):
+        day = rules.day_of(d.get('paid_at'), now.tzinfo)
+        if day and day >= since.date():
+            recent.append(rules.read_amount(d, 'payment')[0])     # None = written but not readable, or missing
+    quoted = [[rules.read_amount(d, 'estimate') for d in group] for group in (open_quotes, expired_quotes)]
+    open_value, expired_value = [None if any(bad for _, bad in group)
+                                 else round(sum(v or 0.0 for v, _ in group), 2) for group in quoted]
+    unreadable = sum(1 for v in recent if v is None) + sum(1 for group in quoted for _, bad in group if bad)
     counts = {
         'estimates': n_est,
-        'estimates_open': _count_where(conn, 'estimate', c_eo, p_eo),
-        'estimates_open_value': _sum_where(conn, 'estimate', 'total', c_eo, p_eo),
+        'estimates_open': len(open_quotes),
+        'estimates_open_value': open_value,
+        'estimates_expired': len(expired_quotes),
+        'estimates_expired_value': expired_value,
         'invoices': n_inv,
-        'invoices_unpaid': _count_where(conn, 'invoice', c_iu, p_iu),
-        'invoices_unpaid_value': _sum_where(conn, 'invoice', 'amount', c_iu, p_iu),
-        'invoices_overdue': _count_where(conn, 'invoice', overdue_clause, (*p_iu, today)),
-        'invoices_overdue_value': _sum_where(conn, 'invoice', 'amount', overdue_clause, (*p_iu, today)),
+        **rules.invoice_totals(balances),
         'payments': n_pay,
-        'payments_30d': _count_where(conn, 'payment', "json_extract(data, '$.paid_at') >= ?", (since30,)),
-        'payments_30d_value': _sum_where(conn, 'payment', 'amount', "json_extract(data, '$.paid_at') >= ?",
-                                         (since30,)),
+        'payments_30d': len(recent),
+        'payments_30d_value': None if None in recent else round(sum(recent), 2),
+        **({'amounts_review': unreadable} if unreadable else {}),
         'needs_check': _flagged(conn, ['estimate', 'invoice', 'payment']),
     }
     last = _newest(last_est, last_inv, last_pay)
     if not (n_est or n_inv or n_pay):
         return section('money', verdict='unknown', state='empty', source='business',
                        reason='No estimates, invoices or payments recorded yet', counts=counts)
-    very_late = _count_where(conn, 'invoice', f"({c_iu}) AND json_extract(data, '$.due_on') < ?", (*p_iu, bad_cut))
+    bad_cut = (today - timedelta(days=OVERDUE_BAD_DAYS)).isoformat()
+    very_late = sum(1 for b in balances.values() if b['unpaid'] and b['due_on'] and b['due_on'] < bad_cut)
     od = counts['invoices_overdue']
     if very_late:
         v, why = 'bad', (f'{very_late} invoice{"s are" if very_late != 1 else " is"} more than '
@@ -215,8 +227,16 @@ def _money(conn, now):
                         f'{counts["invoices_unpaid"]} unpaid invoice{"s" if counts["invoices_unpaid"] != 1 else ""}')
     if counts['needs_check'] and v == 'ok':
         v = 'warn'
+    why += _needs_check(counts['needs_check'])
+    review = counts['invoices_review']
+    if unreadable:
+        v = 'bad' if v == 'bad' else 'warn'
+        why = f'Check {unreadable} amount{"s" if unreadable != 1 else ""} that cannot be read'
+    if review:
+        v = 'bad' if v == 'bad' else 'warn'
+        why = f'Check the balance on {review} invoice{"s" if review != 1 else ""}'
     return section('money', verdict=v, state='live', source='business', counts=counts, last_activity=last,
-                   reason=why + _needs_check(counts['needs_check']))
+                   reason=why)
 
 
 def _team(conn, now):
@@ -340,7 +360,7 @@ def _unknown(name, why, state='unreachable'):
 def _leads(base, tenant, now):
     try:
         st = _get(base, '/api/leads/stats?exclude_test=true', tenant)
-        newest = _get(base, '/api/leads?limit=1', tenant)
+        newest = _get(base, '/api/leads?exclude_test=true&limit=1', tenant)
     except Unreachable as e:
         return _unknown('leads', f'Leads unknown: {e.why}')
     s = st.get('stats') if isinstance(st, dict) else None
@@ -430,26 +450,26 @@ def _site_section(base, tenant, seo_domains):
                     if workspace_sites else '')
         return section(
             'site', verdict='ok', state='live', source='platform', counts=counts,
-            domains=all_domains, primary_url=f'https://{primary}',
+            domains=all_domains, published_domains=pub_sorted, primary_url=f'https://{primary}',
             reason=f'{len(pub_sorted)} published domain{"s" if len(pub_sorted) != 1 else ""} configured '
                    f'({primary}){extra_ws}; live uptime is not polled here',
         )
     if workspace_sites:
         return section(
             'site', verdict='warn', state='live', source='platform', counts=counts,
-            domains=all_domains, primary_url=None,
+            domains=all_domains, published_domains=pub_sorted, primary_url=None,
             reason=f'{len(workspace_sites)} static site dir{"s" if len(workspace_sites) != 1 else ""} in workspace; '
                    'no published domain configured yet',
         )
     if all_domains:
         return section(
             'site', verdict='warn', state='live', source='platform', counts=counts,
-            domains=all_domains, primary_url=f'https://{all_domains[0]}',
+            domains=all_domains, published_domains=pub_sorted, primary_url=f'https://{all_domains[0]}',
             reason=f'Domain on file via SEO ({all_domains[0]}); no site folder in website catalog yet',
         )
     return section(
         'site', verdict='unknown', state='empty', source='platform', counts=counts,
-        domains=[], primary_url=None, reason='No website configured yet',
+        domains=[], published_domains=[], primary_url=None, reason='No website configured yet',
     )
 
 
@@ -460,6 +480,11 @@ def _seo_and_site(base, tenant, now):
     except Unreachable as e:
         return (_unknown('seo', f'SEO unknown: {e.why}'),
                 _unknown('site', f'Website unknown: {e.why}'))
+    if not (isinstance(proj, dict) and isinstance(proj.get('projects'), list)
+            and isinstance(rep, dict) and isinstance(rep.get('reports'), list)):
+        # an answer without its lists is not a measured "no SEO yet"
+        return (_unknown('seo', 'SEO unknown: the SEO service answered without its project and report lists'),
+                _site_section(base, tenant, []))
     projects = [p for p in (proj.get('projects') if isinstance(proj, dict) else None) or [] if isinstance(p, dict)]
     reports = [r for r in (rep.get('reports') if isinstance(rep, dict) else None) or [] if isinstance(r, dict)]
     domains = sorted({str(x.get('domain')).strip().lower() for x in projects + reports
@@ -481,6 +506,7 @@ def _seo_and_site(base, tenant, now):
             seo = section('seo', verdict='ok', state='live', source='platform', counts=counts, last_activity=last,
                           reason=f'{len(reports)} SEO report{"s" if len(reports) != 1 else ""}, newest '
                                  f'{age if age is not None else "?"} days old')
+    seo['domains'] = domains          # the Home refresh (services/biz/home_refresh.py) snapshots this list
     site = _site_section(base, tenant, domains)
     return seo, site
 
@@ -489,12 +515,15 @@ def _num(v):
     return v if isinstance(v, (int, float)) and not isinstance(v, bool) and v == v and v not in (float('inf'), float('-inf')) else None
 
 
-def _ads(base, tenant, now):
-    """The ads section from the platform ads store. Every number is the store's; none is guessed."""
-    try:
-        meta = _get(base, '/api/ads/v1/meta', tenant)
-    except Unreachable as e:
-        return _unknown('ads', f'Advertising unknown: {e.why}')
+def _ads(base, tenant, now, *, meta=None):
+    """The ads section from the platform ads store. Every number is the store's; none is guessed.
+
+    meta = an /api/ads/v1/meta answer the caller already read (the Home refresh), else read here."""
+    if meta is None:
+        try:
+            meta = _get(base, '/api/ads/v1/meta', tenant)
+        except Unreachable as e:
+            return _unknown('ads', f'Advertising unknown: {e.why}')
     if not isinstance(meta, dict) or not isinstance(meta.get('tables'), list):
         return _unknown('ads', 'Advertising unknown: the ads store answered without its tables')
     if meta.get('tenant') != tenant:
@@ -679,15 +708,16 @@ def read_through(tenant, now, *, sandbox=None):
 
 
 # ── the summary ──────────────────────────────────────────────────────────────
-def summary(store, *, sandbox=None, now=None, company_only=False) -> dict:
+def summary(store, *, sandbox=None, now=None, company_only=False, viewer_zone=None) -> dict:
     now = now or datetime.now(timezone.utc)
     sections = {}
     with store._read() as conn:
         if company_only:
             from services.biz import home
             home.require_owner(conn, store.tenant)
+        local_now = now.astimezone(rules.zone_for(conn, viewer_zone))     # "today" is the business's day
         for name, fn in LOCAL:
-            sections[name] = fn(conn, now)
+            sections[name] = fn(conn, local_now)
         if company_only:
             home.populate(conn, store, sections, now, sandbox=sandbox)
     if not company_only:

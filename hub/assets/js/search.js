@@ -14,12 +14,26 @@ function cleanText(v, maxLen = 140) {
 
 /** Build a flat, deterministic search index from visible NAV + current-tenant loaded data.
     Never persists anything; returns a fresh array in memory. */
+/** The page of newest leads the search read, plus the rows the Leads page holds already. -> {data, added} */
+export function withLoadedLeads(data, loaded = []) {
+  const have = new Set((data?.leads || []).map(l => l.id));
+  const added = loaded.filter(l => !have.has(l.id));
+  return { data: added.length ? { ...data, leads: [...(data?.leads || []), ...added] } : data, added: added.length };
+}
+
+/** What to say with the results when the business has more leads than the search looks at, else ''. */
+export function leadSearchNote(data, added = 0) {
+  const read = data?.leads?.length || 0, total = data?.counts?.total;
+  if (!read || !(Number.isFinite(total) ? total > read : read >= 50)) return '';
+  return added ? `Search looks at ${read} of your leads only.` : `Search looks at your ${read} newest leads only.`;
+}
+
 export function buildSearchIndex({ nav = [], data = {} } = {}) {
   const items = [];
   const seen = new Set();
   const push = item => {
     if (!item || !item.title || !item.href) return;
-    const key = `${item.category}|${item.href}|${item.title.toLowerCase()}`;
+    const key = `${item.category}|${item.href}|${item.mark || ''}|${item.title.toLowerCase()}`;   // two people may share a name
     if (seen.has(key)) return;
     seen.add(key);
     const haystack = [item.title, item.subtitle, item.category, ...(item.keywords || [])]
@@ -33,6 +47,7 @@ export function buildSearchIndex({ nav = [], data = {} } = {}) {
       title: cleanText(item.title, 96),
       subtitle: cleanText(item.subtitle || '', 110),
       href: item.href,
+      mark: item.mark || '',
       external: Boolean(item.external),
       haystack
     });
@@ -42,7 +57,7 @@ export function buildSearchIndex({ nav = [], data = {} } = {}) {
   for (const s of Array.isArray(nav) ? nav : []) {
     if (!s || !s.id) continue;
     for (const p of Array.isArray(s.pages) ? s.pages : []) {
-      if (p && p.hidden) continue;
+      if (p && (p.hidden || p.moved)) continue;
       const path = p.id ? `${s.id}/${p.id}` : s.id;
       const isOverview = !p.id;
       push({
@@ -175,7 +190,7 @@ export function buildSearchIndex({ nav = [], data = {} } = {}) {
         category: 'Brand',
         icon: 'color_lens',
         title: c.name ? `${c.name}${c.hex ? ` (${c.hex})` : ''}` : c.hex,
-        subtitle: 'Brand colour',
+        subtitle: 'Brand color',
         href: '#/brand/colors',
         keywords: ['brand', 'color', 'colour', c.hex]
       });
@@ -184,7 +199,7 @@ export function buildSearchIndex({ nav = [], data = {} } = {}) {
 
   // 6. Customers (leads.list, crm.pipeline)
   const leads = data.leads && Array.isArray(data.leads.leads) ? data.leads.leads : [];
-  for (const l of leads.slice(0, 40)) {
+  for (const l of leads) {                                 // the one page of newest leads already read
     if (!l || !l.name || l.name === '—') continue;
     push({
       category: 'Customers',
@@ -192,6 +207,7 @@ export function buildSearchIndex({ nav = [], data = {} } = {}) {
       title: l.name,
       subtitle: `Lead${l.what && l.what !== '—' ? ` · ${l.what}` : ''}${l.stage ? ` · ${l.stage}` : ''}`,
       href: '#/customers/leads',
+      mark: `lead:${l.id ?? l.name}`,
       keywords: ['lead', 'customer', l.what, l.stage]
     });
   }

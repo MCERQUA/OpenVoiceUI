@@ -8,14 +8,19 @@
  */
 import { inject } from './ui/AppShell.js';
 import { enableMusicPanelDrag } from './ui/music-panel-drag.js';
+import { createSongManager } from './ui/SongManager.js';
 import { initUpdateChecker } from './ui/UpdateBanner.js';
 import { connectAiradio } from './shell/airadio-bridge.js';
-import { safeRedirectTarget } from './core/safeRedirect.js';
+import { safeRedirectTarget } from './core/safeRedirect.js?v=2';
+import { postToCanvasPage, isFromOwnPage, watchOutsidePages } from './core/canvasFrame.js';
+import { PushChannel, PushWakeGuard, makeProactiveDeduper } from './core/pushChannel.js?v=2';
+import { runAppControl } from './core/appControl.js';
+import { SongJobs } from './core/songJobs.js';
 import './core/uploadsMediaRecover.js';   // classic script: defines globalThis.ovuInstallUploadsMediaRecover
-import { PushChannel, PushWakeGuard, makeProactiveDeduper } from './core/pushChannel.js';
 
 // A push frame can arrive on /ws/push AND /ws/clawdbot; play each one once.
 const isNewProactivePush = makeProactiveDeduper();
+const isNewMusicPush = makeProactiveDeduper();   // counted apart: only one copy of a push is marked
 
 // Inject the application DOM structure before any module accesses the DOM
 inject();
@@ -95,13 +100,20 @@ connectAiradio();
             // (the page's listener isn't armed yet). Queue + flush on iframe `load`.
             const pending = [];
             let flushHooked = false;
+            // To the open page, if it is one of ours. An outside website gets nothing, and the owner
+            // reads that it was not done (or it looks as if a form had been filled in).
+            const send = (action, payload) => {
+                if (postToCanvasPage({ type: 'canvas-action', action, payload })) return;
+                console.warn('[Canvas] CANVAS_ACTION not sent, an outside page is open:', action);
+                window.ActionConsole?.addEntry?.('system', 'Not done: the page on screen is an outside website.');
+            };
             const flush = () => {
                 const iframe = document.getElementById('canvas-iframe');
                 if (!iframe?.contentWindow) return;
                 while (pending.length > 0) {
                     const a = pending.shift();
                     console.log('[Canvas] CANVAS_ACTION dispatch (flush):', a.action, a.payload);
-                    iframe.contentWindow.postMessage({ type: 'canvas-action', action: a.action, payload: a.payload }, '*');
+                    send(a.action, a.payload);
                 }
             };
             const dispatch = (action, payload) => {
@@ -123,17 +135,17 @@ connectAiradio();
                     iframe.addEventListener('load', () => setTimeout(flush, 50));
                 }
                 const doc = (() => { try { return iframe?.contentDocument; } catch { return null; } })();
-                // Ready = cross-origin (can't inspect, assume ready) OR same-origin doc
+                // Ready = an outside page (send() gives it nothing) OR same-origin doc
                 // fully loaded AND not the initial about:blank — a just-created iframe's
                 // blank document reports readyState 'complete', and posting into it loses
                 // the message when the real page loads (caught by the race test 2026-07-02).
                 const ready = iframe?.contentWindow && (
-                    doc === null /* cross-origin: assume ready */ ||
+                    doc === null /* outside page: nothing to wait for */ ||
                     (doc?.readyState === 'complete' && doc?.location?.href !== 'about:blank')
                 );
                 if (ready) {
                     console.log('[Canvas] CANVAS_ACTION dispatch:', action, payload);
-                    iframe.contentWindow.postMessage({ type: 'canvas-action', action, payload }, '*');
+                    send(action, payload);
                 } else {
                     console.log('[Canvas] CANVAS_ACTION queued (iframe not ready):', action);
                     pending.push({ action, payload });
@@ -244,6 +256,62 @@ connectAiradio();
                 ActionConsole.addEntry('system', `Canvas: blocked private URL — agent should use the public dev URL`);
             }
             return true;
+        }
+
+        // The tags that decide what is heard, run in the order they are written, so the later one
+        // wins (a [MUSIC_STOP] or [SPOTIFY:] before a [MUSIC_PLAY] gives way to it). ONE handler for
+        // the streamed reply, the voice reply and a pushed message. `processed` (the reply's set)
+        // keeps a tag from running twice across streaming passes; `guard(label, fn)` wraps each
+        // side effect; `announce` puts a line in the action console and the activity chip.
+        function runMusicTags(text, { processed = new Set(), guard = (label, fn) => fn(), announce = false } = {}) {
+            const TAG = /\[(MUSIC_PLAY|MUSIC_STOP|MUSIC_NEXT|SPOTIFY|SOUNDCLOUD|BANDCAMP)(?::([^\]]*))?\]/gi;
+            const seen = new Map();
+            let before = '';
+            for (const [tag, rawName, rawValue = ''] of String(text || '').matchAll(TAG)) {
+                const id = tag.toUpperCase();
+                const repeated = id === before;    // written twice in a row: once
+                before = id;
+                if (repeated) continue;
+                const nth = (seen.get(id) || 0) + 1;
+                seen.set(id, nth);
+                const key = `MUSIC:${id}#${nth}`;  // the same tag again later is a new command
+                if (processed.has(key)) continue;
+                processed.add(key);
+                const name = rawName.toUpperCase();
+                const value = rawValue.trim();
+                const player = window.musicPlayer;
+                let line, run, shown = value;
+                if (name === 'MUSIC_PLAY') {
+                    line = value ? `Music: playing "${value}"` : 'Music: playing';
+                    run = () => {
+                        // Always open the panel regardless of whether tracks exist
+                        if (player?.panelState === 'closed') player.openPanel();
+                        player?.play(value || undefined);
+                    };
+                } else if (name === 'MUSIC_STOP') {
+                    line = 'Music: stopped';
+                    run = () => player?.stop();
+                } else if (name === 'MUSIC_NEXT') {
+                    line = 'Music: next track';
+                    run = () => player?.next();
+                } else if (name === 'SPOTIFY') {
+                    const [track, ...artist] = value.split('|').map((part) => part.trim());
+                    if (!track) continue;
+                    shown = track;
+                    line = `Spotify: "${track}"${artist[0] ? ` by ${artist[0]}` : ''}`;
+                    run = () => player?.playSpotify(track, artist.join('|'));
+                } else {
+                    if (!value) continue;
+                    const soundcloud = name === 'SOUNDCLOUD';
+                    line = `${soundcloud ? 'SoundCloud' : 'Bandcamp'}: ${value}`;
+                    run = () => (soundcloud ? player?.playSoundCloud(value) : player?.playBandcamp(value));
+                }
+                if (announce) {
+                    ActionConsole.addEntry('system', line);
+                    AgentActivityChip.handleTag(name.toLowerCase(), shown || undefined);
+                }
+                guard(name.toLowerCase(), run);
+            }
         }
 
         // [BROWSE:url] and [BROWSE_ACTION:{...}] — server-side co-browsing (#154). ONE handler
@@ -591,8 +659,14 @@ connectAiradio();
                 // Re-fetch profiles from server and update dropdown
                 // (picks up agents created in admin panel or via API)
                 try {
-                    const res = await fetch('/api/profiles');
-                    const data = await res.json();
+                    const ask = async () => (await fetch('/api/profiles')).json();
+                    // Without a fresh sign-in the answer is names only (no adapter_config): renew
+                    // the cookie, ask once more, and never put such a list over the full one.
+                    const namesOnly = (d) => (d.profiles || []).some(p => !('adapter_config' in p));
+                    let data = await ask();
+                    if (namesOnly(data) && typeof AuthModule !== 'undefined'
+                            && await AuthModule.refreshSessionCookie()) data = await ask();
+                    if (namesOnly(data) && this._profiles.some(p => 'adapter_config' in p)) return;
                     const newProfiles = data.profiles || [];
                     const newIds = new Set(newProfiles.map(p => p.id));
                     const oldIds = new Set(this._profiles.map(p => p.id));
@@ -621,14 +695,20 @@ connectAiradio();
                 const statusEl = document.getElementById('agent-status');
                 if (statusEl) statusEl.textContent = '⟳ Switching…';
                 try {
-                    const res = await fetch('/api/profiles/activate', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ profile_id: profileId })
-                    });
-                    const data = await res.json();
+                    let data;
+                    const request = async () => {
+                        const res = await fetch('/api/profiles/activate', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ profile_id: profileId })
+                        });
+                        data = await res.json();
+                        return !!data.ok;
+                    };
+                    const cm = window.ModeManager?.clawdbotMode;
+                    await (cm ? cm.changeTarget('the agent was changed', request, profileId) : request());
                     if (statusEl) statusEl.textContent = data.ok ? `✓ ${profileId}` : '✗ Failed';
-
+                    if (!data.ok) return;   // refused: the old agent stays, so does its routing
 
                     // Store the agentId for this profile so conversation.py routes correctly
                     const profile = this._profiles.find(p => p.id === profileId);
@@ -693,6 +773,7 @@ connectAiradio();
 
         // Listen for postMessage from canvas iframes (e.g. BigHead builder creating a character)
         window.addEventListener('message', (e) => {
+            if (!isFromOwnPage(e)) return;
             if (e.data?.type === 'profile-created' || e.data?.type === 'profile-updated') {
                 console.log('[QuickSettings] canvas iframe created/updated profile:', e.data.profileId);
                 window.QuickSettings?.refresh().then(() => {
@@ -955,13 +1036,22 @@ connectAiradio();
 
                     const step = Math.max(1, Math.floor(td.length / 100));
                     const points = Math.floor(td.length / step);
+                    // A sample of normal speech reaches a fifth of the scale: about 7 of the 80 px, and on the
+                    // character's small screen that reads as a flat smile. For him the shape is drawn at full
+                    // size and the loudness says how far the mouth opens.
+                    let reach = Math.min(1, this.amplitude * 2.5);
+                    if (window.__mascotMouth) {
+                        let peak = 0;
+                        for (let i = 0; i < points; i++) peak = Math.max(peak, Math.abs(td[i * step] - 128) / 128);
+                        reach = Math.pow(this.amplitude, 0.6) / Math.max(peak, 0.03);
+                    }
                     for (let i = 0; i < points; i++) {
                         const x = (i / points) * w;
                         const normalizedX = i / points;
                         const edgeFade = Math.sin(normalizedX * Math.PI);
                         // Map sample: 128 = silence (center), 0/-128 = peaks
                         const sample = (td[i * step] - 128) / 128;
-                        const y = centerY + sample * halfH * edgeFade * Math.min(1, this.amplitude * 2.5);
+                        const y = centerY + sample * halfH * edgeFade * reach;
 
                         if (i === 0) this.ctx.moveTo(x, y);
                         else this.ctx.lineTo(x, y);
@@ -1228,8 +1318,30 @@ connectAiradio();
                     }
                 });
 
+                // A pause from the lock screen or a headset goes through no button: tell the server.
+                for (const a of [this.audio1, this.audio2]) {
+                    for (const change of ['play', 'pause']) {
+                        a.addEventListener(change, () => {
+                            if (typeof window !== 'undefined') window._pushChannel?.reportVisibility();
+                        });
+                    }
+                }
+
+                // A file that goes missing or a line that drops while the song is on: say it.
+                for (const a of [this.audio1, this.audio2]) {
+                    a.addEventListener('error', () => {
+                        if (a !== this.audio || !this.isPlaying || !a.getAttribute('src')) return;
+                        if (this.currentPlaylist === 'spotify' || this.currentPlaylist === 'external') return;
+                        const dropped = a.error?.code === 2;   // MEDIA_ERR_NETWORK
+                        this._notStarted(this.currentMetadata || { title: this.trackName.textContent },
+                            { name: dropped ? 'NetworkError' : 'NotSupportedError' });
+                    });
+                }
+
                 // Initialize timeline seek bar
                 this._initTimeline();
+
+                this._initSongManager();
 
                 console.log('MusicModule ready with crossfade support');
             },
@@ -1338,6 +1450,115 @@ connectAiradio();
                 }
             },
 
+            // --- Song manager popup ---
+            _songs: null,
+
+            _initSongManager() {
+                this._songs = createSongManager({
+                    base: CONFIG.serverUrl,
+                    audios: [this.audio1, this.audio2],
+                    // after Spotify / SoundCloud / Bandcamp the own song left in the player is not "current"
+                    currentSrc: () => (['spotify', 'external'].includes(this.currentPlaylist) || !this.audio.getAttribute('src')
+                        ? '' : this.audio.src),
+                    isPlaying: () => !this.audio.paused,
+                    playSong: (song) => this.playSong(song),
+                    pauseSong: () => { if (!this.audio.paused) this.togglePlay(); },
+                    resumeSong: () => { if (this.audio.paused) this.togglePlay(); },
+                    onRemoved: (songs) => this._onSongsDeleted(songs),
+                    onPlaylists: (playlists) => this._fillPlaylistSelect(playlists),
+                });
+            },
+
+            openSongs() {
+                this._songs?.open();
+            },
+
+            // The player's own list stays as it is; playlists made in the popup are added below it.
+            _fillPlaylistSelect(playlists) {
+                const select = document.getElementById('playlist-select');
+                if (!select) return;
+                [...select.options].filter(o => o.value.startsWith('pl_')).forEach(o => o.remove());
+                playlists.filter(p => String(p.id).startsWith('pl_')).forEach(p => select.add(new Option(p.name, p.id)));
+                const has = (id) => [...select.options].some(o => o.value === id);
+                if (String(this.currentPlaylist).startsWith('pl_') && !has(this.currentPlaylist)) {
+                    this.currentPlaylist = 'generated';   // the chosen playlist was deleted
+                }
+                const want = this.currentPlaylist === 'library' ? 'music' : this.currentPlaylist;   // the same list under two names
+                select.value = has(want) ? want : 'generated';
+            },
+
+            // Play exactly this song (from the Songs popup). Called inside the tap, so
+            // phones allow the sound to start.
+            async playSong(song) {
+                this._clearExternalEmbed();
+                this._backToOwnList();
+                const playId = ++this._playId;
+                this._remember();
+                this.isPlaying = false;
+                this.audio.pause();
+                const songUrl = new URL(song.url, new URL(CONFIG.serverUrl || '/', location.href)).href;
+                this.audio.src = songUrl;
+                this.audio.volume = this.volume;
+                this.currentTrack = song.filename;
+                this.currentMetadata = { ...song, playlist: song.source };
+                this.trackName.textContent = song.title || song.filename;
+                try {
+                    await this.audio.play();
+                } catch (e) {
+                    if (e.name === 'AbortError' || playId !== this._playId) return;
+                    this._notStarted(this.currentMetadata, e);
+                    throw e;
+                }
+                if (playId !== this._playId) {
+                    if (this.audio.getAttribute('src') === songUrl) {
+                        this.audio.pause();
+                        this._showStopped();
+                    }
+                    return;
+                }
+                this.isPlaying = true;
+                this.button.classList.add('active');
+                this.panel.classList.add('playing');
+                this._syncPlayButtons(true);
+                if (this.panelState === 'closed') this.openPanel();
+                if (VisualizerModule.enabled) {
+                    await VisualizerModule.setupAnalyser();
+                    VisualizerModule.startAnimation();
+                }
+                // Tell the server what is on, so the assistant knows.
+                const url = new URL(`${CONFIG.serverUrl}/api/music`, location.href);
+                url.searchParams.set('action', 'play');
+                url.searchParams.set('playlist', song.place === 'other' ? 'other' : song.source);
+                url.searchParams.set('track', song.filename);
+                url.searchParams.set('preview', '1');   // listening is not switching lists
+                fetch(url).catch(() => {});
+            },
+
+            // A deleted song must not keep playing: go on if autoplay is on, else stop.
+            _onSongsDeleted(songs) {
+                if (!this.audio.getAttribute('src')) return;
+                const path = (u) => {
+                    try { return decodeURIComponent(new URL(u, location.href).pathname); } catch (_) { return ''; }
+                };
+                const now = path(this.audio.src);
+                this.trackHistory = this.trackHistory.filter(f => !songs.some(s => s.filename === f));
+                const name = now.split('/').pop();
+                if (!songs.some(s => path(s.url) === now || (s.onlyCopy && s.filename === name))) return;
+                const wasPlaying = !this.audio.paused;
+                ++this._playId;
+                this.audio.pause();
+                this.audio.removeAttribute('src');
+                this.audio.load();
+                this.isPlaying = false;
+                this.currentTrack = null;
+                this.currentMetadata = null;
+                this.trackName.textContent = '-';
+                this.panel.classList.remove('playing');
+                this._syncPlayButtons(false);
+                VisualizerModule.stopAnimation();
+                if (wasPlaying && VisualizerModule.autoplayEnabled) this.play();
+            },
+
             // --- Panel state management ---
             togglePanel() {
                 if (this.panelState === 'closed') {
@@ -1385,6 +1606,7 @@ connectAiradio();
                     this.panelState = 'full';
                 }
                 this._startTimeline();
+                this._songs?.refreshPlaylists();
                 // Wait for CSS transition to settle before measuring height
                 requestAnimationFrame(() => this._adjustOverlayPanels());
             },
@@ -1423,50 +1645,137 @@ connectAiradio();
 
             _playId: 0,
 
+            // Spotify, SoundCloud and Bandcamp are not lists of songs: keep which list was open, and
+            // go back to it for the next own song.
+            _leaveOwnList(mode) {
+                if (this.currentPlaylist !== 'spotify' && this.currentPlaylist !== 'external') this._ownPlaylist = this.currentPlaylist;
+                this.currentPlaylist = mode;
+            },
+
+            _backToOwnList() {
+                if (this.currentPlaylist === 'spotify' || this.currentPlaylist === 'external') {
+                    this.currentPlaylist = this._ownPlaylist || 'generated';
+                }
+                this.panel.classList.remove('spotify-mode');
+            },
+
+            // What "previous" goes back to: own songs only.
+            _remember() {
+                if (!this.currentTrack || this.currentMetadata?.unreadable || ['spotify', 'soundcloud', 'bandcamp'].includes(this.currentMetadata?.source)) return;
+                this.trackHistory.push(this.currentTrack);
+                if (this.trackHistory.length > 20) this.trackHistory.shift();
+            },
+
+            // Why nothing, or another song, is heard: put on screen, not only returned to the caller.
+            _tell(line, failed = true) {
+                if (failed && typeof UIModule !== 'undefined') UIModule.showError(line);
+                if (typeof TranscriptPanel !== 'undefined') TranscriptPanel.addMessage('system', line);
+                if (typeof ActionConsole !== 'undefined') ActionConsole.addEntry(failed ? 'error' : 'system', line);
+            },
+
+            // Nothing is heard: the player must not show that something plays.
+            _showStopped() {
+                this.isPlaying = false;
+                this.panel.classList.remove('playing');
+                this._syncPlayButtons(false);
+            },
+
+            // The song is in the player but no sound comes: a play button, and why.
+            _notStarted(song, error) {
+                const title = song.title || song.filename;
+                this.audio.pause();   // a failed element may still say it plays: one tap must retry
+                this._showStopped();
+                // "previous" must not go back to a file that cannot be read
+                if (error?.name === 'NotSupportedError' && this.currentMetadata) {
+                    this.currentMetadata = { ...this.currentMetadata, unreadable: true };
+                }
+                if (this.panelState === 'closed') this.openPanel();
+                if (typeof VisualizerModule !== 'undefined') VisualizerModule.stopAnimation?.();
+                if (error?.name === 'NotAllowedError') this._tell(`Tap play to hear "${title}". The browser only starts sound after a tap.`);
+                else if (error?.name === 'NotSupportedError') this._tell(`"${title}" could not be played: the file is missing or cannot be read.`);
+                else if (error?.name === 'NetworkError') this._tell(`"${title}" stopped: the connection dropped. Tap play to start it again.`);
+                else this._tell(`"${title}" did not start.`);
+            },
+
+            // The title of a song that is still being made and goes by this name, else ''.
+            _stillMaking(name) {
+                const plain = (t) => String(t || '').toLowerCase().replace(/\.(mp3|wav|ogg|m4a|webm)$/, '').replace(/[^\p{L}\p{N}]+/gu, '');
+                const wanted = plain(name);
+                if (!wanted || typeof SunoModule === 'undefined') return '';
+                const jobs = [...(SunoModule.jobs?.jobs.values() || [])];
+                return jobs.map((j) => j.title).find((t) => plain(t) === wanted) || '';
+            },
+
+            // A play request needs a sign-in, and the session cookie lives about a minute: after a
+            // 401 the cookie is renewed once and the request sent once more, if it is still wanted.
+            async _askSignedIn(url, wanted = () => true) {
+                const response = await fetch(url);
+                if (response.status !== 401 || typeof AuthModule === 'undefined') return response;
+                const token = await AuthModule.refreshSessionCookie().catch(() => null);
+                return token && wanted() ? fetch(url) : response;
+            },
+
+            // -> {ok, title} once it plays, else {ok: false, why}. A failure is also shown on screen.
             async play(trackName) {
                 // Switching to library/generated — tear down any SC/BC external embed
                 // that may still be on-screen from a prior [SOUNDCLOUD:...] / [BANDCAMP:...]
                 this._clearExternalEmbed();
-                if (this.currentPlaylist === 'external') this.currentPlaylist = 'library';
+                this._backToOwnList();
 
                 const playId = ++this._playId;
+                const superseded = { ok: false, why: 'another song was started meanwhile' };
+                const skipHistory = this._skipHistoryPush;
+                this._skipHistoryPush = false;
+                let loaded = null;   // the song handed to the audio element, not heard yet
                 try {
                     const url = new URL(`${CONFIG.serverUrl}/api/music`);
                     url.searchParams.set('action', 'play');
                     url.searchParams.set('playlist', this.currentPlaylist || 'generated');
                     if (trackName) url.searchParams.set('track', trackName);
 
-                    const response = await fetch(url);
-                    if (playId !== this._playId) return;
+                    const response = await this._askSignedIn(url, () => playId === this._playId);
+                    if (playId !== this._playId) return superseded;
                     const data = await response.json();
+                    if (playId !== this._playId) return superseded;
+                    const making = trackName ? this._stillMaking(trackName) : '';
 
                     if (data.track) {
                         // Save current track to history before switching
-                        if (this.currentTrack && !this._skipHistoryPush) {
-                            this.trackHistory.push(this.currentTrack);
-                            if (this.trackHistory.length > 20) this.trackHistory.shift();
-                        }
-                        this._skipHistoryPush = false;
+                        if (!skipHistory) this._remember();
                         const filename = data.track.filename || data.track;
+                        const title = data.track.title || filename;
                         const trackUrl = data.url || `${CONFIG.serverUrl}/music/${filename}`;
+                        this.isPlaying = false;   // a load error from here on is told once, below
                         this.audio.pause();
                         this.audio.src = trackUrl;
                         this.audio.volume = this.volume;
+                        // named at once: what the player shows is what its play button will start
+                        this.currentTrack = filename;
+                        this.currentMetadata = data.track;
+                        this.trackName.textContent = data.choices > 1 ? `${title} (newest of ${data.choices})` : title;
+                        loaded = { ...data.track, filename };
                         try {
                             await this.audio.play();
                         } catch (e) {
-                            if (e.name === 'AbortError') return;
+                            if (e.name === 'AbortError') return superseded;
                             throw e;
                         }
-                        if (playId !== this._playId) return;
+                        if (playId !== this._playId) {
+                            // overtaken while it was starting, and the newer one has no song yet
+                            if (this.audio.getAttribute('src') === trackUrl) {
+                                this.audio.pause();
+                                this._showStopped();
+                            }
+                            return superseded;
+                        }
+                        loaded = null;
                         this.isPlaying = true;
-                        this.currentTrack = filename;
-                        this.currentMetadata = data.track;
                         this.button.classList.add('active');
                         this.panel.classList.add('playing');
-                        this.trackName.textContent = data.track.title || filename;
                         this._syncPlayButtons(true);
                         console.log('Now playing:', data.track.title, 'from playlist:', data.playlist);
+                        if (data.note) this._tell(data.note, false);
+                        else if (making) this._tell(`The new "${making}" is still being made. This is an earlier song with that name.`, false);
 
                         // Open panel if closed
                         if (this.panelState === 'closed') this.openPanel();
@@ -1476,13 +1785,35 @@ connectAiradio();
                             await VisualizerModule.setupAnalyser();
                             VisualizerModule.startAnimation();
                         }
+                        return { ok: true, title };
                     }
+                    const why = response.status === 401 ? 'the sign-in has run out. Load the page again to sign in'
+                        : making ? `"${making}" is still being made`
+                        : data.error ? data.error
+                        : trackName ? `there is no song "${trackName}" here`
+                        : 'there is no song to play in this list';
+                    if (this.audio.paused) this._showStopped();   // e.g. the Spotify view just closed
+                    this._tell(`Music: ${why}`);
+                    return { ok: false, why };
                 } catch (error) {
+                    if (playId !== this._playId) return superseded;
                     console.error('Music play error:', error);
+                    if (loaded) this._notStarted(loaded, error);
+                    else {
+                        if (this.audio.paused) this._showStopped();
+                        this._tell('Music: the song did not start');
+                    }
+                    return {
+                        ok: false,
+                        why: error?.name === 'NotAllowedError'
+                            ? 'the browser does not let sound start before someone has tapped in the app once'
+                            : 'the song did not start',
+                    };
                 }
             },
 
             pause() {
+                ++this._playId;   // a song still on its way must not start after this
                 this.audio.pause();
                 this.isPlaying = false;
                 this.panel.classList.remove('playing');
@@ -1493,6 +1824,7 @@ connectAiradio();
             },
 
             stop() {
+                ++this._playId;   // a song still on its way must not start after this
                 this.audio.pause();
                 this.audio.currentTime = 0;
                 this.isPlaying = false;
@@ -1512,7 +1844,9 @@ connectAiradio();
             async playSoundCloud(trackUrl) {
                 console.log('[MusicModule] playSoundCloud:', trackUrl);
                 try { this.audio?.pause?.(); } catch {}
-                this.currentPlaylist = 'external';
+                this._leaveOwnList('external');
+                const playId = ++this._playId;
+                this.panel?.classList.remove('spotify-mode');
                 this.isPlaying = true;
                 this.currentMetadata = { source: 'soundcloud', url: trackUrl, playlist: 'external' };
 
@@ -1530,6 +1864,7 @@ connectAiradio();
                         this.currentMetadata = { ...this.currentMetadata, title, artist, artwork: m.thumbnail_url };
                     }
                 } catch (e) { console.warn('[MusicModule] SC oembed metadata failed:', e); }
+                if (playId !== this._playId) return;
 
                 this.currentTrack = title;
                 if (this.trackName) this.trackName.textContent = title;
@@ -1550,7 +1885,9 @@ connectAiradio();
             async playBandcamp(trackOrAlbumUrl) {
                 console.log('[MusicModule] playBandcamp:', trackOrAlbumUrl);
                 try { this.audio?.pause?.(); } catch {}
-                this.currentPlaylist = 'external';
+                this._leaveOwnList('external');
+                const playId = ++this._playId;
+                this.panel?.classList.remove('spotify-mode');
                 this.isPlaying = true;
                 this.currentMetadata = { source: 'bandcamp', url: trackOrAlbumUrl, playlist: 'external' };
 
@@ -1566,6 +1903,7 @@ connectAiradio();
                         this.currentMetadata = { ...this.currentMetadata, title, artist, kind: r.kind, artwork: r.artwork, embedUrl: r.embed_url, embedHtml };
                     }
                 } catch (e) { console.warn('[MusicModule] BC resolve failed:', e); }
+                if (playId !== this._playId) return;
 
                 this.currentTrack = title;
                 if (this.trackName) this.trackName.textContent = title;
@@ -1594,7 +1932,8 @@ connectAiradio();
                 console.log('[MusicModule] playSpotify:', trackName, artist);
                 try {
                     try { this.audio?.pause?.(); } catch {}
-                    this.currentPlaylist = 'spotify';
+                    this._leaveOwnList('spotify');
+                    ++this._playId;
                     this.isPlaying = true;
                     this.currentTrack = trackName;
                     this.currentMetadata = { title: trackName, artist, source: 'spotify', playlist: 'spotify' };
@@ -1671,7 +2010,7 @@ connectAiradio();
                         'cursor:pointer',
                         'z-index:1',
                     ].join(';');
-                    closeBtn.addEventListener('click', () => this._clearExternalEmbed());
+                    closeBtn.addEventListener('click', () => this._closeEmbed());
                     wrap.appendChild(closeBtn);
 
                     // Inner content slot (iframe lives here)
@@ -1685,6 +2024,20 @@ connectAiradio();
                 const slot = wrap.querySelector('.embed-content');
                 if (slot) slot.innerHTML = iframeHtml || '';
                 wrap.style.display = iframeHtml ? 'block' : 'none';
+            },
+
+            // The x on the SoundCloud / Bandcamp box: its sound goes with it.
+            _closeEmbed() {
+                this._clearExternalEmbed();
+                if (this.currentPlaylist === 'external') this._showStopped();
+            },
+
+            // Is something on in this window? The server sends "next" to the window that says so. An
+            // own song paused from outside leaves isPlaying set, so the audio element is asked too.
+            isAudible() {
+                if (!this.isPlaying) return false;
+                if (this.currentPlaylist === 'spotify' || this.currentPlaylist === 'external') return true;
+                return !this.audio.paused;
             },
 
             _clearExternalEmbed() {
@@ -1713,8 +2066,25 @@ connectAiradio();
             },
 
             togglePlay() {
+                // Spotify / SoundCloud / Bandcamp: the song left in the audio element is not the one
+                // named on screen, so the button never resumes it.
+                if (this.currentPlaylist === 'spotify' || this.currentPlaylist === 'external') {
+                    if (!this.isPlaying) { this.play(); return; }
+                    ++this._playId;
+                    this._clearExternalEmbed();
+                    this.isPlaying = false;
+                    this.panel.classList.remove('playing');
+                    this._syncPlayButtons(false);
+                    return;
+                }
                 if (this.audio.paused) {
-                    this.audio.play();
+                    if (!this.audio.getAttribute('src')) { this.play(); return; }
+                    if (this.audio.error) this.audio.load();   // after a failure only a reload can start it again
+                    const playId = this._playId;
+                    this.audio.play()?.catch((e) => {
+                        if (e.name === 'AbortError' || playId !== this._playId || !this.isPlaying) return;
+                        this._notStarted(this.currentMetadata || { title: this.trackName.textContent }, e);
+                    });
                     this.isPlaying = true;
                     this.button.classList.add('active');
                     this.panel.classList.add('playing');
@@ -1726,6 +2096,7 @@ connectAiradio();
                         VisualizerModule.startAnimation();
                     }
                 } else {
+                    ++this._playId;   // pause also cancels a song still on its way
                     this.audio.pause();
                     this.isPlaying = false;
                     this.panel.classList.remove('playing');
@@ -1740,6 +2111,8 @@ connectAiradio();
                 const btnMini = document.getElementById('play-pause-btn-mini');
                 if (btn) btn.textContent = icon;
                 if (btnMini) btnMini.textContent = icon;
+                // the server must know at once which window plays
+                if (typeof window !== 'undefined') window._pushChannel?.reportVisibility();
             },
 
             _syncMiniControls() {
@@ -1799,7 +2172,7 @@ connectAiradio();
             },
 
             next() {
-                this.play(); // Server returns random track
+                return this.play(); // Server returns random track
             },
 
             prev() {
@@ -1924,7 +2297,7 @@ connectAiradio();
                 }).join('\n');
             },
 
-            // Playlist support
+            // Playlist support: 'generated', 'library', 'other', 'all', or an own playlist id
             currentPlaylist: 'generated',
 
             async switchPlaylist(playlist) {
@@ -1932,7 +2305,7 @@ connectAiradio();
                 this.currentPlaylist = playlist;
                 // Reload metadata for new playlist
                 try {
-                    const response = await fetch(`${CONFIG.serverUrl}/api/music?action=list&playlist=${playlist}`);
+                    const response = await fetch(`${CONFIG.serverUrl}/api/music?action=list&playlist=${encodeURIComponent(playlist)}`);
                     const data = await response.json();
                     this.metadata = data.tracks || [];
                     console.log('Playlist switched, loaded', this.metadata.length, 'tracks');
@@ -1948,8 +2321,7 @@ connectAiradio();
 
         // ===== SUNO AI SONG GENERATION MODULE =====
         const SunoModule = {
-            activeJobId: null,
-            pollInterval: null,
+            jobs: null,     // SongJobs: every song being made, whoever started it
             statusEl: null,
             // Dedup guard — any prompt fired in the last DEDUP_WINDOW_MS is ignored.
             // The agent's [SUNO_GENERATE:...] tag gets re-parsed on every streaming
@@ -1962,15 +2334,41 @@ connectAiradio();
                 // Create a status banner element for generation feedback
                 const el = document.createElement('div');
                 el.id = 'suno-status';
+                el.setAttribute('role', 'status');
                 el.style.cssText = [
-                    'display:none', 'position:fixed', 'bottom:80px', 'left:50%',
-                    'transform:translateX(-50%)', 'background:var(--bg-elevated)', 'color:var(--blue-bright)',
-                    'border:1px solid var(--blue)', 'border-radius:8px', 'padding:8px 16px',
-                    'font-size:13px', 'z-index:9999', 'white-space:nowrap',
-                    'box-shadow:0 4px 12px rgba(0,136,255,0.3)',
+                    // under the agent activity chip (top:34px): a song takes minutes, at the bottom the
+                    // banner covered the message box all that time
+                    'display:none', 'position:fixed', 'top:72px', 'left:50%', 'pointer-events:none',
+                    'transform:translateX(-50%)', 'background:var(--bg-elevated)', 'color:#3b82f6',
+                    'border:1px solid #3b82f6', 'border-radius:8px', 'padding:8px 16px',
+                    'font-size:13px', 'z-index:9999', 'box-sizing:border-box',
+                    // wraps inside a phone screen instead of running off it
+                    'width:max-content', 'max-width:calc(100vw - 24px)', 'text-align:center',
+                    'overflow-wrap:anywhere',
+                    'box-shadow:0 4px 12px rgba(59,130,246,0.3)',
                 ].join(';');
                 document.body.appendChild(el);
                 this.statusEl = el;
+
+                const getJson = async (query) => {
+                    const resp = await fetch(`${CONFIG.serverUrl}/api/suno?${query}`);
+                    if (!resp.ok) throw new Error(`suno ${resp.status}`);
+                    return resp.json();
+                };
+                this.jobs = new SongJobs({
+                    getActive: async () => (await getJson('action=active')).jobs,
+                    getStatus: (id) => getJson(`action=status&job_id=${encodeURIComponent(id)}`),
+                    show: (text) => (text === null ? this._hideStatus() : this._showStatus(text)),
+                    onDone: (job) => this._onComplete(job),
+                    onFailed: (job) => this._onFailed(job),
+                    onNoAudio: (job) => this._onNoAudio(job),
+                    onStale: () => this._refreshLists(),
+                    isVisible: () => document.visibilityState === 'visible',
+                });
+                document.addEventListener('visibilitychange', () => {
+                    if (document.visibilityState === 'visible') this.jobs.shown();
+                });
+                this.jobs.sync();
             },
 
             _showStatus(msg) {
@@ -1997,7 +2395,7 @@ connectAiradio();
                 this._recentPrompts.set(dedupKey, now);
 
                 console.log('[Suno] Generating jingle:', { brand, style, gender, instrumental });
-                this._showStatus(`🎵 Jingle: cooking "${brand}" (~45-60s)...`);
+                this._showStatus(`Sending the jingle request for '${brand}'...`);
 
                 try {
                     const resp = await fetch(`${CONFIG.serverUrl}/api/suno`, {
@@ -2016,20 +2414,17 @@ connectAiradio();
                     });
                     const data = await resp.json();
                     if (data.action === 'generating' && data.job_id) {
-                        this.activeJobId = data.job_id;
-                        this._startPolling(data.job_id);
+                        this._startPolling(data.job_id, `${brand} Jingle`, 'jingle');
                     } else {
                         const err = data.response || 'unknown error';
-                        ActionConsole?.addEntry('error', `🎵 Jingle failed to start: ${err}`);
-                        this._showStatus(`🎵 Jingle: ${err}`);
-                        setTimeout(() => this._hideStatus(), 12000);
+                        ActionConsole?.addEntry('error', `Jingle failed to start: ${err}`);
+                        this._notice(`Jingle: ${err}`, 12000);
                         this._announceFailure('jingle');
                     }
                 } catch (err) {
                     console.error('[Suno] jingle error:', err);
-                    ActionConsole?.addEntry('error', `🎵 Jingle: connection error — ${err.message || err}`);
-                    this._showStatus('🎵 Jingle: connection error');
-                    setTimeout(() => this._hideStatus(), 8000);
+                    ActionConsole?.addEntry('error', `Jingle: connection error: ${err.message || err}`);
+                    this._notice('Jingle: connection error', 8000);
                     this._announceFailure('jingle');
                 }
             },
@@ -2047,7 +2442,7 @@ connectAiradio();
                 this._recentPrompts.set(prompt, now);
 
                 console.log('[Suno] Generating:', prompt);
-                this._showStatus('🎵 Suno: submitting song request...');
+                this._showStatus('Sending the song request...');
 
                 // Parse optional fields from prompt: "prompt | style:hip hop | title:My Song | voice"
                 // The bare "voice" flag = sing in this tenant's cloned voice (the server
@@ -2076,82 +2471,68 @@ connectAiradio();
                     const data = await resp.json();
 
                     if (data.action === 'generating' && data.job_id) {
-                        this.activeJobId = data.job_id;
-                        this._showStatus('🎵 Suno: cooking your track (~45s)...');
-                        this._startPolling(data.job_id);
+                        this._startPolling(data.job_id, title, 'song');
                     } else {
                         const err = data.response || 'Error starting generation';
-                        ActionConsole?.addEntry('error', `🎵 Suno failed to start: ${err}`);
-                        this._showStatus(`🎵 Suno: ${err}`);
-                        setTimeout(() => this._hideStatus(), 12000);
+                        ActionConsole?.addEntry('error', `Suno failed to start: ${err}`);
+                        this._notice(`Suno: ${err}`, 12000);
                         this._announceFailure('song');
                     }
                 } catch (err) {
                     console.error('[Suno] generate error:', err);
-                    this._showStatus('🎵 Suno: connection error');
-                    setTimeout(() => this._hideStatus(), 8000);
+                    this._notice('Suno: connection error', 8000);
                     this._announceFailure('song');
                 }
             },
 
-            _startPolling(jobId) {
-                this._stopPolling();
-                let attempts = 0;
-                this.pollInterval = setInterval(async () => {
-                    attempts++;
-                    if (attempts > 30) {  // max ~5 minutes
-                        this._stopPolling();
-                        this._showStatus('🎵 Suno: timed out — check generated playlist manually');
-                        setTimeout(() => this._hideStatus(), 6000);
-                        return;
-                    }
-                    try {
-                        const resp = await fetch(`${CONFIG.serverUrl}/api/suno?action=status&job_id=${jobId}`);
-                        const data = await resp.json();
-                        if (data.action === 'complete' || data.status === 'complete') {
-                            this._stopPolling();
-                            this._onComplete(data);
-                        } else if (data.action === 'failed' || data.status === 'failed') {
-                            this._stopPolling();
-                            const reason = data.reason || data.response || 'unknown error';
-                            ActionConsole?.addEntry('error', `🎵 Suno generation failed: ${reason}`);
-                            this._showStatus(`🎵 Suno failed: ${reason}`);
-                            setTimeout(() => this._hideStatus(), 12000);
-                            this._announceFailure(data.kind === 'jingle' ? 'jingle' : 'song');
-                        } else if (data.status === 'not_found' || data.status === 'no_jobs') {
-                            this._stopPolling();
-                            this._hideStatus();
-                        } else {
-                            const elapsed = data.elapsed_seconds || 0;
-                            this._showStatus(`🎵 Suno: generating... (${elapsed}s)`);
-                        }
-                    } catch (err) {
-                        console.warn('[Suno] poll error:', err);
-                    }
-                }, 10000);  // poll every 10s
+            // A song this page asked for.
+            _startPolling(jobId, title, kind) {
+                this.jobs.follow(jobId, { title, kind });
             },
 
-            _stopPolling() {
-                if (this.pollInterval) {
-                    clearInterval(this.pollInterval);
-                    this.pollInterval = null;
+            _notice(msg, ms) {
+                this.jobs.notice(msg, ms);
+            },
+
+            // Player list, Generated panel and the open song manager.
+            _refreshLists() {
+                window.musicPlayer?.loadMetadata();
+                window.SettingsPanel?._playlistEditor?.refreshIfGenerated?.();
+                window.musicPlayer?._songs?.refresh?.();
+            },
+
+            _onComplete(job) {
+                const title = job.title || 'your track';
+                console.log('[Suno] Complete:', title);
+                this._notice(`'${title}' is ready in the Generated playlist`, 8000);
+                this._refreshLists();
+                // Only the page that asked for it speaks; the others just write it down.
+                if (job.own) {
+                    this._notifyAgent(title);
+                } else {
+                    TranscriptPanel?.addMessage('system', `Song ready: "${title}"`);
+                    ActionConsole?.addEntry('system', `Song ready: "${title}"`);
                 }
             },
 
-            _onComplete(data) {
-                const title = data.title || 'your track';
-                console.log('[Suno] Complete:', title, data.url);
-                this._showStatus(`🎵 "${title}" is ready in the Generated playlist`);
-                setTimeout(() => this._hideStatus(), 8000);
-                // Refresh music player so the agent and UI see the new track immediately
-                window.musicPlayer?.loadMetadata();
-                // Also refresh the Generated playlist panel if it's open, so the new
-                // song appears there without a manual reload (no-op when the panel is
-                // closed or showing Library). Fixes the panel-not-auto-refreshing bug.
-                window.SettingsPanel?._playlistEditor?.refreshIfGenerated?.();
-                // Notify the agent so it can proactively respond
-                ActionConsole?.addEntry('system', `🎵 Song ready: "${title}"`);
-                this._notifyAgent(title);
+            // Made at Suno, but no audio file here. Written, not spoken.
+            _onNoAudio(job) {
+                const name = job.title ? `'${job.title}'` : `The ${job.kind === 'jingle' ? 'jingle' : 'song'}`;
+                let line = `${name} was made but could not be downloaded yet. It will show up if the server gets it.`;
+                if (job.deleted) line = `${name} was deleted.`;
+                else if (job.final) line = `${name} was made but could not be saved.`;
+                this._notice(line, 12000);
+                TranscriptPanel?.addMessage('system', line);
+                ActionConsole?.addEntry(job.deleted ? 'system' : 'error', line);
+            },
+
+            _onFailed(job) {
+                const what = job.kind === 'jingle' ? 'jingle' : 'song';
+                const name = job.title ? ` '${job.title}'` : '';
+                ActionConsole?.addEntry('error', `Suno generation failed: ${job.reason || 'unknown error'}`);
+                this._notice(`The ${what}${name} did not go through`, 12000);
+                if (job.own) this._announceFailure(what);
+                else TranscriptPanel?.addMessage('system', `The ${what}${name} did not go through.`);
             },
 
             // Play an announcement audio blob through the SAME STT-mute / _ttsPlaying
@@ -2221,7 +2602,7 @@ connectAiradio();
             async _announceFailure(kind) {
                 const what = kind === 'jingle' ? 'jingle' : 'song';
                 const line = `Heads up, that ${what} didn't go through.`;
-                TranscriptPanel?.addMessage('system', `🎵 ${line}`);
+                TranscriptPanel?.addMessage('system', line);
                 const cm = (typeof ModeManager !== 'undefined') ? ModeManager?.clawdbotMode : null;
                 const deadline = Date.now() + 45000;
                 while (cm?._ttsPlaying && Date.now() < deadline) {
@@ -2249,8 +2630,8 @@ connectAiradio();
                 // NEXT real user turn, conversation.py injects it as a [SYSTEM] prefix so
                 // the agent has full context when the user says "yeah" / "play it".
                 const line = `Your song "${title}" is ready. Just say play it to hear it.`;
-                TranscriptPanel?.addMessage('system', `🎵 ${line}`);
-                ActionConsole?.addEntry('system', `🎵 Song ready: "${title}"`);
+                TranscriptPanel?.addMessage('system', line);
+                ActionConsole?.addEntry('system', `Song ready: "${title}"`);
                 try {
                     const provider = window.voiceAgent?.selectedProvider || 'groq';
                     const voice = window.voiceAgent?.currentVoice || 'autumn';
@@ -3527,12 +3908,10 @@ connectAiradio();
             async _pushAuthTokenToCanvas() {
                 // Push current Clerk JWT to the active canvas iframe via postMessage.
                 // The injected canvas-auth-bridge script stores it as _canvasAuthToken.
+                // Only one of our own pages gets it, never an outside page (canvasFrame.js).
                 try {
                     const token = await Clerk.session?.getToken();
-                    const iframe = document.getElementById('canvas-iframe');
-                    if (token && iframe?.contentWindow) {
-                        iframe.contentWindow.postMessage({type: 'auth-token', token}, '*');
-                    }
+                    if (token) postToCanvasPage({type: 'auth-token', token});
                 } catch (e) { /* session may be gone */ }
             },
 
@@ -3574,10 +3953,7 @@ connectAiradio();
                         if (token) {
                             // Also push fresh token to canvas iframe so long-running
                             // uploads/API calls never hit an expired cookie
-                            const iframe = document.getElementById('canvas-iframe');
-                            if (iframe?.contentWindow) {
-                                iframe.contentWindow.postMessage({type: 'auth-token', token}, '*');
-                            }
+                            postToCanvasPage({type: 'auth-token', token});
                         }
                     } catch (e) { /* session may be gone */ }
                 };
@@ -3796,6 +4172,8 @@ connectAiradio();
 
             signOut() {
                 this.closeDropdown();
+                const keys = window.AGENT_CONFIG?.keyOrigin;   // the page for keys has a sign-in of its own
+                if (keys) fetch(keys + '/keys/signout', { method: 'POST', mode: 'no-cors', credentials: 'include', keepalive: true }).catch(() => {});
                 Clerk.signOut();
             },
 
@@ -4092,10 +4470,14 @@ connectAiradio();
                 this.config = config;
                 this.ws = null;
                 this.sessionKey = 'main';
-                this.audioQueue = [];       // stores {base64, format} objects
+                this.audioQueue = [];       // stores {base64, format, sampleRate?} objects
                 this.currentAudio = null;   // HTMLAudioElement (fallback path only)
                 this.currentSource = null;  // AudioBufferSourceNode (AudioContext path)
                 this._audioCtx = null;      // AudioContext — unlocked in startVoiceInput()
+                this._pcmScheduledSources = []; // Active scheduled AudioBufferSourceNodes for raw PCM stream
+                this._pcmNextTime = 0;      // Sample-accurate WebAudio schedule cursor for PCM streaming
+                this._pcmActiveCount = 0;   // In-flight scheduled PCM buffers
+                this._greetingInFlight = false; // True while __session_start__ greeting fetch is pending
                 this.isPlaying = false;
                 this.isConnected = false;
                 this.isConnecting = false;
@@ -4201,6 +4583,19 @@ connectAiradio();
                 this.callbacks = { ...this.callbacks, ...callbacks };
             }
 
+            // A typed reply has no call to go back to: outside a call nothing runs
+            // onListening, and in text mode the voice is skipped altogether. The first
+            // words of the answer set the status to 'speaking', and it stayed there until
+            // the next reload, so the faces kept waiting for a voice (the 3D character does
+            // not dance or sing while he speaks). Called when a reply or its sound is over.
+            _settleAfterReply() {
+                if (this._voiceActive || this.isPlaying || this._drainTimer || this._fetchAbortController) return false;
+                if (!StatusModule.dot?.classList.contains('speaking')) return false;
+                StatusModule.update('idle', 'READY');
+                FaceModule.setMood('neutral');
+                return true;
+            }
+
             _holdSpeechEnabled() {
                 return window._activeProfileData?.conversation?.hold_speech_while_thinking === true;
             }
@@ -4219,7 +4614,7 @@ connectAiradio();
                 this._heldSpeech = [];
                 if (!text) return false;
                 console.log(`🕒 Sending speech held during the last reply: "${text.substring(0, 60)}"`);
-                this.sendMessage(text, { skipDisplay: true });  // already on screen (onListenFinal)
+                this.sendMessage(text, { skipDisplay: true, spoken: true });  // already on screen (onListenFinal)
                 if (this.stt?.resetProcessing) this.stt.resetProcessing();  // keep listening
                 return true;
             }
@@ -4325,29 +4720,35 @@ connectAiradio();
                 window._activeSessionId = this.sessionId;
                 console.log('New conversation session:', this.sessionId);
 
-                // Show thinking state immediately so user sees feedback before any async work
+                const _parallelCallStart = window._activeProfileData?.conversation?.parallel_call_start !== false;
+
+                // Show connecting/thinking state immediately so user sees feedback before any async work
                 FaceModule.setMood('thinking');
                 StatusModule.update('thinking', 'CONNECTING...');
                 document.getElementById('thought-bubbles')?.classList.add('active');
                 window.HaloSmokeFace?.setThinking(true);
                 window.BigHeadFace?.setThinking(true);
 
-                // Guard mic from the start — greeting fetch + TTS play will set this properly
-                // via onSpeaking, but setting it here prevents any STT results that arrive
-                // between stt.start() and the first onSpeaking callback from slipping through
-                this._ttsPlaying = true;
+                // In parallel-start mode (default), do NOT lock _ttsPlaying=true during
+                // the 5-10s pre-audio greeting LLM+TTS wait: echo suppression activates
+                // via onSpeaking() the instant audio actually starts playing, while users
+                // can speak immediately on Call click. Legacy serial mode keeps the old
+                // upfront guard for rollback safety (conversation.parallel_call_start=false).
+                this._ttsPlaying = !_parallelCallStart;
 
                 // Hard safety timeout: if _ttsPlaying stays true for 20s, force-clear it.
                 // Prevents permanent muting if greeting hangs or errors silently.
                 if (this._ttsGuardTimer) clearTimeout(this._ttsGuardTimer);
-                this._ttsGuardTimer = setTimeout(() => {
-                    if (this._ttsPlaying && this._voiceActive) {
-                        console.warn('[STT] Hard timeout: _ttsPlaying stuck for 20s — force-clearing');
-                        this._ttsPlaying = false;
-                        if (this.stt?.resume) this.stt.resume();
-                        this.callbacks.onListening();
-                    }
-                }, 20000);
+                if (this._ttsPlaying) {
+                    this._ttsGuardTimer = setTimeout(() => {
+                        if (this._ttsPlaying && this._voiceActive) {
+                            console.warn('[STT] Hard timeout: _ttsPlaying stuck for 20s — force-clearing');
+                            this._ttsPlaying = false;
+                            if (this.stt?.resume) this.stt.resume();
+                            this.callbacks.onListening();
+                        }
+                    }, 20000);
+                }
 
                 // Unlock AudioContext for iOS — MUST happen synchronously within the user
                 // gesture call stack, before any await. iOS suspends AudioContext by default
@@ -4423,7 +4824,7 @@ connectAiradio();
                         // owner said during it. The words are already on screen
                         // (onListenFinal); nothing is sent mid-turn, so a running turn
                         // is never steered or aborted by it.
-                        if (this._holdSpeechEnabled() && this._fetchAbortController) {
+                        if (this._holdSpeechEnabled() && this._fetchAbortController && !this._greetingInFlight) {
                             this._heldSpeech.push(transcript.trim());
                             console.log(`🕒 Held while the agent is thinking: "${transcript.trim().substring(0, 60)}"`);
                             ActionConsole.addEntry('stt', 'Heard you — sending as soon as this reply finishes');
@@ -4431,7 +4832,7 @@ connectAiradio();
                             return;
                         }
                         console.log('Voice input:', transcript);
-                        this.sendMessage(transcript.trim(), { skipDisplay: true });
+                        this.sendMessage(transcript.trim(), { skipDisplay: true, spoken: true });
                         // Keep the mic open while the agent thinks (the default leaves
                         // the STT deaf until the reply's TTS ends). TTS still mutes it
                         // through onSpeaking → stt.mute(), exactly as before.
@@ -4453,41 +4854,103 @@ connectAiradio();
                     }
                 };
 
-                // Auto-send greeting trigger so agent greets immediately
-                // AWAIT the greeting so STT doesn't start until TTS finishes
-                if (!this._sessionGreeted) {
-                    this._sessionGreeted = true;
-                    await this._sendGreetingTrigger();
-                }
-
-                // Start STT (muted — mute() was called during greeting's onSpeaking)
-                if (await this.stt.start()) {
-                    console.log('Voice input started');
-                    ActionConsole.addEntry('stt', 'Microphone active — listening');
-                    // Only fire onListening if no audio is playing and no fetch is in-flight.
-                    // If the greeting is still streaming/playing, the audio playback chain
-                    // will fire onListening (with echo guard delay) when TTS actually finishes.
-                    if (!this.isPlaying && this.audioQueue.length === 0 && !this._fetchAbortController) {
-                        this._ttsPlaying = false;
-                        if (this._ttsGuardTimer) { clearTimeout(this._ttsGuardTimer); this._ttsGuardTimer = null; }
-                        if (this.stt.resume) this.stt.resume();
-                        this.callbacks.onListening();
+                // Start mic/STT IMMEDIATELY in parallel with the greeting trigger instead
+                // of blocking getUserMedia + Deepgram WS behind 12-17s of greeting LLM+TTS.
+                // Echo suppression still engages via onSpeaking() -> stt.mute() the instant
+                // greeting audio actually starts playing; before audio starts, the user can
+                // speak right away (barge-in aborts the pending greeting cleanly).
+                if (_parallelCallStart) {
+                    const sttPromise = this.stt.start();
+                    if (!this._sessionGreeted) {
+                        this._sessionGreeted = true;
+                        this._greetingInFlight = true;
+                        this._sendGreetingTrigger()
+                            .catch((err) => console.warn('[Session] Greeting trigger failed:', err))
+                            .finally(() => { this._greetingInFlight = false; });
+                    }
+                    const sttStarted = await sttPromise;
+                    if (!this._voiceActive) {
+                        // User hung up while mic permission / WS handshake was pending
+                        if (sttStarted && this.stt?.stop) this.stt.stop();
+                        this._startingSession = false;
+                        return;
+                    }
+                    if (sttStarted) {
+                        console.log('Voice input started (parallel call start)');
+                        ActionConsole.addEntry('stt', 'Microphone active — listening');
+                        if (this._ttsPlaying || this.isPlaying || this.audioQueue.length > 0) {
+                            // Greeting audio already started playing while STT was initializing:
+                            // enforce echo mute until playback finishes.
+                            if (this.stt.mute) this.stt.mute();
+                        } else if (!this.stt._micMuted) {
+                            // Ready for immediate user speech (no TTS has played yet, so do NOT
+                            // arm _ttsEchoCooldownUntil here).
+                            this._ttsPlaying = false;
+                            if (this._ttsGuardTimer) { clearTimeout(this._ttsGuardTimer); this._ttsGuardTimer = null; }
+                            StatusModule.update('listening', 'LISTENING');
+                            FaceModule.setMood('listening');
+                            document.getElementById('thought-bubbles')?.classList.remove('active');
+                            window.HaloSmokeFace?.setThinking(false);
+                            window.BigHeadFace?.setThinking(false);
+                        }
+                    } else {
+                        console.log('Voice input not started (likely muted by user — text input still works)');
+                        ActionConsole.addEntry('system', 'Mic is muted — text input active');
                     }
                 } else {
-                    // stt.start() returning false is almost always "user muted their
-                    // mic before the call fully started" (common pattern for text-only
-                    // reply in a noisy room), NOT an actual device failure. Don't show
-                    // an error popup for this — the text input still works fine.
-                    console.log('Voice input not started (likely muted by user — text input still works)');
-                    ActionConsole.addEntry('system', 'Mic is muted — text input active');
+                    // Legacy serial rollback path (profile conversation.parallel_call_start=false)
+                    if (!this._sessionGreeted) {
+                        this._sessionGreeted = true;
+                        await this._sendGreetingTrigger();
+                    }
+
+                    if (await this.stt.start()) {
+                        console.log('Voice input started');
+                        ActionConsole.addEntry('stt', 'Microphone active — listening');
+                        if (!this.isPlaying && this.audioQueue.length === 0 && !this._fetchAbortController) {
+                            this._ttsPlaying = false;
+                            if (this._ttsGuardTimer) { clearTimeout(this._ttsGuardTimer); this._ttsGuardTimer = null; }
+                            if (this.stt.resume) this.stt.resume();
+                            this.callbacks.onListening();
+                        }
+                    } else {
+                        console.log('Voice input not started (likely muted by user — text input still works)');
+                        ActionConsole.addEntry('system', 'Mic is muted — text input active');
+                    }
                 }
                 this._startingSession = false;
             }
 
+            /**
+             * Post-TTS echo cooldown window (ms).
+             * DeepgramStreamingSTT mutes its PCM audio pipeline during TTS playback and
+             * uses server-side VAD/browser AEC (no Chrome SpeechRecognition buffered-result
+             * lag), so 600ms suffices vs 2500ms required for Chrome WebSpeech (issue #78).
+             * Profile override: stt.tts_echo_cooldown_ms.
+             */
+            _getTtsEchoCooldownMs() {
+                const override = window._activeProfileData?.stt?.tts_echo_cooldown_ms;
+                if (typeof override === 'number' && Number.isFinite(override) && override >= 0) {
+                    return override;
+                }
+                const stt = this.stt;
+                const isDeepgramStreaming = !!(
+                    stt
+                    && !stt._usingFallback
+                    && (typeof DeepgramStreamingSTT !== 'undefined'
+                        ? stt instanceof DeepgramStreamingSTT
+                        : stt.constructor?.name === 'DeepgramStreamingSTT')
+                );
+                return isDeepgramStreaming ? 600 : 2500;
+            }
+
             stopVoiceInput() {
+                const wasInCall = this._voiceActive;
                 this._startingSession = false;
                 this._voiceActive = false;  // Mark call as ended — prevents safety-net restart
-                this._heldSpeech = [];      // never sent after hang-up
+                this._greetingInFlight = false;
+                if (wasInCall) this.dropWaiting('the call had ended', true);  // speech is never sent after hang-up
+                this._heldSpeech = [];
                 this._ttsPlaying = false;
                 if (this._ttsGuardTimer) { clearTimeout(this._ttsGuardTimer); this._ttsGuardTimer = null; }
                 // Abort any in-flight fetch so streaming stops immediately
@@ -4531,7 +4994,28 @@ connectAiradio();
                     case 'proactive_message':
                         // Agent-initiated push — a background sub-agent finished
                         // AFTER the original turn ended. Server pre-generated TTS.
-                        if (isNewProactivePush(data.id)) this._handleProactiveMessage(data);
+                        if (isNewProactivePush(data.id)) {
+                            this._handleProactiveMessage(data);
+                            if (data.ack) window._pushChannel?.ack(data.id, { ok: true });
+                        }
+                        // Music tags ("play it", sent later). The server marks each window: "music"
+                        // runs the tags here, "quiet" stops (a "stop", or another window has taken over).
+                        // A frame that waited out a voice turn is up to two minutes old; one older
+                        // than that reached a laptop that had been asleep.
+                        if ((data.music || data.quiet) && isNewMusicPush(data.id)
+                            && !window._pushChannel?.isLate(data.ts, 180)) {
+                            runMusicTags(data.music ? data.text : '[MUSIC_STOP]', { announce: true });
+                        }
+                        break;
+
+                    case 'app_control':
+                        // An agent acts in this window from outside (a voice room): the
+                        // server picked this one window and waits for what really happened.
+                        if (isNewProactivePush(data.id) && !window._pushChannel?.isLate(data.ts)) this._handleAppControl(data);
+                        break;
+
+                    case 'song_job':
+                        window.sunoModule?.jobs?.onFrame(data);
                         break;
 
                     case 'keepalive':
@@ -4558,6 +5042,20 @@ connectAiradio();
                     default:
                         console.log('Clawdbot: Unknown message type:', data.type);
                 }
+            }
+
+            async _handleAppControl(data) {
+                const result = await runAppControl(data.text, {
+                    canvas: window.CanvasControl,
+                    canvasSrc: () => document.getElementById('canvas-iframe')?.src || '',
+                    openUrl: (url) => openCanvasUrlTag(`[CANVAS_URL:${url}]`),
+                    touched: () => navigator.userActivation?.hasBeenActive === true,
+                    menu: window.CanvasMenu,
+                    music: window.musicPlayer,
+                    syncPages: () => fetch(`${this.config.serverUrl}/api/canvas/manifest/sync`, { method: 'POST' }),
+                });
+                ActionConsole.addEntry('system', [result.note, result.why].filter(Boolean).join('; '));
+                window._pushChannel?.ack(data.id, result);
             }
 
             async _handleProactiveMessage(data) {
@@ -4589,6 +5087,7 @@ connectAiradio();
                 // the same handler as the reply path. Opens whether or not the push carries
                 // audio (a profile with speak_unprompted=false gets text only).
                 openCanvasUrlTag(rawText, { chip: true });
+                window.ConnectorsMenu?.showConnectorTag?.(rawText);   // [CONNECTOR:id]: a connector draft is ready
                 // [BROWSE:url] / [BROWSE_ACTION:{...}] — same handlers as the reply path.
                 openBrowseTag(rawText, { serverUrl: this.config.serverUrl });
                 runBrowseActionTags(rawText, { serverUrl: this.config.serverUrl });
@@ -4656,6 +5155,57 @@ connectAiradio();
                 this._flushAfterRun();
             }
 
+            // A ticket for a message that is on its way (at /interject, or waiting for a retry).
+            // Ask it later: the reason it must not be sent any more, or null.
+            _waitTicket(spoken) {
+                const changes = this._changes || 0, hangups = this._hangups || 0;
+                return () => {
+                    if (changes !== (this._changes || 0)) return this._changedWhy;
+                    return spoken && hangups !== (this._hangups || 0) ? 'the call had ended' : null;
+                };
+            }
+
+            // Drop what waits to be sent, answers still on their way included, and say so at each
+            // message. A hang-up drops only what was spoken; a change of agent or session, all of it.
+            dropWaiting(why, onlySpoken = false) {
+                if (onlySpoken) this._hangups = (this._hangups || 0) + 1;
+                else { this._changes = (this._changes || 0) + 1; this._changedWhy = why; }
+                const dropped = [];
+                this._afterRun = (this._afterRun || []).filter((w) => {
+                    if (onlySpoken && !w.opts.spoken) return true;
+                    dropped.push(w.text);
+                    return false;
+                });
+                // Speech held while the agent was thinking has not left either.
+                dropped.push(...(this._heldSpeech || []));
+                this._heldSpeech = [];
+                if (!this._afterRun.length && this._afterRunTimer) {
+                    clearTimeout(this._afterRunTimer);
+                    this._afterRunTimer = null;
+                }
+                dropped.forEach((text) => TranscriptPanel.markNotSent(text, `not sent, ${why}`));
+                if (dropped.length) ActionConsole.addEntry('system', `Not sent, ${why}: ${dropped.length} waiting message(s)`);
+            }
+
+            // The one way the agent or the session is changed. `request` does it and answers whether
+            // it worked. Nothing that waits is sent while it runs; only a change that worked drops it.
+            async changeTarget(why, request, agentId = null) {
+                if (agentId && agentId === (this._agentNow || window._activeProfileData?.id)) return request();
+                this._changing = (this._changing || 0) + 1;
+                let ok = false;
+                try {
+                    ok = await request();
+                    return ok;
+                } finally {
+                    this._changing--;
+                    // Not worked: the queue's own timer sends what waited.
+                    if (ok) {
+                        if (agentId) this._agentNow = agentId;
+                        this.dropWaiting(why);
+                    }
+                }
+            }
+
             _flushAfterRun() {
                 if (this._afterRunTimer) { clearTimeout(this._afterRunTimer); this._afterRunTimer = null; }
                 if (!this._afterRun || this._afterRun.length === 0) return;
@@ -4663,7 +5213,7 @@ connectAiradio();
                 // Reply audio still playing: wait for it, but never more than 60 s.
                 const speaking = (this._ttsPlaying || this.isPlaying || (this.audioQueue && this.audioQueue.length > 0))
                     && (Date.now() - this._afterRun[0].at < 60000);
-                if (busy || speaking) {
+                if (this._changing || busy || speaking) {
                     this._afterRunTimer = setTimeout(() => this._flushAfterRun(), 300);
                     return;
                 }
@@ -4677,6 +5227,12 @@ connectAiradio();
                 // Unlock Web Audio on the user's send gesture so typed-chat TTS plays
                 // through the normal speaker path even when a voice call isn't active.
                 this._unlockAudio();
+
+                // The agent or session is being changed: who would get this is not settled yet.
+                if (this._changing && !text.startsWith('__session_start__')) {
+                    this._queueAfterRun(text, opts);
+                    return;
+                }
 
                 // ── Interrupt vs Steer ─────────────────────────────────────
                 // When a new message arrives while a request is in-flight:
@@ -4704,6 +5260,21 @@ connectAiradio();
                             body: JSON.stringify({ source: 'post-text_done-refresh', text: text.substring(0, 50) }),
                         }).catch(() => {});
                         this.stopAudio();
+                    } else if (this._greetingInFlight && !text.startsWith('__session_start__')) {
+                        // User spoke right after clicking Call while the greeting was still
+                        // generating: abort the greeting cleanly and handle the user's real
+                        // utterance immediately instead of interjecting into __session_start__.
+                        console.log(`⚡ Barge-in during greeting — sending user message: "${text.substring(0, 40)}"`);
+                        this._greetingInFlight = false;
+                        this._abortReason = 'greeting-barge-in';
+                        this._fetchAbortController.abort();
+                        this._fetchAbortController = null;
+                        fetch(`${this.config.serverUrl}${convPath('abort')}`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ source: 'greeting-barge-in', text: text.substring(0, 50) }),
+                        }).catch(() => {});
+                        this.stopAudio();
                     } else if (this._ttsPlaying) {
                         // Agent already responded, TTS playing → ABORT
                         this._abortReason = 'user';
@@ -4728,11 +5299,15 @@ connectAiradio();
                         // Agent working silently → INTERJECT (smart routing)
                         // Server classifies as context/steer/fast_lane and routes accordingly
                         console.log(`🔀 INTERJECT: "${text.substring(0,50)}" into active run`);
+                        const droppedSince = this._waitTicket(opts.spoken);
                         fetch(`${this.config.serverUrl}${convPath('interject')}`, {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ message: text, source: 'clawdbot-sendMessage' }),
                         }).then(r => r.json()).then(data => {
+                            // Hung up (spoken words) or agent/session changed since: not sent, and shown so.
+                            const gone = data && data.delivered === false && droppedSince();
+                            if (gone) return TranscriptPanel.markNotSent(text, `not sent, ${gone}`);
                             // delivered:false = the server could not hand it to the running
                             // turn (the gateway has no steer). It used to answer "queued" and
                             // the words were lost (test-dev 2026-12-05 16:36Z). Send it as the
@@ -4842,7 +5417,9 @@ connectAiradio();
                             // Not asked for by the user (untagged canvas auto-speak): the server
                             // shows it as text only when the profile sets speak_unprompted=false.
                             ...(opts.unprompted ? { unprompted: true } : {}),
-                            ...(window.TranscriptPanel?.textMode ? { skip_tts: true } : {})
+                            ...(window.TranscriptPanel?.textMode ? { skip_tts: true } : {}),
+                            // Advertise raw PCM WebAudio chunk streaming support (rollback: voice.pcm_stream=false)
+                            ...(window._activeProfileData?.voice?.pcm_stream !== false ? { pcm_stream: true } : {})
                         })
                     });
 
@@ -4915,11 +5492,12 @@ connectAiradio();
                             .replace(/\[CANVAS_MENU\]/gi, '').replace(/\[CANVAS_CLOSE\]/gi, '')
                             .replace(/\[CANVAS:[^\]]*\]/gi, '')
                             .replace(/\[CANVAS_URL:[^\]]*\]/gi, '')
+                            .replace(/\[CONNECTOR:[^\]]*\]/gi, '')
                             .replace(/\[BROWSE_ACTION:\{[\s\S]*?\}\]/gi, '')
                             .replace(/\[BROWSE:[^\]]*\]/gi, '')
                             .replace(/\[MUSIC_PLAY(?::[^\]]*)?\]/gi, '')
                             .replace(/\[MUSIC_STOP\]/gi, '')
-                            .replace(/\[MUSIC_NEXT\]/gi, '')
+                            .replace(/\[MUSIC_(?:NEXT|MINIMIZE|EXPAND)\]/gi, '')
                             .replace(/\[MUSIC_(?:MINIMIZE|EXPAND)\]/gi, '')
                             .replace(/\[SESSION_RESET\]/gi, '')
                             .replace(/\[SUNO_GENERATE:[^\]]*\]/gi, '')
@@ -4951,6 +5529,9 @@ connectAiradio();
 
                     // Helper: check for canvas/music commands in accumulated text
                     const checkCanvasInStream = async (text) => {
+                        // Taken before any await: a pass still waiting when part two of the answer
+                        // begins keeps part one's music marks, and does not run its tags again.
+                        const musicDone = canvasCommandsProcessed;
                         // Per-tag isolation (FE-3): run each side-effecting tag handler
                         // through _tag() so a throw in one (e.g. a missing player method)
                         // is logged and contained — later tag handlers in the SAME pass
@@ -4991,30 +5572,8 @@ connectAiradio();
                             } catch (e) { console.warn('[Canvas] manifest sync failed:', e); }
                             _tag('canvas_page', () => CanvasControl.showPage?.(pageName));
                         }
-                        // Check for [MUSIC_PLAY] or [MUSIC_PLAY:track]
-                        const musicPlay = text.match(/\[MUSIC_PLAY(?::([^\]]+))?\]/i);
-                        if (musicPlay && !canvasCommandsProcessed.has('MUSIC_PLAY')) {
-                            canvasCommandsProcessed.add('MUSIC_PLAY');
-                            const trackName = musicPlay[1]?.trim();
-                            ActionConsole.addEntry('system', trackName ? `Music: playing "${trackName}"` : 'Music: playing');
-                            AgentActivityChip.handleTag('music_play', trackName);
-                            // Always open the panel regardless of whether tracks exist
-                            _tag('music_play', () => {
-                                if (window.musicPlayer?.panelState === 'closed') window.musicPlayer.openPanel();
-                                if (trackName) {
-                                    window.musicPlayer?.play(trackName);
-                                } else {
-                                    window.musicPlayer?.play();
-                                }
-                            });
-                        }
-                        // Check for [MUSIC_STOP]
-                        if (/\[MUSIC_STOP\]/i.test(text) && !canvasCommandsProcessed.has('MUSIC_STOP')) {
-                            canvasCommandsProcessed.add('MUSIC_STOP');
-                            ActionConsole.addEntry('system', 'Music: stopped');
-                            AgentActivityChip.handleTag('music_stop');
-                            _tag('music_stop', () => window.musicPlayer?.stop());
-                        }
+                        // [MUSIC_PLAY] [MUSIC_STOP] [MUSIC_NEXT] [SPOTIFY:] [SOUNDCLOUD:] [BANDCAMP:]
+                        runMusicTags(text, { processed: musicDone, guard: _tag, announce: true });
                         // [MUSIC_MINIMIZE] / [MUSIC_EXPAND]: shrink the player out of the way / bring it back
                         if (/\[MUSIC_MINIMIZE\]/i.test(text) && !canvasCommandsProcessed.has('MUSIC_MINIMIZE')) {
                             canvasCommandsProcessed.add('MUSIC_MINIMIZE');
@@ -5025,13 +5584,6 @@ connectAiradio();
                             canvasCommandsProcessed.add('MUSIC_EXPAND');
                             ActionConsole.addEntry('system', 'Music: expanded');
                             _tag('music_expand', () => window.musicPlayer?.expandPanel());
-                        }
-                        // Check for [MUSIC_NEXT]
-                        if (/\[MUSIC_NEXT\]/i.test(text) && !canvasCommandsProcessed.has('MUSIC_NEXT')) {
-                            canvasCommandsProcessed.add('MUSIC_NEXT');
-                            ActionConsole.addEntry('system', 'Music: next track');
-                            AgentActivityChip.handleTag('music_next');
-                            _tag('music_next', () => window.musicPlayer?.next());
                         }
                         [...text.matchAll(/\[SUNO_GENERATE:([^\]]+)\]/gi)].forEach(m => {
                             const sunoPrompt = m[1].trim();
@@ -5064,16 +5616,6 @@ connectAiradio();
                             AgentActivityChip?.handleTag('suno', `${brand} jingle`);
                             _tag('jingle', () => window.sunoModule?.generateJingle(brand, style, gender, instrumental, repeat));
                         });
-                        // Check for [SPOTIFY:track name|artist] — switches player to Spotify mode
-                        const spotifyMatch = text.match(/\[SPOTIFY:([^|\]]+)(?:\|([^\]]+))?\]/i);
-                        if (spotifyMatch && !canvasCommandsProcessed.has('SPOTIFY')) {
-                            canvasCommandsProcessed.add('SPOTIFY');
-                            const spotifyTrack = spotifyMatch[1].trim();
-                            const spotifyArtist = spotifyMatch[2]?.trim() || '';
-                            ActionConsole.addEntry('system', `Spotify: "${spotifyTrack}"${spotifyArtist ? ` by ${spotifyArtist}` : ''}`);
-                            AgentActivityChip.handleTag('spotify', spotifyTrack);
-                            _tag('spotify', () => window.musicPlayer?.playSpotify(spotifyTrack, spotifyArtist));
-                        }
                         // [AIRADIO_*] — dispatch each unique tag once; bridge maps verb→endpoint
                         const _airadioRe = /\[AIRADIO_([A-Z_]+)(?::([^\]]*))?\]/gi;
                         let _airadioMatch;
@@ -5087,15 +5629,6 @@ connectAiradio();
                             AgentActivityChip.handleTag('airadio', `${verb}${data ? `: ${data}` : ''}`);
                             _tag('airadio', () => window.airadioDispatch?.(verb, data));
                         }
-                        // [SOUNDCLOUD:url] — play track in music player embed
-                        const soundcloudMatch = text.match(/\[SOUNDCLOUD:([^\]]+)\]/i);
-                        if (soundcloudMatch && !canvasCommandsProcessed.has('SOUNDCLOUD')) {
-                            canvasCommandsProcessed.add('SOUNDCLOUD');
-                            const scUrl = soundcloudMatch[1].trim();
-                            ActionConsole.addEntry('system', `SoundCloud: ${scUrl}`);
-                            AgentActivityChip.handleTag('soundcloud', scUrl);
-                            _tag('soundcloud', () => window.musicPlayer?.playSoundCloud(scUrl));
-                        }
                         // [SOUNDCLOUD_PAGE:url] — open full-screen canvas page with the embed
                         const soundcloudPageMatch = text.match(/\[SOUNDCLOUD_PAGE:([^\]]+)\]/i);
                         if (soundcloudPageMatch && !canvasCommandsProcessed.has('SOUNDCLOUD_PAGE')) {
@@ -5104,15 +5637,6 @@ connectAiradio();
                             ActionConsole.addEntry('system', `SoundCloud page: ${scUrl}`);
                             AgentActivityChip.handleTag('soundcloud_page', scUrl);
                             _tag('soundcloud_page', () => window.openEmbedCanvasPage?.('soundcloud', scUrl));
-                        }
-                        // [BANDCAMP:url] — play in music player embed
-                        const bandcampMatch = text.match(/\[BANDCAMP:([^\]]+)\]/i);
-                        if (bandcampMatch && !canvasCommandsProcessed.has('BANDCAMP')) {
-                            canvasCommandsProcessed.add('BANDCAMP');
-                            const bcUrl = bandcampMatch[1].trim();
-                            ActionConsole.addEntry('system', `Bandcamp: ${bcUrl}`);
-                            AgentActivityChip.handleTag('bandcamp', bcUrl);
-                            _tag('bandcamp', () => window.musicPlayer?.playBandcamp(bcUrl));
                         }
                         // [BANDCAMP_PAGE:url] — full-screen canvas page
                         const bandcampPageMatch = text.match(/\[BANDCAMP_PAGE:([^\]]+)\]/i);
@@ -5163,6 +5687,10 @@ connectAiradio();
                         // (only once the tag is complete in the streamed text)
                         if (!canvasCommandsProcessed.has('CANVAS_URL') && openCanvasUrlTag(text, { chip: true })) {
                             canvasCommandsProcessed.add('CANVAS_URL');
+                        }
+                        // [CONNECTOR:cx_id] — the agent saved a connector draft: show its card
+                        if (!canvasCommandsProcessed.has('CONNECTOR') && window.ConnectorsMenu?.showConnectorTag?.(text)) {
+                            canvasCommandsProcessed.add('CONNECTOR');
                         }
                         // Check for [BROWSE:url] — start a server-side co-browsing
                         // session (agent browses on the VPS, user watches live) and
@@ -5370,6 +5898,9 @@ connectAiradio();
                                     streamingText = '';
                                     streamingMsgEl = null;
                                     firstDeltaReceived = false;
+                                    // part two is new text: a music tag in it is a new command
+                                    canvasCommandsProcessed = new Set(
+                                        [...canvasCommandsProcessed].filter((key) => !key.startsWith('MUSIC:')));
                                     continue;
                                 }
 
@@ -5483,11 +6014,11 @@ connectAiradio();
                                 // Audio: TTS ready to play
                                 if (data.type === 'audio') {
                                     if (data.audio) {
-                                        console.log(`TTS ready (${data.timing?.tts_ms}ms, total: ${data.timing?.total_ms}ms)`);
+                                        console.log(`TTS ready (${data.timing?.tts_ms}ms, total: ${data.timing?.total_ms}ms, fmt=${data.audio_format || 'wav'})`);
                                         ActionConsole.addEntry('tts', `Playing TTS (TTS: ${data.timing?.tts_ms}ms)`);
                                         AgentActivityChip.show('🔊', 'Speaking...');
                                         this._clearTTSErrorBanner();
-                                        this.playAudio(data.audio, data.audio_format || 'wav');
+                                        this.playAudio(data.audio, data.audio_format || 'wav', data.sample_rate || 24000);
                                     } else {
                                         console.warn('No audio in TTS response');
                                         ActionConsole.addEntry('error', 'No audio generated');
@@ -5677,7 +6208,10 @@ connectAiradio();
                             // Clear _sending so the retry can proceed
                             this._sending = false;
                             if (_inactivityTimer) clearTimeout(_inactivityTimer);
+                            const retryDropped = this._waitTicket(opts.spoken);
                             setTimeout(() => {
+                                const gone = retryDropped();
+                                if (gone) return TranscriptPanel.markNotSent(text, `not sent, ${gone}`);
                                 if (!this._voiceActive) return; // call ended during wait
                                 FaceModule.setMood('thinking');
                                 StatusModule.update('thinking', 'RECONNECTING...');
@@ -5707,6 +6241,7 @@ connectAiradio();
                     // own controller — a newer send may have already replaced it (FE-6).
                     if (this._fetchAbortController === _localAbortController) {
                         this._fetchAbortController = null;
+                        if (isSystemTrigger) this._greetingInFlight = false;
                     }
                     // Stream is done. Future drain timer fires should use the short
                     // 800ms wait again. If an extended-wait drain timer is currently
@@ -5714,16 +6249,18 @@ connectAiradio();
                     // so the mic returns promptly after the response ends.
                     // See constructor note on _streamingResponseActive.
                     this._streamingResponseActive = false;
-                    if (this._drainTimer && this.audioQueue.length === 0) {
+                    if (this._drainTimer && this.audioQueue.length === 0 && !this._pcmActiveCount) {
                         clearTimeout(this._drainTimer);
                         this._drainTimer = null;
                         this.playNextAudio();  // re-run drain logic with short wait now
                     }
+                    this._settleAfterReply();
                     // Safety net: if no audio was queued/played, STT never gets restarted
                     // via onListening callback. Ensure mic comes back after a short delay.
-                    // Only fires if call is still active (_voiceActive) — prevents restart after hang-up.
+                    // Only fires if call is still active (_voiceActive) and no newer turn
+                    // is in flight — prevents restart after hang-up or greeting barge-in.
                     setTimeout(() => {
-                        if (this._voiceActive && this.stt && !this.isPlaying) {
+                        if (this._voiceActive && this.stt && !this.isPlaying && !this._fetchAbortController) {
                             console.log('🎤 Safety net: restarting STT (no audio played)');
                             this._ttsPlaying = false;
                             if (this._ttsGuardTimer) { clearTimeout(this._ttsGuardTimer); this._ttsGuardTimer = null; }
@@ -6055,13 +6592,138 @@ connectAiradio();
                     }
                 );
                 AgentActivityChip.show('🔇', 'Click Play Audio');
+                this._settleAfterReply();   // nothing is playing: do not stay on SPEAKING
             }
 
-            playAudio(base64Audio, format = 'wav') {
+            _pcmBase64ToBytes(base64Pcm) {
+                const binary = atob(base64Pcm);
+                const bytes = new Uint8Array(binary.length);
+                for (let i = 0; i < binary.length; i++) {
+                    bytes[i] = binary.charCodeAt(i);
+                }
+                return bytes;
+            }
+
+            _pcmBase64ToWavBase64(base64Pcm, sampleRate = 24000) {
+                const pcmBytes = this._pcmBase64ToBytes(base64Pcm);
+                const dataSize = pcmBytes.byteLength & ~1;
+                const wav = new Uint8Array(44 + dataSize);
+                const view = new DataView(wav.buffer);
+                const writeStr = (off, s) => { for (let i = 0; i < s.length; i++) wav[off + i] = s.charCodeAt(i); };
+                writeStr(0, 'RIFF');
+                view.setUint32(4, 36 + dataSize, true);
+                writeStr(8, 'WAVE');
+                writeStr(12, 'fmt ');
+                view.setUint32(16, 16, true);
+                view.setUint16(20, 1, true); // PCM
+                view.setUint16(22, 1, true); // mono
+                view.setUint32(24, sampleRate, true);
+                view.setUint32(28, sampleRate * 2, true);
+                view.setUint16(32, 2, true);
+                view.setUint16(34, 16, true);
+                writeStr(36, 'data');
+                view.setUint32(40, dataSize, true);
+                wav.set(pcmBytes.subarray(0, dataSize), 44);
+                let bin = '';
+                for (let i = 0; i < wav.length; i++) bin += String.fromCharCode(wav[i]);
+                return btoa(bin);
+            }
+
+            async _schedulePcmChunk(base64Pcm, sampleRate = 24000) {
+                // Sample-accurate WebAudio scheduling for raw s16le PCM streaming chunks.
+                // Falls back cleanly to buffered WAV playback if AudioContext is unavailable
+                // or errors so audio is never silently dropped.
+                if (!this._audioCtx) {
+                    const wavB64 = this._pcmBase64ToWavBase64(base64Pcm, sampleRate);
+                    this.playAudio(wavB64, 'wav');
+                    return;
+                }
+                try {
+                    if (this._audioCtx.state === 'suspended') {
+                        try { await this._audioCtx.resume(); } catch (_) {}
+                    }
+                    if (this._audioCtx.state !== 'running') {
+                        const wavB64 = this._pcmBase64ToWavBase64(base64Pcm, sampleRate);
+                        this._showAudioBlockedBanner(wavB64, 'wav');
+                        return;
+                    }
+                    const bytes = this._pcmBase64ToBytes(base64Pcm);
+                    const numSamples = Math.floor(bytes.byteLength / 2);
+                    if (numSamples === 0) return;
+
+                    const view = new DataView(bytes.buffer, bytes.byteOffset, numSamples * 2);
+                    const audioBuffer = this._audioCtx.createBuffer(1, numSamples, sampleRate);
+                    const channel = audioBuffer.getChannelData(0);
+                    for (let i = 0; i < numSamples; i++) {
+                        channel[i] = view.getInt16(i * 2, true) / 32768.0;
+                    }
+
+                    if (!this._pcmScheduledSources) this._pcmScheduledSources = [];
+                    const wasPlaying = this.isPlaying;
+                    this.isPlaying = true;
+                    if (!wasPlaying || !this._ttsPlaying) {
+                        this.callbacks.onSpeaking();
+                    }
+                    this._clearTTSErrorBanner();
+
+                    const source = this._audioCtx.createBufferSource();
+                    source.buffer = audioBuffer;
+                    source.connect(this._analyser || this._audioCtx.destination);
+                    const now = this._audioCtx.currentTime;
+                    const startAt = Math.max(now + 0.015, this._pcmNextTime || 0);
+                    this._pcmNextTime = startAt + audioBuffer.duration;
+                    this._pcmActiveCount = (this._pcmActiveCount || 0) + 1;
+                    this._pcmScheduledSources.push(source);
+
+                    source.onended = () => {
+                        const idx = this._pcmScheduledSources.indexOf(source);
+                        if (idx >= 0) this._pcmScheduledSources.splice(idx, 1);
+                        this._pcmActiveCount = Math.max(0, (this._pcmActiveCount || 1) - 1);
+                        if (this._pcmActiveCount === 0 && this.isPlaying) {
+                            this._pcmNextTime = 0;
+                            this.playNextAudio();
+                        }
+                    };
+                    source.start(startAt);
+                } catch (err) {
+                    console.warn('[ClawdBot] PCM chunk scheduling failed, falling back to WAV:', err);
+                    try {
+                        const wavB64 = this._pcmBase64ToWavBase64(base64Pcm, sampleRate);
+                        this.playAudio(wavB64, 'wav');
+                    } catch (fbErr) {
+                        console.error('[ClawdBot] PCM->WAV fallback failed:', fbErr);
+                    }
+                }
+            }
+
+            playAudio(base64Audio, format = 'wav', sampleRate = 24000) {
                 try {
                     // Skip audio if user switched to text mode mid-stream
                     if (window.TranscriptPanel?.textMode) {
                         console.log('[ClawdbotMode] Skipping audio chunk — text mode active');
+                        return;
+                    }
+                    if (format === 'pcm_s16le') {
+                        if (this._drainTimer) {
+                            clearTimeout(this._drainTimer);
+                            this._drainTimer = null;
+                        }
+                        // If a buffered WAV/MP3 element is currently playing (e.g. fallback),
+                        // queue PCM behind it so voices never overlap. Otherwise schedule
+                        // immediately onto the continuous WebAudio PCM timeline.
+                        const bufferedActive = !!(this.currentSource || this.currentAudio || this.audioQueue.length > 0);
+                        if (!bufferedActive && this._audioCtx) {
+                            this._schedulePcmChunk(base64Audio, sampleRate);
+                            return;
+                        }
+                        if (!this._audioCtx) {
+                            // No AudioContext: wrap PCM in WAV header for HTMLAudioElement path
+                            const wavB64 = this._pcmBase64ToWavBase64(base64Audio, sampleRate);
+                            this.audioQueue.push({ base64: wavB64, format: 'wav' });
+                        } else {
+                            this.audioQueue.push({ base64: base64Audio, format: 'pcm_s16le', sampleRate });
+                        }
+                        if (!this.isPlaying) this.playNextAudio();
                         return;
                     }
                     // Queue audio - if already playing, it will play after current finishes
@@ -6145,7 +6807,16 @@ connectAiradio();
                     this._drainTimer = null;
                 }
 
-                const { base64, format } = this.audioQueue.shift();
+                const { base64, format, sampleRate } = this.audioQueue.shift();
+                if (format === 'pcm_s16le') {
+                    // Drain any consecutive queued PCM chunks onto the WebAudio schedule
+                    this._schedulePcmChunk(base64, sampleRate || 24000);
+                    while (this.audioQueue.length > 0 && this.audioQueue[0].format === 'pcm_s16le') {
+                        const nextPcm = this.audioQueue.shift();
+                        this._schedulePcmChunk(nextPcm.base64, nextPcm.sampleRate || 24000);
+                    }
+                    return;
+                }
                 this.isPlaying = true;
                 this.callbacks.onSpeaking();
 
@@ -6250,6 +6921,19 @@ connectAiradio();
             }
 
             stopAudio() {
+                // Stop any scheduled streaming PCM buffers
+                if (this._pcmScheduledSources && this._pcmScheduledSources.length > 0) {
+                    for (const src of this._pcmScheduledSources) {
+                        try { src.onended = null; src.stop(); } catch (_) {}
+                    }
+                    this._pcmScheduledSources = [];
+                }
+                this._pcmActiveCount = 0;
+                this._pcmNextTime = 0;
+                if (this._drainTimer) {
+                    clearTimeout(this._drainTimer);
+                    this._drainTimer = null;
+                }
                 // Stop AudioContext source if active
                 if (this.currentSource) {
                     try { this.currentSource.stop(); } catch (_) {}
@@ -6353,9 +7037,12 @@ connectAiradio();
                         // Cancel guard timer — TTS finished normally
                         if (this.clawdbotMode._ttsGuardTimer) { clearTimeout(this.clawdbotMode._ttsGuardTimer); this.clawdbotMode._ttsGuardTimer = null; }
                         // Set echo cooldown: Chrome SpeechRecognition can deliver buffered
-                        // results up to 2-3s after TTS ends. Block STT results for 2.5s
-                        // to prevent TTS audio from being re-submitted as user speech.
-                        this.clawdbotMode._ttsEchoCooldownUntil = Date.now() + 2500;
+                        // results up to 2-3s after TTS ends (2500ms); Deepgram streaming
+                        // mutes its PCM pipeline during TTS so 600ms suffices.
+                        const _echoCooldownMs = this.clawdbotMode._getTtsEchoCooldownMs
+                            ? this.clawdbotMode._getTtsEchoCooldownMs()
+                            : 2500;
+                        this.clawdbotMode._ttsEchoCooldownUntil = Date.now() + _echoCooldownMs;
                         // _ttsPlaying stays true through brief delay to block echo.
                         // 300ms for UI state updates — _ttsEchoCooldownUntil handles
                         // the longer STT delivery lag independently.
@@ -6534,6 +7221,7 @@ connectAiradio();
                 if (this.clawdbotMode) {
                     this.clawdbotMode.stopAudio();
                     this.clawdbotMode._ttsPlaying = false;
+                    this.clawdbotMode._settleAfterReply();
                 }
                 // Un-duck music if it was ducked for TTS
                 MusicModule.duck(false);
@@ -6732,11 +7420,12 @@ connectAiradio();
                             .replace(/\[CANVAS_MENU\]/gi, '')
                             .replace(/\[CANVAS:[^\]]*\]/gi, '')
                             .replace(/\[CANVAS_URL:[^\]]*\]/gi, '')
+                            .replace(/\[CONNECTOR:[^\]]*\]/gi, '')
                             .replace(/\[BROWSE_ACTION:\{[\s\S]*?\}\]/gi, '')
                             .replace(/\[BROWSE:[^\]]*\]/gi, '')
                             .replace(/\[MUSIC_PLAY(?::[^\]]*)?\]/gi, '')
                             .replace(/\[MUSIC_STOP\]/gi, '')
-                            .replace(/\[MUSIC_NEXT\]/gi, '')
+                            .replace(/\[MUSIC_(?:NEXT|MINIMIZE|EXPAND)\]/gi, '')
                             .replace(/\[MUSIC_(?:MINIMIZE|EXPAND)\]/gi, '')
                             .replace(/\[SLEEP\]/gi, '')
                             .replace(/\[MOOD:[^\]]*\]/gi, '')
@@ -6760,6 +7449,7 @@ connectAiradio();
             }
 
             disconnect() {
+                ModeManager?.clawdbotMode?.dropWaiting('the call had ended', true);
                 this.stt.stop();
                 this.stopAnalyserAnimation();
                 this.isConnected = false;
@@ -6805,11 +7495,24 @@ connectAiradio();
                     } else {
                         // Agent working silently → INTERJECT (smart routing)
                         console.log(`🔀 INTERJECT: "${transcript.substring(0,50)}" into active run`);
+                        const droppedSince = ModeManager?.clawdbotMode?._waitTicket(true) || (() => null);
                         fetch(`${this.config.serverUrl}${convPath('interject')}`, {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ message: transcript, source: 'voice-handleUserTranscript' }),
                         }).then(r => r.json()).then(data => {
+                            // delivered:false = the server handed it to nobody. Send it as the next
+                            // turn once this stream is closed; it is already on screen.
+                            if (data && data.delivered === false) {
+                                const send = () => {
+                                    const gone = droppedSince();
+                                    if (gone) return TranscriptPanel.markNotSent(transcript, `not sent, ${gone}`);
+                                    if (this._fetchAbortController) return setTimeout(send, 300);
+                                    ModeManager?.clawdbotMode?._queueAfterRun(transcript, { skipDisplay: true, spoken: true });
+                                };
+                                send();
+                                return;
+                            }
                             const lane = data.lane || 'context';
                             const labels = { context: 'Note', steer: 'Steering', fast_lane: 'Quick' };
                             ActionConsole.addEntry('system', `${labels[lane]}: "${transcript.substring(0, 60)}"`);
@@ -6910,11 +7613,12 @@ connectAiradio();
                             .replace(/\[CANVAS_MENU\]/gi, '')
                             .replace(/\[CANVAS:[^\]]*\]/gi, '')
                             .replace(/\[CANVAS_URL:[^\]]*\]/gi, '')
+                            .replace(/\[CONNECTOR:[^\]]*\]/gi, '')
                             .replace(/\[BROWSE_ACTION:\{[\s\S]*?\}\]/gi, '')
                             .replace(/\[BROWSE:[^\]]*\]/gi, '')
                             .replace(/\[MUSIC_PLAY(?::[^\]]*)?\]/gi, '')
                             .replace(/\[MUSIC_STOP\]/gi, '')
-                            .replace(/\[MUSIC_NEXT\]/gi, '')
+                            .replace(/\[MUSIC_(?:NEXT|MINIMIZE|EXPAND)\]/gi, '')
                             .replace(/\[MUSIC_(?:MINIMIZE|EXPAND)\]/gi, '')
                             .replace(/\[SESSION_RESET\]/gi, '')
                             .replace(/\[SUNO_GENERATE:[^\]]*\]/gi, '')
@@ -6984,54 +7688,23 @@ connectAiradio();
                 }
                 // [CANVAS_URL:https://example.com]
                 openCanvasUrlTag(text);
+                // [CONNECTOR:cx_id]
+                window.ConnectorsMenu?.showConnectorTag?.(text);
                 // [BROWSE:url] / [BROWSE_ACTION:{...}]
                 openBrowseTag(text, { serverUrl: CONFIG.serverUrl });
                 runBrowseActionTags(text, { serverUrl: CONFIG.serverUrl });
-                // [MUSIC_PLAY] or [MUSIC_PLAY:track]
-                const musicPlay = text.match(/\[MUSIC_PLAY(?::([^\]]+))?\]/i);
-                if (musicPlay) {
-                    const trackName = musicPlay[1]?.trim();
-                    // Always open the panel regardless of whether tracks exist
-                    if (window.musicPlayer?.panelState === 'closed') window.musicPlayer.openPanel();
-                    if (trackName) {
-                        window.musicPlayer?.play(trackName);
-                    } else {
-                        window.musicPlayer?.play();
-                    }
-                }
-                // [MUSIC_STOP]
-                if (/\[MUSIC_STOP\]/i.test(text)) {
-                    window.musicPlayer?.stop();
-                }
-                // [MUSIC_NEXT]
-                if (/\[MUSIC_NEXT\]/i.test(text)) {
-                    window.musicPlayer?.next();
-                }
+                // [MUSIC_PLAY] [MUSIC_STOP] [MUSIC_NEXT] [SPOTIFY:] [SOUNDCLOUD:] [BANDCAMP:]
+                runMusicTags(text);
                 if (/\[MUSIC_MINIMIZE\]/i.test(text)) window.musicPlayer?.collapsePanel();
                 if (/\[MUSIC_EXPAND\]/i.test(text)) window.musicPlayer?.expandPanel();
                 // [SUNO_GENERATE:prompt] — may appear multiple times
                 [...text.matchAll(/\[SUNO_GENERATE:([^\]]+)\]/gi)].forEach(m => {
                     window.sunoModule?.generate(m[1].trim());
                 });
-                // [SPOTIFY:track|artist]
-                const spotifyMatch = text.match(/\[SPOTIFY:([^|\]]+)(?:\|([^\]]+))?\]/i);
-                if (spotifyMatch) {
-                    window.musicPlayer?.playSpotify(spotifyMatch[1].trim(), spotifyMatch[2]?.trim() || '');
-                }
-                // [SOUNDCLOUD:url]
-                const soundcloudMatch = text.match(/\[SOUNDCLOUD:([^\]]+)\]/i);
-                if (soundcloudMatch) {
-                    window.musicPlayer?.playSoundCloud(soundcloudMatch[1].trim());
-                }
                 // [SOUNDCLOUD_PAGE:url]
                 const soundcloudPageMatch = text.match(/\[SOUNDCLOUD_PAGE:([^\]]+)\]/i);
                 if (soundcloudPageMatch) {
                     window.openEmbedCanvasPage?.('soundcloud', soundcloudPageMatch[1].trim());
-                }
-                // [BANDCAMP:url]
-                const bandcampMatch = text.match(/\[BANDCAMP:([^\]]+)\]/i);
-                if (bandcampMatch) {
-                    window.musicPlayer?.playBandcamp(bandcampMatch[1].trim());
                 }
                 // [BANDCAMP_PAGE:url]
                 const bandcampPageMatch = text.match(/\[BANDCAMP_PAGE:([^\]]+)\]/i);
@@ -7591,7 +8264,7 @@ connectAiradio();
 
                 try {
                     const url = `${CONFIG.serverUrl}/api/music?action=play&track=${encodeURIComponent(filename)}`;
-                    const response = await fetch(url);
+                    const response = await musicModule._askSignedIn(url);
                     const data = await response.json();
 
                     if (data.track) {
@@ -7729,7 +8402,8 @@ connectAiradio();
                             }))
                         };
                     case 'play':
-                        await musicModule.play(params.track);
+                        const started = await musicModule.play(params.track);
+                        if (started && !started.ok) return { success: false, error: started.why };
                         // Small delay to ensure metadata is set
                         await new Promise(r => setTimeout(r, 100));
                         const playingTrack = musicModule.currentMetadata;
@@ -7745,7 +8419,8 @@ connectAiradio();
                         musicModule.stop();
                         return { success: true, message: 'Music stopped' };
                     case 'skip':
-                        await musicModule.next();
+                        const skipped = await musicModule.next();
+                        if (skipped && !skipped.ok) return { success: false, error: skipped.why };
                         // Small delay to ensure metadata is set
                         await new Promise(r => setTimeout(r, 100));
                         const skippedToTrack = musicModule.currentMetadata;
@@ -7914,6 +8589,7 @@ connectAiradio();
             await MusicModule.init();
             CanvasControl.init();
             TranscriptPanel.init();
+            window.ConnectorsMenu?.init();
             ActionConsole.init();
 
             // Initialize ModeManager EARLY so transcript text input works immediately.
@@ -7962,8 +8638,12 @@ connectAiradio();
                 url: `${_wsProto}//${window.location.host}/ws/push`,
                 WebSocketImpl: window.WebSocket,
                 onPush: (data) => ModeManager.clawdbotMode?.handleMessage(data),
+                onSongJob: (data) => window.sunoModule?.jobs?.onFrame(data),
+                onReady: (reconnect) => window.sunoModule?.jobs?.connected(reconnect),
                 beforeConnect: () => AuthModule.refreshSessionCookie(),
                 isVisible: () => document.visibilityState === 'visible',
+                isPlaying: () => !!window.musicPlayer?.isAudible(),
+                onLate: () => ActionConsole.addEntry('system', 'A command arrived too late and was not run.'),
                 log: (msg) => console.log(`[push] ${msg}`),
             });
             window._pushChannel = pushChannel;
@@ -8334,6 +9014,14 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                     // Stamp every canvas navigation/reload — the speak gate below uses
                     // this to suppress pages that "announce themselves" on load.
                     this.iframe.addEventListener('load', () => { window._canvasNavAt = Date.now(); });
+                    // How often an outside page is shown: a note for the server, its domain at most
+                    watchOutsidePages(this.iframe, (outside) => {
+                        fetch(`${CONFIG.serverUrl}/api/canvas/context`, {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ outside })
+                        }).catch(() => {});
+                    });
                     this.iframe.addEventListener('load', () => {
                         try {
                             const doc = this.iframe.contentDocument;
@@ -8358,8 +9046,13 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                 // postMessage bridge: canvas pages can send actions to the parent app
                 // Actions: speak (send text to AI), navigate (open canvas page),
                 //          open-url (load URL in iframe), menu (open canvas menu), close (close canvas)
+                // Only our own pages: an outside website in the frame can ask for none of these.
                 window.addEventListener('message', (event) => {
                     if (!event.data || event.data.type !== 'canvas-action') return;
+                    if (!isFromOwnPage(event)) {
+                        console.warn('[Canvas] ignored a request that is not from one of our pages:', event.origin);
+                        return;
+                    }
                     const { action, text, page, url } = event.data;
                     console.log('[Canvas] postMessage action:', action, event.data);
                     switch (action) {
@@ -8446,10 +9139,11 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                     }
                 });
 
-                // Canvas error bridge: catch JS errors from sandboxed canvas pages
+                // Canvas error bridge: catch JS errors from sandboxed canvas pages (our own: the
+                // text goes to the agent with the next message)
                 window._canvasErrorBuffer = [];
                 window.addEventListener('message', (event) => {
-                    if (!event.data || event.data.type !== 'canvas-error') return;
+                    if (!event.data || event.data.type !== 'canvas-error' || !isFromOwnPage(event)) return;
                     const { error, source, line, col } = event.data;
                     console.error(`[Canvas JS Error] ${error} at ${source}:${line}:${col}`);
                     ActionConsole.addEntry('error', `Canvas JS: ${error} (line ${line})`);
@@ -8545,6 +9239,8 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                 if (this.container) {
                     this.container.style.display = 'none';
                     this.isVisible = false;
+                    // A video goes on playing in a hidden frame: closing ends it (show() then opens the last page).
+                    if (/^https:\/\/(www\.)?youtube(-nocookie)?\.com\/embed\//.test(this.iframe?.src || '')) this.iframe.src = 'about:blank';
                     document.body.classList.remove('canvas-active');
                     document.getElementById('canvas-button')?.classList.remove('active');
                     console.log('Canvas hidden');
@@ -9668,7 +10364,7 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
             _uploadStaged(staged) {
                 staged.error = null;
                 this._setChipStatus(staged, 'Uploading…');
-                const p = this.uploadFile(staged.file, staged,
+                const p = this._uploadPatiently(staged.file, staged,
                     (pct) => this._setChipStatus(staged, `Uploading ${pct}%`))
                     .then((result) => {
                         staged.result = result;
@@ -9908,6 +10604,7 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                 }
 
                 msg.innerHTML = `<div class="tp-meta">${name} · ${time}</div><div class="tp-text">${imgIcon}${html}</div>`;
+                if (role === 'user') msg._said = text.trim();
                 this.messages.appendChild(msg);
                 this.messages.scrollTop = this.messages.scrollHeight;
 
@@ -9915,6 +10612,32 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                 if (!this.isVisible && this.unreadDot && role === 'assistant') {
                     this.unreadDot.style.display = 'block';
                 }
+                return msg;
+            },
+
+            // A status line on the person's own message: it was not sent, and why. Only shown, never
+            // spoken. Speech can be on screen in several pieces (one per final) and be sent as one.
+            markNotSent(text, note) {
+                if (!this.messages || !text) return;
+                const mine = Array.from(this.messages.children).filter((m) => m._said && !m._notSent).reverse();
+                const whole = mine.find((m) => m._said === text.trim());
+                const found = whole ? [whole] : [];
+                let rest = whole ? '' : text.trim();
+                for (const m of mine) {
+                    if (!rest) break;
+                    if (!rest.endsWith(m._said)) continue;
+                    found.push(m);
+                    rest = rest.slice(0, -m._said.length).trim();
+                }
+                // Not on screen (cleared, or worded differently): write it there with the mark.
+                const at = rest ? this.addMessage('user', text) : found[0];
+                if (!at) return;
+                (rest ? [at] : found).forEach((m) => { m._notSent = true; });
+                const line = document.createElement('div');
+                line.className = 'tp-not-sent';
+                line.textContent = note;
+                at.appendChild(line);
+                this.messages.scrollTop = this.messages.scrollHeight;
             },
 
             clear() {
@@ -10071,6 +10794,7 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                 let imagePath = null;
                 let imageThumbUrl = null;
 
+                let notSent = [];
                 // Bulk upload — upload all files, send summary to AI
                 if (stagedBulkFiles && stagedBulkFiles.length > 0) {
                     try {
@@ -10078,6 +10802,14 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                         const results = await this.uploadBulkFiles(stagedBulkFiles);
                         const succeeded = results.filter(r => !r.error);
                         const failed = results.filter(r => r.error);
+                        notSent = stagedBulkFiles.filter((_, i) => results[i].error);
+                        if (notSent.length) {
+                            this.addMessage('assistant', `Not uploaded: ${notSent.map(f => f.name).join(', ')}. ${failed[0].error}. Tap send to try them again.`);
+                        }
+                        if (notSent.length === stagedBulkFiles.length) {
+                            this._setAttachSending(false);
+                            return;   // nothing went: text and files stay staged
+                        }
 
                         let parts = [];
                         if (succeeded.length > 0) {
@@ -10152,6 +10884,8 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                     this._setAttachSending(false, stagedFile);
                     if (input) input.value = '';
                     if (this._pendingFile === stagedFile && this._pendingBulkFiles === stagedBulkFiles) this.clearFile();
+                    // Some of several did not go: keep those staged, so Send can try them again.
+                    if (notSent.length && !this._pendingFile && !this._pendingBulkFiles) this._stageBulkFiles(notSent);
                 }
 
                 if (!messageToSend.trim()) return;
@@ -10281,20 +11015,46 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                 if (!resp.ok) {
                     const errBody = await resp.text().catch(() => '');
                     console.error('Upload server error:', resp.status, errBody, 'file:', file.name);
-                    let msg;
-                    try { msg = JSON.parse(errBody).error; } catch(e) {}
-                    throw new Error(msg || `Server error ${resp.status} uploading ${file.name}`);
+                    let msg, code;
+                    try { ({ error: msg, code } = JSON.parse(errBody)); } catch(e) {}
+                    const err = new Error(msg || `Server error ${resp.status} uploading ${file.name}`);
+                    err.status = resp.status;
+                    err.code = code;
+                    throw err;
                 }
 
                 return await resp.json();
             },
 
+            // uploadFile, and again by itself after a pause and a renewed sign-in when those can cure the
+            // refusal (lapsed sign-in, a limit, no room; the small limits are only for callers without one). `patience` is shared by the files of one batch, so a
+            // long batch that is refused for good does not wait once per file.
+            async _uploadPatiently(file, staged, onProgress, patience = { waits: 0 }) {
+                for (;;) {
+                    try {
+                        const result = await this.uploadFile(file, staged, onProgress);
+                        patience.waits = 0;
+                        return result;
+                    } catch (err) {
+                        const seconds = [5, 15, 30, 60][patience.waits];
+                        const curable = [401, 429, 507].includes(err.status) || err.code === 'anon_too_large';
+                        if (!curable || seconds === undefined) throw err;
+                        patience.waits++;
+                        if (typeof AuthModule !== 'undefined') {
+                            await AuthModule.refreshSessionCookie().catch(() => null);
+                        }
+                        await new Promise((go) => setTimeout(go, seconds * 1000));
+                    }
+                }
+            },
+
             async uploadBulkFiles(files) {
                 const results = [];
+                const patience = { waits: 0 };
                 // Upload sequentially to avoid overwhelming the server
                 for (const file of files) {
                     try {
-                        const result = await this.uploadFile(file);
+                        const result = await this._uploadPatiently(file, undefined, undefined, patience);
                         results.push(result);
                     } catch (err) {
                         results.push({ error: err.message, name: file.name });
@@ -10439,8 +11199,15 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
 
             async resetSession() {
                 try {
-                    const resp = await fetch(`${CONFIG.serverUrl}/api/session/reset`, { method: 'POST' });
-                    const data = await resp.json();
+                    let data;
+                    const request = async () => {
+                        const resp = await fetch(`${CONFIG.serverUrl}/api/session/reset`, { method: 'POST' });
+                        data = await resp.json();
+                        return resp.ok;
+                    };
+                    const cm = window.ModeManager?.clawdbotMode;
+                    const ok = await (cm ? cm.changeTarget('the session was reset', request) : request());
+                    if (!ok) throw new Error(data.error || 'refused by the server');
                     this.addEntry('system', `Session reset: ${data.old} → ${data.new}`);
                     this.addEntry('system', 'Next response will be slow (cold start)');
                 } catch (e) {
@@ -11207,7 +11974,7 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                 if (stt._pttHolding) {
                     // Pressed again before this one finished: send it and keep the
                     // borrow for the press in progress.
-                    if (message) ModeManager.clawdbotMode.sendMessage(message);
+                    if (message) ModeManager.clawdbotMode.sendMessage(message, { spoken: true });
                     return;
                 }
                 this._standalone = null;
@@ -11219,7 +11986,7 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                     stt.resetProcessing?.();
                     if (this.pttMode) stt.pttMute();       // stop() clears the provider's PTT mute
                 }
-                if (message) ModeManager.clawdbotMode.sendMessage(message);
+                if (message) ModeManager.clawdbotMode.sendMessage(message, { spoken: true });
             },
 
             // Set PTT mode to a specific target state (idempotent). Delegates to
@@ -11619,10 +12386,10 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
             }
 
             window.addEventListener('message', function (e) {
-                if (!e.data || e.data.type !== 'camera-arbitration') return;
+                if (!e.data || e.data.type !== 'camera-arbitration' || !isFromOwnPage(e)) return;
                 const action = e.data.action;
                 const reply  = (ok, msg) => {
-                    e.source.postMessage({ type: 'camera-arbitration-reply', ok, msg, reqId: e.data.reqId }, '*');
+                    e.source.postMessage({ type: 'camera-arbitration-reply', ok, msg, reqId: e.data.reqId }, window.location.origin);
                 };
 
                 switch (action) {

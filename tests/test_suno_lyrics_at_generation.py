@@ -19,6 +19,7 @@ import pytest
 import requests
 
 import routes.suno as suno
+from services import song_cues
 from services import suno_lyrics
 
 LYRICS_URL_PART = 'get-timestamped-lyrics'
@@ -109,6 +110,12 @@ def env(tmp_path, monkeypatch):
     receipts = []
     monkeypatch.setattr(suno, '_provider_receipt', lambda op, units='1': receipts.append(op))
     monkeypatch.setattr(suno_lyrics, 'CACHE_DIR', cache)
+    # The completion legs also leave a song-cue request: keep it out of the checkout.
+    pages = tmp_path / 'canvas-pages'
+    pages.mkdir()
+    monkeypatch.setattr(song_cues, 'CANVAS_PAGES_DIR', pages)
+    monkeypatch.setattr(song_cues, 'CUES_DIR', pages / '_data' / 'song-cues')
+    monkeypatch.setattr(song_cues, 'REQUESTS_DIR', pages / '_data' / 'song-cues' / 'requests')
     monkeypatch.setattr(suno_lyrics, 'CALL_LOG', music / 'suno-lyrics-calls.jsonl')
     # Run the background fetch inline so the test can assert on its result. One test
     # below exercises the real thread.
@@ -145,7 +152,7 @@ def _job(task_id, title='Test Song', instrumental=False, **extra):
 
 
 def _clip(audio_id='audio-1', title='Test Song', lyrics='[Verse]\nHello world'):
-    c = {'audioUrl': 'https://cdn.example/a.mp3', 'title': title, 'duration': 120,
+    c = {'audioUrl': 'https://tempfile.aiquickdraw.com/a.mp3', 'title': title, 'duration': 120,
          'prompt': lyrics}
     if audio_id is not None:
         c['id'] = audio_id
@@ -165,6 +172,23 @@ def _marker(e, audio_id):
 
 def _poll(client, job_id):
     return client.get(f'/api/suno?action=status&job_id={job_id}').get_json()
+
+
+# ── song cues: completion asks for a sheet ──────────────────────────────────────────────
+
+def test_completion_leaves_a_song_cue_request(client, env):
+    env.fake.record_info['task-1'] = [_clip('audio-1')]
+    assert _poll(client, _job('task-1'))['action'] == 'complete'
+    rec = json.loads((song_cues.REQUESTS_DIR / 'test-song.json').read_text())
+    assert rec['slug'] == 'test-song'
+
+
+def test_a_matching_sheet_suppresses_the_song_cue_request(client, env):
+    song_cues.CUES_DIR.mkdir(parents=True)
+    (song_cues.CUES_DIR / 'cues-test-song.json').write_text(json.dumps({'src_bytes': len(b'mp3')}))
+    env.fake.record_info['task-1'] = [_clip('audio-1')]
+    assert _poll(client, _job('task-1'))['action'] == 'complete'
+    assert not song_cues.REQUESTS_DIR.exists()
 
 
 # ── (a) a completed vocal song → exactly 1 call, cache in the host-sync format ──────────

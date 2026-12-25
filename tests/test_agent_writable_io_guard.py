@@ -77,6 +77,12 @@ ALLOWLIST = {
     'tts_providers/supertonic_tts.py::<module>::open':
         'inside `if __name__ == "__main__":` — a manual CLI self-test writing /tmp/'
         'supertonic_test_output.wav; never runs in the server process (module is imported)',
+    'services/suno_guard.py::_open_log::os.open':
+        'the `except ImportError` branch, for the copy of this module that runs on the host '
+        'without the app package. The app never reaches it: routes/suno.py, the only app module '
+        'that imports suno_guard, imports services.safe_open at module level first, so the '
+        'import in _open_log cannot fail there and the log is opened through Anchored. The '
+        'branch opens O_NOFOLLOW|O_NONBLOCK and refuses anything that is not a plain file',
 }
 
 # Roots that are NOT mount points: a safe_open call anchored at one of these would follow
@@ -415,6 +421,15 @@ SPAWN_ALLOWLIST = {
         '(a) agent ([voice:x] markup in a reply / POST /api/tts/story): fixed ffmpeg decode argv; '
         'src/dst are server-made temp files holding TTS provider output, never a caller path; '
         'no shell; env=minimal_env()',
+    'services/quick_cues.py::_analyse::subprocess.run':
+        '(a) agent (a song saved or uploaded): fixed argv, the app\'s own Python (-I) on services/quick_dsp.py; '
+        'the one variable is the absolute path of a song the server itself stored; time limit; no shell; '
+        'env=minimal_env()',
+    'services/quick_cues.py::available::subprocess.run':
+        '(a) same: fixed argv, asks once whether numpy is there; no shell; env=minimal_env()',
+    'services/quick_dsp.py::decode::subprocess.run':
+        '(a) runs only inside the child above, whose environment is already minimal_env(): fixed ffmpeg decode argv, '
+        'local files and pipes only (-protocol_whitelist), one thread, time and length limit; no shell',
     'routes/voice_tool.py::_encode_mp3::subprocess.run':
         '(a) agent (POST /api/tts/story): fixed ffmpeg libmp3lame argv; src is a server-made temp '
         'WAV, dst a server-generated name under uploads/voice-stories; no shell; env=minimal_env()',
@@ -454,6 +469,7 @@ def test_agent_reachable_spawns_scrub_env():
         'routes/audio_clips.py': ('_encode_mp3_with_silence', '_mp3_duration_ms'),
         'routes/registry.py': ('_get_git_sha',),
         'services/host_broker.py': ('queue_vision_task_legacy',),
+        'services/quick_cues.py': ('_analyse', 'available'),
         'services/update_manager.py': ('_git',),
         'tts_providers/qwen3_gpu_provider.py': ('_measure_duration', '_transcode_for_wire',
                                                 '_measure_loudness'),

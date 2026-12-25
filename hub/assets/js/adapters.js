@@ -18,6 +18,11 @@
    - Each adapter declares `provides` and `unbacked` so a test can prove
      provides ∪ unbacked == the fixture's key set (positive control).
    ========================================================================== */
+import { clockTime } from './clock.js';
+
+import { parseMoney, readAmount, CANCELLED, payWord } from './money.js';
+import { MONTHS_LONG, localParts, dayKey, todayKey, daysBetween, dayLabel, monthKey,
+  monthLabel, dayWords, waitedFor } from './dates.js';
 
 export class ShapeError extends Error {
   constructor(key, path) { super(`shape: ${key} missing ${path}`); this.name = 'ShapeError'; }
@@ -48,30 +53,17 @@ const MODULE_UI = {
 };
 const ui = id => MODULE_UI[id] || [String(id || ''), 'check_circle'];
 
-const MONTHS = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-const MONTHS_LONG = ['January','February','March','April','May','June','July','August',
-  'September','October','November','December'];
-
-/** "today, 8:04am" | "yesterday" | "3 days ago" | "1 week ago" | "24 Aug". '—' when absent. */
+/** The day as dates.js says it, with the time of day for today: "today, 8:04 AM" | "yesterday" | "3 days ago" |
+    "Aug 24". '—' when absent. Days are the business's; a value with no time never gets one. */
 export function when(iso, now = new Date()) {
-  if (!iso) return '—';
-  const d = new Date(iso);
-  if (isNaN(d)) return '—';
-  const day = 86400000;
-  const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  const t = d.getTime();
-  if (t >= startToday) {
-    const h = d.getHours(), m = String(d.getMinutes()).padStart(2, '0');
-    return `today, ${((h + 11) % 12) + 1}:${m}${h < 12 ? 'am' : 'pm'}`;
-  }
-  const days = Math.ceil((startToday - t) / day);
-  if (days <= 1) return 'yesterday';
-  if (days < 7) return `${days} days ago`;
-  if (days < 14) return '1 week ago';
-  return `${d.getDate()} ${MONTHS[d.getMonth()]}`;
+  const p = iso ? localParts(iso) : null;
+  const words = p ? dayWords(p.key, now) : '';
+  if (words !== 'today' || p.h === null) return words || '—';
+  return `today, ${clockTime(`${p.h}:${String(p.min).padStart(2, '0')}`).replace(' ', '\u00a0')}`;   // "1:01 AM" never breaks in two
 }
-const dateLabel = iso => { const d = new Date(iso); return isNaN(d) ? '—' : `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`; };
+const dateLabel = dayLabel;
 const cap = s => (s ? String(s).charAt(0).toUpperCase() + String(s).slice(1) : '—');
+const sourceName = s => (/^[a-z]+$/.test(s || '') ? cap(s) : s || '—');
 /** Safely unwrap a string, JSON string, array, or object field into readable text (never "[object Object]"). */
 function unwrapText(v, maxLen = 140, depth = 0) {
   if (v === null || v === undefined || depth > 3) return '';
@@ -84,7 +76,7 @@ function unwrapText(v, maxLen = 140, depth = 0) {
         if (nested) return nested;
       } catch (_) {}
     }
-    const s = raw.replace(/^["'{\\]+|["'}\\]+$/g, '').trim();
+    const s = raw.replace(/^["'{\\]+|["'}\\]+$/g, '').replace(/^(?:domain|keyword|query|target)[\\"']+:[\\"'\s]*/i, '').trim();      // a cut-off {"domain":"...
     if (!s || /^\[object [A-Za-z]+\]$/.test(s)) return '';
     return maxLen && s.length > maxLen ? s.slice(0, maxLen) : s;
   }
@@ -335,12 +327,14 @@ function courseNext(raw, ctx = {}) {
       owner: normOwner(a.owner || 'client'),
       why: a.why || '',
       how: a.micro_lesson || '',
-      when: a.updated_at ? `Waiting since ${when(a.updated_at, now)}` : '—'
+      when: waitedFor(a.updated_at, now) ? `Waiting ${waitedFor(a.updated_at, now)}` : '—'
     })),
     recent: events.map(e => ({
       icon: e.type === 'achievement' ? 'emoji_events' : (e.to === 'done' ? 'check_circle' : 'sync'),
       title: e.title || e.note || e.item || '—',
       when: when(e.at, now),
+      at: e.at || '',
+      type: e.type || '',
       kind: e.to === 'done' || e.type === 'achievement' ? 'done' : 'live'
     })),
     upcoming: []   // UNBACKED: no scheduled-content endpoint exists yet
@@ -359,7 +353,8 @@ function seoSnapshots(raw) {
     latest: last ? {
       total_keywords: num(pick('total_keywords')), top3_count: num(pick('top3_count')),
       top10_count: num(pick('top10_count')), top20_count: num(pick('top20_count')),
-      est_traffic: num(pick('est_traffic')), backlinks_count: num(pick('backlinks_count'))
+      est_traffic: num(pick('est_traffic')), backlinks_count: num(pick('backlinks_count')),
+      referring_domains: finiteNum(last.referring_domains)        // websites; a server without it leaves null
     } : {},
     // UNBACKED on this endpoint (need keyword-tracker / accumulated/* / GBP / AI-mention sources):
     movers: [], working: [], keywords: [], gbp: {}, ai: {}, backlinks: []
@@ -387,8 +382,9 @@ function seoHistory(raw) {
       top3: diff(first.top3_count, last.top3_count),
       top10: diff(first.top10_count, last.top10_count),
       total_keywords: diff(first.total_keywords, last.total_keywords),
-      backlinks: diff(first.backlinks_count, last.backlinks_count)
-    } : { top3: null, top10: null, total_keywords: null, backlinks: null },
+      backlinks: diff(first.backlinks_count, last.backlinks_count),
+      referring_domains: diff(first.referring_domains, last.referring_domains)
+    } : { top3: null, top10: null, total_keywords: null, backlinks: null, referring_domains: null },
     series: snaps.map(s => ({
       date: s.snapshot_date || '',
       label: dateLabel(s.snapshot_date),
@@ -800,6 +796,19 @@ function seoLocalGrid(raw) {
 
 /* ---------- leads ---------- */
 
+/** The read of the leads still at the stage "new", with their answers. Home, the menu badge and Customers ask for the same,
+    so it is read once. */
+export const NEW_LEADS = { status: 'new', limit: 500 };
+/** New leads still waiting: the stage's count less those marked Booked, Junk or No answer (an answer leaves the stage as
+    it is). counted = the stage's count (null = not known); newest = the read of NEW_LEADS.
+    -> a number, or null when it cannot be told: no number is better than a wrong one. */
+export function leadsWaiting(counted, newest) {
+  if (!(counted > 0)) return counted;
+  if (!newest?.ok) return null;
+  const read = newest.data.recent || [], unanswered = read.filter(l => !l.outcome).length;
+  return Math.max(counted - (read.length - unanswered), unanswered);
+}
+
 const leadWhat = l => l.service_type || (l.message ? String(l.message).slice(0, 60) : '—');
 
 function leadsStats(raws) {
@@ -810,7 +819,10 @@ function leadsStats(raws) {
   for (const f of ['total', 'new_count', 'contacted', 'quoted', 'won', 'lost', 'spam']) stats[f] = need(K, st, f);
   const recent = listRaw ? needArray(K, listRaw, 'leads').map(l => ({
     name: l.name || '—', what: leadWhat(l), when: when(l.created_at),
-    source: l.form_type ? `${cap(l.form_type)} form` : (l.source_site || '—')
+    phone: l.phone || '',
+    at: l.created_at || '',
+    outcome: ['booked', 'junk', 'no_answer'].includes(l.outcome) ? l.outcome : null,
+    source: l.form_type ? `${cap(l.form_type)} form` : sourceName(l.source_site)
   })) : [];
   return { stats, recent };
 }
@@ -856,19 +868,44 @@ function spamCalls(raw) {
            screened: c.screened > 0, recent };
 }
 
+/* The town a lead gave: its own field, else the part before "ST 12345" of a comma-separated address. Else nothing. */
+const leadTown = l => {
+  const x = l.extra_fields || {};
+  const own = String(l.city || x.city || x.town || '').trim();
+  if (own) return own;
+  const parts = String(l.address || '').split(',').map(p => p.trim()).filter(Boolean);
+  if (parts.length > 2 && /^(usa?|united states|canada)$/i.test(parts[parts.length - 1])) parts.pop();
+  if (parts.length > 1 && /^[A-Za-z]{2}\.?(\s+[A-Za-z0-9 -]{3,10})?$/.test(parts[parts.length - 1])) return parts[parts.length - 2];
+  return parts.length === 2 && /^\d/.test(parts[0]) && !/\d/.test(parts[1]) ? parts[1] : '';   // "9 Some Lane, Town"
+};
+
 function leadsList(raw, ctx = {}) {
   const K = 'leads.list';
   const now = ctx.now || new Date();
-  // PII (email, phone, address, fein, raw_data) is deliberately NOT carried into the view model.
   return {
     leads: needArray(K, raw, 'leads').map(l => ({
-      // id + outcome are not PII: the Booked / Junk / No answer buttons need the id to mark THIS lead, and the
-      // outcome the server holds (null = not marked yet). Anything else about the person stays out of the model.
+      // The outcome is what the server holds (null = not marked yet).
       id: Number.isInteger(l.id) ? l.id : null,
       outcome: ['booked', 'junk', 'no_answer'].includes(l.outcome) ? l.outcome : null,
-      name: l.name || '—', what: leadWhat(l), site: l.source_site || '—',
-      when: when(need(K, l, 'created_at'), now), stage: cap(need(K, l, 'status'))
+      name: l.name || '—', what: leadWhat(l), site: sourceName(l.source_site),
+      when: when(need(K, l, 'created_at'), now), stage: cap(need(K, l, 'status')),
+      // The owner's own lead, behind the owner's sign-in: how to call back and what was asked. Shown only in the
+      // tap-to-open panel and as tel: / sms: / mailto: links. fein, raw_data and the business figures stay out.
+      phone: l.phone || '', email: l.email || '', address: l.address || '', town: leadTown(l),
+      message: l.message || '', service: l.service_type || '', form: l.form_type || '',
+      prefers: l.preferred_contact || '', company: l.business_name || l.company || '', at: l.created_at
     }))
+  };
+}
+
+/* One page of leads with the server's own counts (all of this business's leads, whatever the page holds). */
+function leadsPage(raw, ctx = {}) {
+  const st = raw && typeof raw.stats === 'object' && raw.stats ? raw.stats : null;
+  const n = v => (Number.isSafeInteger(v) && v >= 0 ? v : null);
+  return {
+    ...leadsList(raw, ctx),
+    counts: st ? { total: n(st.total), new: n(st.new_count), contacted: n(st.contacted), quoted: n(st.quoted),
+      won: n(st.won), spam: n(st.spam) } : null
   };
 }
 
@@ -906,20 +943,16 @@ export function parseDue(v) {
   const m = typeof v === 'string' ? DATE_ONLY.exec(v.trim()) : null;
   return { dt: m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : new Date(v), dateOnly: !!m };
 }
-/** Is this due value strictly in the past? A date-only due today is NOT overdue until the day has passed. */
+/** Is this due value strictly in the past? A day with no time is past only after that day has ended. */
 export function isPastDue(v, now) {
   const { dt, dateOnly } = parseDue(v);
   if (isNaN(dt)) return false;
-  if (!dateOnly) return dt < now;
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-  return dt < today;
+  return dateOnly ? String(v).trim() < todayKey(now) : dt < now;
 }
 function dueLabel(due, now) {
-  const { dt, dateOnly } = parseDue(due);
-  if (isNaN(dt)) return '—';
-  const days = dateOnly
-    ? Math.round((dt.getTime() - new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()) / 86400000)
-    : Math.round((dt.getTime() - now.getTime()) / 86400000);
+  const key = dayKey(due);
+  if (!key) return '—';
+  const days = daysBetween(todayKey(now), key);
   if (days > 0) return `Due in ${days} day${days === 1 ? '' : 's'}`;
   if (days === 0) return 'Due today';
   return `Overdue ${-days} day${days === -1 ? '' : 's'}`;
@@ -940,11 +973,13 @@ const includedName = (rec, field = 'contact_id') => {
   return inc && inc.data ? firstOf(inc.data, ['name', 'company_name']) : null;
 };
 const JOB_STAGE_LABEL = {
-  lead: 'New enquiry', quoted: 'Quoted', scheduled: 'Scheduled', in_progress: 'In progress',
+  lead: 'New inquiry', quoted: 'Quoted', scheduled: 'Scheduled', in_progress: 'In progress',
   on_hold: 'On hold', completed: 'Completed', invoiced: 'Invoiced', paid: 'Paid', cancelled: 'Cancelled'
 };
 const JOB_STAGE_ORDER = ['lead', 'quoted', 'scheduled', 'in_progress', 'on_hold', 'completed', 'invoiced', 'paid', 'cancelled'];
 const JOB_OPEN = new Set(['lead', 'quoted', 'scheduled', 'in_progress', 'on_hold']);
+/** "crew_lead" -> "Crew lead"; what a person typed stays as it is. */
+const plainWords = v => (typeof v === 'string' && /^[a-z0-9]+(?:_[a-z0-9]+)+$/.test(v) ? cap(v.replace(/_/g, ' ')) : v);
 const stageLabel = raw => JOB_STAGE_LABEL[raw] || (raw ? cap(String(raw).replace(/_/g, ' ')) : 'No stage set');
 /** an /aggregate answer {count} -> integer, else null (unknown, never a page-length guess) */
 const aggCount = a => (a && Number.isInteger(a.count) ? a.count : null);
@@ -989,6 +1024,7 @@ function crmPipeline(raws) {
     value: null, value_display: '—',   // UNBACKED here: money lives on estimates (hub summary)
     stale: [],                          // UNBACKED: no follow-up/staleness tracking on contact/job
     contacts_list: contacts.map(c => ({
+      record_id: c.id ? String(c.id) : null,
       name: firstOf(bizData(c), ['name']) || '—',
       company: firstOf(bizData(c), ['company_name', 'company']) || '—',
       phone: firstOf(bizData(c), ['phone']) || '—',
@@ -1009,6 +1045,8 @@ function jobsList(raw) {
       const jd = bizData(j);
       const legacyName = jd.contact && jd.contact.data && firstOf(jd.contact.data, ['name']);
       const status = firstOf(jd, ['status', 'stage']);
+      const quotedRaw = firstOf(jd, ['quoted_amount', 'estimate_total', 'amount']);
+      const quoted = quotedRaw === null ? null : parseMoney(quotedRaw);
       return {
         record_id: j.id ? String(j.id) : null,
         id: firstOf(jd, ['job_number', 'number']) || '—',
@@ -1016,7 +1054,8 @@ function jobsList(raw) {
         customer: includedName(j) || legacyName || firstOf(jd, ['customer_name']) || '—',
         site: firstOf(jd, ['address', 'site']) || '—',
         when: firstOf(jd, ['scheduled_at']) ? dateLabel(jd.scheduled_at) : '—',
-        quoted: firstOf(jd, ['quoted_amount', 'estimate_total', 'amount']),
+        quoted,
+        ...(quotedRaw !== null && quoted === null ? { amount_bad: true } : {}),
         status: status ? stageLabel(String(status)) : '—'
       };
     })
@@ -1082,7 +1121,7 @@ function recordFields(rec) {
 }
 
 function moneyField(obj, dollarKeys, centKeys) {
-  const d = finiteNum(firstOf(obj, dollarKeys));
+  const d = parseMoney(firstOf(obj, dollarKeys));
   if (d !== null) return Math.round(d * 100) / 100;
   const c = finiteNum(firstOf(obj, centKeys));
   if (c !== null) return Math.round(c) / 100;
@@ -1115,13 +1154,36 @@ function normLineItem(rec, idx, fallbackEstimateId = null) {
   };
 }
 
-// A calendar expiry has no timezone. Timestamps still use the viewer's local day.
-function expiryLabel(value) {
-  const match = typeof value === 'string' && DATE_ONLY.exec(value.trim());
-  if (!match) return dateLabel(value);
-  const day = new Date(match[0]);
-  if (isNaN(day) || day.toISOString().slice(0, 10) !== match[0]) return '—';
-  return `${day.getUTCDate()} ${MONTHS[day.getUTCMonth()]} ${day.getUTCFullYear()}`;
+// The quote's own "good until" day. valid_until is the core field; the others are what older data used.
+const EXPIRY_KEYS = ['valid_until', 'x_valid_until', 'expires_at', 'expiry_date'];
+
+/** The finished surfaces of a takeoff, written on an estimate before anything is priced. A figure that is missing,
+    blank or not a plain amount is null (shown as "—"), never 0. Imported estimates name the thickness `inches`; their
+    `sqft` / `area_sqft` does not say whether openings are taken off, so it stays apart from the net area.
+    unread = entries that say nothing at all, so that a shorter list is never shown without a word. */
+function takeoffAreas(raw) {
+  if (raw === null || raw === undefined) return { areas: [], unread: 0 };
+  if (!Array.isArray(raw)) return { areas: [], unread: 1 };
+  const word = v => (typeof v === 'string' || typeof v === 'number' ? String(v).trim() : '');
+  const amount = v => {
+    if (typeof v === 'string' ? !/^\s*\d+(\.\d+)?\s*$/.test(v) : typeof v !== 'number') return null;
+    const n = Number(v);
+    return Number.isFinite(n) && n >= 0 ? n + 0 : null;      // + 0: never "-0"
+  };
+  const areas = raw.map(a => {
+    const d = a && typeof a === 'object' && !Array.isArray(a) ? a : {};
+    const product = word(d.product) || word(d.material);
+    const net = amount(d.net_sqft);
+    return {
+      name: word(d.name),
+      material: product ? cap(product.replace(/_/g, ' ')) : '',
+      thickness_in: amount(firstOf(d, ['thickness_in', 'inches'])),
+      net_sqft: net,
+      recorded_sqft: net === null ? amount(firstOf(d, ['area_sqft', 'sqft'])) : null,
+      board_feet: amount(d.board_feet)
+    };
+  }).filter(a => a.name || a.material || a.net_sqft !== null || a.recorded_sqft !== null || a.board_feet !== null);
+  return { areas, unread: raw.length - areas.length };
 }
 
 function estimatesList(raws, ctx = {}) {
@@ -1155,16 +1217,19 @@ function estimatesList(raws, ctx = {}) {
       || firstOf(d, ['customer_name', 'client_name', 'contact_name'])
       || '—';
     const rawStatus = String(firstOf(d, ['status']) || '').trim().toLowerCase();
-    const status = rawStatus === 'approved' ? 'accepted'
+    const validRaw = firstOf(d, EXPIRY_KEYS);
+    const validDay = validRaw ? dayKey(validRaw) : null;
+    const marked = rawStatus === 'approved' ? 'accepted'
       : rawStatus === 'rejected' ? 'declined'
       : (rawStatus || 'unrecorded');
+    // Sent or issued, and its own date is over: not open any more, listed as expired so it can be followed up.
+    const status = EST_OPEN_STATUSES.has(marked) && validDay && validDay < todayKey(now) ? 'expired' : marked;
     const status_label = EST_STATUS_LABEL[status]
       || (status === 'unrecorded' ? 'Status not recorded' : cap(status.replace(/_/g, ' ')));
     const is_open = EST_OPEN_STATUSES.has(status);
     const subtotal = moneyField(d, ['subtotal'], ['subtotal_cents']);
     const tax = moneyField(d, ['tax', 'tax_amount'], ['tax_cents', 'tax_amount_cents']);
-    const total = moneyField(d, ['total', 'total_amount', 'amount'], ['total_cents', 'amount_cents']);
-    const validRaw = firstOf(d, ['valid_until', 'expires_at', 'expiry_date']);
+    const { value: total, bad } = readAmount(d, 'estimate');
     const sentRaw = firstOf(d, ['sent_at']);
     const acceptedRaw = firstOf(d, ['accepted_at']);
     const updatedRaw = (rec && rec.updated_at) || d.updated_at || (rec && rec.created_at) || d.created_at || null;
@@ -1174,12 +1239,14 @@ function estimatesList(raws, ctx = {}) {
       ? d.lines.map((l, i) => normLineItem(l, i, id)).filter(Boolean)
       : [];
     const line_items = (linkedItems.length ? linkedItems : embeddedItems).map(({ estimate_id, ...rest }) => rest);
+    const takeoff = takeoffAreas(d.areas);
 
     return {
       id,
       number,
       title,
       customer,
+      version: Number.isInteger(rec && rec.version) ? rec.version : null,
       job_id: firstOf(d, ['job_id']) ? String(firstOf(d, ['job_id'])) : null,
       status,
       status_label,
@@ -1187,7 +1254,8 @@ function estimatesList(raws, ctx = {}) {
       subtotal,
       tax,
       total,
-      valid_until: validRaw ? expiryLabel(validRaw) : '—',
+      ...(bad ? { amount_bad: true } : {}),
+      valid_until: validRaw ? dayLabel(validRaw) : '—',
       valid_until_raw: validRaw ? String(validRaw) : null,
       sent_at: sentRaw ? dateLabel(sentRaw) : null,
       accepted_at: acceptedRaw ? dateLabel(acceptedRaw) : null,
@@ -1195,7 +1263,11 @@ function estimatesList(raws, ctx = {}) {
       when: updatedRaw ? when(updatedRaw, now) : '—',
       notes: typeof d.notes === 'string' ? d.notes.trim() : '',
       frozen: flagOrNull(d.frozen),
-      line_items
+      line_items,
+      areas: takeoff.areas,
+      areas_unread: takeoff.unread,
+      // an amount in any form, also one that cannot be read: then nobody may say that this is not priced
+      amount_recorded: firstOf(d, ['total', 'total_amount', 'amount', 'subtotal', 'tax', 'tax_amount', 'total_cents', 'amount_cents', 'subtotal_cents', 'tax_cents', 'tax_amount_cents']) !== null
     };
   });
 
@@ -1211,10 +1283,16 @@ function estimatesList(raws, ctx = {}) {
     expired: quotes.filter(q => q.status === 'expired').length
   };
 
-  const openTotals = quotes.filter(q => q.is_open && q.total !== null).map(q => q.total);
-  const accTotals = quotes.filter(q => q.status === 'accepted' && q.total !== null).map(q => q.total);
-  const open_value = openTotals.length ? Math.round(openTotals.reduce((a, b) => a + b, 0) * 100) / 100 : null;
-  const accepted_value = accTotals.length ? Math.round(accTotals.reduce((a, b) => a + b, 0) * 100) / 100 : null;
+  // one total that cannot be read and the group has no sum; a quote with no total is left out, as before
+  const quoteSum = pick => {
+    const group = quotes.filter(pick);
+    const known = group.filter(q => q.total !== null);
+    return group.some(q => q.amount_bad) || !known.length ? null : sumOf(known.map(q => q.total));
+  };
+  const expired_value = quoteSum(q => q.status === 'expired');
+  const open_value = quoteSum(q => q.is_open);
+  const accepted_value = quoteSum(q => q.status === 'accepted');
+  const unreadable = quotes.filter(q => q.amount_bad).length;
 
   return {
     test_data: false,
@@ -1222,6 +1300,8 @@ function estimatesList(raws, ctx = {}) {
     counts,
     open_value,
     accepted_value,
+    expired_value,
+    ...(unreadable ? { unreadable } : {}),
     line_items_truncated: lineCap.truncated,
     line_items_loaded: lineCap.loaded,
     line_items_total: lineCap.total,
@@ -1244,21 +1324,30 @@ function paymentsInvoices(raw, ctx = {}) {
     invoices: recs.map(r => {
       const rd = bizData(r);
       // One invoice without an amount must not blank the whole list: that row shows '—' for the amount (never $0).
-      const amount = firstOf(rd, ['amount', 'total', 'total_amount']);
+      const amount = readAmount(rd, 'invoice');
       const rawStatus = String(firstOf(rd, ['status']) || '').toLowerCase();
       // An invoice with no status is shown as "Status not recorded"; a status is never guessed.
       const dueDate = firstOf(rd, ['due_on', 'due_date', 'due_at']);
       const overdue = INV_UNPAID.has(rawStatus) && dueDate && isPastDue(dueDate, now);
-      const status = overdue ? 'overdue' : (rawStatus || 'unrecorded');
+      const status = CANCELLED.has(rawStatus) ? 'void' : overdue ? 'overdue' : (rawStatus || 'unrecorded');
       const legacyName = rd.contact && rd.contact.data && firstOf(rd.contact.data, ['name']);
+      const paidAt = firstOf(rd, ['paid_at']);
       const due = status === 'paid'
-        ? `Paid ${dateLabel(firstOf(rd, ['paid_at']) || r.updated_at || r.created_at)}`
+        ? (paidAt ? `Paid ${dateLabel(paidAt)}` : 'Paid')
         : (dueDate ? dueLabel(dueDate, now) : '—');
       return {
+        id: r.id != null ? String(r.id) : '',
+        version: Number.isInteger(r.version) ? r.version : null,
+        contact_id: firstOf(rd, ['contact_id']) || null,
+        job_id: firstOf(rd, ['job_id']) || null,
+        stored_status: rawStatus,
+        issued: Boolean(firstOf(rd, ['issued_on'])),
+        record_id: r.id ? String(r.id) : null,
         number: firstOf(rd, ['number', 'invoice_number']) || '—',
         to: includedName(r) || legacyName || firstOf(rd, ['customer_name']) || '—',
         for: firstOf(rd, ['notes', 'description', 'memo']) || '—',
-        amount: amount === null ? null : finiteNum(amount),   // missing / non-finite -> null: shown as '—', never "$NaN"
+        amount: amount.value,   // nothing written -> null: shown as '—', never "$NaN"
+        ...(amount.bad ? { amount_bad: true } : {}),
         due, status,
         paid: status === 'paid' ? (firstOf(rd, ['payment_method', 'paid_via']) || '—') : null
       };
@@ -1272,13 +1361,14 @@ function paymentsRecent(raw) {
   return {
     recent: bizRecords(K, raw).map(p => {
       const pd = bizData(p);
-      const amount = firstOf(pd, ['amount']);
-      if (amount === null) throw new ShapeError(K, 'data.amount');
+      const amount = readAmount(pd, 'payment');
+      if (amount.value === null && !amount.bad) throw new ShapeError(K, 'data.amount');
       return {
-        amount: finiteNum(amount),   // non-finite -> null: shown as '—', never "$NaN"
-        method: firstOf(pd, ['method']) || 'Payment',
+        amount: amount.value,   // unreadable -> null and marked: shown as "Check amount"
+        ...(amount.bad ? { amount_bad: true } : {}),
+        method: payWord(firstOf(pd, ['method'])) || 'Payment',
         reference: firstOf(pd, ['reference']) || '',
-        when: when(firstOf(pd, ['paid_at']) || p.created_at)
+        when: when(dayKey(firstOf(pd, ['paid_at']) || p.created_at))     // the day received, no made-up clock time
       };
     })
   };
@@ -1297,9 +1387,9 @@ function teamRoster(raw) {
       return {
         id: p.id,
         name,
-        role: firstOf(pd, ['role', 'title']) || '—',
+        role: plainWords(firstOf(pd, ['role', 'title'])) || '—',
         initials: initialsOf(name),
-        status: firstOf(pd, ['status']) || (active === null ? '—' : active ? 'Active' : 'Not active'),
+        status: plainWords(firstOf(pd, ['status'])) || (active === null ? '—' : active ? 'Active' : 'Not active'),
         phone: firstOf(pd, ['phone']) || null,
         unread: null
       };
@@ -1379,7 +1469,8 @@ function paymentsSummary(raw) {
       pending: c.invoices_review > 0 ? null : num(c.invoices_unpaid_value), pendingCount: num(c.invoices_unpaid),
       overdue: c.invoices_review > 0 ? null : num(c.invoices_overdue_value), overdueCount: num(c.invoices_overdue),
       estimatesOpen: num(c.estimates_open), estimatesOpenValue: num(c.estimates_open_value),
-      nextPayout: null, avgDaysToPay: null, sharePaidByCard: null
+      nextPayout: null, avgDaysToPay: null, sharePaidByCard: null,
+      ...(c.amounts_review > 0 ? { unreadable: c.amounts_review } : {})
     },
     recent: [], links: []
   };
@@ -1544,18 +1635,19 @@ function scheduleItems(raws) {
   for (const r of jobRecs) {
     const d = bizData(r);
     const rawDt = String(firstOf(d, ['scheduled_at', 'scheduled_date', 'start_date']) || '').trim();
-    const m = rawDt.match(/^(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2}))?/);
-    if (!m) continue;
+    const at = localParts(rawDt);
+    if (!at) continue;
     const status = String(firstOf(d, ['status']) || '').trim().toLowerCase();
     const title = firstOf(d, ['title', 'job_number']) || 'Scheduled job';
-    const meta = [firstOf(d, ['service_type']), firstOf(d, ['crew']), status || null].filter(Boolean).join(' · ');
+    const crew = [firstOf(d, ['crew'])].flat().filter(Boolean).join(', ');
+    const meta = [firstOf(d, ['service_type']), crew, status ? stageLabel(status) : null].filter(Boolean).join(' · ');
     items.push({
       id: `job:${r.id || ''}`,
       source: 'job',
       kind: status === 'completed' || status === 'done' ? 'done' : 'sched',
       title,
-      date: m[1],
-      time: m[2] || '',
+      date: at.key,
+      time: at.h === null ? '' : `${String(at.h).padStart(2, '0')}:${String(at.min).padStart(2, '0')}`,
       type: 'Job',
       status: status || 'scheduled',
       meta
@@ -1570,7 +1662,7 @@ function scheduleItems(raws) {
     const evType = String(firstOf(d, ['type']) || 'event').trim();
     const time = String(firstOf(d, ['time']) || '').trim();
     const dur = finiteNum(d.duration_min);
-    const meta = [evType.replace(/_/g, ' '), dur ? `${dur} min` : null, firstOf(d, ['notes'])].filter(Boolean).join(' · ');
+    const meta = [dur ? `${dur} min` : null, firstOf(d, ['notes'])].filter(Boolean).join(' · ');      // its kind has a column of its own
     items.push({
       id: `event:${r.id || ''}`,
       source: 'event',
@@ -2119,7 +2211,9 @@ function brandKit(raw) {
   const other = decorateBrandBucket(raw.other, 'Media');
   const fonts = Array.isArray(raw.fonts) ? raw.fonts : [];
   const voice = raw.voice && typeof raw.voice === 'object' && !Array.isArray(raw.voice) ? raw.voice : {};
-  const checklist = Array.isArray(raw.checklist) ? raw.checklist : [];
+  // the server writes "colour"; the dashboard is in American English
+  const us = t => (typeof t === 'string' ? t.replace(/\b(c)olour/gi, '$1olor') : t);
+  const checklist = (Array.isArray(raw.checklist) ? raw.checklist : []).map(c => ({ ...c, label: us(c?.label), note: us(c?.note) }));
   const summary = raw.summary && typeof raw.summary === 'object'
     ? raw.summary
     : { logos: logos.length, colors: colors.length, docs: docs.length, other: other.length,
@@ -2133,7 +2227,7 @@ function brandKit(raw) {
     tenant: typeof raw.tenant === 'string' ? raw.tenant : null,
     connected: raw.connected !== false,
     empty,
-    empty_message: typeof raw.empty_message === 'string' ? raw.empty_message : null,
+    empty_message: typeof raw.empty_message === 'string' ? us(raw.empty_message) : null,
     completeness,
     checklist,
     summary,
@@ -2460,7 +2554,8 @@ function socSettings(raw) {
     publisher_mode: typeof s.publisher_mode === 'string' ? s.publisher_mode : 'off',
     approval_authority: typeof s.approval_authority === 'string' ? s.approval_authority : 'owner_only',
     approvers_rule: typeof s.approvers_rule === 'string' ? s.approvers_rule : 'any',
-    undo_window_min: Number.isFinite(Number(s.undo_window_min)) ? Number(s.undo_window_min) : null
+    undo_window_min: Number.isFinite(Number(s.undo_window_min)) ? Number(s.undo_window_min) : null,
+    overview_simple: s.overview_simple === true
   };
 }
 
@@ -2575,7 +2670,7 @@ function contentCalendar(raws) {
       const dt = j.next_run || j.nextRun || j.scheduled_at || j.date || null;
       items.push({
         id: String(j.id || `auto-${items.length + 1}`),
-        title: String(j.title || j.topic || j.name || 'Scheduled content run'),
+        title: String(j.title || j.topic || j.name || 'Next article'),
         channel: 'Website',
         kind: 'sched',
         stage_label: String(j.status || 'Scheduled'),
@@ -2586,7 +2681,8 @@ function contentCalendar(raws) {
     if (!jobs.length && autoRaw.enabled && autoRaw.nextRun) {
       items.push({
         id: 'auto-next',
-        title: String(autoRaw.cadence || autoRaw.schedule || 'Automated article run'),
+        title: [autoRaw.cadence, autoRaw.schedule].filter(x => /^[a-z][a-z ]+$/i.test(x || '')).slice(0, 1)
+          .map(x => `Next article (${x.toLowerCase()})`)[0] || 'Next article',
         channel: 'Website',
         kind: 'sched',
         stage_label: 'Scheduled',
@@ -2619,22 +2715,36 @@ function contentCalendar(raws) {
 
 /* ---------- Finances (payment + cost_entry + invoice) & Staff Schedule (time_entry) ---------- */
 
-function _isoDay(val) {
-  if (typeof val !== 'string') return null;
-  const m = val.trim().match(/^(\d{4}-\d{2}-\d{2})/);
-  return m ? m[1] : null;
+/* what is still owed, per invoice, worked out by the server (GET /money/balances): the one rule */
+function moneyBalances(raw) {
+  const K = 'money.balances';
+  const totals = need(K, raw, 'totals');
+  const invoices = need(K, raw, 'invoices');
+  if (!invoices || typeof invoices !== 'object' || Array.isArray(invoices)) throw new ShapeError(K, 'invoices');
+  const num = v => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  return {
+    unpaid: num(totals.invoices_unpaid_value), unpaid_count: num(totals.invoices_unpaid),
+    overdue: num(totals.invoices_overdue_value), overdue_count: num(totals.invoices_overdue),
+    review: num(totals.invoices_review),
+    invoices
+  };
 }
 
-function _monthKey(day) {
-  return day && day.length >= 7 ? day.slice(0, 7) : null;
-}
+const sumOf = values => Math.round(values.reduce((a, b) => a + b, 0) * 100) / 100;
+/* A sum with one unreadable amount in it is no sum: null, and the page says "check". */
+const moneySum = list => (list.some(x => x.amount === null) ? null : sumOf(list.map(x => x.amount)));
+const less = (a, b) => (a === null || b === null ? null : Math.round((a - b) * 100) / 100);
+const unreadableOf = (...lists) => {
+  const n = lists.flat().filter(x => x.amount === null).length;
+  return n ? { unreadable: n } : {};
+};
 
 function _parseExpenses(K, raw) {
   return bizRecords(K, raw).map(r => {
     const d = bizData(r);
-    const amt = finiteNum(firstOf(d, ['amount']));
-    if (amt === null) throw new ShapeError(K, 'data.amount');
-    const day = _isoDay(firstOf(d, ['date'])) || _isoDay(r.created_at) || null;
+    const { value: amt, bad } = readAmount(d, 'cost');
+    if (amt === null && !bad) throw new ShapeError(K, 'data.amount');
+    const day = dayKey(firstOf(d, ['date'])) || dayKey(r.created_at) || null;
     const kind = String(firstOf(d, ['kind']) || 'other').toLowerCase();
     return {
       id: r.id != null ? String(r.id) : '',
@@ -2654,17 +2764,17 @@ function _parseExpenses(K, raw) {
 function _parsePayments(K, raw) {
   return bizRecords(K, raw).map(r => {
     const d = bizData(r);
-    const amt = finiteNum(firstOf(d, ['amount']));
-    if (amt === null) throw new ShapeError(K, 'data.amount');
+    const { value: amt, bad } = readAmount(d, 'payment');
+    if (amt === null && !bad) throw new ShapeError(K, 'data.amount');
     const rawDt = firstOf(d, ['paid_at', 'date']) || r.created_at || null;
-    const day = _isoDay(rawDt);
+    const day = dayKey(rawDt);
     const method = String(firstOf(d, ['method']) || 'other').toLowerCase();
     return {
       id: r.id != null ? String(r.id) : '',
       date: day,
-      when: rawDt ? when(rawDt) : '—',
+      when: day ? when(day) : '—',
       method,
-      method_label: cap(method),
+      method_label: payWord(method),
       amount: amt,
       reference: firstOf(d, ['reference']) || null,
       notes: firstOf(d, ['notes']) || null,
@@ -2677,25 +2787,21 @@ function _parsePayments(K, raw) {
 function financeExpenses(raw, ctx = {}) {
   const K = 'finance.expenses';
   const now = ctx.now || new Date();
-  const thisMonth = now.toISOString().slice(0, 7);
+  const thisMonth = todayKey(now).slice(0, 7);
   const items = _parseExpenses(K, raw);
   const byKind = {};
-  let total = 0;
-  let mtd = 0;
-  for (const it of items) {
-    total += it.amount;
-    if (_monthKey(it.date) === thisMonth) mtd += it.amount;
-    byKind[it.kind] = (byKind[it.kind] || 0) + it.amount;
-  }
+  for (const it of items) (byKind[it.kind] ||= []).push(it);
   const categories = Object.entries(byKind)
-    .map(([kind, amount]) => ({ kind, label: cap(kind), amount: Math.round(amount * 100) / 100 }))
-    .sort((a, b) => b.amount - a.amount);
+    .map(([kind, list]) => ({ kind, label: cap(kind), amount: moneySum(list) }))
+    .sort((a, b) => (b.amount ?? -Infinity) - (a.amount ?? -Infinity));
   return {
     has_data: items.length > 0,
     month: thisMonth,
+    month_label: monthLabel(thisMonth),
     count: items.length,
-    total: items.length ? Math.round(total * 100) / 100 : null,
-    mtd: items.length ? Math.round(mtd * 100) / 100 : null,
+    total: items.length ? moneySum(items) : null,
+    mtd: items.length ? moneySum(items.filter(it => monthKey(it.date) === thisMonth)) : null,
+    ...unreadableOf(items),
     categories,
     expenses: items
   };
@@ -2708,40 +2814,27 @@ function financePnl(raws) {
   const expenses = _parseExpenses(K, raws[1]);
   const byMonth = new Map();
   const touch = m => {
-    if (!byMonth.has(m)) byMonth.set(m, { month: m, revenue: 0, expenses: 0, net: 0, payment_count: 0, expense_count: 0 });
+    if (!byMonth.has(m)) byMonth.set(m, { month: m, payments: [], expenses: [] });
     return byMonth.get(m);
   };
-  let revTotal = 0;
-  let expTotal = 0;
-  for (const p of payments) {
-    revTotal += p.amount;
-    const row = touch(_monthKey(p.date) || 'Undated');
-    row.revenue += p.amount;
-    row.payment_count += 1;
-  }
-  for (const e of expenses) {
-    expTotal += e.amount;
-    const row = touch(_monthKey(e.date) || 'Undated');
-    row.expenses += e.amount;
-    row.expense_count += 1;
-  }
-  const months = Array.from(byMonth.values()).map(m => ({
-    month: m.month,
-    revenue: Math.round(m.revenue * 100) / 100,
-    expenses: Math.round(m.expenses * 100) / 100,
-    net: Math.round((m.revenue - m.expenses) * 100) / 100,
-    entries: m.payment_count + m.expense_count
-  })).sort((a, b) => String(b.month).localeCompare(String(a.month)));
+  for (const p of payments) touch(monthKey(p.date) || 'Undated').payments.push(p);
+  for (const e of expenses) touch(monthKey(e.date) || 'Undated').expenses.push(e);
+  const months = Array.from(byMonth.values()).map(m => {
+    const revenue = moneySum(m.payments), spent = moneySum(m.expenses);
+    return { month: m.month, month_label: monthLabel(m.month), revenue, expenses: spent, net: less(revenue, spent),
+      entries: m.payments.length + m.expenses.length };
+  }).sort((a, b) => String(b.month).localeCompare(String(a.month)));
   const has_data = payments.length > 0 || expenses.length > 0;
   return {
     has_data,
     months,
     totals: {
-      revenue: payments.length ? Math.round(revTotal * 100) / 100 : null,
-      expenses: expenses.length ? Math.round(expTotal * 100) / 100 : null,
-      net: has_data ? Math.round((revTotal - expTotal) * 100) / 100 : null,
+      revenue: payments.length ? moneySum(payments) : null,
+      expenses: expenses.length ? moneySum(expenses) : null,
+      net: has_data ? less(moneySum(payments), moneySum(expenses)) : null,
       payment_count: payments.length,
-      expense_count: expenses.length
+      expense_count: expenses.length,
+      ...unreadableOf(payments, expenses)
     }
   };
 }
@@ -2750,31 +2843,13 @@ function financeOverview(raws, ctx = {}) {
   const K = 'finance.overview';
   if (!Array.isArray(raws) || raws.length < 3) throw new ShapeError(K, 'triple [payment, cost_entry, invoice]');
   const now = ctx.now || new Date();
-  const thisMonth = now.toISOString().slice(0, 7);
+  const thisMonth = todayKey(now).slice(0, 7);
   const payments = _parsePayments(K, raws[0]);
   const expenses = _parseExpenses(K, raws[1]);
-  const invoices = bizRecords(K, raws[2]).map(r => {
-    const d = bizData(r);
-    return {
-      id: r.id != null ? String(r.id) : '',
-      amount: finiteNum(firstOf(d, ['amount'])),
-      status: String(firstOf(d, ['status']) || '').toLowerCase()
-    };
-  });
-  let mtdRev = 0;
-  let mtdExp = 0;
-  let totalRev = 0;
-  let totalExp = 0;
-  for (const p of payments) {
-    totalRev += p.amount;
-    if (_monthKey(p.date) === thisMonth) mtdRev += p.amount;
-  }
-  for (const e of expenses) {
-    totalExp += e.amount;
-    if (_monthKey(e.date) === thisMonth) mtdExp += e.amount;
-  }
-  const unpaidInvoices = invoices.filter(i => ['sent', 'partial', 'overdue'].includes(i.status) && i.amount !== null);
-  const awaitingTotal = unpaidInvoices.reduce((s, i) => s + i.amount, 0);
+  const invoiceCount = bizRecords(K, raws[2]).length;
+  const monthPays = payments.filter(p => monthKey(p.date) === thisMonth);
+  const monthCosts = expenses.filter(e => monthKey(e.date) === thisMonth);
+  const mtdRev = moneySum(monthPays), mtdExp = moneySum(monthCosts);
   const transactions = [
     ...payments.map(p => ({
       id: `pay:${p.id}`,
@@ -2794,7 +2869,7 @@ function financeOverview(raws, ctx = {}) {
       title: e.description,
       category: e.kind_label,
       amount: e.amount,
-      signed: -e.amount
+      signed: e.amount === null ? null : -e.amount
     }))
   ].sort((a, b) => String(b.date).localeCompare(String(a.date)));
 
@@ -2802,15 +2877,17 @@ function financeOverview(raws, ctx = {}) {
   return {
     has_data,
     month: thisMonth,
+    month_label: monthLabel(thisMonth),
     has_payments: payments.length > 0,
     has_expenses: expenses.length > 0,
-    has_invoices: invoices.length > 0,
-    revenue_mtd: payments.length ? Math.round(mtdRev * 100) / 100 : null,
-    expenses_mtd: expenses.length ? Math.round(mtdExp * 100) / 100 : null,
-    net_mtd: has_data ? Math.round((mtdRev - mtdExp) * 100) / 100 : null,
-    net_recorded: has_data ? Math.round((totalRev - totalExp) * 100) / 100 : null,
-    awaiting_invoices: unpaidInvoices.length ? Math.round(awaitingTotal * 100) / 100 : null,
-    counts: { payments: payments.length, expenses: expenses.length, invoices: invoices.length },
+    has_invoices: invoiceCount > 0,
+    revenue_mtd: payments.length ? mtdRev : null,
+    expenses_mtd: expenses.length ? mtdExp : null,
+    net_mtd: has_data ? less(mtdRev, mtdExp) : null,
+    net_recorded: has_data ? less(moneySum(payments), moneySum(expenses)) : null,
+    counts: { payments: payments.length, expenses: expenses.length, invoices: invoiceCount,
+      month_payments: monthPays.length, month_expenses: monthCosts.length,
+      ...unreadableOf(payments, expenses) },
     transactions: transactions.slice(0, 50)
   };
 }
@@ -2819,8 +2896,8 @@ function accountStaffSchedule(raws, ctx = {}) {
   const K = 'account.staffSchedule';
   if (!Array.isArray(raws) || raws.length < 3) throw new ShapeError(K, 'triple [time_entry, person, job]');
   const now = ctx.now || new Date();
-  const today = now.toISOString().slice(0, 10);
-  const weekCutoff = new Date(now.getTime() - 7 * 86400 * 1000).toISOString().slice(0, 10);
+  const today = todayKey(now);
+  const weekCutoff = todayKey(new Date(now.getTime() - 7 * 86400 * 1000));
 
   const personById = new Map();
   for (const r of bizRecords(K, raws[1])) {
@@ -2835,7 +2912,7 @@ function accountStaffSchedule(raws, ctx = {}) {
 
   const entries = bizRecords(K, raws[0]).map(r => {
     const d = bizData(r);
-    const day = _isoDay(firstOf(d, ['date', 'start'])) || _isoDay(r.created_at) || null;
+    const day = dayKey(firstOf(d, ['date', 'start'])) || dayKey(r.created_at) || null;
     const pid = firstOf(d, ['person_id']);
     const jid = firstOf(d, ['job_id']);
     const hours = finiteNum(firstOf(d, ['hours']));
@@ -3105,6 +3182,7 @@ function supportTickets(raw) {
       status: st,
       status_label: st === 'open' ? 'Open' : 'Closed',
       title: String(it.title || ''),
+      owner_title: String(it.owner_title || ''),
       added: String(it.added || '—') || '—',
       urgent: Boolean(it.urgent)
     };
@@ -3174,27 +3252,29 @@ function accountAutonomy(raw) {
 /** finance.tax: combine [tax_filing, invoice, cost_entry] (tracking only, never files or pays). */
 function financeTax(raws) {
   const K = 'finance.tax';
-  if (!Array.isArray(raws) || raws.length !== 3) throw new ShapeError(K, 'expected [tax_filing, invoice, cost_entry] payloads');
+  if (!Array.isArray(raws) || raws.length < 3) throw new ShapeError(K, 'expected [tax_filing, invoice, cost_entry] payloads');
+  const shownAs = raws[3]?.invoices || {};     // GET /money/balances: which invoices are paid, or in doubt
   const filingRecs = bizRecords(`${K}:tax_filing`, raws[0]);
   const invRecs = bizRecords(`${K}:invoice`, raws[1]);
   const costRecs = bizRecords(`${K}:cost_entry`, raws[2]);
 
-  let invTaxCount = 0;
-  let taxCollected = 0;
+  const written = v => v !== undefined && v !== null && v !== '';
+  const collected = [], spent = [];
+  let inDoubt = 0;
   for (const r of invRecs) {
     const d = bizData(r);
-    if (String(d.status || '').toLowerCase() === 'void') continue;
-    const t = finiteNum(d.tax_amount);
-    if (t !== null) { taxCollected += t; invTaxCount += 1; }
+    if (!written(d.tax_amount)) continue;
+    const shown = shownAs[String(r.id)]?.shown;
+    if (shown === 'check') { inDoubt += 1; continue; }
+    // drafts and unpaid tax is not collected
+    if (String(d.status || '').toLowerCase() !== 'paid' && shown !== 'paid') continue;
+    collected.push({ amount: parseMoney(d.tax_amount) });
   }
-
-  let costTaxCount = 0;
-  let taxPaid = 0;
   for (const r of costRecs) {
     const d = bizData(r);
-    const t = finiteNum(d.tax_amount);
-    if (t !== null) { taxPaid += t; costTaxCount += 1; }
+    if (written(d.tax_amount)) spent.push({ amount: parseMoney(d.tax_amount) });
   }
+  const invTaxCount = collected.length, costTaxCount = spent.length;
 
   const filings = filingRecs.map(r => {
     const d = bizData(r);
@@ -3203,13 +3283,14 @@ function financeTax(raws) {
       id: String(r.id || ''),
       period: String(firstOf(d, ['period']) || '—'),
       jurisdiction: String(firstOf(d, ['jurisdiction']) || '—'),
-      due_on: String(firstOf(d, ['due_on']) || '—'),
+      due_on: dayLabel(firstOf(d, ['due_on'])),
       status: st,
       status_label: cap(st),
-      amount_due: finiteNum(d.amount_due),
+      amount_due: parseMoney(d.amount_due),
+      ...(written(d.amount_due) && parseMoney(d.amount_due) === null ? { amount_bad: true } : {}),
       tax_collected: finiteNum(d.tax_collected),
       tax_paid: finiteNum(d.tax_paid),
-      filed_on: String(firstOf(d, ['filed_on']) || '—'),
+      filed_on: dayLabel(firstOf(d, ['filed_on'])),
       notes: String(firstOf(d, ['notes']) || '')
     };
   });
@@ -3220,10 +3301,13 @@ function financeTax(raws) {
 
   return {
     has_data: filings.length > 0 || invTaxCount > 0 || costTaxCount > 0,
-    tax_collected: invTaxCount > 0 ? Math.round(taxCollected * 100) / 100 : null,
+    tax_collected: invTaxCount > 0 && !inDoubt ? moneySum(collected) : null,
     tax_collected_count: invTaxCount,
-    tax_paid: costTaxCount > 0 ? Math.round(taxPaid * 100) / 100 : null,
+    tax_paid: costTaxCount > 0 ? moneySum(spent) : null,
     tax_paid_count: costTaxCount,
+    ...(inDoubt ? { review: inDoubt } : {}),
+    ...(collected.some(x => x.amount === null) ? { unreadable_collected: collected.filter(x => x.amount === null).length } : {}),
+    ...(spent.some(x => x.amount === null) ? { unreadable_paid: spent.filter(x => x.amount === null).length } : {}),
     upcoming_count: upcomingCount,
     overdue_count: overdueCount,
     filed_count: filedCount,
@@ -3302,7 +3386,7 @@ function teamThreads(raws, { now = new Date() } = {}) {
         message_count: th.messages.length,
         last_when: newest ? newest.when : '—',
         last_sender: newest ? newest.sender : '—',
-        last_preview: newest ? newest.body.slice(0, 140) : '',
+        last_preview: !newest ? '' : newest.body.length > 140 ? `${newest.body.slice(0, 139).trimEnd()}…` : newest.body,
         messages: th.messages.map(({ _ts, ...rest }) => rest)
       };
     });
@@ -3465,6 +3549,19 @@ function normProcessAction(pa, job) {
   };
 }
 
+/* Sending the same plans twice can leave a second job behind that holds nothing: never started, still asking for plans.
+   The plans are in the other one, so that is the one line to show (nothing is deleted). Only a twin from the same day:
+   a job with the name of an older one may be another building. */
+const TAKEOFF_DRAFT_PROMPT = 'Add your plan files to begin.';
+function withoutEmptyTwins(rows) {
+  const titleOf = j => String(j.title || '').trim().replace(/\s+/g, ' ').toLowerCase();
+  const isDraft = j => String(j.status || '').toLowerCase() === 'queued' && (!j.rev || j.rev === 'rev-0')
+    && String(j.next_step_plain || '').trim() === TAKEOFF_DRAFT_PROMPT;
+  const begun = rows.filter(j => !isDraft(j) && titleOf(j));
+  const sameDay = (a, b) => Math.abs(Date.parse(a.created) - Date.parse(b.created)) <= 86400000;      // not known: not the same
+  return rows.filter(j => !isDraft(j) || !(j.same_plans_as || begun.some(b => titleOf(b) === titleOf(j) && sameDay(b, j))));
+}
+
 function takeoffList(raw) {
   const K = 'takeoff.list';
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
@@ -3475,8 +3572,7 @@ function takeoffList(raw) {
   }
   const lanePaused = Boolean(raw.lane_paused);
   const isFixture = Boolean(raw.is_sample_fixture);
-  const jobs = raw.jobs
-    .filter(j => j && typeof j === 'object' && typeof j.job === 'string' && j.job.trim())
+  const jobs = withoutEmptyTwins(raw.jobs.filter(j => j && typeof j === 'object' && typeof j.job === 'string' && j.job.trim()))
     .map(rawRow => {
       const j = stripPriceFields(rawRow);
       const rev = typeof j.rev === 'string' ? j.rev.trim() : '';
@@ -3740,10 +3836,12 @@ export const ADAPTERS = {
   'spam.folder':        { fn: spamFolder,       provides: ['total','items'], unbacked: [] },
   'spam.calls':         { fn: spamCalls,        provides: ['counts','screened','recent'], unbacked: [] },
   'leads.list':         { fn: leadsList,        provides: ['leads'], unbacked: [] },
+  'leads.page':         { fn: leadsPage,        provides: ['leads','counts'], unbacked: [] },
   'crm.pipeline':       { fn: crmPipeline,      provides: ['contacts','deals','contacts_list','stages'], unbacked: ['value','value_display','stale'] },
   'jobs.list':          { fn: jobsList,         provides: ['jobs'], unbacked: [] },
-  'estimates.list':     { fn: estimatesList,    provides: ['test_data','has_data','counts','open_value','accepted_value','line_items_truncated','line_items_loaded','line_items_total','estimates_truncated','estimates_loaded','estimates_total','quotes'], unbacked: [] },
+  'estimates.list':     { fn: estimatesList,    provides: ['test_data','has_data','counts','open_value','accepted_value','expired_value','line_items_truncated','line_items_loaded','line_items_total','estimates_truncated','estimates_loaded','estimates_total','quotes'], unbacked: [] },
   'payments.invoices':  { fn: paymentsInvoices, provides: ['invoices'], unbacked: [] },
+  'money.balances':     { fn: moneyBalances,    provides: ['unpaid','unpaid_count','overdue','overdue_count','review','invoices'], unbacked: [] },
   'payments.summary':   { fn: paymentsSummary,  provides: ['summary'], unbacked: ['recent','links'] },
   'payments.recent':    { fn: paymentsRecent,   provides: ['recent'], unbacked: [] },
   'team.roster':        { fn: teamRoster,       provides: ['roster'], unbacked: ['threads','files'] },
@@ -3774,12 +3872,12 @@ export const ADAPTERS = {
   'soc.posts':          { fn: socPosts,          provides: ['posts','counts','role','total','has_data','platforms','series','approval_rate_pct','scheduled_share_pct'], unbacked: [] },
   'soc.calendar':       { fn: socCalendar,       provides: ['items','postiz_connected','has_data','scheduled_count'], unbacked: [] },
   'soc.integrations':   { fn: socIntegrations,   provides: ['connected','status','accounts','has_data'], unbacked: [] },
-  'soc.settings':       { fn: socSettings,       provides: ['exists','paused','publisher_mode','approval_authority','approvers_rule','undo_window_min'], unbacked: [] },
+  'soc.settings':       { fn: socSettings,       provides: ['exists','paused','publisher_mode','approval_authority','approvers_rule','undo_window_min','overview_simple'], unbacked: [] },
   'content.articles':   { fn: contentArticles,   provides: ['domain','articles','counts','completion_pct','stages','has_data'], unbacked: [] },
   'content.qc':         { fn: contentQc,         provides: ['total','complete','score_pct','has_data','items'], unbacked: [] },
   'content.calendar':   { fn: contentCalendar,   provides: ['items','has_data'], unbacked: [] },
-  'finance.overview':   { fn: financeOverview,   provides: ['has_data','month','has_payments','has_expenses','has_invoices','revenue_mtd','expenses_mtd','net_mtd','net_recorded','awaiting_invoices','counts','transactions'], unbacked: ['cash_balance'] },
-  'finance.expenses':   { fn: financeExpenses,   provides: ['has_data','month','count','total','mtd','categories','expenses'], unbacked: [] },
+  'finance.overview':   { fn: financeOverview,   provides: ['has_data','month','month_label','has_payments','has_expenses','has_invoices','revenue_mtd','expenses_mtd','net_mtd','net_recorded','counts','transactions'], unbacked: ['cash_balance'] },
+  'finance.expenses':   { fn: financeExpenses,   provides: ['has_data','month','month_label','count','total','mtd','categories','expenses'], unbacked: [] },
   'finance.pnl':        { fn: financePnl,        provides: ['has_data','months','totals'], unbacked: ['accounting_sync'] },
   'finance.vendors':    { fn: financeVendors,    provides: ['has_data','count','suppliers_count','vendors_count','vendors'], unbacked: [] },
   'finance.tax':        { fn: financeTax,        provides: ['has_data','tax_collected','tax_collected_count','tax_paid','tax_paid_count','upcoming_count','overdue_count','filed_count','filings'], unbacked: ['auto_filing'] },

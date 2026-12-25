@@ -9,11 +9,58 @@ import logging
 import os
 from functools import wraps
 
-from flask import Blueprint, current_app, g, jsonify, redirect, request
+from flask import Blueprint, current_app, g, jsonify, redirect, request, has_app_context
+
+from services import live_connections
+from services.custom_connectors import is_custom_id, reads_as_custom_id
+from services.mcp_connectors_proxy import refuse_other_spellings
 
 logger = logging.getLogger(__name__)
 
 vault_bp = Blueprint('vault', __name__)
+
+_CREDENTIAL_VIEWS = frozenset({'vault.update_credential', 'vault.remove_credential', 'vault.test_credential_endpoint'})
+
+
+@vault_bp.before_request
+def _one_spelling_per_id():
+    """Strict for every route with an id, with one exception: a credential that is already there keeps the
+    name it was saved under (custom_<env var> may hold a dot, a space or be long), or its value could be
+    neither changed nor removed. Nothing that reads as a connector the owner created is such a name."""
+    refused = refuse_other_spellings()
+    if refused and request.endpoint in _CREDENTIAL_VIEWS:
+        from services.vault import get_merged_catalog, read_vault
+        cred_id = request.view_args['cred_id']
+        if not reads_as_custom_id(cred_id) and (
+                cred_id in read_vault(_get_username()).get('credentials', {}) or any(c['id'] == cred_id for c in get_merged_catalog())):
+            return None
+    return refused
+
+
+# What these routes may do with a connector the owner created. Everything else about one has its own
+# routes (routes/custom_connectors.py); here it would go around their checks.
+_CUSTOM_CONNECTOR_VIEWS = frozenset({
+    'vault.toggle_connector_enabled', 'vault.connector_policy_get', 'vault.connector_policy_put', 'vault.oauth_status'})
+
+
+@vault_bp.before_request
+def _live_rows_are_read_only():
+    if live_connections.is_live_id((request.view_args or {}).get('cred_id')):
+        return jsonify({'ok': False, 'code': 'read_only_connection',
+                        'error': 'This connection is shown for information. It cannot be changed here.'}), 404
+
+
+@vault_bp.before_request
+def _connectors_with_their_own_routes():
+    if is_custom_id((request.view_args or {}).get('cred_id')) and request.endpoint not in _CUSTOM_CONNECTOR_VIEWS:
+        return jsonify({'ok': False, 'code': 'custom_connector', 'error': 'Open this connector in the list to change it.'}), 404
+
+
+def _is_operator() -> bool:
+    """The rule of _platform_admin_only, as an answer: may this caller register the platform's sign-ins?"""
+    import services.auth as _auth
+    return not current_app.config.get('CLERK_AUTH_ENABLED', _auth._CLERK_CONFIGURED) or \
+        _auth.is_platform_admin(getattr(g, 'clerk_user_id', None))
 
 
 def _platform_admin_only(view):
@@ -37,31 +84,24 @@ def _platform_admin_only(view):
     """
     @wraps(view)
     def wrapped(*args, **kwargs):
-        import services.auth as _auth
-        gate_on = current_app.config.get('CLERK_AUTH_ENABLED', _auth._CLERK_CONFIGURED)
-        if gate_on:
-            user_id = getattr(g, 'clerk_user_id', None)
-            if not _auth.is_platform_admin(user_id):
-                logger.warning('Platform-setup denied: user_id=%s path=%s (tenant admin is not platform admin)',
-                               user_id, request.path)
-                return jsonify({
-                    'error': 'Platform OAuth setup is managed by the platform operator, not per tenant.',
-                    'code': 'platform_admin_only',
-                }), 403
+        if not _is_operator():
+            logger.warning('Platform-setup denied: user_id=%s path=%s (tenant admin is not platform admin)',
+                           getattr(g, 'clerk_user_id', None), request.path)
+            return jsonify({
+                'error': 'Platform OAuth setup is managed by the platform operator, not per tenant.',
+                'code': 'platform_admin_only',
+            }), 403
         return view(*args, **kwargs)
     return wrapped
 
 
 def _get_username() -> str:
     """
-    Determine the current client username.
-    In multi-tenant JamBot, this comes from the DOMAIN env var (e.g., tenant-l.jam-bot.com → tenant-l).
-    In single-user mode, defaults to 'default'.
+    Determine the current client username via the single canonical resolver
+    (DOMAIN first, then JAMBOT_TENANT / VAULT_USERNAME / 'default').
     """
-    domain = os.getenv('DOMAIN', '')
-    if domain and '.jam-bot.com' in domain:
-        return domain.split('.')[0]
-    return os.getenv('VAULT_USERNAME', 'default')
+    from services.vault import resolve_vault_tenant
+    return resolve_vault_tenant(allow_default=True) or 'default'
 
 
 # ---------------------------------------------------------------------------
@@ -114,7 +154,7 @@ def update_credential(cred_id):
     """
     from services.vault import (
         set_credential, get_catalog_credential, get_merged_catalog,
-        set_model_selection, ensure_vault
+        saves_as_one_setting, set_model_selection, ensure_vault, save_state, read_vault, NOT_ONE_SETTING
     )
     username = _get_username()
     ensure_vault(username)
@@ -147,6 +187,9 @@ def update_credential(cred_id):
         if not fields:
             return jsonify({'ok': True, 'message': 'No change (masked values)'})
 
+    if not saves_as_one_setting(cred_id, value, fields):
+        return jsonify({'ok': False, 'saved': False, 'message': NOT_ONE_SETTING}), 400
+
     # Validate-before-save for credentials the provider can check (Supabase).
     # FAIL = the provider itself rejected the values: not saved unless the user
     # explicitly forces it. CANNOT-TELL (provider unreachable) saves, marked
@@ -175,6 +218,11 @@ def update_credential(cred_id):
     if check is not None:
         extra = {'verdict': check['verdict'], 'verdict_message': check['message'],
                  'note': check.get('note', '')}
+
+    pending = save_state(cred_id, read_vault(username).get('credentials', {}).get(cred_id), to_restart)
+    if pending:
+        return jsonify({'ok': True, **extra, **pending, 'restarting': sorted(to_restart),
+                        'eta_seconds': 15 if to_restart else 0})
 
     if to_restart:
         containers = sorted(to_restart)
@@ -234,7 +282,7 @@ def add_credential():
 
     Body: {"name": "My API", "env_var": "MY_API_KEY", "value": "...", "group": "Custom"}
     """
-    from services.vault import add_custom_credential, ensure_vault
+    from services.vault import add_custom_credential, ensure_vault, save_state, read_vault
     username = _get_username()
     ensure_vault(username)
     data = request.get_json(silent=True) or {}
@@ -248,7 +296,8 @@ def add_credential():
         return jsonify({'error': 'name and env_var are required'}), 400
 
     cred_id = add_custom_credential(username, name, env_var, value, group)
-    return jsonify({'ok': True, 'id': cred_id, 'message': f'Custom credential "{name}" added'})
+    pending = save_state(cred_id, read_vault(username).get('credentials', {}).get(cred_id))
+    return jsonify({'ok': True, 'id': cred_id, 'message': f'Custom credential "{name}" added', **(pending or {})})
 
 
 @vault_bp.route('/api/vault/credentials/<cred_id>', methods=['DELETE'])
@@ -294,7 +343,7 @@ def oauth_connect(cred_id):
 
     url = build_oauth_url(cred_id, username, domain)
     if not url:
-        return jsonify({'error': 'OAuth not configured for this credential'}), 400
+        return jsonify({'error': 'This cannot be connected at the moment.'}), 400
 
     return jsonify({'url': url})
 
@@ -318,10 +367,23 @@ def oauth_callback(provider):
     if not code:
         return _oauth_callback_html(False, 'No authorization code received')
 
-    try:
-        state = json.loads(state_raw)
-    except json.JSONDecodeError:
-        state = {}
+    if state_raw.startswith('v1.'):
+        from services.connectors import verify_relay_state
+        state, why = verify_relay_state(
+            state_raw,
+            consume_nonce=False,
+            check_domain_allowlist=False,
+        )
+        if state is None:
+            return _oauth_callback_html(False, f'OAuth state verification failed ({why}) — please retry the connection.')
+    else:
+        from services.connectors import load_relay_signing_key
+        if load_relay_signing_key() is not None:
+            return _oauth_callback_html(False, 'Unsigned OAuth state rejected (CSRF check failed) — please retry the connection.')
+        try:
+            state = json.loads(state_raw)
+        except json.JSONDecodeError:
+            state = {}
 
     cred_id = state.get('cred_id', provider)
     username = state.get('username', '')
@@ -350,18 +412,17 @@ def oauth_callback(provider):
 @vault_bp.route('/api/vault/oauth/relay/<provider>', methods=['GET'])
 def oauth_relay(provider):
     """Single platform callback for providers that accept one (or a few)
-    redirect URIs. Forwards the browser, with code + state untouched, to the
-    tenant named in state — only if that tenant's domain is on the
-    OAUTH_RELAY_ALLOWED_DOMAINS list. Public (like the callback): the provider
-    redirects here without a Clerk session. It holds no secret, reads no vault
-    and exchanges nothing; the tenant callback still checks its own single-use
-    nonce (F-6) and PKCE verifier.
+    redirect URIs. Verifies the HMAC-signed, expiring, single-use state token
+    and checks the tenant return host against OAUTH_RELAY_ALLOWED_DOMAINS
+    before issuing a 302 with code + state untouched. Unsigned, tampered,
+    expired, replayed, or off-allowlist state fails closed with HTTP 403 and
+    0 redirects. Holds ONLY the signing key — never vault or OAuth secrets.
     """
     from services.connectors import relay_target
     target, why = relay_target(provider, request.args)
     if not target:
         body, _status, headers = _oauth_callback_html(False, why)
-        return body, 400, headers
+        return body, 403, headers
     resp = redirect(target, code=302)
     resp.headers['Cache-Control'] = 'no-store'
     resp.headers['Referrer-Policy'] = 'no-referrer'
@@ -372,11 +433,63 @@ def oauth_relay(provider):
 # One-click connectors
 # ---------------------------------------------------------------------------
 
+def _connector_category(cred: dict) -> str:
+    """Derive a human-readable tree category strictly from catalog metadata."""
+    cid = (cred.get('id') or '').lower()
+    provider = ((cred.get('oauth') or {}).get('provider') or '').lower()
+    if cid in ('google_calendar', 'gmail', 'microsoft_365') or 'calendar' in cid or 'mail' in cid:
+        return 'Email & Calendar'
+    if cid in ('google_analytics', 'google_search_console'):
+        return 'Analytics & Search'
+    if cid in ('facebook', 'instagram', 'google_business') or provider in ('facebook', 'instagram'):
+        return 'Social & Marketing'
+    if cid in ('quickbooks', 'stripe', 'jobber', 'housecall_pro', 'servicetitan') or provider == 'quickbooks':
+        return 'Accounting & Trades'
+    if cid in ('github', 'netlify_connect', 'supabase_connect') or provider in ('github', 'netlify', 'supabase'):
+        return 'Developer & Apps'
+    return cred.get('group') or 'Connections'
+
+
+def _connectors_test_view() -> bool:
+    """CONNECTORS_TEST_VIEW=1: also list what cannot be connected on this server yet. For our own test accounts."""
+    return os.environ.get('CONNECTORS_TEST_VIEW', '').strip().lower() in ('1', 'true', 'yes')
+
+
+def _sign_in_can_be_stored() -> bool:
+    """False when the vault key is broken or missing where it is required: the sign-in would be lost at the end."""
+    from services.vault import _vault_dir
+    from services.vault_crypto import VaultCryptoError, load_kek
+    try:
+        load_kek(_vault_dir(_get_username()))
+        return True
+    except VaultCryptoError:
+        return False
+
+
+def _usable(item: dict, can_create: bool) -> bool:
+    """Is this row more than a promise here? Connected, or it can be connected now. A connector the owner had
+    finished stays listed when its key is gone, so that they see it."""
+    if item['connected']:
+        return True
+    if item.get('custom'):
+        return can_create or item['custom']['state'] == 'needs_key'
+    return item['platform_configured'] and _sign_in_can_be_stored()
+
+
+def live_tenant():
+    """Whose JamBot-run connections are looked at. Only where the hub runs: its server-side tenant and checks are what
+    those rows come from."""
+    if not has_app_context() or 'hub_connectors' not in current_app.blueprints:
+        return None
+    from routes.hub_connectors import _resolve_tenant
+    return _resolve_tenant()
+
+
 @vault_bp.route('/api/vault/connectors', methods=['GET'])
 def list_connectors():
-    """Card data for the Connectors view: every OAuth service, its connected
-    account, and — for connectors that fill another credential (Supabase) —
-    that credential's current verdict."""
+    """Card data for the Connectors view: the OAuth services that can be used on this server, their connected
+    account, enabled toggle state, and — for connectors that fill another credential (Supabase) — that
+    credential's current verdict. `can_create`: the owner can finish a connector of their own here."""
     from services.vault import get_credentials_status
     from services.connectors import relay_base_url
     username = _get_username()
@@ -386,16 +499,23 @@ def list_connectors():
     for c in creds:
         if c.get('type') != 'oauth2':
             continue
+        connected = bool(c.get('has_value'))
         item = {
             'id': c['id'],
             'name': c.get('name', c['id']),
             'description': c.get('description', ''),
             'unlocks': c.get('unlocks', '') or c.get('description', ''),
             'icon': c.get('icon', ''),
+            'group': c.get('group', 'Connections'),
+            'category': _connector_category(c),
             'provider': (c.get('oauth') or {}).get('provider', ''),
-            'connected': bool(c.get('has_value')),
-            'account': c.get('masked_value', '') if c.get('has_value') else '',
+            'connected': connected,
+            'enabled': bool(c.get('enabled', True)) if connected else False,
+            'account': c.get('masked_value', '') if connected else '',
             'account_detail': c.get('account_detail'),
+            'connected_at': c.get('connected_at', '') if connected else '',
+            'scopes': c.get('scopes', []),
+            'docs_url': c.get('docs_url', ''),
             'platform_configured': bool(c.get('platform_configured')),
             'fills': c.get('fills', ''),
         }
@@ -407,8 +527,23 @@ def list_connectors():
                 'has_value': bool(target.get('has_value')),
                 'validation': target.get('validation'),
                 'oauth_project': target.get('oauth_project'),
+                'not_active': target.get('not_active'),
             }
         out.append(item)
+    # Connectors the owner created with their agent: same rows, same switch.
+    from routes.key_page import keys_can_be_entered, needs_key_page, page_url
+    from services.custom_connectors import list_items
+    mine = list_items(username)
+    for item in mine['items']:
+        item['custom'].update(key_page_only=needs_key_page(), key_page=page_url(item['id']))
+    out.extend(mine['items'])
+    can_create, test_view = keys_can_be_entered(username), _connectors_test_view()
+    if not test_view:
+        out = [item for item in out if _usable(item, can_create)]
+        if not can_create:          # no Undo that ends at a card without a key field
+            mine['removed'] = [r for r in mine['removed'] if r['finished']]
+    # What is connected already: our own sign-ins and the account's plugins.
+    checking = live_connections.add_rows(out, current_app._get_current_object(), live_tenant())
     # Connected first, then available, then not yet enabled; catalog order within.
     out.sort(key=lambda x: (0 if x['connected'] else 1 if x['platform_configured'] else 2))
     relay = relay_base_url()
@@ -417,7 +552,31 @@ def list_connectors():
     if relay:
         p = urlparse(relay)
         relay_origin = f'{p.scheme}://{p.netloc}'
-    return jsonify({'connectors': out, 'relay_origin': relay_origin})
+    return jsonify({'connectors': out, 'relay_origin': relay_origin,
+                    'removed': mine['removed'], 'custom_error': mine['error'],
+                    'can_create': can_create, 'live_checking': checking, 'test_view': test_view, 'operator': _is_operator()})
+
+
+@vault_bp.route('/api/vault/connectors/<cred_id>/enabled', methods=['PUT', 'PATCH'])
+def toggle_connector_enabled(cred_id):
+    """Toggle whether a connected OAuth connector is active in chat/agent
+    sessions. Persists directly to vault/credentials.json so the chat + menu,
+    Plugin & Connector Explorer, and Admin Panel stay in sync."""
+    from routes.custom_connectors import owner_only, session_token_missing
+    from services.vault import set_connector_enabled
+    refused = owner_only() if is_custom_id(cred_id) else session_token_missing()
+    if refused:
+        return refused
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get('enabled'), bool):
+        return jsonify({
+            'ok': False,
+            'code': 'invalid_body',
+            'error': 'JSON body with boolean "enabled" is required.',
+        }), 400
+    result = set_connector_enabled(_get_username(), cred_id, data['enabled'])
+    status = result.pop('status', 200) if not result.get('ok') else 200
+    return jsonify(result), status
 
 
 def _connector_error(exc):
@@ -467,6 +626,66 @@ def oauth_status(cred_id):
     return jsonify(status)
 
 
+@vault_bp.route('/api/vault/connectors/<cred_id>/policy', methods=['GET'])
+def connector_policy_get(cred_id):
+    """Read per-connector MCP scope policy (owner/admin only; never reachable by X-Agent-Key)."""
+    from services.mcp_connectors_proxy import get_connector_policy
+    username = _get_username()
+    try:
+        policy = get_connector_policy(username, cred_id)
+    except ValueError as exc:
+        return jsonify({'error': str(exc), 'code': 'invalid_connector'}), 400
+    return jsonify({'ok': True, 'policy': policy})
+
+
+@vault_bp.route('/api/vault/connectors/<cred_id>/policy', methods=['PUT'])
+def connector_policy_put(cred_id):
+    """Toggle per-connector MCP read/write/destructive policy (owner/admin only).
+
+    Accepts ONLY real JSON booleans for enabled/allow_write/allow_destructive
+    (never coerces strings like 'false' to True).
+    """
+    from routes.custom_connectors import owner_only
+    from services.mcp_connectors_proxy import PolicyCorruptError, set_connector_policy
+    custom = is_custom_id(cred_id)
+    refused = owner_only() if custom else None
+    if refused:
+        return refused
+    username = _get_username()
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify({'error': 'JSON object body required', 'code': 'invalid_body'}), 400
+    for bool_key in ('enabled', 'allow_write', 'allow_destructive'):
+        if bool_key in body and not isinstance(body[bool_key], bool):
+            return jsonify({
+                'error': f'{bool_key} must be a JSON boolean (true or false)',
+                'code': 'invalid_policy_value',
+            }), 400
+    from routes.key_page import needs_key_page
+    if custom and body.get('enabled') is False:
+        body = {**body, 'allow_write': False, 'allow_destructive': False}     # off takes the permission along
+    if custom and needs_key_page() and (
+            body.get('allow_write') or body.get('allow_destructive') or 'allowed_tools' in body or 'denied_tools' in body):
+        # One the owner created: narrowing it is fine from here, widening it takes the owner's own page.
+        return jsonify({'error': 'This is allowed on the page where the key is entered. Open it from the connector.',
+                        'code': 'key_page_only'}), 403
+    try:
+        policy = set_connector_policy(
+            username,
+            cred_id,
+            enabled=body['enabled'] if 'enabled' in body else None,
+            allow_write=body['allow_write'] if 'allow_write' in body else None,
+            allow_destructive=body['allow_destructive'] if 'allow_destructive' in body else None,
+            allowed_tools=body['allowed_tools'] if 'allowed_tools' in body else None,
+            denied_tools=body['denied_tools'] if 'denied_tools' in body else None,
+        )
+    except PolicyCorruptError as exc:
+        return jsonify({'error': str(exc), 'code': 'policy_corrupt'}), 503
+    except ValueError as exc:
+        return jsonify({'error': str(exc), 'code': 'invalid_policy_value'}), 400
+    return jsonify({'ok': True, 'policy': policy})
+
+
 # ---------------------------------------------------------------------------
 # Sync
 # ---------------------------------------------------------------------------
@@ -474,19 +693,19 @@ def oauth_status(cred_id):
 @vault_bp.route('/api/vault/sync', methods=['POST'])
 def sync_all_endpoint():
     """Re-sync ALL credentials to ALL consumers."""
-    from services.vault import sync_all
+    from services.vault import sync_all, not_active_answer
     username = _get_username()
     sync_all(username)
-    return jsonify({'ok': True, 'message': 'All credentials synced'})
+    return jsonify({'ok': True, 'message': 'All credentials synced', **(not_active_answer(username) or {})})
 
 
 @vault_bp.route('/api/vault/sync/<cred_id>', methods=['POST'])
 def sync_one_endpoint(cred_id):
     """Re-sync one credential to its consumers."""
-    from services.vault import sync_credential
+    from services.vault import sync_credential, not_active_answer
     username = _get_username()
     sync_credential(username, cred_id)
-    return jsonify({'ok': True, 'message': f'{cred_id} synced'})
+    return jsonify({'ok': True, 'message': f'{cred_id} synced', **(not_active_answer(username, cred_id) or {})})
 
 
 # ---------------------------------------------------------------------------
@@ -730,7 +949,10 @@ def _write_platform_oauth_env(updates: dict) -> None:
         value is not the evidence; the file is.
     A no-op write (values already present) is a success.
     """
-    from services.vault import _update_env_file
+    from services.vault import _update_env_file, one_setting, NOT_ONE_SETTING
+    # Before anything is written: the writer would leave such a value out and keep the other one of the pair.
+    if not all(one_setting(v) for v in updates.values()):
+        raise PlatformOAuthEnvWriteError('bad_value', f'Nothing was saved. {NOT_ONE_SETTING}')
     path = _platform_oauth_env_path()
     if not path.is_file():
         if not os.access(path.parent, os.W_OK):
@@ -889,7 +1111,7 @@ def platform_setup_put(provider_id):
     except PlatformOAuthEnvWriteError as exc:
         # Loud, coded, and BEFORE os.environ is touched: a read-only file must
         # never produce a value that is "live" in this process only.
-        return jsonify({'error': exc.message, 'code': exc.code}), 500
+        return jsonify({'error': exc.message, 'code': exc.code}), 400 if exc.code == 'bad_value' else 500
 
     # Update os.environ in the running process so the new values are live
     # immediately. No container restart, no debounce, no rename collision.

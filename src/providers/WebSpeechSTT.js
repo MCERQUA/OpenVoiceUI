@@ -38,7 +38,7 @@ class WebSpeechSTT {
 
         // Silence detection for continuous listening
         this.silenceTimer = null;
-        this.silenceDelayMs = 1500; // 1.5s — balanced: 3.5s was too sluggish, 0ms cut off mid-sentence
+        this.silenceDelayMs = 1400; // 1.4s — responsive without cutting off mid-sentence (3.5s was too sluggish)
         this.accumulatedText = '';
         this.isProcessing = false;
 

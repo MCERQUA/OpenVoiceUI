@@ -65,7 +65,7 @@ Self-hosted and MIT licensed: your hardware, your keys, your data.
 
 **Agent**
 - Profiles: switch persona, voice, gateway and LLM settings per agent.
-- Animated faces: the "AI Eyes" and halo-smoke orb faces, a custom-face editor, and face plugins.
+- Animated faces: JamBot as simple eyes, as a head and as a full 3D figure, the halo-smoke orb, a custom-face editor, and face plugins.
 - Sub-agent visibility, and the agent's workspace files (identity, instructions, memory) are
   browsable and editable from the dashboard.
 - Credential vault with one-click OAuth connectors (Supabase, GitHub, Netlify).
@@ -258,7 +258,7 @@ plugin code lives in the [plugins repository](https://github.com/MCERQUA/openvoi
 
 | Plugin | Type | What it adds |
 |---|---|---|
-| BHB Animated Characters | Face pack | Animated BigHead Billionaires characters with lip-sync and moods, by [BHaleyart](https://github.com/BHALEYART) |
+| Animated Characters | Face pack | Animated characters with lip-sync and moods, by [BHaleyart](https://github.com/BHALEYART) |
 | Hermes Agent | Gateway | The [Hermes](https://github.com/NousResearch/hermes-agent) self-improving agent as a standalone or OpenClaw+Hermes hybrid backend (pinned version in its `plugin.json`) |
 | Booking | Canvas pages | Appointment booking pages backed by a Cal.diy instance |
 | MidiViz | Canvas page | Audio-reactive MIDI visualizer |

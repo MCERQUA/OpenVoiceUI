@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<!-- openvoiceui-version: 2026.12.24-phone-pass -->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -108,7 +109,7 @@ html,body{width:100%!important;height:100%!important;overflow:hidden!important;f
   display:flex;align-items:center;justify-content:center;
   font-size:9px;color:#666!important;
 }
-.tn-row.active .tn-toggle{color:#cce!important}
+.tn-row.active .tn-toggle{color:#cde!important}
 .tn-icon{font-size:13px;flex-shrink:0}
 .tn-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1}
 .tn-children{display:none}
@@ -147,7 +148,7 @@ html,body{width:100%!important;height:100%!important;overflow:hidden!important;f
 .fi-name{overflow:hidden;text-overflow:ellipsis;max-width:280px}
 .fi-size{text-align:right;color:#555!important}
 .fi-date{color:#555!important}
-tr.sel .fi-size,tr.sel .fi-date{color:#cce!important}
+tr.sel .fi-size,tr.sel .fi-date{color:#cde!important}
 
 /* ── Preview pane ── */
 #preview-wrap{flex-shrink:0;display:none;flex-direction:column;height:300px;border-top:2px solid #316AC5}
@@ -235,7 +236,7 @@ tr.sel .fi-size,tr.sel .fi-date{color:#cce!important}
   font-weight:bold;
 }
 #tray{display:flex;align-items:center;gap:6px;padding:0 8px;font-size:11px;color:#fff!important;height:100%}
-#clock{white-space:nowrap}
+#clock{white-space:nowrap;font-size:12px!important}
 
 /* ── Sidebar condensed mode (titles only when tree is large) ── */
 #sb-top.condensed .sb-item{display:none}
@@ -245,11 +246,87 @@ tr.sel .fi-size,tr.sel .fi-date{color:#cce!important}
 .empty-state{padding:40px;text-align:center;color:#888!important;font-size:12px}
 .loading-state{padding:24px;text-align:center;color:#316AC5!important;font-size:11px}
 .err-state{padding:24px;text-align:center;color:#c00!important;font-size:11px}
+.signin-link{display:flex;align-items:center;justify-content:center;min-height:44px;color:#316AC5;font-size:14px;font-weight:600}
 .unavail-state{padding:40px;text-align:center;color:#888!important}
 .unavail-state h3{font-size:14px;color:#555!important;margin-bottom:8px}
+
+/* ── Line icons ── */
+svg.ic{width:16px;height:16px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;vertical-align:middle}
+.fi-icon,.tn-icon,.sb-icon,.tb-icon{display:inline-flex;color:#316AC5}
+.sb-item.active .sb-icon,.tn-row.active .tn-icon{color:#fff}
+#title-bar .tb-icon{color:#fff}
+#btn-places,#btn-closeplaces{display:none}
+html,body{background:#111!important}
+
+/* ── Touch screens and phones ── */
+@media (max-width:760px),(pointer:coarse){
+  html,body{font-size:14px}
+  #title-bar{height:34px;font-size:14px}
+  #toolbar{height:auto;flex-wrap:wrap;gap:4px;padding:4px}
+  .nav-btn{height:44px;min-width:44px;justify-content:center;font-size:14px;border-color:#ADB2B5}
+  #addr-wrap{flex:1 1 100%;order:5;min-width:0}
+  #addr-bar{height:44px;min-width:0;overflow-x:auto}
+  .bc-part{font-size:14px;line-height:44px;display:inline-block;min-width:32px}
+  .bc-sep{font-size:14px}
+  #breadcrumb{white-space:nowrap}
+  #search-box{height:44px;font-size:16px;flex:1 1 120px;min-width:0;width:auto}
+  .sb-item{min-height:44px;font-size:14px}
+  .tn-row{min-height:44px;font-size:14px}
+  .tn-toggle{width:28px;height:44px;font-size:12px}
+  .sb-section{font-size:12px}
+  .ch{height:44px;line-height:36px;font-size:13px}
+  #file-table td{height:48px;font-size:14px}
+  #preview-hdr{font-size:14px}
+  #ph-close{min-width:44px;height:44px;display:inline-flex;align-items:center;justify-content:center}
+  #preview-body.raw,#preview-body.md{font-size:13px}
+  #preview-body a{display:inline-block;min-height:44px;line-height:44px}
+  #status-bar{height:26px;font-size:12px}
+  #taskbar{height:44px}
+  #start-btn{min-width:72px;min-height:44px;font-size:14px}
+  #taskbar-active .active-btn{height:32px;font-size:12px}
+}
+@media (max-width:760px){
+  #os-container{top:12px;left:12px;right:12px;bottom:12px}
+  #btn-places{display:flex}
+  #btn-fwd,#addr-label,#st-path{display:none}
+  #sidebar{display:none;position:absolute;inset:0;width:auto;z-index:20}
+  #sidebar.open{display:flex}
+  #sidebar.open #btn-closeplaces{display:flex;flex:none;align-items:center;justify-content:center;gap:8px;min-height:44px;border:0;border-bottom:1px solid #ADB2B5;background:#ECE9D8;font-size:14px;color:#222;cursor:pointer}
+  #main{position:relative}
+  #sb-top{max-height:65%}
+  .ch-type,.ch-date,.fi-type,.fi-date{display:none}
+  .ch-name{min-width:0}
+  .fi-name{max-width:none;white-space:normal;overflow-wrap:anywhere}
+  #file-table td:first-child{width:100%;white-space:normal}
+  #preview-wrap{position:absolute;inset:0;height:auto;z-index:15;background:#fff}
+  #right-pane{position:relative}
+}
 </style>
 </head>
 <body>
+
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none">
+  <symbol id="fx-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
+  <symbol id="fx-file" viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/></symbol>
+  <symbol id="fx-text" viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M8 13h8M8 17h6"/></symbol>
+  <symbol id="fx-table" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M3 15h18M10 4v16"/></symbol>
+  <symbol id="fx-code" viewBox="0 0 24 24"><path d="M16 18l6-6-6-6M8 6l-6 6 6 6"/></symbol>
+  <symbol id="fx-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.5 3 14.5 0 18M12 3c-3 3.5-3 14.5 0 18"/></symbol>
+  <symbol id="fx-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></symbol>
+  <symbol id="fx-music" viewBox="0 0 24 24"><path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/></symbol>
+  <symbol id="fx-video" viewBox="0 0 24 24"><rect x="2" y="6" width="14" height="12" rx="2"/><path d="M22 8l-6 4 6 4z"/></symbol>
+  <symbol id="fx-box" viewBox="0 0 24 24"><path d="M21 8l-9-5-9 5 9 5z"/><path d="M3 8v8l9 5 9-5V8M12 13v8"/></symbol>
+  <symbol id="fx-home" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></symbol>
+  <symbol id="fx-page" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/></symbol>
+  <symbol id="fx-lines" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></symbol>
+  <symbol id="fx-brain" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></symbol>
+  <symbol id="fx-case" viewBox="0 0 24 24"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M9 7V5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2v2M3 13h18"/></symbol>
+  <symbol id="fx-bot" viewBox="0 0 24 24"><rect x="4" y="8" width="16" height="11" rx="3"/><path d="M12 4v4M9 13h.01M15 13h.01"/></symbol>
+  <symbol id="fx-left" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></symbol>
+  <symbol id="fx-right" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></symbol>
+  <symbol id="fx-up" viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></symbol>
+  <symbol id="fx-x" viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></symbol>
+</svg>
 
 <!-- OS Container with padding -->
 <div id="os-container">
@@ -258,43 +335,45 @@ tr.sel .fi-size,tr.sel .fi-date{color:#cce!important}
   <div id="window-area">
     <!-- Title bar -->
     <div id="title-bar">
-      <span class="tb-icon">📁</span>
+      <span class="tb-icon"><svg class="ic"><use href="#fx-folder"/></svg></span>
       <span class="tb-title">File Explorer</span>
     </div>
 
     <!-- Toolbar -->
     <div id="toolbar">
-      <button class="nav-btn" id="btn-back" onclick="navBack()" disabled>&#9664; Back</button>
-      <button class="nav-btn" id="btn-fwd" onclick="navFwd()" disabled>Forward &#9654;</button>
-      <button class="nav-btn" id="btn-up" onclick="navUp()">&#8593; Up</button>
+      <button class="nav-btn" id="btn-back" onclick="navBack()" disabled><svg class="ic"><use href="#fx-left"/></svg> Back</button>
+      <button class="nav-btn" id="btn-fwd" onclick="navFwd()" disabled>Forward <svg class="ic"><use href="#fx-right"/></svg></button>
+      <button class="nav-btn" id="btn-up" onclick="navUp()"><svg class="ic"><use href="#fx-up"/></svg> Up</button>
+      <button class="nav-btn" id="btn-places" onclick="togglePlaces()"><svg class="ic"><use href="#fx-lines"/></svg> Places</button>
       <div class="tb-sep"></div>
       <div id="addr-wrap">
         <span id="addr-label">Address:</span>
         <div id="addr-bar"><div id="breadcrumb"></div></div>
       </div>
-      <input type="text" id="search-box" placeholder="Search..." oninput="filterFiles(this.value)">
+      <input type="text" id="search-box" placeholder="Search this folder" aria-label="Search this folder" oninput="filterFiles(this.value)">
     </div>
 
     <!-- Main -->
     <div id="main">
       <!-- Sidebar -->
       <div id="sidebar">
+        <button type="button" id="btn-closeplaces" onclick="togglePlaces(false)"><svg class="ic"><use href="#fx-x"/></svg> Close</button>
         <!-- Top zone: Quick Access / Media / Agent — condenses to icons when tree is large -->
         <div id="sb-top">
           <div class="sb-section">Quick Access</div>
-          <div class="sb-item" onclick="navigate('')" data-qa="root"><span class="sb-icon">&#128421;</span><span class="sb-label">My Files</span></div>
-          <div class="sb-item" onclick="navigate('Websites')" data-qa="Websites"><span class="sb-icon">&#127760;</span><span class="sb-label">Websites</span></div>
-          <div class="sb-item" onclick="navigate('Uploads')" data-qa="Uploads"><span class="sb-icon">&#128193;</span><span class="sb-label">Uploads</span></div>
-          <div class="sb-item" onclick="navigate('Canvas')" data-qa="Canvas"><span class="sb-icon">&#127912;</span><span class="sb-label">Canvas Pages</span></div>
+          <div class="sb-item" onclick="navigate('')" data-qa="root"><span class="sb-icon"><svg class="ic"><use href="#fx-home"/></svg></span><span class="sb-label">My Files</span></div>
+          <div class="sb-item" onclick="navigate('Websites')" data-qa="Websites"><span class="sb-icon"><svg class="ic"><use href="#fx-globe"/></svg></span><span class="sb-label">Websites</span></div>
+          <div class="sb-item" onclick="navigate('Uploads')" data-qa="Uploads"><span class="sb-icon"><svg class="ic"><use href="#fx-folder"/></svg></span><span class="sb-label">Uploads</span></div>
+          <div class="sb-item" onclick="navigate('Canvas')" data-qa="Canvas"><span class="sb-icon"><svg class="ic"><use href="#fx-page"/></svg></span><span class="sb-label">Canvas Pages</span></div>
           <div id="qa-sites"></div>
           <div class="sb-section">Media</div>
-          <div class="sb-item" onclick="navigate('Music')" data-qa="Music"><span class="sb-icon">&#127925;</span><span class="sb-label">Music</span></div>
-          <div class="sb-item" onclick="navigate('AI-Music')" data-qa="AI-Music"><span class="sb-icon">&#127926;</span><span class="sb-label">AI Music</span></div>
-          <div class="sb-item" onclick="navigate('Transcripts')" data-qa="Transcripts"><span class="sb-icon">&#128220;</span><span class="sb-label">Transcripts</span></div>
+          <div class="sb-item" onclick="navigate('Music')" data-qa="Music"><span class="sb-icon"><svg class="ic"><use href="#fx-music"/></svg></span><span class="sb-label">Music</span></div>
+          <div class="sb-item" onclick="navigate('AI-Music')" data-qa="AI-Music"><span class="sb-icon"><svg class="ic"><use href="#fx-music"/></svg></span><span class="sb-label">AI Music</span></div>
+          <div class="sb-item" onclick="navigate('Transcripts')" data-qa="Transcripts"><span class="sb-icon"><svg class="ic"><use href="#fx-lines"/></svg></span><span class="sb-label">Transcripts</span></div>
           <div class="sb-section">Agent</div>
-          <div class="sb-item" onclick="navigate('Agent/memory')" data-qa="Agent/memory"><span class="sb-icon">&#129504;</span><span class="sb-label">Memory</span></div>
-          <div class="sb-item" onclick="navigate('Agent/business')" data-qa="Agent/business"><span class="sb-icon">&#128188;</span><span class="sb-label">Business</span></div>
-          <div class="sb-item" onclick="navigate('Agent')" data-qa="Agent"><span class="sb-icon">&#129302;</span><span class="sb-label">All Agent Files</span></div>
+          <div class="sb-item" onclick="navigate('Agent/memory')" data-qa="Agent/memory"><span class="sb-icon"><svg class="ic"><use href="#fx-brain"/></svg></span><span class="sb-label">Memory</span></div>
+          <div class="sb-item" onclick="navigate('Agent/business')" data-qa="Agent/business"><span class="sb-icon"><svg class="ic"><use href="#fx-case"/></svg></span><span class="sb-label">Business</span></div>
+          <div class="sb-item" onclick="navigate('Agent')" data-qa="Agent"><span class="sb-icon"><svg class="ic"><use href="#fx-bot"/></svg></span><span class="sb-label">All Agent Files</span></div>
         </div>
         <!-- Bottom zone: Folders tree — takes remaining space, scrolls independently -->
         <div id="sb-bottom">
@@ -326,7 +405,7 @@ tr.sel .fi-size,tr.sel .fi-date{color:#cce!important}
           <div id="preview-hdr">
             <span class="ph-name" id="ph-name"></span>
             <span class="ph-size" id="ph-size"></span>
-            <button id="ph-close" onclick="closePreview()">&#10005;</button>
+            <button id="ph-close" onclick="closePreview()" aria-label="Close preview"><svg class="ic"><use href="#fx-x"/></svg></button>
           </div>
           <div id="preview-body"></div>
         </div>
@@ -347,7 +426,7 @@ tr.sel .fi-size,tr.sel .fi-date{color:#cce!important}
       Start
     </button>
     <div id="taskbar-active">
-      <div class="active-btn">&#128193; File Explorer</div>
+      <div class="active-btn"><svg class="ic"><use href="#fx-folder"/></svg> File Explorer</div>
     </div>
     <div id="tray">
       <span id="clock"></span>
@@ -379,6 +458,10 @@ updateClock();
 setInterval(updateClock, 30000);
 
 /* NAVIGATION */
+function togglePlaces(open) {
+  const sb = document.getElementById('sidebar');
+  sb.classList.toggle('open', open === undefined ? !sb.classList.contains('open') : open);
+}
 function navigate(path, addHistory = true) {
   if (addHistory) {
     if (histIdx < history.length - 1) history = history.slice(0, histIdx + 1);
@@ -395,6 +478,8 @@ function navigate(path, addHistory = true) {
   updateBreadcrumb(path);
   loadDir(path);
   updateSidebarActive(path);
+  closePreview();
+  if (document.getElementById('sidebar')) togglePlaces(false);
 }
 
 function navBack() { if (histIdx > 0) { histIdx--; navigate(history[histIdx], false); } }
@@ -406,7 +491,7 @@ function navUp() {
   navigate(parts.join('/'));
 }
 function goDesktop() {
-  window.parent.postMessage({type:'canvas-action', action:'navigate', pageId:'desktop'}, '*');
+  window.parent.postMessage({type:'canvas-action', action:'navigate', page:'desktop'}, '*');
 }
 
 /* BREADCRUMB */
@@ -419,7 +504,7 @@ function updateBreadcrumb(path) {
     built += (built ? '/' : '') + parts[i];
     const p = built;
     html += '<span class="bc-sep">\u203A</span>';
-    html += '<span class="bc-part" onclick="navigate(\'' + esc(p) + '\')">' + escHtml(parts[i]) + '</span>';
+    html += '<span class="bc-part" data-path="' + escHtml(p) + '" onclick="navigate(this.dataset.path)">' + escHtml(parts[i]) + '</span>';
   }
   bc.innerHTML = html;
   document.getElementById('st-path').textContent = 'My Files' + (path ? '/' + path : '');
@@ -431,8 +516,9 @@ async function loadDir(path) {
   try {
     const r = await fetch('/api/workspace/browse?path=' + encodeURIComponent(path));
     const ct = r.headers.get('content-type') || '';
+    if (r.status === 401) { showSignedOut(); return; }
     if (!ct.includes('json')) {
-      showListMsg('err', r.status === 403 ? 'Permission denied' : 'Folder not available (HTTP ' + r.status + ')');
+      showListMsg('err', r.status === 403 ? 'You are not allowed to open this folder.' : 'This folder could not be opened (error ' + r.status + ').');
       return;
     }
     const data = await r.json();
@@ -441,7 +527,7 @@ async function loadDir(path) {
     currentEntries = data.entries || [];
     renderFileList();
   } catch(e) {
-    showListMsg('err', 'Failed to load: ' + e.message);
+    showListMsg('err', 'This folder could not be opened. Check your connection and tap it again.');
   }
 }
 
@@ -454,12 +540,23 @@ function showListMsg(type, msg) {
 }
 function hideListMsg() { document.getElementById('list-msg').style.display = 'none'; }
 
+// loads the app itself again, which shows the sign-in box
+function showSignedOut() {
+  showListMsg('err', 'You are signed out.');
+  const a = document.createElement('a');
+  a.className = 'signin-link';
+  a.href = '/';
+  a.target = '_top';
+  a.textContent = 'Sign in again';
+  document.getElementById('list-msg').appendChild(a);
+}
+
 function showUnavail() {
   document.getElementById('file-tbody').innerHTML = '';
   const el = document.getElementById('list-msg');
   el.style.display = 'block';
   el.className = 'unavail-state';
-  el.innerHTML = '<h3>Workspace Not Mounted</h3><p>The workspace volume is not yet connected to this container.</p><p style="margin-top:8px;font-size:10px;color:#aaa">Container restart with updated compose file required.</p>';
+  el.innerHTML = '<h3>Files are not available</h3><p>This folder cannot be shown right now. Ask your assistant to check the file space.</p>';
 }
 
 /* RENDER FILE LIST */
@@ -517,7 +614,7 @@ function renderFileList() {
       '<td class="fi-type">' + escHtml(typeLabel) + '</td>' +
       '<td class="fi-size">' + escHtml(sizeStr) + '</td>' +
       '<td class="fi-date">' + escHtml(dateStr) + '</td>';
-    tr.addEventListener('click', function() { selectRow(tr, entry); });
+    tr.addEventListener('click', function() { if (entry.type === 'dir' && window.matchMedia('(pointer:coarse)').matches) openEntry(entry); else selectRow(tr, entry); });
     tr.addEventListener('dblclick', function() { openEntry(entry); });
     tbody.appendChild(tr);
   });
@@ -594,7 +691,7 @@ async function previewFile(path, entry) {
 
   // Text file preview
   try {
-    var r = await fetch('/api/workspace/file?path=' + encodeURIComponent(path));
+    var r = await fetch('/api/workspace/read?path=' + encodeURIComponent(path));
     var ct = r.headers.get('content-type') || '';
     if (!ct.includes('json')) {
       body.className = 'raw';
@@ -629,14 +726,17 @@ async function buildTree() {
   treeEl.innerHTML = '<div class="loading-state" style="padding:8px">Loading...</div>';
   const data = await fetchTree('');
   treeEl.innerHTML = '';
+  if (data.signedOut) treeEl.textContent = 'Signed out';
   data.dirs.forEach(function(d) { treeEl.appendChild(buildTreeNode(d, 0)); });
 }
 async function fetchTree(path) {
   try {
-    const r = await fetch('/api/workspace/tree?path=' + encodeURIComponent(path));
+    const r = await fetch('/api/workspace/dirs?path=' + encodeURIComponent(path));
+    if (r.status === 401) return {dirs:[], signedOut:true};
     const ct = r.headers.get('content-type') || '';
-    if (!ct.includes('json')) return {dirs:[]};
-    return await r.json();
+    if (!r.ok || !ct.includes('json')) return {dirs:[]};
+    const data = await r.json();
+    return data.dirs ? data : {dirs:[]};
   } catch(e) { return {dirs:[]}; }
 }
 function buildTreeNode(dir, depth) {
@@ -648,10 +748,10 @@ function buildTreeNode(dir, depth) {
   row.dataset.path = dir.path;
   const toggle = document.createElement('span');
   toggle.className = 'tn-toggle';
-  toggle.textContent = dir.has_subdirs ? '\u25B6' : ' ';
+  toggle.textContent = dir.has_subdirs ? '>' : ' ';
   const icon = document.createElement('span');
   icon.className = 'tn-icon';
-  icon.textContent = '\uD83D\uDCC1';
+  icon.innerHTML = '<svg class="ic"><use href="#fx-folder"/></svg>';
   const label = document.createElement('span');
   label.className = 'tn-label';
   label.textContent = dir.name;
@@ -669,10 +769,10 @@ function buildTreeNode(dir, depth) {
     if (treeExpanded.has(dir.path)) {
       treeExpanded.delete(dir.path);
       children.classList.remove('open');
-      toggle.textContent = '\u25B6';
+      toggle.textContent = '>';
     } else {
       treeExpanded.add(dir.path);
-      toggle.textContent = '\u25BC';
+      toggle.textContent = 'v';
       if (!children.children.length) {
         children.innerHTML = '<div class="loading-state" style="padding:4px 4px 4px 24px;font-size:10px">...</div>';
         const data = await fetchTree(dir.path);
@@ -713,9 +813,9 @@ async function buildQuickAccess() {
       var s = sites[i];
       var shortName = s.name.replace(/-website$/, '').replace(/-web-\d+$/, '').replace(/-/g, ' ');
       // Add images shortcut
-      html += '<div class="sb-item" onclick="navigate(\'' + esc('Websites/' + s.name + '/public/images') + '\')" style="padding-left:18px"><span class="sb-icon">\uD83D\uDDBC\uFE0F</span><span class="sb-label">' + escHtml(shortName) + ' images</span></div>';
+      html += '<div class="sb-item" data-path="' + escHtml('Websites/' + s.name + '/public/images') + '" onclick="navigate(this.dataset.path)" style="padding-left:18px"><span class="sb-icon"><svg class="ic"><use href="#fx-image"/></svg></span><span class="sb-label">' + escHtml(shortName) + ' images</span></div>';
       // Add /ai/ shortcut
-      html += '<div class="sb-item" onclick="navigate(\'' + esc('Websites/' + s.name + '/ai') + '\')" style="padding-left:18px"><span class="sb-icon">\uD83E\uDD16</span><span class="sb-label">' + escHtml(shortName) + ' /ai</span></div>';
+      html += '<div class="sb-item" data-path="' + escHtml('Websites/' + s.name + '/ai') + '" onclick="navigate(this.dataset.path)" style="padding-left:18px"><span class="sb-icon"><svg class="ic"><use href="#fx-bot"/></svg></span><span class="sb-label">' + escHtml(shortName) + ' /ai</span></div>';
     }
     container.innerHTML = html;
   } catch(e) {}
@@ -774,36 +874,51 @@ function renderMarkdown(text) {
   if (inCode) html += '<pre><code>' + escHtml(codeLines.join('\n')) + '</code></pre>';
   return html;
 }
+// The text of a file is never markup: it is escaped first, and only the tags made here are added.
 function inlineMd(text) {
-  return text
-    .replace(/`([^`]+)`/g, function(_, c) { return '<code>' + escHtml(c) + '</code>'; })
-    .replace(/\*\*\*(.+?)\*\*\*/g, '<strong><em>$1</em></strong>')
-    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-    .replace(/__(.+?)__/g, '<strong>$1</strong>')
-    .replace(/\*(.+?)\*/g, '<em>$1</em>')
-    .replace(/_([^_]+)_/g, '<em>$1</em>')
-    .replace(/~~(.+?)~~/g, '<del>$1</del>')
-    .replace(/!\[([^\]]*)\]\([^)]+\)/g, '<span class="md-img">[img: $1]</span>')
-    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  var kept = [];
+  function keep(html) { kept.push(html); return '\u0000' + (kept.length - 1) + '\u0000'; }
+  function emphasis(t) {
+    return t
+      .replace(/\*\*\*(.+?)\*\*\*/g, '<strong><em>$1</em></strong>')
+      .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+      .replace(/__(.+?)__/g, '<strong>$1</strong>')
+      .replace(/\*(.+?)\*/g, '<em>$1</em>')
+      .replace(/_([^_]+)_/g, '<em>$1</em>')
+      .replace(/~~(.+?)~~/g, '<del>$1</del>');
+  }
+  var out = escHtml(String(text).replace(/\u0000/g, ''))
+    .replace(/`([^`]+)`/g, function(_, c) { return keep('<code>' + c + '</code>'); })
+    .replace(/!\[([^\]]*)\]\([^)]+\)/g, function(_, alt) { return keep('<span class="md-img">[img: ' + alt + ']</span>'); })
+    .replace(/\[([^\]]+)\]\(([^)]+)\)/g, function(all, label, url) {
+      return safeUrl(url) ? keep('<a href="' + url.trim() + '" target="_blank" rel="noopener">' + emphasis(label) + '</a>') : all;
+    });
+  out = emphasis(out);
+  while (out.indexOf('\u0000') >= 0) out = out.replace(/\u0000(\d+)\u0000/g, function(_, i) { return kept[i]; });
+  return out;
+}
+// http, https, mailto or relative. Judged without the spaces and control characters a browser ignores.
+function safeUrl(url) {
+  if (url.indexOf('\u0000') >= 0) return false;
+  var bare = url.replace(/[\u0000-\u0020\u007f-\u00a0\u1680\u2000-\u200f\u2028-\u202f\u205f\u3000\ufeff]/g, '');
+  var scheme = bare.match(/^([a-z][a-z0-9+.\-]*):/i);
+  return !scheme || /^(https?|mailto)$/i.test(scheme[1]);
 }
 
 /* ICON & FORMAT HELPERS */
 function getIcon(entry) {
-  if (entry.type === 'dir') return '\uD83D\uDCC1';
   var ext = (entry.ext || '').toLowerCase();
-  if (ext === '.md') return '\uD83D\uDCDD';
-  if (ext === '.json') return '\uD83D\uDDC2\uFE0F';
-  if (ext === '.csv') return '\uD83D\uDCCA';
-  if (ext === '.py') return '\uD83D\uDC0D';
-  if (ext === '.js' || ext === '.ts') return '\u2699\uFE0F';
-  if (ext === '.html') return '\uD83C\uDF10';
-  if (ext === '.sh') return '\u26A1';
-  if (ext === '.pdf') return '\uD83D\uDCC4';
-  if (['.jpg','.jpeg','.png','.gif','.webp','.svg'].indexOf(ext) >= 0) return '\uD83D\uDDBC\uFE0F';
-  if (['.mp3','.wav','.ogg','.m4a'].indexOf(ext) >= 0) return '\uD83C\uDFB5';
-  if (['.mp4','.webm','.mov'].indexOf(ext) >= 0) return '\uD83C\uDFAC';
-  if (['.zip','.tar','.gz','.bz2'].indexOf(ext) >= 0) return '\uD83D\uDCE6';
-  return '\uD83D\uDCC4';
+  var name = 'file';
+  if (entry.type === 'dir') name = 'folder';
+  else if (ext === '.md' || ext === '.pdf' || ext === '.txt') name = 'text';
+  else if (ext === '.csv') name = 'table';
+  else if (ext === '.html') name = 'globe';
+  else if (['.json','.py','.js','.ts','.sh'].indexOf(ext) >= 0) name = 'code';
+  else if (['.jpg','.jpeg','.png','.gif','.webp','.svg'].indexOf(ext) >= 0) name = 'image';
+  else if (['.mp3','.wav','.ogg','.m4a'].indexOf(ext) >= 0) name = 'music';
+  else if (['.mp4','.webm','.mov'].indexOf(ext) >= 0) name = 'video';
+  else if (['.zip','.tar','.gz','.bz2'].indexOf(ext) >= 0) name = 'box';
+  return '<svg class="ic"><use href="#fx-' + name + '"/></svg>';
 }
 function getTypeLabel(ext) {
   if (!ext) return 'File';
@@ -826,8 +941,7 @@ function formatDate(ts) {
   var months = ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
   return months[d.getMonth()] + ' ' + d.getDate() + ', ' + d.getFullYear();
 }
-function escHtml(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
-function esc(s) { return String(s).replace(/'/g,"\\'"); }
+function escHtml(s) { return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
 
 /* SIDEBAR CONDENSED MODE — toggle icon-only when tree needs to scroll */
 function updateSidebarCondensed() {

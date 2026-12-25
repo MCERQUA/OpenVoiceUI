@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- openvoiceui-version: creator-2026.10.01 -->
+<!-- openvoiceui-version: creator-2026.12.24b-form-stays-reachable -->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -393,9 +393,10 @@ details[open] summary .arrow{transform:rotate(90deg)}
   position:fixed;bottom:76px;left:50%;transform:translateX(-50%) translateY(60px);
   background:var(--surface-3);border:1px solid var(--border);color:var(--text);
   padding:8px 18px;border-radius:var(--r-sm);font-size:.78rem;font-weight:500;
-  box-shadow:0 8px 24px rgba(0,0,0,.5);transition:transform .25s;z-index:300;pointer-events:none;
+  box-shadow:0 8px 24px rgba(0,0,0,.5);transition:transform .25s,visibility .25s;z-index:300;pointer-events:none;
+  visibility:hidden;
 }
-.toast.on{transform:translateX(-50%) translateY(0)}
+.toast.on{transform:translateX(-50%) translateY(0);visibility:visible}
 
 /* ── Agent Fill Flash Animation ── */
 @keyframes agent-fill-flash{
@@ -558,10 +559,57 @@ details[open] summary .arrow{transform:rotate(90deg)}
 #bpConsole .cline-warn{color:#fbbf24}
 #bpConsole .cline-ok{color:#4ade80}
 #bpConsole .cline-phase{color:#38a3d1;font-weight:600}
+
+/* ── Touch and reading sizes ── */
+html{background:var(--bg)}
+input:not([type=color]):not([type=checkbox]):not([type=radio]):not([type=file]),select{min-height:44px}
+input:not([type=color]):not([type=checkbox]):not([type=radio]):not([type=file]),select,textarea{font-size:16px!important}
+.ai-btn{min-height:44px;padding:0 14px;font-size:.82rem}
+.btn{min-height:44px;justify-content:center}
+.sel-card,.pill,.toggle-chip,.theme-item,.add-item-btn,.chip-input{min-height:44px}
+.pill,.toggle-chip,.theme-item,.add-item-btn{font-size:.82rem}
+.section-header{min-height:52px}
+.chip .x,.rm{display:inline-flex;align-items:center;justify-content:center;min-width:44px;min-height:44px}
+.chip{padding-top:0;padding-bottom:0;padding-right:0}
+details summary{min-height:44px;display:flex;align-items:center;gap:6px}
+.form-group label,.form-group .hint,.section-body p,.hdr-sub,.status-badge,.sel-card .desc,.drop-zone .dz-hint,.save-indicator{font-size:.8rem}
+.sel-card .nm,.section-header h2{font-size:.9rem}
+label,.char-count,.ctrl-row label,.color-pick label{font-size:.8rem}
+.bp-tab{height:44px}
+#buildPanel{transform:translateY(calc(100% - 44px))}
+#buildPanel.expanded{transform:translateY(0)}
+.bp-tab-title,.bp-tab-info,.bpst,.bp-ctab,.bpp-label .pn,.bpp-label .pm,.le,.le .lt,.fe,.ce,.ce .cn,.ce .cd,.bp-empty,.bp-debug,.bp-console-hdr-title,.bp-console-status,#bpConsole{font-size:.8rem}
+.bp-ctab{min-height:44px}
+.ce .ci svg,.bpp-icon svg{width:12px;height:12px;stroke:currentColor;fill:none;stroke-width:3;stroke-linecap:round;stroke-linejoin:round}
+.undo-bar{position:fixed;left:12px;right:12px;bottom:calc(var(--bar-h,76px) + 10px);z-index:320;display:none;align-items:center;justify-content:space-between;gap:12px;max-width:520px;margin:0 auto;background:var(--surface-3);border:1px solid var(--border-heavy);border-radius:var(--r-sm);padding:8px 8px 8px 14px;color:var(--text);font-size:.85rem;box-shadow:0 8px 24px rgba(0,0,0,.5)}
+.undo-bar.on{display:flex}
+.load-err{display:none;align-items:center;justify-content:space-between;gap:10px;background:var(--red-dim);border:1px solid var(--red);border-radius:var(--r-sm);padding:10px 12px;margin-bottom:16px;color:var(--text);font-size:.85rem}
+.load-err.on{display:flex}
+.dlg{position:fixed;inset:0;z-index:400;background:rgba(0,0,0,.7);display:none;align-items:center;justify-content:center;padding:20px}
+.dlg.on{display:flex}
+.dlg-box{width:100%;max-width:420px;background:var(--surface);border:1px solid var(--border-light);border-radius:var(--r);padding:18px}
+.dlg-box h3{color:var(--text);font-size:1rem;margin-bottom:6px}
+.dlg-box p{font-size:.85rem;line-height:1.5;margin-bottom:14px}
+.dlg-btns{display:flex;gap:8px;justify-content:flex-end}
+@media(max-width:640px){
+  /* the host already pads the page by 25px; do not add a second gutter */
+  .container{padding-left:0;padding-right:0;padding-bottom:170px}
+  .page-header{margin-left:0;margin-right:0;padding-left:0;padding-right:0}
+  .section-header,.section-body{padding-left:12px;padding-right:12px}
+}
+@media(max-width:480px){
+  /* the bar was five stacked buttons and hid half the phone */
+  .action-bar{gap:6px;padding:8px 10px}
+  .action-buttons{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px;width:100%}
+  .action-buttons .btn{grid-column:span 2;padding:0 4px;font-size:.8rem}
+  .action-buttons .btn.primary{grid-column:span 3}
+}
 </style>
 </head>
 <body>
 <div class="container">
+
+<div class="load-err" id="loadErr" role="alert"><span id="loadErrMsg"></span><button class="btn" onclick="loadData()">Try again</button></div>
 
 <!-- ═══════════ SECTION 1: HEADER ═══════════ -->
 <div class="page-header">
@@ -583,7 +631,7 @@ details[open] summary .arrow{transform:rotate(90deg)}
       <svg class="chevron" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
     </div>
     <div class="section-body open">
-      <p style="font-size:.68rem;color:var(--text-3);margin-bottom:10px;line-height:1.5">These must match your Google Business Profile exactly — same capitalization, punctuation, and prefixes.</p>
+      <p style="font-size:.8rem;color:var(--text-3);margin-bottom:10px;line-height:1.5">These must match your Google Business Profile exactly — same capitalization, punctuation, and prefixes.</p>
       <div class="form-grid">
         <div class="form-group">
           <label>Business Name *</label>
@@ -680,7 +728,7 @@ details[open] summary .arrow{transform:rotate(90deg)}
       <!-- Bulk Upload -->
       <div style="margin-top:16px">
         <label style="margin-bottom:4px;display:block">Bulk Upload — Images &amp; Video</label>
-        <p style="font-size:.62rem;color:var(--text-3);margin-bottom:8px">Drop everything you have — service photos, job site shots, testimonial videos, drone footage, before/after. All formats accepted. Images auto-convert to WebP during site build.</p>
+        <p style="font-size:.8rem;color:var(--text-3);margin-bottom:8px">Drop everything you have — service photos, job site shots, testimonial videos, drone footage, before/after. All formats accepted. Images auto-convert to WebP during site build.</p>
         <div class="drop-zone" id="bulkZone" onclick="document.getElementById('bulkFiles').click()" style="min-height:80px">
           <span class="dz-label">Drop images and videos here</span>
           <span class="dz-hint">JPG, PNG, HEIC, WebP, MP4, MOV, AVI — any format</span>
@@ -719,13 +767,13 @@ details[open] summary .arrow{transform:rotate(90deg)}
         <div class="form-group span-2">
           <label>Hours of Operation</label>
           <input type="text" id="f-hours" data-field="basics.hours" placeholder="e.g. Mon-Fri 7am-5pm, Sat 8am-2pm, Sun Closed">
-          <span style="font-size:.58rem;color:var(--text-3);margin-top:2px;display:block">Shows in footer, schema markup, and Google Business Profile</span>
+          <span style="font-size:.8rem;color:var(--text-3);margin-top:2px;display:block">Shows in footer, schema markup, and Google Business Profile</span>
         </div>
       </div>
 
       <!-- Social Media Links -->
       <label style="margin:14px 0 6px;display:block">Social Media Links</label>
-      <p style="font-size:.62rem;color:var(--text-3);margin-bottom:8px">These go in the header/footer of every page.</p>
+      <p style="font-size:.8rem;color:var(--text-3);margin-bottom:8px">These go in the header/footer of every page.</p>
       <div class="form-grid">
         <div class="form-group"><label>Facebook</label><input type="url" id="f-socialFacebook" data-field="basics.socials.facebook" placeholder="https://facebook.com/yourbiz"></div>
         <div class="form-group"><label>Instagram</label><input type="url" id="f-socialInstagram" data-field="basics.socials.instagram" placeholder="https://instagram.com/yourbiz"></div>
@@ -739,7 +787,7 @@ details[open] summary .arrow{transform:rotate(90deg)}
 
       <!-- Unique Selling Points -->
       <label style="margin:14px 0 6px;display:block">Unique Selling Points</label>
-      <p style="font-size:.62rem;color:var(--text-3);margin-bottom:8px">The "Why choose us" bullets — used in hero sections, CTAs, and service pages.</p>
+      <p style="font-size:.8rem;color:var(--text-3);margin-bottom:8px">The "Why choose us" bullets — used in hero sections, CTAs, and service pages.</p>
       <div class="field-with-ai">
         <div class="chip-input-wrap" id="sellingPointsChips" onclick="this.querySelector('input').focus()">
           <input type="text" class="chip-input" placeholder="e.g. 24/7 Emergency Service + Enter" onkeydown="chipKey(event,'sellingPoints')">
@@ -867,14 +915,14 @@ details[open] summary .arrow{transform:rotate(90deg)}
       <div class="pill-row" id="featuresRow"></div>
 
       <label style="margin:14px 0 4px;display:block">URL Structure</label>
-      <p style="font-size:.62rem;color:var(--text-3);margin-bottom:6px">How pages nest. Auto-set by site type, edit to customize.</p>
+      <p style="font-size:.8rem;color:var(--text-3);margin-bottom:6px">How pages nest. Auto-set by site type, edit to customize.</p>
       <input type="text" id="f-urlStructure" data-field="siteConfig.urlStructure" placeholder="e.g. /{service-area}/{service}/{sub-service}/" style="font-family:'IBM Plex Mono',monospace;font-size:.75rem">
 
       <div id="localServiceNote" style="display:none;margin-top:14px;background:var(--brand-dim);border:1px solid var(--brand-border);border-radius:var(--r-xs);padding:10px 12px">
         <div style="font-size:.72rem;font-weight:700;color:var(--brand-light);margin-bottom:6px">Local Service SEO Page Structure</div>
-        <div style="font-size:.65rem;color:var(--text-2);line-height:1.6">
+        <div style="font-size:.8rem;color:var(--text-2);line-height:1.6">
           <div style="margin-bottom:6px">Every service company website needs this structure for local SEO:</div>
-          <div style="font-family:'IBM Plex Mono',monospace;font-size:.62rem;background:var(--surface-2);padding:8px;border-radius:4px;margin-bottom:8px;line-height:1.8">
+          <div style="font-family:'IBM Plex Mono',monospace;font-size:.8rem;background:var(--surface-2);padding:8px;border-radius:4px;margin-bottom:8px;line-height:1.8">
             /services/ <span style="color:var(--text-3)">- top-level services list</span><br>
             /services/roof-repair/ <span style="color:var(--text-3)">- individual service page</span><br>
             /service-areas/ <span style="color:var(--text-3)">- all service areas list</span><br>
@@ -883,7 +931,7 @@ details[open] summary .arrow{transform:rotate(90deg)}
             /blog/ <span style="color:var(--text-3)">- blog index</span><br>
             /faq/ <span style="color:var(--text-3)">- FAQ page</span>
           </div>
-          <div style="font-size:.62rem;color:var(--text-3);line-height:1.6">
+          <div style="font-size:.8rem;color:var(--text-3);line-height:1.6">
             Each service area page should be a near-duplicate of the services page, re-worded specifically for that area. Each service under each area gets its own page with area-specific content. This creates <strong style="color:var(--text-2)">area x service</strong> unique pages for maximum local search coverage. Services also exist at the top level (not under any area) as the canonical version.
           </div>
         </div>
@@ -948,7 +996,7 @@ details[open] summary .arrow{transform:rotate(90deg)}
       </div>
       <div class="bp-pane" id="bpPaneStyles" style="overflow:auto">
         <div id="stylesGrid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;padding:12px">
-          <div class="bp-empty">No style generation yet — fill the form and hit ✨ Generate 4 Styles.</div>
+          <div class="bp-empty">No style generation yet — fill the form and tap Generate 4 Styles.</div>
         </div>
       </div>
       <div class="bp-pane active" id="bpPaneLog"><div id="bpLog"><div class="bp-empty">Waiting for build to start…</div></div></div>
@@ -979,8 +1027,8 @@ details[open] summary .arrow{transform:rotate(90deg)}
     <button class="btn" onclick="resetForm()" title="Clear all fields and start over">Clear / Reset</button>
     <button class="btn" onclick="saveNow()">Save Draft</button>
     <button class="btn secondary" id="addToQueueBtn" disabled onclick="addToQueue()" title="Add to queue without starting immediately">+ Queue</button>
-    <button class="btn primary" id="startResearchBtn" disabled onclick="startResearch()">✨ Generate 4 Styles</button>
-    <button class="btn primary" id="startBuildBtn" onclick="startBuild()" title="Build the full website from the chosen style or selected design template">🚀 Build Website</button>
+    <button class="btn primary" id="startResearchBtn" disabled onclick="startResearch()">Generate 4 Styles</button>
+    <button class="btn primary" id="startBuildBtn" onclick="startBuild()" title="Build the full website from the chosen style or selected design template">Build Website</button>
   </div>
 </div>
 
@@ -989,6 +1037,14 @@ details[open] summary .arrow{transform:rotate(90deg)}
 
 <!-- Toast -->
 <div class="toast" id="toast"></div>
+<div class="undo-bar" id="undoBar" role="status"><span id="undoMsg"></span><button class="btn" onclick="runUndo()">Undo</button></div>
+<div class="dlg" id="resetDlg" role="dialog" aria-modal="true" aria-labelledby="resetTitle" onclick="if(event.target===this)closeReset()">
+  <div class="dlg-box">
+    <h3 id="resetTitle">Start a new project?</h3>
+    <p>This empties every field on this page. You can tap Undo right after, and your assistant can find the last version again.</p>
+    <div class="dlg-btns"><button class="btn" onclick="closeReset()">Keep my fields</button><button class="btn primary" onclick="doReset()">Clear the form</button></div>
+  </div>
+</div>
 
 <script>
 const $=id=>document.getElementById(id);
@@ -1010,7 +1066,7 @@ function getDevUrl(){
     return '';
   }
 }
-const esc=s=>{const d=document.createElement('div');d.textContent=s;return d.innerHTML};
+const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
 // ── Theme Definitions ──
 // Real palettes sourced from brand design systems + Tailwind/Material defaults
@@ -1114,13 +1170,17 @@ function renderSelectedDesignTemplate(){
 }
 
 async function clearSelectedDesignTemplate(){
-  if(!confirm('Remove selected template? You can pick another one anytime.'))return;
+  const before=formData.branding.designTemplate;
   formData.branding.designTemplate=null;
   // Also clear the server-side selection so a fresh visit doesn't re-load it
   try{await authPost('/api/canvas/data/selected-design-template.json',{cleared:true,clearedAt:new Date().toISOString()})}catch(e){}
   renderSelectedDesignTemplate();
   scheduleSave();
-  toast('Template removed');
+  offerUndo('Template removed',async()=>{
+    formData.branding.designTemplate=before;
+    if(before){try{await authPost('/api/canvas/data/selected-design-template.json',before)}catch(e){toast('Could not put the template back on the server')}}
+    renderSelectedDesignTemplate();scheduleSave();
+  });
 }
 
 // ── Stitch Design Import ──
@@ -1196,13 +1256,17 @@ function renderStitchState(){
 }
 
 function clearStitchInstructions(){
-  if(!confirm('Remove Stitch instructions? The agent will fall back to design templates and brand controls.'))return;
+  const before=formData.stitch;
   formData.stitch={instructions:'',projectTitle:'',projectId:'',screens:[]};
   const ta=$('f-stitchInstructions');
   if(ta)ta.value='';
   renderStitchState();
   scheduleSave();
-  toast('Stitch instructions cleared');
+  offerUndo('Stitch instructions removed',()=>{
+    formData.stitch=before;
+    if(ta)ta.value=before.instructions||'';
+    renderStitchState();scheduleSave();
+  });
 }
 
 function scrollToStitch(){
@@ -1364,7 +1428,7 @@ function openDesignGallery(){
   // Use parent canvas bridge to navigate to the design template gallery.
   try{
     if(window.parent&&window.parent!==window){
-      window.parent.postMessage({type:'canvas-action',action:'navigate',page:'design-templates'},'*');
+      window.parent.postMessage({type:'canvas-action',action:'navigate',page:'design-templates'},location.origin);
       return;
     }
   }catch(e){}
@@ -1382,13 +1446,12 @@ function toggleSection(hdr){
 // ── Theme dropdown + live preview ──
 function renderThemeDropdown(){
   const list=$('themeList');
-  const esc=s=>s.replace(/'/g,'&#39;').replace(/"/g,'&quot;');
   // Built-in themes
-  let html=THEMES.map(t=>`<div class="theme-item${formData.branding.theme===t.id?' active':''}" data-theme="${t.id}" onclick="selectTheme('${t.id}')" onmouseenter="previewTheme('${t.id}')" onmouseleave="restoreTheme()"><span class="t-swatches"><span class="t-sw" style="background:${t.colors[0]}"></span><span class="t-sw" style="background:${t.colors[1]}"></span><span class="t-sw" style="background:${t.colors[2]}"></span><span class="t-sw" style="background:${t.colors[3]}"></span></span>${t.name}</div>`).join('');
+  let html=THEMES.map(t=>`<div class="theme-item${formData.branding.theme===t.id?' active':''}" data-theme="${t.id}" onclick="selectTheme('${t.id}')" onmouseenter="previewTheme('${t.id}')" onmouseleave="restoreTheme()"><span class="t-swatches"><span class="t-sw" style="background:${esc(t.colors[0])}"></span><span class="t-sw" style="background:${esc(t.colors[1])}"></span><span class="t-sw" style="background:${esc(t.colors[2])}"></span><span class="t-sw" style="background:${esc(t.colors[3])}"></span></span>${t.name}</div>`).join('');
   // Custom saved themes
   if(customThemes.length){
     html+=`<div style="border-top:1px solid var(--border);margin:4px 0"></div>`;
-    html+=customThemes.map(t=>`<div class="theme-item${formData.branding.theme===t.id?' active':''}" data-theme="${esc(t.id)}" onclick="selectTheme('${esc(t.id)}')" onmouseenter="previewTheme('${esc(t.id)}')" onmouseleave="restoreTheme()"><span class="t-swatches"><span class="t-sw" style="background:${t.colors[0]}"></span><span class="t-sw" style="background:${t.colors[1]}"></span><span class="t-sw" style="background:${t.colors[2]}"></span><span class="t-sw" style="background:${t.colors[3]}"></span></span><span style="flex:1">${esc(t.name)}</span><span class="theme-del" onclick="event.stopPropagation();deleteCustomTheme('${esc(t.id)}')" title="Delete" style="color:var(--text-3);font-size:.65rem;cursor:pointer;padding:0 2px">&times;</span></div>`).join('');
+    html+=customThemes.map(t=>`<div class="theme-item${formData.branding.theme===t.id?' active':''}" data-theme="${esc(t.id)}" onclick="selectTheme(this.dataset.theme)" onmouseenter="previewTheme(this.dataset.theme)" onmouseleave="restoreTheme()"><span class="t-swatches"><span class="t-sw" style="background:${esc(t.colors[0])}"></span><span class="t-sw" style="background:${esc(t.colors[1])}"></span><span class="t-sw" style="background:${esc(t.colors[2])}"></span><span class="t-sw" style="background:${esc(t.colors[3])}"></span></span><span style="flex:1">${esc(t.name)}</span><span class="theme-del" onclick="event.stopPropagation();deleteCustomTheme(this.closest('.theme-item').dataset.theme)" title="Delete" style="color:var(--text-3);font-size:.8rem;cursor:pointer;padding:0 2px">&times;</span></div>`).join('');
   }
   list.innerHTML=html;
 }
@@ -1890,13 +1953,31 @@ async function readIntoMemory(file){
   if(!buf.byteLength)throw new Error(name+' came back empty — re-attach it and try again');
   return new Blob([buf],{type:file.type||'application/octet-stream'});
 }
+// A file that did not go up: say why, and keep it behind a button.
+function uploadFailed(message,again){
+  const bar=document.querySelector('.action-bar');if(bar)document.documentElement.style.setProperty('--bar-h',bar.offsetHeight+'px');
+  let box=$('upRetry'),closeBtn;
+  if(!box){
+    box=document.createElement('div');box.id='upRetry';box.setAttribute('role','alert');
+    box.style.cssText='position:fixed;left:12px;right:12px;bottom:calc(var(--bar-h,76px) + 10px + var(--undo-h,0px));z-index:500;max-height:50vh;overflow:auto;background:#1a1a22;border:1px solid #ef4444;border-radius:8px;color:#fff;padding:12px;font-size:.9rem';
+    closeBtn=document.createElement('button');closeBtn.type='button';closeBtn.className='up-close';closeBtn.textContent='Close';closeBtn.style.cssText='min-height:44px;min-width:44px;padding:0 14px';
+    closeBtn.onclick=()=>box.remove();
+    box.appendChild(closeBtn);
+    document.body.appendChild(box);
+  }else closeBtn=box.querySelector('.up-close');
+  const row=document.createElement('div');row.className='up-row';row.style.cssText='display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:4px 0';
+  const text=document.createElement('span');text.style.flex='1';text.textContent=message;
+  const btn=document.createElement('button');btn.type='button';btn.textContent='Try again';btn.style.cssText='min-height:44px;padding:0 14px';
+  btn.onclick=()=>{row.remove();if(!box.querySelector('.up-row'))box.remove();again()};
+  row.append(text,btn);box.appendChild(row);if(closeBtn)box.appendChild(closeBtn);
+}
 async function handleUpload(type,file){
   if(!file)return;
   try{
     const fd=new FormData();fd.append('file',await readIntoMemory(file),file.name);
     const resp=await authUpload('/api/upload',fd);
-    const r=await resp.json();
-    if(!resp.ok||r.error){toast('Upload failed: '+(r.error||''));return}
+    const r=await resp.json().catch(()=>({}));
+    if(!resp.ok||r.error||!r.url){uploadFailed(file.name+': '+(r.error||'Upload failed'),()=>handleUpload(type,file));return}
     const url=r.url;
     if(type==='logo'){formData.images.logo.url=url;showUploadPreview('logoZone',url)}
     else if(type==='favicon'){formData.branding.faviconUrl=url;showUploadPreview('faviconZone',url)}
@@ -1904,7 +1985,7 @@ async function handleUpload(type,file){
     else if(type==='team'){formData.images.team.url=url;showUploadPreview('teamZone',url)}
     scheduleSave();
     toast('Uploaded: '+file.name);
-  }catch(e){toast('Upload error: '+e.message)}
+  }catch(e){uploadFailed(file.name+': '+e.message,()=>handleUpload(type,file))}
 }
 
 function showUploadPreview(zoneId,url){
@@ -1922,13 +2003,13 @@ async function handleBulkUpload(files){
     try{
       const fd=new FormData();fd.append('file',await readIntoMemory(file),file.name);
       const resp=await authUpload('/api/upload',fd);
-      const r=await resp.json();
+      const r=await resp.json().catch(()=>({}));
       if(resp.ok&&r.url){
         formData.images.gallery.push({url:r.url,name:file.name,notes:'',tags:[]});
         renderGallery();
         scheduleSave();
-      }
-    }catch(e){toast('Upload error: '+e.message)}
+      }else uploadFailed(file.name+': '+(r.error||'Upload failed'),()=>handleBulkUpload([file]));
+    }catch(e){uploadFailed(file.name+': '+e.message,()=>handleBulkUpload([file]))}
   }
 }
 
@@ -1937,7 +2018,7 @@ function renderGallery(){
   const g=$('galleryGrid');
   g.innerHTML=formData.images.gallery.map((img,i)=>`
     <div class="upload-card">
-      <div class="thumb"><img src="${img.url}" loading="lazy"></div>
+      <div class="thumb"><img src="${esc(img.url)}" loading="lazy"></div>
       <div class="meta"><div class="fname">${esc(img.name||'image')}</div></div>
       <input type="text" placeholder="Notes..." value="${esc(img.notes||'')}" oninput="formData.images.gallery[${i}].notes=this.value;scheduleSave()">
       <div class="tag-row">${IMG_TAGS.map(t=>`<span class="tag${(img.tags||[]).includes(t)?' on':''}" onclick="toggleImgTag(${i},'${t}',this)">${t}</span>`).join('')}</div>
@@ -2086,15 +2167,22 @@ function saveNow(){
 }
 
 // ── Load data ──
+let _loaded=false;   // true once the saved answers have been read from the server
 async function loadData(){
   try{
     const resp=await authGet('/api/canvas/data/website-creator.json');
-    if(!resp.ok)return;
+    if(!resp.ok)throw new Error(resp.status===401?'You are signed out. Sign in again to see your saved answers.':'Your saved answers could not be loaded (error '+resp.status+').');
     const data=await resp.json();
+    _loaded=true;
+    $('loadErr').classList.remove('on');
     if(!data||!data.basics)return;
     formData=mergeDeep(formData,data);
     populateUI();
-  }catch(e){}
+  }catch(e){
+    console.warn('load failed',e);
+    $('loadErrMsg').textContent=e instanceof TypeError||e instanceof SyntaxError?'Your saved answers could not be loaded. Check your connection.':e.message;
+    $('loadErr').classList.add('on');
+  }
 }
 
 function mergeDeep(target,source){
@@ -2240,7 +2328,14 @@ function _authHeaders(extra){
 }
 function authGet(url){return fetch(url,{headers:_authHeaders(),credentials:'same-origin'})}
 function authPost(url,data){return fetch(url,{method:'POST',headers:_authHeaders({'Content-Type':'application/json'}),credentials:'same-origin',body:JSON.stringify(data)})}
-function authUpload(url,formData){return fetch(url,{method:'POST',headers:_authHeaders(),credentials:'same-origin',body:formData})}
+// A refusal that a pause can cure (the sign-in is being renewed, a limit, no room) is tried again by itself.
+async function authUpload(url,formData){
+  for(let i=0;;i++){
+    const r=await fetch(url,{method:'POST',headers:_authHeaders(),credentials:'same-origin',body:formData});
+    if(![401,429,507].includes(r.status)||i>=3)return r;
+    await new Promise(go=>setTimeout(go,[5,15,30][i]*1000));
+  }
+}
 
 function setAIBtnLoading(btn,loading){
   if(loading){
@@ -2344,13 +2439,22 @@ function applyAIResult(field,result){
 // ══════════════════════════════════════════
 const BP_PHASES=['research','scaffold','design-system','stitch-pages','build-pages','quality-gate','deploy'];
 const BP_NAMES={'research':'Research','scaffold':'Scaffold','design-system':'Design System','stitch-pages':'Stitch Layouts','build-pages':'Build Pages','quality-gate':'Quality Gate','deploy':'Deploy'};
-const BP_ICONS={'not_started':'○','running':'◉','in_progress':'◉','building':'◉','complete':'✓','failed':'✗'};
+const _ico=d=>'<svg viewBox="0 0 24 24" aria-hidden="true">'+d+'</svg>';
+const I_CHECK=_ico('<polyline points="20 6 9 17 4 12"/>'),I_CROSS=_ico('<path d="M18 6L6 18M6 6l12 12"/>'),I_WAIT=_ico('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'),I_DOT=_ico('<circle cx="12" cy="12" r="5"/>'),I_NONE='';
+const BP_ICONS={'not_started':I_NONE,'running':I_DOT,'in_progress':I_DOT,'building':I_DOT,'complete':I_CHECK,'failed':I_CROSS};
 let _bpExpanded=false,_bpActiveTab='log',_elapsedTimer=null,_bpStartedAt=null;
 
-function showBuildPanel(){
+// showBuildPanel(started): started=true opens the panel full height on every screen;
+// without it, a phone (upright or on its side) shows only the title bar, a larger window opens as before.
+// A panel that is already there stays as the person has it, open or closed.
+function showBuildPanel(started){
   const panel=$('buildPanel');
+  const isNew=panel.classList.contains('bp-hidden');
   panel.classList.remove('bp-hidden');
-  if(!_bpExpanded){_bpExpanded=true;panel.classList.add('expanded')}
+  const phone=window.matchMedia('(max-width: 719px), (max-height: 500px)').matches;
+  if(started===true)_bpExpanded=true;
+  else if(isNew)_bpExpanded=!phone;
+  panel.classList.toggle('expanded',_bpExpanded);
   _positionPanel();
   window.addEventListener('resize',_positionPanel,{passive:true});
 }
@@ -2445,7 +2549,7 @@ function renderBuildProgress(s){
     if(s.startedAt&&!_elapsedTimer)_startElapsed(s.startedAt);
   }else if(s.status==='complete'){
     dot.className='save-dot saved';
-    info.textContent='Build complete ✓';
+    info.textContent='Build complete';
     _stopElapsed();
     if(s.startedAt&&s.completedAt){
       const t=Math.floor((new Date(s.completedAt)-new Date(s.startedAt))/1000);
@@ -2466,7 +2570,7 @@ function renderBuildProgress(s){
     const cur=s.currentPhase===p;
     const icls=ph.status==='not_started'?'':ph.status;
     return `<div class="bpp${cur?' cur':''}">
-      <div class="bpp-icon ${icls}">${BP_ICONS[ph.status]||'○'}</div>
+      <div class="bpp-icon ${esc(icls)}">${BP_ICONS[ph.status]||I_NONE}</div>
       <div class="bpp-label">
         <div class="pn">${BP_NAMES[p]}</div>
         ${ph.message?`<div class="pm">${esc(ph.message)}</div>`:''}
@@ -2490,7 +2594,7 @@ function renderBuildProgress(s){
   if(log.length){
     $('bpLog').innerHTML=log.map(e=>{
       const t=new Date(e.t).toTimeString().slice(0,8);
-      return `<div class="le ${e.type||'info'}"><span class="lt">${t}</span><span class="lm">${esc(e.msg)}</span></div>`;
+      return `<div class="le ${esc(e.type||'info')}"><span class="lt">${t}</span><span class="lm">${esc(e.msg)}</span></div>`;
     }).join('');
     if(_bpActiveTab==='log'){const lp=$('bpPaneLog');if(lp)lp.scrollTop=lp.scrollHeight}
   }
@@ -2501,7 +2605,7 @@ function renderBuildProgress(s){
   // Checks pane
   if(checks.length){
     $('bpChecks').innerHTML=checks.map(c=>{
-      const icon=c.status==='pass'?'✅':c.status==='fail'?'❌':'⏳';
+      const icon=c.status==='pass'?I_CHECK:c.status==='fail'?I_CROSS:I_WAIT;
       return `<div class="ce"><span class="ci">${icon}</span><div><div class="cn">${esc(c.name)}</div>${c.detail?`<div class="cd">${esc(c.detail)}</div>`:''}</div></div>`;
     }).join('');
   }
@@ -2564,7 +2668,7 @@ async function startResearch(){
     $('statusBadge').className='status-badge running';
     $('statusBadge').textContent='Generating 4 styles…';
     $('startResearchBtn').disabled=true;$('startResearchBtn').textContent='Generating…';
-    showBuildPanel();
+    showBuildPanel(true);
     const tabEl=$('bpStylesTab');tabEl.style.display='';bpTab('styles',tabEl);
     $('bpTabInfo').textContent='Generating 4 homepage styles…';
     renderStylesGrid(null);
@@ -2585,7 +2689,7 @@ async function startBuild(){
   if(!biz){toast('Business name is required');return}
   const tpl=formData.branding&&formData.branding.designTemplate;
   if(!formData.chosenStyle&&!(tpl&&tpl.slug)){
-    toast('Pick a design first — ✨ Generate 4 Styles and Choose one, or select a design template');return;
+    toast('Pick a design first: tap Generate 4 Styles and choose one, or select a design template');return;
   }
   const project=biz.toLowerCase().replace(/[^a-z0-9]+/g,'-').replace(/^-|-$/g,'');
   _buildProject=project;
@@ -2618,7 +2722,7 @@ async function startBuild(){
     $('statusBadge').className='status-badge running';
     $('statusBadge').textContent='Building…';
     $('startBuildBtn').disabled=true;$('startBuildBtn').textContent='Building…';
-    showBuildPanel();
+    showBuildPanel(true);
     renderBuildProgress(_freshBuildStatus(project));
     startBuildPolling(project);
     toast('Build started — research, plan, design conversion, pages, review, deploy. Watch the drawer.');
@@ -2643,7 +2747,7 @@ async function pollStyles(){
     renderStylesGrid(s);
     if(s.state==='done'||s.state==='partial'||s.state==='error'){
       clearInterval(_stylesPoll);
-      $('startResearchBtn').disabled=false;$('startResearchBtn').textContent='✨ Generate 4 Styles';
+      $('startResearchBtn').disabled=false;$('startResearchBtn').textContent='Generate 4 Styles';
       $('statusBadge').className='status-badge '+(s.state==='done'?'ready':'draft');
       $('statusBadge').textContent=s.state==='done'?'4 styles ready':('Styles: '+s.state);
       $('bpTabInfo').textContent=s.state==='done'?'4 styles ready — pick one':('Style generation: '+s.state+(s.note?' — '+s.note:''));
@@ -2658,14 +2762,14 @@ function renderStylesGrid(s){
     const chosen=formData.chosenStyle===v;
     let body;
     if(st.state==='done'){
-      body='<a href="'+st.page+'" target="_blank"><img src="'+st.thumb+'?t='+Date.now()+'" style="width:100%;border-radius:6px;border:1px solid var(--border);display:block" loading="lazy"></a>'
+      body='<a href="'+esc(st.page)+'" target="_blank"><img src="'+esc(st.thumb)+'?t='+Date.now()+'" style="width:100%;border-radius:6px;border:1px solid var(--border);display:block" loading="lazy"></a>'
         +'<div style="display:flex;gap:6px;margin-top:8px">'
-        +'<a class="btn" style="flex:1;text-align:center;text-decoration:none;font-size:.7rem;padding:6px" href="'+st.page+'" target="_blank">Open</a>'
-        +'<button class="btn '+(chosen?'primary':'secondary')+'" style="flex:1;font-size:.7rem;padding:6px" onclick="chooseStyle(\''+v+'\')">'+(chosen?'✓ Chosen':'Choose')+'</button>'
+        +'<a class="btn" style="flex:1;text-align:center;text-decoration:none;font-size:.7rem;padding:6px" href="'+esc(st.page)+'" target="_blank">Open</a>'
+        +'<button class="btn '+(chosen?'primary':'secondary')+'" style="flex:1;font-size:.82rem;padding:6px" onclick="chooseStyle(\''+v+'\')">'+(chosen?'Chosen':'Choose')+'</button>'
         +'<button class="btn secondary" style="font-size:.7rem;padding:6px 8px" title="Regenerate this style" onclick="regenStyle(\''+v+'\')">↺</button></div>'
-        +(st.sections?'<div style="font-size:.6rem;color:var(--text-3);margin-top:4px">'+st.sections+' sections · '+(st.height||'?')+'px</div>':'');
+        +(st.sections?'<div style="font-size:.8rem;color:var(--text-3);margin-top:4px">'+esc(st.sections)+' sections · '+esc(st.height||'?')+'px</div>':'');
     }else if(st.state==='error'){
-      body='<div style="color:#f87171;font-size:.7rem;padding:12px 6px">✕ '+(st.note||'failed')+'</div>'
+      body='<div style="color:#f87171;font-size:.8rem;padding:12px 6px">Did not work: '+esc(st.note||'no reason given')+'</div>'
         +'<button class="btn secondary" style="width:100%;font-size:.7rem;padding:6px;margin-top:4px" onclick="regenStyle(\''+v+'\')">↺ Regenerate</button>';
     }else{
       body='<div style="font-size:.7rem;color:var(--text-3);padding:18px 6px"><span class="save-dot saving" style="display:inline-block;margin-right:6px"></span>'+(st.state||'pending')+'…</div>';
@@ -2795,7 +2899,7 @@ async function _old_startResearch(){
     startBuildPolling(project);
 
     // Show build monitor panel
-    showBuildPanel();
+    showBuildPanel(true);
     renderBuildProgress(status);
 
     // Update UI
@@ -2860,7 +2964,7 @@ async function addToQueue(){
     // No trigger file — added to queue without starting
     $('statusBadge').className='status-badge draft';
     $('statusBadge').textContent='Queued';
-    toast('"'+biz+'" added to queue — hit 🚀 Build Website to run it');
+    toast('"'+biz+'" added to queue. Tap Build Website to run it.');
   }catch(e){
     toast('Failed to queue: '+e.message);
   }
@@ -2870,9 +2974,27 @@ async function addToQueue(){
 // NOTE: kept synchronous on purpose — inline onclick handlers invoke this and
 // we need the confirm + local UI reset to always run even if the server POST
 // fails or auth is missing.
-function resetForm(){
+let _keptBeforeClear=null;   // the last answers that were cleared
+function _holdsAnswers(value,blank){
+  if(value===null||value===undefined||value===''||value===false)return false;
+  if(Array.isArray(value))return value.length>0&&JSON.stringify(value)!==JSON.stringify(blank);
+  if(typeof value==='object')return Object.keys(value).some(k=>_holdsAnswers(value[k],blank?blank[k]:undefined));
+  return value!==blank;
+}
+function resetForm(){$('resetDlg').classList.add('on')}
+function closeReset(){$('resetDlg').classList.remove('on')}
+function doReset(){
+  closeReset();
   try{
-    if(!confirm('Clear all fields and start a new project?'))return;
+    // keep what is about to be cleared: in memory for Undo, on the server for later
+    // a form that is already blank keeps the copy from the first clear
+    const now=JSON.parse(JSON.stringify(formData));
+    const answers=_holdsAnswers(now,_defaultFormData());
+    const before=answers||!_keptBeforeClear?now:_keptBeforeClear;
+    if(answers){
+      _keptBeforeClear=now;_templateBefore=null;
+      authPost('/api/canvas/data/website-creator-previous.json',now).catch(()=>{});
+    }
     // Reset data
     formData=JSON.parse(JSON.stringify(_defaultFormData()));
     // Clear build state
@@ -2886,11 +3008,15 @@ function resetForm(){
     renderStitchState();
     // Reset header
     $('statusBadge').className='status-badge draft';$('statusBadge').textContent='Draft';
-    $('startResearchBtn').disabled=true;$('startResearchBtn').textContent='▶ Start';
+    $('startResearchBtn').disabled=true;$('startResearchBtn').textContent='Generate 4 Styles';
     const qbtn=$('addToQueueBtn');if(qbtn)qbtn.disabled=true;
     // Hide build panel
     hideBuildPanel();
-    toast('Form cleared');
+    offerUndo('Form cleared',()=>{
+      formData=before;populateUI();
+      const ta=$('f-stitchInstructions');if(ta)ta.value=(before.stitch&&before.stitch.instructions)||'';
+      renderStitchState();_undoReset();
+    });
     // Fire-and-forget server persistence so a failed POST never blocks the visible reset
     _persistReset();
   }catch(e){
@@ -2900,20 +3026,55 @@ function resetForm(){
   }
 }
 
+// A plain save keeps every answer the server already has, so clearing has to say "replace".
+let _templateBefore=null;   // the chosen design template, kept for Undo
+let _resetSaved=Promise.resolve();
+async function _replaceRecord(){
+  const r=await authPost('/api/canvas/data/website-creator.json?replace=1',formData);
+  if(!r.ok||(await r.json()).replaced!==true)throw new Error('not replaced');
+}
+function _showSaved(ok,failText){
+  $('saveDot').className='save-dot '+(ok?'saved':'error');
+  $('saveLabel').textContent=ok?'All changes saved':failText;
+}
+
 function _persistReset(){
   // Persist the cleared state to the server so it survives a reload.
   // Without this, the server still has the old draft and loadData() restores it.
-  Promise.resolve().then(async()=>{
+  _resetSaved=Promise.resolve().then(async()=>{
+    if(!_loaded){   // never write over answers this page has not seen
+      _showSaved(false,'Cleared here only: your saved answers were not loaded');
+      return;
+    }
     try{
-      await authPost('/api/canvas/data/website-creator.json',formData);
-      await authPost('/api/canvas/data/selected-design-template.json',{cleared:true,clearedAt:new Date().toISOString()});
-      $('saveDot').className='save-dot saved';
-      $('saveLabel').textContent='All changes saved';
+      try{
+        const old=await authGet('/api/canvas/data/selected-design-template.json');
+        const chosen=old.ok?await old.json():null;
+        if(chosen&&!chosen.cleared)_templateBefore=chosen;   // a second clear reads the first one's mark
+      }catch(e){}
+      await _replaceRecord();
+      const t=await authPost('/api/canvas/data/selected-design-template.json',{cleared:true,clearedAt:new Date().toISOString()});
+      if(!t.ok)throw new Error('template not cleared');
+      _showSaved(true);
     }catch(e){
-      $('saveDot').className='save-dot error';
-      $('saveLabel').textContent='Reset save failed (local reset still applied)';
+      _showSaved(false,'Not cleared on the server: the old answers will come back');
     }
   });
+}
+
+async function _undoReset(){
+  await _resetSaved;
+  if(!_loaded){scheduleSave();return}
+  try{
+    await _replaceRecord();
+    if(_templateBefore){
+      const t=await authPost('/api/canvas/data/selected-design-template.json',_templateBefore);
+      if(!t.ok)throw new Error('template not put back');
+    }
+    _showSaved(true);
+  }catch(e){
+    _showSaved(false,'Save failed');
+  }
 }
 
 function _defaultFormData(){
@@ -2948,11 +3109,11 @@ function _classifyLine(line){
 function _fmtWatcherEvent(e){
   switch(e.type){
     case 'watcher': return '→ '+e.msg;
-    case 'phase':   return '▶ '+e.msg;
+    case 'phase':   return '== '+e.msg;
     case 'ok':      return e.msg;
-    case 'zcode':   return '⚙ '+e.msg;
-    case 'error':   return '✗ '+e.msg;
-    case 'complete':return '✓ '+e.msg;
+    case 'zcode':   return '- '+e.msg;
+    case 'error':   return 'ERROR '+e.msg;
+    case 'complete':return 'DONE '+e.msg;
     default:        return e.msg;
   }
 }
@@ -3068,7 +3229,7 @@ function startBuildPolling(project){
       if(s.status==='complete'){
         badge.className='status-badge ready';badge.textContent='Complete';
         btn.disabled=false;btn.textContent='View Site';
-        btn.onclick=()=>window.parent.postMessage({type:'canvas-action',action:'open-url',url:s.devUrl||getDevUrl()},'*');
+        btn.onclick=()=>window.parent.postMessage({type:'canvas-action',action:'open-url',url:s.devUrl||getDevUrl()},location.origin);
         clearInterval(_pollInterval);_pollInterval=null;
         _setConsoleDotActive(false);
         // Final log poll to show last output
@@ -3181,6 +3342,21 @@ function _showAgentBanner(msg){
 // Start polling for agent commands (every 3 seconds)
 setInterval(pollAgentFill,3000);
 
+// ── Undo ──
+let undoFn=null,undoTimer=null;
+function offerUndo(msg,fn){
+  undoFn=fn;$('undoMsg').textContent=msg;
+  const bar=document.querySelector('.action-bar');
+  if(bar)document.documentElement.style.setProperty('--bar-h',bar.offsetHeight+'px');
+  showUndo(true);
+  clearTimeout(undoTimer);undoTimer=setTimeout(()=>{showUndo(false);undoFn=null},15000);
+}
+function showUndo(on){
+  const b=$('undoBar');b.classList.toggle('on',on);
+  document.documentElement.style.setProperty('--undo-h',on?(b.offsetHeight+8)+'px':'0px');
+}
+function runUndo(){showUndo(false);const f=undoFn;undoFn=null;if(f){f();toast('Put back')}}
+
 // ── Toast ──
 let toastTimer;
 function toast(msg){
@@ -3192,7 +3368,7 @@ function toast(msg){
 if(window._canvasAuthToken){init()}else{
   let inited=false;
   window.addEventListener('message',function(e){
-    if(e.data&&e.data.type==='auth-token'&&!inited){inited=true;init()}
+    if(e.origin===location.origin&&e.source===window.parent&&e.data&&e.data.type==='auth-token'&&!inited){inited=true;init()}
   });
   setTimeout(()=>{if(!inited){inited=true;init()}},200);
 }

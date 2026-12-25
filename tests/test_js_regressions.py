@@ -50,6 +50,30 @@ out first without the photo, and the photo message then hit /interject mid-reply
 now uploads on attach with progress on a thumbnail chip, text and chip stay until it was handed over, and a
 mid-reply photo message goes as its own turn. The test fails on an app.js without the change.
 
+tests/js/interject-not-delivered.test.js covers a message sent while a reply is still coming: what the
+server could not deliver goes out as the next turn, once. A hang-up drops only what was spoken (typed words
+and pictures still go). A change of agent or session drops all that waits, but only once it worked, and
+nothing waiting is sent while it runs; the two agent switches and the two resets are all run. What is
+dropped is marked at that message in the transcript. The test fails on an app.js without the change.
+
+tests/js/music-player.test.js covers what the player plays and what it says when it cannot: an own song after
+Spotify or SoundCloud (it answered "No music files" where every song is generated), two commands close
+together, and a browser that wants a tap, a missing file or a song still being made (nothing was shown).
+
+tests/js/song-banner-head.test.js covers the "song in the making" banner on a phone: the face area the 3D
+character is drawn in has to keep the top of his head under it.
+
+tests/js/canvas-own-pages-only.test.js covers who may talk with the app through the canvas frame, which can show
+an outside website too: only our own pages get the sign-in pass, and only they can ask the app for something. The
+test fails on an app.js without the change.
+
+tests/js/ptt-long-hold.test.js covers one push-to-talk hold in the three speech inputs that record first and send
+afterwards: a pause or 45 seconds do not end it, a release that never arrives does after five minutes, and hands-free
+listening ends its turns as before.
+
+tests/js/website-setup-phone.test.js covers the website setup page on a phone: a build found when the page opens shows
+only its title bar, one just started opens the monitor, and the box for a failed upload stands above the buttons and closes.
+
 tests/js/uploads-media-recover.test.js covers src/core/uploadsMediaRecover.js (SEC-062): an owner's /uploads/
 picture or video refused with a 401 after the session went stale probes the URL, asks /api/uploads/grant with a fresh
 token and loads once; a 404 is left alone, a refused grant never reloads, and a top-level page bounces through
@@ -75,13 +99,28 @@ JS_TESTS = Path(__file__).resolve().parent / "js"
     "transcript-panel-input.test.js",
     "upload-body-ios.test.js",
     "safe-redirect.test.js",
+    "profile-no-stale-restore.test.js",
     "push-channel.test.js",
+    "app-control.test.js",
+    "music-player.test.js",
+    "song-banner-head.test.js",
+    "song-jobs.test.js",
     "hold-speech-while-thinking.test.js",
+    "typed-reply-status.test.js",
+    "player-playlist-select.test.js",
     "proactive-canvas-url.test.js",
     "canvas-page-case.test.js",
+    "canvas-own-pages-only.test.js",
     "transcript-attach-flow.test.js",
     "takeoffs-previous.test.js",
     "takeoffs-proofs-answers.test.js",
+    "connectors-plus-menu.test.js",
+    "create-connector.test.js",
+    "find-app.test.js",
+    "interject-not-delivered.test.js",
+    "ptt-long-hold.test.js",
+    "website-setup-phone.test.js",
+    "monitor-head-closeup.test.js",
     "uploads-media-recover.test.js",
 ])
 def test_js_regression_suite(name: str) -> None:

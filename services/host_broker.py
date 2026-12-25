@@ -235,6 +235,19 @@ def queue_mesh_task(tenant: str, to: str, subject: str, body: str) -> dict:
     return _post(tenant, f"/mesh-task/{tenant}", {"to": to, "subject": subject, "body": body}, timeout=20)
 
 
+def report_key_not_active(tenant: str, cred_id: str, consumers: list) -> bool:
+    """Tell the host that a saved key did not reach `consumers`: the catalog id and those names, never a value.
+    True only when the broker answers that the host has it. No token (not a brokered install): nothing is sent."""
+    if not tenant_token(tenant):
+        return False
+    try:
+        _post(tenant, f"/key-not-active/{tenant}", {"id": cred_id, "consumers": consumers}, timeout=10)
+    except Exception as exc:        # the key is saved; telling must never fail the save
+        logger.warning("[host-broker] host NOT told about an inactive key (%s): %s", cred_id, exc)
+        return False
+    return True
+
+
 def queue_mesh_task_legacy(tenant: str, to: str, subject: str, body: str) -> bool:
     """Legacy (docker exec) twin of queue_mesh_task; same rules as queue_vision_task_legacy."""
     return queue_vision_task_legacy(tenant, subject, body, to=to)

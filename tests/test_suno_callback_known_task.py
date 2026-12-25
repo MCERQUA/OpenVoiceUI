@@ -60,7 +60,7 @@ def env(tmp_path, monkeypatch):
     return e
 
 
-def _song_cb(task_id, clip_id='aud-1', url='https://cdn.example/s.mp3', title='Real Song', key='task_id'):
+def _song_cb(task_id, clip_id='aud-1', url='https://tempfile.aiquickdraw.com/s.mp3', title='Real Song', key='task_id'):
     return {'code': 200, 'msg': 'All generated successfully.',
             'data': {'callbackType': 'complete', key: task_id,
                      'data': [{'id': clip_id, 'audio_url': url, 'title': title,
@@ -111,12 +111,12 @@ def test_a_log_row_that_is_not_a_submission_does_not_count(env):
 
 
 @pytest.mark.parametrize('cb', [
-    {'code': 200, 'msg': 'ok', 'data': {'task_id': 'forged-wav', 'audioWavUrl': 'https://cdn.example/x.wav'}},
-    {'code': 200, 'msg': 'ok', 'data': {'task_id': 'forged-mp4', 'video_url': 'https://cdn.example/v.mp4'}},
+    {'code': 200, 'msg': 'ok', 'data': {'task_id': 'forged-wav', 'audioWavUrl': 'https://tempfile.aiquickdraw.com/x.wav'}},
+    {'code': 200, 'msg': 'ok', 'data': {'task_id': 'forged-mp4', 'video_url': 'https://tempfile.aiquickdraw.com/v.mp4'}},
     {'code': 200, 'msg': 'ok', 'data': {'callbackType': 'complete', 'taskId': 'forged-lyr',
                                         'data': [{'text': 'injected', 'title': 't', 'status': 'complete'}]}},
     {'code': 200, 'msg': 'ok', 'data': {'task_id': 'forged-stem',
-                                        'vocal_removal_info': {'vocal_url': 'https://cdn.example/v.mp3'}}},
+                                        'vocal_removal_info': {'vocal_url': 'https://tempfile.aiquickdraw.com/v.mp3'}}},
 ])
 def test_unknown_task_process_and_stem_callbacks_ignored(env, cb):
     assert env.client.post('/api/suno/callback', json=cb).get_json()['status'] == 'ignored'
@@ -158,7 +158,7 @@ def test_submitted_row_in_durable_log_is_accepted_without_memory(env):
 
 def test_known_wav_task_still_saves(env):
     _log_submitted(env.gm, 'wav-task-9')
-    cb = {'code': 200, 'msg': 'ok', 'data': {'task_id': 'wav-task-9', 'audioWavUrl': 'https://cdn.example/x.wav'}}
+    cb = {'code': 200, 'msg': 'ok', 'data': {'task_id': 'wav-task-9', 'audioWavUrl': 'https://tempfile.aiquickdraw.com/x.wav'}}
     assert env.client.post('/api/suno/callback', json=cb).get_json() == {'status': 'ok'}
     assert len(list((env.gm / 'wav').glob('*.wav'))) == 1
 

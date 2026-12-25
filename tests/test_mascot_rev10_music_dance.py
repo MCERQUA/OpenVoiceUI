@@ -5,9 +5,13 @@ unchanged and the rev11 specifics are in tests/test_mascot_rev11_mocap_dance.py.
 
 import hashlib
 import json
+import os
 import pathlib
+import shutil
 import struct
 import subprocess
+
+import pytest
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 GLB_PATH = REPO_ROOT / "src" / "face" / "mascot" / "jambot-mascot.glb"
@@ -18,8 +22,8 @@ APP_JS = REPO_ROOT / "src" / "app.js"
 INDEX_HTML = REPO_ROOT / "index.html"
 SW_JS = REPO_ROOT / "static" / "sw.js"
 
-EXPECTED_REV10_SHA256 = "741759e9bd1d5ad04a08352ce87e9ceb127192fc8be265bfd3fc75ccddb300ff"   # rev10 GLB + 3 captured dance clips (rev11)
-EXPECTED_REV10_SIZE = 1875480
+EXPECTED_REV10_SHA256 = "f6a8aaa7058df4825247448eef4be210e17b7832ad23ec71ce539cdb2a9d9f43"   # rev13: the fitted suit body on the same skeleton, head and clips
+EXPECTED_REV10_SIZE = 1683076
 ALLOWED_IMAGE_MIMES = {"image/webp", "image/png"}
 
 
@@ -70,7 +74,7 @@ def test_rev10_glb_integrity_and_armpit_rig():
     assert len(bad_errs) == 4, f"Negative control should flag all 4 KTX2 violations, got {bad_errs}"
 
     mesh_nodes = {n.get("name") for n in g.get("nodes", []) if "mesh" in n}
-    assert {"Accent", "Body", "Hands", "Monitor", "Screen"}.issubset(mesh_nodes)
+    assert {"Accent", "Body", "Hands", "Shirt", "Shoes", "Metal", "Monitor", "Screen"}.issubset(mesh_nodes)
 
     mat_by_name = {m.get("name"): m for m in g.get("materials", [])}
     assert "Accent" in mat_by_name
@@ -79,12 +83,13 @@ def test_rev10_glb_integrity_and_armpit_rig():
     assert "baseColorTexture" in mat_by_name["M_CRT_Plastic"].get("pbrMetallicRoughness", {})
 
     images = g.get("images", [])
-    assert len(g.get("textures", [])) == 3
-    assert len(images) == 3
+    assert len(g.get("textures", [])) == 4
+    assert len(images) == 4
     assert {img.get("name") for img in images} == {
-        "T_Body_BaseColor_v2",
+        "T_Suit_Color",
+        "T_Suit_Normal",
         "T_CRT_Body_BaseColor_1024",
-        "T_Accent_Silk",
+        "T_CRT_Body_Roughness_1024",
     }
     assert all(img.get("mimeType") == "image/webp" for img in images)
 
@@ -95,17 +100,26 @@ def test_rev10_glb_integrity_and_armpit_rig():
         assert required in clips, f"Missing required clip {required}"
 
 
+def test_the_mouth_opens_as_far_as_he_speaks_loud():
+    if not shutil.which("node"):
+        if os.environ.get("CI"):
+            pytest.fail("node is needed for this test on CI")
+        pytest.skip("node not installed")
+    done = subprocess.run(["node", str(REPO_ROOT / "tests/js/mascot-mouth.test.js")], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stdout + done.stderr
+
+
 def test_cache_busters_and_hooks_wired():
     idx = INDEX_HTML.read_text(encoding="utf-8")
-    assert "src/face/MascotFullFace.js?v=4" in idx
-    assert "src/app.js?v=36" in idx
+    assert "src/face/MascotFullFace.js?v=22" in idx
+    assert "src/app.js?v=46" in idx
 
     sw_src = SW_JS.read_text(encoding="utf-8")
     assert "const VERSION = 'v4';" in sw_src
 
     face_src = FACE_JS.read_text(encoding="utf-8")
-    assert "/src/face/mascot/engine.js?v=6" in face_src
-    assert "/src/face/mascot/jambot-mascot.glb?v=4" in face_src
+    assert "/src/face/mascot/engine.js?v=27" in face_src
+    assert "/src/face/mascot/jambot-mascot.glb?v=6" in face_src
     assert "musicState" in face_src
     assert "setDanceStyle" in face_src
 
@@ -114,7 +128,8 @@ def test_cache_busters_and_hooks_wired():
     assert "window.__mascotSingAmp" in app_src
 
     eng_src = ENGINE_JS.read_text(encoding="utf-8")
-    assert "TIE_SATIN_GAIN" in eng_src
+    assert "BodyLayer" in eng_src and "Acting" in eng_src
+    assert "/^accent$/i.test(name)" in (ENGINE_JS.parent / "look.js").read_text(encoding="utf-8")      # the tie and pocket square keep their silk
     assert "RightToeBase" in eng_src
     assert "MusicDance" in eng_src
 
@@ -197,33 +212,16 @@ dance.lyricTrack = norm;
 dance.trackKey = 'bars.mp3';
 dance.lyricSource = 'suno';
 
-const rots = [];
-const mockRig = {{
-  bones: {{
-    Hips: 'Hips', Spine1: 'Spine1', Spine2: 'Spine2', Neck: 'Neck', Head: 'Head',
-    LeftShoulder: 'LS', RightShoulder: 'RS', LeftArm: 'LA', RightArm: 'RA',
-    LeftForeArm: 'LFA', RightForeArm: 'RFA', RightHand: 'RH', LeftHand: 'LH',
-    LeftUpLeg: 'LUL', LeftLeg: 'LL', LeftFoot: 'LF', RightUpLeg: 'RUL', RightLeg: 'RL',
-    RightFoot: 'RF', RightToeBase: 'RT',
-  }},
-  oneShot: null,
-  has: (n) => n === 'air_guitar' || n === 'proud',
-  fits: () => true,
-  play: (arr) => {{ mockRig.played = arr[0]; return 3.0; }},
-  rot: (b, axis, ang) => rots.push([b, axis, ang]),
-}};
-
-for (let i = 0; i < 24; i++) {{
-  dance.step(0.033, false, mockRig);
-  dance.applyPose(mockRig, 'X', 'Y', 'Z');
-}}
+const mockRig = {{ bones: {{}}, oneShot: null, has: () => true, fits: () => true, play: () => 0, rot() {{}}, setCapture: () => false }};
+const seen = new Set(); let bob = 0;
+for (let i = 0; i < 90; i++) {{ dance.step(0.033, false, mockRig); seen.add(dance.choreo.move); if (i > 20) bob = Math.max(bob, Math.abs(dance.pose.hx)); }}
 assert.equal(dance.style, 'hiphop');
 assert.equal(dance.phase, 'intro');
 assert.equal(globalThis.window.__mascotSingAmp, 0);
-assert.ok(rots.some(([b, ax, ang]) => b === 'Head' && ax === 'X' && ang > 0.05), 'expected hip-hop intro head bob');
-assert.ok(rots.some(([b, ax, ang]) => b === 'RF' && ax === 'X' && ang < -0.05), 'expected hip-hop intro foot tap');
+assert.ok(bob > 1.5, 'expected a head bob in the intro, got ' + bob);
+assert.ok([...seen].every((m) => ['nod', 'thighTap', 'snap', 'hips'].includes(m)), 'the intro is small moves only: ' + [...seen]);
 
-// Switch to slow guitar track during sung word -> air_guitar clip + singing mouth amp > 0
+// slow guitar track during a sung word -> singing mouth, slow
 globalThis.window.__musicTelemetry.track = 'acoustic-ballad.mp3';
 globalThis.window.__musicTelemetry.meta = {{ genre: 'Country', description: 'slow acoustic guitar ballad' }};
 globalThis.window.__musicTelemetry.bpm = 78;
@@ -231,12 +229,10 @@ globalThis.window.__musicTelemetry.currentTime = 11.6;
 dance.trackKey = 'acoustic-ballad.mp3';
 dance.lyricTrack = norm;
 dance.lyricSource = 'suno';
-dance.nextFlairAt = 0;
 for (let i = 0; i < 15; i++) dance.step(0.033, false, mockRig);
 assert.equal(dance.style, 'guitar');
 assert.equal(dance.slow, true);
 assert.equal(dance.phase, 'singing');
-assert.equal(mockRig.played, 'air_guitar');
 assert.ok(globalThis.window.__mascotSingAmp > 0.2, 'expected singing mouth during guitar vocal');
 
 // Voice busy -> immediately yields singing mouth to real AI speech

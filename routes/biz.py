@@ -21,6 +21,7 @@ Auth (in addition to app.py require_auth):
 
 GET    /api/biz/v1/health
 GET    /api/biz/v1/hub/summary             the JamBot Hub overview: per-section counts + verdicts (read-only)
+GET    /api/biz/v1/money/balances          per invoice: what is still owed, or "check" (read-only)
 GET    /api/biz/v1/brand-kit               the business's Brand Kit from uploads/ (read-only, metered)
 GET    /api/biz/v1/feed                    the client feed (routes/biz_feed.py): ?view=needs|recent|favorites|done|all
 GET    /api/biz/v1/feed/<card>             one card;  POST /api/biz/v1/feed/<card>/actions  If-Match; owner only
@@ -31,7 +32,7 @@ POST   /api/biz/v1/schema/adopt            {collection, key} adopt a shared-libr
 GET    /api/biz/v1/schema/proposals        this tenant's candidate field definitions
 GET    /api/biz/v1/fields/library          the shared field library (definitions only)
 GET    /api/biz/v1/<collection>            ?where=<json>&sort=-field&limit=&cursor=&include=a,b&archived=1
-POST   /api/biz/v1/<collection>            {data, source}
+POST   /api/biz/v1/<collection>            {data, source, idem?}  the same idem again answers the first record
 GET    /api/biz/v1/<collection>/<id>
 PATCH  /api/biz/v1/<collection>/<id>       If-Match: <version>; {data, clear, source}
        lead (read-through, services/biz/leads.py): the four record routes above are served from the platform
@@ -97,6 +98,7 @@ from services.biz import brand_vision as _brand_vision
 from services.biz import leads as _leads
 from services.biz import sandbox as _sandbox
 from services.biz import hub as _hub
+from services.biz import rules as _rules
 from services.biz import spam_checklist as _spam_checklist
 from services.biz import spam_calls as _spam_calls
 from services.biz import support_tickets as _support_tickets
@@ -221,20 +223,25 @@ _secret_lock = threading.Lock()
 _secrets: dict = {}
 
 
-def staff_origin() -> str | None:
+# The functions below that take `so` also serve a second protected origin (routes/key_page.py): same sign-in,
+# same cookie, same page token, each signed for its own origin and worth nothing on the other one. That origin
+# passes `_mac`, its own signature with its own secret: it never uses the staff secret or the business store.
+# `so` without `_mac` is an error, so that forgetting it cannot bring the staff secret there.
+
+def staff_origin(setting: str = 'BIZ_STAFF_ORIGIN') -> str | None:
     """The configured staff origin ('https://crt-staff-<tenant>.jam-bot.com'), or None (no staff surface)."""
-    raw = (os.getenv('BIZ_STAFF_ORIGIN') or '').strip().rstrip('/')
+    raw = (os.getenv(setting) or '').strip().rstrip('/')
     if not raw:
         return None
     u = urlparse(raw)
     if u.scheme not in ('https', 'http') or not u.netloc or u.path or u.query:
-        logger.error('biz: BIZ_STAFF_ORIGIN %r is not an origin; the staff surface is off', raw[:80])
+        logger.error('biz: %s %r is not an origin; that surface is off', setting, raw[:80])
         return None
     return f'{u.scheme}://{u.netloc.lower()}'
 
 
-def is_staff_host() -> bool:
-    so = staff_origin()
+def is_staff_host(so: str | None = None) -> bool:
+    so = so or staff_origin()
     return bool(so) and (request.host or '').lower() == urlparse(so).netloc
 
 
@@ -264,18 +271,27 @@ def _surface_secret() -> bytes:
         return data
 
 
-def _mac(*parts) -> str:
+def _staff_mac(*parts) -> str:
     return hmac.new(_surface_secret(), '|'.join(str(p) for p in parts).encode(), hashlib.sha256).hexdigest()
 
 
-def mint_staff_surface(by: str, sandbox: str | None) -> str:
-    exp = int(time.time()) + STAFF_SURFACE_TTL_S
+def _mac_for(so, _mac):
+    if so is not None and _mac is None:
+        raise TypeError('an origin other than the staff origin signs with its own secret: pass _mac')
+    return _mac or _staff_mac
+
+
+def mint_staff_surface(by: str, sandbox: str | None, so: str | None = None, ttl: int = STAFF_SURFACE_TTL_S,
+                       _mac=None) -> str:
+    _mac = _mac_for(so, _mac)
+    exp = int(time.time()) + ttl
     rnd = secrets.token_hex(12)
-    return f'v2.{exp}.{rnd}.{_mac("page", "v2", staff_origin(), by, sandbox or "", exp, rnd)}'
+    return f'v2.{exp}.{rnd}.{_mac("page", "v2", so or staff_origin(), by, sandbox or "", exp, rnd)}'
 
 
-def staff_surface_token_ok(token, by, sandbox) -> bool:
+def staff_surface_token_ok(token, by, sandbox, so=None, _mac=None) -> bool:
     """Minted for THIS staff user, THIS sandbox and THIS staff origin, and unexpired."""
+    _mac = _mac_for(so, _mac)
     try:
         v, exp, rnd, mac = str(token).split('.')
         exp = int(exp)
@@ -285,18 +301,20 @@ def staff_surface_token_ok(token, by, sandbox) -> bool:
         return False
     if exp < time.time():
         return False
-    return hmac.compare_digest(mac, _mac('page', 'v2', staff_origin(), by, sandbox or '', exp, rnd))
+    return hmac.compare_digest(mac, _mac('page', 'v2', so or staff_origin(), by, sandbox or '', exp, rnd))
 
 
-def mint_staff_session(by: str) -> str:
-    exp = int(time.time()) + STAFF_SURFACE_TTL_S
+def mint_staff_session(by: str, so: str | None = None, ttl: int = STAFF_SURFACE_TTL_S, _mac=None) -> str:
+    _mac = _mac_for(so, _mac)
+    exp = int(time.time()) + ttl
     rnd = secrets.token_hex(12)
     who = by.encode().hex()
-    return f's2.{exp}.{rnd}.{who}.{_mac("session", "s2", staff_origin(), by, exp, rnd)}'
+    return f's2.{exp}.{rnd}.{who}.{_mac("session", "s2", so or staff_origin(), by, exp, rnd)}'
 
 
-def staff_session_by(cookie) -> str | None:
+def staff_session_by(cookie, so=None, _mac=None) -> str | None:
     """Who the `__Host-jb_staff` cookie names, if this tenant's secret signed it for THIS origin and unexpired."""
+    _mac = _mac_for(so, _mac)
     try:
         v, exp, rnd, who, mac = str(cookie or '').split('.')
         exp = int(exp)
@@ -307,12 +325,12 @@ def staff_session_by(cookie) -> str | None:
         return None
     if exp < time.time():
         return None
-    if not hmac.compare_digest(mac, _mac('session', 's2', staff_origin(), by, exp, rnd)):
+    if not hmac.compare_digest(mac, _mac('session', 's2', so or staff_origin(), by, exp, rnd)):
         return None
     return by if by.startswith(('clerk:', 'local:')) else None
 
 
-def _site_refusal():
+def _site_refusal(so=None):
     """A write on the staff origin comes from the staff origin's own page: never another site's, never opaque."""
     site = request.headers.get('Sec-Fetch-Site')
     if site is not None and site != 'same-origin':
@@ -320,7 +338,7 @@ def _site_refusal():
     origin = request.headers.get('Origin')
     if origin == 'null':
         return 'Staff changes come only from the staff origin\'s own pages (opaque origin)'
-    if origin and origin.rstrip('/').lower() != staff_origin():
+    if origin and origin.rstrip('/').lower() != (so or staff_origin()):
         return 'Staff changes come only from the staff origin\'s own pages (Origin)'
     return None
 
@@ -401,19 +419,19 @@ def _safe_next(raw) -> str:
     return _STAFF_PAGE_PREFIX + 'cca-crt-book.html'
 
 
-def staff_signin_page():
+def staff_signin_page(title='Staff sign-in', ask='Sign in to open the staff pages.', next_url=None, session=None):
     """GET <staff origin>/api/biz/v1/crt/staff/signin?next=<staff page>: Clerk sign-in ON the staff origin, then
     the session token Clerk mints here (azp = the staff origin) is exchanged for the httpOnly staff cookie."""
     nonce = secrets.token_urlsafe(18)
     fapi = _clerk_fapi()
     pk = (os.getenv('CLERK_PUBLISHABLE_KEY') or os.getenv('VITE_CLERK_PUBLISHABLE_KEY', '')).strip()
-    boot = json.dumps({'next': _safe_next(request.args.get('next')), 'pk': pk, 'fapi': fapi,
-                       'session': _STAFF_PAGE_PREFIX + 'session'}).replace('</', '<\\/')
+    boot = json.dumps({'next': next_url or _safe_next(request.args.get('next')), 'pk': pk, 'fapi': fapi, 'ask': ask,
+                       'session': session or _STAFF_PAGE_PREFIX + 'session'}).replace('</', '<\\/')
     page = f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>Staff sign-in</title>
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>{title}</title>
 <style>body{{font:16px system-ui,sans-serif;margin:0;padding:24px;background:#f8fafc;color:#0f172a}}
 main{{max-width:420px;margin:0 auto}}p{{line-height:1.5}}</style></head><body><main>
-<h1>Staff sign-in</h1><p id="msg">Checking your sign-in&hellip;</p><div id="signin"></div></main>
+<h1>{title}</h1><p id="msg">Checking your sign-in&hellip;</p><div id="signin"></div></main>
 <script nonce="{nonce}">
 (function () {{
   var B = {boot};
@@ -439,7 +457,7 @@ main{{max-width:420px;margin:0 auto}}p{{line-height:1.5}}</style></head><body><m
   s.onload = function () {{
     window.Clerk.load().then(function () {{
       if (!window.Clerk.session) {{
-        say('Sign in to open the staff pages.');
+        say(B.ask);
         window.Clerk.mountSignIn(document.getElementById('signin'), {{forceRedirectUrl: location.href}});
         return;
       }}
@@ -459,14 +477,15 @@ main{{max-width:420px;margin:0 auto}}p{{line-height:1.5}}</style></head><body><m
         f"worker-src 'self' blob:; form-action 'self' {src}; base-uri 'none'; frame-ancestors 'none'"))
 
 
-def staff_session_exchange():
+def staff_session_exchange(so=None, ttl=STAFF_SURFACE_TTL_S, _mac=None):
     """POST <staff origin>/api/biz/v1/crt/staff/session {token}: a Clerk session JWT minted FOR THE STAFF ORIGIN
     (azp == BIZ_STAFF_ORIGIN) becomes the httpOnly staff cookie. A JWT a canvas page got (azp = the tenant
     origin), a JWT without azp, or any request not from the staff origin's own page is refused (R1)."""
-    so = staff_origin()
-    if not so or not is_staff_host():
+    _mac = _mac_for(so, _mac)
+    so = so or staff_origin()
+    if not so or not is_staff_host(so):
         return _fail(404, 'not_found', 'Not found')
-    why = _site_refusal()
+    why = _site_refusal(so)
     if why or request.headers.get('X-JB-Staff-Signin') != '1':
         return _fail(403, 'staff_signin_refused', why or 'Sign in from the staff sign-in page')
     body = request.get_json(silent=True)
@@ -488,7 +507,7 @@ def staff_session_exchange():
         by = 'local:owner'                    # single-user local install: no Clerk, everything is the owner
     resp = jsonify({'ok': True, 'by': by})
     resp.status_code = 200
-    resp.set_cookie(STAFF_COOKIE, mint_staff_session(by), max_age=STAFF_SURFACE_TTL_S, path='/',
+    resp.set_cookie(STAFF_COOKIE, mint_staff_session(by, so, ttl, _mac), max_age=ttl, path='/',
                     secure=True, httponly=True, samesite='Strict')
     return resp
 
@@ -498,6 +517,10 @@ def staff_signout():
         return _fail(404, 'not_found', 'Not found')
     if _site_refusal():
         return _fail(403, 'staff_signin_refused', _site_refusal())
+    return staff_signed_out()
+
+
+def staff_signed_out():
     resp = jsonify({'ok': True})
     resp.delete_cookie(STAFF_COOKIE, path='/', secure=True, httponly=True, samesite='Strict')
     return resp
@@ -771,6 +794,8 @@ def _ws() -> dict:
 @biz_bp.get(f'{API}/health')
 def health():
     out = g.biz_store.health()
+    with g.biz_store._read() as conn:
+        out['zone'] = _rules.zone_report(conn, request.headers.get('X-Time-Zone'))
     if g.biz_sandbox:
         out['sandbox'] = g.biz_sandbox
     return jsonify(out)
@@ -783,16 +808,24 @@ def hub_summary():
     Tenant = this store's (env + meta.tenant); a dev sandbox key gets its sandbox, and its
     read-through sections say they are not shown. Contract: services/biz/hub.py docstring.
     """
-    return jsonify(_hub.summary(g.biz_store, sandbox=g.biz_sandbox))
+    return jsonify(_hub.summary(g.biz_store, sandbox=g.biz_sandbox,
+                                viewer_zone=request.headers.get('X-Time-Zone')))
 
 
 @biz_bp.get(f'{API}/hub/home')
 def hub_home():
     """Company-only projection. The separate SDK summary keeps its read-through contract."""
-    data = _hub.summary(g.biz_store, sandbox=g.biz_sandbox, company_only=True)
+    data = _hub.summary(g.biz_store, sandbox=g.biz_sandbox, company_only=True,
+                        viewer_zone=request.headers.get('X-Time-Zone'))
     if g.biz_role != 'owner' or getattr(g, 'biz_admin', False):
         data['sections']['course'].pop('next', None)
     return jsonify(data)
+
+
+@biz_bp.get(f'{API}/money/balances')
+def money_balances():
+    """What is still owed on each invoice (services/biz/rules.py): the one rule every page reads."""
+    return jsonify(_rules.balances_answer(g.biz_store, viewer_zone=request.headers.get('X-Time-Zone')))
 
 
 @biz_bp.get(f'{API}/spam/checklist')
@@ -1622,10 +1655,11 @@ def create_record(collection):
     body = _body()
     if _read_through(collection):
         rec = _leads.create_lead(g.biz_store, body.get('data'), source=body.get('source'), by=g.biz_by,
-                                 agent=_agent(), sandbox=g.biz_sandbox)
-        return jsonify(rec), 201
-    rec = g.biz_store.create(collection, body.get('data'), source=body.get('source'), **_ws())
-    return jsonify(rec), 201
+                                 agent=_agent(), sandbox=g.biz_sandbox, idem=body.get('idem'))
+    else:
+        rec = g.biz_store.create(collection, body.get('data'), source=body.get('source'), idem=body.get('idem'),
+                                 confirm=[k for k in ('also_paid', 'also_cancelled') if body.get(k) is True], **_ws())
+    return jsonify(rec), 200 if rec.get('replayed') else 201
 
 
 @biz_bp.get(f'{API}/<collection>/<rid>')
@@ -1703,6 +1737,7 @@ _JB_ASSETS = {
     'shell.js': 'application/javascript',
     'feed.js': 'application/javascript',       # the card feed renderer (feed app phase 2 step 3)
     'social-approvals.js': 'application/javascript',   # the post feed: one component, the page and the Hub
+    'social-now.js': 'application/javascript',         # time to post: what a person posts now, what goes out by itself
     'shell.css': 'text/css',
     'sdk.md': 'text/markdown; charset=utf-8',
 }
@@ -1827,6 +1862,19 @@ def social_channels_slice(tenant: str):
         except Exception:
             return 'missing', None, None
     return load_social_channels_slice(db_dir, tenant)
+
+
+def social_channels_checked_at(tenant: str) -> str:
+    """When the accounts in this tenant's slice were last read, or ''. `as_of` is only when the slice was written."""
+    from services.safe_open import Anchored, UnsafePath
+
+    try:
+        db_dir = (current_app.config.get('BIZ_DB_DIR') or os.getenv('BIZ_DB_DIR') or '').strip() \
+            or str(resolve_location(hosted=_hosted())[1])
+        raw = json.loads(Anchored(db_dir, 'feed-inbound/social-channels.json').read_text(encoding='utf-8'))
+        return str(raw.get('read_at') or '') if raw.get('tenant') == tenant else ''
+    except (OSError, ValueError, AttributeError, UnsafePath, SchemaError):
+        return ''
 
 
 def social_connect_url(tenant: str):

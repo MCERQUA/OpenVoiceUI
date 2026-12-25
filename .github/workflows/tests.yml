@@ -7,21 +7,32 @@ on:
     branches: [main, dev]
   workflow_dispatch:
 
-# SEC-056 least privilege: the job only checks out and reads the repo.
+# SEC-056 least privilege: the jobs only check out and read the repo.
 permissions:
   contents: read
 
+# A newer push to a branch or pull request stops the older run of it. Every run on main finishes.
+concurrency:
+  group: tests-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  test:
+  # The suite in parts that run at the same time. tools/ci/split_tests.py decides which test file
+  # runs in which part, from the measured times in tools/ci/test_times.json.
+  part:
+    name: test part ${{ matrix.part }}
     runs-on: ubuntu-latest
-    # 10 min fit the suite before #595 (~1.5 min). #595 added ~600 CRT pack / probe tests: the full run is now
-    # 8.4 min on a fast runner and >10 min on a typical one (main 8001dfe and PR #600 were cancelled at 10:14
-    # with no failure). 30 leaves headroom without hiding a real hang for long.
-    timeout-minutes: 30
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
 
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0   # tests/test_default_pages_keep_own.py reads every shipped version of the pages
 
       - name: Setup Python
         uses: actions/setup-python@v7
@@ -36,4 +47,22 @@ jobs:
           pip install pytest
 
       - name: Run tests
-        run: python -m pytest tests/ --tb=short -q
+        run: |
+          files=$(python tools/ci/split_tests.py list ${{ matrix.part }} ${{ strategy.job-total }})
+          python -m pytest $files --tb=short -q -p tools.ci.split_tests
+
+  # The required check. It runs even when a part failed or was cancelled, because GitHub counts a
+  # skipped required check as passed, and it is green only when every part succeeded.
+  test:
+    name: test
+    if: always()
+    needs: [part]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every part succeeded
+        env:
+          PARTS_RESULT: ${{ needs.part.result }}
+        run: |
+          echo "parts: $PARTS_RESULT"
+          test "$PARTS_RESULT" = success

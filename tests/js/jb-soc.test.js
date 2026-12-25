@@ -91,6 +91,17 @@ const LIST = 'GET /api/biz/v1/soc/posts?view=all';
         }
     });
 
+    await test('a waiting post tells the manager side who approves it, and tells nobody else', () => {
+        const soc = load();
+        const html = (over) => soc.cardHtml(soc.normalizeCard(post(over)), {});
+        const team = { role: 'team', can_approve: false, can_edit: true };
+        assert.ok(html({ view: 'waiting', you: team }).includes('The owner approves this post. You can ask for changes.'));
+        assert.ok(!html().includes('data-jbs-who'), 'the owner has the button, not the sentence');
+        assert.ok(!html({ view: 'waiting', you: { role: 'owner', can_approve: false, can_edit: true } }).includes('data-jbs-who'));
+        assert.ok(!html({ view: 'waiting', you: { role: 'agent', can_approve: false, can_edit: true } }).includes('data-jbs-who'));
+        assert.ok(!html({ view: 'waiting', you: {} }).includes('data-jbs-who'), 'no role from the server: nothing is claimed');
+        ['draft', 'approved', 'published', 'withdrawn'].forEach((st) => assert.ok(!html({ state: st, effective_state: st, view: 'all', you: team }).includes('data-jbs-who'), st));
+    });
     await test('the buttons are the server\'s answer: owner approves, team sends and asks, agent and view-only get none', () => {
         const soc = load();
         const owner = soc.cardHtml(soc.normalizeCard(post()), {});
@@ -427,6 +438,31 @@ const LIST = 'GET /api/biz/v1/soc/posts?view=all';
         assert.ok(w.last().includes('jbs-cal__grid--week'));
     });
 
+    await test('a post line on its day opens that post (same card, same role gating); a scheduler line does not', async () => {
+        const days = { '2026-12-20': [{ id: 'p1', title: 'Winter special', state: 'awaiting_approval', scheduled_at: at(20, 15), platforms: ['facebook'], view: 'needs_me' }] };
+        const run = async (role, extra) => {
+            const w = calWorld({ [LIST]: [200, list([post({ scheduled_at: at(20, 15), you: { role, can_approve: role === 'owner', can_edit: true } })])],
+                [CAL]: [200, calAnswer(days, extra)], [INTEG]: [200, { accounts: [] }] }, { mode: 'calendar' });
+            await w.ctl.load(false);
+            return w;
+        };
+        const cust = await run('owner');
+        const line = /<span class="jbs-ev[^"]*" role="button" tabindex="0" data-jbs-evpick="p1" data-jbs-evday="2026-12-20"[^>]*>/.exec(cust.last());
+        assert.ok(line, 'the line is a focusable button that names its post and its day');
+        assert.ok(/aria-label="Open post: Winter special"/.test(line[0]));
+        assert.ok(!cust.last().includes('data-jbs-card="p1"'), 'nothing is open before the click');
+        cust.ctl.calOpen('2026-12-20', 'p1');
+        assert.ok(cust.last().includes('data-jbs-card="p1"') && cust.last().includes('data-jbs-verb="approve"'), 'the click opens that post\'s card');
+        assert.ok(cust.ctl.state.cal.sel === '2026-12-20' && cust.ctl.state.cal.picked === 'p1');
+        for (const v of ['edit', 'picture', 'share']) assert.ok(!cust.last().includes('data-jbs-verb="' + v + '"'), 'a customer still does not see ' + v);
+        const mgr = await run('team');
+        mgr.ctl.calOpen('2026-12-20', 'p1');
+        assert.ok(mgr.last().includes('data-jbs-verb="edit"') && mgr.last().includes('data-jbs-verb="picture"') && mgr.last().includes('data-jbs-verb="share"'), 'the manager keeps the manager buttons');
+        const sy = await run('owner', { state: 'connected', as_of: at(18, 9), platforms: ['facebook'],
+            items: [{ id: 'z9', platform: 'facebook', channel_id: 'c1', state: 'scheduled', publish_at: at(20, 11), preview: 'Open house', url: 'https://social.example/p/9' }] });
+        assert.ok(sy.last().includes('Open house') && !sy.last().includes('data-jbs-evpick="scheduler:z9"') && !sy.last().includes('data-jbs-evpick="z9"'), 'a scheduler line is not a post to open here');
+    });
+
     await test('not connected and not checked are different things, and nothing is made up', async () => {
         const none = calWorld({ [LIST]: [200, list([])], [CAL]: [200, calAnswer({})], [INTEG]: [200, { connected: false, accounts: [], says: 'No social accounts linked yet.' }] }, { mode: 'calendar' });
         await none.ctl.load(false);
@@ -454,6 +490,19 @@ const LIST = 'GET /api/biz/v1/soc/posts?view=all';
             assert.ok(w.last().includes(words), state);
             assert.ok(!w.last().includes('Ghost'), state + ': nothing is drawn unless the scheduler is connected');
         }
+    });
+
+    await test('an answer that has not come is never stated as one: days, connection and scheduler', async () => {
+        const w = calWorld({ [LIST]: [200, list([])], [CAL]: [200, calAnswer({})], [INTEG]: [200, { accounts: [] }] }, { mode: 'calendar' });
+        const before = w.soc.calendarHtml(w.ctl.state, NOW);
+        for (const words of ['Getting your posts', ', still loading"', 'Checking', 'Looking now.', 'Looking for your scheduler']) assert.ok(before.includes(words), words);
+        for (const words of ['Nothing is planned for this day', ', no posts"', 'We could not check this just now', 'Your scheduler is not connected yet']) assert.ok(!before.includes(words), words);
+        await w.ctl.load(false);
+        for (const words of ['Nothing is planned for this day', ', no posts"', 'Not connected yet', 'Your scheduler is not connected yet']) assert.ok(w.last().includes(words), words);
+        const down = calWorld({ [LIST]: [200, list([])], [CAL]: [500, {}], [INTEG]: [502, {}] }, { mode: 'calendar' });
+        await down.ctl.load(false);
+        for (const words of ['The posts for this day could not be read.', ', not read"', 'Not checked', 'We could not check this just now.', 'We could not read your scheduler just now.']) assert.ok(down.last().includes(words), words);
+        assert.ok(!down.last().includes('Nothing is planned for this day'));
     });
 
     // ── the composer ──────────────────────────────────────────────────────────────────────────────
@@ -1056,6 +1105,42 @@ const LIST = 'GET /api/biz/v1/soc/posts?view=all';
             assert.strictEqual(soc.firstView(n.counts, n.role), role === 'owner' ? 'needs_me' : 'changes');
         });
     }
+
+    await test('a picture that did not go up is offered again, and one tap sends it', async () => {
+        for (const id of ['compose', 'p1']) {
+            let up = false, uploads = 0, attached = 0, click = null;
+            const f = (url) => {
+                if (url === '/api/upload') { uploads++; return resp(200, { url: '/uploads/a.jpg' }); }
+                if (url.endsWith('/media')) attached++;
+                if (url.includes('/integrations')) return resp(200, { accounts: [] });
+                return resp(200, id === 'p1' ? list([post()]) : list([], 'team'));
+            };
+            const soc = load(f);
+            const slots = { head: { innerHTML: '' }, compose: { innerHTML: '' }, body: { innerHTML: '' } };
+            const doc = { getElementById: () => ({}), activeElement: null, hidden: false, addEventListener() {}, removeEventListener() {} };
+            const el = {
+                ownerDocument: doc, classList: { add() {} }, innerHTML: '', getAttribute: () => null, setAttribute() {},
+                querySelector: (s) => slots[(/data-jbs-slot="(\w+)"/.exec(s) || [])[1]] || null,
+                querySelectorAll: () => [], contains: () => true,
+                addEventListener: (type, fn) => { if (type === 'click') click = fn; },
+            };
+            // 413: upload() does not wait and retry it by itself, so it fails at once
+            const refused = (url, o) => (url === '/api/upload' && !up ? (uploads++, resp(413, { error: 'too large' })) : f(url, o));
+            const real = soc.mount(el, { backend: soc.socBackend(refused) });
+            await real.load(false);
+            const file = { name: 'a.jpg', type: 'image/jpeg' };
+            if (id === 'compose') { await real.openCompose(''); await real.upload(file); } else await real.replacePicture('p1', file);
+            const where = id === 'compose' ? slots.compose : slots.body;
+            assert.ok(where.innerHTML.includes('data-jbs-retry="' + id + '"'), id + ': no button');
+            up = true;
+            const button = { dataset: { jbsRetry: id } };
+            await click({ target: { closest: (sel) => (sel.split(',').includes('[data-jbs-retry]') ? button : null) }, preventDefault() {} });
+            assert.strictEqual(uploads, 2, id + ': the tap sent nothing');
+            if (id === 'compose') assert.strictEqual(real.state.compose.media && real.state.compose.media.url, '/uploads/a.jpg');
+            else assert.strictEqual(attached, 1, 'the picture was not put on the post');
+            assert.ok(!where.innerHTML.includes('data-jbs-retry'), id + ': the button stayed');
+        }
+    });
 
     const failed = results.filter((r) => !r[1]);
     console.log('\n' + (results.length - failed.length) + '/' + results.length + ' passed');

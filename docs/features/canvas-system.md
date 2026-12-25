@@ -179,6 +179,8 @@ Restoring a version is a safe operation:
 
 OpenVoiceUI ships with a set of default pages in the `default-pages/` directory. These are copied into each user's canvas pages on first setup.
 
+At each start the app also updates a page when the shipped copy has a new `<!-- openvoiceui-version: X -->` stamp, unless the installed copy carries its own changes (for example a desktop the agent arranged). Such a page stays; the platform admin can list them at `GET /api/admin/default-pages/kept`. After going back to an older version of the app, unchanged pages from the newer one also stay: the older app does not know them. The app knows its own versions from `default-pages/.shipped.json`: after changing a page, run `python3 tools/write_shipped_pages.py` and commit the list with it.
+
 | Page | Description |
 |------|-------------|
 | `desktop.html` | The main desktop surface with draggable app icons, recycle bin, and dynamic page discovery |
@@ -220,6 +222,8 @@ When serving `.html` files, the server injects several helpers automatically:
 - **`nav(page)`:** Navigate to another canvas page from within a page. Calls `window.parent.postMessage()`.
 - **`speak(text)`:** Send text to the voice agent from within a page.
 - **`authFetch(url, opts)`:** A `fetch()` wrapper that automatically attaches the Clerk JWT token. Use this instead of raw `fetch()` for any `/api/*` calls that require authentication.
+
+These work between the app and its own pages only. An outside website shown in the canvas gets no token, and what it asks for (navigate, speak, open a URL, close the canvas) is ignored.
 
 ### Server API Access
 

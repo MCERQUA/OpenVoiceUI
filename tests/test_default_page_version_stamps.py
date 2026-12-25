@@ -2,9 +2,10 @@
 
 WHY THIS EXISTS
 ===============
-server.py seeds default-pages/ into each install's canvas-pages/ on boot, but it only copies a
-page OVER an existing copy when the page carries an `<!-- openvoiceui-version: X -->` stamp in
-its first 5 lines and X differs from the copy's. An unstamped page is seeded once, at install,
+The app seeds default-pages/ into each install's canvas-pages/ on boot (services/default_pages.py),
+but it only copies a page OVER an existing copy when the page carries an
+`<!-- openvoiceui-version: X -->` stamp in its first 5 lines and X differs from the copy's (and the
+copy is a shipped version, see tests/test_default_pages_keep_own.py). An unstamped page is seeded once, at install,
 and never again.
 
 PR #586 shipped the sliced upload for phone videos over Cloudflare's 100 MB edge cap: the server
@@ -18,7 +19,8 @@ client-made upload_id with no start step, which the merged server answers with
 
 So: any default page that talks to the sliced-upload routes must carry a stamp the seeder can
 read, and every stamp must sit where the seeder looks for it (server.py reads only the first
-5 lines; a stamp further down is invisible to it).
+5 lines; a stamp further down is invisible to it). The same goes for every page that takes the
+sign-in pass with a listener of its own (2026-12-24): a change there must reach the installs.
 """
 from __future__ import annotations
 
@@ -28,14 +30,17 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 PAGES_DIR = ROOT / 'default-pages'
 
-# Mirrors server.py's _VERSION_RE and _extract_page_version(max_lines=5);
-# test_reader_matches_server_py keeps the two in step.
+# Mirrors VERSION_RE and extract_version(max_lines=5) of services/default_pages.py;
+# test_reader_matches_the_seeder keeps the two in step.
 VERSION_RE = re.compile(r'<!--\s*openvoiceui-version:\s*(\S+)\s*-->')
 MAX_LINES = 5
 
-# Pages whose behaviour depends on server routes added after many installs were seeded.
-# A page that calls any of these must be re-seedable.
-NEEDS_RESEED_MARKERS = ('/api/upload/chunk',)
+# A page that holds any of these must be re-seedable: its behaviour depends on server routes added
+# after many installs were seeded, or it takes the sign-in pass itself.
+NEEDS_RESEED_MARKERS = {
+    '/api/upload/chunk': 'calls a sliced-upload route',
+    "'auth-token'": 'takes the sign-in pass with a listener of its own',
+}
 
 
 def seeder_version(text: str) -> str | None:
@@ -52,9 +57,10 @@ def stamp_problems(name: str, text: str) -> list[str]:
     if has_stamp_anywhere and seeder_version(text) is None:
         problems.append(f'{name}: openvoiceui-version stamp is below line {MAX_LINES}; '
                         'server.py never sees it, so the page is never re-seeded')
-    if any(m in text for m in NEEDS_RESEED_MARKERS) and seeder_version(text) is None:
-        problems.append(f'{name}: calls a sliced-upload route but has no openvoiceui-version '
-                        f'stamp in its first {MAX_LINES} lines; existing installs keep their old copy')
+    for marker, what in NEEDS_RESEED_MARKERS.items():
+        if marker in text and seeder_version(text) is None:
+            problems.append(f'{name}: {what} but has no openvoiceui-version '
+                            f'stamp in its first {MAX_LINES} lines; existing installs keep their old copy')
     return problems
 
 
@@ -64,11 +70,11 @@ def _pages():
     return pages
 
 
-def test_reader_matches_server_py():
-    src = (ROOT / 'server.py').read_text(encoding='utf-8')
-    assert VERSION_RE.pattern in src, 'server.py _VERSION_RE changed; update VERSION_RE here'
-    assert re.search(r'def _extract_page_version\(path, max_lines=5\)', src), \
-        'server.py _extract_page_version max_lines changed; update MAX_LINES here'
+def test_reader_matches_the_seeder():
+    src = (ROOT / 'services' / 'default_pages.py').read_text(encoding='utf-8')
+    assert VERSION_RE.pattern in src, 'services/default_pages.py VERSION_RE changed; update VERSION_RE here'
+    assert re.search(r'def extract_version\(path: Anchored, max_lines: int = 5\)', src), \
+        'services/default_pages.py extract_version max_lines changed; update MAX_LINES here'
 
 
 def test_every_default_page_is_reseedable_when_it_must_be():
@@ -82,11 +88,23 @@ def test_uploader_page_is_stamped():
     assert seeder_version(text)
 
 
+def test_pages_that_take_the_pass_themselves_are_stamped():
+    pages = {p.name: seeder_version(p.read_text(encoding='utf-8')) for p in _pages()
+             if "'auth-token'" in p.read_text(encoding='utf-8')}
+    assert {'bulk-image-uploader.html', 'camera-capture.html', 'chatgpt-import.html', 'website-setup.html'} <= set(pages)
+    assert all(pages.values()), pages
+
+
 # ---- negative controls: the check must fire on the shapes it exists to catch ----
 
 def test_check_fires_on_unstamped_chunk_page():
     page = "<!DOCTYPE html>\n<html>\n<script>xhr.open('POST','/api/upload/chunk/start')</script>\n</html>\n"
     assert stamp_problems('x.html', page), 'an unstamped sliced-upload page must be flagged'
+
+
+def test_check_fires_on_an_unstamped_page_that_takes_the_pass():
+    page = "<!DOCTYPE html>\n<html>\n<script>if (e.data.type === 'auth-token') pass = e.data.token</script>\n</html>\n"
+    assert stamp_problems('x.html', page), 'an unstamped page that takes the pass itself must be flagged'
 
 
 def test_check_fires_on_stamp_below_the_seeder_window():

@@ -214,21 +214,63 @@ class TestMemoryUsage:
 # ---------------------------------------------------------------------------
 
 class TestSQLiteWAL:
-    """Verify SQLite WAL mode is enabled (required for concurrent access)."""
+    """Verify SQLite WAL mode is enabled (required for concurrent access).
 
-    def test_wal_mode_enabled(self):
-        """usage.db must be in WAL journal mode."""
+    Tested on a fresh file under ``tmp_path``, never on
+    ``runtime/usage.db``: that file's mode depends on whichever code first
+    created it in the shared test process, so checking it at runtime is
+    order-dependent.  The pool's behaviour on its own file is not.
+    """
+
+    @staticmethod
+    def _journal_mode(db_path) -> str:
+        """journal_mode as seen by a second, plain connection."""
         import sqlite3
-        import os
-        db_path = os.path.join(
-            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-            "runtime", "usage.db"
-        )
-        if not os.path.exists(db_path):
-            pytest.skip("usage.db not found")
-        conn = sqlite3.connect(db_path)
-        row = conn.execute("PRAGMA journal_mode;").fetchone()
-        conn.close()
-        assert row[0] == "wal", (
-            f"usage.db journal_mode is '{row[0]}', expected 'wal' (P1-T5 WAL fix)"
-        )
+
+        conn = sqlite3.connect(str(db_path))
+        try:
+            return conn.execute("PRAGMA journal_mode").fetchone()[0]
+        finally:
+            conn.close()
+
+    def test_wal_mode_enabled(self, tmp_path):
+        """A SQLitePool on a fresh file leaves that file in WAL mode."""
+        from services.db_pool import SQLitePool
+
+        db_path = tmp_path / "usage.db"
+        assert not db_path.exists()
+        pool = SQLitePool(str(db_path), pool_size=3)
+        try:
+            assert db_path.exists()
+            # A second, plain connection must see WAL, not just the pool's.
+            assert self._journal_mode(db_path) == "wal", (
+                "usage.db journal_mode is not 'wal' (P1-T5 WAL fix)"
+            )
+        finally:
+            pool.close()
+        # Closing every pool connection must not drop the file back.
+        assert self._journal_mode(db_path) == "wal"
+
+    def test_wal_mode_converts_delete_mode_file(self, tmp_path):
+        """A SQLitePool turns a file already made in 'delete' mode to WAL."""
+        import sqlite3
+
+        from services.db_pool import SQLitePool
+
+        db_path = tmp_path / "usage.db"
+        conn = sqlite3.connect(str(db_path))
+        try:
+            conn.execute("CREATE TABLE IF NOT EXISTS probe (x INTEGER)")
+            conn.commit()
+            assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "delete"
+        finally:
+            conn.close()
+
+        pool = SQLitePool(str(db_path), pool_size=2)
+        try:
+            assert self._journal_mode(db_path) == "wal", (
+                "usage.db journal_mode is not 'wal' after SQLitePool (P1-T5 WAL fix)"
+            )
+        finally:
+            pool.close()
+        assert self._journal_mode(db_path) == "wal"

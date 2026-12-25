@@ -1,27 +1,29 @@
 /**
  * MusicDance — live music-reactive choreography & sing-along lyric-sync for the 3D JamBot character.
  *
- * Loaded only when the "AI Eyes Character" face is active (imported by src/face/mascot/engine.js).
+ * Loaded only when the "JamBot" face is active (imported by src/face/mascot/engine.js).
  * Reads:
  *   - window.__musicTelemetry (populated each frame by VisualizerModule in app.js when music plays)
  *   - window.musicPlayer (fallback track metadata + audio clock)
  *   - /api/canvas/data/singalong/lyrics-<slug>.json (cached word-level timings from the Sing Along system;
  *     falls back to estimated timings from track metadata lyrics; never calls paid /api/suno endpoints)
  *
+ *   - /api/canvas/data/song-cues/cues-<slug>.json (the song's cue sheet: beats, sections, energy, leading instrument)
+ *
  * Drives:
- *   - Motion-captured full-body dances (clips dance_hiphop / dance_groove / dance_goofy in jambot-mascot.glb, see
- *     NOTICE-mocap.md): the song style picks the clip, the detected tempo sets its playback speed inside a natural range,
- *     and the layer blends in and out of the idle pose, between dances and across the loop point. While one plays the
- *     procedural body layers below are faded out, so the captured movement is never overlaid with a second pelvis sway.
- *     When the clip is missing or does not fit the frame the procedural layers below run exactly as before.
- *   - Tempo- and style-matched procedural dance & performance layers (hip-hop intro head-bob + foot-tap,
- *     slow/mid guitar playing + singing, energetic dance grooves, chill sway) plus authored flourishes
- *     (air_guitar, spin, finger_guns, proud, tie_flip, juggle, weight_shift).
+ *   - What he does while someone sings or raps: perform.js plans gestures for the words and lands them on their timings.
+ *   - What he does to the rest of the music: song-context.js says where in the song we are, choreo.js picks and performs the move (this.pose),
+ *     and the recorded full-body dances (dances.js CLIPS, from jambot-dances.glb, see NOTICE-dances.md) are asked from the engine
+ *     when the director features one. This file listens: telemetry, style, tempo, lyrics, the singing mouth.
  *   - window.__mascotSingAmp (0..0.92), read by WaveformModule when the AI is NOT speaking so JamBot's
  *     monitor waveform mouth sings cleanly in time with the song's words and immediately yields to speech.
  */
 
-const DEG = Math.PI / 180;
+import { SongContext } from './song-context.js?v=2';
+import { Choreo, feelOf } from './choreo.js?v=10';
+import { Performer } from './perform.js?v=13';
+import { CLIPS, dancesFor, tempoOf } from './dances.js?v=2';
+
 
 const STYLE_PATTERNS = {
   guitar: /\b(guitar|acoustic|rock|country|folk|blues|ballad|indie|metal|punk|grunge|americana|bluegrass|strum|banjo|alt[-\s]?rock|singer[-\s]?songwriter|unplugged)\b/i,
@@ -31,31 +33,6 @@ const STYLE_PATTERNS = {
 };
 
 const SLOW_HINTS = /\b(slow|ballad|acoustic|soft|gentle|tender|mellow|quiet|unplugged|soulful|lullaby|chill|downtempo)\b/i;
-
-/** Which captured dance(s) a song style uses (guitar keeps the air_guitar clip + strumming layer; no captured dance). */
-const CAPTURE_BY_STYLE = { hiphop: ['dance_hiphop'], dance: ['dance_groove', 'dance_goofy'], chill: ['dance_groove'], guitar: [] };
-/** Step cadence of each recording, steps per minute (counted from the foot lifts of the clip). The takes are free dances with no
- *  beat grid, so this is the speed at which they read as natural, not a tempo they were played at. */
-const CAPTURE_BPM = { dance_groove: 100, dance_hiphop: 100, dance_goofy: 110 };
-/** natural playback range: faster looks frantic, slower looks like slow motion */
-const CAPTURE_RATE = { min: 0.8, max: 1.3 };
-const CAPTURE_RATE_CHILL = { min: 0.75, max: 1.0 };
-
-/**
- * Playback speed of a captured dance for a song at `bpm`: the song's tempo is folded to the octave (x0.5, x1, x2) whose speed
- * is closest to the recording's own cadence, then kept inside the natural range.
- */
-export function captureRate(clip, bpm, style) {
-  const nominal = CAPTURE_BPM[clip] || 100;
-  const b = clamp(Number(bpm) || nominal, 50, 200);
-  let best = 1, bestErr = Infinity;
-  for (const m of [0.5, 1, 2]) {
-    const err = Math.abs(Math.log((b * m) / nominal));
-    if (err < bestErr) { bestErr = err; best = (b * m) / nominal; }
-  }
-  const r = style === 'chill' ? CAPTURE_RATE_CHILL : CAPTURE_RATE;
-  return clamp(best, r.min, r.max);
-}
 
 /** Exact same slug rule as default-pages/sing-along.html */
 export function slugifyTrack(filename) {
@@ -303,11 +280,17 @@ export function sampleLyricState(track, sec, duration) {
   return { phase: 'instrumental', wordActive: false, word: '', wordProgress: 0, wordId: -1, lineText: '', section: '', singAmp: 0 };
 }
 
+const VOICE = { mid: 0 };
 function clamp(v, lo, hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
 /**
  * Main controller owned by engine.js mount().
  */
+/** measured on a rapped verse: the hands land on their words as well as standing still, and the hips still travel 14 to 24 cm */
+const CALM = 0.75;
+/** the clock of the song runs this much ahead for the body (s): a movement takes that long to arrive. What has to be ON the beat (a clap, a snap) takes it off again */
+const AHEAD = 0.07;
+
 export class MusicDance {
   constructor() {
     this.overrideStyle = 'auto';
@@ -323,7 +306,7 @@ export class MusicDance {
     this.beatPulse = 0;        // sharp 1->0 impulse per beat
     this.wordPulse = 0;        // sharp 1->0 impulse per word onset
     this.lastWordId = -1;
-    this.singAmp = 0;
+    this.singAmp = 0; this.midHi = 0; this.midLo = 0; this.singer = false;
     this.currentWord = '';
     this.currentLine = '';
     this.lyricSource = 'none';
@@ -333,13 +316,15 @@ export class MusicDance {
     this.audioAvg = { subBass: 0, fullBass: 0, lowMid: 0, mid: 0, highMid: 0, energy: 0, bpm: 104, samples: 0 };
     this.pendingAudioStyle = '';
     this.pendingStyleTime = 0;
-    this.nextFlairAt = 0;
-    this.guitarClipActive = false;
     this.lastTrackTime = 0;
-    this.lastFlair = '';
     this.time = 0;
     this.capture = '';         // captured dance clip the layer currently asks for ('' = none)
     this.captureRate = 1;
+    this.refusedAt = {};
+    this.song = new SongContext();
+    this.choreo = new Choreo();
+    this.performer = this.choreo.perf = new Performer();   // who sings: gestures on the words
+    this.pose = null;          // the eased Pose of this frame (engine.js puts it on the body)
   }
 
   setStyleOverride(style) {
@@ -362,7 +347,8 @@ export class MusicDance {
     this.audioAvg = { subBass: 0, fullBass: 0, lowMid: 0, mid: 0, highMid: 0, energy: 0, bpm: 104, samples: 0 };
     this.pendingAudioStyle = '';
     this.pendingStyleTime = 0;
-    this.guitarClipActive = false;
+    this.song.reset();
+    this._loadCues(filename);
 
     if (!key) return;
     if (this.lyricCache.has(key)) {
@@ -402,6 +388,22 @@ export class MusicDance {
         } catch (_) { /* ignore missing cache */ }
       }
       if (!this.lyricCache.has(myKey)) this.lyricCache.set(myKey, this.lyricTrack);
+    })();
+  }
+
+  /** The song's cue sheet, when there is one (404 = none: the live sound and the lyrics carry on alone). */
+  _loadCues(filename) {
+    const slug = slugifyTrack(filename), key = this.trackKey;
+    if (!slug || typeof fetch !== 'function') return;
+    (async () => {
+      for (const s of slug.toLowerCase() === slug ? [slug] : [slug, slug.toLowerCase()]) {
+        try {
+          const r = await fetch(`/api/canvas/data/song-cues/cues-${encodeURIComponent(s)}.json`, { cache: 'no-cache' });
+          if (!r.ok) continue;
+          const j = await r.json();
+          if (this.trackKey === key && this.song.setCues(j)) return;
+        } catch (_) { /* no cue sheet */ }
+      }
     })();
   }
 
@@ -457,24 +459,22 @@ export class MusicDance {
     // Smooth blend weight in/out so transitions to/from speech or stop are never jerky
     const targetW = wantActive ? 1 : 0;
     const rate = wantActive ? 5.5 : 8.5;
-    this.danceW += (targetW - this.danceW) * Math.min(1, dt * rate);
+    this.danceW += Math.max(-4 * dt, (targetW - this.danceW) * Math.min(1, dt * rate));      // raised arms come down, they do not drop in one frame
     if (this.danceW < 0.004 && !wantActive) this.danceW = 0;
 
     if (!tel || !tel.active) {
-      this._driveCapture(rig, null);
+      this._driveCapture(rig, false);
       this.phase = 'idle';
       this.singAmp = 0;
       this.currentWord = '';
       this.currentLine = '';
-      this.guitarClipActive = false;
       this._publishMouth(0);
       return;
     }
 
     // Track change -> load sing-along lyrics
-    if (tel.track && tel.track !== this.trackKey) {
-      this._loadLyrics(tel.track, tel.meta);
-      this.nextFlairAt = this.time + 7;
+    if ((tel.track || '') !== this.trackKey) {      // (no name = an unknown song: nothing of the previous one may stay)
+      this._loadLyrics(tel.track || '', tel.meta);
     }
 
     // Smooth audio feature averages for unknown-genre classification
@@ -551,308 +551,51 @@ export class MusicDance {
     } else {
       let targetSing = lyr.singAmp;
       // When no lyric timings exist at all on a vocal-mid guitar/chill track after intro, give a gentle subtle hum only on high mid peaks
-      if (this.lyricSource === 'none' && this.phase !== 'intro' && this.style === 'guitar' && tel.mid > 0.38) {
+      if (this.lyricSource === 'none' && !this.song.cues && this.phase !== 'intro' && this.style === 'guitar' && tel.mid > 0.38) {
         targetSing = clamp((tel.mid - 0.32) * 0.85, 0, 0.42);
       }
+      // a song with a singer but without word times: the mouth follows the rise and fall of the voice's range, closed in solos
+      const own = this.song.cues && this.song.cues.instruments; this.singer = this.lyricSource === 'none' && !!own && own.vocals > 0.4;
+      const m = Number(tel.mid) || 0; this.midHi = Math.max(m, this.midHi + (m - this.midHi) * Math.min(1, dt * 0.9)); this.midLo = Math.min(m, this.midLo + (m - this.midLo) * Math.min(1, dt * 0.9));
+      if (this.singer) { const x = this.midHi - this.midLo > 0.03 ? (m - this.midLo) / (this.midHi - this.midLo) : 0; const nw = this.song.now, noVoice = nw.lead || (nw.section >= 0 && /^(solo|instrumental|breakdown)$/.test(nw.kind)); targetSing = this.phase !== 'instrumental' || noVoice || m < 0.08 ? 0 : x > 0.3 ? 0.2 + 0.7 * x : 0.1; }
       this.singAmp += (targetSing - this.singAmp) * Math.min(1, dt * 16);
       this._publishMouth(this.singAmp > 0.03 ? this.singAmp : 0);
     }
 
-    // Captured full-body dance (released while the voice is busy)
-    this._driveCapture(rig, wantActive ? tel : null);
-
-    // Authored clip orchestration (only when dance is active and voice is idle)
-    if (wantActive && rig) {
-      this._driveClips(rig, tel);
-    }
+    // where are we in the song -> what does he do
+    const cues = this.song.cues, N = this.song.step(dt, tel, lyr, { beat: this.beatPhase, bpm: this.bpm, energy: this.audioAvg.energy }, AHEAD);
+    if (N.exact) this.bpm = N.tempo;
+    const feel = this.overrideStyle !== 'auto' ? feelOf(this.style, '', this.slow) : feelOf(this.style, this.styleSource === 'override' ? '' : cues && cues.style, this.slow);
+    const can = (n) => !!rig && typeof rig.setCapture === 'function' && rig.has(n) && rig.fits(n) && wantActive && this.time - (this.refusedAt[n] === undefined ? -99 : this.refusedAt[n]) > 5;
+    // the words' performer. Its style is only what is known about the song (sheet, metadata, a choice by hand), never the live guess: the plan must not change while he performs
+    const known = this.overrideStyle !== 'auto' ? this.overrideStyle : (cues && cues.style) || (this.styleSource === 'meta' ? this.style : '');
+    const perf = this.performer; perf.setSong(this.lyricTrack, cues, known); VOICE.mid = tel.mid; perf.step(dt, N, VOICE);
+    this.pose = this.choreo.step(dt, N, { perf, feel, ahead: N.exact ? AHEAD : 0, slow: this.slow, soft: this.slow || feel === 'ballad' || feel === 'chill', word: this.wordPulse, amp: this.singAmp, canCapture: can,
+      dances: (under) => dancesFor(feel, N.energy, this.bpm, this.style, under), capBeats: (n) => CLIPS[n] ? CLIPS[n].beats / tempoOf(n, this.bpm, this.style).fold : 16, capW: rig && rig.cap ? rig.cap.e : 0 });
+    this.feel = feel;
+    this._driveCapture(rig, wantActive, N);
+    // let go as slowly as the dance itself fades, or the bend it holds back would come out in one frame
+    const calm = this.capture ? CALM * this.choreo.pw : 0, was = this._calm || 0; this._calm = was + clamp(calm - was, -dt * 1.3, dt * 1.3);
   }
 
-  /** Ask the rig for the captured dance that fits this song, or release the layer (tel null). */
-  _driveCapture(rig, tel) {
+  /** while the hands perform the words over a recorded dance: how much the trunk holds still */
+  get calm() { return this._calm || 0; }
+
+  /** what his hands have to touch at this moment (contact.js), or null */
+  get touch() { return this.choreo.touch; }
+
+  /** Ask the rig for the recorded dance the director features, or release the layer. */
+  _driveCapture(rig, on, N) {
+    const want = on ? this.choreo.capture : '';
     if (!rig || typeof rig.setCapture !== 'function') { this.capture = ''; return; }
-    let want = '';
-    if (tel) {
-      const list = CAPTURE_BY_STYLE[this.style] || [];
-      want = list[0] || '';
-      if (list.length > 1) {
-        // pop / EDM: the playful dance when the track is fast and loud, the groove otherwise (sticks until the song changes pace)
-        const hot = this.bpm >= 112 && (this.audioAvg.energy || 0) >= 0.5;
-        const cold = this.bpm < 104 || (this.audioAvg.energy || 0) < 0.4;
-        if (hot) this.captureHot = true; else if (cold) this.captureHot = false;
-        want = this.captureHot ? list[1] : list[0];
-      }
-    }
-    const rate = want ? captureRate(want, this.bpm, this.style) : 1;
-    // no captured dance for this style, a missing clip, or a frame it does not fit: the procedural layers carry the dance
-    this.capture = rig.setCapture(want, rate) ? want : '';
+    const { rate, fold } = want ? tempoOf(want, this.bpm, this.style) : { rate: 1, fold: 1 };
+    this.capture = rig.setCapture(want, rate, CLIPS[want] ? { pos: (N.beat - N.down) * fold, bpm: CLIPS[want].bpm } : null) ? want : '';
+    if (want && !this.capture) this.refusedAt[want] = this.time;      // the clip cannot play now: the director picks a move of his own
     this.captureRate = rate;
   }
 
   _publishMouth(val) {
     if (typeof window !== 'undefined') window.__mascotSingAmp = val;
-  }
-
-  _driveClips(rig, tel) {
-    const os = rig.oneShot;
-    const osName = os ? os.getClip().name : '';
-
-    // Guitar style: weave the real air_guitar clip smoothly time-scaled to song tempo!
-    if (this.style === 'guitar' && rig.has('air_guitar') && rig.fits('air_guitar')) {
-      const wantGuitarClip = this.phase !== 'intro' || tel.currentTime > 3.0;
-      if (wantGuitarClip) {
-        if (osName === 'air_guitar') {
-          // Tempo-match playback speed smoothly (slow ballad ~0.62x, mid ~0.88x, rock ~1.18x)
-          const targetRate = clamp((this.bpm / 105) * (this.slow ? 0.78 : 1.0), 0.58, 1.25);
-          os.timeScale += (targetRate - os.timeScale) * 0.08;
-          this.guitarClipActive = true;
-          return;
-        }
-        if (!os && this.time >= this.nextFlairAt - 2.0) {
-          const dur = rig.play(['air_guitar']);
-          if (dur > 0) {
-            this.guitarClipActive = true;
-            this.nextFlairAt = this.time + dur + (this.slow ? 2.5 : 1.4);
-          }
-          return;
-        }
-      }
-    } else {
-      this.guitarClipActive = false;
-    }
-
-    // A captured dance already fills the body with movement; a flourish would cross-fade the planted feet into another stance
-    // (foot skating), so none start by themselves while it plays (a click or a voice turn still plays its own clip).
-    if (this.capture) return;
-
-    // Occasional high-energy / chorus flourishes (never during intro head-bob!)
-    if (this.phase === 'intro' || os || this.time < this.nextFlairAt) return;
-    const isChorus = /chorus|hook|drop/i.test(this.currentLine || '') || tel.energy > 0.48;
-    if (!isChorus && tel.energy < 0.36) return;
-
-    let pool;
-    if (this.style === 'hiphop') pool = ['finger_guns', 'proud', 'tie_flip', 'weight_shift'];
-    else if (this.style === 'dance') pool = ['spin', 'juggle', 'proud', 'finger_guns', 'laugh'];
-    else if (this.style === 'guitar') pool = ['proud', 'weight_shift'];
-    else pool = ['weight_shift'];
-
-    const avail = pool.filter((c) => rig.has(c) && rig.fits(c) && c !== this.lastFlair);
-    if (!avail.length) return;
-    const pick = avail[Math.floor(Math.random() * avail.length)];
-    const dur = rig.play([pick], { dur: 2.6 });
-    if (dur > 0) {
-      this.lastFlair = pick;
-      this.nextFlairAt = this.time + dur + (this.style === 'dance' ? 7 : 10) + Math.random() * 5;
-    }
-  }
-
-  /**
-   * Apply procedural dance / head-bob / foot-tap / guitar-strum / singing pose layer on top of rig bones.
-   * Called in rig.update() right after the idle alive layer and before clearHead()/floorStep().
-   */
-  applyPose(rig, X, Y, Z) {
-    const w = this.danceW;
-    if (w <= 0.004) return;
-    const B = rig.bones;
-    if (!B) return;
-
-    // Reduce procedural arm/torso override slightly while an authored flourish clip is playing
-    const osName = rig.oneShot ? rig.oneShot.getClip().name : '';
-    const authoredArms = osName && osName !== 'idle_breathe' && osName !== 'talk_idle' && osName !== 'weight_shift';
-    let armW = authoredArms ? w * 0.18 : w;
-    let bodyW = authoredArms && osName === 'spin' ? w * 0.2 : w;
-    // A captured dance owns the whole body: fade the procedural body / arm layers out with it (no second pelvis sway on top);
-    // only the singing head lift below stays. It fades back in as the layer is released (style change, voice turn, music stopped).
-    const capW = clamp(rig.cap ? rig.cap.e : 0, 0, 1);     // follows the layer's own fade, also while it is being released
-    if (capW > 0) {
-      armW *= 1 - capW; bodyW *= 1 - capW;
-      const sing = this.phase === 'singing' && this.singAmp > 0.06 ? (0.35 + this.singAmp * 0.65) : 0;
-      if (sing > 0) rig.rot(B.Head, X, -sing * 3.5 * DEG * w * capW);
-      if (capW >= 0.999) return;
-    }
-
-    const p = this.beatPhase;
-    const beatSin = Math.sin(p * Math.PI * 2);
-    const halfSin = Math.sin(p * Math.PI);       // 2-beat cycle (left/right sway)
-    const doubleSin = Math.sin(p * Math.PI * 4); // eighth-note strum / bounce
-    // Sharp tap curve: 0 on beat, rises to 1 on the "&" upbeat, snaps back to 0 on the beat
-    const tapLift = Math.pow(Math.max(0, Math.sin((p - 0.15) * Math.PI * 2)), 1.6);
-    // Sharp head-bob down on the beat (0..1 peaking right on beat + beatPulse boost)
-    const bobDown = Math.pow(Math.max(0, Math.cos(p * Math.PI * 2)), 2.2) * 0.72 + this.beatPulse * 0.38;
-
-    const e = clamp(this.audioAvg.energy || 0.35, 0.18, 0.9);
-    const intro = this.phase === 'intro';
-    const singing = this.phase === 'singing' && this.singAmp > 0.06;
-    const singLift = singing ? (0.35 + this.singAmp * 0.65) : 0;
-
-    if (this.style === 'hiphop') {
-      // ── HIP-HOP: Intro = cool head-bob + rhythmic foot-tap; Verse/Chorus = full bounce + MC hand chops ──
-      const intensity = intro ? 0.55 : (0.85 + e * 0.35);
-
-      // Crisp beat-locked head bob (chin drops DOWN on beat via +X)
-      const headBob = bobDown * (intro ? 11.5 : 13.5) * DEG * bodyW;
-      const headSway = halfSin * (intro ? 4.5 : 7.0) * DEG * bodyW;
-      rig.rot(B.Neck, X, headBob * 0.42);
-      rig.rot(B.Head, X, headBob * 0.58 - singLift * 4.5 * DEG * bodyW);
-      rig.rot(B.Head, Z, headSway * 0.7);
-      rig.rot(B.Head, Y, halfSin * 4.0 * DEG * bodyW);
-
-      // Rhythmic right foot tap (toes lift on "&", tap down on the beat!)
-      const footTap = tapLift * (intro ? 16 : 19) * DEG * bodyW;
-      rig.rot(B.RightFoot, X, -footTap * 0.72);
-      rig.rot(B.RightToeBase, X, -footTap * 0.38);
-      // Subtle knee micro-bounce synchronized with beat
-      const kneeDip = bobDown * (intro ? 5.5 : 10.5) * DEG * bodyW * intensity;
-      rig.rot(B.LeftUpLeg, X, -kneeDip);
-      rig.rot(B.LeftLeg, X, kneeDip * 1.9);
-      rig.rot(B.LeftFoot, X, -kneeDip * 0.9);
-      rig.rot(B.RightUpLeg, X, -kneeDip * 0.7);
-      rig.rot(B.RightLeg, X, kneeDip * 1.35);
-
-      // Hip sway + torso groove
-      rig.rot(B.Hips, Z, halfSin * (intro ? 2.8 : 5.5) * DEG * bodyW);
-      rig.rot(B.Spine1, Z, -halfSin * (intro ? 1.8 : 3.2) * DEG * bodyW);
-      rig.rot(B.Spine2, X, bobDown * (intro ? 3.5 : 6.2) * DEG * bodyW);
-
-      // Alternating shoulder drops
-      rig.rot(B.LeftShoulder, Z, halfSin * (intro ? 3.5 : 7.5) * DEG * armW);
-      rig.rot(B.RightShoulder, Z, halfSin * (intro ? 3.5 : 7.5) * DEG * armW);
-
-      if (intro) {
-        // Cool relaxed intro stance: arms casually bent with subtle groove pulse
-        rig.rot(B.LeftArm, X, -10 * DEG * armW);
-        rig.rot(B.LeftForeArm, X, -24 * DEG * armW);
-        rig.rot(B.RightArm, X, -12 * DEG * armW);
-        rig.rot(B.RightForeArm, X, -(26 + bobDown * 8) * DEG * armW);
-      } else {
-        // Full verse/chorus MC groove: right hand pumps on beats/syllables, left hand counter-grooves
-        const mcPump = (bobDown * 0.65 + this.wordPulse * 0.55) * 18;
-        rig.rot(B.RightArm, X, -(24 + bobDown * 8) * DEG * armW);
-        rig.rot(B.RightArm, Z, -8 * DEG * armW);
-        rig.rot(B.RightForeArm, X, -(46 + mcPump) * DEG * armW);
-        rig.rot(B.RightHand, X, (bobDown * 12 - this.wordPulse * 10) * DEG * armW);
-
-        rig.rot(B.LeftArm, X, -(14 + Math.max(0, -halfSin) * 10) * DEG * armW);
-        rig.rot(B.LeftArm, Z, 6 * DEG * armW);
-        rig.rot(B.LeftForeArm, X, -(32 + Math.max(0, -beatSin) * 14) * DEG * armW);
-      }
-
-    } else if (this.style === 'guitar') {
-      // ── GUITAR: Slow/Mid Guitar Playing + Soulful Singing ──
-      const slowScale = this.slow ? 0.78 : 1.08;
-      const strumWave = this.slow ? beatSin : doubleSin;
-
-      // Soulful side-to-side body sway + gentle knee pulse
-      rig.rot(B.Hips, Z, halfSin * 5.2 * DEG * bodyW * slowScale);
-      rig.rot(B.Hips, Y, halfSin * 6.5 * DEG * bodyW);
-      rig.rot(B.Spine1, Z, -halfSin * 3.0 * DEG * bodyW);
-      rig.rot(B.Spine2, X, (3.5 + bobDown * 3.2 * slowScale) * DEG * bodyW);
-
-      // Keeping time with right foot tap
-      const gTap = tapLift * (this.slow ? 12 : 16) * DEG * bodyW;
-      rig.rot(B.RightFoot, X, -gTap * 0.72);
-      rig.rot(B.RightToeBase, X, -gTap * 0.35);
-      const gKnee = bobDown * (this.slow ? 4.5 : 7.5) * DEG * bodyW;
-      rig.rot(B.LeftUpLeg, X, -gKnee);
-      rig.rot(B.LeftLeg, X, gKnee * 1.85);
-      rig.rot(B.LeftFoot, X, -gKnee * 0.85);
-
-      // Singing head expression: tilts slightly up & leans into lyrics when singing; nods at fretboard on solo
-      if (singing) {
-        const lyricTilt = Math.sin(p * Math.PI * 0.5) * 6.5 * DEG * bodyW;
-        rig.rot(B.Neck, X, -(3.5 + singLift * 4.0) * DEG * bodyW);
-        rig.rot(B.Head, X, (bobDown * 4.5 - singLift * 5.5 + this.wordPulse * 3.5) * DEG * bodyW);
-        rig.rot(B.Head, Z, lyricTilt);
-      } else {
-        // Intro / guitar solo: soulful nod looking slightly toward the guitar neck
-        rig.rot(B.Neck, X, (4.0 + bobDown * 5.0) * DEG * bodyW);
-        rig.rot(B.Head, X, (3.0 + bobDown * 5.5) * DEG * bodyW);
-        rig.rot(B.Head, Y, 7.5 * DEG * bodyW);
-        rig.rot(B.Head, Z, halfSin * 5.0 * DEG * bodyW);
-      }
-
-      // If air_guitar authored clip is NOT playing (e.g. narrow screen or between loops), pose arms in clear guitar hold + strum!
-      if (!authoredArms) {
-        // Left arm holds guitar neck out to character's left-front
-        rig.rot(B.LeftShoulder, Z, 5 * DEG * armW);
-        rig.rot(B.LeftArm, X, -36 * DEG * armW);
-        rig.rot(B.LeftArm, Z, 18 * DEG * armW);
-        rig.rot(B.LeftArm, Y, -18 * DEG * armW);
-        rig.rot(B.LeftForeArm, X, -(52 + Math.sin(p * Math.PI * 0.5) * 8) * DEG * armW);
-        rig.rot(B.LeftHand, Z, Math.sin(p * Math.PI) * 10 * DEG * armW);
-
-        // Right arm strums across torso in time with beat / eighth-notes
-        const strum = strumWave * (this.slow ? 14 : 20);
-        rig.rot(B.RightShoulder, Z, -4 * DEG * armW);
-        rig.rot(B.RightArm, X, -32 * DEG * armW);
-        rig.rot(B.RightArm, Z, -12 * DEG * armW);
-        rig.rot(B.RightArm, Y, 24 * DEG * armW);
-        rig.rot(B.RightForeArm, X, -(58 + strum) * DEG * armW);
-        rig.rot(B.RightHand, X, strum * 0.7 * DEG * armW);
-      } else {
-        // Subtle rhythmic strum accent layered gently onto air_guitar clip
-        rig.rot(B.RightForeArm, X, strumWave * 6 * DEG * w);
-      }
-
-    } else if (this.style === 'dance') {
-      // ── DANCE / POP / EDM / FUNK: Energetic full-body groove ──
-      const energyMul = intro ? 0.6 : (0.9 + e * 0.45);
-      const lTap = Math.pow(Math.max(0, Math.sin(p * Math.PI)), 1.8) * 14 * DEG * bodyW;
-      const rTap = Math.pow(Math.max(0, -Math.sin(p * Math.PI)), 1.8) * 14 * DEG * bodyW;
-
-      // Alternating knee bounce & heel/toe taps
-      const bounce = bobDown * 11 * DEG * bodyW * energyMul;
-      rig.rot(B.LeftUpLeg, X, -bounce);
-      rig.rot(B.LeftLeg, X, bounce * 1.9);
-      rig.rot(B.LeftFoot, X, -bounce * 0.9 - lTap * 0.6);
-      rig.rot(B.RightUpLeg, X, -bounce * 0.95);
-      rig.rot(B.RightLeg, X, bounce * 1.85);
-      rig.rot(B.RightFoot, X, -bounce * 0.9 - rTap * 0.6);
-
-      // Hip swing + chest groove
-      rig.rot(B.Hips, Z, halfSin * 7.5 * DEG * bodyW * energyMul);
-      rig.rot(B.Hips, Y, halfSin * 8.0 * DEG * bodyW * energyMul);
-      rig.rot(B.Spine1, Z, -halfSin * 5.0 * DEG * bodyW * energyMul);
-      rig.rot(B.Spine2, Y, -halfSin * 6.5 * DEG * bodyW * energyMul);
-      rig.rot(B.Spine2, X, bobDown * 5.0 * DEG * bodyW);
-
-      // Shoulder shimmy + head groove
-      rig.rot(B.LeftShoulder, Z, beatSin * 9 * DEG * armW * energyMul);
-      rig.rot(B.RightShoulder, Z, beatSin * 9 * DEG * armW * energyMul);
-      rig.rot(B.Neck, X, bobDown * 4.5 * DEG * bodyW);
-      rig.rot(B.Head, X, (bobDown * 7.5 - singLift * 4.5) * DEG * bodyW);
-      rig.rot(B.Head, Z, -halfSin * 7.5 * DEG * bodyW);
-
-      // Swinging dance arms (opposite phase left/right!)
-      const lArm = Math.max(0, halfSin) * 26 * energyMul;
-      const rArm = Math.max(0, -halfSin) * 26 * energyMul;
-      rig.rot(B.LeftArm, X, -(18 + lArm) * DEG * armW);
-      rig.rot(B.LeftArm, Z, (10 + bobDown * 6) * DEG * armW);
-      rig.rot(B.LeftForeArm, X, -(38 + bobDown * 18) * DEG * armW);
-
-      rig.rot(B.RightArm, X, -(18 + rArm) * DEG * armW);
-      rig.rot(B.RightArm, Z, -(10 + bobDown * 6) * DEG * armW);
-      rig.rot(B.RightForeArm, X, -(38 + bobDown * 18) * DEG * armW);
-
-    } else {
-      // ── CHILL / LO-FI / JAZZ: Smooth sway, soft head-nod, subtle foot-tap ──
-      rig.rot(B.Hips, Z, halfSin * 3.8 * DEG * bodyW);
-      rig.rot(B.Spine1, Z, -halfSin * 2.4 * DEG * bodyW);
-      rig.rot(B.Spine2, X, bobDown * 2.8 * DEG * bodyW);
-      rig.rot(B.Neck, X, bobDown * 3.2 * DEG * bodyW);
-      rig.rot(B.Head, X, (bobDown * 5.2 - singLift * 4.0) * DEG * bodyW);
-      rig.rot(B.Head, Z, halfSin * 5.5 * DEG * bodyW);
-
-      // Soft right toe tap
-      const cTap = tapLift * 11 * DEG * bodyW;
-      rig.rot(B.RightFoot, X, -cTap * 0.65);
-      rig.rot(B.RightToeBase, X, -cTap * 0.35);
-
-      // Relaxed swaying arms
-      rig.rot(B.LeftArm, X, -(10 + Math.sin(p * Math.PI) * 5) * DEG * armW);
-      rig.rot(B.LeftForeArm, X, -(22 + bobDown * 8) * DEG * armW);
-      rig.rot(B.RightArm, X, -(10 - Math.sin(p * Math.PI) * 5) * DEG * armW);
-      rig.rot(B.RightForeArm, X, -(22 + bobDown * 8) * DEG * armW);
-    }
   }
 
   state() {
@@ -870,7 +613,9 @@ export class MusicDance {
       word: this.currentWord,
       line: this.currentLine,
       track: this.trackKey,
-      capture: this.capture,
+      move: this.choreo.move, feel: this.feel || '', section: this.song.now.kind, lead: this.song.now.lead, build: +this.song.now.build.toFixed(2), energy: +this.song.now.energy.toFixed(2),
+      beat: +this.song.now.beat.toFixed(2), cues: !!this.song.cues,
+      capture: this.capture, gesture: this.choreo.pw > 0.5 ? this.performer.gesture : '', gestureWord: this.choreo.pw > 0.5 ? this.performer.word : '', delivery: this.performer.delivery, planned: this.performer.plan ? this.performer.plan.events.length : 0,
       captureRate: +this.captureRate.toFixed(2),
     };
   }

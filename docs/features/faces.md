@@ -16,12 +16,28 @@ Canvas-based audio-reactive orb with a halo frequency ring and wispy smoke parti
 - **Features:** audio-reactive, smoke, halo, speech-reactive
 - **Moods:** None — reacts to audio amplitude only
 
-### AI Eyes
+### JamBot Simple
 
 DOM-based animated eyes with mouse tracking and mood-driven eyelid expressions.
 
 - **Features:** blink, eye-tracking, mood-eyelids
 - **Moods:** All 7 supported (neutral, happy, sad, angry, thinking, surprised, listening)
+
+### JamBot Head
+
+The 3D JamBot character up close: his monitor head, shoulders, suit and tie, with the same eyes, mouth and gestures as the full figure. His head goes with the mouse or finger.
+
+- **Features:** blink, eye-tracking, mood-eyelids, 3d-character, head-tracking, state-reactive
+- **Moods:** All 7 supported
+- **Needs:** WebGL. Without it the plain eyes show.
+
+### JamBot
+
+The full 3D character: he idles, gestures, dances to music and reacts to listening, thinking and speaking.
+
+- **Features:** blink, eye-tracking, mood-eyelids, 3d-character, animated-gestures, state-reactive
+- **Moods:** All 7 supported
+- **Needs:** WebGL. Without it the plain eyes show.
 
 ## Mood System
 
@@ -50,7 +66,7 @@ Faces are registered in `src/face/manifest.json`:
   "faces": [
     {
       "id": "eyes",
-      "name": "AI Eyes",
+      "name": "JamBot Simple",
       "description": "Classic animated eyes with mood expressions",
       "module": "/src/face/EyeFace.js",
       "preview": "/src/face/previews/eyes.svg",
@@ -91,4 +107,4 @@ The active face is set per-profile via `ui.face_mode` in the profile JSON, or sw
 
 ## Plugin Faces
 
-Community-built faces are installed as plugins. The first community face pack is [BHB Animated Characters](https://github.com/MCERQUA/openvoiceui-plugins). See the [Plugin System](/extending/plugin-system) for installation and development guides.
+Community-built faces are installed as plugins. The first community face pack is [Animated Characters](https://github.com/MCERQUA/openvoiceui-plugins). See the [Plugin System](/extending/plugin-system) for installation and development guides.

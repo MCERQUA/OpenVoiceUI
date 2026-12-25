@@ -15,8 +15,8 @@
     "typecheck": "tsc"
   },
   "dependencies": {
-    "@docusaurus/core": "3.9.2",
-    "@docusaurus/preset-classic": "3.9.2",
+    "@docusaurus/core": "3.10.2",
+    "@docusaurus/preset-classic": "3.10.2",
     "@mdx-js/react": "^3.0.0",
     "clsx": "^2.0.0",
     "prism-react-renderer": "^2.3.0",
@@ -24,9 +24,9 @@
     "react-dom": "^19.0.0"
   },
   "devDependencies": {
-    "@docusaurus/module-type-aliases": "3.9.2",
-    "@docusaurus/tsconfig": "3.9.2",
-    "@docusaurus/types": "3.9.2",
+    "@docusaurus/module-type-aliases": "3.10.2",
+    "@docusaurus/tsconfig": "3.10.2",
+    "@docusaurus/types": "3.10.2",
     "typescript": "~5.6.2"
   },
   "browserslist": {
@@ -41,7 +41,25 @@
       "last 5 safari version"
     ]
   },
+  "//overrides": {
+    "why": "Each line lifts one package that Docusaurus 3.10.2 still pulls in at a version with a published advisory. Remove a line once its parent asks for the repaired version itself. website/check-overrides.cjs exercises each one; the Docs build check runs it.",
+    "css-what": "8.1.0 repairs three advisories; css-select 5 and svgo 3 ask for ^6. Same function and enum names.",
+    "parse5": "8.1.1 repairs a denial of service; cheerio 1.0.0-rc.12 asks for ^7.",
+    "serialize-javascript": "7.0.5 and later repair three advisories; the two webpack plugins ask for ^6.",
+    "tinypool": "2.1.2 repairs two critical advisories; Docusaurus core asks for ^1.",
+    "uuid": "11.1.1 is the lowest repaired version that still allows require(); sockjs (dev server only) asks for ^8.",
+    "websocket-driver": "0.8.3 repairs eight advisories; sockjs (dev server only) asks for ^0.7.",
+    "not overridden: domutils": "Repaired only in 4.x, which no longer exports isTag and hasChildren. css-select 5 and cheerio-select 2 call them, so 4.x breaks the build tools. Build-time only, over this repository's own files."
+  },
+  "overrides": {
+    "css-what": "^8.1.0",
+    "parse5": "^8.1.1",
+    "serialize-javascript": "^7.1.6",
+    "tinypool": "^2.1.2",
+    "uuid": "^11.1.1",
+    "websocket-driver": "^0.8.3"
+  },
   "engines": {
-    "node": ">=20.0"
+    "node": "^20.19.0 || >=22.12.0"
   }
 }

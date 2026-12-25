@@ -34,8 +34,12 @@ static_files_bp = Blueprint('static_files', __name__)
 # Paths
 # ---------------------------------------------------------------------------
 
+from services import own_files
 from services.paths import APP_ROOT, SOUNDS_DIR, UPLOADS_DIR, KNOWN_FACES_DIR, STATIC_DIR
+from services.public_address import public_base_url
 from services.safe_open import Anchored, UnsafePath, send_file_beneath  # noqa: F401 (re-exported)
+from services.safe_open import atomic_write_beneath, lstat_beneath, read_beneath, rel_under
+from services import upload_gate
 
 BASE_DIR = APP_ROOT
 
@@ -302,7 +306,21 @@ def upload_file():
     import mimetypes
     import uuid
 
-    if 'file' not in request.files:
+    # The path is public in the auth gate, so this handler decides. Before request.files: a refused
+    # upload is never read to disk. Same credential rule as /api/upload/chunk/start.
+    credential = _chunk_start_credential({})
+    refusal = upload_gate.admit(credential, UPLOADS_DIR)
+    if refusal is not None:
+        return refusal
+
+    try:
+        has_file = 'file' in request.files
+    except OSError as exc:                  # a large body is spooled to disk while it is parsed
+        if not upload_gate.is_disk_full(exc):
+            raise
+        return upload_gate.no_room()
+
+    if not has_file:
         import io as _io
         import time as _time
         ct = request.content_type or ''
@@ -366,6 +384,10 @@ def upload_file():
     f.stream.seek(0)
     if file_size > _MAX_UPLOAD_BYTES:
         return jsonify({'error': 'File too large (100 MB max)'}), 413
+    if not credential:
+        refusal = upload_gate.too_large_without_credential(UPLOADS_DIR, file_size)
+        if refusal is not None:
+            return refusal
 
     # --- Save with original-stem prefix + short uuid suffix so the agent
     #     can find files by the name the user uploaded them as. UUID suffix
@@ -374,8 +396,15 @@ def upload_file():
     safe_name = f"{stem_safe}__{uuid.uuid4().hex[:8]}{ext}"
     dest = UPLOADS_DIR / safe_name
     UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-    with Anchored(UPLOADS_DIR, safe_name).open('wb') as _out:   # no-follow create
-        f.save(_out)
+    try:
+        with Anchored(UPLOADS_DIR, safe_name).open('wb') as _out:   # no-follow create
+            f.save(_out)
+    except OSError as exc:
+        if not upload_gate.is_disk_full(exc):
+            raise
+        Anchored(UPLOADS_DIR, safe_name).unlink(missing_ok=True)    # our own half-written file
+        logger.warning('upload: disk full while saving, nothing kept')
+        return upload_gate.no_room()
 
     # --- HEIC/HEIF → JPG auto-conversion ---
     # Browsers can't display HEIC natively. Convert on ingest so the file is
@@ -407,7 +436,7 @@ def upload_file():
     # Full public URL — the agent (and the index) always get the complete location.
     # url_full is the AGENT's copy (signed under enforce, see agent_upload_url); the index keeps
     # the bare URL because it outlives any signature.
-    url_full = f"https://{request.host}/uploads/{safe_name}"
+    url_full = f"{public_base_url()}/uploads/{safe_name}"
 
     result = {
         'original_name': original_name,
@@ -565,33 +594,16 @@ def _chunk_dirfd() -> int:
 
 
 def _chunk_key() -> bytes:
-    """This instance's signing key. Created once with O_EXCL; a reader that catches another
-    worker between create and write waits for the bytes instead of minting a second key."""
-    import secrets
-    import time
-    # Server-private state, NOT in agent-readable uploads/ (it used to live in
-    # uploads/.chunks/, where the agent could read it and forge upload grants).
+    """This instance's signing key for upload grants, chunk tokens and the /pages/ + /uploads/ media cookies.
+
+    Kept in the instance's durable db dir (services/durable_keys), so a container recreate or image roll no longer
+    mints a new key and 401s every owner's media until a re-mint. Never in agent-readable uploads/ (it once lived
+    in uploads/.chunks/, where the agent could read it and forge upload grants), and never in the container's
+    writable layer (the old PRIVATE_DIR file is adopted once on upgrade if this container still has it). If that
+    store cannot be used safely, serving_key keeps media loading with a key held in memory."""
+    from services.durable_keys import serving_key
     from services.private_dir import private_path
-    p = private_path('upload-grant.key')
-    for _ in range(50):
-        try:
-            _kfd = os.open(str(p), os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
-            with os.fdopen(_kfd, 'rb') as _kf:
-                raw = _kf.read(4096).strip()
-            if len(raw) >= 32:
-                return raw
-        except FileNotFoundError:
-            try:
-                fd = os.open(str(p), os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-            except FileExistsError:
-                continue
-            with os.fdopen(fd, 'wb') as fh:
-                fh.write(secrets.token_hex(32).encode('ascii'))
-                fh.flush()
-                os.fsync(fh.fileno())
-            continue
-        time.sleep(0.02)
-    raise RuntimeError('chunked upload signing key is unreadable')
+    return serving_key('upload-grant.key', legacy=private_path('upload-grant.key'))
 
 
 def _chunk_tenant() -> str:
@@ -687,6 +699,14 @@ def set_upload_asset_cookie(resp):
     return resp
 
 
+def set_upload_grant_cookie(resp, grant: str | None = None):
+    """Let this browser upload after its 60 s Clerk token lapses. Callers must have verified a
+    Clerk viewer first. Lifetime: OVU_UPLOAD_GRANT_TTL_H, default 12 h."""
+    resp.set_cookie(upload_gate.GRANT_COOKIE, grant or mint_upload_grant(), max_age=_CHUNK_GRANT_TTL_S,
+                    path=upload_gate.GRANT_COOKIE_PATH, secure=True, httponly=True, samesite='Strict')
+    return resp
+
+
 # The app shell's own media (#620). routes/canvas.py mints the grant on a verified private-page serve, which covers
 # top-level canvas pages; the shell at / is not a canvas page, so it never got one. Its media leaned on the 50 s
 # __session refresh alone, which a suspended iOS tab throttles. The shell calls this from refreshSessionCookie
@@ -694,13 +714,17 @@ def set_upload_asset_cookie(resp):
 # key (not a browser viewer) and NOT the grant itself (a grant must never renew itself without a session).
 @static_files_bp.route('/api/uploads/grant', methods=['POST'])
 def mint_upload_grant_for_shell():
-    if not UPLOADS_REQUIRE_AUTH:
-        return '', 204                      # /uploads/ is not gated here: nothing to grant
+    if not UPLOADS_REQUIRE_AUTH and not _clerk_configured():
+        return '', 204                      # nothing is gated here: nothing to grant
     if not _upload_has_session():
         return jsonify({'error': 'Unauthorized', 'code': 'auth_required'}), 401
     resp = jsonify({'ok': True, 'ttl_s': upload_asset_grant_ttl_s()})
     resp.headers['Cache-Control'] = 'no-store'
-    return set_upload_asset_cookie(resp)
+    if _clerk_configured():
+        set_upload_grant_cookie(resp)       # uploading (POST /api/upload)
+    if UPLOADS_REQUIRE_AUTH:
+        set_upload_asset_cookie(resp)       # reading /uploads/ media
+    return resp
 
 
 def _mint_signed_upload_response():
@@ -810,9 +834,10 @@ def _clerk_configured() -> bool:
 
 
 def _chunk_start_credential(body: dict) -> str | None:
-    """Name of the credential that may start an upload, or None. Same rules as the app's auth
-    gate (which lets this path through so the page grant can work): no login configured on
-    this install means open, like every other route."""
+    """Name of the credential that may upload, or None: /api/upload, /api/upload/chunk/start and
+    the anonymous rate limit all ask here. Same rules as the app's auth gate (which lets the two
+    paths through so the grant can work): no login configured on this install means open, like
+    every other route."""
     if not _clerk_configured():
         return 'open'
     agent_key = os.getenv('AGENT_API_KEY', '').strip()
@@ -820,6 +845,9 @@ def _chunk_start_credential(body: dict) -> str | None:
     if agent_key and presented and hmac.compare_digest(presented.encode('utf-8'), agent_key.encode('utf-8')):
         return 'agent-key'
     if _upload_grant_ok(request.headers.get('X-Upload-Grant') or str(body.get('grant') or '')):
+        return 'grant'
+    # The same grant as a cookie, only for a request from this install's own pages.
+    if _upload_grant_ok(request.cookies.get(upload_gate.GRANT_COOKIE, '')) and upload_gate.own_address():
         return 'grant'
     from services.auth import verify_clerk_token
     auth = request.headers.get('Authorization', '')
@@ -879,21 +907,6 @@ def _chunk_done_marker(chunk_dir: Path, upload_id: str) -> Path:
     return chunk_dir / f'{upload_id}.done.json'
 
 
-def public_base_url() -> str:
-    """The origin a third party / the owner can reach this instance on.
-
-    The request host when it is public; an internal caller (the agent on http://openvoiceui:5001)
-    gets OVU_PUBLIC_BASE_URL or https://<JAMBOT_TENANT>.jam-bot.com (same rule as
-    routes/conversation.py _public_upload_url)."""
-    from urllib.parse import urlsplit
-    host = urlsplit(request.host_url).hostname or ''
-    if '.' in host and host != '127.0.0.1' and not host.startswith('openvoiceui'):
-        return f"https://{request.host}"
-    tenant = os.getenv('JAMBOT_TENANT', '').strip()
-    return (os.getenv('OVU_PUBLIC_BASE_URL', '').strip()
-            or (f"https://{tenant}.jam-bot.com" if tenant else request.host_url)).rstrip('/')
-
-
 def agent_upload_url(rel_path: str, *, ttl=None, always_sign: bool = False, base_url: str | None = None) -> str:
     """The absolute URL of one upload as handed to the AGENT (SEC-062).
 
@@ -907,11 +920,11 @@ def agent_upload_url(rel_path: str, *, ttl=None, always_sign: bool = False, base
     always_sign=True is for a file under an always-private prefix (UPLOADS_PRIVATE_PREFIXES, e.g.
     voice-stories/): it is denied in EVERY mode once auth is required, so it is signed whenever auth
     is required. ttl overrides DEFAULT_TTL_SECONDS (the signer caps it); base_url overrides the
-    request host (an agent calling http://openvoiceui:5001 has no public host).
+    public address of this app (services/public_address.py).
     Fails open to the bare URL (logged) when the instance has no usable signing key, which is
     exactly today's behaviour. The UI's own display URL ('url', relative) is never signed: the
     logged-in owner's session already grants it."""
-    base = (base_url or f"https://{request.host}").rstrip('/')
+    base = (base_url or public_base_url()).rstrip('/')
     bare = f"{base}/uploads/{rel_path}"
     if not UPLOADS_REQUIRE_AUTH:
         return bare
@@ -987,7 +1000,7 @@ def upload_file_chunk_start():
             if free - pending - size < _CHUNK_FREE_FLOOR_BYTES:
                 logger.warning('upload: chunked start refused, free %d MB - pending %d MB - %d MB < floor %d MB',
                                free >> 20, pending >> 20, size >> 20, _CHUNK_FREE_FLOOR_BYTES >> 20)
-                return jsonify({'error': 'Not enough storage space for this file'}), 507
+                return jsonify({'error': upload_gate.NO_ROOM_MESSAGE}), 507
             uid = secrets.token_hex(12)
             exp = int(time.time()) + _CHUNK_UPLOAD_TTL_S
             meta = {'id': uid, 'size': size, 'name': original_name, 'ext': ext, 'exp': exp,
@@ -1028,7 +1041,7 @@ def _chunk_finish(chunk_dir: Path, uid: str, partial: Path, done_marker: Path, m
             'path': str(dest),
             'filename': safe_name,
             'url': f'/uploads/{safe_name}',
-            'url_full': f"https://{request.host}/uploads/{safe_name}",
+            'url_full': f"{public_base_url()}/uploads/{safe_name}",
             'agent_path': f'workspace/uploads/{safe_name}',
             'file_size': int(meta['size']),
             'mime': mime,
@@ -1119,7 +1132,7 @@ def upload_file_chunk():
     if free - (size - offset) < _CHUNK_FREE_FLOOR_BYTES:
         logger.warning('upload: chunked slice refused, free %d MB - remaining %d MB < floor %d MB',
                        free >> 20, (size - offset) >> 20, _CHUNK_FREE_FLOOR_BYTES >> 20)
-        return jsonify({'error': 'Not enough storage space for this file', 'received': offset}), 507
+        return jsonify({'error': upload_gate.NO_ROOM_MESSAGE, 'received': offset}), 507
 
     try:
         # never O_CREAT: only start creates a partial; no-follow (uploads/ is agent-writable)
@@ -1587,6 +1600,50 @@ def list_uploads():
     return jsonify({"files": files, "count": len(files)})
 
 
+# Card previews (perf): `/uploads/<img>?w=640` answers a small WebP instead of the multi-MB original.
+# NOT a browser cache — uploads stay no-cache; the saving is bytes. The derived file is persisted
+# server-side under uploads/.previews/<w>/<rel>.webp (dot dir: never served by serve_upload itself),
+# rebuilt whenever the original is newer. Originals are only ever read.
+_PREVIEW_WIDTHS = (320, 640, 960)
+_PREVIEW_EXTS = {'.png', '.jpg', '.jpeg', '.webp'}
+
+
+def _preview_rel(upload_path, width):
+    """Return the uploads-relative path of the persisted preview (creating it if stale/missing), or
+    None when the original should be served as-is (not a raster we shrink, already small, unreadable).
+    Every read/write is no-follow and beneath UPLOADS_DIR (services/safe_open)."""
+    import io
+    import stat as _stat
+    try:
+        if upload_path.suffix.lower() not in _PREVIEW_EXTS:
+            return None
+        src_rel = rel_under(UPLOADS_DIR, upload_path)
+        dest_rel = '.previews/%d/%s.webp' % (width, src_rel)
+        src_st = lstat_beneath(UPLOADS_DIR, src_rel)
+        if src_st is None or not _stat.S_ISREG(src_st.st_mode):
+            return None
+        dst_st = lstat_beneath(UPLOADS_DIR, dest_rel)
+        if dst_st is not None and _stat.S_ISREG(dst_st.st_mode) and dst_st.st_mtime >= src_st.st_mtime:
+            return dest_rel
+        from PIL import Image, ImageOps
+        data = read_beneath(UPLOADS_DIR, src_rel, max_bytes=64 * 1024 * 1024)
+        with Image.open(io.BytesIO(data)) as im:
+            im = ImageOps.exif_transpose(im)
+            if im.width <= width:
+                return None
+            h = max(1, round(im.height * width / im.width))
+            im = im.resize((width, h), Image.LANCZOS)
+            if im.mode not in ('RGB', 'RGBA'):
+                im = im.convert('RGBA' if 'transparency' in im.info or im.mode in ('LA', 'PA') else 'RGB')
+            out = io.BytesIO()
+            im.save(out, 'WEBP', quality=72, method=4)
+        atomic_write_beneath(UPLOADS_DIR, dest_rel, out.getvalue(), create_dirs=True)
+        return dest_rel
+    except Exception:
+        logging.getLogger(__name__).warning('preview failed for %s', upload_path, exc_info=True)
+        return None
+
+
 @static_files_bp.route('/uploads/<path:filename>')
 def serve_upload(filename):
     """Serve uploaded files (path traversal guarded).
@@ -1627,7 +1684,14 @@ def serve_upload(filename):
         return denied
     if not upload_path.exists():
         return jsonify({"error": "File not found"}), 404
-    resp = send_file_beneath(UPLOADS_DIR, filename)
+    resp = None
+    _w = request.args.get('w', type=int)
+    if _w in _PREVIEW_WIDTHS and not request.args.get('download'):
+        _pv = _preview_rel(upload_path, _w)
+        if _pv is not None:
+            resp = send_file_beneath(UPLOADS_DIR, _pv, mimetype='image/webp')
+    if resp is None:
+        resp = send_file_beneath(UPLOADS_DIR, filename)
     if resp is None:
         return jsonify({"error": "File not found"}), 404
     resp.headers['X-Robots-Tag'] = 'noindex, nofollow, noarchive'
@@ -1697,6 +1761,10 @@ def serve_upload(filename):
     return resp
 
 
+# What under src/ is a program file of the image. The pages there (.html) and anything else stay uncached.
+_SRC_KEPT = frozenset({'.js', '.mjs', '.css', '.json', '.svg', '.woff2', '.glb'})
+
+
 @static_files_bp.route('/src/<path:filepath>')
 def serve_src(filepath):
     """Serve frontend source files (JS, CSS modules)"""
@@ -1713,8 +1781,13 @@ def serve_src(filepath):
         '.html': 'text/html',
         '.json': 'application/json',
         '.glb': 'model/gltf-binary',   # the 3D character face's model (src/face/mascot/)
+        '.woff2': 'font/woff2',        # the admin panel's own fonts (src/fonts/)
     }
-    mime_type = mime_types.get(src_path.suffix.lower(), 'text/plain')
+    suffix = src_path.suffix.lower()
+    mime_type = mime_types.get(suffix, 'text/plain')
+    if suffix in _SRC_KEPT and src_path.is_file():
+        # The app's own program files: the browser keeps them and asks each time (services/own_files.py).
+        return own_files.send_kept(src_path.read_bytes(), mime_type, src_path.name)
     resp = send_file(src_path, mimetype=mime_type)
     resp.headers['Cache-Control'] = 'no-cache, no-store, must-revalidate'
     return resp
