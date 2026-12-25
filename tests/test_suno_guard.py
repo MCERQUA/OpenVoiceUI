@@ -303,6 +303,11 @@ def test_flood_through_the_route_gives_no_extra_song(client, clean, monkeypatch)
     monkeypatch.setenv('SUNO_GUARD_MODE', 'enforce')
     monkeypatch.setattr(suno, '_RECEIPT_TENANT', 'acct-a')
     monkeypatch.setattr('services.suno_client_guard.check', lambda a: None)
+    # Fixed midday UTC, not the real time: the flooded rows are dated a day
+    # before "now", and the first orders must all land on the same UTC day.
+    now = datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc).timestamp()
+    monkeypatch.setattr(suno, 'time', SimpleNamespace(time=lambda: now, sleep=lambda s: None))
+    monkeypatch.setattr(suno, '_guard_inflight', {})
     n = [0]
 
     def order():
@@ -314,7 +319,7 @@ def test_flood_through_the_route_gives_no_extra_song(client, clean, monkeypatch)
     got = [order() for _ in range(8)]
     assert got.count(200) == 6
     log = clean / 'suno-task-log.jsonl'
-    day = datetime.fromtimestamp(datetime.now(timezone.utc).timestamp() - 86400, timezone.utc).isoformat(timespec='seconds')
+    day = datetime.fromtimestamp(now - 86400, timezone.utc).isoformat(timespec='seconds')
     for name in 'abc':
         log.write_text(''.join(json.dumps({'ts': day, 'event': 'submitted', 'op': 'song', 'task_id': f'{name}-{i}',
                                            'fp': 'x'}) + '\n' for i in range(1000)))
@@ -327,7 +332,9 @@ def test_flood_through_the_route_gives_no_extra_song(client, clean, monkeypatch)
 @pytest.fixture
 def account(client, clean, monkeypatch):
     """A switched-on client account, a clock the test sets, and order() -> HTTP status."""
-    clock, made = [float(int(datetime.now(timezone.utc).timestamp()))], [0]
+    # Fixed midday UTC, not the real time: rows dated a little before "now" (now - 60)
+    # must stay on the same UTC day, or the daily-cap count drops them after midnight.
+    clock, made = [datetime(2026, 12, 25, 12, 0, tzinfo=timezone.utc).timestamp()], [0]
     monkeypatch.setenv('SUNO_GUARD_MODE', 'enforce')
     monkeypatch.setattr(suno, '_RECEIPT_TENANT', 'acct-a')
     monkeypatch.setattr(suno, 'time', SimpleNamespace(time=lambda: clock[0], sleep=lambda s: None))
