@@ -445,15 +445,15 @@ check('a voice of 70 seconds is spoken whole, also with breaks of 15 seconds bet
 });
 
 check('a sound clock that goes in steps: a voice that ends right after a look is spoken whole', async () => {
-    for (let seconds = 20.1; seconds < 21; seconds += 0.1) {
+    for (const seconds of [20.15, 20.2]) for (let shift = 0; shift < 0.3; shift += 0.05) {      // where in a step it begins
         const r = room();
         r.answers([Q, seconds]);
         await r.call(0);
-        r.cm._audioCtx.grain = 0.5;
+        Object.assign(r.cm._audioCtx, { grain: 0.3, time: r.cm._audioCtx.time + shift });
         for (let i = 0; i < 200 && !r.voice; i++) await r.app.advance(10);
         const zero = r.app.now();
         await untilOpen(r);
-        assert.ok(Math.abs(r.overAt - zero - seconds * 1000) < 20, `${seconds} s: over after ${r.overAt - zero} ms`);
+        assert.ok(Math.abs(r.overAt - zero - seconds * 1000) < 20, `${seconds} s, ${shift}: over after ${r.overAt - zero} ms`);
     }
 });
 
