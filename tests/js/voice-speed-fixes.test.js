@@ -1,7 +1,7 @@
 // voice-speed-fixes.test.js — verifies OpenVoiceUI click-to-talk & TTS streaming speed fixes:
 //   Fix 1: Parallel Call-button startup (stt.start() does not wait behind _sendGreetingTrigger()),
 //          echo suppression preserved during active playback, greeting barge-in, and
-//          how long the own voice may still come in (600ms Deepgram, 1000ms WebSpeech, 2500ms the others).
+//          provider-aware _ttsEchoCooldownUntil (600ms Deepgram vs 2500ms WebSpeech).
 //   Fix 2: Raw PCM WebAudio gapless scheduling + automatic WAV fallback on ClawdBotMode & TTSPlayer.
 //   Fix 3: Browser silence timers (WebSpeechSTT 1400ms, DeepgramStreamingSTT 700ms).
 //
@@ -139,7 +139,6 @@ function buildClawdbotHarness({ profile = {}, sttKind = 'deepgram', usingFallbac
   if (sttKind === 'deepgram') {
     stt = new DeepgramStreamingSTT();
     stt._usingFallback = usingFallback;
-    if (usingFallback) stt._fallback = new WebSpeechSTT();
   } else {
     stt = new WebSpeechSTT();
   }
@@ -190,8 +189,6 @@ function buildClawdbotHarness({ profile = {}, sttKind = 'deepgram', usingFallbac
   const schedPcmSrc = sliceMethod(APP_SRC, /\n\s+async _schedulePcmChunk\([^)]*\)\s*\{/);
   const playAudioSrc = sliceMethod(APP_SRC, /\n\s+playAudio\([^)]*\)\s*\{/);
   const stopAudioSrc = sliceMethod(APP_SRC, /\n\s+stopAudio\(\)\s*\{/);
-  const smallSrc = ['_ear', '_quickEar', '_holding', '_soundHeld', '_soundsFor', '_voiceLasts', '_clockGoes', '_guardMic', '_speakerLag', '_voiceEnds']
-    .map((m) => sliceMethod(APP_SRC, new RegExp('\\n\\s+' + m + '\\([^\\n]*\\) *\\{')) || '').join('\n');
   const cbAt = APP_SRC.indexOf('this.clawdbotMode.setCallbacks({');
   const onListeningBody = sliceArrow(APP_SRC, 'onListening: () => {', cbAt);
   const onSpeakingBody = sliceArrow(APP_SRC, 'onSpeaking: () => {', cbAt);
@@ -216,11 +213,7 @@ function buildClawdbotHarness({ profile = {}, sttKind = 'deepgram', usingFallbac
         this._voiceActive = false;
         this._fetchAbortController = null;
         this._heldSpeech = [];
-        this._voiceOverAt = 0;
-        this._voiceLeft = () => 0;
-        this._voiceLook = { at: 0, left: 0 };
-        this._voiceBy = 0;
-        this._heard = { text: '', shown: false };
+        this._ttsEchoCooldownUntil = 0;
         this.sent = [];
         this.callbacks = {};
       }
@@ -239,7 +232,6 @@ function buildClawdbotHarness({ profile = {}, sttKind = 'deepgram', usingFallbac
       ${schedPcmSrc || ''}
       ${playAudioSrc || ''}
       ${stopAudioSrc || ''}
-      ${smallSrc}
     }
     globalThis.HarnessCM = HarnessCM;
   `;
@@ -315,30 +307,22 @@ test('Fix 1 rollback: conversation.parallel_call_start=false keeps legacy serial
     `legacy mode must start STT after greeting: ${h.events}`);
 });
 
-test('Fix 1: the own voice may still come in for 600ms on Deepgram streaming, 1000ms on WebSpeech / fallback, 2500ms on others', async () => {
+test('Fix 1: _ttsEchoCooldownUntil is 600ms on Deepgram streaming and 2500ms on WebSpeech / fallback', async () => {
   // Active Deepgram streaming -> 600ms
   const dg = buildClawdbotHarness({ sttKind: 'deepgram', usingFallback: false });
   assert(typeof dg.cm._getTtsEchoCooldownMs === 'function', '_getTtsEchoCooldownMs missing');
   assert(dg.cm._getTtsEchoCooldownMs() === 600, `expected 600ms on Deepgram, got ${dg.cm._getTtsEchoCooldownMs()}`);
-  // counted from the end of the voice, and only when there was one
   dg.cm.callbacks.onListening();
-  assert(dg.cm._voiceOverAt === 0, 'no voice sounded, so none is over');
-  dg.cm.callbacks.onSpeaking();
-  assert(dg.cm._voiceOverAt === null, 'the voice sounds now');
-  dg.cm.callbacks.onListening();
-  assert(dg.cm._voiceOverAt === dg.getNow(), `expected the end of the voice now, got ${dg.cm._voiceOverAt}`);
+  assert(dg.cm._ttsEchoCooldownUntil === dg.getNow() + 600,
+    `expected cooldown +600ms, got +${dg.cm._ttsEchoCooldownUntil - dg.getNow()}ms`);
 
-  // Deepgram fallen back to WebSpeech -> 1000ms
+  // Deepgram fallen back to WebSpeech -> 2500ms
   const dgFb = buildClawdbotHarness({ sttKind: 'deepgram', usingFallback: true });
-  assert(dgFb.cm._getTtsEchoCooldownMs() === 1000, `expected 1000ms on fallback, got ${dgFb.cm._getTtsEchoCooldownMs()}`);
+  assert(dgFb.cm._getTtsEchoCooldownMs() === 2500, `expected 2500ms on fallback, got ${dgFb.cm._getTtsEchoCooldownMs()}`);
 
-  // WebSpeech -> 1000ms
+  // WebSpeech -> 2500ms
   const ws = buildClawdbotHarness({ sttKind: 'webspeech' });
-  assert(ws.cm._getTtsEchoCooldownMs() === 1000, `expected 1000ms on WebSpeech, got ${ws.cm._getTtsEchoCooldownMs()}`);
-
-  // One that does not say when it heard the last word -> 2500ms
-  delete ws.stt.heardAt;
-  assert(ws.cm._getTtsEchoCooldownMs() === 2500, `expected 2500ms, got ${ws.cm._getTtsEchoCooldownMs()}`);
+  assert(ws.cm._getTtsEchoCooldownMs() === 2500, `expected 2500ms on WebSpeech, got ${ws.cm._getTtsEchoCooldownMs()}`);
 
   // Profile override
   const ov = buildClawdbotHarness({ profile: { stt: { tts_echo_cooldown_ms: 900 } }, sttKind: 'deepgram' });

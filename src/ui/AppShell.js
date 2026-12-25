@@ -28,14 +28,14 @@ function buildProviderOptions() {
 function buildShellHTML() {
 return `
     <!-- Canvas Menu Button - Top Left Corner (Desktop) -->
-    <button id="canvas-menu-button" title="All pages" aria-label="All pages"><svg viewBox="0 0 48 48" width="22" height="22" aria-hidden="true" style="vertical-align:middle;filter:drop-shadow(0 0 2px rgba(0,200,255,0.4))"><circle cx="24" cy="24" r="20" style="fill:var(--green)"/><circle cx="24" cy="24" r="20" fill="url(#globe-g)" opacity="0.7"/><ellipse cx="24" cy="24" rx="10" ry="20" fill="none" stroke="rgba(255,255,255,0.45)" stroke-width="1.5"/><line x1="4" y1="24" x2="44" y2="24" stroke="rgba(255,255,255,0.45)" stroke-width="1.5"/><ellipse cx="24" cy="15" rx="17" ry="5" fill="none" stroke="rgba(255,255,255,0.25)" stroke-width="1"/><ellipse cx="24" cy="33" rx="17" ry="5" fill="none" stroke="rgba(255,255,255,0.25)" stroke-width="1"/><circle cx="24" cy="24" r="20" fill="none" style="stroke:var(--cyan)" stroke-width="1" opacity="0.5"/><defs><radialGradient id="globe-g" cx="35%" cy="35%"><stop offset="0%" stop-color="#3b82f6"/><stop offset="100%" stop-color="#059669"/></radialGradient></defs></svg></button>
+    <button id="canvas-menu-button" title="Desktop" aria-label="Open canvas pages menu"><svg viewBox="0 0 48 48" width="22" height="22" aria-hidden="true" style="vertical-align:middle;filter:drop-shadow(0 0 2px rgba(0,200,255,0.4))"><circle cx="24" cy="24" r="20" style="fill:var(--green)"/><circle cx="24" cy="24" r="20" fill="url(#globe-g)" opacity="0.7"/><ellipse cx="24" cy="24" rx="10" ry="20" fill="none" stroke="rgba(255,255,255,0.45)" stroke-width="1.5"/><line x1="4" y1="24" x2="44" y2="24" stroke="rgba(255,255,255,0.45)" stroke-width="1.5"/><ellipse cx="24" cy="15" rx="17" ry="5" fill="none" stroke="rgba(255,255,255,0.25)" stroke-width="1"/><ellipse cx="24" cy="33" rx="17" ry="5" fill="none" stroke="rgba(255,255,255,0.25)" stroke-width="1"/><circle cx="24" cy="24" r="20" fill="none" style="stroke:var(--cyan)" stroke-width="1" opacity="0.5"/><defs><radialGradient id="globe-g" cx="35%" cy="35%"><stop offset="0%" stop-color="#3b82f6"/><stop offset="100%" stop-color="#059669"/></radialGradient></defs></svg></button>
 
     <!-- Canvas Menu Modal -->
     <div id="canvas-menu-modal" class="canvas-menu-modal" role="dialog" aria-modal="true" aria-label="Canvas pages" style="display: none;">
         <div class="cmm-backdrop"></div>
         <div class="cmm-content">
             <div class="cmm-header">
-                <input type="text" id="canvas-search" placeholder="Search canvas pages..." aria-label="Search your pages">
+                <input type="text" id="canvas-search" placeholder="Search canvas pages...">
                 <button class="cmm-close" title="Close" aria-label="Close canvas menu">×</button>
             </div>
             <div class="cmm-quick-actions">
@@ -81,8 +81,8 @@ return `
     </div>
 
     <!-- Action Console (bottom-left popup) -->
-    <button class="console-button" id="console-button" onclick="ActionConsole.toggle()" title="Action Console" aria-label="Action console">
-        <span aria-hidden="true">&gt;_</span>
+    <button class="console-button" id="console-button" onclick="ActionConsole.toggle()" title="Action Console">
+        <span>&gt;_</span>
         <div class="unread-dot" id="console-unread"></div>
     </button>
     <div id="action-console">
@@ -92,25 +92,17 @@ return `
                 <button class="ac-clear" onclick="ActionConsole.showSessionInfo()" title="Session Info" style="font-size:13px;">ℹ️ Session</button>
                 <button class="ac-clear" style="color:var(--red);" onclick="ActionConsole.resetSession()" title="Reset Session">🔄 Reset</button>
                 <button class="ac-clear" onclick="ActionConsole.clear()" title="Clear console">Clear</button>
-                <button class="ac-close" onclick="ActionConsole.hide()" title="Close console" aria-label="Close console">&times;</button>
+                <button class="ac-close" onclick="ActionConsole.hide()" title="Close console">&times;</button>
             </div>
         </div>
         <div class="ac-entries" id="action-entries"></div>
     </div>
 
-    <!-- Talk and Type: what a new owner needs first. One row at the lower edge, under the transcript. -->
-    <div class="talk-bar" id="talk-bar">
-        <button type="button" class="talk-btn call-button" id="call-button" onclick="ModeManager.toggleVoice()" title="Start a voice call"><span id="call-word">Talk</span></button>
-        <button type="button" class="talk-btn transcript-button" id="transcript-button" onclick="TranscriptPanel.type()" title="Type a message">
-            <span>Type</span>
-            <span class="unread-dot" id="transcript-unread"></span>
-        </button>
-    </div>
-
-    <!-- Read out by a screen reader when an answer has come (TranscriptPanel._announce) -->
-    <div class="for-readers" id="tp-live" role="status" aria-live="polite"></div>
-
     <!-- Transcript Panel (bottom-right popup) -->
+    <button class="transcript-button" id="transcript-button" onclick="TranscriptPanel.toggle()" title="Transcript">
+        <span>💬</span>
+        <div class="unread-dot" id="transcript-unread"></div>
+    </button>
     <div id="transcript-panel">
         <!-- Grip: drag (mouse or touch) to change the height. Fat on purpose so a thumb finds it. -->
         <div class="tp-grip" id="tp-grip" title="Drag to resize"><span class="tp-grip-bar"></span></div>
@@ -118,11 +110,11 @@ return `
             <span>Transcript</span>
             <div class="tp-header-controls">
                 <button class="tp-mode-toggle" id="tp-mode-toggle" onclick="TranscriptPanel.toggleMode()" title="Switch between voice and text mode">
-                    <span class="tp-mode-icon" id="tp-mode-icon" aria-hidden="true"></span>
+                    <span class="tp-mode-icon" id="tp-mode-icon"></span>
                     <span class="tp-mode-label" id="tp-mode-label">Voice</span>
                 </button>
-                <button class="tp-dock" id="tp-dock" onclick="TranscriptPanel.dock()" title="Dock back to the corner" aria-label="Back to the corner">&#8690;</button>
-                <button class="tp-close" onclick="TranscriptPanel.hide()" title="Close transcript" aria-label="Close transcript">&times;</button>
+                <button class="tp-dock" id="tp-dock" onclick="TranscriptPanel.dock()" title="Dock back to the corner">&#8690;</button>
+                <button class="tp-close" onclick="TranscriptPanel.hide()" title="Close transcript">&times;</button>
             </div>
         </div>
         <div class="tp-messages" id="transcript-messages"></div>
@@ -142,19 +134,19 @@ return `
                 </svg>
             </button>
             <label class="tp-upload-btn" title="Attach file">
-                <span aria-hidden="true">📎</span>
-                <input type="file" id="tp-file-input" class="for-readers" aria-label="Attach a file or photo" multiple
+                📎
+                <input type="file" id="tp-file-input" style="display:none" multiple
                        accept="${TRANSCRIPT_UPLOAD_ACCEPT}"
                        onchange="TranscriptPanel.handleUpload(this)">
             </label>
             <div class="tp-file-preview" id="tp-file-preview" style="display:none">
                 <img class="tp-file-thumb" id="tp-file-thumb" alt="" style="display:none">
                 <span class="tp-file-label"><span id="tp-file-name"></span><span class="tp-file-status" id="tp-file-status" aria-live="polite"></span></span>
-                <button type="button" class="tp-file-clear" onclick="TranscriptPanel.clearFile()" title="Remove attachment" aria-label="Remove attachment">✕</button>
+                <button type="button" class="tp-file-clear" onclick="TranscriptPanel.clearFile()" title="Remove attachment">✕</button>
             </div>
             <input type="text" class="tp-text-input" id="tp-text-input"
-                   placeholder="Type a message..." aria-label="Your message" enterkeyhint="send">
-            <button type="submit" class="tp-send-btn" title="Send" aria-label="Send">➤</button>
+                   placeholder="Type a message..." enterkeyhint="send">
+            <button type="submit" class="tp-send-btn" title="Send">➤</button>
         </form>
     </div>
 
@@ -173,10 +165,10 @@ return `
 
     <!-- Settings Drawer (top-center dropdown) -->
     <div class="settings-drawer" id="settings-drawer">
-        <button type="button" class="settings-tab" onclick="document.getElementById('settings-drawer').classList.toggle('open')"><span class="status-dot" id="status-dot"></span> SETTINGS</button>
+        <div class="settings-tab" onclick="document.getElementById('settings-drawer').classList.toggle('open')"><span class="status-dot" id="status-dot"></span> SETTINGS</div>
         <div class="settings-panel">
             <div class="settings-group">
-                <label for="voice-mode-select">Agent</label>
+                <label>Agent</label>
                 <select id="voice-mode-select" onchange="window.QuickSettings?.switchAgent(this.value)">
                     <option value="" disabled>Loading agents…</option>
                 </select>
@@ -184,26 +176,26 @@ return `
             </div>
             <div class="settings-divider"></div>
             <div class="settings-group">
-                <label for="voice-provider-select">Voice service</label>
+                <label>TTS Provider</label>
                 <select id="voice-provider-select" onchange="window.providerManager?.switchProvider(this.value)">
                     ${buildProviderOptions()}
                 </select>
-                <div class="provider-status" id="provider-status"></div>
+                <div class="provider-status" id="provider-status">✓ Active</div>
             </div>
             <div class="settings-group" id="voice-select-group">
-                <label for="voice-select">Voice</label>
+                <label>Voice</label>
                 <select id="voice-select" onchange="window.providerManager?.setVoice(this.value)">
                 </select>
             </div>
             <div class="settings-divider"></div>
-            <div class="settings-group settings-key">
-                <label>Talk with a key</label>
+            <div class="settings-group">
+                <label>PTT Hotkey</label>
                 <div class="ptt-hotkey-row">
                     <span class="ptt-hotkey-label" id="ptt-hotkey-label">None</span>
-                    <button class="ptt-hotkey-btn" id="ptt-hotkey-set" onclick="window.PTTHotkey?.capture()" title="Choose a key to hold while you speak">Set</button>
-                    <button class="ptt-hotkey-btn ptt-hotkey-clear" id="ptt-hotkey-clear" onclick="window.PTTHotkey?.clear()" title="Remove this key" aria-label="Remove this key">✕</button>
+                    <button class="ptt-hotkey-btn" id="ptt-hotkey-set" onclick="window.PTTHotkey?.capture()" title="Press a key to set as PTT hotkey">Set</button>
+                    <button class="ptt-hotkey-btn ptt-hotkey-clear" id="ptt-hotkey-clear" onclick="window.PTTHotkey?.clear()" title="Remove PTT hotkey">✕</button>
                 </div>
-                <div class="provider-status" id="ptt-hotkey-status">Choose a key to hold while you speak</div>
+                <div class="provider-status" id="ptt-hotkey-status">Hold hotkey = hold PTT button</div>
             </div>
             <div class="settings-divider"></div>
             <div class="settings-group">
@@ -319,32 +311,35 @@ return `
 
     <!-- Control buttons — Edge Tabs -->
     <div class="controls-left">
-        <button class="edge-tab left stop-button" id="stop-button" onclick="ModeManager.stopAll()" title="Stop speaking" aria-label="Stop speaking" style="display: none;">
-            <span id="stop-icon" aria-hidden="true">⏹️</span><span class="tab-word">Stop</span>
+        <button class="edge-tab left call-button" id="call-button" onclick="ModeManager.toggleVoice()" title="Start / end voice call">
+            <span id="call-icon">📞</span>
         </button>
-        <button class="edge-tab left wake-button" id="wake-button" onclick="window.toggleWakeWord?.()" title="Wake word: say it to start a call" aria-label="Wake word">
-            <span id="wake-icon" aria-hidden="true">👂</span><span class="tab-word">Wake</span>
+        <button class="edge-tab left call-button" id="stop-button" onclick="ModeManager.stopAll()" title="Stop call" style="display: none; background: rgba(239,68,68,0.25); border-color: rgba(239,68,68,0.6);">
+            <span id="stop-icon">⏹️</span>
         </button>
-        <button class="edge-tab left mode-button" id="mode-button" onclick="window.ModeSelector?.toggle(event)" title="Conversation mode" aria-label="Mode: how you talk with it">
-            <span id="mode-button-icon" aria-hidden="true">🎛️</span><span class="tab-word">Mode</span>
+        <button class="edge-tab left wake-button" id="wake-button" onclick="window.toggleWakeWord?.()" title="Wake word listener">
+            <span id="wake-icon">👂</span>
         </button>
-        <button class="edge-tab left ptt-button" id="ptt-button" title="Push to talk: tap to switch it on, then hold and speak" aria-label="Hold to talk">
-            <span id="ptt-icon" aria-hidden="true">🎙️</span><span class="tab-word">Hold</span>
+        <button class="edge-tab left mode-button" id="mode-button" onclick="window.ModeSelector?.toggle(event)" title="Conversation mode">
+            <span id="mode-button-icon">🎛️</span>
+        </button>
+        <button class="edge-tab left ptt-button" id="ptt-button" title="Push to Talk — hold to speak">
+            <span id="ptt-icon">🎙️</span>
         </button>
     </div>
 
     <div class="controls-right">
-        <button class="edge-tab right music-button" id="music-button" onclick="window.musicPlayer?.togglePanel()" title="Music player" aria-label="Music">
-            <span id="music-icon" aria-hidden="true">🎵</span><span class="tab-word">Music</span>
+        <button class="edge-tab right music-button" id="music-button" onclick="window.musicPlayer?.togglePanel()" title="Music player">
+            <span id="music-icon">🎵</span>
         </button>
-        <button class="edge-tab right canvas-button" id="canvas-button" onclick="CanvasControl.toggle()" title="Show or hide your pages" aria-label="Pages">
-            <span id="canvas-icon" aria-hidden="true">🖥️</span><span class="tab-word">Pages</span>
+        <button class="edge-tab right canvas-button" id="canvas-button" onclick="CanvasControl.toggle()" title="Canvas display">
+            <span id="canvas-icon">🖥️</span>
         </button>
-        <button class="edge-tab right face-button" id="face-button" onclick="window.FacePanel?.toggle()" title="Faces it knows" aria-label="Faces it knows">
-            <span id="face-icon" aria-hidden="true">👥</span><span class="tab-word">Faces</span>
+        <button class="edge-tab right face-button" id="face-button" onclick="window.FacePanel?.toggle()" title="Face recognition">
+            <span id="face-icon">👥</span>
         </button>
-        <button class="edge-tab right camera-button" id="camera-button" onclick="window.cameraModule?.toggle()" title="Camera" aria-label="Camera">
-            <span class="camera-icon" aria-hidden="true">📷</span><span class="tab-word">Camera</span>
+        <button class="edge-tab right camera-button" id="camera-button" onclick="window.cameraModule?.toggle()" title="Camera">
+            <span class="camera-icon">📷</span>
             <video id="camera-video" autoplay playsinline muted></video>
         </button>
     </div>
@@ -353,7 +348,7 @@ return `
     <div class="face-panel" id="face-panel">
         <div class="fp-header">
             <span>👥 Recognized Faces</span>
-            <button class="fp-close" onclick="window.FacePanel?.hide()" title="Close" aria-label="Close">&times;</button>
+            <button class="fp-close" onclick="window.FacePanel?.hide()" title="Close">&times;</button>
         </div>
         <ul class="fp-face-list" id="fp-face-list">
             <!-- Populated by JS -->
@@ -363,7 +358,7 @@ return `
             <div class="fp-status" id="fp-status"></div>
         </div>
         <div class="fp-register" id="fp-register">
-            <input type="text" id="fp-name-input" placeholder="Enter your name..." aria-label="Your name" maxlength="30">
+            <input type="text" id="fp-name-input" placeholder="Enter your name..." maxlength="30">
             <div class="fp-register-btns">
                 <button class="fp-btn" onclick="window.FacePanel?.capture()" title="Take a photo with camera">📷 Capture</button>
                 <button class="fp-btn fp-upload" onclick="document.getElementById('fp-file-input').click()" title="Upload a photo">📁 Upload</button>
@@ -407,10 +402,10 @@ return `
     <div class="listen-panel" id="listen-panel">
         <div class="listen-header">
             <span>👂 Live Transcription</span>
-            <button class="listen-close" onclick="window.ModeSelector?.select('normal')" title="Close and return to normal mode" aria-label="Close">&times;</button>
+            <button class="listen-close" onclick="window.ModeSelector?.select('normal')" title="Close and return to normal mode">&times;</button>
         </div>
         <input class="listen-title-input" id="listen-title" type="text"
-               placeholder="Session title (optional)" aria-label="Session title" maxlength="80" />
+               placeholder="Session title (optional)" maxlength="80" />
         <div class="listen-meta">
             <span id="listen-word-count">0 words</span>
             <button class="listen-clear-btn" onclick="window.ListenPanel?.clear()" title="Clear transcript">Clear</button>
@@ -437,10 +432,10 @@ return `
     <div class="a2a-panel" id="a2a-panel">
         <div class="a2a-header">
             <span>🤝 Agent-to-Agent</span>
-            <button class="a2a-close" onclick="window.AgentToAgentPanel?.hide()" title="Close" aria-label="Close">&times;</button>
+            <button class="a2a-close" onclick="window.AgentToAgentPanel?.hide()" title="Close">&times;</button>
         </div>
         <div class="a2a-config">
-            <label class="a2a-label" for="a2a-role">This client is:</label>
+            <label class="a2a-label">This client is:</label>
             <select id="a2a-role" onchange="window.AgentToAgentPanel?.setRole(this.value)">
                 <option value="default">Assistant</option>
                 <option value="pgai">PGAI</option>
@@ -483,10 +478,10 @@ return `
             <button class="mp-collapse" onclick="window.musicPlayer?.collapsePanel()" title="Minimize" aria-label="Minimize player">&#9660;</button>
             <div class="mp-info-row">
                 <div class="mp-track-info">
-                    <span class="track-label" id="track-label">MUSIC</span>
-                    <span class="track-name says" id="track-name">Nothing is playing</span>
+                    <span class="track-label">NOW PLAYING</span>
+                    <span class="track-name" id="track-name">-</span>
                 </div>
-                <select id="playlist-select" onchange="window.switchPlaylist?.(this.value)" title="Switch Playlist" aria-label="Playlist">
+                <select id="playlist-select" onchange="window.switchPlaylist?.(this.value)" title="Switch Playlist">
                     <option value="generated" selected>Generated Tracks</option>
                     <option value="music">Playlist 1</option>
                 </select>
@@ -494,16 +489,16 @@ return `
             <div class="mp-timeline-row">
                 <span class="mp-time" id="mp-time-cur">0:00</span>
                 <div class="mp-timeline-wrap">
-                    <input type="range" class="mp-timeline" id="mp-timeline" min="0" max="100" value="0" aria-label="Place in the song">
+                    <input type="range" class="mp-timeline" id="mp-timeline" min="0" max="100" value="0">
                     <div class="mp-timeline-fill" id="mp-timeline-fill" style="width:0%"></div>
                 </div>
                 <span class="mp-time" id="mp-time-dur">0:00</span>
             </div>
             <div class="mp-controls-row">
-                <button onclick="window.musicPlayer?.prev()" title="Previous track" aria-label="Previous track">&#9198;</button>
-                <button class="mp-play" onclick="window.musicPlayer?.togglePlay()" id="play-pause-btn" title="Play" aria-label="Play">&#9654;</button>
-                <button onclick="window.musicPlayer?.next()" title="Next track" aria-label="Next track">&#9197;</button>
-                <input type="range" class="mp-vol" id="volume-slider" min="0" max="100" value="85" aria-label="Volume"
+                <button onclick="window.musicPlayer?.prev()" title="Previous track">&#9198;</button>
+                <button class="mp-play" onclick="window.musicPlayer?.togglePlay()" id="play-pause-btn" title="Play / Pause">&#9208;</button>
+                <button onclick="window.musicPlayer?.next()" title="Next track">&#9197;</button>
+                <input type="range" class="mp-vol" id="volume-slider" min="0" max="100" value="85"
                        onchange="window.musicPlayer?.setVolume(this.value)">
                 <div class="mp-toggle"><input type="checkbox" id="autoplay-checkbox"
                      onchange="window.toggleAutoplay?.(this.checked)"><label for="autoplay-checkbox">Auto</label></div>
@@ -517,12 +512,12 @@ return `
         <!-- MINI VIEW -->
         <div class="mp-mini" id="mp-mini" style="display:none">
             <div class="mp-grip mp-grip-mini" id="mp-grip-mini" title="Drag to move" aria-label="Move player"><span></span></div>
-            <button onclick="window.musicPlayer?.prev()" title="Previous track" aria-label="Previous track">&#9198;</button>
-            <button class="mp-play" onclick="window.musicPlayer?.togglePlay()" id="play-pause-btn-mini" title="Play" aria-label="Play">&#9654;</button>
-            <button onclick="window.musicPlayer?.next()" title="Next track" aria-label="Next track">&#9197;</button>
-            <input type="range" class="mp-vol mp-mini-vol" min="0" max="100" value="85" aria-label="Volume"
+            <button onclick="window.musicPlayer?.prev()" title="Previous track">&#9198;</button>
+            <button class="mp-play" onclick="window.musicPlayer?.togglePlay()" id="play-pause-btn-mini" title="Play / Pause">&#9208;</button>
+            <button onclick="window.musicPlayer?.next()" title="Next track">&#9197;</button>
+            <input type="range" class="mp-vol mp-mini-vol" min="0" max="100" value="85"
                    onchange="window.musicPlayer?.setVolume(this.value)">
-            <button class="mp-expand" onclick="window.musicPlayer?.expandPanel()" title="Expand" aria-label="Large player">&#9650;</button>
+            <button class="mp-expand" onclick="window.musicPlayer?.expandPanel()" title="Expand">&#9650;</button>
         </div>
     </div>
 
@@ -537,8 +532,8 @@ return `
     <canvas id="capture-canvas" style="display: none;"></canvas>
 
     <!-- Issue Report Button — top, halfway between center and right edge -->
-    <button id="issue-report-btn" class="issue-report-btn" title="Report a problem" aria-label="Report a problem" onclick="window.IssueReporter?.open()">
-        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+    <button id="issue-report-btn" class="issue-report-btn" title="Report an issue" onclick="window.IssueReporter?.open()">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
             <line x1="12" y1="9" x2="12" y2="13"/>
             <line x1="12" y1="17" x2="12.01" y2="17"/>
@@ -554,29 +549,29 @@ return `
                         <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
                         <line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>
                     </svg>
-                    Report a problem
+                    Report an Issue
                 </span>
-                <button class="irm-close" onclick="window.IssueReporter?.close()" title="Close" aria-label="Close">&times;</button>
+                <button class="irm-close" onclick="window.IssueReporter?.close()" title="Close">&times;</button>
             </div>
             <div class="irm-body">
                 <div class="irm-field">
-                    <label class="irm-label" for="irm-type">What is it about?</label>
+                    <label class="irm-label">Issue Type</label>
                     <select id="irm-type" class="irm-select">
-                        <option value="stt">It does not hear me</option>
-                        <option value="tts">I cannot hear the voice</option>
-                        <option value="connection">It does not connect or answer</option>
-                        <option value="canvas">A page looks wrong</option>
-                        <option value="slow">It is slow</option>
-                        <option value="bug">Something else</option>
-                        <option value="feedback">An idea or a wish</option>
+                        <option value="stt">STT / Mic not working</option>
+                        <option value="tts">TTS / Audio problem</option>
+                        <option value="connection">Connection / Gateway error</option>
+                        <option value="canvas">Canvas / Display issue</option>
+                        <option value="slow">Slow / Unresponsive</option>
+                        <option value="bug">Other bug</option>
+                        <option value="feedback">Feedback / Request</option>
                     </select>
                 </div>
                 <div class="irm-field">
-                    <label class="irm-label" for="irm-description">What happened?</label>
+                    <label class="irm-label">Describe what happened</label>
                     <textarea id="irm-description" class="irm-textarea" placeholder="What were you doing? What went wrong?" rows="4" maxlength="2000"></textarea>
                 </div>
                 <div class="irm-context-row" id="irm-context-row">
-                    <span class="irm-context-label">Sent along:</span>
+                    <span class="irm-context-label">Auto-attached:</span>
                     <span class="irm-context-value" id="irm-context-preview"></span>
                 </div>
             </div>
@@ -584,7 +579,7 @@ return `
                 <span class="irm-status" id="irm-status"></span>
                 <div class="irm-btns">
                     <button class="irm-btn irm-cancel" onclick="window.IssueReporter?.close()">Cancel</button>
-                    <button class="irm-btn irm-submit" id="irm-submit-btn" onclick="window.IssueReporter?.submit()">Send</button>
+                    <button class="irm-btn irm-submit" id="irm-submit-btn" onclick="window.IssueReporter?.submit()">Submit Report</button>
                 </div>
             </div>
         </div>

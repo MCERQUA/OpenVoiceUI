@@ -46,7 +46,7 @@
     display: flex;
     justify-content: space-between;
     align-items: center;
-    padding: 8px 12px 8px 20px;
+    padding: 16px 20px;
     background: var(--border-default);
     border-bottom: 1px solid var(--border-strong);
 }
@@ -59,15 +59,13 @@
 }
 
 .settings-close {
-    min-height: 44px;
-    padding: 0 16px;
     background: none;
-    border: 1px solid var(--border-accent);
-    border-radius: 10px;
-    color: var(--text-primary);
-    font-family: var(--font-body);
-    font-size: 15px;
+    border: none;
+    color: var(--blue);
+    font-size: 24px;
     cursor: pointer;
+    padding: 0;
+    line-height: 1;
 }
 
 .settings-close:hover {
@@ -734,9 +732,4 @@
     color: var(--text-muted);
     margin-top: 6px;
     line-height: 1.4;
-}
-
-/* A list a finger can hit; an iPhone zooms into smaller letters */
-@media (pointer: coarse), (max-width: 768px) {
-    .settings-content select { min-height: 44px; font-size: 16px; }
 }

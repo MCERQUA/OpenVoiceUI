@@ -317,17 +317,16 @@
             display: none;
         }
 
-        /* Nothing runs: grey and still. Red is for a problem, and a waiting app is not one. */
         .status-dot {
             width: 8px; height: 8px;
             border-radius: 50%;
-            background: var(--neutral-300);
+            background: var(--red);
+            animation: pulse 2s infinite;
             flex-shrink: 0;
         }
 
-        .status-dot.connected { background: var(--green); animation: pulse 2s infinite; }
-        .status-dot.connecting,
-        .status-dot.thinking { background: var(--yellow); animation: pulse 2s infinite; }
+        .status-dot.connected { background: var(--green); }
+        .status-dot.connecting { background: var(--yellow); }
         .status-dot.speaking { background: var(--cyan); animation: none; }
         .status-dot.listening { background: var(--green); animation: pulse 1s infinite; }
 
