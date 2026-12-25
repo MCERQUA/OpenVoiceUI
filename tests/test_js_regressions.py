@@ -74,6 +74,11 @@ listening ends its turns as before.
 tests/js/website-setup-phone.test.js covers the website setup page on a phone: a build found when the page opens shows
 only its title bar, one just started opens the monitor, and the box for a failed upload stands above the buttons and closes.
 
+tests/js/uploads-media-recover.test.js covers src/core/uploadsMediaRecover.js (SEC-062): an owner's /uploads/
+picture or video refused with a 401 after the session went stale probes the URL, asks /api/uploads/grant with a fresh
+token and loads once; a 404 is left alone, a refused grant never reloads, and a top-level page bounces through
+sign-in at most once. The test fails on a script without the 401 check, the bounce guard or the capture listener.
+
 Skips only when node is absent, and the skip is visible in pytest output. CI (ubuntu-latest)
 always has node.
 """
@@ -116,6 +121,7 @@ JS_TESTS = Path(__file__).resolve().parent / "js"
     "ptt-long-hold.test.js",
     "website-setup-phone.test.js",
     "monitor-head-closeup.test.js",
+    "uploads-media-recover.test.js",
 ])
 def test_js_regression_suite(name: str) -> None:
     node = shutil.which("node")

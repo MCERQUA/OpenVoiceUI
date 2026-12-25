@@ -16,6 +16,7 @@ import { postToCanvasPage, isFromOwnPage, watchOutsidePages } from './core/canva
 import { PushChannel, PushWakeGuard, makeProactiveDeduper } from './core/pushChannel.js?v=2';
 import { runAppControl } from './core/appControl.js';
 import { SongJobs } from './core/songJobs.js';
+import './core/uploadsMediaRecover.js';   // classic script: defines globalThis.ovuInstallUploadsMediaRecover
 
 // A push frame can arrive on /ws/push AND /ws/clawdbot; play each one once.
 const isNewProactivePush = makeProactiveDeduper();
@@ -3959,6 +3960,20 @@ connectAiradio();
                 await _sync();
                 // Refresh cookie every 50s (Clerk tokens last ~60s)
                 this._sessionCookieInterval = setInterval(_sync, 50000);
+                // The shell's own /uploads/ media: a picture or video refused with a 401 (grant lapsed or no longer
+                // verifying, e.g. after the server was recreated, inside the 30 min re-mint window) asks the server
+                // for a fresh grant with a fresh Clerk token and loads again, once (SEC-062). The shell owns sign-in,
+                // so no bounce here. Canvas pages get the same script inlined by the server.
+                try {
+                    globalThis.ovuInstallUploadsMediaRecover?.(window, {
+                        getToken: async () => {
+                            const token = await this.refreshSessionCookie();
+                            this._uploadGrantAt = Date.now();   // this recovery mints the grant itself
+                            return token;
+                        },
+                        noBounce: true,
+                    });
+                } catch (e) { /* recovery is best-effort, never block sign-in */ }
             },
 
             renderUserMenu() {
