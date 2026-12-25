@@ -26,6 +26,15 @@ def _pause(seconds):
     threading.Event().wait(seconds)
 
 
+def _posts(state, n, within=5.0):
+    """How many requests the host has written down, waiting until there are n. A call that gives up on a busy host can end before
+    that host's thread has run, so on a loaded machine a count read once can still be too low. A host never asked stays below n."""
+    end = time.monotonic() + within
+    while len(state["posts"]) < n and time.monotonic() < end:
+        _pause(0.01)
+    return len(state["posts"])
+
+
 def _make_host(**cfg):
     """Start one fake stream host. cfg keys:
     voices, rate (None = no X-Sample-Rate), ctype (None = no Content-Type),
@@ -277,7 +286,7 @@ def test_busy_first_host_fails_over_inside_budget(env):
     t = time.monotonic()
     _provider().generate_speech(LINE, voice="char-a")
     assert time.monotonic() - t < 1.5
-    assert len(slow_st["posts"]) == 1 and len(good_st["posts"]) == 1
+    assert _posts(slow_st, 1) == 1 and len(good_st["posts"]) == 1
     assert m._LAST["host"] == good
 
 
@@ -364,7 +373,7 @@ def test_wedged_host_costs_one_real_line_then_replies_go_straight_to_fallback(en
     assert base64.b64decode(out1) == b"RIFF-fallback-groq"
     assert 0.25 <= first < 1.5                         # paid the first-byte timeout, once
     assert m.is_demoted(url)
-    posts, gets = len(st["posts"]), st["health_gets"]
+    posts, gets = _posts(st, 1), st["health_gets"]
 
     t = time.monotonic()
     out2 = tts.generate_tts_b64(LINE, voice="char-a", tts_provider="qwen3-mlx", fallback_state={})
@@ -402,7 +411,7 @@ def test_demote_after_knob_counts_consecutive_no_audio_lines(env):
     with pytest.raises(TTSGenerationError):
         _provider().generate_speech(LINE, voice="char-a")
     assert m.is_demoted(url)
-    assert len(st["posts"]) == 2
+    assert _posts(st, 2) == 2
 
 
 def test_offpath_recheck_restores_the_host_only_after_it_speaks(env):
@@ -468,7 +477,7 @@ def test_demoted_host_is_skipped_and_second_host_serves_without_delay(env):
     t = time.monotonic()
     _provider().generate_speech(LINE, voice="char-a")
     assert time.monotonic() - t < 0.5
-    assert len(w_st["posts"]) == 1 and len(g_st["posts"]) == 2
+    assert _posts(w_st, 1) == 1 and len(g_st["posts"]) == 2
 
 
 # ── voice pre-check ──────────────────────────────────────────────────────────
