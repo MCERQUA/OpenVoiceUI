@@ -887,6 +887,8 @@ _FS_MARK = re.compile(r'\bopen\(|send_file\(|send_from_directory\(|\bshutil\.|'
                       r'\bappend_event\(|'
                       # so is the song manager (services/song_manager.py): it renames, restores and adds song files
                       r'\bsong_manager\(\)|\bSongManager\(|'
+                      # and the light / dark choice (services/appearance.py): one small file per person
+                      r'\bappearance\.(read_theme|save_theme)\(|'
                       r'\bAnchored\(|\b(open|read|write|atomic_write|append|open_dir|lstat|scandir|chmod|rename|send_file)'
                       r'_beneath\(|\.(atomic_write_text|atomic_write_bytes|append_text|append_bytes)\(')
 _REQ_MARK = re.compile(r'\brequest\.(json|args|form|files|get_json|values|data|view_args|headers)\b|\bws\.receive\(')
