@@ -216,14 +216,18 @@ def _post_remote(address, raw, filename, timeout_s=None,
     """
     if timeout_s is None:
         timeout_s = _get_remote_timeout()
-    parsed = urllib.parse.urlparse(address)
-    if not parsed.hostname:
+    try:
+        parsed = urllib.parse.urlparse(address)
+        scheme, host, port = parsed.scheme.lower(), parsed.hostname, parsed.port
+    except ValueError:      # a port that is no number or out of range, a broken [::1]
         raise _RemoteFailure("bad_address")
-    scheme = (parsed.scheme or "http").lower()
-    port = parsed.port or (443 if scheme == "https" else 80)
-    path = parsed.path.rstrip("/") + "/transcribe" if parsed.path else "/transcribe"
+    if not host or scheme not in ("http", "https") or port == 0:
+        raise _RemoteFailure("bad_address")
+    port = port or (443 if scheme == "https" else 80)
+    # direct=1: the other computer does the work itself and passes nothing on
+    path = parsed.path.rstrip("/") + "/transcribe?direct=1"
     conn_class = http.client.HTTPSConnection if scheme == "https" else http.client.HTTPConnection
-    conn = conn_class(parsed.hostname, port, timeout=connect_timeout_s)
+    conn = conn_class(host, port, timeout=connect_timeout_s)
     try:
         try:
             conn.connect()
@@ -246,7 +250,7 @@ def _post_remote(address, raw, filename, timeout_s=None,
             payload = response.read()
         except (TimeoutError, socket.timeout):
             raise _RemoteFailure("timeout")
-        except (ConnectionError, OSError):
+        except (ConnectionError, OSError, http.client.HTTPException):   # the last one: an answer that is no HTTP, or cut off
             raise _RemoteFailure("connection")
     finally:
         try:
@@ -512,7 +516,7 @@ def split_wav(path, folder, chunk_s=CHUNK_S):
 
 
 @app.post("/transcribe")
-async def transcribe(audio: UploadFile = File(...)):
+async def transcribe(audio: UploadFile = File(...), direct: bool = False):
     raw = await audio.read()
     if not raw:
         raise HTTPException(status_code=400, detail="empty audio")
@@ -526,14 +530,17 @@ async def transcribe(audio: UploadFile = File(...)):
     # One warning per failed address: address and fault kind only,
     # never the audio or any text. An address left out after a connect
     # failure is skipped for REMOTE_COOLDOWN_S without a new attempt.
-    for address in _get_remotes():
+    # A clip that was passed on already (direct=1) is never passed on again:
+    # a list that names this computer itself, or two that name each other,
+    # would send it round in circles.
+    for address in ([] if direct else _get_remotes()):
         if _remote_is_down(address):
             continue
         try:
             result = await asyncio.to_thread(_post_remote, address, raw, audio.filename)
         except _RemoteFailure as exc:
             # a computer that takes the clip and then hangs would cost every clip the full waiting time
-            if exc.kind in ("connect", "connection", "timeout"):
+            if exc.kind in ("connect", "connection", "timeout", "bad_address"):
                 _remote_mark_down(address)
             if exc.status is not None:
                 logger.warning("remote %s failed: %s (%s)", address, exc.kind, exc.status)

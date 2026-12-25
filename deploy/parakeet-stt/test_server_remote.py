@@ -80,11 +80,9 @@ _fastapi.FastAPI = _FastAPI
 _fastapi.File = _File
 _fastapi.UploadFile = _UploadFile
 _fastapi.HTTPException = _HTTPException
-sys.modules["fastapi"] = _fastapi
 
 _onnx_asr = types.ModuleType("onnx_asr")
 _onnx_asr.load_model = lambda model_id: _FAKE["model"] or FakeModel()
-sys.modules["onnx_asr"] = _onnx_asr
 
 
 def load_server(monkeypatch, remotes=None, remote_timeout=None):
@@ -102,6 +100,9 @@ def load_server(monkeypatch, remotes=None, remote_timeout=None):
         monkeypatch.delenv("PARAKEET_REMOTE_TIMEOUT_S", raising=False)
     else:
         monkeypatch.setenv("PARAKEET_REMOTE_TIMEOUT_S", remote_timeout)
+    # for this test only: test_server_chunks.py has stand-ins of its own under the same names
+    monkeypatch.setitem(sys.modules, "fastapi", _fastapi)
+    monkeypatch.setitem(sys.modules, "onnx_asr", _onnx_asr)
     sys.modules.pop("server_under_test", None)
     spec = importlib.util.spec_from_file_location(
         "server_under_test", str(Path(__file__).parent / "server.py"))
@@ -577,7 +578,7 @@ def test_post_remote_connect_timeout_then_answer_timeout(monkeypatch, fake_conne
     assert conn.sock.timeouts == [120.0]  # default answer timeout
     method, path, body, headers = conn.request_args
     assert method == "POST"
-    assert path == "/base/transcribe"
+    assert path == "/base/transcribe?direct=1"
     assert b"XYZ" in body
     assert b'filename="a.wav"' in body
     assert headers["Content-Type"].startswith("multipart/form-data; boundary=")
