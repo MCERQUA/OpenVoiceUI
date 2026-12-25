@@ -47,6 +47,10 @@ ENDPOINT_RATE_LIMITS = {
     'maps.maps_satellite':           '60/minute;500/day',
     # Free, but a public service: the day value stops a loop from hammering it.
     'geo.census_lookup':             '30/minute;500/day',
+    # Reads every post of the business and re-derives each approval; the page asks once a minute.
+    'biz.soc_due':                   '60/minute',
+    'biz.soc_posted':                '60/minute',
+    'biz.soc_unschedule':            '30/minute',
 }
 
 
