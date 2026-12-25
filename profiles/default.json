@@ -71,7 +71,8 @@
     "face_mood": "neutral",
     "transcript_panel": true,
     "thought_bubbles": false,
-    "show_mode_badge": false
+    "show_mode_badge": true,
+    "mode_badge_text": "Stream / Interrupt"
   },
 
   "speech_normalization": {

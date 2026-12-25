@@ -54,11 +54,6 @@
     background: none; border: 0; outline: none !important;
     font-size: 16px !important; color: var(--text-primary) !important;
 }
-.sm-close {
-    flex: 0 0 auto; height: 44px; padding: 0 14px;
-    background: none; border: 1px solid var(--border-strong); border-radius: 10px;
-    color: var(--text-primary);
-}
 .sm-round {
     flex: 0 0 auto; width: 44px; height: 44px;
     display: inline-flex; align-items: center; justify-content: center;

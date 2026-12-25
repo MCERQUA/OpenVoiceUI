@@ -134,8 +134,8 @@ Controls the visual interface.
 | `face_mood` | string | `"neutral"` | Starting mood for the face animation. |
 | `transcript_panel` | boolean | `true` | Show the conversation transcript panel. |
 | `thought_bubbles` | boolean | `true` | Show agent thought bubbles during processing. |
-| `show_mode_badge` | boolean | `false` | Show a small label under the button for all pages (top left). |
-| `mode_badge_text` | string | -- | Text of that label. `Stream / Interrupt`, the default of earlier versions, is not shown. |
+| `show_mode_badge` | boolean | `false` | Show a mode badge in the UI. |
+| `mode_badge_text` | string | -- | Custom text for the mode badge. |
 
 ### Speech Normalization (`speech_normalization`)
 

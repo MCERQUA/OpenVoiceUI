@@ -4,6 +4,7 @@
 // textContent, never as HTML.
 
 const ICONS = {
+    close: '<path d="M6 6l12 12M18 6L6 18"/>',
     search: '<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.6-3.6"/>',
     play: '<path d="M8 5l11 7-11 7z" fill="currentColor"/>',
     pause: '<path d="M8 5v14M16 5v14" stroke-width="3.2"/>',
@@ -95,8 +96,7 @@ export function createSongManager(hooks) {
         let data = null;
         try { data = await res.json(); } catch (_) { /* not JSON */ }
         if (!res.ok || !data) {
-            const why = res.status >= 500 ? 'Please try again in a moment.'      // what broke inside it says nothing to him
-                : data && typeof data.error === 'string' ? data.error
+            const why = data && typeof data.error === 'string' ? data.error
                 : res.status === 401 || res.status === 403 ? 'Please sign in again.'
                 : 'The server did not accept that.';
             throw new Error(why);
@@ -822,7 +822,8 @@ export function createSongManager(hooks) {
         search.value = query;
         search.oninput = () => { query = search.value; render(); ui.list.scrollTop = 0; };
         searchWrap.appendChild(search);
-        const close_ = button('sm-close', 'Close');
+        const close_ = button('sm-close sm-round', '', 'close');
+        close_.setAttribute('aria-label', 'Close');
         close_.onclick = close;
         head.append(h, searchWrap, close_);
 

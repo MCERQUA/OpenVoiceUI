@@ -28,7 +28,6 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
-const { uiModules } = require('./app-harness.js');
 
 const APP = process.env.APP_SRC || path.join(__dirname, '..', '..', 'src', 'app.js');
 const SRC = fs.readFileSync(APP, 'utf8');
@@ -72,7 +71,7 @@ function loadPanel() {
   }
   class RecordingFormData { constructor() { this.entries = []; } append(n, v, f) { this.entries.push({ n, v, f }); } }
   const sandbox = {
-    window: { CONFIG: { serverUrl: '' }, ...uiModules() },
+    window: { CONFIG: { serverUrl: '' } },
     document: {
       getElementById: (id) => els[id] || null,
       querySelector: (q) => (q.includes('tp-send-btn') ? sendBtn : q.includes('tp-file-clear') ? clearBtn : null),

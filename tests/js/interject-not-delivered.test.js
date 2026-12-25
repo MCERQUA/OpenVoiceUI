@@ -7,7 +7,6 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
-const { uiModules } = require('./app-harness.js');
 
 const APP = process.env.APP_SRC || path.join(__dirname, '..', '..', 'src', 'app.js');
 const SRC = fs.readFileSync(APP, 'utf8');
@@ -70,7 +69,7 @@ function make(name, env, after = 0) {
 
 // the real transcript panel methods over a minimal page
 function transcript() {
-    const env = { document: { createElement: node }, console: quiet, window: uiModules() };
+    const env = { document: { createElement: node }, console: quiet };
     const at = SRC.indexOf('window.TranscriptPanel');
     const panel = { messages: node(), userName: 'me', agentName: 'agent', isVisible: true, removeThinking: () => {} };
     panel.addMessage = make('addMessage', env, at > 0 ? at : 0);
@@ -101,7 +100,6 @@ function mode() {
         sent: [], sentOpts: [], panel, env, config: { serverUrl: '' }, audioQueue: [], _heldSpeech: [],
         callbacks: { onMessage: () => {} }, displayMessage: () => {}, stopAudio: () => {}, _unlockAudio: () => {},
         stt: { stop: () => {}, resetProcessing: () => {}, _micMuted: false },
-        _openMic: () => {}, _wakeAgain: () => {},          // who gets the microphone after a call: listen-mode.test.js
         _voiceActive: true,                                // in a call
         _fetchAbortController: { abort: () => {} },        // a reply is in flight
         _holdSpeechEnabled: () => false,
@@ -315,10 +313,8 @@ function meanwhile(cm) {
     const heard = (fn) => { const cm = mode(), got = []; cm.sendMessage = (t, o) => got.push([t, !!o?.spoken]); fn(cm); return got; };
     await check('speech is marked: the call listener', async () => {
         const body = between('this.stt.onResult = (transcript) => {', '\n                };').split('\n').slice(1).join('\n');
-        assert.deepStrictEqual(heard((cm) => {
-            cm._heard = { text: 'hello', shown: true };   // the words stand on the screen already
-            new Function('transcript', 'console', 'ActionConsole', body).call(cm, 'hello', quiet, cm.env.ActionConsole);
-        }), [['hello', true]]);
+        assert.deepStrictEqual(heard((cm) => new Function('transcript', 'console', 'ActionConsole', body)
+            .call(cm, 'hello', quiet, cm.env.ActionConsole)), [['hello', true]]);
     });
     await check('speech is marked: held speech', async () => {
         assert.deepStrictEqual(heard((cm) => {
