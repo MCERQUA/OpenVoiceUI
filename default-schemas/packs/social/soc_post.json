@@ -109,6 +109,10 @@
       "type": "object",
       "label": "Postiz record (org, ids, mode, last sync)"
     },
+    "by_hand": {
+      "type": "object",
+      "label": "Platforms a person posted this on by hand ({platform: {at, by, version, from}})"
+    },
     "legacy_id": {
       "type": "string",
       "label": "Old id (pilot c_post_review)"
