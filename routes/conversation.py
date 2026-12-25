@@ -2835,7 +2835,15 @@ def _conversation_inner():
 
     # SUNO-REJECT-SURFACED (2026-09-29): see _suno_failure_prefix().
     if user_message not in ('__session_start__',):
-        _suno_prefix = _suno_failure_prefix() + _suno_prefix
+        # Order: failure note, then a still-generating note, then the
+        # just-finished note already in _suno_prefix.
+        try:
+            from routes import suno as _suno_pending_mod
+            _pending_jobs = _suno_pending_mod.suno_jobs
+        except Exception as _e:
+            logger.warning(f'Suno pending-note injection failed: {_e}')
+            _pending_jobs = {}
+        _suno_prefix = _suno_failure_prefix() + _suno_pending_prefix(_pending_jobs, time.time()) + _suno_prefix
 
     # CANVAS-STORAGE advisory ([probation]): a canvas page written straight to disk that
     # keeps state in browser storage is reported to the agent ONCE on its next real turn.
@@ -5832,3 +5840,38 @@ def _suno_failure_prefix() -> str:
         f'If you told the user it was on its way, correct that now: say plainly that it did '
         f'not go through, with no technical detail and no time promise. {_hint}]\n\n'
     )
+
+
+def _suno_pending_prefix(jobs, now) -> str:
+    """A song still being made, as a [SYSTEM] prefix for the next real user turn.
+
+    Read-only: unlike the failure and just-finished notes, nothing is consumed,
+    so the note repeats while the job is generating. Only the newest qualifying
+    job is named, using routes.suno's own song-job test and age limit.
+    """
+    try:
+        from routes.suno import ACTIVE_JOB_MAX_AGE_S, _is_song_job
+        _newest, _newest_age = None, None
+        for _job in list(jobs.values() if isinstance(jobs, dict) else jobs):
+            if _job.get('status') != 'generating' or not _is_song_job(_job) or _job.get('quiet'):
+                continue
+            _age = now - _job.get('created_at', 0)
+            if _age >= ACTIVE_JOB_MAX_AGE_S:
+                continue
+            if _newest is None or _job.get('created_at', 0) > _newest.get('created_at', 0):
+                _newest, _newest_age = _job, _age
+        if _newest is None:
+            return ''
+        # Named, never given back by the agent, so _tag_text (no brackets at all) and short.
+        _title = _tag_text(_newest.get('title') or 'Unknown Track')[:80]
+        _elapsed = max(0, int(_newest_age))
+        return (
+            f'[SYSTEM: If they ask for this song, or whether it is done, say it is not ready yet. '
+            f'"{_title}" is still being made (started {_elapsed} second{"s" if _elapsed != 1 else ""} ago). '
+            f'Do not answer that with a bare MUSIC_PLAY tag or with another song in its place. '
+            f'A song reported as finished may still be played by its tag, '
+            f'and asking for another song by name stays allowed.]\n\n'
+        )
+    except Exception as _e:
+        logger.warning(f'Suno pending-note injection failed: {_e}')
+        return ''
