@@ -648,6 +648,12 @@
     return 'This post is already with the scheduler, so its date cannot change here. Reuse, remix or repost it to make another.';
   }
 
+  /** Someone on the manager side sees no Approve button: say who approves, and what this person can do meanwhile. */
+  function whoApproves(card, verbs) {
+    if (card.role !== 'team' || card.state !== 'awaiting_approval' || has(verbs, 'approve')) return '';
+    return has(verbs, 'changes') ? 'The owner approves this post. You can ask for changes.' : 'The owner approves this post.';
+  }
+
   function actionsHtml(card, U) {
     if (U.form) return '';
     var verbs = verbsFor(card), id = esc(card.id), busy = U.busy, h = [];
@@ -673,8 +679,9 @@
     if (has(verbs, 'remix')) h.push(btn('remix', 'ghost', 'edit', 'Remix with your agent', 'Asking'));
     if (has(verbs, 'repeat')) h.push(btn('repeat', 'ghost', 'refresh', 'Repeat this post', 'Repeat this post'));
     if (!h.length) return '';
-    var why = whyLimited(card, verbs);
-    return '<div class="jbs-actions">' + h.join('') + '</div>' + (why ? '<p class="jbs-hint" data-jbs-why>' + esc(why) + '</p>' : '');
+    var why = whyLimited(card, verbs), who = whoApproves(card, verbs);
+    return '<div class="jbs-actions">' + h.join('') + '</div>' + (who ? '<p class="jbs-hint" data-jbs-who>' + esc(who) + '</p>' : '') +
+      (why ? '<p class="jbs-hint" data-jbs-why>' + esc(why) + '</p>' : '');
   }
 
   function threadHtml(card, U, now) {
