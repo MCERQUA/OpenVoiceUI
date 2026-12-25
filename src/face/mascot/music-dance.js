@@ -1,7 +1,7 @@
 /**
  * MusicDance — live music-reactive choreography & sing-along lyric-sync for the 3D JamBot character.
  *
- * Loaded only when the "AI Eyes Character" face is active (imported by src/face/mascot/engine.js).
+ * Loaded only when the "JamBot" face is active (imported by src/face/mascot/engine.js).
  * Reads:
  *   - window.__musicTelemetry (populated each frame by VisualizerModule in app.js when music plays)
  *   - window.musicPlayer (fallback track metadata + audio clock)
@@ -20,8 +20,8 @@
  */
 
 import { SongContext } from './song-context.js?v=2';
-import { Choreo, feelOf } from './choreo.js?v=9';
-import { Performer } from './perform.js?v=12';
+import { Choreo, feelOf } from './choreo.js?v=10';
+import { Performer } from './perform.js?v=13';
 import { CLIPS, dancesFor, tempoOf } from './dances.js?v=2';
 
 

@@ -1,4 +1,4 @@
-// The face "AI Eyes Monitor" is the full character seen up close: same class of face, its own view, nothing shared by accident.
+// The face "JamBot Head" is the full character seen up close: same class of face, its own view, nothing shared by accident.
 const assert = require('assert'), fs = require('fs'), path = require('path'), vm = require('vm');
 const read = (f) => fs.readFileSync(path.join(__dirname, '../../src/face', f), 'utf8');
 const faces = {};
@@ -14,4 +14,9 @@ const engine = read('mascot/engine.js');
 assert.ok(/if \(opts\.closeup\)/.test(engine) && /closeup: true/.test(read('MonitorHeadFace.js')), 'the view reaches the engine');
 const html = fs.readFileSync(path.join(__dirname, '../../index.html'), 'utf8');
 assert.ok(html.indexOf('MascotFullFace.js') < html.indexOf('MonitorHeadFace.js'), 'the full figure is loaded first');
+// The three names, the same wherever a face is named; the ids stay, so a saved choice keeps working.
+const want = { eyes: 'JamBot Simple', 'monitor-head': 'JamBot Head', 'mascot-full': 'JamBot' };
+for (const f of JSON.parse(read('manifest.json')).faces) if (want[f.id]) { assert.strictEqual(f.name, want[f.id]); delete want[f.id]; }
+assert.deepStrictEqual(want, {}, 'all three are in the list');
+assert.strictEqual(close.info.name, 'JamBot Head'); assert.strictEqual(full.info.name, 'JamBot');
 console.log('PASS monitor-head-closeup');

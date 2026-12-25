@@ -1,5 +1,5 @@
 /**
- * "AI Eyes Character" face engine: the full 3D JamBot mascot, with the app's own live eyes face (the same
+ * "JamBot" face engine: the full 3D JamBot mascot, with the app's own live eyes face (the same
  * DOM eyes + the original thin waveform mouth) shown on his monitor-head screen.
  *
  * Loaded ONLY when the face is selected (dynamic import from src/face/MascotFullFace.js), together with
@@ -31,17 +31,17 @@ import {
   WebGLRenderer, Scene, PerspectiveCamera, AnimationMixer, LoopOnce, LoopRepeat,
   Box3, Vector3, Quaternion, Matrix4, SRGBColorSpace, NeutralToneMapping, Group, TextureLoader, GLTFLoader, MeshoptDecoder,
 } from './three-lite.min.js?v=2';
-import { MusicDance } from './music-dance.js?v=15';
+import { MusicDance } from './music-dance.js?v=16';
 import { RETIRED } from './dances.js?v=2';
 import { CaptureLayer } from './capture-layer.js?v=2';
-import { makePose, mix, copy, fade } from './pose.js?v=5';
-import { BodyLayer } from './body.js?v=6';
-import { Acting } from './acting.js?v=5';
+import { makePose, mix, copy, fade } from './pose.js?v=6';
+import { BodyLayer } from './body.js?v=7';
+import { Acting } from './acting.js?v=6';
 import { Governor } from './governor.js?v=1';
 import { studioEnv, addLights, dress, Ground, screenGlow } from './look.js?v=5';
 import { ArmLayer } from './limbs.js?v=8';
-import { ContactLayer } from './contact.js?v=6';
-import { GripLayer } from './grips.js?v=3';
+import { ContactLayer } from './contact.js?v=7';
+import { GripLayer } from './grips.js?v=4';
 import { CrtHead, crtUniforms } from './crt.js?v=3';
 
 const DEG = Math.PI / 180;
@@ -78,6 +78,8 @@ const SHOT = { over: 0.07, min: 0.7 };
  * `skip`: clips that happen below the picture or bend right out of it.
  */
 const CLOSE = { up: 0.325, down: 0.135, wide: 0.29, below: 0.2, follow: 0.22, slack: 0.035, skip: new Set(['look_down', 'ladder_flex', 'air_guitar', 'juggle', 'texting', 'typing', 'clipboard']) };
+/** close up his head goes with the mouse or finger: how far to the side, up and down (degrees) at the edge of the picture, and how long he keeps looking there (s) */
+const FOLLOW = { yaw: 34, up: 16, down: 14, eyeLine: 0.42, hold: 2.5 };
 const isDance = (n) => n.startsWith('dance_');
 const ARM = { inward: 3.5 * DEG, forward: 4 * DEG, elbow: 16 * DEG };
 const CLIP_FIX = { headPad: 0.012, floorTol: 0.002 };
@@ -677,6 +679,11 @@ export class Rig {
     const t = (0.8 - c.z) / v.z;
     this.pointer = this.pointerV.copy(c).addScaledVector(v, t);
   }
+  /** close up: turn to this place in the picture (canvas-local CSS px) and stay with it for a moment */
+  followPointer(x, y) {
+    const part = (v) => Math.max(-1, Math.min(1, v)), line = this.cssH * FOLLOW.eyeLine, up = part((line - y) / line);
+    this.follow = { yaw: part(x / (this.cssW / 2) - 1) * FOLLOW.yaw * DEG, pitch: up * (up > 0 ? FOLLOW.up : FOLLOW.down) * DEG, till: this.time + FOLLOW.hold };
+  }
 
   rotateInChar(bone, q) {
     const pq = this.mquat(bone.parent, this.tmp.pq);
@@ -813,6 +820,8 @@ export class Rig {
   desiredLook() {
     const head = this.bones.Head;
     if (!head) return null;
+    this.following = !!this.follow && this.time < this.follow.till;      // the mouse wins, also over a gesture that turns his head
+    if (this.following) { this._want.rawYaw = this._want.yaw = this.follow.yaw - this.char.rotation.y; this._want.pitch = this.follow.pitch; return this._want; }
     let p;
     const t = this.tmp.v2;
     if (this.lookMode === 'cursor' && this.pointer) p = this.pointer;
@@ -902,7 +911,7 @@ export class Rig {
 
     // 4. look-at shared along the chain; the aim fades out on clips that turn the head themselves
     const os = this.oneShot;
-    const aimTo = os && this.authored.has(os) && !AIM_CLIPS.has(os.getClip().name) ? 0 : 1;
+    const aimTo = !this.following && os && this.authored.has(os) && !AIM_CLIPS.has(os.getClip().name) ? 0 : 1;
     if (aimTo < 1 || this.aimW.x !== 1) {
       springStep(this.aimW, aimTo, 6, still ? 0 : dt);
       if (aimTo === 1 && this.aimW.x > 0.9995) { this.aimW.x = 1; this.aimW.v = 0; }
@@ -1199,7 +1208,7 @@ export async function mount(opts) {
     // pointer: glances, clicks, wakes him
     if (ptr.dirty) {
       ptr.dirty = false; pointerKnown = true;
-      rig.setPointer(ptr.x, ptr.y);
+      rig.setPointer(ptr.x, ptr.y); if (rig.close) rig.followPointer(ptr.x, ptr.y);
       lastActive = now; stillFired = false;
       if (dozing) { dozing = false; interrupt(); rig.stopClip(); fire('wake'); }
       if (ptr.down) {
@@ -1435,7 +1444,7 @@ export async function mount(opts) {
         boxPx: [Math.round(W), Math.round(H)], glassAspect: rig.screen ? +rig.screen.aspect.toFixed(3) : null,
         quad: (rig.screenQuad(), Array.from(rig.quad, (x) => +x.toFixed(1))), clips: rig.clips.size, played: PLAYED.size,
         reach: rig.reach ? [rig.reach.min.x, rig.reach.max.x, rig.reach.min.y, rig.reach.max.y].map((x) => +x.toFixed(3)) : null,
-        frame: [FX, FY, FW, FH], obs: OBS.map((o) => [o.l, o.t, o.r, o.b].map(Math.round)), reachByClip: rig.reachByClip, skipped: [...PLAYED].filter((n) => !rig.fits(n)), visHalf: +rig.visHalf.toFixed(3), fix: rig.fixStats, tex: rig.texStats, anchors: rig.anchors(), fitReport: rig.fitReport(), scale: +(rig.scale || 0).toFixed(1), sIdle: +rig.sIdle.toFixed(1), sNeedMin: Object.entries(rig.sNeed).sort((a, b) => a[1] - b[1]).slice(0, 4).map(([n, v]) => n + ":" + Math.round(v)), pxPerUnit: +rig.pxPerUnit.toFixed(1), reduced: !!reduced,
+        look: [(rig.yaw.x + rig.char.rotation.y) / DEG, rig.pitch.x / DEG].map((x) => +x.toFixed(1)), frame: [FX, FY, FW, FH], obs: OBS.map((o) => [o.l, o.t, o.r, o.b].map(Math.round)), reachByClip: rig.reachByClip, skipped: [...PLAYED].filter((n) => !rig.fits(n)), visHalf: +rig.visHalf.toFixed(3), fix: rig.fixStats, tex: rig.texStats, anchors: rig.anchors(), fitReport: rig.fitReport(), scale: +(rig.scale || 0).toFixed(1), sIdle: +rig.sIdle.toFixed(1), sNeedMin: Object.entries(rig.sNeed).sort((a, b) => a[1] - b[1]).slice(0, 4).map(([n, v]) => n + ":" + Math.round(v)), pxPerUnit: +rig.pxPerUnit.toFixed(1), reduced: !!reduced,
       };
     },
   };
