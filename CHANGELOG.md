@@ -12,6 +12,11 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 - Several windows behind one address can open the app at the same time: its own files have a limit of their own
   (3000 a minute); `RATELIMIT_DEFAULT` still applies to everything else.
 - An agent that acts in the open app can also open a YouTube video there; closing the canvas ends the video.
+- Social posts work without a scheduler: when an approved post's time comes it stands under "Time to post" with the words
+  for each platform ready to copy and the picture to save; "I posted it" closes it, and can be undone.
+- Social posts, with a scheduler: an approved post with a day and time can go out by itself on that day, and can be taken out
+  again or moved. Off everywhere until the server names the business in `SOC_POSTIZ_SCHEDULE_TENANTS` and its owner turns
+  it on. A post that did not go out says why in plain words. A post that is in the scheduler is shown once in the calendar.
 - Hub: a quote that a takeoff filled with measured surfaces, and that has no line items yet, shows them as a table
   (surface, material, thickness, net sq ft, board feet) under "Quantities, not priced yet".
 - Maps: the server can look up an address, the roof planes of a building and a satellite picture for a page
