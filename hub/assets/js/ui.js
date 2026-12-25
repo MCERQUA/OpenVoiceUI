@@ -4,6 +4,8 @@
    All helpers return HTML strings; the router injects them.
    ========================================================================== */
 
+import { dayText } from './dates.js';
+
 export const esc = s => String(s ?? '').replace(/[&<>"']/g,
   c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
 
@@ -56,7 +58,7 @@ export function tile(m) {
   const state = m.state || 'ok';
   const d = m.delta;
   const dir = !d ? null : d.dir || (d.value > 0 ? 'up' : d.value < 0 ? 'down' : 'flat');
-  return `<div class="card tile lift is-${esc(state)}">
+  return `<div class="card tile lift is-${esc(state)}"${m.failed ? ' data-load-failed' : ''}>
     <div class="tile__top">
       <div class="tile__icon">${icon(m.icon || 'insights')}</div>
       ${d ? `<span class="tile__delta tile__delta--${dir}">
@@ -69,13 +71,20 @@ export function tile(m) {
       ${m.note ? `<span>${esc(m.note)}</span>` : ''}
       ${m.link ? `<a class="tile__link" href="${esc(m.link.href)}">${esc(m.link.label)}${icon('chevron_right')}</a>` : ''}
     </div>` : ''}
+    ${m.failed ? tryAgain(m.failed) : ''}
   </div>`;
 }
 
-export const tiles = (list, cls = '') => `<div class="tiles${cls ? ' ' + esc(cls) : ''}">${list.map(tile).join('')}</div>`;
+/** Numbers that all could not be read say so once, not once per tile. */
+export const tiles = (list, cls = '') => list.length > 1 && list.every(m => m.failed)
+  ? `<div class="card block">${couldNotLoad('these numbers', { icon: 'insights', from: list.map(m => m.failed) })}</div>`
+  : `<div class="tiles${cls ? ' ' + esc(cls) : ''}">${list.map(tile).join('')}</div>`;
 
 /* ---------- block (titled card) ---------- */
+const CHART_LABEL = /<div class="chart-unconnected__label">[^<]*<\/div>/g;
 export function block({ title, icon: ic, action, body, flush, cls }) {
+  // one chart with nothing to draw: the block's title already names it
+  if (title && /^\s*<div class="chart-unconnected"/.test(body) && body.match(CHART_LABEL)?.length === 1) body = body.replace(CHART_LABEL, '');
   return `<div class="card block${cls ? ' ' + esc(cls) : ''}">
     ${title ? `<div class="block__head">
       ${ic ? `<span class="block__icon">${icon(ic)}</span>` : ''}
@@ -120,26 +129,120 @@ export const row = r => `<div class="row${r.done ? ' row--done' : ''}${r.wrap ? 
   ${r.side ? `<div class="row__side">${r.side}</div>` : ''}
 </div>`;
 
-export const rows = list => list.length ? list.map(row).join('')
-  : empty({ icon: 'inbox', title: 'Nothing here yet' });
+export const rows = (list, emptyOpts) => list.length ? list.map(row).join('')
+  : empty(emptyOpts && emptyOpts.title !== undefined || emptyOpts && emptyOpts.from !== undefined
+    ? emptyOpts : { icon: 'inbox', title: 'Nothing here yet' });
 
-/* ---------- table ---------- */
-export function table({ cols, rows: data, empty: emptyOpts, rowAttrs }) {
+/* ---------- table ----------
+   plain: true keeps rows and columns on a phone as well, for a few short figures that are read by comparing the lines. */
+export function table({ cols, rows: data, empty: emptyOpts, rowAttrs, plain = false }) {
   if (!data || !data.length) return empty(emptyOpts || { icon: 'table_rows', title: 'No rows yet' });
-  return `<div class="tablewrap"><table>
+  return `<div class="tablewrap${plain ? ' tablewrap--plain' : ''}"><table${plain ? '' : ' class="cards"'}>
     <thead><tr>${cols.map(c =>
-      `<th class="${c.num ? 'num' : ''}">${esc(c.label)}</th>`).join('')}</tr></thead>
-    <tbody>${data.map(r => `<tr${typeof rowAttrs === 'function' ? rowAttrs(r) : ''}>${cols.map(c => {
-      const v = typeof c.get === 'function' ? c.get(r) : r[c.key];
-      return `<td class="${c.num ? 'num' : ''}${c.strong ? ' cell-strong' : ''}${c.mute ? ' cell-mute' : ''}">${
-        c.html ? v : esc(v)}</td>`;
-    }).join('')}</tr>`).join('')}</tbody>
+      `<th class="${[c.num ? 'num' : '', c.cls || ''].join(' ').trim()}">${esc(c.label)}</th>`).join('')}</tr></thead>
+    <tbody>${tableRows({ cols, rows: data, rowAttrs })}</tbody>
   </table></div>`;
 }
 
-/* ---------- states ---------- */
-export const empty = ({ icon: ic = 'inbox', title = 'Nothing here yet', note = '' } = {}) =>
-  `<div class="empty">${icon(ic)}<div class="empty__title">${esc(title)}</div>
+/* On a phone each row is drawn as a card (app.css `.cards`): headline, one line, money and state on the right,
+   actions across the bottom, everything else labelled. A column may say its place with card: 'who' | 'what' |
+   'money' | 'state' | 'act' | 'meta' (labelled) | 'line' (unlabelled) | 'none' (not on the card);
+   otherwise it is worked out here. */
+const MONEY_LABEL = /amount|total|quoted|spend|revenue|cost|value|price|balance|owed/i;
+function cardPlaces(cols) {
+  const place = cols.map(c => c.card || '');
+  const free = i => !place[i];
+  const claim = (name, i) => { if (i >= 0 && !place.includes(name)) place[i] = name; };
+  claim('who', cols.findIndex((c, i) => free(i) && c.strong));
+  claim('who', cols.findIndex((c, i) => free(i)));
+  claim('money', cols.findIndex((c, i) => free(i) && c.num && MONEY_LABEL.test(c.label)));
+  claim('state', cols.findIndex((c, i) => free(i) && /^(status|stage|state)$/i.test(c.label)));
+  claim('what', cols.findIndex((c, i) => free(i) && !c.num && !c.mute));
+  return place.map(p => p || 'meta');
+}
+
+/** The <tr> rows alone, so a list can add more of them to a table that is already drawn. */
+export function tableRows({ cols, rows: data, rowAttrs }) {
+  const places = cardPlaces(cols);
+  return data.map(r => {
+    const cells = cols.map((c, i) => {
+      const v = typeof c.get === 'function' ? c.get(r) : r[c.key];
+      const out = c.html ? String(v ?? '') : esc(v);
+      const blank = out === '' || out === '—' || out === '<span class="muted">—</span>';
+      let place = places[i];
+      if (c.html && place !== 'none' && /<button[^>]*data-outcome|class="btn[ "]/.test(out)) place = 'act';
+      if (blank && place !== 'who') place = 'none';
+      const short = !c.html && !blank && String(v).length <= 17;      // "Paid Dec 24, 2026"
+      return { c, out, place, short };
+    });
+    const hasMoney = cells.some(x => x.place === 'money');
+    // a state sits beside the headline when there is no money, and on its own line when there is nothing to sit beside
+    const stateAt = !hasMoney ? ' tc-top' : cells.some(x => x.place === 'what') ? '' : ' tc-solo';
+    return `<tr${typeof rowAttrs === 'function' ? rowAttrs(r) : ''}>${cells.map(({ c, out, place, short }) =>
+      `<td class="${c.num ? 'num ' : ''}${c.strong ? 'cell-strong ' : ''}${c.mute ? 'cell-mute ' : ''}tc-${place}${
+        place === 'state' ? stateAt : ''}${short ? ' nowrap' : ''}${c.cls ? ` ${c.cls}` : ''}" data-label="${esc(c.label)}">${out}</td>`).join('')}</tr>`;
+  }).join('');
+}
+
+/* ---------- states ----------
+   Three states, never two: there is something, there is nothing, we could not look.
+   "Nothing" may only be said after a read that worked. Every list, table, chart and tile takes the read it was
+   built from (`from`, one api result or a list of them); when that read failed it draws "could not load" with
+   "Try again" instead of the empty wording. scripts/test-honest-pages.mjs holds every page to this. */
+
+/** A read the server answered with "this is not switched on" is an answer, not a failure. */
+export const isOff = r => Boolean(r) && (r.kind === 'not_connected' || r.status === 404);
+
+/** The first read that failed, or null. */
+export const failed = (...reads) => reads.flat().find(r => r && r.ok === false && !isOff(r)) || null;
+
+/* An expired sign-in is not "try again in a minute": nothing will load until the owner signs in. Only a read that
+   the server answered 401 may say so, so every failed state is given the read(s) it was drawn from (`from`).
+   Nothing is remembered between reads: a later refusal or a lost network is never called "signed out". */
+const expired = from => [from].flat(2).some(r => r && r.ok === false && r.status === 401);
+export { expired as signedOut };
+
+/** Something the person typed or chose could not be sent because the sign-in has run out.
+    kept = what the page still holds, so nobody starts over. */
+export const signInFirst = (kept = '') =>
+  `You are signed out. Sign in again in another tab, then press the button${kept ? `; ${kept}` : ' again'}.`;
+
+export const tryAgain = from => expired(from)
+  ? '<button type="button" class="btn btn--ghost btn--sm" data-signin>Sign in again</button>'
+  : '<button type="button" class="btn btn--ghost btn--sm" data-retry>Try again</button>';
+
+export const couldNotLoad = (what = 'this', { icon: ic = 'cloud_off', from = null } = {}) =>
+  `<div class="empty" role="status" data-load-failed>${icon(ic)}<div class="empty__title">${expired(from) ? 'You are signed out' : `Can't show ${esc(what)} right now`}</div>
+   <div class="empty__note">${expired(from) ? `Sign in again to see ${esc(what)}. Nothing is lost.` : 'Nothing is lost — try again in a minute.'}</div>${tryAgain(from)}</div>`;
+
+/** The same, as one line, for a part of something that is otherwise there. */
+export const partFailed = (what, from = null) =>
+  `<div class="note note--warn" data-load-failed>${icon('cloud_off')}<span>${expired(from) ? `You are signed out, so ${esc(what)} can't be shown.` : `Can't show ${esc(what)} right now.`}</span>${tryAgain(from)}</div>`;
+
+/** When nothing of a page could be read, the page says so once, with one button, and not once per card (app.js asks for it).
+    A page that has something to show keeps every card, so the owner sees which part is missing. */
+export function sayOnce(root) {
+  const lost = [...new Set([...root.querySelectorAll('[data-load-failed]')].map(n => n.closest('.cc') || n))]
+    .filter(n => ['empty', 'note', 'tile', 'cc'].some(c => n.classList.contains(c)));
+  if (lost.length < 2) return 0;
+  // a list that kept its rows from before says so itself: that line is then the one message
+  const kept = lost.find(n => n.hasAttribute?.('data-kept'));
+  const from = root.querySelector('[data-signin]') ? { ok: false, status: 401 } : null;
+  // a card goes with everything around it that holds nothing else but its title
+  const alone = n => [...n.parentElement.children].every(x => x === n || x.classList.contains('block__head'));
+  const whole = n => { while (n.parentElement !== root && alone(n)) n = n.parentElement; return n; };
+  const first = kept || lost.find(n => n.classList.contains('empty')) || lost[0];
+  for (const n of lost) if (n !== first) whole(n).remove();
+  if (kept) return lost.length;
+  const place = whole(first);
+  place.insertAdjacentHTML('beforebegin', `<div class="card block">${couldNotLoad('this page', { from })}</div>`);
+  place.remove();
+  return lost.length;
+}
+
+export const empty = ({ icon: ic = 'inbox', title = 'Nothing here yet', note = '', from = null, what = 'this' } = {}) =>
+  failed(from) ? couldNotLoad(what, { icon: ic, from })
+    : `<div class="empty">${icon(ic)}<div class="empty__title">${esc(title)}</div>
    ${note ? `<div class="empty__note">${esc(note)}</div>` : ''}</div>`;
 
 function connectIconFor(what) {
@@ -219,7 +322,7 @@ const MONTH_NAMES = ['January','February','March','April','May','June','July',
 
 /** clickable is a click-to-add affordance (data-act="add-appt"), not a link —
     the demo handler in app.js acknowledges it without wiping the cell. */
-export function calendar({ year, month, today, items = [], clickable = false }) {
+export function calendar({ year, month, today, items = [], clickable = false, none = '' }) {
   const first = new Date(year, month, 1);
   const start = first.getDay();
   const days = new Date(year, month + 1, 0).getDate();
@@ -233,14 +336,16 @@ export function calendar({ year, month, today, items = [], clickable = false }) 
     // days with nothing on them collapse on mobile, so the month reads as an agenda
     cells.push(`<div class="cal__day${d === today ? ' cal__day--today' : ''}${
         its.length ? '' : ' cal__day--empty'}">
-      <div class="cal__num" data-month="${esc(monthName)}">${d}</div>
-      ${its.map(i => `<button class="calitem calitem--${esc(i.kind || 'sched')}">
-        ${icon(i.icon || 'circle')}<span>${esc(i.label)}</span></button>`).join('')}
+      <div class="cal__num" data-month="${esc(monthName)}"><span>${d}</span></div>
+      ${its.map(i => { const inner = `${icon(i.icon || 'circle')}<span>${esc(i.label)}</span>`, cls = `calitem calitem--${esc(i.kind || 'sched')}`;
+        // only an entry with a record behind it opens something; anything else is not a button
+        return i.id ? `<button type="button" class="${cls}" data-cal="${esc(i.id)}">${inner}</button>` : `<span class="${cls}">${inner}</span>`; }).join('')}
       ${clickable ? `<button type="button" class="cal__add" data-act="add-appt"
         aria-label="Add an appointment on ${esc(monthName)} ${d}">${icon('add')}</button>` : ''}
     </div>`);
   }
-  return `<div class="cal">
+  while (cells.length % 7) cells.push('<div class="cal__day cal__day--out"></div>');
+  return `${none && !items.length ? `<p class="cal__none">${esc(none)}</p>` : ''}<div class="cal">
     ${['Sun','Mon','Tue','Wed','Thu','Fri','Sat'].map(d => `<div class="cal__dow">${d}</div>`).join('')}
     ${cells.join('')}
   </div>`;
@@ -277,18 +382,14 @@ export function liveBody(res, render, { what = 'this', icon: ic } = {}) {
       note: `${cap1(what)} will show here once it is switched on for your business. Nothing is wrong on your side.`
     });
   }
-  return empty({
-    icon: ic || 'cloud_off',
-    title: `Can't show ${what} right now`,
-    note: 'Nothing is lost — try again in a minute.'
-  });
+  return couldNotLoad(what, { icon: ic || 'cloud_off', from: res });
 }
 const cap1 = s => String(s).charAt(0).toUpperCase() + String(s).slice(1);
 
 /** verdict (ok|warn|bad|unknown) -> tile state; empty sections read as a calm "nothing yet". */
 export const verdictState = v => (v === 'ok' || v === 'warn' || v === 'bad') ? v : 'unknown';
 
-/* ---------- theme switcher (Light / Dark / System — server-side persistence Phase B) ---------- */
+/* ---------- theme switcher (Light / Dark / System; theme.js saves the choice) ---------- */
 export function themePicker(active = 'system') {
   const opts = [
     { id: 'light',  label: 'Light',  icon: 'light_mode' },
@@ -325,6 +426,7 @@ export function outcomeButtons({ id, outcome }) {
 /** Half-circle gauge. value/max/stopLine are numbers or null. direction: 'below' = lower is better
     (a cost: the stop line is a ceiling), 'above' = higher is better (a rate: the line is a floor).
     No value, or no max -> the grey unknown gauge with its reason. */
+const goalWords = (line, direction) => (direction === 'below' ? `Keep it at ${line} or less` : `Goal: ${line} or more`);
 export function gauge({ label, value, display, max, stopLine, stopDisplay, direction = 'below', note }) {
   const known = isNum(value);                       // a measured value
   const drawable = known && isNum(max) && max > 0;  // no scale -> the value is shown, no arc is invented
@@ -351,7 +453,7 @@ export function gauge({ label, value, display, max, stopLine, stopDisplay, direc
     </svg>
     <div class="gauge__value">${esc(known ? (display ?? String(value)) : '—')}</div>
     <div class="gauge__label">${esc(label)}</div>
-    <div class="gauge__note">${esc(known ? (isNum(stopLine) ? `Stop line ${stopDisplay ?? stopLine}` : (note || '')) : (note || 'Not enough measured data yet'))}</div>
+    <div class="gauge__note">${esc(known ? (isNum(stopLine) ? goalWords(stopDisplay ?? stopLine, direction) : (note || '')) : (note || 'Not enough measured data yet'))}</div>
   </div>`;
 }
 
@@ -404,7 +506,7 @@ export function lineChart({ series, yFormat = v => String(v), xLabels = null }) 
   const ss = (series || []).filter(s => (s.points || []).some(p => isNum(p.y)));
   const plotted = Math.max(0, ...ss.map(s => s.points.filter(p => isNum(p.y)).length));
   if (!ss.length || plotted < 2) return empty({ icon: 'show_chart', title: 'Not enough days measured to draw a line' });
-  const W = 320, H = 130, PL = 6, PR = 6, PT = 8, PB = 18;
+  const W = 320, H = 120, PL = 2, PR = 2, PT = 6, PB = 4;
   const n = Math.max(...ss.map(s => s.points.length)) - 1 || 1;
   const ys = ss.flatMap(s => s.points.map(p => p.y).filter(isNum));
   const lo = Math.min(0, ...ys), hi = Math.max(...ys), span = hi - lo || 1;
@@ -414,14 +516,13 @@ export function lineChart({ series, yFormat = v => String(v), xLabels = null }) 
     s.points.forEach((p, i) => { if (!isNum(p.y)) { pen = false; return; } d += `${pen ? 'L' : 'M'} ${X(i).toFixed(1)} ${Y(p.y).toFixed(1)} `; pen = true; });
     return `<path d="${d}" fill="none" stroke="${SERIES[k % SERIES.length]}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`;
   }).join('');
-  const labels = xLabels || ss[0].points.map(p => p.x);
+  const labels = xLabels || ss[0].points.map(p => dayText(p.x));
   return `<div class="linechart">
-    <svg viewBox="0 0 ${W} ${H}" class="linechart__svg" role="img" aria-label="${esc(ss.map(s => s.name).join(', '))} by day">
+    <svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" class="linechart__svg" role="img" aria-label="${esc(ss.map(s => s.name).join(', '))} by day">
       <line x1="${PL}" y1="${Y(lo)}" x2="${W - PR}" y2="${Y(lo)}" class="linechart__axis"/>
       <line x1="${PL}" y1="${Y(hi)}" x2="${W - PR}" y2="${Y(hi)}" class="linechart__grid"/>${paths}
-      <text x="${PL}" y="${H - 4}" class="linechart__tick">${esc(labels[0] ?? '')}</text>
-      <text x="${W - PR}" y="${H - 4}" text-anchor="end" class="linechart__tick">${esc(labels[labels.length - 1] ?? '')}</text>
     </svg>
+    <div class="linechart__x"><span>${esc(labels[0] ?? '')}</span><span>${esc(labels[labels.length - 1] ?? '')}</span></div>
     <div class="linechart__meta"><span>Peak ${esc(yFormat(hi))}</span>
       <ul class="legend legend--inline">${ss.map((s, k) => `<li><span class="legend__dot" style="background:${SERIES[k % SERIES.length]}"></span>${esc(s.name)}</li>`).join('')}</ul></div>
   </div>`;
@@ -452,7 +553,11 @@ export const openText = t => t ? `<div class="opentext">${esc(t)}</div>` : '';
    When a source is absent, null, empty, or non-finite, it renders an honest
    grey "not connected" card/state — NEVER NaN, undefined, or fake placeholder 0. */
 
-export function notConnectedChart({ label = '', note = '', icon: ic = 'hub', inline = false } = {}) {
+export function notConnectedChart({ label = '', note = '', icon: ic = 'hub', inline = false, from = null, what = '' } = {}) {
+  if (failed(from)) {
+    return inline ? `<span class="chart-unconnected chart-unconnected--inline" data-load-failed>— ${tryAgain(from)}</span>`
+      : couldNotLoad(what || label || 'this', { icon: ic, from });
+  }
   const reason = note || 'No data recorded yet.';
   if (inline) {
     return `<span class="chart-unconnected chart-unconnected--inline" data-chart-state="not-connected" aria-label="${esc(label ? `${label}: no data yet` : 'no data yet')}">No data yet</span>`;
@@ -465,7 +570,8 @@ export function notConnectedChart({ label = '', note = '', icon: ic = 'hub', inl
   </div>`;
 }
 
-export function safeGauge({ connected = true, label = '', value, display, max, stopLine, stopDisplay, direction = 'below', note } = {}) {
+export function safeGauge({ connected = true, label = '', value, display, max, stopLine, stopDisplay, direction = 'below', note, from = null, what = '' } = {}) {
+  if (failed(from)) return couldNotLoad(what || label || 'this', { icon: 'speed', from });
   if (!connected || !isNum(value) || !isNum(max) || max <= 0) {
     return notConnectedChart({ label, note: note || 'No live scores measured yet.', icon: 'speed' });
   }
@@ -479,7 +585,8 @@ export function safeGauge({ connected = true, label = '', value, display, max, s
   });
 }
 
-export function safeDonut({ connected = true, label = '', parts = [], centerLabel = '', centerValue = '', note } = {}) {
+export function safeDonut({ connected = true, label = '', parts = [], centerLabel = '', centerValue = '', note, from = null, what = '' } = {}) {
+  if (failed(from)) return couldNotLoad(what || label || centerLabel || 'this', { icon: 'donut_large', from });
   const valid = (parts || []).filter(p => p && isNum(p.value) && p.value > 0);
   const total = valid.reduce((s, p) => s + p.value, 0);
   if (!connected || !valid.length || !isNum(total) || total <= 0) {
@@ -488,7 +595,8 @@ export function safeDonut({ connected = true, label = '', parts = [], centerLabe
   return donut({ parts: valid, centerLabel, centerValue });
 }
 
-export function safeSpark({ connected = true, values = [], label = 'Trend', note } = {}) {
+export function safeSpark({ connected = true, values = [], label = 'Trend', note, from = null } = {}) {
+  if (failed(from)) return notConnectedChart({ label, inline: true, from });
   const pts = (values || []).filter(isNum);
   if (!connected || pts.length < 2) {
     return notConnectedChart({ label, note, inline: true });
@@ -496,7 +604,8 @@ export function safeSpark({ connected = true, values = [], label = 'Trend', note
   return spark(values, { label });
 }
 
-export function safeHbar({ connected = true, label = '', rows: rs = [], note } = {}) {
+export function safeHbar({ connected = true, label = '', rows: rs = [], note, from = null, what = '' } = {}) {
+  if (failed(from)) return couldNotLoad(what || label || 'this', { icon: 'bar_chart', from });
   const validRows = (rs || []).filter(r => r && isNum(r.value));
   if (!connected || !validRows.length) {
     return notConnectedChart({ label, note: note || 'Nothing to compare yet.', icon: 'bar_chart' });
@@ -504,7 +613,8 @@ export function safeHbar({ connected = true, label = '', rows: rs = [], note } =
   return hbar(rs);
 }
 
-export function safeLineChart({ connected = true, label = '', series = [], yFormat = v => String(v), xLabels = null, note } = {}) {
+export function safeLineChart({ connected = true, label = '', series = [], yFormat = v => String(v), xLabels = null, note, from = null, what = '' } = {}) {
+  if (failed(from)) return couldNotLoad(what || label || 'this', { icon: 'show_chart', from });
   const ss = (series || []).filter(s => s && (s.points || []).filter(p => p && isNum(p.y)).length >= 2);
   if (!connected || !ss.length) {
     return notConnectedChart({ label, note: note || 'Not enough snapshots yet to plot a trend.', icon: 'show_chart' });
@@ -515,7 +625,8 @@ export function safeLineChart({ connected = true, label = '', series = [], yForm
 /** Local Map Pack Geo-Grid heatmap (pure HTML/CSS, zero external map deps).
     points: [{ rank: number|null, row?: number, col?: number, label?: string }]
     When disconnected or empty -> honest grey "not connected" card. */
-export function geoGrid({ connected = true, label = 'Local Map Pack Grid', size = 0, points = [], keyword = '', note = '' } = {}) {
+export function geoGrid({ connected = true, label = 'Google Maps, area by area', size = 0, points = [], keyword = '', note = '', from = null, what = '' } = {}) {
+  if (failed(from)) return couldNotLoad(what || label, { icon: 'grid_on', from });
   const pts = Array.isArray(points) ? points.filter(Boolean) : [];
   if (!connected || !pts.length) {
     return notConnectedChart({ label, note: note || 'No local map grid scan on file yet', icon: 'grid_on' });

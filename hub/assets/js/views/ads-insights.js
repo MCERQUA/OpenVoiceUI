@@ -3,13 +3,13 @@
    Overview (no ad account = the connector card, never a blank). Nothing here names a business, a currency or a
    city. A figure the store does not hold is shown as "—" with the reason, never as zero. */
 
-import { pageHead, tiles, block, empty, note, pill, table, hbar, lineChart } from '../ui.js';
+import { clockTime } from '../clock.js';
+import { tiles, block, empty, note, pill, table, hbar, lineChart, couldNotLoad } from '../ui.js';
 import { shared } from './ads.js';
 
-const { loadSummary, gateSection, fmt, freshness, currencyNote, platformLabel, dayLabel, humanize, div, isNum, statusPill } = shared;
+const { loadSummary, gateSection, adsHead, fmt, freshness, currencyNote, dayLabel, humanize, div, isNum, statusPill } = shared;
 
-const cantShow = (what) => block({ body: empty({ icon: 'cloud_off', title: `Can't show ${what} right now`,
-  note: 'Nothing is lost — try again in a minute.' }) });
+const cantShow = (what, from) => block({ body: couldNotLoad(what, { from }) });
 const noneYet = (icon, title, noteText) => block({ body: empty({ icon, title, note: noteText }) });
 const partial = d => (d.complete ? '' : note('Only part of the rows could be read, so these are not shown as the whole picture.', 'warn'));
 const pctOf = v => (isNum(v) ? `${(v * 100).toFixed(1)}%` : '—');
@@ -17,7 +17,7 @@ const pctOf = v => (isNum(v) ? `${(v * 100).toFixed(1)}%` : '—');
 /** Common opening: heading, summary gate, formatting. Returns {early} (html to return as is) or the pieces. */
 async function open(api, title, sub) {
   const { sum, cfg, ads } = await loadSummary(api);
-  const head = pageHead({ eyebrow: platformLabel(cfg), title, sub });
+  const head = adsHead(cfg, { title, sub });
   const gate = await gateSection(api, sum, ads);
   if (gate) return { early: `${head}${gate}` };
   return { head, cfg, ads, f: fmt(cfg) };
@@ -60,7 +60,7 @@ export async function funnel({ api }) {
           { name: 'Missed: rank', points: s.daily.map(d => ({ x: dayLabel(d.date), y: d.lost_rank })) }], yFormat: pctOf })
       : empty({ icon: 'show_chart', title: 'No daily share to draw yet' }) })}
     ${block({ title: 'By campaign', icon: 'campaign', flush: true, body: table({
-      cols: [{ label: 'Campaign', get: c => names.get(c.id) || `Campaign ${c.id}`, strong: true }, { label: 'Showed up', num: true, get: c => pctOf(c.share) },
+      cols: [{ label: 'Campaign', get: c => names.get(c.id) || (res.ok ? `Campaign ${c.id}` : '—'), strong: true }, { label: 'Showed up', num: true, get: c => pctOf(c.share) },
         { label: 'Missed: budget', num: true, get: c => pctOf(c.lost_budget) }, { label: 'Missed: rank', num: true, get: c => pctOf(c.lost_rank) }],
       rows: s.campaigns, empty: { icon: 'campaign', title: 'No campaigns yet' } }) })}`;
   }
@@ -69,7 +69,7 @@ export async function funnel({ api }) {
 
 /* ---------- WHEN & WHERE ---------- */
 const DOW = ['MONDAY', 'TUESDAY', 'WEDNESDAY', 'THURSDAY', 'FRIDAY', 'SATURDAY', 'SUNDAY'];
-const hourLabel = h => { const n = Number(h); return Number.isInteger(n) && n >= 0 && n < 24 ? `${n % 12 === 0 ? 12 : n % 12} ${n < 12 ? 'am' : 'pm'}` : String(h); };
+const hourLabel = h => { const n = Number(h); return Number.isInteger(n) && n >= 0 && n < 24 ? clockTime(`${n}:00`) : String(h); };
 export async function whenWhere({ api }) {
   const o = await open(api, 'When & where', 'Which hours, days, devices and places your ads spent money in and brought results from.');
   if (o.early) return o.early;
@@ -85,7 +85,7 @@ export async function whenWhere({ api }) {
     if (!rows.length) return block({ title, icon: icn, body: empty({ icon: icn, title: `No ${title.toLowerCase()} numbers yet` }) });
     return block({ title, icon: icn, body: `${hbar(rows.map(r => ({ label: label(r), value: r.spend, display: f.money(r.spend) })), { empty: 'Nothing yet' })}
       ${table({ cols: [{ label: title.replace(/^By /, ''), get: label, strong: true }, { label: 'Spend', num: true, get: r => f.money(r.spend) },
-        { label: 'Clicks', num: true, get: r => f.int(r.clicks) }, { label: 'Conversions', num: true, get: r => f.int(r.conversions) }], rows })}` });
+        { label: 'Clicks', num: true, get: r => f.int(r.clicks) }, { label: 'Results', num: true, get: r => f.int(r.conversions) }], rows })}` });
   };
   return `${head}${freshness(ads, f)}${currencyNote(f)}${partial(d)}
   ${sec('day_of_week', 'By day of the week', 'calendar_view_week', r => humanize(r.value.toLowerCase()), r => { const i = DOW.indexOf(r.value); return i < 0 ? 99 : i; })}

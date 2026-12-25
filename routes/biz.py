@@ -21,6 +21,7 @@ Auth (in addition to app.py require_auth):
 
 GET    /api/biz/v1/health
 GET    /api/biz/v1/hub/summary             the JamBot Hub overview: per-section counts + verdicts (read-only)
+GET    /api/biz/v1/money/balances          per invoice: what is still owed, or "check" (read-only)
 GET    /api/biz/v1/brand-kit               the business's Brand Kit from uploads/ (read-only, metered)
 GET    /api/biz/v1/feed                    the client feed (routes/biz_feed.py): ?view=needs|recent|favorites|done|all
 GET    /api/biz/v1/feed/<card>             one card;  POST /api/biz/v1/feed/<card>/actions  If-Match; owner only
@@ -31,7 +32,7 @@ POST   /api/biz/v1/schema/adopt            {collection, key} adopt a shared-libr
 GET    /api/biz/v1/schema/proposals        this tenant's candidate field definitions
 GET    /api/biz/v1/fields/library          the shared field library (definitions only)
 GET    /api/biz/v1/<collection>            ?where=<json>&sort=-field&limit=&cursor=&include=a,b&archived=1
-POST   /api/biz/v1/<collection>            {data, source}
+POST   /api/biz/v1/<collection>            {data, source, idem?}  the same idem again answers the first record
 GET    /api/biz/v1/<collection>/<id>
 PATCH  /api/biz/v1/<collection>/<id>       If-Match: <version>; {data, clear, source}
        lead (read-through, services/biz/leads.py): the four record routes above are served from the platform
@@ -97,6 +98,7 @@ from services.biz import brand_vision as _brand_vision
 from services.biz import leads as _leads
 from services.biz import sandbox as _sandbox
 from services.biz import hub as _hub
+from services.biz import rules as _rules
 from services.biz import spam_checklist as _spam_checklist
 from services.biz import spam_calls as _spam_calls
 from services.biz import support_tickets as _support_tickets
@@ -792,6 +794,8 @@ def _ws() -> dict:
 @biz_bp.get(f'{API}/health')
 def health():
     out = g.biz_store.health()
+    with g.biz_store._read() as conn:
+        out['zone'] = _rules.zone_report(conn, request.headers.get('X-Time-Zone'))
     if g.biz_sandbox:
         out['sandbox'] = g.biz_sandbox
     return jsonify(out)
@@ -804,16 +808,24 @@ def hub_summary():
     Tenant = this store's (env + meta.tenant); a dev sandbox key gets its sandbox, and its
     read-through sections say they are not shown. Contract: services/biz/hub.py docstring.
     """
-    return jsonify(_hub.summary(g.biz_store, sandbox=g.biz_sandbox))
+    return jsonify(_hub.summary(g.biz_store, sandbox=g.biz_sandbox,
+                                viewer_zone=request.headers.get('X-Time-Zone')))
 
 
 @biz_bp.get(f'{API}/hub/home')
 def hub_home():
     """Company-only projection. The separate SDK summary keeps its read-through contract."""
-    data = _hub.summary(g.biz_store, sandbox=g.biz_sandbox, company_only=True)
+    data = _hub.summary(g.biz_store, sandbox=g.biz_sandbox, company_only=True,
+                        viewer_zone=request.headers.get('X-Time-Zone'))
     if g.biz_role != 'owner' or getattr(g, 'biz_admin', False):
         data['sections']['course'].pop('next', None)
     return jsonify(data)
+
+
+@biz_bp.get(f'{API}/money/balances')
+def money_balances():
+    """What is still owed on each invoice (services/biz/rules.py): the one rule every page reads."""
+    return jsonify(_rules.balances_answer(g.biz_store, viewer_zone=request.headers.get('X-Time-Zone')))
 
 
 @biz_bp.get(f'{API}/spam/checklist')
@@ -1643,10 +1655,11 @@ def create_record(collection):
     body = _body()
     if _read_through(collection):
         rec = _leads.create_lead(g.biz_store, body.get('data'), source=body.get('source'), by=g.biz_by,
-                                 agent=_agent(), sandbox=g.biz_sandbox)
-        return jsonify(rec), 201
-    rec = g.biz_store.create(collection, body.get('data'), source=body.get('source'), **_ws())
-    return jsonify(rec), 201
+                                 agent=_agent(), sandbox=g.biz_sandbox, idem=body.get('idem'))
+    else:
+        rec = g.biz_store.create(collection, body.get('data'), source=body.get('source'), idem=body.get('idem'),
+                                 confirm=[k for k in ('also_paid', 'also_cancelled') if body.get(k) is True], **_ws())
+    return jsonify(rec), 200 if rec.get('replayed') else 201
 
 
 @biz_bp.get(f'{API}/<collection>/<rid>')
