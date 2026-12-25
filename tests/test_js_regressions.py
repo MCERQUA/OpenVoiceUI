@@ -100,6 +100,7 @@ JS_TESTS = Path(__file__).resolve().parent / "js"
     "music-player.test.js",
     "song-banner-head.test.js",
     "song-jobs.test.js",
+    "app-own-words.test.js",
     "hold-speech-while-thinking.test.js",
     "typed-reply-status.test.js",
     "player-playlist-select.test.js",

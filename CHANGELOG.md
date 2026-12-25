@@ -7,6 +7,9 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 ## [Unreleased]
 
+- Voice: what the app says on its own (a song is ready or did not go through, work still running) is one sentence in the
+  active assistant's own manner, asked from the quick model; with no answer only the screen says it. A reply that is only
+  an action says nothing, and when no answer comes the screen offers "Try again" and the call keeps listening.
 - Maps: the server can look up an address, the roof planes of a building and a satellite picture for a page
   (`/api/maps/geocode`, `/roof`, `/satellite`); `/api/maps/config` follows the normal sign-in, and an optional
   `GOOGLE_MAPS_BROWSER_KEY` is the one handed to pages.

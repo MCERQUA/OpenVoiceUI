@@ -2576,20 +2576,44 @@ connectAiradio();
                 audio.play().catch(() => _restore());
             },
 
-            async _speakCompletion(title) {
+            // One sentence in the assistant's OWN manner, asked from the server. No fixed
+            // sentence, no fallback line: null, !ok or a thrown fetch means NOTHING is
+            // spoken (the line on the screen stays as it is today).
+            async _sayOwn(fact, title) {
                 try {
-                    const resp = await fetch(`${CONFIG.serverUrl}/api/tts/generate`, {
+                    const body = { fact };
+                    if (title) body.title = String(title).slice(0, 120);
+                    const resp = await fetch(`${CONFIG.serverUrl}/api/own-words`, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ text: `Your track "${title}" is ready in the generated playlist.` }),
+                        body: JSON.stringify(body),
                     });
-                    if (!resp.ok) return;
-                    const blob = await resp.blob();
-                    const url = URL.createObjectURL(blob);
-                    this._playMutedAnnouncement(url);
+                    const data = await resp.json();
+                    if (!resp.ok || !data?.text) return;
+                    const sentence = data.text;
+                    // Wait out the assistant's own sentence first, so we never talk over it.
+                    const cm = (typeof ModeManager !== 'undefined') ? ModeManager?.clawdbotMode : null;
+                    const deadline = Date.now() + 45000;
+                    while (cm?._ttsPlaying && Date.now() < deadline) {
+                        await new Promise(r => setTimeout(r, 400));
+                    }
+                    const provider = window.voiceAgent?.selectedProvider || 'groq';
+                    const voice = window.voiceAgent?.currentVoice || 'autumn';
+                    const tts = await fetch(`${CONFIG.serverUrl}/api/tts/generate`, {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ text: sentence, provider, voice }),
+                    });
+                    if (!tts.ok) return;
+                    const blob = await tts.blob();
+                    this._playMutedAnnouncement(URL.createObjectURL(blob));
                 } catch (e) {
-                    console.warn('[Suno] TTS completion error:', e);
+                    console.warn('[Suno] own-words announce failed:', e);
                 }
+            },
+
+            async _speakCompletion(title) {
+                return this._sayOwn('track_ready', title);
             },
 
             // A generation that does not go through must be SAID, not only shown in a banner
@@ -2598,54 +2622,59 @@ connectAiradio();
             // server queues the failure for the agent's next turn (routes/suno.py
             // SUNO-REJECT-SURFACED); this says it now — after the agent's own sentence finishes,
             // so it never talks over it. Deliberately plain: no cause, no promise.
+            // The line stays on screen until the person closes it.
+            _keepOnScreen(line) {
+                let box = document.getElementById('song-refused-line');
+                let lineEl;
+                if (!box) {
+                    box = document.createElement('div');
+                    box.id = 'song-refused-line';
+                    box.setAttribute('role', 'alert');
+                    box.style.position = 'fixed';
+                    box.style.top = '54px';
+                    box.style.left = '0';
+                    box.style.right = '0';
+                    box.style.margin = '0 auto';
+                    box.style.maxWidth = '560px';
+                    box.style.zIndex = '10050';
+                    box.style.background = '#8b0000';
+                    box.style.color = '#f2d6d6';
+                    box.style.padding = '12px';
+                    box.style.textAlign = 'center';
+                    lineEl = document.createElement('div');
+                    lineEl.id = 'song-refused-text';
+                    const button = document.createElement('button');
+                    button.type = 'button';
+                    button.textContent = 'Close';
+                    button.style.minHeight = '44px';
+                    button.style.marginTop = '8px';
+                    button.addEventListener('click', () => {
+                        const gone = document.getElementById('song-refused-line');
+                        if (gone) gone.remove();
+                    });
+                    box.appendChild(lineEl);
+                    box.appendChild(button);
+                    document.body.appendChild(box);
+                } else {
+                    lineEl = document.getElementById('song-refused-text');
+                }
+                if (lineEl) lineEl.textContent = line;
+            },
+
             async _announceFailure(kind) {
                 const what = kind === 'jingle' ? 'jingle' : 'song';
                 const line = `Heads up, that ${what} didn't go through.`;
                 TranscriptPanel?.addMessage('system', line);
-                const cm = (typeof ModeManager !== 'undefined') ? ModeManager?.clawdbotMode : null;
-                const deadline = Date.now() + 45000;
-                while (cm?._ttsPlaying && Date.now() < deadline) {
-                    await new Promise(r => setTimeout(r, 400));
-                }
-                try {
-                    const provider = window.voiceAgent?.selectedProvider || 'groq';
-                    const voice = window.voiceAgent?.currentVoice || 'autumn';
-                    const resp = await fetch(`${CONFIG.serverUrl}/api/tts/generate`, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ text: line, provider, voice }),
-                    });
-                    if (!resp.ok) throw new Error(`tts ${resp.status}`);
-                    const blob = await resp.blob();
-                    this._playMutedAnnouncement(URL.createObjectURL(blob));
-                } catch (e) {
-                    console.warn('[Suno] failure announce TTS failed:', e);
-                }
+                this._keepOnScreen(line);
+                await this._sayOwn('song_refused');
             },
 
             async _notifyAgent(title) {
-                // Plays a canned TTS announcement only — no ghost LLM call.
-                // The server-side `completed_songs_queue` already has the event; on the
-                // NEXT real user turn, conversation.py injects it as a [SYSTEM] prefix so
-                // the agent has full context when the user says "yeah" / "play it".
+                // One sentence in the assistant's own manner — no canned announcement.
                 const line = `Your song "${title}" is ready. Just say play it to hear it.`;
                 TranscriptPanel?.addMessage('system', line);
                 ActionConsole?.addEntry('system', `Song ready: "${title}"`);
-                try {
-                    const provider = window.voiceAgent?.selectedProvider || 'groq';
-                    const voice = window.voiceAgent?.currentVoice || 'autumn';
-                    const resp = await fetch(`${CONFIG.serverUrl}/api/tts/generate`, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ text: line, provider, voice }),
-                    });
-                    if (!resp.ok) throw new Error(`tts ${resp.status}`);
-                    const blob = await resp.blob();
-                    const url = URL.createObjectURL(blob);
-                    this._playMutedAnnouncement(url);
-                } catch (e) {
-                    console.warn('[Suno] announce TTS failed:', e);
-                }
+                await this._sayOwn('song_ready', title);
             },
         };
 
@@ -6024,6 +6053,29 @@ connectAiradio();
                                 // in the visible chat. Raw detail to console.warn only (devtools).
                                 if (data.type === 'rate_limit') {
                                     console.warn('[Conversation] Rate limited:', data.provider, data.message);
+                                }
+
+                                // A reply with NO answer at all (no_answer): say it plainly,
+                                // offer "Try again" that re-sends this SAME text, and free the
+                                // mic. Nothing is spoken here — and no new SpeechRecognition
+                                // object: only resume/start on the one the call already has.
+                                if (data.type === 'error' && data.code === 'no_answer') {
+                                    console.error('Stream error: no_answer');
+                                    this.addSystemMessage('No answer came');
+                                    this._showTTSErrorBanner('No answer came', 'Try again', () => this.sendMessage(text, opts));
+                                    TranscriptPanel.removeThinking();
+                                    FaceModule.setMood('neutral');
+                                    StatusModule.update('idle', 'READY');
+                                    if (this._voiceActive && this.stt) {
+                                        if (this.stt.resume) {
+                                            this.stt.resume();
+                                        } else {
+                                            if (this.stt.resetProcessing) this.stt.resetProcessing();
+                                            if (!this.stt.isListening) this.stt.start();
+                                        }
+                                        this.callbacks.onListening?.();
+                                    }
+                                    continue;
                                 }
 
                                 // Generic server error. CLIENT-FACING RULE (Mike 2026-06-28):
