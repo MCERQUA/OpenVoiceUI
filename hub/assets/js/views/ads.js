@@ -8,19 +8,22 @@
    settings record (ads_config) or from the store. A page with nothing behind it says so in plain words. */
 
 import { pageHead, tiles, block, notConnected, empty, note, pill, table, progress, grid,
-         gauge, donut, spark, hbar, lineChart, phonePreview, openText, outcomeButtons, esc, icon } from '../ui.js';
+         gauge, donut, spark, hbar, lineChart, phonePreview, openText, outcomeButtons, esc, icon,
+         failed, couldNotLoad, partFailed } from '../ui.js';
 import { when } from '../adapters.js';
+import { shortDay } from '../dates.js';
+import { usd } from '../money.js';
 import { connectorCard, resolveConnectorState } from '../connector-card.js';
 
 const isNum = v => typeof v === 'number' && Number.isFinite(v);
 
 /* ---------- formatting: currency and locale come from the business's settings, never from this file ---------- */
 function fmt(cfg) {
-  const loc = cfg && cfg.locale ? cfg.locale : undefined;
+  const loc = cfg && cfg.locale ? cfg.locale : 'en-US';
   const cur = cfg && cfg.currency ? cfg.currency : null;
   const safe = (fn, fallback) => { try { return fn(); } catch (_) { return fallback(); } };
   return {
-    money: v => !isNum(v) ? '—' : safe(
+    money: v => !isNum(v) ? '—' : cur === 'USD' ? usd(v) : safe(      // dollars read the same here as on every other page
       () => new Intl.NumberFormat(loc, cur ? { style: 'currency', currency: cur } : { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(v),
       () => v.toFixed(2)),
     int: v => !isNum(v) ? '—' : safe(() => new Intl.NumberFormat(loc, { maximumFractionDigits: 0 }).format(v), () => String(Math.round(v))),
@@ -28,8 +31,8 @@ function fmt(cfg) {
     moneyNoteless: !cur
   };
 }
-const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
-const dayLabel = iso => { const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(iso || '')); return m ? `${MONTH_SHORT[+m[2] - 1]} ${+m[3]}` : '—'; };
+/* A day in a table or under a chart is the day itself (dates.js), never "3 days ago". */
+const dayLabel = iso => shortDay(String(iso || '').slice(0, 10)) || '—';
 const humanize = s => String(s || '').replace(/_/g, ' ').replace(/^./, c => c.toUpperCase());
 const div = (a, b) => (isNum(a) && isNum(b) && b > 0 ? a / b : null);
 
@@ -54,7 +57,8 @@ async function loadSummary(api) {
   // Avoid fetching pack:ads ads_config (404) when the hub summary already says Ads is not connected or enabled.
   const needCfg = ads && (ads.state === 'live' || ads.work !== null);
   const cfgRes = needCfg ? await api.get('ads.config') : { ok: false };
-  const cfg = cfgRes.ok ? cfgRes.data : { exists: false, gauges: [], platforms: [], stop_lines: {}, status_sets: {} };
+  const cfg = cfgRes.ok ? cfgRes.data : { exists: false, gauges: [], platforms: [], stop_lines: {}, status_sets: {},
+    down: needCfg && failed(cfgRes) };
   return { sum, cfg, ads };
 }
 
@@ -64,8 +68,7 @@ async function loadSummary(api) {
 async function gateSection(api, sum, ads) {
   if (!sum.ok) {
     if (sum.kind === 'not_connected') return block({ body: notConnected('Advertising numbers', 'This demo workspace has no ad account behind it.') });
-    return block({ body: empty({ icon: 'cloud_off', title: "Can't show your ad numbers right now",
-      note: 'Nothing is lost — try again in a minute.' }) });
+    return block({ body: couldNotLoad('your ad numbers', { from: sum }) });
   }
   if (!ads) return block({ body: notConnected('Advertising', 'This server does not report ad numbers yet.') });
   if (ads.state === 'live') return null;
@@ -78,10 +81,12 @@ async function gateSection(api, sum, ads) {
       note: 'When an ad account is connected, spend, clicks and results appear here by themselves. Nothing is guessed in the meantime.' }) });
   }
   if (ads.state === 'sandbox') return block({ body: empty({ icon: 'science', title: 'Ad numbers are not shown in a test workspace', note: ads.reason }) });
-  return block({ body: empty({ icon: 'cloud_off', title: "Can't show your ad numbers right now", note: ads.reason || 'Nothing is lost, try again in a minute.' }) });
+  return block({ body: couldNotLoad('your ad numbers') });
 }
 
 const platformLabel = cfg => cfg.platform_label || 'Advertising';
+/* a page head that says so when the ad settings (names, targets, currency) could not be read */
+const adsHead = (cfg, opts) => pageHead({ eyebrow: platformLabel(cfg), ...opts }) + (cfg.down ? partFailed('your ad settings', cfg.down) : '');
 const freshness = (ads, f) => {
   const c = ads.counts || {};
   const win = c.window_from && c.window_to ? `${dayLabel(c.window_from)} to ${dayLabel(c.window_to)}` : null;
@@ -99,7 +104,7 @@ const FEEDS = {
 const FEED_KIND = { cost_per_conversion: 'money', cpl: 'money', cpc: 'money', ctr: 'pct', conversion_rate: 'pct' };
 function gaugesHtml(cfg, c, f) {
   const declared = cfg.gauges && cfg.gauges.length ? cfg.gauges
-    : [{ key: 'cost_per_conversion', label: 'Cost per conversion', feed: 'cost_per_conversion', direction: 'below', stop_line: null, max: null }];
+    : [{ key: 'cost_per_conversion', label: 'Cost per result', feed: 'cost_per_conversion', direction: 'below', stop_line: null, max: null }];
   return `<div class="gaugegrid">${declared.map(g => {
     const feed = FEEDS[g.feed || g.key];
     const kind = g.format || FEED_KIND[g.feed || g.key] || 'int';
@@ -108,14 +113,14 @@ function gaugesHtml(cfg, c, f) {
     const value = feed(c);
     const max = isNum(g.max) ? g.max : (isNum(g.stop_line) ? g.stop_line * 2 : null);
     return gauge({ label: g.label, value, display: show(value), max, stopLine: g.stop_line, stopDisplay: isNum(g.stop_line) ? show(g.stop_line) : null,
-      direction: g.direction, note: value === null ? 'No conversions measured yet, so no cost per conversion' : g.action_text });
+      direction: g.direction, note: value === null ? 'No results counted yet, so no cost per result' : g.action_text });
   }).join('')}</div>`;
 }
 
 /* ---------- OVERVIEW ---------- */
 export async function overview({ api }) {
   const { sum, cfg, ads } = await loadSummary(api);
-  const head = pageHead({ eyebrow: platformLabel(cfg), title: cfg.hub_title || 'Paid ads',
+  const head = adsHead(cfg, { title: cfg.hub_title || 'Paid ads',
     sub: 'What you are spending on ads and what it is bringing in.' });
   const gate = await gateSection(api, sum, ads);
   const work = ads && ads.work ? workStrip(ads.work) : '';
@@ -137,22 +142,22 @@ export async function overview({ api }) {
   ${tiles([
     metric('Ad spend', t.spend, f.money(t.spend), 'payments'),
     metric('Clicks', t.clicks, f.int(t.clicks), 'ads_click'),
-    metric('Conversions Google counted', t.conversions, f.int(t.conversions), 'call', { note: 'Google-counted, not booked jobs' }),
-    metric('Cost per conversion', cpc, f.money(cpc), 'request_quote'),
+    metric('Results Google counted', t.conversions, f.int(t.conversions), 'call', { note: 'Calls and forms from ads, not booked jobs' }),
+    metric('Cost per result', cpc, f.money(cpc), 'request_quote'),
     metric('Campaigns running', c.campaigns_enabled, f.int(c.campaigns_enabled), 'campaign', { note: isNum(c.campaigns) ? `of ${c.campaigns}` : undefined })
   ])}
-  ${block({ title: 'Gauges', icon: 'speed', body: gaugesHtml(cfg, t, f) })}
+  ${block({ title: 'Against your targets', icon: 'speed', body: gaugesHtml(cfg, t, f) })}
   ${grid(`
     ${block({ title: 'Spend by day', icon: 'show_chart', body: r ? (r.complete
       ? lineChart({ series: [{ name: 'Spend', points: r.daily.map(d => ({ x: dayLabel(d.date), y: d.spend })) }], yFormat: f.money })
       : note('Only part of the daily numbers could be read, so no chart is drawn from them.', 'warn'))
-      : empty({ icon: 'cloud_off', title: "Can't show the daily chart right now" }) })}
+      : couldNotLoad('the daily chart', { from: res }) })}
     ${block({ title: 'Where the money goes', icon: 'donut_large', body: r && r.complete
       ? donut({ parts: r.campaigns.map(x => ({ label: x.name, value: x.spend, display: f.money(x.spend) })), centerLabel: 'spend', centerValue: f.money(t.spend) })
-      : empty({ icon: 'donut_large', title: 'Spend by campaign is not available yet' }) })}`, '2')}
+      : empty({ icon: 'donut_large', title: 'Spend by campaign is not available yet', from: res, what: 'spend by campaign' }) })}`, '2')}
   ${block({ title: 'How your ad looks', icon: 'smartphone', body: adtext.ok && adtext.data.ads.length
     ? phonePreview({ headlines: adtext.data.ads[0].headlines, descriptions: adtext.data.ads[0].descriptions, url: adtext.data.ads[0].final_url })
-    : empty({ icon: 'smartphone', title: 'No ad text on file yet' }) })}
+    : empty({ icon: 'smartphone', title: 'No ad text on file yet', from: adtext, what: 'your ad text' }) })}
   ${work}`;
 }
 
@@ -168,18 +173,17 @@ function workStrip(w) {
 /* ---------- LEADS & SPEND ---------- */
 export async function results({ api }) {
   const { sum, cfg, ads } = await loadSummary(api);
-  const head = pageHead({ eyebrow: platformLabel(cfg), title: 'Leads & spend',
+  const head = adsHead(cfg, { title: 'Leads & spend',
     sub: 'Each campaign, what it cost and what came back. Then tell us what happened to your leads.' });
   const gate = await gateSection(api, sum, ads);
   // Do NOT fetch or render website contact-form leads when Google Ads is not connected (fixes false-LIVE on non-ads tenants).
   if (gate) {
-    return `${head}${gate}${note('Website contact-form enquiries live under Customers > Leads.')}`;
+    return `${head}${gate}${note('Website contact-form inquiries live under Customers › Leads.')}`;
   }
 
   const f = fmt(cfg);
   const [res, leadsBlock] = await Promise.all([api.get('ads.results'), recentLeads(api)]);
-  if (!res.ok) return `${head}${block({ body: empty({ icon: 'cloud_off', title: "Can't show campaign numbers right now",
-    note: 'Nothing is lost — try again in a minute.' }) })}${leadsBlock}`;
+  if (!res.ok) return `${head}${block({ body: couldNotLoad('your campaign numbers', { from: res }) })}${leadsBlock}`;
   const r = res.data;
   const whole = r.complete;
   const rows = r.campaigns.map(x => ({ ...x, cpc: div(x.spend, x.conversions) }));
@@ -191,27 +195,27 @@ export async function results({ api }) {
       { label: 'Status', html: true, get: x => statusPill(cfg, 'campaign', x.status) },
       { label: 'Spend', num: true, get: x => f.money(x.spend) },
       { label: 'Clicks', num: true, get: x => f.int(x.clicks) },
-      { label: 'Conversions', num: true, get: x => f.int(x.conversions) },
-      { label: 'Per conversion', num: true, get: x => f.money(x.cpc) }
+      { label: 'Results', num: true, get: x => f.int(x.conversions) },
+      { label: 'Cost each', num: true, get: x => f.money(x.cpc) }
     ], rows, empty: { icon: 'campaign', title: 'No campaigns recorded yet' } }) })}
   ${grid(`
     ${block({ title: 'Spend by campaign', icon: 'bar_chart', body: hbar(rows.map(x => ({ label: x.name, value: x.spend, display: f.money(x.spend) })), { empty: 'No campaigns yet' }) })}
-    ${block({ title: 'Last days', icon: 'calendar_view_day', flush: true, body: table({
+    ${block({ title: 'Last days', icon: 'calendar_view_day', flush: true, body: table({ plain: true,
       cols: [{ label: 'Day', get: d => dayLabel(d.date), strong: true }, { label: 'Spend', num: true, get: d => f.money(d.spend) },
-        { label: 'Clicks', num: true, get: d => f.int(d.clicks) }, { label: 'Conversions', num: true, get: d => f.int(d.conversions) }],
+        { label: 'Clicks', num: true, get: d => f.int(d.clicks) }, { label: 'Results', num: true, get: d => f.int(d.conversions) }],
       rows: r.daily.slice(-14).reverse(), empty: { icon: 'calendar_view_day', title: 'No days measured yet' } }) })}`, '2')}
   ${block({ title: 'Trend', icon: 'trending_up', body: `<div class="muted" style="display:flex;gap:16px;flex-wrap:wrap;align-items:center">
     <span>Spend ${spark(r.daily.map(d => d.spend), { label: 'Spend by day' })}</span>
     <span>Clicks ${spark(r.daily.map(d => d.clicks), { label: 'Clicks by day' })}</span>
-    <span>Conversions ${spark(r.daily.map(d => d.conversions), { label: 'Conversions by day' })}</span></div>` })}
+    <span>Results ${spark(r.daily.map(d => d.conversions), { label: 'Results by day' })}</span></div>` })}
   ${leadsBlock}`;
 }
 
 /** Latest leads with the Booked / Junk / No answer buttons (same list as Customers > Leads). */
 async function recentLeads(api) {
-  const res = await api.get('leads.list');
+  const res = await api.get('leads.page');   // the newest ones only, never the whole list
   if (!res.ok || !res.data.leads.length) {
-    return block({ title: 'Your latest leads', icon: 'contact_phone', body: empty({ icon: 'contact_phone', title: res.ok ? 'No leads yet' : "Can't show leads right now" }) });
+    return block({ title: 'Your latest leads: what happened?', icon: 'contact_phone', body: empty({ icon: 'contact_phone', title: 'No leads yet', from: res, what: 'your latest leads' }) });
   }
   return block({ title: 'Your latest leads: what happened?', icon: 'contact_phone', flush: true, body: table({
     cols: [{ label: 'Name', key: 'name', strong: true }, { label: 'When', key: 'when', mute: true },
@@ -222,13 +226,13 @@ async function recentLeads(api) {
 /* ---------- SEARCH TERMS ---------- */
 export async function terms({ api }) {
   const { sum, cfg, ads } = await loadSummary(api);
-  const head = pageHead({ eyebrow: platformLabel(cfg), title: 'Search terms',
+  const head = adsHead(cfg, { title: 'Search terms',
     sub: 'What people typed before they saw or clicked your ad.' });
   const gate = await gateSection(api, sum, ads);
   if (gate) return `${head}${gate}`;
   const f = fmt(cfg);
   const res = await api.get('ads.terms');
-  if (!res.ok) return `${head}${block({ body: empty({ icon: 'cloud_off', title: "Can't show search terms right now", note: 'Nothing is lost — try again in a minute.' }) })}`;
+  if (!res.ok) return `${head}${block({ body: couldNotLoad('your search terms', { from: res }) })}`;
   const d = res.data;
   if (!d.rows) return `${head}${freshness(ads, f)}${block({ body: empty({ icon: 'search', title: 'No search terms recorded yet',
     note: 'They appear after the ad account reports them. Nothing is estimated in the meantime.' }) })}`;
@@ -238,19 +242,19 @@ export async function terms({ api }) {
   ${block({ title: 'Top terms by spend', icon: 'bar_chart', body: hbar(d.terms.slice(0, 10).map(x => ({ label: x.term, value: x.spend, display: f.money(x.spend) })), { empty: 'No named terms yet' }) })}
   ${block({ title: 'All terms', icon: 'search', flush: true, body: table({
     cols: [{ label: 'Search term', key: 'term', strong: true }, { label: 'Spend', num: true, get: x => f.money(x.spend) },
-      { label: 'Clicks', num: true, get: x => f.int(x.clicks) }, { label: 'Conversions', num: true, get: x => f.int(x.conversions) }],
+      { label: 'Clicks', num: true, get: x => f.int(x.clicks) }, { label: 'Results', num: true, get: x => f.int(x.conversions) }],
     rows: d.terms, empty: { icon: 'search', title: 'No named terms yet' } }) })}`;
 }
 
 /* ---------- BOARD pages (the business's own ads work records) ---------- */
-const NOT_ON = 'Track ad requests, campaign updates, experiments, and go-live steps together with your assistant. Tap below to ask your assistant to turn on the Ads hub — nothing switches on automatically.';
+const NOT_ON = 'Track ad requests, campaign updates, experiments, and go-live steps together with your assistant. Tap below to ask your assistant to turn on these pages — nothing switches on automatically.';
 
 export function adsPackSwitchOnCard(viewKey = 'ads.requests') {
   return `<section class="card cc" data-pack-gate="ads" data-state="pack_off">
-    <div class="cc__head">${icon('campaign')}<div class="cc__title">Turn on the Ads hub</div><span class="chip chip--warn">Not switched on</span></div>
+    <div class="cc__head">${icon('campaign')}<div class="cc__title">Turn on the ads pages</div><span class="chip chip--warn">Not switched on</span></div>
     <div class="cc__unlocks">${esc(NOT_ON)}</div>
     <div class="cc__actions">
-      <button type="button" class="btn btn--primary" data-pack-request="ads" data-pack-view="${esc(viewKey)}">Turn on the Ads hub</button>
+      <button type="button" class="btn btn--primary" data-pack-request="ads" data-pack-view="${esc(viewKey)}">Turn on the ads pages</button>
       <span class="cc__msg" role="status"></span>
     </div>
   </section>`;
@@ -264,7 +268,7 @@ async function loadRecords(api, key) {
     if (res.kind === 'not_connected') return { html: notConnected('Advertising work', 'This demo workspace has no ad work behind it.'), cfg };
     const packOff = res.status === 404 || (res.status === 400 && !cfgRes.ok && cfgRes.status === 404);
     if (packOff) return { html: adsPackSwitchOnCard(key), rawCard: true, cfg };
-    return { html: empty({ icon: 'cloud_off', title: "Can't show this right now", note: 'Nothing is lost — try again in a minute.' }), cfg };
+    return { html: couldNotLoad('this', { from: res }), cfg };
   }
   return { cfg, data: res.data };
 }
@@ -312,12 +316,12 @@ export async function updates({ api }) {
   };
   const nOpen = recs.filter(r => r.d.open === true && !closed.has(r.id)).length;
   return `${head}${moreNote(data)}${nOpen ? note(`${nOpen} open ${nOpen === 1 ? 'item needs' : 'items need'} a look.`, 'warn') : ''}
-  ${block({ title: 'Feed', icon: 'campaign', body: recs.length ? recs.map(one).join('') : empty({ icon: 'campaign', title: 'No updates yet', note: 'Your agent adds one each time something changes.' }) })}`;
+  ${block({ title: 'What changed', icon: 'campaign', body: recs.length ? recs.map(one).join('') : empty({ icon: 'campaign', title: 'No updates yet', note: 'Your agent adds one each time something changes.' }) })}`;
 }
 
 export async function tests({ api }) {
   const { html, rawCard, cfg, data } = await loadRecords(api, 'ads.tests');
-  const head = pageHead({ eyebrow: 'Advertising', title: 'Test board', sub: 'Ideas being tried, what each one is asking, and what was decided.' });
+  const head = pageHead({ eyebrow: 'Advertising', title: 'Ideas we are trying', sub: 'Ideas being tried, what each one is asking, and what was decided.' });
   if (html) return `${head}${rawCard ? html : block({ body: html })}`;
   const order = ['running', 'queued', 'paused', 'decided', 'stopped'];
   const groups = order.map(s => [s, data.records.filter(r => r.d.status === s)]).concat([['other', data.records.filter(r => !order.includes(r.d.status))]]).filter(([, l]) => l.length);
@@ -326,7 +330,7 @@ export async function tests({ api }) {
   const one = r => `<div class="adsrec"><div class="adsrec__head"><div class="adsrec__title">${esc(recTitle(r, 'name'))}</div>
     ${statusPill(cfg, 'experiment', r.d.status)}${r.d.lane ? pill(humanize(r.d.lane), 'neutral') : ''}</div>
     ${r.d.question ? `<div class="opentext">${esc(r.d.question)}</div>` : ''}
-    ${r.d.metric || r.d.start ? `<div class="adsrec__meta">${r.d.metric ? `Measured by: ${esc(r.d.metric)}` : ''}${r.d.metric && r.d.start ? ' · ' : ''}${r.d.start ? `Starts: ${esc(r.d.start)}` : ''}</div>` : ''}
+    ${r.d.metric || r.d.start ? `<div class="adsrec__meta">${r.d.metric ? `Measured by: ${esc(r.d.metric)}` : ''}${r.d.metric && r.d.start ? ' · ' : ''}${r.d.start ? `Starts: ${esc(/^\d{4}-\d{2}-\d{2}/.test(r.d.start) ? dayLabel(r.d.start) : r.d.start)}` : ''}</div>` : ''}
     ${r.d.owner_idea ? `<div class="adsrec__quote">${esc(r.d.owner_idea)}</div>` : ''}
     ${r.d.decision ? `<div class="opentext"><strong>Decision:</strong> ${esc(r.d.decision)}</div>` : ''}${res(r)}${openText(r.d.body)}${detailsHtml(r.d.details)}</div>`;
   return `${head}${moreNote(data)}
@@ -360,11 +364,12 @@ async function metaPage(api, what) {
       : Promise.resolve({ ok: true, byId: { meta_ads: { id: 'meta_ads', connected: false } } })
   ]);
   const cfg = cfgRes.ok ? cfgRes.data : { platforms: [] };
-  return `${pageHead({ eyebrow: platformLabel(cfg), title: what, sub: `${what} ad campaigns, spend and results.` })}
+  return `${pageHead({ eyebrow: 'Advertising', title: what, sub: `${what} ad campaigns, spend and results.` })}
+  ${failed(cfgRes) ? partFailed('your ad settings', cfgRes) : ''}
   ${connectorCard('meta_ads', resolveConnectorState(connRes, 'meta_ads', false))}`;
 }
 export const facebook = ({ api }) => metaPage(api, 'Facebook');
 export const instagram = ({ api }) => metaPage(api, 'Instagram');
 
 /* shared with the insight pages (views/ads-insights.js): the same gate, formatting and freshness lines */
-export const shared = { loadSummary, gateSection, fmt, freshness, currencyNote, platformLabel, dayLabel, humanize, div, isNum, statusPill };
+export const shared = { loadSummary, gateSection, adsHead, fmt, freshness, currencyNote, dayLabel, humanize, div, isNum, statusPill };

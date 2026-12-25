@@ -121,6 +121,8 @@ def _parse(v):
         dt = datetime.fromisoformat(v.strip().replace('Z', '+00:00'))
     except ValueError:
         return None
+    if not 1970 <= dt.year <= 2100:
+        return None
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
