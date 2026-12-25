@@ -7,6 +7,10 @@ notes. See [docs/RELEASING.md](docs/RELEASING.md) for how releases are cut.
 
 ## [Unreleased]
 
+- Voice: what the app says on its own (a song is ready or did not go through, work still running) is one sentence in the
+  active assistant's own manner, asked from the quick model; with no answer only the screen says it. A reply that is only
+  an action says nothing, and when no answer comes the screen offers "Try again" and the call keeps listening.
+- Addresses in the United States can be looked up through the free Census service (`/api/geo/census`), without a key.
 - Hub light and dark: the server now keeps each signed-in person's choice (System, Light or Dark) at `/hub/appearance`,
   so it follows them to another device, and the Hub page arrives already in it. The button in the Hub's top bar uses it.
 - Several windows behind one address can open the app at the same time: its own files have a limit of their own

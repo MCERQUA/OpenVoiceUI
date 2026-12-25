@@ -39,6 +39,7 @@ from routes.music import current_music_state as _music_state
 from services.gateway_manager import gateway_manager
 from services.gateways.compat import is_system_response
 from services.interim_status import DelegatedStatus
+from services import own_words
 from services import push_turn_hold
 from services.tts import (
     generate_tts_b64 as _tts_generate_b64,
@@ -3019,18 +3020,21 @@ def _conversation_inner():
                         'Grep': 'searching through code',
                     }
 
-                    def _build_dynamic_status(tool_name, tools_count, silence_secs):
-                        """Build a contextual status message from what the agent is doing."""
-                        if tool_name:
-                            desc = _TOOL_DESCRIPTIONS.get(tool_name)
-                            if desc:
-                                return f"Still here, just {desc}."
-                            # Unknown tool — use the name directly if it's readable
-                            if tool_name and len(tool_name) < 30 and tool_name.isalnum():
-                                return f"Still working, running {tool_name}."
-                        if tools_count > 3:
-                            return "Going through a few steps, almost there."
-                        return "Still on it, one moment."
+                    def _status_facts(tool_name, tools_count):
+                        """What the agent is doing, as facts for services/own_words.py. Never a tool's code name."""
+                        desc = _TOOL_DESCRIPTIONS.get(tool_name)
+                        if desc:
+                            return 'working', {'doing': desc}
+                        return 'working_steps', {'steps': tools_count}
+
+                    # A status sentence is asked for without holding the stream; it wakes the loop when it is there.
+                    _own = {}
+
+                    def _ask_own_words(fact, details):
+                        logger.info(f'### STATUS: asking for words, fact={fact}')
+                        future = own_words.start(fact, **details)
+                        _own.update(future=future, chunks=_chunks_sent)
+                        future.add_done_callback(lambda _f: event_queue.put({'type': 'own_words'}))
 
                     _tts_serial_lock = threading.Lock()
 
@@ -3270,7 +3274,7 @@ def _conversation_inner():
                     # ~9 min of silence on a delegated research ask).
                     _delegated_status = DelegatedStatus()
 
-                    def _delegated_status_text():
+                    def _delegated_status_facts():
                         if _tts_pending:
                             return None  # real audio is already on its way
                         return _delegated_status.due(
@@ -3297,10 +3301,9 @@ def _conversation_inner():
                                 yield json.dumps({'type': 'error', 'code': 'timeout'}) + '\n'
                                 break
                             yield json.dumps({'type': 'heartbeat', 'elapsed': elapsed}) + '\n'
-                            _ds_text = _delegated_status_text()
-                            if _ds_text:
-                                logger.info(f"### DELEGATED STATUS TTS ({_delegated_status.spoken}): '{_ds_text}' (queue idle)")
-                                _tts_pending.append(_fire_tts(_ds_text))
+                            _ds = _delegated_status_facts()
+                            if _ds:
+                                _ask_own_words(*_ds)
                                 _last_audio_time = time.time()
                             continue
 
@@ -3319,6 +3322,16 @@ def _conversation_inner():
                             # was the 10 s idle heartbeat on every turn (measured
                             # 2026-11-14). The browser ignores the event type.
                             yield json.dumps({'type': 'handshake', 'ms': evt['ms']}) + '\n'
+                            continue
+
+                        if evt['type'] == 'own_words':
+                            # The sentence for a status is here. It is dropped when real audio came meanwhile.
+                            _future = _own.get('future')
+                            _line = _future.result() if _future and _future.done() else None
+                            if _line and not _tts_pending and _chunks_sent == _own['chunks']:
+                                _own.pop('future')
+                                _tts_pending.append(_fire_tts(_line))
+                                _last_audio_time = time.time()
                             continue
 
                         if evt['type'] == 'tts_ready':
@@ -3342,10 +3355,9 @@ def _conversation_inner():
                             # ── Spoken status: break silence during long tool execution ──
                             # If tools are running and user has heard nothing for too long,
                             # speak a brief status so they know the agent is alive.
-                            _ds_text = _delegated_status_text()
-                            if _ds_text:
-                                logger.info(f"### DELEGATED STATUS TTS ({_delegated_status.spoken}): '{_ds_text}' (heartbeat)")
-                                _tts_pending.append(_fire_tts(_ds_text))
+                            _ds = _delegated_status_facts()
+                            if _ds:
+                                _ask_own_words(*_ds)
                                 _last_audio_time = time.time()
                             elif (not _flushed_audio and _tools_seen > 0 and not skip_tts
                                     and not _delegated_status.delegated):
@@ -3355,18 +3367,9 @@ def _conversation_inner():
                                     else _STATUS_REPEAT_INTERVAL
                                 )
                                 if _silence_secs >= _threshold:
-                                    # Dynamic status from what the agent is actually doing
-                                    _status_text = _build_dynamic_status(
-                                        _last_tool_name, _tools_seen, _silence_secs
-                                    )
-                                    logger.info(f"### STATUS TTS ({_status_tts_count}): '{_status_text}' (silence={_silence_secs:.0f}s)")
-                                    # Non-blocking: queue it like a normal sentence and
-                                    # let the tts_ready flush deliver it. Blocking here
-                                    # held the whole stream (deltas, real audio) hostage
-                                    # for up to 10s while filler audio generated.
-                                    _tts_pending.append(_fire_tts(_status_text))
-                                    # Reset the silence clock at fire time so the next
-                                    # heartbeat doesn't double-fire while this generates.
+                                    # Asked for without waiting: blocking here would hold deltas and real audio.
+                                    _ask_own_words(*_status_facts(_last_tool_name, _tools_seen))
+                                    # Reset the silence clock now so the next heartbeat does not ask again.
                                     _last_audio_time = time.time()
                                     _status_tts_count += 1
                             continue
@@ -3419,10 +3422,9 @@ def _conversation_inner():
                             for _e in _evts:
                                 yield _e
                             yield json.dumps({'type': 'action', 'action': evt['action']}) + '\n'
-                            _ds_text = _delegated_status_text()
-                            if _ds_text:
-                                logger.info(f"### DELEGATED STATUS TTS ({_delegated_status.spoken}): '{_ds_text}' (sub-agent activity)")
-                                _tts_pending.append(_fire_tts(_ds_text))
+                            _ds = _delegated_status_facts()
+                            if _ds:
+                                _ask_own_words(*_ds)
                                 _last_audio_time = time.time()
                             continue
 
@@ -3602,6 +3604,8 @@ def _conversation_inner():
                             if full_response and max_response_chars:
                                 full_response = _truncate_at_sentence(full_response, max_response_chars)
 
+                            _no_answer = False
+
                             # Suppress bare NO/YES sentinel responses to system triggers
                             # (gateway returns "NO" for wake-word checks on some triggers).
                             # __session_start__ is the exception: a bare NO/YES there is the
@@ -3617,21 +3621,10 @@ def _conversation_inner():
                                 log_metrics(metrics)
                                 break
 
-                            # Tag-only response fallback: if the agent responded
-                            # with ONLY action tags and no spoken words, prepend
-                            # a brief acknowledgment so TTS has something to say.
-                            if full_response and re.match(
-                                r'^\s*(\[[^\]]+\]\s*)+$', full_response
-                            ):
-                                logger.info(
-                                    f"### Tag-only response detected, prepending "
-                                    f"spoken text: {full_response.strip()[:60]}"
-                                )
-                                full_response = "Here you go. " + full_response
-                                # Also update TTS buffer so the downstream flush
-                                # at line ~1844 speaks "Here you go." instead of
-                                # firing TTS on the bare tag (which strips to "").
-                                _tts_buf = "Here you go."
+                            # A reply that is only action tags IS the answer (the page, the song): nothing is
+                            # said for it; with no audio the client gets no_audio below and listens again.
+                            if full_response and re.match(r'^\s*(\[[^\]]+\]\s*)+$', full_response):
+                                _tts_buf = ''
 
                             metrics['llm_inference_ms'] = int((time.time() - t_llm_start) * 1000)
                             metrics['tool_count'] = sum(
@@ -4006,7 +3999,8 @@ def _conversation_inner():
                                     logger.error(f'### Fallback LLM failed: {_fbe}')
 
                                 if not full_response or not full_response.strip():
-                                    full_response = "I missed that — my brain glitched for a second. Could you say that again?"
+                                    full_response = None
+                                    _no_answer = True
 
                             # ── Slow-empty: LLM ran 5s+ and returned empty ──
                             # The fast-empty retry path above only covers <5s empties.
@@ -4059,26 +4053,14 @@ def _conversation_inner():
                                     except Exception as _fbe:
                                         logger.error(f'### Slow-empty Z.AI fallback failed: {_fbe}')
 
-                                # Z.AI direct didn't return text either — graceful apology.
-                                # For __session_start__ do NOT hardcode a greeting here: the
-                                # __session_start__ block below takes one GENERATED retry
-                                # (or intentional silence, feedback_no_hardcoded_responses).
-                                # Setting one here left full_response non-empty, so that block's
-                                # `if not _gs...` skipped — the canned "give me a moment" filler
-                                # then won over the tenant's persona greeting (persona-tenant, 2026-07-13).
+                                # The other model had nothing either: no apology is spoken (the block below tells
+                                # the screen). __session_start__ is handled by its own greeting branch next.
                                 if not full_response or not full_response.strip():
                                     if user_message != '__session_start__':
-                                        full_response = (
-                                            "That took a bit longer than expected on my end. "
-                                            "I'm still here — try again and I'll get right to it."
-                                        )
-                                        metrics['fallback_used'] = 1
+                                        full_response = None
+                                        _no_answer = True
                                     logger.warning(
-                                        f"### SLOW EMPTY ({metrics['llm_inference_ms']}ms) — "
-                                        f"Z.AI direct also failed"
-                                        + ("" if user_message == '__session_start__'
-                                           else ", using apology")
-                                    )
+                                        f"### SLOW EMPTY ({metrics['llm_inference_ms']}ms) — Z.AI direct also failed")
 
                             # ── __session_start__ must ALWAYS produce a spoken greeting ──
                             # GLM-5-turbo (current temporary primary, see
@@ -4178,19 +4160,42 @@ def _conversation_inner():
                             # the retry path above (slow-degenerate 5s–30s, or a retry that
                             # itself returned bare NO/YES). A real voice answer always
                             # elaborates; bare YES/NO is broken-LLM output.
-                            if is_degenerate_reply(full_response) and not user_message.startswith('__'):
+                            if full_response and is_degenerate_reply(full_response) and not user_message.startswith('__'):
                                 logger.warning(
                                     f"### DEGENERATE FINAL ({metrics.get('llm_inference_ms')}ms) "
-                                    f"response={full_response!r} — replacing with graceful fallback"
+                                    f"response={full_response!r} — asking the other model"
                                 )
-                                full_response = (
-                                    "Sorry, my brain glitched for a second. "
-                                    "Could you say that again?"
-                                )
+                                full_response = None
+                                try:
+                                    from services.zai_direct import zai_messages_post
+                                    _other = zai_messages_post(
+                                        {'model': 'glm-5-turbo', 'max_tokens': 1500, 'system': _fallback_system_prompt(),
+                                         'messages': [{'role': 'user', 'content': _with_recent_history(
+                                             message_with_context if message_with_context else user_message)}]},
+                                        timeout=20)
+                                    if _other.status_code == 200:
+                                        _text = _other.json().get('content', [{}])[0].get('text', '')
+                                        if _text and not is_degenerate_reply(_text):
+                                            full_response = _text
+                                except Exception as _fbe:
+                                    logger.error(f'### Fallback LLM failed: {_fbe}')
+                                _no_answer = not full_response
                                 metrics['fallback_used'] = 1
                                 # Wipe TTS buffer so the bare token isn't spoken
-                                _tts_buf = ''
+                                _tts_buf = full_response or ''
                                 _tts_pending.clear()
+
+                            # Neither model gave a usable answer: nothing is said. The screen says so and offers
+                            # the words again; a system trigger (no words of the person) just ends silently.
+                            if _no_answer:
+                                restore_recovery_prime(_recovery_prime)
+                                if user_message.startswith('__'):
+                                    yield json.dumps({'type': 'no_audio'}) + '\n'
+                                else:
+                                    yield json.dumps({'type': 'error', 'code': 'no_answer'}) + '\n'
+                                metrics['total_ms'] = int((time.time() - t_request_start) * 1000)
+                                log_metrics(metrics)
+                                break
 
                             # Persona greeting rotation (persona-tenant): remember what he ACTUALLY
                             # opened with, so the next wake-up's prompt can avoid echoing it.
@@ -4651,8 +4656,10 @@ def _conversation_inner():
 
     # ── LAST RESORT ───────────────────────────────────────────────────────
     if not ai_response:
-        logger.warning('Both Gateway and Z.AI flash failed, using generic fallback')
-        ai_response = "One moment, I'm still working on something."
+        logger.warning('Both Gateway and Z.AI flash failed: nothing is said')
+        metrics['total_ms'] = int((time.time() - t_request_start) * 1000)
+        log_metrics(metrics)
+        return jsonify({'response': '', 'no_answer': True, 'user_said': user_message})
 
     # Clean text for TTS
     tts_text = clean_for_tts(ai_response)

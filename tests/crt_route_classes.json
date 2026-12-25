@@ -423,6 +423,7 @@
  "onboarding.get_state": "fs-fixed",
  "onboarding.save_state": "fs-caller-path",
  "openclaw_ui_websocket": "no-fs",
+ "own_words.own_words_view": "no-fs",
  "pi.serve_pi_index": "fs-fixed",
  "plugins.get_config": "fs-caller-path",
  "plugins.install": "fs-caller-path",

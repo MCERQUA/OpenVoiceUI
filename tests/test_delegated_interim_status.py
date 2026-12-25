@@ -20,6 +20,7 @@ since the last status = say nothing; never talk over the final answer.
 import json
 import threading
 import time
+from concurrent.futures import Future
 
 import pytest
 
@@ -28,8 +29,7 @@ import services.interim_status as ist
 from services.interim_status import DelegatedStatus
 
 SUB_SK = 'agent:main:subagent:abc123'
-FILLER = ('still working', 'One moment', 'one moment', 'Still here',
-          'Still on it', 'almost there', 'brain glitched', 'Here you go')
+STATUS = 'Words of the assistant about the work.'
 
 
 # ── unit: DelegatedStatus ────────────────────────────────────────────
@@ -58,9 +58,7 @@ class TestDelegatedStatusUnit:
         s = DelegatedStatus(first_after_s=40, repeat_after_s=60)
         _spawn(s)
         assert s.due(now=39.9, last_audio_time=0) is None
-        text = s.due(now=40, last_audio_time=0)
-        assert text == ('That is running in the background. '
-                        'You will hear the result when it is done.')
+        assert s.due(now=40, last_audio_time=0) == ('background_running', {})
 
     def test_default_first_threshold_is_under_a_minute(self):
         assert ist.FIRST_AFTER_S <= 45
@@ -76,16 +74,14 @@ class TestDelegatedStatusUnit:
         _step(s, 'web_search')
         _step(s, 'web_fetch')
         _step(s, 'web_search')
-        text = s.due(now=5, last_audio_time=0)
-        assert 'Three steps so far, most recently searching the web.' in text
+        assert s.due(now=5, last_audio_time=0) == (
+            'background_running', {'steps': 3, 'doing': 'searching the web'})
 
     def test_unknown_step_name_is_not_guessed(self):
         s = DelegatedStatus(first_after_s=1)
         _spawn(s)
         _step(s, 'frobnicate_widget')
-        text = s.due(now=5, last_audio_time=0)
-        assert 'One step so far.' in text
-        assert 'frobnicate' not in text
+        assert s.due(now=5, last_audio_time=0) == ('background_running', {'steps': 1})
 
     def test_nothing_new_means_no_repeat(self):
         s = DelegatedStatus(first_after_s=1, repeat_after_s=1)
@@ -93,7 +89,7 @@ class TestDelegatedStatusUnit:
         assert s.due(now=5, last_audio_time=0)
         assert s.due(now=500, last_audio_time=5) is None   # no new fact
         _step(s, 'web_fetch')
-        assert 'most recently reading a webpage' in s.due(now=600, last_audio_time=5)
+        assert s.due(now=600, last_audio_time=5)[1]['doing'] == 'reading a webpage'
 
     def test_repeat_waits_for_repeat_interval(self):
         s = DelegatedStatus(first_after_s=1, repeat_after_s=60)
@@ -117,15 +113,13 @@ class TestDelegatedStatusUnit:
         s = DelegatedStatus(first_after_s=1)
         _spawn(s)
         s.note_action({'type': 'subagent', 'phase': 'end', 'sessionKey': SUB_SK})
-        assert s.due(now=5, last_audio_time=0) == (
-            'The background work has finished. I am putting the answer together now.')
+        assert s.due(now=5, last_audio_time=0) == ('background_finished', {'total': 1})
 
     def test_multiple_tasks_counted(self):
         s = DelegatedStatus(first_after_s=1)
         _spawn(s, n=3)
         s.note_action({'type': 'subagent', 'phase': 'end', 'sessionKey': SUB_SK})
-        assert s.due(now=5, last_audio_time=0).startswith(
-            'Two of three background tasks are still running.')
+        assert s.due(now=5, last_audio_time=0) == ('background_running', {'running': 2, 'total': 3})
 
     def test_never_talks_over_the_answer(self):
         s = DelegatedStatus(first_after_s=1)
@@ -145,20 +139,19 @@ class TestDelegatedStatusUnit:
         _spawn(s)
         assert s.due(now=50, last_audio_time=0, tts_enabled=False) is None
 
-    def test_no_canned_filler_phrases(self):
+    def test_it_hands_over_facts_never_sentences_or_code_names(self):
         s = DelegatedStatus(first_after_s=1, repeat_after_s=1, max_per_turn=10)
         _spawn(s, n=2)
-        texts = [s.due(now=5, last_audio_time=0)]
-        for name in ('web_search', 'exec', 'mystery'):
+        due = [s.due(now=5, last_audio_time=0)]
+        for name in ('web_search', 'exec', 'mystery_tool'):
             _step(s, name)
-            texts.append(s.due(now=100, last_audio_time=0))
+            due.append(s.due(now=100, last_audio_time=0))
         s.note_action({'type': 'subagent', 'phase': 'end', 'sessionKey': SUB_SK})
         s.note_action({'type': 'subagent', 'phase': 'end', 'sessionKey': SUB_SK})
-        texts.append(s.due(now=200, last_audio_time=0))
-        assert all(texts)
-        for t in texts:
-            for f in FILLER:
-                assert f not in t
+        due.append(s.due(now=200, last_audio_time=0))
+        assert [fact for fact, _ in due] == ['background_running'] * 4 + ['background_finished']
+        assert all(fact in conv.own_words.FACTS for fact, _ in due)
+        assert 'mystery' not in str(due) and 'web_search' not in str(due)
 
 
 # ── end-to-end: the real streaming route ────────────────────────────
@@ -200,11 +193,23 @@ def app_client():
         yield app.test_client()
 
 
+ASKED = []
+
+
 @pytest.fixture
 def spoken(monkeypatch):
-    """Record every TTS call with its time; no DB writes, no metrics."""
+    """Record every TTS call with its time; no DB writes, no metrics. The assistant's words are a stand-in."""
     rec = []
     lock = threading.Lock()
+    ASKED.clear()
+
+    def _start(fact, **details):
+        ASKED.append((fact, details))
+        future = Future()
+        future.set_result(STATUS)
+        return future
+
+    monkeypatch.setattr(conv.own_words, 'start', _start)
 
     def _tts(text, **kw):
         with lock:
@@ -255,7 +260,7 @@ ANSWER = 'GPU rentals run about two dollars an hour on the big clouds.'
 
 
 def _status_calls(spoken_rec):
-    return [(t, x) for t, x in spoken_rec if 'background' in x]
+    return [(t, x) for t, x in spoken_rec if x == STATUS]
 
 
 class TestDelegatedTurnEndToEnd:
@@ -277,7 +282,8 @@ class TestDelegatedTurnEndToEnd:
         assert status[0][0] < answer_t
         assert status[0][0] - t0 < 0.4 + 0.5
         # It reports what the stream actually showed.
-        assert 'so far, most recently' in status[0][1]
+        fact, details = ASKED[0]
+        assert fact == 'background_running' and details['steps'] and details['doing']
         # The final answer is spoken exactly once, never replaced.
         assert sum(1 for _, x in spoken if 'rentals run about' in x) == 1
         done = [e for e in events if e['type'] == 'text_done']
@@ -301,8 +307,7 @@ class TestDelegatedTurnEndToEnd:
         assert texts[0].startswith('On it')
         status = _status_calls(spoken)
         assert len(status) == 1, texts
-        assert status[0][1] == ('That is running in the background. '
-                                'You will hear the result when it is done.')
+        assert ASKED == [('background_running', {})]
         assert texts.index(status[0][1]) < next(
             i for i, x in enumerate(texts) if 'rentals run about' in x)
 
