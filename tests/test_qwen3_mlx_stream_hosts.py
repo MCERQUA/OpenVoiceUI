@@ -27,10 +27,13 @@ def _pause(seconds):
 
 
 def _posts(state, n, within=5.0):
-    """How many requests the host has written down, waiting until there are n. A call that gives up on a busy host can end before
-    that host's thread has run, so on a loaded machine a count read once can still be too low. A host never asked stays below n."""
+    """How many requests the host has written down, waiting until there are n, then half a second more for one too many. A call that
+    gives up on a busy host can end before that host's thread has run, so on a loaded machine a count read once can be too low."""
     end = time.monotonic() + within
     while len(state["posts"]) < n and time.monotonic() < end:
+        _pause(0.01)
+    end = time.monotonic() + 0.5
+    while len(state["posts"]) == n and time.monotonic() < end:
         _pause(0.01)
     return len(state["posts"])
 
