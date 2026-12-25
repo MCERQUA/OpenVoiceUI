@@ -6,6 +6,7 @@
 
 import { pageHead, block, pill, btn, note, filterbar,
          esc, grid, icon, mediaCard } from '../ui.js';
+import { clockTime } from '../clock.js';
 
 /* ------------------------------------------------------------------ */
 /* In-memory demo state. One object, reset on reload, never persisted.  */
@@ -86,7 +87,7 @@ function wireChat(data) {
   const send = (text, attach = null) => {
     if (!text && !attach) return;
     const now = new Date();
-    const hh = now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    const hh = clockTime(now);
     (state.sent[state.person] ||= []).push({ from: 'you', when: `Today ${hh}`, text, attach });
     drawThread();
   };

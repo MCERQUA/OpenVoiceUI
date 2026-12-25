@@ -1,8 +1,8 @@
 /* PLAN > SPAM FOLDER — every website-form entry the spam screen caught, newest first, paged to the end (no cap).
    Tap an item to open everything that was caught (name, email, phone, message, form, site, date, why it was flagged).
-   "Not spam" puts a wrongly caught enquiry back into Leads (POST /api/biz/v1/lead/<id>/not-spam: spam -> new only,
+   "Not spam" puts a wrongly caught inquiry back into Leads (POST /api/biz/v1/lead/<id>/not-spam: spam -> new only,
    this business only, audited). It is the owner's OWN data behind their own login; nothing here is cached in the browser. */
-import { pageHead, block, pill, esc, icon, empty, liveBody, note } from '../ui.js';
+import { pageHead, block, pill, esc, icon, empty, liveBody, note, failed, partFailed } from '../ui.js';
 
 /** "Fri, Dec 18, 2026, 3:00 AM MST": when it arrived, in plain words, in the business's own time zone when the Hub knows it
     (company profile `timezone`), else the owner's own device time. Not a date -> the stored text as-is (never invented). */
@@ -58,6 +58,7 @@ export async function spamFolderPage({ api }) {
   ${pageHead({ eyebrow: 'Your plan', title: 'Spam folder',
     sub: 'Everything the spam screen caught on your website forms, newest first. Open one to see what was sent. If something real got caught by mistake, tap Not spam and it goes back into your Leads.',
     actions: [{ label: 'Back to Spam', icon: 'arrow_back', href: '#/plan/spam' }] })}
+  ${res?.ok && failed(prof || { ok: false }) ? partFailed('your time zone, so times are in this device’s time,', prof) : ''}
   ${liveBody(res, d => block({
     title: `${d.total} caught as spam`, icon: 'shield', flush: true, cls: 'spamfolder',
     body: `<div class="spamfolder__list" data-spam-folder>${spamFolderHtml(d, tz)}</div>`

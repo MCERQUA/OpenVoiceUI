@@ -14,6 +14,7 @@
    ========================================================================== */
 
 import { pageHead, tiles, block, table, pill, note, empty, esc, icon } from '../ui.js';
+import { inTime } from '../api.js';
 
 const FEED = 'admin-data/clients.json';
 
@@ -29,8 +30,8 @@ export function resetAdminFeedCache() {
 }
 
 export function loadAdminFeed() {
-  if (!feedP) feedP = fetch(FEED, { credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' } })
-    .then(r => { if (!r.ok) throw new Error(`the client list answered ${r.status}`); return r.json(); })
+  if (!feedP) feedP = inTime(signal => fetch(FEED, { credentials: 'same-origin', cache: 'no-store', headers: { Accept: 'application/json' }, signal })
+    .then(r => { if (!r.ok) throw new Error(`the client list answered ${r.status}`); return r.json(); }))
     .then(d => { if (!d || !Array.isArray(d.rows)) throw new Error('the client list is not in the expected shape'); return d; })
     .catch(e => { feedP = null; throw e; });
   return feedP;
@@ -40,7 +41,7 @@ const feed = loadAdminFeed;
 const torontoTime = iso => {
   const d = new Date(iso);
   if (!iso || isNaN(d)) return 'unknown time';
-  return d.toLocaleString('en-CA', { timeZone: 'America/Toronto', month: 'short', day: 'numeric',
+  return d.toLocaleString('en-US', { timeZone: 'America/Toronto', month: 'short', day: 'numeric',
     hour: 'numeric', minute: '2-digit' }) + ' Toronto';
 };
 const label = r => r.name || r.tenant;
@@ -166,9 +167,11 @@ export async function adminShell() {
   if (railTenant) railTenant.textContent = 'All clients';
   if (av) av.textContent = '';
   if (dot) dot.remove();                      // no notification feed behind it on this host
-  if (privacy) privacy.textContent = 'In-memory only · admin fleet';
+  if (privacy) privacy.textContent = 'All clients are searched';
   document.title = 'JamDash — all clients';
   if (sel) { sel.innerHTML = '<option>All clients</option>'; sel.disabled = true; }
+  const chip = document.querySelector('.tenantchip');
+  if (chip) chip.hidden = false;
   let d;
   try { d = await feed(); } catch (e) { return; }
   const clients = d.rows.filter(r => r.group === 'clients');
