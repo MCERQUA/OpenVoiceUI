@@ -68,18 +68,21 @@ function room({ lag = 0, stopLag = 300, finals = true, short = false, ...opts } 
 
     // a piece of the voice is its length in seconds; the sound system counts how many pieces sound now. r.noEnd: it does
     // not say when a piece is over. A state other than "running" (a phone call): the voice and the clock stand still, and go
-    // on from there with "running". A piece that is stopped meanwhile says so only then, as in Chrome.
+    // on from there with "running". A piece that is stopped meanwhile says so only then, as in Chrome. pace: how fast the
+    // clock and the voice go while the state is "running": 1, slower, or 0. grain: the clock shows steps of so many seconds.
     class AudioContext {
-        constructor() { this.stands = ''; this.lost = 0; this.pieces = new Set(); this.destination = {}; this.outputLatency = lag / 1000; }
-        get state() { return this.stands || 'running'; }
-        set state(v) {
-            const was = this.stands, stands = v === 'running' ? '' : v;
-            if (!was && stands) { this.since = now(); this.pieces.forEach((s) => s.pause()); }
-            if (was && !stands) this.lost += now() - this.since;
-            this.stands = stands;
-            if (was && !stands) [...this.pieces].forEach((s) => s.go());
+        constructor() { Object.assign(this, { is: 'running', goes: 1, time: 0, since: now(), pieces: new Set(), destination: {}, outputLatency: lag / 1000 }); }
+        get speed() { return this.is === 'running' ? this.goes : 0; }
+        get state() { return this.is; }
+        set state(v) { this.change({ is: v }); }
+        set pace(v) { this.change({ goes: v }); }
+        change(how) {
+            this.pieces.forEach((s) => s.pause());
+            Object.assign(this, { time: this.clock, since: now() }, how);
+            [...this.pieces].forEach((s) => s.go());
         }
-        get currentTime() { return ((this.stands ? this.since : now()) - this.lost) / 1000; }
+        get clock() { return this.time + (now() - this.since) * this.speed / 1000; }
+        get currentTime() { return this.grain ? Math.floor(this.clock / this.grain) * this.grain : this.clock; }
         async resume() {}
         createAnalyser() { return { connect() {}, frequencyBinCount: 4 }; }
         decodeAudioData(bytes, ok, no) {
@@ -97,21 +100,21 @@ function room({ lag = 0, stopLag = 300, finals = true, short = false, ...opts } 
                 if (!r.voice) after = after.filter((x) => (--x.parts > 0 ? true : (later(x.fn, x.ms), false)));
             };
             const s = { connect() {}, sounds: false, pause: silent, go() {
-                if (ctx.stands) return;
+                if (!ctx.speed) return;
                 if (s.done) { if (s.stopped) tell(); return; }
                 s.sounds = true;
                 r.voice++;
                 r.openWhileVoice += r.recognizers.filter((x) => x.on && !x.shut).length;
-                s.timer = later(r.noEnd ? over : s.stop, (s.end - ctx.currentTime) * 1000);
+                s.timer = later(r.noEnd ? over : s.stop, (s.end - ctx.clock) * 1000 / ctx.speed);
             }, start(at = 0) {
-                s.end = Math.max(at, ctx.currentTime) + s.buffer.duration;
+                s.end = Math.max(at, ctx.clock) + s.buffer.duration;
                 ctx.pieces.add(s);
                 s.go();
             }, stop() {
                 if (s.done) return;
                 over();
                 s.stopped = true;
-                if (!ctx.stands) tell();
+                if (ctx.speed) tell();
             } };
             return s;
         }

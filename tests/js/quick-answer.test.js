@@ -369,6 +369,111 @@ check('the sound stays interrupted: he is heard after 20 seconds at the latest, 
     }
 });
 
+// The state says "running" and the clock of the sound system does not go right. How the voice comes: in one piece, streamed
+// at once, or streamed in pieces of half a second.
+const WAYS = { 'in one piece': (s) => [sound(s)], 'streamed': (s) => [sound(s, true)],
+    'streamed bit by bit': (s) => Array.from({ length: s * 2 }, () => [sound(0.5, true), 10]).flat() };
+// pace: how fast the clock goes from `from` ms after the beginning on. Gives back ms from the beginning until he is heard.
+const clock = async (way, seconds, from, pace, { limit = 200000 } = {}) => {
+    const r = room();
+    r.app.answers = [[250, { type: 'text_done', response: Q }, ...WAYS[way](seconds), 30, 'end'], r.answer(['Okay.', 0.5])];
+    await r.call(0);
+    if (!from) r.cm._audioCtx.pace = pace;
+    for (let i = 0; i < 100 && !r.cm._ttsPlaying; i++) await r.app.advance(20);
+    assert.ok(r.cm._ttsPlaying, 'no voice');
+    const zero = r.app.now();
+    if (from) { await r.app.advance(from); r.cm._audioCtx.pace = pace; }
+    while (!r.listens() && r.app.now() - zero < limit) await r.app.advance(50);
+    r.opened = r.app.now() - zero;
+    await r.app.advance(60);                    // then it hears
+    return r;
+};
+const heardThen = async (r, why) => {
+    r.says('call bob instead');
+    await r.app.advance(1500);
+    r.cm._audioCtx.pace = 1;                    // the clock goes again, in the middle of his pause
+    await r.app.advance(200);
+    assert.strictEqual(r.voice, 0, 'the voice goes on into the open microphone: ' + why);
+    await r.app.advance(6000);
+    assert.deepStrictEqual([r.app.sent(), r.openWhileVoice], [['call bob instead'], 0], why);
+    assert.ok(await r.alive(), 'the call is deaf: ' + why);
+};
+check('the clock of the sound system stands still from the start: he is heard after 20 seconds', async () => {
+    for (const way of Object.keys(WAYS)) for (const seconds of [8, 70]) {
+        const r = await clock(way, seconds, 0, 0), why = `${way}, ${seconds} s`;
+        assert.ok(r.opened > 19000 && r.opened <= 20200, `${why}: open after ${r.opened} ms`);
+        await heardThen(r, why);
+    }
+});
+
+check('the clock stops in the middle: he is heard at the second look, 40 seconds after the beginning at the latest', async () => {
+    for (const way of Object.keys(WAYS)) for (const seconds of [8, 70]) {
+        const r = await clock(way, seconds, 3000, 0), why = `${way}, ${seconds} s`;
+        assert.ok(r.opened > 19000 && r.opened <= 40200, `${why}: open after ${r.opened} ms`);
+        await heardThen(r, why);
+    }
+});
+
+check('the clock goes too slowly: he is heard 20 seconds after the voice should have been over, whatever the clock says', async () => {
+    for (const way of Object.keys(WAYS)) for (const [seconds, from, pace] of [[8, 0, 0.05], [8, 3000, 0.05], [30, 0, 0.3], [70, 25000, 0.2]]) {
+        const r = await clock(way, seconds, from, pace), why = `${way}, ${seconds} s, ${pace} from ${from} ms on`;
+        assert.ok(r.opened > 19000 && r.opened <= (seconds + 20) * 1000 + 300, `${why}: open after ${r.opened} ms`);
+        await heardThen(r, why);
+    }
+});
+
+check('a voice of 70 seconds is spoken whole, also with breaks of 15 seconds between two looks: the microphone opens at its end', async () => {
+    for (const way of Object.keys(WAYS)) for (const breaks of [[], [22000], [2000, 25000]]) {      // the second: ms after the first
+        const r = room(), why = `${way}, ${breaks.length} breaks`;
+        r.app.answers = [[250, { type: 'text_done', response: Q }, ...WAYS[way](70), 30, 'end'], r.answer(['Okay.', 0.5])];
+        await r.call(0);
+        for (let i = 0; i < 100 && !r.voice; i++) await r.app.advance(20);
+        const zero = r.app.now(), whole = 70000 + breaks.length * 15000;
+        for (const from of breaks) {
+            await r.app.advance(from);
+            r.cm._audioCtx.state = 'interrupted';
+            await r.app.advance(15000);
+            r.cm._audioCtx.state = 'running';
+        }
+        while (!r.listens() && r.app.now() - zero < 200000) await r.app.advance(50);
+        assert.ok(Math.abs(r.overAt - zero - whole) < 200, `${why}: the voice was over after ${r.overAt - zero} ms`);
+        assert.ok(r.app.now() - r.overAt < 200, `${why}: open ${r.app.now() - r.overAt} ms after it`);
+        assert.strictEqual(r.openWhileVoice, 0, why);
+        await r.app.advance(60);
+        assert.ok(await r.alive(), 'the call is deaf: ' + why);
+    }
+});
+
+check('a sound clock that goes in steps: a voice that ends right after a look is spoken whole', async () => {
+    for (let seconds = 20.1; seconds < 21; seconds += 0.1) {
+        const r = room();
+        r.answers([Q, seconds]);
+        await r.call(0);
+        r.cm._audioCtx.grain = 0.5;
+        for (let i = 0; i < 200 && !r.voice; i++) await r.app.advance(10);
+        const zero = r.app.now();
+        await untilOpen(r);
+        assert.ok(Math.abs(r.overAt - zero - seconds * 1000) < 20, `${seconds} s: over after ${r.overAt - zero} ms`);
+    }
+});
+
+check('a voice outside a call whose clock stands still: Listen mode and a call begun meanwhile hear him all the same', async () => {
+    for (const how of ['listen', 'call']) for (const at of [5000, 30000]) {
+        const r = room(), why = `${how} after ${at} ms`;
+        await r.call(3000);
+        await r.app.tapTalk();                                      // the call is over; the sound system is there now
+        await r.app.advance(1000);
+        r.cm._audioCtx.pace = 0;
+        r.cm.playAudio(btoa('8'), 'wav');                           // a pushed message
+        await r.app.advance(at);
+        r.app.answers = [r.answer(['Good morning.'])];
+        if (how === 'listen') r.w.ModeSelector.select('listen'); else await r.app.tapTalk();
+        await r.app.advance(21000);
+        if (how === 'listen') assert.ok(r.listens() && !r.stt.isProcessing, 'deaf: ' + why);
+        else assert.ok(await r.alive(), 'the call is deaf: ' + why);
+    }
+});
+
 check('the voice was over long before the microphone opened: his words are his, also when they are its last ones', async () => {
     const r = await works(2);
     await untilOpen(r);

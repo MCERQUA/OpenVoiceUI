@@ -4365,6 +4365,8 @@ connectAiradio();
                 this._said = '';
                 this._voiceOverAt = 0;
                 this._voiceLeft = () => 0;
+                this._voiceLook = { at: 0, left: 0 };   // the last look at that (_clockGoes)
+                this._voiceBy = 0;                      // the microphone opens then at the latest, by the wall clock
                 // What he is saying: the words so far, and whether they are on the screen.
                 this._heard = { text: '', shown: false };
 
@@ -4757,6 +4759,10 @@ connectAiradio();
                             // Greeting audio already started playing while STT was initializing:
                             // enforce echo mute until playback finishes.
                             if (this.stt.mute) this.stt.mute();
+                            if (this.isPlaying && !this._ttsPlaying) {      // it began before the call
+                                this._ttsPlaying = true;
+                                this._guardMic();
+                            }
                         } else if (!this.stt._micMuted) {
                             // Ready for immediate user speech (no TTS has played yet, so do NOT
                             // arm _ttsEchoCooldownUntil here).
@@ -4899,8 +4905,10 @@ connectAiradio();
                     if (!ok && !first && this._wantsMic() && !this._micTrouble) this._keepTrying('unknown');
                 }
                 if (this._ttsPlaying) {
-                    if (this._voiceActive || this._soundsFor()) stt.mute?.();
-                    else this._guardMic(0);         // listen mode writes on in the pause before the next piece
+                    if (this._voiceActive || this._soundsFor()) {
+                        stt.mute?.();
+                        if (!this._ttsGuardTimer) this._guardMic();     // nobody waited for its end until now
+                    } else this._guardMic(0);       // listen mode writes on in the pause before the next piece
                 }
                 return ok;
             }
@@ -4985,28 +4993,50 @@ connectAiradio();
 
             // A piece of the voice begins, ms long. In the sound system its own clock counts: that stands still with the voice.
             _voiceLasts(ms, clock = () => Date.now()) {
-                const end = clock() + ms;
+                const was = this._voiceLeft(), at = Date.now(), end = clock() + ms;
                 this._voiceLeft = () => end - clock();
+                if (was > 0 && was < Infinity) {        // more of a voice that sounds
+                    this._voiceLook.left += ms - was;
+                    this._voiceBy += ms - was;
+                } else {
+                    this._voiceLook = { at, left: ms };
+                    this._voiceBy = at + ms + 20000;
+                }
+            }
+
+            // Can the clock of the voice be believed? Not when nothing of the voice went by since the last look, and not
+            // for longer than 20 seconds after the voice should have been over by the wall clock. Only a look at which
+            // both clocks went alike moves that end.
+            _clockGoes() {
+                const at = Date.now(), left = this._voiceLeft(), { at: before, left: was } = this._voiceLook;
+                if (at - before >= 1000) {
+                    this._voiceLook = { at, left };
+                    if (was - left < 1) return false;
+                    if (was - left > (at - before) * 0.9) this._voiceBy = at + left + 20000;
+                }
+                return at < this._voiceBy;
             }
 
             // The microphone is shut while the voice sounds, but never for good: after ms this looks whether anything still
             // sounds, and opens it if not. The assistant may work on without a word, and a piece may never tell that it is
             // over. While something sounds it waits for the end of that: an open microphone would hear it.
-            // The limit for an interrupted sound: it looks every 20 seconds at least. If the sound still stands still then,
-            // the microphone opens and the rest of that voice is given up, so it cannot speak into it. The words stay on
-            // the screen.
-            _guardMic(ms) {
+            // The limit: it looks every 20 seconds at least. If the sound is interrupted then, or its clock cannot be
+            // believed, the microphone opens and the rest of that voice is given up, so it cannot speak into it. The words
+            // stay on the screen.
+            _guardMic(ms = 20000) {
                 clearTimeout(this._ttsGuardTimer);
                 this._ttsGuardTimer = setTimeout(() => {
-                    if (!this._ttsPlaying || !(this._voiceActive || window.ModeSelector?.currentMode === 'listen')) return;
-                    const left = this._soundsFor();
-                    if (left > 0 && left < Infinity) return this._guardMic(Math.min(left, 20000));
-                    if (this._soundHeld()) this.stopAudio();
+                    this._ttsGuardTimer = null;
+                    if (!this._ttsPlaying) return;
+                    const left = this._soundsFor(), sounds = left > 0 && left < Infinity;
+                    if (sounds && this._clockGoes()) return this._guardMic(Math.max(50, Math.min(left, 20000)));
+                    if (!this._voiceActive && window.ModeSelector?.currentMode !== 'listen') return;
+                    if (sounds || this._soundHeld()) this.stopAudio();
                     console.warn('[STT] Nothing sounds, and the microphone is still shut: opening it');
                     this._ttsPlaying = false;
                     this.stt?.resume?.();
                     this.callbacks.onListening();
-                }, ms);
+                }, Math.max(0, Math.min(ms, this._voiceBy - Date.now())));
             }
 
             // How far the loudspeaker lags behind (ms): some tenths of a second with a car kit or a wireless headset.
@@ -7214,6 +7244,7 @@ connectAiradio();
                         this.clawdbotMode._ttsPlaying = true;
                         this.clawdbotMode._voiceOverAt = null;
                         this.clawdbotMode._voiceLeft = () => Infinity;     // until the piece begins
+                        this.clawdbotMode._voiceBy = Date.now() + 20000;
                         this.clawdbotMode._heard = { text: '', shown: false };
                         clearTimeout(this.clawdbotMode._openTimer);   // it speaks again before the mic was open
                         // Reset guard timer — TTS is now actually playing, give it a fresh 20s window

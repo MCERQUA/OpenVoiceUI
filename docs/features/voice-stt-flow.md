@@ -148,6 +148,8 @@ While the answer is not complete, the microphone stays shut between two pieces o
 
 When a phone call or another app interrupts the sound in the middle of a piece, the microphone waits, because the voice goes on from there. It waits 20 seconds at the most. If the sound is still interrupted then, the microphone opens and the rest of that voice is not spoken any more. The words stay on the screen.
 
+The same holds when the sound system says that it runs and its clock stands still. And one limit asks no clock of the sound system at all: the microphone opens at the latest 20 seconds after the voice should have been over, counted from the last look at which both clocks went alike.
+
 What the microphone still catches of the voice is told by the words (`src/core/ownVoice.js`), never by the time alone. The app keeps them with every piece of the voice, because the microphone can open before the answer is complete. It is the app's own voice, and dropped, when both are true:
 
 - The words are what the voice has just said. Four words or more may come from anywhere in it, with one in four misheard. One to three words have to be exactly its last ones ("to day" is "today").
