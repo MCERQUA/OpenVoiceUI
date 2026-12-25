@@ -26,11 +26,11 @@
     {
       "id": "monitor-head",
       "name": "AI Eyes Monitor",
-      "description": "The classic AI Eyes on the JamBot computer-monitor head, looking around in 3D. Light: no WebGL, no render loop",
+      "description": "The 3D JamBot character up close: his monitor head with the classic AI Eyes, his shoulders, suit and tie. Real 3D (WebGL): the model loads only when this face is picked",
       "module": "/src/face/MonitorHeadFace.js",
       "preview": "/src/face/previews/monitor-head.svg",
       "moods": ["neutral", "happy", "sad", "angry", "thinking", "surprised", "listening"],
-      "features": ["blink", "eye-tracking", "mood-eyelids", "3d-head", "head-tracking"],
+      "features": ["blink", "eye-tracking", "mood-eyelids", "3d-character", "head-tracking", "state-reactive"],
       "configurable": false
     },
     {
