@@ -146,6 +146,16 @@ function page({ probe = 401, grant = 204, framed = false, href = 'https://t.exam
     assert.strictEqual(p.replaced.length, 1, 'never a second bounce in one page load');
     console.log('PASS negative: refused grant -> no reload; top-level page bounces through sign-in exactly once');
 
+    // NEGATIVE: a page somebody has clicked or typed in is never left (what they wrote would be lost).
+    for (const how of ['pointerdown', 'keydown', 'input']) {
+        p = page({ grant: 401 });
+        p.docListeners[how].fn({ type: how });
+        await p.fire(el('IMG', { src: '/uploads/IMG_2.png' }));
+        assert.strictEqual(p.replaced.length, 0, how + ': a page in use never goes to sign-in by itself');
+        assert.deepStrictEqual(p.outcomes.map((x) => x[0]), ['refused']);
+    }
+    console.log('PASS negative: a page in use is never left');
+
     // The return trip: marker is stripped from the URL and a still-refused grant does NOT bounce again.
     p = page({ grant: 401, href: 'https://t.example/pages/gallery.html?a=1&ovu_media_reauth=1#top' });
     assert.deepStrictEqual(p.history, ['/pages/gallery.html?a=1#top'], 'marker removed from the address bar');

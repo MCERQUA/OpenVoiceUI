@@ -21,6 +21,7 @@
  *   4. Granted: load the element again (a video keeps its position). Refused, on a top-level page: go through
  *      the sign-in shell once (/?redirect=<this page>), which refreshes the session and comes straight back;
  *      the return trip carries a marker in the URL so it never bounces twice. Nothing is stored in the browser.
+ *      A page somebody has already clicked or typed in is never left: its pictures wait for the next load.
  */
 (function (root) {
   'use strict';
@@ -35,6 +36,12 @@
     var triedList = [];
     var granting = null;
     var bounced = false;
+    var touched = false;
+
+    // Someone who has clicked or typed in this page may lose work when it is left: then it never goes to sign-in by itself.
+    ['pointerdown', 'keydown', 'input'].forEach(function (t) {
+      doc.addEventListener(t, function () { touched = true; }, true);
+    });
 
     // A return trip from the sign-in bounce: remember it for this page load and clean the URL.
     try {
@@ -138,7 +145,7 @@
     }
 
     function signInOnce() {
-      if (bounced || (win.parent && win.parent !== win) || opts.noBounce) return false;
+      if (bounced || touched || (win.parent && win.parent !== win) || opts.noBounce) return false;
       bounced = true;
       var back;
       try {
