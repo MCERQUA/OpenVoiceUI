@@ -170,6 +170,7 @@ function makeApp({ mic = 'ok', online = true, permission = 'prompt', profile = {
     for (const name of ['OwnerNotice', 'richText', 'OneThing'].filter((n) => fs.existsSync(path.join(ROOT, `src/ui/${n}.js`)))) run(moduleCode(`src/ui/${name}.js`, name), name + '.js');
     run(moduleCode('src/providers/WebSpeechSTT.js', '_speechModule'), 'WebSpeechSTT.js');
     run(moduleCode('src/core/ownVoice.js', '_ownVoice') + '\nvar isOwnVoice = window._ownVoice?.isOwnVoice;', 'ownVoice.js');
+    run(moduleCode('src/core/characterMoves.js', '_moves') + '\nvar { character, runCharacterTags, CHARACTER_TAGS } = window._moves || {};', 'characterMoves.js');
     run('var WebSpeechSTT = _speechModule.WebSpeechSTT;', 'x');
     run(moduleCode('src/core/pushChannel.js', '_push') + '\nvar PushWakeGuard = _push.PushWakeGuard;', 'pushChannel.js');
     run(cut('        // ===== STATUS MODULE =====', '        // ===== CAMERA MODULE =====').replace('const StatusModule', 'var StatusModule'), 'status');
