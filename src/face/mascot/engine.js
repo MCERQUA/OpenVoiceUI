@@ -1261,9 +1261,9 @@ export async function mount(opts) {
   let crect = canvas.getBoundingClientRect();
   const onPointer = (e) => { ptr.x = e.clientX - crect.left; ptr.y = e.clientY - crect.top; ptr.dirty = true; if (e.type === 'pointerdown') ptr.down = true; };
 
+  const governor = new Governor();
   // hidden under a canvas page, unless he stands in front of it (ui/CharacterOverVideo.js)
   const covered = () => { const c = document.body.classList; return c.contains('canvas-active') && !c.contains('character-over'); };
-  const governor = new Governor();
   const frame = (now) => {
     raf = null;
     if (stopped) return;
