@@ -254,6 +254,9 @@ test('never into a call, a song or a video, and never beside another tag', async
     assert.match(await no('[RELOAD]', (w) => { w.call = true; }), /call/);
     assert.match(await no('[RELOAD]', (w) => { w.d.music.isPlaying = true; }), /music/);
     assert.match(await no('[RELOAD]', (w) => { w.src = 'https://www.youtube.com/embed/aaaaaaaaaaa?autoplay=1'; w.d.canvas.isVisible = true; }), /video/);
+    for (const host of ['www.youtube-nocookie.com', 'youtube.com']) {
+        assert.match(await no('[RELOAD]', (w) => { w.src = `https://${host}/embed/aaaaaaaaaaa`; w.d.canvas.isVisible = true; }), /video/);
+    }
     assert.match(await no('[MUSIC_STOP][RELOAD]'), /alone/);
     assert.match(await no('[RELOAD:now]'), /alone/);
     assert.match(await no('[RELOAD][RELOAD]'), /alone/);
@@ -269,9 +272,12 @@ test('app.js sends the answer first and reloads after it, only when it was asked
     assert.ok(ack > 0 && go > ack);
     assert.strictEqual(handler.split('location.reload').length, 2);
     const line = handler.split('\n').find((l) => l.trim().startsWith('inCall: '));
-    const busy = (ModeManager) => new Function('window', `return ({ ${line} }).inCall()`)({ ModeManager });
+    const busy = (ModeManager, PTTButton) => new Function('window', `return ({ ${line} }).inCall()`)({ ModeManager, PTTButton });
     const mm = (over, call = false) => ({ inCall: () => call, clawdbotMode: { stt: { isListening: false }, _startingSession: false, ...over } });
     assert.strictEqual(busy(undefined), false);
+    assert.strictEqual(busy({ inCall: () => false }, { _holding: false, _standalone: null }), false);
+    assert.strictEqual(busy({ inCall: () => false }, { _holding: true, _standalone: null }), true);     // somebody holds the talk button
+    assert.strictEqual(busy({ inCall: () => false }, { _holding: false, _standalone: {} }), true);      // and its last words are still on their way
     assert.strictEqual(busy({ inCall: () => false }), false);                     // no voice mode built yet
     assert.strictEqual(busy(mm({})), false);
     assert.strictEqual(busy(mm({}, true)), true);

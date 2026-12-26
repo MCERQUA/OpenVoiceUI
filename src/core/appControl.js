@@ -55,7 +55,7 @@ function reloadWindow(text, d) {
     if (text.trim() !== '[RELOAD]') return { ok: false, why: 'the reload has to come alone' };
     if (d.inCall()) return { ok: false, why: 'a call is open or the microphone listens in this window, so it was not reloaded' };
     if (d.music.isPlaying) return { ok: false, why: 'music is playing, so the window was not reloaded' };
-    if (d.canvas.isVisible && /^https:\/\/www\.youtube\.com\//.test(d.canvasSrc())) {
+    if (d.canvas.isVisible && /^https:\/\/(?:www\.)?youtube(?:-nocookie)?\.com\//.test(d.canvasSrc())) {
         return { ok: false, why: 'a video is open, so the window was not reloaded' };
     }
     d.reload();
