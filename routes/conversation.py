@@ -343,6 +343,13 @@ _VOICE_INSTRUCTIONS = (
     "EXCEPT: when opening a music-related canvas page (music-list, playlist, library, etc.), "
     "also send [MUSIC_PLAY] in the same response so music starts playing alongside the page. "
 
+    # --- 3D character ---
+    "CHARACTER TAGS (only when the 3D character face 'JamBot' is on screen): "
+    "[DANCE] — he dances for a few seconds. [DANCE:funk] — a style: hiphop, funk, groove, jazz, slow. "
+    "[DANCE_STOP] — he stops, also dancing to music, until the next song. "
+    "[MOVE:wave] — one movement: wave, bye, salute, spin, laugh, proud, point, fingerguns, airguitar, juggle, flex, hero, dizzy. "
+    "Use them when the user asks him to dance or move; they work while a video plays. "
+
     # --- Suno song generation ---
     "SONG GENERATION: "
     "[SUNO_GENERATE:description] — generates an AI song (~45 seconds). "
@@ -1368,7 +1375,7 @@ def normalize_action_tags(text: str) -> str:
 # ([MOOD:], [WAIT:], [SLEEP]) are not work and do not count.
 WORK_ACTION_TAG_RE = re.compile(
     r'\[(?:SUNO_GENERATE|JINGLE_GENERATE|CONNECTOR|CANVAS|CANVAS_URL|CANVAS_ACTION|CANVAS_STYLE|CANVAS_MENU|CANVAS_CLOSE|'
-    r'MUSIC_PLAY|MUSIC_STOP|START_TASK|TASK_COMPLETE|SOUNDCLOUD|SOUNDCLOUD_PAGE|BANDCAMP_PAGE|'
+    r'MUSIC_PLAY|MUSIC_STOP|DANCE|DANCE_STOP|MOVE|START_TASK|TASK_COMPLETE|SOUNDCLOUD|SOUNDCLOUD_PAGE|BANDCAMP_PAGE|'
     r'OPEN_TAB|NAVIGATE|CLICK|FILL|SCROLL|BROWSE_ACTION|DOWNLOAD_IMAGE|REGISTER_FACE|HIGHLIGHT)'
     r'(?::[^\]]*)?\]'
 )
@@ -1662,6 +1669,7 @@ def clean_for_tts(text: str, keep_voice_tags: bool = False) -> str:
     text = re.sub(r'\[MUSIC_PLAY(?::[^\]]*)?\]', '', text, flags=re.IGNORECASE)
     text = re.sub(r'\[MUSIC_STOP\]', '', text, flags=re.IGNORECASE)
     text = re.sub(r'\[MUSIC_(?:NEXT|MINIMIZE|EXPAND)\]', '', text, flags=re.IGNORECASE)
+    text = re.sub(r'\[(?:DANCE(?::[^\]]*)?|DANCE_STOP|MOVE:[^\]]*)\]', '', text, flags=re.IGNORECASE)
     text = re.sub(r'\[SUNO_GENERATE:[^\]]*\]', '', text, flags=re.IGNORECASE)
     text = re.sub(r'\[JINGLE_GENERATE:[^\]]*\]', '', text, flags=re.IGNORECASE)
     text = re.sub(r'\[SLEEP\]', '', text, flags=re.IGNORECASE)

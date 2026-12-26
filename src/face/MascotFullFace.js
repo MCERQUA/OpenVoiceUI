@@ -18,7 +18,7 @@
 window.MascotFullFace = (function make(view) {
     'use strict';
 
-    const ENGINE = '/src/face/mascot/engine.js?v=28';
+    const ENGINE = '/src/face/mascot/engine.js?v=29';
     const GLB = '/src/face/mascot/jambot-mascot.glb?v=6';
     const DANCES = '/src/face/mascot/jambot-dances.glb?v=2';
 
@@ -70,6 +70,10 @@ window.MascotFullFace = (function make(view) {
     function _state() { return _run ? _run.state() : { status: _status, error: _error }; }
     function beat(name) { return _run ? _run.beat(name) : false; }
     function musicState() { return _run && _run.musicState ? _run.musicState() : { active: false }; }
+    // [DANCE] / [DANCE_STOP] / [MOVE] (core/characterMoves.js). null = this face is not the one running
+    function dance(want) { return _run ? _run.dance(want) : null; }
+    function stopDance() { return _run ? _run.stopDance() : null; }
+    function move(want) { return _run ? _run.move(want) : null; }
     function probe(names, frames, dt, hook) { return _run && _run.probe ? _run.probe(names, frames, dt, hook) : null; }   // test hook
     function setDanceStyle(style) { return _run && _run.setDanceStyle ? _run.setDanceStyle(style) : false; }
 
@@ -80,7 +84,7 @@ window.MascotFullFace = (function make(view) {
     /** the same character seen another way, as a face of its own (MonitorHeadFace.js: { closeup: true }) */
     const withView = (v) => make(v);
 
-    return { withView, demo, setMove, actingState, start, stop, setMood, setThinking, _state, beat, musicState, setDanceStyle, probe };
+    return { withView, dance, stopDance, move, demo, setMove, actingState, start, stop, setMood, setThinking, _state, beat, musicState, setDanceStyle, probe };
 })();
 
 // Self-register with the FaceRenderer plugin system (same pattern as HaloSmokeFace)

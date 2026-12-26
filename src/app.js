@@ -15,6 +15,7 @@ import { safeRedirectTarget } from './core/safeRedirect.js?v=2';
 import { postToCanvasPage, isFromOwnPage, watchOutsidePages } from './core/canvasFrame.js';
 import { PushChannel, PushWakeGuard, makeProactiveDeduper } from './core/pushChannel.js?v=2';
 import { runAppControl } from './core/appControl.js';
+import { character, runCharacterTags, CHARACTER_TAGS } from './core/characterMoves.js';
 import { SongJobs } from './core/songJobs.js';
 import { isOwnVoice } from './core/ownVoice.js';
 import './core/uploadsMediaRecover.js';   // classic script: defines globalThis.ovuInstallUploadsMediaRecover
@@ -265,6 +266,7 @@ connectAiradio();
         // keeps a tag from running twice across streaming passes; `guard(label, fn)` wraps each
         // side effect; `announce` puts a line in the action console and the activity chip.
         function runMusicTags(text, { processed = new Set(), guard = (label, fn) => fn(), announce = false } = {}) {
+            runCharacterTags(text, { processed, guard, log: announce ? (line) => ActionConsole.addEntry('system', line) : undefined });
             const TAG = /\[(MUSIC_PLAY|MUSIC_STOP|MUSIC_NEXT|SPOTIFY|SOUNDCLOUD|BANDCAMP)(?::([^\]]*))?\]/gi;
             const seen = new Map();
             let before = '';
@@ -5286,6 +5288,7 @@ connectAiradio();
                     touched: () => navigator.userActivation?.hasBeenActive === true,
                     menu: window.CanvasMenu,
                     music: window.musicPlayer,
+                    character,
                     syncPages: () => fetch(`${this.config.serverUrl}/api/canvas/manifest/sync`, { method: 'POST' }),
                 });
                 ActionConsole.addEntry('system', [result.note, result.why].filter(Boolean).join('; '));
@@ -5738,6 +5741,7 @@ connectAiradio();
                             .replace(/\[BROWSE:[^\]]*\]/gi, '')
                             .replace(/\[MUSIC_PLAY(?::[^\]]*)?\]/gi, '')
                             .replace(/\[MUSIC_STOP\]/gi, '')
+                            .replace(CHARACTER_TAGS, '')
                             .replace(/\[MUSIC_(?:NEXT|MINIMIZE|EXPAND)\]/gi, '')
                             .replace(/\[MUSIC_(?:MINIMIZE|EXPAND)\]/gi, '')
                             .replace(/\[SESSION_RESET\]/gi, '')
@@ -7739,6 +7743,7 @@ connectAiradio();
                             .replace(/\[BROWSE:[^\]]*\]/gi, '')
                             .replace(/\[MUSIC_PLAY(?::[^\]]*)?\]/gi, '')
                             .replace(/\[MUSIC_STOP\]/gi, '')
+                            .replace(CHARACTER_TAGS, '')
                             .replace(/\[MUSIC_(?:NEXT|MINIMIZE|EXPAND)\]/gi, '')
                             .replace(/\[MUSIC_(?:MINIMIZE|EXPAND)\]/gi, '')
                             .replace(/\[SLEEP\]/gi, '')
@@ -7932,6 +7937,7 @@ connectAiradio();
                             .replace(/\[BROWSE:[^\]]*\]/gi, '')
                             .replace(/\[MUSIC_PLAY(?::[^\]]*)?\]/gi, '')
                             .replace(/\[MUSIC_STOP\]/gi, '')
+                            .replace(CHARACTER_TAGS, '')
                             .replace(/\[MUSIC_(?:NEXT|MINIMIZE|EXPAND)\]/gi, '')
                             .replace(/\[MUSIC_(?:MINIMIZE|EXPAND)\]/gi, '')
                             .replace(/\[SESSION_RESET\]/gi, '')

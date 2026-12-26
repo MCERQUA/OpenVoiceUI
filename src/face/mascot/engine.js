@@ -31,9 +31,10 @@ import {
   WebGLRenderer, Scene, PerspectiveCamera, AnimationMixer, LoopOnce, LoopRepeat,
   Box3, Vector3, Quaternion, Matrix4, SRGBColorSpace, NeutralToneMapping, Group, TextureLoader, GLTFLoader, MeshoptDecoder,
 } from './three-lite.min.js?v=2';
-import { MusicDance } from './music-dance.js?v=16';
+import { MusicDance } from './music-dance.js?v=17';
 import { RETIRED } from './dances.js?v=2';
 import { CaptureLayer } from './capture-layer.js?v=2';
+import { DANCES, DANCE_STYLES, ASKED_DANCE_S, danceWord, pickDance, moveBeat } from './asked.js?v=1';
 import { makePose, mix, copy, fade } from './pose.js?v=6';
 import { BodyLayer } from './body.js?v=7';
 import { Acting } from './acting.js?v=6';
@@ -548,7 +549,7 @@ export class Rig {
     const c = this.cap;
     if (!c) return;
     c.drive(dt, this.oneShot);
-    this.shot = !!(music && this.sDance);
+    this.shot = !!((music || this.asked) && this.sDance);      // asked: a dance someone asked for ([DANCE]), framed like one to music
     if (this.shot && !this.oneShot && this.cam.dur === 0 && this.time > this.pendingUntil && Math.abs(this.sDance - this.cam.s) > 0.5) this.zoomTo(this.sDance);
   }
   get capActive() { return !!this.cap && this.cap.active; }
@@ -1156,7 +1157,7 @@ export async function mount(opts) {
   const act = (dt) => {
     voice = voiceLevel();
     const P = acting.step(dt, { state: appState, amp: voice, text: saying(), busy: !!rig.oneShot });
-    if (acting.wantClip && rig.has(acting.wantClip) && rig.fits(acting.wantClip) && !dance.active) { rig.play([acting.wantClip]); sched.started('words', rig.time, rig.clipLen(acting.wantClip)); }
+    if (acting.wantClip && rig.has(acting.wantClip) && rig.fits(acting.wantClip) && !dancing() && !moving()) { rig.play([acting.wantClip]); sched.started('words', rig.time, rig.clipLen(acting.wantClip)); }
     if (rig.glow) rig.glow.intensity = 0.035 + 0.10 * Math.max(voice, dance.singAmp || 0);
     return P;
   };
@@ -1202,6 +1203,18 @@ export async function mount(opts) {
     if (leftEye && leftEye.classList.contains('listening')) return 'listening';
     return 'idle';
   };
+  // asked for by a tag ([DANCE], [MOVE]; core/characterMoves.js): a recorded dance on its own clock, or one movement. Both
+  // outlast his own reply starting and ending, so they are not cut off by the words that carried the tag.
+  let asked = null, moveUntil = 0;
+  const dancing = () => dance.active || !!asked;
+  const moving = () => rig.time < moveUntil;
+  const wake = () => { lastActive = rig.time; stillFired = false; if (dozing) { dozing = false; interrupt(); rig.stopClip(); } };
+  const endDance = () => { if (!asked) return; asked = null; rig.asked = false; rig.setCapture('', 1, null); lastActive = rig.time; };
+  const holdDance = () => {
+    if (!asked) return;
+    if (rig.time >= asked.until) { endDance(); return; }
+    rig.asked = true; rig.setCapture(asked.clip, 1, null);
+  };
   const behave = () => {
     const now = rig.time;
     const s = readState();
@@ -1210,9 +1223,9 @@ export async function mount(opts) {
       appState = s;
       lastActive = now; stillFired = false;
       if (dozing) { dozing = false; interrupt(); rig.stopClip(); fire('wake'); }
-      if (was === 'speaking' || was === 'thinking' || s !== 'idle') { interrupt(); if (was !== 'idle') rig.stopClip(); }
-      if (s === 'listening' && !dance.active) fire('listen');
-      else if (s === 'thinking') fire('think');
+      if (!moving() && (was === 'speaking' || was === 'thinking' || s !== 'idle')) { interrupt(); if (was !== 'idle') rig.stopClip(); }
+      if (s === 'listening' && !dancing() && !moving()) fire('listen');
+      else if (s === 'thinking' && !dancing() && !moving()) fire('think');
     }
     if (s !== 'idle') lastActive = now;
     // pointer: glances, clicks, wakes him
@@ -1233,12 +1246,12 @@ export async function mount(opts) {
     if (lookUntil && now > lookUntil) lookUntil = 0;
     if (!lookUntil && !cur) rig.setLookMode(dozing ? 'down' : 'user');
     // a state that lasts keeps him busy with its own beats
-    if (!cur && !queued.length) {
+    if (!cur && !queued.length && !dancing() && !moving()) {
       if (s === 'thinking') fire('think');
-      else if (s === 'listening' && !dance.active) fire('listen');
+      else if (s === 'listening') fire('listen');
     }
     if (s === 'idle') {
-      if (dance.active) {
+      if (dancing() || moving()) {
         // Music is playing: stay awake & let MusicDance drive the choreography instead of dozing or watch-tapping
         lastActive = now; stillFired = false;
         if (dozing) { dozing = false; interrupt(); rig.stopClip(); }
@@ -1283,7 +1296,8 @@ export async function mount(opts) {
     if (st.frames % 60 === 44 && rig.crt && rig.crt.picture.themeChanged()) rig.crt.measure();
     if (st.frames % 30 === 29 && freeRect().key !== chromeKey) { layout(); crect = canvas.getBoundingClientRect(); }
     behave();
-    dance.step(dt, appState === 'speaking' || appState === 'thinking', rig);   // 'listening' (open call, mic hot) is passive: music keeps dancing; only a voice turn yields
+    dance.step(dt, !!asked || appState === 'speaking' || appState === 'thinking', rig);   // 'listening' (open call, mic hot) is passive: music keeps dancing; only a voice turn yields
+    holdDance();                                                  // after MusicDance, which lets the recorded layer go when it is not dancing
     rig.update(dt, false, dance, act(dt));
     paintFace();
     rig.render(dt);
@@ -1338,6 +1352,31 @@ export async function mount(opts) {
       if (typeof window !== 'undefined') window.__mascotSingAmp = 0;
       cleanupDom();
       rig.dispose();
+    },
+    /** start a recorded dance: '' = any, a style ('funk', 'slow'...) or a clip name. -> {ok, note|why} */
+    dance(want) {
+      if (reduced) return { ok: false, why: 'motion is turned down on this device' };
+      if (covered()) return { ok: false, why: 'the character is not on screen' };
+      if (st.dances !== 1) return { ok: false, why: st.dances === -1 ? 'the dances did not load' : 'the dances are still loading' };
+      const clip = pickDance(want, (n) => rig.has(n) && rig.fits(n), asked ? asked.clip : '');
+      if (!clip) return { ok: false, why: DANCE_STYLES.includes(danceWord(want)) || DANCES.includes(danceWord(want)) || !danceWord(want) ? 'that dance does not fit this screen' : `there is no dance called "${want}"` };
+      wake(); interrupt(); rig.stopClip(); moveUntil = 0;
+      dance.release();
+      asked = { clip, until: rig.time + ASKED_DANCE_S };
+      return { ok: true, note: 'the character is dancing' };
+    },
+    stopDance() { endDance(); dance.hold(); return { ok: true, note: 'the character stopped dancing' }; },
+    /** one movement by name (MOVES). -> {ok, note|why} */
+    move(want) {
+      if (reduced) return { ok: false, why: 'motion is turned down on this device' };
+      if (covered()) return { ok: false, why: 'the character is not on screen' };
+      const name = moveBeat(want);
+      if (!name) return { ok: false, why: `there is no movement called "${want}"` };
+      const len = BEATS[name].reduce((s, x) => s + (x.clip ? rig.clipLen(x.clip) : 0), 0);
+      if (!len) return { ok: false, why: 'that movement did not load' };
+      wake(); interrupt(); startBeat('click', sched.resolve(name));
+      moveUntil = rig.time + len + 0.5;
+      return { ok: true, note: `the character did "${String(want).trim()}"` };
     },
     /** test / demo hook: play a beat now (as if its reaction fired) */
     beat(name) { if (!BEATS[name]) return false; interrupt(); startBeat('click', sched.resolve(name)); return true; },

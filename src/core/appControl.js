@@ -4,7 +4,7 @@
 // so the agent never claims a page or a song that is not there.
 //
 // Fixed list, existing pages and songs only: CANVAS, CANVAS_MENU, CANVAS_CLOSE, MUSIC_PLAY,
-// MUSIC_STOP, MUSIC_NEXT, MUSIC_MINIMIZE, MUSIC_EXPAND, and one outside address: a YouTube video
+// MUSIC_STOP, MUSIC_NEXT, MUSIC_MINIMIZE, MUSIC_EXPAND, DANCE, DANCE_STOP, MOVE, and one outside address: a YouTube video
 // (VIDEO below). Everything else is left alone and reported. All dependencies are passed in so
 // node can test it (tests/js/app-control.test.js).
 
@@ -66,6 +66,9 @@ const RUN = {
         d.canvas.hide();
         return d.canvas.isVisible ? { ok: false, why: 'the page did not close' } : { ok: true, note: 'the page is closed' };
     },
+    DANCE: (v, d) => d.character.dance(v),
+    DANCE_STOP: (v, d) => d.character.stopDance(),
+    MOVE: (v, d) => d.character.move(v),
     MUSIC_PLAY: playMusic,
     MUSIC_NEXT: (v, d) => playMusic('', d),
     MUSIC_STOP: (v, d) => {
