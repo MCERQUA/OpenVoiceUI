@@ -48,6 +48,7 @@ const at = (f) => require('url').pathToFileURL(path.join(__dirname, '../..', f))
     m.runCharacterTags('[DANCE_STOP]', { processed });
     assert.deepStrictEqual(calls, [['dance', 'funk'], ['move', 'wave'], ['stop']]);
     assert.strictEqual('a [DANCE] b [DANCE:slow][DANCE_STOP][MOVE:spin]'.replace(m.CHARACTER_TAGS, ''), 'a  b ');
+    assert.strictEqual('a [MOVE] b [DANCE_STOP:now] [MOVED] [DANCER:x]'.replace(m.CHARACTER_TAGS, ''), 'a  b  [MOVED] [DANCER:x]');
 
     const eye = () => { const c = new Set(); return { classList: { add: (x) => c.add(x), remove: (x) => c.delete(x), contains: (x) => c.has(x) } }; };
     const eyes = [eye(), eye()], happy = () => eyes.map((e) => e.classList.contains('happy'));

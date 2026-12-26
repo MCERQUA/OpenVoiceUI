@@ -5281,7 +5281,10 @@ connectAiradio();
             }
 
             async _handleAppControl(data) {
+                let reload = false;
                 const result = await runAppControl(data.text, {
+                    reload: () => { reload = true; },
+                    inCall: () => { const mm = window.ModeManager, cm = mm?.clawdbotMode, ptt = window.PTTButton; return !!(mm?.inCall() || cm?.stt?.isListening || cm?._startingSession || ptt?._holding || ptt?._standalone); },
                     canvas: window.CanvasControl,
                     canvasSrc: () => document.getElementById('canvas-iframe')?.src || '',
                     openUrl: (url) => openCanvasUrlTag(`[CANVAS_URL:${url}]`),
@@ -5293,6 +5296,7 @@ connectAiradio();
                 });
                 ActionConsole.addEntry('system', [result.note, result.why].filter(Boolean).join('; '));
                 window._pushChannel?.ack(data.id, result);
+                if (reload) setTimeout(() => window.location.reload(), 600);      // the answer leaves first
             }
 
             async _handleProactiveMessage(data) {
@@ -12141,6 +12145,7 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                     btn.setPointerCapture(e.pointerId);
                     this._pressStart = Date.now();
 
+                    clearTimeout(this._holdTimer);      // a second finger: else the first timer opens the microphone after both have left
                     if (this.pttMode) {
                         this._holdTimer = setTimeout(() => {
                             this._holding = true;
@@ -12169,8 +12174,9 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                     // On mobile, pointerleave fires when finger shifts slightly during tap.
                     // Only cancel if we DON'T have pointer capture (setPointerCapture prevents this
                     // on most browsers, but iOS Safari can be inconsistent).
-                    if (this._holding && !btn.hasPointerCapture?.(e.pointerId)) {
-                        clearTimeout(this._holdTimer);
+                    if (btn.hasPointerCapture?.(e.pointerId)) return;
+                    clearTimeout(this._holdTimer);      // also before the 400 ms are over: no pointerup may follow
+                    if (this._holding) {
                         this._holding = false;
                         this._releaseMic();
                     }
