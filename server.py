@@ -1310,7 +1310,7 @@ def local_stt():
             vad_parameters={"min_silence_duration_ms": 500, "threshold": 0.5},
         )
         transcript = " ".join(seg.text for seg in segments).strip()
-        logger.info(f"Local STT: {transcript!r} ({info.duration:.1f}s)")
+        logger.info("Local STT: %d characters (%.1fs)", len(transcript), info.duration)
         return jsonify({"transcript": transcript, "success": True})
     except Exception as e:
         logger.error(f"Local STT error: {e}")
