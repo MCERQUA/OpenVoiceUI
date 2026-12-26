@@ -2,7 +2,7 @@
 // 3D faces that is running does it (face/MascotFullFace.js). They work while a video plays (ui/CharacterOverVideo.js).
 
 /** every character tag, for taking them out of shown and spoken text */
-export const CHARACTER_TAGS = /\[(?:DANCE(?::[^\]]*)?|DANCE_STOP|MOVE:[^\]]*)\]/gi;
+export const CHARACTER_TAGS = /\[(?:DANCE_STOP|DANCE|MOVE)(?::[^\]]*)?\]/gi;
 
 function ask(call, value) {
     for (const face of [window.MascotFullFace, window.MonitorHeadFace]) {

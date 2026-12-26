@@ -4,8 +4,8 @@
 // so the agent never claims a page or a song that is not there.
 //
 // Fixed list, existing pages and songs only: CANVAS, CANVAS_MENU, CANVAS_CLOSE, MUSIC_PLAY,
-// MUSIC_STOP, MUSIC_NEXT, MUSIC_MINIMIZE, MUSIC_EXPAND, DANCE, DANCE_STOP, MOVE, and one outside address: a YouTube video
-// (VIDEO below). Everything else is left alone and reported. All dependencies are passed in so
+// MUSIC_STOP, MUSIC_NEXT, MUSIC_MINIMIZE, MUSIC_EXPAND, DANCE, DANCE_STOP, MOVE, RELOAD (this window, alone in
+// the frame), and one outside address: a YouTube video (VIDEO below). Everything else is left alone and reported. All dependencies are passed in so
 // node can test it (tests/js/app-control.test.js).
 
 const TAG = /\[([A-Z_]+)(?::([^\[\]]*))?\]/g;
@@ -49,6 +49,19 @@ function openVideo(text, d) {
         : 'the video is open' };
 }
 
+// The window loads the app again, for example to get a new version. The answer goes out first (app.js), so "done"
+// means: it reloads now. Never into a call, a song or a video: whoever wants that stops them first.
+function reloadWindow(text, d) {
+    if (text.trim() !== '[RELOAD]') return { ok: false, why: 'the reload has to come alone' };
+    if (d.inCall()) return { ok: false, why: 'a call is open or the microphone listens in this window, so it was not reloaded' };
+    if (d.music.isPlaying) return { ok: false, why: 'music is playing, so the window was not reloaded' };
+    if (d.canvas.isVisible && /^https:\/\/(?:www\.)?youtube(?:-nocookie)?\.com\//.test(d.canvasSrc())) {
+        return { ok: false, why: 'a video is open, so the window was not reloaded' };
+    }
+    d.reload();
+    return { ok: true, note: 'the app window reloads now; until somebody touches it again, sound may wait for a tap' };
+}
+
 async function playMusic(title, d) {
     const r = await d.music.play(title || undefined);
     if (r?.ok) return { ok: true, note: `playing "${r.title}"` };
@@ -69,6 +82,7 @@ const RUN = {
     DANCE: (v, d) => d.character.dance(v),
     DANCE_STOP: (v, d) => d.character.stopDance(),
     MOVE: (v, d) => d.character.move(v),
+    RELOAD: (v, d, text) => reloadWindow(text, d),
     MUSIC_PLAY: playMusic,
     MUSIC_NEXT: (v, d) => playMusic('', d),
     MUSIC_STOP: (v, d) => {

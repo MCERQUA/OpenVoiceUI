@@ -42,6 +42,7 @@ Agent tags are part of the OpenVoiceUI frontend — the agent learns about them 
 | `[DANCE:funk]` | A style (`hiphop`, `funk`, `groove`, `jazz`, `slow`, `lock`) or a clip name from `mascot/dances.js` |
 | `[DANCE_STOP]` | Stops dancing, also to music, until the next song or a new `[DANCE]` |
 | `[MOVE:wave]` | One movement: `wave`, `bye`, `salute`, `spin`, `laugh`, `proud`, `point`, `fingerguns`, `airguitar`, `juggle`, `flex`, `hero`, `dizzy` |
+| `[MOVE:thumbsup]` | A hand sign, held for about 2 seconds: `thumbsup`, `peace`, `rock`, `callme`, `highfive`, `fist` |
 
 They also work while a video plays, when the character stands in front of it, and in the app-push path.
 

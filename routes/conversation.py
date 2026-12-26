@@ -348,6 +348,7 @@ _VOICE_INSTRUCTIONS = (
     "[DANCE] — he dances for a few seconds. [DANCE:funk] — a style: hiphop, funk, groove, jazz, slow. "
     "[DANCE_STOP] — he stops, also dancing to music, until the next song. "
     "[MOVE:wave] — one movement: wave, bye, salute, spin, laugh, proud, point, fingerguns, airguitar, juggle, flex, hero, dizzy. "
+    "[MOVE:thumbsup] — a hand sign: thumbsup, peace, rock, callme, highfive, fist. "
     "Use them when the user asks him to dance or move; they work while a video plays. "
 
     # --- Suno song generation ---
@@ -1669,7 +1670,7 @@ def clean_for_tts(text: str, keep_voice_tags: bool = False) -> str:
     text = re.sub(r'\[MUSIC_PLAY(?::[^\]]*)?\]', '', text, flags=re.IGNORECASE)
     text = re.sub(r'\[MUSIC_STOP\]', '', text, flags=re.IGNORECASE)
     text = re.sub(r'\[MUSIC_(?:NEXT|MINIMIZE|EXPAND)\]', '', text, flags=re.IGNORECASE)
-    text = re.sub(r'\[(?:DANCE(?::[^\]]*)?|DANCE_STOP|MOVE:[^\]]*)\]', '', text, flags=re.IGNORECASE)
+    text = re.sub(r'\[(?:DANCE_STOP|DANCE|MOVE)(?::[^\]]*)?\]', '', text, flags=re.IGNORECASE)
     text = re.sub(r'\[SUNO_GENERATE:[^\]]*\]', '', text, flags=re.IGNORECASE)
     text = re.sub(r'\[JINGLE_GENERATE:[^\]]*\]', '', text, flags=re.IGNORECASE)
     text = re.sub(r'\[SLEEP\]', '', text, flags=re.IGNORECASE)
