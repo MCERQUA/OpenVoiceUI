@@ -1281,7 +1281,8 @@ def local_stt():
     # not break voice.
     _text = _parakeet_transcribe(audio_bytes, audio_file.filename or "audio.webm")
     if _text is not None:
-        logger.info("Local STT (parakeet): %r", _text)
+        # the length only: what people say in a call or a room does not belong in the server log
+        logger.info("Local STT (parakeet): %d characters", len(_text))
         return jsonify({"transcript": _text, "success": True, "engine": "parakeet-tdt-0.6b-v3"})
 
     with tempfile.NamedTemporaryFile(suffix=".webm", delete=False) as tmp:
