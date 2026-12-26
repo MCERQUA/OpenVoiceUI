@@ -120,6 +120,7 @@ for (const mode of ['tab', 'page', 'slow']) {{
     play(3000, mode === 'slow' ? 80 : 34);
   }}
   assert.ok(h.st.frames > 200 || mode === 'slow', mode + ': he keeps moving');
+  if (mode === 'page') {{ const at = h.st.frames; cls.add('canvas-active'); play(5000); assert.ok(h.st.frames - at < 3, 'under a page nothing is drawn'); cls.add('character-over'); play(5000); assert.ok(h.st.frames - at > 100, 'in front of a video he keeps moving'); cls.clear(); }}
   if (mode === 'slow') assert.ok(h.st.tier >= 1, 'control: a slow device is noticed'); else assert.equal(h.st.tier, 0, mode + ': quality kept'); assert.ok(h.st.jump < 1, mode + ': the time away is not played back in one frame: ' + h.st.jump);
 }}
 console.log('PAUSES OK');
