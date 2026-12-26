@@ -119,16 +119,17 @@ def test_agent_idea_waits_and_keep_promotes_with_history(client, env_canvas, mon
     page = client.get("/pages/promo.html")
     assert page.status_code == 200
     assert b"Live V1" in page.data
-    assert b"Your agent changed this" in page.data
+    assert b"Your agent suggests a change to this page" in page.data
     assert b"Keep" in page.data and b"Throw away" in page.data
     bar_slice = page.data[page.data.index(b"ovui-agent-review-bar"):]
     assert b"localStorage" not in bar_slice
     assert b"sessionStorage" not in bar_slice
     assert b"document.cookie" not in bar_slice
 
-    # Preview returns waiting HTML to signed-in owner
+    # Preview returns waiting HTML to signed-in owner with sandbox CSP (no script runs in own tab)
     prev = client.get("/api/canvas/pages/promo/pending/preview")
     assert prev.status_code == 200 and b"Agent Draft V2" in prev.data
+    assert prev.headers.get("Content-Security-Policy") == "sandbox"
 
     # Owner presses Keep with optional reason
     k = client.post(
@@ -204,7 +205,7 @@ def test_asked_for_applies_immediately_with_one_step_undo(client, env_canvas, mo
     # Signed-in owner sees Undo bar and can step back 1 edit
     _as_human(monkeypatch, "user_owner_1")
     page = client.get("/pages/promo.html")
-    assert b"Undo" in page.data and b"Your agent changed this" not in page.data
+    assert b"Undo" in page.data and b"Your agent suggests a change to this page" not in page.data
 
     u = client.post("/api/canvas/pages/promo/undo", json={"fingerprint": body["fingerprint"]})
     assert u.status_code == 200
@@ -285,7 +286,7 @@ def test_public_and_locked_pages_hide_waiting_version_from_outsiders(client, env
     _as_human(monkeypatch, "user_owner_1")
     owner_p = client.get(f"/pages/{page_id}.html")
     assert owner_p.status_code == 200
-    assert b"Your agent changed this" in owner_p.data
+    assert b"Your agent suggests a change to this page" in owner_p.data
 
 
 # ── 6. Edge cases ────────────────────────────────────────────────────────────
@@ -385,3 +386,64 @@ def test_owner_edits_same_page_blocks_silent_overwrite_on_keep(client, env_canva
 
     hist = client.get("/api/canvas/pages/promo/review-history").get_json()["events"]
     assert any(e["outcome"] == "refused" and "owner_edited_since_staged" in e["detail"] for e in hist)
+
+
+# ── 7. New page & Undo bar TTL ───────────────────────────────────────────────
+
+def test_agent_new_page_goes_live_immediately_with_history(client, env_canvas, monkeypatch):
+    _canvas, tmp_path = env_canvas
+    _as_human(monkeypatch, None)
+
+    r = client.post(
+        "/api/canvas/pages",
+        json={"filename": "brand-new.html", "html": AGENT_V2, "title": "Brand New", "initiated_by": "agent"},
+        headers=_agent_headers(),
+    )
+    assert r.status_code == 200
+    assert (tmp_path / "brand-new.html").read_text(encoding="utf-8") == AGENT_V2
+
+    _as_human(monkeypatch, "user_owner_1")
+    page = client.get("/pages/brand-new.html")
+    assert page.status_code == 200
+    assert b"Agent Draft V2" in page.data
+    assert b"ovui-agent-review-bar" not in page.data
+
+    hist = client.get("/api/canvas/pages/brand-new/review-history").get_json()["events"]
+    assert any(e["action"] == "created_new" and e["outcome"] == "ok" for e in hist)
+
+
+def test_undo_bar_hides_after_one_hour_while_undo_api_still_works(client, env_canvas, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    import json
+    import services.canvas_review as cr
+
+    _canvas, tmp_path = env_canvas
+    _as_human(monkeypatch, None)
+
+    r = client.post(
+        "/api/canvas/pages",
+        json={"filename": "promo.html", "html": ASKED_V2, "title": "Promo"},
+        headers=_agent_headers(),
+    )
+    assert r.status_code == 200
+
+    # Set a fixed applied_at clock and test before (30 min) and after (61 min) the 1h bar TTL
+    base_time = datetime(2026, 12, 26, 10, 0, 0, tzinfo=timezone.utc)
+    meta_path = tmp_path / ".pending" / "undo" / "promo.json"
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    meta["applied_at"] = base_time.strftime("%Y-%m-%dT%H:%M:%SZ")
+    meta_path.write_text(json.dumps(meta), encoding="utf-8")
+
+    # 30 minutes later: Undo bar IS shown
+    bar_30m = cr.review_bar_injection(tmp_path, "promo", viewer_is_human=True, now=base_time + timedelta(minutes=30))
+    assert b"ovui-agent-review-bar" in bar_30m and b"Undo" in bar_30m
+
+    # 61 minutes later: Undo bar is GONE
+    bar_61m = cr.review_bar_injection(tmp_path, "promo", viewer_is_human=True, now=base_time + timedelta(minutes=61))
+    assert bar_61m == b""
+
+    # Yet server-side Undo API still works after the 1-hour bar TTL
+    _as_human(monkeypatch, "user_owner_1")
+    u = client.post("/api/canvas/pages/promo/undo", json={})
+    assert u.status_code == 200
+    assert (tmp_path / "promo.html").read_text(encoding="utf-8") == LIVE_V1

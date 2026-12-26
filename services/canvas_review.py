@@ -37,6 +37,7 @@ logger = logging.getLogger(__name__)
 PENDING_DIRNAME = '.pending'
 HISTORY_DIRNAME = '.review-history'
 HISTORY_FILENAME = 'events.jsonl'
+UNDO_BAR_TTL_SECONDS = 3600  # show Undo bar for 1 hour; server-side Undo API stays available
 
 _PAGE_ID_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$')
 
@@ -318,8 +319,9 @@ def record_asked_change(
     title: str,
     who: str,
     actor_type: str,
+    action: str = 'applied_asked',
 ) -> dict[str, Any]:
-    """Record an immediately-applied asked-for change and save exact pre-edit bytes for 1-step Undo."""
+    """Record an immediately-applied change (asked-for or brand-new page) and save exact pre-edit bytes for 1-step Undo."""
     page_id = normalize_page_id(filename)
     clean_filename = f'{page_id}.html'
     after_fp = fingerprint_bytes(new_bytes)
@@ -350,7 +352,7 @@ def record_asked_change(
         _append_history(
             root,
             page_id=page_id,
-            action='applied_asked',
+            action=action,
             outcome='ok',
             who=who,
             actor_type=actor_type,
@@ -783,7 +785,30 @@ def undo_last_change(
         }, 200
 
 
-def review_bar_injection(root: Path, page_id: str, viewer_is_human: bool = False) -> bytes:
+def _undo_bar_within_ttl(undo_rec: dict[str, Any], now: datetime | None = None) -> bool:
+    """True if the Undo bar should still be shown (within UNDO_BAR_TTL_SECONDS of applied_at)."""
+    applied = undo_rec.get('applied_at')
+    if not isinstance(applied, str) or not applied:
+        return False
+    try:
+        dt = datetime.fromisoformat(applied.replace('Z', '+00:00'))
+    except ValueError:
+        return False
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    cur = now if now is not None else datetime.now(timezone.utc)
+    if cur.tzinfo is None:
+        cur = cur.replace(tzinfo=timezone.utc)
+    age = (cur - dt).total_seconds()
+    return 0 <= age <= UNDO_BAR_TTL_SECONDS
+
+
+def review_bar_injection(
+    root: Path,
+    page_id: str,
+    viewer_is_human: bool = False,
+    now: datetime | None = None,
+) -> bytes:
     """Return an HTML/CSS/JS bar snippet for the page's own top bar, or b'' when inactive.
 
     Never injected when CANVAS_AGENT_REVIEW_ENABLED is off, never for unauthenticated
@@ -798,6 +823,8 @@ def review_bar_injection(root: Path, page_id: str, viewer_is_human: bool = False
 
     pending = get_pending(root, pid)
     undo = None if pending else get_undo_state(root, pid)
+    if undo is not None and not _undo_bar_within_ttl(undo, now=now):
+        undo = None
     if not pending and not undo:
         return b''
 
@@ -833,7 +860,7 @@ def review_bar_injection(root: Path, page_id: str, viewer_is_human: bool = False
   <div class="ovui-rb-row">
     <div class="ovui-rb-left">
       <span class="ovui-rb-dot" aria-hidden="true"></span>
-      <span class="ovui-rb-title">Your agent changed this</span>
+      <span class="ovui-rb-title">Your agent suggests a change to this page</span>
       {conflict_html}
     </div>
     <div class="ovui-rb-actions">

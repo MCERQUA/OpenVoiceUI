@@ -2769,7 +2769,7 @@ def create_canvas_page():
         from services import canvas_review as _canvas_review
         _review_on = _canvas_review.is_enabled()
 
-        if _review_on and _initiated_by == 'agent':
+        if _review_on and _initiated_by == 'agent' and not _is_new_page:
             _who, _atype = _review_actor_identity()
             _rec = _canvas_review.stage_agent_change(
                 CANVAS_PAGES_DIR, filename, html_content, title, staged_by=_who or 'agent',
@@ -2811,6 +2811,7 @@ def create_canvas_page():
         _undo_rec = None
         if _review_on:
             _who, _atype = _review_actor_identity()
+            _hist_action = 'created_new' if _is_new_page else 'applied_asked'
             _undo_rec = _canvas_review.record_asked_change(
                 CANVAS_PAGES_DIR,
                 filename,
@@ -2819,6 +2820,7 @@ def create_canvas_page():
                 title,
                 who=_who,
                 actor_type=_atype,
+                action=_hist_action,
             )
 
         page_meta = add_page_to_manifest(filename, title, content=html_content[:500])
@@ -2950,6 +2952,8 @@ def preview_canvas_page_pending(page_id):
         return jsonify({'error': 'No waiting version for this page', 'code': 'no_pending_version'}), 404
     resp = Response(html_bytes, mimetype='text/html')
     resp.headers['Cache-Control'] = 'private, no-cache, no-store, must-revalidate, max-age=0'
+    resp.headers['Content-Security-Policy'] = 'sandbox'
+    resp.headers['X-Content-Type-Options'] = 'nosniff'
     return resp
 
 
