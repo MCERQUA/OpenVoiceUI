@@ -237,9 +237,33 @@ def _undo_meta_rel(page_id: str) -> str:
     return f'{PENDING_DIRNAME}/undo/{page_id}.json'
 
 
-def _prune_decided(root: Path, bucket_rel: str, page_id: str, keep_names: set[str] | None = None) -> None:
-    """Keep the newest MAX_DECIDED_PER_PAGE decided artifacts for page_id; never touch keep_names."""
-    prefix = f'{page_id}.'
+def _has_history_archives(root: Path) -> bool:
+    """True if rotated events.*.jsonl archive files exist alongside events.jsonl."""
+    try:
+        for ent in Anchored(root, HISTORY_DIRNAME).iterdir():
+            if ent.name.startswith('events.') and ent.name.endswith('.jsonl') and ent.name != HISTORY_FILENAME:
+                return True
+    except (FileNotFoundError, UnsafePath, OSError):
+        pass
+    return False
+
+
+def _decided_name_re(page_id: str, kind: str) -> re.Pattern[str]:
+    esc = re.escape(page_id)
+    if kind == 'html':
+        return re.compile(rf'^{esc}\.[0-9a-f]{{12}}\.\d+\.html$')
+    return re.compile(rf'^{esc}\.\d+\.\d+\.(?:[0-9a-f]{{12}}|none)\.json$')
+
+
+def _prune_decided(
+    root: Path,
+    bucket_rel: str,
+    page_id: str,
+    keep_names: set[str] | None = None,
+    kind: str = 'json',
+) -> None:
+    """Keep the newest MAX_DECIDED_PER_PAGE decided artifacts for exact page_id; never touch keep_names."""
+    pat = _decided_name_re(page_id, kind)
     protected = keep_names or set()
     try:
         entries = list(Anchored(root, bucket_rel).iterdir())
@@ -248,7 +272,7 @@ def _prune_decided(root: Path, bucket_rel: str, page_id: str, keep_names: set[st
     mine: list[tuple[float, str, Anchored]] = []
     for ent in entries:
         name = ent.name
-        if not name.startswith(prefix) or name in protected:
+        if not pat.fullmatch(name) or name in protected:
             continue
         try:
             st = ent.lstat()
@@ -258,9 +282,9 @@ def _prune_decided(root: Path, bucket_rel: str, page_id: str, keep_names: set[st
     if len(mine) <= MAX_DECIDED_PER_PAGE:
         return
     mine.sort(key=lambda item: (item[0], item[1]), reverse=True)
-    for _mtime, _name, ent in mine[MAX_DECIDED_PER_PAGE:]:
+    for _mtime, name, _ent in mine[MAX_DECIDED_PER_PAGE:]:
         try:
-            ent.unlink(missing_ok=True)
+            Anchored(root, f'{bucket_rel}/{name}').unlink(missing_ok=True)
         except (UnsafePath, OSError):
             pass
 
@@ -288,11 +312,11 @@ def _archive_record(root: Path, bucket: str, page_id: str, rec: dict[str, Any], 
     archived['active'] = False
     archived['archived_at'] = _now_iso()
     _write_json(root, arch_rel, archived)
-    _prune_decided(root, f'{PENDING_DIRNAME}/{bucket}', page_id)
+    _prune_decided(root, f'{PENDING_DIRNAME}/{bucket}', page_id, kind='json')
     prot_ver, _ = _active_protected_names(root, page_id)
     if isinstance(rec.get('content_rel'), str):
         prot_ver.discard(Path(rec['content_rel']).name)
-    _prune_decided(root, f'{PENDING_DIRNAME}/versions', page_id, keep_names=prot_ver)
+    _prune_decided(root, f'{PENDING_DIRNAME}/versions', page_id, keep_names=prot_ver, kind='html')
     return arch_rel
 
 
@@ -411,7 +435,7 @@ def record_asked_change(
         _write_json(root, _undo_meta_rel(page_id), undo_rec)
         _, prot_undo = _active_protected_names(root, page_id)
         prot_undo.add(f'{page_id}.json')
-        _prune_decided(root, f'{PENDING_DIRNAME}/undo', page_id, keep_names=prot_undo)
+        _prune_decided(root, f'{PENDING_DIRNAME}/undo', page_id, keep_names=prot_undo, kind='html')
 
         _append_history(
             root,

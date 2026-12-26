@@ -557,3 +557,91 @@ def test_review_history_rotates_at_limit_and_keeps_old_files(env_canvas, monkeyp
     rotated = list(hdir.glob("events.*.jsonl"))
     assert len(rotated) >= 1
     assert (hdir / "events.jsonl").exists()
+    assert cr._has_history_archives(tmp_path) is True
+
+
+def test_pruning_short_and_dotted_sibling_pages_never_cross_deletes(env_canvas):
+    import services.canvas_review as cr
+
+    _canvas, tmp_path = env_canvas
+    (tmp_path / "promo.v2.html").write_text(LIVE_V1, encoding="utf-8")
+
+    # 1. Put active waiting version AND active undo on long name "promo.v2", then run 25 rounds on "promo"
+    v2_undo = cr.record_asked_change(tmp_path, "promo.v2.html", LIVE_V1.encode(), ASKED_V2.encode(), "Promo V2", "u", "human")
+    (tmp_path / "promo.v2.html").write_text(ASKED_V2, encoding="utf-8")
+    v2_wait = cr.stage_agent_change(tmp_path, "promo.v2.html", AGENT_V2, "Promo V2")
+
+    for i in range(25):
+        h = f"<!doctype html><html><body><h1>Short {i}</h1></body></html>"
+        rec = cr.stage_agent_change(tmp_path, "promo.html", h, "Promo")
+        assert cr.discard_pending(tmp_path, "promo", rec["fingerprint"], who="user_owner_1")[1] == 200
+        cr.record_asked_change(tmp_path, "promo.html", LIVE_V1.encode(), h.encode(), "Promo", "u", "human")
+
+    assert cr.get_pending(tmp_path, "promo.v2")["fingerprint"] == v2_wait["fingerprint"]
+    assert cr.get_pending_html(tmp_path, "promo.v2").decode("utf-8") == AGENT_V2
+    assert cr.get_undo_state(tmp_path, "promo.v2")["after_fingerprint"] == v2_undo["after_fingerprint"]
+    assert (tmp_path / v2_undo["prev_content_rel"]).exists()
+
+    # 2. Reverse direction: active waiting + undo on short name "promo", then 25 rounds on "promo.v2"
+    short_undo = cr.record_asked_change(tmp_path, "promo.html", LIVE_V1.encode(), ASKED_V3.encode(), "Promo", "u", "human")
+    (tmp_path / "promo.html").write_text(ASKED_V3, encoding="utf-8")
+    short_wait = cr.stage_agent_change(tmp_path, "promo.html", AGENT_V3, "Promo")
+
+    for i in range(25):
+        h = f"<!doctype html><html><body><h1>Long {i}</h1></body></html>"
+        rec = cr.stage_agent_change(tmp_path, "promo.v2.html", h, "Promo V2")
+        assert cr.discard_pending(tmp_path, "promo.v2", rec["fingerprint"], who="user_owner_1")[1] == 200
+        cr.record_asked_change(tmp_path, "promo.v2.html", LIVE_V1.encode(), h.encode(), "Promo V2", "u", "human")
+
+    assert cr.get_pending(tmp_path, "promo")["fingerprint"] == short_wait["fingerprint"]
+    assert cr.get_pending_html(tmp_path, "promo").decode("utf-8") == AGENT_V3
+    assert cr.get_undo_state(tmp_path, "promo")["after_fingerprint"] == short_undo["after_fingerprint"]
+    assert (tmp_path / short_undo["prev_content_rel"]).exists()
+
+
+def test_restore_version_serializes_with_keep_pending_under_page_lock(env_canvas, monkeypatch):
+    import threading
+    import services.canvas_review as cr
+    import services.canvas_versioning as cv
+
+    _canvas, tmp_path = env_canvas
+    vdir = tmp_path / ".versions"
+    vdir.mkdir(exist_ok=True)
+    ts = 1709510400
+    old_html = "<!doctype html><html><body><h1>Restored Old</h1></body></html>"
+    (vdir / f"promo.{ts}.html").write_text(old_html, encoding="utf-8")
+
+    rec = cr.stage_agent_change(tmp_path, "promo.html", AGENT_V2, "Promo")
+    entered = threading.Event()
+    release = threading.Event()
+    real_save = cv._save_version
+
+    def slow_save(name, data):
+        entered.set()
+        release.wait(timeout=3.0)
+        return real_save(name, data)
+
+    monkeypatch.setattr(cv, "_save_version", slow_save)
+    keep_out = {}
+
+    def run_keep():
+        entered.wait(timeout=3.0)
+        body, status = cr.keep_pending(tmp_path, "promo", rec["fingerprint"], who="user_owner_1")
+        keep_out["status"] = status
+        keep_out["body"] = body
+
+    t_restore = threading.Thread(target=cv.restore_version, args=("promo", ts))
+    t_keep = threading.Thread(target=run_keep)
+    t_restore.start()
+    t_keep.start()
+    assert entered.wait(timeout=3.0)
+    threading.Event().wait(0.1)
+    release.set()
+    t_restore.join(timeout=5.0)
+    t_keep.join(timeout=5.0)
+
+    # Because restore_version held page_lock, keep_pending ran strictly AFTER restore finished,
+    # saw that live bytes changed from LIVE_V1 to old_html, and refused 409 instead of clobbering!
+    assert keep_out["status"] == 409
+    assert keep_out["body"]["code"] == "owner_edited_since_staged"
+    assert (tmp_path / "promo.html").read_text(encoding="utf-8") == old_html

@@ -3073,7 +3073,10 @@ def get_canvas_page_review_history(page_id):
         events = _canvas_review.list_history(CANVAS_PAGES_DIR, page_id=pid, limit=limit)
     except ValueError as exc:
         return jsonify({'error': str(exc), 'code': 'invalid_page_id'}), 400
-    return jsonify({'page_id': pid, 'events': events, 'count': len(events)})
+    resp_body = {'page_id': pid, 'events': events, 'count': len(events)}
+    if _canvas_review._has_history_archives(CANVAS_PAGES_DIR):
+        resp_body['note'] = 'Older entries are in the archive files.'
+    return jsonify(resp_body)
 
 
 # ---------------------------------------------------------------------------
