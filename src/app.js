@@ -12174,8 +12174,9 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                     // On mobile, pointerleave fires when finger shifts slightly during tap.
                     // Only cancel if we DON'T have pointer capture (setPointerCapture prevents this
                     // on most browsers, but iOS Safari can be inconsistent).
-                    if (this._holding && !btn.hasPointerCapture?.(e.pointerId)) {
-                        clearTimeout(this._holdTimer);
+                    if (btn.hasPointerCapture?.(e.pointerId)) return;
+                    clearTimeout(this._holdTimer);      // also before the 400 ms are over: no pointerup may follow
+                    if (this._holding) {
                         this._holding = false;
                         this._releaseMic();
                     }

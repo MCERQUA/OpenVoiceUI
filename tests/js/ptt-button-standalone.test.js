@@ -142,6 +142,36 @@ test('two fingers down and both gone again: the microphone does not open behind 
   assert(ptt._holding && stt.calls.includes('pttActivate'), 'a held button did not open the microphone');
 });
 
+test('every order of up to six events with two fingers: nobody on the button = microphone closed', () => {
+  const { ptt, stt, button, runTimers } = load();
+  ptt.init();
+  ptt._toggleMode = () => {};
+  ptt.pttMode = true;
+  button.hasPointerCapture = () => false;      // a phone that lost the capture: the finger leaves and no pointerup follows
+  const play = (order) => {
+    for (const [name, pointerId] of order) {
+      if (name === 'wait') runTimers(); else button.on[name]({ pointerId, preventDefault() {} });
+    }
+    runTimers();
+  };
+  let tried = 0;
+  const walk = (order, onIt) => {
+    if (order.length && !onIt.length) {
+      tried++;
+      play(order);
+      assert(!ptt._holding && !stt._pttHolding, 'microphone open after ' + order.map((e) => e.join('')).join(', '));
+    }
+    if (order.length === 6) return;
+    for (const id of [1, 2]) {
+      if (!onIt.includes(id)) walk([...order, ['pointerdown', id]], [...onIt, id]);
+      else for (const end of ['pointerup', 'pointercancel', 'pointerleave']) walk([...order, [end, id]], onIt.filter((x) => x !== id));
+    }
+    if (onIt.length && order[order.length - 1][0] !== 'wait') walk([...order, ['wait', '']], onIt);
+  };
+  walk([], []);
+  assert(tried > 1000, `only ${tried} orders`);
+});
+
 let failed = 0;
 for (const c of cases) {
   try { c.fn(); console.log(`PASS  ${c.name}`); }
