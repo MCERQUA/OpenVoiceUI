@@ -34,6 +34,17 @@ Agent tags are part of the OpenVoiceUI frontend — the agent learns about them 
 | `[SPOTIFY:song name\|artist]` | Play from Spotify with artist filter |
 | `[SOUND:name]` | Play a DJ soundboard effect |
 
+### 3D character (faces "JamBot" and "JamBot Head")
+
+| Tag | What it does |
+|-----|--------------|
+| `[DANCE]` | Dances for about 18 seconds, then stops |
+| `[DANCE:funk]` | A style (`hiphop`, `funk`, `groove`, `jazz`, `slow`, `lock`) or a clip name from `mascot/dances.js` |
+| `[DANCE_STOP]` | Stops the dance |
+| `[MOVE:wave]` | One movement: `wave`, `bye`, `salute`, `spin`, `laugh`, `proud`, `point`, `fingerguns`, `airguitar`, `juggle`, `flex`, `hero`, `dizzy` |
+
+They also work while a video plays, when the character stands in front of it, and in the app-push path.
+
 ## Mood Tags
 
 | Tag | Description |
