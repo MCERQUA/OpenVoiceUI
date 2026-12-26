@@ -268,7 +268,15 @@ test('app.js sends the answer first and reloads after it, only when it was asked
     const go = handler.indexOf('if (reload) setTimeout(() => window.location.reload()');
     assert.ok(ack > 0 && go > ack);
     assert.strictEqual(handler.split('location.reload').length, 2);
-    assert.match(handler, /inCall: \(\) => !!window\.ModeManager\?\.inCall\(\)/);
+    const line = handler.split('\n').find((l) => l.trim().startsWith('inCall: '));
+    const busy = (ModeManager) => new Function('window', `return ({ ${line} }).inCall()`)({ ModeManager });
+    const mm = (over, call = false) => ({ inCall: () => call, clawdbotMode: { stt: { isListening: false }, _startingSession: false, ...over } });
+    assert.strictEqual(busy(undefined), false);
+    assert.strictEqual(busy({ inCall: () => false }), false);                     // no voice mode built yet
+    assert.strictEqual(busy(mm({})), false);
+    assert.strictEqual(busy(mm({}, true)), true);
+    assert.strictEqual(busy(mm({ stt: { isListening: true } })), true);           // listen mode is no call, a reload would end it
+    assert.strictEqual(busy(mm({ _startingSession: true })), true);
 });
 
 test('app.js hands the frame to appControl once, never a stale one, and answers', () => {

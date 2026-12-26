@@ -5284,7 +5284,7 @@ connectAiradio();
                 let reload = false;
                 const result = await runAppControl(data.text, {
                     reload: () => { reload = true; },
-                    inCall: () => !!window.ModeManager?.inCall(),
+                    inCall: () => { const mm = window.ModeManager, cm = mm?.clawdbotMode; return !!(mm?.inCall() || cm?.stt?.isListening || cm?._startingSession); },
                     canvas: window.CanvasControl,
                     canvasSrc: () => document.getElementById('canvas-iframe')?.src || '',
                     openUrl: (url) => openCanvasUrlTag(`[CANVAS_URL:${url}]`),
