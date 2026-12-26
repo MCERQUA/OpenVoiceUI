@@ -36,5 +36,17 @@ const at = (f) => require('url').pathToFileURL(path.join(__dirname, '../..', f))
     window.MascotFullFace = { dance: () => null };
     const none = await runAppControl('[DANCE]', { character: m.character });
     assert.deepStrictEqual([none.ok, none.why], [false, 'the 3D character is not the face on screen']);
+    const { MusicDance } = await import(at('src/face/mascot/music-dance.js'));
+    const d = new MusicDance(), song = (track) => ({ active: true, track });
+    d.hold();
+    assert.deepStrictEqual([d._stillHeld(song('a')), d._stillHeld(song('a'))], [true, true], 'the same song stays stopped');
+    assert.strictEqual(d._stillHeld(song('b')), false, 'the next song dances again');
+    d.hold(); d._stillHeld(song('b'));
+    assert.strictEqual(d._stillHeld(null), false, 'music off lets go');
+    d.hold(); d.release();
+    assert.strictEqual(d._stillHeld(song('b')), false, 'a new [DANCE] lets go');
+    d.hold(); d.active = true; d._readTelemetry = () => song('b'); d._driveCapture = () => {}; d._loadLyrics = () => {};
+    try { d.step(0.03, false, null); } catch (e) { /* the choreography past the gate needs a rig */ }
+    assert.strictEqual(d.active, false, 'held: step() does not dance to the music');
     console.log('character-moves: all passed');
 })().catch((e) => { console.error(e); process.exit(1); });

@@ -31,7 +31,7 @@ import {
   WebGLRenderer, Scene, PerspectiveCamera, AnimationMixer, LoopOnce, LoopRepeat,
   Box3, Vector3, Quaternion, Matrix4, SRGBColorSpace, NeutralToneMapping, Group, TextureLoader, GLTFLoader, MeshoptDecoder,
 } from './three-lite.min.js?v=2';
-import { MusicDance } from './music-dance.js?v=16';
+import { MusicDance } from './music-dance.js?v=17';
 import { RETIRED } from './dances.js?v=2';
 import { CaptureLayer } from './capture-layer.js?v=2';
 import { DANCES, DANCE_STYLES, ASKED_DANCE_S, danceWord, pickDance, moveBeat } from './asked.js?v=1';
@@ -1361,10 +1361,11 @@ export async function mount(opts) {
       const clip = pickDance(want, (n) => rig.has(n) && rig.fits(n), asked ? asked.clip : '');
       if (!clip) return { ok: false, why: DANCE_STYLES.includes(danceWord(want)) || DANCES.includes(danceWord(want)) || !danceWord(want) ? 'that dance does not fit this screen' : `there is no dance called "${want}"` };
       wake(); interrupt(); rig.stopClip(); moveUntil = 0;
+      dance.release();
       asked = { clip, until: rig.time + ASKED_DANCE_S };
       return { ok: true, note: 'the character is dancing' };
     },
-    stopDance() { endDance(); return { ok: true, note: 'the character stopped dancing' }; },
+    stopDance() { endDance(); dance.hold(); return { ok: true, note: 'the character stopped dancing' }; },
     /** one movement by name (MOVES). -> {ok, note|why} */
     move(want) {
       if (reduced) return { ok: false, why: 'motion is turned down on this device' };

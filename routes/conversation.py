@@ -346,7 +346,7 @@ _VOICE_INSTRUCTIONS = (
     # --- 3D character ---
     "CHARACTER TAGS (only when the 3D character face 'JamBot' is on screen): "
     "[DANCE] — he dances for a few seconds. [DANCE:funk] — a style: hiphop, funk, groove, jazz, slow. "
-    "[DANCE_STOP] — he stops. "
+    "[DANCE_STOP] — he stops, also dancing to music, until the next song. "
     "[MOVE:wave] — one movement: wave, bye, salute, spin, laugh, proud, point, fingerguns, airguitar, juggle, flex, hero, dizzy. "
     "Use them when the user asks him to dance or move; they work while a video plays. "
 
