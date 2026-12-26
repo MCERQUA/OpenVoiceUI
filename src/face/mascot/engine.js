@@ -34,7 +34,8 @@ import {
 import { MusicDance } from './music-dance.js?v=17';
 import { RETIRED } from './dances.js?v=2';
 import { CaptureLayer } from './capture-layer.js?v=2';
-import { DANCES, DANCE_STYLES, ASKED_DANCE_S, danceWord, pickDance, moveBeat } from './asked.js?v=1';
+import { DANCES, DANCE_STYLES, ASKED_DANCE_S, danceWord, pickDance, moveBeat, signWord } from './asked.js?v=2';
+import { SignLayer, SIGN_S, SIGN_OUT } from './signs.js?v=1';
 import { makePose, mix, copy, fade } from './pose.js?v=6';
 import { BodyLayer } from './body.js?v=7';
 import { Acting } from './acting.js?v=6';
@@ -912,7 +913,9 @@ export class Rig {
       this.body.limitX = this.visHalf / this.model.scale.x - 0.17;
       const lead = this.oneShot || (this.capActive ? this.cap.cur : null);
       this.body.apply(P, dt, { clip: lead ? lead.getClip().name : '', fading: (idleW > 0.02 && idleW < 0.98) || (this.capActive && this.cap.changing), arms: 1 - ow, calm: dw * dance.calm });
-      if (dw > 0.004) dance.performer.applyFingers(this.body, P, dw * (1 - ow));      // counting, the phone, the horns: shapes the Pose has no channel for
+      const signing = !!this.signs && this.signs.w > 0;
+      if (dw > 0.004 && !signing) dance.performer.applyFingers(this.body, P, dw * (1 - ow));      // counting, the phone, the horns: shapes the Pose has no channel for
+      if (signing) this.signs.apply(this.body, P);
       this.fixOn = true;
     }
 
@@ -1140,6 +1143,7 @@ export async function mount(opts) {
   const sched = new Scheduler((n) => rig.has(n) && rig.fits(n), (n) => rig.clipLen(n));
   const dance = new MusicDance();
   const acting = new Acting();
+  const signs = rig.signs = new SignLayer();      // a hand sign asked for by [MOVE:...]
   let voiceBuf = null, voice = 0, said = '', saidAt = 0;
   /** how loud he is speaking right now, 0..1 (the same signal as the mouth) */
   const voiceLevel = () => {
@@ -1159,7 +1163,7 @@ export async function mount(opts) {
     const P = acting.step(dt, { state: appState, amp: voice, text: saying(), busy: !!rig.oneShot });
     if (acting.wantClip && rig.has(acting.wantClip) && rig.fits(acting.wantClip) && !dancing() && !moving()) { rig.play([acting.wantClip]); sched.started('words', rig.time, rig.clipLen(acting.wantClip)); }
     if (rig.glow) rig.glow.intensity = 0.035 + 0.10 * Math.max(voice, dance.singAmp || 0);
-    return P;
+    return signs.step(dt, P);
   };
   const timeline = [], queued = [];
   let cur = null, lookUntil = 0, lastActive = 0, stillFired = false, dozing = false;
@@ -1186,6 +1190,7 @@ export async function mount(opts) {
     if (res.clip) rig.play([res.clip], { dur: res.dur });
   };
   const fire = (name) => {
+    if (signs.on) return false;      // nothing of his own on top of a sign that is being shown
     const res = sched.request(name, rig.time);
     if (!res) return false;
     const delay = rand(res.reaction.delay);
@@ -1296,7 +1301,7 @@ export async function mount(opts) {
     if (st.frames % 60 === 44 && rig.crt && rig.crt.picture.themeChanged()) rig.crt.measure();
     if (st.frames % 30 === 29 && freeRect().key !== chromeKey) { layout(); crect = canvas.getBoundingClientRect(); }
     behave();
-    dance.step(dt, !!asked || appState === 'speaking' || appState === 'thinking', rig);   // 'listening' (open call, mic hot) is passive: music keeps dancing; only a voice turn yields
+    dance.step(dt, !!asked || !!rig.signs?.on || appState === 'speaking' || appState === 'thinking', rig);   // 'listening' (open call, mic hot) is passive: music keeps dancing; only a voice turn yields
     holdDance();                                                  // after MusicDance, which lets the recorded layer go when it is not dancing
     rig.update(dt, false, dance, act(dt));
     paintFace();
@@ -1360,21 +1365,29 @@ export async function mount(opts) {
       if (st.dances !== 1) return { ok: false, why: st.dances === -1 ? 'the dances did not load' : 'the dances are still loading' };
       const clip = pickDance(want, (n) => rig.has(n) && rig.fits(n), asked ? asked.clip : '');
       if (!clip) return { ok: false, why: DANCE_STYLES.includes(danceWord(want)) || DANCES.includes(danceWord(want)) || !danceWord(want) ? 'that dance does not fit this screen' : `there is no dance called "${want}"` };
-      wake(); interrupt(); rig.stopClip(); moveUntil = 0;
+      wake(); interrupt(); rig.stopClip(); moveUntil = 0; signs.end();
       dance.release();
       asked = { clip, until: rig.time + ASKED_DANCE_S };
       return { ok: true, note: 'the character is dancing' };
     },
     stopDance() { endDance(); dance.hold(); return { ok: true, note: 'the character stopped dancing' }; },
-    /** one movement by name (MOVES). -> {ok, note|why} */
+    /** one movement (MOVES) or hand sign (SIGNS) by name. -> {ok, note|why} */
     move(want) {
       if (reduced) return { ok: false, why: 'motion is turned down on this device' };
       if (covered()) return { ok: false, why: 'the character is not on screen' };
+      const sign = signWord(want);
+      if (sign) {      // no recorded clip: the hand is posed, he faces the person, and a dance ends first
+        if (!rig.body) return { ok: false, why: 'that movement did not load' };
+        wake(); endDance(); interrupt(); rig.stopClip(); rig.follow = null; rig.setLookMode('user');
+        signs.start(sign);
+        moveUntil = rig.time + SIGN_S + SIGN_OUT;
+        return { ok: true, note: `the character showed "${String(want).trim()}"` };
+      }
       const name = moveBeat(want);
       if (!name) return { ok: false, why: `there is no movement called "${want}"` };
       const len = BEATS[name].reduce((s, x) => s + (x.clip ? rig.clipLen(x.clip) : 0), 0);
       if (!len) return { ok: false, why: 'that movement did not load' };
-      wake(); interrupt(); startBeat('click', sched.resolve(name));
+      wake(); interrupt(); signs.end(); startBeat('click', sched.resolve(name));
       moveUntil = rig.time + len + 0.5;
       return { ok: true, note: `the character did "${String(want).trim()}"` };
     },

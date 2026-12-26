@@ -21,6 +21,27 @@ const at = (f) => require('url').pathToFileURL(path.join(__dirname, '../..', f))
     assert.strictEqual(a.moveBeat('Finger guns'), 'fingerGuns');
     assert.strictEqual(a.moveBeat('constructor'), '');
 
+    const { SHAPES } = await import(at('src/face/mascot/hands.js'));
+    const { SignLayer, SIGN_S, SIGN_OUT } = await import(at('src/face/mascot/signs.js'));
+    const { makePose } = await import(at('src/face/mascot/pose.js'));
+    assert.ok(Object.keys(a.SIGNS).includes('thumbsup'));
+    for (const [word, s] of Object.entries(a.SIGNS)) {
+        assert.ok(Object.hasOwn(SHAPES, s.shape), `${word}: no hand shape called ${s.shape}`);
+        assert.strictEqual(a.signWord(word), word, 'a sign word is written the cleaned way');
+        assert.ok(!Object.hasOwn(a.MOVES, word), `${word} is both a movement and a sign`);
+    }
+    for (const w of ['thumbs up', 'Thumbs-Up', 'thumbsup']) assert.strictEqual(a.signWord(w), 'thumbsup', w);
+    assert.deepStrictEqual([a.signWord('polka'), a.signWord('constructor'), a.moveBeat('polka')], ['', '', '']);
+    const layer = new SignLayer(), body = makePose();
+    body.L_w = 1;                                   // a talking gesture under it
+    assert.strictEqual(layer.step(0.1, body), body, 'no sign: the pose is untouched');
+    layer.start('thumbsup');
+    let shown; for (let k = 0; k < 20; k++) shown = layer.step(0.05, body);
+    assert.deepStrictEqual([shown.R_w, shown.L_w, body.L_w], [1, 0, 1], 'the sign alone');
+    assert.deepStrictEqual(Array.from(layer.fingers.x.slice(5), (v) => +v.toFixed(2)), SHAPES.thumb, 'fist closed, thumb out');
+    for (let k = 0; k < (SIGN_S + SIGN_OUT) / 0.05; k++) layer.step(0.05, body);
+    assert.deepStrictEqual([layer.on, layer.step(0.05, body) === body], [false, true], 'then back to normal');
+
     const processed = new Set();
     m.runCharacterTags('Sure. [DANCE:funk]', { processed });
     m.runCharacterTags('Sure. [DANCE:funk] [MOVE:wave]', { processed });
