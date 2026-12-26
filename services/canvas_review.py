@@ -38,11 +38,13 @@ PENDING_DIRNAME = '.pending'
 HISTORY_DIRNAME = '.review-history'
 HISTORY_FILENAME = 'events.jsonl'
 UNDO_BAR_TTL_SECONDS = 3600  # show Undo bar for 1 hour; server-side Undo API stays available
+MAX_DECIDED_PER_PAGE = 20    # match canvas_versioning.MAX_VERSIONS_PER_PAGE; active waiting version never touched
+MAX_HISTORY_BYTES = 1_048_576  # rotate events.jsonl at 1 MB, keeping all old files
 
 _PAGE_ID_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$')
 
 _locks_guard = threading.Lock()
-_page_locks: dict[str, threading.Lock] = {}
+_page_locks: dict[str, threading.RLock] = {}
 _history_lock = threading.Lock()
 _seq_lock = threading.Lock()
 _seq_counter = 0
@@ -64,13 +66,18 @@ def _next_seq() -> int:
         return _seq_counter
 
 
-def _lock_for(page_id: str) -> threading.Lock:
+def _lock_for(page_id: str) -> threading.RLock:
     with _locks_guard:
         lk = _page_locks.get(page_id)
         if lk is None:
-            lk = threading.Lock()
+            lk = threading.RLock()
             _page_locks[page_id] = lk
         return lk
+
+
+def page_lock(raw_page_id: str) -> threading.RLock:
+    """Return the per-page re-entrant lock for serializing read-old + write-live + review state."""
+    return _lock_for(normalize_page_id(raw_page_id))
 
 
 def normalize_page_id(raw: str) -> str:
@@ -153,6 +160,14 @@ def _append_history(
     rel = f'{HISTORY_DIRNAME}/{HISTORY_FILENAME}'
     with _history_lock:
         try:
+            anchor = Anchored(root, rel)
+            try:
+                st = anchor.stat()
+                if st.st_size >= MAX_HISTORY_BYTES:
+                    rot_rel = f'{HISTORY_DIRNAME}/events.{int(time.time())}.{_next_seq()}.jsonl'
+                    anchor.rename(rot_rel)
+            except (FileNotFoundError, UnsafePath, OSError):
+                pass
             Anchored(root, rel).append_bytes(line, mode=0o644, create_dirs=True)
         except Exception as exc:
             logger.warning('[canvas-review] history append failed for %s: %s', page_id, exc)
@@ -222,6 +237,47 @@ def _undo_meta_rel(page_id: str) -> str:
     return f'{PENDING_DIRNAME}/undo/{page_id}.json'
 
 
+def _prune_decided(root: Path, bucket_rel: str, page_id: str, keep_names: set[str] | None = None) -> None:
+    """Keep the newest MAX_DECIDED_PER_PAGE decided artifacts for page_id; never touch keep_names."""
+    prefix = f'{page_id}.'
+    protected = keep_names or set()
+    try:
+        entries = list(Anchored(root, bucket_rel).iterdir())
+    except (FileNotFoundError, UnsafePath, OSError):
+        return
+    mine: list[tuple[float, str, Anchored]] = []
+    for ent in entries:
+        name = ent.name
+        if not name.startswith(prefix) or name in protected:
+            continue
+        try:
+            st = ent.lstat()
+        except (FileNotFoundError, UnsafePath, OSError):
+            continue
+        mine.append((st.st_mtime, name, ent))
+    if len(mine) <= MAX_DECIDED_PER_PAGE:
+        return
+    mine.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    for _mtime, _name, ent in mine[MAX_DECIDED_PER_PAGE:]:
+        try:
+            ent.unlink(missing_ok=True)
+        except (UnsafePath, OSError):
+            pass
+
+
+def _active_protected_names(root: Path, page_id: str) -> tuple[set[str], set[str]]:
+    """Return (protected_version_names, protected_undo_names) for active pointers so pruning never touches them."""
+    prot_ver: set[str] = set()
+    prot_undo: set[str] = set()
+    rec = _read_json(root, _pending_meta_rel(page_id))
+    if rec and rec.get('active') and isinstance(rec.get('content_rel'), str):
+        prot_ver.add(Path(rec['content_rel']).name)
+    urec = _read_json(root, _undo_meta_rel(page_id))
+    if urec and urec.get('active') and isinstance(urec.get('prev_content_rel'), str):
+        prot_undo.add(Path(urec['prev_content_rel']).name)
+    return prot_ver, prot_undo
+
+
 def _archive_record(root: Path, bucket: str, page_id: str, rec: dict[str, Any], extra: dict[str, Any]) -> str:
     ts = int(time.time())
     seq = _next_seq()
@@ -232,6 +288,11 @@ def _archive_record(root: Path, bucket: str, page_id: str, rec: dict[str, Any], 
     archived['active'] = False
     archived['archived_at'] = _now_iso()
     _write_json(root, arch_rel, archived)
+    _prune_decided(root, f'{PENDING_DIRNAME}/{bucket}', page_id)
+    prot_ver, _ = _active_protected_names(root, page_id)
+    if isinstance(rec.get('content_rel'), str):
+        prot_ver.discard(Path(rec['content_rel']).name)
+    _prune_decided(root, f'{PENDING_DIRNAME}/versions', page_id, keep_names=prot_ver)
     return arch_rel
 
 
@@ -348,6 +409,9 @@ def record_asked_change(
             'applied_at': _now_iso(),
         }
         _write_json(root, _undo_meta_rel(page_id), undo_rec)
+        _, prot_undo = _active_protected_names(root, page_id)
+        prot_undo.add(f'{page_id}.json')
+        _prune_decided(root, f'{PENDING_DIRNAME}/undo', page_id, keep_names=prot_undo)
 
         _append_history(
             root,

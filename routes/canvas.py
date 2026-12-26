@@ -2475,28 +2475,38 @@ def handle_page_metadata(page_id):
             except Exception as exc:
                 logger.warning(f'Failed to refresh all_pages: {exc}')
 
-            # Archive the file (rename to .bak)
-            if filename:
-                filepath = CANVAS_PAGES_DIR / filename
-                try:
-                    if filepath.exists():
-                        bak_path = filepath.with_suffix('.bak')
-                        counter = 1
-                        while bak_path.exists():
-                            bak_path = filepath.with_name(f'{filepath.stem}.bak.{counter}')
-                            counter += 1
-                        Anchored(CANVAS_PAGES_DIR, filepath).rename(bak_path.name)  # no-follow
-                        logger.info(f'Archived canvas page: {filename} -> {bak_path.name}')
-                except Exception as exc:
-                    logger.warning(f'Failed to archive file {filename}: {exc}')
-
-            # Archive any waiting agent version for this page so a stale Keep cannot resurrect it.
+            # Archive the file (rename to .bak) and clear any waiting agent version under the page lock
+            from services import canvas_review as _canvas_review
             try:
-                from services import canvas_review as _canvas_review
-                _who, _atype = _review_actor_identity()
-                _canvas_review.clear_pending_on_trash(CANVAS_PAGES_DIR, page_id, who=_who, actor_type=_atype)
-            except Exception as exc:
-                logger.warning('[canvas-review] trash clear failed for %s: %s', page_id, exc)
+                _trash_lk = _canvas_review.page_lock(page_id)
+            except ValueError:
+                _trash_lk = None
+            if _trash_lk is not None:
+                _trash_lk.acquire()
+            try:
+                if filename:
+                    filepath = CANVAS_PAGES_DIR / filename
+                    try:
+                        if filepath.exists():
+                            bak_path = filepath.with_suffix('.bak')
+                            counter = 1
+                            while bak_path.exists():
+                                bak_path = filepath.with_name(f'{filepath.stem}.bak.{counter}')
+                                counter += 1
+                            Anchored(CANVAS_PAGES_DIR, filepath).rename(bak_path.name)  # no-follow
+                            logger.info(f'Archived canvas page: {filename} -> {bak_path.name}')
+                    except Exception as exc:
+                        logger.warning(f'Failed to archive file {filename}: {exc}')
+
+                # Archive any waiting agent version for this page so a stale Keep cannot resurrect it.
+                try:
+                    _who, _atype = _review_actor_identity()
+                    _canvas_review.clear_pending_on_trash(CANVAS_PAGES_DIR, page_id, who=_who, actor_type=_atype)
+                except Exception as exc:
+                    logger.warning('[canvas-review] trash clear failed for %s: %s', page_id, exc)
+            finally:
+                if _trash_lk is not None:
+                    _trash_lk.release()
 
             if not save_canvas_manifest(manifest):
                 return jsonify({'status': 'error', 'error': 'manifest write failed — see server log'}), 500
@@ -2751,77 +2761,82 @@ def create_canvas_page():
 
         CANVAS_PAGES_DIR.mkdir(parents=True, exist_ok=True)
         filepath = CANVAS_PAGES_DIR / filename
-        _is_new_page = not filepath.exists()
-
-        # Optional initiator marker for CANVAS_AGENT_REVIEW_ENABLED (off by default).
-        # Nothing said = "user" ("asked for"), preserving today's behavior so no page gets stuck.
-        _initiated_by = 'user'
-        if 'initiated_by' in data and data['initiated_by'] is not None:
-            _raw_init = str(data['initiated_by']).strip().lower()
-            if _raw_init not in ('agent', 'user'):
-                return jsonify({'error': 'initiated_by must be "agent" or "user"', 'code': 'invalid_initiated_by'}), 400
-            _initiated_by = _raw_init
-        elif 'agent_initiated' in data and data['agent_initiated'] is not None:
-            if not isinstance(data['agent_initiated'], bool):
-                return jsonify({'error': 'agent_initiated must be a boolean', 'code': 'invalid_initiated_by'}), 400
-            _initiated_by = 'agent' if data['agent_initiated'] else 'user'
 
         from services import canvas_review as _canvas_review
         _review_on = _canvas_review.is_enabled()
 
-        if _review_on and _initiated_by == 'agent' and not _is_new_page:
-            _who, _atype = _review_actor_identity()
-            _rec = _canvas_review.stage_agent_change(
-                CANVAS_PAGES_DIR, filename, html_content, title, staged_by=_who or 'agent',
-            )
-            try:
-                from services.canvas_styles import lint_page_html
-                _warnings = list(lint_page_html(html_content))
-            except Exception:
-                _warnings = []
-            try:
-                _warnings.extend(lint_company_storage(html_content, filename=filename, is_new_page=_is_new_page))
-            except Exception:
-                pass
-            _resp = {
-                'status': 'pending_review',
-                'filename': filename,
-                'page_id': Path(filename).stem,
-                'url': f'/pages/{filename}',
-                'title': title,
-                'fingerprint': _rec['fingerprint'],
-                'base_fingerprint': _rec['base_fingerprint'],
-                'is_new_page': _rec['is_new_page'],
-            }
-            if _warnings:
-                _resp['warnings'] = _warnings
-                _resp['action_required'] = 'Fix the warnings and re-save this page.'
-            return jsonify(_resp), 202
-
-        _prev_bytes = None
+        # Optional initiator marker — parsed ONLY when CANVAS_AGENT_REVIEW_ENABLED is on
+        # so flag-off responses stay 100% identical to before.
+        _initiated_by = 'user'
         if _review_on:
-            try:
-                _prev_bytes = Anchored(CANVAS_PAGES_DIR, filename).read_bytes()
-            except (FileNotFoundError, UnsafePath, OSError):
-                _prev_bytes = None
-
-        _write_page_replacing(filepath, html_content)
-        logger.info(f'Canvas page saved: {filename} ({len(html_content)} bytes)')
+            if 'initiated_by' in data and data['initiated_by'] is not None:
+                _raw_init = str(data['initiated_by']).strip().lower()
+                if _raw_init not in ('agent', 'user'):
+                    return jsonify({'error': 'initiated_by must be "agent" or "user"', 'code': 'invalid_initiated_by'}), 400
+                _initiated_by = _raw_init
+            elif 'agent_initiated' in data and data['agent_initiated'] is not None:
+                if not isinstance(data['agent_initiated'], bool):
+                    return jsonify({'error': 'agent_initiated must be a boolean', 'code': 'invalid_initiated_by'}), 400
+                _initiated_by = 'agent' if data['agent_initiated'] else 'user'
 
         _undo_rec = None
         if _review_on:
-            _who, _atype = _review_actor_identity()
-            _hist_action = 'created_new' if _is_new_page else 'applied_asked'
-            _undo_rec = _canvas_review.record_asked_change(
-                CANVAS_PAGES_DIR,
-                filename,
-                _prev_bytes,
-                html_content.encode('utf-8') if isinstance(html_content, str) else bytes(html_content),
-                title,
-                who=_who,
-                actor_type=_atype,
-                action=_hist_action,
-            )
+            with _canvas_review.page_lock(filename):
+                _is_new_page = not filepath.exists()
+                if _initiated_by == 'agent' and not _is_new_page:
+                    _who, _atype = _review_actor_identity()
+                    _rec = _canvas_review.stage_agent_change(
+                        CANVAS_PAGES_DIR, filename, html_content, title, staged_by=_who or 'agent',
+                    )
+                    try:
+                        from services.canvas_styles import lint_page_html
+                        _warnings = list(lint_page_html(html_content))
+                    except Exception:
+                        _warnings = []
+                    try:
+                        _warnings.extend(lint_company_storage(html_content, filename=filename, is_new_page=_is_new_page))
+                    except Exception:
+                        pass
+                    _resp = {
+                        'status': 'pending_review',
+                        'filename': filename,
+                        'page_id': Path(filename).stem,
+                        'url': f'/pages/{filename}',
+                        'title': title,
+                        'fingerprint': _rec['fingerprint'],
+                        'base_fingerprint': _rec['base_fingerprint'],
+                        'is_new_page': _rec['is_new_page'],
+                    }
+                    if _warnings:
+                        _resp['warnings'] = _warnings
+                        _resp['action_required'] = 'Fix the warnings and re-save this page.'
+                    return jsonify(_resp), 202
+
+                _prev_bytes = None
+                try:
+                    _prev_bytes = Anchored(CANVAS_PAGES_DIR, filename).read_bytes()
+                except (FileNotFoundError, UnsafePath, OSError):
+                    _prev_bytes = None
+
+                _write_page_replacing(filepath, html_content)
+                logger.info(f'Canvas page saved: {filename} ({len(html_content)} bytes)')
+
+                _who, _atype = _review_actor_identity()
+                _hist_action = 'created_new' if _is_new_page else 'applied_asked'
+                _undo_rec = _canvas_review.record_asked_change(
+                    CANVAS_PAGES_DIR,
+                    filename,
+                    _prev_bytes,
+                    html_content.encode('utf-8') if isinstance(html_content, str) else bytes(html_content),
+                    title,
+                    who=_who,
+                    actor_type=_atype,
+                    action=_hist_action,
+                )
+        else:
+            _is_new_page = not filepath.exists()
+            _write_page_replacing(filepath, html_content)
+            logger.info(f'Canvas page saved: {filename} ({len(html_content)} bytes)')
 
         page_meta = add_page_to_manifest(filename, title, content=html_content[:500])
         _notify_brain('canvas_page_created', filename=filename, title=title)

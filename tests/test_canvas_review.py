@@ -92,6 +92,15 @@ def test_off_by_default_clients_notice_nothing(client, env_canvas, monkeypatch):
     assert page.status_code == 200
     assert b"ovui-agent-review-bar" not in page.data
 
+    # Unknown initiated_by is ignored (200) when flag is off — every answer as before
+    r_bogus = client.post(
+        "/api/canvas/pages",
+        json={"filename": "promo.html", "html": ASKED_V2, "title": "Promo", "initiated_by": "bogus"},
+        headers=_agent_headers(),
+    )
+    assert r_bogus.status_code == 200
+    assert (tmp_path / "promo.html").read_text(encoding="utf-8") == ASKED_V2
+
 
 # ── 2. Agent-initiated waits -> Keep & Throw away + history ──────────────────
 
@@ -447,3 +456,104 @@ def test_undo_bar_hides_after_one_hour_while_undo_api_still_works(client, env_ca
     u = client.post("/api/canvas/pages/promo/undo", json={})
     assert u.status_code == 200
     assert (tmp_path / "promo.html").read_text(encoding="utf-8") == LIVE_V1
+
+
+# ── 8. Concurrency lock & bounded retention ──────────────────────────────────
+
+def test_concurrent_save_during_keep_never_loses_owner_edit(client, env_canvas, monkeypatch):
+    import threading
+    import services.canvas_review as cr
+
+    canvas, tmp_path = env_canvas
+    _as_human(monkeypatch, None)
+    r = client.post(
+        "/api/canvas/pages",
+        json={"filename": "promo.html", "html": AGENT_V2, "title": "Promo", "initiated_by": "agent"},
+        headers=_agent_headers(),
+    )
+    fp = r.get_json()["fingerprint"]
+
+    entered_write = threading.Event()
+    release_write = threading.Event()
+    real_write = canvas._write_page_replacing
+
+    def slow_keep_write(filepath, html_content):
+        entered_write.set()
+        release_write.wait(timeout=3.0)
+        real_write(filepath, html_content)
+
+    keep_result = {}
+    save_result = {}
+
+    def run_keep():
+        body, status = cr.keep_pending(
+            tmp_path, "promo", fingerprint=fp, who="user_owner_1", write_live_fn=slow_keep_write,
+        )
+        keep_result["status"] = status
+        keep_result["body"] = body
+
+    def run_owner_save():
+        # Wait until keep holds the page lock and is between check and write
+        entered_write.wait(timeout=3.0)
+        with canvas.canvas_bp and client:
+            resp = client.post(
+                "/api/canvas/pages",
+                json={"filename": "promo.html", "html": OWNER_EDIT, "title": "Promo"},
+                headers=_agent_headers(),
+            )
+            save_result["status"] = resp.status_code
+
+    t_keep = threading.Thread(target=run_keep)
+    t_save = threading.Thread(target=run_owner_save)
+    t_keep.start()
+    t_save.start()
+    assert entered_write.wait(timeout=3.0)
+    # Give save thread a moment to block on page_lock, then release keep's write
+    threading.Event().wait(0.1)
+    release_write.set()
+    t_keep.join(timeout=5.0)
+    t_save.join(timeout=5.0)
+
+    assert save_result.get("status") == 200
+    # Because POST /api/canvas/pages serialized on page_lock, the owner save ran AFTER keep
+    # finished, so OWNER_EDIT won on disk (never lost!) — OR keep would have returned 409.
+    assert (tmp_path / "promo.html").read_text(encoding="utf-8") == OWNER_EDIT
+
+
+def test_decided_artifacts_pruned_to_20_while_active_waiting_untouched(env_canvas):
+    import services.canvas_review as cr
+
+    _canvas, tmp_path = env_canvas
+    for i in range(25):
+        html = f"<!doctype html><html><body><h1>Draft {i}</h1></body></html>"
+        rec = cr.stage_agent_change(tmp_path, "promo.html", html, "Promo")
+        body, status = cr.discard_pending(tmp_path, "promo", rec["fingerprint"], who="user_owner_1")
+        assert status == 200
+
+    # Stage one active waiting version after 25 discards
+    active_rec = cr.stage_agent_change(tmp_path, "promo.html", AGENT_V3, "Promo")
+    assert len(list((tmp_path / ".pending" / "discarded").glob("promo.*.json"))) <= cr.MAX_DECIDED_PER_PAGE
+    assert len(list((tmp_path / ".pending" / "versions").glob("promo.*.html"))) <= cr.MAX_DECIDED_PER_PAGE + 1
+    # Active waiting version content is untouched and readable
+    assert cr.get_pending_html(tmp_path, "promo").decode("utf-8") == AGENT_V3
+    assert cr.get_pending(tmp_path, "promo")["fingerprint"] == active_rec["fingerprint"]
+
+
+def test_review_history_rotates_at_limit_and_keeps_old_files(env_canvas, monkeypatch):
+    import services.canvas_review as cr
+
+    _canvas, tmp_path = env_canvas
+    monkeypatch.setattr(cr, "MAX_HISTORY_BYTES", 200)
+    for i in range(6):
+        cr.record_refusal(
+            tmp_path,
+            page_id="promo",
+            action="keep",
+            who="agent",
+            actor_type="agent",
+            detail=f"attempt-{i}-padding-to-cross-rotation-threshold",
+        )
+    hdir = tmp_path / ".review-history"
+    rotated = list(hdir.glob("events.*.jsonl"))
+    assert len(rotated) >= 1
+    assert (hdir / "events.jsonl").exists()
