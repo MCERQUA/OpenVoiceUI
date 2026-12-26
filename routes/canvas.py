@@ -48,6 +48,7 @@ from services.canvas_versioning import (
 
 from services.paths import APP_ROOT as _APP_ROOT, CANVAS_MANIFEST_PATH, CANVAS_PAGES_DIR, WORKSPACE_DIR, CODE_WORKSPACE_DIR
 from services.safe_open import Anchored  # noqa: E402
+from services import canvas_review as _canvas_review  # noqa: E402
 # Module-level (not a local import in the route) so the CRT route classifier follows the calls and
 # sees the route's real file I/O (tests/test_biz_crt_matrix.py follows module globals only).
 import services.canvas_storage_findings as _storage_findings  # noqa: E402
@@ -1666,7 +1667,6 @@ def canvas_pages_proxy(path):
                 # Shown only inside this page's own bar, never on OS pages and never to outsiders/agents.
                 if path not in _OS_PAGES:
                     try:
-                        from services import canvas_review as _canvas_review
                         if _canvas_review.is_enabled():
                             _viewer_is_human = False
                             if not _agent_key_presented():
@@ -2476,7 +2476,6 @@ def handle_page_metadata(page_id):
                 logger.warning(f'Failed to refresh all_pages: {exc}')
 
             # Archive the file (rename to .bak) and clear any waiting agent version under the page lock
-            from services import canvas_review as _canvas_review
             try:
                 _trash_lk = _canvas_review.page_lock(page_id)
             except ValueError:
@@ -2762,7 +2761,6 @@ def create_canvas_page():
         CANVAS_PAGES_DIR.mkdir(parents=True, exist_ok=True)
         filepath = CANVAS_PAGES_DIR / filename
 
-        from services import canvas_review as _canvas_review
         _review_on = _canvas_review.is_enabled()
 
         # Optional initiator marker — parsed ONLY when CANVAS_AGENT_REVIEW_ENABLED is on
@@ -2899,7 +2897,6 @@ def _require_review_human(page_id: str, action: str, fingerprint: str = '', reas
       missing/invalid token -> 401 + refusal logged.
     - CANVAS_REQUIRE_AUTH off -> allows non-agent caller as 'local:owner'.
     """
-    from services import canvas_review as _canvas_review
     if not _canvas_review.is_enabled():
         return None, (jsonify({'error': 'Canvas agent review is not enabled', 'code': 'review_disabled'}), 404)
     if _agent_key_presented():
@@ -2940,7 +2937,6 @@ def _require_review_human(page_id: str, action: str, fingerprint: str = '', reas
 @canvas_bp.route('/api/canvas/pages/<page_id>/pending', methods=['GET'])
 def get_canvas_page_pending(page_id):
     """Return active waiting version metadata for a signed-in person (never visible to outsiders)."""
-    from services import canvas_review as _canvas_review
     _who, denied = _require_review_human(page_id, 'view_pending')
     if denied is not None:
         return denied
@@ -2955,7 +2951,6 @@ def get_canvas_page_pending(page_id):
 @canvas_bp.route('/api/canvas/pages/<page_id>/pending/preview', methods=['GET'])
 def preview_canvas_page_pending(page_id):
     """Serve the waiting version HTML to a signed-in person only (never visible to outsiders)."""
-    from services import canvas_review as _canvas_review
     _who, denied = _require_review_human(page_id, 'preview_pending')
     if denied is not None:
         return denied
@@ -2975,7 +2970,6 @@ def preview_canvas_page_pending(page_id):
 @canvas_bp.route('/api/canvas/pages/<page_id>/pending/keep', methods=['POST'])
 def keep_canvas_page_pending(page_id):
     """Promote the waiting version to live (human only; agent key refused and logged)."""
-    from services import canvas_review as _canvas_review
     data = request.get_json(silent=True) or {}
     fp = str(data.get('fingerprint') or '')
     reason = str(data.get('reason') or '')
@@ -3006,7 +3000,6 @@ def keep_canvas_page_pending(page_id):
 @canvas_bp.route('/api/canvas/pages/<page_id>/pending/discard', methods=['POST'])
 def discard_canvas_page_pending(page_id):
     """Set aside the waiting version without deleting it (human only; agent key refused and logged)."""
-    from services import canvas_review as _canvas_review
     data = request.get_json(silent=True) or {}
     fp = str(data.get('fingerprint') or '')
     reason = str(data.get('reason') or '')
@@ -3029,7 +3022,6 @@ def discard_canvas_page_pending(page_id):
 @canvas_bp.route('/api/canvas/pages/<page_id>/undo', methods=['POST'])
 def undo_canvas_page_change(page_id):
     """One-step Undo for the most recent asked-for (or kept) change (human only)."""
-    from services import canvas_review as _canvas_review
     data = request.get_json(silent=True) or {}
     fp = str(data.get('fingerprint') or '') or None
     reason = str(data.get('reason') or '')
@@ -3063,7 +3055,6 @@ def undo_canvas_page_change(page_id):
 @canvas_bp.route('/api/canvas/pages/<page_id>/review-history', methods=['GET'])
 def get_canvas_page_review_history(page_id):
     """Return server-side review history (actions + refusals) for a signed-in person."""
-    from services import canvas_review as _canvas_review
     _who, denied = _require_review_human(page_id, 'view_history')
     if denied is not None:
         return denied
