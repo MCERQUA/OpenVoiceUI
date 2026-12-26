@@ -5281,7 +5281,10 @@ connectAiradio();
             }
 
             async _handleAppControl(data) {
+                let reload = false;
                 const result = await runAppControl(data.text, {
+                    reload: () => { reload = true; },
+                    inCall: () => !!window.ModeManager?.inCall(),
                     canvas: window.CanvasControl,
                     canvasSrc: () => document.getElementById('canvas-iframe')?.src || '',
                     openUrl: (url) => openCanvasUrlTag(`[CANVAS_URL:${url}]`),
@@ -5293,6 +5296,7 @@ connectAiradio();
                 });
                 ActionConsole.addEntry('system', [result.note, result.why].filter(Boolean).join('; '));
                 window._pushChannel?.ack(data.id, result);
+                if (reload) setTimeout(() => window.location.reload(), 600);      // the answer leaves first
             }
 
             async _handleProactiveMessage(data) {

@@ -1669,7 +1669,7 @@ def clean_for_tts(text: str, keep_voice_tags: bool = False) -> str:
     text = re.sub(r'\[MUSIC_PLAY(?::[^\]]*)?\]', '', text, flags=re.IGNORECASE)
     text = re.sub(r'\[MUSIC_STOP\]', '', text, flags=re.IGNORECASE)
     text = re.sub(r'\[MUSIC_(?:NEXT|MINIMIZE|EXPAND)\]', '', text, flags=re.IGNORECASE)
-    text = re.sub(r'\[(?:DANCE(?::[^\]]*)?|DANCE_STOP|MOVE:[^\]]*)\]', '', text, flags=re.IGNORECASE)
+    text = re.sub(r'\[(?:DANCE_STOP|DANCE|MOVE)(?::[^\]]*)?\]', '', text, flags=re.IGNORECASE)
     text = re.sub(r'\[SUNO_GENERATE:[^\]]*\]', '', text, flags=re.IGNORECASE)
     text = re.sub(r'\[JINGLE_GENERATE:[^\]]*\]', '', text, flags=re.IGNORECASE)
     text = re.sub(r'\[SLEEP\]', '', text, flags=re.IGNORECASE)
