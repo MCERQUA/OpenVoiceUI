@@ -34,8 +34,8 @@ import {
 import { MusicDance } from './music-dance.js?v=17';
 import { RETIRED } from './dances.js?v=2';
 import { CaptureLayer } from './capture-layer.js?v=2';
-import { DANCES, DANCE_STYLES, ASKED_DANCE_S, danceWord, pickDance, moveBeat, signWord } from './asked.js?v=2';
-import { SignLayer, SIGN_S, SIGN_OUT } from './signs.js?v=1';
+import { DANCES, DANCE_STYLES, ASKED_DANCE_S, danceWord, pickDance, moveBeat, signWord } from './asked.js?v=3';
+import { SignLayer, SIGN_S, SIGN_OUT } from './signs.js?v=2';
 import { makePose, mix, copy, fade } from './pose.js?v=6';
 import { BodyLayer } from './body.js?v=7';
 import { Acting } from './acting.js?v=6';
@@ -1143,7 +1143,7 @@ export async function mount(opts) {
   const sched = new Scheduler((n) => rig.has(n) && rig.fits(n), (n) => rig.clipLen(n));
   const dance = new MusicDance();
   const acting = new Acting();
-  const signs = rig.signs = new SignLayer();      // a hand sign asked for by [MOVE:...]
+  const signs = rig.signs = new SignLayer(() => box.querySelectorAll('.eye'));      // a hand sign asked for by [MOVE:...]
   let voiceBuf = null, voice = 0, said = '', saidAt = 0;
   /** how loud he is speaking right now, 0..1 (the same signal as the mouth) */
   const voiceLevel = () => {
@@ -1356,6 +1356,7 @@ export async function mount(opts) {
       if (rp) rp.style.transform = '';
       if (typeof window !== 'undefined') window.__mascotSingAmp = 0;
       cleanupDom();
+      signs.please(false);
       rig.dispose();
     },
     /** start a recorded dance: '' = any, a style ('funk', 'slow'...) or a clip name. -> {ok, note|why} */

@@ -49,6 +49,20 @@ const at = (f) => require('url').pathToFileURL(path.join(__dirname, '../..', f))
     assert.deepStrictEqual(calls, [['dance', 'funk'], ['move', 'wave'], ['stop']]);
     assert.strictEqual('a [DANCE] b [DANCE:slow][DANCE_STOP][MOVE:spin]'.replace(m.CHARACTER_TAGS, ''), 'a  b ');
 
+    const eye = () => { const c = new Set(); return { classList: { add: (x) => c.add(x), remove: (x) => c.delete(x), contains: (x) => c.has(x) } }; };
+    const eyes = [eye(), eye()], happy = () => eyes.map((e) => e.classList.contains('happy'));
+    const face = new SignLayer(() => eyes), pose = makePose();
+    face.start('thumbsup'); face.step(1, pose);
+    assert.deepStrictEqual(happy(), [true, true], 'pleased while the sign is up');
+    face.step(SIGN_S, pose);
+    assert.deepStrictEqual(happy(), [false, false], 'the face goes back');
+    face.start('fist');
+    assert.deepStrictEqual(happy(), [false, false], 'a fist is not a pleased sign');
+    face.start('peace'); face.start('rock');
+    assert.deepStrictEqual(happy(), [false, false], 'the next sign takes the face back');
+    eyes[0].classList.add('happy'); face.start('highfive'); face.end();
+    assert.deepStrictEqual(happy(), [true, false], 'a mood that was there before stays');
+
     calls.length = 0;
     const r = await runAppControl('[DANCE] [MOVE:salute] [DANCE_STOP]', { character: m.character });
     assert.strictEqual(r.ok, true, r.why);

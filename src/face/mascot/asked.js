@@ -22,11 +22,11 @@ export const MOVES = {
  */
 const SHOWN = { at: [0.14, -0.04, 0.3], el: 0.4, n: [0, 0, 1], d: [0.1, 1, -0.75] };      // held up, palm to the person
 export const SIGNS = {
-  thumbsup: { shape: 'thumb', at: [0.07, -0.1, 0.36], el: 0.35, n: [-0.5, 0, -0.85], d: [-0.85, 0.05, 0.5] },
-  peace: { ...SHOWN, shape: 'two', n: [-0.3, 0, 1], d: [-0.15, 1, -0.75] },
+  thumbsup: { pleased: true, shape: 'thumb', at: [0.07, -0.1, 0.36], el: 0.35, n: [-0.5, 0, -0.85], d: [-0.85, 0.05, 0.5] },
+  peace: { ...SHOWN, pleased: true, shape: 'two', n: [-0.3, 0, 1], d: [-0.15, 1, -0.75] },
   rock: { ...SHOWN, shape: 'horns' },
-  callme: { ...SHOWN, shape: 'phone' },
-  highfive: { ...SHOWN, shape: 'open' },
+  callme: { ...SHOWN, pleased: true, shape: 'phone' },
+  highfive: { ...SHOWN, pleased: true, shape: 'open' },
   fist: { ...SHOWN, shape: 'fist' },
 };
 
