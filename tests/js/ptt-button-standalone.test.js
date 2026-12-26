@@ -40,7 +40,7 @@ function load() {
   const clawdbotMode = { stt, _voiceActive: false, sent: [], sendMessage(t) { this.sent.push(t); } };
   const button = {
     classList: { add() {}, remove() {}, toggle() {} }, offsetHeight: 0,
-    addEventListener() {}, setPointerCapture() {}, hasPointerCapture() { return true; },
+    on: {}, addEventListener(name, fn) { this.on[name] = fn; }, setPointerCapture() {}, hasPointerCapture() { return true; },
   };
   const sandbox = {
     window: {},
@@ -56,7 +56,7 @@ function load() {
   vm.runInContext(src.slice(start, end), sandbox, { filename: APP });
   const ptt = sandbox.window.PTTButton;
   const runTimers = () => { for (let i = 0; i < timers.length; i++) { const fn = timers[i]; timers[i] = null; if (fn) fn(); } };
-  return { ptt, stt, cm: clawdbotMode, sandbox, runTimers, origResult, origListenFinal };
+  return { ptt, stt, button, cm: clawdbotMode, sandbox, runTimers, origResult, origListenFinal };
 }
 
 const cases = [];
@@ -125,6 +125,21 @@ test('quick re-press with no call: both utterances are sent', () => {
   stt.onResult('second');
   assert(cm.sent.join('|') === 'first|second', `sent ${JSON.stringify(cm.sent)}`);
   assert(stt.calls.includes('stop'), 'the mic was not released after the second press');
+});
+
+test('two fingers down and both gone again: the microphone does not open behind them', () => {
+  const { ptt, stt, button, runTimers } = load();
+  ptt.init();
+  ptt._toggleMode = () => {};                  // a short tap switches the mode; not what is looked at here
+  ptt.pttMode = true;
+  const down = (pointerId) => button.on.pointerdown({ pointerId, preventDefault() {} });
+  down(1); down(2);
+  button.on.pointerup({ pointerId: 1 }); button.on.pointerup({ pointerId: 2 });
+  runTimers();
+  assert(!ptt._holding && !stt.calls.includes('pttActivate'), `holding=${ptt._holding} calls=${stt.calls}`);
+  ptt.pttMode = true;                          // one finger that stays still talks
+  down(1); runTimers();
+  assert(ptt._holding && stt.calls.includes('pttActivate'), 'a held button did not open the microphone');
 });
 
 let failed = 0;

@@ -12145,6 +12145,7 @@ ${meta.artwork ? `<img class="art" src="${esc(meta.artwork)}" alt="">` : ''}
                     btn.setPointerCapture(e.pointerId);
                     this._pressStart = Date.now();
 
+                    clearTimeout(this._holdTimer);      // a second finger: else the first timer opens the microphone after both have left
                     if (this.pttMode) {
                         this._holdTimer = setTimeout(() => {
                             this._holding = true;
