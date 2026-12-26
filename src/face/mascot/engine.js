@@ -1261,12 +1261,14 @@ export async function mount(opts) {
   let crect = canvas.getBoundingClientRect();
   const onPointer = (e) => { ptr.x = e.clientX - crect.left; ptr.y = e.clientY - crect.top; ptr.dirty = true; if (e.type === 'pointerdown') ptr.down = true; };
 
+  // hidden under a canvas page, unless he stands in front of it (ui/CharacterOverVideo.js)
+  const covered = () => { const c = document.body.classList; return c.contains('canvas-active') && !c.contains('character-over'); };
   const governor = new Governor();
   const frame = (now) => {
     raf = null;
     if (stopped) return;
     if (document.hidden) return;                                    // visibilitychange restarts it
-    if (document.body.classList.contains('canvas-active')) {        // face hidden under a canvas page
+    if (covered()) {
       pollT = setTimeout(() => { pollT = null; last = 0; if (!stopped && !raf) raf = requestAnimationFrame(frame); }, 250);
       return;
     }
@@ -1305,7 +1307,7 @@ export async function mount(opts) {
   if (reduced) {      // he stands still, his face does not: draw again whenever the picture changed
     let ticks = 0;
     still(); pollT = setInterval(() => {
-      if (document.hidden || document.body.classList.contains('canvas-active')) return;
+      if (document.hidden || covered()) return;
       if (++ticks % 40 === 0 && rig.crt && rig.crt.picture.themeChanged()) rig.crt.measure();      // a new colour theme reaches the tube here too
       if (paintFace()) rig.render();
     }, 50);
