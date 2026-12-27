@@ -20,7 +20,7 @@ function load(file, names) {
     return ctx;
 }
 const { runAppControl } = load('src/core/appControl.js', ['runAppControl']);
-const { PushChannel } = load('src/core/pushChannel.js', ['PushChannel']);
+const { PushChannel, PushWakeGuard } = load('src/core/pushChannel.js', ['PushChannel', 'PushWakeGuard']);
 
 function world({ pages = {}, syncAdds = {}, opens = true, song = { ok: true, title: 'A Song' } } = {}) {
     const w = { log: [], src: '', touched: true };
@@ -294,6 +294,163 @@ test('app.js hands the frame to appControl once, never a stale one, and answers'
     assert.match(handler, /_pushChannel\?\.ack\(data\.id, result\)/);
     assert.match(handler, /openUrl: \(url\) => openCanvasUrlTag\(/, 'the one handler for outside addresses');
     assert.match(handler, /touched: \(\) => navigator\.userActivation\?\.hasBeenActive === true/);
+});
+
+// ---- sleep and wake, with the real functions of app.js ----
+const APP_FNS = ['function conversationOpen() {', 'function wakeModeOn() {', 'async function wakeUp() {', 'function goToSleep() {', 'function outsideVoice() {'];
+
+// A window: the real ModeManager inCall/toggleVoice/endCall over a fake call, a fake detector and camera.
+function app({ ear = true, call = false, face, camAuth = false, micFails = false } = {}) {
+    const log = [];
+    const el = { classList: { add() {}, remove() {} }, style: {} };
+    const detector = {
+        isListening: ear, isSupported: () => true,
+        start() { log.push('wake word on'); this.isListening = true; return Promise.resolve(true); },
+        stop() { log.push('wake word off'); this.isListening = false; },
+    };
+    const cm = {
+        stt: { isListening: false }, _voiceActive: call, audioQueue: [], isPlaying: false,
+        async startVoiceInput() {                                   // as the real one: active at once, the ear off, then the mic
+            this._voiceActive = true;
+            if (detector.isListening) detector.stop();
+            log.push('microphone open');
+            if (micFails) this._voiceActive = false;
+        },
+        stopVoiceInput() { log.push('call ended'); this._voiceActive = false; this.stt.isListening = false; },
+    };
+    const window = {
+        wakeDetector: detector, PTTButton: { pttMode: false, _holding: false, _standalone: null },
+        ModeSelector: { currentMode: 'normal', select() {} },
+        _activeProfileData: { stt: { require_camera_auth: camAuth } },
+        cameraModule: face === undefined ? null : {
+            stream: {}, currentIdentity: face,
+            identifyFace: async () => { log.push('face checked'); await window.during?.(); },
+        },
+    };
+    const ctx = {
+        window, console: { log() {} }, setTimeout: () => {},
+        document: { getElementById: () => el },
+        StatusModule: { update() {} }, FaceModule: { setMood() {} }, UIModule: { setCallButtonState() {} },
+    };
+    vm.createContext(ctx);
+    const mm = vm.runInContext(`({ currentMode: 'supertonic', _showIdle() {}, _noSpeechHere: () => false, micProblem() {},
+        ${['inCall() {', 'async toggleVoice() {', 'endCall() {'].map(slice).join(', ')} })`, ctx);
+    mm.clawdbotMode = cm;
+    window.ModeManager = ctx.ModeManager = mm;
+    vm.runInContext(APP_FNS.map(slice).join('\n'), ctx);
+    const run = (text, over = {}) => runAppControl(text, { voice: { ...ctx.outsideVoice(), ...over }, waitMs: 250 }).then(plain);
+    return { log, detector, cm, window, ctx, mm, run, open: () => ctx.conversationOpen() };
+}
+
+const opened = (a) => a.log.includes('microphone open') || a.log.includes('wake word on');
+
+test('WAKE out of wake-word mode opens the conversation, the same way a heard wake word does', async () => {
+    const a = app();
+    assert.deepStrictEqual(await a.run('[WAKE]'), { ok: true, note: 'awake, the conversation is open', why: '' });
+    assert.ok(a.open());
+    const b = app();
+    await b.ctx.wakeUp();                                            // the heard word
+    assert.deepStrictEqual(b.log, a.log);
+    assert.match(APP, /wakeDetector\.onWakeWordDetected = \(\) => \{ wakeUp\(\); \};/);
+    assert.match(APP, /voice: outsideVoice\(\),/);
+});
+
+test('WAKE never opens a microphone when wake-word mode is off', async () => {
+    const a = app({ ear: false });
+    const r = await a.run('[WAKE]');
+    assert.deepStrictEqual(r, { ok: false, note: '', why: 'the app is not in listen mode, so the microphone stays off' });
+    assert.ok(!opened(a) && !a.open(), a.log.join());
+    a.cm._pushWake = { paused: true };                              // paused for a pushed voice: not listening now, so no
+    assert.match((await a.run('[WAKE]')).why, /speaking just now/);
+    assert.ok(!opened(a));
+});
+
+test('WAKE: nothing opens with push-to-talk, and an open conversation is left open', async () => {
+    for (const held of [{ pttMode: true }, { _holding: true }, { _standalone: {} }]) {
+        const a = app();
+        Object.assign(a.window.PTTButton, held);
+        assert.match((await a.run('[WAKE]')).why, /push-to-talk/);
+        assert.ok(!opened(a));
+    }
+    const a = app({ ear: false, call: true });
+    assert.strictEqual((await a.run('[WAKE]')).note, 'already awake');
+    assert.ok(a.open() && !a.log.length, 'it hung up or did something: ' + a.log.join());
+});
+
+test('WAKE runs the camera check, and an unknown face keeps it asleep', async () => {
+    let a = app({ camAuth: true, face: { name: 'unknown', confidence: 90 } });
+    assert.match((await a.run('[WAKE]')).why, /camera/);
+    assert.deepStrictEqual(a.log, ['face checked']);
+    a = app({ camAuth: true, face: { name: 'somebody', confidence: 80 } });
+    assert.strictEqual((await a.run('[WAKE]')).ok, true);
+    assert.deepStrictEqual(a.log, ['face checked', 'wake word off', 'microphone open']);
+});
+
+test('what changes during the camera check counts: switched off stays off, an open call is not hung up', async () => {
+    let a = app({ face: { name: 'somebody', confidence: 80 } });
+    a.window.during = () => a.detector.stop();
+    assert.match((await a.run('[WAKE]')).why, /switched off meanwhile/);
+    assert.ok(!opened(a) && !a.open());
+    a = app({ face: { name: 'somebody', confidence: 80 } });
+    a.window.during = () => { a.cm._voiceActive = true; };
+    assert.strictEqual((await a.run('[WAKE]')).ok, true);
+    assert.ok(a.open() && !a.log.includes('call ended'), a.log.join());
+    a = app({ face: { name: 'somebody', confidence: 80 } });        // the word heard and [WAKE] at once
+    await Promise.all([a.ctx.wakeUp(), a.run('[WAKE]')]);
+    assert.ok(a.open() && !a.log.includes('call ended'), a.log.join());
+    assert.strictEqual(a.log.filter((l) => l === 'microphone open').length, 1);
+});
+
+test('WAKE says what happened, not what was asked', async () => {
+    assert.strictEqual((await app({ micFails: true }).run('[WAKE]')).why, 'the conversation did not open');
+    const a = app();
+    a.cm.startVoiceInput = () => new Promise(() => {});              // never finishes
+    assert.match((await a.run('[WAKE]')).why, /not open yet/);
+});
+
+test('SLEEP ends the conversation and starts the wake word, once', async () => {
+    const a = app({ ear: false, call: true });
+    assert.deepStrictEqual(await a.run('[SLEEP]'), { ok: true, note: 'asleep, the conversation ended and the app waits for the wake word', why: '' });
+    assert.deepStrictEqual(a.log, ['call ended', 'wake word on']);
+    assert.strictEqual((await a.run('[SLEEP]')).note, 'already asleep');
+    assert.strictEqual(a.log.length, 2);
+});
+
+test('SLEEP never starts the wake word without a conversation, and does nothing under push-to-talk', async () => {
+    let a = app({ ear: false });
+    const r = await a.run('[SLEEP]');
+    assert.ok(!r.ok && /microphone stays off/.test(r.why), r.why);
+    assert.deepStrictEqual(a.log, []);
+    a = app({ ear: false, call: true });
+    a.window.PTTButton.pttMode = true;
+    assert.match((await a.run('[SLEEP]')).why, /push-to-talk/);
+    assert.deepStrictEqual(a.log, []);
+    a = app({ call: true });
+    a.mm.currentMode = 'hume';
+    a.mm.humeAdapter = { isConnected: true };
+    assert.strictEqual((await a.run('[SLEEP]')).ok, false);
+    assert.deepStrictEqual(a.log, []);
+});
+
+test('SLEEP does not cut a voice: it is left to the path that runs after the audio', async () => {
+    const a = app({ ear: false, call: true });
+    a.cm.isPlaying = true;
+    const r = await a.run('[SLEEP]');
+    assert.ok(r.ok && /when the voice has finished/.test(r.note), r.note);
+    assert.deepStrictEqual(a.log, []);
+    assert.strictEqual(a.window._sleepAfterResponse, true);
+    assert.match(APP, /setTimeout\(goToSleep, 600\);/, 'the reply path uses the same function');
+    assert.match(slice('stopVoiceInput() {'), /window\._sleepAfterResponse = false;/, 'a hang-up takes the waiting sleep with it');
+});
+
+test('words that come after SLEEP are spoken with the wake word paused, and it comes back', async () => {
+    const a = app({ call: true, ear: false });
+    await a.run('[SLEEP]');
+    const guard = new PushWakeGuard({ getDetector: () => a.detector, inCall: a.open, setTimer: () => 1, clearTimer: () => {} });
+    assert.strictEqual(guard.pause(), true);
+    assert.strictEqual(a.detector.isListening, false, 'the voice would be heard');
+    guard.resume();
+    assert.ok(a.detector.isListening && !a.open());
 });
 
 (async () => {

@@ -4,8 +4,8 @@
 // so the agent never claims a page or a song that is not there.
 //
 // Fixed list, existing pages and songs only: CANVAS, CANVAS_MENU, CANVAS_CLOSE, MUSIC_PLAY,
-// MUSIC_STOP, MUSIC_NEXT, MUSIC_MINIMIZE, MUSIC_EXPAND, DANCE, DANCE_STOP, MOVE, RELOAD (this window, alone in
-// the frame), and one outside address: a YouTube video (VIDEO below). Everything else is left alone and reported. All dependencies are passed in so
+// MUSIC_STOP, MUSIC_NEXT, MUSIC_MINIMIZE, MUSIC_EXPAND, DANCE, DANCE_STOP, MOVE, SLEEP, WAKE, RELOAD (this window,
+// alone in the frame), and one outside address: a YouTube video (VIDEO below). Everything else is left alone and reported. All dependencies are passed in so
 // node can test it (tests/js/app-control.test.js).
 
 const TAG = /\[([A-Z_]+)(?::([^\[\]]*))?\]/g;
@@ -68,6 +68,54 @@ async function playMusic(title, d) {
     return { ok: false, why: r?.why || 'the music did not start' };
 }
 
+// SLEEP and WAKE (d.voice, app.js outsideVoice). The one fixed rule: an outside command never opens a microphone the
+// person had switched off. So WAKE works only out of wake-word mode, and SLEEP never starts it without a conversation.
+const WAIT_MS = 4000;                                            // the server waits 5 s for the answer
+const yes = (note) => ({ ok: true, note });
+const no = (why) => ({ ok: false, why });
+
+// -> what `work` resolves to, or 'late'. A browser nobody has touched may never finish opening sound or a microphone.
+function within(work, ms) {
+    let timer;
+    return Promise.race([work, new Promise((done) => { timer = setTimeout(done, ms, 'late'); })])
+        .finally(() => clearTimeout(timer));
+}
+
+async function goToSleepNow(d) {
+    const v = d.voice;
+    if (v.talkButton()) return no('push-to-talk is on, so nothing was changed');
+    if (!v.open()) {
+        return v.listening() || v.paused() ? yes('already asleep')
+            : no('no conversation is open and listen mode is off, so the microphone stays off');
+    }
+    if (v.otherMode()) return no('this voice mode cannot be put to sleep from outside');
+    if (v.speaking()) {                                          // not into a sentence: the app does it after the voice
+        v.sleepLater();
+        return yes('the app is still speaking, it goes to sleep when the voice has finished');
+    }
+    await within(v.sleep(), d.waitMs ?? WAIT_MS);
+    if (v.open()) return no('the conversation did not end');
+    return v.listening() ? yes('asleep, the conversation ended and the app waits for the wake word')
+        : no('the conversation ended, but the wake word did not start');
+}
+
+async function wakeNow(d) {
+    const v = d.voice;
+    if (v.talkButton()) return no('push-to-talk is on, so the microphone stays off');
+    if (v.open()) return yes('already awake');
+    if (!v.listening()) {
+        return no(v.paused() ? 'the app is speaking just now, try again in a moment'
+            : 'the app is not in listen mode, so the microphone stays off');
+    }
+    const until = Date.now() + (d.waitMs ?? WAIT_MS);
+    const how = await within(v.wake(), until - Date.now());
+    if (how === 'late') return no('the conversation is not open yet, it may still open');
+    if (how === 'blocked') return no('the camera did not recognize the person, so the app stays asleep');
+    if (how === 'off') return no('listen mode was switched off meanwhile, so the microphone stays off');
+    while (!v.open() && Date.now() < until) await new Promise((r) => setTimeout(r, 100));     // a mode that opens later
+    return v.open() ? yes('awake, the conversation is open') : no('the conversation did not open');
+}
+
 const RUN = {
     CANVAS: (v, d) => (v ? openPage(v, d) : { ok: false, why: 'no page name' }),
     CANVAS_URL: (v, d, text) => openVideo(text, d),
@@ -83,6 +131,8 @@ const RUN = {
     DANCE_STOP: (v, d) => d.character.stopDance(),
     MOVE: (v, d) => d.character.move(v),
     RELOAD: (v, d, text) => reloadWindow(text, d),
+    SLEEP: (v, d) => goToSleepNow(d),
+    WAKE: (v, d) => wakeNow(d),
     MUSIC_PLAY: playMusic,
     MUSIC_NEXT: (v, d) => playMusic('', d),
     MUSIC_STOP: (v, d) => {

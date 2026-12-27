@@ -4547,6 +4547,7 @@ _SIDE = {
     'speech': {'order': '/api/v1/generate/speech', 'record': '/api/v1/generate/record-info',
                'param': 'taskId', 'subdir': 'speech', 'noun': 'speech'},
 }
+# This lock holds within one process, and the app runs one; with several workers it would have to be a lock on disk.
 _side_order_lock = threading.Lock()     # check + order: one at a time (side results, stems, upload_extend, mashup)
 _side_save_lock = threading.RLock()     # check the task + save its files: one at a time
 _side_pollers: set = set()

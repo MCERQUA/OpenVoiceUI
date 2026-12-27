@@ -5182,6 +5182,7 @@ connectAiradio();
                 this._startingSession = false;
                 this._voiceActive = false;  // Mark call as ended — prevents safety-net restart
                 this._greetingInFlight = false;
+                window._sleepAfterResponse = false;   // no conversation left to put to sleep
                 if (wasInCall) this.dropWaiting('the call had ended', true);  // speech is never sent after hang-up
                 this._heldSpeech = [];
                 this._ttsPlaying = false;
@@ -5287,6 +5288,7 @@ connectAiradio();
                     menu: window.CanvasMenu,
                     music: window.musicPlayer,
                     character,
+                    voice: outsideVoice(),
                     syncPages: () => fetch(`${this.config.serverUrl}/api/canvas/manifest/sync`, { method: 'POST' }),
                 });
                 ActionConsole.addEntry('system', [result.note, result.why].filter(Boolean).join('; '));
@@ -7093,20 +7095,7 @@ connectAiradio();
                                 if (window._sleepAfterResponse) {
                                     window._sleepAfterResponse = false;
                                     console.log('[Sleep] Farewell audio done — activating wake word mode');
-                                    setTimeout(() => {
-                                        ModeManager.endCall();
-                                        if (window.ModeSelector?.currentMode !== 'normal') {
-                                            window.ModeSelector?.select('normal');
-                                        }
-                                        if (window.wakeDetector && window.wakeDetector.isSupported()) {
-                                            if (!window.wakeDetector.isListening) {
-                                                window.wakeDetector.start();
-                                            }
-                                            const wakeBtn = document.getElementById('wake-button');
-                                            if (wakeBtn) wakeBtn.classList.add('listening');
-                                            console.log('[Sleep] Wake word detector activated');
-                                        }
-                                    }, 600);
+                                    setTimeout(goToSleep, 600);
                                 }
                             }
                         }, drainMs);
@@ -8895,6 +8884,108 @@ connectAiradio();
             }
         }
 
+        // ===== INTO A CONVERSATION AND BACK TO WAKE-WORD MODE =====
+        // One way for each: a heard wake word and an outside [WAKE]; a reply's [SLEEP] and an outside [SLEEP].
+
+        function conversationOpen() {
+            return !!(window.ModeManager?.inCall() || window.ModeManager?.clawdbotMode?._voiceActive);
+        }
+
+        // Wake-word mode is on: its detector listens, or waits for a pushed voice to finish.
+        function wakeModeOn() {
+            return !!(window.wakeDetector?.isListening || window.ModeManager?.clawdbotMode?._pushWake?.paused);
+        }
+
+        // -> 'woken' (the call was asked for) | 'open' (it already was) | 'blocked' (camera) | 'off' (switched off meanwhile)
+        async function wakeUp() {
+            console.log('Wake word detected!');
+            const profile  = window._activeProfileData || {};
+            const sttCfg   = profile.stt || {};
+            const camAuth  = sttCfg.require_camera_auth === true;
+            const identifyOnWake = sttCfg.identify_on_wake !== false; // default true
+            const camera   = window.cameraModule;
+            const camOn    = camera && camera.stream;
+
+            const callButton = document.getElementById('call-button');
+            const wakeButton = document.getElementById('wake-button');
+
+            // Always await face ID on wake so currentIdentity is fresh for greeting
+            if (identifyOnWake && camOn) {
+                StatusModule.update('thinking', 'IDENTIFYING...');
+                await camera.identifyFace().catch(() => {});
+                if (camAuth) {
+                    const identity = camera.currentIdentity;
+                    if (!identity || identity.name === 'unknown' || identity.confidence < 50) {
+                        console.log('[CameraAuth] Face not recognized — wake blocked');
+                        StatusModule.update('idle', 'NOT RECOGNIZED');
+                        setTimeout(() => StatusModule.update('idle', 'READY'), 2500);
+                        return 'blocked';
+                    }
+                    console.log('[CameraAuth] Authorized:', identity.name);
+                }
+            }
+
+            // The face check takes a while. toggleVoice() would hang up a call that began meanwhile,
+            // and nobody may be heard who has switched the wake word off meanwhile.
+            if (conversationOpen()) return 'open';
+            if (!wakeModeOn()) {
+                StatusModule.update('idle', 'READY');
+                return 'off';
+            }
+
+            // Show thinking immediately — user gets feedback before async startup
+            FaceModule.setMood('thinking');
+            StatusModule.update('thinking', 'CONNECTING...');
+            document.getElementById('thought-bubbles')?.classList.add('active');
+            window.HaloSmokeFace?.setThinking(true);
+            window.BigHeadFace?.setThinking(true);
+
+            // Flash buttons and start conversation
+            callButton.classList.add('auto-triggered');
+            wakeButton.classList.add('active');
+            setTimeout(() => { callButton.classList.remove('auto-triggered'); }, 500);
+
+            const starting = ModeManager.toggleVoice();
+            UIModule.setCallButtonState('connected');
+            await starting;
+            return 'woken';
+        }
+
+        // Ends the conversation and starts the wake word. Returns what the detector's start() returned.
+        function goToSleep() {
+            window._sleepAfterResponse = false;
+            ModeManager.endCall();
+            if (window.ModeSelector?.currentMode !== 'normal') {
+                window.ModeSelector?.select('normal');
+            }
+            let started;
+            if (window.wakeDetector && window.wakeDetector.isSupported()) {
+                if (!window.wakeDetector.isListening) {
+                    started = window.wakeDetector.start();
+                }
+                const wakeBtn = document.getElementById('wake-button');
+                if (wakeBtn) wakeBtn.classList.add('listening');
+                console.log('[Sleep] Wake word detector activated');
+            }
+            return started;
+        }
+
+        // What an outside [SLEEP] or [WAKE] may see and do (src/core/appControl.js).
+        function outsideVoice() {
+            const mm = window.ModeManager, cm = mm?.clawdbotMode, ptt = window.PTTButton;
+            return {
+                open: conversationOpen,
+                listening: () => !!window.wakeDetector?.isListening,
+                paused: () => !!cm?._pushWake?.paused,
+                talkButton: () => !!(ptt?.pttMode || ptt?._holding || ptt?._standalone),
+                otherMode: () => mm?.currentMode === 'hume',
+                speaking: () => !!(cm?.isPlaying || cm?.audioQueue?.length),
+                sleepLater: () => { window._sleepAfterResponse = true; },
+                sleep: goToSleep,
+                wake: wakeUp,
+            };
+        }
+
         // ===== WAKE WORD TOGGLE FUNCTION =====
         // Global function for wake button onclick
         window.toggleWakeWord = async function() {
@@ -9052,49 +9143,7 @@ connectAiradio();
 
             // Set up wake word callback to auto-trigger call button
             if (wakeDetector.isSupported()) {
-                wakeDetector.onWakeWordDetected = async () => {
-                    console.log('Wake word detected!');
-                    const profile  = window._activeProfileData || {};
-                    const sttCfg   = profile.stt || {};
-                    const camAuth  = sttCfg.require_camera_auth === true;
-                    const identifyOnWake = sttCfg.identify_on_wake !== false; // default true
-                    const camera   = window.cameraModule;
-                    const camOn    = camera && camera.stream;
-
-                    const callButton = document.getElementById('call-button');
-                    const wakeButton = document.getElementById('wake-button');
-
-                    // Always await face ID on wake so currentIdentity is fresh for greeting
-                    if (identifyOnWake && camOn) {
-                        StatusModule.update('thinking', 'IDENTIFYING...');
-                        await camera.identifyFace().catch(() => {});
-                        if (camAuth) {
-                            const identity = camera.currentIdentity;
-                            if (!identity || identity.name === 'unknown' || identity.confidence < 50) {
-                                console.log('[CameraAuth] Face not recognized — wake blocked');
-                                StatusModule.update('idle', 'NOT RECOGNIZED');
-                                setTimeout(() => StatusModule.update('idle', 'READY'), 2500);
-                                return;
-                            }
-                            console.log('[CameraAuth] Authorized:', identity.name);
-                        }
-                    }
-
-                    // Show thinking immediately — user gets feedback before async startup
-                    FaceModule.setMood('thinking');
-                    StatusModule.update('thinking', 'CONNECTING...');
-                    document.getElementById('thought-bubbles')?.classList.add('active');
-                    window.HaloSmokeFace?.setThinking(true);
-                window.BigHeadFace?.setThinking(true);
-
-                    // Flash buttons and start conversation
-                    callButton.classList.add('auto-triggered');
-                    wakeButton.classList.add('active');
-                    setTimeout(() => { callButton.classList.remove('auto-triggered'); }, 500);
-
-                    ModeManager.toggleVoice();
-                    UIModule.setCallButtonState('connected');
-                };
+                wakeDetector.onWakeWordDetected = () => { wakeUp(); };
 
                 // Sync button visual state with detector state
                 setInterval(() => {
